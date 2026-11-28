@@ -320,6 +320,80 @@ test("Showdown absence falls back to escaped plain text with line breaks", () =>
   }
 });
 
+const documentTemplate = { id: "document", slots: { title: true, image: false, annotation: false } };
+const profileTemplate = { id: "profile", slots: { title: true, image: true, annotation: true } };
+const profileSeed = "# Your cool title\n\n![](image-link-here)\n\n## Your cool annotation";
+
+test("untouched template slots render as dimmed editable placeholders", () => {
+  const document = renderNoteBody("# Your cool title", { template: documentTemplate });
+  assert.equal(document.parsed.placeholderSlots.title, true);
+  assert.match(document.html, /<h1 class="[^"]*jn-note-title[^"]*jn-placeholder[^"]*"/);
+  assert.match(document.html, /data-jn-placeholder="title"/);
+  assert.match(document.html, />Your cool title<\/h1>/);
+  assert.doesNotMatch(document.html, /JNPLACEHOLDER/);
+
+  const profile = renderNoteBody(profileSeed, { template: profileTemplate });
+  assert.equal(profile.parsed.effectiveLayout, "profile");
+  assert.match(profile.html, /data-jn-placeholder="title"/);
+  assert.match(profile.html, /data-jn-placeholder="image"/);
+  assert.match(profile.html, /data-jn-placeholder="annotation"/);
+  assert.match(profile.html, /<h2 class="[^"]*jn-profile-caption[^"]*jn-placeholder[^"]*"/);
+  assert.match(profile.html, />Your cool annotation<\/h2>/);
+  assert.doesNotMatch(profile.html, /JNPLACEHOLDER/);
+});
+
+test("the untouched image slot makes no image request and emits no img", () => {
+  const { html } = renderNoteBody(profileSeed, { template: profileTemplate });
+  assert.doesNotMatch(html, /<img/i);
+  assert.doesNotMatch(html, /src="image-link-here"/);
+  assert.doesNotMatch(html, /image-link-here/);
+  assert.match(html, /class="jn-placeholder jn-placeholder-image"/);
+  assert.match(html, /role="img"/);
+});
+
+test("placeholder copy can be localized without touching source text", () => {
+  const labels = {
+    title: "Ваш крутой заголовок",
+    image: "Изображение",
+    annotation: "Ваша крутая заметка"
+  };
+  const result = renderNoteBody(profileSeed, {
+    template: profileTemplate,
+    placeholderLabels: labels
+  });
+  assert.equal(result.parsed.body, profileSeed);
+  assert.match(result.html, />Ваш крутой заголовок<\/h1>/);
+  assert.match(result.html, />Изображение<\/div>/);
+  assert.match(result.html, />Ваша крутая заметка<\/h2>/);
+  assert.doesNotMatch(result.html, /Your cool/);
+
+  const viaT = renderNoteBody("# Your cool title", {
+    template: documentTemplate,
+    t: key => (key === "JN.Placeholder.Title" ? "Titel" : key)
+  });
+  assert.match(viaT.html, />Titel<\/h1>/);
+});
+
+test("replaced template content renders as authored content, not placeholders", () => {
+  const body = "# Real title\n\n![](https://example.test/real.png)\n\n## Real annotation";
+  const result = renderNoteBody(body, { template: profileTemplate });
+  assert.deepEqual(result.parsed.placeholderSlots, {
+    title: false, image: false, annotation: false
+  });
+  assert.doesNotMatch(result.html, /data-jn-placeholder/);
+  assert.doesNotMatch(result.html, /jn-placeholder/);
+  assert.match(result.html, /<img src="https:\/\/example\.test\/real\.png"/);
+  assert.match(result.html, />Real title<\/h1>/);
+  assert.match(result.html, />Real annotation<\/h2>/);
+});
+
+test("notes without template metadata render matching text as authored content", () => {
+  const result = renderNoteBody(profileSeed);
+  assert.equal(result.parsed.template, null);
+  assert.doesNotMatch(result.html, /data-jn-placeholder|jn-placeholder/);
+  assert.match(result.html, /<img src="image-link-here"/);
+});
+
 test("renderDocument returns a string and renderNoteBody returns parsed plus html", () => {
   const parsed = parseDocument("# A");
   assert.equal(typeof renderDocument(parsed), "string");

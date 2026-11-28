@@ -20,6 +20,7 @@ import { originFromBox, validAutoOrigin } from "../sizing/geometry.mjs";
 import { attachedStampIds, DEFAULT_STAMP_CORNER, isStampCorner, STAMP_COLORS, stampUrl } from "../stamps.mjs";
 import { toggleTaskListItem } from "../markdown.mjs";
 import { openHistoryDialog } from "./history-dialog.mjs";
+import { openImageDialog, imageInsertionForBody } from "./image-dialog.mjs";
 import { PrivateEditCoordinator, createPrivateTransport } from "../private/private-session.mjs";
 import { deletePrivateHistory } from "../private/private-history.mjs";
 import { noteAuthorName, noteDateText, noteSearchExcerpt, noteSearchLabel } from "./note-search.mjs";
@@ -58,7 +59,7 @@ export default class PrivateWorkspace {
         this.selectedNoteId = id;
         this.onSelectionChange(this.getSelectedNoteIds());
       },
-      onEditNote: (id, point) => this.beginEditing(id, point),
+      onEditNote: (id, point, options) => this.beginEditing(id, point, null, null, options?.slot ?? null),
       onCreateNoteAt: (x, y) => this.openCreationMenuAt({ x, y }),
       onPinToolChange: active => this.onPinToolChange(active),
       onMoveCard: (id, x, y) => this.moveCard(id, x, y),
@@ -84,6 +85,7 @@ export default class PrivateWorkspace {
       onLinkPenChange: pen => setLinkPen(pen),
       onSetLayout: (ids, layout) => this.applyAppearance(ids, { layout }),
       onSetAppearance: (ids, patch) => this.applyAppearance(ids, patch),
+      onAddImage: ids => this.addImageNote(ids),
       onChooseBackground: ids => this.chooseBackground(ids),
       onAutoSize: ids => this.autoSizeNotes(ids),
       onHistory: id => this.openHistory(id),
@@ -309,6 +311,7 @@ export default class PrivateWorkspace {
       body: choice.body,
       layout: choice.layout,
       skin: choice.skin,
+      template: choice.template,
       x,
       y,
       focus: choice.focus
@@ -321,10 +324,13 @@ export default class PrivateWorkspace {
     return this.#createNote({ ...created, x, y });
   }
 
-  async #createNote({ body = "", layout = "plain", skin = null, x = 0, y = 0, focus = "body-start" }) {
+  async #createNote({
+    body = "", layout = "plain", skin = null, template = null,
+    x = 0, y = 0, focus = "body-start"
+  }) {
     const cards = this.workspace?.layout?.cards ?? {};
     const notes = this.workspace?.notes ?? {};
-    const { note, card } = privateStore.makeNote({ body, layout, skin, x, y, cards, notes });
+    const { note, card } = privateStore.makeNote({ body, layout, skin, template, x, y, cards, notes });
     const ok = await this.#save(data => {
       data.notes[note.id] = note;
       data.layout.cards[note.id] = card;
@@ -333,6 +339,11 @@ export default class PrivateWorkspace {
     this.selectedNoteId = note.id;
     this.canvas.selectedNoteId = note.id;
     this.refreshCanvas();
+    this.onSelectionChange(this.getSelectedNoteIds());
+    if (template?.id === "blank" || !body.trim()) {
+      if (this.editor.isEditing) await this.editor.close();
+      return note.id;
+    }
     await this.beginEditing(note.id, null, focus, privateStore.noteView(this.page, note));
     return note.id;
   }
@@ -342,13 +353,15 @@ export default class PrivateWorkspace {
     return this.createFromTemplate(templateId, { x, y });
   }
 
-  async beginEditing(noteId, point = null, focus = null, noteOverride = null) {
+  async beginEditing(noteId, point = null, focus = null, noteOverride = null, slot = null) {
     if (!noteId || !this.page) return { ok: false };
     if (this.editor.isEditing) {
       if (this.editor.noteId === noteId) {
-        if (point) this.editor.editor?.focusAtPoint(point.clientX, point.clientY);
+        if (slot) this.editor.editor?.selectPlaceholder?.(slot);
+        else if (point) this.editor.editor?.focusAtPoint(point.clientX, point.clientY);
         else if (focus) this.editor.focusDestination(focus);
-        return { ok: true };
+        this.onSelectionChange(this.getSelectedNoteIds());
+        return { ok: true, type: "alreadyEditing" };
       }
       await this.editor.close();
     }
@@ -365,6 +378,9 @@ export default class PrivateWorkspace {
       card.classList.remove("jn-editing");
       this.onSelectionChange(this.getSelectedNoteIds());
       return result;
+    }
+    if (slot && this.editor.editor?.selectPlaceholder?.(slot)) {
+      // Placeholder text is selected for replacement.
     }
     this.#positionEditorChrome();
     this.onSelectionChange(this.getSelectedNoteIds());
@@ -485,6 +501,46 @@ export default class PrivateWorkspace {
       this.onSelectionChange(this.getSelectedNoteIds());
     }
     return applied;
+  }
+
+  async addImageNote(ids) {
+    const noteId = Array.isArray(ids) ? ids[0] : ids;
+    if (!noteId) return false;
+    if (this.editor.isEditing && this.editor.noteId === noteId) {
+      return this.editor.editor?.insertImage();
+    }
+    const note = this.workspace?.notes?.[noteId];
+    if (!note || !this.page) return false;
+    const selectedLayout = note.layout === "profile" ? "profile" : "plain";
+    const template = note.template ?? null;
+    const result = await openImageDialog({
+      title: t("JN.Note.AddImage"),
+      mode: template?.slots?.image ? "replace" : "insert",
+      t
+    });
+    if (!result?.src) return false;
+    const insertion = imageInsertionForBody(note.body, result.markdown, {
+      selectedLayout, template
+    });
+    if (!insertion || insertion.body === note.body) return false;
+    let saved = false;
+    await this.#withLease(noteId, async (transport, grant) => {
+      const reply = await transport.save({
+        noteId,
+        sequence: 1,
+        baseRevision: Number.isInteger(grant?.revision) ? grant.revision : note.revision,
+        body: insertion.body,
+        template
+      });
+      saved = reply?.type === "noteSaveAck";
+    }, { checkpoint: false });
+    if (saved) {
+      this.reloadWorkspace();
+      this.onChange();
+    } else {
+      ui.notifications?.warn(t("JN.Editor.Status.SaveFailed"));
+    }
+    return saved;
   }
 
   async chooseBackground(ids) {

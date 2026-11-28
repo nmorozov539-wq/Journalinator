@@ -2,9 +2,10 @@
  *
  * Loaded after journal.css, this file replaces the legacy digital board and the old card
  * chrome with the selected cork/paper presentation. It deliberately paints the *paper* on
- * `.jn-card-main`; the card root stays an unclipped, transparent placement box so pins,
- * stamps, the author signature, the resize handle and selection outlines never sit inside the
- * torn edge's clip-path. All colour/type hooks are theme tokens with local fallbacks.
+ * `.jn-card-paper` (the legacy `.jn-card-main` rules remain for older DOM); the card root stays
+ * an unclipped, transparent placement box so pins, stamps, the author signature, the resize
+ * handle and selection outlines never sit inside the torn edge's clip-path. All colour/type
+ * hooks are theme tokens with local fallbacks.
  */
 
 /* --- Board: dark cork, warm light, vignette ------------------------------------------------ */
@@ -120,12 +121,11 @@
   padding: 23px 20px var(--jn-paper-pad-bottom, 30px);
   color: var(--jn-paper-ink-soft);
   background-color: var(--jn-paper);
-  background-image:
-    var(--jn-sc-grain, url("../assets/stylized/grain.svg")),
-    linear-gradient(180deg, rgba(255, 255, 255, .19), transparent 16%);
-  background-size: 200px 200px, 100% 100%;
-  background-repeat: repeat, no-repeat;
-  background-blend-mode: multiply, normal;
+  /* Smooth paper: colour plus a soft top gloss, no procedural grain layer. */
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, .19), transparent 16%);
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  background-blend-mode: normal;
   border: 1px solid color-mix(in srgb, var(--jn-paper-ink) 18%, transparent);
   border-radius: 2px 2px 6px 2px;
   box-shadow:
@@ -155,15 +155,14 @@
 }
 .jn-canvas .jn-card.jn-compact > .jn-card-main {
   padding: 18px 14px var(--jn-paper-pad-bottom, 29px);
-  /* Layers paint bottom-to-top: grain sits under the ruling and the top gloss highlight. */
+  /* Gloss and ruling paint directly on the smooth paper; the old grain base is gone. */
   background-image:
     linear-gradient(180deg, rgba(255, 255, 255, .18), transparent 16%),
     repeating-linear-gradient(180deg, transparent 0 18px,
-      var(--jn-paper-rule) 18px 19px),
-    var(--jn-sc-grain, url("../assets/stylized/grain.svg"));
-  background-size: 100% 100%, 100% 19px, 200px 200px;
-  background-repeat: no-repeat, repeat, repeat;
-  background-blend-mode: normal, normal, multiply;
+      var(--jn-paper-rule) 18px 19px);
+  background-size: 100% 100%, 100% 19px;
+  background-repeat: no-repeat, repeat;
+  background-blend-mode: normal, normal;
   /* S3 has no folded corner. */
   border-radius: 2px 2px 5px 2px;
   font-size: 15px;
@@ -203,15 +202,14 @@
 }
 .jn-canvas .jn-card.jn-card-document > .jn-card-main {
   padding: 28px 20px var(--jn-paper-pad-bottom, 30px);
-  /* Grain is the base; the margin band and the gloss highlight read on top of it. */
+  /* The margin band and the gloss highlight sit directly on the smooth paper stock. */
   background-image:
     linear-gradient(180deg, rgba(255, 255, 255, .3), transparent 20%),
     linear-gradient(90deg,
-      var(--jn-sc-doc-margin, rgba(139, 102, 55, .14)) 0 20px, transparent 20px),
-    var(--jn-sc-grain, url("../assets/stylized/grain.svg"));
-  background-size: 100% 100%, 100% 100%, 200px 200px;
-  background-repeat: no-repeat, no-repeat, repeat;
-  background-blend-mode: normal, normal, multiply;
+      var(--jn-sc-doc-margin, rgba(139, 102, 55, .14)) 0 20px, transparent 20px);
+  background-size: 100% 100%, 100% 100%;
+  background-repeat: no-repeat, no-repeat;
+  background-blend-mode: normal, normal;
 }
 .jn-canvas .jn-card.jn-card-document > .jn-card-main::after {
   content: "";
@@ -1383,17 +1381,19 @@
   position: relative;
   z-index: 1;
   display: block;
+  /* Fill the root placement box so paper, selection, hit area and handle share one rectangle,
+     including when short content only reaches the inline min-height. */
+  flex: 1 1 auto;
   box-sizing: border-box;
   min-width: 0;
   padding: 20px;
   color: var(--jn-paper-ink-soft, #45321f);
   background-color: var(--jn-skin-paper-token, var(--jn-sc-paper-memo, #ead9b4));
-  background-image:
-    var(--jn-sc-grain, url("../assets/stylized/grain.svg")),
-    linear-gradient(180deg, rgba(255, 255, 255, .16), transparent 16%);
-  background-size: 200px 200px, 100% 100%;
-  background-repeat: repeat, no-repeat;
-  background-blend-mode: multiply, normal;
+  /* Smooth paper: a single soft top gloss over the paper colour; no grain tile. */
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, .16), transparent 16%);
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  background-blend-mode: normal;
   border: 1px solid color-mix(in srgb, var(--jn-paper-ink, #3c2b19) 18%, transparent);
   border-radius: 2px 2px 6px 2px;
   box-shadow:
@@ -1423,11 +1423,12 @@
 .jn-canvas .jn-card-profile .jn-note-body h1.jn-note-title,
 .jn-canvas .jn-card-profile .jn-note-body .jn-profile-caption {
   text-align: center;
+}
 
 /* --- Stamps: rubber-stamp ink ----------------------------------------------------------------
  * Stamps are big, flat ink impressions rather than wax discs. The bundled glyph supplies only
  * the shape (its alpha); colour comes from the stamp's stored colour, deepened toward a dark ink,
- * and multiplied into the paper so the note's text and grain show through. A second, noisy mask
+ * and multiplied into the paper so the note's text shows through. A second, noisy mask
  * leaves the uneven coverage of a real pad. Stored colour values are unchanged. */
 .jn-canvas .jn-stamp {
   --jn-ink: color-mix(in srgb, var(--jn-seal-color, #b85347) 62%, #1b0f08);

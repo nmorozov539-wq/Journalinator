@@ -10,6 +10,8 @@
  * to the original CRLF text. Text itself is never otherwise rewritten.
  */
 
+import { normalizeTemplateMeta, templateSlotRanges } from "../templates.mjs";
+
 const ATX_RE = /^( {0,3})(#{1,6})(?:[ \t]+(.*))?$/;
 const LIST_RE = /^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$)/;
 const THEMATIC_RE = /^(?:\*{3,}|-{3,}|_{3,})$/;
@@ -841,12 +843,19 @@ function blockTextForProfile(block, source) {
 /**
  * Pure structural parse of one note body.
  *
+ * `presentation` describes the body itself: `blank` without a usable first-line
+ * H1, `document` with one, and `profile` when that title is immediately followed
+ * by the standalone portrait (and optional H2 caption). `effectiveLayout` ignores
+ * the stored selection, so a valid profile body is always rendered as Profile.
+ * Untouched template slots are reported separately from authored content.
+ *
  * @param {string} body
- * @param {{selectedLayout?: "plain"|"profile"}} [options]
+ * @param {{selectedLayout?: "plain"|"profile", template?: Object|null}} [options]
  */
 export function parseDocument(body, options = {}) {
   const source = normalizeNewlines(body);
   const selectedLayout = options?.selectedLayout === "profile" ? "profile" : "plain";
+  const template = normalizeTemplateMeta(options?.template);
   const lines = buildLines(source);
   const lexical = scanLexical(source, lines);
   const { blocks, codeRanges, maskedSource } = structuralScan(source, lines, lexical);
@@ -980,12 +989,37 @@ export function parseDocument(body, options = {}) {
   }
 
   const validProfile = titleUsable && portraitBlock !== null;
-  const effectiveLayout = selectedLayout === "profile" && validProfile ? "profile" : "plain";
+  const effectiveLayout = validProfile ? "profile" : "plain";
+  const presentation = validProfile ? "profile" : titleUsable ? "document" : "blank";
+
+  // Template markers are only honoured while the slot's exact seed source is
+  // still present at the parsed slot. A note without metadata gets no slots.
+  const seededSlots = templateSlotRanges(source, template);
+  const blockMatchesSlot = (block, slot) => Boolean(
+    block
+    && seededSlots[slot]
+    && block.start === seededSlots[slot].start
+    && block.end === seededSlots[slot].end
+  );
+  const placeholderSlots = {
+    title: Boolean(template?.slots.title && blockMatchesSlot(titleBlock, "title")),
+    image: Boolean(template?.slots.image && blockMatchesSlot(portraitBlock, "image")),
+    annotation: Boolean(template?.slots.annotation && blockMatchesSlot(captionBlock, "annotation"))
+  };
+  const placeholderRanges = {
+    title: placeholderSlots.title ? seededSlots.title : null,
+    image: placeholderSlots.image ? seededSlots.image : null,
+    annotation: placeholderSlots.annotation ? seededSlots.annotation : null
+  };
 
   return {
     body: source,
     selectedLayout,
+    presentation,
     effectiveLayout,
+    template,
+    placeholderSlots,
+    placeholderRanges,
     title,
     underline,
     profile,

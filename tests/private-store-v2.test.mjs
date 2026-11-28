@@ -52,6 +52,7 @@ test("makeNote builds the v2 shape and a sizing card with seeded tilt", () => {
     body: "# A title",
     layout: "profile",
     skin: { paper: "parchment", font: "serif", torn: true },
+    template: { id: "profile", slots: { title: true, image: false, annotation: false } },
     cards: {}
   });
 
@@ -66,6 +67,9 @@ test("makeNote builds the v2 shape and a sizing card with seeded tilt", () => {
   assert.equal(note.skin.tiltSeed, seedForNote(note.id));
   assert.equal(note.attachment.mainPinEnabled, true);
   assert.deepEqual(note.links, []);
+  assert.deepEqual(note.template, {
+    id: "profile", slots: { title: true, image: false, annotation: false }
+  });
   assert.equal(note.authorId, owner.id);
   assert.equal(note.deleted, null);
   assert.equal(note.lastSave, null);
@@ -111,6 +115,7 @@ test("body, layout and skin round-trip through save and read", async () => {
     body: "# Field notes\n\nText",
     layout: "profile",
     skin: { paper: "cream", font: "serif", torn: false, backgroundImage: "worlds/bg.webp" },
+    template: { id: "profile", slots: { title: false, image: true, annotation: true } },
     cards: {}
   });
   addNote(workspace, note, card);
@@ -123,6 +128,9 @@ test("body, layout and skin round-trip through save and read", async () => {
   assert.equal(read.notes[note.id].layout, "profile");
   assert.equal(read.notes[note.id].skin.paper, "cream");
   assert.equal(read.notes[note.id].skin.backgroundImage, "worlds/bg.webp");
+  assert.deepEqual(read.notes[note.id].template, {
+    id: "profile", slots: { title: false, image: true, annotation: true }
+  });
   assert.equal(read.notes[note.id].schemaVersion, 2);
   assert.deepEqual(read.layout.cards[note.id].sizing, { mode: "auto", width: null, minHeight: null });
   assert.deepEqual(normalizeWorkspace(read), read);

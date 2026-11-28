@@ -29,6 +29,8 @@ const STRINGS = {
   "JN.Editor.Appearance": "Appearance",
   "JN.Editor.Done": "Done",
   "JN.Selection.Edit": "Edit",
+  "JN.Selection.AddImage": "Add image",
+  "JN.Selection.Size": "Size",
   "JN.Selection.Layout": "Layout",
   "JN.Selection.Appearance": "Appearance",
   "JN.Selection.Auto": "Auto",
@@ -91,9 +93,9 @@ async function discard(workspace, slot) {
   slot.remove();
 }
 
-function addNote(workspace, body, { layout = "plain", x = 20, y = 20 } = {}) {
+function addNote(workspace, body, { layout = "plain", template = null, x = 20, y = 20 } = {}) {
   const { note, card } = privateStore.makeNote({
-    body, layout, x, y,
+    body, layout, template, x, y,
     cards: workspace.layout().cards,
     notes: workspace.workspace.notes
   });
@@ -181,20 +183,23 @@ test("+ Note and empty double-click open the shared Blank/Document/Profile menu"
     assert.equal(opened, true);
     const notes = workspace.notes();
     assert.equal(notes.length, 1);
-    assert.equal(notes[0].system.body, "# ");
+    assert.equal(notes[0].system.body, "# Your cool title\n\n![](image-link-here)\n\n## Your cool annotation");
     assert.equal(notes[0].system.layout, "profile");
     assert.equal(notes[0].system.skin.paper, "parchment");
+    assert.deepEqual(notes[0].system.template, {
+      id: "profile", slots: { title: true, image: true, annotation: true }
+    });
 
     const textarea = workspace.editor.editor.root.querySelector("textarea.jn-source-input");
-    assert.equal(textarea.value, "# ");
+    assert.equal(textarea.value, notes[0].system.body);
     assert.equal(textarea.selectionStart, 2, "focus lands after the title marker");
     assert.equal(textarea.selectionEnd, 2);
     assert.equal(document.activeElement, textarea);
 
-    const toolbar = [...workspace.editor.editor.root.querySelectorAll(".jn-editor-toolbar .jn-editor-tool")]
-      .map(button => button.textContent);
-    assert.deepEqual(toolbar, ["Title", "Divider", "Portrait", "Layout", "Appearance", "Done"]);
-    assert.ok(workspace.editor.editor.root.querySelector(".jn-editor-profile-helper"));
+    assert.equal(workspace.editor.editor.root.querySelector(".jn-editor-toolbar"), null);
+    assert.equal(workspace.editor.editor.root.querySelector(".jn-editor-add-title"), null);
+    assert.equal(workspace.editor.editor.root.querySelector('[data-action="done"]'), null);
+    assert.equal(workspace.editor.editor.root.querySelector('[data-action="layout"]'), null);
 
     await workspace.editor.close();
     workspace.canvas.root.dispatchEvent(new MouseEvent("dblclick", {
@@ -208,7 +213,8 @@ test("+ Note and empty double-click open the shared Blank/Document/Profile menu"
     );
     boardMenu.querySelector('[data-template="blank"]').click();
     assert.equal(await waitFor(() => workspace.notes().length === 2), true);
-    assert.equal(workspace.editor.isEditing, true);
+    assert.equal(workspace.editor.isEditing, false, "Blank is selected but does not auto-edit");
+    assert.equal(workspace.getSelectedNoteIds().length, 1);
     assert.equal(workspace.notes().find(note => note.system.body === "").system.skin.paper, "amber");
   } finally {
     await discard(workspace, slot);
@@ -339,7 +345,7 @@ test("private layout/appearance and Auto use short local leases and v2 sizing", 
   }
 });
 
-test("private selection uses the shared read-mode bar and More→History opens the shared dialog", async () => {
+test("private selection uses the shared right-side note controls and More→History opens the shared dialog", async () => {
   const user = freshUser();
   const page = await createPageFor(user);
   const sent = [];
@@ -354,12 +360,13 @@ test("private selection uses the shared read-mode bar and More→History opens t
     workspace.reloadWorkspace();
 
     click(workspace.canvas.cardEls.get(note.id));
-    const bar = workspace.canvas.root.querySelector(".jn-selection-bar");
+    const bar = workspace.canvas.root.querySelector(".jn-note-controls");
     assert.equal(bar.hidden, false);
     const order = [...bar.querySelectorAll(
-      ":scope > .jn-selection-button, :scope > .jn-selection-menu-wrap > .jn-selection-button"
-    )].map(button => button.textContent);
-    assert.deepEqual(order, ["Edit", "Layout", "Appearance", "Auto", "More"]);
+      ":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control"
+    )].map(button => button.querySelector(".jn-note-control-label").textContent);
+    assert.deepEqual(order, ["Edit", "Add image", "Appearance", "Size", "More"]);
+    assert.equal(bar.querySelector('[data-action="layout"]'), null);
     assert.equal(bar.querySelector(".jn-lock-badge"), null, "private selection has no shared lock badge");
 
     bar.querySelector('[data-action="more"]').click();
@@ -404,6 +411,102 @@ test("private trash uses derived labels/excerpts and never internal page or note
 
     await workspace.restoreTrash(workspace.workspace.trash[0].undoId);
     assert.ok(workspace.workspace.notes[empty.note.id]);
+  } finally {
+    await discard(workspace, slot);
+  }
+});
+
+test("A7: private camera+ appends an image outside editing through the local lease path", async () => {
+  const user = freshUser();
+  const page = await createPageFor(user);
+  const { workspace, slot } = await mountWorkspace(page);
+  try {
+    const { note } = addNote(workspace, "# Selected\n\nBody");
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+
+    const pending = workspace.addImageNote([note.id]);
+    const dialog = await waitFor(() => document.querySelector(".jn-image-dialog"));
+    assert.equal(dialog, true);
+    const element = document.querySelector(".jn-image-dialog");
+    const input = element.querySelector(".jn-image-url");
+    input.value = "worlds/w/added.webp";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    element.querySelector(".jn-image-insert").click();
+    assert.equal(await pending, true);
+
+    const stored = privateStore.read(page).notes[note.id];
+    assert.equal(stored.body, "# Selected\n\nBody\n\n![](worlds/w/added.webp)");
+    assert.equal(stored.body.includes("blob:"), false);
+    assert.equal(stored.revision, 1);
+    workspace.canvas.root.querySelector(".jn-note-controls");
+  } finally {
+    await discard(workspace, slot);
+  }
+});
+
+test("A7: a denied private image write warns and leaves the stored body intact", async () => {
+  const user = freshUser();
+  const page = await createPageFor(user);
+  const { workspace, slot } = await mountWorkspace(page);
+  const originalSave = privateStore.save.bind(privateStore);
+  try {
+    const { note } = addNote(workspace, "# Denied\n\nBody");
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    const before = privateStore.read(page).notes[note.id].body;
+
+    privateStore.save = async () => { throw new Error("permission denied"); };
+    const pending = workspace.addImageNote([note.id]);
+    await waitFor(() => document.querySelector(".jn-image-dialog"));
+    const element = document.querySelector(".jn-image-dialog");
+    const input = element.querySelector(".jn-image-url");
+    input.value = "worlds/w/denied.webp";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    element.querySelector(".jn-image-insert").click();
+    assert.equal(await pending, false);
+    assert.equal(privateStore.read(page).notes[note.id].body, before);
+    assert.equal(document.querySelector(".jn-image-dialog"), null);
+  } finally {
+    privateStore.save = originalSave;
+    await discard(workspace, slot);
+  }
+});
+
+test("A2/A5: private placeholder click opens that slot for replacement, not the click point", async () => {
+  const { PROFILE_SEED } = await import("../scripts/templates.mjs");
+  const user = freshUser();
+  const page = await createPageFor(user);
+  const { workspace, slot } = await mountWorkspace(page);
+  try {
+    const { note } = addNote(workspace, PROFILE_SEED, {
+      layout: "profile",
+      template: { id: "profile", slots: { title: true, image: true, annotation: true } }
+    });
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+
+    const card = workspace.canvas.cardEls.get(note.id);
+    const annotation = card.querySelector('[data-jn-placeholder="annotation"]');
+    assert.ok(annotation);
+    annotation.dispatchEvent(new MouseEvent("pointerdown", {
+      bubbles: true, cancelable: true, clientX: 120, clientY: 30, button: 0
+    }));
+    annotation.dispatchEvent(new MouseEvent("pointerup", {
+      bubbles: true, cancelable: true, clientX: 120, clientY: 30, button: 0
+    }));
+    annotation.dispatchEvent(new MouseEvent("click", {
+      bubbles: true, cancelable: true, clientX: 120, clientY: 30, button: 0
+    }));
+
+    assert.equal(await waitFor(() => workspace.editor.isEditing), true);
+    const textarea = workspace.editor.editor.root.querySelector("textarea.jn-source-input");
+    assert.equal(
+      await waitFor(() => textarea.value.slice(textarea.selectionStart, textarea.selectionEnd)
+        === "Your cool annotation"),
+      true,
+      "the annotation placeholder text, not the clicked caret, is selected"
+    );
   } finally {
     await discard(workspace, slot);
   }

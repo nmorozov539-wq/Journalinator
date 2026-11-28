@@ -4,13 +4,15 @@
  * A note never persists its automatic width or height. This module derives both from the
  * parsed body plus the selected/layout appearance:
  *
- * - width comes from the layout registry's fixed steps (Plain 220/300/380, Profile 300/380);
- *   the chosen step is the smallest one that contains the longest *unbreakable* run plus
- *   40 px horizontal padding. Prose is allowed to wrap, so a long paragraph does not force
- *   the widest card.
- * - height comes from measuring the rendered content at that width; it is never clipped and
- *   has a 120 px floor. Explicit source line breaks therefore increase height through the
- *   normal rendered markup.
+ * - presentation decides the steps: only an empty/short Blank may use the compact 220 px step
+ *   (then 300/380); a longer untitled Blank and every Document/Profile start at 300 px and cap
+ *   at 380 px. The chosen step is the smallest one that contains the longest *unbreakable* run
+ *   plus 40 px horizontal padding. Prose is allowed to wrap, so a long paragraph does not force
+ *   the widest card, but it does leave the compact step.
+ * - height comes from measuring the rendered content at that width; it is never clipped.
+ *   Blank keeps the 120 px floor; Document and Profile use a 190 px floor so untouched
+ *   title/portrait placeholders start at a readable paper size. Explicit source line breaks
+ *   therefore increase height through the normal rendered markup.
  *
  * `measure` is injectable. Tests pass a plain function; production uses the offscreen DOM
  * adapter created by `createDomMeasure()`. A function is called with:
@@ -24,12 +26,21 @@
  */
 
 import { resolveLayout } from "../layouts/registry.mjs";
+import { COMPACT_LIMITS } from "../presentation.mjs";
 import { resolveSkin, skinToCssVars } from "../skins/registry.mjs";
 
 /** Horizontal paper padding (20 px each side) added to intrinsic content width. */
 export const SIZING_PADDING = 40;
 export const AUTO_MAX_WIDTH = 380;
+/** Compact width is reserved for an empty/short untitled Blank. */
+export const AUTO_COMPACT_WIDTH = 220;
+/** Document and Profile never start below 300 board pixels. */
+export const AUTO_DOCUMENT_MIN_WIDTH = 300;
+/** Blank may keep the historical 120 px paper floor. */
 export const AUTO_MIN_HEIGHT = 120;
+/** Document and Profile reserve room for untouched title/portrait placeholders. */
+export const AUTO_MIN_HEIGHT_DOCUMENT = 190;
+export const AUTO_MIN_HEIGHT_PROFILE = 190;
 /** An image (or table/code block) keeps at least the 300 px Plain step. */
 export const WIDE_CONTENT_MIN_INTRINSIC = 260;
 
@@ -44,8 +55,139 @@ export const AUTO_WIDTH_STEPS = Object.freeze({
   profile: Object.freeze(getWidths("profile"))
 });
 
+/**
+ * Width steps by inferred presentation. A short Blank keeps the compact step; a longer Blank
+ * reuses the Document steps internally. Document drops every step below 300 so a titled note
+ * can never collapse to the Blank width; Profile uses its own registry steps (already 300/380).
+ */
+export const AUTO_WIDTH_STEPS_BY_PRESENTATION = Object.freeze({
+  blank: Object.freeze([...AUTO_WIDTH_STEPS.plain]),
+  document: Object.freeze(
+    AUTO_WIDTH_STEPS.plain.filter(step => step >= AUTO_DOCUMENT_MIN_WIDTH)
+  ),
+  profile: Object.freeze([...AUTO_WIDTH_STEPS.profile])
+});
+
+const PRESENTATION_POLICY = Object.freeze({
+  blank: Object.freeze({
+    presentation: "blank",
+    layout: "plain",
+    steps: AUTO_WIDTH_STEPS_BY_PRESENTATION.blank,
+    minHeight: AUTO_MIN_HEIGHT
+  }),
+  document: Object.freeze({
+    presentation: "document",
+    layout: "plain",
+    steps: AUTO_WIDTH_STEPS_BY_PRESENTATION.document,
+    minHeight: AUTO_MIN_HEIGHT_DOCUMENT
+  }),
+  profile: Object.freeze({
+    presentation: "profile",
+    layout: "profile",
+    steps: AUTO_WIDTH_STEPS_BY_PRESENTATION.profile,
+    minHeight: AUTO_MIN_HEIGHT_PROFILE
+  })
+});
+
+/**
+ * A Blank that is no longer "empty/short" keeps its Blank height floor but loses the compact
+ * 220 step. Same 300/380 steps as Document, still presentation `blank`.
+ */
+const EXTENDED_BLANK_POLICY = Object.freeze({
+  presentation: "blank",
+  layout: "plain",
+  steps: AUTO_WIDTH_STEPS_BY_PRESENTATION.document,
+  minHeight: AUTO_MIN_HEIGHT
+});
+
 function getWidths(id) {
   return resolveLayout(id).widths;
+}
+
+function isPresentation(value) {
+  return value === "blank" || value === "document" || value === "profile";
+}
+
+/**
+ * Presentation used by sizing. The parser owns the authoritative `presentation` field; until
+ * every caller supplies it, the same value is inferred from the effective layout and title:
+ *
+ *   profile  -> valid Profile structure
+ *   document -> first-line H1 with text (the Document/Profile placeholder counts)
+ *   blank    -> everything else, including a cleared note
+ *
+ * An explicit `presentation` always wins, so tests can exercise pure sizing without the parser
+ * inference wrapped around it.
+ */
+export function resolvePresentation(parsed, layout) {
+  if (isPresentation(parsed?.presentation)) return parsed.presentation;
+  const effective = parsed?.effectiveLayout
+    ?? (typeof layout === "string" ? layout : layout?.id)
+    ?? parsed?.selectedLayout
+    ?? null;
+  if (effective === "profile") return "profile";
+  return parsed?.title?.present && !parsed.title.empty ? "document" : "blank";
+}
+
+/**
+ * True only while a Blank is still empty/short. Uses the existing COMPACT_LIMITS semantics over
+ * the parsed visible blocks (comments and definitions are invisible). Long prose, many lines,
+ * overlong lines/runs and fixed-content blocks lose the compact width; the width then follows
+ * the 300/380 steps while the 120 px Blank height floor is retained.
+ */
+function isCompactBlankContent(parsed) {
+  const blocks = Array.isArray(parsed?.blocks) ? parsed.blocks : [];
+  const body = String(parsed?.body ?? "");
+  let words = 0;
+  let lines = 0;
+  let longestLine = 0;
+  let maxUnbroken = 0;
+  let complex = false;
+
+  const count = text => {
+    for (const rawLine of String(text ?? "").split(/\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      lines += 1;
+      longestLine = Math.max(longestLine, line.length);
+      for (const token of line.split(/\s+/)) {
+        const word = token.replace(/[^\p{L}\p{N}_-]/gu, "");
+        if (!word) continue;
+        words += 1;
+        maxUnbroken = Math.max(maxUnbroken, word.length);
+      }
+    }
+  };
+
+  if (!blocks.length) count(body);
+  for (const block of blocks) {
+    if (!block || block.type === "comment" || block.type === "definition") continue;
+    // Code and tables are fixed-content structures that never belong in a compact card.
+    if (block.type === "code" || block.type === "table") {
+      complex = true;
+      continue;
+    }
+    // An image is wide content for step selection; its alt text is all the compact budget sees.
+    if (block.type === "image") {
+      count(block.alt ?? "");
+      continue;
+    }
+    count(textOfBlock(parsed, block));
+  }
+
+  if (complex) return false;
+  return words <= COMPACT_LIMITS.maxWords
+    && lines <= COMPACT_LIMITS.maxLines
+    && longestLine <= COMPACT_LIMITS.maxLineLength
+    && maxUnbroken <= COMPACT_LIMITS.maxUnbroken;
+}
+
+function sizingPolicy(parsed, layout) {
+  const presentation = resolvePresentation(parsed, layout);
+  if (presentation === "blank" && !isCompactBlankContent(parsed)) {
+    return EXTENDED_BLANK_POLICY;
+  }
+  return PRESENTATION_POLICY[presentation];
 }
 
 const TITLE_STYLE = Object.freeze({ size: 26, weight: 700, lineHeight: 1.15 });
@@ -219,7 +361,8 @@ function callImageWidth(measure, src, context) {
  * 300 px-step minimum plus any measured media width up to the automatic cap.
  */
 export function intrinsicContentWidth({ parsed, layout, skin, measure, availableWidth } = {}) {
-  const definition = resolveLayout(layout ?? parsed?.effectiveLayout ?? parsed?.selectedLayout);
+  const policy = sizingPolicy(parsed, layout);
+  const definition = resolveLayout(policy.layout);
   const context = { skin: resolveSkin(skin), layout: definition.id };
   const body = String(parsed?.body ?? "");
   const blocks = Array.isArray(parsed?.blocks) ? parsed.blocks : [];
@@ -289,8 +432,7 @@ export function intrinsicContentWidth({ parsed, layout, skin, measure, available
   return intrinsic;
 }
 
-function allowedSteps(definition, availableWidth) {
-  const steps = definition.widths;
+function allowedSteps(steps, availableWidth) {
   const available = Number(availableWidth);
   if (!finite(available) || available <= 0) return steps;
   const fitting = steps.filter(step => step <= available);
@@ -307,9 +449,10 @@ function chooseStep(steps, required) {
  * never grows past the available inner width when one is supplied.
  */
 export function measureIntrinsic({ parsed, layout, skin, measure, availableWidth } = {}) {
-  const definition = resolveLayout(layout ?? parsed?.effectiveLayout ?? parsed?.selectedLayout);
+  const policy = sizingPolicy(parsed, layout);
+  const definition = resolveLayout(policy.layout);
   const intrinsic = intrinsicContentWidth({ parsed, layout: definition, skin, measure, availableWidth });
-  const steps = allowedSteps(definition, availableWidth);
+  const steps = allowedSteps(policy.steps, availableWidth);
   return chooseStep(steps, intrinsic + SIZING_PADDING);
 }
 
@@ -374,11 +517,13 @@ function callHeightMeasure(measure, payload) {
 }
 
 /**
- * Automatic card size: width from the deterministic steps, height from rendered content at
- * that width (minimum 120). No height cap and no fixed-height body: content is never cropped.
+ * Automatic card size: width from the deterministic presentation steps, height from rendered
+ * content at that width (Blank floor 120, Document/Profile floor 190). No height cap and no
+ * fixed-height body: content is never cropped.
  */
 export function computeAutoSize({ parsed, layout, skin, measure, availableWidth, html } = {}) {
-  const definition = resolveLayout(layout ?? parsed?.effectiveLayout ?? parsed?.selectedLayout);
+  const policy = sizingPolicy(parsed, layout);
+  const definition = resolveLayout(policy.layout);
   const width = measureIntrinsic({ parsed, layout: definition, skin, measure, availableWidth });
   const resolvedSkin = resolveSkin(skin);
   const measured = callHeightMeasure(measure, {
@@ -389,7 +534,7 @@ export function computeAutoSize({ parsed, layout, skin, measure, availableWidth,
     skin: resolvedSkin,
     style: BODY_STYLE
   });
-  const height = Math.max(definition.minHeight ?? AUTO_MIN_HEIGHT,
+  const height = Math.max(policy.minHeight,
     Math.ceil(measured ?? fallbackHeight({ parsed, width, layout: definition.id })));
   return { width, height };
 }
@@ -408,17 +553,35 @@ export function sizingHash(value) {
 }
 
 /**
- * Cache identity for one automatic size. Body, effective layout, appearance, available width
- * and the font/image generations must all agree before a cached size may be reused.
+ * Cache identity for one automatic size. Body, presentation, the steps/minimum it implies,
+ * appearance, available width and the font/image generations must all agree before a cached
+ * size may be reused. `presentation` is part of the key because the same body may render as a
+ * Document (300 px, 190 px floor) or a cleared Blank (220 px, 120 px floor). Placeholder text
+ * lives in the hashed body, and the parser's untouched-slot markers are included because a
+ * quiet template slot can render at a different height from the same authored-looking text.
  */
+function placeholderSignature(parsed) {
+  const slots = parsed?.placeholderSlots;
+  if (!slots || typeof slots !== "object") return "";
+  return Object.keys(slots)
+    .sort()
+    .map(key => `${key}:${slots[key] ? "1" : "0"}`)
+    .join(",");
+}
+
 export function autoSizeCacheKey({
   parsed, layout, skin, availableWidth, fontVersion = 0, imageVersion = 0
 } = {}) {
-  const definition = resolveLayout(layout ?? parsed?.effectiveLayout ?? parsed?.selectedLayout);
+  const policy = sizingPolicy(parsed, layout);
+  const definition = resolveLayout(policy.layout);
   const resolved = resolveSkin(skin);
   return [
     sizingHash(parsed?.body ?? ""),
+    policy.presentation,
+    placeholderSignature(parsed),
     definition.id,
+    policy.steps.join(","),
+    String(policy.minHeight),
     resolved.paper,
     resolved.font,
     resolved.torn ? "1" : "0",

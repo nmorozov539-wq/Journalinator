@@ -220,7 +220,7 @@ test("quick-switcher create sends the v2 query payload and focuses the returned 
   assert.equal(created[0].note.noteId, "Note000000000009");
 });
 
-test("clipboard is v2 body/layout/skin only and paste allocates fresh ids server-side", () => {
+test("clipboard is v2 body/layout/skin/template only and paste allocates fresh ids server-side", () => {
   const note = {
     _id: "n1",
     name: "jn-note-internal",
@@ -228,6 +228,7 @@ test("clipboard is v2 body/layout/skin only and paste allocates fresh ids server
       body: "# Title\n\nBody",
       layout: "profile",
       skin: { paper: "parchment", font: "serif", torn: true, backgroundImage: null, tiltSeed: 7 },
+      template: { id: "profile", slots: { title: false, image: true, annotation: true } },
       title: "legacy title",
       blocks: [{ text: "legacy" }],
       kind: "location",
@@ -236,16 +237,20 @@ test("clipboard is v2 body/layout/skin only and paste allocates fresh ids server
     }
   };
   const entry = clipboardEntryForNote(note);
-  assert.deepEqual(Object.keys(entry).sort(), ["body", "layout", "skin"]);
+  assert.deepEqual(Object.keys(entry).sort(), ["body", "layout", "skin", "template"]);
   assert.equal(entry.body, "# Title\n\nBody");
   assert.equal(entry.layout, "profile");
   assert.equal(entry.skin.paper, "parchment");
+  assert.deepEqual(entry.template, {
+    id: "profile", slots: { title: false, image: true, annotation: true }
+  });
 
   const paste = clipboardPasteMessage(entry, { x: 40, y: 50 });
-  assert.deepEqual(Object.keys(paste).sort(), ["body", "layout", "skin", "type", "x", "y"]);
+  assert.deepEqual(Object.keys(paste).sort(), ["body", "layout", "skin", "template", "type", "x", "y"]);
   assert.equal(paste.type, "pasteNote");
   assert.equal(paste.x, 40);
   assert.equal(paste.y, 50);
+  assert.deepEqual(paste.template, entry.template);
   assert.equal("title" in paste, false);
   assert.equal("id" in paste, false);
 

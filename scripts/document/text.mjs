@@ -108,9 +108,16 @@ function blockVisibleText(block, source) {
 export function plainVisibleText(parsed) {
   if (!parsed) return "";
   const source = parsed.body ?? "";
+  const placeholderAnnotation = parsed.placeholderSlots?.annotation === true
+    ? parsed.placeholderRanges?.annotation?.start
+    : null;
   const parts = [];
   for (const block of parsed.blocks ?? []) {
     if (block.type === "title") continue;
+    // An untouched template annotation is reader scaffolding, not authored text.
+    if (block.type === "caption"
+      && placeholderAnnotation !== null
+      && block.start === placeholderAnnotation) continue;
     const text = blockVisibleText(block, source);
     if (text) parts.push(text);
   }
@@ -124,7 +131,9 @@ export function plainVisibleText(parsed) {
  */
 export function deriveTitle(parsed, { emptyLabel = "Empty note", imageLabel = "Image note" } = {}) {
   if (!parsed) return emptyLabel;
-  const titleText = parsed.title?.present && !parsed.title.empty
+  const titleText = parsed.placeholderSlots?.title !== true
+    && parsed.title?.present
+    && !parsed.title.empty
     ? stripInlineSyntax(parsed.title.text)
     : "";
   if (titleText) return titleText;

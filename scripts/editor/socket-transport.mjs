@@ -128,7 +128,7 @@ export function createSocketTransport({
       }
     },
 
-    save({ noteId, lease, sequence, baseRevision, body, geometry, eventIds }) {
+    save({ noteId, lease, sequence, baseRevision, body, geometry, eventIds, template }) {
       return requestEditReply({
         type: "saveNoteBody",
         noteId,
@@ -137,7 +137,8 @@ export function createSocketTransport({
         baseRevision,
         body,
         geometry,
-        eventIds
+        eventIds,
+        template
       });
     },
 
@@ -151,7 +152,7 @@ export function createSocketTransport({
       });
     },
 
-    end({ noteId, lease, sequence, body, baseRevision, geometry, eventIds }) {
+    end({ noteId, lease, sequence, body, baseRevision, geometry, eventIds, template }) {
       const message = {
         type: "endNoteEdit",
         noteId,
@@ -159,7 +160,8 @@ export function createSocketTransport({
         sequence,
         baseRevision,
         geometry,
-        eventIds
+        eventIds,
+        template
       };
       // `body: undefined` means "release without a new write"; JSON socket payloads
       // drop the key, matching the GM handler's `message.body !== undefined` check.

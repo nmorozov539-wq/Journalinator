@@ -596,7 +596,8 @@ test("right drag pans over notes and pins; only text and empty-board double clic
   assert.equal(calls.filter(call => call[0] === "create").length, 0);
   event(card, "dblclick", 40, 40);
   assert.equal(calls.filter(call => call[0] === "create").length, 0);
-  event(canvas.root, "dblclick", 600, 400);
+  const empty = screenPoint(canvas, 1200, 800);
+  event(canvas.root, "dblclick", empty[0], empty[1]);
   assert.equal(calls.filter(call => call[0] === "create").length, 1,
     "a genuine empty-canvas double click opens one creation menu");
   assert.equal(canvas.contextMenu.style.display, "none");
@@ -980,5 +981,108 @@ test("deferred render measures a reconnected auto-sized rotated card before plac
     canvas.root.remove();
     if (originalObserver) globalThis.ResizeObserver = originalObserver;
     else delete globalThis.ResizeObserver;
+  }
+});
+
+test("R1: right-click cancels an idle or drawing pin tool exactly once without side effects", async () => {
+  await makeNote("# R1 Pin", 30, 30);
+  const note = noteByBody("# R1 Pin");
+  assert.ok(note);
+  const actions = [];
+  const toolStates = [];
+  const created = [];
+  const canvas = new JournalCanvas({
+    onSelectNote() {},
+    onBoardPinAction: action => actions.push(action),
+    onCreateNoteAt: (...args) => created.push(args),
+    onPinToolChange: active => toolStates.push(active)
+  });
+  document.body.append(canvas.root);
+  canvas.pinsEnabled = true;
+  canvas.update(notesStore.getAllNotes(), notesStore.getLayout());
+  try {
+    const source = canvas.root.querySelector(`[data-pin-ref="n:${note.id}:main"]`);
+    assert.ok(source);
+
+    // Idle activation.
+    canvas.togglePinTool();
+    assert.equal(canvas.pinTool, true);
+    assert.deepEqual(toolStates, [true]);
+    event(canvas.root, "pointerdown", 700, 500, 2);
+    event(canvas.root, "pointerup", 700, 500, 2);
+    const suppressed = event(canvas.root, "contextmenu", 700, 500, 2);
+    assert.equal(suppressed, false, "the cancel click never opens a browser/board menu");
+    assert.equal(canvas.pinTool, false, "the right click deactivates the tool");
+    assert.equal(canvas.root.classList.contains("jn-placing-pin"), false);
+    assert.deepEqual(toolStates, [true, false], "the external pin button is told once");
+    assert.deepEqual(actions, [], "no pin/link write is emitted");
+    assert.deepEqual(created, [], "no creation menu is opened");
+    assert.equal(canvas.contextMenu.style.display, "none");
+    assert.ok(source.isConnected, "completed pins survive the cancellation");
+
+    // The next ordinary right drag is the unchanged pan gesture.
+    const beforePan = { ...canvas.view };
+    event(canvas.root, "pointerdown", 40, 40, 2);
+    event(canvas.root, "pointermove", 80, 70, 2);
+    event(canvas.root, "pointerup", 80, 70, 2);
+    assert.deepEqual(
+      [canvas.view.x - beforePan.x, canvas.view.y - beforePan.y],
+      [40, 30],
+      "ordinary right-drag panning still works after the cancel"
+    );
+
+    // An in-progress thread preview is cancelled too.
+    canvas.togglePinTool();
+    event(source, "pointerdown", 50, 50);
+    event(source, "pointerup", 50, 50);
+    assert.ok(canvas.root.querySelector(".jn-link-preview"), "a preview thread is armed");
+    event(canvas.root, "pointermove", 600, 400);
+    assert.ok(canvas.root.querySelector(".jn-link-preview"));
+    event(canvas.root, "pointerdown", 600, 400, 2);
+    event(canvas.root, "pointerup", 600, 400, 2);
+    event(canvas.root, "contextmenu", 600, 400, 2);
+    assert.equal(canvas.root.querySelector(".jn-link-preview"), null,
+      "the preview thread is removed");
+    assert.equal(canvas.pinInteraction, null, "transient gesture state is cleared");
+    assert.equal(canvas.pinTool, false);
+    assert.equal(canvas.root.classList.contains("jn-placing-pin"), false);
+    assert.deepEqual(toolStates, [true, false, true, false]);
+    assert.deepEqual(actions, [], "cancelling a drawing gesture creates no link");
+    assert.ok(canvas.root.querySelector(`[data-pin-ref="n:${note.id}:main"]`),
+      "the source pin is untouched and still rendered");
+  } finally {
+    canvas.disconnectGeometry();
+    canvas.root.remove();
+  }
+});
+
+test("R4/R7: arming the pin tool hides the note-control column and restores it on disarm", async () => {
+  await makeNote("# Column Note", 60, 60);
+  const note = noteByBody("# Column Note");
+  assert.ok(note);
+  const canvas = new JournalCanvas({ onSelectNote() {} });
+  document.body.append(canvas.root);
+  canvas.pinsEnabled = true;
+  canvas.update(notesStore.getAllNotes(), notesStore.getLayout());
+  try {
+    const card = canvas.cardEls.get(note.id);
+    event(card, "pointerdown", 100, 100);
+    event(card, "pointerup", 100, 100);
+    const controls = canvas.root.querySelector(".jn-note-controls");
+    assert.equal(controls.hidden, false, "a selected note shows its control column");
+
+    canvas.togglePinTool();
+    assert.equal(canvas.pinTool, true);
+    assert.equal(controls.hidden, true, "the pen column owns the right edge while armed");
+    assert.equal(canvas.floatingToolbar.hidden, false, "the existing pen style toolbar stays visible");
+    assert.ok(canvas.floatingToolbar.querySelector('[data-group="thickness"]'));
+
+    canvas.togglePinTool();
+    assert.equal(canvas.pinTool, false);
+    assert.equal(controls.hidden, false, "disarming restores the selected-note controls");
+    assert.equal(canvas.floatingToolbar.hidden, true);
+  } finally {
+    canvas.disconnectGeometry();
+    canvas.root.remove();
   }
 });

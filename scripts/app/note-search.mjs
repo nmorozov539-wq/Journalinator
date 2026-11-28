@@ -27,7 +27,10 @@ function noteLayout(note) {
 /** Parsed v2 document for a page or note-view object. Never throws on odd body values. */
 export function parseNoteDocument(note) {
   try {
-    return parseDocument(noteBody(note), { selectedLayout: noteLayout(note) });
+    return parseDocument(noteBody(note), {
+      selectedLayout: noteLayout(note),
+      template: note?.system?.template ?? note?.template ?? null
+    });
   } catch {
     return null;
   }

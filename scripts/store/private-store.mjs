@@ -16,7 +16,7 @@ import {
   isFont, isPaper, resolveSkin, seededSkin, tiltForSkin
 } from "../skins/registry.mjs";
 import { originFromBox } from "../sizing/geometry.mjs";
-import { templateSkin } from "../templates.mjs";
+import { normalizeTemplateMeta, templateSkin } from "../templates.mjs";
 import {
   MAX_TRANSFER_NOTES, MAX_TRANSFER_TEXT, importPrivateTransfer
 } from "../private-transfer.mjs";
@@ -264,6 +264,7 @@ export function normalizeNoteV2(note, id = null) {
     revision: Number.isInteger(note?.revision) && note.revision >= 0 ? note.revision : 0,
     layout: isLayout(note?.layout) ? note.layout : "plain",
     skin: resolveSkin(note?.skin),
+    template: normalizeTemplateMeta(note?.template),
     attachment: resolveAttachment({ attachment: note?.attachment }),
     links: (Array.isArray(note?.links) ? note.links : []).map(normalizeLink),
     authorId: typeof note?.authorId === "string" ? note.authorId : "",
@@ -430,7 +431,10 @@ export function normalizeWorkspace(input) {
 function deriveNoteName(note) {
   let parsed = null;
   try {
-    parsed = parseDocument(note?.body ?? "", { selectedLayout: note?.layout });
+    parsed = parseDocument(note?.body ?? "", {
+      selectedLayout: note?.layout,
+      template: note?.template
+    });
   } catch {
     parsed = null;
   }
@@ -1080,6 +1084,7 @@ class PrivateStore {
         revision: note.revision,
         layout: note.layout,
         skin: resolveSkin(note.skin),
+        template: note.template ? clone(note.template) : null,
         attachment: resolveAttachment({ attachment: note.attachment }),
         links: (note.links ?? []).map(link => clone(link)),
         authorId: typeof note.authorId === "string" ? note.authorId : (this.ownerId(page) || ""),
@@ -1186,7 +1191,7 @@ class PrivateStore {
    * Builds a fresh v2 private note and card. Body is the only content authority: title,
    * layout presentation and portrait are derived on read. Skins seed deterministic tilt.
    */
-  makeNote({ body = "", layout = "plain", skin = null, noteId, x = 0, y = 0, cards = {}, notes = null } = {}) {
+  makeNote({ body = "", layout = "plain", skin = null, template = null, noteId, x = 0, y = 0, cards = {}, notes = null } = {}) {
     const id = typeof noteId === "string" && noteId ? noteId : randomID();
     const resolvedLayout = isLayout(layout) ? layout : "plain";
     const bodyText = typeof body === "string" ? body : "";
@@ -1212,6 +1217,7 @@ class PrivateStore {
         revision: 0,
         layout: resolvedLayout,
         skin: resolvedSkin,
+        template: normalizeTemplateMeta(template),
         attachment: resolveAttachment({}),
         links: [],
         authorId: ownerId,

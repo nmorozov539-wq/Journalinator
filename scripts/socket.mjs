@@ -22,6 +22,8 @@ import {
   isLeaseValid, leaseFor, noteBodyHash, releaseLease, setAuthorityRevision, setPreview
 } from "./edit-session.mjs";
 import { t } from "./i18n.mjs";
+import { normalizeTemplateMeta } from "./templates.mjs";
+import { templateMetaForBody } from "./editor/session.mjs";
 import {
   MAX_TRANSFER_NOTES, MAX_TRANSFER_TEXT, buildPrivateTransfer, buildSharedTransfer, importPrivateTransfer
 } from "./private-transfer.mjs";
@@ -1146,6 +1148,10 @@ async function createV2NotePage(shared, fields, senderUserId, { noteId, source =
   if (!skin) return { error: "invalid" };
   if (!Number.isFinite(fields?.x) || !Number.isFinite(fields?.y)) return { error: "invalid" };
 
+  const template = templateMetaForBody(body, normalizeTemplateMeta(fields?.template), {
+    selectedLayout: fields.layout === "profile" ? "profile" : "plain"
+  });
+
   const layout = layoutPage(shared);
   if (!layout) return { error: "invalid" };
 
@@ -1163,6 +1169,7 @@ async function createV2NotePage(shared, fields, senderUserId, { noteId, source =
         revision: 0,
         layout: fields.layout,
         skin: seeded,
+        template,
         attachment: {
           mainPinEnabled: true,
           mainSnapRadius: 24,
@@ -1218,11 +1225,12 @@ async function createV2NotePage(shared, fields, senderUserId, { noteId, source =
     previousBody: "",
     layout: fields.layout,
     skin: seeded,
+    template,
     revision: 0,
     source: source === "paste" ? "paste" : "create",
     createdAt: now
   });
-  return { page, card, skin: seeded };
+  return { page, card, skin: seeded, template };
 }
 
 /** A pending-transfer id that is not already stored on the private container. */
@@ -1548,6 +1556,7 @@ async function handlePublishPrivateMessage(message, senderUserId) {
           revision: 0,
           layout: note.layout,
           skin: note.skin,
+          template: normalizeTemplateMeta(note.template),
           attachment: note.attachment,
           links: note.links,
           authorId: senderUserId,
@@ -1703,7 +1712,8 @@ async function handleMessage(message, senderUserId) {
         return;
       }
       const created = await createV2NotePage(shared, {
-        body: message.body, layout: message.layout, skin: message.skin, x: message.x, y: message.y
+        body: message.body, layout: message.layout, skin: message.skin,
+        template: message.template, x: message.x, y: message.y
       }, senderUserId, { source: "paste" });
       if (created.error) {
         notifyUser(senderUserId, t("JN.Notices.InvalidNotePayload"));
@@ -3173,6 +3183,7 @@ async function handleCreateNote(shared, message, senderUserId) {
     body: page.system.body,
     layout: page.system.layout,
     skin,
+    template: normalizeTemplateMeta(page.system.template),
     card,
     authorId: page.system.authorId,
     createdAt: page.system.createdAt,
@@ -3264,6 +3275,7 @@ async function handleBeginNoteEdit(shared, message, senderUserId) {
     body: page.system.body,
     layout: page.system.layout,
     skin: page.system.skin,
+    template: normalizeTemplateMeta(page.system.template),
     deleted: false,
     lastSave: page.system.lastSave ?? null,
     expiresAt: grant.expiresAt
@@ -3380,6 +3392,12 @@ async function performBodySave(shared, message, senderUserId) {
     return rejectedBody(requestId, senderUserId, noteId, "invalid", page.system.revision ?? 0);
   }
 
+  // Metadata follows the parsed structure, never line presence alone. An existing note
+  // without template metadata can never gain placeholders from a body/autosave payload.
+  const nextTemplate = templateMetaForBody(body, normalizeTemplateMeta(page.system.template), {
+    selectedLayout: page.system.layout === "profile" ? "profile" : "plain"
+  });
+
   const bodyHash = noteBodyHash(body);
   const currentRevision = page.system.revision ?? 0;
   const previousBody = page.system.body ?? "";
@@ -3442,6 +3460,7 @@ async function performBodySave(shared, message, senderUserId) {
       "system.body": body,
       "system.revision": revision,
       "system.updatedAt": acceptedAt,
+      "system.template": nextTemplate,
       "system.lastSave": saveIdentity
     });
   } catch (err) {
@@ -3620,6 +3639,7 @@ function handleEditState(shared, message, senderUserId) {
       noteId: page.id,
       revision: Number.isInteger(page.system.revision) ? page.system.revision : 0,
       deleted: !!page.system.deleted,
+      template: normalizeTemplateMeta(page.system.template),
       lease: snapshot?.lease ?? null,
       preview: getAuthorityPreview(page.id)
     };

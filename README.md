@@ -4,16 +4,19 @@ A shared corkboard journal for Foundry VTT v14, with per-user private canvases, 
 
 ## Development status
 
-The note-system rewrite is released as **0.10.0** on `main`, with the owner's 0.9.7 link-overhaul and visual-polish patches included. Independent real Foundry v14 verification was run on 2026-11-28 with a GM and two players in a disposable world, including the 0.9.7 link/visual behavior; the tested scope passed after fixes, and remaining unverified cases are listed in [the progress ledger](handoff/note-system-update/PROGRESS.md). Passing Node/jsdom tests alone are not treated as multiplayer evidence.
+Current baseline: 0.10.1. The repair contract is [WORK-ORDER-0.10.1.md](WORK-ORDER-0.10.1.md); the evidence ledger is [PROGRESS-0.10.1.md](PROGRESS-0.10.1.md). Historical test claims are not evidence that the reported UI bugs are fixed.
 
-Start with [the note-system handover](handoff/note-system-update/README.md) and read the ledger. [The OpenCode prompt](handoff/note-system-update/OPENCODE-PROMPT.md) defines delegated tasks, coordinator approval and the owner approval gate.
 
 ## Implemented note system
 
 - **One Markdown body per note.** The first-line H1 is the visible title. Later H1s render as H2. Foundry's required page name is a hidden stable ID-based value, not a user-facing note name. Empty and duplicate titles are allowed.
-- **Plain and Profile layouts.** Plain derives scrap/document presentation from the presence or absence of a title. Profile is explicitly selected and requires a first-line title, an optional underline, a portrait image and an optional `## Caption`; an incomplete Profile falls back to Plain in read mode and shows one editor-only hint.
-- **Skins.** Cream, Amber and Parchment papers, four bundled fonts, torn edges and decorative background images. Tilt is seeded from the note ID, so it is stable across clients and reloads. Layout and skin changes never rewrite body text.
-- **In-place editing.** The card itself becomes one continuous Markdown source surface. Title, Divider and Portrait tools, native undo/redo, copy/paste and IME stay on the same paper. The title marker is muted but editable. There is no separate panel, paragraph widget or rich-text document model.
+- **Body-derived presentation.** A blank or untitled short note is a Blank. A usable first-line H1 gives a Document; a title followed by a standalone image and optional `## Caption` gives a Profile without a Layout command. Invalid Profile structure falls back safely without changing the source. Existing explicit layout data remains readable.
+- **Template placeholders.** Document and Profile creation seed the exact starting content, with untouched title/image/annotation slots shown dimmed and editable. The image slot is a quiet in-paper placeholder, clicking a slot selects its text for replacement, and untouched scaffolding stays out of search. Blank creation is selected but not auto-edited.
+- **Skins.** Cream, Amber and Parchment papers, four bundled fonts, torn edges and decorative background images. Tilt is seeded from the note ID, so it is stable across clients and reloads. Layout and skin changes never rewrite body text. Built-in paper is smooth; there is no procedural grain layer.
+- **In-place editing.** The card itself becomes one continuous Markdown source surface. Native undo/redo, copy/paste and IME stay on the same paper. The title marker is muted but editable. There is no separate panel, paragraph widget or rich-text document model. The old Title/Divider/Portrait toolbar, Add title ghost and Done action are gone.
+- **Right-edge note controls.** A selected note uses the same right-side icon-column pattern as the link inspector: Edit, camera+, Appearance, Size/Auto and History/Send/Copy/Delete, with hover/focus labels and anchored popovers. Camera+ inserts at the caret while editing and appends a paragraph outside editing; an untouched Profile image slot is replaced.
+- **Sizing and geometry.** Blanks may use the compact 220 px width while empty or short. Document and Profile start at 300 px and a 190 px paper height, grow to the 380 px width cap then vertically, and keep the main pin fixed. Painted paper, hit area, selection outline and resize handle share one rectangle.
+- **Outside-click editing.** A left-click outside the note and its own controls saves, closes and releases the lease. Clicks on the note controls, popovers, image dialog or native Foundry file picker stay inside the edit.
 - **Autosave and live viewing.** Edits save automatically and other viewers see the rendered text update. The status row reports `Saved`, `Saving…`, offline, recovery-storage and failure states. Unsaved text is kept in a local browser draft and can be compared or recovered.
 - **Whole-note GM-mediated leases.** One editor owns a note at a time. Other clients can read it but cannot mutate, drag, resize, restyle or delete it. The GM can force-unlock after an explicit confirmation. A missing GM leaves shared notes read-only.
 - **History and recovery.** Each note keeps up to 20 distinct text snapshots with a session-start checkpoint, periodic checkpoints and a mandatory pre-restore checkpoint. The history dialog previews versions and restores text only; geometry, pins, appearance and threads are not restored. Local recovery drafts are author-local.
@@ -37,7 +40,7 @@ https://github.com/nmorozov539-wq/Journalinator/releases/latest/download/module.
 
 For manual installation, extract the release's `fvtt-journalinator` folder into `<Foundry data>/Data/modules/`. Enable it in the world and open Journalinator from its scene-control button. Foundry loads the module directly; no build is required. See [CHANGELOG.md](CHANGELOG.md) for release history.
 
-Do not install this development branch into a live world. The local canonical checkout is already symlinked into a Foundry installation; use the isolated worktree and disposable test world described in the handover.
+Do not install this development branch into a live world. Real Foundry and multiplayer verification is deliberately outside the bounded 0.10.1 test run; see [PROGRESS-0.10.1.md](PROGRESS-0.10.1.md) for what was checked and what remains unverified.
 
 ## Private canvases
 
@@ -51,13 +54,13 @@ npm test
 npm run check
 ```
 
-`npm test` runs the Node and jsdom suites. The UI tests use a fake Foundry harness, not a live server. Real Foundry multiplayer checks are recorded in the progress ledger and must be repeated after integration. Do not reuse historical test counts as current results.
+`npm test` runs the Node and jsdom suites. The UI tests use a fake Foundry harness, not a live server. The bounded 0.10.1 run did not launch or join Foundry, run a multiplayer matrix or capture pixel screenshots; those cases are disclosed as unverified in the ledger. Do not reuse historical test counts as current results.
 
 | Area | Path |
 | --- | --- |
 | Startup and settings | `scripts/init.mjs` |
 | Document parser, renderer and text derivation | `scripts/document/` |
-| In-place editor, toolbar, drafts and recovery | `scripts/editor/`, `scripts/app/editor.mjs` |
+| In-place editor, status row, drafts and recovery | `scripts/editor/`, `scripts/app/editor.mjs` |
 | Autosave session and edit protocol | `scripts/edit-session.mjs`, `scripts/editor/session.mjs` |
 | Sizing, auto measurement and geometry | `scripts/sizing/` |
 | Private workspace, sessions and history | `scripts/private/`, `scripts/app/private-workspace.mjs`, `scripts/app/private-editor.mjs` |
@@ -65,7 +68,7 @@ npm run check
 | Board, selection and app surfaces | `scripts/app/canvas.mjs`, `scripts/app/journal-app.mjs`, `scripts/app/selection-bar.mjs`, `scripts/app/history-dialog.mjs` |
 | Pins, routes and threads | `scripts/board-pins.mjs`, `scripts/anchors.mjs`, `scripts/link-thread.mjs`, `scripts/route-notes.mjs` |
 | Tests and localization | `tests/`, `lang/` |
-| Active handover and ledger | `handoff/note-system-update/` |
+| Active work order and evidence ledger | [WORK-ORDER-0.10.1.md](WORK-ORDER-0.10.1.md), [PROGRESS-0.10.1.md](PROGRESS-0.10.1.md) |
 
 ## License
 

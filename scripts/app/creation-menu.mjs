@@ -6,7 +6,9 @@
  * so a rejected creation never leaves an orphan card.
  */
 
-import { TEMPLATES, createNoteFromTemplate, templateSkin } from "../templates.mjs";
+import {
+  TEMPLATES, createNoteFromTemplate, templateMetadataFor, templateSkin
+} from "../templates.mjs";
 
 export const CREATION_CHOICES = Object.freeze(TEMPLATES.map(template => Object.freeze({
   id: template.id,
@@ -15,6 +17,7 @@ export const CREATION_CHOICES = Object.freeze(TEMPLATES.map(template => Object.f
   body: template.body,
   layout: template.layout,
   skin: templateSkin(template.id),
+  template: templateMetadataFor(template.id),
   focus: template.focus
 })));
 
@@ -34,9 +37,11 @@ export function buildCreationPayload(id, { x, y, clientSessionId } = {}) {
     body: created.body,
     layout: created.layout,
     skin: created.skin,
+    template: choice.template,
     x: Number.isFinite(x) ? x : 0,
     y: Number.isFinite(y) ? y : 0,
-    requestEdit: true,
+    // Blank is created selected but never opens an editor or prompts for text.
+    requestEdit: choice.id !== "blank",
     ...(typeof clientSessionId === "string" && clientSessionId ? { clientSessionId } : {})
   };
 }
@@ -75,7 +80,10 @@ export async function createNoteFromMenu({
       revision: Number.isInteger(reply.revision) ? reply.revision : 0,
       body: typeof reply.body === "string" ? reply.body : choice.body,
       layout: reply.layout === "profile" ? "profile" : "plain",
-      skin: reply.skin ?? choice.skin
+      skin: reply.skin ?? choice.skin,
+      template: Object.hasOwn(reply, "template")
+        ? reply.template
+        : templateMetadataFor(choice.id)
     }
   };
   await onCreated?.(result);

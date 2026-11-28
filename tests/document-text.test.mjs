@@ -114,6 +114,38 @@ test("deriveExcerpt defaults to 70 code points", () => {
   assert.equal(deriveExcerpt(parsed), "x".repeat(70));
 });
 
+const documentTemplate = { id: "document", slots: { title: true, image: false, annotation: false } };
+const profileTemplate = { id: "profile", slots: { title: true, image: true, annotation: true } };
+const profileSeed = "# Your cool title\n\n![](image-link-here)\n\n## Your cool annotation";
+
+test("untouched placeholder title and annotation are not authored search text", () => {
+  const profile = parseDocument(profileSeed, { template: profileTemplate });
+  assert.equal(plainVisibleText(profile), "");
+  assert.equal(deriveExcerpt(profile), "");
+  assert.equal(deriveTitle(profile), "Image note");
+  assert.equal(deriveTitle(profile).includes("Your cool"), false);
+  assert.equal(plainVisibleText(profile).includes("Your cool"), false);
+
+  const document = parseDocument("# Your cool title", { template: documentTemplate });
+  assert.equal(plainVisibleText(document), "");
+  assert.equal(deriveTitle(document), "Empty note");
+});
+
+test("replaced template slots become authored search text again", () => {
+  const body = "# Real title\n\n![](image-link-here)\n\n## Real annotation";
+  const profile = parseDocument(body, { template: profileTemplate });
+  assert.equal(deriveTitle(profile), "Real title");
+  assert.equal(plainVisibleText(profile), "Real annotation");
+  assert.equal(deriveExcerpt(profile), "Real annotation");
+  assert.equal(plainVisibleText(profile).includes("Your cool"), false);
+});
+
+test("matching seed text without metadata is ordinary authored content", () => {
+  const parsed = parseDocument(profileSeed);
+  assert.equal(deriveTitle(parsed), "Your cool title");
+  assert.equal(plainVisibleText(parsed), "Your cool annotation");
+});
+
 test("stripInlineSyntax leaves no markers or URL destinations", () => {
   assert.equal(stripInlineSyntax("**a** [b](https://e.test) `c` ![d](e)"), "a b");
   assert.equal(stripInlineSyntax("<!-- x --> visible"), "visible");

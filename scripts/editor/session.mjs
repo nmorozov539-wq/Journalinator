@@ -5,12 +5,39 @@
  * shell; callers inject a transport and a draft store.
  */
 
+import { normalizeTemplateMeta } from "../templates.mjs";
+import { parseDocument } from "../document/parse.mjs";
+
 export const PREVIEW_MS = 150;
 export const AUTOSAVE_MS = 700;
 export const AUTOSAVE_MAX_MS = 3000;
 export const HEARTBEAT_MS = 5000;
 
 const MAX_BODY_LENGTH = 200000;
+
+/**
+ * Structure-aware template metadata for a body. This is the single authority used when a
+ * save persists `system.template`: line presence alone is not enough. `parseDocument`
+ * only reports a slot as untouched when the seed source is at the parsed slot (a real
+ * first-line title, a valid portrait, an immediate H2 caption), so seed-looking text in
+ * code or a broken profile structure clears the marker instead of leaving it searchable.
+ * Existing flags gate the result. Metadata is retained (with all-false slots) so read-side
+ * search can still recognise seed-origin text after every placeholder was replaced; only a
+ * note that never had template metadata returns `null`.
+ */
+export function templateMetaForBody(body, template, { selectedLayout } = {}) {
+  const meta = normalizeTemplateMeta(template);
+  if (!meta) return null;
+  const parsed = parseDocument(body, { selectedLayout, template: meta });
+  return {
+    id: meta.id,
+    slots: {
+      title: meta.slots.title && parsed.placeholderSlots?.title === true,
+      image: meta.slots.image && parsed.placeholderSlots?.image === true,
+      annotation: meta.slots.annotation && parsed.placeholderSlots?.annotation === true
+    }
+  };
+}
 
 /**
  * @typedef {Object} NoteEditLease
@@ -157,6 +184,7 @@ export class NoteEditorSession {
     this._confirmedRevision = isRevision(note?.revision) ? note.revision : 0;
     this._layout = note?.layout ?? "plain";
     this._skin = note?.skin ?? null;
+    this._template = normalizeTemplateMeta(note?.template);
 
     this._lease = null;
     this._state = "idle";
@@ -194,6 +222,10 @@ export class NoteEditorSession {
   get confirmedRevision() { return this._confirmedRevision; }
   get layout() { return this._layout; }
   get skin() { return this._skin; }
+  get template() { return this._template ? {
+    id: this._template.id,
+    slots: { ...this._template.slots }
+  } : null; }
   get lease() { return this._lease; }
   get state() { return this._state; }
   get dirty() { return this._dirty; }
@@ -247,6 +279,7 @@ export class NoteEditorSession {
         this._confirmedBody = typeof reply.body === "string" ? reply.body : this._confirmedBody;
         if (reply.layout !== undefined) this._layout = reply.layout;
         if (reply.skin !== undefined) this._skin = reply.skin;
+        if (reply.template !== undefined) this._template = normalizeTemplateMeta(reply.template);
 
         // A local edit made while acquiring is preserved; otherwise the grant body wins.
         if (this._body === this._initialBody) this._body = this._confirmedBody;
@@ -405,7 +438,8 @@ export class NoteEditorSession {
       baseRevision: this._confirmedRevision,
       body: maySendBody ? this._body : undefined,
       geometry: this._geometry ?? null,
-      eventIds: endEventIds
+      eventIds: endEventIds,
+      template: this.template
     };
 
     let reply;
@@ -487,6 +521,7 @@ export class NoteEditorSession {
   setBody(body, { composing = false } = {}) {
     if (typeof body !== "string") return;
     this._body = body;
+    this._template = templateMetaForBody(body, this._template, { selectedLayout: this._layout });
     this._composing = !!composing;
 
     const wasClean = !this._dirty;
@@ -639,7 +674,7 @@ export class NoteEditorSession {
    * only when the session is clean and nothing is in flight; a dirty session keeps its
    * base revision and only conflicts later if a save actually fails.
    */
-  applyRemote({ body, revision, layout, skin } = {}) {
+  applyRemote({ body, revision, layout, skin, template } = {}) {
     if (this._state === "closed" || this._state === "disposed") return;
     const nextRevision = isRevision(revision) ? revision : null;
     if (nextRevision !== null && nextRevision < this._confirmedRevision) return;
@@ -656,6 +691,7 @@ export class NoteEditorSession {
     if (typeof body === "string") this._confirmedBody = body;
     if (layout !== undefined && layout !== null) this._layout = layout;
     if (skin !== undefined && skin !== null) this._skin = skin;
+    if (template !== undefined) this._template = normalizeTemplateMeta(template);
     this._dirty = false;
     this._dirtySince = null;
     this._emitStatus();
@@ -782,7 +818,8 @@ export class NoteEditorSession {
           baseRevision: snapshot.baseRevision,
           body: snapshot.body,
           geometry: this._geometry ?? null,
-          eventIds: [...snapshot.eventIds]
+          eventIds: [...snapshot.eventIds],
+          template: this.template
         });
         result = await this._handleSaveReply(reply, snapshot);
       } catch (error) {

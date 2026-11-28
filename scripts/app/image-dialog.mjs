@@ -9,6 +9,7 @@
 
 import { noteImagePath } from "../image-url.mjs";
 import { pickImage } from "../image-picker.mjs";
+import { parseDocument } from "../document/parse.mjs";
 import { t as defaultT } from "../i18n.mjs";
 
 const EMPTY_REASON = "JN.Editor.ImageEmptyReason";
@@ -25,6 +26,11 @@ export function validateImageSource(input, { allowEmpty = false } = {}) {
     return allowEmpty
       ? { ok: true, src: "", reason: null }
       : { ok: false, src: "", reason: EMPTY_REASON };
+  }
+  // Reject OS-absolute paths explicitly. The writer persists only a Foundry-relative data
+  // path or an http(s) URL; a leading slash / drive letter is a device path, not a world asset.
+  if (value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value)) {
+    return { ok: false, src: "", reason: UNSAFE_REASON };
   }
   const src = noteImagePath(value);
   if (!src) return { ok: false, src: "", reason: UNSAFE_REASON };
@@ -59,6 +65,38 @@ export function escapeMarkdownDestination(src) {
 /** @returns {string} `![alt](src)`, safe to insert as a standalone paragraph. */
 export function buildImageMarkdown({ src, alt = "" } = {}) {
   return `![${escapeMarkdownText(alt)}](${escapeMarkdownDestination(src)})`;
+}
+
+/** True when the body already ends with a blank line before a new paragraph. */
+function paragraphBreak(body) {
+  if (!body) return "";
+  if (body.endsWith("\n\n")) return "";
+  return body.endsWith("\n") ? "\n" : "\n\n";
+}
+
+/**
+ * Outside-editing image insertion. An untouched profile image slot is replaced in place;
+ * otherwise the image becomes its own final paragraph. The stored source is returned
+ * unchanged when the Markdown would not add anything.
+ *
+ * @param {string} body
+ * @param {string} markdown
+ * @param {{selectedLayout?: string, template?: Object|null}} [options]
+ * @returns {{body: string, replacedSlot: boolean}|null}
+ */
+export function imageInsertionForBody(body, markdown, { selectedLayout, template } = {}) {
+  const source = String(body ?? "").replace(/\r\n?/g, "\n");
+  const image = String(markdown ?? "").trim();
+  if (!image) return null;
+  const parsed = parseDocument(source, { selectedLayout, template });
+  const range = parsed.placeholderSlots?.image ? parsed.placeholderRanges?.image : null;
+  if (range) {
+    return {
+      body: source.slice(0, range.start) + image + source.slice(range.end),
+      replacedSlot: true
+    };
+  }
+  return { body: source + paragraphBreak(source) + image, replacedSlot: false };
 }
 
 /**

@@ -116,7 +116,7 @@ test("the app mounts shared v2 cards and exposes no removed vault, secret or kin
   }
 });
 
-test("empty-board creation opens the Blank/Document/Profile menu, creates v2 data and mounts the editor", async () => {
+test("empty-board creation opens the Blank/Document/Profile menu and mounts the editor for a preset", async () => {
   const before = notesStore.getAllNotes().length;
   const { app, host } = await mountApp();
   try {
@@ -130,9 +130,9 @@ test("empty-board creation opens the Blank/Document/Profile menu, creates v2 dat
     assert.deepEqual([...menu.querySelectorAll(".jn-creation-choice")]
       .map(item => item.dataset.template), ["blank", "document", "profile"]);
 
-    menu.querySelector('[data-template="blank"]').click();
+    menu.querySelector('[data-template="document"]').click();
     const opened = await waitFor(() => host.querySelector(".jn-source-input"));
-    assert.equal(opened, true, "creation mounts the in-place Markdown editor");
+    assert.equal(opened, true, "Document creation mounts the in-place Markdown editor");
     assert.equal(notesStore.getAllNotes().length, before + 1);
     const created = notesStore.getAllNotes().at(-1);
     assert.equal(created.system.schemaVersion, 2);
@@ -140,7 +140,22 @@ test("empty-board creation opens the Blank/Document/Profile menu, creates v2 dat
     const card = host.querySelector(`.jn-card[data-id="${created.id}"]`);
     assert.ok(card.classList.contains("jn-editing"));
     assert.ok(card.querySelector(".jn-source-input"));
-    assert.ok(card.querySelector(".jn-editor-toolbar"));
+    assert.equal(card.querySelector(".jn-editor-toolbar"), null,
+      "R4 has no horizontal paper toolbar");
+    assert.equal(card.querySelector(".jn-editor-add-title"), null);
+
+    document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+    await waitFor(() => host.querySelector(".jn-source-input") === null);
+    host.querySelector(".jn-canvas").dispatchEvent(new MouseEvent("dblclick", {
+      bubbles: true, cancelable: true, clientX: 1200, clientY: 800
+    }));
+    await waitFor(() => document.querySelector('.jn-creation-menu [data-template="blank"]'));
+    document.querySelector('.jn-creation-menu [data-template="blank"]').click();
+    await sleep(80);
+    const blank = notesStore.getAllNotes().at(-1);
+    assert.equal(blank.system.body, "");
+    assert.equal(host.querySelector(`.jn-card[data-id="${blank.id}"] .jn-source-input`), null,
+      "Blank is selected but does not auto-edit");
   } finally {
     app._onClose?.();
     host.remove();
@@ -174,7 +189,7 @@ test("a remote whole-note lease shows the lock badge and refuses to mount a seco
   }
 });
 
-test("selecting a card exposes the read toolbar and More opens the shared history dialog", async () => {
+test("selecting a card exposes the right-edge note controls and More opens the shared history dialog", async () => {
   const noteId = await createNote("# History smoke\n\nVersion one");
   const { app, host } = await mountApp();
   try {
@@ -185,11 +200,12 @@ test("selecting a card exposes the read toolbar and More opens the shared histor
     host.querySelector(".jn-canvas").dispatchEvent(new MouseEvent("pointerup", {
       bubbles: true, button: 0, clientX: 40, clientY: 40
     }));
-    const bar = host.querySelector(".jn-selection-bar");
+    const bar = host.querySelector(".jn-note-controls");
     assert.equal(bar.hidden, false);
-    const actions = [...bar.querySelectorAll(":scope > .jn-selection-button, :scope > .jn-selection-menu-wrap > .jn-selection-button")]
-      .map(button => button.textContent);
-    assert.deepEqual(actions, ["Edit", "Layout", "Appearance", "Auto", "More"]);
+    const actions = [...bar.querySelectorAll(":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control")]
+      .map(button => button.dataset.action);
+    assert.deepEqual(actions, ["edit", "image", "appearance", "size", "more"]);
+    assert.equal(bar.querySelector('[data-action="layout"]'), null);
     bar.querySelector('[data-action="more"]').click();
     bar.querySelector('.jn-selection-more [data-action="history"]').click();
     const dialog = document.querySelector(".jn-history-dialog");

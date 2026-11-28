@@ -27,7 +27,9 @@ export const LAYOUTS = deepFreeze({
     id: "profile",
     labelKey: "JN.Layout.Profile",
     widths: [300, 380],
-    minHeight: 120,
+    // Profile paper carries an untouched portrait slot, so its automatic floor is the
+    // 190 px Document/Profile minimum rather than the 120 px Blank floor.
+    minHeight: 190,
     padding: 20,
     requiredSlots: ["title", "portrait"]
   }

@@ -27,6 +27,8 @@ socket.registerSocket();
 const { notesStore } = await import("../scripts/store/notes-store.mjs");
 const { default: JournalCanvas } = await import("../scripts/app/canvas.mjs");
 const { resolveSkin, tiltForSkin } = await import("../scripts/skins/registry.mjs");
+const { DOCUMENT_SEED, PROFILE_SEED } = await import("../scripts/templates.mjs");
+const { createCardView } = await import("../scripts/app/card-view.mjs");
 
 const BASE_SKIN = {
   paper: "amber",
@@ -36,12 +38,13 @@ const BASE_SKIN = {
   tiltSeed: 0
 };
 
-async function createNote({ body = "", layout = "plain", skin = {} } = {}) {
+async function createNote({ body = "", layout = "plain", skin = {}, template = null } = {}) {
   const reply = await socket.requestEditReply({
     type: "createNote",
     body,
     layout,
     skin: { ...BASE_SKIN, ...skin },
+    template,
     x: 10,
     y: 20,
     requestEdit: false
@@ -220,4 +223,99 @@ test("rendering calls the Foundry sanitizer and polishes links", async () => {
     assert.equal(link?.getAttribute("target"), "_blank");
     assert.equal(link?.getAttribute("rel"), "noopener noreferrer");
   } finally { cleanup(rendered.canvas); }
+});
+
+test("A2: Document/Profile seeds render dimmed placeholder slots without an image request", async () => {
+  const document = await renderNote({
+    body: DOCUMENT_SEED,
+    template: { id: "document", slots: { title: true, image: false, annotation: false } }
+  });
+  try {
+    const title = document.card.querySelector('[data-jn-placeholder="title"]');
+    assert.ok(title, "title placeholder is present");
+    assert.match(title.className, /\bjn-placeholder\b/);
+    assert.equal(document.card.querySelector(".jn-note-body img"), null);
+    assert.deepEqual(document.note.system.template, {
+      id: "document", slots: { title: true, image: false, annotation: false }
+    });
+  } finally { cleanup(document.canvas); }
+
+  const profile = await renderNote({
+    layout: "profile",
+    body: PROFILE_SEED,
+    skin: { paper: "parchment", font: "serif" },
+    template: { id: "profile", slots: { title: true, image: true, annotation: true } }
+  });
+  try {
+    assert.match(profile.card.className, /\bjn-card-profile\b/);
+    const slots = [...profile.card.querySelectorAll("[data-jn-placeholder]")]
+      .map(node => node.dataset.jnPlaceholder);
+    assert.deepEqual(slots, ["title", "image", "annotation"]);
+    const imageSlot = profile.card.querySelector('[data-jn-placeholder="image"]');
+    assert.equal(imageSlot.tagName, "DIV", "the image slot is quiet paper, never a broken image");
+    assert.ok(imageSlot.classList.contains("jn-placeholder-image"));
+    assert.equal(profile.card.querySelector(".jn-note-body img"), null,
+      "the seed image-link-here is never turned into an <img> network request");
+    assert.equal(profile.card.querySelector(".jn-note-body").innerHTML.includes("image-link-here"), false);
+  } finally { cleanup(profile.canvas); }
+});
+
+test("A2: replacements survive reload and only untouched slots stay dimmed", async () => {
+  const replaced = await renderNote({
+    layout: "profile",
+    body: "# Authored title\n\n![](worlds/w/actual.webp)\n\n## Authored annotation",
+    template: { id: "profile", slots: { title: true, image: true, annotation: true } }
+  });
+  try {
+    assert.equal(replaced.card.querySelector("[data-jn-placeholder]"), null,
+      "authored title, image and caption are no longer placeholders");
+    assert.equal(replaced.card.querySelector("img")?.getAttribute("src"), "worlds/w/actual.webp");
+    assert.deepEqual(replaced.note.system.template, {
+      id: "profile", slots: { title: false, image: false, annotation: false }
+    }, "cleared slot markers are persisted without re-adding placeholders");
+  } finally { cleanup(replaced.canvas); }
+
+  const partial = await renderNote({
+    layout: "profile",
+    body: "# Your cool title\n\n![](worlds/w/actual.webp)\n\n## Your cool annotation",
+    template: { id: "profile", slots: { title: true, image: true, annotation: true } }
+  });
+  try {
+    const slots = [...partial.card.querySelectorAll("[data-jn-placeholder]")]
+      .map(node => node.dataset.jnPlaceholder);
+    assert.deepEqual(slots, ["title", "annotation"], "only the replaced slot loses its marker");
+    assert.deepEqual(partial.note.system.template, {
+      id: "profile", slots: { title: true, image: false, annotation: true }
+    });
+    assert.equal(partial.card.querySelector("img")?.getAttribute("src"), "worlds/w/actual.webp");
+  } finally { cleanup(partial.canvas); }
+});
+
+test("A2: placeholder labels come from the injected localization resolver", () => {
+  const labels = {
+    "JN.Placeholder.Title": "Titel",
+    "JN.Placeholder.Image": "Bild",
+    "JN.Placeholder.Annotation": "Anmerkung"
+  };
+  const note = {
+    _id: "LblNote000000001",
+    system: {
+      body: PROFILE_SEED,
+      layout: "profile",
+      skin: BASE_SKIN,
+      template: { id: "profile", slots: { title: true, image: true, annotation: true } }
+    }
+  };
+  const view = createCardView(note, {
+    t: key => labels[key] ?? key,
+    sanitizer: html => html
+  });
+  const holder = document.createElement("div");
+  holder.innerHTML = view.html;
+  const slots = [...holder.querySelectorAll("[data-jn-placeholder]")]
+    .map(node => node.dataset.jnPlaceholder);
+  assert.deepEqual(slots, ["title", "image", "annotation"]);
+  assert.equal(holder.querySelector('[data-jn-placeholder="title"]').textContent, "Titel");
+  assert.equal(holder.querySelector('[data-jn-placeholder="image"]').textContent, "Bild");
+  assert.equal(holder.querySelector('[data-jn-placeholder="annotation"]').textContent, "Anmerkung");
 });
