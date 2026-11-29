@@ -17,6 +17,11 @@ export default class LayoutModel extends foundry.abstract.TypeDataModel {
   static defineSchema() {
     return {
       schemaVersion: new fields.NumberField({ required: true, integer: true, min: 0, initial: 2 }),
+      /**
+       * Optional shared/private background appearance envelope. Absent legacy layouts
+       * stay absent; contents are validated only at appearance write boundaries.
+       */
+      appearance: new fields.ObjectField({ required: false, nullable: true, initial: null }),
       cards: new fields.TypedObjectField(new fields.SchemaField({
         x: new fields.NumberField({ required: true, initial: 0 }),
         y: new fields.NumberField({ required: true, initial: 0 }),
@@ -41,7 +46,9 @@ export default class LayoutModel extends foundry.abstract.TypeDataModel {
           kind: new fields.StringField({ required: true, choices: ["main", "minor"], initial: "minor" }),
           x: anchorPosition(),
           y: anchorPosition(),
-          createdBy: new fields.StringField({ required: false, blank: true, initial: "" })
+          createdBy: new fields.StringField({ required: false, blank: true, initial: "" }),
+          /** Optional pin appearance envelope for this anchor. */
+          appearance: new fields.ObjectField({ required: false, nullable: true, initial: null })
         }), { required: false, initial: () => ({}) })
       })),
       labels: new fields.TypedObjectField(new fields.SchemaField({
@@ -58,7 +65,9 @@ export default class LayoutModel extends foundry.abstract.TypeDataModel {
         noteId: new fields.StringField({ required: false, blank: true, initial: "" }),
         x: new fields.NumberField({ required: true }),
         y: new fields.NumberField({ required: true }),
-        isDefault: new fields.BooleanField({ initial: false })
+        isDefault: new fields.BooleanField({ initial: false }),
+        /** Optional board-pin appearance envelope. */
+        appearance: new fields.ObjectField({ required: false, nullable: true, initial: null })
       }), { required: false, initial: () => ({}) }),
       pinLinks: new fields.TypedObjectField(new fields.SchemaField({
         source: new fields.StringField({ required: true }),
@@ -70,7 +79,9 @@ export default class LayoutModel extends foundry.abstract.TypeDataModel {
         thickness: new fields.NumberField({ required: false, initial: 2.6 }),
         slack: new fields.NumberField({ required: false, initial: 0 }),
         pattern: new fields.StringField({ required: false, initial: "continuous" }),
-        ends: new fields.StringField({ required: false, initial: "standard" })
+        ends: new fields.StringField({ required: false, initial: "standard" }),
+        /** Optional pin-link appearance envelope. */
+        appearance: new fields.ObjectField({ required: false, nullable: true, initial: null })
       }), { required: false, initial: () => ({}) }),
       viewport: new fields.SchemaField({
         x: new fields.NumberField({ required: true, initial: 0 }),

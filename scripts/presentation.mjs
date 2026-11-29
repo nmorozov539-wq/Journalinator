@@ -84,7 +84,8 @@ export function sanitizeCardAnchors(value) {
       main = {
         kind: "main", x: MAIN_PIN.x, y: MAIN_PIN.y,
         createdBy: typeof anchor.createdBy === "string"
-          ? anchor.createdBy.slice(0, MAX_CARD_ANCHOR_ID_LENGTH) : ""
+          ? anchor.createdBy.slice(0, MAX_CARD_ANCHOR_ID_LENGTH) : "",
+        ...(anchor.appearance ? { appearance: anchor.appearance } : {})
       };
       continue;
     }
@@ -95,7 +96,8 @@ export function sanitizeCardAnchors(value) {
       x: anchor.x,
       y: anchor.y,
       createdBy: typeof anchor.createdBy === "string"
-        ? anchor.createdBy.slice(0, MAX_CARD_ANCHOR_ID_LENGTH) : ""
+        ? anchor.createdBy.slice(0, MAX_CARD_ANCHOR_ID_LENGTH) : "",
+      ...(anchor.appearance ? { appearance: anchor.appearance } : {})
     }]);
   }
   const clean = {};

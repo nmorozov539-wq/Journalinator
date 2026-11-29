@@ -76,9 +76,13 @@ function assertNumber(field, { required = true, integer = false, min, max, initi
 
 test("NoteModel top level is exactly the schema v2 shape", () => {
   assert.deepEqual(keysOf(noteSchema), [
-    "attachment", "authorId", "body", "createdAt", "deleted", "lastSave",
+    "appearance", "attachment", "authorId", "body", "createdAt", "deleted", "lastSave",
     "layout", "links", "revision", "schemaVersion", "skin", "template", "updatedAt"
   ]);
+  assert.equal(kindOf(noteSchema.appearance), "ObjectField");
+  assert.equal(noteSchema.appearance.options.required, false);
+  assert.equal(noteSchema.appearance.options.nullable, true);
+  assert.equal(noteSchema.appearance.options.initial, null);
   for (const removed of [
     "kind", "style", "targetHeading", "label", "presentation", "image",
     "backgroundImage", "actorRef", "blocks", "editCount", "contributions",
@@ -171,7 +175,7 @@ test("NoteModel links keep thread geometry and drop secrecy fields", () => {
     assert.equal(Object.hasOwn(link.schema, removed), false, `${removed} must be absent`);
   }
   assert.deepEqual(keysOf(link.schema), [
-    "color", "createdBy", "direction", "edited", "ends", "id", "label",
+    "appearance", "color", "createdBy", "direction", "edited", "ends", "id", "label",
     "lineStyle", "material", "origin", "pattern", "pins", "routeAnchors",
     "secondaryColor", "slack", "sourceAnchorId", "sourcePinRef", "sourcePoint",
     "sourceSide", "targetAnchorId", "targetId", "targetPinRef", "targetPoint",
@@ -224,7 +228,7 @@ test("LayoutModel cards store sizing intent, not derived width/height", () => {
   assertNumber(layoutSchema.schemaVersion, { min: 0, initial: 2 });
   assert.equal(layoutSchema.schemaVersion.options.integer, true);
   assert.deepEqual(keysOf(layoutSchema), [
-    "cards", "labels", "pinLinks", "pins", "schemaVersion", "viewport"
+    "appearance", "cards", "labels", "pinLinks", "pins", "schemaVersion", "viewport"
   ]);
 
   const card = layoutSchema.cards.element;
@@ -256,9 +260,9 @@ test("LayoutModel labels, pins, pinLinks and viewport are unchanged", () => {
   assert.deepEqual(keysOf(layoutSchema.labels.element.schema), [
     "color", "corner", "noteId", "size", "stamp", "text", "x", "y"
   ]);
-  assert.deepEqual(keysOf(layoutSchema.pins.element.schema), ["isDefault", "noteId", "x", "y"]);
+  assert.deepEqual(keysOf(layoutSchema.pins.element.schema), ["appearance", "isDefault", "noteId", "x", "y"]);
   assert.deepEqual(keysOf(layoutSchema.pinLinks.element.schema), [
-    "color", "ends", "label", "material", "pattern", "secondaryColor", "slack", "source", "target", "thickness"
+    "appearance", "color", "ends", "label", "material", "pattern", "secondaryColor", "slack", "source", "target", "thickness"
   ]);
   assert.equal(layoutSchema.viewport.options.nullable, true);
   assert.deepEqual(keysOf(layoutSchema.viewport.schema), ["x", "y", "zoom"]);

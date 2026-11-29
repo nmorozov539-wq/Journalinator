@@ -3,7 +3,7 @@ import PrivateNoteEditor from "./private-editor.mjs";
 import { privateStore } from "../store/private-store.mjs";
 import { linkAnchors, moveThreadPin } from "../card-ports.mjs";
 import {
-  anchorSide, mergeNearbyMinorAnchors, minorOnEdge, nearestMinorAnchor, promoteLegacyLinkAnchors,
+  anchorSide, minorOnEdge, nearestMinorAnchor,
   pruneAnchorRegistry, validAnchorId
 } from "../anchors.mjs";
 import { boardPinRef, normalizePinLink, resolvePin, validPinPosition } from "../board-pins.mjs";
@@ -21,7 +21,10 @@ import { attachedStampIds, DEFAULT_STAMP_CORNER, isStampCorner, STAMP_COLORS, st
 import { toggleTaskListItem } from "../markdown.mjs";
 import { openHistoryDialog } from "./history-dialog.mjs";
 import { openImageDialog, imageInsertionForBody } from "./image-dialog.mjs";
-import { PrivateEditCoordinator, createPrivateTransport } from "../private/private-session.mjs";
+import {
+  PrivateEditCoordinator, createPrivateTransport, persistPrivateWorkspace,
+  registerPrivateCoordinator
+} from "../private/private-session.mjs";
 import { deletePrivateHistory } from "../private/private-history.mjs";
 import { noteAuthorName, noteDateText, noteSearchExcerpt, noteSearchLabel } from "./note-search.mjs";
 import { t } from "../i18n.mjs";
@@ -237,52 +240,45 @@ export default class PrivateWorkspace {
     };
   }
 
-  async #save(mutator, { silent = false } = {}) {
-    if (!this.page) return false;
+  /**
+   * Reusable non-UI persistence seam for the confirmed private workspace.
+   *
+   * Clones the current workspace, lets the caller mutate it, runs the historical
+   * anchor/link normalization and persists with an explicit workspace revision.
+   * It syncs `workspace` on success and mirrors the old `#save` recovery path on
+   * failure. UI output is unchanged: `#save` below is the only existing caller.
+   */
+  async persistWorkspace(mutator, { silent = false, expectedRev = null, notify = true } = {}) {
+    if (!this.page) return { ok: false, reason: "missing" };
     const page = this.#page();
-    const rev = privateStore.flags(page).rev ?? 0;
-    const data = foundry.utils.deepClone(this.workspace);
+    const currentRev = privateStore.flags(page).rev ?? 0;
+    const rev = Number.isInteger(expectedRev) ? expectedRev : currentRev;
     try {
-      mutator(data);
-      // Every private mutation is a safe normalization point: stacked duplicate minors left by
-      // older link creation fold into one pin, and their links/pin links follow the canonical id.
-      const owners = [
-        ...Object.values(data.notes ?? {}),
-        ...(data.trash ?? []).map(entry => entry?.note).filter(Boolean)
-      ];
-      const promoted = this.#pinsEnabled()
-        ? promoteLegacyLinkAnchors(data.layout?.cards ?? {}, owners)
-        : { cards: data.layout?.cards ?? {}, changed: [], links: [] };
-      if (promoted.changed.length) data.layout.cards = promoted.cards;
-      const byId = new Map(owners.filter(note => note?.id).map(note => [note.id, note]));
-      for (const { noteId, links } of promoted.links) {
-        const owner = byId.get(noteId);
-        if (owner) owner.links = links;
-      }
-      const merged = mergeNearbyMinorAnchors(data.layout?.cards ?? {}, owners, {
-        pinLinks: data.layout?.pinLinks ?? {}
+      const result = await persistPrivateWorkspace({
+        page,
+        workspace: this.workspace,
+        privateStore,
+        expectedRev: rev,
+        mutator,
+        pinsEnabled: this.#pinsEnabled()
       });
-      if (merged.changed.length) data.layout.cards = merged.cards;
-      if (merged.links.length || merged.pinLinks.length) {
-        for (const { noteId, links } of merged.links) {
-          const owner = byId.get(noteId);
-          if (owner) owner.links = links;
-        }
-        for (const { id, source, target } of merged.pinLinks) {
-          const pinLink = data.layout?.pinLinks?.[id];
-          if (pinLink) Object.assign(pinLink, { source, target });
-        }
-      }
-      const result = await privateStore.save(page, data, rev);
       this.workspace = result.workspace;
       if (!silent) this.onChange();
-      return true;
+      return { ok: true, workspace: result.workspace, rev: result.rev };
     } catch (err) {
-      ui.notifications?.warn(err.message);
+      if (notify) ui.notifications?.warn(err.message);
       try { this.reloadWorkspace(); } catch { /* keep the last confirmed workspace */ }
       if (!silent) this.onChange();
-      return false;
+      return {
+        ok: false,
+        reason: err?.name === "JN.Private.IncompatibleFormat" ? "incompatible" : "storage-failed",
+        error: err
+      };
     }
+  }
+
+  async #save(mutator, { silent = false } = {}) {
+    return (await this.persistWorkspace(mutator, { silent })).ok;
   }
 
   /** Opens the shared Blank/Document/Profile menu, anchored to a toolbar button or board point. */
@@ -441,12 +437,12 @@ export default class PrivateWorkspace {
   async #withLease(noteId, action, { checkpoint = true } = {}) {
     const page = this.#page();
     if (!page || !this.workspace?.notes?.[noteId]) return null;
-    const coordinator = new PrivateEditCoordinator({
+    const coordinator = registerPrivateCoordinator(new PrivateEditCoordinator({
       worldId: game.world?.id ?? "",
       userId: game.user?.id ?? "",
       workspacePageId: page.id,
       noteId
-    });
+    }));
     const transport = createPrivateTransport({
       privateStore,
       pageProvider: () => this.#page(),
@@ -606,12 +602,12 @@ export default class PrivateWorkspace {
     let coordinator = null;
     let transport = null;
     const newTransport = () => {
-      coordinator ??= new PrivateEditCoordinator({
+      coordinator ??= registerPrivateCoordinator(new PrivateEditCoordinator({
         worldId: game.world?.id ?? "",
         userId: game.user?.id ?? "",
         workspacePageId: page?.id ?? "",
         noteId
-      });
+      }));
       transport = createPrivateTransport({
         privateStore,
         pageProvider: () => this.#page(),
@@ -924,7 +920,9 @@ export default class PrivateWorkspace {
       .map(note => ({
         body: note.body,
         layout: note.layout,
-        skin: resolveSkin(note.skin)
+        skin: resolveSkin(note.skin),
+        ...(note.appearance && typeof note.appearance === "object"
+          ? { appearance: JSON.parse(JSON.stringify(note.appearance)) } : {})
       }));
     if (!entries.length) return false;
     this.clipboard = entries;
@@ -942,6 +940,8 @@ export default class PrivateWorkspace {
           body: typeof entry?.body === "string" ? entry.body : "",
           layout: entry?.layout === "profile" ? "profile" : "plain",
           skin: entry?.skin ?? null,
+          appearance: entry?.appearance && typeof entry.appearance === "object"
+            ? entry.appearance : null,
           x, y,
           cards: data.layout.cards,
           notes: data.notes
@@ -1149,6 +1149,8 @@ export default class PrivateWorkspace {
         const oldNoteId = ref.slice(2, split), anchorId = ref.slice(split + 1);
         const card = layout.cards[oldNoteId], anchor = card?.anchors?.[anchorId];
         if (!anchor || anchor.kind !== "minor") return;
+        const convertedAppearance = anchor.appearance && typeof anchor.appearance === "object"
+          ? JSON.parse(JSON.stringify(anchor.appearance)) : null;
         id = foundry.utils.randomID();
         delete card.anchors[anchorId];
         const newRef = boardPinRef(id);
@@ -1167,8 +1169,12 @@ export default class PrivateWorkspace {
           if (link.target === ref) link.target = newRef;
         }
       } else if (!layout.pins[id]) return;
-      layout.pins[id] = { noteId: action.noteId ?? "", x: action.x, y: action.y,
-        isDefault: false };
+      layout.pins[id] = {
+        ...(layout.pins[id] ?? {}), noteId: action.noteId ?? "", x: action.x, y: action.y,
+        isDefault: false,
+        ...(layout.pins[id]?.appearance ? {} : (typeof convertedAppearance !== "undefined" && convertedAppearance
+          ? { appearance: convertedAppearance } : {}))
+      };
     });
   }
 

@@ -37,6 +37,10 @@ import {
   MAX_ROUTE_ANCHORS, ROUTE_UNDO_LIMIT, endpointFields, hasBoardPins, hasRouteWaypoints,
   insertRouteWaypoint, removeRouteWaypointsFor, splitLinkPair
 } from "./route-notes.mjs";
+import { validateTarget, validateEnvelopeForWrite } from "./appearance/schema.mjs";
+import {
+  nextEnvelopeFromPlan, planAppearancePatch, recentRequestReplay
+} from "./appearance/storage.mjs";
 
 export { sanitizeCardAnchors };
 
@@ -77,7 +81,8 @@ const PIN_REDISTRIBUTION_SNAP = 12;
 /** Mutating whole-note protocol commands; all serialized through the GM write queue. */
 const EDIT_COMMAND_TYPES = new Set([
   "createNote", "beginNoteEdit", "noteEditHeartbeat", "previewNoteBody", "saveNoteBody",
-  "saveNoteAppearance", "endNoteEdit", "forceUnlockNote", "requestNoteEditState"
+  "saveNoteAppearance", "applyAppearance", "endNoteEdit", "forceUnlockNote",
+  "requestNoteEditState"
 ]);
 
 /**
@@ -90,7 +95,8 @@ const PRIVATE_WORKSPACE_TYPES = new Set(["privateCreate", "privateAccept", "priv
 const EDIT_REPLY_TYPES = new Set([
   "noteCreated", "noteCreateRejected", "noteEditGranted", "noteEditDenied",
   "noteEditHeartbeatAck", "noteSaveAck", "noteSaveRejected", "noteAppearanceAck",
-  "noteAppearanceRejected", "noteEditEnded", "noteEditForced", "noteEditState"
+  "noteAppearanceRejected", "appearanceApplied", "appearanceRejected",
+  "noteEditEnded", "noteEditForced", "noteEditState"
 ]);
 
 const pendingEditReplies = new Map();
@@ -370,7 +376,11 @@ export function sanitizeSharedRouteAnchors(shared, value, selfId) {
  */
 function addMainAnchor(anchors, authorId) {
   const clean = sanitizeCardAnchors(anchors);
-  clean.main = defaultMainAnchor(typeof authorId === "string" ? authorId : "");
+  const previousMain = Object.values(clean).find(anchor => anchor?.kind === "main") ?? null;
+  clean.main = {
+    ...defaultMainAnchor(typeof authorId === "string" ? authorId : ""),
+    ...(previousMain?.appearance ? { appearance: previousMain.appearance } : {})
+  };
   if (Object.keys(clean).length > MAX_CARD_ANCHORS) {
     const overflow = Object.keys(clean).length - MAX_CARD_ANCHORS;
     for (const id of Object.keys(clean).filter(id => id !== MAIN_ANCHOR_ID).slice(0, overflow)) {
@@ -1126,6 +1136,25 @@ function cleanGeometry(value) {
   return clean;
 }
 
+/**
+ * Incoming copy/paste/publish envelopes: known versions are validated centrally;
+ * unknown future versions are preserved under the same plain-JSON/32 KiB bounds.
+ */
+function cleanIncomingAppearance(value, allowedCategories = ["note", "stamp"]) {
+  if (!isObject(value)) return null;
+  if (value.version === 1) {
+    const validated = validateEnvelopeForWrite(value, { allowedCategories });
+    return validated.ok ? deepClone(validated.value) : null;
+  }
+  try {
+    const encoded = JSON.stringify(value);
+    if (new TextEncoder().encode(encoded).length > 32 * 1024) return null;
+    return JSON.parse(encoded);
+  } catch {
+    return null;
+  }
+}
+
 function cleanEventIds(value) {
   if (value === undefined || value === null) return [];
   if (!Array.isArray(value) || value.length > MAX_EVENT_IDS) return null;
@@ -1177,6 +1206,7 @@ async function createV2NotePage(shared, fields, senderUserId, { noteId, source =
           pinStyle: "default"
         },
         links: [],
+        ...(cleanIncomingAppearance(fields.appearance) ? { appearance: cleanIncomingAppearance(fields.appearance) } : {}),
         authorId: senderUserId,
         createdAt: now,
         updatedAt: now,
@@ -1559,6 +1589,7 @@ async function handlePublishPrivateMessage(message, senderUserId) {
           template: normalizeTemplateMeta(note.template),
           attachment: note.attachment,
           links: note.links,
+          ...(cleanIncomingAppearance(note.appearance) ? { appearance: cleanIncomingAppearance(note.appearance) } : {}),
           authorId: senderUserId,
           createdAt: now,
           updatedAt: now,
@@ -1713,7 +1744,9 @@ async function handleMessage(message, senderUserId) {
       }
       const created = await createV2NotePage(shared, {
         body: message.body, layout: message.layout, skin: message.skin,
-        template: message.template, x: message.x, y: message.y
+        template: message.template,
+        appearance: isObject(message.appearance) ? message.appearance : null,
+        x: message.x, y: message.y
       }, senderUserId, { source: "paste" });
       if (created.error) {
         notifyUser(senderUserId, t("JN.Notices.InvalidNotePayload"));
@@ -2065,6 +2098,8 @@ async function handleMessage(message, senderUserId) {
             || !validAnchorId(anchorId)) return;
         const card = cards[oldNoteId], anchor = card?.anchors?.[anchorId];
         if (!anchor || anchor.kind !== "minor") return;
+        const convertedAppearance = anchor.appearance && typeof anchor.appearance === "object"
+          ? deepClone(anchor.appearance) : null;
         id = foundry.utils.randomID();
         const anchors = { ...card.anchors };
         delete anchors[anchorId];
@@ -2091,7 +2126,10 @@ async function handleMessage(message, senderUserId) {
           if (link.source === ref) link.source = newRef;
           if (link.target === ref) link.target = newRef;
         }
-        pins[id] = { noteId, x: action.x, y: action.y, isDefault: false };
+        pins[id] = {
+          noteId, x: action.x, y: action.y, isDefault: false,
+          ...(convertedAppearance ? { appearance: convertedAppearance } : {})
+        };
         await layout.update({
           [`system.cards.${oldNoteId}.anchors`]: anchors,
           // The converted minor is now a board pin; the old anchor key must be deleted too.
@@ -2105,7 +2143,9 @@ async function handleMessage(message, senderUserId) {
       }
       if (!validAnchorId(id) || !pins[id] || pins[id].isDefault) return;
       if (!unlockedOrReject([...new Set([...refNotes, noteId])].filter(Boolean), senderUserId)) return;
-      pins[id] = { noteId, x: action.x, y: action.y, isDefault: false };
+      pins[id] = {
+        ...pins[id], noteId, x: action.x, y: action.y, isDefault: false
+      };
       await layout.update({ "system.pins": pins });
       return;
     }
@@ -3492,6 +3532,252 @@ async function performBodySave(shared, message, senderUserId) {
   };
 }
 
+/** Note ids whose locks/authority an appearance target touches. */
+function appearanceTargetNoteIds(shared, target) {
+  const layout = layoutPage(shared);
+  switch (target.kind) {
+    case "note":
+    case "anchor-pin":
+      return [target.noteId];
+    case "note-link": {
+      const page = notePageIn(shared, target.noteId);
+      const link = (Array.isArray(page?.system?.links) ? page.system.links : [])
+        .find(entry => entry?.id === target.linkId);
+      return [...new Set([
+        target.noteId,
+        link?.targetId ?? null,
+        ...(link?.routeAnchors ?? []).map(route => route?.noteId ?? null)
+      ].filter(Boolean))];
+    }
+    case "board-pin": {
+      const pin = layout?.system?.pins?.[target.pinId];
+      return pin?.noteId ? [pin.noteId] : [];
+    }
+    case "pin-link": {
+      const link = layout?.system?.pinLinks?.[target.linkId];
+      if (!link) return [];
+      return [...new Set([
+        ...pinRefNoteIds(link.source, layout?.system?.pins),
+        ...pinRefNoteIds(link.target, layout?.system?.pins)
+      ])];
+    }
+    default:
+      return [];
+  }
+}
+
+function appearanceSource(shared, target) {
+  if (target.kind === "shared-background") {
+    const page = layoutPage(shared);
+    return { page, raw: page?.system?.appearance ?? null, noteId: null };
+  }
+  if (target.kind === "note") {
+    const page = notePageIn(shared, target.noteId);
+    return { page, raw: page?.system?.appearance ?? null, noteId: target.noteId };
+  }
+  if (target.kind === "note-link") {
+    const page = notePageIn(shared, target.noteId);
+    const link = (Array.isArray(page?.system?.links) ? page.system.links : [])
+      .find(entry => entry?.id === target.linkId) ?? null;
+    return { page, link, raw: link?.appearance ?? null, noteId: target.noteId };
+  }
+  if (target.kind === "pin-link") {
+    const page = layoutPage(shared);
+    const link = page?.system?.pinLinks?.[target.linkId] ?? null;
+    return { page, link, raw: link?.appearance ?? null, noteId: null };
+  }
+  if (target.kind === "anchor-pin") {
+    const page = layoutPage(shared);
+    const anchor = page?.system?.cards?.[target.noteId]?.anchors?.[target.anchorId] ?? null;
+    return { page, anchor, raw: anchor?.appearance ?? null, noteId: target.noteId };
+  }
+  if (target.kind === "board-pin") {
+    const page = layoutPage(shared);
+    const pin = page?.system?.pins?.[target.pinId] ?? null;
+    return { page, pin, raw: pin?.appearance ?? null, noteId: pin?.noteId ?? null };
+  }
+  return { page: null, raw: null, noteId: null };
+}
+
+async function persistAppearanceEnvelope(source, target, envelope) {
+  const updatedAt = Date.now();
+  if (target.kind === "shared-background") {
+    await source.page.update({ "system.appearance": envelope });
+    return;
+  }
+  if (target.kind === "note") {
+    await source.page.update({
+      "system.appearance": envelope,
+      "system.updatedAt": updatedAt
+    });
+    return;
+  }
+  if (target.kind === "note-link") {
+    const links = deepClone(source.page.system.links ?? []);
+    const index = links.findIndex(entry => entry?.id === target.linkId);
+    if (index < 0) throw new Error("appearance link missing");
+    links[index] = { ...links[index], appearance: envelope };
+    await source.page.update({ "system.links": links, "system.updatedAt": updatedAt });
+    return;
+  }
+  if (target.kind === "pin-link") {
+    const pinLinks = deepClone(source.page.system.pinLinks ?? {});
+    pinLinks[target.linkId] = { ...pinLinks[target.linkId], appearance: envelope };
+    await source.page.update({ "system.pinLinks": pinLinks });
+    return;
+  }
+  if (target.kind === "anchor-pin") {
+    const cards = deepClone(source.page.system.cards ?? {});
+    const card = cards[target.noteId];
+    if (!card?.anchors?.[target.anchorId]) throw new Error("appearance anchor missing");
+    card.anchors[target.anchorId] = { ...card.anchors[target.anchorId], appearance: envelope };
+    await source.page.update({ "system.cards": cards });
+    return;
+  }
+  if (target.kind === "board-pin") {
+    const pins = deepClone(source.page.system.pins ?? {});
+    if (!pins[target.pinId]) throw new Error("appearance pin missing");
+    pins[target.pinId] = { ...pins[target.pinId], appearance: envelope };
+    await source.page.update({ "system.pins": pins });
+  }
+}
+
+/**
+ * Authoritative appearance mutation. Revalidates transport identity, GM
+ * authority, lease/lock state and revisions inside the serialized GM queue.
+ */
+async function handleApplyAppearance(shared, message, senderUserId) {
+  const requestId = requestIdOf(message.requestId) ?? foundry.utils.randomID();
+  const targetResult = validateTarget(message.target);
+  const target = targetResult.ok ? targetResult.value : null;
+  const noteId = target?.noteId ?? null;
+  const reject = (reason, diagnostics = []) => ({
+    type: "appearanceRejected",
+    ...replyBase(requestId, senderUserId, noteId),
+    target: target ?? message.target ?? null,
+    reason,
+    diagnostics
+  });
+  if (!targetResult.ok) return reject("invalid");
+  if (!["shared-background", "note", "note-link", "pin-link", "anchor-pin", "board-pin"].includes(target.kind)) {
+    return reject("invalid");
+  }
+  if (target.board === "private") return reject("forbidden");
+  if (!sharedWorldWritable(shared)) return reject("incompatible");
+  if (!Number.isInteger(message.expectedRevision) || message.expectedRevision < 0) {
+    return reject("invalid");
+  }
+
+  if (target.kind === "shared-background") {
+    if (!senderIsGM(senderUserId)) return reject("forbidden");
+    if (!layoutPage(shared)) return reject("missing");
+  }
+
+  if (target.kind === "note") {
+    const page = notePageIn(shared, target.noteId);
+    if (!page) return reject("missing");
+    if (noteSchemaProblem(page)) return reject("incompatible");
+    if (page.system.deleted) return reject("trashed");
+    if (!isLeaseValid(message.lease) || !senderOwnsLease(message.lease, senderUserId)
+        || message.lease.noteId !== target.noteId) {
+      return reject("leaseLost");
+    }
+  } else if (["note-link", "pin-link", "anchor-pin", "board-pin"].includes(target.kind)) {
+    const affected = appearanceTargetNoteIds(shared, target);
+    if (target.kind !== "pin-link" && !affected.length) return reject("missing");
+    for (const id of affected) {
+      const page = notePageIn(shared, id);
+      if (!page) return reject("missing");
+      if (noteSchemaProblem(page)) return reject("incompatible");
+      if (page.system.deleted && target.kind !== "board-pin") return reject("trashed");
+    }
+    if (affected.length) {
+      const unlocked = assertUnlocked(affected);
+      if (!unlocked.ok) return reject("locked");
+    }
+  }
+
+  const source = appearanceSource(shared, target);
+  if (!source.page) return reject("missing");
+  if (target.kind === "note-link" && !source.link) return reject("missing");
+  if (target.kind === "pin-link" && !source.link) return reject("missing");
+  if (target.kind === "anchor-pin" && !source.anchor) return reject("missing");
+  if (target.kind === "board-pin" && !source.pin) return reject("missing");
+
+  const replay = recentRequestReplay(source.raw, requestId);
+  if (replay) {
+    return {
+      type: "appearanceApplied",
+      ...replyBase(requestId, senderUserId, noteId),
+      target,
+      revision: replay.revision,
+      changed: false,
+      replayed: true,
+      diagnostics: []
+    };
+  }
+
+  const plan = planAppearancePatch({
+    target,
+    rawEnvelope: source.raw,
+    patch: message.patch,
+    expectedRevision: message.expectedRevision,
+    leasePresent: Boolean(message.lease),
+    actorId: senderUserId,
+    aggregateKey: target.kind
+  });
+  if (!plan.ok) {
+    const code = plan.error?.code;
+    const reason = code === "missing-target" ? "missing"
+      : code === "unsupported-version" ? "unsupported-version"
+        : code === "incompatible" ? "incompatible"
+          : code === "staleRevision" ? "staleRevision"
+            : code === "forbidden" ? "forbidden"
+              : code === "no-active-gm" ? "noActiveGM"
+                : code === "invalid" ? "invalid" : "storage-failed";
+    return reject(reason, plan.error ? [plan.error] : []);
+  }
+
+  if (!plan.changed) {
+    return {
+      type: "appearanceApplied",
+      ...replyBase(requestId, senderUserId, noteId),
+      target,
+      revision: plan.revision,
+      changed: false,
+      diagnostics: plan.diagnostics
+    };
+  }
+
+  const envelope = nextEnvelopeFromPlan(plan, { requestId, actorId: senderUserId });
+  // GM epoch/authority can change while the queued job runs; never persist under a former GM.
+  if (game.users.activeGM?.id !== game.user.id) return reject("noActiveGM");
+  try {
+    await persistAppearanceEnvelope(source, target, envelope);
+  } catch (err) {
+    console.error("Journalinator: appearance write failed", err);
+    return reject("storage-failed");
+  }
+  try {
+    Hooks.callAll("journalinatorAppearanceChanged", {
+      type: "settings",
+      targets: [target],
+      requestId,
+      actorId: senderUserId
+    });
+  } catch (err) {
+    console.error("Journalinator: appearance change hook failed", err);
+  }
+  return {
+    type: "appearanceApplied",
+    ...replyBase(requestId, senderUserId, noteId),
+    target,
+    revision: envelope.revision,
+    changed: true,
+    diagnostics: plan.diagnostics
+  };
+}
+
 async function handleAppearanceSave(shared, message, senderUserId) {
   const requestId = requestIdOf(message.requestId) ?? foundry.utils.randomID();
   const noteId = message.noteId;
@@ -3662,6 +3948,7 @@ async function handleEditCommand(shared, message, senderUserId) {
     case "previewNoteBody": return handlePreview(shared, message, senderUserId);
     case "saveNoteBody": return performBodySave(shared, message, senderUserId);
     case "saveNoteAppearance": return handleAppearanceSave(shared, message, senderUserId);
+    case "applyAppearance": return handleApplyAppearance(shared, message, senderUserId);
     case "endNoteEdit": return handleEndNoteEdit(shared, message, senderUserId);
     case "forceUnlockNote": return handleForceUnlock(shared, message, senderUserId);
     case "requestNoteEditState": return handleEditState(shared, message, senderUserId);
@@ -3675,6 +3962,12 @@ function noActiveGMReply(message) {
   switch (message.type) {
     case "createNote":
       return { type: "noteCreateRejected", ...base, noteId: null, reason: "noActiveGM" };
+    case "applyAppearance":
+      return {
+        type: "appearanceRejected", ...base,
+        target: message.target ?? null, noteId: message.target?.noteId ?? null,
+        reason: "noActiveGM", diagnostics: []
+      };
     case "beginNoteEdit":
     case "saveNoteBody":
     case "saveNoteAppearance":

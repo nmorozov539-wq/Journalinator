@@ -19,12 +19,32 @@ import { DraftStore } from "../editor/drafts.mjs";
 import { NoteEditorSession, noteBodyHash, templateMetaForBody } from "../editor/session.mjs";
 import { isFont, isPaper } from "../skins/registry.mjs";
 import { isLayout } from "../layouts/registry.mjs";
+import { mergeNearbyMinorAnchors, promoteLegacyLinkAnchors } from "../anchors.mjs";
+import { nextEnvelopeFromPlan, planAppearancePatch, recentRequestReplay } from "../appearance/storage.mjs";
 import { checkpointPrivateHistory } from "./private-history.mjs";
 
 export const LEASE_MS = 30_000;
 export const HEARTBEAT_MS = 5_000;
 export const LOCK_KEY_PREFIX = "journalinator.private.lock.";
 export const MAX_BODY_LENGTH = 200_000;
+
+/**
+ * Live local coordinators by workspace/note. The appearance facade uses this
+ * only to find an already-held editor lock; it never creates or steals one.
+ */
+const activeCoordinators = new Map();
+
+export function registerPrivateCoordinator(coordinator) {
+  if (!coordinator?.workspacePageId || !coordinator?.noteId) return coordinator;
+  activeCoordinators.set(
+    `${coordinator.workspacePageId}\u0000${coordinator.noteId}`, coordinator
+  );
+  return coordinator;
+}
+
+export function findPrivateCoordinator(workspacePageId, noteId) {
+  return activeCoordinators.get(`${workspacePageId}\u0000${noteId}`) ?? null;
+}
 const MAX_BACKGROUND_LENGTH = 2048;
 
 function isObject(value) {
@@ -56,6 +76,73 @@ function defaultTimers() {
   };
 }
 
+function deepClone(value) {
+  const clone = globalThis.foundry?.utils?.deepClone;
+  if (typeof clone === "function") return clone(value);
+  return structuredClone(value);
+}
+
+/**
+ * Reusable non-UI private workspace mutation primitive.
+ *
+ * It mirrors the historical `PrivateWorkspace#save` seam: clone the confirmed
+ * workspace, apply the caller's mutator, run the same anchor/link normalization,
+ * then persist through `privateStore.save(page, data, expectedRev)`. Callers own
+ * UI notifications, selection refresh and rendered output; this helper never
+ * touches the DOM.
+ *
+ * `expectedRev` is mandatory. Passing the workspace revision explicitly is the
+ * only supported path: an unguarded null would let a stale writer overwrite a
+ * concurrent private save.
+ */
+export async function persistPrivateWorkspace({
+  page, workspace, privateStore, expectedRev, mutator, pinsEnabled = true
+} = {}) {
+  if (!privateStore || typeof privateStore.save !== "function") {
+    throw new TypeError("persistPrivateWorkspace requires privateStore.save");
+  }
+  if (!Number.isInteger(expectedRev) || expectedRev < 0) {
+    throw new TypeError("persistPrivateWorkspace requires a non-negative integer expectedRev");
+  }
+  if (typeof mutator !== "function") {
+    throw new TypeError("persistPrivateWorkspace requires a mutator");
+  }
+
+  const data = deepClone(workspace);
+  mutator(data);
+
+  const owners = [
+    ...Object.values(data.notes ?? {}),
+    ...(data.trash ?? []).map(entry => entry?.note).filter(Boolean)
+  ];
+  const promoted = pinsEnabled
+    ? promoteLegacyLinkAnchors(data.layout?.cards ?? {}, owners)
+    : { cards: data.layout?.cards ?? {}, changed: [], links: [] };
+  if (promoted.changed.length) data.layout.cards = promoted.cards;
+  const byId = new Map(owners.filter(note => note?.id).map(note => [note.id, note]));
+  for (const { noteId, links } of promoted.links) {
+    const owner = byId.get(noteId);
+    if (owner) owner.links = links;
+  }
+  const merged = mergeNearbyMinorAnchors(data.layout?.cards ?? {}, owners, {
+    pinLinks: data.layout?.pinLinks ?? {}
+  });
+  if (merged.changed.length) data.layout.cards = merged.cards;
+  if (merged.links.length || merged.pinLinks.length) {
+    for (const { noteId, links } of merged.links) {
+      const owner = byId.get(noteId);
+      if (owner) owner.links = links;
+    }
+    for (const { id, source, target } of merged.pinLinks) {
+      const pinLink = data.layout?.pinLinks?.[id];
+      if (pinLink) Object.assign(pinLink, { source, target });
+    }
+  }
+
+  const saved = await privateStore.save(page, data, expectedRev);
+  return { workspace: saved.workspace, rev: saved.rev };
+}
+
 function normalizeLock(value) {
   if (!isObject(value)) return null;
   if (typeof value.sessionId !== "string" || !value.sessionId) return null;
@@ -65,6 +152,33 @@ function normalizeLock(value) {
     gmEpoch: "local",
     at: value.at
   };
+}
+
+function pageFlags(page, privateStore) {
+  if (typeof privateStore?.flags === "function") return privateStore.flags(page) ?? {};
+  return page?.flags?.["fvtt-journalinator"]?.private ?? {};
+}
+
+function pageWriteAllowed(page, userId) {
+  if (!page || typeof userId !== "string" || !userId) return false;
+  if (typeof page.testUserPermission === "function") {
+    try {
+      if (page.testUserPermission(userId, "OWNER") === true) return true;
+    } catch {
+      // Fall through to the ownership record.
+    }
+  }
+  if (typeof page.canUserModify === "function") {
+    const user = globalThis.game?.users?.get?.(userId) ?? { id: userId };
+    try {
+      if (page.canUserModify(user, "update") === true) return true;
+    } catch {
+      // Fall through to the ownership record.
+    }
+  }
+  const level = page.ownership?.[userId];
+  const owner = globalThis.CONST?.DOCUMENT_OWNERSHIP_LEVELS?.OWNER ?? 3;
+  return Number.isFinite(level) && level >= owner;
 }
 
 function validSkin(skin) {
@@ -240,6 +354,115 @@ export class PrivateEditCoordinator {
   isHeldBy(sessionId) {
     const lock = this._readRaw();
     return !!lock && lock.sessionId === sessionId && !this._expired(lock);
+  }
+
+  /**
+   * Appearance-envelope write for this coordinator's private note.
+   *
+   * This is deliberately separate from the existing layout/skin transport
+   * `appearance()` method: that legacy protocol keeps its exact reply shapes and
+   * behaviour. Callers must already hold this coordinator's local lock and pass
+   * the authoritative workspace revision. The note envelope is written through
+   * `persistPrivateWorkspace`, so body revision, body hash and history stay
+   * untouched.
+   */
+  async applyAppearance({
+    target, patch, expectedRevision = null, expectedWorkspaceRevision = null,
+    requestId = null, page = null, privateStore = null,
+    actorId = this.userId, now = () => Date.now()
+  } = {}) {
+    const id = typeof requestId === "string" && requestId ? requestId : randomId();
+    const reject = (reason, extra = {}) => ({
+      type: "appearanceRejected", noteId: this.noteId, requestId: id, reason, ...extra
+    });
+    if (this._disposed) return reject("leaseLost");
+    if (!isObject(target) || target.kind !== "note" || target.board !== "private"
+        || target.noteId !== this.noteId || target.workspaceId !== this.workspacePageId) {
+      return reject("invalid");
+    }
+    if (typeof actorId !== "string" || actorId !== this.userId) return reject("forbidden");
+    if (!this.state().byUs) return reject("leaseLost");
+    if (!Number.isInteger(expectedWorkspaceRevision) || expectedWorkspaceRevision < 0) {
+      return reject("invalid", { path: "expectedWorkspaceRevision" });
+    }
+    if (!page) return reject("missing");
+    if (!privateStore || typeof privateStore.inspectWorkspace !== "function") {
+      return reject("unavailable");
+    }
+
+    const flags = pageFlags(page, privateStore);
+    if (flags.ownerUserId !== this.userId) return reject("forbidden");
+    if ((flags.state ?? "orphaned") !== "active") return reject("forbidden");
+    if (!pageWriteAllowed(page, this.userId)) return reject("forbidden");
+
+    const status = privateStore.inspectWorkspace(page);
+    if (!status?.ok) return reject("incompatible");
+    const note = status.workspace?.notes?.[this.noteId];
+    if (!note) return reject("missing");
+    if (note.deleted) return reject("trashed");
+
+    // Bounded idempotency: a retry of the most recent confirmed request is an
+    // acknowledgement, even though its original expected workspaces rev is now old.
+    const replay = recentRequestReplay(note.appearance, id);
+    if (replay) {
+      return {
+        type: "appearanceApplied", noteId: this.noteId, requestId: id,
+        changed: false, revision: replay.revision, workspaceRev: status.rev, diagnostics: []
+      };
+    }
+    if (status.rev !== expectedWorkspaceRevision) {
+      return reject("staleRevision", { workspaceRev: status.rev });
+    }
+
+    const plan = planAppearancePatch({
+      target,
+      rawEnvelope: note.appearance,
+      patch,
+      expectedRevision: expectedRevision ?? 0,
+      expectedWorkspaceRevision,
+      leasePresent: true,
+      actorId: this.userId,
+      aggregateKey: `private-note:${this.workspacePageId}:${this.noteId}`
+    });
+    if (!plan.ok) return reject(plan.error.code, { path: plan.error.path });
+    if (!plan.changed) {
+      return {
+        type: "appearanceApplied", noteId: this.noteId, requestId: id,
+        changed: false, revision: plan.revision, workspaceRev: status.rev, diagnostics: []
+      };
+    }
+
+    const envelope = nextEnvelopeFromPlan(plan, { requestId: id, actorId: this.userId });
+    const updatedAt = now();
+    try {
+      const saved = await persistPrivateWorkspace({
+        page,
+        workspace: status.workspace,
+        privateStore,
+        expectedRev: expectedWorkspaceRevision,
+        mutator: data => {
+          const savedNote = data?.notes?.[this.noteId];
+          if (!savedNote) throw new Error("private note disappeared");
+          savedNote.appearance = envelope;
+          savedNote.updatedAt = updatedAt;
+        }
+      });
+      return {
+        type: "appearanceApplied", noteId: this.noteId, requestId: id,
+        changed: true, revision: envelope.revision, workspaceRev: saved.rev,
+        diagnostics: []
+      };
+    } catch (error) {
+      if (error?.name === "JN.Private.IncompatibleFormat") return reject("incompatible");
+      const after = privateStore.inspectWorkspace(page);
+      if (after?.ok && after.rev !== expectedWorkspaceRevision) {
+        return reject("staleRevision", {
+          workspaceRev: after.rev,
+          revision: after.workspace?.notes?.[this.noteId]?.revision ?? note.revision
+        });
+      }
+      return reject("storage-failed");
+    }
   }
 
   /** Test/admin helper: removes the record without notifying, as if it expired. */

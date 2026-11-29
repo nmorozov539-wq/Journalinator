@@ -24,6 +24,7 @@ import {
   appendPrivateSnapshot, checkpointPrivateHistory, deletePrivateHistory,
   privateHistoryList, privateSnapshot
 } from "../private/private-history.mjs";
+import { readEnvelope, validateEnvelopeForWrite } from "../appearance/schema.mjs";
 
 const MODULE_ID = "fvtt-journalinator";
 const PRIVATE_TYPE = "text";
@@ -63,6 +64,68 @@ function clone(value) {
   const deepClone = globalThis.foundry?.utils?.deepClone;
   if (typeof deepClone === "function") return deepClone(value);
   return structuredClone(value);
+}
+
+const NOTE_APPEARANCE_CATEGORIES = Object.freeze(["note", "stamp"]);
+
+/**
+ * Copies an optional appearance envelope verbatim. Absence stays absent, explicit
+ * null stays null, and unknown future versions are neither validated nor rewritten.
+ * Definition/provider IDs inside the envelope are opaque data here: no registry
+ * lookup, defaulting or replacement happens during persistence serialization.
+ *
+ * Own-property presence is preferred (private workspaces are plain JSON); the value
+ * fallback covers Foundry DataModel getters without treating a null schema default
+ * as a stored envelope.
+ */
+function hasAppearance(source) {
+  if (!isObject(source)) return false;
+  if (Object.hasOwn(source, "appearance")) return true;
+  return source.appearance !== undefined && source.appearance !== null;
+}
+
+function copyOptionalAppearance(source, target = {}) {
+  if (hasAppearance(source)) {
+    target.appearance = clone(source.appearance);
+  }
+  return target;
+}
+
+/**
+ * Re-attaches appearance envelopes after the legacy anchor sanitizer rebuilds the
+ * registry. The sanitizer owns the anchor set/geometry and intentionally ignores
+ * unknown fields; appearance must follow the surviving anchor, including the
+ * folded canonical `main` when its source id was non-canonical.
+ */
+function withAnchorAppearance(anchors, source) {
+  if (!isObject(source)) return anchors;
+  const sourceMain = Object.values(source).find(anchor => isObject(anchor) && anchor.kind === "main");
+  for (const [id, anchor] of Object.entries(anchors)) {
+    const original = anchor.kind === "main"
+      ? sourceMain
+      : (isObject(source[id]) ? source[id] : null);
+    if (hasAppearance(original)) {
+      anchor.appearance = clone(original.appearance);
+    }
+  }
+  return anchors;
+}
+
+/**
+ * Optional validated envelope for creation calls that already accept object data.
+ * Unknown versions are preserved verbatim (copy semantics); a known version must
+ * pass the shared appearance envelope validator before it is attached.
+ */
+function validatedCreationAppearance(raw) {
+  if (raw === undefined || raw === null) return undefined;
+  const read = readEnvelope(raw);
+  if (!read.ok) throw new Error(read.error?.message ?? "invalid appearance envelope");
+  if (read.unknownVersion) return clone(raw);
+  const result = validateEnvelopeForWrite(raw, {
+    allowedCategories: NOTE_APPEARANCE_CATEGORIES
+  });
+  if (!result.ok) throw new Error(result.error?.message ?? "invalid appearance envelope");
+  return result.value;
 }
 
 function hasOwn(value, key) {
@@ -180,11 +243,13 @@ function normalizeLink(link) {
   if (Array.isArray(link?.pins)) {
     clean.pins = link.pins.slice(0, MAX_THREAD_PINS).filter(validThreadPin).map(({ x, y }) => ({ x, y }));
   }
-  return clean;
+  return copyOptionalAppearance(link, clean);
 }
 
 function normalizeAnchors(anchors, mainPinEnabled = true) {
-  return sanitizeCardAnchorsWithMain(anchors, mainPinEnabled);
+  return withAnchorAppearance(
+    sanitizeCardAnchorsWithMain(anchors, mainPinEnabled), anchors
+  );
 }
 
 function normalizeSizing(sizing) {
@@ -203,7 +268,7 @@ function normalizeSizing(sizing) {
 function normalizeCard(card, mainPinEnabled = true) {
   if (!finite(card?.x) || !finite(card?.y)) return null;
   const origin = card?.autoSizeOrigin;
-  return {
+  return copyOptionalAppearance(card, {
     x: card.x,
     y: card.y,
     sizing: normalizeSizing(card?.sizing),
@@ -212,13 +277,13 @@ function normalizeCard(card, mainPinEnabled = true) {
     rotation: finite(card.rotation) ? card.rotation : 0,
     ports: validCardPorts(card.ports) ? [...card.ports] : [...DEFAULT_CARD_PORTS],
     anchors: normalizeAnchors(card.anchors, mainPinEnabled)
-  };
+  });
 }
 
 function normalizeLabel(label) {
   const stamp = typeof label?.stamp === "string" && stampUrl(label.stamp) ? label.stamp : "";
   const color = Object.values(STAMP_COLORS).includes(label?.color) ? label.color : "";
-  return {
+  return copyOptionalAppearance(label, {
     text: typeof label?.text === "string" ? label.text.slice(0, 500) : "",
     x: finite(label?.x) ? label.x : 0,
     y: finite(label?.y) ? label.y : 0,
@@ -227,7 +292,7 @@ function normalizeLabel(label) {
     stamp,
     noteId: typeof label?.noteId === "string" ? label.noteId : "",
     corner: isStampCorner(label?.corner) ? label.corner : DEFAULT_STAMP_CORNER
-  };
+  });
 }
 
 function normalizeDeleted(deleted) {
@@ -258,7 +323,7 @@ function normalizeLastSave(lastSave) {
 export function normalizeNoteV2(note, id = null) {
   const noteId = typeof note?.id === "string" && note.id
     ? note.id : (typeof id === "string" && id ? id : randomID());
-  return {
+  return copyOptionalAppearance(note, {
     id: noteId,
     body: typeof note?.body === "string" ? note.body : "",
     revision: Number.isInteger(note?.revision) && note.revision >= 0 ? note.revision : 0,
@@ -273,7 +338,7 @@ export function normalizeNoteV2(note, id = null) {
     schemaVersion: NOTE_SCHEMA_VERSION,
     deleted: normalizeDeleted(note?.deleted),
     lastSave: normalizeLastSave(note?.lastSave)
-  };
+  });
 }
 
 function isV2Note(note) {
@@ -369,7 +434,9 @@ function normalizeCurrentWorkspace(input) {
     if (!validAnchorId(id) || typeof pin?.noteId !== "string"
         || !validPinPosition(pin.noteId, pin.x, pin.y)
         || (pin.noteId && !cards[pin.noteId])) continue;
-    pins[id] = { noteId: pin.noteId, x: pin.x, y: pin.y, isDefault: false };
+    pins[id] = copyOptionalAppearance(pin, {
+      noteId: pin.noteId, x: pin.x, y: pin.y, isDefault: false
+    });
   }
 
   const pinLinks = {};
@@ -382,7 +449,7 @@ function normalizeCurrentWorkspace(input) {
     if (!validAnchorId(id) || typeof link?.source !== "string"
         || typeof link?.target !== "string" || link.source === link.target) continue;
     if (resolvePin(link.source, pinLayout, boxes) && resolvePin(link.target, pinLayout, boxes)) {
-      pinLinks[id] = normalizePinLink(link);
+      pinLinks[id] = copyOptionalAppearance(link, normalizePinLink(link));
     }
   }
 
@@ -402,16 +469,18 @@ function normalizeCurrentWorkspace(input) {
     if (normalized.length) history[noteId] = normalized;
   }
 
+  const layout = copyOptionalAppearance(source.layout, {
+    cards,
+    labels,
+    pins,
+    pinLinks,
+    viewport: normalizeViewport(source.layout?.viewport)
+  });
+
   return {
     format: WORKSPACE_FORMAT,
     notes,
-    layout: {
-      cards,
-      labels,
-      pins,
-      pinLinks,
-      viewport: normalizeViewport(source.layout?.viewport)
-    },
+    layout,
     trash,
     history
   };
@@ -1074,25 +1143,26 @@ class PrivateStore {
    */
   noteView(page, note) {
     const id = note.id;
+    const system = {
+      schemaVersion: NOTE_SCHEMA_VERSION,
+      body: note.body,
+      revision: note.revision,
+      layout: note.layout,
+      skin: resolveSkin(note.skin),
+      template: note.template ? clone(note.template) : null,
+      attachment: resolveAttachment({ attachment: note.attachment }),
+      links: (note.links ?? []).map(link => clone(link)),
+      authorId: typeof note.authorId === "string" ? note.authorId : (this.ownerId(page) || ""),
+      createdAt: note.createdAt,
+      updatedAt: note.updatedAt,
+      deleted: note.deleted ?? null,
+      lastSave: note.lastSave ? clone(note.lastSave) : null
+    };
     return {
       _id: id,
       id,
       name: deriveNoteName(note),
-      system: {
-        schemaVersion: NOTE_SCHEMA_VERSION,
-        body: note.body,
-        revision: note.revision,
-        layout: note.layout,
-        skin: resolveSkin(note.skin),
-        template: note.template ? clone(note.template) : null,
-        attachment: resolveAttachment({ attachment: note.attachment }),
-        links: (note.links ?? []).map(link => clone(link)),
-        authorId: typeof note.authorId === "string" ? note.authorId : (this.ownerId(page) || ""),
-        createdAt: note.createdAt,
-        updatedAt: note.updatedAt,
-        deleted: note.deleted ?? null,
-        lastSave: note.lastSave ? clone(note.lastSave) : null
-      }
+      system: copyOptionalAppearance(note, system)
     };
   }
 
@@ -1191,7 +1261,10 @@ class PrivateStore {
    * Builds a fresh v2 private note and card. Body is the only content authority: title,
    * layout presentation and portrait are derived on read. Skins seed deterministic tilt.
    */
-  makeNote({ body = "", layout = "plain", skin = null, template = null, noteId, x = 0, y = 0, cards = {}, notes = null } = {}) {
+  makeNote({
+    body = "", layout = "plain", skin = null, template = null,
+    appearance = null, noteId, x = 0, y = 0, cards = {}, notes = null
+  } = {}) {
     const id = typeof noteId === "string" && noteId ? noteId : randomID();
     const resolvedLayout = isLayout(layout) ? layout : "plain";
     const bodyText = typeof body === "string" ? body : "";
@@ -1210,23 +1283,26 @@ class PrivateStore {
     const spot = this.findFreeSpot(cards, width, height, x, y, rotation, notes);
     const ownerId = game.user?.id ?? "";
     const now = Date.now();
+    const note = {
+      id,
+      body: bodyText,
+      revision: 0,
+      layout: resolvedLayout,
+      skin: resolvedSkin,
+      template: normalizeTemplateMeta(template),
+      attachment: resolveAttachment({}),
+      links: [],
+      authorId: ownerId,
+      createdAt: now,
+      updatedAt: now,
+      schemaVersion: NOTE_SCHEMA_VERSION,
+      deleted: null,
+      lastSave: null
+    };
+    const cleanAppearance = validatedCreationAppearance(appearance);
+    if (cleanAppearance !== undefined) note.appearance = cleanAppearance;
     return {
-      note: {
-        id,
-        body: bodyText,
-        revision: 0,
-        layout: resolvedLayout,
-        skin: resolvedSkin,
-        template: normalizeTemplateMeta(template),
-        attachment: resolveAttachment({}),
-        links: [],
-        authorId: ownerId,
-        createdAt: now,
-        updatedAt: now,
-        schemaVersion: NOTE_SCHEMA_VERSION,
-        deleted: null,
-        lastSave: null
-      },
+      note,
       card: {
         x: spot.x,
         y: spot.y,

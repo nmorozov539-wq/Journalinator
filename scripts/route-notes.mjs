@@ -97,7 +97,8 @@ export function splitLinkPair({
     edited: true,
     createdBy: senderUserId,
     direction: "none",
-    routeAnchors: []
+    routeAnchors: [],
+    ...(link?.appearance ? { appearance: JSON.parse(JSON.stringify(link.appearance)) } : {})
   };
   return {
     first: {

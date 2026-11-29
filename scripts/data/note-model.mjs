@@ -26,6 +26,13 @@ export default class NoteModel extends foundry.abstract.TypeDataModel {
   static defineSchema() {
     return {
       schemaVersion: new fields.NumberField({ required: true, integer: true, min: 0, initial: 2 }),
+      /**
+       * Optional appearance envelope (note/stamp). Absent legacy notes stay absent;
+       * the Foundry default is null only for newly created documents that omit it.
+       * Envelope contents are validated at appearance write boundaries, never by the
+       * generic body/layout normalizers.
+       */
+      appearance: new fields.ObjectField({ required: false, nullable: true, initial: null }),
       body: new fields.StringField({ required: true, blank: true, initial: "" }),
       revision: new fields.NumberField({ required: true, integer: true, min: 0, initial: 0 }),
       layout: new fields.StringField({
@@ -92,7 +99,9 @@ export default class NoteModel extends foundry.abstract.TypeDataModel {
         lineStyle: new fields.StringField({ required: true, choices: ["solid", "dashed"], initial: "solid" }),
         origin: new fields.StringField({ required: true, choices: ["drawn", "typed"], initial: "drawn" }),
         edited: new fields.BooleanField({ initial: false }),
-        createdBy: new fields.StringField({ required: false, blank: true, initial: "" })
+        createdBy: new fields.StringField({ required: false, blank: true, initial: "" }),
+        /** Optional link appearance envelope; absent legacy links stay absent. */
+        appearance: new fields.ObjectField({ required: false, nullable: true, initial: null })
       })),
       /**
        * Optional untouched-creation-template markers. Existing notes have no

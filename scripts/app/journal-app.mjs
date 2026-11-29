@@ -157,7 +157,9 @@ export function clipboardEntryForNote(note) {
     body: typeof system.body === "string" ? system.body : "",
     layout: system.layout === "profile" ? "profile" : "plain",
     skin: resolveSkin(note),
-    template: normalizeTemplateMeta(system.template)
+    template: normalizeTemplateMeta(system.template),
+    ...(system.appearance && typeof system.appearance === "object"
+      ? { appearance: JSON.parse(JSON.stringify(system.appearance)) } : {})
   };
 }
 
@@ -169,6 +171,8 @@ export function clipboardPasteMessage(entry, { x = 0, y = 0 } = {}) {
     layout: entry?.layout === "profile" ? "profile" : "plain",
     skin: entry?.skin ?? resolveSkin({}),
     template: normalizeTemplateMeta(entry?.template),
+    ...(entry?.appearance && typeof entry.appearance === "object"
+      ? { appearance: JSON.parse(JSON.stringify(entry.appearance)) } : {}),
     x: Number.isFinite(x) ? x : 0,
     y: Number.isFinite(y) ? y : 0
   };

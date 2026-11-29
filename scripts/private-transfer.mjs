@@ -96,6 +96,39 @@ function isObject(value) {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
+/**
+ * Copies an optional appearance envelope verbatim. Absent stays absent and unknown
+ * future versions are preserved without validation or rewriting. Provider/definition
+ * IDs are opaque data: serialization never looks them up or substitutes defaults.
+ *
+ * The own-property check is preferred (private workspaces are plain JSON), while the
+ * value fallback handles Foundry DataModel getters: a null schema default still means
+ * absent, but a non-null stored envelope is never dropped.
+ */
+function hasAppearance(source) {
+  if (!isObject(source)) return false;
+  if (Object.hasOwn(source, "appearance")) return true;
+  return source.appearance !== undefined && source.appearance !== null;
+}
+
+function appearanceField(source) {
+  return hasAppearance(source) ? { appearance: clone(source.appearance) } : {};
+}
+
+function withAnchorAppearance(anchors, source) {
+  if (!isObject(source)) return anchors;
+  const sourceMain = Object.values(source).find(anchor => isObject(anchor) && anchor.kind === "main");
+  for (const [id, anchor] of Object.entries(anchors)) {
+    const original = anchor.kind === "main"
+      ? sourceMain
+      : (isObject(source[id]) ? source[id] : null);
+    if (hasAppearance(original)) {
+      anchor.appearance = clone(original.appearance);
+    }
+  }
+  return anchors;
+}
+
 function finite(value) {
   return Number.isFinite(value);
 }
@@ -272,7 +305,8 @@ function packLink(link) {
       ? link.targetPinRef.slice(0, 200) : "",
     routeAnchors: cleanRouteAnchors(link?.routeAnchors),
     ...cosmetics,
-    ...linkAnchors(link)
+    ...linkAnchors(link),
+    ...appearanceField(link)
   };
 }
 
@@ -281,6 +315,10 @@ function packCard(card, note) {
   const sizing = normalizeSizing(card.sizing);
   const size = cardPlacementSize({ ...card, sizing }, note);
   const origin = card.autoSizeOrigin;
+  const anchors = withAnchorAppearance(sanitizeCardAnchorsWithMain(
+    card.anchors, resolveAttachment({ attachment: note?.attachment }).mainPinEnabled,
+    typeof note?.authorId === "string" ? note.authorId : ""
+  ), card.anchors);
   return {
     x: card.x,
     y: card.y,
@@ -290,10 +328,8 @@ function packCard(card, note) {
       : { x: card.x + size.width / 2, y: card.y },
     rotation: finite(card.rotation) ? card.rotation : 0,
     ports: validCardPorts(card.ports) ? [...card.ports] : [...DEFAULT_CARD_PORTS],
-    anchors: sanitizeCardAnchorsWithMain(
-      card.anchors, resolveAttachment({ attachment: note?.attachment }).mainPinEnabled,
-      typeof note?.authorId === "string" ? note.authorId : ""
-    )
+    anchors,
+    ...appearanceField(card)
   };
 }
 
@@ -308,7 +344,8 @@ function packLabel(label) {
     color,
     stamp,
     noteId: typeof label?.noteId === "string" ? label.noteId : "",
-    corner: isStampCorner(label?.corner) ? label.corner : DEFAULT_STAMP_CORNER
+    corner: isStampCorner(label?.corner) ? label.corner : DEFAULT_STAMP_CORNER,
+    ...appearanceField(label)
   };
 }
 
@@ -318,7 +355,9 @@ function packPin(pin, noteId, pinId) {
   // Free board pins (no note owner) are deliberately not transported.
   if (!owner || owner !== noteId) return null;
   if (!validPinPosition(owner, pin.x, pin.y)) return null;
-  return { noteId: owner, x: pin.x, y: pin.y, isDefault: false };
+  return {
+    noteId: owner, x: pin.x, y: pin.y, isDefault: false, ...appearanceField(pin)
+  };
 }
 
 function packPinLink(link) {
@@ -328,6 +367,7 @@ function packPinLink(link) {
   const clean = normalizePinLink(link);
   clean.source = link.source;
   clean.target = link.target;
+  if (hasAppearance(link)) clean.appearance = clone(link.appearance);
   return clean;
 }
 
@@ -426,7 +466,8 @@ function sharedTransferNote(page) {
     links: (Array.isArray(system.links) ? system.links : []).map(packLink),
     authorId: typeof system.authorId === "string" ? system.authorId : "",
     createdAt: finite(system.createdAt) ? system.createdAt : Date.now(),
-    updatedAt: finite(system.updatedAt) ? system.updatedAt : Date.now()
+    updatedAt: finite(system.updatedAt) ? system.updatedAt : Date.now(),
+    ...appearanceField(system)
   };
   assertV2Note({ ...note, schemaVersion: system.schemaVersion });
   return note;
@@ -611,7 +652,8 @@ export function buildPrivateTransfer(workspace, noteIds, {
       links: (Array.isArray(source.links) ? source.links : []).map(packLink),
       authorId: typeof source.authorId === "string" ? source.authorId : "",
       createdAt: finite(source.createdAt) ? source.createdAt : Date.now(),
-      updatedAt: finite(source.updatedAt) ? source.updatedAt : Date.now()
+      updatedAt: finite(source.updatedAt) ? source.updatedAt : Date.now(),
+      ...appearanceField(source)
     };
     const attached = {};
     const usedLabelIds = new Set();
@@ -722,11 +764,11 @@ function importCard(sourceCard, note, recipientId, cards, notes) {
   const origin = finite(sourceOrigin?.x) && finite(sourceOrigin?.y)
     ? { x: sourceOrigin.x + (spot.x - sourceX), y: sourceOrigin.y + (spot.y - sourceY) }
     : { x: spot.x + size.width / 2, y: spot.y };
-  const anchors = sanitizeCardAnchorsWithMain(
+  const anchors = withAnchorAppearance(sanitizeCardAnchorsWithMain(
     sourceCard?.anchors,
     resolveAttachment({ attachment: note.attachment }).mainPinEnabled,
     recipientId
-  );
+  ), sourceCard?.anchors);
   for (const [id, anchor] of Object.entries(anchors)) {
     anchors[id] = { ...anchor, createdBy: recipientId };
   }
@@ -737,7 +779,8 @@ function importCard(sourceCard, note, recipientId, cards, notes) {
     autoSizeOrigin: origin,
     rotation,
     ports: validCardPorts(sourceCard?.ports) ? [...sourceCard.ports] : [...DEFAULT_CARD_PORTS],
-    anchors
+    anchors,
+    ...appearanceField(sourceCard)
   };
 }
 
@@ -857,7 +900,8 @@ export function importPrivateTransfer(workspace, transfer, recipientId) {
       updatedAt: Date.now(),
       schemaVersion: NOTE_SCHEMA_VERSION,
       deleted: null,
-      lastSave: null
+      lastSave: null,
+      ...appearanceField(sourceNote)
     };
 
     const linkResult = importLinks(sourceNote.links, {
@@ -874,7 +918,8 @@ export function importPrivateTransfer(workspace, transfer, recipientId) {
       const newPinId = pinIdMap.get(oldPinId);
       if (!newPinId || !isObject(pin) || !validPinPosition(newId, pin.x, pin.y)) continue;
       result.layout.pins[newPinId] = {
-        noteId: newId, x: pin.x, y: pin.y, isDefault: false
+        noteId: newId, x: pin.x, y: pin.y, isDefault: false,
+        ...appearanceField(pin)
       };
     }
     Object.assign(result.layout.labels, importLabels(entry.labels, {

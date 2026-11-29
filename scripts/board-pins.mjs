@@ -17,7 +17,9 @@ export function normalizePinLink(link, fields = {}) {
     source: link.source, target: link.target,
     label: typeof next.label === "string" ? next.label.slice(0, 200) : "",
     color: normalizeLinkColor(next.color),
-    ...cosmetics
+    ...cosmetics,
+    ...(next.appearance && typeof next.appearance === "object"
+      ? { appearance: foundry.utils.deepClone(next.appearance) } : {})
   };
 }
 

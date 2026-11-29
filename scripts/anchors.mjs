@@ -170,7 +170,8 @@ export function canonicalizeMainAnchors(cards, notes) {
     const folded = {
       kind: "main", x: MAIN_PIN.x, y: MAIN_PIN.y,
       createdBy: typeof canonical.createdBy === "string"
-        ? canonical.createdBy.slice(0, MAX_ANCHOR_ID_LENGTH) : ""
+        ? canonical.createdBy.slice(0, MAX_ANCHOR_ID_LENGTH) : "",
+      ...(canonical.appearance ? { appearance: canonical.appearance } : {})
     };
     const aliases = mains.filter(([id]) => id !== MAIN_ANCHOR_ID).map(([id]) => id);
     const unchanged = canonicalEntry && mains.length === 1
@@ -485,7 +486,8 @@ export function pruneAnchorRegistry(cards, notes) {
       ? {
         kind: "main", x: MAIN_PIN.x, y: MAIN_PIN.y,
         createdBy: typeof canonical.createdBy === "string"
-          ? canonical.createdBy.slice(0, MAX_ANCHOR_ID_LENGTH) : ""
+          ? canonical.createdBy.slice(0, MAX_ANCHOR_ID_LENGTH) : "",
+        ...(canonical.appearance ? { appearance: canonical.appearance } : {})
       }
       : null;
     const anchors = {};
