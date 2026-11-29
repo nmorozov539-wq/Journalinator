@@ -17,7 +17,7 @@ This release repairs the 0.10.0 note interactions. It does not add a new note ty
 - Deleting a selected canvas or note pin is no longer blocked by a previously selected protected main pin or a click-armed connection. Delete/Backspace clears stale pin targets and never falls through to notes or links.
 - Stamps render through a single resolved glyph mask. They no longer fall back to a textured square when a second noise mask cannot be composited in the runtime's Chromium version.
 - Camera+ works inside and outside editing. Inside editing it inserts Markdown at the captured caret/selection, or replaces an untouched Profile image slot. Outside editing it appends an image paragraph through the normal lease/write path. Cancelling changes nothing, and only validated Foundry-accessible paths are stored.
-- Built-in note skins no longer paint the procedural grain tile. Paper colour, fonts, corners, shadows, decorative user backgrounds, the cork board and the separate rubber-stamp ink texture remain.
+- Built-in note skins no longer paint the procedural grain tile. Paper colour, fonts, corners, shadows, decorative user backgrounds, the cork board and the ink-stamp glyph shapes remain.
 - Shared and private notes keep their existing lease, autosave, recovery, history and ownership paths. Existing notes never gain template placeholders. Links, thread materials and hang/slack behaviour are unchanged.
 
 ## 0.10.0 — Note system rewrite
