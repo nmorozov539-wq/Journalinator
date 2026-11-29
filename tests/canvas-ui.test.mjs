@@ -203,9 +203,9 @@ test("attached stamps use the resolved glyph URL as their single mask", async ()
     assert.ok(image, "the stamp renders on the note");
     assert.equal(image.classList.contains("jn-stamp"), true);
     const mask = image.style.getPropertyValue("--jn-stamp-url");
-    assert.match(mask, /^url\("http:\/\/localhost\/modules\/fvtt-journalinator\/assets\/stamps\/alchemy\.png"\)$/,
+    assert.match(mask, /^url\("http:\/\/localhost\/modules\/fvtt-journalinator\/assets\/stamps\/alchemy\.webp"\)$/,
       "the mask uses the resolved absolute glyph URL");
-    assert.equal(image.src.endsWith("/modules/fvtt-journalinator/assets/stamps/alchemy.png"), true);
+    assert.equal(image.src.endsWith("/modules/fvtt-journalinator/assets/stamps/alchemy.webp"), true);
   } finally { cleanup(canvas); }
 });
 

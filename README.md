@@ -4,7 +4,7 @@ A shared corkboard journal for Foundry VTT v14, with per-user private canvases, 
 
 ## Development status
 
-Current release: **0.10.1**. Implemented features can still have bugs; historical verification is not a guarantee of current behavior. See [CHANGELOG.md](CHANGELOG.md) for release history.
+Current release: **0.10.2**. Implemented features can still have bugs; historical verification is not a guarantee of current behavior. See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 For code-level appearance changes, read [the styling guide](docs/STYLING-GUIDE.md). It maps persisted settings, the theme API, current CSS consumers and dormant scene-color support. Completed implementation handouts have been removed; their history remains in Git.
 

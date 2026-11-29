@@ -17,7 +17,7 @@ export function isStampCorner(corner) {
 }
 
 export function stampUrl(id) {
-  return STAMP_IDS.includes(id) ? `modules/fvtt-journalinator/assets/stamps/${id}.png` : null;
+  return STAMP_IDS.includes(id) ? `modules/fvtt-journalinator/assets/stamps/${id}.webp` : null;
 }
 
 export function attachedStampIds(labels, noteId) {
