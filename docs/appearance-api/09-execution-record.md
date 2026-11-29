@@ -62,3 +62,34 @@
 - Remaining limitations: offline-only host coverage; current app surfaces do not yet render API settings; private revision semantics are optimistic; browser pixel/CORS/font-metric quality and real Foundry internals are not certified.
 - No live Foundry confirmation: no Foundry process, world, socket client, macro or browser-to-world connection was used.
 - No push/merge confirmation: nothing was pushed, merged into main, released, version-bumped or deployed.
+
+## Post-review repair (2026-11-29, reviewed HEAD d5887b7)
+
+An independent defect review reproduced nine public-boundary failures despite the original green suite. Regression tests were added first at the boundary where each failure occurred:
+
+- `tests/appearance-facade-regressions.test.mjs`
+- `tests/appearance-board-pin-regression.test.mjs`
+- `tests/appearance-render-regressions.test.mjs`
+- added failed-publication case in `tests/appearance-publication.test.mjs`
+- corrected successful-asset invalidation expectation in `tests/appearance-assets.test.mjs`
+
+| Finding | Reproduced failure | Regression boundary | Repair evidence |
+| --- | --- | --- | --- |
+| 1 private workspace ID fallback | missing workspace ID silently modified active workspace | public facade read/plan/apply + preset group | fixed: exact `findById` only; private adapter verifies page identity; missing returns `missing-target` with zero writes |
+| 2 saved palette references | saved palette swatch resolved to fallback | public facade save → reference → resolve → update/remove/restore | fixed: colour resolver unwraps library `{id,label,palette}`; update/remove/restore verified |
+| 3 player world palette | player world state stayed idle; failed publish exposed unpublished palette | public runtime follower + scene publication | fixed: all clients refresh world stream; followers read snapshot only; failed/rejected publish keeps last authoritative snapshot; new publication test |
+| 4 free board pins | free pin appearance rejected as missing | socket `applyAppearance` boundary | fixed: pin existence checked separately; note locks only for attached notes; free/attached/missing cases tested |
+| 5 pin player colours | explicit/creator pin colour stayed neutral | public resolve shared/private/placement | fixed: explicit → creator → note author → neutral, user updates and deleted fallback tested; private target context gated by owner/active state |
+| 6 asset readiness/retry | success emitted no invalidation; refresh reused cached failure | public facade subscription + refresh | fixed: success invalidates; target subscribers receive; startup/apply preload resolved direct and definition assets; explicit refresh forces attempts; tests cover pending→ready, failed→refresh→ready and startup preload |
+| 7 note material/effects | detached fragment changed only body Markdown | detached renderer output | fixed: host paper wraps sanitized body with colour/ink/font, texture/image, shared silhouette, tilt, shadow and paper decoration; body markup unchanged; tests assert observable differences |
+| 8 pin/stamp masks | player mask ignored colour; stamp painted source image; mask collisions | detached SVG instances | fixed: layered/silhouette pins paint player colour through alpha masks; stamps paint only ink, rotate the impression, use size/instance-safe mask ids; repeated-instance tests pass |
+| 9 muted contrast | shared muted text failed per-surface while diagnostic claimed success | interface resolver/tokens | fixed: per-surface muted variants and `--jn-ap-surface-muted-*`; impossible shared correction no longer claimed; ratios tested per surface |
+
+### Repair verification and approval
+
+- Repair commit: `9e28608` (`d5887b7..9e28608`), branch `appearance-api` only.
+- Exact repair diff digest: `24363b215a4d03ea7e1f5bb6e0f743e11a4482f33457f815e41af4f6f6636192` (`git diff --binary d5887b7..9e28608 | sha256sum`).
+- Regression tests added before fixes: `tests/appearance-facade-regressions.test.mjs` (7), `tests/appearance-board-pin-regression.test.mjs` (1), `tests/appearance-render-regressions.test.mjs` (5), plus failed-publication and successful-invalidation cases in existing suites.
+- Verification: targeted regression suites 35/35 pass; appearance suite 211/211 pass; full `npm test` 915/915 pass; `npm run check` passes; `git diff --check` clean.
+- Independent review rejected the first repair diff for a private-workspace context leak and incomplete startup/definition preload. Both were fixed with owner/active gating, unavailable-private resolve suppression, resolved-dependency preloading, and new regression coverage. A follow-up review approved the changed portion and the final exact diff.
+- No live Foundry process, world, macro or socket client was used. No UI/CSS/localization/manifest changes were made. No merge, push, release or deployment occurred.
