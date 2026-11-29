@@ -93,3 +93,22 @@ An independent defect review reproduced nine public-boundary failures despite th
 - Verification: targeted regression suites 35/35 pass; appearance suite 211/211 pass; full `npm test` 915/915 pass; `npm run check` passes; `git diff --check` clean.
 - Independent review rejected the first repair diff for a private-workspace context leak and incomplete startup/definition preload. Both were fixed with owner/active gating, unavailable-private resolve suppression, resolved-dependency preloading, and new regression coverage. A follow-up review approved the changed portion and the final exact diff.
 - No live Foundry process, world, macro or socket client was used. No UI/CSS/localization/manifest changes were made. No merge, push, release or deployment occurred.
+
+## Post-review repair 2 (2026-11-29, reviewed HEAD 8f09c2c)
+
+A second independent review reproduced four remaining defects. Failing regressions were added before fixes in `tests/appearance-render-regressions.test.mjs` and `tests/appearance-facade-regressions.test.mjs`.
+
+| Finding | Reproduced failure | Fix and evidence |
+| --- | --- | --- |
+| 1 unmeasured long notes clipped | 4,500-word note returned `measurement.height=120`, fixed height and clip-path | `measurement.measured` is explicit; unmeasured output uses `min-height`, no fixed height and no clip. Injected measurement still produces fixed height + clip. Long-body and delayed/null-measure tests assert final content and readable fallback. |
+| 2 texture/image strength ignored | strength 0 still painted both background URLs | Independent `[data-jn-appearance-texture]` and `[data-jn-appearance-image]` layers use actual opacity; strength 0 omits the layer, intermediate/full values become exact opacity. Paper and body text remain undimmed; tests inspect each layer independently. |
+| 3 painted padding mismatch | registered padding 60 measured as 60 but painted 20 | Paper reads `measurement.policy.padding`; registered renderer test passes padding 60 through registry, resolution and rendering and asserts painted `60px`. |
+| 4 preload misses reloads | private background and post-startup viewer/shared references stayed `unknown` | Runtime enumerates authorized persisted shared/private appearance targets at startup and schedules preload on settings/document/user updates. Private targets require current owner + active state. Preloading stays outside synchronous resolution and uses the bounded/deduplicating asset service. Tests cover private background and private note startup assets, viewer-setting updates, viewer-placement assets, remote shared-document and placed-note updates, and unauthorized-private no-load. |
+
+### Repair verification and approval
+
+- Repair commit: `08edc6d` (`8f09c2c..08edc6d`), branch `appearance-api` only.
+- Exact repair diff digest: `1ef54e6e4693998e03563f6dbde9130bec73f943ae1715e3967fcfa28a04466f` placeholder-to-be-replaced.
+- Verification after fixes: full `npm test` 921/921 pass; `npm run check` pass; appearance suite 217/217 pass; focused regressions 18/18 pass; `git diff --check` clean.
+- Independent review approved the exact final five-file diff after test-only strengthening for real private/shared placed objects and clearer unmeasured/paper-dim assertions.
+- No UI/CSS/localization/manifest changes, no live Foundry use, no merge/push/release/deployment.
