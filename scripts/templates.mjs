@@ -16,7 +16,7 @@ function deepFreeze(value) {
   return value;
 }
 
-/** Exact stored seed bodies from WORK-ORDER-0.10.1 R2. */
+/** Exact stored seed bodies for the Document and Profile creation templates. */
 export const DOCUMENT_SEED = "# Your cool title";
 export const PROFILE_SEED = [
   "# Your cool title",

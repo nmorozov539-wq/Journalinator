@@ -1744,6 +1744,14 @@ input.jn-task-checkbox:disabled { cursor: default; }
   opacity: .45;
 }
 
+/* A folded long image link: one line, ending in an ellipsis. Colour only; the glyph metrics
+   must stay identical to the textarea so the caret and selection line up. */
+.jn-note-editor .jn-source-fold {
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--jn-paper-ink, #3c2b19) 11%, transparent);
+  color: color-mix(in srgb, var(--jn-paper-ink, #3c2b19) 72%, transparent);
+}
+
 @media (pointer: coarse) {
   .jn-note-editor {
     --jn-editor-control-height: 44px;

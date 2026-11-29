@@ -11,6 +11,7 @@
  */
 
 import { parseAtxHeading } from "../document/parse.mjs";
+import { LinkFolds } from "./link-fold.mjs";
 
 const MAX_MIRROR_LINES = 20000;
 const PASTE_LARGE_CODE_POINTS = 500;
@@ -71,6 +72,11 @@ export class SourceSurface {
     this._composing = false;
     this._destroyed = false;
     this._mirrorValue = "";
+    // Long image links are shown folded (`![](https://…)`) while every public method keeps
+    // speaking real Markdown text and offsets. See link-fold.mjs.
+    this._folds = new LinkFolds();
+    this._state = this._folds.fold("");
+    this._composeReal = null;
     this._lastSelection = { start: 0, end: 0, direction: "none" };
 
     this.root = document.createElement("div");
@@ -188,7 +194,7 @@ export class SourceSurface {
   // --- Value and selection ---------------------------------------------------------------
 
   getValue() {
-    return this.textarea.value;
+    return this._composing && this._composeReal !== null ? this._composeReal : this._state.real;
   }
 
   /**
@@ -197,16 +203,19 @@ export class SourceSurface {
    */
   setValue(value, { preserveSelection = true } = {}) {
     const next = String(value ?? "");
-    if (next === this.textarea.value) {
+    if (next === this._state.real && this.textarea.value === this._state.display) {
       this._renderMirror();
       return this;
     }
-    const start = preserveSelection ? this.textarea.selectionStart : 0;
-    const end = preserveSelection ? this.textarea.selectionEnd : 0;
-    const direction = preserveSelection ? this.textarea.selectionDirection : "none";
-    this.textarea.value = next;
+    const before = this.getSelection();
+    const start = preserveSelection ? before.start : 0;
+    const end = preserveSelection ? before.end : 0;
+    const direction = preserveSelection ? before.direction : "none";
+    this._state = this._folds.fold(next);
+    this._composeReal = null;
+    this.textarea.value = this._state.display;
     const length = next.length;
-    this.textarea.setSelectionRange(Math.min(start, length), Math.min(end, length), direction);
+    this._setRealSelection(Math.min(start, length), Math.min(end, length), direction);
     this._syncScroll();
     this._renderMirror();
     this._syncScroll();
@@ -215,20 +224,29 @@ export class SourceSurface {
 
   /** @returns {SourceSelection} */
   getSelection() {
+    const start = this.textarea.selectionStart ?? 0;
+    const end = this.textarea.selectionEnd ?? 0;
     return {
-      start: this.textarea.selectionStart ?? 0,
-      end: this.textarea.selectionEnd ?? 0,
+      start: this._folds.toReal(this._state, start, false),
+      end: this._folds.toReal(this._state, end, true),
       direction: this.textarea.selectionDirection ?? "none"
     };
   }
 
   setSelection(start, end = start, direction = "none") {
-    const length = this.textarea.value.length;
+    const length = this._state.real.length;
     const from = Math.max(0, Math.min(length, Number.isFinite(start) ? start : 0));
     const to = Math.max(from, Math.min(length, Number.isFinite(end) ? end : from));
-    this.textarea.setSelectionRange(from, to, direction);
+    this._setRealSelection(from, to, direction);
     this._emitSelection();
     return this;
+  }
+
+  /** Real-text offsets in, display-text selection out. A caret inside a link selects it all. */
+  _setRealSelection(start, end, direction = "none") {
+    const from = this._folds.toDisplay(this._state, start, false);
+    const to = this._folds.toDisplay(this._state, end, true);
+    this.textarea.setSelectionRange(from, Math.max(from, to), direction);
   }
 
   focus() {
@@ -298,7 +316,9 @@ export class SourceSurface {
 
   /** Replaces an absolute range and publishes one input event. */
   replaceRange(start, end, text) {
-    this._replaceWithRange(start, end, String(text ?? ""));
+    const from = this._folds.toDisplay(this._state, start, false);
+    const to = this._folds.toDisplay(this._state, end, true);
+    this._replaceWithRange(from, to, String(text ?? ""));
     return this;
   }
 
@@ -363,6 +383,10 @@ export class SourceSurface {
    * offset using the mirror's line boxes and character ranges.
    */
   caretOffsetFromPoint(clientX, clientY) {
+    return this._folds.toReal(this._state, this._displayOffsetFromPoint(clientX, clientY), false);
+  }
+
+  _displayOffsetFromPoint(clientX, clientY) {
     const lines = [...this.mirrorInner.querySelectorAll(".jn-source-line")];
     if (!lines.length) return 0;
 
@@ -418,11 +442,55 @@ export class SourceSurface {
 
   // --- Events ----------------------------------------------------------------------------
 
+  /**
+   * Converts the textarea's text back to real Markdown and, when the display no longer
+   * matches the canonical fold (a link was completed, widened or removed), rewrites the
+   * textarea. That rewrite only happens in those cases, so ordinary typing keeps the
+   * browser's native undo stack. During IME composition the textarea is left alone.
+   */
+  _syncFromTextarea() {
+    const typed = this.textarea.value;
+    if (typed === this._state.display) return this._state.real;
+    const { real, caret } = this._folds.reconcile(this._state, typed);
+    if (this._composing) {
+      this._composeReal = real;
+      return real;
+    }
+    this._commitReal(real, caret);
+    return real;
+  }
+
+  _commitReal(real, caret = null) {
+    const state = this._folds.fold(real);
+    this._state = state;
+    this._composeReal = null;
+    if (this.textarea.value !== state.display) {
+      this.textarea.value = state.display;
+      if (caret !== null) {
+        const position = this._folds.toDisplay(state, Math.min(caret, real.length), true);
+        this.textarea.setSelectionRange(position, position);
+      }
+    }
+  }
+
+  /** A caret or edge landing inside a folded link takes the whole link instead. */
+  _snapSelection() {
+    if (this._composing || !this._state.segments.length) return;
+    const start = this.textarea.selectionStart ?? 0;
+    const end = this.textarea.selectionEnd ?? 0;
+    const snapped = this._folds.snapSelection(this._state, start, end);
+    if (snapped.start === start && snapped.end === end) return;
+    this.textarea.setSelectionRange(
+      snapped.start, snapped.end, this.textarea.selectionDirection ?? "none"
+    );
+  }
+
   _handleInput(event) {
+    const real = this._syncFromTextarea();
     this._renderMirror();
     this._syncScroll();
     const detail = {
-      value: this.textarea.value,
+      value: real,
       composing: this._composing,
       inputType: event?.inputType ?? "insertText",
       data: typeof event?.data === "string" ? event.data : null
@@ -432,6 +500,7 @@ export class SourceSurface {
   }
 
   _emitSelection() {
+    this._snapSelection();
     const selection = this.getSelection();
     const previous = this._lastSelection;
     if (previous.start === selection.start
@@ -455,9 +524,10 @@ export class SourceSurface {
     this._composing = false;
     this.mirror.style.opacity = "1";
     this.textarea.style.color = "transparent";
+    this._syncFromTextarea();
     this._renderMirror();
     this._syncScroll();
-    this._options.onCompositionEnd?.(this.textarea.value);
+    this._options.onCompositionEnd?.(this._state.real);
     this._emitSelection();
   }
 
@@ -486,9 +556,37 @@ export class SourceSurface {
     this.mirrorInner.style.transform = "translate(0px, 0px)";
   }
 
+  /**
+   * Adds a line's text as text nodes, wrapping each folded link stub in a styling span.
+   * The span only changes colour/background, never metrics, so the textarea still lines up.
+   */
+  _appendLineText(line, raw, offset, folds) {
+    const end = offset + raw.length;
+    const here = folds.filter(segment => segment.ds >= offset && segment.de <= end);
+    if (!here.length) {
+      line.textContent = raw;
+      return;
+    }
+    let cursor = 0;
+    for (const segment of here) {
+      const from = segment.ds - offset;
+      const to = segment.de - offset;
+      if (from > cursor) line.appendChild(document.createTextNode(raw.slice(cursor, from)));
+      const fold = document.createElement("span");
+      fold.className = "jn-source-fold";
+      fold.textContent = raw.slice(from, to);
+      line.appendChild(fold);
+      cursor = to;
+    }
+    if (cursor < raw.length) line.appendChild(document.createTextNode(raw.slice(cursor)));
+  }
+
   _renderMirror() {
     if (this._destroyed) return;
-    const value = this.textarea.value;
+    // The mirror shows the folded display text. While an IME is composing, the textarea's
+    // own text is what is visible, so mirror that instead and skip link styling.
+    const value = this._composing ? this.textarea.value : this._state.display;
+    const folds = this._composing ? [] : this._state.segments;
     this._mirrorValue = value;
     const lines = value.split("\n");
     const limited = lines.length > MAX_MIRROR_LINES ? lines.slice(0, MAX_MIRROR_LINES) : lines;
@@ -533,7 +631,7 @@ export class SourceSurface {
         line.style.lineHeight = SOURCE_LINE_HEIGHT;
         line.style.fontWeight = "400";
       } else {
-        line.textContent = raw;
+        this._appendLineText(line, raw, offset, folds);
       }
 
       if (!raw) line.classList.add("jn-source-line-empty");

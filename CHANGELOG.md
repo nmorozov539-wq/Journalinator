@@ -2,6 +2,12 @@
 
 Patch notes for every published Journalinator version, plus the historical investigation-board/pre-alpha builds that were skipped at the time. Versions 0.4–0.7 were not published as separate Journalinator releases; 0.7.25 is the investigation-board build recorded here.
 
+## 0.10.3 — Thread fade, link folding and board backgrounds
+
+- Threads drawn between notes now fade where they cross a hovered, focused or edited note, matching threads drawn between pins. The shared silhouette mask was already built for the canvas but was only applied to pin-drawn thread strokes.
+- Long image links in the in-place editor now show a compact URL stub ending in an ellipsis. The full URL remains in the Markdown source, saves, history and every selection offset; editing over the stub replaces or removes the whole URL cleanly.
+- Added five smooth board backgrounds: Slate felt, Green baize, Midnight, Umber and Linen. They appear in the background picker after the original cork and photo boards, with English and Russian labels. The board, paper and thread materials remain independently themed.
+
 ## 0.10.2 — Package weight
 
 Packaging-only release. No gameplay, storage, localization or API changes.

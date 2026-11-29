@@ -1455,7 +1455,7 @@ export default class JournalCanvas {
       // Threads carry no text. Notes placed next to a thread say what it means; a hinted
       // thread keeps only its spark so GM hints stay findable.
       body += `<g data-id="${linkId}" class="${linkClasses}" style="${threadStyle(specs)}">
-        ${threadStrokes({ d, cosmetics, start, end, hidden: !!link.hidden })}
+        ${threadStrokes({ d, cosmetics, start, end, hidden: !!link.hidden, maskId: this.threadMaskId })}
         ${endpoint(start, !!link.sourcePinRef || this.#visibleEndpointPin(note._id, link.sourceAnchorId))}
         ${endpoint(end, !!link.targetPinRef || this.#visibleEndpointPin(link.targetId, link.targetAnchorId))}
         ${pins.map((pin, index) => `<circle class="jn-thread-pin jn-board-pin" data-pin-index="${index}" cx="${pin.x}" cy="${pin.y}"/>`).join("")}

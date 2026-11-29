@@ -41,7 +41,7 @@ function layerPaths(specs, d) {
  * The stroke stack: the primary dye, an accent stack for the alternating pattern and the loose
  * tails. `start` and `end` are the aimed endpoints returned by `pinnedThreadPath`.
  */
-export function threadStrokes({ d, cosmetics, start, end, hidden = false }) {
+export function threadStrokes({ d, cosmetics, start, end, hidden = false, maskId = null }) {
   const specs = threadLayerSpecs(cosmetics.material, cosmetics.thickness);
   const accent = cosmetics.pattern === "alternating" && !hidden
     ? `<g class="jn-link-stack jn-link-stack-accent">${layerPaths(specs, d)}</g>` : "";
@@ -49,7 +49,9 @@ export function threadStrokes({ d, cosmetics, start, end, hidden = false }) {
     ? looseTails(start, end).map(tail =>
       `<path class="jn-thread-tail${tail.role === "tailFine" ? " jn-thread-tail-fine" : ""}" d="${tail.d}"/>`).join("")
     : "";
-  return `<g class="jn-link-strokes">
+  // The shared silhouette mask fades only the strokes where they cross a hovered/edited note.
+  const mask = maskId ? ` mask="url(#${maskId})"` : "";
+  return `<g class="jn-link-strokes"${mask}>
     <g class="jn-link-stack jn-link-stack-primary">${layerPaths(specs, d)}</g>
     ${accent}
     ${tails}

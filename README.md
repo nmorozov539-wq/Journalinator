@@ -4,9 +4,9 @@ A shared corkboard journal for Foundry VTT v14, with per-user private canvases, 
 
 ## Development status
 
-Current release: **0.10.2**. Implemented features can still have bugs; historical verification is not a guarantee of current behavior. See [CHANGELOG.md](CHANGELOG.md) for release history.
+Current release: **0.10.3**. Implemented features can still have bugs; historical verification is not a guarantee of current behavior. See [CHANGELOG.md](CHANGELOG.md) for release history.
 
-For code-level appearance changes, read [the styling guide](docs/STYLING-GUIDE.md). It maps persisted settings, the theme API, current CSS consumers and dormant scene-color support. Completed implementation handouts have been removed; their history remains in Git.
+For code-level appearance changes, read [the styling guide](docs/STYLING-GUIDE.md). It maps persisted settings, the theme API, current CSS consumers and dormant scene-color support. The [documentation index](docs/README.md) separates system concepts from implementation guides. Completed implementation handouts have been removed; their history remains in Git.
 
 ## Implemented note system
 
@@ -24,7 +24,7 @@ For code-level appearance changes, read [the styling guide](docs/STYLING-GUIDE.m
 - **History and recovery.** Each note keeps up to 20 distinct text snapshots with a session-start checkpoint, periodic checkpoints and a mandatory pre-restore checkpoint. The history dialog previews versions and restores text only; geometry, pins, appearance and threads are not restored. Local recovery drafts are author-local.
 - **Private canvas.** Each user has an owner-scoped private workspace using the same creation, layout, skin, editor, history and trash controls. Private editing uses a local per-note tab lock plus the workspace revision guard instead of a GM lease. Private previews, drafts and history are never broadcast to the shared canvas.
 - **Activity foundation.** Shared saves record deduplicated activity counters in the existing hidden journal page. There is no statistics screen or ranking UI, and private writing never enters shared activity.
-- **Preserved board mechanics.** Board backgrounds, pins, free-pin selection and transfer, thread rendering and route-note operations remain. Note sizing is automatic by default, with manual resize, vertical growth and a fixed main pin.
+- **Board backgrounds and mechanics.** The background picker offers the original cork, two photo boards and five smooth boards (Slate felt, Green baize, Midnight, Umber and Linen). Pins, free-pin selection and transfer, thread rendering and route-note operations remain. Note sizing is automatic by default, with manual resize, vertical growth and a fixed main pin.
 
 ## Clean break
 
@@ -46,7 +46,7 @@ Use a separate checkout for development; the local canonical checkout may be lin
 
 ## Private canvases
 
-Private canvases are isolated through application UI and Foundry document ownership, not encryption. The shared canvas must never include private content, and private work is not a live shared document. [The private workspace reference](docs/PRIVATE-WORKSPACES.md) records the implemented boundary.
+Private canvases are isolated through application UI and Foundry document ownership, not encryption. The shared canvas must never include private content, and private work is not a live shared document. [The private workspace reference](docs/concepts/PRIVATE-WORKSPACES.md) records the implemented boundary.
 
 ## Development
 
@@ -56,7 +56,7 @@ npm test
 npm run check
 ```
 
-`npm test` runs the Node and jsdom suites. The UI tests use a fake Foundry harness, not a live server. The 0.10.1 verification was bounded to that suite plus an isolated static CSS fixture; it did not launch Foundry or run a multiplayer/pixel-verification pass. Do not reuse historical test counts as current results or mistake mocked tests for visual/multiplayer verification.
+`npm test` runs the Node and jsdom suites. The UI tests use a fake Foundry harness, not a live server. The suite is a local regression check, not a multiplayer or pixel-verification pass, and it does not launch Foundry. Do not mistake mocked tests for runtime visual or multiplayer verification.
 
 | Area | Path |
 | --- | --- |
@@ -70,6 +70,7 @@ npm run check
 | Board, selection and app surfaces | `scripts/app/canvas.mjs`, `scripts/app/journal-app.mjs`, `scripts/app/selection-bar.mjs`, `scripts/app/history-dialog.mjs` |
 | Pins, routes and threads | `scripts/board-pins.mjs`, `scripts/anchors.mjs`, `scripts/link-thread.mjs`, `scripts/route-notes.mjs` |
 | Tests and localization | `tests/`, `lang/` |
+| System concepts | [docs/concepts/](docs/concepts/) |
 | Styling data flow and theme API | [docs/STYLING-GUIDE.md](docs/STYLING-GUIDE.md) |
 
 ## License

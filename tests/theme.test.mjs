@@ -184,8 +184,11 @@ test("legacy built-in themes render the 320px cork material scale", () => {
   }
 });
 
-test("the picker offers the original cork first, then the two photo boards", () => {
-  assert.deepEqual([...BOARD_BACKGROUND_IDS], ["stylized", "cork-photo", "grey-paper"]);
+test("the picker offers the original cork, the photo boards, then the smooth boards", () => {
+  assert.deepEqual([...BOARD_BACKGROUND_IDS], [
+    "stylized", "cork-photo", "grey-paper",
+    "slate-felt", "green-baize", "midnight", "umber", "linen"
+  ]);
   for (const id of BOARD_BACKGROUND_IDS) assert.equal(getTheme(id).id, id);
   const original = themeToVars(getTheme("stylized"));
   const photo = themeToVars(getTheme("cork-photo"));
@@ -199,7 +202,7 @@ test("the picker offers the original cork first, then the two photo boards", () 
     assert.notEqual(vars["--jn-sc-grain"], original["--jn-sc-grain"]);
   }
   // Only the board changes: paper, pins and threads stay the shared materials.
-  for (const id of ["cork-photo", "grey-paper"]) {
+  for (const id of BOARD_BACKGROUND_IDS.filter(id => id !== "stylized")) {
     const { board, ...rest } = getTheme(id).materials;
     const { board: _ignored, ...base } = STYLIZED_MATERIALS;
     assert.deepEqual(rest, base, `${id} keeps the shared paper/pin/thread materials`);

@@ -1,6 +1,6 @@
 # Styling guide for code contributors
 
-This describes the implementation on `main` at 0.10.1, including dormant APIs and compatibility fields. It is a source map, not a specification for new behavior or instructions for using the journal UI. The 0.10.1 note repair is included; this guide only describes the code that shipped.
+This describes the implementation on `main` at 0.10.3, including dormant APIs and compatibility fields. It is a source map, not a specification for new behavior or instructions for using the journal UI. The 0.10.1 note repair and later releases are included; this guide only describes the code that shipped.
 
 ## Follow the data to the paint
 
@@ -41,7 +41,7 @@ Hooks.on("journalinatorRegisterThemes", themes => {
 });
 ```
 
-This registers a theme; **it does not add a picker option or activate it** in 0.10.1. The app restricts its background picker and its selection handler to `BOARD_BACKGROUND_IDS`: `stylized`, `cork-photo`, `grey-paper`. For a development preview, set the client `boardTheme` setting to a registered ID and re-render the app. There is no public `themes.apply` method. To expose custom choices in product UI, change both the picker list and selection guard in `journal-app.mjs`, not merely registration.
+This registers a theme; **it does not add a picker option or activate it** in the current release. The app restricts its background picker and its selection handler to `BOARD_BACKGROUND_IDS`: `stylized`, `cork-photo`, `grey-paper`, `slate-felt`, `green-baize`, `midnight`, `umber`, `linen`. For a development preview, set the client `boardTheme` setting to a registered ID and re-render the app. There is no public `themes.apply` method. To expose custom choices in product UI, change both the picker list and selection guard in `journal-app.mjs`, not merely registration.
 
 `game.journalinator.themes` offers `register(id, source, options)`, `list()` and `get(id)`. Public registration defaults to `persist: true`; the lower-level exported `registerTheme` defaults to false. Persistence is client-local and asynchronous, not a world-wide theme deployment. A companion module can register the same theme on each client at `journalinatorRegisterThemes` (fired at ready). Hooks also include `journalinatorThemeRegistered` and `journalinatorThemeChanged`. Registration alone is not a render request.
 
@@ -113,6 +113,8 @@ Current paper borders, shadows, radius, body size (16px), line height (1.5), and
 
 A skin background image is a low-opacity decorative wash on `.jn-card-paper::before` (opacity .16 in `journal.css`). A Markdown image is content and participates in layout/measurement. They are not interchangeable. Since 0.10.1 the note paper is smooth: no shipped note rule consumes `--jn-sc-grain`. That compatibility token remains emitted, while the cork board layer and explicit decorative background images are separate features.
 
+Long image links in the in-place editor are displayed with a folded URL stub (`.jn-source-fold` in `journal.css`). The fold is display-only: source Markdown, saves, history and every exposed selection offset keep the full real text. Its span may change colour and background but must not change glyph metrics, or the mirror and textarea will no longer line up.
+
 The paper alone is torn/clipped; the root stays available for pins, selection and resizing. `scripts/tear.mjs` generates deterministic tear geometry. Tilt derives from skin seed unless a finite card rotation overrides it: Cream 0°, Amber ±2°, Parchment ±1°.
 
 Geometry lives in `system.cards[noteId]`: position, rotation, `sizing.mode`, manual `width`/`minHeight`, `autoSizeOrigin`, ports and anchors. Automatic dimensions are measured rather than saved as a second note type. `scripts/layouts/registry.mjs` defines Plain widths 220/300/380 and Profile 300/380; `scripts/sizing/measure.mjs` and `geometry.mjs` handle content measurement and anchored coordinates. Since 0.10.1 the painted paper fills the card root, so the selection box, hit area and resize handle share the same rectangle. Keep font metrics, padding, measurement fixture and painted dimensions consistent when changing this geometry.
@@ -144,4 +146,4 @@ New-thread defaults and built-in presets originate in `link-thread.mjs` and `lin
 
 Use `rg` to trace each field through normalization, CSS emission, DOM assignment and stylesheet consumption. Check both `journal.css` and later `stylized.css`; check inline styles before increasing selector specificity. Keep source Markdown, skin and geometry independent. Do not store derived colors or rendered HTML in note content to solve a stylesheet problem.
 
-Relevant focused test files include `theme.test.mjs`, `scene-palette.test.mjs`, `paper-contrast.test.mjs`, `fonts.test.mjs`, `sizing.test.mjs`, `note-geometry.test.mjs`, `link-thread.test.mjs`, and `link-colors.test.mjs` under `tests/`. Use the applicable subset and syntax check for code changes. Pure normalization/DOM tests cannot certify physical alignment or visual quality. This documentation task was source-audited; no Foundry session was launched. Future changes to the 0.10.1 rendering contract must update this guide to match the code that actually lands.
+Relevant focused test files include `theme.test.mjs`, `scene-palette.test.mjs`, `paper-contrast.test.mjs`, `fonts.test.mjs`, `sizing.test.mjs`, `note-geometry.test.mjs`, `link-thread.test.mjs`, and `link-colors.test.mjs` under `tests/`. Use the applicable subset and syntax check for code changes. Pure normalization/DOM tests cannot certify physical alignment or visual quality. This documentation task was source-audited; no Foundry session was launched. Future changes to the current rendering contract must update this guide to match the code that actually lands.

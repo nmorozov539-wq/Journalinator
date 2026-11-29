@@ -511,6 +511,44 @@ export const GREY_PAPER_THEME = boardBackground("grey-paper", "JN.Theme.GreyPape
 });
 
 /**
+ * Smooth boards: soft, low-contrast tiles with no fine grain, so the notes and threads own the
+ * eye. Each tile is a seamless 512px image whose average colour is the `cork` base colour.
+ */
+const SMOOTH_BOARD = {
+  grainTile: PAPER_FINE_GRAIN_TILE,
+  size: 512,
+  lightOpacity: 0.07,
+  vignetteColor: "rgba(4, 6, 8, 0.45)"
+};
+const boardTile = name => `modules/fvtt-journalinator/assets/boards/${name}.webp`;
+
+export const SLATE_FELT_THEME = boardBackground("slate-felt", "JN.Theme.SlateFelt", {
+  ...SMOOTH_BOARD, cork: "#384047", corkTile: boardTile("slate-felt"), border: "#272d32"
+});
+
+export const GREEN_BAIZE_THEME = boardBackground("green-baize", "JN.Theme.GreenBaize", {
+  ...SMOOTH_BOARD, cork: "#2d493b", corkTile: boardTile("green-baize"), border: "#1f332a"
+});
+
+export const MIDNIGHT_THEME = boardBackground("midnight", "JN.Theme.Midnight", {
+  ...SMOOTH_BOARD, cork: "#273149", corkTile: boardTile("midnight"), border: "#1a2132"
+});
+
+export const UMBER_THEME = boardBackground("umber", "JN.Theme.Umber", {
+  ...SMOOTH_BOARD,
+  cork: "#4b3728",
+  corkTile: boardTile("umber"),
+  border: "#34261b",
+  // Less warm light than the cool boards: on brown it reads as an orange hotspot.
+  lightOpacity: 0.035,
+  vignetteColor: "rgba(8, 4, 0, 0.45)"
+});
+
+export const LINEN_THEME = boardBackground("linen", "JN.Theme.Linen", {
+  ...SMOOTH_BOARD, cork: "#5a5247", corkTile: boardTile("linen"), border: "#3d3730", size: 400
+});
+
+/**
  * Fills a partial theme out to a complete, safe one. Unknown keys are dropped; every number
  * is clamped; images are restricted to Foundry data paths.
  */
@@ -792,9 +830,19 @@ export function applyTheme(root, theme) {
 const registry = new Map();
 const customSources = new Map();
 const REGISTERED_ORDER = [];
-export const BUILTIN_THEME_IDS = Object.freeze(["stylized", "cork-photo", "grey-paper", "classic", "fantasy", "parchment"]);
-/** What the toolbar picker offers: the original procedural cork, then the two photo boards. */
-export const BOARD_BACKGROUND_IDS = Object.freeze(["stylized", "cork-photo", "grey-paper"]);
+export const BUILTIN_THEME_IDS = Object.freeze([
+  "stylized", "cork-photo", "grey-paper",
+  "slate-felt", "green-baize", "midnight", "umber", "linen",
+  "classic", "fantasy", "parchment"
+]);
+/**
+ * What the toolbar picker offers, in order: the original procedural cork, the two photo
+ * boards, then the smooth boards.
+ */
+export const BOARD_BACKGROUND_IDS = Object.freeze([
+  "stylized", "cork-photo", "grey-paper",
+  "slate-felt", "green-baize", "midnight", "umber", "linen"
+]);
 
 /**
  * Registers (or replaces) a theme. Used by the built-ins at load time and by other modules
@@ -840,6 +888,11 @@ export function savedThemes() {
 registerTheme("stylized", STYLIZED_THEME);
 registerTheme("cork-photo", CORK_PHOTO_THEME);
 registerTheme("grey-paper", GREY_PAPER_THEME);
+registerTheme("slate-felt", SLATE_FELT_THEME);
+registerTheme("green-baize", GREEN_BAIZE_THEME);
+registerTheme("midnight", MIDNIGHT_THEME);
+registerTheme("umber", UMBER_THEME);
+registerTheme("linen", LINEN_THEME);
 registerTheme("classic", CLASSIC_THEME);
 registerTheme("fantasy", WARM_THEME);
 registerTheme("parchment", PARCHMENT_THEME);
