@@ -16,6 +16,9 @@ globalThis.showdown = showdown;
 const STRINGS = {
   "JN.Selection.Toolbar": "Selection tools",
   "JN.Selection.Edit": "Edit",
+  "JN.Selection.AddImage": "Add image",
+  "JN.Stamp.Add": "Place a stamp",
+  "JN.Selection.Size": "Size",
   "JN.Selection.Layout": "Layout",
   "JN.Selection.Appearance": "Appearance",
   "JN.Selection.Auto": "Auto",
@@ -81,9 +84,9 @@ const { default: NoteEditor } = await import("../scripts/app/editor.mjs");
 
 const BASE_SKIN = { paper: "amber", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 };
 
-async function createNote({ body = "", layout = "plain", x = 10, y = 20 } = {}) {
+async function createNote({ body = "", layout = "plain", template = null, x = 10, y = 20 } = {}) {
   const reply = await socket.requestEditReply({
-    type: "createNote", body, layout, skin: BASE_SKIN, x, y, requestEdit: false
+    type: "createNote", body, layout, skin: BASE_SKIN, template, x, y, requestEdit: false
   });
   assert.equal(reply.type, "noteCreated");
   return notesStore.getNote(reply.noteId);
@@ -129,11 +132,11 @@ function cleanup(canvas) {
   canvas.root.remove();
 }
 
-test("read-mode toolbar order is exactly Edit, Layout, Appearance, Auto, More", async () => {
+test("note controls are a right-edge column: Edit, Add image, Appearance, More", async () => {
   const note = await createNote({ body: "# One" });
   const actions = [];
   const canvas = mountCanvas([note], notesStore.getLayout(), {
-    onSetLayout: (ids, layout) => actions.push(["layout", ids, layout]),
+    onAddImage: ids => actions.push(["image", ids]),
     onSetAppearance: (ids, patch) => actions.push(["appearance", ids, patch]),
     onAutoSize: ids => actions.push(["auto", ids]),
     onDeleteNotes: ids => actions.push(["delete", ids]),
@@ -141,19 +144,30 @@ test("read-mode toolbar order is exactly Edit, Layout, Appearance, Auto, More", 
   });
   try {
     click(canvas.cardEls.get(note._id));
-    const bar = canvas.root.querySelector(".jn-selection-bar");
+    const bar = canvas.root.querySelector(".jn-note-controls");
     assert.equal(bar.hidden, false);
-    const order = [...bar.querySelectorAll(":scope > .jn-selection-button, :scope > .jn-selection-menu-wrap > .jn-selection-button")]
-      .map(button => button.textContent);
-    assert.deepEqual(order, ["Edit", "Layout", "Appearance", "Auto", "More"]);
+    assert.equal(bar.dataset.noteId, note._id);
+    const controls = [...bar.querySelectorAll(":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control")];
+    assert.deepEqual(
+      controls.map(button => button.dataset.action),
+      ["edit", "image", "stamp", "appearance", "more"]
+    );
+    assert.deepEqual(
+      controls.map(button => button.querySelector(".jn-note-control-label").textContent),
+      ["Edit", "Add image", "Place a stamp", "Appearance", "More"]
+    );
+    assert.equal(bar.querySelector('[data-action="size"]'), null,
+      "the no-op Size/Auto button is gone from the note column");
+    assert.equal(bar.querySelector('[data-action="layout"]'), null, "Layout is not a note control");
 
-    bar.querySelector('[data-action="layout"]').click();
-    assert.equal(bar.querySelector(".jn-selection-layout").hidden, false);
-    const layoutItems = [...bar.querySelectorAll(".jn-selection-layout [data-layout]")]
-      .map(item => [item.dataset.layout, item.textContent, item.getAttribute("aria-checked")]);
-    assert.deepEqual(layoutItems, [["plain", "Plain", "true"], ["profile", "Profile", "false"]]);
-    bar.querySelector('.jn-selection-layout [data-layout="profile"]').click();
-    assert.deepEqual(actions.at(-1), ["layout", [note._id], "profile"]);
+    bar.querySelector('[data-action="image"]').click();
+    assert.deepEqual(actions.at(-1), ["image", [note._id]]);
+
+    bar.querySelector('[data-action="stamp"]').click();
+    assert.equal(canvas.contextMenu.style.display, "flex", "the stamp picker opens");
+    assert.ok(canvas.contextMenu.querySelector(".jn-stamp-picker"),
+      "the right menu offers the stamp picker");
+    canvas.contextMenu.style.display = "none";
 
     bar.querySelector('[data-action="appearance"]').click();
     const rows = [...bar.querySelectorAll(".jn-selection-appearance .jn-selection-row-label")]
@@ -177,24 +191,47 @@ test("read-mode toolbar order is exactly Edit, Layout, Appearance, Auto, More", 
   } finally { cleanup(canvas); }
 });
 
-test("Auto reflects automatic/manual sizing and requests automatic dimensions", async () => {
+test("attached stamps use the resolved glyph URL as their single mask", async () => {
+  const note = await createNote({ body: "# Stamped" });
+  const layout = structuredClone(notesStore.getLayout());
+  layout.labels = {
+    stamp1: { noteId: note._id, stamp: "alchemy", color: "#b85347", corner: "bottom-right" }
+  };
+  const canvas = mountCanvas([note], layout);
+  try {
+    const image = canvas.root.querySelector(".jn-card-stamps .jn-stamp");
+    assert.ok(image, "the stamp renders on the note");
+    assert.equal(image.classList.contains("jn-stamp"), true);
+    const mask = image.style.getPropertyValue("--jn-stamp-url");
+    assert.match(mask, /^url\("http:\/\/localhost\/modules\/fvtt-journalinator\/assets\/stamps\/alchemy\.png"\)$/,
+      "the mask uses the resolved absolute glyph URL");
+    assert.equal(image.src.endsWith("/modules/fvtt-journalinator/assets/stamps/alchemy.png"), true);
+  } finally { cleanup(canvas); }
+});
+
+test("double-clicking the resize handle restores automatic sizing (no Size button)", async () => {
   const note = await createNote({ body: "# Auto" });
   const layout = structuredClone(notesStore.getLayout());
   const actions = [];
   const canvas = mountCanvas([note], layout, { onAutoSize: ids => actions.push(ids) });
   try {
     click(canvas.cardEls.get(note._id));
-    const auto = canvas.root.querySelector('.jn-selection-bar [data-action="auto"]');
-    assert.equal(auto.getAttribute("aria-pressed"), "true");
+    assert.equal(canvas.root.querySelector('.jn-note-controls [data-action="size"]'), null);
 
     const manual = structuredClone(layout);
     manual.cards[note._id].sizing = { mode: "manual", width: 320, minHeight: 240 };
     canvas.layout = manual;
     canvas.update([note], manual);
-    assert.equal(auto.getAttribute("aria-pressed"), "false");
-    assert.equal(auto.getAttribute("title"), "Use automatic sizing");
-    auto.click();
+    const card = canvas.cardEls.get(note._id);
+    assert.match(card.className, /\bjn-sized\b/);
+    assert.equal(card.style.width, "320px");
+
+    card.querySelector(".jn-card-resize").dispatchEvent(new MouseEvent("dblclick", {
+      bubbles: true, cancelable: true, clientX: 40, clientY: 40, button: 0
+    }));
     assert.deepEqual(actions, [[note._id]]);
+    assert.doesNotMatch(card.className, /\bjn-sized\b/);
+    assert.equal(card.style.width, "300px", "immediate automatic preview");
   } finally { cleanup(canvas); }
 });
 
@@ -212,7 +249,7 @@ test("a remotely locked note shows a badge, cannot be selected and offers GM unl
 
     click(card);
     assert.equal(canvas.getSelectedNoteIds().length, 0, "locked note is readable but not selectable");
-    assert.equal(canvas.root.querySelector(".jn-selection-bar").hidden, true);
+    assert.equal(canvas.root.querySelector(".jn-note-controls").hidden, true);
 
     const unlock = card.querySelector(".jn-lock-unlock");
     assert.equal(unlock.hidden, false);
@@ -372,7 +409,7 @@ test("free pins and unrelated unlocked notes stay usable beside a locked note", 
     assert.ok(canvas.root.querySelector('[data-pin-ref="p:free1"]'));
     click(canvas.cardEls.get(b._id), 320, 40);
     assert.deepEqual(canvas.getSelectedNoteIds(), [b._id]);
-    assert.equal(canvas.root.querySelector(".jn-selection-bar").hidden, false);
+    assert.equal(canvas.root.querySelector(".jn-note-controls").hidden, false);
   } finally { cleanup(canvas); }
 });
 
@@ -386,8 +423,8 @@ test("a mixed selection with a locked note disables every mutating group action"
     assert.deepEqual(new Set(canvas.getSelectedNoteIds()), new Set([a._id, b._id]));
     lockNote(a._id);
     canvas.update([a, b], notesStore.getLayout());
-    const bar = canvas.root.querySelector(".jn-selection-bar");
-    for (const action of ["layout", "appearance", "auto"]) {
+    const bar = canvas.root.querySelector(".jn-note-controls");
+    for (const action of ["appearance", "image", "edit"]) {
       assert.equal(bar.querySelector(`[data-action="${action}"]`).disabled, true, `${action} disabled`);
     }
     assert.equal(bar.querySelector(".jn-selection-notice").hidden, false);
@@ -420,7 +457,7 @@ test("group drag uses moveCards and More/Delete sends one deleteNotes request", 
     assert.equal(moves.length, 1);
     assert.deepEqual(new Set(moves[0].map(move => move.noteId)), new Set([a._id, b._id]));
 
-    const bar = canvas.root.querySelector(".jn-selection-bar");
+    const bar = canvas.root.querySelector(".jn-note-controls");
     bar.querySelector('[data-action="more"]').click();
     bar.querySelector('.jn-selection-more [data-action="delete"]').click();
     assert.deepEqual(deletes, [[a._id, b._id]]);
@@ -504,5 +541,50 @@ test("remote card updates never tear down the mounted editor DOM", async () => {
     canvas.setEditingNote(null);
     canvas.update([changed], notesStore.getLayout());
     assert.match(card.querySelector(".jn-note-body").innerHTML, /Remote change/);
+  } finally { cleanup(canvas); }
+});
+
+test("A2: clicking a rendered placeholder requests editing with that slot selected", async () => {
+  const { PROFILE_SEED } = await import("../scripts/templates.mjs");
+  const note = await createNote({
+    body: PROFILE_SEED,
+    layout: "profile",
+    template: { id: "profile", slots: { title: true, image: true, annotation: true } }
+  });
+  const edits = [];
+  const canvas = mountCanvas([note], notesStore.getLayout(), {
+    onEditNote: (id, point, options) => edits.push({ id, point, options })
+  });
+  try {
+    const card = canvas.cardEls.get(note._id);
+    const slot = card.querySelector('[data-jn-placeholder="annotation"]');
+    assert.ok(slot);
+    slot.dispatchEvent(new MouseEvent("click", {
+      bubbles: true, cancelable: true, clientX: 40, clientY: 55, button: 0
+    }));
+    assert.equal(edits.length, 1);
+    assert.equal(edits[0].id, note._id);
+    assert.equal(edits[0].options.slot, "annotation");
+    assert.deepEqual(canvas.getSelectedNoteIds(), [note._id]);
+  } finally { cleanup(canvas); }
+});
+
+test("A6: the note-control column stays available while editing and is not a paper toolbar", async () => {
+  const note = await createNote({ body: "# Editable", template: null });
+  const canvas = mountCanvas([note], notesStore.getLayout());
+  try {
+    click(canvas.cardEls.get(note._id));
+    canvas.setEditingNote(note._id);
+    const bar = canvas.root.querySelector(".jn-note-controls");
+    assert.equal(bar.hidden, false);
+    const image = bar.querySelector('[data-action="image"]');
+    assert.equal(image.disabled, false, "camera+ remains available inside editing");
+    assert.equal(image.getAttribute("aria-label"), "Add image");
+    assert.equal(bar.querySelector('[data-action="edit"]').getAttribute("aria-label"), "Edit");
+    assert.equal(bar.querySelector('[data-action="appearance"]').getAttribute("aria-label"), "Appearance");
+    assert.equal(bar.querySelector('[data-action="size"]'), null);
+    assert.equal(canvas.cardEls.get(note._id).querySelector(".jn-editor-toolbar"), null,
+      "no horizontal paper toolbar exists");
+    canvas.setEditingNote(null);
   } finally { cleanup(canvas); }
 });

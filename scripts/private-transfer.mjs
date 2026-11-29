@@ -28,6 +28,7 @@ import {
 import { parseDocument, deriveTitle } from "./document/index.mjs";
 import { getLayout, isLayout } from "./layouts/registry.mjs";
 import { resolveSkin } from "./skins/registry.mjs";
+import { normalizeTemplateMeta } from "./templates.mjs";
 import { t } from "./i18n.mjs";
 
 export const TRANSFER_VERSION = 2;
@@ -212,7 +213,10 @@ function normalizeSizing(sizing) {
 function deriveNoteTitle(note) {
   let parsed = null;
   try {
-    parsed = parseDocument(note?.body ?? "", { selectedLayout: note?.layout });
+    parsed = parseDocument(note?.body ?? "", {
+      selectedLayout: note?.layout,
+      template: note?.template
+    });
   } catch {
     parsed = null;
   }
@@ -409,6 +413,7 @@ export function countSharedTransferDrops(sharedPages, noteIds) {
 /** Converts one shared v2 page into the note payload shape `importPrivateTransfer` expects. */
 function sharedTransferNote(page) {
   const system = sharedSystem(page);
+  const template = normalizeTemplateMeta(system.template);
   const note = {
     schemaVersion: NOTE_SCHEMA_VERSION,
     id: typeof page?.id === "string" ? page.id : page?._id,
@@ -416,6 +421,7 @@ function sharedTransferNote(page) {
     revision: 0,
     layout: system.layout,
     skin: resolveSkin(system.skin),
+    ...(template ? { template } : {}),
     attachment: resolveAttachment({ attachment: system.attachment }),
     links: (Array.isArray(system.links) ? system.links : []).map(packLink),
     authorId: typeof system.authorId === "string" ? system.authorId : "",
@@ -592,6 +598,7 @@ export function buildPrivateTransfer(workspace, noteIds, {
 
   const packed = selected.map(noteId => {
     const source = notes[noteId];
+    const template = normalizeTemplateMeta(source.template);
     const note = {
       schemaVersion: NOTE_SCHEMA_VERSION,
       id: source.id,
@@ -599,6 +606,7 @@ export function buildPrivateTransfer(workspace, noteIds, {
       revision: 0,
       layout: source.layout,
       skin: resolveSkin(source.skin),
+      ...(template ? { template } : {}),
       attachment: resolveAttachment({ attachment: source.attachment }),
       links: (Array.isArray(source.links) ? source.links : []).map(packLink),
       authorId: typeof source.authorId === "string" ? source.authorId : "",
@@ -841,6 +849,7 @@ export function importPrivateTransfer(workspace, transfer, recipientId) {
       revision: 0,
       layout: sourceNote.layout,
       skin: resolveSkin(sourceNote.skin),
+      template: normalizeTemplateMeta(sourceNote.template),
       attachment: resolveAttachment({ attachment: sourceNote.attachment }),
       links: [],
       authorId: recipientId,

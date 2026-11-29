@@ -94,6 +94,21 @@ export default class NoteModel extends foundry.abstract.TypeDataModel {
         edited: new fields.BooleanField({ initial: false }),
         createdBy: new fields.StringField({ required: false, blank: true, initial: "" })
       })),
+      /**
+       * Optional untouched-creation-template markers. Existing notes have no
+       * metadata and therefore no placeholders; a slot is only visible while its
+       * exact seed source remains in `body`.
+       */
+      template: new fields.SchemaField({
+        id: new fields.StringField({
+          required: true, choices: ["document", "profile"], initial: "document"
+        }),
+        slots: new fields.SchemaField({
+          title: new fields.BooleanField({ initial: false }),
+          image: new fields.BooleanField({ initial: false }),
+          annotation: new fields.BooleanField({ initial: false })
+        }, { required: true, initial: () => ({}) })
+      }, { required: false, nullable: true, initial: null }),
       authorId: new fields.StringField({ required: true }),
       createdAt: new fields.NumberField({ required: true }),
       updatedAt: new fields.NumberField({ required: true }),

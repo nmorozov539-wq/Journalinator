@@ -12,6 +12,8 @@ import { t } from "../scripts/i18n.mjs";
 import { getLayout } from "../scripts/layouts/registry.mjs";
 import { tiltForSkin } from "../scripts/skins/registry.mjs";
 import { mainPinWorld, originFromBox } from "../scripts/sizing/geometry.mjs";
+import { parseDocument } from "../scripts/document/parse.mjs";
+import { PROFILE_SEED } from "../scripts/templates.mjs";
 
 const sender = makeUser("TransferSender01", { name: "Sender" });
 const recipient = makeUser("TransferRecipient01", { name: "Recipient" });
@@ -536,4 +538,28 @@ test("createNote seeds autoSizeOrigin at the rotated main-pin world point", asyn
     foundry.utils.randomID = originalRandomID;
     sender.isGM = wasGM;
   }
+});
+
+test("A2/A9: untouched template metadata travels through private copy/transfer and reload", () => {
+  const source = workspace();
+  source.notes.alpha.body = PROFILE_SEED;
+  source.notes.alpha.layout = "profile";
+  source.notes.alpha.template = {
+    id: "profile", slots: { title: true, image: true, annotation: true }
+  };
+  const packed = buildPrivateTransfer(source, ["alpha"], {
+    fromUserId: sender.id,
+    toUserId: recipient.id
+  });
+  assert.deepEqual(packed.notes[0].note.template, source.notes.alpha.template);
+
+  const imported = importPrivateTransfer(emptyWorkspace(), packed, recipient.id);
+  const copied = imported.workspace.notes[imported.imported[0]];
+  assert.deepEqual(copied.template, source.notes.alpha.template);
+  const parsed = parseDocument(copied.body, {
+    selectedLayout: copied.layout,
+    template: copied.template
+  });
+  assert.deepEqual(parsed.placeholderSlots, { title: true, image: true, annotation: true });
+  assert.equal(parsed.presentation, "profile");
 });

@@ -9,7 +9,8 @@ for (const key of ["document", "window", "Node", "HTMLElement", "Event", "Keyboa
 
 const { CREATION_CHOICES, buildCreationPayload, createNoteFromMenu, openCreationMenu, getCreationChoice } =
   await import("../scripts/app/creation-menu.mjs");
-const { createNoteFromTemplate } = await import("../scripts/templates.mjs");
+const { createNoteFromTemplate, DOCUMENT_SEED, PROFILE_SEED } =
+  await import("../scripts/templates.mjs");
 
 const t = (key, data) => {
   const strings = {
@@ -32,19 +33,28 @@ test("the three templates carry the exact initial body, layout, skin and focus",
   assert.equal(blank.layout, "plain");
   assert.equal(blank.skin.paper, "amber");
   assert.equal(blank.focus, "body-start");
+  assert.equal(blank.template, null, "Blank has no legacy-note placeholder metadata");
 
   const document = getCreationChoice("document");
-  assert.equal(document.body, "# ");
+  assert.equal(document.body, DOCUMENT_SEED);
+  assert.equal(document.body, "# Your cool title");
   assert.equal(document.layout, "plain");
   assert.equal(document.skin.paper, "cream");
   assert.equal(document.focus, "after-title-marker");
+  assert.deepEqual(document.template, {
+    id: "document", slots: { title: true, image: false, annotation: false }
+  });
 
   const profile = getCreationChoice("profile");
-  assert.equal(profile.body, "# ");
+  assert.equal(profile.body, PROFILE_SEED);
+  assert.equal(profile.body, "# Your cool title\n\n![](image-link-here)\n\n## Your cool annotation");
   assert.equal(profile.layout, "profile");
   assert.equal(profile.skin.paper, "parchment");
   assert.equal(profile.focus, "after-title-marker");
   assert.equal(profile.skin.font, "serif");
+  assert.deepEqual(profile.template, {
+    id: "profile", slots: { title: true, image: true, annotation: true }
+  });
 });
 
 test("Enter activates the first choice and Escape closes without creating", () => {
@@ -75,7 +85,7 @@ test("clicking a menu choice reports that template", () => {
   assert.equal(menu.element.isConnected, false);
 });
 
-test("creation payload is one requestEdit createNote message", () => {
+test("creation payload is one createNote message (Blank requests no creation-time lease)", () => {
   for (const id of ["blank", "document", "profile"]) {
     const choice = getCreationChoice(id);
     const payload = buildCreationPayload(id, { x: 12, y: 34, clientSessionId: "tab-1" });
@@ -83,9 +93,11 @@ test("creation payload is one requestEdit createNote message", () => {
     assert.equal(payload.body, choice.body);
     assert.equal(payload.layout, choice.layout);
     assert.deepEqual(payload.skin, choice.skin);
+    assert.deepEqual(payload.template, choice.template);
     assert.equal(payload.x, 12);
     assert.equal(payload.y, 34);
-    assert.equal(payload.requestEdit, true);
+    assert.equal(payload.requestEdit, id !== "blank",
+      "the editor itself opens Blank after creation; only the create message skips a lease");
     assert.equal(payload.clientSessionId, "tab-1");
     assert.equal("title" in payload, false, "no separate name is sent");
   }
@@ -105,7 +117,7 @@ test("a successful reply mounts the returned note and keeps the template focus",
         type: "noteCreated",
         noteId: "Note000000000009",
         revision: 0,
-        body: "# ",
+        body: PROFILE_SEED,
         layout: "profile",
         skin: { paper: "parchment", font: "serif", torn: false, backgroundImage: null, tiltSeed: 1 }
       };

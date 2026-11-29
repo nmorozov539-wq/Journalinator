@@ -2,10 +2,12 @@
  * In-place shared note editor.
  *
  * One continuous Markdown source surface replaces the old paragraph/block editor. This
- * module owns the toolbar, Profile helper, image dialog, appearance popover, recovery UI
- * and autosave status. It composes the approved T6a `NoteEditorSession` and `DraftStore`
- * with a T4a socket adapter, but does not mount the canvas, render cards, size the paper
- * or register board shortcuts. T8 supplies the host; tests inject a fake transport.
+ * module owns the source surface, autosave status, image dialog, recovery UI and template
+ * placeholder selection. Selected-note controls live in the canvas right-side column
+ * (`selection-bar.mjs`), not on the paper: there is no horizontal toolbar, add-title ghost
+ * or Done action. It composes the approved T6a `NoteEditorSession` and `DraftStore` with
+ * the T4a socket adapter, but does not mount the canvas, render cards, size the paper or
+ * register board shortcuts. T8 supplies the host; tests inject a fake transport.
  *
  * Constructor options:
  * - `transport`       NoteEditTransport. Omit to lazily build the socket adapter.
@@ -24,12 +26,7 @@ import { notesStore } from "../store/notes-store.mjs";
 import { NoteEditorSession } from "../editor/session.mjs";
 import { DraftStore } from "../editor/drafts.mjs";
 import { SourceSurface } from "../editor/source-surface.mjs";
-import {
-  createAddTitleGhost,
-  createProfileHelper,
-  createSecondaryRow,
-  createToolbar
-} from "../editor/toolbar.mjs";
+import { createSecondaryRow } from "../editor/toolbar.mjs";
 import {
   classifyDraft,
   copyToClipboard,
@@ -37,7 +34,8 @@ import {
   openRecoveryDialog
 } from "../editor/recovery.mjs";
 import { createSocketTransport, readStateEntry } from "../editor/socket-transport.mjs";
-import { parseDocument, isOffsetInCodeOrComment } from "../document/parse.mjs";
+import { parseDocument } from "../document/parse.mjs";
+import { normalizeTemplateMeta } from "../templates.mjs";
 import { buildImageDialog } from "./image-dialog.mjs";
 import { resolveSkin } from "../skins/registry.mjs";
 import { t as defaultT } from "../i18n.mjs";
@@ -107,6 +105,7 @@ function normalizeNote(noteId, raw) {
     body: typeof system.body === "string" ? system.body : "",
     layout: system.layout === "profile" ? "profile" : "plain",
     skin: system.skin ?? raw.skin ?? null,
+    template: normalizeTemplateMeta(system.template),
     deleted: system.deleted === true || raw.deleted === true
   };
 }
@@ -208,6 +207,8 @@ export default class NoteEditor {
     this._ui = null;
     this._parsed = null;
     this._selectedLayout = "plain";
+    this._template = null;
+    this._skin = null;
     this._host = null;
     this._readOnly = false;
     this._storageUnavailable = false;
@@ -218,6 +219,7 @@ export default class NoteEditor {
     this._hookStateId = null;
     this._hookForcedId = null;
     this._onPageHide = null;
+    this._onPointerDownOutside = null;
     this._closing = false;
     this._closePromise = null;
   }
@@ -373,6 +375,8 @@ export default class NoteEditor {
     }
 
     this._selectedLayout = confirmed.layout;
+    this._template = confirmed.template ?? null;
+    this._skin = resolveSkin(confirmed.skin);
     this._storageUnavailable = !this._draftAvailable();
 
     let session;
@@ -382,7 +386,8 @@ export default class NoteEditor {
         body: confirmed.body,
         revision: confirmed.revision,
         layout: confirmed.layout,
-        skin: confirmed.skin
+        skin: confirmed.skin,
+        template: confirmed.template
       },
       transport,
       drafts,
@@ -409,6 +414,7 @@ export default class NoteEditor {
 
     this._buildDOM();
     if (this._host) this.attach(this._host);
+    this._installOutsideDismiss();
     this._source.setValue(session.body, { preserveSelection: false });
     this._updateDocumentState();
     this._renderStatus(session.status());
@@ -447,11 +453,14 @@ export default class NoteEditor {
           body: note.body,
           revision: note.revision,
           layout: note.layout,
-          skin: note.skin
+          skin: note.skin,
+          template: note.template
         });
       }
     }
     if (this._session.layout) this._selectedLayout = this._session.layout;
+    this._template = this._session.template;
+    this._skin = resolveSkin(this._session.skin ?? this._skin);
     if (this._source && !this._source.isComposing()
         && this._source.getValue() !== this._session.body) {
       this._source.setValue(this._session.body, { preserveSelection: true });
@@ -479,7 +488,6 @@ export default class NoteEditor {
     // Done/Escape and the host's deactivate can overlap. One close owns the session; a
     // second caller waits for that same end instead of sending another endNoteEdit.
     if (this._closing) return this._closePromise;
-    this._ui?.toolbar.closeTransient({ restoreFocus: false });
     const session = this._session;
     if (!session) {
       return { ok: true, type: "closed", released: false };
@@ -529,6 +537,7 @@ export default class NoteEditor {
     if (!this._source || typeof this._source.caretOffsetFromPoint !== "function") return false;
     const offset = this._source.caretOffsetFromPoint(clientX, clientY);
     this._source.focusRange(offset, offset);
+    this.selectPlaceholderAtCaret(offset);
     return true;
   }
 
@@ -551,6 +560,50 @@ export default class NoteEditor {
     return this;
   }
 
+  /**
+   * R4: a left click outside this note and its own controls flushes/closes through the
+   * normal session path. Clicks on the note-control column, its popovers, the image
+   * picker, recovery/history dialogs or a GM unlock badge belong to the note. A click while
+   * IME composition is active is ignored so the composition is never committed early.
+   */
+  _installOutsideDismiss() {
+    this._removeOutsideDismiss();
+    if (typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+    this._onPointerDownOutside = event => {
+      if (!this._session || this._closing) return;
+      if (event.button !== 0) return;
+      if (this._source?.isComposing()) return;
+      if (this._isOwnUi(event.target)) return;
+      void this.close({ reason: "outside" });
+    };
+    document.addEventListener("pointerdown", this._onPointerDownOutside, true);
+  }
+
+  _removeOutsideDismiss() {
+    if (this._onPointerDownOutside && typeof document !== "undefined") {
+      document.removeEventListener("pointerdown", this._onPointerDownOutside, true);
+    }
+    this._onPointerDownOutside = null;
+  }
+
+  _isOwnUi(target) {
+    if (!target) return false;
+    if (this.root.contains(target)) return true;
+    const controls = target.closest?.(".jn-note-controls");
+    if (controls) {
+      return !controls.dataset.noteId || controls.dataset.noteId === this.noteId;
+    }
+    const popover = target.closest?.(".jn-note-popover");
+    if (popover) {
+      return !popover.dataset.noteId || popover.dataset.noteId === this.noteId;
+    }
+    return Boolean(target.closest?.(
+      ".jn-image-dialog, #file-picker, .file-picker, .filepicker, "
+      + ".jn-recovery, .jn-history-overlay, .jn-history-dialog, "
+      + ".jn-lock-unlock, .journalinator-transfer, .jn-transfer-panel"
+    ));
+  }
+
   // --- DOM construction ------------------------------------------------------------------
 
   _ensureDOM() {
@@ -563,28 +616,7 @@ export default class NoteEditor {
     this._pasteFlushPending = false;
     this._hint = null;
 
-    const toolbar = createToolbar({
-      t,
-      onAction: action => this._runAction(action),
-      onLayout: layout => {
-        void this._selectLayout(layout);
-      },
-      onSkinChange: patch => {
-        void this._applySkinPatch(patch);
-      },
-      onBackgroundChoose: () => {
-        void this._chooseBackground();
-      },
-      onBackgroundRemove: () => {
-        void this._applySkinPatch({ backgroundImage: null });
-      }
-    });
-
     const secondary = createSecondaryRow({ t });
-    const profile = createProfileHelper({
-      t,
-      onAction: action => this._runAction(action)
-    });
 
     const hint = document.createElement("div");
     hint.className = "jn-editor-hint";
@@ -594,11 +626,6 @@ export default class NoteEditor {
     const surfaceHost = document.createElement("div");
     surfaceHost.className = "jn-editor-surface-host";
     surfaceHost.style.position = "relative";
-
-    const ghost = createAddTitleGhost({
-      t,
-      onClick: () => this._applyTitle()
-    });
 
     const source = new SourceSurface({
       onInput: event => this._handleInput(event),
@@ -616,13 +643,16 @@ export default class NoteEditor {
       }
     });
     source.mount(surfaceHost);
-    surfaceHost.appendChild(ghost);
     source.textarea.addEventListener("keydown", event => this._handleKeydown(event));
+    // The browser positions the caret during the click; defer one microtask so the
+    // placeholder range can replace that collapsed caret with the text selection.
+    source.textarea.addEventListener("click", () => {
+      if (typeof queueMicrotask === "function") queueMicrotask(() => this.selectPlaceholderAtCaret());
+      else Promise.resolve().then(() => this.selectPlaceholderAtCaret());
+    });
 
     this.root.replaceChildren(
-      toolbar.element,
       secondary.element,
-      profile.element,
       hint,
       surfaceHost
     );
@@ -630,9 +660,7 @@ export default class NoteEditor {
     this.root.classList.add("jn-note-editor-root");
 
     this._source = source;
-    this._ui = { toolbar, secondary, profile, hint, ghost, surfaceHost };
-    toolbar.setLayout(this._selectedLayout);
-    toolbar.setSkin(resolveSkin(this._session?.skin ?? null));
+    this._ui = { secondary, hint, surfaceHost };
   }
 
   // --- Input and document state ----------------------------------------------------------
@@ -640,6 +668,7 @@ export default class NoteEditor {
   _handleInput(event) {
     if (!this._session) return;
     this._session.setBody(event.value, { composing: event.composing });
+    this._template = this._session.template;
     this._updateDocumentState();
     this._clearHint();
     if (!event.composing) this._flushPasteEvents();
@@ -657,14 +686,11 @@ export default class NoteEditor {
   _updateDocumentState() {
     if (!this._source || !this._ui) return;
     const selectedLayout = this._selectedLayout ?? this._session?.layout ?? "plain";
+    const template = this._session?.template ?? this._template ?? null;
+    this._template = template;
     const body = this._source.getValue();
-    this._parsed = parseDocument(body, { selectedLayout });
+    this._parsed = parseDocument(body, { selectedLayout, template });
     this._source.updateParsed(this._parsed);
-    this._ui.profile.update(selectedLayout === "profile" ? this._parsed.profileIssue : null);
-    this._ui.toolbar.setLayout(selectedLayout);
-    const untitled = !this._parsed.title || this._parsed.title.empty === true;
-    this._ui.ghost.hidden = this._readOnly || !untitled;
-    this._ui.ghost.setAttribute("aria-hidden", String(this._ui.ghost.hidden));
   }
 
   _setHint(text) {
@@ -678,119 +704,86 @@ export default class NoteEditor {
     this._setHint("");
   }
 
-  // --- Toolbar actions -------------------------------------------------------------------
-
-  _runAction(action) {
-    if (action === "layout" || action === "appearance") return;
-    if (this._readOnly && action !== "done") return;
-    this._clearHint();
-    if (action === "title" || action === "add-title") {
-      this._applyTitle();
-    } else if (action === "divider") {
-      this._applyDivider();
-    } else if (action === "portrait") {
-      void this._applyPortrait();
-    } else if (action === "done") {
-      void this.close({ reason: "done" });
-    }
-  }
+  // --- Note actions ----------------------------------------------------------------------
 
   _currentParse() {
     return parseDocument(this._source?.getValue() ?? "", {
-      selectedLayout: this._selectedLayout ?? this._session?.layout ?? "plain"
+      selectedLayout: this._selectedLayout ?? this._session?.layout ?? "plain",
+      template: this._session?.template ?? this._template ?? null
     });
   }
 
-  _applyTitle() {
-    if (!this._source) return;
-    const value = this._source.getValue();
+  /**
+   * R2: clicking a template placeholder in reader mode opens the editor and selects the
+   * placeholder text so the first keystroke replaces it. `textStart`/`textEnd` come from
+   * the structure-aware parser and exclude the surrounding Markdown marker.
+   */
+  selectPlaceholder(slot) {
+    if (!this._source) return false;
     const parsed = this._currentParse();
-    const range = titleTextRange(value);
-    if (parsed.title) {
-      if (range) {
-        if (parsed.title.empty) this._source.focusRange(range.start, range.start);
-        else this._source.focusRange(range.start, range.end);
-      } else {
-        this._source.focus();
-      }
-      this._updateDocumentState();
-      return;
-    }
-
-    // One native edit keeps the whole insertion in a single undo step. The old body stays
-    // byte-for-byte as it was, just shifted below the new empty title marker.
-    const insertion = value.length ? "# \n" : "# ";
-    this._source.focus();
-    this._source.setSelection(0, 0);
-    this._source.insertText(insertion);
-    if (this._source.getValue() === value) {
-      this._source.replaceRange(0, 0, insertion);
-    }
-    this._source.focusRange(2, 2);
-    this._updateDocumentState();
+    const range = parsed.placeholderSlots?.[slot]
+      ? parsed.placeholderRanges?.[slot]
+      : null;
+    if (!range) return false;
+    this._source.focusRange(range.textStart, range.textEnd);
+    return true;
   }
 
-  _applyDivider() {
-    if (!this._source) return;
-    const parsed = this._currentParse();
+  /**
+   * Selects the untouched placeholder containing a collapsed source caret. This makes the
+   * raw Markdown shown while editing behave like the reader placeholders: clicking
+   * `image-link-here` or `Your cool annotation` selects the replacement text in one click,
+   * without selecting the `#`, `##` or `![](...)` markers.
+   */
+  selectPlaceholderAtCaret(offset = null) {
+    if (!this._source) return false;
     const selection = this._source.getSelection();
-    if (isOffsetInCodeOrComment(parsed, selection.start)) {
-      this._setHint(this._t("JN.Editor.DividerInCode"));
-      return;
+    if (selection.start !== selection.end) return false;
+    const caret = Number.isFinite(offset) ? offset : selection.start;
+    const parsed = this._currentParse();
+    for (const slot of ["title", "image", "annotation"]) {
+      if (parsed.placeholderSlots?.[slot] !== true) continue;
+      const range = parsed.placeholderRanges?.[slot];
+      if (!range || caret < range.start || caret > range.end) continue;
+      this._source.focusRange(range.textStart, range.textEnd);
+      return true;
     }
-    const block = insertionAt(this._source.getValue(), selection.start, selection.end, "---");
-    this._source.replaceRange(selection.start, selection.end, block.text);
-    this._source.focusRange(block.caret, block.caret);
-    this._clearHint();
-    this._updateDocumentState();
+    return false;
   }
 
-  async _applyPortrait() {
-    if (!this._source || !this._session) return;
-    const parsed = this._currentParse();
+  /**
+   * R5: insert a Markdown image at the captured caret/selection. Focus moving to the
+   * dialog never changes the stored offsets; cancel restores them. An untouched profile
+   * image slot is replaced as a whole instead of inserting beside its placeholder.
+   */
+  async insertImage() {
+    if (!this._source || !this._session || this._readOnly) return false;
     const selection = this._source.getSelection();
-    const existing = parsed.profile?.portrait ?? null;
-    const profileInsert = this._selectedLayout === "profile"
-      && isNonEmptyTitle(parsed)
-      && !existing;
-
-    if (!existing && !profileInsert && isOffsetInCodeOrComment(parsed, selection.start)) {
-      this._setHint(this._t("JN.Editor.CodeInsertBlocked"));
-      return;
-    }
-
-    const result = await this._openPortraitDialog({
-      mode: existing ? "replace" : "insert",
-      initialSrc: existing?.src ?? "",
-      initialAlt: existing?.alt ?? ""
+    const parsed = this._currentParse();
+    const slot = parsed.placeholderSlots?.image ? parsed.placeholderRanges?.image : null;
+    const result = await this._openImageDialog({
+      title: this._t("JN.Note.AddImage"),
+      mode: slot ? "replace" : "insert"
     });
+    // The editor may have been closed (force-unlock, another note, page change) while the
+    // native picker was open. Do not dereference a discarded surface or insert post-close.
+    if (!this._source || !this._session || !this.isEditing()) return false;
     if (!result) {
       this._source.focusRange(selection.start, selection.end);
-      return;
+      return false;
     }
-
-    if (existing) {
-      this._source.replaceRange(existing.start, existing.end, result.markdown);
-      this._focusFollowing(existing.start + result.markdown.length);
-    } else if (profileInsert) {
-      // Preserve comments/blank lines between the title and the rest; insert immediately
-      // after the title or its optional underline.
-      const anchor = parsed.underline ? parsed.underline.end : parsed.title.end;
-      const block = insertionAt(this._source.getValue(), anchor, anchor, result.markdown);
-      this._source.replaceRange(anchor, anchor, block.text);
-      this._focusFollowing(anchor + block.text.length);
+    if (!result.src) return false;
+    if (slot) {
+      this._source.replaceRange(slot.start, slot.end, result.markdown);
+      this._focusFollowing(slot.start + result.markdown.length);
     } else {
-      const block = insertionAt(
-        this._source.getValue(),
-        selection.start,
-        selection.end,
-        result.markdown
-      );
-      this._source.replaceRange(selection.start, selection.end, block.text);
-      this._focusFollowing(selection.start + block.text.length);
+      this._source.replaceRange(selection.start, selection.end, result.markdown);
+      const caret = selection.start + result.markdown.length;
+      this._source.focusRange(caret, caret);
     }
     this._clearHint();
     this._updateDocumentState();
+    return true;
   }
 
   _focusFollowing(offset) {
@@ -801,32 +794,14 @@ export default class NoteEditor {
     this._source.focusRange(caret, caret);
   }
 
-  async _selectLayout(layout) {
-    if (!this._session) return;
-    const result = await this._session.setLayout(layout);
-    if (result?.ok) {
-      this._selectedLayout = result.layout ?? layout;
-      this._ui?.toolbar.setLayout(this._selectedLayout);
-      this._updateDocumentState();
-      this._renderStatus();
-      this._onNoteChanged?.({
-        noteId: this.noteId,
-        layout: this._selectedLayout,
-        skin: this._session.skin
-      });
-    } else {
-      this._ui?.toolbar.setLayout(this._selectedLayout);
-    }
-  }
-
   async _applySkinPatch(patch) {
     if (!this._session) return;
-    const current = resolveSkin(this._session.skin ?? this._ui?.toolbar.getSkin());
+    const current = resolveSkin(this._session.skin ?? this._skin);
     const next = resolveSkin({ ...current, ...patch });
     const result = await this._session.setSkin(next);
     if (result?.ok) {
       const applied = resolveSkin(result.skin ?? next);
-      this._ui?.toolbar.setSkin(applied);
+      this._skin = applied;
       this._renderStatus();
       this._onNoteChanged?.({
         noteId: this.noteId,
@@ -834,7 +809,7 @@ export default class NoteEditor {
         skin: applied
       });
     } else {
-      this._ui?.toolbar.setSkin(resolveSkin(this._session.skin ?? current));
+      this._skin = resolveSkin(this._session.skin ?? current);
     }
   }
 
@@ -852,10 +827,6 @@ export default class NoteEditor {
       return;
     }
     if (result.src) await this._applySkinPatch({ backgroundImage: result.src });
-  }
-
-  _openPortraitDialog({ mode, initialSrc, initialAlt }) {
-    return this._openImageDialog({ mode, initialSrc, initialAlt });
   }
 
   async _openImageDialog(options) {
@@ -896,11 +867,6 @@ export default class NoteEditor {
     if (this._imageDialog) {
       event.preventDefault();
       this._imageDialog.close();
-      return;
-    }
-    if (this._ui?.toolbar.isTransientOpen()) {
-      event.preventDefault();
-      this._ui.toolbar.closeTransient();
       return;
     }
     event.preventDefault();
@@ -1054,11 +1020,6 @@ export default class NoteEditor {
     const readOnly = ["acquiring", "denied", "forced", "leaseLost", "closed", "disposed"].includes(state);
     this._readOnly = readOnly;
     if (this._source) this._source.textarea.readOnly = readOnly;
-    this._ui.toolbar.setDisabled(readOnly);
-    if (this._ui) {
-      const untitled = !this._parsed?.title || this._parsed.title.empty === true;
-      this._ui.ghost.hidden = readOnly || !untitled;
-    }
     this.root.dataset.state = visualState;
   }
 
@@ -1199,6 +1160,7 @@ export default class NoteEditor {
         body: entry.body,
         layout: entry.layout,
         skin: entry.skin,
+        template: entry.template ?? null,
         deleted: false
       }
     };
@@ -1262,10 +1224,13 @@ export default class NoteEditor {
 
   _finishClose({ reason, result }) {
     const noteId = this.noteId;
+    this._removeOutsideDismiss();
     this._source?.destroy();
     this._source = null;
     this._ui = null;
     this._parsed = null;
+    this._template = null;
+    this._skin = null;
     this._session = null;
     this._closing = false;
     this._readOnly = true;

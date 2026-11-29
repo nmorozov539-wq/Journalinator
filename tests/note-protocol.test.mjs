@@ -742,3 +742,53 @@ test("journalinatorNoteCreated fires once per create and paste, never on a faile
 
   Hooks.off("journalinatorNoteCreated", hookId);
 });
+
+test("R2: shared create/save persist structure-aware template metadata and never add it to old notes", async () => {
+  const PROFILE = "# Your cool title\n\n![](image-link-here)\n\n## Your cool annotation";
+  const template = { id: "profile", slots: { title: true, image: true, annotation: true } };
+  const created = await createNote({
+    body: PROFILE, layout: "profile", template, requestEdit: true, clientSessionId: "tmpl-tab"
+  });
+  assert.equal(created.type, "noteCreated");
+  assert.deepEqual(created.template, template, "noteCreated carries the seeded metadata");
+  const page = containers.shared.pages.get(created.noteId);
+  assert.deepEqual(page.system.template, template);
+
+  const grant = await beginAsGM(created.noteId, "tmpl-tab");
+  const broken = "# Your cool title\n\n![](image-link-here)\n\nextra\n\n## Your cool annotation";
+  const saved = await gmRequest({
+    type: "saveNoteBody",
+    noteId: created.noteId,
+    lease: grant.result.lease,
+    sequence: 1,
+    baseRevision: grant.result.revision,
+    body: broken,
+    geometry: null,
+    eventIds: [],
+    template
+  });
+  assert.equal(saved.type, "noteSaveAck");
+  assert.equal(page.system.body, broken, "source text is preserved");
+  assert.deepEqual(page.system.template, {
+    id: "profile", slots: { title: true, image: true, annotation: false }
+  }, "metadata agrees with the parsed structure after the save");
+
+  // An existing note without metadata can never gain placeholders from a body write.
+  const plain = await createNote({ body: "# Plain\n\nBody" });
+  const plainGrant = await beginAsGM(plain.noteId, "plain-tab");
+  const plainSaved = await gmRequest({
+    type: "saveNoteBody",
+    noteId: plain.noteId,
+    lease: plainGrant.result.lease,
+    sequence: 1,
+    baseRevision: plainGrant.result.revision,
+    body: PROFILE,
+    geometry: null,
+    eventIds: [],
+    template
+  });
+  assert.equal(plainSaved.type, "noteSaveAck");
+  const plainPage = containers.shared.pages.get(plain.noteId);
+  assert.equal(plainPage.system.template, null);
+  assert.equal(plainPage.system.body, PROFILE);
+});

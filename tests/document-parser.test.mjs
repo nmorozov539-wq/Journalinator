@@ -411,6 +411,142 @@ test("raw HTML h1/img never become title or portrait slots", () => {
   assert.equal(rawAfterTitle.profileIssue.code, "missing-portrait");
 });
 
+test("presentation: blank, document and profile are inferred from the body", () => {
+  assert.equal(parseDocument("").presentation, "blank");
+  assert.equal(parseDocument("   \n\n  ").presentation, "blank");
+  assert.equal(parseDocument("# ").presentation, "blank", "an empty H1 is still untitled");
+  assert.equal(parseDocument("Just body text").presentation, "blank");
+
+  assert.equal(parseDocument("# Ada").presentation, "document");
+  assert.equal(parseDocument("# Ada\n\nBody").presentation, "document");
+
+  assert.equal(parseDocument("# Ada\n\n![](https://example.test/p.png)").presentation, "profile");
+  assert.equal(
+    parseDocument("# Ada\n\n\n![](https://example.test/p.png)\n\n\n## Caption\n\nBody").presentation,
+    "profile",
+    "blank lines around the portrait and optional caption are allowed"
+  );
+});
+
+test("profile layout is inferred regardless of the stored selection", () => {
+  const body = "# Ada\n\n![](https://example.test/p.png)";
+  const plainSelected = parseDocument(body, { selectedLayout: "plain" });
+  assert.equal(plainSelected.selectedLayout, "plain");
+  assert.equal(plainSelected.effectiveLayout, "profile");
+  assert.equal(plainSelected.presentation, "profile");
+
+  const noSelection = parseDocument(body);
+  assert.equal(noSelection.selectedLayout, "plain");
+  assert.equal(noSelection.effectiveLayout, "profile");
+});
+
+test("changing content changes presentation without a Layout action", () => {
+  const blank = parseDocument("");
+  assert.equal(blank.presentation, "blank");
+  const titled = parseDocument("# Typed title");
+  assert.equal(titled.presentation, "document");
+  const profiled = parseDocument("# Typed title\n\n![](https://example.test/p.png)\n\n## Annotation");
+  assert.equal(profiled.presentation, "profile");
+  assert.equal(profiled.effectiveLayout, "profile");
+  const cleared = parseDocument("# Typed title\n\nText only");
+  assert.equal(cleared.presentation, "document");
+  assert.equal(cleared.effectiveLayout, "plain");
+});
+
+test("invalid profile structure falls back to document/plain and preserves source", () => {
+  const body = "# Your cool title\n\nVisible text\n\n![](image-link-here)\n\n## Your cool annotation";
+  const parsed = parseDocument(body, {
+    selectedLayout: "profile",
+    template: { id: "profile", slots: { title: true, image: true, annotation: true } }
+  });
+  assert.equal(parsed.presentation, "document");
+  assert.equal(parsed.effectiveLayout, "plain");
+  assert.equal(parsed.body, body);
+  assert.equal(parsed.profile.portrait, null);
+  assert.equal(parsed.placeholderSlots.image, false);
+  assert.equal(parsed.placeholderSlots.annotation, false);
+});
+
+test("template metadata marks only untouched exact seed slots", () => {
+  const documentMeta = { id: "document", slots: { title: true, image: false, annotation: false } };
+  const document = parseDocument("# Your cool title", { template: documentMeta });
+  assert.deepEqual(document.template, documentMeta);
+  assert.deepEqual(document.placeholderSlots, {
+    title: true, image: false, annotation: false
+  });
+  assert.equal(document.presentation, "document");
+  assert.equal(document.body, "# Your cool title");
+  assert.equal(
+    document.body.slice(document.placeholderRanges.title.textStart, document.placeholderRanges.title.textEnd),
+    "Your cool title"
+  );
+
+  const profileMeta = { id: "profile", slots: { title: true, image: true, annotation: true } };
+  const profile = parseDocument(
+    "# Your cool title\n\n![](image-link-here)\n\n## Your cool annotation",
+    { template: profileMeta }
+  );
+  assert.deepEqual(profile.placeholderSlots, {
+    title: true, image: true, annotation: true
+  });
+  assert.equal(profile.presentation, "profile");
+  assert.equal(profile.effectiveLayout, "profile");
+  assert.equal(
+    profile.body.slice(profile.placeholderRanges.image.start, profile.placeholderRanges.image.end),
+    "![](image-link-here)"
+  );
+  assert.equal(
+    profile.body.slice(profile.placeholderRanges.annotation.textStart, profile.placeholderRanges.annotation.textEnd),
+    "Your cool annotation"
+  );
+});
+
+test("editing or removing a slot source clears only that placeholder marker", () => {
+  const profileMeta = { id: "profile", slots: { title: true, image: true, annotation: true } };
+  const editedTitle = parseDocument(
+    "# Real title\n\n![](image-link-here)\n\n## Your cool annotation",
+    { template: profileMeta }
+  );
+  assert.deepEqual(editedTitle.placeholderSlots, {
+    title: false, image: true, annotation: true
+  });
+
+  const replacedImage = parseDocument(
+    "# Your cool title\n\n![](https://example.test/real.png)\n\n## Your cool annotation",
+    { template: profileMeta }
+  );
+  assert.deepEqual(replacedImage.placeholderSlots, {
+    title: true, image: false, annotation: true
+  });
+
+  const noAnnotation = parseDocument(
+    "# Your cool title\n\n![](image-link-here)",
+    { template: profileMeta }
+  );
+  assert.deepEqual(noAnnotation.placeholderSlots, {
+    title: true, image: true, annotation: false
+  });
+});
+
+test("notes without template metadata never get placeholders", () => {
+  const body = "# Your cool title\n\n![](image-link-here)\n\n## Your cool annotation";
+  const parsed = parseDocument(body);
+  assert.equal(parsed.template, null);
+  assert.deepEqual(parsed.placeholderSlots, {
+    title: false, image: false, annotation: false
+  });
+  assert.deepEqual(parsed.placeholderRanges, {
+    title: null, image: null, annotation: null
+  });
+
+  const clearedFlags = parseDocument(body, {
+    template: { id: "profile", slots: { title: false, image: false, annotation: false } }
+  });
+  assert.deepEqual(clearedFlags.placeholderSlots, {
+    title: false, image: false, annotation: false
+  });
+});
+
 test("isOffsetInCodeOrComment handles fenced, indented, inline code and comments", () => {
   const body = "# A\n\n`inline`\n\n<!-- comment -->\n\n```\nfenced\n```";
   const parsed = parseDocument(body);

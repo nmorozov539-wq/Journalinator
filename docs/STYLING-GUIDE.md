@@ -1,6 +1,6 @@
 # Styling guide for code contributors
 
-This describes the implementation on `main` at 0.10.0 (baseline `985a72e`), including dormant APIs and known mismatches. It is a source map, not a specification for new behavior or instructions for using the journal UI. The 0.10.1 note repair is separate work; do not treat its intended changes as already implemented here.
+This describes the implementation on `main` at 0.10.1, including dormant APIs and compatibility fields. It is a source map, not a specification for new behavior or instructions for using the journal UI. The 0.10.1 note repair is included; this guide only describes the code that shipped.
 
 ## Follow the data to the paint
 
@@ -41,7 +41,7 @@ Hooks.on("journalinatorRegisterThemes", themes => {
 });
 ```
 
-This registers a theme; **it does not add a picker option or activate it** in 0.10.0. The app restricts its background picker and its selection handler to `BOARD_BACKGROUND_IDS`: `stylized`, `cork-photo`, `grey-paper`. For a development preview, set the client `boardTheme` setting to a registered ID and re-render the app. There is no public `themes.apply` method. To expose custom choices in product UI, change both the picker list and selection guard in `journal-app.mjs`, not merely registration.
+This registers a theme; **it does not add a picker option or activate it** in 0.10.1. The app restricts its background picker and its selection handler to `BOARD_BACKGROUND_IDS`: `stylized`, `cork-photo`, `grey-paper`. For a development preview, set the client `boardTheme` setting to a registered ID and re-render the app. There is no public `themes.apply` method. To expose custom choices in product UI, change both the picker list and selection guard in `journal-app.mjs`, not merely registration.
 
 `game.journalinator.themes` offers `register(id, source, options)`, `list()` and `get(id)`. Public registration defaults to `persist: true`; the lower-level exported `registerTheme` defaults to false. Persistence is client-local and asynchronous, not a world-wide theme deployment. A companion module can register the same theme on each client at `journalinatorRegisterThemes` (fired at ready). Hooks also include `journalinatorThemeRegistered` and `journalinatorThemeChanged`. Registration alone is not a render request.
 
@@ -65,7 +65,7 @@ The visible board is controlled primarily by `materials.board`, not the older `b
 | `border`, `radius` (0–24) | `--jn-sc-board-border`, `--jn-sc-board-radius` |
 | `lightOpacity` (0–0.6) | Warm highlight in `--jn-sc-board-light` |
 | `vignetteColor`, `vignetteStart` (0–90), `vignetteEnd` (0–100) | Canvas `::after` radial vignette |
-| `grainTile` | `--jn-sc-grain`: despite its storage here, this textures **notes** |
+| `grainTile` | `--jn-sc-grain`: compatibility emission only; no shipped note CSS consumes it since 0.10.1 |
 
 Edit `STYLIZED_MATERIALS` for baseline defaults or the `CORK_PHOTO_THEME` / `GREY_PAPER_THEME` definitions for those backgrounds. Assets live in `assets/stylized/`. The canvas updates `--jn-board-zoom`, `--jn-board-pattern-pos` and tile sizing so texture follows pan/zoom. Avoid replacing the world-anchored layer with a viewport-fixed background unless that behavior is intentional.
 
@@ -87,14 +87,14 @@ Other unused/misleading outputs: six material dye variables are emitted, but cur
 
 ## Notes: layout, skin, content and geometry
 
-Read `scripts/templates.mjs` for creation defaults. Blank, Document and Profile are templates, not three persisted note types. In this baseline Document and Profile both seed `# `; this guide does not claim their placeholder UX is correct.
+Read `scripts/templates.mjs` for creation defaults. Blank, Document and Profile are templates, not three persisted note types. Document seeds `# Your cool title`; Profile seeds that title plus a standalone image slot and `## Your cool annotation`. Untouched slots are dimmed reader placeholders and select their replacement text when clicked in the editor or reader.
 
 `system.layout` is `plain` or `profile`; `system.skin` contains `paper`, `font`, `torn`, `backgroundImage`, `tiltSeed`. The Markdown `body` is the content authority. Title, portrait and caption are derived, never separate persistent display fields.
 
 Render path:
 
 1. `scripts/app/card-view.mjs:createCardView` selects the stored body or live preview, parses it using the selected layout, resolves skin/rotation, creates classes and CSS variables, and renders sanitized Markdown.
-2. `scripts/document/parse.mjs` determines title/profile slots and effective layout. At 0.10.0 Profile is explicitly selected; invalid structure falls back to Plain. Adding image syntax alone does not select Profile in this baseline.
+2. `scripts/document/parse.mjs` determines title/profile slots and effective layout. Presentation is body-derived: a first-line H1 is a Document; a title followed by a standalone image and optional H2 is a Profile even when the stored layout is Plain. Invalid structure falls back safely without changing the source.
 3. `scripts/document/render.mjs` renders the body, title and caption semantics; `scripts/app/canvas.mjs` applies the view, tags the profile portrait and installs geometry.
 4. DOM is `.jn-card > .jn-card-paper > .jn-note-body`. Root classes include `.jn-card-plain` / `.jn-card-profile`, `.jn-skin-paper-*`, `.jn-skin-font-*`, `.jn-torn`, and `.jn-profile-fallback` when appropriate.
 
@@ -111,11 +111,11 @@ The active paper selector is `.jn-canvas .jn-card > .jn-card-paper` near the v2 
 
 Current paper borders, shadows, radius, body size (16px), line height (1.5), and profile centering are CSS decisions, not all exposed theme fields. `materials.paper.ink` / `inkFace` feed current ink variables. Legacy `styles.document.type.bodySize` is not the active control for this body text. Change heading, paragraph, portrait and caption selectors in the current `.jn-note-body` rules, preserving sanitization and parser semantics.
 
-A skin background image is a low-opacity decorative wash on `.jn-card-paper::before` (opacity .16 in `journal.css`). A Markdown image is content and participates in layout/measurement. They are not interchangeable. Current paper grain is an additional `--jn-sc-grain` background layer with multiply blending in `stylized.css`; removing that layer is separate from removing decoration or board cork. This documents the existing grain, not an endorsement of it.
+A skin background image is a low-opacity decorative wash on `.jn-card-paper::before` (opacity .16 in `journal.css`). A Markdown image is content and participates in layout/measurement. They are not interchangeable. Since 0.10.1 the note paper is smooth: no shipped note rule consumes `--jn-sc-grain`. That compatibility token remains emitted, while the cork board layer and explicit decorative background images are separate features.
 
 The paper alone is torn/clipped; the root stays available for pins, selection and resizing. `scripts/tear.mjs` generates deterministic tear geometry. Tilt derives from skin seed unless a finite card rotation overrides it: Cream 0°, Amber ±2°, Parchment ±1°.
 
-Geometry lives in `system.cards[noteId]`: position, rotation, `sizing.mode`, manual `width`/`minHeight`, `autoSizeOrigin`, ports and anchors. Automatic dimensions are measured rather than saved as a second note type. `scripts/layouts/registry.mjs` defines Plain widths 220/300/380 and Profile 300/380; `scripts/sizing/measure.mjs` and `geometry.mjs` handle content measurement and anchored coordinates. Keep font metrics, padding, measurement fixture and painted dimensions consistent. Changing only visual paper height can leave the selection box and resize handle detached from it—the reported 0.10.0 geometry bug must not be hidden by documentation.
+Geometry lives in `system.cards[noteId]`: position, rotation, `sizing.mode`, manual `width`/`minHeight`, `autoSizeOrigin`, ports and anchors. Automatic dimensions are measured rather than saved as a second note type. `scripts/layouts/registry.mjs` defines Plain widths 220/300/380 and Profile 300/380; `scripts/sizing/measure.mjs` and `geometry.mjs` handle content measurement and anchored coordinates. Since 0.10.1 the painted paper fills the card root, so the selection box, hit area and resize handle share the same rectangle. Keep font metrics, padding, measurement fixture and painted dimensions consistent when changing this geometry.
 
 ## Links: palette versus saved cosmetics versus geometry
 

@@ -16,7 +16,7 @@
  */
 
 import { DraftStore } from "../editor/drafts.mjs";
-import { NoteEditorSession, noteBodyHash } from "../editor/session.mjs";
+import { NoteEditorSession, noteBodyHash, templateMetaForBody } from "../editor/session.mjs";
 import { isFont, isPaper } from "../skins/registry.mjs";
 import { isLayout } from "../layouts/registry.mjs";
 import { checkpointPrivateHistory } from "./private-history.mjs";
@@ -456,6 +456,9 @@ export function createPrivateTransport({
 
     const bodyHash = noteBodyHash(body);
     const at = now();
+    const nextTemplate = templateMetaForBody(body, note.template, {
+      selectedLayout: note.layout === "profile" ? "profile" : "plain"
+    });
     // An identical body is an acknowledgement, never a workspace write. This matches the
     // shared protocol's no-op ordering and keeps history/activity side effects absent.
     if (body === note.body) {
@@ -508,6 +511,7 @@ export function createPrivateTransport({
     savedNote.body = body;
     savedNote.revision = nextRevision;
     savedNote.updatedAt = at;
+    savedNote.template = nextTemplate;
     savedNote.lastSave = lastSave;
 
     if (final) {
@@ -616,6 +620,7 @@ export function createPrivateTransport({
           body: note.body,
           layout: note.layout,
           skin: note.skin,
+          template: note.template ?? null,
           deleted: false,
           lastSave: note.lastSave ?? null,
           expiresAt: now() + LEASE_MS,
@@ -650,6 +655,7 @@ export function createPrivateTransport({
         body: note.body,
         layout: note.layout,
         skin: note.skin,
+        template: note.template ?? null,
         deleted: false,
         lastSave: note.lastSave ?? null,
         expiresAt: now() + LEASE_MS,
@@ -822,6 +828,8 @@ export function createPrivateTransport({
           noteId,
           revision: note?.revision ?? 0,
           body: note ? note.body : null,
+          layout: note?.layout ?? "plain",
+          template: note?.template ?? null,
           deleted: !note || !!note.deleted
         }
       };

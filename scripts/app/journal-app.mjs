@@ -24,7 +24,9 @@ import { SCENE_THEME_ID, clearSceneThemeCache, sceneTheme } from "../scene-palet
 import { t } from "../i18n.mjs";
 import { clientSessionId } from "../edit-session.mjs";
 import { resolveSkin } from "../skins/registry.mjs";
-import { promptImageSource } from "./image-dialog.mjs";
+import { promptImageSource, openImageDialog, imageInsertionForBody } from "./image-dialog.mjs";
+import { parseDocument } from "../document/parse.mjs";
+import { normalizeTemplateMeta } from "../templates.mjs";
 import { toggleTaskListItem } from "../markdown.mjs";
 import { getLinkPen, setLinkPen } from "../pen-store.mjs";
 import { applyPenPreset, removePenPreset, savePenPreset } from "../link-pen.mjs";
@@ -84,10 +86,31 @@ export function quickCreateModel(query, { x = 0, y = 0, clientSessionId: session
     skin: created.skin,
     x: Number.isFinite(x) ? x : 0,
     y: Number.isFinite(y) ? y : 0,
-    requestEdit: true,
+    requestEdit: created.body.trim().length > 0,
     ...(typeof session === "string" && session ? { clientSessionId: session } : {})
   };
   return { message, focus: created.focus, note: created };
+}
+
+/**
+ * UI destination for a freshly created note. Every creation path opens the in-place editor:
+ * Blank (and an empty quick-switcher create) starts at the body caret, while Document/Profile
+ * select their untouched `Your cool title` placeholder so the first keystroke replaces it.
+ */
+export function creationEditPlan(result = {}) {
+  const template = result?.template ?? null;
+  const templateId = template?.id ?? result?.note?.template?.id ?? "";
+  const body = String(result?.note?.body ?? result?.body ?? "");
+  const titlePlaceholder = result?.note?.template?.slots?.title === true
+    || template?.template?.slots?.title === true;
+  if (!templateId || templateId === "blank" || !body.trim()) {
+    return { autoEdit: true, slot: null, focus: "body-start" };
+  }
+  return {
+    autoEdit: true,
+    slot: titlePlaceholder ? "title" : null,
+    focus: result?.focus ?? "body-start"
+  };
 }
 
 /** Sends one quick-switcher creation and calls `onCreated` only for a real `noteCreated` reply. */
@@ -119,7 +142,8 @@ export async function createSharedNoteFromQuery({
       revision: Number.isInteger(reply.revision) ? reply.revision : 0,
       body: typeof reply.body === "string" ? reply.body : model.note.body,
       layout: reply.layout === "profile" ? "profile" : "plain",
-      skin: reply.skin ?? model.note.skin
+      skin: reply.skin ?? model.note.skin,
+      template: Object.hasOwn(reply, "template") ? reply.template : null
     }
   };
   await onCreated?.(result);
@@ -132,7 +156,8 @@ export function clipboardEntryForNote(note) {
   return {
     body: typeof system.body === "string" ? system.body : "",
     layout: system.layout === "profile" ? "profile" : "plain",
-    skin: resolveSkin(note)
+    skin: resolveSkin(note),
+    template: normalizeTemplateMeta(system.template)
   };
 }
 
@@ -143,6 +168,7 @@ export function clipboardPasteMessage(entry, { x = 0, y = 0 } = {}) {
     body: typeof entry?.body === "string" ? entry.body : "",
     layout: entry?.layout === "profile" ? "profile" : "plain",
     skin: entry?.skin ?? resolveSkin({}),
+    template: normalizeTemplateMeta(entry?.template),
     x: Number.isFinite(x) ? x : 0,
     y: Number.isFinite(y) ? y : 0
   };
@@ -314,7 +340,7 @@ export default class JournalApp extends ApplicationV2 {
       this.#syncSelectionControls();
     },
     onToggleTask: (id, index) => this.#toggleTask(id, index),
-    onEditNote: (id, point) => this.#beginEditing(id, point),
+    onEditNote: (id, point, options) => this.#beginEditing(id, point, null, null, options?.slot ?? null),
     onCreateNoteAt: (x, y, options) => this.#openCreationMenuAt(x, y, options),
     onPinToolChange: active => {
       const button = this.element?.querySelector(".journalinator-add-pin");
@@ -372,6 +398,7 @@ export default class JournalApp extends ApplicationV2 {
     // arrives after selection still rejects the whole action.
     onSetLayout: (ids, layout) => this.#applyAppearance(ids, { layout }),
     onSetAppearance: (ids, patch) => this.#applyAppearance(ids, patch),
+    onAddImage: ids => this.#addImageNote(ids),
     onChooseBackground: ids => this.#chooseBackground(ids),
     onAutoSize: ids => this.#autoSizeNotes(ids),
     onHistory: id => this.#openHistory(id),
@@ -515,15 +542,20 @@ export default class JournalApp extends ApplicationV2 {
     const noteId = result?.reply?.noteId;
     if (!noteId) return;
     this.#selectedNoteId = noteId;
+    // Every creation template opens in place. Document/Profile additionally select the
+    // untouched title placeholder; Blank and quick-switcher notes start at the body caret.
+    // `#beginEditing` closes any previous editor safely first.
+    const plan = creationEditPlan(result);
     await this.render();
-    await this.#beginEditing(noteId, null, result.note, result.focus);
+    if (!plan.autoEdit) return;
+    await this.#beginEditing(noteId, null, result.note, plan.focus, plan.slot);
   }
 
   /**
    * Mounts the single shared NoteEditor on the card paper. The card keeps its rotation; the
    * editor toolbar/status are screen-space overlays owned by CSS.
    */
-  async #beginEditing(noteId, point = null, noteOverride = null, focus = null) {
+  async #beginEditing(noteId, point = null, noteOverride = null, focus = null, slot = null) {
     if (!noteId) return { ok: false };
     if (this.#view !== "shared") return { ok: false };
     if (!this.#sharedWritable()) {
@@ -534,6 +566,18 @@ export default class JournalApp extends ApplicationV2 {
     if (this.#noteLocked(noteId)) {
       this.#warnLocked();
       return { ok: false };
+    }
+    // A placeholder click/double-click can arrive twice. Keep the already-open editor,
+    // caret point and lease instead of closing and reopening the same note.
+    if (this.#editor.isEditing() && this.#editor.noteId === noteId) {
+      if (slot) this.#editor.selectPlaceholder(slot);
+      else if (point && Number.isFinite(point.clientX) && Number.isFinite(point.clientY)) {
+        this.#editor.focusAtPoint(point.clientX, point.clientY);
+      } else if (focus) {
+        this.#focusEditorDestination(focus);
+      }
+      this.#syncSelectionControls();
+      return { ok: true, type: "alreadyEditing" };
     }
     if (this.#editor.isEditing()) {
       await this.#editor.close({ reason: "switch" });
@@ -551,7 +595,9 @@ export default class JournalApp extends ApplicationV2 {
       card.classList.remove("jn-editing");
       return result;
     }
-    if (point && Number.isFinite(point.clientX) && Number.isFinite(point.clientY)) {
+    if (slot && this.#editor.selectPlaceholder(slot)) {
+      // The placeholder text is selected for replacement.
+    } else if (point && Number.isFinite(point.clientX) && Number.isFinite(point.clientY)) {
       this.#editor.focusAtPoint(point.clientX, point.clientY);
     } else if (focus) {
       this.#focusEditorDestination(focus);
@@ -728,6 +774,59 @@ export default class JournalApp extends ApplicationV2 {
     );
     if (src === null || src === undefined) return false;
     return this.#applyAppearance(ids, { backgroundImage: src.trim() || null });
+  }
+
+  /** Camera+ outside editing: append a paragraph or replace an untouched profile image slot. */
+  async #addImageNote(ids) {
+    const noteId = Array.isArray(ids) ? ids[0] : ids;
+    if (!noteId) return false;
+    if (this.#editor.isEditing() && this.#editor.noteId === noteId) {
+      return this.#editor.insertImage();
+    }
+    if (!notesStore.getSchemaStatus().current) {
+      this.#warnIncompatible();
+      return false;
+    }
+    if (this.#canvas.readOnly) return false;
+    if (this.#noteLocked(noteId)) {
+      this.#warnLocked();
+      return false;
+    }
+    const note = this.#noteFor(noteId);
+    if (!note) return false;
+    const template = normalizeTemplateMeta(note.system?.template);
+    const selectedLayout = note.system?.layout === "profile" ? "profile" : "plain";
+    const body = typeof note.system?.body === "string" ? note.system.body : "";
+    const parsed = parseDocument(body, { selectedLayout, template });
+    const replaceSlot = Boolean(parsed.placeholderSlots?.image);
+    const result = await openImageDialog({
+      title: t("JN.Note.AddImage"),
+      mode: replaceSlot ? "replace" : "insert",
+      t
+    });
+    if (!result?.src) return false;
+    const insertion = imageInsertionForBody(body, result.markdown, { selectedLayout, template });
+    if (!insertion || insertion.body === body) return false;
+    const reply = await this.#withShortLease(noteId, (lease, grant) => requestEditReply({
+      type: "saveNoteBody",
+      noteId,
+      lease,
+      sequence: Number.isInteger(grant?.lastSave?.sequence) ? grant.lastSave.sequence + 1 : 1,
+      baseRevision: Number.isInteger(grant?.revision)
+        ? grant.revision : (note.system?.revision ?? 0),
+      body: insertion.body,
+      geometry: null,
+      eventIds: [],
+      template
+    }));
+    if (reply?.type === "noteSaveAck") {
+      if (this.#view === "shared" && this.#canvas.root.isConnected) {
+        this.#canvas.update(notesStore.getAllNotes(), notesStore.getLayout());
+      }
+      return true;
+    }
+    ui.notifications?.warn(t("JN.Editor.Status.SaveFailed"));
+    return false;
   }
 
   /** T9 owns the history modal; expose one wiring point without building it here. */

@@ -77,7 +77,7 @@ function assertNumber(field, { required = true, integer = false, min, max, initi
 test("NoteModel top level is exactly the schema v2 shape", () => {
   assert.deepEqual(keysOf(noteSchema), [
     "attachment", "authorId", "body", "createdAt", "deleted", "lastSave",
-    "layout", "links", "revision", "schemaVersion", "skin", "updatedAt"
+    "layout", "links", "revision", "schemaVersion", "skin", "template", "updatedAt"
   ]);
   for (const removed of [
     "kind", "style", "targetHeading", "label", "presentation", "image",
@@ -127,6 +127,27 @@ test("NoteModel skin carries validated appearance defaults only", () => {
   assert.equal(background.options.initial, null);
 
   assertNumber(skin.schema.tiltSeed, { integer: true, min: 0, initial: 0 });
+});
+
+test("NoteModel template metadata is optional and only marks creation slots", () => {
+  const template = noteSchema.template;
+  assert.equal(kindOf(template), "SchemaField");
+  assert.equal(template.options.required, false);
+  assert.equal(template.options.nullable, true);
+  assert.equal(template.options.initial, null);
+  assert.deepEqual(keysOf(template.schema), ["id", "slots"]);
+
+  assert.equal(kindOf(template.schema.id), "StringField");
+  assert.equal(template.schema.id.options.required, true);
+  assert.deepEqual(template.schema.id.options.choices, ["document", "profile"]);
+
+  const slots = template.schema.slots;
+  assert.equal(kindOf(slots), "SchemaField");
+  assert.deepEqual(keysOf(slots.schema), ["annotation", "image", "title"]);
+  for (const key of ["title", "image", "annotation"]) {
+    assert.equal(kindOf(slots.schema[key]), "BooleanField", key);
+    assert.equal(slots.schema[key].options.initial, false, key);
+  }
 });
 
 test("NoteModel attachment configuration is preserved", () => {

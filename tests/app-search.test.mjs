@@ -43,12 +43,12 @@ const { trashRowModel } = await import("../scripts/app/journal-app.mjs");
 
 const PAGE_NAME = "jn-note-internal-only";
 
-function note({ id = "n1", body = "", layout = "plain", authorId = player.id, createdAt = 0, updatedAt = 0, deleted = null } = {}) {
+function note({ id = "n1", body = "", layout = "plain", template = null, authorId = player.id, createdAt = 0, updatedAt = 0, deleted = null } = {}) {
   return {
     _id: id,
     id,
     name: PAGE_NAME,
-    system: { body, layout, authorId, createdAt, updatedAt, deleted }
+    system: { body, layout, template, authorId, createdAt, updatedAt, deleted }
   };
 }
 
@@ -117,4 +117,71 @@ test("trash rows use derived labels, excerpts and deletion metadata", () => {
   assert.match(row.metadata, /Deleted by you/);
   assert.equal(row.metadata.includes(PAGE_NAME), false);
   assert.equal(row.label.includes(PAGE_NAME), false);
+});
+
+test("A2: untouched template placeholders never become searchable authored content", async () => {
+  const { DOCUMENT_SEED, PROFILE_SEED } = await import("../scripts/templates.mjs");
+  const document = note({
+    body: DOCUMENT_SEED,
+    template: { id: "document", slots: { title: true, image: false, annotation: false } }
+  });
+  const profile = note({
+    body: PROFILE_SEED,
+    layout: "profile",
+    template: { id: "profile", slots: { title: true, image: true, annotation: true } }
+  });
+
+  for (const value of [document, profile]) {
+    assert.equal(noteMatchesQuery(value, "cool"), false, "seed prose is not searchable");
+    assert.equal(noteMatchesQuery(value, "image-link-here"), false, "seed destination is not searchable");
+    assert.equal(noteSearchExcerpt(value).includes("cool"), false);
+  }
+  assert.equal(noteSearchLabel(document), "Empty note");
+  assert.equal(noteSearchLabel(profile), "Image note");
+
+  const authored = note({
+    body: "# Harbor\n\n![](portrait.png)\n\n## Captain",
+    layout: "profile",
+    template: { id: "profile", slots: { title: false, image: false, annotation: false } }
+  });
+  assert.equal(noteSearchLabel(authored), "Harbor");
+  assert.equal(noteMatchesQuery(authored, "harbor"), true);
+  assert.equal(noteMatchesQuery(authored, "captain"), true);
+});
+
+test("A2 correction: stale markers are cleared by structure-aware recompute, authored seed text stays searchable", async () => {
+  const { templateMetaForBody } = await import("../scripts/editor/session.mjs");
+  const { parseDocument } = await import("../scripts/document/parse.mjs");
+  const { TEMPLATE_IDS } = await import("../scripts/templates.mjs");
+  assert.deepEqual(TEMPLATE_IDS, ["document", "profile"]);
+
+  const broken = "# Your cool title\n\n![](image-link-here)\n\nextra\n\n## Your cool annotation";
+  const stale = { id: "profile", slots: { title: true, image: true, annotation: true } };
+  const parsedStale = parseDocument(broken, { selectedLayout: "profile", template: stale });
+  assert.equal(parsedStale.placeholderSlots.annotation, false,
+    "the parser does not treat a non-caption H2 seed line as an untouched slot");
+  const meta = templateMetaForBody(broken, stale);
+  assert.deepEqual(meta, {
+    id: "profile", slots: { title: true, image: true, annotation: false }
+  }, "the persisted annotation marker is cleared to agree with the parse");
+
+  // Once the marker is cleared, identical text is ordinary authored content. It must not be
+  // hidden by a read-side seed-line filter (R2: no replacing user-authored matching text).
+  const authoredTitle = note({
+    body: "# Your cool title\n\nAuthored body",
+    template: { id: "document", slots: { title: false, image: false, annotation: false } }
+  });
+  assert.equal(noteSearchLabel(authoredTitle), "Your cool title");
+  assert.equal(noteMatchesQuery(authoredTitle, "cool title"), true);
+  assert.equal(noteMatchesQuery(authoredTitle, "authored body"), true);
+
+  const fenced = "# Your cool title\n\n```\n![](image-link-here)\n```";
+  const fencedMeta = templateMetaForBody(fenced, stale);
+  assert.equal(fencedMeta.slots.image, false,
+    "a seed image inside a fenced block is not an untouched portrait");
+  const fencedParsed = parseDocument(fenced, {
+    selectedLayout: "profile",
+    template: fencedMeta
+  });
+  assert.equal(fencedParsed.placeholderSlots.image, false);
 });

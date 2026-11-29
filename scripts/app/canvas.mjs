@@ -52,6 +52,8 @@ const PATCH_NOTES_SELECTOR = ".jn-patch-notes, .jn-patch-notes-button";
 // protects every editor control from card selection, dragging and pointer capture.
 const PROTECTED_UI_SELECTOR = [
   ".jn-note-editor",
+  ".jn-note-controls",
+  ".jn-note-popover",
   ".jn-source",
   ".jn-recovery",
   ".jn-history-overlay",
@@ -316,8 +318,11 @@ export default class JournalCanvas {
     this.selectionBar = createSelectionBar({
       t,
       onEdit: id => this.#requestEdit(id, null),
+      onAddImage: ids => this.callbacks.onAddImage?.(ids),
+      onStamp: (ids, trigger) => this.openStampPicker(ids[0], trigger),
       onLayout: (ids, layout) => this.callbacks.onSetLayout?.(ids, layout),
       onAppearance: (ids, patch) => this.callbacks.onSetAppearance?.(ids, patch),
+      onChooseBackground: ids => this.callbacks.onChooseBackground?.(ids),
       onAuto: ids => {
         // Apply the automatic dimensions locally before the write round-trip so the toggle
         // responds in the same frame; a rejected/failed write is corrected on the next update.
@@ -596,7 +601,8 @@ export default class JournalCanvas {
       readOnly: this.readOnly || locked,
       preview,
       card: cardData,
-      sanitizer: typeof sanitizer === "function" ? sanitizer : undefined
+      sanitizer: typeof sanitizer === "function" ? sanitizer : undefined,
+      t
     });
 
     let el = this.cardEls.get(note._id);
@@ -621,6 +627,20 @@ export default class JournalCanvas {
         event.preventDefault();
         event.stopPropagation();
         void this.#confirmUnlock(note._id);
+      });
+      // R2: a placeholder is an entry point into the editor. It must be handled before the
+      // canvas double-click path so a single click selects that slot for replacement.
+      el.querySelector(".jn-note-body").addEventListener("click", event => {
+        const placeholder = event.target.closest?.("[data-jn-placeholder]");
+        if (!placeholder) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const id = el.dataset.id;
+        if (this.readOnly) return this.#warnReadOnly();
+        if (this.#isLocked(id)) return this.#warnLocked();
+        const slot = placeholder.dataset.jnPlaceholder;
+        if (!slot) return;
+        this.#requestEdit(id, { clientX: event.clientX, clientY: event.clientY }, { slot });
       });
       this.world.appendChild(el);
       this.cardEls.set(note._id, el);
@@ -754,8 +774,23 @@ export default class JournalCanvas {
       readOnly: false,
       preview: { body: input.value },
       card: cardData,
-      sanitizer: typeof sanitizer === "function" ? sanitizer : undefined
+      sanitizer: typeof sanitizer === "function" ? sanitizer : undefined,
+      t
     });
+  }
+
+  /**
+   * Content height of the mounted in-place source, independent of the card's current
+   * minimum height. The mirror is in flow and includes its 20 px padding, so this can be
+   * used directly as a paper-height floor. Returns 0 when no editor is mounted or layout
+   * cannot be measured (detached/jsdom cards).
+   */
+  #editorContentHeight(note, el) {
+    if (!note || this.editingNoteId !== note._id) return 0;
+    const inner = el?.querySelector?.(".jn-source-mirror-inner");
+    const mirror = inner ?? el?.querySelector?.(".jn-source-mirror");
+    const height = Number(mirror?.offsetHeight ?? 0);
+    return Number.isFinite(height) && height > 0 ? Math.ceil(height) : 0;
   }
 
   #computeAutoSize(note, view) {
@@ -875,6 +910,11 @@ export default class JournalCanvas {
       el.classList.remove("jn-sized");
     }
     el.style.width = `${width}px`;
+    // While editing, the source mirror owns the true content height. In automatic mode this
+    // normally matches the measured preview; in manual mode it is the only thing that can grow
+    // the card, so long edits never become an internal textarea scrollbar or get clipped.
+    const editorHeight = this.#editorContentHeight(note, el);
+    if (editorHeight > minimumHeight) minimumHeight = editorHeight;
     el.style.minHeight = `${minimumHeight}px`;
 
     // Read the finished box once. With real layout this includes any content that grows past
@@ -1050,6 +1090,9 @@ export default class JournalCanvas {
     const pins = this.pinLayer.querySelectorAll("[data-pin-ref]");
     const valid = new Set([...pins].map(pin => pin.dataset.pinRef));
     if (this.selectedPinRef && !valid.has(this.selectedPinRef)) this.selectedPinRef = null;
+    // A hovered pin that a render removed must not keep owning Delete/Backspace through a stale
+    // ref; otherwise the next press is swallowed as an empty no-op.
+    if (this.hoverPinRef && !valid.has(this.hoverPinRef)) this.hoverPinRef = null;
     for (const ref of this.selectedPinRefs) {
       if (!valid.has(ref)) this.selectedPinRefs.delete(ref);
     }
@@ -1223,12 +1266,12 @@ export default class JournalCanvas {
   }
 
   /** Requests the shared editor for one note. Locked notes stay readable but never editable. */
-  #requestEdit(id, point = null) {
+  #requestEdit(id, point = null, options = null) {
     if (this.readOnly) return this.#warnReadOnly();
     if (!id) return;
     if (this.#isLocked(id)) return this.#warnLocked();
     this.#setSelection([id], id);
-    this.callbacks.onEditNote?.(id, point);
+    this.callbacks.onEditNote?.(id, point, options ?? undefined);
   }
 
   /**
@@ -1242,8 +1285,9 @@ export default class JournalCanvas {
       if (!id) continue;
       this.cardEls.get(id)?.classList.toggle("jn-editing", id === this.editingNoteId);
     }
-    if (this.editingNoteId) this.selectionBar.hide();
-    else this.#syncSelectionBar();
+    // The right-side note-control column stays available while editing (R4); only the
+    // link inspector replaces it.
+    this.#syncSelectionBar();
   }
 
   mount(slot) {
@@ -1262,9 +1306,11 @@ export default class JournalCanvas {
     image.src = url;
     image.alt = t(`JN.Stamp.${data.stamp}`);
     image.style.setProperty("--jn-seal-color", this.#stampColor(data.color));
-    // Ink stamps are painted through the glyph's alpha (see stylized.css), so the art URL is
-    // also exposed as a custom property. Tilt is derived from the id so it is stable per stamp.
-    image.style.setProperty("--jn-stamp-url", `url("${url}")`);
+    // Ink stamps are painted through the glyph's alpha (see stylized.css). Use the resolved
+    // absolute src for the mask so a route prefix or the current game URL cannot make the
+    // glyph layer fail while leaving a textured square of noise behind.
+    const maskUrl = String(image.src || url).replace(/"/g, "%22");
+    image.style.setProperty("--jn-stamp-url", `url("${maskUrl}")`);
     let hash = 0;
     for (const ch of String(labelId)) hash = (hash * 31 + ch.charCodeAt(0)) | 0;
     image.style.setProperty("--jn-stamp-tilt", `${(Math.abs(hash) % 17) - 8}deg`);
@@ -2133,8 +2179,19 @@ export default class JournalCanvas {
    * shortcut cannot fall through to note or link deletion.
    */
   deletePinForShortcut({ repeat = false } = {}) {
-    if (!this.selectedPinRef && !this.hoverPinRef) return false;
-    if (!repeat) this.#deleteTargetPin();
+    const ref = this.#pinDeleteRef();
+    if (!ref) {
+      // A ref left behind by a render/pin removal must not consume the shortcut as a no-op.
+      if (this.selectedPinRef || this.hoverPinRef) this.#syncPinSelection();
+      return false;
+    }
+    if (!repeat) {
+      // Delete/Backspace is an explicit command: end any click-armed thread first. A permanent
+      // main pin still refuses the delete, but must not leave the next pin click interpreted as
+      // the second half of a connection instead of a fresh selection.
+      this.#cancelPinInteraction();
+      this.#deleteTargetPin(ref);
+    }
     return true;
   }
 
@@ -2194,11 +2251,14 @@ export default class JournalCanvas {
    */
   #syncSelectionBar() {
     if (!this.selectionBar) return;
-    if (this.editingNoteId || this.selectedLinkId) {
+    // R4/R7: the note-control column and the pin/pen style column share the right edge.
+    // While the pin tool is armed the pen column owns that space; the note column returns
+    // as soon as the pin tool is deactivated.
+    if (this.pinTool || this.selectedLinkId) {
       this.selectionBar.hide();
       return;
     }
-    const ids = this.getSelectedNoteIds();
+    const ids = this.editingNoteId ? [this.editingNoteId] : this.getSelectedNoteIds();
     if (!ids.length) {
       this.selectionBar.hide();
       return;
@@ -2213,10 +2273,10 @@ export default class JournalCanvas {
       notes,
       lockedIds,
       readOnly: this.readOnly,
+      editingNoteId: this.editingNoteId,
       cards: this.layout.cards ?? {}
     });
-    const anchor = this.cardEls.get(ids[ids.length - 1]);
-    if (anchor) this.selectionBar.position(anchor, this.root);
+    this.selectionBar.position(this.cardEls.get(ids[ids.length - 1]), this.root);
   }
 
   #floatingButton(group, definition, disabled) {
@@ -3035,8 +3095,36 @@ export default class JournalCanvas {
     if (this.pinTool) this.togglePinTool();
   }
 
-  #deleteTargetPin() {
-    const ref = this.selectedPinRef ?? this.hoverPinRef;
+  /**
+   * R1: the secondary button is the single cancel path for an armed pin tool. It clears the
+   * preview thread, any in-progress gesture/pending pointer capture, the placement class and
+   * the external button state. It never emits a pin/link/board action or opens a menu.
+   */
+  #cancelPinToolFromSecondary(ev = null) {
+    if (!this.pinTool) return false;
+    this.#cancelPinInteraction();
+    try {
+      if (ev && this.root.hasPointerCapture?.(ev.pointerId)) {
+        this.root.releasePointerCapture(ev.pointerId);
+      }
+    } catch {
+      // Synthetic/unsupported pointer ids are best-effort.
+    }
+    this.pinTool = false;
+    this.root.classList.remove("jn-placing-pin");
+    this.callbacks.onPinToolChange?.(false);
+    this.#syncFloatingToolbar();
+    return true;
+  }
+
+  /** The live selected pin first, then the live hovered pin. A stale ref never wins. */
+  #pinDeleteRef() {
+    if (this.selectedPinRef && this.#pinPoint(this.selectedPinRef)) return this.selectedPinRef;
+    if (this.hoverPinRef && this.#pinPoint(this.hoverPinRef)) return this.hoverPinRef;
+    return null;
+  }
+
+  #deleteTargetPin(ref = this.#pinDeleteRef()) {
     if (!ref || !this.#pinPoint(ref)?.movable || this.readOnly) return false;
     const pin = [...this.pinLayer.querySelectorAll("[data-pin-ref]")]
       .find(candidate => candidate.dataset.pinRef === ref);
@@ -3045,6 +3133,9 @@ export default class JournalCanvas {
       return false;
     }
     this.#cancelPinInteraction();
+    // The deleted pin must not keep owning a later Delete press through the hover slot.
+    if (this.hoverPinRef === ref) this.hoverPinRef = null;
+    this.selectedPinRefs.delete(ref);
     this.#setSelectedPin(null);
     this.callbacks.onBoardPinAction?.({ type: "delete", ref });
     return true;
@@ -3658,7 +3749,7 @@ export default class JournalCanvas {
 
     this.root.addEventListener("click", ev => {
       if (isProtectedUiTarget(ev.target)) return;
-      if (ev.button !== 0 || ev.target.closest(`.jn-context-menu, .jn-floating-toolbar, .jn-floating-popover, .jn-selection-bar, .jn-route-chooser, ${PATCH_NOTES_SELECTOR}, input, textarea`)) return;
+      if (ev.button !== 0 || ev.target.closest(`.jn-context-menu, .jn-floating-toolbar, .jn-floating-popover, .jn-note-controls, .jn-note-popover, .jn-selection-bar, .jn-route-chooser, ${PATCH_NOTES_SELECTOR}, input, textarea`)) return;
       if (!this.linkPlacement) return;
       ev.preventDefault();
       ev.stopPropagation();
@@ -3775,17 +3866,35 @@ export default class JournalCanvas {
       // toolbar hit testing. The browser menu is suppressed on this surface.
       if (ev.button === 2) {
         ev.preventDefault();
-        this.#cancelPinInteraction();
         this.#closeContextMenu();
         lastBoardClick = null;
+        // R1: while the pin tool is armed, the same click only cancels it. It must not pan,
+        // create a pin/link, move a pin or open any menu. The next ordinary right-click is
+        // unchanged because the tool is now off.
+        if (this.#cancelPinToolFromSecondary(ev)) {
+          drag = null;
+          return;
+        }
+        this.#cancelPinInteraction();
         try { this.root.setPointerCapture(ev.pointerId); } catch { /* synthetic pointer */ }
         drag = { type: "pan", sx: ev.clientX, sy: ev.clientY,
           vx: this.view.x, vy: this.view.y, moved: 0 };
         return;
       }
       if (ev.button === 0 && !ev.target.closest(".jn-floating-toolbar, .jn-floating-popover, .jn-route-chooser")) {
-        if (!ev.target.closest("[data-pin-ref]")) this.#setSelectedPin(null);
+        if (!ev.target.closest("[data-pin-ref]")) {
+          this.#setSelectedPin(null);
+          // A press elsewhere ends hover ownership even when no pointermove follows it.
+          this.hoverPinRef = null;
+        }
         const hit = this.#hitCanvas(ev);
+        // The pressed pin is the current target immediately, without waiting for pointermove.
+        // This also holds while a click-armed thread is waiting for its second endpoint, so a
+        // click that completes a connection still leaves that clicked pin selected.
+        if (hit.directPin) {
+          this.hoverPinRef = hit.ref;
+          if (!this.readOnly) this.#setSelectedPin(hit.ref);
+        }
         if (this.pinInteraction) {
           ev.preventDefault();
           ev.stopPropagation();
@@ -3811,7 +3920,6 @@ export default class JournalCanvas {
             return;
           }
           this.root.focus({ preventScroll: true });
-          this.#setSelectedPin(hit.ref);
           this.#markPinGesture();
           lastBoardClick = null;
           this.pinInteraction = { mode: "thread", sourceRef: hit.ref,
@@ -3836,7 +3944,7 @@ export default class JournalCanvas {
       }
       if (ev.target.closest(PATCH_NOTES_SELECTOR)) return;
       if (ev.target.closest(".jn-route-chooser")) return;
-      if (ev.target.closest(".jn-floating-toolbar, .jn-floating-popover, .jn-selection-bar")) return;
+      if (ev.target.closest(".jn-floating-toolbar, .jn-floating-popover, .jn-note-controls, .jn-note-popover, .jn-selection-bar")) return;
       if (!this.linkPlacement && !ev.altKey
           && ev.target.closest(".jn-note-body a[href], .jn-note-body input[type=\"checkbox\"]")) return;
       if (this.linkPlacement && ev.button === 0 && !ev.target.closest(".jn-context-menu, input, textarea")) {
@@ -4317,6 +4425,14 @@ export default class JournalCanvas {
     this.root.addEventListener("pointercancel", finishDrag);
     this.root.addEventListener("contextmenu", ev => {
       if (isProtectedUiTarget(ev.target)) return;
+      if (this.pinTool) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.#cancelPinToolFromSecondary(ev);
+        drag = null;
+        lastBoardClick = null;
+        return;
+      }
       if (ev.target.closest(PATCH_NOTES_SELECTOR)) {
         ev.preventDefault();
         return;
@@ -4349,6 +4465,10 @@ export default class JournalCanvas {
         .map(element => element.closest?.(".jn-card"))
         .find(card => card && !isProtectedUiTarget(card));
       const targetCard = ev.target.closest(".jn-card") ?? layerCard ?? null;
+      // A placeholder click already opened the editor and selected that slot; a following
+      // native double click must not reopen the note and discard that selection.
+      if (ev.target.closest?.("[data-jn-placeholder]")
+          || layers.some(element => element.closest?.("[data-jn-placeholder]"))) return;
       if (ev.target.closest(".jn-card-resize") || layers.some(element => element.closest?.(".jn-card-resize"))) {
         if (this.readOnly) return this.#warnReadOnly();
         const id = targetCard?.dataset.id;

@@ -2,6 +2,24 @@
 
 Patch notes for every published Journalinator version, plus the historical investigation-board/pre-alpha builds that were skipped at the time. Versions 0.4–0.7 were not published as separate Journalinator releases; 0.7.25 is the investigation-board build recorded here.
 
+## 0.10.1 — Note interaction and paper repair
+
+This release repairs the 0.10.0 note interactions. It does not add a new note type, storage format or link design.
+
+- Right-clicking the canvas while the Pin tool is armed now cancels the pending gesture and turns the tool off in one action. It clears the preview thread, placement cursor and transient pointer state without creating, moving or deleting anything. The next ordinary right-click keeps its normal behaviour, and Escape still cancels.
+- Document and Profile creation now use the exact starting content `# Your cool title` and the five-line Profile seed with an image slot and `## Your cool annotation`. Untouched title, image and annotation slots render as quiet, dimmed in-paper placeholders; the image slot makes no broken-image request. Clicking a slot edits it and selects its placeholder text for replacement. Placeholder copy is localized in English and Russian, and untouched scaffolding is kept out of search.
+- Presentation is derived from the Markdown body. A first-line H1 gives a Document; a title followed by a standalone image and optional H2 gives a Profile without a Layout command. Invalid Profile structure falls back safely without changing the source. The separate Layout control is gone from normal note controls.
+- Every newly created note opens the in-place editor immediately. Blank starts at the empty body; Document and Profile select `Your cool title` so the first keystroke replaces the placeholder. Blanks use the compact 220 px width only while empty or short. Document and Profile start at 300 px and a 190 px paper height, grow to the 380 px automatic width cap and then vertically, and never collapse back to compact sizing while titled.
+- The painted paper, card hit area, selection outline and bottom-right resize handle now share one rectangle. Short notes no longer leave a large invisible box under the paper, and automatic growth/shrink keeps the main pin fixed.
+- Notes no longer contain an internal vertical scrollbar. The source mirror and transparent textarea share the same size, weight and line metrics, so the caret, selection and typing stay aligned, and content grows the paper in Auto and manual sizing. Clicking any untouched placeholder inside the editor selects only its replacement text: the title without `#`, the annotation without `##`, and the image link without `![](...)`.
+- The horizontal note toolbar, Add title ghost and Done action are removed. Selected notes use the existing right-edge icon column for Edit, camera+, Stamp, Appearance and History/Send/Copy/Delete, with labels on hover/focus and anchored popovers. Automatic sizing is restored by double-clicking the resize handle.
+- Left-clicking outside a note and its own controls now saves, closes and releases the edit lease. Clicks on its controls, popovers, image dialog or the native Foundry file picker do not close it. Failed saves keep the editor open with the recovery draft intact.
+- Deleting a selected canvas or note pin is no longer blocked by a previously selected protected main pin or a click-armed connection. Delete/Backspace clears stale pin targets and never falls through to notes or links.
+- Stamps render through a single resolved glyph mask. They no longer fall back to a textured square when a second noise mask cannot be composited in the runtime's Chromium version.
+- Camera+ works inside and outside editing. Inside editing it inserts Markdown at the captured caret/selection, or replaces an untouched Profile image slot. Outside editing it appends an image paragraph through the normal lease/write path. Cancelling changes nothing, and only validated Foundry-accessible paths are stored.
+- Built-in note skins no longer paint the procedural grain tile. Paper colour, fonts, corners, shadows, decorative user backgrounds, the cork board and the separate rubber-stamp ink texture remain.
+- Shared and private notes keep their existing lease, autosave, recovery, history and ownership paths. Existing notes never gain template placeholders. Links, thread materials and hang/slack behaviour are unchanged.
+
 ## 0.10.0 — Note system rewrite
 
 This release replaces the note system. It includes the 0.9.7 link overhaul and visual polish below.

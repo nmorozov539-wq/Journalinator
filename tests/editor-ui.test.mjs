@@ -381,263 +381,195 @@ function paste(editor, text) {
   return event;
 }
 
-test("toolbar order, labels, and the writer row match the specification", async () => {
+test("R4: the editor has no floating toolbar, add-title ghost, Done or Layout control", async () => {
   const { editor } = await openEditor();
-  const toolbar = editor.element.querySelector(".jn-editor-toolbar");
-  const order = [...toolbar.children].map(child => (
-    child.dataset.action ?? child.querySelector(":scope > .jn-editor-menu-button")?.dataset.action
-  )).filter(Boolean);
-  assert.deepEqual(order, ["title", "divider", "portrait", "layout", "appearance", "done"]);
-  assert.deepEqual(
-    ["title", "divider", "portrait", "layout", "appearance", "done"]
-      .map(action => toolbar.querySelector(`[data-action="${action}"]`).textContent),
-    ["Title", "Divider", "Portrait", "Layout", "Appearance", "Done"]
-  );
-  assert.ok(toolbar.querySelector(".jn-editor-toolbar-separator"));
+  assert.equal(editor.element.querySelector(".jn-editor-toolbar"), null);
+  assert.equal(editor.element.querySelector(".jn-editor-add-title"), null);
+  assert.equal(editor.element.querySelector('[data-action="done"]'), null);
+  assert.equal(editor.element.querySelector('[data-action="layout"]'), null);
+  assert.equal(editor.element.querySelector('[data-action="title"]'), null);
+  assert.equal(editor.element.querySelector('[data-action="divider"]'), null);
+  assert.equal(editor.element.querySelector('[data-action="portrait"]'), null);
   assert.equal(editor.element.querySelector(".jn-editor-writer").textContent, "Editing · You");
+  assert.ok(editor.element.querySelector(".jn-editor-status"));
 });
 
-test("Title handles existing text, an empty marker and an untitled body", async () => {
-  let opened = await openEditor({ body: "# Hello\nbody" });
-  click(opened.editor, '[data-action="title"]');
-  let textarea = textareaOf(opened.editor);
-  assert.equal(textarea.value, "# Hello\nbody");
-  assert.equal(textarea.selectionStart, 2);
-  assert.equal(textarea.selectionEnd, 7);
+test("R4: outside left-click flushes, closes and releases the existing edit lease", async () => {
+  const { editor, fake } = await openEditor({ body: "# Title\nBody" });
+  type(editor, "# Title\nChanged");
+  const outside = document.createElement("div");
+  document.body.appendChild(outside);
+  outside.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+  await settle();
 
-  opened = await openEditor({ body: "# " });
-  click(opened.editor, '[data-action="title"]');
-  textarea = textareaOf(opened.editor);
-  assert.equal(textarea.value, "# ");
-  assert.equal(textarea.selectionStart, 2);
-
-  opened = await openEditor({ body: "body" });
-  click(opened.editor, '[data-action="title"]');
-  textarea = textareaOf(opened.editor);
-  assert.equal(textarea.value, "# \nbody");
-  assert.equal(textarea.selectionStart, 2);
-  assert.equal(textarea.selectionEnd, 2);
+  const names = fake.calls.map(call => call.name).filter(name => name === "save" || name === "end");
+  assert.deepEqual(names, ["save", "end"], "pending content goes through the normal save then end");
+  assert.equal(fake.calls.at(-1).args.template, null, "no template metadata is invented");
+  assert.equal(editor.isEditing(), false);
+  assert.equal(editor.element.querySelector(".jn-source-input"), null);
 });
 
-test("Divider splits at the caret and becomes a heading underline when appropriate", async () => {
-  let opened = await openEditor({ body: "alpha\nbeta" });
-  textareaOf(opened.editor).setSelectionRange(3, 3);
-  click(opened.editor, '[data-action="divider"]');
-  assert.equal(textareaOf(opened.editor).value, "alp\n---\nha\nbeta");
+test("R4: note controls, popovers and the image picker are not outside clicks", async () => {
+  const { editor, fake } = await openEditor();
+  const controls = document.createElement("div");
+  controls.className = "jn-note-controls";
+  controls.dataset.noteId = NOTE_ID;
+  const picker = document.createElement("div");
+  picker.className = "jn-image-dialog";
+  document.body.append(controls, picker);
 
-  opened = await openEditor({ body: "# Title" });
-  const ta = textareaOf(opened.editor);
-  ta.setSelectionRange(ta.value.length, ta.value.length);
-  click(opened.editor, '[data-action="divider"]');
-  const underlined = textareaOf(opened.editor).value;
-  assert.equal(underlined, "# Title\n---");
-  assert.ok(parseDocument(underlined).underline, "two lines after the heading parse as an underline");
+  controls.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+  picker.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+  await settle();
+  assert.equal(editor.isEditing(), true);
+  assert.equal(fake.calls.some(call => call.name === "end"), false);
+
+  // Another note's column is outside this note.
+  const other = document.createElement("div");
+  other.className = "jn-note-controls";
+  other.dataset.noteId = "Note000000000099";
+  document.body.appendChild(other);
+  other.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+  await settle();
+  assert.equal(editor.isEditing(), false);
 });
 
-test("Divider refuses code and comment regions without changing the body", async () => {
-  let opened = await openEditor({ body: "```\ncode\n```" });
-  textareaOf(opened.editor).setSelectionRange(6, 6);
-  click(opened.editor, '[data-action="divider"]');
-  assert.equal(textareaOf(opened.editor).value, "```\ncode\n```");
-  assert.equal(
-    opened.editor.element.querySelector(".jn-editor-hint").textContent,
-    "Move the cursor outside code or a comment to insert a divider."
-  );
-  assert.equal(opened.editor.element.querySelector(".jn-editor-hint").hidden, false);
+test("R4: an outside click during IME composition is ignored, never prematurely committed", async () => {
+  const { editor, fake } = await openEditor({ body: "# Title\nBody" });
+  const textarea = textareaOf(editor);
+  textarea.dispatchEvent(new Event("compositionstart"));
+  const outside = document.createElement("div");
+  document.body.appendChild(outside);
+  outside.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+  await settle();
+  assert.equal(editor.isEditing(), true);
+  assert.equal(fake.calls.some(call => call.name === "end"), false);
 
-  opened = await openEditor({ body: "<!-- note -->\ntext" });
-  textareaOf(opened.editor).setSelectionRange(5, 5);
-  click(opened.editor, '[data-action="divider"]');
-  assert.equal(textareaOf(opened.editor).value, "<!-- note -->\ntext");
+  textarea.dispatchEvent(new Event("compositionend"));
+  await settle();
+  assert.equal(editor.isEditing(), true);
 });
 
-test("Portrait inserts standalone, at the Profile slot, and replaces only a valid portrait", async () => {
+test("R4: a failed outside save keeps the editor and its local draft", async () => {
+  const { editor, fake, drafts } = await openEditor({ body: "# Title\nBody" });
+  fake.saveImpl = () => Promise.resolve({
+    type: "noteSaveRejected",
+    reason: "invalid",
+    revision: 1
+  });
+  fake.endImpl = () => Promise.resolve({
+    type: "noteSaveRejected",
+    reason: "sequenceOutOfOrder",
+    revision: 1
+  });
+  type(editor, "# Title\nUnsaved");
+  const outside = document.createElement("div");
+  document.body.appendChild(outside);
+  outside.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+  await settle();
+
+  assert.equal(editor.isEditing(), true);
+  assert.equal(statusText(editor), "Couldn’t save. Your draft is kept on this device.");
+  assert.equal(drafts.load(NOTE_ID, editor._sessionId)?.body, "# Title\nUnsaved");
+});
+
+test("R5: insertImage replaces the captured selection and keeps the caret after insertion", async () => {
   const calls = [];
   const imageDialog = options => {
     calls.push(options);
-    return {
-      src: "worlds/w/x.webp",
-      alt: "X",
-      markdown: "![X](worlds/w/x.webp)"
-    };
+    return { src: "worlds/w/x.webp", alt: "X", markdown: "![X](worlds/w/x.webp)" };
   };
-
-  let opened = await openEditor({ body: "text", imageDialog });
-  textareaOf(opened.editor).setSelectionRange(4, 4);
-  click(opened.editor, '[data-action="portrait"]');
-  await settle();
-  assert.equal(textareaOf(opened.editor).value, "text\n![X](worlds/w/x.webp)");
+  const { editor } = await openEditor({ body: "alpha beta", imageDialog });
+  const textarea = textareaOf(editor);
+  textarea.setSelectionRange(6, 10);
+  const inserted = await editor.insertImage();
+  assert.equal(inserted, true);
   assert.equal(calls.at(-1).mode, "insert");
+  assert.equal(textarea.value, "alpha ![X](worlds/w/x.webp)");
+  assert.equal(textarea.selectionStart, "alpha ![X](worlds/w/x.webp)".length);
+});
 
-  opened = await openEditor({
-    body: "# Hero\nBody",
-    layout: "profile",
-    imageDialog
+test("R5: cancelling the image picker restores the source selection and changes nothing", async () => {
+  const imageDialog = () => null;
+  const { editor } = await openEditor({ body: "alpha beta", imageDialog });
+  const textarea = textareaOf(editor);
+  textarea.setSelectionRange(6, 10);
+  const inserted = await editor.insertImage();
+  assert.equal(inserted, false);
+  assert.equal(textarea.value, "alpha beta");
+  assert.deepEqual([textarea.selectionStart, textarea.selectionEnd], [6, 10]);
+});
+
+test("R2: an untouched profile image slot is replaced instead of appended", async () => {
+  const PROFILE = "# Your cool title\n\n![](image-link-here)\n\n## Your cool annotation";
+  const template = { id: "profile", slots: { title: true, image: true, annotation: true } };
+  const imageDialog = () => ({
+    src: "worlds/w/portrait.webp",
+    alt: "Portrait",
+    markdown: "![Portrait](worlds/w/portrait.webp)"
   });
-  click(opened.editor, '[data-action="portrait"]');
-  await settle();
-  assert.equal(
-    textareaOf(opened.editor).value,
-    "# Hero\n![X](worlds/w/x.webp)\nBody"
-  );
-
-  opened = await openEditor({
-    body: "# Hero\n![Old](worlds/old.webp)\n\n![Other](worlds/other.webp)\nBody",
-    layout: "profile",
-    imageDialog
-  });
-  click(opened.editor, '[data-action="portrait"]');
-  await settle();
-  assert.equal(calls.at(-1).mode, "replace");
-  assert.equal(calls.at(-1).initialSrc, "worlds/old.webp");
-  const value = textareaOf(opened.editor).value;
-  assert.match(value, /!\[X\]\(worlds\/w\/x\.webp\)/);
-  assert.match(value, /!\[Other\]\(worlds\/other\.webp\)/);
-  assert.doesNotMatch(value, /Old/);
-});
-
-test("Layout menu checks the selected layout and updates the Profile helper", async () => {
-  const { editor, fake } = await openEditor({ body: "# Hero\nBody", layout: "plain" });
-  click(editor, '[data-action="layout"]');
-  const probe = editor.element.querySelector(".jn-editor-layout-menu");
-  assert.equal(probe.hidden, false);
-  assert.equal(probe.querySelector('[data-value="plain"]').getAttribute("aria-checked"), "true");
-  assert.equal(probe.querySelector('[data-value="profile"]').getAttribute("aria-checked"), "false");
-
-  probe.querySelector('[data-value="profile"]').click();
-  await settle();
-  assert.equal(fake.calls.filter(call => call.name === "appearance").at(-1).args.layout, "profile");
-  const helper = editor.element.querySelector(".jn-editor-profile-helper");
-  assert.equal(helper.hidden, false);
-  assert.equal(
-    helper.querySelector(".jn-editor-profile-message").textContent,
-    "Profile needs a portrait after the title."
-  );
-
-  click(editor, '[data-action="layout"]');
-  editor.element.querySelector('.jn-editor-layout-menu [data-value="plain"]').click();
-  await settle();
-  assert.equal(helper.hidden, true);
-});
-
-test("Appearance rows persist paper, font and torn through the session", async () => {
-  const { editor, fake } = await openEditor({ body: "# Hero\nBody" });
-  click(editor, '[data-action="appearance"]');
-  const popover = editor.element.querySelector(".jn-editor-appearance");
-  assert.equal(popover.hidden, false);
-
-  popover.querySelector('[data-paper="cream"]').click();
-  await settle();
-  assert.equal(fake.calls.filter(call => call.name === "appearance").at(-1).args.skin.paper, "cream");
-
-  popover.querySelector('[data-font="serif"]').click();
-  await settle();
-  assert.equal(fake.calls.filter(call => call.name === "appearance").at(-1).args.skin.font, "serif");
-
-  const torn = popover.querySelector(".jn-editor-torn");
-  torn.checked = true;
-  torn.dispatchEvent(new Event("change", { bubbles: true }));
-  await settle();
-  assert.equal(fake.calls.filter(call => call.name === "appearance").at(-1).args.skin.torn, true);
-
-  popover.dispatchEvent(new KeyboardEvent("keydown", {
-    key: "Escape",
-    bubbles: true,
-    cancelable: true
-  }));
-  assert.equal(popover.hidden, true);
-});
-
-test("Profile helper shows the first applicable issue, its action and the muted fallback", async () => {
-  const cases = [
-    {
-      body: "Body",
-      message: "Profile needs a title on the first line.",
-      action: "Add title"
-    },
-    {
-      body: "Body\n# Later",
-      message: "Move the title to the first line.",
-      action: null
-    },
-    {
-      body: "# Hero\nBody",
-      message: "Profile needs a portrait after the title.",
-      action: "Insert portrait"
-    },
-    {
-      body: "# Hero\nBody\n![X](x)",
-      message: "Move the portrait directly below the title or its divider.",
-      action: null
-    },
-    {
-      body: "# Hero\n![broken]",
-      message: "Complete the portrait image or choose an image.",
-      action: "Choose image"
+  const note = {
+    system: {
+      body: PROFILE, revision: 1, layout: "profile", skin: SKIN, template, deleted: false
     }
-  ];
-
-  for (const entry of cases) {
-    const { editor } = await openEditor({ body: entry.body, layout: "profile" });
-    const helper = editor.element.querySelector(".jn-editor-profile-helper");
-    assert.equal(helper.hidden, false, entry.body);
-    assert.equal(
-      helper.querySelector(".jn-editor-profile-message").textContent,
-      entry.message,
-      entry.body
-    );
-    assert.equal(
-      helper.querySelector(".jn-editor-profile-muted").textContent,
-      "Showing Plain until the structure is complete."
-    );
-    const action = helper.querySelector(".jn-editor-profile-action");
-    assert.equal(action.hidden, entry.action === null, entry.body);
-    if (entry.action) assert.equal(action.textContent, entry.action);
-  }
-
-  const valid = await openEditor({ body: "# Hero\n![X](x)", layout: "profile" });
-  assert.equal(valid.editor.element.querySelector(".jn-editor-profile-helper").hidden, true);
-
-  const plain = await openEditor({ body: "# Hero\nBody", layout: "plain" });
-  assert.equal(plain.editor.element.querySelector(".jn-editor-profile-helper").hidden, true);
-});
-
-test("Profile Add title action inserts the marker and keeps focus on the new title", async () => {
-  const { editor } = await openEditor({ body: "Body", layout: "profile" });
-  const helper = editor.element.querySelector(".jn-editor-profile-helper");
-  assert.equal(helper.hidden, false);
-  helper.querySelector(".jn-editor-profile-action").click();
-  assert.equal(textareaOf(editor).value, "# \nBody");
-  assert.equal(textareaOf(editor).selectionStart, 2);
-  // An empty marker is not a usable title yet, so the helper remains until text exists.
+  };
+  const { editor } = await openEditor({ body: PROFILE, layout: "profile", note, imageDialog });
+  assert.equal(await editor.insertImage(), true);
   assert.equal(
-    helper.querySelector(".jn-editor-profile-message").textContent,
-    "Profile needs a title on the first line."
+    textareaOf(editor).value,
+    "# Your cool title\n\n![Portrait](worlds/w/portrait.webp)\n\n## Your cool annotation"
   );
-
-  type(editor, "# Hero\n![X](x)");
-  assert.equal(helper.hidden, true);
+  assert.equal(editor._session.template.slots.image, false, "the replaced marker is cleared");
+  assert.equal(editor._session.template.slots.title, true);
+  assert.equal(editor._session.template.slots.annotation, true);
 });
 
-test("Add-title ghost is an overlay for untitled notes and never duplicates an empty marker", async () => {
-  let opened = await openEditor({ body: "Text" });
-  let ghost = opened.editor.element.querySelector(".jn-editor-add-title");
-  assert.equal(ghost.hidden, false);
-  assert.equal(ghost.textContent, "Add title…");
-  ghost.click();
-  assert.equal(textareaOf(opened.editor).value, "# \nText");
-  assert.equal(textareaOf(opened.editor).selectionStart, 2);
+test("R2: selectPlaceholder selects the placeholder text, not its Markdown marker", async () => {
+  const PROFILE = "# Your cool title\n\n![](image-link-here)\n\n## Your cool annotation";
+  const template = { id: "profile", slots: { title: true, image: true, annotation: true } };
+  const note = {
+    system: {
+      body: PROFILE, revision: 1, layout: "profile", skin: SKIN, template, deleted: false
+    }
+  };
+  const { editor } = await openEditor({ body: PROFILE, layout: "profile", note });
+  const textarea = textareaOf(editor);
+  for (const [slot, text] of [
+    ["title", "Your cool title"],
+    ["image", "image-link-here"],
+    ["annotation", "Your cool annotation"]
+  ]) {
+    assert.equal(editor.selectPlaceholder(slot), true, slot);
+    assert.equal(textarea.value.slice(textarea.selectionStart, textarea.selectionEnd), text);
+  }
+  assert.equal(editor.selectPlaceholder("unknown"), false);
+});
 
-  opened = await openEditor({ body: "# Title" });
-  ghost = opened.editor.element.querySelector(".jn-editor-add-title");
-  assert.equal(ghost.hidden, true);
-
-  opened = await openEditor({ body: "# " });
-  ghost = opened.editor.element.querySelector(".jn-editor-add-title");
-  assert.equal(ghost.hidden, false);
-  ghost.click();
-  assert.equal(textareaOf(opened.editor).value, "# ");
-  assert.equal(textareaOf(opened.editor).selectionStart, 2);
+test("R2: clicking a placeholder inside the editor selects its replacement text", async () => {
+  const PROFILE = "# Your cool title\n\n![](image-link-here)\n\n## Your cool annotation";
+  const template = { id: "profile", slots: { title: true, image: true, annotation: true } };
+  const note = {
+    system: {
+      body: PROFILE, revision: 1, layout: "profile", skin: SKIN, template, deleted: false
+    }
+  };
+  const { editor } = await openEditor({ body: PROFILE, layout: "profile", note });
+  const textarea = textareaOf(editor);
+  for (const [needle, text] of [
+    ["Your cool title", "Your cool title"],
+    ["image-link-here", "image-link-here"],
+    ["## Your cool annotation", "Your cool annotation"]
+  ]) {
+    const offset = PROFILE.indexOf(needle) + (needle.startsWith("##") ? 3 : 4);
+    textarea.setSelectionRange(offset, offset);
+    textarea.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+    await settle(2);
+    assert.equal(
+      textarea.value.slice(textarea.selectionStart, textarea.selectionEnd),
+      text,
+      `${needle} selects only its replacement text`
+    );
+  }
 });
 
 test("status shows Opening editor, Saved, Saving and acknowledged save states", async () => {
@@ -662,13 +594,11 @@ test("status shows Opening editor, Saved, Saving and acknowledged save states", 
   await settle();
   assert.equal(statusText(editor), "Opening editor…");
   assert.equal(textareaOf(editor).readOnly, true);
-  assert.equal(editor.element.querySelector('[data-action="title"]').disabled, true);
 
   releaseBegin(fake.grant());
   await opening;
   assert.equal(statusText(editor), "Saved");
   assert.equal(textareaOf(editor).readOnly, false);
-  assert.equal(editor.element.querySelector('[data-action="title"]').disabled, false);
 
   let releaseSave;
   fake.saveImpl = args => new Promise(resolve => { releaseSave = () => resolve(fake.ackSave(args)); });
@@ -900,7 +830,7 @@ test("a rejected close with working storage keeps the server-failure copy and re
     revision: 1
   });
   type(editor, "# Title\nChanged");
-  click(editor, '[data-action="done"]');
+  await editor.close({ reason: "done" });
   await settle();
 
   assert.equal(editor.isEditing(), true);
@@ -935,7 +865,7 @@ test("a failed recovery write after rejection shows the storage-unavailable copy
   assert.ok(editor.element.querySelector('.jn-editor-status-action[data-action="copy"]'));
 });
 
-test("Ctrl/Cmd+S flushes without closing; Escape closes after menus", async () => {
+test("Ctrl/Cmd+S flushes without closing; Escape closes safely", async () => {
   const { editor, fake, clock } = await openEditor({ body: "# Title\nBody" });
   type(editor, "# Title\nChanged");
   const event = keydown(editor, "s", { ctrlKey: true });
@@ -943,13 +873,6 @@ test("Ctrl/Cmd+S flushes without closing; Escape closes after menus", async () =
   await settle();
   assert.equal(fake.calls.some(call => call.name === "save"), true);
   assert.equal(fake.calls.some(call => call.name === "end"), false);
-  assert.equal(editor.isEditing(), true);
-
-  click(editor, '[data-action="layout"]');
-  assert.equal(editor.element.querySelector(".jn-editor-layout-menu").hidden, false);
-  keydown(editor, "Escape");
-  await settle();
-  assert.equal(editor.element.querySelector(".jn-editor-layout-menu").hidden, true);
   assert.equal(editor.isEditing(), true);
 
   keydown(editor, "Escape");
@@ -1037,7 +960,7 @@ test("socket transport maps editor-session calls to the T4a commands", async () 
   assert.equal(Object.hasOwn(replies.at(-1), "body"), false);
 });
 
-test("Done and Escape send one begin/end even when the ended revocation arrives before the ack", async () => {
+test("Done/outside close and Escape send one begin/end even when the ended revocation arrives before the ack", async () => {
   for (const how of ["done", "escape", "close"]) {
     const hooks = makeHooks();
     globalThis.Hooks = hooks;
@@ -1068,9 +991,9 @@ test("Done and Escape send one begin/end even when the ended revocation arrives 
     editor.activate();
     try {
       if (how === "done") {
-        click(editor, '[data-action="done"]');
-        // A second Done while the first close is in flight must not send a second end.
-        click(editor, '[data-action="done"]');
+        // A second close while the first is in flight must not send a second end.
+        void editor.close({ reason: "done" });
+        void editor.close({ reason: "done" });
       } else if (how === "escape") {
         keydown(editor, "Escape");
       } else {
@@ -1089,14 +1012,14 @@ test("Done and Escape send one begin/end even when the ended revocation arrives 
   }
 });
 
-test("Done flushes a pending save before releasing the lease", async () => {
+test("Done close flushes a pending save before releasing the lease", async () => {
   let closed = null;
   const { editor, fake } = await openEditor({
     body: "# Title\nBody",
     editorOptions: { onClose: info => { closed = info; } }
   });
   type(editor, "# Title\nChanged");
-  click(editor, '[data-action="done"]');
+  await editor.close({ reason: "done" });
   await settle();
 
   const names = fake.calls.map(call => call.name).filter(name => name === "save" || name === "end");
@@ -1121,4 +1044,43 @@ test("IME composition publishes nothing until compositionend", async () => {
   clock.advance(800);
   await settle();
   assert.equal(fake.calls.some(call => call.name === "save"), true);
+});
+
+test("R5: pointerdown inside the native Foundry file picker never closes the editor", async () => {
+  const { editor, fake } = await openEditor({ body: "# Title\nBody" });
+  const picker = document.createElement("div");
+  picker.id = "file-picker";
+  const inner = document.createElement("button");
+  inner.type = "button";
+  picker.appendChild(inner);
+  document.body.appendChild(picker);
+  inner.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+  await settle();
+  assert.equal(editor.isEditing(), true);
+  assert.equal(fake.calls.some(call => call.name === "end"), false);
+
+  const classPicker = document.createElement("div");
+  classPicker.className = "file-picker application";
+  document.body.appendChild(classPicker);
+  classPicker.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+  await settle();
+  assert.equal(editor.isEditing(), true);
+});
+
+test("R5: an image dialog resolving after the editor was forced closed neither throws nor inserts", async () => {
+  let release;
+  const imageDialog = () => new Promise(resolve => { release = resolve; });
+  const { editor } = await openEditor({ body: "alpha", imageDialog });
+  const textarea = textareaOf(editor);
+  textarea.setSelectionRange(0, textarea.value.length);
+  const pending = editor.insertImage();
+  await settle();
+  assert.equal(typeof release, "function", "the dialog is open");
+
+  await editor.close({ reason: "forced" });
+  await settle();
+  assert.equal(editor.isEditing(), false);
+  release({ src: "worlds/w/x.webp", alt: "X", markdown: "![X](worlds/w/x.webp)" });
+  assert.equal(await pending, false);
+  assert.equal(editor.element.querySelector(".jn-source-input"), null);
 });

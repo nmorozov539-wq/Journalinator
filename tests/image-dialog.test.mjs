@@ -158,3 +158,46 @@ test("Replace mode uses Replace portrait title and action", () => {
   dialog.close();
   return dialog.promise;
 });
+
+test("A7: outside-editing insertion appends an image paragraph or replaces an untouched profile slot", async () => {
+  const { imageInsertionForBody } = await import("../scripts/app/image-dialog.mjs");
+  const markdown = buildImageMarkdown({ src: "worlds/w/new.webp", alt: "New" });
+
+  assert.deepEqual(imageInsertionForBody("alpha", markdown), {
+    body: `alpha\n\n${markdown}`, replacedSlot: false
+  });
+  assert.deepEqual(imageInsertionForBody("", markdown), {
+    body: markdown, replacedSlot: false
+  });
+  assert.equal(
+    imageInsertionForBody("alpha\n", markdown).body,
+    `alpha\n\n${markdown}`,
+    "one trailing newline still becomes a paragraph break"
+  );
+
+  const profile = "# Your cool title\n\n![](image-link-here)\n\n## Your cool annotation";
+  const replaced = imageInsertionForBody(profile, markdown, {
+    selectedLayout: "profile",
+    template: { id: "profile", slots: { title: true, image: true, annotation: true } }
+  });
+  assert.equal(replaced.replacedSlot, true);
+  assert.equal(
+    replaced.body,
+    "# Your cool title\n\n![New](worlds/w/new.webp)\n\n## Your cool annotation"
+  );
+  assert.equal(replaced.body.includes("image-link-here"), false);
+  assert.equal(replaced.body.includes("\n\n\n"), false);
+});
+
+test("A7: persisted Markdown never receives an OS path or blob URL", async () => {
+  const { imageInsertionForBody } = await import("../scripts/app/image-dialog.mjs");
+  for (const unsafe of ["/home/me/photo.png", "C:\\Users\\me\\photo.png",
+    "blob:http://localhost/123", "file:///tmp/photo.png"]) {
+    assert.equal(validateImageSource(unsafe).ok, false, unsafe);
+  }
+  const safe = validateImageSource("worlds/w/photo.webp");
+  assert.equal(safe.ok, true);
+  const insertion = imageInsertionForBody("body", buildImageMarkdown({ src: safe.src }));
+  assert.equal(insertion.body.includes("blob:"), false);
+  assert.equal(insertion.body.includes("/home/me"), false);
+});

@@ -4,16 +4,21 @@ A shared corkboard journal for Foundry VTT v14, with per-user private canvases, 
 
 ## Development status
 
-Current release: **0.10.0**. Implemented features can still have bugs; historical verification is not a guarantee of current behavior. See [CHANGELOG.md](CHANGELOG.md) for release history.
+Current release: **0.10.1**. Implemented features can still have bugs; historical verification is not a guarantee of current behavior. See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 For code-level appearance changes, read [the styling guide](docs/STYLING-GUIDE.md). It maps persisted settings, the theme API, current CSS consumers and dormant scene-color support. Completed implementation handouts have been removed; their history remains in Git.
 
 ## Implemented note system
 
 - **One Markdown body per note.** The first-line H1 is the visible title. Later H1s render as H2. Foundry's required page name is a hidden stable ID-based value, not a user-facing note name. Empty and duplicate titles are allowed.
-- **Plain and Profile layouts.** Plain derives scrap/document presentation from the presence or absence of a title. Profile is explicitly selected and requires a first-line title, an optional underline, a portrait image and an optional `## Caption`; an incomplete Profile falls back to Plain in read mode and shows one editor-only hint.
-- **Skins.** Cream, Amber and Parchment papers, four bundled fonts, torn edges and decorative background images. Tilt is seeded from the note ID, so it is stable across clients and reloads. Layout and skin changes never rewrite body text.
-- **In-place editing.** The card itself becomes one continuous Markdown source surface. Title, Divider and Portrait tools, native undo/redo, copy/paste and IME stay on the same paper. The title marker is muted but editable. There is no separate panel, paragraph widget or rich-text document model.
+- **Body-derived presentation.** A blank or untitled short note is a Blank. A usable first-line H1 gives a Document; a title followed by a standalone image and optional `## Caption` gives a Profile without a Layout command. Invalid Profile structure falls back safely without changing the source. Existing explicit layout data remains readable.
+- **Template placeholders.** Document and Profile creation seed the exact starting content, with untouched title/image/annotation slots shown dimmed and editable. The image slot is a quiet in-paper placeholder, clicking a slot selects its text for replacement, and untouched scaffolding stays out of search. Every new note opens in the editor; template titles are selected for replacement, and Blank starts at its empty body.
+- **Skins.** Cream, Amber and Parchment papers, four bundled fonts, torn edges and decorative background images. Tilt is seeded from the note ID, so it is stable across clients and reloads. Layout and skin changes never rewrite body text. Built-in paper is smooth; there is no procedural grain layer.
+- **In-place editing.** The card itself becomes one continuous Markdown source surface. Native undo/redo, copy/paste and IME stay on the same paper. The title marker is muted but editable. There is no separate panel, paragraph widget or rich-text document model. The old Title/Divider/Portrait toolbar, Add title ghost and Done action are gone.
+- **Right-edge note controls.** A selected note uses the same right-side icon-column pattern as the link inspector: Edit, camera+, Stamp, Appearance and History/Send/Copy/Delete, with hover/focus labels and anchored popovers. Camera+ inserts at the caret while editing and appends a paragraph outside editing; an untouched Profile image slot is replaced. Stamp opens the existing stamp picker. Automatic sizing is restored by double-clicking the resize handle.
+- **Sizing and geometry.** Blanks may use the compact 220 px width while empty or short. Document and Profile start at 300 px and a 190 px paper height, grow to the 380 px width cap then vertically, and keep the main pin fixed. Painted paper, hit area, selection outline and resize handle share one rectangle. Notes have no internal vertical scrollbar; the paper grows with the content.
+- **Editing, stamps and pins.** The title/body mirror and transparent textarea use matching size, weight and line metrics so the caret and typing stay aligned. Clicking an untouched title, image link or annotation inside the editor selects only the replacement text, excluding `#`, `##` and `![](...)`. Stamps use one resolved glyph mask so they render as ink shapes, not textured squares. Delete/Backspace removes a selected canvas or note pin reliably, while permanent main pins remain protected.
+- **Outside-click editing.** A left-click outside the note and its own controls saves, closes and releases the lease. Clicks on the note controls, popovers, image dialog or native Foundry file picker stay inside the edit.
 - **Autosave and live viewing.** Edits save automatically and other viewers see the rendered text update. The status row reports `Saved`, `Saving…`, offline, recovery-storage and failure states. Unsaved text is kept in a local browser draft and can be compared or recovered.
 - **Whole-note GM-mediated leases.** One editor owns a note at a time. Other clients can read it but cannot mutate, drag, resize, restyle or delete it. The GM can force-unlock after an explicit confirmation. A missing GM leaves shared notes read-only.
 - **History and recovery.** Each note keeps up to 20 distinct text snapshots with a session-start checkpoint, periodic checkpoints and a mandatory pre-restore checkpoint. The history dialog previews versions and restores text only; geometry, pins, appearance and threads are not restored. Local recovery drafts are author-local.
@@ -51,13 +56,13 @@ npm test
 npm run check
 ```
 
-`npm test` runs the Node and jsdom suites. The UI tests use a fake Foundry harness, not a live server. Do not reuse historical test counts as current results or mistake mocked tests for visual/multiplayer verification. Follow the scope and testing limits of the active task.
+`npm test` runs the Node and jsdom suites. The UI tests use a fake Foundry harness, not a live server. The 0.10.1 verification was bounded to that suite plus an isolated static CSS fixture; it did not launch Foundry or run a multiplayer/pixel-verification pass. Do not reuse historical test counts as current results or mistake mocked tests for visual/multiplayer verification.
 
 | Area | Path |
 | --- | --- |
 | Startup and settings | `scripts/init.mjs` |
 | Document parser, renderer and text derivation | `scripts/document/` |
-| In-place editor, toolbar, drafts and recovery | `scripts/editor/`, `scripts/app/editor.mjs` |
+| In-place editor, status row, drafts and recovery | `scripts/editor/`, `scripts/app/editor.mjs` |
 | Autosave session and edit protocol | `scripts/edit-session.mjs`, `scripts/editor/session.mjs` |
 | Sizing, auto measurement and geometry | `scripts/sizing/` |
 | Private workspace, sessions and history | `scripts/private/`, `scripts/app/private-workspace.mjs`, `scripts/app/private-editor.mjs` |

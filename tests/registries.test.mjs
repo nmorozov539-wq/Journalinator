@@ -8,7 +8,8 @@ import {
   seededSkin, tiltForSkin, skinToCssVars
 } from "../scripts/skins/registry.mjs";
 import {
-  TEMPLATES, getTemplate, templateSkin, createNoteFromTemplate, createNoteFromQuery
+  DOCUMENT_SEED, PROFILE_SEED, TEMPLATES, getTemplate, templateSkin,
+  createNoteFromTemplate, createNoteFromQuery
 } from "../scripts/templates.mjs";
 
 const tiltTenths = value => Math.round(value * 10) / 10;
@@ -27,7 +28,7 @@ test("layout registry exposes the two declarative layouts", () => {
     id: "profile",
     labelKey: "JN.Layout.Profile",
     widths: [300, 380],
-    minHeight: 120,
+    minHeight: 190,
     padding: 20,
     requiredSlots: ["title", "portrait"]
   });
@@ -201,12 +202,12 @@ test("skinToCssVars emits stable names and escapes background URLs", () => {
   assert.equal(multiline["--jn-skin-bg"], `url("a b c")`);
 });
 
-test("templates are ordered, frozen and contain no prose or external assets", () => {
+test("templates are ordered, frozen and contain only the documented seed placeholders", () => {
   assert.deepEqual(TEMPLATES.map(template => template.id), ["blank", "document", "profile"]);
   assert.equal(Object.isFrozen(TEMPLATES), true);
   for (const template of TEMPLATES) {
     assert.equal(Object.isFrozen(template), true);
-    assert.equal(["", "# "].includes(template.body), true);
+    assert.equal(typeof template.body, "string");
     assert.equal(["plain", "profile"].includes(template.layout), true);
     assert.equal(typeof template.labelKey, "string");
     assert.equal(typeof template.descriptionKey, "string");
@@ -216,10 +217,13 @@ test("templates are ordered, frozen and contain no prose or external assets", ()
     TEMPLATES.map(template => [template.body, template.layout, template.paper, template.font, template.focus]),
     [
       ["", "plain", "amber", "handwritten", "body-start"],
-      ["# ", "plain", "cream", "default", "after-title-marker"],
-      ["# ", "profile", "parchment", "serif", "after-title-marker"]
+      [DOCUMENT_SEED, "plain", "cream", "default", "after-title-marker"],
+      [PROFILE_SEED, "profile", "parchment", "serif", "after-title-marker"]
     ]
   );
+  assert.equal(DOCUMENT_SEED, "# Your cool title");
+  assert.equal(PROFILE_SEED,
+    "# Your cool title\n\n![](image-link-here)\n\n## Your cool annotation");
 
   const serialized = JSON.stringify({ LAYOUTS, PAPERS, FONTS, TEMPLATES });
   assert.equal(/https?:\/\//.test(serialized), false);
@@ -272,10 +276,11 @@ test("createNoteFromTemplate applies the title rule and ignores it for Blank", (
   });
 
   assert.equal(createNoteFromTemplate("document", { title: "  Session 4  " }).body, "# Session 4");
-  assert.equal(createNoteFromTemplate("document", { title: "   " }).body, "# ");
-  assert.equal(createNoteFromTemplate("document", {}).body, "# ");
+  assert.equal(createNoteFromTemplate("document", { title: "   " }).body, DOCUMENT_SEED);
+  assert.equal(createNoteFromTemplate("document", {}).body, DOCUMENT_SEED);
   const profile = createNoteFromTemplate("profile", { noteId: "n2", title: "Aria" });
-  assert.equal(profile.body, "# Aria");
+  assert.equal(profile.body,
+    "# Aria\n\n![](image-link-here)\n\n## Your cool annotation");
   assert.equal(profile.layout, "profile");
   assert.equal(profile.focus, "after-title-marker");
   assert.equal(profile.skin.paper, "parchment");

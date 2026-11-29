@@ -101,7 +101,7 @@ function fakeBroadcast() {
 let pageSeq = 0;
 let noteSeq = 0;
 
-async function makePrivateNote({ body = "# Original", layout = "plain", skin = null } = {}) {
+async function makePrivateNote({ body = "# Original", layout = "plain", skin = null, template = null } = {}) {
   pageSeq += 1;
   noteSeq += 1;
   const user = makeUser(`SessionUser${String(pageSeq).padStart(8, "0")}`, { name: `User ${pageSeq}` });
@@ -111,6 +111,7 @@ async function makePrivateNote({ body = "# Original", layout = "plain", skin = n
     body,
     layout,
     skin,
+    template,
     noteId: `SessionNote${String(noteSeq).padStart(8, "0")}`,
     cards: {}
   });
@@ -501,4 +502,29 @@ test("private editor session uses drafts and the local transport without shared 
   assert.equal(privateStore.listHistory(page, noteId)[0].body, "# Session final");
   assert.equal(env.socketLog.length, 0);
   coordinator.dispose();
+});
+
+test("R2: private saves persist structure-aware template metadata and reload it", async () => {
+  const PROFILE = "# Your cool title\n\n![](image-link-here)\n\n## Your cool annotation";
+  const template = { id: "profile", slots: { title: true, image: true, annotation: true } };
+  const { user, page, noteId } = await makePrivateNote({
+    body: PROFILE, layout: "profile", template
+  });
+  const clock = makeClock(1000);
+  const { transport } = makeTransport({ page, user, noteId, clock });
+  const grant = await transport.begin({ noteId });
+  assert.equal(grant.type, "noteEditGranted");
+  assert.deepEqual(grant.template, template);
+
+  const broken = "# Your cool title\n\n![](image-link-here)\n\nextra\n\n## Your cool annotation";
+  const reply = await transport.save({
+    noteId, sequence: 1, baseRevision: grant.revision, body: broken, template
+  });
+  assert.equal(reply.type, "noteSaveAck");
+  const stored = privateStore.read(page).notes[noteId];
+  assert.deepEqual(stored.template, {
+    id: "profile", slots: { title: true, image: true, annotation: false }
+  });
+  assert.equal(stored.body, broken, "invalid profile structure preserves the source text");
+  assert.deepEqual(privateStore.noteView(page, stored).system.template, stored.template);
 });

@@ -61,6 +61,7 @@ game.i18n.localize = (key, data) => {
 const {
   default: JournalApp,
   quickCreateModel,
+  creationEditPlan,
   createSharedNoteFromQuery,
   clipboardEntryForNote,
   clipboardPasteMessage,
@@ -220,7 +221,43 @@ test("quick-switcher create sends the v2 query payload and focuses the returned 
   assert.equal(created[0].note.noteId, "Note000000000009");
 });
 
-test("clipboard is v2 body/layout/skin only and paste allocates fresh ids server-side", () => {
+test("every creation plan opens the editor and templates select the untouched title", () => {
+  assert.deepEqual(
+    creationEditPlan({ template: { id: "blank" }, note: { body: "" }, focus: "body-start" }),
+    { autoEdit: true, slot: null, focus: "body-start" },
+    "Blank opens at the body caret"
+  );
+  assert.deepEqual(
+    creationEditPlan({
+      template: { id: "document", template: { id: "document", slots: { title: true } } },
+      note: { body: "# Your cool title", template: { id: "document", slots: { title: true } } },
+      focus: "after-title-marker"
+    }),
+    { autoEdit: true, slot: "title", focus: "after-title-marker" },
+    "Document selects the placeholder title for replacement"
+  );
+  assert.deepEqual(
+    creationEditPlan({
+      template: { id: "profile", template: { id: "profile", slots: { title: true } } },
+      note: { body: "# Your cool title\n\n![](image-link-here)", template: { id: "profile", slots: { title: true } } },
+      focus: "after-title-marker"
+    }),
+    { autoEdit: true, slot: "title", focus: "after-title-marker" },
+    "Profile selects the placeholder title for replacement"
+  );
+  assert.deepEqual(
+    creationEditPlan({ note: { body: "# Harbor", template: null } }),
+    { autoEdit: true, slot: null, focus: "body-start" },
+    "a quick-switcher title opens at its body caret"
+  );
+  assert.deepEqual(
+    creationEditPlan({ note: { body: "", template: null } }),
+    { autoEdit: true, slot: null, focus: "body-start" },
+    "an empty quick-switcher create opens as Blank"
+  );
+});
+
+test("clipboard is v2 body/layout/skin/template only and paste allocates fresh ids server-side", () => {
   const note = {
     _id: "n1",
     name: "jn-note-internal",
@@ -228,6 +265,7 @@ test("clipboard is v2 body/layout/skin only and paste allocates fresh ids server
       body: "# Title\n\nBody",
       layout: "profile",
       skin: { paper: "parchment", font: "serif", torn: true, backgroundImage: null, tiltSeed: 7 },
+      template: { id: "profile", slots: { title: false, image: true, annotation: true } },
       title: "legacy title",
       blocks: [{ text: "legacy" }],
       kind: "location",
@@ -236,16 +274,20 @@ test("clipboard is v2 body/layout/skin only and paste allocates fresh ids server
     }
   };
   const entry = clipboardEntryForNote(note);
-  assert.deepEqual(Object.keys(entry).sort(), ["body", "layout", "skin"]);
+  assert.deepEqual(Object.keys(entry).sort(), ["body", "layout", "skin", "template"]);
   assert.equal(entry.body, "# Title\n\nBody");
   assert.equal(entry.layout, "profile");
   assert.equal(entry.skin.paper, "parchment");
+  assert.deepEqual(entry.template, {
+    id: "profile", slots: { title: false, image: true, annotation: true }
+  });
 
   const paste = clipboardPasteMessage(entry, { x: 40, y: 50 });
-  assert.deepEqual(Object.keys(paste).sort(), ["body", "layout", "skin", "type", "x", "y"]);
+  assert.deepEqual(Object.keys(paste).sort(), ["body", "layout", "skin", "template", "type", "x", "y"]);
   assert.equal(paste.type, "pasteNote");
   assert.equal(paste.x, 40);
   assert.equal(paste.y, 50);
+  assert.deepEqual(paste.template, entry.template);
   assert.equal("title" in paste, false);
   assert.equal("id" in paste, false);
 

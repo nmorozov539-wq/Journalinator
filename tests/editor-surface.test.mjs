@@ -67,15 +67,23 @@ test("setValue preserves selection when asked", () => {
   assert.equal(textarea.selectionStart, 0);
 });
 
-test("title line gets H1 styling and a faint legible marker", () => {
+test("title line shares the textarea's exact glyph metrics", () => {
   clearBody();
-  const { surface } = makeSurface();
+  const { surface, textarea } = makeSurface();
   surface.setValue("# The river crossing\nMeet before sunrise.");
   surface.updateParsed(parseDocument(surface.getValue()));
 
   const lines = [...surface.mirrorInner.querySelectorAll(".jn-source-line")];
   assert.ok(lines[0].classList.contains("jn-source-title"));
-  assert.equal(lines[0].style.fontSize, "26px");
+  assert.equal(lines[0].style.fontWeight, textarea.style.fontWeight,
+    "a heavier mirror would put the caret inside wider glyphs");
+  assert.equal(lines[0].style.fontSize, textarea.style.fontSize,
+    "the caret uses the same horizontal glyph metrics as the mirror");
+  assert.equal(lines[0].style.lineHeight, textarea.style.lineHeight,
+    "the caret and selection use the same line box as the mirror");
+  assert.equal(lines[0].style.fontSize, "16px");
+  assert.equal(lines[0].style.lineHeight, "24px");
+  assert.equal(lines[0].style.minHeight, textarea.style.lineHeight);
   const marker = lines[0].querySelector(".jn-source-title-marker");
   assert.equal(marker.textContent, "# ");
   assert.equal(marker.style.opacity, "0.45");
@@ -105,14 +113,28 @@ test("mirror uses text nodes and never injects HTML", () => {
   assert.equal(globalThis.pwned, undefined);
 });
 
-test("scroll position is mirrored as a translate", () => {
+test("the source is not an internal scroll container and grows with its mirror", () => {
   clearBody();
   const { surface, textarea } = makeSurface();
-  surface.setValue("one\ntwo\nthree");
+  const long = Array.from({ length: 400 }, (_, index) => `line ${index}`).join("\n");
+  surface.setValue(long);
+  surface.updateParsed(parseDocument(surface.getValue()));
+
+  assert.equal(textarea.style.overflow, "hidden", "no textarea scrollbar");
+  assert.notEqual(surface.mirror.style.position, "absolute",
+    "the mirror is in flow so the source height follows the content");
+  for (const element of [surface.root, surface.mirror, textarea]) {
+    assert.notEqual(element.style.overflowY, "scroll");
+    assert.notEqual(element.style.overflowY, "auto");
+  }
+
+  // Even a browser-initiated caret scroll is pinned at zero; the mirror never drifts away.
   textarea.scrollTop = 25;
   textarea.scrollLeft = 3;
   textarea.dispatchEvent(new Event("scroll"));
-  assert.match(surface.mirrorInner.style.transform, /translate\(-3px, -25px\)/);
+  assert.equal(textarea.scrollTop, 0);
+  assert.equal(textarea.scrollLeft, 0);
+  assert.match(surface.mirrorInner.style.transform, /translate\(0px, 0px\)/);
 });
 
 test("composition suppresses the composing flag until compositionend", () => {

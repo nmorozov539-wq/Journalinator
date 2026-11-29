@@ -20,6 +20,10 @@ import {
   parseDefinition,
   normalizeLabel
 } from "./parse.mjs";
+import {
+  PLACEHOLDER_DEFAULT_TEXT,
+  PLACEHOLDER_LABEL_KEYS
+} from "../templates.mjs";
 
 const OPTIONS = Object.freeze({
   tasklists: true,
@@ -45,6 +49,17 @@ const CAPTION_MARKER = "<!--JN_CAPTION-->";
 const TITLE_TOKEN = "\u0000JN_TITLE\u0000";
 const REFERENCE_IMAGE_RE = /!\[((?:\\.|[^\]\\])*)\]\[((?:\\.|[^\]\\])*)\]/g;
 
+/**
+ * Plain-text tokens survive Showdown and Foundry's sanitizer. They are replaced
+ * with accessible placeholder markup after sanitising, so the placeholder never
+ * becomes a real `<img>` request or an authored heading.
+ */
+const PLACEHOLDER_TOKENS = Object.freeze({
+  title: "JNPLACEHOLDERTITLE7F3A",
+  image: "JNPLACEHOLDERIMAGE7F3A",
+  annotation: "JNPLACEHOLDERANNOTATION7F3A"
+});
+
 let converter = null;
 let converterSource = null;
 
@@ -58,12 +73,15 @@ function getConverter() {
   return converter;
 }
 
-function escapePlainText(text) {
+function escapeText(text) {
   const escape = globalThis.foundry?.utils?.escapeHTML;
-  const escaped = typeof escape === "function"
-    ? escape(text)
+  return typeof escape === "function"
+    ? String(escape(text))
     : String(text).replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);
-  return escaped.replace(/\n/g, "<br>");
+}
+
+function escapePlainText(text) {
+  return escapeText(text).replace(/\n/g, "<br>");
 }
 
 function previousVisibleBlock(parsed, block) {
@@ -212,6 +230,11 @@ function buildRenderSource(parsed) {
     while (line + 1 < lineStarts.length && lineStarts[line + 1] <= value) line += 1;
     return line;
   };
+  const isPlaceholder = (slot, block) => Boolean(
+    parsed.placeholderSlots?.[slot]
+    && parsed.placeholderRanges?.[slot]
+    && block.start === parsed.placeholderRanges[slot].start
+  );
 
   for (const block of parsed.blocks ?? []) {
     if (block.type === "code" && block.codeKind === "fenced") {
@@ -242,14 +265,28 @@ function buildRenderSource(parsed) {
       continue;
     }
 
+    if (block.type === "image" && isPlaceholder("image", block)) {
+      // Never let the untouched image seed reach Showdown: it would become a
+      // real <img src="image-link-here"> and issue a network request.
+      lines[block.line] = PLACEHOLDER_TOKENS.image;
+      const endLine = lineAtOffset(Math.max(block.start, block.end - 1));
+      for (let line = block.line + 1; line <= endLine; line += 1) lines[line] = "";
+      continue;
+    }
+
     if (block.type === "title" || block.type === "heading" || block.type === "caption") {
-      if (blockIsEmpty(block)) {
+      const level = Number(block.level) || 1;
+      if (block.type === "title" && isPlaceholder("title", block)) {
+        lines[block.line] = `${"#".repeat(level)} ${PLACEHOLDER_TOKENS.title}`;
+      } else if (block.type === "caption" && isPlaceholder("annotation", block)) {
+        lines[block.line] = `${"#".repeat(level)} ${PLACEHOLDER_TOKENS.annotation}`;
+        markersAfter.set(block.line, CAPTION_MARKER);
+      } else if (blockIsEmpty(block)) {
         lines[block.line] = "";
       } else {
         // Canonicalise only the temporary render line: the parser accepts up
         // to three leading spaces and strips closing hashes, but Showdown does
         // not accept the same indentation, so the stored source is untouched.
-        const level = Number(block.level) || 1;
         lines[block.line] = `${"#".repeat(level)} ${block.text}`;
         if (block.type === "caption" && captionStart === block.start) {
           markersAfter.set(block.line, CAPTION_MARKER);
@@ -430,6 +467,79 @@ function polishLinks(html) {
   });
 }
 
+function addDataAttribute(tag, name, value) {
+  if (new RegExp(`\\b${name}=`, "i").test(tag)) return tag;
+  return `${tag.slice(0, -1)} ${name}="${value}">`;
+}
+
+function resolvePlaceholderText(slot, { placeholderLabels, labels, t } = {}) {
+  const table = placeholderLabels ?? labels;
+  let value;
+  if (typeof table === "function") {
+    value = table(slot, PLACEHOLDER_LABEL_KEYS[slot]);
+  } else if (table && typeof table[slot] === "string") {
+    value = table[slot];
+  } else if (typeof t === "function") {
+    value = t(PLACEHOLDER_LABEL_KEYS[slot]);
+  }
+  if (typeof value === "string" && value.trim()) return value;
+  return PLACEHOLDER_DEFAULT_TEXT[slot];
+}
+
+function replaceHeadingPlaceholder(html, token, slot, text) {
+  const index = html.indexOf(token);
+  if (index < 0) return html;
+  const prefix = html.slice(0, index);
+  const match = /<h([1-6])\b([^>]*)>\s*$/.exec(prefix);
+  if (!match) return html.slice(0, index) + text + html.slice(index + token.length);
+
+  const level = match[1];
+  let opening = match[0].replace(/\s*$/, "");
+  opening = addClassesToFirstTag(opening, `h${level}`, ["jn-placeholder"]);
+  opening = addDataAttribute(opening, "data-jn-placeholder", slot);
+  return html.slice(0, match.index) + opening + text + html.slice(index + token.length);
+}
+
+function replaceImagePlaceholder(html, text) {
+  const token = PLACEHOLDER_TOKENS.image;
+  const block = `<div class="jn-placeholder jn-placeholder-image" data-jn-placeholder="image" role="img" aria-label="${text}">${text}</div>`;
+  const paragraph = new RegExp(`<p\\b[^>]*>\\s*${token}\\s*</p>`, "i");
+  if (paragraph.test(html)) return html.replace(paragraph, () => block);
+  return html.replace(token, () => block);
+}
+
+/**
+ * Replaces the inert render tokens with reader-visible placeholder markup. This
+ * runs after sanitising so the injected attributes/labels are trustworthy, and
+ * it never creates an <img>, so an untouched image slot cannot make a request.
+ */
+function applyPlaceholders(html, parsed, options) {
+  let result = String(html);
+  if (parsed.placeholderSlots?.title) {
+    result = replaceHeadingPlaceholder(
+      result,
+      PLACEHOLDER_TOKENS.title,
+      "title",
+      escapeText(resolvePlaceholderText("title", options))
+    );
+  }
+  if (parsed.placeholderSlots?.image) {
+    result = replaceImagePlaceholder(
+      result,
+      escapeText(resolvePlaceholderText("image", options))
+    );
+  }
+  if (parsed.placeholderSlots?.annotation) {
+    result = replaceHeadingPlaceholder(
+      result,
+      PLACEHOLDER_TOKENS.annotation,
+      "annotation",
+      escapeText(resolvePlaceholderText("annotation", options))
+    );
+  }
+  return result;
+}
+
 function defaultSanitizer() {
   return globalThis.foundry?.utils?.cleanHTML;
 }
@@ -437,11 +547,27 @@ function defaultSanitizer() {
 /**
  * Renders a parsed document and returns sanitised HTML.
  *
+ * `placeholderLabels` may be an object keyed by slot or a resolver function; `t`
+ * may be a localization function receiving `PLACEHOLDER_LABEL_KEYS`. Without a
+ * resolver, English seed copy is shown.
+ *
  * @param {ReturnType<typeof parseDocument>} parsed
- * @param {{sanitizer?: (html: string) => string, interactiveTasks?: boolean}} [options]
+ * @param {{
+ *   sanitizer?: (html: string) => string,
+ *   interactiveTasks?: boolean,
+ *   placeholderLabels?: Record<string, string>|Function,
+ *   labels?: Record<string, string>|Function,
+ *   t?: Function
+ * }} [options]
  * @returns {string}
  */
-export function renderDocument(parsed, { sanitizer, interactiveTasks = false } = {}) {
+export function renderDocument(parsed, {
+  sanitizer,
+  interactiveTasks = false,
+  placeholderLabels,
+  labels,
+  t
+} = {}) {
   if (!parsed) return "";
   const converter = getConverter();
   let html;
@@ -456,14 +582,29 @@ export function renderDocument(parsed, { sanitizer, interactiveTasks = false } =
   html = typeof clean === "function" ? String(clean(html)) : String(html);
   html = polishTaskCheckboxes(html, interactiveTasks);
   html = polishLinks(html);
+  html = applyPlaceholders(html, parsed, { placeholderLabels, labels, t });
   return html;
 }
 
 /** Convenience wrapper: parse then render one body. */
-export function renderNoteBody(body, { selectedLayout, sanitizer, interactiveTasks = false } = {}) {
-  const parsed = parseDocument(body, { selectedLayout });
+export function renderNoteBody(body, {
+  selectedLayout,
+  template,
+  sanitizer,
+  interactiveTasks = false,
+  placeholderLabels,
+  labels,
+  t
+} = {}) {
+  const parsed = parseDocument(body, { selectedLayout, template });
   return {
     parsed,
-    html: renderDocument(parsed, { sanitizer, interactiveTasks })
+    html: renderDocument(parsed, {
+      sanitizer,
+      interactiveTasks,
+      placeholderLabels,
+      labels,
+      t
+    })
   };
 }

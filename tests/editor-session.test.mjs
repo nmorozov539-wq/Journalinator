@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   NoteEditorSession,
   noteBodyHash,
+  templateMetaForBody,
   PREVIEW_MS,
   AUTOSAVE_MS,
   AUTOSAVE_MAX_MS,
@@ -238,9 +239,9 @@ class FakeTransport {
   }
 }
 
-function setup({ body = "base", revision = 2, layout = "plain", skin = SKIN } = {}) {
+function setup({ body = "base", revision = 2, layout = "plain", skin = SKIN, template = null } = {}) {
   const clock = makeClock();
-  const note = { body, revision, layout, skin };
+  const note = { body, revision, layout, skin, template };
   const transport = new FakeTransport(clock, { note });
   const storage = new MemoryStorage();
   const drafts = new DraftStore({
@@ -1236,4 +1237,37 @@ test("two sessions for the same user keep independent drafts", async () => {
   await settle();
   assert.equal(drafts.load(NOTE, "sess-a"), null);
   assert.equal(drafts.load(NOTE, "sess-b").body, "draft B");
+});
+
+test("R2: template metadata is structure-aware and travels with save and end payloads", async () => {
+  const PROFILE = "# Your cool title\n\n![](image-link-here)\n\n## Your cool annotation";
+  const template = { id: "profile", slots: { title: true, image: true, annotation: true } };
+  const { session, transport } = setup({ body: PROFILE, layout: "profile", template });
+  await session.open();
+  assert.deepEqual(session.template, template);
+
+  // An extra paragraph between image and H2 makes the seed annotation a normal heading.
+  const broken = "# Your cool title\n\n![](image-link-here)\n\nextra\n\n## Your cool annotation";
+  session.setBody(broken);
+  assert.deepEqual(session.template, {
+    id: "profile", slots: { title: true, image: true, annotation: false }
+  });
+  const saved = await session.flush();
+  assert.equal(saved.type, "noteSaveAck");
+  assert.deepEqual(transport.calls.save[0].template, {
+    id: "profile", slots: { title: true, image: true, annotation: false }
+  });
+  assert.deepEqual(session.template, transport.calls.save[0].template);
+
+  await session.close();
+  assert.deepEqual(transport.calls.end[0].template, {
+    id: "profile", slots: { title: true, image: true, annotation: false }
+  });
+
+  // A seed image inside fenced code is not a portrait, so it must not keep `image:true`.
+  const fenced = "# Your cool title\n\n```\n![](image-link-here)\n```\n\n## Your cool annotation";
+  assert.deepEqual(templateMetaForBody(fenced, template), {
+    id: "profile", slots: { title: true, image: false, annotation: false }
+  });
+  assert.equal(templateMetaForBody(PROFILE, null), null, "existing notes without metadata stay untouched");
 });

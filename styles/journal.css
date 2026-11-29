@@ -1145,6 +1145,10 @@
   position: relative;
   box-sizing: border-box;
   width: 100%;
+  /* The paper is the only in-flow child of the flex card root. Growing it into the inline
+     min-height keeps the painted paper, selection outline and hit area on one rectangle even
+     when the note has only a short strip of content. */
+  flex: 1 1 auto;
   padding: 20px;
   border: 1px solid color-mix(in srgb, var(--jn-paper-ink, #3c2b19) 18%, transparent);
   border-radius: 4px;
@@ -1297,6 +1301,39 @@
   margin: 0 auto;
   max-height: 220px;
 }
+/* Untouched creation-template slots: reader-visible, dimmed, and clickable into the editor. */
+.jn-note-body .jn-placeholder {
+  color: color-mix(in srgb, currentColor 52%, transparent);
+  font-style: italic;
+  cursor: text;
+}
+.jn-note-body h1.jn-note-title.jn-placeholder,
+.jn-note-body h2.jn-profile-caption.jn-placeholder {
+  color: color-mix(in srgb, currentColor 52%, transparent);
+}
+.jn-note-body .jn-placeholder-image {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 84px;
+  margin: .5em auto;
+  padding: 14px;
+  border: 1px dashed color-mix(in srgb, currentColor 34%, transparent);
+  border-radius: 5px;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+  color: color-mix(in srgb, currentColor 48%, transparent);
+  font-size: .95em;
+  font-style: italic;
+  letter-spacing: .02em;
+  text-align: center;
+  cursor: text;
+}
+.jn-card-profile .jn-note-body .jn-placeholder-image {
+  min-height: 104px;
+  max-height: 150px;
+}
 .jn-note-body .task-list { padding-left: .4em; list-style: none; }
 .jn-note-body .task-list-item { list-style: none; }
 input.jn-task-checkbox {
@@ -1356,18 +1393,13 @@ input.jn-task-checkbox:disabled { cursor: default; }
   position: absolute;
   inset: 0;
 }
-.jn-card > .jn-note-editor .jn-source { height: 100%; min-height: 120px; }
-.jn-card > .jn-note-editor .jn-editor-toolbar {
-  position: absolute;
-  left: 0;
-  bottom: 100%;
-  margin-bottom: 12px;
-  z-index: 10;
-  transform: scale(var(--jn-zoom-comp, 1));
-  transform-origin: bottom left;
+.jn-card > .jn-note-editor .jn-source {
+  /* Grow with the mirrored content instead of becoming an internal scroll container. */
+  height: auto;
+  min-height: 100%;
+  overflow: visible;
 }
 .jn-card > .jn-note-editor .jn-editor-subrow,
-.jn-card > .jn-note-editor .jn-editor-profile-helper,
 .jn-card > .jn-note-editor .jn-editor-hint {
   position: absolute;
   left: 0;
@@ -1377,18 +1409,7 @@ input.jn-task-checkbox:disabled { cursor: default; }
   transform: scale(var(--jn-zoom-comp, 1));
   transform-origin: top left;
 }
-.jn-card > .jn-note-editor .jn-editor-profile-helper { margin-top: 42px; }
-.jn-card > .jn-note-editor .jn-editor-hint { margin-top: 80px; }
-.jn-card > .jn-note-editor.jn-toolbar-below .jn-editor-toolbar {
-  bottom: auto;
-  top: 100%;
-  margin-top: 8px;
-  margin-bottom: 0;
-  transform-origin: top left;
-}
-.jn-card > .jn-note-editor.jn-toolbar-below .jn-editor-subrow { margin-top: 64px; }
-.jn-card > .jn-note-editor.jn-toolbar-below .jn-editor-profile-helper { margin-top: 98px; }
-.jn-card > .jn-note-editor.jn-toolbar-below .jn-editor-hint { margin-top: 136px; }
+.jn-card > .jn-note-editor .jn-editor-hint { margin-top: 52px; }
 
 /* --- In-place editor chrome (screen-sized, wrapping, above the paper) ----------------- */
 .jn-note-editor {
@@ -1711,6 +1732,8 @@ input.jn-task-checkbox:disabled { cursor: default; }
   cursor: text;
   user-select: text;
   -webkit-user-select: text;
+  /* Notes never scroll internally; the card's automatic height matches the content. */
+  overflow: hidden;
 }
 
 .jn-note-editor .jn-source-title {
@@ -2053,26 +2076,136 @@ input.jn-task-checkbox:disabled { cursor: default; }
 .jn-card.selected .jn-card-resize { display: block; }
 .jn-card[data-seal-corner="bottom-right"] .jn-card-resize { right: 36px; }
 
-/* --- Read-mode selection toolbar -------------------------------------------------- */
-.jn-selection-bar {
+/* --- Selected-note right-side control column --------------------------------------
+ * Mirrors the link inspector's right-edge column: small icon buttons, labels only on
+ * hover/focus, anchored popovers. It is screen space and never changes paper geometry. */
+.jn-note-controls {
   position: absolute;
+  right: 13px;
+  top: 15px;
   z-index: 40;
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  width: 32px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--jn-text, #ece0cc);
+  font: 12px/1.25 var(--jn-ui-font, system-ui, sans-serif);
+}
+.jn-note-controls[hidden] { display: none; }
+.jn-note-control {
+  position: relative;
+  display: flex;
   align-items: center;
-  gap: 4px;
-  max-width: calc(100% - 16px);
+  justify-content: flex-end;
+  gap: 0;
+  box-sizing: border-box;
+  min-width: 32px;
+  width: 32px;
+  height: 30px;
+  padding: 0 7px;
+  overflow: visible;
+  border: 1px solid var(--jn-line, #4a3b2c);
+  border-radius: 7px;
+  background: var(--jn-panel, #1b1611);
+  box-shadow: 0 3px 10px color-mix(in srgb, #000 35%, transparent);
+  color: inherit;
+  cursor: pointer;
+  transition: background-color .14s ease, border-color .14s ease, gap .16s ease;
+}
+.jn-note-control:hover,
+.jn-note-control:focus-visible {
+  gap: 6px;
+  border-color: var(--jn-acc, #5a472f);
+  background: color-mix(in srgb, var(--jn-acc) 18%, var(--jn-panel, #2a231b));
+}
+.jn-note-control:focus-visible {
+  outline: 2px solid var(--jn-acc, #e4c07a);
+  outline-offset: 1px;
+}
+.jn-note-control:disabled {
+  opacity: .4;
+  cursor: not-allowed;
+}
+.jn-note-control:disabled:hover,
+.jn-note-control:disabled:focus-visible {
+  gap: 0;
+  border-color: var(--jn-line, #4a3b2c);
+  background: var(--jn-panel, #1b1611);
+  outline: none;
+}
+.jn-note-control:disabled:hover .jn-note-control-label,
+.jn-note-control:disabled:focus-visible .jn-note-control-label {
+  max-width: 0;
+  opacity: 0;
+}
+.jn-note-control-label {
+  position: absolute;
+  right: calc(100% + 5px);
+  top: -1px;
+  box-sizing: border-box;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  padding: 0;
+  border: 0 solid var(--jn-line, #5a472f);
+  border-radius: 7px;
+  background: var(--jn-panel, #1b1611);
+  max-width: 0;
+  overflow: hidden;
+  opacity: 0;
+  white-space: nowrap;
+  transition: max-width .16s ease, opacity .16s ease;
+}
+.jn-note-control:hover .jn-note-control-label,
+.jn-note-control:focus-visible .jn-note-control-label {
+  max-width: 220px;
+  padding: 0 9px;
+  border-width: 1px;
+  opacity: 1;
+}
+.jn-note-control > i {
+  flex: 0 0 16px;
+  width: 16px;
+  text-align: center;
+  font-size: 13px;
+}
+.jn-note-control-plus {
+  position: absolute;
+  right: 2px;
+  bottom: 1px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: none;
+}
+.jn-note-control-wrap {
+  position: relative;
+  display: flex;
+  justify-content: flex-end;
+  width: 32px;
+}
+.jn-note-popover {
+  position: absolute;
+  right: calc(100% + 7px);
+  top: 0;
+  z-index: 41;
+  min-width: 210px;
+  max-width: min(320px, calc(100vw - 64px));
+  max-height: min(460px, 70vh);
+  overflow: auto;
   padding: 6px;
   box-sizing: border-box;
   border: 1px solid var(--jn-line);
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--jn-panel, #241b22) 94%, transparent);
+  border-radius: 7px;
+  background: var(--jn-panel, #241b22);
   color: var(--jn-text, #f2e8d8);
-  box-shadow: 0 8px 20px color-mix(in srgb, #000 45%, transparent);
-  font: 13px/1.2 var(--jn-ui-font, system-ui, sans-serif);
+  box-shadow: 0 10px 24px color-mix(in srgb, #000 48%, transparent);
 }
-.jn-selection-bar[hidden] { display: none; }
-.jn-selection-button,
+.jn-note-popover[hidden] { display: none; }
 .jn-selection-menu-item,
 .jn-selection-background-choose,
 .jn-selection-background-remove,
@@ -2087,31 +2220,9 @@ input.jn-task-checkbox:disabled { cursor: default; }
   font: inherit;
   cursor: pointer;
 }
-.jn-selection-button { padding: 0 12px; }
-.jn-selection-button.is-on { border-color: var(--jn-acc); background: color-mix(in srgb, var(--jn-acc) 26%, var(--jn-bg)); }
-.jn-selection-button:disabled,
 .jn-selection-menu-item:disabled,
 .jn-selection-background-choose:disabled,
 .jn-selection-background-remove:disabled { opacity: .55; cursor: default; }
-.jn-selection-menu-wrap { position: relative; }
-.jn-selection-popover {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
-  z-index: 41;
-  min-width: 200px;
-  max-width: 320px;
-  max-height: min(460px, 60vh);
-  overflow: auto;
-  padding: 6px;
-  box-sizing: border-box;
-  border: 1px solid var(--jn-line);
-  border-radius: 7px;
-  background: var(--jn-panel, #241b22);
-  color: var(--jn-text, #f2e8d8);
-  box-shadow: 0 10px 24px color-mix(in srgb, #000 48%, transparent);
-}
-.jn-selection-popover[hidden] { display: none; }
 .jn-selection-menu-item {
   display: block;
   width: 100%;
@@ -2136,10 +2247,12 @@ input.jn-task-checkbox:disabled { cursor: default; }
 .jn-selection-background-choose, .jn-selection-background-remove { padding: 0 8px; }
 .jn-selection-notice {
   flex-basis: 100%;
+  max-width: 220px;
   padding: 2px 4px;
   color: var(--jn-muted);
   font-size: 12px;
   line-height: 1.35;
+  text-align: right;
   /* Informational only. A locked card's Unlock badge can sit beneath the notice; let the
      click reach it instead of forcing the GM to deselect the card first. */
   pointer-events: none;
