@@ -47,6 +47,7 @@ export function createSelectionBar({
   t,
   onEdit,
   onAddImage,
+  onStamp,
   onAppearance,
   onHistory,
   onSend,
@@ -79,6 +80,12 @@ export function createSelectionBar({
   plus.textContent = "+";
   image.appendChild(plus);
 
+  const stamp = iconButton({
+    action: "stamp",
+    label: t("JN.Stamp.Add"),
+    icon: "fa-stamp"
+  });
+
   const appearanceWrap = document.createElement("div");
   appearanceWrap.className = "jn-note-control-wrap";
   const appearanceButton = iconButton({
@@ -110,7 +117,7 @@ export function createSelectionBar({
   moreMenu.hidden = true;
   moreWrap.append(moreButton, moreMenu);
 
-  element.append(edit, image, appearanceWrap, moreWrap, notice);
+  element.append(edit, image, stamp, appearanceWrap, moreWrap, notice);
 
   // --- Appearance rows ---------------------------------------------------------------
   const paperRow = document.createElement("div");
@@ -267,6 +274,7 @@ export function createSelectionBar({
     edit.disabled = current.readOnly || ids.length !== 1
       || (current.lockedIds.length > 0 && !editing);
     image.disabled = blocked || ids.length !== 1;
+    stamp.disabled = blocked || ids.length !== 1;
     appearanceButton.disabled = blocked;
     moreButton.disabled = ids.length === 0;
     for (const item of [historyItem, sendItem, copyItem, deleteItem]) item.disabled = blocked;
@@ -279,6 +287,7 @@ export function createSelectionBar({
     }
     edit.setAttribute("aria-disabled", String(edit.disabled));
     image.setAttribute("aria-disabled", String(image.disabled));
+    stamp.setAttribute("aria-disabled", String(stamp.disabled));
   };
 
   const onClick = callback => event => {
@@ -292,6 +301,9 @@ export function createSelectionBar({
   }));
   image.addEventListener("click", onClick(() => {
     if (!image.disabled) onAddImage?.(current.ids);
+  }));
+  stamp.addEventListener("click", onClick(() => {
+    if (!stamp.disabled) onStamp?.(current.ids, stamp);
   }));
   appearanceButton.addEventListener("click", event => {
     event.preventDefault();
@@ -363,7 +375,7 @@ export function createSelectionBar({
   return {
     element,
     notice,
-    buttons: { edit, image, appearance: appearanceButton, more: moreButton },
+    buttons: { edit, image, stamp, appearance: appearanceButton, more: moreButton },
     update({ notes = [], lockedIds = [], readOnly = false, editingNoteId = null } = {}) {
       const ids = notes.map(note => note._id);
       const signature = [

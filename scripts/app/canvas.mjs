@@ -319,6 +319,7 @@ export default class JournalCanvas {
       t,
       onEdit: id => this.#requestEdit(id, null),
       onAddImage: ids => this.callbacks.onAddImage?.(ids),
+      onStamp: (ids, trigger) => this.openStampPicker(ids[0], trigger),
       onLayout: (ids, layout) => this.callbacks.onSetLayout?.(ids, layout),
       onAppearance: (ids, patch) => this.callbacks.onSetAppearance?.(ids, patch),
       onChooseBackground: ids => this.callbacks.onChooseBackground?.(ids),

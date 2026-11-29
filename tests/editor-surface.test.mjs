@@ -67,7 +67,7 @@ test("setValue preserves selection when asked", () => {
   assert.equal(textarea.selectionStart, 0);
 });
 
-test("title line keeps bold title intent and shares the textarea's glyph metrics", () => {
+test("title line shares the textarea's exact glyph metrics", () => {
   clearBody();
   const { surface, textarea } = makeSurface();
   surface.setValue("# The river crossing\nMeet before sunrise.");
@@ -75,7 +75,8 @@ test("title line keeps bold title intent and shares the textarea's glyph metrics
 
   const lines = [...surface.mirrorInner.querySelectorAll(".jn-source-line")];
   assert.ok(lines[0].classList.contains("jn-source-title"));
-  assert.equal(lines[0].style.fontWeight, "700", "the title stays visually bold");
+  assert.equal(lines[0].style.fontWeight, textarea.style.fontWeight,
+    "a heavier mirror would put the caret inside wider glyphs");
   assert.equal(lines[0].style.fontSize, textarea.style.fontSize,
     "the caret uses the same horizontal glyph metrics as the mirror");
   assert.equal(lines[0].style.lineHeight, textarea.style.lineHeight,

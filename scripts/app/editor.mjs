@@ -537,6 +537,7 @@ export default class NoteEditor {
     if (!this._source || typeof this._source.caretOffsetFromPoint !== "function") return false;
     const offset = this._source.caretOffsetFromPoint(clientX, clientY);
     this._source.focusRange(offset, offset);
+    this.selectPlaceholderAtCaret(offset);
     return true;
   }
 
@@ -643,6 +644,12 @@ export default class NoteEditor {
     });
     source.mount(surfaceHost);
     source.textarea.addEventListener("keydown", event => this._handleKeydown(event));
+    // The browser positions the caret during the click; defer one microtask so the
+    // placeholder range can replace that collapsed caret with the text selection.
+    source.textarea.addEventListener("click", () => {
+      if (typeof queueMicrotask === "function") queueMicrotask(() => this.selectPlaceholderAtCaret());
+      else Promise.resolve().then(() => this.selectPlaceholderAtCaret());
+    });
 
     this.root.replaceChildren(
       secondary.element,
@@ -720,6 +727,28 @@ export default class NoteEditor {
     if (!range) return false;
     this._source.focusRange(range.textStart, range.textEnd);
     return true;
+  }
+
+  /**
+   * Selects the untouched placeholder containing a collapsed source caret. This makes the
+   * raw Markdown shown while editing behave like the reader placeholders: clicking
+   * `image-link-here` or `Your cool annotation` selects the replacement text in one click,
+   * without selecting the `#`, `##` or `![](...)` markers.
+   */
+  selectPlaceholderAtCaret(offset = null) {
+    if (!this._source) return false;
+    const selection = this._source.getSelection();
+    if (selection.start !== selection.end) return false;
+    const caret = Number.isFinite(offset) ? offset : selection.start;
+    const parsed = this._currentParse();
+    for (const slot of ["title", "image", "annotation"]) {
+      if (parsed.placeholderSlots?.[slot] !== true) continue;
+      const range = parsed.placeholderRanges?.[slot];
+      if (!range || caret < range.start || caret > range.end) continue;
+      this._source.focusRange(range.textStart, range.textEnd);
+      return true;
+    }
+    return false;
   }
 
   /**

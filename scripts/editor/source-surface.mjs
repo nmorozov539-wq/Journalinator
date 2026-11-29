@@ -129,6 +129,7 @@ export class SourceSurface {
     this.textarea.style.caretColor = "var(--jn-paper-ink, #3c2b19)";
     this.textarea.style.font = "inherit";
     this.textarea.style.fontSize = SOURCE_FONT_SIZE;
+    this.textarea.style.fontWeight = "400";
     this.textarea.style.lineHeight = SOURCE_LINE_HEIGHT;
     this.textarea.style.whiteSpace = "pre-wrap";
     this.textarea.style.overflowWrap = "anywhere";
@@ -525,11 +526,12 @@ export class SourceSurface {
           text.textContent = bodyText;
           line.appendChild(text);
         }
-        // Same size/line box as the textarea so the native caret, selection and click
-        // mapping land on the visible glyphs. Bold text keeps the title intent.
+        // Same size, line box and weight as the textarea so the native caret, selection and
+        // click mapping land on the visible glyphs. The marker already distinguishes the
+        // title; a heavier mirror weight would make its glyph widths differ from the textarea.
         line.style.fontSize = SOURCE_FONT_SIZE;
         line.style.lineHeight = SOURCE_LINE_HEIGHT;
-        line.style.fontWeight = "700";
+        line.style.fontWeight = "400";
       } else {
         line.textContent = raw;
       }

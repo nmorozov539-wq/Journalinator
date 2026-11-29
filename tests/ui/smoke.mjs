@@ -207,7 +207,7 @@ test("selecting a card exposes the right-edge note controls and More opens the s
     assert.equal(bar.hidden, false);
     const actions = [...bar.querySelectorAll(":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control")]
       .map(button => button.dataset.action);
-    assert.deepEqual(actions, ["edit", "image", "appearance", "more"]);
+    assert.deepEqual(actions, ["edit", "image", "stamp", "appearance", "more"]);
     assert.equal(bar.querySelector('[data-action="layout"]'), null);
     bar.querySelector('[data-action="more"]').click();
     bar.querySelector('.jn-selection-more [data-action="history"]').click();

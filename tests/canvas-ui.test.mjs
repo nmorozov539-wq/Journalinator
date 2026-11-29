@@ -17,6 +17,7 @@ const STRINGS = {
   "JN.Selection.Toolbar": "Selection tools",
   "JN.Selection.Edit": "Edit",
   "JN.Selection.AddImage": "Add image",
+  "JN.Stamp.Add": "Place a stamp",
   "JN.Selection.Size": "Size",
   "JN.Selection.Layout": "Layout",
   "JN.Selection.Appearance": "Appearance",
@@ -149,11 +150,11 @@ test("note controls are a right-edge column: Edit, Add image, Appearance, More",
     const controls = [...bar.querySelectorAll(":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control")];
     assert.deepEqual(
       controls.map(button => button.dataset.action),
-      ["edit", "image", "appearance", "more"]
+      ["edit", "image", "stamp", "appearance", "more"]
     );
     assert.deepEqual(
       controls.map(button => button.querySelector(".jn-note-control-label").textContent),
-      ["Edit", "Add image", "Appearance", "More"]
+      ["Edit", "Add image", "Place a stamp", "Appearance", "More"]
     );
     assert.equal(bar.querySelector('[data-action="size"]'), null,
       "the no-op Size/Auto button is gone from the note column");
@@ -161,6 +162,12 @@ test("note controls are a right-edge column: Edit, Add image, Appearance, More",
 
     bar.querySelector('[data-action="image"]').click();
     assert.deepEqual(actions.at(-1), ["image", [note._id]]);
+
+    bar.querySelector('[data-action="stamp"]').click();
+    assert.equal(canvas.contextMenu.style.display, "flex", "the stamp picker opens");
+    assert.ok(canvas.contextMenu.querySelector(".jn-stamp-picker"),
+      "the right menu offers the stamp picker");
+    canvas.contextMenu.style.display = "none";
 
     bar.querySelector('[data-action="appearance"]').click();
     const rows = [...bar.querySelectorAll(".jn-selection-appearance .jn-selection-row-label")]

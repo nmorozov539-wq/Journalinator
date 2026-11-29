@@ -30,6 +30,7 @@ const STRINGS = {
   "JN.Editor.Done": "Done",
   "JN.Selection.Edit": "Edit",
   "JN.Selection.AddImage": "Add image",
+  "JN.Stamp.Add": "Place a stamp",
   "JN.Selection.Size": "Size",
   "JN.Selection.Layout": "Layout",
   "JN.Selection.Appearance": "Appearance",
@@ -380,7 +381,7 @@ test("private selection uses the shared right-side note controls and More→Hist
     const order = [...bar.querySelectorAll(
       ":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control"
     )].map(button => button.querySelector(".jn-note-control-label").textContent);
-    assert.deepEqual(order, ["Edit", "Add image", "Appearance", "More"]);
+    assert.deepEqual(order, ["Edit", "Add image", "Place a stamp", "Appearance", "More"]);
     assert.equal(bar.querySelector('[data-action="layout"]'), null);
     assert.equal(bar.querySelector(".jn-lock-badge"), null, "private selection has no shared lock badge");
 

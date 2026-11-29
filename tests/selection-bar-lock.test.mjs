@@ -36,7 +36,7 @@ test("selected-note controls are the right-edge column, not a card-anchored tool
     [...bar.element.querySelectorAll(
       ":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control"
     )].map(button => button.dataset.action),
-    ["edit", "image", "appearance", "more"]
+    ["edit", "image", "stamp", "appearance", "more"]
   );
 
   const css = readFileSync(new URL("../styles/journal.css", import.meta.url), "utf8");

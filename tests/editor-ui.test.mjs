@@ -545,6 +545,33 @@ test("R2: selectPlaceholder selects the placeholder text, not its Markdown marke
   assert.equal(editor.selectPlaceholder("unknown"), false);
 });
 
+test("R2: clicking a placeholder inside the editor selects its replacement text", async () => {
+  const PROFILE = "# Your cool title\n\n![](image-link-here)\n\n## Your cool annotation";
+  const template = { id: "profile", slots: { title: true, image: true, annotation: true } };
+  const note = {
+    system: {
+      body: PROFILE, revision: 1, layout: "profile", skin: SKIN, template, deleted: false
+    }
+  };
+  const { editor } = await openEditor({ body: PROFILE, layout: "profile", note });
+  const textarea = textareaOf(editor);
+  for (const [needle, text] of [
+    ["Your cool title", "Your cool title"],
+    ["image-link-here", "image-link-here"],
+    ["## Your cool annotation", "Your cool annotation"]
+  ]) {
+    const offset = PROFILE.indexOf(needle) + (needle.startsWith("##") ? 3 : 4);
+    textarea.setSelectionRange(offset, offset);
+    textarea.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+    await settle(2);
+    assert.equal(
+      textarea.value.slice(textarea.selectionStart, textarea.selectionEnd),
+      text,
+      `${needle} selects only its replacement text`
+    );
+  }
+});
+
 test("status shows Opening editor, Saved, Saving and acknowledged save states", async () => {
   clearBody();
   installSessionStorage();
