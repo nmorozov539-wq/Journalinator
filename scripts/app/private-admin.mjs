@@ -1,5 +1,6 @@
 import { privateStore } from "../store/private-store.mjs";
 import { t } from "../i18n.mjs";
+import { bindCurrentAppearanceRoot } from "./appearance-roots.mjs";
 
 const { DialogV2 } = foundry.applications.api;
 const esc = text => foundry.utils.escapeHTML(String(text ?? ""));
@@ -39,6 +40,11 @@ export async function openPrivateAdmin() {
     render: (event, dialog) => {
       const dialogElement = dialog.element;
       const root = dialogElement.querySelector(".jn-pa-root");
+      bindCurrentAppearanceRoot(
+        globalThis.game?.journalinator?.appearance,
+        root,
+        globalThis.game?.user
+      );
       const menu = document.createElement("div");
       menu.className = "jn-pa-menu";
       menu.hidden = true;

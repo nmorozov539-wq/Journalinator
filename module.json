@@ -26,7 +26,8 @@
   "styles": [
     "styles/journal.css",
     "styles/fonts.css",
-    "styles/stylized.css"
+    "styles/stylized.css",
+    "styles/appearance-panel.css"
   ],
   "languages": [
     {

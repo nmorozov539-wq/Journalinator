@@ -12,7 +12,7 @@ game.journalinator.appearance = {
   definitions: { register, unregister, get, list, refreshAssets },
   settings: { read, plan, apply, refreshAssets },
   presets: { register, get, list, remove, plan, apply },
-  palettes: { extract, save, get, list, remove, refresh },
+  palettes: { extract, save, get, list, remove, refresh, status },
   resolve, subscribe,
   renderers: { renderNote, renderLink, renderPin, renderStamp, renderBackground },
   interface: { resolveTokens, bindRoot }
@@ -25,7 +25,7 @@ game.journalinator.appearance = {
 - `resolve({target,context?,draft?})` is synchronous; facade reads snapshots and calls pure `resolveAppearance({target,settings,registry,palettes,assets,context})`. draft is an unsaved patch. Result `{domain,value,diagnostics,dependencies,key}` is immutable, JSON-safe and complete. No DOM, HTML, functions, promises, image fetches, extraction or writes. Rendering adapters look up callbacks separately. key is canonical JSON of relevant settings/context plus referenced definition/palette/asset revisions (sorted object keys, array order preserved), not wall-clock time; use this collision-free string directly for caches.
 - `subscribe({target?},listener)` returns unsubscribe. Event `{type,targets,registryRevision,paletteRevision}`; types settings/definition/palette/asset. Coalesce same-microtask invalidations; isolate listener exceptions; suppress no-op writes. A subscriber re-resolves. Never automatically re-render JournalApp in this delivery. Runtime disposal removes hooks/listeners/jobs.
 - Preset `register(preset,{persist:false}={})` always returns Promise; persist true writes the personal library, false registers session-only. get/list are synchronous. remove returns Promise. Built-ins protected. Personal IDs use `user-<lowercase-user-id>:<local-id>`; validate through the same ID rules. If a Foundry user ID contains uppercase, lowercase only the namespace, not the actual user identity.
-- `palettes.extract({source,signal?})` returns Promise of `{palette,diagnostics}`; `save({id,label,palette})` copies actual colors to personal library and returns Promise; get/list synchronous, remove/refresh asynchronous. refresh requests service work, not work inside resolve.
+- `palettes.extract({source,signal?})` returns Promise of `{palette,diagnostics}`; `save({id,label,palette})` copies actual colors to personal library and returns Promise; get/list synchronous, remove/refresh asynchronous. refresh requests service work, not work inside resolve. `palettes.status()` is a synchronous, read-only UI status: `{viewer:null|{status,hasPalette},world:null|{status,hasPalette}}`; it exposes no URLs, pixels, palette contents, diagnostics or private data.
 - Renderer methods receive resolved appearance plus category input, return detached output described in doc 05. They do not mount in the current app.
 - `interface.bindRoot(root,resolvedInterface)` writes owned tokens to the explicitly supplied root and returns `{update,dispose}`. No discovery of app roots, no document/body styling. See doc 04 for cleanup semantics.
 

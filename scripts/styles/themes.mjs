@@ -813,7 +813,14 @@ export function themeToVars(theme) {
  * Applies a normalized theme to a root element. All state lives on `data-*` attributes and
  * CSS custom properties, so switching themes never re-renders the canvas.
  */
-export function applyTheme(root, theme) {
+/** Legacy interface colour variables now owned by the appearance resolver. */
+export const INTERFACE_THEME_VARS = Object.freeze([
+  "--jn-bg", "--jn-panel", "--jn-text", "--jn-muted", "--jn-line", "--jn-acc",
+  "--jn-gm", "--jn-hint", "--jn-thread", "--jn-danger", "--jn-danger-bg",
+  "--jn-danger-text", "--jn-on-accent", "--jn-shadow", "--jn-stamp-bg"
+]);
+
+export function applyTheme(root, theme, { interfaceColors = true } = {}) {
   if (!root) return theme;
   root.dataset.theme = theme.id;
   // Stylized Canvas is the only presentation: old dot/grid boards are never painted.
@@ -821,7 +828,10 @@ export function applyTheme(root, theme) {
   root.dataset.boardPattern = "none";
   root.dataset.boardImage = theme.board.image ? "on" : "off";
   const vars = themeToVars(theme);
-  for (const [name, value] of Object.entries(vars)) root.style.setProperty(name, value);
+  for (const [name, value] of Object.entries(vars)) {
+    if (!interfaceColors && INTERFACE_THEME_VARS.includes(name)) continue;
+    root.style.setProperty(name, value);
+  }
   return theme;
 }
 

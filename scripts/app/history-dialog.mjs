@@ -11,6 +11,7 @@
 import { listHistory, recordPreRestore as recordSharedPreRestore } from "../history.mjs";
 import { renderNoteBody } from "../document/index.mjs";
 import { t as defaultT } from "../i18n.mjs";
+import { bindOwnedAppearanceRoot } from "./appearance-roots.mjs";
 
 function escapeHTML(value) {
   const escape = globalThis.foundry?.utils?.escapeHTML;
@@ -141,6 +142,11 @@ export function createHistoryDialog({
     "align-items:center", "justify-content:center", "padding:16px",
     "background:rgba(0,0,0,0.45)"
   ].join(";");
+  const appearanceBinding = bindOwnedAppearanceRoot(
+    globalThis.game?.journalinator?.appearance,
+    overlay,
+    globalThis.game?.user
+  );
 
   const dialog = doc.createElement("div");
   dialog.className = "jn-history-dialog";
@@ -341,6 +347,7 @@ export function createHistoryDialog({
     closed = true;
     if (listening) doc.removeEventListener("keydown", onKeydown, true);
     listening = false;
+    appearanceBinding.dispose();
     overlay.remove();
     try {
       previousFocus?.focus?.({ preventScroll: true });

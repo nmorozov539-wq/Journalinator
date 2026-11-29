@@ -20,6 +20,8 @@ import {
 } from "./notices.mjs";
 import { defaultControlTarget } from "./scene-control.mjs";
 import { BOARD_BACKGROUND_IDS, applyTheme, getTheme, listThemes } from "../styles/themes.mjs";
+import { AppearancePanel, appearanceTargetFor } from "./appearance-panel.mjs";
+import { bindAppearanceRoot } from "./appearance-roots.mjs";
 import { SCENE_THEME_ID, clearSceneThemeCache, sceneTheme } from "../scene-palette.mjs";
 import { t } from "../i18n.mjs";
 import { clientSessionId } from "../edit-session.mjs";
@@ -31,6 +33,17 @@ import { toggleTaskListItem } from "../markdown.mjs";
 import { getLinkPen, setLinkPen } from "../pen-store.mjs";
 import { applyPenPreset, removePenPreset, savePenPreset } from "../link-pen.mjs";
 import { bindPresetList, renderPresetList } from "./pen-presets-ui.mjs";
+
+/** The appearance facade, or null while it is not installed (legacy fallback). */
+function appearanceFacade() {
+  const api = game.journalinator?.appearance;
+  return api?.apiVersion === 1 ? api : null;
+}
+
+/** Current scene label for the scene-palette status line. */
+function appearanceSceneName() {
+  return globalThis.canvas?.scene?.name ?? game.scenes?.active?.name ?? "";
+}
 
 /** The saved theme choice, resolved to a registered theme. `scene` is generated on demand. */
 async function resolveThemeChoice(id) {
@@ -321,6 +334,10 @@ export default class JournalApp extends ApplicationV2 {
   #focusedCanvasRenders = new WeakSet();
   #lastAppliedTheme = null;
   #pinsNormalized = false;
+  #appearancePanel = null;
+  #appearanceBinding = null;
+  #appearanceOpen = false;
+  #appearanceContext = null;
   // One chronological undo stack for every client-visible operation. Delete entries are pushed
   // when the request is sent; pin/route entries only after the active GM acknowledges the write,
   // so a rejected or rolled-back operation can never consume a Ctrl+Z.
@@ -1109,6 +1126,11 @@ export default class JournalApp extends ApplicationV2 {
   _onClose() {
     this.#historyDialog?.close?.();
     this.#historyDialog = null;
+    this.#appearancePanel?.destroy();
+    this.#appearancePanel = null;
+    this.#appearanceBinding?.dispose();
+    this.#appearanceBinding = null;
+    this.#appearanceOpen = false;
     this.#canvas.finishInlineText();
     this.#editor.deactivate();
     this.#canvas.cancelLinkTool();
@@ -1628,6 +1650,18 @@ export default class JournalApp extends ApplicationV2 {
     const themeChoice = game.settings.get("fvtt-journalinator", "boardTheme") ?? "stylized";
     const theme = await resolveThemeChoice(themeChoice);
     const gmOnline = !!game.users.activeGM;
+    const appearance = appearanceFacade();
+    const appearanceTarget = appearance ? appearanceTargetFor(game.user) : null;
+    let appearanceInterface = null;
+    if (appearance && appearanceTarget) {
+      try {
+        const resolved = appearance.resolve({ target: appearanceTarget });
+        const value = resolved?.value ?? null;
+        appearanceInterface = value?.interface ?? value ?? null;
+      } catch {
+        appearanceInterface = null;
+      }
+    }
     return {
       view,
       allNotes: notes,
@@ -1645,6 +1679,9 @@ export default class JournalApp extends ApplicationV2 {
       theme: theme.id,
       themeObj: theme,
       themeChoice,
+      appearanceAvailable: Boolean(appearance && appearanceInterface),
+      appearanceTarget,
+      appearanceInterface,
       // The picker is a board *background* chooser: the original procedural cork plus the photo
       // boards. Older saved choices (classic, scene, ...) still render, they just aren't offered.
       themeList: BOARD_BACKGROUND_IDS
@@ -1667,8 +1704,17 @@ export default class JournalApp extends ApplicationV2 {
   async _renderHTML(context) {
     const root = document.createElement("div");
     const privateView = context.view === "private";
+    const appearanceAvailable = Boolean(context.appearanceAvailable);
     root.className = `journalinator-root${privateView ? " jn-private-view" : ""}`;
-    applyTheme(root, context.themeObj);
+    applyTheme(root, context.themeObj, { interfaceColors: !appearanceAvailable });
+    this.#appearanceBinding?.dispose();
+    this.#appearanceBinding = appearanceAvailable
+      ? bindAppearanceRoot(appearanceFacade(), root, context.appearanceInterface)
+      : null;
+    this.#appearanceContext = {
+      boardOptions: context.themeList,
+      selectedBoard: context.themeChoice
+    };
     // Announce only real changes: a re-render of the same theme (including the cached scene
     // theme) must not spam the hook, but a scene palette regeneration must.
     if (themeApplicationChanged(this.#lastAppliedTheme, context.themeObj)) {
@@ -1695,13 +1741,19 @@ export default class JournalApp extends ApplicationV2 {
     const backgroundLabel = t("JN.Theme.Picker");
     const activeBackground = context.themeList.some(item => item.id === context.themeChoice)
       ? context.themeChoice : "stylized";
-    const themePicker = `<details class="jn-toolbar-dropdown journalinator-theme" aria-label="${escape(backgroundLabel)}">
+    const legacyThemePicker = `<details class="jn-toolbar-dropdown journalinator-theme" aria-label="${escape(backgroundLabel)}">
       <summary class="jn-toolbar-icon" ${tooltipAttrs(backgroundLabel)}><i class="fa-solid fa-palette" aria-hidden="true"></i></summary>
       <div class="jn-toolbar-panel">
         ${context.themeList.map(item => `<button type="button" class="jn-theme-option${activeBackground === item.id ? " on" : ""}"
           data-theme-id="${escape(item.id)}" aria-pressed="${activeBackground === item.id}">${escape(item.label)}</button>`).join("")}
       </div>
     </details>`;
+    const appearanceLabel = t("JN.Appearance.Title");
+    const appearancePicker = `<details class="jn-toolbar-dropdown journalinator-appearance" aria-label="${escape(appearanceLabel)}">
+      <summary class="jn-toolbar-icon" ${tooltipAttrs(appearanceLabel)}><i class="fa-solid fa-palette" aria-hidden="true"></i></summary>
+      <div class="jn-toolbar-panel jn-ap-host"></div>
+    </details>`;
+    const themePicker = appearanceAvailable ? appearancePicker : legacyThemePicker;
     const sharedToolbar = `
       <div class="jn-toolbar-group">
         ${toolbarButton("journalinator-new", "fa-note-sticky", t("JN.TopBar.NewNote"), offline)}
@@ -1866,6 +1918,57 @@ export default class JournalApp extends ApplicationV2 {
     return root;
   }
 
+  #ensureAppearancePanel(host, details) {
+    if (!host) return null;
+    const appearance = appearanceFacade();
+    if (!appearance) return null;
+    if (!this.#appearancePanel) {
+      this.#appearancePanel = new AppearancePanel({
+        appearance,
+        user: game.user,
+        t,
+        escape: foundry.utils.escapeHTML,
+        boardOptions: this.#appearanceContext?.boardOptions ?? [],
+        selectedBoard: this.#appearanceContext?.selectedBoard ?? null,
+        onBoardSelect: async id => {
+          if (!BOARD_BACKGROUND_IDS.includes(id)) return;
+          if (game.settings.get("fvtt-journalinator", "boardTheme") === id) return;
+          await game.settings.set("fvtt-journalinator", "boardTheme", id);
+          this.render();
+        },
+        onPreview: value => this.#appearanceBinding?.update(value),
+        onAfterSave: () => {
+          const current = this.element?.querySelector?.(".journalinator-appearance") ?? details;
+          this.#appearanceOpen = false;
+          if (current) current.open = false;
+          this.#appearancePanel?.destroy();
+          this.#appearancePanel = null;
+          this.render();
+        },
+        onRequestClose: () => {
+          const current = this.element?.querySelector?.(".journalinator-appearance") ?? details;
+          this.#appearanceOpen = false;
+          if (current) current.open = false;
+          this.#appearancePanel?.destroy();
+          this.#appearancePanel = null;
+        },
+        getSceneName: appearanceSceneName
+      });
+      this.#appearancePanel.mount(host);
+      return this.#appearancePanel;
+    }
+    this.#appearancePanel.boardOptions = this.#appearanceContext?.boardOptions ?? this.#appearancePanel.boardOptions;
+    this.#appearancePanel.selectedBoard = this.#appearanceContext?.selectedBoard
+      ?? this.#appearancePanel.selectedBoard;
+    if (this.#appearancePanel.panel && this.#appearancePanel.panel.parentElement !== host) {
+      host.append(this.#appearancePanel.panel);
+    }
+    this.#appearancePanel.refreshIfStale();
+    // A re-render creates a new app root and binding; repaint the draft preview.
+    this.#appearancePanel.preview();
+    return this.#appearancePanel;
+  }
+
   #privateBodyHTML(context) {
     if (context.privateIncompatible) {
       return `<div class="journalinator-body jn-format-notice-body">${
@@ -1958,7 +2061,14 @@ export default class JournalApp extends ApplicationV2 {
     if (!this.#onToolbarPointerDown) {
       this.#onToolbarPointerDown = ev => {
         for (const dropdown of this.#toolbarPointerTarget?.querySelectorAll(".jn-toolbar-dropdown") ?? []) {
-          if (!dropdown.contains(ev.target)) dropdown.open = false;
+          if (dropdown.contains(ev.target)) continue;
+          if (dropdown.classList.contains("journalinator-appearance") && this.#appearancePanel?.isDirty()) {
+            // A dirty Appearance draft blocks outside-click dismissal; the panel
+            // shows its own Discard / Keep editing confirmation instead.
+            this.#appearancePanel.requestClose();
+            continue;
+          }
+          dropdown.open = false;
         }
       };
       this.#toolbarPointerTarget = root;
@@ -1968,10 +2078,43 @@ export default class JournalApp extends ApplicationV2 {
     for (const dropdown of dropdowns) {
       dropdown.addEventListener("keydown", event => {
         if (event.key !== "Escape" || !dropdown.open) return;
+        if (dropdown.classList.contains("journalinator-appearance") && this.#appearancePanel) {
+          event.stopPropagation();
+          this.#appearancePanel.requestClose();
+          if (!this.#appearancePanel.isDirty()) {
+            dropdown.open = false;
+            dropdown.querySelector("summary").focus();
+          }
+          return;
+        }
         event.stopPropagation();
         dropdown.open = false;
         dropdown.querySelector("summary").focus();
       });
+    }
+    const appearanceDetails = root.querySelector(".journalinator-appearance");
+    if (appearanceDetails) {
+      appearanceDetails.addEventListener("toggle", () => {
+        this.#appearanceOpen = appearanceDetails.open;
+        if (appearanceDetails.open) {
+          this.#ensureAppearancePanel(appearanceDetails.querySelector(".jn-ap-host"), appearanceDetails);
+        } else if (this.#appearancePanel?.isDirty()) {
+          // Native details toggling cannot discard a draft: reopen and ask.
+          appearanceDetails.open = true;
+          this.#appearanceOpen = true;
+          this.#appearancePanel.requestClose();
+        } else if (this.#appearancePanel) {
+          this.#appearancePanel.requestClose({ force: true });
+        }
+      });
+      if (this.#appearanceOpen) {
+        appearanceDetails.open = true;
+        this.#ensureAppearancePanel(appearanceDetails.querySelector(".jn-ap-host"), appearanceDetails);
+      }
+    } else {
+      this.#appearancePanel?.destroy();
+      this.#appearancePanel = null;
+      this.#appearanceOpen = false;
     }
     // Board background picker: store the choice per client and re-render with the new theme.
     root.querySelectorAll(".journalinator-theme [data-theme-id]").forEach(option => {

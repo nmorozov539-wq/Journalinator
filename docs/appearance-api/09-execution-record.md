@@ -160,3 +160,42 @@ Excluded pre-existing work: `docs/appearance-api/08-ui-map.md` formatting (17/17
 - Second review rejected: token validation covered only 13 of the 25 core tokens plus omitted semantic/surface/alpha metadata; missing swatch/palette fallbacks were wrongly blocked. Fixed with the exported shared token contract, complete snapshot/metadata validation and path-aware blocking that allows color fallbacks.
 - Third review approved with Low metadata/startup edges; those were also closed: ready snapshots require a hashed key, malformed current metadata is repaired, `sourcesReady` gates direct publication, and fallback diagnostics participate in the viewer key.
 - Final delta review approved. Remaining limitations: no live/browser certification; in-flight async writes cannot be aborted once inside storage; cross-tab/world-setting writes are last-write-wins; unknown future snapshot versions are not preserved by the derived-cache publisher; both docs and UI-plan are outside this stage's code verification.
+
+## UI phase Stage 1 - interface paint and Appearance shell (2026-11-29)
+
+Status: complete, independently reviewed, committed. No canvas/note/link/pin/stamp cutover.
+
+### Implemented
+
+- The toolbar palette button is now the anchored Appearance panel when the facade is available; the legacy board picker remains only as a fallback when the facade is absent and as the temporary Canvas-tab board bridge until Stage 2.
+- Two tabs (Interface / Canvas), editor-left and preset-rail-right, player-only compact Follow-GM switch, GMs without a switch, per-tab Save/Cancel, Revert, Reset defaults, blocked outside/Escape/tab close with Discard / Keep editing, and remote-change hold with Reload confirmation.
+- Players get the named Dark/Light base state and scene toggle by default; New copies the effective look into an editable personal draft. Built-in Dark/Light are sealed: players see no colour wells, GMs see them disabled, and the mode selector switches the named look rather than mutating a sealed one. Personal preset IDs use `user-<lowercase id>:look-<n>` and persist only on Save.
+- Role wells (Surfaces / Text and edges / Semantic), shared colour popover (native picker, hex, built-in registry swatches only), token strip, contrast diagnostics, scene status (Ready / Loading / Last good / Fallback), inline rename and selected preset highlighting.
+- `applyTheme(root, theme, {interfaceColors:false})` leaves interface colours to the resolver while retaining structural/background/material tokens. JournalApp binds `--jn-ap-*` to its root; history, image, creation, and private-admin roots bind explicitly; no `document.body` or Foundry-native window binding. A temporary selector-scoped compatibility block maps legacy `--jn-*` consumers to `--jn-ap-*`.
+- `palettes.status()` added as a slim read-only `{viewer,world}` → `{status,hasPalette}` UI service; no pixels, URLs, palette internals or private data.
+- Panel draft previews are repainted after app re-renders, clean panels refresh on a stale revision, dirty drafts show Reload, and panels are destroyed/removed on close (one panel per open; no duplicate subscriptions). A hidden popover is cleared on state reload.
+
+### Files
+
+Tracked: `scripts/app/journal-app.mjs`, `scripts/app/history-dialog.mjs`, `scripts/app/image-dialog.mjs`, `scripts/app/creation-menu.mjs`, `scripts/app/private-admin.mjs`, `scripts/appearance/api.mjs`, `scripts/appearance/runtime.mjs`, `scripts/styles/themes.mjs`, `module.json`, `lang/en.json`, `lang/ru.json`, `docs/appearance-api/{02-api-contracts,09-execution-record}.md`.
+New: `scripts/app/appearance-panel.mjs`, `scripts/app/appearance-roots.mjs`, `styles/appearance-panel.css`, `tests/appearance-panel.test.mjs`, `tests/appearance-ui-shell.test.mjs`.
+Excluded pre-existing work: `docs/appearance-api/08-ui-map.md` formatting and untracked `docs/appearance-api/UI-plan.md`.
+
+### Verification
+
+- `node --test tests/appearance-panel.test.mjs tests/appearance-ui-shell.test.mjs` -> 40 pass, 0 fail.
+- `node --test tests/theme.test.mjs tests/ui-smoke.test.mjs tests/app-history.test.mjs tests/image-dialog.test.mjs tests/creation-ui.test.mjs tests/appearance-interface.test.mjs tests/appearance-runtime.test.mjs` -> 68 pass, 0 fail (108 combined with the 40 above).
+- `node --test tests/appearance-*.test.mjs` -> 304 pass, 0 fail.
+- `npm test` -> 1008 pass, 0 fail (reviewer-run on the approved diff before the final popover-clear and docs-only edits; focused suites re-run after).
+- `npm run check` -> pass; `git diff --check` -> clean; both language files have identical key sets.
+- No Foundry process, world, socket session, browser connection or live macro was used.
+
+### Independent review and resolution
+
+- First review rejected: Reset defaults was a no-op; a dirty draft could hide its discard prompt behind Follow; private-admin was unbound; clean remote reopen was stale; player base state exposed free colour editing and sealed built-ins were editable.
+- Fixes: `unset:["/interface"]` reset/save; confirm/remote strips outside the hidden editor; private-admin binds its owned `.jn-pa-root`; clean panels refresh stale revisions and reopen fresh; players get the named base/New gate, sealed wells and mode-switch behavior; open popovers are cleared/gated; board bridge carries the saved selection; scene status has Loading/Last good; panel destroy removes DOM and uses current details.
+- Second review rejected: destroy-on-close left the old panel DOM and a stale `<details>` closure, duplicating panels; native private-admin root was bound; an open popover bypassed sealed gating; mode selector mutated sealed looks.
+- Fixes above plus direct same-dropdown/post-redraw Cancel tests, history-dialog dispose, slim palette status, and Last good status. Final review approved with no High/Medium findings. Remaining limitation: private-admin has no direct fake-DialogV2 harness test; offline tests cannot certify native `<details>` timing or browser pixels.
+
+- Commit: pending at record time.
+- Exact reviewed diff identity before the final popover-clear/docs edit: working tree vs `2904934`, combined tracked diff SHA-256 `71ba1df62625f0f0ee9164fc1f296277f2c192e0d6a071f189e389f81828c9cd`; new files `appearance-panel.mjs` `c7338b44…`, `appearance-roots.mjs` `4e78d8f5…`, `appearance-panel.css` `250fd58f…`, panel test `3851ac74…`, shell test `cbd925e1…`. The final popover-clear (`popoverRole=null` in `loadState`) and `02-api-contracts` status documentation are covered by the same approval scope and focused re-run.

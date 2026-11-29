@@ -305,7 +305,8 @@ export function createAppearanceApi(deps) {
     get: () => null,
     list: () => [],
     remove: () => Promise.resolve({ ok: false }),
-    refresh: () => Promise.resolve({ ok: false })
+    refresh: () => Promise.resolve({ ok: false }),
+    status: () => ({ viewer: null, world: null })
   });
 
   const renderers = Object.freeze({

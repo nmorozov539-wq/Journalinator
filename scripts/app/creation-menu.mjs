@@ -9,6 +9,7 @@
 import {
   TEMPLATES, createNoteFromTemplate, templateMetadataFor, templateSkin
 } from "../templates.mjs";
+import { bindOwnedAppearanceRoot } from "./appearance-roots.mjs";
 
 export const CREATION_CHOICES = Object.freeze(TEMPLATES.map(template => Object.freeze({
   id: template.id,
@@ -121,6 +122,11 @@ export function openCreationMenu({
   element.className = "jn-creation-menu";
   element.setAttribute("role", "menu");
   element.setAttribute("aria-label", t("JN.Creation.MenuTitle"));
+  const appearanceBinding = bindOwnedAppearanceRoot(
+    globalThis.game?.journalinator?.appearance,
+    element,
+    globalThis.game?.user
+  );
 
   const items = CREATION_CHOICES.map(choice => {
     const item = doc.createElement("button");
@@ -145,6 +151,7 @@ export function openCreationMenu({
     if (closed) return;
     closed = true;
     removeOutside?.();
+    appearanceBinding.dispose();
     element.remove();
     doc.removeEventListener("keydown", onKeydown, true);
     if (restoreFocus) anchor?.focus?.({ preventScroll: true });

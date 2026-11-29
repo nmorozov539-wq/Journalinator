@@ -160,6 +160,17 @@ function createPaletteService({ library, sceneService, loadPixels, onChange = nu
     revisionFor() {
       return library?.readLibrary?.()?.revision ?? 0;
     },
+    /** Slim read-only scene-service state for the Appearance panel status line. */
+    status() {
+      const slim = state => state ? {
+        status: state.status ?? "idle",
+        hasPalette: Boolean(state.palette)
+      } : null;
+      return {
+        viewer: slim(sceneService?.getViewerState?.()),
+        world: slim(sceneService?.getWorldState?.())
+      };
+    },
     async extract({ source, signal } = {}) {
       if (source?.pixels) {
         return extractPalette(source.pixels, source);

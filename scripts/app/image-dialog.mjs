@@ -11,6 +11,7 @@ import { noteImagePath } from "../image-url.mjs";
 import { pickImage } from "../image-picker.mjs";
 import { parseDocument } from "../document/parse.mjs";
 import { t as defaultT } from "../i18n.mjs";
+import { bindOwnedAppearanceRoot } from "./appearance-roots.mjs";
 
 const EMPTY_REASON = "JN.Editor.ImageEmptyReason";
 const UNSAFE_REASON = "JN.Editor.ImageUnsafeReason";
@@ -126,6 +127,11 @@ export function buildImageDialog({
   element.setAttribute("role", "dialog");
   element.setAttribute("aria-modal", "true");
   element.dataset.mode = mode;
+  const appearanceBinding = bindOwnedAppearanceRoot(
+    globalThis.game?.journalinator?.appearance,
+    element,
+    globalThis.game?.user
+  );
 
   const heading = document.createElement("h3");
   heading.className = "jn-image-dialog-title";
@@ -198,6 +204,7 @@ export function buildImageDialog({
   const finish = result => {
     if (settled) return;
     settled = true;
+    appearanceBinding.dispose();
     element.remove();
     resolve(result);
   };
