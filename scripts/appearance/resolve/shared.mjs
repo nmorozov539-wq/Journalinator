@@ -117,7 +117,12 @@ export function buildKey({ target, values, context, dependencies, registry, pale
       noteSeed: context.noteSeed ?? null,
       viewport: context.viewport ?? null,
       live: context.livePalettes ?? null,
-      sharedBackground: context.sharedBackground ?? null
+      sharedBackground: context.sharedBackground ?? null,
+      sharedInterface: context.sharedInterfaceKey ?? null,
+      sharedInterfaceRevision: context.sharedInterfaceRevision ?? null,
+      // Runtime supplies a stable signature for the snapshot diagnostics; the
+      // full diagnostic objects never enter the canonical key.
+      sharedInterfaceDiagnostics: context.sharedInterfaceDiagnosticsKey ?? null
     },
     dependencies: {
       definitions,

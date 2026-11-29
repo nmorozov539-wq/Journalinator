@@ -112,3 +112,47 @@ A second independent review reproduced four remaining defects. Failing regressio
 - Verification after fixes: full `npm test` 921/921 pass; `npm run check` pass; appearance suite 217/217 pass; focused regressions 18/18 pass; `git diff --check` clean.
 - Independent review approved the exact final five-file diff after test-only strengthening for real private/shared placed objects and clearer unmeasured/paper-dim assertions.
 - No UI/CSS/localization/manifest changes, no live Foundry use, no merge/push/release/deployment.
+
+## UI phase authorization (2026-11-29)
+
+- Branch checked before this entry: `appearance-api`. Pre-existing work preserved: modified `docs/appearance-api/08-ui-map.md` (user formatting) and untracked `docs/appearance-api/UI-plan.md`. Neither is reset, reverted, cleaned, overwritten or staged by the appearance API commits.
+- `docs/appearance-api/UI-plan.md` supersedes the API-only "no UI changes" boundary for exactly the scope and stages it records. This authorization covers: the Appearance panel and its Interface/Canvas tabs, Follow-GM switch, interface and canvas paint cutover, note appearance controls, link appearance controls, pin appearance controls, stamp controls, creation defaults, diagnostics and the `--jn-ap-*` CSS cutover, including the private-canvas parity required by that plan.
+- Nothing outside that scope is authorized. Body saves, leases, private isolation, history, routing, anchors and undo behavior remain unchanged. No live Foundry process, world, socket session, browser-to-world connection or live macro is authorized at any stage.
+- Implementation order is the Stage 0-7 order in `UI-plan.md`. Each stage requires an independently reviewed exact diff and a coordinator commit before the next stage starts. `docs/appearance-api/08-ui-map.md` remains the requirements inventory; where it and `UI-plan.md` disagree, `UI-plan.md` is authoritative.
+- Stage 0 scope recorded before code edits: shared interface publication snapshot, shared interface target/permissions, viewer-level Follow-GM flag, schema/adapters/resolver/runtime hooks/subscriptions, and offline tests for GM authority, follower resolution, no-GM retention and permission denial. No visual change.
+
+## UI phase Stage 0 - contracts and shared publication (2026-11-29)
+
+Status: complete, independently reviewed, committed. No visual change.
+
+### Implemented
+
+- New `shared-interface` target, interface-only, backed by hidden world setting `appearanceSharedInterface`. Only the active GM may plan/apply; players and connected non-active GMs are denied and write nothing. The serialized adapter rechecks authority and validates the complete envelope.
+- New world setting `appearanceInterfaceSnapshot` published as `{version:1,revision,source:{kind:"shared-interface"},publisherId,authorityEpoch,status,interface,interfaceKey}`. The active GM resolves against the world palette, never the viewed canvas scene. Revisions are serialized and monotonic; a valid identical result does not write; malformed metadata is repaired; `interfaceKey` is a 16-hex FNV-1a hash, not raw context.
+- Viewer `followGM` master flag: `true` uses shared background + published shared interface; `false` uses retained personal background/interface regardless of `backgroundMode`; absent preserves legacy behavior. Resolution never rewrites stored choices.
+- Followers consume only the durable snapshot. Malformed/incomplete snapshots fall back with `invalid-input`/`live-fallback` diagnostics; a thrown snapshot read is diagnosed and cannot break viewer resolution. Missing interface definitions/assets or unreadable/incompatible envelopes skip publication and retain the last good snapshot; definition recovery republishes. Missing swatch/palette references resolve to their stored per-reference fallback and still publish.
+- Publication triggers are coalesced: startup after the initial source refresh, palette/definition/asset changes, shared-interface setting changes, active-GM/user changes and adapter applies. `sourcesReady` prevents pre-refresh publication frames. A new snapshot broadcasts a settings invalidation so viewer subscribers re-resolve.
+- Preset planner accepts interface presets for the shared-interface target with a distinct aggregate; the real-adapter `noop` plan shape is honored alongside fake-transport `changed`.
+- Contract docs 03, 04 and 07 updated for the new target, settings, follower semantics and verification row.
+
+### Files
+
+Tracked: `scripts/appearance/{types,schema,defaults,storage,resolve,resolve/shared,interface,presets,api,runtime}.mjs`; `docs/appearance-api/{03-storage-and-compatibility,04-palettes-and-interface,07-verification,09-execution-record}.md`.
+New: `scripts/appearance/shared-interface.mjs`, `scripts/appearance/adapters/shared-interface.mjs`, `tests/appearance-shared-interface-pure.test.mjs`, `tests/appearance-shared-interface-runtime.test.mjs`.
+Excluded pre-existing work: `docs/appearance-api/08-ui-map.md` formatting (17/17) and untracked `docs/appearance-api/UI-plan.md`; neither was staged or committed.
+
+### Verification
+
+- `node --test tests/appearance-shared-interface-pure.test.mjs tests/appearance-shared-interface-runtime.test.mjs` -> 47 pass, 0 fail.
+- `node --test tests/appearance-schema.test.mjs tests/appearance-resolve.test.mjs tests/appearance-storage.test.mjs tests/appearance-preferences.test.mjs tests/appearance-presets.test.mjs tests/appearance-runtime.test.mjs tests/appearance-facade-regressions.test.mjs` -> 85 pass, 0 fail.
+- `node --test tests/appearance-*.test.mjs` -> 264 pass, 0 fail.
+- `npm run check` -> all module scripts passed syntax checks.
+- `git diff --check` -> clean.
+- No Foundry process, world, socket session, browser connection or live macro was used.
+
+### Independent review and resolution
+
+- First review rejected: unreadable envelope replaced the last snapshot; missing definitions replaced it and never republished; shared target used the viewed scene while publication used the world palette; ready snapshots were not shape-validated. Fixed with blocking diagnostics, definition/asset republish, world-palette context and full resolved-interface validation.
+- Second review rejected: token validation covered only 13 of the 25 core tokens plus omitted semantic/surface/alpha metadata; missing swatch/palette fallbacks were wrongly blocked. Fixed with the exported shared token contract, complete snapshot/metadata validation and path-aware blocking that allows color fallbacks.
+- Third review approved with Low metadata/startup edges; those were also closed: ready snapshots require a hashed key, malformed current metadata is repaired, `sourcesReady` gates direct publication, and fallback diagnostics participate in the viewer key.
+- Final delta review approved. Remaining limitations: no live/browser certification; in-flight async writes cannot be aborted once inside storage; cross-tab/world-setting writes are last-write-wins; unknown future snapshot versions are not preserved by the derived-cache publisher; both docs and UI-plan are outside this stage's code verification.

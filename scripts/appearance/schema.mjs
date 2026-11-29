@@ -677,6 +677,9 @@ export function validateViewerValues(value) {
     if (key === "backgroundMode") {
       const result = enumValue(child, ["follow-shared", "personal"], path);
       if (!result.ok) return result;
+    } else if (key === "followGM") {
+      const result = booleanValue(child, path);
+      if (!result.ok) return result;
     } else if (key === "personalBackground") {
       const result = validateBackgroundValues(child);
       if (!result.ok) return result;
@@ -906,6 +909,7 @@ export function kindInDomain(kind, domain) {
 const TARGET_FIELDS = Object.freeze({
   viewer: ["kind", "userId"],
   "shared-background": ["kind"],
+  "shared-interface": ["kind"],
   "private-background": ["kind", "workspaceId"],
   note: ["kind", "board", "noteId", "workspaceId"],
   "note-link": ["kind", "board", "noteId", "linkId", "workspaceId"],
@@ -1021,7 +1025,8 @@ export function validateEnvelopeForWrite(raw, { allowedCategories = CATEGORY_KEY
 }
 
 function validateViewerValuesKey(key, value, allowedCategories) {
-  if (key === "backgroundMode" || key === "personalBackground" || key === "interface" || key === "placement") {
+  if (key === "backgroundMode" || key === "followGM" || key === "personalBackground"
+      || key === "interface" || key === "placement") {
     return validateViewerValues({ [key]: value });
   }
   const category = key;
@@ -1086,6 +1091,7 @@ const PIN_SHAPE = Object.freeze({ definitionId: 1, playerId: 1 });
 const STAMP_SHAPE = Object.freeze({ enabled: 1, definitionId: 1, ink: COLOR_SHAPE, size: 1 });
 const VIEWER_SHAPE = Object.freeze({
   backgroundMode: 1,
+  followGM: 1,
   personalBackground: BACKGROUND_SHAPE,
   interface: INTERFACE_SHAPE,
   placement: Object.freeze({ note: NOTE_SHAPE, link: LINK_SHAPE, pin: PIN_SHAPE, stamp: STAMP_SHAPE })
@@ -1203,7 +1209,7 @@ export function validatePatch(patch, { allowedRoots = CATEGORY_KEYS } = {}) {
     if (!result.ok) return result;
     const categoryCheck = hasOwn(CATEGORY_VALIDATORS, root)
       ? validateCategoryValues(root, result.value)
-      : (["backgroundMode", "personalBackground", "interface", "placement"].includes(root)
+      : (["backgroundMode", "followGM", "personalBackground", "interface", "placement"].includes(root)
         ? validateViewerValues({ [root]: result.value })
         : { ok: true });
     if (!categoryCheck.ok) return categoryCheck;

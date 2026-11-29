@@ -46,6 +46,41 @@ function viewerBackground(values, context, mode) {
 }
 
 /**
+ * Builds the interface part while following the GM. A published snapshot value is
+ * used verbatim (it was already resolved by the publisher); otherwise the built-in
+ * interface defaults render with a live-fallback diagnostic. Snapshot diagnostics
+ * are carried unmodified because their paths are already viewer-qualified.
+ */
+function sharedInterfacePart(context) {
+  const diagnostics = Array.isArray(context.sharedInterfaceDiagnostics)
+    ? cloneJson(context.sharedInterfaceDiagnostics)
+    : [];
+  const snapshot = context.sharedInterface;
+  if (snapshot && typeof snapshot === "object" && !Array.isArray(snapshot)) {
+    const definitionId = typeof snapshot.definitionId === "string" ? snapshot.definitionId : null;
+    return {
+      value: snapshot,
+      diagnostics: [],
+      dependencies: {
+        definitions: definitionId ? [{ kind: "interface", id: definitionId }] : [],
+        assets: [],
+        palettes: []
+      },
+      requestedIds: {},
+      extraDiagnostics: diagnostics
+    };
+  }
+  const fallback = resolveInterface({}, context);
+  return {
+    ...fallback,
+    extraDiagnostics: [
+      ...diagnostics,
+      { code: "live-fallback", path: "/interface", message: "no shared interface snapshot; using fallback" }
+    ]
+  };
+}
+
+/**
  * @param {{
  *   target: Object,
  *   settings?: Object,
@@ -67,8 +102,19 @@ export function resolveAppearance({ target, settings, registry, palettes, assets
   switch (target.kind) {
     case "viewer": {
       const viewer = deepMerge(VIEWER_DEFAULTS, values);
-      const background = viewerBackground(values, ctx, viewer.backgroundMode);
-      const interfaceResult = resolveInterface(values.interface ?? {}, ctx);
+      const followGM = viewer.followGM;
+      let background;
+      let interfaceResult;
+      if (followGM === true) {
+        background = resolveBackground(ctx.sharedBackground ?? {}, ctx);
+        interfaceResult = sharedInterfacePart(ctx);
+      } else if (followGM === false) {
+        background = resolveBackground(values.personalBackground ?? {}, ctx);
+        interfaceResult = resolveInterface(values.interface ?? {}, ctx);
+      } else {
+        background = viewerBackground(values, ctx, viewer.backgroundMode);
+        interfaceResult = resolveInterface(values.interface ?? {}, ctx);
+      }
       const note = resolveNote(values.placement?.note ?? {}, ctx);
       const stamp = resolveStamp(values.placement?.stamp ?? {}, ctx);
       const link = resolveLink(values.placement?.link ?? {}, ctx);
@@ -110,7 +156,10 @@ export function resolveAppearance({ target, settings, registry, palettes, assets
         link: "/placement/link",
         pin: "/placement/pin"
       })[key] ?? `/${key}`);
-      return finish({ target, domain, value, parts, relevantValues, ctx, ...combined });
+      return finish({
+        target, domain, value, parts, relevantValues, ctx, ...combined,
+        diagnostics: [...combined.diagnostics, ...(parts.interface.extraDiagnostics ?? [])]
+      });
     }
     case "shared-background":
     case "private-background": {
@@ -119,6 +168,14 @@ export function resolveAppearance({ target, settings, registry, palettes, assets
       domain = "backgrounds";
       value = background.value;
       const combined = combine({ background }, key => `/${key}`);
+      return finish({ target, domain, value, parts, relevantValues, ctx, ...combined });
+    }
+    case "shared-interface": {
+      const interfaceResult = resolveInterface(values.interface ?? values, ctx);
+      parts = { interface: interfaceResult };
+      domain = "interface";
+      value = interfaceResult.value;
+      const combined = combine({ interface: interfaceResult }, key => `/${key}`);
       return finish({ target, domain, value, parts, relevantValues, ctx, ...combined });
     }
     case "note": {
@@ -164,7 +221,10 @@ function finish({ target, domain, value, parts, relevantValues, ctx, diagnostics
   const palettes = [];
   const swatches = [];
   colorRefs(relevantValues, palettes, swatches);
-  if (target.kind === "viewer") colorRefs(ctx.sharedBackground ?? {}, palettes, swatches);
+  if (target.kind === "viewer") {
+    colorRefs(ctx.sharedBackground ?? {}, palettes, swatches);
+    colorRefs(ctx.sharedInterface ?? {}, palettes, swatches);
+  }
   for (const ref of dependencies.definitions ?? []) {
     const definition = ctx.registry?.get?.(ref.kind, ref.id);
     if (definition) colorRefs(definition.defaults, palettes, swatches);

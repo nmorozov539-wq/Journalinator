@@ -48,6 +48,21 @@ Persist one final result per source change, not loading/progress frames. Last-go
 
 Runtime hooks: canvasReady for viewer; updateScene for relevant active/viewed image, color or active-state changes; createUser/updateUser/deleteUser/userConnected (the same hooks as startEditResync) for active-GM/source reevaluation; updateSetting for shared binding/snapshot. Use a single refreshSource check to deduplicate hook bursts. Hook IDs are owned/disposed by runtime service. No app re-render hook changes in this delivery.
 
+## Authoritative shared interface publication
+
+The active GM is the single writer for the shared interface, just as for the shared background.
+
+- Register hidden world setting `appearanceSharedInterface` for the active GM's interface envelope and `appearanceInterfaceSnapshot` for the published result.
+- `{kind:'shared-interface'}` is an interface-only target. The active GM plans and applies it; a player or a connected non-active GM is denied and writes nothing. The serialized adapter re-checks authority immediately before each write.
+- The active GM resolves the shared interface against the **world** palette (`game.scenes.active`), never the GM's viewed canvas scene, and publishes:
+  `{version:1,revision,source:{kind:'shared-interface'},publisherId,authorityEpoch,status:'ready'|'fallback',interface,interfaceKey}`.
+  `interface` is the complete resolved interface value (roles, semantic colors, tokens and mode). `interfaceKey` is a deterministic hash of the resolution key, never raw context or palette text. Revisions increment monotonically; an identical resolved interface against a valid current snapshot does not write or bump the revision. Malformed snapshot metadata is repaired on the next publication and may bump the revision.
+- Only the active GM publishes. A queued or in-flight publication re-checks authority and disposal immediately before the write.
+- Followers resolve `followGM:true` from the durable snapshot only. They never read or independently derive the shared-interface envelope. An absent or malformed snapshot falls back to built-in interface defaults with a visible diagnostic; a malformed `ready` snapshot is rejected as fallback rather than painting partial roles or tokens.
+- The last durable snapshot remains authoritative while a new source loads, while no GM is active, and when the shared interface envelope is unreadable, incompatible or references a missing interface definition/asset. Those conditions skip publication instead of replacing the last good look with defaults. Missing swatch/palette colour references are different: they resolve to their stored per-reference fallback and still publish, preserving the reference.
+- Re-evaluate publication on palette changes, definition/asset registration or recovery, shared-interface setting changes, active-GM changes and runtime start. Coalesce triggers; do not publish loading/progress frames.
+- The snapshot contains no viewer IDs, personal interface values, source URLs, asset references or private data. It is world-readable because it is shared appearance, not private state.
+
 ## Interface color algorithm
 
 Eight requested inputs: base, panel, raised, control, text, mutedText, border, accent. Additional semantic defaults: success #53936b, warning #c79848, danger #b85347, privateWorkspace from the current theme's private cue if present, otherwise #8b69a5. Preserve explicit semantic overrides. Built-in compatibility roles use current theme literals, with panel for unsupported raised/control. Manual mode is light/dark, used for deterministic adjustment direction; live binding uses extraction's existing light/dark luminance threshold .64.

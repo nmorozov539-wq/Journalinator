@@ -14,12 +14,16 @@ import {
 } from "./schema.mjs";
 
 export function rootsForTarget(target) {
-  if (target?.kind === "viewer") return ["backgroundMode", "personalBackground", "interface", "placement"];
+  if (target?.kind === "viewer") {
+    return ["backgroundMode", "followGM", "personalBackground", "interface", "placement"];
+  }
   return [...(TARGET_CATEGORIES[target?.kind] ?? [])];
 }
 
 export function allowedCategoriesForTarget(target) {
-  if (target?.kind === "viewer") return ["backgroundMode", "personalBackground", "interface", "placement"];
+  if (target?.kind === "viewer") {
+    return ["backgroundMode", "followGM", "personalBackground", "interface", "placement"];
+  }
   return [...(TARGET_CATEGORIES[target?.kind] ?? [])];
 }
 
@@ -33,6 +37,7 @@ export function selectTargetValues(target, values = {}) {
   if (target?.kind === "viewer") {
     return {
       backgroundMode: values.backgroundMode,
+      followGM: values.followGM,
       personalBackground: values.personalBackground,
       interface: values.interface,
       placement: values.placement
@@ -126,7 +131,7 @@ function changesBetween(before, after) {
 function validateTargetValues(target, values) {
   if (target.kind === "viewer") {
     for (const key of Object.keys(values)) {
-      if (!["backgroundMode", "personalBackground", "interface", "placement"].includes(key)) {
+      if (!["backgroundMode", "followGM", "personalBackground", "interface", "placement"].includes(key)) {
         return { ok: false, error: mutationError("invalid", key, "unknown viewer category") };
       }
     }

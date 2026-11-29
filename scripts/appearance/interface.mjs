@@ -8,7 +8,12 @@
  */
 export const TOKEN_PREFIX = "--jn-ap-";
 
-const CORE_TOKENS = Object.freeze([
+/**
+ * Shared token contract consumed by `resolveTokens` and by published-interface
+ * validation. Keep these lists complete: they are the full set of tokens the
+ * interface binder expects a resolved interface to provide.
+ */
+export const CORE_TOKENS = Object.freeze([
   "base", "panel", "raised", "control", "text", "mutedText", "border", "accent",
   "onBase", "onPanel", "onRaised", "onControl", "onAccent",
   "onSuccess", "onWarning", "onDanger", "onPrivateWorkspace",
@@ -16,8 +21,8 @@ const CORE_TOKENS = Object.freeze([
   "disabledText", "disabledFill"
 ]);
 
-const SURFACE_TOKENS = Object.freeze(["base", "panel", "raised", "control"]);
-const ALPHA_TOKENS = Object.freeze([
+export const SURFACE_TOKENS = Object.freeze(["base", "panel", "raised", "control"]);
+export const ALPHA_TOKENS = Object.freeze([
   "hover", "pressed", "selected", "disabledText", "disabledFill", "shadow", "backdrop"
 ]);
 

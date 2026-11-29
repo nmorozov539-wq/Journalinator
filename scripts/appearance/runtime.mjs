@@ -11,9 +11,11 @@ import { createAssetService } from "./assets.mjs";
 import { createPreferencesAdapter } from "./adapters/preferences.mjs";
 import { createSharedAdapter } from "./adapters/shared.mjs";
 import { createPrivateAdapter } from "./adapters/private.mjs";
+import { createSharedInterfaceAdapter } from "./adapters/shared-interface.mjs";
 import { createPresets } from "./presets.mjs";
 import { extractPalette, copyPalette } from "./palettes.mjs";
 import { createSceneService, createWorldSnapshotPublisher, VIEWER_STREAM, WORLD_STREAM } from "./scene-service.mjs";
+import { createSharedInterfacePublisher, readPublishedInterface } from "./shared-interface.mjs";
 import { createAppearanceApi } from "./api.mjs";
 import { getTheme, listThemes, savedThemes, BUILTIN_THEME_IDS } from "../styles/themes.mjs";
 import { projectLegacyBackground, projectLegacyInterface, projectLegacyViewer } from "./legacy.mjs";
@@ -26,6 +28,36 @@ import { authorityEpoch } from "../edit-session.mjs";
 import { findPrivateCoordinator } from "../private/private-session.mjs";
 
 const MODULE_ID = "fvtt-journalinator";
+
+/**
+ * Resolution diagnostics that mean the current shared-interface input is not a
+ * trustworthy look. Publication must leave the last durable snapshot untouched
+ * rather than replacing it with built-in defaults.
+ */
+const ALWAYS_PUBLISH_BLOCKING = new Set([
+  "invalid-input", "incompatible", "unsupported-version", "missing-asset"
+]);
+
+/**
+ * A missing swatch/palette ColorValue resolves to its stored per-reference
+ * fallback and is still a valid look. Only a missing interface definition (the
+ * `/definitionId` reference) makes the resolved interface untrustworthy.
+ */
+function isPublicationBlocker(diagnostic) {
+  const code = diagnostic?.code;
+  if (ALWAYS_PUBLISH_BLOCKING.has(code)) return true;
+  return code === "missing-definition"
+    && typeof diagnostic.path === "string"
+    && diagnostic.path.endsWith("/definitionId");
+}
+
+/** Stable cache signature for follower diagnostics; full objects stay out of the key. */
+function diagnosticsKey(diagnostics) {
+  if (!Array.isArray(diagnostics) || diagnostics.length === 0) return null;
+  const entries = [...new Set(diagnostics.map(diagnostic =>
+    `${diagnostic?.code ?? ""}:${diagnostic?.path ?? ""}`))].sort();
+  return entries.length ? entries.join("|") : null;
+}
 
 const isObject = value => !!value && typeof value === "object" && !Array.isArray(value);
 
@@ -41,6 +73,10 @@ function isGM() {
 
 function hasActiveGM() {
   return Boolean(globalThis.game?.users?.activeGM);
+}
+
+function isActiveGM() {
+  return isGM() && globalThis.game?.users?.activeGM?.id === currentUserId();
 }
 
 function randomID() {
@@ -336,12 +372,19 @@ export function createAppearanceRuntime({
 } = {}) {
   installGeneratedBuiltins(registry);
   let paletteRevision = 0;
+  let ready = false;
+  let sourcesReady = false;
+  let disposed = false;
   const eventHub = createEventHub({
     getRegistryRevision: () => registry.revision,
     getPaletteRevision: () => paletteRevision
   });
   eventHub.subscribe({}, event => {
     if (event.types?.includes("palette")) paletteRevision += 1;
+    const republish = event.types?.includes("palette")
+      || event.types?.includes("definition")
+      || event.types?.includes("asset");
+    if (republish && ready && sourcesReady && !disposed) void publishSharedInterface();
     try {
       if (event.types?.includes("definition")) {
         globalThis.Hooks?.callAll?.("journalinatorAppearanceDefinitionChanged", event);
@@ -398,6 +441,24 @@ export function createAppearanceRuntime({
     privateStore,
     getTheme: () => getTheme(globalThis.game?.settings?.get?.(MODULE_ID, "boardTheme") ?? "stylized"),
     coordinator: (workspaceId, noteId) => findPrivateCoordinator(workspaceId, noteId)
+  });
+
+  const interfacePublisher = createSharedInterfacePublisher({
+    isActiveGM,
+    getPublisherId: currentUserId,
+    getAuthorityEpoch: () => authorityEpoch?.() ?? null,
+    readSnapshot: () => settings.get(SETTINGS.interfaceSnapshot),
+    writeSnapshot: value => settings.set(SETTINGS.interfaceSnapshot, value)
+  });
+  const sharedInterface = createSharedInterfaceAdapter({
+    readEnvelope: () => settings.get(SETTINGS.sharedInterface),
+    writeEnvelope: envelope => settings.set(SETTINGS.sharedInterface, envelope),
+    currentUserId,
+    isGM,
+    hasActiveGM,
+    isActiveGM,
+    randomID,
+    onChanged: () => { void publishSharedInterface(); }
   });
 
   const publisher = setupWorldPublisher(settings);
@@ -474,24 +535,50 @@ export function createAppearanceRuntime({
     palettesService,
     presetsService,
     events: eventHub,
-    adapters: { shared, private: privateAdapter, preferences },
+    adapters: { shared, private: privateAdapter, preferences, sharedInterface },
     currentUserId,
     randomID,
     isReady: () => runtime?.ready === true,
     getContext: target => {
       const values = {};
+      const viewerPalette = sceneService.getViewerState().palette;
+      const worldPalette = sceneService.getWorldState().palette;
       if (target?.kind === "viewer") {
         const sharedRead = shared.read({ kind: "shared-background" });
         values.sharedBackground = sharedRead?.effectiveInput?.background ?? {};
-        values.livePalettes = {
-          viewer: sceneService.getViewerState().palette,
-          world: sceneService.getWorldState().palette
-        };
+        // Followers paint from the durable published snapshot, never from the
+        // shared interface envelope (which may hold unpublished GM edits).
+        let published = null;
+        let snapshotDiagnostics = [];
+        try {
+          published = readPublishedInterface(settings.get(SETTINGS.interfaceSnapshot));
+          snapshotDiagnostics = published?.diagnostics ?? [];
+        } catch {
+          // A settings read failure must degrade to the normal live fallback,
+          // never break viewer resolution.
+          snapshotDiagnostics = [{
+            code: "invalid-input",
+            path: "/interface",
+            message: "shared interface snapshot could not be read"
+          }];
+        }
+        const usable = published?.status === "ready" ? published : null;
+        values.sharedInterface = usable?.value ?? null;
+        // Revision and (valid) key describe the snapshot even when its value is
+        // unusable; they help the resolver key distinguish fallback states.
+        values.sharedInterfaceRevision = published?.revision ?? null;
+        values.sharedInterfaceKey = published?.key ?? null;
+        // Fallback/malformed snapshots still carry a diagnostic explaining why
+        // the resolver had to use built-in defaults.
+        values.sharedInterfaceDiagnostics = snapshotDiagnostics;
+        values.sharedInterfaceDiagnosticsKey = diagnosticsKey(snapshotDiagnostics);
+        values.livePalettes = { viewer: viewerPalette, world: worldPalette };
+      } else if (target?.kind === "shared-interface") {
+        // The active GM publishes the shared interface; it must resolve from
+        // the world palette, never the palette that GM happens to view locally.
+        values.livePalettes = { viewer: worldPalette, world: worldPalette };
       } else {
-        values.livePalettes = {
-          viewer: sceneService.getViewerState().palette,
-          world: sceneService.getWorldState().palette
-        };
+        values.livePalettes = { viewer: viewerPalette, world: worldPalette };
       }
       values.legacyThemeId = globalThis.game?.settings?.get?.(MODULE_ID, "boardTheme") ?? "stylized";
       values.playerColorFor = playerColorFor;
@@ -598,8 +685,6 @@ export function createAppearanceRuntime({
     });
   }
   const hookIds = [];
-  let ready = false;
-  let disposed = false;
 
   function addHook(name, fn) {
     if (typeof globalThis.Hooks?.on !== "function") return;
@@ -612,7 +697,59 @@ export function createAppearanceRuntime({
     // Every client owns a world stream: a GM publishes, followers consume the
     // durable snapshot. Players must never skip this and get stuck on idle.
     await sceneService.refresh({ viewer: true, world: true });
-    if (!disposed) eventHub.emit("palette", []);
+    if (disposed) return;
+    sourcesReady = true;
+    eventHub.emit("palette", []);
+    await publishSharedInterface();
+  }
+
+  /**
+   * Resolves the shared interface against the world palette and publishes it as
+   * the active GM. Never throws: a failed publication leaves the last durable
+   * snapshot authoritative and runtime startup intact.
+   */
+  async function publishSharedInterface() {
+    if (!ready || !sourcesReady || disposed) return null;
+    if (!interfacePublisher.isActiveGM()) return null;
+    let resolved;
+    try {
+      const worldPalette = sceneService.getWorldState().palette;
+      resolved = api.resolve({
+        target: { kind: "shared-interface" },
+        context: { livePalettes: { viewer: worldPalette, world: worldPalette } }
+      });
+    } catch (error) {
+      console.warn("Journalinator: shared interface resolution failed", error);
+      return null;
+    }
+    if (disposed || !interfacePublisher.isActiveGM()) return null;
+    const diagnostics = Array.isArray(resolved?.diagnostics) ? resolved.diagnostics : [];
+    const blocking = diagnostics.filter(isPublicationBlocker);
+    if (blocking.length) {
+      // An unreadable or incomplete shared-interface state must not overwrite
+      // the last good snapshot with built-in defaults.
+      console.warn(
+        "Journalinator: shared interface publication skipped",
+        blocking.map(diagnostic => diagnostic.code)
+      );
+      return null;
+    }
+    const previous = interfacePublisher.readSnapshot();
+    try {
+      const snapshot = await interfacePublisher.publish({
+        interface: resolved?.value,
+        interfaceKey: resolved?.key,
+        verify: () => !disposed && interfacePublisher.isActiveGM()
+      });
+      if (snapshot && snapshot.revision !== previous?.revision) {
+        // Broadcast: viewer-target subscribers must re-resolve too.
+        eventHub.emit("settings", []);
+      }
+      return snapshot;
+    } catch (error) {
+      console.warn("Journalinator: shared interface publication failed", error);
+      return null;
+    }
   }
 
   const instance = {
@@ -623,7 +760,7 @@ export function createAppearanceRuntime({
     sceneService,
     presets: presetsService,
     palettes: palettesService,
-    adapters: { shared, private: privateAdapter, preferences },
+    adapters: { shared, private: privateAdapter, preferences, sharedInterface },
     publisher,
     get ready() { return ready; },
     async begin() {
@@ -637,10 +774,14 @@ export function createAppearanceRuntime({
       addHook("deleteUser", refreshSources);
       addHook("userConnected", refreshSources);
       addHook("updateSetting", detail => {
+        const key = typeof detail?.key === "string" ? detail.key : "";
+        const matches = name => key === name || key.endsWith(`.${name}`);
         refreshSources();
-        if (detail?.key?.includes("appearance") || detail?.key === "boardTheme") {
+        if (key.includes("appearance") || key === "boardTheme") {
           eventHub.emit("settings", []);
         }
+        if (matches(SETTINGS.sharedInterface)) void publishSharedInterface();
+        if (matches(SETTINGS.interfaceSnapshot)) eventHub.emit("settings", []);
         schedulePreload();
       });
       addHook("updateJournalEntryPage", () => {
@@ -663,6 +804,9 @@ export function createAppearanceRuntime({
         console.error("Journalinator: appearance registration hook failed", err);
       }
       await sceneService.refresh({ viewer: true, world: true });
+      if (disposed) return api;
+      sourcesReady = true;
+      await publishSharedInterface();
       if (disposed) return api;
       preloadResolved(persistedAppearanceTargets());
       return api;
@@ -703,6 +847,12 @@ export function installAppearanceRuntime(options = {}) {
       default: { version: 1, users: {} }
     });
     game.settings.register(MODULE_ID, SETTINGS.sceneSnapshot, {
+      scope: "world", config: false, type: Object, default: null
+    });
+    game.settings.register(MODULE_ID, SETTINGS.sharedInterface, {
+      scope: "world", config: false, type: Object, default: null
+    });
+    game.settings.register(MODULE_ID, SETTINGS.interfaceSnapshot, {
       scope: "world", config: false, type: Object, default: null
     });
   }

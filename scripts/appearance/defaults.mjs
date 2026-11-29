@@ -162,6 +162,7 @@ export function defaultsForTarget(target) {
     case "viewer": return VIEWER_DEFAULTS;
     case "shared-background":
     case "private-background": return BACKGROUND_DEFAULTS;
+    case "shared-interface": return INTERFACE_DEFAULTS;
     case "note": return { note: NOTE_DEFAULTS, stamp: STAMP_DEFAULTS };
     case "note-link":
     case "pin-link": return LINK_DEFAULTS;

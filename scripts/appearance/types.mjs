@@ -45,7 +45,7 @@ export const KIND_DOMAINS = Object.freeze({
 
 /** Target descriptor kinds accepted by the public facade. */
 export const TARGET_KINDS = Object.freeze([
-  "viewer", "shared-background", "private-background", "note",
+  "viewer", "shared-background", "shared-interface", "private-background", "note",
   "note-link", "pin-link", "anchor-pin", "board-pin"
 ]);
 
@@ -53,6 +53,7 @@ export const TARGET_KINDS = Object.freeze([
 export const TARGET_CATEGORIES = Object.freeze({
   viewer: Object.freeze(["background", "interface", "placement"]),
   "shared-background": Object.freeze(["background"]),
+  "shared-interface": Object.freeze(["interface"]),
   "private-background": Object.freeze(["background"]),
   note: Object.freeze(["note", "stamp"]),
   "note-link": Object.freeze(["link"]),
@@ -65,7 +66,9 @@ export const TARGET_CATEGORIES = Object.freeze({
 export const SETTINGS = Object.freeze({
   preferences: "appearancePreferences",
   library: "appearanceLibrary",
-  sceneSnapshot: "appearanceSceneSnapshot"
+  sceneSnapshot: "appearanceSceneSnapshot",
+  sharedInterface: "appearanceSharedInterface",
+  interfaceSnapshot: "appearanceInterfaceSnapshot"
 });
 
 export const BUILTIN_PROVIDER = "journalinator";

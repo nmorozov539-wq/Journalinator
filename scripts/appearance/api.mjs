@@ -59,7 +59,7 @@ function uniqueAssets(list) {
 /**
  * @param {{
  *   registry:Object, assets:Object, palettesService:Object, presetsService:Object,
- *   events:Object, adapters:{shared:Object,private:Object,preferences:Object},
+ *   events:Object, adapters:{shared:Object,private:Object,preferences:Object,sharedInterface?:Object},
  *   getContext?:Function, currentUserId?:Function, isReady?:Function,
  *   randomID?:Function
  * }} deps
@@ -77,6 +77,7 @@ export function createAppearanceApi(deps) {
     if (target?.kind === "private-background" || (target?.board === "private")) {
       return adapters.private ?? null;
     }
+    if (target?.kind === "shared-interface") return adapters.sharedInterface ?? null;
     return adapters.shared ?? null;
   }
 

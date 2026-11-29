@@ -36,7 +36,7 @@ import {
 
 const TARGET_KINDS_FOR_CATEGORY = Object.freeze({
   background: Object.freeze(["viewer", "shared-background", "private-background"]),
-  interface: Object.freeze(["viewer"]),
+  interface: Object.freeze(["viewer", "shared-interface"]),
   note: Object.freeze(["viewer", "note"]),
   link: Object.freeze(["viewer", "note-link", "pin-link"]),
   pin: Object.freeze(["viewer", "anchor-pin", "board-pin"]),
@@ -245,6 +245,7 @@ function fragmentFor(category, destination, preset) {
 function aggregateFor(target) {
   if (target.kind === "viewer") return { aggregate: "viewer", key: `viewer:${target.userId}` };
   if (target.kind === "shared-background") return { aggregate: "shared-background", key: "shared-background" };
+  if (target.kind === "shared-interface") return { aggregate: "shared-interface", key: "shared-interface" };
   if (target.kind === "private-background") {
     return { aggregate: "private-workspace", key: `private:${target.workspaceId}` };
   }
@@ -630,7 +631,10 @@ export function createPresets(options = {}) {
           capability: capability([...groupsByKey.values()], input)
         };
       }
-      if (!planned.changed) continue;
+      // Document adapters return a facade-shaped plan with `noop` rather than
+      // `changed`; the two are equivalent and must not silently drop the write.
+      const changed = planned.changed ?? (planned.noop === false);
+      if (!changed) continue;
 
       const group = groupsByKey.get(write.aggregate.key) ?? {
         key: write.aggregate.key,
