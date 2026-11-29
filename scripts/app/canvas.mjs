@@ -778,6 +778,20 @@ export default class JournalCanvas {
     });
   }
 
+  /**
+   * Content height of the mounted in-place source, independent of the card's current
+   * minimum height. The mirror is in flow and includes its 20 px padding, so this can be
+   * used directly as a paper-height floor. Returns 0 when no editor is mounted or layout
+   * cannot be measured (detached/jsdom cards).
+   */
+  #editorContentHeight(note, el) {
+    if (!note || this.editingNoteId !== note._id) return 0;
+    const inner = el?.querySelector?.(".jn-source-mirror-inner");
+    const mirror = inner ?? el?.querySelector?.(".jn-source-mirror");
+    const height = Number(mirror?.offsetHeight ?? 0);
+    return Number.isFinite(height) && height > 0 ? Math.ceil(height) : 0;
+  }
+
   #computeAutoSize(note, view) {
     const available = this.root.clientWidth > 0 ? this.root.clientWidth : undefined;
     const key = autoSizeCacheKey({
@@ -895,6 +909,11 @@ export default class JournalCanvas {
       el.classList.remove("jn-sized");
     }
     el.style.width = `${width}px`;
+    // While editing, the source mirror owns the true content height. In automatic mode this
+    // normally matches the measured preview; in manual mode it is the only thing that can grow
+    // the card, so long edits never become an internal textarea scrollbar or get clipped.
+    const editorHeight = this.#editorContentHeight(note, el);
+    if (editorHeight > minimumHeight) minimumHeight = editorHeight;
     el.style.minHeight = `${minimumHeight}px`;
 
     // Read the finished box once. With real layout this includes any content that grows past
@@ -1070,6 +1089,9 @@ export default class JournalCanvas {
     const pins = this.pinLayer.querySelectorAll("[data-pin-ref]");
     const valid = new Set([...pins].map(pin => pin.dataset.pinRef));
     if (this.selectedPinRef && !valid.has(this.selectedPinRef)) this.selectedPinRef = null;
+    // A hovered pin that a render removed must not keep owning Delete/Backspace through a stale
+    // ref; otherwise the next press is swallowed as an empty no-op.
+    if (this.hoverPinRef && !valid.has(this.hoverPinRef)) this.hoverPinRef = null;
     for (const ref of this.selectedPinRefs) {
       if (!valid.has(ref)) this.selectedPinRefs.delete(ref);
     }
@@ -2154,8 +2176,19 @@ export default class JournalCanvas {
    * shortcut cannot fall through to note or link deletion.
    */
   deletePinForShortcut({ repeat = false } = {}) {
-    if (!this.selectedPinRef && !this.hoverPinRef) return false;
-    if (!repeat) this.#deleteTargetPin();
+    const ref = this.#pinDeleteRef();
+    if (!ref) {
+      // A ref left behind by a render/pin removal must not consume the shortcut as a no-op.
+      if (this.selectedPinRef || this.hoverPinRef) this.#syncPinSelection();
+      return false;
+    }
+    if (!repeat) {
+      // Delete/Backspace is an explicit command: end any click-armed thread first. A permanent
+      // main pin still refuses the delete, but must not leave the next pin click interpreted as
+      // the second half of a connection instead of a fresh selection.
+      this.#cancelPinInteraction();
+      this.#deleteTargetPin(ref);
+    }
     return true;
   }
 
@@ -3081,8 +3114,14 @@ export default class JournalCanvas {
     return true;
   }
 
-  #deleteTargetPin() {
-    const ref = this.selectedPinRef ?? this.hoverPinRef;
+  /** The live selected pin first, then the live hovered pin. A stale ref never wins. */
+  #pinDeleteRef() {
+    if (this.selectedPinRef && this.#pinPoint(this.selectedPinRef)) return this.selectedPinRef;
+    if (this.hoverPinRef && this.#pinPoint(this.hoverPinRef)) return this.hoverPinRef;
+    return null;
+  }
+
+  #deleteTargetPin(ref = this.#pinDeleteRef()) {
     if (!ref || !this.#pinPoint(ref)?.movable || this.readOnly) return false;
     const pin = [...this.pinLayer.querySelectorAll("[data-pin-ref]")]
       .find(candidate => candidate.dataset.pinRef === ref);
@@ -3091,6 +3130,9 @@ export default class JournalCanvas {
       return false;
     }
     this.#cancelPinInteraction();
+    // The deleted pin must not keep owning a later Delete press through the hover slot.
+    if (this.hoverPinRef === ref) this.hoverPinRef = null;
+    this.selectedPinRefs.delete(ref);
     this.#setSelectedPin(null);
     this.callbacks.onBoardPinAction?.({ type: "delete", ref });
     return true;
@@ -3837,8 +3879,19 @@ export default class JournalCanvas {
         return;
       }
       if (ev.button === 0 && !ev.target.closest(".jn-floating-toolbar, .jn-floating-popover, .jn-route-chooser")) {
-        if (!ev.target.closest("[data-pin-ref]")) this.#setSelectedPin(null);
+        if (!ev.target.closest("[data-pin-ref]")) {
+          this.#setSelectedPin(null);
+          // A press elsewhere ends hover ownership even when no pointermove follows it.
+          this.hoverPinRef = null;
+        }
         const hit = this.#hitCanvas(ev);
+        // The pressed pin is the current target immediately, without waiting for pointermove.
+        // This also holds while a click-armed thread is waiting for its second endpoint, so a
+        // click that completes a connection still leaves that clicked pin selected.
+        if (hit.directPin) {
+          this.hoverPinRef = hit.ref;
+          if (!this.readOnly) this.#setSelectedPin(hit.ref);
+        }
         if (this.pinInteraction) {
           ev.preventDefault();
           ev.stopPropagation();
@@ -3864,7 +3917,6 @@ export default class JournalCanvas {
             return;
           }
           this.root.focus({ preventScroll: true });
-          this.#setSelectedPin(hit.ref);
           this.#markPinGesture();
           lastBoardClick = null;
           this.pinInteraction = { mode: "thread", sourceRef: hit.ref,

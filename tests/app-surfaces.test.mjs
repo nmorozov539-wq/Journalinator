@@ -61,6 +61,7 @@ game.i18n.localize = (key, data) => {
 const {
   default: JournalApp,
   quickCreateModel,
+  creationEditPlan,
   createSharedNoteFromQuery,
   clipboardEntryForNote,
   clipboardPasteMessage,
@@ -218,6 +219,42 @@ test("quick-switcher create sends the v2 query payload and focuses the returned 
   assert.equal(created.length, 1);
   assert.equal(created[0].focus, "body-start", "the returned note is opened with the creation focus");
   assert.equal(created[0].note.noteId, "Note000000000009");
+});
+
+test("every creation plan opens the editor and templates select the untouched title", () => {
+  assert.deepEqual(
+    creationEditPlan({ template: { id: "blank" }, note: { body: "" }, focus: "body-start" }),
+    { autoEdit: true, slot: null, focus: "body-start" },
+    "Blank opens at the body caret"
+  );
+  assert.deepEqual(
+    creationEditPlan({
+      template: { id: "document", template: { id: "document", slots: { title: true } } },
+      note: { body: "# Your cool title", template: { id: "document", slots: { title: true } } },
+      focus: "after-title-marker"
+    }),
+    { autoEdit: true, slot: "title", focus: "after-title-marker" },
+    "Document selects the placeholder title for replacement"
+  );
+  assert.deepEqual(
+    creationEditPlan({
+      template: { id: "profile", template: { id: "profile", slots: { title: true } } },
+      note: { body: "# Your cool title\n\n![](image-link-here)", template: { id: "profile", slots: { title: true } } },
+      focus: "after-title-marker"
+    }),
+    { autoEdit: true, slot: "title", focus: "after-title-marker" },
+    "Profile selects the placeholder title for replacement"
+  );
+  assert.deepEqual(
+    creationEditPlan({ note: { body: "# Harbor", template: null } }),
+    { autoEdit: true, slot: null, focus: "body-start" },
+    "a quick-switcher title opens at its body caret"
+  );
+  assert.deepEqual(
+    creationEditPlan({ note: { body: "", template: null } }),
+    { autoEdit: true, slot: null, focus: "body-start" },
+    "an empty quick-switcher create opens as Blank"
+  );
 });
 
 test("clipboard is v2 body/layout/skin/template only and paste allocates fresh ids server-side", () => {

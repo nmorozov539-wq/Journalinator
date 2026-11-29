@@ -1393,7 +1393,12 @@ input.jn-task-checkbox:disabled { cursor: default; }
   position: absolute;
   inset: 0;
 }
-.jn-card > .jn-note-editor .jn-source { height: 100%; min-height: 120px; }
+.jn-card > .jn-note-editor .jn-source {
+  /* Grow with the mirrored content instead of becoming an internal scroll container. */
+  height: auto;
+  min-height: 100%;
+  overflow: visible;
+}
 .jn-card > .jn-note-editor .jn-editor-subrow,
 .jn-card > .jn-note-editor .jn-editor-hint {
   position: absolute;
@@ -1727,6 +1732,8 @@ input.jn-task-checkbox:disabled { cursor: default; }
   cursor: text;
   user-select: text;
   -webkit-user-select: text;
+  /* Notes never scroll internally; the card's automatic height matches the content. */
+  overflow: hidden;
 }
 
 .jn-note-editor .jn-source-title {
@@ -2134,10 +2141,6 @@ input.jn-task-checkbox:disabled { cursor: default; }
 .jn-note-control:disabled:focus-visible .jn-note-control-label {
   max-width: 0;
   opacity: 0;
-}
-.jn-note-control.is-on {
-  border-color: var(--jn-acc);
-  background: color-mix(in srgb, var(--jn-acc) 26%, var(--jn-panel, #1b1611));
 }
 .jn-note-control-label {
   position: absolute;

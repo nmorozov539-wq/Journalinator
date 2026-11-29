@@ -15,6 +15,12 @@ import { parseAtxHeading } from "../document/parse.mjs";
 const MAX_MIRROR_LINES = 20000;
 const PASTE_LARGE_CODE_POINTS = 500;
 
+// The mirror and the transparent textarea must share exact glyph metrics. Any drift (most
+// visibly a larger title line) makes the native caret/selection follow different line boxes
+// than the visible text, which put the caret inside the H1 glyphs and made typing look broken.
+const SOURCE_FONT_SIZE = "16px";
+const SOURCE_LINE_HEIGHT = "24px";
+
 let sequence = 0;
 
 function nextId() {
@@ -72,15 +78,16 @@ export class SourceSurface {
     this.root.style.position = "relative";
     this.root.style.display = "block";
     this.root.style.boxSizing = "border-box";
-    this.root.style.minHeight = "120px";
-    this.root.style.fontSize = "16px";
-    this.root.style.lineHeight = "1.5";
+    this.root.style.fontSize = SOURCE_FONT_SIZE;
+    this.root.style.lineHeight = SOURCE_LINE_HEIGHT;
 
+    // In flow: the mirror owns the source height so the surface grows with its content
+    // instead of becoming an internal scroll container. The textarea overlays it exactly.
     this.mirror = document.createElement("div");
     this.mirror.className = "jn-source-mirror";
     this.mirror.setAttribute("aria-hidden", "true");
-    this.mirror.style.position = "absolute";
-    this.mirror.style.inset = "0";
+    this.mirror.style.position = "relative";
+    this.mirror.style.width = "100%";
     this.mirror.style.overflow = "hidden";
     this.mirror.style.pointerEvents = "none";
     this.mirror.style.boxSizing = "border-box";
@@ -90,8 +97,8 @@ export class SourceSurface {
     this.mirrorInner.style.boxSizing = "border-box";
     this.mirrorInner.style.padding = "20px";
     this.mirrorInner.style.font = "inherit";
-    this.mirrorInner.style.fontSize = "16px";
-    this.mirrorInner.style.lineHeight = "1.5";
+    this.mirrorInner.style.fontSize = SOURCE_FONT_SIZE;
+    this.mirrorInner.style.lineHeight = SOURCE_LINE_HEIGHT;
     this.mirrorInner.style.whiteSpace = "pre-wrap";
     this.mirrorInner.style.overflowWrap = "anywhere";
     this.mirrorInner.style.transformOrigin = "top left";
@@ -112,15 +119,17 @@ export class SourceSurface {
     this.textarea.style.border = "0";
     this.textarea.style.outline = "none";
     this.textarea.style.resize = "none";
-    this.textarea.style.overflow = "auto";
+    // No internal scrollbar: the note/card grows with the content and this overlay always
+    // matches the mirror's full height.
+    this.textarea.style.overflow = "hidden";
     this.textarea.style.background = "transparent";
     this.textarea.style.color = "transparent";
     // `color: transparent` also makes `currentColor` transparent; use the paper ink so a
     // visible caret still tracks the mirrored glyphs during normal typing.
     this.textarea.style.caretColor = "var(--jn-paper-ink, #3c2b19)";
     this.textarea.style.font = "inherit";
-    this.textarea.style.fontSize = "16px";
-    this.textarea.style.lineHeight = "1.5";
+    this.textarea.style.fontSize = SOURCE_FONT_SIZE;
+    this.textarea.style.lineHeight = SOURCE_LINE_HEIGHT;
     this.textarea.style.whiteSpace = "pre-wrap";
     this.textarea.style.overflowWrap = "anywhere";
     this.textarea.style.tabSize = "4";
@@ -191,16 +200,13 @@ export class SourceSurface {
       this._renderMirror();
       return this;
     }
-    const scrollTop = this.textarea.scrollTop;
-    const scrollLeft = this.textarea.scrollLeft;
     const start = preserveSelection ? this.textarea.selectionStart : 0;
     const end = preserveSelection ? this.textarea.selectionEnd : 0;
     const direction = preserveSelection ? this.textarea.selectionDirection : "none";
     this.textarea.value = next;
     const length = next.length;
     this.textarea.setSelectionRange(Math.min(start, length), Math.min(end, length), direction);
-    this.textarea.scrollTop = scrollTop;
-    this.textarea.scrollLeft = scrollLeft;
+    this._syncScroll();
     this._renderMirror();
     this._syncScroll();
     return this;
@@ -345,23 +351,8 @@ export class SourceSurface {
   }
 
   scrollToCaret() {
-    const caret = this.textarea.selectionStart ?? 0;
-    const value = this.textarea.value;
-    const lineIndex = value.slice(0, caret).split("\n").length - 1;
-    const lines = this.mirrorInner.children;
-    const line = lines[lineIndex];
-    if (!line) return this;
-    const lineTop = line.offsetTop ?? 0;
-    const lineHeight = line.offsetHeight || 24;
-    const viewTop = this.textarea.scrollTop ?? 0;
-    const viewHeight = this.textarea.clientHeight ?? 0;
-    if (viewHeight <= 0) return this;
-    const padding = 20;
-    if (lineTop < viewTop + padding) {
-      this.textarea.scrollTop = Math.max(0, lineTop - padding);
-    } else if (lineTop + lineHeight > viewTop + viewHeight - padding) {
-      this.textarea.scrollTop = Math.max(0, lineTop + lineHeight - viewHeight + padding);
-    }
+    // The surface is not a scroll container; the card grows to fit the caret instead. Keep
+    // any browser-initiated textarea scroll pinned at zero so the mirror never drifts.
     this._syncScroll();
     return this;
   }
@@ -487,8 +478,11 @@ export class SourceSurface {
   }
 
   _syncScroll() {
-    this.mirrorInner.style.transform =
-      `translate(${-this.textarea.scrollLeft}px, ${-this.textarea.scrollTop}px)`;
+    // Textarea scrolling is deliberately suppressed (overflow: hidden): forcing 0 here also
+    // stops the browser's caret-reveal scroll from clipping the mirror inside the card.
+    if (this.textarea.scrollTop !== 0) this.textarea.scrollTop = 0;
+    if (this.textarea.scrollLeft !== 0) this.textarea.scrollLeft = 0;
+    this.mirrorInner.style.transform = "translate(0px, 0px)";
   }
 
   _renderMirror() {
@@ -508,7 +502,7 @@ export class SourceSurface {
       line.dataset.line = String(index);
       line.dataset.start = String(offset);
       line.style.display = "block";
-      line.style.minHeight = "24px";
+      line.style.minHeight = SOURCE_LINE_HEIGHT;
       line.style.whiteSpace = "pre-wrap";
       line.style.overflowWrap = "anywhere";
 
@@ -531,10 +525,11 @@ export class SourceSurface {
           text.textContent = bodyText;
           line.appendChild(text);
         }
-        // 26 px H1 in a 24 px line box keeps the transparent textarea's caret and
-        // selection chrome aligned with the visible mirror; the glyphs stay H1-sized.
-        line.style.fontSize = "26px";
-        line.style.lineHeight = "24px";
+        // Same size/line box as the textarea so the native caret, selection and click
+        // mapping land on the visible glyphs. Bold text keeps the title intent.
+        line.style.fontSize = SOURCE_FONT_SIZE;
+        line.style.lineHeight = SOURCE_LINE_HEIGHT;
+        line.style.fontWeight = "700";
       } else {
         line.textContent = raw;
       }
@@ -548,7 +543,7 @@ export class SourceSurface {
       const rest = document.createElement("div");
       rest.className = "jn-source-line jn-source-line-truncated";
       rest.style.display = "block";
-      rest.style.minHeight = "24px";
+      rest.style.minHeight = SOURCE_LINE_HEIGHT;
       rest.textContent = "…";
       fragment.appendChild(rest);
     }

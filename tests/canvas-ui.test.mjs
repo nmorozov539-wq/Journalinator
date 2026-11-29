@@ -131,7 +131,7 @@ function cleanup(canvas) {
   canvas.root.remove();
 }
 
-test("note controls are a right-edge column: Edit, Add image, Appearance, Size, More", async () => {
+test("note controls are a right-edge column: Edit, Add image, Appearance, More", async () => {
   const note = await createNote({ body: "# One" });
   const actions = [];
   const canvas = mountCanvas([note], notesStore.getLayout(), {
@@ -149,12 +149,14 @@ test("note controls are a right-edge column: Edit, Add image, Appearance, Size, 
     const controls = [...bar.querySelectorAll(":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control")];
     assert.deepEqual(
       controls.map(button => button.dataset.action),
-      ["edit", "image", "appearance", "size", "more"]
+      ["edit", "image", "appearance", "more"]
     );
     assert.deepEqual(
       controls.map(button => button.querySelector(".jn-note-control-label").textContent),
-      ["Edit", "Add image", "Appearance", "Size", "More"]
+      ["Edit", "Add image", "Appearance", "More"]
     );
+    assert.equal(bar.querySelector('[data-action="size"]'), null,
+      "the no-op Size/Auto button is gone from the note column");
     assert.equal(bar.querySelector('[data-action="layout"]'), null, "Layout is not a note control");
 
     bar.querySelector('[data-action="image"]').click();
@@ -182,24 +184,29 @@ test("note controls are a right-edge column: Edit, Add image, Appearance, Size, 
   } finally { cleanup(canvas); }
 });
 
-test("Size/Auto reflects automatic/manual sizing and requests automatic dimensions", async () => {
+test("double-clicking the resize handle restores automatic sizing (no Size button)", async () => {
   const note = await createNote({ body: "# Auto" });
   const layout = structuredClone(notesStore.getLayout());
   const actions = [];
   const canvas = mountCanvas([note], layout, { onAutoSize: ids => actions.push(ids) });
   try {
     click(canvas.cardEls.get(note._id));
-    const auto = canvas.root.querySelector('.jn-note-controls [data-action="size"]');
-    assert.equal(auto.getAttribute("aria-pressed"), "true");
+    assert.equal(canvas.root.querySelector('.jn-note-controls [data-action="size"]'), null);
 
     const manual = structuredClone(layout);
     manual.cards[note._id].sizing = { mode: "manual", width: 320, minHeight: 240 };
     canvas.layout = manual;
     canvas.update([note], manual);
-    assert.equal(auto.getAttribute("aria-pressed"), "false");
-    assert.match(auto.getAttribute("title"), /automatic sizing/i);
-    auto.click();
+    const card = canvas.cardEls.get(note._id);
+    assert.match(card.className, /\bjn-sized\b/);
+    assert.equal(card.style.width, "320px");
+
+    card.querySelector(".jn-card-resize").dispatchEvent(new MouseEvent("dblclick", {
+      bubbles: true, cancelable: true, clientX: 40, clientY: 40, button: 0
+    }));
     assert.deepEqual(actions, [[note._id]]);
+    assert.doesNotMatch(card.className, /\bjn-sized\b/);
+    assert.equal(card.style.width, "300px", "immediate automatic preview");
   } finally { cleanup(canvas); }
 });
 
@@ -392,7 +399,7 @@ test("a mixed selection with a locked note disables every mutating group action"
     lockNote(a._id);
     canvas.update([a, b], notesStore.getLayout());
     const bar = canvas.root.querySelector(".jn-note-controls");
-    for (const action of ["appearance", "size", "image", "edit"]) {
+    for (const action of ["appearance", "image", "edit"]) {
       assert.equal(bar.querySelector(`[data-action="${action}"]`).disabled, true, `${action} disabled`);
     }
     assert.equal(bar.querySelector(".jn-selection-notice").hidden, false);
@@ -550,7 +557,7 @@ test("A6: the note-control column stays available while editing and is not a pap
     assert.equal(image.getAttribute("aria-label"), "Add image");
     assert.equal(bar.querySelector('[data-action="edit"]').getAttribute("aria-label"), "Edit");
     assert.equal(bar.querySelector('[data-action="appearance"]').getAttribute("aria-label"), "Appearance");
-    assert.equal(bar.querySelector('[data-action="size"]').getAttribute("aria-pressed"), "true");
+    assert.equal(bar.querySelector('[data-action="size"]'), null);
     assert.equal(canvas.cardEls.get(note._id).querySelector(".jn-editor-toolbar"), null,
       "no horizontal paper toolbar exists");
     canvas.setEditingNote(null);

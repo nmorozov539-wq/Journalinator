@@ -240,6 +240,180 @@ test("deleting a board pin and its links persists on a fresh read without removi
   reopened.root.remove();
 });
 
+test("a protected main pin does not block the next free board pin delete", async () => {
+  const a = await noteId("Blocked Main A");
+  await requestWrite({ type: "boardPinAction", action: { type: "add", noteId: "", x: 850, y: 450 } });
+  await tick();
+  const layout = notesStore.getLayout();
+  const free = Object.entries(layout.pins).find(([, pin]) => !pin.noteId)[0];
+  assert.ok(free);
+  const actions = [];
+  const canvas = canvasFor(actions);
+  canvas.update(notesStore.getAllNotes(), layout);
+
+  selectPin(canvas.root.querySelector(`[data-pin-ref="n:${a}:main"]`));
+  press(canvas, "Delete");
+  await tick();
+  assert.deepEqual(actions, [], "the permanent main pin stays a no-op");
+  assert.ok(notesStore.getLayout().pins[free], "a no-op Delete never touches another pin");
+
+  selectPin(canvas.root.querySelector(`[data-pin-ref="p:${free}"]`));
+  press(canvas, "Delete");
+  await tick();
+  assert.deepEqual(actions.at(-1), { type: "delete", ref: `p:${free}` },
+    "the free pin deletes with one press after the protected main pin");
+  assert.equal(notesStore.getLayout().pins[free], undefined);
+  assert.ok(notesStore.getLayout().cards[a].anchors.main, "the main anchor is still present");
+  canvas.disconnectGeometry();
+  canvas.root.remove();
+});
+
+test("selecting a free pin after main selects the clicked pin for delete", async () => {
+  const a = await noteId("Click Target A");
+  await requestWrite({ type: "boardPinAction", action: { type: "add", noteId: "", x: 850, y: 450 } });
+  await tick();
+  const layout = notesStore.getLayout();
+  const free = Object.entries(layout.pins).find(([, pin]) => !pin.noteId)[0];
+  assert.ok(free);
+  const actions = [];
+  const canvas = canvasFor(actions);
+  canvas.update(notesStore.getAllNotes(), layout);
+
+  selectPin(canvas.root.querySelector(`[data-pin-ref="n:${a}:main"]`));
+  selectPin(canvas.root.querySelector(`[data-pin-ref="p:${free}"]`));
+  assert.equal(canvas.selectedPinRef, `p:${free}`,
+    "the clicked free pin wins over the previously selected main pin");
+  press(canvas, "Delete");
+  await tick();
+  assert.deepEqual(actions.at(-1), { type: "delete", ref: `p:${free}` });
+  assert.equal(notesStore.getLayout().pins[free], undefined);
+  assert.ok(notesStore.getLayout().cards[a].anchors.main, "the main anchor stays protected");
+  canvas.disconnectGeometry();
+  canvas.root.remove();
+});
+
+test("consecutive free board pins delete without touching a note pin", async () => {
+  const a = await noteId("Consecutive Free A");
+  await requestWrite({ type: "boardPinAction", action: { type: "add", noteId: "", x: 850, y: 450 } });
+  await requestWrite({ type: "boardPinAction", action: { type: "add", noteId: "", x: 900, y: 500 } });
+  await tick();
+  let layout = notesStore.getLayout();
+  const [first, second] = Object.entries(layout.pins)
+    .filter(([, pin]) => !pin.noteId).map(([id]) => id);
+  assert.ok(first && second);
+  const actions = [];
+  const canvas = canvasFor(actions);
+  canvas.update(notesStore.getAllNotes(), layout);
+
+  selectPin(canvas.root.querySelector(`[data-pin-ref="p:${first}"]`));
+  press(canvas, "Delete");
+  await tick();
+  assert.deepEqual(actions.at(-1), { type: "delete", ref: `p:${first}` });
+  assert.equal(notesStore.getLayout().pins[first], undefined);
+  assert.ok(notesStore.getLayout().pins[second], "the second free pin survives the first delete");
+
+  canvas.update(notesStore.getAllNotes(), notesStore.getLayout());
+  selectPin(canvas.root.querySelector(`[data-pin-ref="p:${second}"]`));
+  press(canvas, "Delete");
+  await tick();
+  assert.deepEqual(actions.at(-1), { type: "delete", ref: `p:${second}` },
+    "the second free pin deletes without selecting a note pin first");
+  assert.equal(notesStore.getLayout().pins[second], undefined);
+  assert.ok(notesStore.getLayout().cards[a].anchors.main, "note pins are untouched");
+  canvas.disconnectGeometry();
+  canvas.root.remove();
+});
+
+test("a note-owned minor pin deletes after a main pin was selected", async () => {
+  const a = await noteId("Blocked Minor A");
+  await requestWrite({ type: "addCardAnchor", noteId: a, kind: "minor", x: 0.35, y: 0.5 });
+  await tick();
+  const layout = notesStore.getLayout();
+  const anchorId = Object.keys(layout.cards[a].anchors).find(id => id !== "main");
+  assert.ok(anchorId);
+  const actions = [];
+  const canvas = canvasFor(actions);
+  canvas.update(notesStore.getAllNotes(), layout);
+
+  selectPin(canvas.root.querySelector(`[data-pin-ref="n:${a}:main"]`));
+  press(canvas, "Delete");
+  await tick();
+  assert.deepEqual(actions, [], "the main pin is still protected");
+  assert.ok(notesStore.getLayout().cards[a].anchors[anchorId], "the minor pin survives the main no-op");
+
+  selectPin(canvas.root.querySelector(`[data-pin-ref="n:${a}:${anchorId}"]`));
+  press(canvas, "Delete");
+  await tick();
+  assert.deepEqual(actions.at(-1), { type: "delete", ref: `n:${a}:${anchorId}` },
+    "the clicked minor pin is the delete target");
+  assert.equal(notesStore.getLayout().cards[a].anchors[anchorId], undefined);
+  assert.ok(notesStore.getLayout().cards[a].anchors.main, "the main anchor remains protected");
+  canvas.disconnectGeometry();
+  canvas.root.remove();
+});
+
+test("a deleted or re-rendered hover does not keep owning Delete", async () => {
+  await requestWrite({ type: "boardPinAction", action: { type: "add", noteId: "", x: 850, y: 450 } });
+  await requestWrite({ type: "boardPinAction", action: { type: "add", noteId: "", x: 900, y: 500 } });
+  await tick();
+  const layout = notesStore.getLayout();
+  const [first, second] = Object.entries(layout.pins)
+    .filter(([, pin]) => !pin.noteId).map(([id]) => id);
+  assert.ok(first && second);
+  const actions = [];
+  const canvas = canvasFor(actions);
+  canvas.update(notesStore.getAllNotes(), layout);
+
+  event(canvas.root.querySelector(`[data-pin-ref="p:${first}"]`), "pointermove", 850, 450);
+  assert.equal(canvas.hoverPinRef, `p:${first}`);
+  press(canvas, "Delete");
+  await tick();
+  assert.deepEqual(actions.at(-1), { type: "delete", ref: `p:${first}` });
+  assert.equal(canvas.hoverPinRef, null, "a deleted hovered pin stops owning Delete immediately");
+
+  canvas.update(notesStore.getAllNotes(), notesStore.getLayout());
+  assert.equal(canvas.hoverPinRef, null, "the render also drops the removed hover ref");
+
+  const remaining = canvas.root.querySelector(`[data-pin-ref="p:${second}"]`);
+  event(remaining, "pointermove", 900, 500);
+  assert.equal(canvas.hoverPinRef, `p:${second}`);
+  press(canvas, "Delete");
+  await tick();
+  assert.deepEqual(actions.at(-1), { type: "delete", ref: `p:${second}` },
+    "hover deletion still works after the previous delete and render");
+  assert.equal(notesStore.getLayout().pins[second], undefined);
+  canvas.disconnectGeometry();
+  canvas.root.remove();
+});
+
+test("pointerdown alone makes the clicked pin the delete target", async () => {
+  const a = await noteId("Pointer Target A");
+  await requestWrite({ type: "boardPinAction", action: { type: "add", noteId: "", x: 850, y: 450 } });
+  await tick();
+  const layout = notesStore.getLayout();
+  const free = Object.entries(layout.pins).find(([, pin]) => !pin.noteId)[0];
+  assert.ok(free);
+  const actions = [];
+  const canvas = canvasFor(actions);
+  canvas.update(notesStore.getAllNotes(), layout);
+
+  selectPin(canvas.root.querySelector(`[data-pin-ref="n:${a}:main"]`));
+  press(canvas, "Delete");
+  await tick();
+  assert.deepEqual(actions, []);
+
+  // No pointermove and no pointerup: the press itself must retarget the delete.
+  event(canvas.root.querySelector(`[data-pin-ref="p:${free}"]`), "pointerdown", 850, 450);
+  assert.equal(canvas.selectedPinRef, `p:${free}`);
+  assert.equal(canvas.hoverPinRef, `p:${free}`);
+  press(canvas, "Delete");
+  await tick();
+  assert.deepEqual(actions.at(-1), { type: "delete", ref: `p:${free}` });
+  assert.equal(notesStore.getLayout().pins[free], undefined);
+  canvas.disconnectGeometry();
+  canvas.root.remove();
+});
+
 test("selected pins get feedback and clear on Escape, outside click and removal", async () => {
   const a = await noteId("Delete Feedback A");
   await requestWrite({ type: "addCardAnchor", noteId: a, kind: "minor", x: 0.3, y: 0.4 });

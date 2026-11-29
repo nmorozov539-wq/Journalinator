@@ -92,6 +92,27 @@ export function quickCreateModel(query, { x = 0, y = 0, clientSessionId: session
   return { message, focus: created.focus, note: created };
 }
 
+/**
+ * UI destination for a freshly created note. Every creation path opens the in-place editor:
+ * Blank (and an empty quick-switcher create) starts at the body caret, while Document/Profile
+ * select their untouched `Your cool title` placeholder so the first keystroke replaces it.
+ */
+export function creationEditPlan(result = {}) {
+  const template = result?.template ?? null;
+  const templateId = template?.id ?? result?.note?.template?.id ?? "";
+  const body = String(result?.note?.body ?? result?.body ?? "");
+  const titlePlaceholder = result?.note?.template?.slots?.title === true
+    || template?.template?.slots?.title === true;
+  if (!templateId || templateId === "blank" || !body.trim()) {
+    return { autoEdit: true, slot: null, focus: "body-start" };
+  }
+  return {
+    autoEdit: true,
+    slot: titlePlaceholder ? "title" : null,
+    focus: result?.focus ?? "body-start"
+  };
+}
+
 /** Sends one quick-switcher creation and calls `onCreated` only for a real `noteCreated` reply. */
 export async function createSharedNoteFromQuery({
   query,
@@ -521,16 +542,13 @@ export default class JournalApp extends ApplicationV2 {
     const noteId = result?.reply?.noteId;
     if (!noteId) return;
     this.#selectedNoteId = noteId;
-    // Blank is selected but never auto-edited or prompted; Document/Profile keep their
-    // seeded body and focus. A previous editor is closed safely first.
-    const blank = result?.template?.id === "blank"
-      || (!result?.template && !String(result?.note?.body ?? "").trim());
-    if (blank && this.#editor.isEditing()) {
-      await this.#editor.close({ reason: "switch" });
-    }
+    // Every creation template opens in place. Document/Profile additionally select the
+    // untouched title placeholder; Blank and quick-switcher notes start at the body caret.
+    // `#beginEditing` closes any previous editor safely first.
+    const plan = creationEditPlan(result);
     await this.render();
-    if (blank) return;
-    await this.#beginEditing(noteId, null, result.note, result.focus);
+    if (!plan.autoEdit) return;
+    await this.#beginEditing(noteId, null, result.note, plan.focus, plan.slot);
   }
 
   /**

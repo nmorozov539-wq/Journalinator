@@ -188,7 +188,7 @@ test("a missing autoSizeOrigin initializes from the measured box without drift",
   } finally { cleanup(canvas); }
 });
 
-test("manual resize enters manual sizing and the Auto toggle restores automatic size", async () => {
+test("manual resize enters manual sizing and the resize handle double-click restores auto", async () => {
   const note = await createNote({ body: "# Resize\n\nbody" });
   const manual = structuredClone(notesStore.getLayout());
   manual.cards[note._id].sizing = { mode: "manual", width: 320, minHeight: 240 };
@@ -223,8 +223,10 @@ test("manual resize enters manual sizing and the Auto toggle restores automatic 
     card.dispatchEvent(new MouseEvent("pointerup", {
       bubbles: true, cancelable: true, clientX: 20, clientY: 20, button: 0
     }));
-    const auto = canvas.root.querySelector('.jn-note-controls [data-action="size"]');
-    auto.click();
+    assert.equal(canvas.root.querySelector('.jn-note-controls [data-action="size"]'), null);
+    handle.dispatchEvent(new MouseEvent("dblclick", {
+      bubbles: true, cancelable: true, clientX: 20, clientY: 20, button: 0
+    }));
     assert.deepEqual(automatic, [[note._id]]);
     assert.doesNotMatch(card.className, /\bjn-sized\b/);
     assert.equal(card.style.width, "300px", "immediate automatic preview");
@@ -235,6 +237,37 @@ test("manual resize enters manual sizing and the Auto toggle restores automatic 
     canvas.update([note], layout);
     assert.equal(card.style.width, "300px");
     assert.ok(Number.parseFloat(card.style.minHeight) >= 190);
+  } finally { cleanup(canvas); }
+});
+
+test("editing content grows a manually sized note instead of clipping/scrollbar", async () => {
+  const note = await createNote({ body: "# Manual\n\nshort" });
+  const layout = structuredClone(notesStore.getLayout());
+  layout.cards[note._id].sizing = { mode: "manual", width: 320, minHeight: 240 };
+  const canvas = mountCanvas([note], layout);
+  try {
+    const card = canvas.cardEls.get(note._id);
+    assert.equal(card.style.minHeight, "240px");
+    const mirror = document.createElement("div");
+    mirror.className = "jn-source-mirror";
+    const inner = document.createElement("div");
+    inner.className = "jn-source-mirror-inner";
+    let contentHeight = 640;
+    Object.defineProperty(inner, "offsetHeight", { get: () => contentHeight });
+    mirror.append(inner);
+    card.append(mirror);
+
+    canvas.setEditingNote(note._id);
+    canvas.sizingDirty.add(note._id);
+    canvas.refreshGeometry();
+    assert.equal(card.style.minHeight, "640px",
+      "the live source height raises a manual note's paper height");
+
+    contentHeight = 120;
+    canvas.sizingDirty.add(note._id);
+    canvas.refreshGeometry();
+    assert.equal(card.style.minHeight, "240px",
+      "shrinking content returns to the manual minimum, never below it");
   } finally { cleanup(canvas); }
 });
 

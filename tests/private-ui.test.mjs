@@ -192,8 +192,13 @@ test("+ Note and empty double-click open the shared Blank/Document/Profile menu"
 
     const textarea = workspace.editor.editor.root.querySelector("textarea.jn-source-input");
     assert.equal(textarea.value, notes[0].system.body);
-    assert.equal(textarea.selectionStart, 2, "focus lands after the title marker");
-    assert.equal(textarea.selectionEnd, 2);
+    assert.equal(textarea.selectionStart, 2, "the selection starts after the title marker");
+    assert.equal(textarea.selectionEnd, 17);
+    assert.equal(
+      textarea.value.slice(textarea.selectionStart, textarea.selectionEnd),
+      "Your cool title",
+      "the untouched title placeholder is selected for replacement"
+    );
     assert.equal(document.activeElement, textarea);
 
     assert.equal(workspace.editor.editor.root.querySelector(".jn-editor-toolbar"), null);
@@ -213,9 +218,14 @@ test("+ Note and empty double-click open the shared Blank/Document/Profile menu"
     );
     boardMenu.querySelector('[data-template="blank"]').click();
     assert.equal(await waitFor(() => workspace.notes().length === 2), true);
-    assert.equal(workspace.editor.isEditing, false, "Blank is selected but does not auto-edit");
+    assert.equal(await waitFor(() => workspace.editor.isEditing), true,
+      "Blank creation opens the in-place editor immediately");
     assert.equal(workspace.getSelectedNoteIds().length, 1);
     assert.equal(workspace.notes().find(note => note.system.body === "").system.skin.paper, "amber");
+    const blankTextarea = workspace.editor.editor.root.querySelector("textarea.jn-source-input");
+    assert.equal(blankTextarea.value, "");
+    assert.equal(blankTextarea.selectionStart, 0);
+    assert.equal(document.activeElement, blankTextarea);
   } finally {
     await discard(workspace, slot);
   }
@@ -228,8 +238,10 @@ test("quick creation makes a real heading, allows duplicates and keeps empty inp
   try {
     const position = { x: 10, y: 10 };
     await workspace.createFromQuery("Same title", position);
+    assert.equal(workspace.editor.isEditing, true, "a titled quick create opens its editor");
     await workspace.createFromQuery("Same title", { x: 200, y: 10 });
     await workspace.createFromQuery("", { x: 400, y: 10 });
+    assert.equal(workspace.editor.isEditing, true, "an empty quick create opens Blank in place");
     const notes = workspace.notes();
     assert.equal(notes.length, 3);
     assert.deepEqual(notes.map(note => note.system.body).sort(), ["", "# Same title", "# Same title"].sort());
@@ -239,6 +251,9 @@ test("quick creation makes a real heading, allows duplicates and keeps empty inp
     for (const note of notes) {
       if (note.system.body === "# Same title") assert.equal(note.system.layout, "plain");
     }
+    const textarea = workspace.editor.editor.root.querySelector("textarea.jn-source-input");
+    assert.equal(textarea.value, "", "the last created note is the empty Blank now being edited");
+    assert.equal(document.activeElement, textarea);
   } finally {
     await discard(workspace, slot);
   }
@@ -365,7 +380,7 @@ test("private selection uses the shared right-side note controls and More→Hist
     const order = [...bar.querySelectorAll(
       ":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control"
     )].map(button => button.querySelector(".jn-note-control-label").textContent);
-    assert.deepEqual(order, ["Edit", "Add image", "Appearance", "Size", "More"]);
+    assert.deepEqual(order, ["Edit", "Add image", "Appearance", "More"]);
     assert.equal(bar.querySelector('[data-action="layout"]'), null);
     assert.equal(bar.querySelector(".jn-lock-badge"), null, "private selection has no shared lock badge");
 

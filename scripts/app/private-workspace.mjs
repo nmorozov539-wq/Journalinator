@@ -340,11 +340,10 @@ export default class PrivateWorkspace {
     this.canvas.selectedNoteId = note.id;
     this.refreshCanvas();
     this.onSelectionChange(this.getSelectedNoteIds());
-    if (template?.id === "blank" || !body.trim()) {
-      if (this.editor.isEditing) await this.editor.close();
-      return note.id;
-    }
-    await this.beginEditing(note.id, null, focus, privateStore.noteView(this.page, note));
+    // Every creation template opens in place, including Blank and an empty quick-switcher
+    // create. Document/Profile pass their seeded title slot so it is selected for replacement.
+    const slot = template?.slots?.title === true ? "title" : null;
+    await this.beginEditing(note.id, null, focus, privateStore.noteView(this.page, note), slot);
     return note.id;
   }
 

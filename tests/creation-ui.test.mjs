@@ -85,7 +85,7 @@ test("clicking a menu choice reports that template", () => {
   assert.equal(menu.element.isConnected, false);
 });
 
-test("creation payload is one requestEdit createNote message (Blank is not auto-edited)", () => {
+test("creation payload is one createNote message (Blank requests no creation-time lease)", () => {
   for (const id of ["blank", "document", "profile"]) {
     const choice = getCreationChoice(id);
     const payload = buildCreationPayload(id, { x: 12, y: 34, clientSessionId: "tab-1" });
@@ -96,7 +96,8 @@ test("creation payload is one requestEdit createNote message (Blank is not auto-
     assert.deepEqual(payload.template, choice.template);
     assert.equal(payload.x, 12);
     assert.equal(payload.y, 34);
-    assert.equal(payload.requestEdit, id !== "blank", "Blank is created selected, never auto-edited");
+    assert.equal(payload.requestEdit, id !== "blank",
+      "the editor itself opens Blank after creation; only the create message skips a lease");
     assert.equal(payload.clientSessionId, "tab-1");
     assert.equal("title" in payload, false, "no separate name is sent");
   }

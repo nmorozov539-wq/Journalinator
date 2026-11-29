@@ -6,9 +6,10 @@
  * appearing on hover/focus, and anchored popovers. The column owns only DOM/local state;
  * every mutation is a callback so JournalApp can use the existing short lease/write path.
  *
- * Offered controls: Edit, Add image (camera+), Appearance, Size/Auto, More
+ * Offered controls: Edit, Add image (camera+), Appearance, More
  * (History/Send/Copy/Delete). Layout is intentionally absent: presentation is inferred from
- * the Markdown body. The link column is a separate, unchanged surface.
+ * the Markdown body. Sizing is automatic and restored by double-clicking the resize handle,
+ * so the column carries no Size/Auto button. The link column is a separate, unchanged surface.
  */
 
 import { FONTS, PAPERS, resolveSkin, isPaper, isFont } from "../skins/registry.mjs";
@@ -47,7 +48,6 @@ export function createSelectionBar({
   onEdit,
   onAddImage,
   onAppearance,
-  onAuto,
   onHistory,
   onSend,
   onCopy,
@@ -95,11 +95,6 @@ export function createSelectionBar({
   appearancePopover.hidden = true;
   appearanceWrap.append(appearanceButton, appearancePopover);
 
-  const size = iconButton({ action: "size", label: t("JN.Selection.Size"), icon: "fa-up-right-and-down-left-from-center" });
-  size.setAttribute("aria-pressed", "true");
-  size.setAttribute("title", t("JN.Selection.UseAutomaticSizing"));
-  size.setAttribute("aria-label", `${t("JN.Selection.Size")} — ${t("JN.Selection.UseAutomaticSizing")}`);
-
   const moreWrap = document.createElement("div");
   moreWrap.className = "jn-note-control-wrap";
   const moreButton = iconButton({
@@ -115,7 +110,7 @@ export function createSelectionBar({
   moreMenu.hidden = true;
   moreWrap.append(moreButton, moreMenu);
 
-  element.append(edit, image, appearanceWrap, size, moreWrap, notice);
+  element.append(edit, image, appearanceWrap, moreWrap, notice);
 
   // --- Appearance rows ---------------------------------------------------------------
   const paperRow = document.createElement("div");
@@ -199,7 +194,7 @@ export function createSelectionBar({
 
   let current = {
     ids: [], notes: [], lockedIds: [], readOnly: false, editingNoteId: null,
-    cards: {}, signature: "none", open: null
+    signature: "none", open: null
   };
 
   const doc = () => element.ownerDocument ?? globalThis.document;
@@ -273,7 +268,6 @@ export function createSelectionBar({
       || (current.lockedIds.length > 0 && !editing);
     image.disabled = blocked || ids.length !== 1;
     appearanceButton.disabled = blocked;
-    size.disabled = blocked;
     moreButton.disabled = ids.length === 0;
     for (const item of [historyItem, sendItem, copyItem, deleteItem]) item.disabled = blocked;
     historyItem.disabled = current.readOnly || ids.length !== 1;
@@ -285,19 +279,6 @@ export function createSelectionBar({
     }
     edit.setAttribute("aria-disabled", String(edit.disabled));
     image.setAttribute("aria-disabled", String(image.disabled));
-  };
-
-  const renderAuto = () => {
-    const modes = current.notes.map(note => current.cards?.[note._id]?.sizing?.mode === "manual"
-      ? "manual" : "auto");
-    const automatic = modes.length > 0 && modes.every(mode => mode === "auto");
-    size.setAttribute("aria-pressed", String(automatic));
-    size.classList.toggle("is-on", automatic);
-    const label = automatic
-      ? `${t("JN.Selection.Size")} — ${t("JN.Selection.Auto")}`
-      : `${t("JN.Selection.Size")} — ${t("JN.Selection.UseAutomaticSizing")}`;
-    size.setAttribute("aria-label", label);
-    size.title = label;
   };
 
   const onClick = callback => event => {
@@ -318,11 +299,6 @@ export function createSelectionBar({
     if (appearanceButton.disabled) return;
     setOpen(current.open === "appearance" ? null : "appearance");
   });
-  size.addEventListener("click", onClick(() => {
-    if (size.disabled) return;
-    if (size.getAttribute("aria-pressed") === "true") return;
-    onAuto?.(current.ids);
-  }));
   moreButton.addEventListener("click", event => {
     event.preventDefault();
     event.stopPropagation();
@@ -387,23 +363,21 @@ export function createSelectionBar({
   return {
     element,
     notice,
-    buttons: { edit, image, appearance: appearanceButton, size, more: moreButton },
-    update({ notes = [], lockedIds = [], readOnly = false, cards = {}, editingNoteId = null } = {}) {
+    buttons: { edit, image, appearance: appearanceButton, more: moreButton },
+    update({ notes = [], lockedIds = [], readOnly = false, editingNoteId = null } = {}) {
       const ids = notes.map(note => note._id);
       const signature = [
         ids.join(","),
         lockedIds.join(","),
         readOnly ? "1" : "0",
         editingNoteId ?? "",
-        notes.map(note => `${note.system?.layout ?? "plain"}|${JSON.stringify(note.system?.skin ?? null)}`).join(";"),
-        ids.map(id => cards[id]?.sizing?.mode ?? "auto").join(",")
+        notes.map(note => `${note.system?.layout ?? "plain"}|${JSON.stringify(note.system?.skin ?? null)}`).join(";")
       ].join("::");
       const changed = signature !== current.signature;
-      current = { ids, notes, lockedIds, readOnly, editingNoteId, cards, signature, open: current.open };
+      current = { ids, notes, lockedIds, readOnly, editingNoteId, signature, open: current.open };
       element.dataset.noteId = ids.length === 1 ? ids[0] : "";
       if (changed && current.open) setOpen(null);
       renderAppearance();
-      renderAuto();
       renderDisabled();
       if (!ids.length) {
         element.hidden = true;
