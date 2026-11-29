@@ -436,6 +436,27 @@ export function createSceneService({
     });
   }
 
+  function authoritativeWorldState(generation, diagnostics) {
+    const snapshot = readSnapshot();
+    if (snapshot) {
+      const palette = snapshotPalette(snapshot);
+      return setState(streams[WORLD_STREAM], {
+        status: snapshot.status === "fallback" || !palette ? "fallback" : "ready",
+        generation,
+        sourceKey: snapshot.sourceKey ?? null,
+        palette,
+        diagnostics
+      });
+    }
+    return setState(streams[WORLD_STREAM], {
+      status: "fallback",
+      generation,
+      sourceKey: null,
+      palette: null,
+      diagnostics
+    });
+  }
+
   async function commitWorld(generation, sourceKey, source, result, captured) {
     if (!current(streams[WORLD_STREAM], generation, sourceKey)) return null;
     if (!publisher) {
@@ -474,18 +495,15 @@ export function createSceneService({
       });
     } catch (error) {
       if (!current(streams[WORLD_STREAM], generation, sourceKey)) return null;
-      return setState(streams[WORLD_STREAM], {
-        status: result.palette ? "ready" : "fallback",
-        generation,
-        sourceKey,
-        palette: result.palette,
-        diagnostics: [
-          ...(result.diagnostics ?? []),
-          diagnostic("invalid-input", "/world", "world snapshot write failed", {
-            reason: error?.message ?? String(error)
-          })
-        ]
-      });
+      // A failed write must not make the unpublished extraction the effective
+      // shared colour. Keep the last durable snapshot authoritative.
+      return authoritativeWorldState(generation, [
+        ...(result.diagnostics ?? []),
+        diagnostic("invalid-input", "/world", "world snapshot write failed", {
+          reason: error?.message ?? String(error)
+        }),
+        diagnostic("live-fallback", "/world", "shared colour remains from the last published snapshot")
+      ]);
     }
 
     if (!current(streams[WORLD_STREAM], generation, sourceKey)) return null;
@@ -500,17 +518,12 @@ export function createSceneService({
     }
 
     // Authority/epoch/source changed while loading. Do not publish or claim
-    // success; a follow-up refresh will adopt the authoritative state.
-    return setState(streams[WORLD_STREAM], {
-      status: result.palette ? "ready" : "fallback",
-      generation,
-      sourceKey,
-      palette: result.palette,
-      diagnostics: [
-        ...(result.diagnostics ?? []),
-        diagnostic("live-fallback", "/world", "world publisher authority changed; result not published")
-      ]
-    });
+    // success; the durable snapshot stays authoritative and a follow-up refresh
+    // will adopt it.
+    return authoritativeWorldState(generation, [
+      ...(result.diagnostics ?? []),
+      diagnostic("live-fallback", "/world", "world publisher authority changed; result not published")
+    ]);
   }
 
   async function refresh(streamName, { force = false } = {}) {

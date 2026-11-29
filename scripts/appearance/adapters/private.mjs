@@ -65,7 +65,8 @@ function unavailableSnapshot(error) {
     effectiveInput: {},
     revision: 0,
     diagnostics: [{
-      code: error?.code === "unsupported-version" ? "unsupported-version" : "invalid-input",
+      code: error?.code === "unsupported-version" ? "unsupported-version"
+        : error?.code === "missing-target" ? "missing-target" : "invalid-input",
       message: "private appearance is unavailable"
     }]
   };
@@ -102,7 +103,11 @@ export function createPrivateAdapter(deps = {}) {
 
   function pageFor(workspaceId) {
     if (typeof getWorkspacePage !== "function") return null;
-    return getWorkspacePage(workspaceId) ?? null;
+    const page = getWorkspacePage(workspaceId) ?? null;
+    // Exact identity only: a workspace lookup must never resolve to another
+    // page (for example the current active workspace) when the id is missing.
+    if (!page || page.id !== workspaceId) return null;
+    return page;
   }
 
   function workspaceFor(workspaceId) {

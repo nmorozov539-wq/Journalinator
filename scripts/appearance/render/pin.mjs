@@ -20,10 +20,33 @@ function hashString(value) {
   return Math.abs(hash).toString(36);
 }
 
+let maskSequence = 0;
+
+/** Collision-safe per render: artwork, size, colour and instance all contribute. */
+function nextMaskId(prefix, parts) {
+  maskSequence += 1;
+  return `${prefix}-${hashString(parts.join("|"))}-${maskSequence}`;
+}
+
 function svg(document, tag, attributes = {}) {
   const node = document.createElementNS(SVG_NS, tag);
   for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, String(value));
   return node;
+}
+
+/** Alpha mask definitions. Only the source alpha contributes, never its paint. */
+function alphaMaskDefs(document, id, asset, size) {
+  const defs = svg(document, "defs");
+  const mask = svg(document, "mask", {
+    id, "mask-type": "alpha", maskUnits: "userSpaceOnUse",
+    x: 0, y: 0, width: size.width, height: size.height
+  });
+  mask.append(svg(document, "image", {
+    href: asset.src, x: 0, y: 0, width: size.width, height: size.height,
+    preserveAspectRatio: "none"
+  }));
+  defs.append(mask);
+  return defs;
 }
 
 function builtinPin(document, style, size, playerColor) {
@@ -48,18 +71,13 @@ function builtinPin(document, style, size, playerColor) {
 function imagePin(document, artwork, size, playerColor) {
   const group = svg(document, "g", { class: "jn-ap-pin-art" });
   if (artwork.type === "silhouette") {
-    const id = `jn-ap-pin-mask-${hashString(`${artwork.asset.src}:${size.width}x${size.height}`)}`;
-    const defs = svg(document, "defs");
-    const clip = svg(document, "clipPath", { id });
-    clip.append(svg(document, "image", {
-      href: artwork.asset.src, x: 0, y: 0, width: size.width, height: size.height,
-      preserveAspectRatio: "none"
-    }));
-    defs.append(clip);
-    group.append(defs);
+    const id = nextMaskId("jn-ap-pin-mask", [
+      artwork.asset.src, size.width, size.height, playerColor
+    ]);
+    group.append(alphaMaskDefs(document, id, artwork.asset, size));
     group.append(svg(document, "rect", {
       x: 0, y: 0, width: size.width, height: size.height,
-      fill: playerColor, "clip-path": `url(#${id})`
+      fill: playerColor, mask: `url(#${id})`
     }));
   } else if (artwork.type === "layered") {
     for (const layer of artwork.layers ?? []) {
@@ -69,9 +87,13 @@ function imagePin(document, artwork, size, playerColor) {
       }));
     }
     if (artwork.playerMask) {
-      group.append(svg(document, "image", {
-        href: artwork.playerMask.src, x: 0, y: 0, width: size.width, height: size.height,
-        preserveAspectRatio: "none", style: "mix-blend-mode:multiply"
+      const id = nextMaskId("jn-ap-pin-mask", [
+        artwork.playerMask.src, size.width, size.height, playerColor
+      ]);
+      group.append(alphaMaskDefs(document, id, artwork.playerMask, size));
+      group.append(svg(document, "rect", {
+        x: 0, y: 0, width: size.width, height: size.height,
+        fill: playerColor, mask: `url(#${id})`
       }));
     }
   } else {
@@ -127,7 +149,7 @@ export function renderPin({ appearance, point, zoom = 1, document }) {
       const refs = artwork.type === "silhouette" ? [artwork.asset]
         : artwork.type === "layered" ? [...(artwork.layers ?? []), artwork.playerMask]
           : [artwork.asset];
-      if (refs.filter(Boolean).some(asset => asset.status === "failed")) {
+      if (refs.some(asset => !asset?.src || asset.status === "failed")) {
         diagnostics.push({
           code: "missing-asset", path: "/pin/artwork",
           message: "pin artwork is unavailable; using the standard enamel pin"

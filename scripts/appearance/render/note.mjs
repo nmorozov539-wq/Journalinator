@@ -7,12 +7,164 @@
  */
 import { parseDocument } from "../../document/parse.mjs";
 import { renderDocument } from "../../document/render.mjs";
-import { cloneJson, deepFreeze } from "../schema.mjs";
+import { cloneJson, deepFreeze, normalizeHex } from "../schema.mjs";
 import { measureNote } from "./measurement.mjs";
+import { resolveSilhouette, silhouetteCss } from "./silhouette.mjs";
 
 const identity = value => String(value ?? "");
 const MAX_HTML = 1024 * 1024;
 const MAX_MEASURE_KEY = 256;
+
+/** Existing note font stacks. This is a closed enum, never raw CSS input. */
+const FONT_STACKS = Object.freeze({
+  default: '"Alegreya", "Old Standard TT", Georgia, "Times New Roman", serif',
+  serif: '"Old Standard TT", "IM Fell English", Georgia, "Times New Roman", serif',
+  handwritten: '"Caveat", "Segoe Print", "Bradley Hand", "Comic Sans MS", cursive',
+  display: '"IM Fell English", "Old Standard TT", Georgia, "Times New Roman", serif'
+});
+
+function cssUrl(value) {
+  return `url("${String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/[\r\n\f]/g, " ")}")`;
+}
+
+function clampNumber(value, min, max, fallback = 0) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return fallback;
+  return Math.min(max, Math.max(min, number));
+}
+
+function rgba(hex, opacity) {
+  const color = normalizeHex(hex) ?? "#000000";
+  const alpha = clampNumber(opacity, 0, 1, 1);
+  const red = parseInt(color.slice(1, 3), 16);
+  const green = parseInt(color.slice(3, 5), 16);
+  const blue = parseInt(color.slice(5, 7), 16);
+  return `rgba(${red}, ${green}, ${blue}, ${alpha})`;
+}
+
+/** FNV-1a over the integer seed, matching the deterministic skin bake. */
+function seedFraction(seed) {
+  let hash = 0x811c9dc5;
+  for (const character of String(seed ?? "")) {
+    hash ^= character.charCodeAt(0);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0) / 0x100000000;
+}
+
+function tiltDegrees(tilt) {
+  if (!tilt || tilt.enabled === false) return null;
+  const amplitude = clampNumber(tilt.amplitude, 0, 15, 0);
+  if (!amplitude) return null;
+  const angle = (seedFraction(tilt.seed) * 2 - 1) * amplitude;
+  return Math.round(angle * 10) / 10;
+}
+
+function textureLayers(material) {
+  const images = [];
+  const sizes = [];
+  const repeats = [];
+  const strengths = [];
+  const texture = material?.texture;
+  if (texture?.enabled && texture.asset?.src && texture.asset.status !== "failed") {
+    const tileWidth = Number(texture.tileSize?.width) || Number(texture.asset.width) || 256;
+    const tileHeight = Number(texture.tileSize?.height) || Number(texture.asset.height) || 256;
+    const scale = clampNumber(texture.scale, 0.01, 16, 1);
+    images.push(cssUrl(texture.asset.src));
+    sizes.push(`${tileWidth * scale}px ${tileHeight * scale}px`);
+    repeats.push("repeat");
+    strengths.push(clampNumber(texture.strength, 0, 1, 1));
+  }
+  const image = material?.image;
+  if (image?.enabled && image.asset?.src && image.asset.status !== "failed") {
+    images.push(cssUrl(image.asset.src));
+    sizes.push("cover");
+    repeats.push("no-repeat");
+    strengths.push(clampNumber(image.strength, 0, 1, 1));
+  }
+  return { images, sizes, repeats, strengths };
+}
+
+function shadowCss(layers) {
+  if (!Array.isArray(layers) || !layers.length) return null;
+  return layers.slice(0, 4).map(layer => {
+    const x = clampNumber(layer?.x, -32, 32, 0);
+    const y = clampNumber(layer?.y, -32, 32, 0);
+    const blur = clampNumber(layer?.blur, 0, 64, 0);
+    const spread = clampNumber(layer?.spread, -16, 16, 0);
+    return `${x}px ${y}px ${blur}px ${spread}px ${rgba(layer?.color, layer?.opacity)}`;
+  }).join(", ");
+}
+
+/**
+ * Host-owned paper. Material colour/ink/font, texture or image wash and the
+ * shared silhouette/tilt/shadow recipes all live on this element. The sanitised
+ * renderer output is confined to the body child.
+ */
+function buildPaper(document, html, measurement, appearance) {
+  const paper = document.createElement("div");
+  paper.setAttribute("class", "jn-ap-note-paper");
+  paper.setAttribute("data-jn-appearance-paper", "");
+
+  const material = appearance.material ?? {};
+  const effects = appearance.effects ?? {};
+  const color = normalizeHex(material.color);
+  const ink = normalizeHex(material.ink);
+  const font = Object.hasOwn(FONT_STACKS, material.font) ? FONT_STACKS[material.font] : null;
+
+  const width = Number.isFinite(measurement?.width) ? measurement.width : 300;
+  const height = Number.isFinite(measurement?.height) ? measurement.height : 120;
+  const silhouette = resolveSilhouette({
+    edge: effects.edge ?? {},
+    seed: effects.tilt?.seed ?? 0,
+    width,
+    height
+  });
+
+  const style = [];
+  if (color) style.push(`background-color: ${color}`);
+  if (ink) {
+    style.push(`--jn-note-ink: ${ink}`);
+    style.push(`color: ${ink}`);
+  }
+  if (font) {
+    style.push(`--jn-note-font: ${font}`);
+    style.push(`font-family: ${font}`);
+  }
+
+  const texture = textureLayers(material);
+  if (texture.images.length) {
+    style.push(`background-image: ${texture.images.join(", ")}`);
+    style.push(`background-size: ${texture.sizes.join(", ")}`);
+    style.push(`background-repeat: ${texture.repeats.join(", ")}`);
+    style.push(`background-blend-mode: ${material.texture?.tintable === false ? "normal" : "multiply"}`);
+    style.push(`--jn-note-texture-strength: ${texture.strengths.join(", ")}`);
+  }
+
+  style.push(`width: ${width}px`);
+  style.push(`height: ${height}px`);
+  style.push("padding: 20px");
+  style.push("border: 1px solid rgba(60, 43, 25, 0.16)");
+  style.push("border-radius: 2px 2px 6px 2px");
+  style.push("box-sizing: border-box");
+  style.push(`clip-path: ${silhouetteCss(silhouette)}`);
+
+  const rotation = tiltDegrees(effects.tilt);
+  if (rotation !== null) style.push(`transform: rotate(${rotation}deg)`);
+
+  const shadow = shadowCss(effects.shadow?.layers);
+  if (shadow) style.push(`box-shadow: ${shadow}`);
+
+  paper.setAttribute("style", style.join("; "));
+
+  const bodyElement = document.createElement("div");
+  bodyElement.setAttribute("data-jn-appearance-body", "");
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  bodyElement.append(template.content.cloneNode(true));
+  paper.append(bodyElement);
+  return paper;
+}
 
 function fallbackSanitizer() {
   const clean = globalThis.foundry?.utils?.cleanHTML;
@@ -232,7 +384,6 @@ export function renderNote({
 
   // The host sanitizes the final output once, even for trusted companion code.
   html = String(sanitize(html));
-  const fragment = makeFragment(document, html);
   const measurement = measureNote({
     appearance: {
       ...appearance,
@@ -253,6 +404,9 @@ export function renderNote({
     imageRevision
   });
   measurement.effectiveRendererId = effectiveRendererId;
+
+  const fragment = makeFragment(document, "");
+  fragment.append(buildPaper(document, html, measurement, appearance));
 
   let disposed = false;
   return {

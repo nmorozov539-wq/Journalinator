@@ -196,6 +196,7 @@ export function createAssetService({
       return;
     }
     const snapshot = setStatus(job.key, "ready", width, height);
+    invalidate(job.key, snapshot);
     settle(job, snapshot);
   }
 

@@ -279,3 +279,17 @@ test("unchanged world refreshes do not republish or bump the revision", async ()
   assert.equal(h.store.snapshot.revision, revision);
   assert.equal(h.writes.length, 1);
 });
+
+test("a failed publication keeps the last authoritative snapshot, not the unpublished extraction", async () => {
+  const h = harness();
+  await h.service.refreshWorld();
+  const published = h.store.snapshot;
+  assert.equal(published.sceneId, "world");
+  h.sources.world = { sceneId: "second", src: "second.png", color: null };
+  h.publisher.publish = async () => { throw new Error("write rejected"); };
+  const state = await h.service.refreshWorld();
+  assert.equal(h.store.snapshot, published, "the durable snapshot is unchanged");
+  assert.equal(state.palette.source.sceneId, "world",
+    "effective shared colour stays consistent with the last published snapshot");
+  assert.notEqual(state.palette.source.sceneId, "second");
+});

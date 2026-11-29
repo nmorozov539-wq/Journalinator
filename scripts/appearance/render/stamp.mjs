@@ -15,6 +15,19 @@ function hash(value) {
   return Math.abs(result);
 }
 
+let stampSequence = 0;
+
+function nextMaskId(size, src) {
+  stampSequence += 1;
+  return `jn-ap-stamp-ink-${size}-${hash(src)}-${stampSequence}`;
+}
+
+function inkColor(value) {
+  if (typeof value === "string") return value;
+  if (value && typeof value === "object" && typeof value.value === "string") return value.value;
+  return "#b85347";
+}
+
 export function stampBox({ size = 108, slot = {}, corner = "bottom-right" } = {}) {
   const width = Number(slot.width) || 0;
   const height = Number(slot.height) || 0;
@@ -49,47 +62,49 @@ export function renderStamp({ appearance, slot = {}, document }) {
   group.setAttribute("class", "jn-ap-stamp");
   group.setAttribute("data-jn-appearance-stamp", appearance.definitionId ?? "");
   group.setAttribute("transform", `translate(${box.x} ${box.y})`);
-  const image = document.createElementNS(SVG_NS, "image");
-  image.setAttribute("href", asset.src);
-  image.setAttribute("x", "0");
-  image.setAttribute("y", "0");
-  image.setAttribute("width", String(size));
-  image.setAttribute("height", String(size));
-  image.setAttribute("preserveAspectRatio", "none");
+
+  // The asset is an alpha ink mask. Its pixels are never painted directly.
+  const maskId = nextMaskId(size, asset.src);
+  const defs = document.createElementNS(SVG_NS, "defs");
+  const mask = document.createElementNS(SVG_NS, "mask");
+  mask.setAttribute("id", maskId);
+  mask.setAttribute("mask-type", "alpha");
+  mask.setAttribute("maskUnits", "userSpaceOnUse");
+  mask.setAttribute("x", "0");
+  mask.setAttribute("y", "0");
+  mask.setAttribute("width", String(size));
+  mask.setAttribute("height", String(size));
+  const maskImage = document.createElementNS(SVG_NS, "image");
+  maskImage.setAttribute("href", asset.src);
+  maskImage.setAttribute("x", "0");
+  maskImage.setAttribute("y", "0");
+  maskImage.setAttribute("width", String(size));
+  maskImage.setAttribute("height", String(size));
+  maskImage.setAttribute("preserveAspectRatio", "none");
+  mask.append(maskImage);
+  defs.append(mask);
+  group.append(defs);
+
   const tilt = appearance.legacyLabelId
     ? (hash(appearance.legacyLabelId) % 17) - 8
     : 0;
-  if (tilt) {
-    image.setAttribute("transform", `rotate(${tilt} ${size / 2} ${size / 2})`);
-  }
-  group.append(image);
-  if (appearance.ink) {
-    const maskId = `jn-ap-stamp-ink-${hash(asset.src)}`;
-    const defs = document.createElementNS(SVG_NS, "defs");
-    const mask = document.createElementNS(SVG_NS, "mask");
-    mask.setAttribute("id", maskId);
-    mask.setAttribute("mask-type", "alpha");
-    const maskImage = document.createElementNS(SVG_NS, "image");
-    maskImage.setAttribute("href", asset.src);
-    maskImage.setAttribute("x", "0");
-    maskImage.setAttribute("y", "0");
-    maskImage.setAttribute("width", String(size));
-    maskImage.setAttribute("height", String(size));
-    maskImage.setAttribute("preserveAspectRatio", "none");
-    mask.append(maskImage);
-    defs.append(mask);
-    group.append(defs);
-    const ink = document.createElementNS(SVG_NS, "rect");
-    ink.setAttribute("x", "0");
-    ink.setAttribute("y", "0");
-    ink.setAttribute("width", String(size));
-    ink.setAttribute("height", String(size));
-    ink.setAttribute("fill", appearance.ink);
-    ink.setAttribute("mask", `url(#${maskId})`);
-    ink.setAttribute("style", "mix-blend-mode:multiply");
-    ink.setAttribute("class", "jn-ap-stamp-ink");
-    group.append(ink);
-  }
+  const impression = document.createElementNS(SVG_NS, "g");
+  impression.setAttribute("class", "jn-ap-stamp-impression");
+  impression.setAttribute("data-jn-stamp-impression", "");
+  impression.setAttribute("transform", `rotate(${tilt} ${size / 2} ${size / 2})`);
+
+  const ink = document.createElementNS(SVG_NS, "rect");
+  ink.setAttribute("x", "0");
+  ink.setAttribute("y", "0");
+  ink.setAttribute("width", String(size));
+  ink.setAttribute("height", String(size));
+  ink.setAttribute("fill", inkColor(appearance.ink));
+  ink.setAttribute("mask", `url(#${maskId})`);
+  if (appearance.legacyLabelId) ink.setAttribute("style", "mix-blend-mode:multiply");
+  ink.setAttribute("class", "jn-ap-stamp-ink");
+  impression.append(ink);
+  group.append(impression);
+
   const fragment = document.createDocumentFragment();
   fragment.append(group);
   return { fragment, box: deepFreeze(cloneJson(box)), diagnostics };

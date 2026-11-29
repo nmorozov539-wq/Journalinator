@@ -146,6 +146,20 @@ export function createAppearanceApi(deps) {
     }
     const target = checked.target;
     const snapshot = read(target);
+    const privateTarget = target.board === "private" || target.kind === "private-background";
+    const privateDenied = new Set(["invalid-input", "missing-target", "forbidden"]);
+    if (privateTarget
+        && snapshot.diagnostics?.some(entry => privateDenied.has(entry.code))
+        && !Object.keys(snapshot.effectiveInput ?? {}).length) {
+      return deepFreeze({
+        domain: null,
+        value: null,
+        diagnostics: snapshot.diagnostics,
+        dependencies: { definitions: [], assets: [], palettes: [], players: [] },
+        requestedIds: {},
+        key: "unavailable"
+      });
+    }
     let effective = cloneJson(snapshot.effectiveInput ?? {});
     if (draft) {
       const patch = validatePatch(draft, { allowedRoots: rootsForTarget(target) });
@@ -182,10 +196,38 @@ export function createAppearanceApi(deps) {
     return events.subscribe({}, listener);
   }
 
-  async function refreshAssetsForValue(value) {
-    const refs = uniqueAssets(assetReferences(value));
-    if (!refs.length || typeof assets?.preload !== "function") return { ok: true, diagnostics: [] };
-    const results = await assets.preload(refs);
+  function directAssetRefs(target) {
+    const snapshot = read(target);
+    const refs = assetReferences(snapshot?.effectiveInput ?? {});
+    try {
+      const resolved = resolve({ target });
+      for (const entry of resolved?.dependencies?.assets ?? []) {
+        if (entry?.src) refs.push({ src: entry.src });
+      }
+      assetReferences(resolved?.value ?? {}, refs);
+    } catch {
+      // Unavailable targets have no assets to preload.
+    }
+    return uniqueAssets(refs);
+  }
+
+  async function loadDirectAssets(target, { force = false } = {}) {
+    const refs = directAssetRefs(target);
+    if (!refs.length) return { ok: true, diagnostics: [] };
+    const loader = force ? assets?.refresh : assets?.preload;
+    if (typeof loader !== "function") return { ok: true, diagnostics: [] };
+    if (force) {
+      // Explicit refresh forces new attempts; callers may await completion, but
+      // resolution itself never starts or waits for I/O.
+      const results = await Promise.all(refs.map(ref => assets.refresh(ref)));
+      return {
+        ok: true,
+        diagnostics: results.filter(entry => entry?.status === "failed").map(entry => ({
+          code: "missing-asset", path: "asset", message: "asset failed to load", id: entry.src
+        }))
+      };
+    }
+    const results = await loader.call(assets, refs);
     return {
       ok: true,
       diagnostics: (results ?? []).filter(entry => entry?.status === "failed").map(entry => ({
@@ -225,12 +267,25 @@ export function createAppearanceApi(deps) {
     }
   });
 
+  async function applyWithAssets(request) {
+    const result = await apply(request);
+    if (result?.ok && result.changed) {
+      const checked = checkedTarget(request?.target);
+      if (checked.ok) void loadDirectAssets(checked.target);
+    }
+    return result;
+  }
+
   const settings = Object.freeze({
     read,
     plan,
-    apply,
-    async refreshAssets(target) {
-      return refreshAssetsForValue(resolve({ target }));
+    apply: applyWithAssets,
+    refreshAssets(target) {
+      const checked = checkedTarget(target);
+      if (!checked.ok) {
+        return Promise.resolve({ ok: false, diagnostics: [checked.error] });
+      }
+      return loadDirectAssets(checked.target, { force: true });
     }
   });
 

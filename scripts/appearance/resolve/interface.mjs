@@ -91,8 +91,13 @@ export function resolveInterface(values = {}, context) {
   if (text.adjusted) {
     diagnostics.push({ code: "contrast-adjusted", path: "/roles/text", message: "text adjusted to reach 4.5" });
   }
-  if (muted.adjusted) {
+  if (muted.adjusted && muted.passes) {
     diagnostics.push({ code: "contrast-adjusted", path: "/roles/mutedText", message: "muted text adjusted to reach 4.5" });
+  } else if (!muted.passes) {
+    diagnostics.push({
+      code: "contrast-adjusted", path: "/roles/mutedText",
+      message: "no shared muted text colour reaches 4.5 on every surface; per-surface variants are used"
+    });
   }
   if (border.adjusted) {
     diagnostics.push({ code: "contrast-adjusted", path: "/roles/border", message: "border adjusted to reach 3" });
@@ -102,12 +107,19 @@ export function resolveInterface(values = {}, context) {
   }
 
   const textVariants = contrastVariants(requestedRoles.text, surfaces, 4.5);
+  const mutedVariants = contrastVariants(requestedRoles.mutedText, surfaces, 4.5);
   const borderVariants = contrastVariants(requestedRoles.border, surfaces, 3);
   const focusVariants = contrastVariants(accentBase, surfaces, 3);
   for (const failure of textVariants.failures) {
     diagnostics.push({
       code: "contrast-adjusted", path: `/roles/text/${failure}`,
       message: `no text colour reaches 4.5 on ${failure}`
+    });
+  }
+  for (const failure of mutedVariants.failures) {
+    diagnostics.push({
+      code: "contrast-adjusted", path: `/roles/mutedText/${failure}`,
+      message: `no muted text colour reaches 4.5 on ${failure}`
     });
   }
   for (const failure of borderVariants.failures) {
@@ -164,7 +176,7 @@ export function resolveInterface(values = {}, context) {
     raised: surfaces.raised,
     control: surfaces.control,
     text: textVariants.variants.base,
-    mutedText: muted.color,
+    mutedText: mutedVariants.variants.base,
     border: border.color,
     accent: accent.color,
     onBase: textVariants.variants.base,
@@ -188,6 +200,7 @@ export function resolveInterface(values = {}, context) {
     backdrop: { color: "#000000", alpha: dark ? 0.50 : 0.35 },
     semantic: semanticTokens,
     surfaceText: textVariants.variants,
+    surfaceMuted: mutedVariants.variants,
     surfaceBorder: borderVariants.variants,
     surfaceFocus: focusVariants.variants,
     alpha: {

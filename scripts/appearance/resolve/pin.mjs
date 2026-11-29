@@ -4,7 +4,7 @@
  * exact same logical point.
  */
 import { PIN_DEFAULTS } from "../defaults.mjs";
-import { cloneJson, deepFreeze } from "../schema.mjs";
+import { cloneJson, deepFreeze, normalizeHex } from "../schema.mjs";
 import {
   assetStatus, collectAssetDependency, collectDefinitionDependency, deepMerge, findDefinition
 } from "./shared.mjs";
@@ -50,9 +50,11 @@ export function resolvePin(values = {}, context = {}) {
     });
   }
   const playerId = result.playerId ?? context.creatorPlayerId ?? context.noteAuthorId ?? null;
-  const playerColor = typeof context.playerColor === "string" && /^#[0-9a-f]{6}$/i.test(context.playerColor)
-    ? context.playerColor.toLowerCase()
-    : NEUTRAL_PLAYER;
+  const lookedUp = playerId && typeof context.playerColorFor === "function"
+    ? context.playerColorFor(playerId)
+    : null;
+  const explicitColor = normalizeHex(context.playerColor);
+  const playerColor = normalizeHex(lookedUp) ?? explicitColor ?? NEUTRAL_PLAYER;
   collectDefinitionDependency(dependencies, "pin", effectiveDefinitionId);
   dependencies.players = [{ id: playerId, color: playerColor }];
 

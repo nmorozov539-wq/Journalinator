@@ -83,7 +83,8 @@ test("asset load exposes loading -> ready status with dimensions", async () => {
     revision: status.revision
   });
   assert.equal(service.getStatus(ref).status, "ready");
-  assert.equal(invalidations.length, 0);
+  assert.equal(invalidations.length, 1, "successful completion invalidates pending previews");
+  assert.equal(invalidations[0].status.status, "ready");
 });
 
 test("failed loads invalidate, cache failure, and only explicit refresh retries", async () => {

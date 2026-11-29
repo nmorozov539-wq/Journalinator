@@ -57,6 +57,7 @@ export function resolveTokens(resolvedInterface) {
   }
   for (const key of SURFACE_TOKENS) {
     put(output, `surface-text-${kebab(key)}`, tokens.surfaceText?.[key]);
+    put(output, `surface-muted-${kebab(key)}`, tokens.surfaceMuted?.[key]);
     put(output, `surface-border-${kebab(key)}`, tokens.surfaceBorder?.[key]);
     put(output, `surface-focus-${kebab(key)}`, tokens.surfaceFocus?.[key]);
   }

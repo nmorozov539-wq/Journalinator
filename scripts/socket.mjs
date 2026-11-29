@@ -3684,7 +3684,16 @@ async function handleApplyAppearance(shared, message, senderUserId) {
     }
   } else if (["note-link", "pin-link", "anchor-pin", "board-pin"].includes(target.kind)) {
     const affected = appearanceTargetNoteIds(shared, target);
-    if (target.kind !== "pin-link" && !affected.length) return reject("missing");
+    // Only note-owned targets require an attached note. A free board pin
+    // (noteId: "") is a valid appearance target; its own existence is checked
+    // separately below.
+    if ((target.kind === "note-link" || target.kind === "anchor-pin") && !affected.length) {
+      return reject("missing");
+    }
+    if (target.kind === "board-pin"
+        && !layoutPage(shared)?.system?.pins?.[target.pinId]) {
+      return reject("missing");
+    }
     for (const id of affected) {
       const page = notePageIn(shared, id);
       if (!page) return reject("missing");

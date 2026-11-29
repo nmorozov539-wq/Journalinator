@@ -208,8 +208,11 @@ export function resolveColorValue(value, {
     return fallback;
   }
   if (value?.type === "palette") {
-    const palette = typeof paletteLookup === "function" ? paletteLookup(value.paletteId) : null;
-    const swatch = palette?.swatches?.find?.(entry => entry.id === value.swatchId);
+    const entry = typeof paletteLookup === "function" ? paletteLookup(value.paletteId) : null;
+    // Saved palettes are library entries `{id,label,palette}`; accept either
+    // that entry or a raw palette with a top-level `swatches` array.
+    const palette = entry?.palette ?? entry;
+    const swatch = palette?.swatches?.find?.(item => item.id === value.swatchId);
     const hex = normalizeHex(swatch?.color);
     if (hex) return hex;
     diagnostics.push({

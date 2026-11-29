@@ -77,12 +77,14 @@ function sceneReader(stream) {
   return sceneSource({ id: scene.id ?? null, src, color });
 }
 
-function createSceneLoader() {
+function createSceneLoader(createImage = null) {
   return async (source, { signal } = {}) => {
-    const ImageCtor = globalThis.Image;
     const doc = globalThis.document;
-    if (!ImageCtor || !doc) throw new Error("image loading is unavailable");
-    const image = new ImageCtor();
+    if (!doc) throw new Error("image loading is unavailable");
+    const image = typeof createImage === "function"
+      ? createImage()
+      : (typeof globalThis.Image === "function" ? new globalThis.Image() : null);
+    if (!image) throw new Error("image loading is unavailable");
     if (signal?.aborted) throw new Error("aborted");
     const url = getRoute(source.src);
     await new Promise((resolve, reject) => {
@@ -260,11 +262,75 @@ function fallbackSettings() {
   };
 }
 
+function sharedLayoutPage() {
+  const ids = getContainerIds();
+  return ids ? globalThis.game?.journal?.get(ids.shared)?.pages?.get(ids.layoutPage) ?? null : null;
+}
+
+function sharedNotePage(noteId) {
+  const ids = getContainerIds();
+  return ids ? globalThis.game?.journal?.get(ids.shared)?.pages?.get(noteId) ?? null : null;
+}
+
+function privateWorkspaceSnapshot(workspaceId) {
+  if (!workspaceId) return null;
+  const page = privateStore.findById(workspaceId);
+  if (!page) return null;
+  const flags = privateStore.flags?.(page) ?? {};
+  if (flags.ownerUserId !== currentUserId()) return null;
+  if ((flags.state ?? "orphaned") !== "active") return null;
+  const status = inspectWorkspace(page);
+  return status?.ok ? status.workspace : null;
+}
+
+/**
+ * Explicit creator/author ids for a pin target. The pure resolver chooses the
+ * first id in precedence; the runtime only supplies the stored identities.
+ */
+function targetPinPlayers(target) {
+  if (!target || (target.kind !== "anchor-pin" && target.kind !== "board-pin")) return {};
+  if (target.board === "private") {
+    const workspace = privateWorkspaceSnapshot(target.workspaceId);
+    if (!workspace) return {};
+    if (target.kind === "anchor-pin") {
+      const anchor = workspace.layout?.cards?.[target.noteId]?.anchors?.[target.anchorId];
+      return {
+        creatorPlayerId: anchor?.createdBy ?? null,
+        noteAuthorId: workspace.notes?.[target.noteId]?.authorId ?? null
+      };
+    }
+    const pin = workspace.layout?.pins?.[target.pinId];
+    return {
+      creatorPlayerId: pin?.createdBy ?? null,
+      noteAuthorId: pin?.noteId ? workspace.notes?.[pin.noteId]?.authorId ?? null : null
+    };
+  }
+  const layout = sharedLayoutPage();
+  if (target.kind === "anchor-pin") {
+    const anchor = layout?.system?.cards?.[target.noteId]?.anchors?.[target.anchorId];
+    return {
+      creatorPlayerId: anchor?.createdBy ?? null,
+      noteAuthorId: sharedNotePage(target.noteId)?.system?.authorId ?? null
+    };
+  }
+  const pin = layout?.system?.pins?.[target.pinId];
+  return {
+    creatorPlayerId: pin?.createdBy ?? null,
+    noteAuthorId: pin?.noteId ? sharedNotePage(pin.noteId)?.system?.authorId ?? null : null
+  };
+}
+
+function playerColorFor(userId) {
+  if (!userId) return null;
+  return normalizeHex(globalThis.game?.users?.get?.(userId)?.color) ?? null;
+}
+
 export function createAppearanceRuntime({
   registry = definitionRegistry,
   settings = fallbackSettings(),
   sha256 = bytes => globalThis.crypto.subtle.digest("SHA-256", bytes),
-  now = () => Date.now()
+  now = () => Date.now(),
+  createImage = null
 } = {}) {
   installGeneratedBuiltins(registry);
   let paletteRevision = 0;
@@ -286,7 +352,8 @@ export function createAppearanceRuntime({
   });
   const assetService = createAssetService({
     getRoute,
-    onInvalidate: detail => eventHub.emit("asset", detail?.src ? [{ kind: "asset", src: detail.src }] : [])
+    ...(typeof createImage === "function" ? { createImage } : {}),
+    onInvalidate: () => eventHub.emit("asset", [])
   });
   const preferences = createPreferencesAdapter({
     getSetting: key => settings.get(key),
@@ -316,9 +383,9 @@ export function createAppearanceRuntime({
     randomID
   });
   const privateAdapter = createPrivateAdapter({
-    getWorkspacePage: workspaceId => privateStore.findById(workspaceId) ?? privateStore.findActive(currentUserId()),
+    getWorkspacePage: workspaceId => privateStore.findById(workspaceId) ?? null,
     getWorkspace: workspaceId => {
-      const page = privateStore.findById(workspaceId) ?? privateStore.findActive(currentUserId());
+      const page = privateStore.findById(workspaceId) ?? null;
       if (!page) return null;
       const status = inspectWorkspace(page);
       return status.ok ? { workspace: status.workspace, page } : null;
@@ -334,14 +401,14 @@ export function createAppearanceRuntime({
   const publisher = setupWorldPublisher(settings);
   const sceneService = createSceneService({
     sourceReader: stream => sceneReader(stream),
-    loader: createSceneLoader(),
+    loader: createSceneLoader(createImage),
     snapshotPublisher: publisher
   });
 
   const palettesService = createPaletteService({
     library: preferences,
     sceneService,
-    loadPixels: createSceneLoader(),
+    loadPixels: createSceneLoader(createImage),
     onChange: () => eventHub.emit("palette", [])
   });
 
@@ -425,6 +492,8 @@ export function createAppearanceRuntime({
         };
       }
       values.legacyThemeId = globalThis.game?.settings?.get?.(MODULE_ID, "boardTheme") ?? "stylized";
+      values.playerColorFor = playerColorFor;
+      Object.assign(values, targetPinPlayers(target));
       if (target?.noteId) {
         const note = shared.getNotePage?.(target.noteId);
         values.legacySelectedLayout = note?.system?.layout ?? "plain";
@@ -435,6 +504,23 @@ export function createAppearanceRuntime({
 
   const api = facade;
   const bridge = createLegacyBridge(registry, { sha256 });
+
+  /** Preload assets referenced by resolved targets without blocking resolution. */
+  function preloadResolved(targets = []) {
+    const refs = [];
+    for (const target of targets) {
+      try {
+        const resolved = api.resolve({ target });
+        for (const entry of resolved?.dependencies?.assets ?? []) {
+          if (entry?.src) refs.push({ src: entry.src });
+        }
+      } catch {
+        // Authorization failures and invalid targets simply have nothing to preload.
+      }
+    }
+    const unique = [...new Map(refs.map(ref => [ref.src, ref])).values()];
+    if (unique.length && typeof assetService.preload === "function") void assetService.preload(unique);
+  }
   const hookIds = [];
   let ready = false;
   let disposed = false;
@@ -447,7 +533,9 @@ export function createAppearanceRuntime({
 
   async function refreshSources() {
     if (!ready || disposed) return;
-    await sceneService.refresh({ viewer: true, world: isGM() && hasActiveGM() });
+    // Every client owns a world stream: a GM publishes, followers consume the
+    // durable snapshot. Players must never skip this and get stuck on idle.
+    await sceneService.refresh({ viewer: true, world: true });
     if (!disposed) eventHub.emit("palette", []);
   }
 
@@ -490,7 +578,11 @@ export function createAppearanceRuntime({
       } catch (err) {
         console.error("Journalinator: appearance registration hook failed", err);
       }
-      void sceneService.refresh({ viewer: true, world: isGM() && hasActiveGM() });
+      await sceneService.refresh({ viewer: true, world: true });
+      if (disposed) return api;
+      const preloadTargets = [{ kind: "shared-background" }];
+      if (currentUserId()) preloadTargets.push({ kind: "viewer", userId: currentUserId() });
+      preloadResolved(preloadTargets);
       return api;
     },
     dispose() {
@@ -541,8 +633,8 @@ export function installAppearanceRuntime(options = {}) {
   return runtime;
 }
 
-export async function startAppearanceRuntime() {
-  if (!runtime) runtime = installAppearanceRuntime();
+export async function startAppearanceRuntime(options = {}) {
+  if (!runtime) runtime = installAppearanceRuntime(options);
   return runtime.begin();
 }
 
