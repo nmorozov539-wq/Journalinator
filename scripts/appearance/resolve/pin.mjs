@@ -1,0 +1,73 @@
+/**
+ * Pin resolver. Appearance never rewrites anchor/pin coordinates or link
+ * endpoints; a missing definition falls back to the standard enamel pin at the
+ * exact same logical point.
+ */
+import { PIN_DEFAULTS } from "../defaults.mjs";
+import { cloneJson, deepFreeze } from "../schema.mjs";
+import {
+  assetStatus, collectAssetDependency, collectDefinitionDependency, deepMerge, findDefinition
+} from "./shared.mjs";
+
+const NEUTRAL_PLAYER = "#8d8d97";
+const FALLBACK_PIN = Object.freeze({
+  artwork: { type: "builtin", style: "enamel" },
+  size: { width: 20, height: 20 },
+  attachment: { x: 0.5, y: 0.5 }
+});
+
+export function resolvePin(values = {}, context = {}) {
+  const diagnostics = [];
+  const dependencies = { definitions: [], assets: [], palettes: [] };
+  const requestedIds = {};
+  let result = deepMerge(PIN_DEFAULTS, {}, diagnostics);
+  result = deepMerge(result, values, diagnostics, "", requestedIds);
+
+  const requestedDefinitionId = result.definitionId ?? PIN_DEFAULTS.definitionId;
+  const definition = findDefinition(
+    context.registry, "pin", requestedDefinitionId,
+    diagnostics, "/definitionId", requestedIds
+  );
+  const effectiveDefinitionId = definition ? requestedDefinitionId : "journalinator:pin-enamel";
+  const defaults = definition ? definition.defaults : FALLBACK_PIN;
+  let recipe = deepMerge(FALLBACK_PIN, defaults, diagnostics);
+  const artworkRefs = [];
+  const art = recipe.artwork ?? {};
+  if (art.type === "silhouette") artworkRefs.push(art.asset);
+  else if (art.type === "layered") artworkRefs.push(...(art.layers ?? []), art.playerMask);
+  else if (art.type === "image") artworkRefs.push(art.asset);
+  let artworkFailed = false;
+  for (const ref of artworkRefs.filter(Boolean)) {
+    const status = assetStatus(context.assets, ref, diagnostics, "/artwork/asset");
+    collectAssetDependency(dependencies, status);
+    if (status?.status === "failed") artworkFailed = true;
+  }
+  if (artworkFailed) {
+    recipe = { ...recipe, artwork: { type: "builtin", style: "enamel" } };
+    diagnostics.push({
+      code: "missing-asset", path: "/artwork",
+      message: "pin artwork is unavailable; using the standard enamel pin"
+    });
+  }
+  const playerId = result.playerId ?? context.creatorPlayerId ?? context.noteAuthorId ?? null;
+  const playerColor = typeof context.playerColor === "string" && /^#[0-9a-f]{6}$/i.test(context.playerColor)
+    ? context.playerColor.toLowerCase()
+    : NEUTRAL_PLAYER;
+  collectDefinitionDependency(dependencies, "pin", effectiveDefinitionId);
+  dependencies.players = [{ id: playerId, color: playerColor }];
+
+  const value = {
+    definitionId: effectiveDefinitionId,
+    playerId,
+    playerColor,
+    artwork: cloneJson(recipe.artwork),
+    size: cloneJson(recipe.size),
+    attachment: cloneJson(recipe.attachment)
+  };
+  return {
+    value: deepFreeze(cloneJson(value)),
+    diagnostics,
+    dependencies,
+    requestedIds
+  };
+}
