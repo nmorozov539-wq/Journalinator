@@ -2,6 +2,14 @@
 
 Patch notes for every published Journalinator version, plus the historical investigation-board/pre-alpha builds that were skipped at the time. Versions 0.4–0.7 were not published as separate Journalinator releases; 0.7.25 is the investigation-board build recorded here.
 
+## 0.10.2 — Package weight
+
+Packaging-only release. No gameplay, storage, localization or API changes.
+
+- Stamp glyphs now ship as 256×256 WebP masks instead of RGBA PNGs. The RGB channel held one flat ink colour and only the alpha was used for the CSS mask, so the new files keep the same dimensions, alpha shape and stamp appearance. The 15 glyphs drop from 670 KiB to 195 KiB.
+- Removed the unused investigation-board textures `assets/themes/investigation-paper.webp` and `assets/themes/investigation-wood.webp`. They were left over from the 0.7.25 board and had no runtime references.
+- The ready-to-install archive is about 36% smaller (1.67 MB to 1.07 MB). Stamp IDs, colours, corners and stored note data are unchanged.
+
 ## 0.10.1 — Note interaction and paper repair
 
 This release repairs the 0.10.0 note interactions. It does not add a new note type, storage format or link design.

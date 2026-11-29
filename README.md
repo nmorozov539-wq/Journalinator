@@ -4,7 +4,7 @@ A shared corkboard journal for Foundry VTT v14, with per-user private canvases, 
 
 ## Development status
 
-Current baseline: 0.10.1. The repair contract is [WORK-ORDER-0.10.1.md](WORK-ORDER-0.10.1.md); the evidence ledger is [PROGRESS-0.10.1.md](PROGRESS-0.10.1.md). Historical test claims are not evidence that the reported UI bugs are fixed.
+Current baseline: 0.10.2 (packaging release). The last feature repair contract is [WORK-ORDER-0.10.1.md](WORK-ORDER-0.10.1.md); its evidence ledger is [PROGRESS-0.10.1.md](PROGRESS-0.10.1.md). Historical test claims are not evidence that the reported UI bugs are fixed.
 
 
 ## Implemented note system

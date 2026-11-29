@@ -12,7 +12,7 @@ test("external http(s) image links are accepted and normalized", () => {
 test("Foundry data paths are accepted as note image values", () => {
   for (const path of [
     "worlds/my-world/portrait.webp",
-    "modules/fvtt-journalinator/assets/stamps/skull.png",
+    "modules/fvtt-journalinator/assets/stamps/skull.webp",
     "systems/pf2e/icons/mystery.webp",
     "assets/cork.jpg",
     "uploads/2026/06/photo 1.png"
