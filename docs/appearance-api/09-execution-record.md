@@ -125,6 +125,10 @@ A second independent review reproduced four remaining defects. Failing regressio
 
 Status: complete, independently reviewed, committed. No visual change.
 
+- Commit: `74c7ad3` (`b432312..74c7ad3`) on `appearance-api` only.
+- Exact committed diff digest: `817440d65f162caf961a2735799dcf568093aac2ec1d30445a5af188e3110efc` (`git diff --binary b432312..74c7ad3 | sha256sum`).
+- Approval is scoped to that diff. The follow-up execution-record commit changes documentation only.
+
 ### Implemented
 
 - New `shared-interface` target, interface-only, backed by hidden world setting `appearanceSharedInterface`. Only the active GM may plan/apply; players and connected non-active GMs are denied and write nothing. The serialized adapter rechecks authority and validates the complete envelope.
