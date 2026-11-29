@@ -23,7 +23,7 @@ const { installFoundry, makeContainers, makeUser } = await import("./fake-foundr
 const gm = makeUser("ShellGM000000000001", { isGM: true, name: "GM" });
 const player = makeUser("ShellPlayer00000001", { name: "Player" });
 const env = installFoundry({ user: gm, users: [gm, player] });
-await makeContainers(env);
+const containers = await makeContainers(env);
 foundry.utils.cleanHTML = html => html;
 foundry.applications = {
   api: {
@@ -41,8 +41,10 @@ foundry.applications = {
   apps: { FilePicker: class { render() {} } }
 };
 
+const socket = await import("../scripts/socket.mjs");
 const { startAppearanceRuntime, disposeAppearanceRuntime } = await import("../scripts/appearance/runtime.mjs");
-const { default: JournalApp } = await import("../scripts/app/journal-app.mjs");
+socket.registerSocket();
+const { default: JournalApp, pickAppearanceImage } = await import("../scripts/app/journal-app.mjs");
 const { bindOwnedAppearanceRoot } = await import("../scripts/app/appearance-roots.mjs");
 const { applyTheme, getTheme } = await import("../scripts/styles/themes.mjs");
 const { openCreationMenu } = await import("../scripts/app/creation-menu.mjs");
@@ -141,6 +143,68 @@ test("applyTheme can leave interface colours to the resolver while keeping struc
   assert.equal(root.style.values["--jn-bg"], undefined, "interface colours are not owned by applyTheme");
   assert.ok(root.style.values["--jn-sc-cork"], "structural/background material tokens remain");
   assert.equal(root.dataset.theme, "parchment");
+});
+
+test("the Canvas tab paints the shared board and saves the resolved background", async () => {
+  const api = await startAppearanceRuntime();
+  const { app, host } = await mountApp();
+  try {
+    const canvas = host.querySelector(".jn-canvas");
+    assert.equal(canvas.dataset.jnAppearance, "on");
+    assert.ok(canvas.querySelector(".jn-background").children.length > 0);
+    const before = canvas.querySelector(".jn-background").style.backgroundColor;
+
+    const details = host.querySelector(".journalinator-appearance");
+    details.open = true;
+    details.dispatchEvent(new dom.window.Event("toggle"));
+    details.querySelector('[data-ap-tab="canvas"]').click();
+    let editor = details.querySelector(".jn-ap-canvas-editor");
+    assert.ok(editor, "the Canvas tab mounts the canvas editor");
+    assert.ok(editor.querySelector('[data-ap-canvas-group="texture"]'));
+    assert.ok(editor.querySelector('[data-ap-canvas-group="picture"]'));
+    assert.ok(editor.querySelector('[data-ap-canvas-group="frame"]'));
+    assert.ok(editor.querySelector('[data-ap-canvas-group="lighting"]'));
+
+    details.querySelector("[data-ap-canvas-new]").click();
+    editor = details.querySelector(".jn-ap-canvas-editor");
+    editor.querySelector('[data-ap-canvas-color="base"]').click();
+    const native = details.querySelector("[data-ap-canvas-color-native]");
+    native.value = "#123456";
+    native.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    assert.equal(canvas.querySelector(".jn-background").style.backgroundColor, "rgb(18, 52, 86)",
+      "the live board is the draft preview");
+    assert.notEqual(before, canvas.querySelector(".jn-background").style.backgroundColor);
+
+    editor.closest(".jn-ap-panel").querySelector('[data-ap-action="save"]').click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const stored = api.settings.read({ kind: "shared-background" }).stored.background;
+    assert.equal(stored.color.value, "#123456");
+    assert.ok(containers.ids.shared);
+    app._onClose();
+  } finally {
+    disposeAppearanceRuntime();
+  }
+});
+
+test("cancelling the native appearance picker resolves instead of hanging", async () => {
+  const original = foundry.applications.apps.FilePicker;
+  let options = null;
+  class FakePicker {
+    constructor(input) { options = input; }
+    browse() {}
+  }
+  foundry.applications.apps.FilePicker = { implementation: FakePicker };
+  try {
+    const pending = pickAppearanceImage();
+    options.close();
+    assert.equal(await pending, null, "close/cancel resolves null");
+
+    const chosen = pickAppearanceImage();
+    options.callback("assets/picked.webp");
+    assert.equal(await chosen, "assets/picked.webp");
+  } finally {
+    foundry.applications.apps.FilePicker = original;
+  }
 });
 
 test("owned dialog roots receive tokens and dispose only their own values", async () => {

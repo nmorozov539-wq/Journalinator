@@ -681,7 +681,8 @@ test("tab switches prompt while dirty and proceed after discard; force close ski
 
   const canvasMode = host.querySelector("[data-ap-mode]");
   assert.equal(canvasMode, null);
-  assert.ok(host.querySelector(".jn-ap-canvas-bridge"));
+  assert.ok(host.querySelector(".jn-ap-canvas-disabled"),
+    "without a background target the Canvas tab explains the disabled state");
 
   panel.requestTab("interface");
   const nextMode = host.querySelector("[data-ap-mode]");
@@ -939,7 +940,7 @@ test("the player mode selector switches named looks instead of mutating a sealed
   assert.equal(host.querySelector('[data-ap-role="base"]'), null);
 });
 
-test("the board bridge uses the saved board rather than the first option", () => {
+test("legacy board options are accepted but the Canvas tab no longer renders the bridge", () => {
   const player = { id: "alex", isGM: false };
   const facade = createFacade({ user: player });
   const { host } = mountPanel(facade, player, {
@@ -948,6 +949,7 @@ test("the board bridge uses the saved board rather than the first option", () =>
   });
   click(host.querySelector('[data-ap-tab="canvas"]'));
 
-  assert.equal(host.querySelector('[data-ap-board="saved"]').getAttribute("aria-pressed"), "true");
-  assert.equal(host.querySelector('[data-ap-board="first"]').getAttribute("aria-pressed"), "false");
+  assert.equal(host.querySelector("[data-ap-board]"), null);
+  assert.equal(host.querySelector(".jn-ap-canvas-bridge"), null);
+  assert.ok(host.querySelector(".jn-ap-canvas-disabled"));
 });

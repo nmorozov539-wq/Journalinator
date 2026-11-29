@@ -45,6 +45,37 @@ function appearanceSceneName() {
   return globalThis.canvas?.scene?.name ?? game.scenes?.active?.name ?? "";
 }
 
+/** Foundry FilePicker bridge for Canvas texture/picture/frame assets. */
+export function pickAppearanceImage() {
+  const Picker = globalThis.foundry?.applications?.apps?.FilePicker?.implementation
+    ?? globalThis.foundry?.applications?.apps?.FilePicker
+    ?? globalThis.FilePicker;
+  if (!Picker) return Promise.resolve(null);
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = value => {
+      if (settled) return;
+      settled = true;
+      resolve(typeof value === "string" && value.trim() ? value.trim() : null);
+    };
+    try {
+      const picker = new Picker({
+        type: "image",
+        current: "",
+        callback: path => finish(path),
+        // Cancelling/closing the native picker must release the Canvas picker,
+        // not leave it waiting for a change event that will never arrive.
+        close: () => finish(null)
+      });
+      if (typeof picker.browse === "function") picker.browse();
+      else picker.render?.({ force: true });
+    } catch (error) {
+      console.error("Journalinator: could not open the file picker", error);
+      finish(null);
+    }
+  });
+}
+
 /** The saved theme choice, resolved to a registered theme. `scene` is generated on demand. */
 async function resolveThemeChoice(id) {
   if (id === SCENE_THEME_ID) return (await sceneTheme()) ?? getTheme("stylized");
@@ -338,6 +369,7 @@ export default class JournalApp extends ApplicationV2 {
   #appearanceBinding = null;
   #appearanceOpen = false;
   #appearanceContext = null;
+  #appearanceChangeUnsubscribe = null;
   // One chronological undo stack for every client-visible operation. Delete entries are pushed
   // when the request is sent; pin/route entries only after the active GM acknowledges the write,
   // so a rejected or rolled-back operation can never consume a Ctrl+Z.
@@ -954,6 +986,7 @@ export default class JournalApp extends ApplicationV2 {
       // by the canvas itself.
       if (this.#view === "shared" && this.#editor?.isEditing() && this.#canvas?.root?.isConnected) {
         this.#canvas.update(notesStore.getAllNotes(), notesStore.getLayout());
+        this.#refreshAppearanceBackground();
         this.#syncSelectionControls();
         return;
       }
@@ -967,6 +1000,10 @@ export default class JournalApp extends ApplicationV2 {
     }
     this.#hookIds.push(["journalinatorEditStateChanged", Hooks.on("journalinatorEditStateChanged", rerender)]);
     this.#hookIds.push(["journalinatorThemeRegistered", Hooks.on("journalinatorThemeRegistered", rerender)]);
+    const appearance = appearanceFacade();
+    if (typeof appearance?.subscribe === "function") {
+      this.#appearanceChangeUnsubscribe = appearance.subscribe({}, rerender);
+    }
     this.#hookIds.push(["journalinatorWriteApplied", Hooks.on("journalinatorWriteApplied", message => {
       // Commit client-side undo only after the active GM confirms the write actually landed.
       // A rejected, rolled-back or stale operation sends no acknowledgement (or one without an
@@ -1131,6 +1168,8 @@ export default class JournalApp extends ApplicationV2 {
     this.#appearanceBinding?.dispose();
     this.#appearanceBinding = null;
     this.#appearanceOpen = false;
+    if (typeof this.#appearanceChangeUnsubscribe === "function") this.#appearanceChangeUnsubscribe();
+    this.#appearanceChangeUnsubscribe = null;
     this.#canvas.finishInlineText();
     this.#editor.deactivate();
     this.#canvas.cancelLinkTool();
@@ -1662,6 +1701,32 @@ export default class JournalApp extends ApplicationV2 {
         appearanceInterface = null;
       }
     }
+    let appearanceBackground = null;
+    let appearanceBackgroundTarget = null;
+    let appearanceBackgroundRoot = "background";
+    let appearanceModePersonal = false;
+    if (appearance) {
+      if (isPrivate) {
+        if (privatePage) {
+          appearanceBackgroundTarget = { kind: "private-background", workspaceId: privatePage.id };
+        }
+      } else if (game.user.isGM) {
+        appearanceBackgroundTarget = { kind: "shared-background" };
+      } else {
+        appearanceBackgroundTarget = { kind: "viewer", userId: game.user.id };
+        appearanceBackgroundRoot = "personalBackground";
+        appearanceModePersonal = true;
+      }
+      if (appearanceBackgroundTarget) {
+        try {
+          const resolved = appearance.resolve({ target: appearanceBackgroundTarget });
+          const value = resolved?.value ?? null;
+          appearanceBackground = value?.background ?? value ?? null;
+        } catch {
+          appearanceBackground = null;
+        }
+      }
+    }
     return {
       view,
       allNotes: notes,
@@ -1682,6 +1747,10 @@ export default class JournalApp extends ApplicationV2 {
       appearanceAvailable: Boolean(appearance && appearanceInterface),
       appearanceTarget,
       appearanceInterface,
+      appearanceBackground,
+      appearanceBackgroundTarget,
+      appearanceBackgroundRoot,
+      appearanceModePersonal,
       // The picker is a board *background* chooser: the original procedural cork plus the photo
       // boards. Older saved choices (classic, scene, ...) still render, they just aren't offered.
       themeList: BOARD_BACKGROUND_IDS
@@ -1713,7 +1782,10 @@ export default class JournalApp extends ApplicationV2 {
       : null;
     this.#appearanceContext = {
       boardOptions: context.themeList,
-      selectedBoard: context.themeChoice
+      selectedBoard: context.themeChoice,
+      backgroundTarget: context.appearanceBackgroundTarget,
+      backgroundRoot: context.appearanceBackgroundRoot,
+      backgroundModePersonal: context.appearanceModePersonal
     };
     // Announce only real changes: a re-render of the same theme (including the cached scene
     // theme) must not spam the hook, but a scene palette regeneration must.
@@ -1883,6 +1955,7 @@ export default class JournalApp extends ApplicationV2 {
         try {
           this.#private.setPage(privatePage);
           this.#private.canvas.setTheme(context.themeObj);
+          this.#private.canvas.setAppearance(appearanceFacade(), context.appearanceBackground);
           this.#private.canvas.pinsEnabled = this.#pinsEnabled();
           this.#private.renderInto(
             root.querySelector(".journalinator-canvas-slot"),
@@ -1905,6 +1978,7 @@ export default class JournalApp extends ApplicationV2 {
     this.#canvas.readOnly = offline;
     this.#canvas.pinsEnabled = this.#pinsEnabled();
     this.#canvas.setTheme(context.themeObj);
+    this.#canvas.setAppearance(appearanceFacade(), context.appearanceBackground);
     this.#canvas.mount(root.querySelector(".journalinator-canvas-slot"));
     this.#canvas.selectedNoteId = this.#selectedNoteId;
     this.#canvas.gmMode = false;
@@ -1918,6 +1992,22 @@ export default class JournalApp extends ApplicationV2 {
     return root;
   }
 
+  /** Repaint the live board when an appearance change arrives during in-place editing. */
+  #refreshAppearanceBackground() {
+    const appearance = appearanceFacade();
+    const target = this.#appearanceContext?.backgroundTarget;
+    if (!appearance || !target) return;
+    try {
+      const resolved = appearance.resolve({ target });
+      const value = resolved?.value ?? null;
+      const background = value?.background ?? value ?? null;
+      const canvas = this.#view === "private" ? this.#private.canvas : this.#canvas;
+      canvas?.setAppearance?.(appearance, background);
+    } catch {
+      // A transiently unavailable background keeps the previous paint.
+    }
+  }
+
   #ensureAppearancePanel(host, details) {
     if (!host) return null;
     const appearance = appearanceFacade();
@@ -1928,15 +2018,24 @@ export default class JournalApp extends ApplicationV2 {
         user: game.user,
         t,
         escape: foundry.utils.escapeHTML,
-        boardOptions: this.#appearanceContext?.boardOptions ?? [],
         selectedBoard: this.#appearanceContext?.selectedBoard ?? null,
-        onBoardSelect: async id => {
-          if (!BOARD_BACKGROUND_IDS.includes(id)) return;
-          if (game.settings.get("fvtt-journalinator", "boardTheme") === id) return;
-          await game.settings.set("fvtt-journalinator", "boardTheme", id);
+        backgroundTarget: this.#appearanceContext?.backgroundTarget ?? null,
+        backgroundRoot: this.#appearanceContext?.backgroundRoot ?? "background",
+        backgroundModePersonal: Boolean(this.#appearanceContext?.backgroundModePersonal),
+        pickImage: pickAppearanceImage,
+        onPreview: value => this.#appearanceBinding?.update(value),
+        onPreviewBackground: value => {
+          const canvas = this.#view === "private" ? this.#private.canvas : this.#canvas;
+          canvas.setAppearance(appearanceFacade(), value);
+        },
+        onCanvasAfterSave: () => {
+          const current = this.element?.querySelector?.(".journalinator-appearance") ?? details;
+          this.#appearanceOpen = false;
+          if (current) current.open = false;
+          this.#appearancePanel?.destroy();
+          this.#appearancePanel = null;
           this.render();
         },
-        onPreview: value => this.#appearanceBinding?.update(value),
         onAfterSave: () => {
           const current = this.element?.querySelector?.(".journalinator-appearance") ?? details;
           this.#appearanceOpen = false;
@@ -1957,8 +2056,17 @@ export default class JournalApp extends ApplicationV2 {
       this.#appearancePanel.mount(host);
       return this.#appearancePanel;
     }
-    this.#appearancePanel.boardOptions = this.#appearanceContext?.boardOptions ?? this.#appearancePanel.boardOptions;
-    this.#appearancePanel.selectedBoard = this.#appearanceContext?.selectedBoard
+    const context = this.#appearanceContext ?? {};
+    // A private workspace removal/acceptance changes the Canvas target while
+    // the dropdown may still be open. Retarget only the Canvas child so an
+    // unrelated dirty Interface draft survives.
+    this.#appearancePanel.setBackgroundContext({
+      target: context.backgroundTarget ?? null,
+      root: context.backgroundRoot ?? "background",
+      modePersonal: Boolean(context.backgroundModePersonal)
+    });
+    this.#appearancePanel.boardOptions = context.boardOptions ?? this.#appearancePanel.boardOptions;
+    this.#appearancePanel.selectedBoard = context.selectedBoard
       ?? this.#appearancePanel.selectedBoard;
     if (this.#appearancePanel.panel && this.#appearancePanel.panel.parentElement !== host) {
       host.append(this.#appearancePanel.panel);
@@ -2154,6 +2262,9 @@ export default class JournalApp extends ApplicationV2 {
         if (this.#view === "shared") this.#editor.suspend();
         else this.#private.editor.close();
         this.#view = next;
+        this.#appearancePanel?.destroy();
+        this.#appearancePanel = null;
+        this.#appearanceOpen = false;
         this.#query = "";
         this.#switcherOpen = false;
         this.#switcherHighlight = 0;

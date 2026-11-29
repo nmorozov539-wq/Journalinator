@@ -9,6 +9,8 @@
  * `onPreview`.
  */
 
+import { CanvasAppearancePanel } from "./canvas-appearance-panel.mjs";
+
 const INTERFACE_ROLES = Object.freeze([
   "base", "panel", "raised", "control", "text", "mutedText", "border", "accent"
 ]);
@@ -152,7 +154,13 @@ export class AppearancePanel {
     onPreview = null,
     onAfterSave = null,
     onRequestClose = null,
-    getSceneName = () => ""
+    getSceneName = () => "",
+    backgroundTarget = null,
+    backgroundRoot = "background",
+    backgroundModePersonal = false,
+    pickImage = null,
+    onPreviewBackground = null,
+    onCanvasAfterSave = null
   } = {}) {
     if (!appearance) throw new TypeError("AppearancePanel requires the appearance facade");
     this.appearance = appearance;
@@ -165,6 +173,12 @@ export class AppearancePanel {
     this.onAfterSave = typeof onAfterSave === "function" ? onAfterSave : null;
     this.onRequestClose = typeof onRequestClose === "function" ? onRequestClose : null;
     this.getSceneName = typeof getSceneName === "function" ? getSceneName : () => "";
+    this.backgroundTarget = backgroundTarget ?? null;
+    this.backgroundRoot = backgroundRoot === "personalBackground" ? "personalBackground" : "background";
+    this.backgroundModePersonal = Boolean(backgroundModePersonal);
+    this.pickImage = typeof pickImage === "function" ? pickImage : null;
+    this.onPreviewBackground = typeof onPreviewBackground === "function" ? onPreviewBackground : null;
+    this.onCanvasAfterSave = typeof onCanvasAfterSave === "function" ? onCanvasAfterSave : null;
 
     this.target = appearanceTargetFor(this.user);
     this.isGM = Boolean(this.user?.isGM);
@@ -194,6 +208,9 @@ export class AppearancePanel {
     this.mounted = false;
     this.destroyed = false;
     this.unsubscribe = null;
+    this.unsubscribeBackground = null;
+    this.canvasPanel = null;
+    this.canvasHost = null;
     this.listeners = [];
   }
 
@@ -216,29 +233,35 @@ export class AppearancePanel {
   }
 
   isDirty() {
-    return this.dirty;
+    return this.dirty || Boolean(this.canvasPanel?.isDirty());
   }
 
   hasOpenPopover() {
-    return this.popoverRole !== null;
+    return this.popoverRole !== null || Boolean(this.canvasPanel?.hasOpenPopover());
+  }
+
+  discardActiveDraft() {
+    if (this.activeTab === "canvas" && this.canvasPanel) this.canvasPanel.discard();
+    else this.discardDraft();
+    this.remoteStale = false;
   }
 
   requestClose({ force = false } = {}) {
     if (this.destroyed) return;
     if (force) {
       this.pending = null;
-      this.discardDraft();
+      this.discardActiveDraft();
       this.render();
       this.onRequestClose?.();
       return;
     }
-    if (!this.dirty) {
+    if (!this.isDirty()) {
       this.pending = null;
       this.render();
       this.onRequestClose?.();
       return;
     }
-    this.pending = { kind: "close" };
+    this.pending = { kind: "close", fromTab: this.activeTab };
     this.render();
   }
 
@@ -246,8 +269,8 @@ export class AppearancePanel {
     if (this.destroyed) return;
     if (tab !== "interface" && tab !== "canvas") return;
     if (tab === this.activeTab) return;
-    if (this.dirty) {
-      this.pending = { kind: "tab", tab };
+    if (this.isDirty()) {
+      this.pending = { kind: "tab", tab, fromTab: this.activeTab };
       this.render();
       return;
     }
@@ -257,7 +280,12 @@ export class AppearancePanel {
   }
 
   async save() {
-    if (this.destroyed || this.savedBusy) return;
+    if (this.destroyed) return;
+    if (this.activeTab === "canvas") {
+      if (this.canvasPanel) await this.canvasPanel.save();
+      return;
+    }
+    if (this.savedBusy) return;
     this.savedBusy = true;
     try {
       const read = this.appearance.settings.read(this.target) ?? {};
@@ -322,6 +350,13 @@ export class AppearancePanel {
   cancel() {
     if (this.destroyed) return;
     this.pending = null;
+    if (this.activeTab === "canvas") {
+      this.canvasPanel?.cancel();
+      this.remoteStale = false;
+      this.render();
+      this.onRequestClose?.();
+      return;
+    }
     this.discardDraft();
     this.render();
     this.onRequestClose?.();
@@ -330,12 +365,22 @@ export class AppearancePanel {
   revert() {
     if (this.destroyed) return;
     this.pending = null;
+    if (this.activeTab === "canvas") {
+      this.canvasPanel?.revert();
+      this.remoteStale = false;
+      this.render();
+      return;
+    }
     this.discardDraft();
     this.render();
   }
 
   resetDefaults() {
     if (this.destroyed) return;
+    if (this.activeTab === "canvas") {
+      this.canvasPanel?.resetDefaults();
+      return;
+    }
     const resolved = this.resolveReset();
     this.draft = { values: interfaceSettingsFromResolved(this.interfaceOf(resolved)) };
     this.sceneOn = Boolean(this.draft.values.live);
@@ -396,16 +441,24 @@ export class AppearancePanel {
     if (this.destroyed) return;
     const read = this.appearance.settings.read(this.target) ?? {};
     const revision = Number.isInteger(read.revision) ? read.revision : 0;
-    if (revision === this.baseRevision) return;
-    if (this.dirty) {
-      this.remoteStale = true;
+    if (revision !== this.baseRevision) {
+      if (this.dirty) {
+        this.remoteStale = true;
+        this.render();
+        return;
+      }
+      this.loadState();
+      this.remoteStale = false;
       this.render();
-      return;
+      this.preview();
     }
-    this.loadState();
-    this.remoteStale = false;
-    this.render();
-    this.preview();
+    if (this.canvasPanel) {
+      this.canvasPanel.refreshIfStale();
+      if (this.canvasPanel.remoteStale) {
+        this.remoteStale = true;
+        this.render();
+      }
+    }
   }
 
   destroy() {
@@ -413,6 +466,11 @@ export class AppearancePanel {
     this.destroyed = true;
     if (typeof this.unsubscribe === "function") this.unsubscribe();
     this.unsubscribe = null;
+    if (typeof this.unsubscribeBackground === "function") this.unsubscribeBackground();
+    this.unsubscribeBackground = null;
+    this.canvasPanel?.destroy();
+    this.canvasPanel = null;
+    this.canvasHost = null;
     for (const [element, type, listener] of this.listeners) {
       element.removeEventListener(type, listener);
     }
@@ -541,7 +599,12 @@ export class AppearancePanel {
   }
 
   preview() {
-    if (this.destroyed || !this.onPreview) return;
+    if (this.destroyed) return;
+    if (this.activeTab === "canvas") {
+      this.canvasPanel?.preview();
+      return;
+    }
+    if (!this.onPreview) return;
     this.onPreview(this.interfaceOf(this.lastResolved));
   }
 
@@ -630,21 +693,28 @@ export class AppearancePanel {
 
   requestReload() {
     if (!this.remoteStale) {
-      this.loadLatest();
+      if (this.activeTab === "canvas") this.canvasPanel?.refreshIfStale();
+      else this.loadLatest();
       return;
     }
-    this.pending = { kind: "reload" };
+    this.pending = { kind: "reload", fromTab: this.activeTab };
     this.render();
   }
 
   confirmDiscard() {
     const pending = this.pending;
     this.pending = null;
+    const fromTab = pending?.fromTab ?? this.activeTab;
     if (pending?.kind === "reload") {
-      this.loadLatest();
+      if (fromTab === "canvas") this.canvasPanel?.loadLatest();
+      else this.loadLatest();
+      this.remoteStale = false;
+      this.render();
       return;
     }
-    this.discardDraft();
+    if (fromTab === "canvas") this.canvasPanel?.discard();
+    else this.discardDraft();
+    this.remoteStale = false;
     if (pending?.kind === "tab") {
       this.activeTab = pending.tab;
       this.popoverRole = null;
@@ -867,9 +937,95 @@ export class AppearancePanel {
       tab.setAttribute("aria-selected", String(selected));
       tab.classList.toggle("on", selected);
     }
+    if (this.activeTab === "canvas") {
+      if (this.warningEl) this.warningEl.hidden = true;
+      this.renderCanvasBody();
+      return;
+    }
     this.renderWarnings();
-    this.body.innerHTML = this.activeTab === "canvas" ? this.canvasMarkup() : this.interfaceMarkup();
+    this.body.innerHTML = this.interfaceMarkup();
     this.placePopover();
+  }
+
+  /**
+   * Updates the Canvas target without disturbing an unrelated Interface draft.
+   * The Canvas child is rebuilt against the new target; the Interface draft and
+   * its revision stay intact.
+   */
+  setBackgroundContext({ target = null, root = "background", modePersonal = false } = {}) {
+    const nextRoot = root === "personalBackground" ? "personalBackground" : "background";
+    const nextMode = Boolean(modePersonal);
+    if (JSON.stringify(this.backgroundTarget ?? null) === JSON.stringify(target ?? null)
+        && this.backgroundRoot === nextRoot
+        && Boolean(this.backgroundModePersonal) === nextMode) {
+      return false;
+    }
+    this.canvasPanel?.destroy();
+    this.canvasPanel = null;
+    this.backgroundTarget = target ?? null;
+    this.backgroundRoot = nextRoot;
+    this.backgroundModePersonal = nextMode;
+    // Keep an unrelated Interface remote warning; only a Canvas-only stale
+    // state is invalidated with the child.
+    if (!this.dirty) this.remoteStale = false;
+    this.bindBackgroundSubscription();
+    if (this.activeTab === "canvas") this.render();
+    return true;
+  }
+
+  bindBackgroundSubscription() {
+    if (typeof this.unsubscribeBackground === "function") this.unsubscribeBackground();
+    this.unsubscribeBackground = null;
+    if (!this.backgroundTarget || typeof this.appearance.subscribe !== "function") return;
+    this.unsubscribeBackground = this.appearance.subscribe(
+      { target: this.backgroundTarget },
+      () => this.handleRemote()
+    );
+  }
+
+  ensureCanvasPanel() {
+    if (!this.backgroundTarget) return null;
+    if (!this.canvasHost) {
+      this.canvasHost = this.doc.createElement("div");
+      this.canvasHost.className = "jn-ap-canvas-host";
+    }
+    if (!this.canvasPanel) {
+      this.canvasPanel = new CanvasAppearancePanel({
+        appearance: this.appearance,
+        user: this.user,
+        t: this.t,
+        escape: this.escape,
+        target: this.backgroundTarget,
+        root: this.backgroundRoot,
+        modePersonal: this.backgroundModePersonal,
+        pickImage: this.pickImage,
+        onPreview: this.onPreviewBackground,
+        onAfterSave: this.onCanvasAfterSave,
+        getSceneName: this.getSceneName
+      });
+      this.canvasPanel.mount(this.canvasHost);
+    }
+    return this.canvasPanel;
+  }
+
+  renderCanvasBody() {
+    if (!this.backgroundTarget) {
+      this.body.innerHTML = this.canvasUnavailableMarkup();
+      return;
+    }
+    const child = this.ensureCanvasPanel();
+    if (!child) {
+      this.body.innerHTML = this.canvasUnavailableMarkup();
+      return;
+    }
+    if (this.body.firstElementChild !== this.canvasHost) {
+      this.body.replaceChildren(this.canvasHost);
+    }
+    child.render();
+    if (child.remoteStale) {
+      this.remoteStale = true;
+      if (this.remoteEl) this.remoteEl.hidden = false;
+    }
   }
 
   renderWarnings() {
@@ -1089,18 +1245,13 @@ export class AppearancePanel {
     </div>`;
   }
 
-  canvasMarkup() {
-    const boards = this.boardOptions.length
-      ? `<div class="jn-ap-board-options">${this.boardOptions.map(board => {
-          const selected = board.id === this.selectedBoard;
-          return `<button type="button" class="jn-ap-board${selected ? " on" : ""}" data-ap-board="${this.esc(board.id)}"
-            aria-pressed="${selected}">${this.esc(board.label ?? board.id)}</button>`;
-        }).join("")}</div>`
-      : `<p class="jn-ap-canvas-pending">${this.esc(this.text("JN.Appearance.CanvasPending"))}</p>`;
+  canvasUnavailableMarkup() {
     return `
-      <div class="jn-ap-editor">
-        <h3 class="jn-ap-canvas-bridge">${this.esc(this.text("JN.Appearance.CanvasBridge"))}</h3>
-        ${boards}
+      <div class="jn-ap-editor jn-ap-canvas-editor">
+        <div class="jn-ap-canvas-disabled" role="status">
+          <p>${this.esc(this.text("JN.Canvas.Unavailable"))}</p>
+          <p class="jn-ap-canvas-disabled-hint">${this.esc(this.text("JN.Canvas.UnavailableHint"))}</p>
+        </div>
       </div>
       <div class="jn-ap-rail"></div>`;
   }
@@ -1161,6 +1312,7 @@ export class AppearancePanel {
     add("keydown", event => this.handleKeyDown(event));
     if (typeof this.appearance.subscribe === "function") {
       this.unsubscribe = this.appearance.subscribe({ target: this.target }, () => this.handleRemote());
+      this.bindBackgroundSubscription();
     }
   }
 
@@ -1170,15 +1322,19 @@ export class AppearancePanel {
     const revision = Number.isInteger(read.revision) ? read.revision : 0;
     if (this.dirty && revision !== this.baseRevision) {
       this.remoteStale = true;
-      this.render();
     }
+    if (this.canvasPanel) {
+      this.canvasPanel.refreshIfStale();
+      if (this.activeTab === "canvas" && this.canvasPanel.remoteStale) this.remoteStale = true;
+    }
+    this.render();
   }
 
   handleClick(event) {
     const target = event.target;
     if (target?.closest?.("[data-ap-preset-name]")) return;
     const element = target?.closest?.(
-      "[data-ap-role],[data-ap-tab],[data-ap-preset],[data-ap-board],[data-ap-color-swatch],[data-ap-action]"
+      "[data-ap-role],[data-ap-tab],[data-ap-preset],[data-ap-color-swatch],[data-ap-action]"
     );
     if (!element || !this.panel.contains(element)) return;
 
@@ -1195,12 +1351,6 @@ export class AppearancePanel {
     }
     if (element.hasAttribute("data-ap-preset")) {
       this.selectPreset(element.getAttribute("data-ap-preset"));
-      return;
-    }
-    if (element.hasAttribute("data-ap-board")) {
-      this.selectedBoard = element.getAttribute("data-ap-board");
-      this.onBoardSelect?.(this.selectedBoard);
-      this.render();
       return;
     }
     if (element.hasAttribute("data-ap-color-swatch")) {

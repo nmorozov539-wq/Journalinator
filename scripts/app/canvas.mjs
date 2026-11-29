@@ -29,6 +29,7 @@ import {
 } from "../sizing/measure.mjs";
 import { originFromBox, translateForAutoOrigin, validAutoOrigin } from "../sizing/geometry.mjs";
 import { createCardView } from "./card-view.mjs";
+import { paintBackground } from "./background-painter.mjs";
 import { noteSearchLabel } from "./note-search.mjs";
 import { createSelectionBar } from "./selection-bar.mjs";
 
@@ -266,6 +267,11 @@ export default class JournalCanvas {
     this.focusedNoteId = null;
     this.dimMatch = () => true; // (note) => does it match the active search/filters?
     this.readOnly = false; // no active GM: allow selecting/reading but no writes
+    // Stage 2 appearance: the facade and its resolved background are supplied by the host.
+    // Until both arrive the legacy CSS board (::before/::after) stays authoritative.
+    this.appearance = null;
+    this.backgroundAppearance = null;
+    this.backgroundPainter = null;
 
     this.root = document.createElement("div");
     this.root.className = "jn-canvas";
@@ -276,6 +282,7 @@ export default class JournalCanvas {
     // without adding the canvas itself to Foundry's normal Tab order.
     this.root.tabIndex = -1;
     this.root.innerHTML = `
+      <div class="jn-background" aria-hidden="true"></div>
       <div class="jn-world">
         <svg class="jn-link-hits" aria-hidden="true"></svg>
         <svg class="jn-links"></svg>
@@ -288,6 +295,16 @@ export default class JournalCanvas {
       <div class="jn-floating-popover" role="dialog" aria-label="${t("JN.Toolbar.Title")}" hidden></div>
       <div class="jn-link-placement-hint" role="status" hidden></div>
     `;
+    this.backgroundLayer = this.root.querySelector(".jn-background");
+    // Screen-space and input-transparent even before the coordinated stylesheet rule lands.
+    this.backgroundLayer.style.position = "absolute";
+    this.backgroundLayer.style.left = "0";
+    this.backgroundLayer.style.top = "0";
+    this.backgroundLayer.style.right = "0";
+    this.backgroundLayer.style.bottom = "0";
+    this.backgroundLayer.style.zIndex = "0";
+    this.backgroundLayer.style.overflow = "hidden";
+    this.backgroundLayer.style.pointerEvents = "none";
     this.world = this.root.querySelector(".jn-world");
     this.svg = this.root.querySelector(".jn-links");
     this.pinLinksSvg = this.root.querySelector(".jn-pin-links");
@@ -339,6 +356,71 @@ export default class JournalCanvas {
 
     this.#bindPointerEvents();
     this.#bindSizingEvents();
+  }
+
+  /**
+   * Connects or disconnects the canonical appearance paint path. The host supplies the
+   * appearance facade and the background value it already resolved; the canvas never resolves
+   * a target or reads a setting itself. Passing null/undefined restores the legacy CSS board.
+   */
+  setAppearance(appearance = null, backgroundResolved = null) {
+    this.appearance = appearance ?? null;
+    this.backgroundAppearance = backgroundResolved ?? null;
+    if (this.appearance && this.backgroundAppearance) {
+      // CSS uses this attribute to hide the legacy ::before/::after board layers.
+      this.root.dataset.jnAppearance = "on";
+      this.#paintBackground();
+    } else {
+      delete this.root.dataset.jnAppearance;
+      this.#disposeBackgroundPainter();
+    }
+    return this;
+  }
+
+  /**
+   * The renderer takes screen pixels, so the viewport is the canvas's own client box. Detached
+   * or zero-sized roots fall back to their border box and finally to 1px, never to a guess.
+   */
+  #backgroundViewport() {
+    let width = Number(this.root.clientWidth) || 0;
+    let height = Number(this.root.clientHeight) || 0;
+    if (!(width > 0) || !(height > 0)) {
+      const rect = this.root.getBoundingClientRect?.();
+      if (!(width > 0)) width = Number(rect?.width) || 0;
+      if (!(height > 0)) height = Number(rect?.height) || 0;
+    }
+    const zoom = this.view.k || 1;
+    return {
+      width: width > 0 ? width : 1,
+      height: height > 0 ? height : 1,
+      // The renderer multiplies pan by zoom; pass world pan so the texture phase
+      // matches the screen-space legacy pattern (view.x/y are screen pixels).
+      panX: this.view.x / zoom,
+      panY: this.view.y / zoom,
+      zoom
+    };
+  }
+
+  /** Paint the resolved commands into the dedicated screen-space layer. */
+  #paintBackground() {
+    if (!this.appearance || !this.backgroundAppearance || !this.backgroundLayer) return;
+    const render = this.appearance.renderers?.renderBackground;
+    if (typeof render !== "function") return;
+    const paint = render({
+      appearance: this.backgroundAppearance,
+      viewport: this.#backgroundViewport()
+    });
+    if (!paint) return;
+    if (!this.backgroundPainter) {
+      this.backgroundPainter = paintBackground(this.backgroundLayer, paint);
+    } else {
+      this.backgroundPainter.update(paint);
+    }
+  }
+
+  #disposeBackgroundPainter() {
+    this.backgroundPainter?.dispose?.();
+    this.backgroundPainter = null;
   }
 
   update(notes, layout, { dimMatch, deferGeometry = false } = {}) {
@@ -490,11 +572,17 @@ export default class JournalCanvas {
   #bindGeometryResize() {
     const view = this.root.ownerDocument.defaultView;
     if (view && !this.windowResize) {
-      this.windowResize = () => this.#repositionFloatingPopoverOnResize();
+      this.windowResize = () => {
+        this.#repositionFloatingPopoverOnResize();
+        this.#paintBackground();
+      };
       view.addEventListener("resize", this.windowResize);
     }
     if (!this.rootResizeObserver && typeof ResizeObserver === "function") {
-      this.rootResizeObserver = new ResizeObserver(() => this.#repositionFloatingPopoverOnResize());
+      this.rootResizeObserver = new ResizeObserver(() => {
+        this.#repositionFloatingPopoverOnResize();
+        this.#paintBackground();
+      });
       this.rootResizeObserver.observe(this.root, { box: "border-box" });
     }
   }
@@ -522,6 +610,7 @@ export default class JournalCanvas {
   }
 
   disconnectGeometry() {
+    this.dispose();
     this.cardResizeObserver?.disconnect();
     this.cardResizeObserver = null;
     this.#unbindGeometryResize();
@@ -559,6 +648,11 @@ export default class JournalCanvas {
     this.sizingListeners = null;
     this.sizingDisposed = true;
     if (this.ownsMeasure) this.measure?.dispose?.();
+  }
+
+  /** Releases canvas-owned appearance paint nodes; safe to call more than once. */
+  dispose() {
+    this.#disposeBackgroundPainter();
   }
 
   setDimMatch(dimMatch) {
@@ -2759,6 +2853,7 @@ export default class JournalCanvas {
     this.root.style.setProperty("--jn-board-zoom", String(this.view.k));
     this.root.style.setProperty("--jn-board-pattern-pos", `${this.view.x}px ${this.view.y}px`);
     this.root.classList.toggle("jn-far-zoom", this.view.k < 0.48);
+    this.#paintBackground();
     this.#syncZoomComp();
     this.#syncSelectionBar();
   }

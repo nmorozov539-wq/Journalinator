@@ -201,3 +201,40 @@ Excluded pre-existing work: `docs/appearance-api/08-ui-map.md` formatting and un
 - Exact committed diff digest: `245d1e2865474da410b27a5e3ba63e9d2d0b125172f854d77184b863b32e3655` (`git diff --binary 2904934..f398406 | sha256sum`).
 - Review identity before the final popover-clear/docs edit: working tree vs `2904934`, combined tracked diff SHA-256 `71ba1df62625f0f0ee9164fc1f296277f2c192e0d6a071f189e389f81828c9cd`; new files `appearance-panel.mjs` `c7338b44…`, `appearance-roots.mjs` `4e78d8f5…`, `appearance-panel.css` `250fd58f…`, panel test `3851ac74…`, shell test `cbd925e1…`. The final popover-clear (`popoverRole=null` in `loadState`) and `02-api-contracts` status documentation are covered by the same approval scope and focused re-run; the committed diff digest above includes them.
 - Approval is scoped to that diff. The follow-up execution-record commit changes documentation only.
+
+## UI phase Stage 2 - canvas paint and Canvas tab (2026-11-29)
+
+Status: complete, independently reviewed, committed. No note/link/pin/stamp cutover.
+
+### Implemented
+
+- New `BackgroundPainter` mounts the detached renderer's commands in fixed order (color → texture → picture → overlay → lighting → frame). Layers are screen-space, input-transparent, keyed/reused across pan-zoom-resize, and disposed cleanly. Tintable textures use a mask; non-tintable textures keep pixels; picture tile/cover, brightness/tint, lighting vignette/highlight, frame solid/image edges and corners, and side-aware repeat fit are painted.
+- `JournalCanvas` has a dedicated `.jn-background` layer outside `.jn-world`; `setAppearance(facade, resolvedBackground)` activates the resolver path, `setAppearance(null)` restores the legacy CSS board, and pan/zoom uses world pan (`view.x/zoom`) so texture phase matches the legacy screen phase. Cover ignores pan. Window/root resize repaints cover/frame geometry. The private workspace uses the same class and is covered by a real PrivateWorkspace paint/restore test.
+- JournalApp resolves the paint target by view: GM shared board → `shared-background`; player shared board → viewer follow/personal semantics; private → the active `private-background` workspace. It repaints on appearance events, including during in-place editing via a targeted refresh helper, and reuses the panel across target changes without losing an unrelated Interface draft.
+- Canvas tab: all groups open, editor-left/rail-right. Scene hookup uses `world` for the shared board and `viewer` for personal/private, with inline Ready/Loading/Last good/Fallback status. Base color; texture dropdown with thumbnails, retained missing selection, scale/strength; picture enable, Tiles/Cover only, picker/remove/disable-clears; frame definition/Custom, side diagram, shared edge type/thickness/color/image/fit editor, four corner slots, ownership; lighting color/strength/start/end/highlight with off-keeps-values. Canvas preset rail has sealed built-ins and personal New/persist-on-Save. Draft preview writes nothing; Save uses `background` or `personalBackground` + `backgroundMode:"personal"`; Reset sends the proper unset; Revert/Cancel/remote Reload work.
+- The temporary Stage 1 board bridge was removed. Missing native FilePicker cancels resolve null instead of leaving the picture picker busy. Localization and `styles/appearance-panel.css` include the Canvas controls; legacy `::before/::after` board layers are hidden only while `data-jn-appearance="on"`.
+
+### Files
+
+Tracked: `scripts/app/{appearance-panel,canvas,journal-app}.mjs`, `styles/appearance-panel.css`, `lang/en.json`, `lang/ru.json`, `tests/appearance-panel.test.mjs`, `tests/appearance-ui-shell.test.mjs`, `docs/appearance-api/09-execution-record.md`.
+New: `scripts/app/background-painter.mjs`, `scripts/app/canvas-appearance-panel.mjs`, `tests/appearance-background-paint.test.mjs`, `tests/appearance-canvas-panel.test.mjs`.
+Excluded pre-existing work: `docs/appearance-api/08-ui-map.md` formatting and untracked `docs/appearance-api/UI-plan.md`.
+
+### Verification
+
+- `node --test tests/appearance-background-paint.test.mjs tests/appearance-canvas-panel.test.mjs tests/appearance-panel.test.mjs tests/appearance-ui-shell.test.mjs` -> 76 pass, 0 fail.
+- `node --test tests/canvas-geometry.test.mjs tests/canvas-ui.test.mjs tests/private-ui.test.mjs tests/appearance-interface.test.mjs tests/appearance-runtime.test.mjs` -> 56 pass, 0 fail.
+- `node --test tests/appearance-*.test.mjs` -> 340 pass, 0 fail.
+- `npm test` -> 1044 pass, 0 fail (reviewer-run on the approved diff before the final L3 warning-visibility fix; focused suites re-run after).
+- `npm run check` -> pass; `git diff --check` -> clean; both languages valid and 502 keys each.
+- No Foundry process, world, socket session, browser connection or live macro was used.
+
+### Independent review and resolution
+
+- First review rejected: shared Canvas scene binding used `viewer` instead of `world`; texture phase passed screen pan and moved at the wrong rate; resize did not repaint cover/frame; picture picker cancel left Loading; frame repeat used natural size instead of edge-thickness aspect; private parity was untested; a stale private target could survive workspace removal.
+- Fixes: world/viewer live source and matching status; world pan; resize repaint; FilePicker callback+close+throw resolution; side-aware repeat fit; private target save + PrivateWorkspace paint tests; `setBackgroundContext` retarget of only the Canvas child; Canvas Revert clears the parent Reload strip; editing-time background refresh.
+- Second review rejected only M5: the stale-target rebuild destroyed the whole panel and an unrelated dirty Interface draft. Fixed by `setBackgroundContext` retaining Interface state, rebuilding only the Canvas child, and rebinding the background subscription; regression test added. Final review approved with no High/Medium findings. Low limitations: a dirty Canvas draft is discarded when its target disappears (contextually invalidated); native FilePicker close semantics and editing-time repaint are offline/inspection-limited.
+
+- Commit: pending at record time.
+- Exact reviewed diff identity before the final L3 warning-visibility fix: base `79da796`, tracked Stage 2 diff SHA-256 `d102a03fc01ca31edfb742543bae37fe3319608e4fa66cbf9981ee9f1abcf29f`; combined tracked+new SHA-256 `e44282611be7f074fc71f2f80134fbc8126ddae17596329a48367bd39c9b990c`. New files: `background-painter.mjs` `47ea50b5…`, `canvas-appearance-panel.mjs` `f2eb5460…`, background test `d8949ef4…`, canvas panel test `88456616…`. The final L3 guard (`if (!this.dirty) this.remoteStale=false`) is covered by the same approval scope and focused re-run.
+- Approval is scoped to that diff. The follow-up execution-record commit changes documentation only.
