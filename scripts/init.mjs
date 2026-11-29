@@ -14,6 +14,9 @@ import { t } from "./i18n.mjs";
 import {
   BUILTIN_THEME_IDS, getTheme, isThemeId, listThemes, loadSavedThemes, registerTheme, savedThemes
 } from "./styles/themes.mjs";
+import {
+  getAppearanceRuntime, installAppearanceRuntime, startAppearanceRuntime
+} from "./appearance/runtime.mjs";
 
 const MODULE_ID = "fvtt-journalinator";
 
@@ -77,6 +80,18 @@ Hooks.once("init", () => {
   });
   loadSavedThemes(game.settings.get(MODULE_ID, "customThemes"));
   exposeThemeApi();
+  installAppearanceRuntime();
+  const themeApi = game.journalinator?.themes;
+  if (themeApi && typeof themeApi.register === "function") {
+    const register = themeApi.register;
+    themeApi.register = function registerAndBridge(...args) {
+      const registered = register.apply(this, args);
+      try { getAppearanceRuntime()?.bridgeTheme?.(registered); } catch (err) {
+        console.error("Journalinator: appearance theme bridge failed", err);
+      }
+      return registered;
+    };
+  }
   registerSidebarHiding();
 });
 
@@ -121,6 +136,7 @@ Hooks.once("ready", async () => {
   startEditExpiry();
   startEditResync();
   Hooks.callAll("journalinatorRegisterThemes", game.journalinator?.themes);
+  await startAppearanceRuntime();
   Hooks.on("deleteUser", user => {
     if (!game.user.isGM) return;
     privateStore.orphanUser(user.id).catch(err => console.error("Journalinator: private workspace orphan failed", err));

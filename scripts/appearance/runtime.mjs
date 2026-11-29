@@ -1,0 +1,556 @@
+/**
+ * Runtime assembly for the appearance API.
+ *
+ * All Foundry/global access lives here or in the adapters. Pure registry,
+ * resolver and render modules stay importable in bare Node.
+ */
+import { createEventHub } from "./events.mjs";
+import { createRegistry, definitionRegistry } from "./registry.mjs";
+import { installGeneratedBuiltins } from "./builtins.mjs";
+import { createAssetService } from "./assets.mjs";
+import { createPreferencesAdapter } from "./adapters/preferences.mjs";
+import { createSharedAdapter } from "./adapters/shared.mjs";
+import { createPrivateAdapter } from "./adapters/private.mjs";
+import { createPresets } from "./presets.mjs";
+import { extractPalette, copyPalette } from "./palettes.mjs";
+import { createSceneService, createWorldSnapshotPublisher, VIEWER_STREAM, WORLD_STREAM } from "./scene-service.mjs";
+import { createAppearanceApi } from "./api.mjs";
+import { getTheme, listThemes, savedThemes, BUILTIN_THEME_IDS } from "../styles/themes.mjs";
+import { projectLegacyBackground, projectLegacyInterface, projectLegacyViewer } from "./legacy.mjs";
+import { cloneJson, isDefinitionId, normalizeHex } from "./schema.mjs";
+import { SETTINGS, LIMITS, PALETTE_VERSION } from "./types.mjs";
+import { getContainerIds } from "../store/containers.mjs";
+import { privateStore, inspectWorkspace } from "../store/private-store.mjs";
+import { requestEditReply } from "../socket.mjs";
+import { authorityEpoch } from "../edit-session.mjs";
+import { findPrivateCoordinator } from "../private/private-session.mjs";
+
+const MODULE_ID = "fvtt-journalinator";
+
+let runtime = null;
+
+function currentUserId() {
+  return globalThis.game?.user?.id ?? "";
+}
+
+function isGM() {
+  return globalThis.game?.user?.isGM === true;
+}
+
+function hasActiveGM() {
+  return Boolean(globalThis.game?.users?.activeGM);
+}
+
+function randomID() {
+  return globalThis.foundry?.utils?.randomID?.() ?? Math.random().toString(36).slice(2);
+}
+
+function getRoute(src) {
+  return globalThis.foundry?.utils?.getRoute?.(src) ?? src;
+}
+
+function sceneSource(source) {
+  if (!source?.id && !source?.src && !source?.color) return null;
+  return {
+    id: source.id ?? null,
+    src: source.src ?? "",
+    color: source.color ?? null
+  };
+}
+
+function sceneReader(stream) {
+  const scene = stream === WORLD_STREAM
+    ? globalThis.game?.scenes?.active ?? null
+    : (globalThis.canvas?.scene ?? globalThis.game?.scenes?.active ?? null);
+  if (!scene) return null;
+  let level = null;
+  try { level = scene.initialLevel ?? scene.firstLevel ?? null; } catch { /* no level yet */ }
+  const legacyBackground = scene.background;
+  const src = level?.background?.src
+    ?? (typeof legacyBackground === "string" ? legacyBackground : legacyBackground?.src)
+    ?? scene.img
+    ?? "";
+  const color = scene.backgroundColor
+    ?? (typeof legacyBackground === "object" ? legacyBackground?.color : null)
+    ?? null;
+  if (!src && !color) return null;
+  return sceneSource({ id: scene.id ?? null, src, color });
+}
+
+function createSceneLoader() {
+  return async (source, { signal } = {}) => {
+    const ImageCtor = globalThis.Image;
+    const doc = globalThis.document;
+    if (!ImageCtor || !doc) throw new Error("image loading is unavailable");
+    const image = new ImageCtor();
+    if (signal?.aborted) throw new Error("aborted");
+    const url = getRoute(source.src);
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("image load timed out")), 8000);
+      signal?.addEventListener?.("abort", () => {
+        clearTimeout(timer);
+        reject(new Error("aborted"));
+      }, { once: true });
+      image.onload = () => { clearTimeout(timer); resolve(); };
+      image.onerror = () => { clearTimeout(timer); reject(new Error("image failed")); };
+      image.crossOrigin = "anonymous";
+      image.src = url;
+    });
+    const canvas = doc.createElement("canvas");
+    canvas.width = 64;
+    canvas.height = 64;
+    const context = canvas.getContext?.("2d", { willReadFrequently: true });
+    if (!context) throw new Error("2d context unavailable");
+    context.drawImage(image, 0, 0, 64, 64);
+    return context.getImageData(0, 0, 64, 64).data;
+  };
+}
+
+function createPaletteService({ library, sceneService, loadPixels, onChange = null }) {
+  const userId = currentUserId();
+  function personalId(id) {
+    const namespace = `user-${userId.toLowerCase()}:`;
+    if (id.startsWith(namespace)) return id;
+    const local = String(id).slice(String(id).indexOf(":") + 1)
+      .replace(/[^a-z0-9._-]/gi, "-").toLowerCase().slice(0, 60) || "palette";
+    return `${namespace}${local}`;
+  }
+
+  return Object.freeze({
+    revisionFor() {
+      return library?.readLibrary?.()?.revision ?? 0;
+    },
+    async extract({ source, signal } = {}) {
+      if (source?.pixels) {
+        return extractPalette(source.pixels, source);
+      }
+      if (typeof loadPixels === "function" && source) {
+        try {
+          const pixels = await loadPixels(source, { signal });
+          return extractPalette(pixels, source);
+        } catch (error) {
+          return { palette: null, diagnostics: [{ code: "invalid-input", message: String(error?.message ?? error) }] };
+        }
+      }
+      return { palette: null, diagnostics: [{ code: "invalid-input", message: "palette source is unavailable" }] };
+    },
+    async save({ id, label, palette }) {
+      if (!library || typeof library.updateLibrary !== "function") {
+        return { ok: false, error: { code: "unavailable", message: "appearance library is unavailable" } };
+      }
+      const savedId = personalId(isDefinitionId(id) ? id : `user-${userId.toLowerCase()}:palette-${Date.now()}`);
+      const copy = copyPalette(palette);
+      if (!copy || copy.swatches.length === 0 || copy.swatches.length > LIMITS.paletteSwatches) {
+        return { ok: false, error: { code: "invalid", message: "palette must contain 1..12 swatches" } };
+      }
+      const entry = {
+        id: savedId,
+        label: typeof label === "string" ? label.slice(0, 120) : savedId,
+        palette: { ...copy, version: PALETTE_VERSION }
+      };
+      const result = await library.updateLibrary(section => {
+        const palettes = section.palettes.filter(item => item?.id !== savedId);
+        palettes.push(entry);
+        return { presets: section.presets, palettes };
+      });
+      if (result?.ok && result.changed !== false) onChange?.("palette");
+      return result?.ok ? { ...result, palette: cloneJson(entry) } : result;
+    },
+    get(id) {
+      const section = library?.readLibrary?.();
+      if (!section?.ok) return null;
+      return section.palettes.find(item => item?.id === id) ?? null;
+    },
+    list() {
+      const section = library?.readLibrary?.();
+      return section?.ok ? cloneJson(section.palettes) : [];
+    },
+    async remove(id) {
+      if (!library?.updateLibrary) return { ok: false };
+      const result = await library.updateLibrary(section => {
+        const palettes = section.palettes.filter(item => item?.id !== id);
+        if (palettes.length === section.palettes.length) return undefined;
+        return { presets: section.presets, palettes };
+      });
+      if (result?.ok && result.changed !== false) onChange?.("palette");
+      return result;
+    },
+    async refresh(options = {}) {
+      if (!sceneService) return { ok: false };
+      await sceneService.refresh({ ...options, force: options.force !== false });
+      onChange?.("palette");
+      return { ok: true, viewer: sceneService.getViewerState(), world: sceneService.getWorldState() };
+    }
+  });
+}
+
+function setupWorldPublisher(settings) {
+  return createWorldSnapshotPublisher({
+    readSnapshot: () => settings.get(SETTINGS.sceneSnapshot),
+    writeSnapshot: value => settings.set(SETTINGS.sceneSnapshot, value),
+    isActiveGM: () => isGM() && globalThis.game?.users?.activeGM?.id === currentUserId(),
+    getPublisherId: currentUserId,
+    getAuthorityEpoch: () => authorityEpoch?.() ?? null
+  });
+}
+
+function createLegacyBridge(registry, { sha256 } = {}) {
+  const provenance = new Map();
+  async function bridge(theme) {
+    if (!theme?.id || BUILTIN_THEME_IDS.includes(theme.id)) return;
+    let suffix;
+    try {
+      const bytes = new TextEncoder().encode(String(theme.id));
+      const digest = await sha256(bytes);
+      suffix = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+    } catch {
+      suffix = Array.from(String(theme.id)).map(character => character.charCodeAt(0).toString(16)).join("").padEnd(64, "0").slice(0, 64);
+    }
+    const id = `journalinator:legacy-${suffix}`;
+    provenance.set(id, theme.id);
+    const background = projectLegacyBackground(theme);
+    const iface = projectLegacyInterface(theme);
+    background.definitionId = id;
+    iface.definitionId = id;
+    const board = theme.materials?.board ?? {};
+    let textureId = background.texture?.definitionId ?? null;
+    if (board.corkTile) {
+      textureId = `journalinator:texture-legacy-${suffix}`;
+      if (!registry.has("texture", textureId)) {
+        try {
+          registry.register({
+            schemaVersion: 1, id: textureId, provider: "journalinator", kind: "texture",
+            label: `${theme.id} texture`, labelKey: null, preview: null,
+            defaults: {
+              asset: { src: board.corkTile },
+              tintable: false,
+              tileSize: { width: board.size ?? 320, height: board.size ?? 320 },
+              scale: 1,
+              strength: 1
+            }
+          });
+        } catch (err) {
+          console.warn("Journalinator: legacy theme texture bridge failed", err);
+        }
+      }
+    }
+    background.texture = { ...(background.texture ?? {}), definitionId: textureId };
+    for (const [kind, defaults, label] of [
+      ["background", background, `${theme.id} background`],
+      ["interface", iface, `${theme.id} interface`]
+    ]) {
+      if (registry.has(kind, id)) continue;
+      try {
+        registry.register({
+          schemaVersion: 1, id, provider: "journalinator", kind, label,
+          labelKey: null, preview: null, defaults
+        });
+      } catch (err) {
+        console.warn("Journalinator: legacy theme appearance bridge failed", err);
+      }
+    }
+  }
+  return { bridge, provenance };
+}
+
+function fallbackSettings() {
+  return {
+    get: key => globalThis.game?.settings?.get?.(MODULE_ID, key),
+    set: (key, value) => globalThis.game?.settings?.set?.(MODULE_ID, key, value)
+  };
+}
+
+export function createAppearanceRuntime({
+  registry = definitionRegistry,
+  settings = fallbackSettings(),
+  sha256 = bytes => globalThis.crypto.subtle.digest("SHA-256", bytes),
+  now = () => Date.now()
+} = {}) {
+  installGeneratedBuiltins(registry);
+  let paletteRevision = 0;
+  const eventHub = createEventHub({
+    getRegistryRevision: () => registry.revision,
+    getPaletteRevision: () => paletteRevision
+  });
+  eventHub.subscribe({}, event => {
+    if (event.types?.includes("palette")) paletteRevision += 1;
+    try {
+      if (event.types?.includes("definition")) {
+        globalThis.Hooks?.callAll?.("journalinatorAppearanceDefinitionChanged", event);
+      } else {
+        globalThis.Hooks?.callAll?.("journalinatorAppearanceChanged", event);
+      }
+    } catch (err) {
+      console.error("Journalinator: appearance change hook failed", err);
+    }
+  });
+  const assetService = createAssetService({
+    getRoute,
+    onInvalidate: detail => eventHub.emit("asset", detail?.src ? [{ kind: "asset", src: detail.src }] : [])
+  });
+  const preferences = createPreferencesAdapter({
+    getSetting: key => settings.get(key),
+    setSetting: (key, value) => settings.set(key, value),
+    currentUserId,
+    randomID,
+    legacy: () => {
+      const themeId = globalThis.game?.settings?.get?.(MODULE_ID, "boardTheme") ?? "stylized";
+      return projectLegacyViewer(getTheme(themeId), themeId);
+    }
+  });
+  const shared = createSharedAdapter({
+    getLayoutPage: () => {
+      const ids = getContainerIds();
+      return ids ? globalThis.game?.journal?.get(ids.shared)?.pages?.get(ids.layoutPage) ?? null : null;
+    },
+    getNotePage: id => {
+      const ids = getContainerIds();
+      return ids ? globalThis.game?.journal?.get(ids.shared)?.pages?.get(id) ?? null : null;
+    },
+    getTheme: () => getTheme(globalThis.game?.settings?.get?.(MODULE_ID, "boardTheme") ?? "stylized"),
+    legacyThemeId: () => globalThis.game?.settings?.get?.(MODULE_ID, "boardTheme") ?? "stylized",
+    requestEditReply,
+    currentUserId,
+    isGM,
+    hasActiveGM,
+    randomID
+  });
+  const privateAdapter = createPrivateAdapter({
+    getWorkspacePage: workspaceId => privateStore.findById(workspaceId) ?? privateStore.findActive(currentUserId()),
+    getWorkspace: workspaceId => {
+      const page = privateStore.findById(workspaceId) ?? privateStore.findActive(currentUserId());
+      if (!page) return null;
+      const status = inspectWorkspace(page);
+      return status.ok ? { workspace: status.workspace, page } : null;
+    },
+    currentUserId,
+    isGM,
+    randomID,
+    privateStore,
+    getTheme: () => getTheme(globalThis.game?.settings?.get?.(MODULE_ID, "boardTheme") ?? "stylized"),
+    coordinator: (workspaceId, noteId) => findPrivateCoordinator(workspaceId, noteId)
+  });
+
+  const publisher = setupWorldPublisher(settings);
+  const sceneService = createSceneService({
+    sourceReader: stream => sceneReader(stream),
+    loader: createSceneLoader(),
+    snapshotPublisher: publisher
+  });
+
+  const palettesService = createPaletteService({
+    library: preferences,
+    sceneService,
+    loadPixels: createSceneLoader(),
+    onChange: () => eventHub.emit("palette", [])
+  });
+
+  let facade = null;
+  const presetsService = createPresets({
+    currentUserId,
+    randomID,
+    library: preferences,
+    transport: {
+      plan: request => facade.settings.plan(request),
+      apply: request => facade.settings.apply(request),
+      applyGroup: async (group, { requestId } = {}) => {
+        const writes = Array.isArray(group?.writes) ? group.writes : [];
+        if (!writes.length) return { ok: false, error: { code: "invalid", message: "empty preset group" } };
+        if (group.aggregate === "private-workspace"
+            && typeof privateAdapter.applyGroup === "function") {
+          return privateAdapter.applyGroup(group, { requestId });
+        }
+        const viewerGroup = writes.every(write => write.target?.kind === "viewer");
+        if (viewerGroup && typeof preferences.applyGroup === "function") {
+          return preferences.applyGroup(group, { requestId });
+        }
+        const first = writes[0];
+        const sameTarget = writes.every(write =>
+          JSON.stringify(write.target) === JSON.stringify(first.target));
+        if (sameTarget) {
+          const set = {};
+          const unset = [];
+          for (const write of writes) {
+            for (const [key, value] of Object.entries(write.patch?.set ?? {})) set[key] = value;
+            unset.push(...(write.patch?.unset ?? []));
+          }
+          return facade.settings.apply({
+            target: first.target,
+            expectedRevision: first.expectedRevision,
+            expectedWorkspaceRevision: first.expectedWorkspaceRevision,
+            lease: first.lease,
+            patch: { set, unset },
+            requestId
+          });
+        }
+        // Multiple document targets in one aggregate cannot be one Foundry write.
+        // Apply sequentially and report the last revision; presets.apply records group status.
+        let changed = false;
+        let revision = null;
+        for (const write of writes) {
+          const result = await facade.settings.apply({ ...write, requestId });
+          if (!result?.ok) return result;
+          changed ||= result.changed === true;
+          revision = result.revision ?? revision;
+        }
+        return { ok: true, changed, revision };
+      }
+    },
+    builtins: []
+  });
+
+  facade = createAppearanceApi({
+    registry,
+    assets: assetService,
+    palettesService,
+    presetsService,
+    events: eventHub,
+    adapters: { shared, private: privateAdapter, preferences },
+    currentUserId,
+    randomID,
+    isReady: () => runtime?.ready === true,
+    getContext: target => {
+      const values = {};
+      if (target?.kind === "viewer") {
+        const sharedRead = shared.read({ kind: "shared-background" });
+        values.sharedBackground = sharedRead?.effectiveInput?.background ?? {};
+        values.livePalettes = {
+          viewer: sceneService.getViewerState().palette,
+          world: sceneService.getWorldState().palette
+        };
+      } else {
+        values.livePalettes = {
+          viewer: sceneService.getViewerState().palette,
+          world: sceneService.getWorldState().palette
+        };
+      }
+      values.legacyThemeId = globalThis.game?.settings?.get?.(MODULE_ID, "boardTheme") ?? "stylized";
+      if (target?.noteId) {
+        const note = shared.getNotePage?.(target.noteId);
+        values.legacySelectedLayout = note?.system?.layout ?? "plain";
+      }
+      return values;
+    }
+  });
+
+  const api = facade;
+  const bridge = createLegacyBridge(registry, { sha256 });
+  const hookIds = [];
+  let ready = false;
+  let disposed = false;
+
+  function addHook(name, fn) {
+    if (typeof globalThis.Hooks?.on !== "function") return;
+    const id = globalThis.Hooks.on(name, fn);
+    hookIds.push([name, id]);
+  }
+
+  async function refreshSources() {
+    if (!ready || disposed) return;
+    await sceneService.refresh({ viewer: true, world: isGM() && hasActiveGM() });
+    if (!disposed) eventHub.emit("palette", []);
+  }
+
+  const instance = {
+    api,
+    registry,
+    assets: assetService,
+    events: eventHub,
+    sceneService,
+    presets: presetsService,
+    palettes: palettesService,
+    adapters: { shared, private: privateAdapter, preferences },
+    publisher,
+    get ready() { return ready; },
+    async begin() {
+      if (ready || disposed) return api;
+      ready = true;
+      installGeneratedBuiltins(registry);
+      addHook("canvasReady", refreshSources);
+      addHook("updateScene", refreshSources);
+      addHook("createUser", refreshSources);
+      addHook("updateUser", refreshSources);
+      addHook("deleteUser", refreshSources);
+      addHook("userConnected", refreshSources);
+      addHook("updateSetting", detail => {
+        refreshSources();
+        if (detail?.key?.includes("appearance") || detail?.key === "boardTheme") {
+          eventHub.emit("settings", []);
+        }
+      });
+      addHook("updateJournalEntryPage", () => eventHub.emit("settings", []));
+      addHook("deleteJournalEntryPage", () => eventHub.emit("settings", []));
+      addHook("updateUser", user => {
+        if (user?.id) eventHub.emit("settings", []);
+      });
+      await Promise.all(listThemes().map(theme => bridge.bridge(theme).catch(() => null)));
+      if (disposed) return api;
+      try {
+        globalThis.Hooks?.callAll?.("journalinatorRegisterAppearance", api);
+      } catch (err) {
+        console.error("Journalinator: appearance registration hook failed", err);
+      }
+      void sceneService.refresh({ viewer: true, world: isGM() && hasActiveGM() });
+      return api;
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      ready = false;
+      for (const [name, id] of hookIds) globalThis.Hooks?.off?.(name, id);
+      hookIds.length = 0;
+      assetService.dispose();
+      sceneService.dispose();
+      eventHub.dispose();
+    },
+    bridgeTheme(theme) {
+      if (!ready || disposed) return null;
+      return bridge.bridge(theme);
+    },
+    provenance: bridge.provenance
+  };
+  return Object.freeze(instance);
+}
+
+let settingsRegistered = false;
+
+export function installAppearanceRuntime(options = {}) {
+  if (runtime) return runtime;
+  const game = globalThis.game;
+  const settings = options.settings ?? fallbackSettings();
+  if (game?.settings?.register && !settingsRegistered) {
+    settingsRegistered = true;
+    game.settings.register(MODULE_ID, SETTINGS.preferences, {
+      scope: "client", config: false, type: Object,
+      default: { version: 1, users: {} }
+    });
+    game.settings.register(MODULE_ID, SETTINGS.library, {
+      scope: "client", config: false, type: Object,
+      default: { version: 1, users: {} }
+    });
+    game.settings.register(MODULE_ID, SETTINGS.sceneSnapshot, {
+      scope: "world", config: false, type: Object, default: null
+    });
+  }
+  runtime = createAppearanceRuntime({ ...options, settings });
+  // Augment, never replace, the existing themes API object.
+  if (game) {
+    game.journalinator = game.journalinator ?? {};
+    game.journalinator.appearance = runtime.api;
+  }
+  return runtime;
+}
+
+export async function startAppearanceRuntime() {
+  if (!runtime) runtime = installAppearanceRuntime();
+  return runtime.begin();
+}
+
+export function getAppearanceRuntime() {
+  return runtime;
+}
+
+export function disposeAppearanceRuntime() {
+  runtime?.dispose();
+  runtime = null;
+}
