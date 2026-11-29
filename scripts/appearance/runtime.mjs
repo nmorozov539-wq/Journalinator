@@ -27,6 +27,8 @@ import { findPrivateCoordinator } from "../private/private-session.mjs";
 
 const MODULE_ID = "fvtt-journalinator";
 
+const isObject = value => !!value && typeof value === "object" && !Array.isArray(value);
+
 let runtime = null;
 
 function currentUserId() {
@@ -521,6 +523,80 @@ export function createAppearanceRuntime({
     const unique = [...new Map(refs.map(ref => [ref.src, ref])).values()];
     if (unique.length && typeof assetService.preload === "function") void assetService.preload(unique);
   }
+
+  /** Every authorized persisted appearance target whose assets should be warm. */
+  function persistedAppearanceTargets() {
+    const targets = [{ kind: "shared-background" }];
+    if (currentUserId()) targets.push({ kind: "viewer", userId: currentUserId() });
+    const ids = getContainerIds();
+    const shared = ids ? globalThis.game?.journal?.get(ids.shared) ?? null : null;
+    const layout = ids ? shared?.pages?.get(ids.layoutPage) ?? null : null;
+    for (const page of shared?.pages ?? []) {
+      if (page?.type !== `${MODULE_ID}.note` || page.system?.deleted) continue;
+      if (isObject(page.system?.appearance)) {
+        targets.push({ kind: "note", board: "shared", noteId: page.id });
+      }
+      for (const link of page.system?.links ?? []) {
+        if (isObject(link?.appearance) && link?.id) {
+          targets.push({ kind: "note-link", board: "shared", noteId: page.id, linkId: link.id });
+        }
+      }
+    }
+    for (const [noteId, card] of Object.entries(layout?.system?.cards ?? {})) {
+      for (const [anchorId, anchor] of Object.entries(card?.anchors ?? {})) {
+        if (isObject(anchor?.appearance)) {
+          targets.push({ kind: "anchor-pin", board: "shared", noteId, anchorId });
+        }
+      }
+    }
+    for (const [pinId, pin] of Object.entries(layout?.system?.pins ?? {})) {
+      if (isObject(pin?.appearance)) targets.push({ kind: "board-pin", board: "shared", pinId });
+    }
+    for (const [linkId, link] of Object.entries(layout?.system?.pinLinks ?? {})) {
+      if (isObject(link?.appearance)) targets.push({ kind: "pin-link", board: "shared", linkId });
+    }
+    for (const page of privateStore.pages?.() ?? []) {
+      const flags = privateStore.flags?.(page) ?? {};
+      if (flags.ownerUserId !== currentUserId() || (flags.state ?? "orphaned") !== "active") continue;
+      const status = inspectWorkspace(page);
+      if (!status?.ok) continue;
+      if (isObject(status.workspace.layout?.appearance)) {
+        targets.push({ kind: "private-background", workspaceId: page.id });
+      }
+      for (const [noteId, note] of Object.entries(status.workspace.notes ?? {})) {
+        if (note?.deleted || !isObject(note?.appearance)) continue;
+        targets.push({ kind: "note", board: "private", workspaceId: page.id, noteId });
+      }
+      for (const [noteId, card] of Object.entries(status.workspace.layout?.cards ?? {})) {
+        for (const [anchorId, anchor] of Object.entries(card?.anchors ?? {})) {
+          if (isObject(anchor?.appearance)) {
+            targets.push({ kind: "anchor-pin", board: "private", workspaceId: page.id, noteId, anchorId });
+          }
+        }
+      }
+      for (const [pinId, pin] of Object.entries(status.workspace.layout?.pins ?? {})) {
+        if (isObject(pin?.appearance)) {
+          targets.push({ kind: "board-pin", board: "private", workspaceId: page.id, pinId });
+        }
+      }
+      for (const [linkId, link] of Object.entries(status.workspace.layout?.pinLinks ?? {})) {
+        if (isObject(link?.appearance)) {
+          targets.push({ kind: "pin-link", board: "private", workspaceId: page.id, linkId });
+        }
+      }
+    }
+    return targets;
+  }
+
+  let preloadScheduled = false;
+  function schedulePreload() {
+    if (preloadScheduled || disposed || !ready) return;
+    preloadScheduled = true;
+    queueMicrotask(() => {
+      preloadScheduled = false;
+      if (!disposed && ready) preloadResolved(persistedAppearanceTargets());
+    });
+  }
   const hookIds = [];
   let ready = false;
   let disposed = false;
@@ -565,11 +641,19 @@ export function createAppearanceRuntime({
         if (detail?.key?.includes("appearance") || detail?.key === "boardTheme") {
           eventHub.emit("settings", []);
         }
+        schedulePreload();
       });
-      addHook("updateJournalEntryPage", () => eventHub.emit("settings", []));
-      addHook("deleteJournalEntryPage", () => eventHub.emit("settings", []));
+      addHook("updateJournalEntryPage", () => {
+        eventHub.emit("settings", []);
+        schedulePreload();
+      });
+      addHook("deleteJournalEntryPage", () => {
+        eventHub.emit("settings", []);
+        schedulePreload();
+      });
       addHook("updateUser", user => {
         if (user?.id) eventHub.emit("settings", []);
+        schedulePreload();
       });
       await Promise.all(listThemes().map(theme => bridge.bridge(theme).catch(() => null)));
       if (disposed) return api;
@@ -580,9 +664,7 @@ export function createAppearanceRuntime({
       }
       await sceneService.refresh({ viewer: true, world: true });
       if (disposed) return api;
-      const preloadTargets = [{ kind: "shared-background" }];
-      if (currentUserId()) preloadTargets.push({ kind: "viewer", userId: currentUserId() });
-      preloadResolved(preloadTargets);
+      preloadResolved(persistedAppearanceTargets());
       return api;
     },
     dispose() {

@@ -113,6 +113,7 @@ export function measureNote({
   });
   return {
     policy: cloneJson(sizing),
+    measured: measured != null,
     width,
     height,
     htmlHash: htmlHash(html),

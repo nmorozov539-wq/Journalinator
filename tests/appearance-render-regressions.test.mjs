@@ -45,7 +45,8 @@ function noteAppearance(overrides = {}) {
 test("detached notes render material and effect differences around an unchanged body", () => {
   const doc = document();
   const first = renderNote({
-    appearance: noteAppearance(), body: "Hello", document: doc, sanitizer: identity
+    appearance: noteAppearance(), body: "Hello", document: doc, sanitizer: identity,
+    measure: () => 180
   });
   const second = renderNote({
     appearance: noteAppearance({
@@ -66,7 +67,8 @@ test("detached notes render material and effect differences around an unchanged 
         }
       }
     }),
-    body: "Hello", document: doc, sanitizer: identity
+    body: "Hello", document: doc, sanitizer: identity,
+    measure: () => 180
   });
 
   assert.match(first.fragment.textContent, /Hello/);
@@ -85,7 +87,9 @@ test("detached notes render material and effect differences around an unchanged 
   assert.match(paper.getAttribute("style"), /clip-path:\s*polygon/i);
   assert.match(paper.getAttribute("style"), /transform:\s*rotate/i);
   assert.match(paper.getAttribute("style"), /box-shadow/i);
-  assert.match(paper.getAttribute("style"), /grain\.svg/);
+  const textureLayer = second.fragment.querySelector('[data-jn-appearance-texture]');
+  assert.ok(textureLayer);
+  assert.match(textureLayer.style.backgroundImage, /grain\.svg/);
   const body = second.fragment.querySelector('[data-jn-appearance-body]');
   assert.equal(body.textContent.trim(), "Hello");
   assert.equal(body.parentElement, paper, "the body subtree stays inside the host paper");
@@ -209,4 +213,130 @@ test("built-in registry stays importable for renderer fixtures", () => {
   const registry = createRegistry();
   installGeneratedBuiltins(registry);
   assert.ok(registry.list({ kind: "note-material" }).length >= 3);
+});
+
+test("long notes without measurement stay readable instead of clipped to a guessed height", () => {
+  const doc = document();
+  const body = Array.from({ length: 4500 }, (_, index) => `word${index}`).join(" ");
+  const result = renderNote({
+    appearance: noteAppearance(),
+    body,
+    document: doc,
+    sanitizer: identity
+  });
+  const paper = result.fragment.querySelector('[data-jn-appearance-paper]');
+  assert.equal(result.measurement.measured, false);
+  assert.equal(paper.style.height, "", "an unmeasured note must not lock a guessed height");
+  assert.equal(paper.style.clipPath ?? "", "");
+  assert.ok(paper.style.minHeight, "the minimum readable floor remains");
+  assert.ok(result.fragment.textContent.includes("word4499"));
+  assert.ok(result.fragment.textContent.split(/\s+/).length >= 4500);
+
+  const delayed = renderNote({
+    appearance: noteAppearance(),
+    body: `${body}\n\n![pending](pending.webp)`,
+    document: doc,
+    sanitizer: identity,
+    measure: () => null
+  });
+  const delayedPaper = delayed.fragment.querySelector('[data-jn-appearance-paper]');
+  assert.equal(delayed.measurement.measured, false);
+  assert.equal(delayedPaper.style.height, "");
+  assert.equal(delayedPaper.style.clipPath ?? "", "",
+    "delayed dimensions keep the readable unclipped fallback without polling");
+});
+
+test("texture and decorative image strengths control independent paint layers", () => {
+  const doc = document();
+  const material = (textureStrength, imageStrength) => ({
+    definitionId: "journalinator:paper-amber",
+    color: "#ead9b4",
+    ink: "#3c2b19",
+    font: "default",
+    texture: {
+      enabled: true,
+      definitionId: "journalinator:texture-grain",
+      scale: 1,
+      strength: textureStrength,
+      asset: { src: "grain.svg", status: "ready", width: 256, height: 256 },
+      tintable: true,
+      tileSize: { width: 256, height: 256 }
+    },
+    image: {
+      enabled: true,
+      strength: imageStrength,
+      asset: { src: "decor.webp", status: "ready", width: 320, height: 180 }
+    }
+  });
+
+  const zero = renderNote({
+    appearance: noteAppearance({ material: material(0, 0) }),
+    body: "Hello", document: doc, sanitizer: identity
+  }).fragment;
+  assert.equal(zero.querySelector("[data-jn-appearance-texture]"), null,
+    "zero-strength texture contributes no paint layer");
+  assert.equal(zero.querySelector("[data-jn-appearance-image]"), null,
+    "zero-strength decorative image contributes no paint layer");
+  assert.equal(zero.querySelector("[data-jn-appearance-body]").style.opacity, "",
+    "body text is not dimmed by material layers");
+  assert.equal(zero.querySelector("[data-jn-appearance-paper]").style.opacity, "",
+    "the paper itself is not dimmed");
+  assert.equal(zero.querySelector("[data-jn-appearance-paper]").style.backgroundImage, "",
+    "material images live on their own layers, not on the paper");
+
+  const half = renderNote({
+    appearance: noteAppearance({ material: material(0.35, 0.6) }),
+    body: "Hello", document: doc, sanitizer: identity
+  }).fragment;
+  const texture = half.querySelector("[data-jn-appearance-texture]");
+  const image = half.querySelector("[data-jn-appearance-image]");
+  assert.ok(texture && image);
+  assert.equal(texture.style.opacity, "0.35");
+  assert.equal(image.style.opacity, "0.6");
+  assert.match(texture.style.backgroundImage, /grain\.svg/);
+  assert.match(image.style.backgroundImage, /decor\.webp/);
+  assert.equal(half.querySelector("[data-jn-appearance-body]").style.opacity, "");
+
+  const full = renderNote({
+    appearance: noteAppearance({ material: material(1, 1) }),
+    body: "Hello", document: doc, sanitizer: identity
+  }).fragment;
+  assert.equal(full.querySelector("[data-jn-appearance-texture]").style.opacity, "1");
+  assert.equal(full.querySelector("[data-jn-appearance-image]").style.opacity, "1");
+});
+
+test("painted padding follows the registered renderer sizing policy", () => {
+  const doc = document();
+  const registry = createRegistry();
+  installGeneratedBuiltins(registry);
+  registry.register({
+    schemaVersion: 1,
+    id: "ext:padded",
+    provider: "ext",
+    kind: "note-renderer",
+    label: "Padded",
+    labelKey: null,
+    preview: null,
+    defaults: { sizing: { widths: [260, 420], minHeight: 140, padding: 60 } },
+    renderer: {
+      apiVersion: 1,
+      supports: () => true,
+      detect: () => true,
+      render: ({ renderMarkdown, parsed }) => ({ html: renderMarkdown(parsed.body), measureKey: "padded" })
+    }
+  });
+  const result = renderNote({
+    appearance: {
+      ...noteAppearance(),
+      rendererId: "journalinator:auto",
+      autoRenderers: ["ext:padded"]
+    },
+    body: "Padded body",
+    document: doc,
+    sanitizer: identity,
+    registry
+  });
+  assert.equal(result.measurement.policy.padding, 60);
+  const paper = result.fragment.querySelector('[data-jn-appearance-paper]');
+  assert.equal(paper.style.padding, "60px");
 });

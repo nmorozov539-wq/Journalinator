@@ -380,3 +380,126 @@ test("startup and definition-selected assets preload without resolution I/O", as
     "definition-selected texture assets preload after a settings change");
   runtimeModule.disposeAppearanceRuntime();
 });
+
+function backgroundEnvelope(src) {
+  return {
+    version: 1,
+    revision: 1,
+    values: {
+      background: {
+        picture: { enabled: true, asset: { src } }
+      }
+    },
+    lastWrite: null
+  };
+}
+
+test("startup preloads authorized persisted private background assets", async () => {
+  const owner = makeUser("PrivateAssetOwner1", { name: "Owner" });
+  const env = installFoundry({ user: owner, users: [owner] });
+  const containers = await makeContainers(env);
+  const workspace = emptyWorkspace();
+  workspace.layout.appearance = backgroundEnvelope("assets/private-background.webp");
+  workspace.notes["private-placed"] = {
+    id: "private-placed", body: "", revision: 0, layout: "plain",
+    skin: { paper: "amber", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 },
+    template: null, attachment: { mainPinEnabled: true, mainSnapRadius: 24, minorSnapRadius: 6, pinStyle: "default" },
+    links: [], authorId: owner.id, createdAt: 1, updatedAt: 1, schemaVersion: 2, deleted: null, lastSave: null,
+    appearance: {
+      version: 1, revision: 1, lastWrite: null,
+      values: { note: { material: { image: { enabled: true, asset: { src: "assets/private-note.webp" } } } } }
+    }
+  };
+  await createPrivateWorkspace(containers, owner, workspace);
+  const images = createFakeImageFactory();
+  const runtimeModule = await import("../scripts/appearance/runtime.mjs");
+  runtimeModule.disposeAppearanceRuntime();
+  await runtimeModule.startAppearanceRuntime({ createImage: images.createImage });
+  await flush(12);
+  assert.ok(images.images.some(image => String(image.src).includes("private-background.webp")),
+    "authorized private workspace background assets preload at startup");
+  assert.ok(images.images.some(image => String(image.src).includes("private-note.webp")),
+    "authorized private placed-note assets preload at startup");
+  runtimeModule.disposeAppearanceRuntime();
+});
+
+test("external viewer and shared-document updates preload newly referenced assets", async () => {
+  const owner = makeUser("ReloadOwner00001", { name: "Owner" });
+  const images = createFakeImageFactory();
+  const { containers, api, runtimeModule } = await setupRuntime({
+    user: owner, users: [owner], options: { createImage: images.createImage }
+  });
+
+  await game.settings.set(MODULE_ID, "appearancePreferences", {
+    version: 1,
+    users: {
+      [owner.id]: {
+        version: 1,
+        revision: 1,
+        values: {
+          backgroundMode: "personal",
+          personalBackground: { picture: { enabled: true, asset: { src: "assets/viewer-update.webp" } } },
+          placement: {
+            note: { material: { image: { enabled: true, asset: { src: "assets/placed-object.webp" } } } }
+          }
+        },
+        lastWrite: null
+      }
+    }
+  });
+  Hooks.callAll("updateSetting", { key: "appearancePreferences" });
+  await flush(12);
+  assert.ok(images.images.some(image => String(image.src).includes("viewer-update.webp")),
+    "external viewer settings preload their new picture");
+  assert.ok(images.images.some(image => String(image.src).includes("placed-object.webp")),
+    "persisted placed-object assets preload as well");
+  for (let index = 0; index < images.images.length; index += 1) images.succeed(index, 64, 64);
+
+  const layout = containers.shared.pages.get(containers.ids.layoutPage);
+  layout.system.appearance = backgroundEnvelope("assets/shared-update.webp");
+  Hooks.callAll("updateJournalEntryPage", layout);
+  await flush(12);
+  assert.ok(images.images.some(image => String(image.src).includes("shared-update.webp")),
+    "remote shared-document updates preload their appearance assets");
+  for (let index = 0; index < images.images.length; index += 1) images.succeed(index, 64, 64);
+
+  const placed = await JournalEntryPage.create({
+    name: "Placed note", type: `${MODULE_ID}.note`,
+    system: {
+      schemaVersion: 2, body: "", revision: 0, layout: "plain",
+      skin: { paper: "amber", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 },
+      attachment: { mainPinEnabled: true, mainSnapRadius: 24, minorSnapRadius: 6, pinStyle: "default" },
+      links: [], authorId: owner.id, createdAt: 1, updatedAt: 1, deleted: null, lastSave: null,
+      appearance: {
+        version: 1, revision: 1, lastWrite: null,
+        values: { note: { material: { image: { enabled: true, asset: { src: "assets/placed-note.webp" } } } } }
+      }
+    }
+  }, { parent: containers.shared });
+  Hooks.callAll("updateJournalEntryPage", placed);
+  await flush(12);
+  assert.ok(images.images.some(image => String(image.src).includes("placed-note.webp")),
+    "remote updates to a persisted placed note preload its appearance assets");
+  void api;
+  runtimeModule.disposeAppearanceRuntime();
+});
+
+test("unauthorized private targets never start asset loads", async () => {
+  const alice = makeUser("NoLeakAlice00001", { name: "Alice" });
+  const bob = makeUser("NoLeakBob0000001", { name: "Bob" });
+  const env = installFoundry({ user: alice, users: [alice, bob] });
+  const containers = await makeContainers(env);
+  const workspace = emptyWorkspace();
+  workspace.layout.appearance = backgroundEnvelope("assets/secret-bob.webp");
+  await createPrivateWorkspace(containers, bob, workspace);
+  const images = createFakeImageFactory();
+  const runtimeModule = await import("../scripts/appearance/runtime.mjs");
+  runtimeModule.disposeAppearanceRuntime();
+  await runtimeModule.startAppearanceRuntime({ createImage: images.createImage });
+  await flush(12);
+  Hooks.callAll("updateJournalEntryPage", containers.shared.pages.get(containers.ids.layoutPage));
+  await flush(12);
+  assert.equal(images.images.some(image => String(image.src).includes("secret-bob.webp")), false,
+    "another user's private assets are never fetched");
+  runtimeModule.disposeAppearanceRuntime();
+});

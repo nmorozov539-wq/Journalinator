@@ -60,29 +60,55 @@ function tiltDegrees(tilt) {
   return Math.round(angle * 10) / 10;
 }
 
-function textureLayers(material) {
-  const images = [];
-  const sizes = [];
-  const repeats = [];
-  const strengths = [];
+function paintLayers(material) {
+  const layers = [];
   const texture = material?.texture;
-  if (texture?.enabled && texture.asset?.src && texture.asset.status !== "failed") {
+  const textureStrength = clampNumber(texture?.strength, 0, 1, 1);
+  if (texture?.enabled && texture.asset?.src && texture.asset.status !== "failed" && textureStrength > 0) {
     const tileWidth = Number(texture.tileSize?.width) || Number(texture.asset.width) || 256;
     const tileHeight = Number(texture.tileSize?.height) || Number(texture.asset.height) || 256;
     const scale = clampNumber(texture.scale, 0.01, 16, 1);
-    images.push(cssUrl(texture.asset.src));
-    sizes.push(`${tileWidth * scale}px ${tileHeight * scale}px`);
-    repeats.push("repeat");
-    strengths.push(clampNumber(texture.strength, 0, 1, 1));
+    layers.push({
+      kind: "texture",
+      src: texture.asset.src,
+      size: `${tileWidth * scale}px ${tileHeight * scale}px`,
+      repeat: "repeat",
+      strength: textureStrength,
+      blend: texture.tintable === false ? "normal" : "multiply"
+    });
   }
   const image = material?.image;
-  if (image?.enabled && image.asset?.src && image.asset.status !== "failed") {
-    images.push(cssUrl(image.asset.src));
-    sizes.push("cover");
-    repeats.push("no-repeat");
-    strengths.push(clampNumber(image.strength, 0, 1, 1));
+  const imageStrength = clampNumber(image?.strength, 0, 1, 1);
+  if (image?.enabled && image.asset?.src && image.asset.status !== "failed" && imageStrength > 0) {
+    layers.push({
+      kind: "image",
+      src: image.asset.src,
+      size: "cover",
+      repeat: "no-repeat",
+      strength: imageStrength,
+      blend: "normal"
+    });
   }
-  return { images, sizes, repeats, strengths };
+  return layers;
+}
+
+function appendPaintLayers(document, paper, material) {
+  const layers = paintLayers(material);
+  for (const layer of [...layers].reverse()) {
+    const node = document.createElement("div");
+    node.setAttribute("data-jn-appearance-" + layer.kind, "");
+    node.setAttribute("aria-hidden", "true");
+    node.style.position = "absolute";
+    node.style.inset = "0";
+    node.style.pointerEvents = "none";
+    node.style.zIndex = "0";
+    node.style.backgroundImage = cssUrl(layer.src);
+    node.style.backgroundSize = layer.size;
+    node.style.backgroundRepeat = layer.repeat;
+    node.style.opacity = String(layer.strength);
+    node.style.mixBlendMode = layer.blend;
+    paper.append(node);
+  }
 }
 
 function shadowCss(layers) {
@@ -112,8 +138,10 @@ function buildPaper(document, html, measurement, appearance) {
   const ink = normalizeHex(material.ink);
   const font = Object.hasOwn(FONT_STACKS, material.font) ? FONT_STACKS[material.font] : null;
 
+  const measured = measurement?.measured === true;
   const width = Number.isFinite(measurement?.width) ? measurement.width : 300;
   const height = Number.isFinite(measurement?.height) ? measurement.height : 120;
+  const padding = Number.isFinite(measurement?.policy?.padding) ? measurement.policy.padding : 20;
   const silhouette = resolveSilhouette({
     edge: effects.edge ?? {},
     seed: effects.tilt?.seed ?? 0,
@@ -132,22 +160,21 @@ function buildPaper(document, html, measurement, appearance) {
     style.push(`font-family: ${font}`);
   }
 
-  const texture = textureLayers(material);
-  if (texture.images.length) {
-    style.push(`background-image: ${texture.images.join(", ")}`);
-    style.push(`background-size: ${texture.sizes.join(", ")}`);
-    style.push(`background-repeat: ${texture.repeats.join(", ")}`);
-    style.push(`background-blend-mode: ${material.texture?.tintable === false ? "normal" : "multiply"}`);
-    style.push(`--jn-note-texture-strength: ${texture.strengths.join(", ")}`);
-  }
-
   style.push(`width: ${width}px`);
-  style.push(`height: ${height}px`);
-  style.push("padding: 20px");
+  if (measured) {
+    style.push(`height: ${height}px`);
+    style.push(`clip-path: ${silhouetteCss(silhouette)}`);
+  } else {
+    // Without a real measurement, never trap readable content in a guessed
+    // fixed-height clipping box. A CSS min-height still gives the paper a floor.
+    style.push(`min-height: ${height}px`);
+  }
+  style.push(`padding: ${padding}px`);
   style.push("border: 1px solid rgba(60, 43, 25, 0.16)");
   style.push("border-radius: 2px 2px 6px 2px");
   style.push("box-sizing: border-box");
-  style.push(`clip-path: ${silhouetteCss(silhouette)}`);
+  style.push("position: relative");
+  style.push("overflow: visible");
 
   const rotation = tiltDegrees(effects.tilt);
   if (rotation !== null) style.push(`transform: rotate(${rotation}deg)`);
@@ -156,9 +183,12 @@ function buildPaper(document, html, measurement, appearance) {
   if (shadow) style.push(`box-shadow: ${shadow}`);
 
   paper.setAttribute("style", style.join("; "));
+  appendPaintLayers(document, paper, material);
 
   const bodyElement = document.createElement("div");
   bodyElement.setAttribute("data-jn-appearance-body", "");
+  bodyElement.style.position = "relative";
+  bodyElement.style.zIndex = "1";
   const template = document.createElement("template");
   template.innerHTML = html;
   bodyElement.append(template.content.cloneNode(true));
