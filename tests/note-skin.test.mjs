@@ -4,7 +4,7 @@
  * No Foundry boot, no document model and no rendering: these assertions read the shipped CSS and
  * confirm that built-in note paper no longer paints the procedural grain tile, while the cork
  * board layer, paper colour/corners/shadows, explicit user background images and the separate
- * rubber-stamp ink mask remain in place.
+ * single-layer rubber-stamp glyph mask remain in place.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -73,12 +73,17 @@ test("explicit user decorative images remain supported alongside smooth paper", 
     "the explicit image layer is still supported");
 });
 
-test("rubber-stamp ink noise remains separate from the note paper skin", () => {
+test("rubber-stamp uses a single glyph mask, never a textured square fallback", () => {
   const stamp = rules.find(rule => rule.selectorText?.trim() === ".jn-canvas .jn-stamp");
   assert.ok(stamp, "the stamp rule is active");
-  assert.match(stamp.style.cssText, /--jn-ink-noise/,
-    "the stamp keeps its own uneven ink mask");
-  assert.match(stylized, /mask-image:\s*var\(--jn-stamp-url\),\s*var\(--jn-ink-noise\)/);
+  const declarations = stamp.style.cssText;
+  assert.match(declarations, /mask-image:\s*var\(--jn-stamp-url\)/,
+    "the stamp is shaped only by its glyph alpha");
+  assert.doesNotMatch(declarations, /jn-ink-noise/,
+    "no second mask layer is left to paint a square noise texture");
+  assert.doesNotMatch(declarations, /mask-composite/,
+    "no mask compositing is required");
+  assert.doesNotMatch(stylized, /--jn-ink-noise/);
 });
 
 test("cork board background and vignette are unchanged", () => {

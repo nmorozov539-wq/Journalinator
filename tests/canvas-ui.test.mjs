@@ -191,6 +191,24 @@ test("note controls are a right-edge column: Edit, Add image, Appearance, More",
   } finally { cleanup(canvas); }
 });
 
+test("attached stamps use the resolved glyph URL as their single mask", async () => {
+  const note = await createNote({ body: "# Stamped" });
+  const layout = structuredClone(notesStore.getLayout());
+  layout.labels = {
+    stamp1: { noteId: note._id, stamp: "alchemy", color: "#b85347", corner: "bottom-right" }
+  };
+  const canvas = mountCanvas([note], layout);
+  try {
+    const image = canvas.root.querySelector(".jn-card-stamps .jn-stamp");
+    assert.ok(image, "the stamp renders on the note");
+    assert.equal(image.classList.contains("jn-stamp"), true);
+    const mask = image.style.getPropertyValue("--jn-stamp-url");
+    assert.match(mask, /^url\("http:\/\/localhost\/modules\/fvtt-journalinator\/assets\/stamps\/alchemy\.png"\)$/,
+      "the mask uses the resolved absolute glyph URL");
+    assert.equal(image.src.endsWith("/modules/fvtt-journalinator/assets/stamps/alchemy.png"), true);
+  } finally { cleanup(canvas); }
+});
+
 test("double-clicking the resize handle restores automatic sizing (no Size button)", async () => {
   const note = await createNote({ body: "# Auto" });
   const layout = structuredClone(notesStore.getLayout());
