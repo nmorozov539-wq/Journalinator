@@ -38,21 +38,25 @@ jobs:
       - name: Build Foundry package
         shell: bash
         run: |
-          package="Journalinator-${GITHUB_REF_NAME}.zip"
-          mkdir -p dist/fvtt-journalinator
-          cp -R module.json LICENSE README.md assets lang scripts styles dist/fvtt-journalinator/
+          bash tools/package-stylized.sh
           cp module.json dist/module.json
-          cd dist
-          zip -9 -r "${package}" fvtt-journalinator
 
-      - name: Publish GitHub release
+      - name: Publish or update GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          gh release create "${GITHUB_REF_NAME}" \
-            "dist/module.json#Foundry VTT manifest" \
-            "dist/Journalinator-${GITHUB_REF_NAME}.zip#Ready-to-install module" \
-            --title "Journalinator ${GITHUB_REF_NAME}" \
-            --generate-notes \
-            --verify-tag
+          package="dist/Journalinator-${GITHUB_REF_NAME}.zip"
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" \
+              "dist/module.json#Foundry VTT manifest" \
+              "${package}#Ready-to-install module" \
+              --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" \
+              "dist/module.json#Foundry VTT manifest" \
+              "${package}#Ready-to-install module" \
+              --title "Journalinator ${GITHUB_REF_NAME}" \
+              --generate-notes \
+              --verify-tag
+          fi
