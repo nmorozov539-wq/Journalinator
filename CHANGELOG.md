@@ -2,6 +2,13 @@
 
 Patch notes for every published Journalinator version, plus the historical investigation-board/pre-alpha builds that were skipped at the time. Versions 0.4–0.7 were not published as separate Journalinator releases; 0.7.25 is the investigation-board build recorded here.
 
+## 0.11.0 — Appearance API and first UI integration
+
+- Added the canonical appearance API for interface, canvas, note, link, pin, and stamp settings, with registry definitions, resolution, presets, scene palettes, and permission-aware storage.
+- Integrated the API into shared and private canvas rendering and controls. Interface and background appearance, links, pins, stamps, notes, and creation defaults now use the new appearance system.
+- Added the Appearance panel, registered material and renderer controls, per-object appearance editors, and viewer placement defaults. The existing UI still needs the polish specified for 0.11.1.
+- Verified the initial integration with offline Node and jsdom tests. No live Foundry session was used for this branch work.
+
 ## 0.10.3 — Thread fade, link folding and board backgrounds
 
 - Threads drawn between notes now fade where they cross a hovered, focused or edited note, matching threads drawn between pins. The shared silhouette mask was already built for the canvas but was only applied to pin-drawn thread strokes.
