@@ -506,6 +506,259 @@
 }
 .jn-pin-selection-status[hidden] { display: none; }
 
+/* --- Pin appearance dropdown (0.11.1) ------------------------------------------- */
+.jn-pin-menu {
+  display: flex;
+  flex-direction: column;
+  max-height: inherit;
+  min-height: 0;
+}
+.jn-pin-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--jn-ap-border, rgba(246, 223, 174, .28));
+}
+.jn-pin-menu-heading { min-width: 0; }
+.jn-pin-popover-title {
+  display: block;
+  font-size: 13px;
+  line-height: 1.3;
+}
+.jn-pin-menu-context {
+  display: block;
+  margin-top: 2px;
+  color: var(--jn-ap-muted-text, #c8bda9);
+  font-size: 11px;
+  line-height: 1.3;
+}
+.jn-pin-popover-close {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 17px;
+  line-height: 1;
+  padding: 0;
+}
+.jn-pin-popover-close:hover,
+.jn-pin-popover-close:focus-visible {
+  background: var(--jn-ap-control, rgba(255, 255, 255, .1));
+}
+.jn-pin-menu-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 8px 10px 10px;
+}
+.jn-pin-menu-section-title {
+  margin: 2px 2px 6px;
+  color: var(--jn-ap-muted-text, #c8bda9);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .02em;
+}
+.jn-pin-style-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.jn-pin-style-option {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr) 18px;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 48px;
+  padding: 4px 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+  font-size: 12px;
+}
+.jn-pin-style-option:hover {
+  background: var(--jn-ap-control, rgba(255, 255, 255, .08));
+}
+.jn-pin-style-option:focus-visible {
+  outline: 2px solid var(--jn-ap-accent, #b85d4d);
+  outline-offset: 1px;
+}
+.jn-pin-style-option.jn-pin-style-selected {
+  border-color: var(--jn-sc-pin-ring, #f6dfae);
+  background: color-mix(in srgb, var(--jn-sc-pin-ring, #f6dfae) 14%, transparent);
+}
+.jn-pin-style-option.jn-pin-style-unavailable { color: var(--jn-ap-muted-text, #c8bda9); }
+.jn-pin-preview-tile {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  overflow: hidden;
+  border: 1px solid rgba(50, 40, 32, .25);
+  border-radius: 6px;
+  background: #f4ecdb;
+  color: #2b2420;
+}
+.jn-pin-style-preview {
+  display: block;
+  width: 36px;
+  height: 36px;
+  pointer-events: none;
+}
+.jn-pin-preview-missing {
+  color: #8a3b32;
+  font-weight: 700;
+  font-size: 16px;
+}
+.jn-pin-style-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+}
+.jn-pin-style-check {
+  color: var(--jn-ap-accent, #b85d4d);
+  font-weight: 700;
+  text-align: center;
+}
+.jn-pin-preset-section { margin-top: 10px; }
+.jn-pin-preset-list { display: flex; flex-direction: column; gap: 4px; }
+.jn-pin-preset-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 32px;
+  align-items: center;
+  gap: 2px;
+}
+.jn-pin-preset-more {
+  width: 30px;
+  height: 32px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 17px;
+  line-height: 1;
+}
+.jn-pin-preset-more:hover,
+.jn-pin-preset-more:focus-visible {
+  border-color: var(--jn-ap-border, rgba(246, 223, 174, .35));
+  background: var(--jn-ap-control, rgba(255, 255, 255, .08));
+}
+.jn-pin-preset-actions {
+  position: absolute;
+  top: calc(100% - 2px);
+  right: 0;
+  z-index: 3;
+  min-width: 148px;
+  padding: 4px;
+  border: 1px solid var(--jn-ap-border, rgba(246, 223, 174, .35));
+  border-radius: 6px;
+  background: var(--jn-ap-panel, #2b2a2e);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .4);
+}
+.jn-pin-preset-actions[hidden] { display: none; }
+.jn-pin-preset-actions button {
+  display: block;
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: start;
+  font-size: 12px;
+}
+.jn-pin-preset-actions button:hover,
+.jn-pin-preset-actions button:focus-visible {
+  background: var(--jn-ap-control, rgba(255, 255, 255, .09));
+}
+.jn-pin-color-section { margin-top: 10px; }
+.jn-pin-color-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+.jn-pin-player-swatch {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  cursor: pointer;
+}
+.jn-pin-player-swatch.jn-pin-player-selected,
+.jn-pin-creator-color.jn-pin-player-selected {
+  box-shadow: 0 0 0 2px var(--jn-sc-pin-ring, #f6dfae);
+}
+.jn-pin-player-swatch:focus-visible,
+.jn-pin-creator-color:focus-visible {
+  outline: 2px solid var(--jn-ap-accent, #b85d4d);
+  outline-offset: 2px;
+}
+.jn-pin-color-check {
+  display: block;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 20px;
+  text-align: center;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, .8);
+}
+.jn-pin-creator-color {
+  min-height: 28px;
+  padding: 4px 9px;
+  border: 1px solid var(--jn-ap-border, rgba(246, 223, 174, .35));
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 11px;
+}
+.jn-pin-menu-footer {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--jn-ap-border, rgba(246, 223, 174, .28));
+}
+.jn-pin-save-preset {
+  min-height: 32px;
+  padding: 5px 9px;
+  border: 1px solid var(--jn-ap-border, rgba(246, 223, 174, .35));
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 12px;
+}
+.jn-pin-save-preset:hover,
+.jn-pin-save-preset:focus-visible {
+  background: var(--jn-ap-control, rgba(255, 255, 255, .09));
+}
+.jn-pin-menu-status {
+  color: var(--jn-ap-muted-text, #c8bda9);
+  font-size: 11px;
+  line-height: 1.35;
+}
+.jn-pin-menu-status[data-state="error"] { color: var(--jn-danger, #c85d50); }
+.jn-pin-menu-status[hidden] { display: none; }
+
 @media (max-width: 720px) {
   .jn-split-tool .jn-split-label { display: none; }
   .jn-split-tool { grid-template-columns: minmax(0, 2fr) minmax(32px, 1fr); }

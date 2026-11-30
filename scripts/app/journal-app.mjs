@@ -766,6 +766,88 @@ export default class JournalApp extends ApplicationV2 {
     }
   }
 
+  #resolvePinStored(context = {}) {
+    const appearance = appearanceFacade();
+    const target = this.#pinAppearanceTarget(context);
+    if (!appearance || !target) return null;
+    try {
+      const stored = appearance.settings.read(target)?.stored?.pin ?? null;
+      return stored && typeof stored === "object" ? stored : null;
+    } catch {
+      return null;
+    }
+  }
+
+  #resolvePinDefaultStored() {
+    const appearance = appearanceFacade();
+    if (!appearance) return null;
+    try {
+      const stored = appearance.settings.read({
+        kind: "viewer", userId: game.user.id
+      })?.stored?.placement?.pin ?? null;
+      return stored && typeof stored === "object" ? stored : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Batch pin appearance: preflight every target, then apply with each expected revision. */
+  async #updatePinAppearanceBatch(contexts = [], fields = {}) {
+    const appearance = appearanceFacade();
+    if (!appearance || !Array.isArray(contexts) || !contexts.length) return false;
+    const blocked = new Set([
+      "missing-target", "forbidden", "locked", "invalid-input", "no-active-gm",
+      "incompatible", "unsupported-version", "leaseLost", "unavailable"
+    ]);
+    const writes = [];
+    const seen = new Set();
+    for (const context of contexts) {
+      const target = this.#pinAppearanceTarget(context);
+      if (!target) return false;
+      const key = JSON.stringify(target);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const lockCanvas = target.board === "private" ? this.#private.canvas : this.#canvas;
+      if (context?.noteId && lockCanvas?.isNoteLocked?.(context.noteId)) return false;
+      const read = appearance.settings.read(target);
+      if (!read || (read.diagnostics ?? []).some(entry => blocked.has(entry.code))) return false;
+      const write = {
+        target,
+        expectedRevision: Number.isInteger(read.revision) ? read.revision : 0,
+        patch: { set: { pin: fields }, unset: [] }
+      };
+      if (target.board === "private") {
+        const page = this.#private.page;
+        const status = page && page.id === target.workspaceId
+          ? privateStore.inspectWorkspace(page) : null;
+        if (!status?.ok) return false;
+        write.expectedWorkspaceRevision = status.rev;
+      }
+      writes.push(write);
+    }
+    if (!writes.length) return false;
+    // The appearance API has no cross-page transaction for ordinary multi-target patches.
+    // Preflight is all-or-nothing; storage is applied sequentially and the first rejected
+    // write makes the whole command report failure. Private writes share one workspace
+    // revision, so each application refreshes that revision against the same workspace.
+    for (const write of writes) {
+      if (write.target.board === "private") {
+        const page = this.#private.page;
+        const status = page && page.id === write.target.workspaceId
+          ? privateStore.inspectWorkspace(page) : null;
+        if (!status?.ok) return false;
+        write.expectedWorkspaceRevision = status.rev;
+      }
+      try {
+        const result = await appearance.settings.apply(write);
+        if (result?.ok !== true) return false;
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
+
   async #updatePinAppearance(context = {}, fields = {}) {
     const appearance = appearanceFacade();
     const target = this.#pinAppearanceTarget(context);
@@ -1721,8 +1803,12 @@ export default class JournalApp extends ApplicationV2 {
     };
     const pinAppearanceCallbacks = {
       resolvePinAppearance: context => this.#resolvePinAppearance(context),
+      resolvePinStored: context => this.#resolvePinStored(context),
       onUpdatePinAppearance: (context, fields) => this.#updatePinAppearance(context, fields),
+      onUpdatePinAppearanceBatch: (contexts, fields) =>
+        this.#updatePinAppearanceBatch(contexts, fields),
       resolvePinDefault: () => this.#resolvePinDefault(),
+      resolvePinDefaultStored: () => this.#resolvePinDefaultStored(),
       onUpdatePinDefault: fields => this.#updatePinDefault(fields),
       onPinPopoverClosed: () => {
         for (const details of this.element?.querySelectorAll?.(
@@ -3006,18 +3092,6 @@ export default class JournalApp extends ApplicationV2 {
     return true;
   }
 
-  #addPinContextLabel(canvas) {
-    const element = canvas?.pinPopoverElement;
-    if (!element || element.hidden) return;
-    if (element.querySelector(".jn-pin-context-label")) return;
-    const label = element.ownerDocument.createElement("div");
-    label.className = "jn-pin-context-label";
-    label.textContent = t("JN.Pin.ForNewPins");
-    const head = element.querySelector(".jn-pin-popover-head");
-    if (head?.after) head.after(label);
-    else element.prepend(label);
-  }
-
   _replaceHTML(result, content) {
     const oldSearch = content.querySelector(".journalinator-search");
     const restoreSearch = oldSearch && oldSearch === document.activeElement;
@@ -3226,9 +3300,7 @@ export default class JournalApp extends ApplicationV2 {
         const isPrivateMenu = details.classList.contains("journalinator-private-pin-defaults");
         const canvas = isPrivateMenu ? this.#private.canvas : this.#canvas;
         if (details.open) {
-          if (canvas.openPinDefaults(details.querySelector("summary"))) {
-            this.#addPinContextLabel(canvas);
-          }
+          canvas.openPinDefaults(details.querySelector("summary"));
         } else {
           canvas.closePinPopover();
         }

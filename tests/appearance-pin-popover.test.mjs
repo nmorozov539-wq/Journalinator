@@ -1,9 +1,8 @@
 /**
  * Stage 4 selected-pin / future-pin popover.
  *
- * A plain pin click opens a screen-space editor anchored beside the pin. It writes complete
- * `{definitionId,playerId}` snapshots immediately, never stores geometry, and the same surface
- * edits the viewer's future-pin default when opened from the pin tool menu.
+ * A selected-pin or future-pin Pin dropdown. Rows write only the changed field, never store
+ * geometry, and the same surface edits the viewer's future-pin default when no pin is selected.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -118,15 +117,20 @@ function makeCanvas({ attached = false } = {}) {
       }
       return resolved(pinState, context);
     },
+    resolvePinStored(context) {
+      if (context.attached) return { definitionId: "journalinator:pin-brass", playerId: null };
+      return { ...pinState };
+    },
     onUpdatePinAppearance(context, fields) {
       writes.push({ context, fields });
-      pinState = { ...fields };
+      pinState = { ...pinState, ...fields };
       return Promise.resolve(true);
     },
     resolvePinDefault: () => resolved(defaultState),
+    resolvePinDefaultStored: () => ({ ...defaultState }),
     onUpdatePinDefault(fields) {
       defaultWrites.push(fields);
-      defaultState = { ...fields };
+      defaultState = { ...defaultState, ...fields };
       return Promise.resolve(true);
     }
   };
@@ -237,8 +241,10 @@ test("style grid lists every registered definition, previews live and writes the
   assert.ok(unavailable.classList.contains("jn-pin-style-selected"),
     "the retained missing definition stays visibly selected");
   for (const option of options) {
-    assert.ok(option.querySelector(".jn-pin-style-preview .jn-ap-pin"),
-      "each style option has a live renderPin preview");
+    if (!option.classList.contains("jn-pin-style-unavailable")) {
+      assert.ok(option.querySelector(".jn-pin-style-preview .jn-ap-pin"),
+        "each registered style option has a live renderPin preview");
+    }
     assert.ok(option.getAttribute("title"), "the definition label is the tooltip");
     assert.equal(option.getAttribute("aria-label"), option.getAttribute("title"));
   }
@@ -246,10 +252,7 @@ test("style grid lists every registered definition, previews live and writes the
   const brass = popover(canvas).querySelector('[data-definition-id="journalinator:pin-brass"]');
   brass.click();
   assert.equal(writes.length, 1, "the style write is immediate");
-  assert.deepEqual(writes[0].fields, {
-    definitionId: "journalinator:pin-brass",
-    playerId: null
-  });
+  assert.deepEqual(writes[0].fields, { definitionId: "journalinator:pin-brass" });
   assert.equal(writes[0].context, getLastContext(), "the same context object reaches resolve and update");
   assert.equal(Object.hasOwn(writes[0].fields, "x"), false);
   assert.equal(Object.hasOwn(writes[0].fields, "y"), false);
@@ -275,9 +278,7 @@ test("an attached pin with a creator keeps Use creator selected and writes null"
       "creator-follow is the selected explicit state");
     popover(canvas).querySelector('[data-definition-id="journalinator:pin-iron"]').click();
     await tick();
-    assert.deepEqual(writes.at(-1).fields, {
-      definitionId: "journalinator:pin-iron", playerId: null
-    });
+    assert.deepEqual(writes.at(-1).fields, { definitionId: "journalinator:pin-iron" });
     assert.deepEqual(getLastContext(), {
       attached: true, noteId: note._id, anchorId: "main"
     });
@@ -298,8 +299,7 @@ test("player swatches and Use creator write playerId without a literal creator c
 
   const playerSwatch = popover(canvas).querySelector(`[data-player-id="${player.id}"]`);
   playerSwatch.click();
-  assert.deepEqual(writes.at(-1).fields,
-    { definitionId: "journalinator:pin-enamel", playerId: player.id });
+  assert.deepEqual(writes.at(-1).fields, { playerId: player.id });
   assert.equal(Object.hasOwn(writes.at(-1).fields, "playerColor"), false);
   assert.equal(Object.hasOwn(writes.at(-1).fields, "color"), false);
   await tick();
@@ -310,8 +310,7 @@ test("player swatches and Use creator write playerId without a literal creator c
 
   const creator = popover(canvas).querySelector(".jn-pin-creator-color");
   creator.click();
-  assert.deepEqual(writes.at(-1).fields,
-    { definitionId: "journalinator:pin-enamel", playerId: null });
+  assert.deepEqual(writes.at(-1).fields, { playerId: null });
   assert.equal(Object.hasOwn(writes.at(-1).fields, "playerColor"), false);
   await tick();
   assert.equal(getPinState().playerId, null);
@@ -319,26 +318,6 @@ test("player swatches and Use creator write playerId without a literal creator c
     "true", "Use creator color marks the null player selection");
   assert.equal(previewFill(canvas), NEUTRAL,
     "no user color is synthesized from the creator choice");
-
-  cleanup(canvas);
-});
-
-test("Set as default writes the current complete look and confirms inline", async () => {
-  const { canvas, defaultWrites } = makeCanvas();
-  canvas.setPinState({ definitionId: "journalinator:pin-brass", playerId: player.id });
-  openFromPin(canvas, "p:free1");
-  const action = popover(canvas).querySelector(".jn-pin-default-action");
-  assert.ok(action);
-  action.click();
-  assert.deepEqual(defaultWrites, [{
-    definitionId: "journalinator:pin-brass",
-    playerId: player.id
-  }]);
-  await tick();
-  const confirmation = popover(canvas).querySelector(".jn-pin-default-confirm");
-  assert.ok(confirmation);
-  assert.equal(confirmation.hidden, false);
-  assert.ok(confirmation.textContent.trim());
 
   cleanup(canvas);
 });
@@ -357,23 +336,16 @@ test("openPinDefaults edits the viewer placement default without requiring a sel
   assert.equal(isOpen(canvas), true);
   assert.equal(selectedStyle(canvas)?.dataset.definitionId, "journalinator:pin-brass",
     "default mode shows the viewer placement pin");
-  assert.equal(popover(canvas).querySelector(".jn-pin-default-action"), null,
-    "the default surface is already the future-pin default");
+  assert.match(popover(canvas).querySelector(".jn-pin-menu-context").textContent, /For new pins/);
 
   const wood = popover(canvas).querySelector('[data-definition-id="journalinator:pin-wood"]');
   wood.click();
-  assert.deepEqual(defaultWrites.at(-1), {
-    definitionId: "journalinator:pin-wood",
-    playerId: gm.id
-  });
+  assert.deepEqual(defaultWrites.at(-1), { definitionId: "journalinator:pin-wood" });
   await tick();
   assert.equal(selectedStyle(canvas)?.dataset.definitionId, "journalinator:pin-wood");
 
   popover(canvas).querySelector(`[data-player-id="${player.id}"]`).click();
-  assert.deepEqual(defaultWrites.at(-1), {
-    definitionId: "journalinator:pin-wood",
-    playerId: player.id
-  });
+  assert.deepEqual(defaultWrites.at(-1), { playerId: player.id });
   await tick();
   assert.equal(previewFill(canvas), player.color);
 
