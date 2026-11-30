@@ -21,7 +21,9 @@ function preset(values, { id = "example-module:desk", label = "Desk", unset = []
   return { version: 1, id, label, values, unset };
 }
 
-function createHarness({ userId = "u1", preferences, library, builtins = [] } = {}) {
+function createHarness({
+  userId = "u1", preferences, library, builtins = [], isCreationType, creationEntries
+} = {}) {
   const state = {
     preferences: clone(preferences),
     library: clone(library)
@@ -113,6 +115,8 @@ function createHarness({ userId = "u1", preferences, library, builtins = [] } = 
     library: adapter,
     currentUserId: () => userId,
     randomID: () => `preset-${++sequence}`,
+    isCreationType,
+    creationEntries,
     transport
   });
 
@@ -586,4 +590,132 @@ test("duplicate session registration rejects until explicitly removed", async ()
   assert.equal(await harness.presets.remove("example-module:once"), true);
   const reRegistered = await harness.presets.register(body);
   assert.deepEqual(reRegistered, harness.presets.get("example-module:once"));
+});
+
+test("note presets persist a validated top-level creationTypeId and read it back", async () => {
+  const harness = createHarness({ isCreationType: id => id === "document" });
+  const id = personalPresetId("u1", "desk-doc");
+  const body = {
+    ...preset({ note: { material: { font: "serif" } } }, { id, label: "Desk document" }),
+    creationTypeId: "document"
+  };
+
+  const registered = await harness.presets.register(body, { persist: true });
+  assert.equal(registered.creationTypeId, "document");
+  assert.equal(Object.hasOwn(registered.values.note, "creationTypeId"), false,
+    "creation metadata never enters appearance values");
+
+  const library = harness.adapter.readLibrary();
+  assert.equal(library.presets.length, 1);
+  assert.equal(library.presets[0].creationTypeId, "document");
+  assert.equal(harness.presets.get(id).creationTypeId, "document");
+  assert.equal(harness.presets.list().find(entry => entry.id === id).creationTypeId, "document");
+});
+
+test("invalid creationTypeId values and missing note values reject", async () => {
+  for (const creationTypeId of [
+    "Document", "bad id", "bad/id", "../bad", "<script>", "a".repeat(81), 42, null
+  ]) {
+    const harness = createHarness();
+    await assert.rejects(
+      harness.presets.register({
+        ...preset({ note: { material: { font: "serif" } } }, { id: "example-module:bad" }),
+        creationTypeId
+      }),
+      error => error.code === "invalid" && error.path === "preset.creationTypeId",
+      String(creationTypeId)
+    );
+  }
+
+  const harness = createHarness();
+  await assert.rejects(
+    harness.presets.register({
+      ...preset({ background: { color: literalColor("#202020") } }, { id: "example-module:no-note" }),
+      creationTypeId: "document"
+    }),
+    error => error.code === "invalid" && error.path === "preset.creationTypeId"
+  );
+  await assert.rejects(
+    harness.presets.register({
+      ...preset({}, { id: "example-module:empty" }),
+      creationTypeId: "document"
+    }),
+    error => error.code === "invalid" && error.path === "preset.creationTypeId"
+  );
+});
+
+test("older presets without creationTypeId remain valid and unchanged", async () => {
+  const harness = createHarness();
+  const raw = preset({ note: { material: { font: "serif" } } }, { id: "example-module:old" });
+  const registered = await harness.presets.register(raw);
+  assert.equal(Object.hasOwn(registered, "creationTypeId"), false);
+  assert.deepEqual(registered, raw);
+  assert.equal(Object.hasOwn(harness.presets.get("example-module:old"), "creationTypeId"), false);
+});
+
+test("creation type gating applies only to new registrations, not older library reads", async () => {
+  const legacy = {
+    ...preset({ note: { material: { font: "serif" } } }, { id: "user-u1:legacy", label: "Legacy" }),
+    creationTypeId: "retired-provider"
+  };
+  const harness = createHarness({
+    isCreationType: id => id === "document",
+    library: { version: 1, users: { u1: { revision: 1, presets: [legacy], palettes: [] } } }
+  });
+
+  assert.equal(harness.presets.get("user-u1:legacy").creationTypeId, "retired-provider");
+  assert.equal(
+    harness.presets.list().find(entry => entry.id === "user-u1:legacy").creationTypeId,
+    "retired-provider"
+  );
+
+  await assert.rejects(
+    harness.presets.register({
+      ...preset({ note: { material: { font: "serif" } } }, { id: "example-module:new" }),
+      creationTypeId: "retired-provider"
+    }),
+    error => error.code === "invalid" && error.path === "preset.creationTypeId"
+  );
+
+  const accepted = await harness.presets.register({
+    ...preset({ note: { material: { font: "serif" } } }, { id: "example-module:new" }),
+    creationTypeId: "document"
+  });
+  assert.equal(accepted.creationTypeId, "document");
+});
+
+test("creationEntries.has() can gate new registrations", async () => {
+  const harness = createHarness({
+    creationEntries: { has: id => id === "blank" }
+  });
+  await assert.rejects(
+    harness.presets.register({
+      ...preset({ note: { material: { font: "serif" } } }, { id: "example-module:profile" }),
+      creationTypeId: "profile"
+    }),
+    error => error.code === "invalid" && error.path === "preset.creationTypeId"
+  );
+  const accepted = await harness.presets.register({
+    ...preset({ note: { material: { font: "serif" } } }, { id: "example-module:blank" }),
+    creationTypeId: "blank"
+  });
+  assert.equal(accepted.creationTypeId, "blank");
+});
+
+test("applying a preset ignores creationTypeId metadata", async () => {
+  const harness = createHarness();
+  const body = {
+    ...preset({ note: { material: { font: "serif" } } }, { id: "example-module:meta" }),
+    creationTypeId: "document"
+  };
+  const receipt = await harness.presets.apply({
+    preset: body,
+    destinations: { note: { target: SHARED_NOTE } },
+    expectedRevisions: [{ target: SHARED_NOTE, revision: 0 }]
+  });
+  assert.equal(receipt.ok, true);
+  const record = harness.records.get(canonicalTarget(SHARED_NOTE));
+  assert.deepEqual(record.values.note, { material: { font: "serif" } });
+  assert.equal(Object.hasOwn(record.values, "creationTypeId"), false);
+  assert.equal(Object.hasOwn(record.values.note, "creationTypeId"), false);
 });

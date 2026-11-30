@@ -3,13 +3,15 @@
  *
  * A preset is JSON data only:
  *
- *   {version:1, id, label, values:{background?,interface?,note?,link?,pin?,stamp?}, unset:[]}
+ *   {version:1, id, label, values:{background?,interface?,note?,link?,pin?,stamp?}, unset:[], creationTypeId?}
  *
  * It never carries content, geometry, owner IDs, endpoints, authority,
  * snapshots or executable code. Applying copies values; it never creates a
- * live link to the preset. Built-ins are protected, session registrations are
- * provider-owned, and personal registrations live in the injected client
- * library under `user-<lowercase-user-id>:<local-id>`.
+ * live link to the preset. `creationTypeId` is optional note provenance
+ * metadata, permitted only with `values.note`; it is never copied into
+ * appearance values or a target. Built-ins are protected, session
+ * registrations are provider-owned, and personal registrations live in the
+ * injected client library under `user-<lowercase-user-id>:<local-id>`.
  *
  * `plan` is synchronous and pure with respect to persistence. It uses the
  * injected transport's synchronous `plan` only. `apply` performs a fresh plan,
@@ -33,6 +35,7 @@ import {
   canonicalTarget, cloneJson, deepFreeze, isDefinitionId, isPlainObject, jsonBytes,
   validateCategoryValues, validatePatch, validateTarget
 } from "./schema.mjs";
+import { normalizeCreationTypeId } from "../creation-provenance.mjs";
 
 const TARGET_KINDS_FOR_CATEGORY = Object.freeze({
   background: Object.freeze(["viewer", "shared-background", "private-background"]),
@@ -43,7 +46,7 @@ const TARGET_KINDS_FOR_CATEGORY = Object.freeze({
   stamp: Object.freeze(["viewer", "note"])
 });
 
-const PRESET_FIELDS = Object.freeze(["version", "id", "label", "values", "unset"]);
+const PRESET_FIELDS = Object.freeze(["version", "id", "label", "values", "unset", "creationTypeId"]);
 const PARTIAL_SKIP_CODES = new Set([
   "invalid", "forbidden", "locked", "unavailable", "incompatible",
   "missing-target", "unsupported-version"
@@ -129,12 +132,25 @@ export function validatePreset(raw) {
     }
   }
 
+  let creationTypeId;
+  if (raw.creationTypeId !== undefined) {
+    const normalized = normalizeCreationTypeId(raw.creationTypeId);
+    if (!normalized) {
+      return invalid("preset.creationTypeId", "creationTypeId must be a lowercase slug of at most 80 characters");
+    }
+    if (!Object.hasOwn(values, "note")) {
+      return invalid("preset.creationTypeId", "creationTypeId requires a note appearance value");
+    }
+    creationTypeId = normalized;
+  }
+
   const clean = {
     version: PRESET_VERSION,
     id: raw.id,
     label: raw.label,
     values,
-    unset
+    unset,
+    ...(creationTypeId ? { creationTypeId } : {})
   };
   if (jsonBytes(clean) > LIMITS.presetBytes) {
     return invalid("preset", "preset exceeds 128 KiB");
@@ -344,6 +360,8 @@ function receiptError(error) {
  *   library?: Object|null,
  *   currentUserId?: ()=>string,
  *   randomID?: ()=>string,
+ *   isCreationType?: (id:string)=>boolean,
+ *   creationEntries?: { has: (id:string)=>boolean }|null,
  *   transport: { plan:Function, applyGroup?:Function, apply?:Function }
  * }} options
  */
@@ -353,6 +371,11 @@ export function createPresets(options = {}) {
   const library = options.library ?? null;
   const transport = options.transport ?? null;
   const randomID = options.randomID;
+  const isCreationType = typeof options.isCreationType === "function"
+    ? options.isCreationType
+    : (options.creationEntries && typeof options.creationEntries.has === "function"
+      ? id => Boolean(options.creationEntries.has(id))
+      : null);
 
   function userId() {
     const value = typeof options.currentUserId === "function" ? options.currentUserId() : options.currentUserId;
@@ -414,6 +437,12 @@ export function createPresets(options = {}) {
     if (!validated.ok) throw structuredError(validated.error);
     const preset = validated.value;
     if (builtins.has(preset.id)) throw structuredError(mutationError("forbidden", "preset.id", "built-in presets are protected"));
+    if (preset.creationTypeId && isCreationType && !isCreationType(preset.creationTypeId)) {
+      throw structuredError(mutationError(
+        "invalid", "preset.creationTypeId",
+        `creation type ${preset.creationTypeId} is not registered`
+      ));
+    }
 
     if (persist) {
       if (!library || typeof library.upsertPreset !== "function") {

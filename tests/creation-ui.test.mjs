@@ -158,3 +158,64 @@ test("duplicate titles are allowed and produce identical heading source", () => 
   assert.equal(second.body, first.body);
   assert.equal(first.layout, "plain");
 });
+
+test("creation payload carries only a normalized optional creationTypeId", () => {
+  const payload = buildCreationPayload("document", { creationTypeId: "custom-doc" });
+  assert.equal(payload.creationTypeId, "custom-doc");
+  assert.equal(Object.hasOwn(payload, "appearance"), false,
+    "provenance is note metadata, never an appearance envelope");
+
+  for (const creationTypeId of [undefined, null, "", "Bad ID", "bad/id", "../bad"]) {
+    const absent = buildCreationPayload("document", { creationTypeId });
+    assert.equal(Object.hasOwn(absent, "creationTypeId"), false, String(creationTypeId));
+  }
+});
+
+test("creation menu passes provenance to the request and echoes it on the result", async () => {
+  const requests = [];
+  const echoed = await createNoteFromMenu({
+    templateId: "document",
+    creationTypeId: "custom-doc",
+    requestEditReply: async message => {
+      requests.push(message);
+      return {
+        type: "noteCreated",
+        noteId: "Note000000000010",
+        revision: 0,
+        body: message.body,
+        layout: message.layout
+      };
+    }
+  });
+  assert.equal(requests[0].creationTypeId, "custom-doc");
+  assert.equal(echoed.ok, true);
+  assert.equal(echoed.note.creationTypeId, "custom-doc",
+    "a reply without provenance echoes the validated request id");
+
+  const replied = await createNoteFromMenu({
+    templateId: "document",
+    creationTypeId: "custom-doc",
+    requestEditReply: async message => ({
+      type: "noteCreated",
+      noteId: "Note000000000011",
+      revision: 0,
+      body: message.body,
+      layout: message.layout,
+      creationTypeId: "profile"
+    })
+  });
+  assert.equal(replied.note.creationTypeId, "profile",
+    "validated reply provenance wins over the request echo");
+
+  const invalidRequest = [];
+  const invalid = await createNoteFromMenu({
+    templateId: "blank",
+    creationTypeId: "Bad ID",
+    requestEditReply: async message => {
+      invalidRequest.push(message);
+      return { type: "noteCreated", noteId: "Note000000000012", revision: 0 };
+    }
+  });
+  assert.equal(Object.hasOwn(invalidRequest[0], "creationTypeId"), false);
+  assert.equal(Object.hasOwn(invalid.note, "creationTypeId"), false);
+});

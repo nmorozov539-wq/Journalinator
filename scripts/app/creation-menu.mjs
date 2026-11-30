@@ -11,6 +11,7 @@ import {
 } from "../templates.mjs";
 import { bindOwnedAppearanceRoot } from "./appearance-roots.mjs";
 import { validatedCreationAppearance } from "../appearance/creation-defaults.mjs";
+import { normalizeCreationTypeId } from "../creation-provenance.mjs";
 
 export const CREATION_CHOICES = Object.freeze(TEMPLATES.map(template => Object.freeze({
   id: template.id,
@@ -30,11 +31,17 @@ export function getCreationChoice(id) {
 /**
  * Complete `createNote` protocol payload. The noteId is intentionally absent: the active GM
  * allocates it, then seeds the skin tilt from that permanent id.
+ *
+ * `creationTypeId` is optional note provenance outside the appearance envelope. An invalid or
+ * absent id simply omits the field.
  */
-export function buildCreationPayload(id, { x, y, clientSessionId, appearance = null } = {}) {
+export function buildCreationPayload(id, {
+  x, y, clientSessionId, appearance = null, creationTypeId = null
+} = {}) {
   const choice = getCreationChoice(id);
   const created = createNoteFromTemplate(choice.id);
   const creationAppearance = validatedCreationAppearance(appearance);
+  const normalizedCreationTypeId = normalizeCreationTypeId(creationTypeId);
   return {
     type: "createNote",
     body: created.body,
@@ -46,6 +53,7 @@ export function buildCreationPayload(id, { x, y, clientSessionId, appearance = n
     // Blank is created selected but never opens an editor or prompts for text.
     requestEdit: choice.id !== "blank",
     ...(creationAppearance ? { appearance: creationAppearance } : {}),
+    ...(normalizedCreationTypeId ? { creationTypeId: normalizedCreationTypeId } : {}),
     ...(typeof clientSessionId === "string" && clientSessionId ? { clientSessionId } : {})
   };
 }
@@ -60,11 +68,15 @@ export async function createNoteFromMenu({
   y,
   clientSessionId,
   appearance = null,
+  creationTypeId = null,
   requestEditReply,
   onCreated
 } = {}) {
   const choice = getCreationChoice(templateId);
-  const payload = buildCreationPayload(choice.id, { x, y, clientSessionId, appearance });
+  const requestedCreationTypeId = normalizeCreationTypeId(creationTypeId);
+  const payload = buildCreationPayload(choice.id, {
+    x, y, clientSessionId, appearance, creationTypeId: requestedCreationTypeId
+  });
   if (typeof requestEditReply !== "function") return { ok: false, reason: "transport" };
   let reply;
   try {
@@ -75,6 +87,9 @@ export async function createNoteFromMenu({
   if (!reply || reply.type !== "noteCreated" || typeof reply.noteId !== "string") {
     return { ok: false, reason: reply?.reason ?? reply?.type ?? "rejected", reply };
   }
+  const repliedCreationTypeId = normalizeCreationTypeId(reply.creationTypeId)
+    ?? normalizeCreationTypeId(reply.note?.creationTypeId)
+    ?? requestedCreationTypeId;
   const result = {
     ok: true,
     reply,
@@ -89,6 +104,7 @@ export async function createNoteFromMenu({
       template: Object.hasOwn(reply, "template")
         ? reply.template
         : templateMetadataFor(choice.id),
+      ...(repliedCreationTypeId ? { creationTypeId: repliedCreationTypeId } : {}),
       ...(reply.appearance && typeof reply.appearance === "object"
         ? { appearance: JSON.parse(JSON.stringify(reply.appearance)) } : {})
     }
