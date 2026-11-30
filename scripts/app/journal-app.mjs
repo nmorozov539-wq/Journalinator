@@ -22,6 +22,13 @@ import { defaultControlTarget } from "./scene-control.mjs";
 import { BOARD_BACKGROUND_IDS, applyTheme, getTheme, listThemes } from "../styles/themes.mjs";
 import { AppearancePanel, appearanceTargetFor } from "./appearance-panel.mjs";
 import { bindAppearanceRoot } from "./appearance-roots.mjs";
+import { openNoteDefaultEditor } from "./note-default-editor.mjs";
+import {
+  validatedCreationAppearance, viewerCreationAppearance
+} from "../appearance/creation-defaults.mjs";
+import {
+  ensureLinkPenDefault, persistLinkPenDefault, waitForLinkPenDefault
+} from "../appearance/link-creation.mjs";
 import { SCENE_THEME_ID, clearSceneThemeCache, sceneTheme } from "../scene-palette.mjs";
 import { t } from "../i18n.mjs";
 import { clientSessionId } from "../edit-session.mjs";
@@ -30,7 +37,7 @@ import { promptImageSource, openImageDialog, imageInsertionForBody } from "./ima
 import { parseDocument } from "../document/parse.mjs";
 import { normalizeTemplateMeta } from "../templates.mjs";
 import { toggleTaskListItem } from "../markdown.mjs";
-import { getLinkPen, setLinkPen } from "../pen-store.mjs";
+import { getLinkPen, onLinkPenChange, setLinkPen } from "../pen-store.mjs";
 import { applyPenPreset, removePenPreset, savePenPreset } from "../link-pen.mjs";
 import { bindPresetList, renderPresetList } from "./pen-presets-ui.mjs";
 
@@ -121,8 +128,11 @@ const NOTE_LAYOUT_FILTERS = Object.freeze([
  * Quick-switcher creation model. Empty text starts as Blank; anything else becomes a first-line
  * `# <query>` on Plain/Cream. Duplicate titles are intentionally allowed.
  */
-export function quickCreateModel(query, { x = 0, y = 0, clientSessionId: session = "" } = {}) {
+export function quickCreateModel(query, {
+  x = 0, y = 0, clientSessionId: session = "", appearance = null
+} = {}) {
   const created = createNoteFromQuery(query);
+  const creationAppearance = validatedCreationAppearance(appearance);
   const message = {
     type: "createNote",
     body: created.body,
@@ -131,6 +141,7 @@ export function quickCreateModel(query, { x = 0, y = 0, clientSessionId: session
     x: Number.isFinite(x) ? x : 0,
     y: Number.isFinite(y) ? y : 0,
     requestEdit: created.body.trim().length > 0,
+    ...(creationAppearance ? { appearance: creationAppearance } : {}),
     ...(typeof session === "string" && session ? { clientSessionId: session } : {})
   };
   return { message, focus: created.focus, note: created };
@@ -163,10 +174,11 @@ export async function createSharedNoteFromQuery({
   x,
   y,
   clientSessionId,
+  appearance = null,
   requestEditReply,
   onCreated
 } = {}) {
-  const model = quickCreateModel(query, { x, y, clientSessionId });
+  const model = quickCreateModel(query, { x, y, clientSessionId, appearance });
   if (typeof requestEditReply !== "function") return { ok: false, reason: "transport" };
   let reply;
   try {
@@ -187,7 +199,9 @@ export async function createSharedNoteFromQuery({
       body: typeof reply.body === "string" ? reply.body : model.note.body,
       layout: reply.layout === "profile" ? "profile" : "plain",
       skin: reply.skin ?? model.note.skin,
-      template: Object.hasOwn(reply, "template") ? reply.template : null
+      template: Object.hasOwn(reply, "template") ? reply.template : null,
+      ...(reply.appearance && typeof reply.appearance === "object"
+        ? { appearance: JSON.parse(JSON.stringify(reply.appearance)) } : {})
     }
   };
   await onCreated?.(result);
@@ -370,6 +384,8 @@ export default class JournalApp extends ApplicationV2 {
   #appearanceOpen = false;
   #appearanceContext = null;
   #appearanceChangeUnsubscribe = null;
+  #noteDefaultEditor = null;
+  #linkPenDefaultUnsubscribe = null;
 
   #linkAppearanceTarget({ noteId = null, linkId = null, boardPin = false } = {}) {
     if (!linkId) return null;
@@ -435,6 +451,34 @@ export default class JournalApp extends ApplicationV2 {
       return resolved?.value?.placement?.link ?? null;
     } catch {
       return null;
+    }
+  }
+
+  #resolveStampDefault() {
+    const appearance = appearanceFacade();
+    if (!appearance) return null;
+    try {
+      const resolved = appearance.resolve({ target: { kind: "viewer", userId: game.user.id } });
+      return resolved?.value?.placement?.stamp ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  async #updateStampDefault(fields = {}) {
+    const appearance = appearanceFacade();
+    if (!appearance) return false;
+    const target = { kind: "viewer", userId: game.user.id };
+    const read = appearance.settings.read(target);
+    try {
+      const result = await appearance.settings.apply({
+        target,
+        expectedRevision: Number.isInteger(read?.revision) ? read.revision : 0,
+        patch: { set: { placement: { stamp: fields } }, unset: [] }
+      });
+      return result?.ok === true;
+    } catch {
+      return false;
     }
   }
 
@@ -765,7 +809,18 @@ export default class JournalApp extends ApplicationV2 {
       else requestWrite({ type: "updateLabel", labelId, text });
     },
     onCreateLink: async (sourceId, targetId, ports) => {
-      await requestWrite({ type: "createLink", sourceId, targetId, ...ports });
+      let appearance;
+      let pinAppearance;
+      try {
+        appearance = await this.#linkCreationAppearance();
+        pinAppearance = this.#creationAppearance("pin");
+      } catch {
+        ui.notifications?.warn(t("JN.Appearance.SaveFailed"));
+        return;
+      }
+      await requestWrite({ type: "createLink", sourceId, targetId, ...ports,
+        ...(appearance ? { appearance } : {}),
+        ...(pinAppearance ? { pinAppearance } : {}) });
       if (game.users.activeGM?.id === game.user.id && this.#view === "shared"
           && this.#canvas.root.isConnected) {
         this.#canvas.update(notesStore.getAllNotes(), notesStore.getLayout());
@@ -776,12 +831,28 @@ export default class JournalApp extends ApplicationV2 {
     onAddCardAnchor: (noteId, anchor) => {
       if (!anchor || anchor.kind !== "minor"
           || !Number.isFinite(anchor.x) || !Number.isFinite(anchor.y)) return undefined;
-      return requestWrite({ type: "addCardAnchor", noteId, kind: "minor", x: anchor.x, y: anchor.y });
+      let appearance;
+      try { appearance = this.#creationAppearance("pin"); }
+      catch { ui.notifications?.warn(t("JN.Appearance.SaveFailed")); return undefined; }
+      return requestWrite({ type: "addCardAnchor", noteId, kind: "minor", x: anchor.x, y: anchor.y,
+        ...(appearance ? { appearance } : {}) });
     },
     onMoveCardAnchor: (noteId, anchorId, x, y) =>
       requestWrite({ type: "moveCardAnchor", noteId, anchorId, x, y }),
     onRemoveCardAnchor: (noteId, anchorId) => requestWrite({ type: "removeCardAnchor", noteId, anchorId }),
-    onBoardPinAction: action => requestWrite({ type: "boardPinAction", action }),
+    onBoardPinAction: async action => {
+      let category = null;
+      if (action?.type === "add") category = "pin";
+      if (action?.type === "connect") category = "link";
+      if (!category) return requestWrite({ type: "boardPinAction", action });
+      let appearance;
+      try { appearance = category === "link"
+        ? await this.#linkCreationAppearance() : this.#creationAppearance(category); }
+      catch { ui.notifications?.warn(t("JN.Appearance.SaveFailed")); return undefined; }
+      return requestWrite({ type: "boardPinAction", action: {
+        ...action, ...(appearance ? { appearance } : {})
+      } });
+    },
     getLinkPen: () => getLinkPen(),
     onLinkPenChange: pen => setLinkPen(pen),
     // Route A keeps the original link and appends a main-pin waypoint; Route B is an atomic
@@ -830,6 +901,9 @@ export default class JournalApp extends ApplicationV2 {
     onStampAppearance: (noteId, fields, context) =>
       this.#applyStampCanonical(noteId, fields, { ...context, private: true }),
     resolveNoteAppearance: noteId => this.#resolveNoteAppearance(noteId),
+    resolveNoteCreationAppearance: () => this.#noteCreationAppearance(),
+    resolveCreationAppearance: category => category === "link"
+      ? this.#linkCreationAppearance() : this.#creationAppearance(category),
     onUpdateNoteAppearance: (noteId, patch, context) =>
       this.#applyNoteCanonical(noteId, patch, { ...context, private: true })
   });
@@ -929,11 +1003,19 @@ export default class JournalApp extends ApplicationV2 {
       else this.#warnIncompatible();
       return null;
     }
+    let appearance;
+    try {
+      appearance = this.#noteCreationAppearance();
+    } catch {
+      ui.notifications?.warn(t("JN.Creation.Failed"));
+      return null;
+    }
     const result = await createNoteFromMenu({
       templateId,
       x,
       y,
       clientSessionId,
+      appearance,
       requestEditReply,
       onCreated: created => this.#onNoteCreated(created)
     });
@@ -942,6 +1024,66 @@ export default class JournalApp extends ApplicationV2 {
       return null;
     }
     return result;
+  }
+
+  /** Stored placement data for the existing atomic createNote payload, never resolved output. */
+  #noteCreationAppearance() {
+    return viewerCreationAppearance(appearanceFacade(), "note", game.user.id);
+  }
+
+  #creationAppearance(category) {
+    return viewerCreationAppearance(appearanceFacade(), category, game.user.id);
+  }
+
+  #penTheme() {
+    return getTheme(game.settings.get("fvtt-journalinator", "boardTheme") ?? "stylized");
+  }
+
+  async #linkCreationAppearance() {
+    const appearance = appearanceFacade();
+    if (!appearance) return null;
+    const theme = this.#penTheme();
+    await ensureLinkPenDefault(appearance, game.user.id, getLinkPen(),
+      theme?.links?.colors, theme?.materials?.threads?.dyes);
+    await waitForLinkPenDefault(game.user.id);
+    return this.#creationAppearance("link");
+  }
+
+  async #saveNoteCreationDefault(note) {
+    const appearance = appearanceFacade();
+    if (!appearance) return false;
+    const target = { kind: "viewer", userId: game.user.id };
+    try {
+      const valid = validatedCreationAppearance({
+        version: 1, revision: 0, values: { note }, lastWrite: null
+      });
+      const read = appearance.settings.read(target);
+      const result = await appearance.settings.apply({
+        target,
+        expectedRevision: Number.isInteger(read?.revision) ? read.revision : 0,
+        patch: { set: { placement: { note: valid.values.note } }, unset: [] }
+      });
+      return result?.ok === true;
+    } catch {
+      return false;
+    }
+  }
+
+  #openNoteCreationDefaultEditor(anchor) {
+    const appearance = appearanceFacade();
+    if (!appearance || !anchor) return;
+    if (this.#noteDefaultEditor?.element?.isConnected) {
+      this.#noteDefaultEditor.element.focus?.({ preventScroll: true });
+      return;
+    }
+    try {
+      this.#noteDefaultEditor = openNoteDefaultEditor({
+        anchor, appearance, userId: game.user.id, t,
+        onSave: note => this.#saveNoteCreationDefault(note)
+      });
+    } catch {
+      ui.notifications?.warn(t("JN.Creation.Failed"));
+    }
   }
 
   async #onNoteCreated(result) {
@@ -1332,6 +1474,16 @@ export default class JournalApp extends ApplicationV2 {
   _onFirstRender() {
     this.#editor.activate();
     this.#normalizePinsOnce();
+    this.#linkPenDefaultUnsubscribe?.();
+    this.#linkPenDefaultUnsubscribe = onLinkPenChange(pen => {
+      const appearance = appearanceFacade();
+      if (!appearance) return;
+      const theme = this.#penTheme();
+      persistLinkPenDefault(appearance, game.user.id, pen,
+        theme?.links?.colors, theme?.materials?.threads?.dyes).catch(() => {
+          ui.notifications?.warn(t("JN.Appearance.SaveFailed"));
+        });
+    });
     const rerender = () => {
       // While the in-place editor is open, refresh the retained canvas instead of moving the
       // whole subtree through a full app render: moving it would blur the textarea and break
@@ -1365,7 +1517,9 @@ export default class JournalApp extends ApplicationV2 {
     const stampAppearanceCallbacks = {
       resolveStampAppearance: noteId => this.#resolveStampAppearance(noteId),
       onUpdateStampAppearance: (noteId, fields, context) =>
-        this.#updateStampAppearance(noteId, fields, context)
+        this.#updateStampAppearance(noteId, fields, context),
+      resolveStampDefault: () => this.#resolveStampDefault(),
+      onUpdateStampDefault: fields => this.#updateStampDefault(fields)
     };
     const pinAppearanceCallbacks = {
       resolvePinAppearance: context => this.#resolvePinAppearance(context),
@@ -1540,6 +1694,10 @@ export default class JournalApp extends ApplicationV2 {
   _onClose() {
     this.#historyDialog?.close?.();
     this.#historyDialog = null;
+    this.#noteDefaultEditor?.close?.();
+    this.#noteDefaultEditor = null;
+    this.#linkPenDefaultUnsubscribe?.();
+    this.#linkPenDefaultUnsubscribe = null;
     this.#appearancePanel?.destroy();
     this.#appearancePanel = null;
     this.#appearanceBinding?.dispose();
@@ -2210,9 +2368,16 @@ export default class JournalApp extends ApplicationV2 {
             <i class="fa-solid fa-sliders" aria-hidden="true"></i></summary>
         </details>`
       : "";
+    const newNoteDefaultButton = appearanceAvailable
+      ? `<button type="button" class="jn-toolbar-icon journalinator-new-defaults"
+          aria-label="${escape(t("JN.TopBar.NewNoteDefaults"))}"
+          ${tooltipAttrs(t("JN.TopBar.NewNoteDefaults"))}>
+          <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></button>`
+      : "";
     const sharedToolbar = `
       <div class="jn-toolbar-group">
         ${toolbarButton("journalinator-new", "fa-note-sticky", t("JN.TopBar.NewNote"), offline)}
+        ${newNoteDefaultButton}
         ${toolbarButton("journalinator-add-label", "fa-font", t("JN.TopBar.AddLabel"), offline)}
         ${toolbarButton("journalinator-add-pin", "fa-thumbtack", t("JN.Pin.Tool"), offline, null, this.#canvas.pinTool)}
         ${pinDefaultsMenu}
@@ -2245,6 +2410,7 @@ export default class JournalApp extends ApplicationV2 {
     const privateToolbar = `
       <div class="jn-toolbar-group">
         ${privatePage ? toolbarButton("journalinator-private-new", "fa-note-sticky", t("JN.TopBar.NewNote")) : ""}
+        ${privatePage && appearanceAvailable ? newNoteDefaultButton.replace("journalinator-new-defaults", "journalinator-private-new-defaults") : ""}
         ${privatePage ? toolbarButton("journalinator-private-add-label", "fa-font", t("JN.TopBar.AddLabel")) : ""}
         ${privatePage ? toolbarButton("journalinator-private-add-pin", "fa-thumbtack", t("JN.Pin.Tool"), false, null, this.#private.canvas.pinTool) : ""}
         ${privatePage ? pinDefaultsMenu : ""}
@@ -2549,6 +2715,10 @@ export default class JournalApp extends ApplicationV2 {
 
   _onRender() {
     const root = this.element;
+    if (this.#noteDefaultEditor?.element?.isConnected) {
+      const anchor = root.querySelector(".journalinator-new-defaults, .journalinator-private-new-defaults");
+      if (anchor) this.#noteDefaultEditor.reanchor?.(anchor);
+    }
     this.#normalizePinsOnce();
     // The window element survives re-renders, so install the delegated listener only once. It
     // queries live dropdown nodes instead of closing over the ones from a particular render.
@@ -2677,6 +2847,9 @@ export default class JournalApp extends ApplicationV2 {
         anchor: event.currentTarget
       });
     });
+    root.querySelector(".journalinator-private-new-defaults")?.addEventListener("click", event => {
+      this.#openNoteCreationDefaultEditor(event.currentTarget);
+    });
     root.querySelector(".journalinator-private-add-label")?.addEventListener("click", () => {
       this.#private.canvas.deactivatePinTool();
       this.#private.canvas.addLabelButton();
@@ -2693,6 +2866,9 @@ export default class JournalApp extends ApplicationV2 {
         clientX: rect?.left,
         clientY: rect?.bottom
       });
+    });
+    root.querySelector(".journalinator-new-defaults")?.addEventListener("click", event => {
+      this.#openNoteCreationDefaultEditor(event.currentTarget);
     });
 
     root.querySelector(".journalinator-add-label")?.addEventListener("click", () => {
@@ -2902,11 +3078,19 @@ export default class JournalApp extends ApplicationV2 {
     }
     const position = this.#canvas.newCardPosition();
     this.#clearSearch();
+    let appearance;
+    try {
+      appearance = this.#noteCreationAppearance();
+    } catch {
+      ui.notifications?.warn(t("JN.Creation.Failed"));
+      return null;
+    }
     const result = await createSharedNoteFromQuery({
       query,
       x: position.x,
       y: position.y,
       clientSessionId,
+      appearance,
       requestEditReply,
       onCreated: created => this.#onNoteCreated(created)
     });

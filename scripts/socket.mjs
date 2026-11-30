@@ -38,6 +38,7 @@ import {
   insertRouteWaypoint, removeRouteWaypointsFor, splitLinkPair
 } from "./route-notes.mjs";
 import { validateTarget, validateEnvelopeForWrite } from "./appearance/schema.mjs";
+import { validatedCreationAppearance } from "./appearance/creation-defaults.mjs";
 import {
   nextEnvelopeFromPlan, planAppearancePatch, recentRequestReplay
 } from "./appearance/storage.mjs";
@@ -1180,6 +1181,19 @@ async function createV2NotePage(shared, fields, senderUserId, { noteId, source =
   const template = templateMetaForBody(body, normalizeTemplateMeta(fields?.template), {
     selectedLayout: fields.layout === "profile" ? "profile" : "plain"
   });
+  const hasAppearance = fields?.appearance !== undefined && fields?.appearance !== null;
+  let appearance = null;
+  if (hasAppearance && source === "create") {
+    // Fresh creation accepts only a complete current write envelope. Unknown
+    // versions remain opaque exclusively on copy/paste/transfer paths.
+    try {
+      appearance = validatedCreationAppearance(fields.appearance);
+    } catch {
+      return { error: "invalid" };
+    }
+  } else if (hasAppearance) {
+    appearance = cleanIncomingAppearance(fields.appearance);
+  }
 
   const layout = layoutPage(shared);
   if (!layout) return { error: "invalid" };
@@ -1206,7 +1220,7 @@ async function createV2NotePage(shared, fields, senderUserId, { noteId, source =
           pinStyle: "default"
         },
         links: [],
-        ...(cleanIncomingAppearance(fields.appearance) ? { appearance: cleanIncomingAppearance(fields.appearance) } : {}),
+        ...(appearance ? { appearance } : {}),
         authorId: senderUserId,
         createdAt: now,
         updatedAt: now,
@@ -1974,17 +1988,25 @@ async function handleMessage(message, senderUserId) {
         .map(([id, page]) => [id, cardBox(page, cards[id])]));
       const current = { cards, pins, pinLinks };
       if (action.type === "add") {
+        let appearance;
+        try {
+          appearance = validatedCreationAppearance(action.appearance, { allowedCategories: ["pin"] });
+        } catch { return; }
         const noteId = action.noteId || "";
         if (noteId && !live.has(noteId)) return;
         if (!validPinPosition(noteId, action.x, action.y)
             || Object.keys(pins).length >= 2000) return;
         if (noteId && !unlockedOrReject(noteId, senderUserId)) return;
         pins[foundry.utils.randomID()] = { noteId, x: action.x, y: action.y,
-          isDefault: false };
+          isDefault: false, ...(appearance ? { appearance } : {}) };
         await layout.update({ "system.pins": pins });
         return;
       }
       if (action.type === "connect") {
+        let appearance;
+        try {
+          appearance = validatedCreationAppearance(action.appearance, { allowedCategories: ["link"] });
+        } catch { return; }
         if (typeof action.source !== "string" || typeof action.target !== "string"
             || action.source === action.target || Object.keys(pinLinks).length >= 4000
             || !resolvePin(action.source, current, boxes)
@@ -1998,8 +2020,10 @@ async function handleMessage(message, senderUserId) {
         const linkId = foundry.utils.randomID();
         // The sender's pen style is untrusted input like everything else: normalizePinLink keeps
         // only the whitelisted cosmetic fields and re-validates every value.
-        pinLinks[linkId] = normalizePinLink(
-          { source: action.source, target: action.target }, action.style);
+        pinLinks[linkId] = {
+          ...normalizePinLink({ source: action.source, target: action.target }, action.style),
+          ...(appearance ? { appearance } : {})
+        };
         await layout.update({ "system.pinLinks": pinLinks });
         fireThreadCreated({
           noteId: sourceNotes[0] ?? "",
@@ -2164,6 +2188,10 @@ async function handleMessage(message, senderUserId) {
     }
 
     case "addCardAnchor": {
+      let appearance;
+      try {
+        appearance = validatedCreationAppearance(message.appearance, { allowedCategories: ["pin"] });
+      } catch { return; }
       const page = shared.pages.get(message.noteId);
       if (!isLiveSharedNotePage(page) || message.kind !== "minor" || !pinsEnabled()) return;
       if (!Number.isFinite(message.x) || !Number.isFinite(message.y)) return;
@@ -2176,7 +2204,8 @@ async function handleMessage(message, senderUserId) {
       if (Object.keys(anchors).length >= MAX_CARD_ANCHORS) return;
       const anchorId = freshAnchorId(anchors);
       const point = minorOnEdge({ kind: "minor", x: message.x, y: message.y }, cardBox(page, card));
-      anchors[anchorId] = { ...point, createdBy: senderUserId };
+      anchors[anchorId] = { ...point, createdBy: senderUserId,
+        ...(appearance ? { appearance } : {}) };
       await layout.update({ [`system.cards.${page.id}.anchors`]: anchors });
       return;
     }
@@ -2812,6 +2841,11 @@ async function handleMessage(message, senderUserId) {
     }
 
     case "createLink": {
+      let appearance, pinAppearance;
+      try {
+        appearance = validatedCreationAppearance(message.appearance, { allowedCategories: ["link"] });
+        pinAppearance = validatedCreationAppearance(message.pinAppearance, { allowedCategories: ["pin"] });
+      } catch { return; }
       const page = shared.pages.get(message.sourceId);
       const target = shared.pages.get(message.targetId);
       if (!isLiveSharedNotePage(page) || !isLiveSharedNotePage(target)) return;
@@ -2828,6 +2862,10 @@ async function handleMessage(message, senderUserId) {
         card: targetCard, note: target, anchorId: message.targetAnchorId, spec: message.targetAnchor,
         senderUserId, allowCreate
       });
+      if (pinAppearance) {
+        if (sourcePlan?.created) sourcePlan.anchor.appearance = deepClone(pinAppearance);
+        if (targetPlan?.created) targetPlan.anchor.appearance = deepClone(pinAppearance);
+      }
       // Validate both endpoints and both cards before any write; a bad second endpoint must not
       // leave a newly generated anchor or a half-written link behind.
       if (sourcePlan === null || targetPlan === null) return;
@@ -2865,7 +2903,8 @@ async function handleMessage(message, senderUserId) {
           lineStyle: "solid",
           origin: "drawn",
           edited: false,
-          createdBy: senderUserId
+          createdBy: senderUserId,
+          ...(appearance ? { appearance } : {})
         });
       }
 
@@ -3224,6 +3263,8 @@ async function handleCreateNote(shared, message, senderUserId) {
     layout: page.system.layout,
     skin,
     template: normalizeTemplateMeta(page.system.template),
+    ...(page.system.appearance && typeof page.system.appearance === "object"
+      ? { appearance: deepClone(page.system.appearance) } : {}),
     card,
     authorId: page.system.authorId,
     createdAt: page.system.createdAt,

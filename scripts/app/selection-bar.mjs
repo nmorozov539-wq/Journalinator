@@ -1147,6 +1147,9 @@ export function createSelectionBar({
 
   return {
     element,
+    /** Canonical controls can also be hosted by the future-note default editor. */
+    appearancePopover,
+    canonicalEditor: canonical,
     notice,
     buttons: { edit, image, stamp, appearance: appearanceButton, more: moreButton },
     update({ notes = [], lockedIds = [], readOnly = false, editingNoteId = null } = {}) {

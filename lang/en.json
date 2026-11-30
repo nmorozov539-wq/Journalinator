@@ -536,5 +536,8 @@
   "JN.NoteAppearance.RendererCustom": "Custom renderer",
   "JN.NoteAppearance.RendererUnavailable": "Renderer unavailable",
   "JN.NoteAppearance.MoveUp": "Move up",
-  "JN.NoteAppearance.MoveDown": "Move down"
+  "JN.NoteAppearance.MoveDown": "Move down",
+  "JN.Stamp.SetDefault": "Set as default",
+  "JN.Stamp.DefaultSaved": "Default stamp saved",
+  "JN.TopBar.NewNoteDefaults": "Default note appearance"
 }

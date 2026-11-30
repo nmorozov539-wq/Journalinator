@@ -10,6 +10,7 @@ import {
   TEMPLATES, createNoteFromTemplate, templateMetadataFor, templateSkin
 } from "../templates.mjs";
 import { bindOwnedAppearanceRoot } from "./appearance-roots.mjs";
+import { validatedCreationAppearance } from "../appearance/creation-defaults.mjs";
 
 export const CREATION_CHOICES = Object.freeze(TEMPLATES.map(template => Object.freeze({
   id: template.id,
@@ -30,9 +31,10 @@ export function getCreationChoice(id) {
  * Complete `createNote` protocol payload. The noteId is intentionally absent: the active GM
  * allocates it, then seeds the skin tilt from that permanent id.
  */
-export function buildCreationPayload(id, { x, y, clientSessionId } = {}) {
+export function buildCreationPayload(id, { x, y, clientSessionId, appearance = null } = {}) {
   const choice = getCreationChoice(id);
   const created = createNoteFromTemplate(choice.id);
+  const creationAppearance = validatedCreationAppearance(appearance);
   return {
     type: "createNote",
     body: created.body,
@@ -43,6 +45,7 @@ export function buildCreationPayload(id, { x, y, clientSessionId } = {}) {
     y: Number.isFinite(y) ? y : 0,
     // Blank is created selected but never opens an editor or prompts for text.
     requestEdit: choice.id !== "blank",
+    ...(creationAppearance ? { appearance: creationAppearance } : {}),
     ...(typeof clientSessionId === "string" && clientSessionId ? { clientSessionId } : {})
   };
 }
@@ -56,11 +59,12 @@ export async function createNoteFromMenu({
   x,
   y,
   clientSessionId,
+  appearance = null,
   requestEditReply,
   onCreated
 } = {}) {
   const choice = getCreationChoice(templateId);
-  const payload = buildCreationPayload(choice.id, { x, y, clientSessionId });
+  const payload = buildCreationPayload(choice.id, { x, y, clientSessionId, appearance });
   if (typeof requestEditReply !== "function") return { ok: false, reason: "transport" };
   let reply;
   try {
@@ -84,7 +88,9 @@ export async function createNoteFromMenu({
       skin: reply.skin ?? choice.skin,
       template: Object.hasOwn(reply, "template")
         ? reply.template
-        : templateMetadataFor(choice.id)
+        : templateMetadataFor(choice.id),
+      ...(reply.appearance && typeof reply.appearance === "object"
+        ? { appearance: JSON.parse(JSON.stringify(reply.appearance)) } : {})
     }
   };
   await onCreated?.(result);

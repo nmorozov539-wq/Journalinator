@@ -29,6 +29,7 @@ import { deletePrivateHistory } from "../private/private-history.mjs";
 import { noteAuthorName, noteDateText, noteSearchExcerpt, noteSearchLabel } from "./note-search.mjs";
 import { t } from "../i18n.mjs";
 import { getLinkPen, setLinkPen } from "../pen-store.mjs";
+import { validatedCreationAppearance } from "../appearance/creation-defaults.mjs";
 
 const { DialogV2 } = foundry.applications.api;
 const esc = text => foundry.utils.escapeHTML(String(text ?? ""));
@@ -42,7 +43,8 @@ function clamp(value, min, max, fallback) {
 export default class PrivateWorkspace {
   constructor({
     onChange, onSelectionChange, onSend, onStamp, onPinToolChange, onCopy,
-    onStampAppearance, resolveNoteAppearance, onUpdateNoteAppearance
+    onStampAppearance, resolveNoteAppearance, resolveNoteCreationAppearance,
+    resolveCreationAppearance, onUpdateNoteAppearance
   } = {}) {
     this.onChange = onChange ?? (() => {});
     this.onSelectionChange = onSelectionChange ?? (() => {});
@@ -52,6 +54,10 @@ export default class PrivateWorkspace {
     this.onCopy = onCopy ?? (() => {});
     this.onStampAppearance = typeof onStampAppearance === "function" ? onStampAppearance : null;
     this.onNoteAppearance = typeof onUpdateNoteAppearance === "function" ? onUpdateNoteAppearance : null;
+    this.resolveNoteCreationAppearance = typeof resolveNoteCreationAppearance === "function"
+      ? resolveNoteCreationAppearance : null;
+    this.resolveCreationAppearance = typeof resolveCreationAppearance === "function"
+      ? resolveCreationAppearance : null;
     this.page = null;
     this.workspace = null;
     this.selectedNoteId = null;
@@ -334,7 +340,17 @@ export default class PrivateWorkspace {
   }) {
     const cards = this.workspace?.layout?.cards ?? {};
     const notes = this.workspace?.notes ?? {};
-    const { note, card } = privateStore.makeNote({ body, layout, skin, template, x, y, cards, notes });
+    let note;
+    let card;
+    try {
+      const appearance = validatedCreationAppearance(this.resolveNoteCreationAppearance?.() ?? null);
+      ({ note, card } = privateStore.makeNote({
+        body, layout, skin, template, appearance, x, y, cards, notes
+      }));
+    } catch {
+      ui.notifications?.warn(t("JN.Creation.Failed"));
+      return null;
+    }
     const ok = await this.#save(data => {
       data.notes[note.id] = note;
       data.layout.cards[note.id] = card;
@@ -1094,7 +1110,7 @@ export default class PrivateWorkspace {
    * round-trip. A spec landing on an existing minor reuses that pin instead of stacking another.
    * Returns the anchor id (or "" when neither is usable).
    */
-  #linkAnchor(data, noteId, anchorId, spec) {
+  #linkAnchor(data, noteId, anchorId, spec, pinAppearance = null) {
     const card = data.layout.cards[noteId];
     if (!card) return "";
     if (validAnchorId(anchorId) && this.#cardAnchor(card, anchorId)) return anchorId;
@@ -1113,7 +1129,8 @@ export default class PrivateWorkspace {
       kind: "minor",
       x: point.x,
       y: point.y,
-      createdBy: this.page ? privateStore.ownerId(this.page) || "" : ""
+      createdBy: this.page ? privateStore.ownerId(this.page) || "" : "",
+      ...(pinAppearance ? { appearance: JSON.parse(JSON.stringify(pinAppearance)) } : {})
     };
     card.anchors = anchors;
     return id;
@@ -1121,12 +1138,21 @@ export default class PrivateWorkspace {
 
   async createLink(sourceId, targetId, ports) {
     if (sourceId === targetId) return;
+    let appearance, pinAppearance;
+    try {
+      appearance = validatedCreationAppearance(await this.resolveCreationAppearance?.("link"),
+        { allowedCategories: ["link"] });
+      pinAppearance = validatedCreationAppearance(await this.resolveCreationAppearance?.("pin"),
+        { allowedCategories: ["pin"] });
+    } catch { return false; }
     return this.#save(data => {
       const source = data.notes[sourceId];
       if (!source || !data.notes[targetId]) return;
       const anchors = linkAnchors(ports);
-      const sourceAnchorId = this.#linkAnchor(data, sourceId, ports?.sourceAnchorId, ports?.sourceAnchor);
-      const targetAnchorId = this.#linkAnchor(data, targetId, ports?.targetAnchorId, ports?.targetAnchor);
+      const sourceAnchorId = this.#linkAnchor(data, sourceId, ports?.sourceAnchorId, ports?.sourceAnchor,
+        pinAppearance);
+      const targetAnchorId = this.#linkAnchor(data, targetId, ports?.targetAnchorId, ports?.targetAnchor,
+        pinAppearance);
       const external = { sourceAnchorId, targetAnchorId };
       const existing = source.links.find(link => link.targetId === targetId);
       if (existing) {
@@ -1138,13 +1164,22 @@ export default class PrivateWorkspace {
         id: foundry.utils.randomID(), targetId, ...anchors, ...external,
         ...defaultLinkCosmetics(), routeAnchors: [],
         label: "", direction: "one", color: "", lineStyle: "solid",
-        origin: "drawn", edited: false, createdBy: this.page ? privateStore.ownerId(this.page) || "" : ""
+        origin: "drawn", edited: false, createdBy: this.page ? privateStore.ownerId(this.page) || "" : "",
+        ...(appearance ? { appearance } : {})
       });
     });
   }
 
   async boardPinAction(action) {
     if (!this.workspace || !["add", "move", "connect", "delete", "updateLink", "deleteLink"].includes(action?.type)) return false;
+    let appearance = null;
+    if (action.type === "add" || action.type === "connect") {
+      const category = action.type === "add" ? "pin" : "link";
+      try {
+        appearance = validatedCreationAppearance(await this.resolveCreationAppearance?.(category),
+          { allowedCategories: [category] });
+      } catch { return false; }
+    }
     return this.#save(data => {
       const layout = data.layout;
       layout.pins ??= {};
@@ -1157,7 +1192,7 @@ export default class PrivateWorkspace {
         if (!validPinPosition(action.noteId, action.x, action.y)) return;
         const id = foundry.utils.randomID();
         layout.pins[id] = { noteId: action.noteId ?? "", x: action.x, y: action.y,
-          isDefault: false };
+          isDefault: false, ...(appearance ? { appearance } : {}) };
         return;
       }
       if (action.type === "connect") {
@@ -1166,7 +1201,10 @@ export default class PrivateWorkspace {
         if (Object.values(layout.pinLinks).some(link => link.source === action.source
             && link.target === action.target || link.source === action.target
             && link.target === action.source)) return;
-        layout.pinLinks[foundry.utils.randomID()] = normalizePinLink({ source: action.source, target: action.target }, action.style);
+        layout.pinLinks[foundry.utils.randomID()] = {
+          ...normalizePinLink({ source: action.source, target: action.target }, action.style),
+          ...(appearance ? { appearance } : {})
+        };
         return;
       }
       if (action.type === "updateLink" || action.type === "deleteLink") {
@@ -1249,6 +1287,11 @@ export default class PrivateWorkspace {
     const reuse = nearestMinorAnchor(currentBox,
       card.anchors ?? {}, minorOnEdge(anchor, currentBox));
     if (reuse) return reuse.id;
+    let appearance;
+    try {
+      appearance = validatedCreationAppearance(await this.resolveCreationAppearance?.("pin"),
+        { allowedCategories: ["pin"] });
+    } catch { return null; }
     const id = `minor-${foundry.utils.randomID()}`;
     const ok = await this.#save(data => {
       const target = data.layout.cards[noteId];
@@ -1260,7 +1303,8 @@ export default class PrivateWorkspace {
         kind: "minor",
         x: point.x,
         y: point.y,
-        createdBy: this.page ? privateStore.ownerId(this.page) || "" : ""
+        createdBy: this.page ? privateStore.ownerId(this.page) || "" : "",
+        ...(appearance ? { appearance } : {})
       };
       target.anchors = anchors;
     });

@@ -121,6 +121,72 @@ function openPicker(canvas, noteId) {
 const click = target => target.dispatchEvent(new MouseEvent("click", {
   bubbles: true, cancelable: true, button: 0
 }));
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+test("Set as default enables an unstamped note's working default and waits for acknowledgement", async () => {
+  const note = makeNote("StampDefaultUnset");
+  const { canvas, updates } = makeCanvas({ resolver: () => null });
+  const writes = [];
+  let acknowledge;
+  canvas.callbacks.resolveStampDefault = () => stampValue({
+    definitionId: "journalinator:stamp-compass", ink: literal(STAMP_COLORS.blue), size: 180
+  });
+  canvas.callbacks.onUpdateStampDefault = fields => {
+    writes.push(fields);
+    return new Promise(resolve => { acknowledge = resolve; });
+  };
+  canvas.update([note], layoutFor(note));
+  const menu = openPicker(canvas, note._id);
+  assert.equal(menu.querySelector("[data-stamp-size]").value, "180");
+  const button = menu.querySelector('[data-action="default-stamp"]');
+  const noticesBefore = env.notifications.length;
+  click(button);
+  assert.deepEqual(writes, [{
+    enabled: true,
+    definitionId: "journalinator:stamp-compass",
+    ink: literal(STAMP_COLORS.blue),
+    size: 180
+  }]);
+  assert.equal(button.disabled, true);
+  assert.equal(menu.style.display, "flex", "the picker stays open until the write succeeds");
+  assert.equal(env.notifications.length, noticesBefore);
+  assert.equal(updates.length, 0, "setting a future default does not restyle this note");
+
+  acknowledge(true);
+  await flush();
+  assert.equal(menu.style.display, "none");
+  assert.equal(env.notifications.slice(noticesBefore).filter(([level]) => level === "info").length, 1);
+  cleanup(canvas);
+});
+
+test("Set as default keeps the picker open and never claims a rejected or failed write", async () => {
+  const note = makeNote("StampDefaultFailure");
+  const { canvas } = makeCanvas({ resolver: () => stampValue() });
+  let response = false;
+  const writes = [];
+  canvas.callbacks.onUpdateStampDefault = fields => {
+    writes.push(fields);
+    if (response === "throw") throw new Error("simulated failure");
+    return Promise.resolve(response);
+  };
+  canvas.update([note], layoutFor(note));
+  const menu = openPicker(canvas, note._id);
+  const noticesBefore = env.notifications.length;
+  const button = menu.querySelector('[data-action="default-stamp"]');
+  click(button);
+  await flush();
+  assert.equal(menu.style.display, "flex");
+  assert.equal(button.disabled, false);
+  assert.equal(env.notifications.slice(noticesBefore).filter(([level]) => level === "info").length, 0);
+
+  response = "throw";
+  click(button);
+  await flush();
+  assert.equal(menu.style.display, "flex");
+  assert.equal(writes.length, 2);
+  assert.equal(env.notifications.slice(noticesBefore).filter(([level]) => level === "warn").length, 2);
+  cleanup(canvas);
+});
 
 test("artwork grid writes a complete enabled snapshot and closes", () => {
   const note = makeNote("StampPickerArt");

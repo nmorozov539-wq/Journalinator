@@ -5363,21 +5363,32 @@ export default class JournalCanvas {
   }
 
   /** Keep a legacy label's artwork when the first canonical write converts it to settings. */
+  #stampDefault() {
+    try {
+      const value = this.callbacks?.resolveStampDefault?.();
+      return value && typeof value === "object" ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
   #currentStampDefinitionId(resolved, legacyLabelId) {
     if (typeof resolved?.definitionId === "string" && resolved.definitionId) {
       return resolved.definitionId;
     }
     const stamp = this.#legacyStampLabel(legacyLabelId)?.stamp;
-    return STAMP_IDS.includes(stamp) ? `journalinator:stamp-${stamp}` : null;
+    if (STAMP_IDS.includes(stamp)) return `journalinator:stamp-${stamp}`;
+    return this.#stampDefault()?.definitionId ?? null;
   }
 
   #currentStampInk(resolved, legacyLabelId) {
     if (resolved?.ink) return this.#stampInkHex(resolved.ink);
-    return this.#stampInkHex(this.#legacyStampLabel(legacyLabelId)?.color);
+    const legacy = this.#legacyStampLabel(legacyLabelId)?.color;
+    return this.#stampInkHex(legacy ?? this.#stampDefault()?.ink);
   }
 
   #currentStampSize(resolved) {
-    return this.#stampSize(resolved?.size);
+    return this.#stampSize(resolved?.size ?? this.#stampDefault()?.size);
   }
 
   #selectedStampId(resolved, legacyLabelId) {
@@ -5541,7 +5552,10 @@ export default class JournalCanvas {
             aria-label="${escape(t("JN.Selection.Size"))}">
           <output data-stamp-size-value>${size}</output>
         </label>
-        <button type="button" data-action="remove-stamp">${escape(t("JN.Stamp.Remove"))}</button>
+        <div class="jn-stamp-picker-actions">
+          <button type="button" data-action="default-stamp">${escape(t("JN.Stamp.SetDefault"))}</button>
+          <button type="button" data-action="remove-stamp">${escape(t("JN.Stamp.Remove"))}</button>
+        </div>
       </div>`;
   }
 
@@ -5613,7 +5627,7 @@ export default class JournalCanvas {
     this.contextMenu.style.top = `${Math.max(6, top)}px`;
 
     this.contextMenu.querySelectorAll("button").forEach(button => {
-      button.addEventListener("click", ev => {
+      button.addEventListener("click", async ev => {
         ev.stopPropagation();
         const action = button.dataset.action;
         if (action === "delete-private") {
@@ -5647,6 +5661,33 @@ export default class JournalCanvas {
             });
             const inkInput = this.contextMenu.querySelector("[data-stamp-ink]");
             if (inkInput) inkInput.value = swatch.color;
+          }
+          return;
+        }
+        if (action === "default-stamp") {
+          const fields = this.#stampFields(canonicalResolved, {
+            enabled: true,
+            ink: this.contextMenu.querySelector("[data-stamp-ink]")?.value,
+            size: this.contextMenu.querySelector("[data-stamp-size]")?.value
+          }, legacyStampLabelId);
+          const updateDefault = this.callbacks?.onUpdateStampDefault;
+          if (!fields.definitionId || typeof updateDefault !== "function") {
+            ui.notifications?.warn?.(t("JN.Stamp.SaveFailed"));
+            return;
+          }
+          button.disabled = true;
+          try {
+            const result = await updateDefault(fields);
+            if (result !== true && result?.ok !== true) {
+              ui.notifications?.warn?.(t("JN.Stamp.SaveFailed"));
+              return;
+            }
+            this.#closeContextMenu();
+            ui.notifications?.info?.(t("JN.Stamp.DefaultSaved"));
+          } catch {
+            ui.notifications?.warn?.(t("JN.Stamp.SaveFailed"));
+          } finally {
+            button.disabled = false;
           }
           return;
         }

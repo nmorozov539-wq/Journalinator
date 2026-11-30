@@ -536,5 +536,8 @@
   "JN.NoteAppearance.RendererCustom": "Свой рендерер",
   "JN.NoteAppearance.RendererUnavailable": "Рендерер недоступен",
   "JN.NoteAppearance.MoveUp": "Выше",
-  "JN.NoteAppearance.MoveDown": "Ниже"
+  "JN.NoteAppearance.MoveDown": "Ниже",
+  "JN.Stamp.SetDefault": "Сделать по умолчанию",
+  "JN.Stamp.DefaultSaved": "Печать по умолчанию сохранена",
+  "JN.TopBar.NewNoteDefaults": "Оформление новых заметок"
 }

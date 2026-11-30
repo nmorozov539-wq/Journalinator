@@ -101,6 +101,35 @@ test("the Appearance button replaces the theme picker and binds --jn-ap-* to the
   }
 });
 
+test("New note keeps its creation action and opens a separate default appearance editor", async () => {
+  await startAppearanceRuntime();
+  const { app, host, redraw } = await mountApp();
+  try {
+    const main = host.querySelector(".journalinator-new");
+    const defaults = host.querySelector(".journalinator-new-defaults");
+    assert.ok(main);
+    assert.ok(defaults);
+    defaults.click();
+    const editor = document.querySelector(".jn-note-default-editor");
+    assert.ok(editor);
+    assert.ok(editor.querySelector(".jn-note-appearance-canonical"));
+    assert.equal(document.querySelector(".jn-creation-menu"), null);
+    defaults.click();
+    assert.equal(document.querySelectorAll(".jn-note-default-editor").length, 1);
+    await redraw();
+    host.querySelector(".journalinator-new-defaults").click();
+    assert.equal(document.querySelectorAll(".jn-note-default-editor").length, 1,
+      "a rerender reanchors the open draft instead of opening a second editor");
+    editor.querySelector('[data-action="cancel"]').click();
+    assert.equal(document.querySelector(".jn-note-default-editor"), null);
+    main.click();
+    assert.ok(document.querySelector(".jn-creation-menu"));
+    app._onClose();
+  } finally {
+    disposeAppearanceRuntime();
+  }
+});
+
 test("a player gets the Follow switch and a following player sees no tabs", async () => {
   game.user = player;
   const api = await startAppearanceRuntime();
