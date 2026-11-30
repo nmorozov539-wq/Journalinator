@@ -1249,6 +1249,11 @@ export default class JournalApp extends ApplicationV2 {
     if (!appearance || !target || !note) return { ok: false };
     const user = game.user;
     if (!user?.id) return { ok: false };
+    // A new preset may only name a creation type that currently resolves. An older saved
+    // preset with a vanished provider stays readable, but saving a new one must not create
+    // another dangling association.
+    const creationTypeId = creationTypeForNote(note);
+    if (!creationRegistry().has(creationTypeId)) return { ok: false, reason: "unregistered-creation-type" };
     return persistNoteAppearancePreset({
       appearance, target, note, label, userId: user.id
     });
