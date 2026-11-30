@@ -1,6 +1,8 @@
 # Appearance API: executor handoff
 
-Status: approved architecture; implementation not started. Prepared 2026-11-29.
+Status: historical API work order; implementation and first UI cutover complete on
+`appearance-api`. See `09-execution-record.md` and `11-handoff.md` for the result.
+Prepared 2026-11-29.
 
 This directory is the complete work order for OpenCode. Read every numbered document before editing code. The coordinator makes assignments and reviews results; subagents implement bounded tasks. Architectural decisions in these documents are binding. Resolve implementation details consistent with them; do not substitute another storage, permission, registry, rendering, or migration design. If source drift makes a decision impossible, record the concrete conflict and stop that dependent task, while continuing independent work.
 

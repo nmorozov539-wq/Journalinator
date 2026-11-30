@@ -16,12 +16,11 @@ what is validated, what is still uncommitted, and where the remaining work start
 - `npm run check`: pass. `git diff --check`: clean at the last approved state.
 - No Foundry process, world, socket session, browser connection or live macro was used.
 
-### Pre-existing user work: preserve
+### Documentation state
 
-- Modified: `docs/appearance-api/08-ui-map.md` (user table formatting only).
-- Untracked: `docs/appearance-api/UI-plan.md` (authoritative UI plan).
-- Neither has been staged. Do not reset, revert, clean, overwrite or commit them as
-  part of appearance work, and do not stage unrelated hunks.
+The accidental formatting-only change in `08-ui-map.md` was removed after the user
+clarified it was unintended. `UI-plan.md` is the authoritative UI plan and is tracked
+on this branch. The Stage 7 implementation remains in `ef676ca`.
 
 ### UI Stage 7 result
 
@@ -141,7 +140,7 @@ file-level reporter), `npm run check` passed and `git diff --check` was clean.
 
 1. Read `AGENTS.md`, `UI-plan.md`, `09-execution-record.md`, this handoff.
 2. Check `git branch --show-current` is `appearance-api` and inspect `git status`.
-3. Preserve the pre-existing `08-ui-map.md` formatting and untracked `UI-plan.md`.
+3. Read the tracked `UI-plan.md` for the agreed first-form UI design.
 4. Treat the UI stages as implemented. Use the residual limitations above for any
    subsequent polish or live integration work; keep verification offline under the
    current work order.
