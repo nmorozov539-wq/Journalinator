@@ -354,6 +354,7 @@ Excluded pre-existing work: `docs/appearance-api/08-ui-map.md` formatting and un
 - Fixes: implemented private `removeLabel` through the private save/CAS path; awaited cleanup using the captured board; added the private cleanup regression test. Reviewer verified the full private path with a probe and approved with no High/Medium findings.
 - Remaining Low limitations: no committed full JournalApp shared/private stamp-write integration test (private cleanup regression plus an offline probe cover it); failed label cleanup remains silent and can leave canonical settings with a visible legacy label; shared player cleanup cannot await a remote GM acknowledgement; the write target still derives from `#view` inside the async lease action, a narrow race validated away by target/lease checks.
 
-- Commit: pending at record time.
-- Exact reviewed tracked diff digest: `3242aedab7850e206700f30d233edb23bcb4084a66a25e16b35271377bb7cab5` (`git diff --binary dbc32b2 -- . ':(exclude)docs/appearance-api/08-ui-map.md' | sha256sum`). New test hashes: paint `b48b5a1b…`, picker `314a0d7b…`, private `2befdde1…`.
+- Commit: `ce30e71` (`dbc32b2..ce30e71`) on `appearance-api` only.
+- Exact committed diff digest: `c4e7d0c74f5bcc5a65a690125358944dcd55956e6836c1935f2d58a046dbfb60` (`git diff --binary dbc32b2..ce30e71 | sha256sum`).
+- Review identity: base `dbc32b2`, tracked Stage 5 diff SHA-256 `3242aedab7850e206700f30d233edb23bcb4084a66a25e16b35271377bb7cab5`; new tests paint `b48b5a1b…`, picker `314a0d7b…`, private `2befdde1…`. The committed diff digest above includes them.
 - Approval is scoped to that diff. The follow-up execution-record commit changes documentation only.
