@@ -24,6 +24,15 @@ const { installFoundry, makeContainers, makeUser } = await import("./fake-foundr
 const user = makeUser("InspGM00000000001", { isGM: true, name: "GM" });
 const env = installFoundry({ user, users: [user] });
 await makeContainers(env);
+let promptValue = null;
+let confirmValue = true;
+const promptCalls = [];
+const confirmCalls = [];
+foundry.applications = { api: { DialogV2: {
+  prompt: async options => { promptCalls.push(options); return promptValue; },
+  confirm: async options => { confirmCalls.push(options); return confirmValue; },
+  wait: async () => null
+} } };
 const { registerSocket } = await import("../scripts/socket.mjs");
 const { default: JournalCanvas } = await import("../scripts/app/canvas.mjs");
 const { renderLink } = await import("../scripts/appearance/render/link.mjs");
@@ -113,16 +122,29 @@ function penSettings(overrides = {}) {
   };
 }
 
-function setup({ notes, layout, presets = null, pen = null, resolveLinkAppearance = null } = {}) {
+function setup({
+  notes, layout, presets = null, pen = null, resolveLinkAppearance = null, registerError = null
+} = {}) {
   const writes = [];
   const registered = [];
+  const removed = [];
   const presetList = presets ?? [];
   const service = {
     list: () => presetList.map(preset => structuredClone(preset)),
     register: async (preset, options = {}) => {
+      if (registerError) throw registerError;
       registered.push({ preset: structuredClone(preset), options });
-      presetList.push(structuredClone(preset));
+      const index = presetList.findIndex(entry => entry.id === preset.id);
+      if (index >= 0) presetList[index] = structuredClone(preset);
+      else presetList.push(structuredClone(preset));
       return structuredClone(preset);
+    },
+    remove: async id => {
+      const index = presetList.findIndex(entry => entry.id === id);
+      if (index < 0) return false;
+      presetList.splice(index, 1);
+      removed.push(id);
+      return true;
     }
   };
   let currentPen = {
@@ -155,7 +177,7 @@ function setup({ notes, layout, presets = null, pen = null, resolveLinkAppearanc
   document.body.append(canvas.root);
   canvas.root.getBoundingClientRect = () => fakeRect(1000, 800);
   if (notes && layout) canvas.update(notes, layout);
-  return { canvas, writes, registered, service, getPen: () => currentPen };
+  return { canvas, writes, registered, removed, service, presetList, getPen: () => currentPen };
 }
 
 function selectNoteLink(canvas, id = "l1") {
@@ -197,8 +219,11 @@ test("canonical material radio list renders registry samples and writes material
   assert.equal(radios.length, materialDefinitions.length);
   assert.ok(radios.every(radio => popover.querySelector(
     `[data-material-sample="${radio.value}"] .jn-ap-link-layer`)),
-  "every material row carries a rendered thread sample");
+  "every material row carries a rendered link sample");
   assert.ok(radios.find(radio => radio.value === "journalinator:link-linen").checked);
+  assert.match(radios.find(radio => radio.value === "journalinator:link-linen")
+    .closest("label").textContent, /Linen/);
+  assert.match(popover.querySelector(".jn-ft-pop-head b").textContent, /Link material/);
 
   const double = radios.find(radio => radio.value === "journalinator:link-double");
   double.checked = true;
@@ -411,7 +436,7 @@ test("thickness, hang, pattern and ends map to canonical fields without init wri
   cleanup(canvas);
 });
 
-test("full-look presets are sealed, sampled, applied whole and copied into a personal preset", async () => {
+test("full-look presets are sealed, sampled, applied whole and saved from the selected link", async () => {
   const personal = {
     version: 1,
     id: `user-${user.id.toLowerCase()}:link-7`,
@@ -434,16 +459,25 @@ test("full-look presets are sealed, sampled, applied whole and copied into a per
   selectNoteLink(canvas);
   let popover = open(canvas, "presets");
   assert.equal(writes.length, 0, "opening presets writes nothing");
+  assert.match(popover.querySelector(".jn-ft-pop-head b").textContent, /Link presets/);
 
   for (const id of ["journalinator:link-fine", "journalinator:link-standard", "journalinator:link-double"]) {
     const row = popover.querySelector(`[data-jn-link-preset="${id}"]`);
     assert.ok(row, `${id} built-in row`);
     assert.equal(row.dataset.sealed, "true");
-    assert.ok(row.querySelector(".jn-ap-link-layer"), `${id} has a thread sample`);
+    assert.ok(row.querySelector(".jn-ap-link-layer"), `${id} has a link sample`);
+    assert.equal(row.closest(".jn-link-preset-row").querySelector(".jn-link-preset-more"), null,
+      "built-ins have no overflow actions");
   }
   const personalRow = popover.querySelector(`[data-jn-link-preset="${personal.id}"]`);
   assert.ok(personalRow);
   assert.equal(personalRow.dataset.sealed, undefined);
+  assert.equal(popover.querySelector("[data-jn-link-preset-new]"), null,
+    "the preset list has no New button");
+  const save = popover.querySelector("[data-jn-link-save-preset]");
+  assert.ok(save, "a separate Save as preset action is present");
+  assert.equal(save.disabled, false, "exactly one selected link enables saving");
+  assert.equal(save.textContent.trim(), "Save as preset");
 
   click(popover.querySelector('[data-jn-link-preset="journalinator:link-standard"]'));
   assert.equal(writes.length, 1);
@@ -455,19 +489,205 @@ test("full-look presets are sealed, sampled, applied whole and copied into a per
   assert.deepEqual(writes[0].fields.color, { type: "literal", value: "#b85d4d" });
   assert.deepEqual(writes[0].fields.secondaryColor, { type: "literal", value: "#c7a45e" });
 
-  click(popover.querySelector("[data-jn-link-preset-new]"));
+  promptValue = "Saved link look";
+  click(popover.querySelector("[data-jn-link-save-preset]"));
+  await flush();
+  assert.equal(promptCalls.length, 1);
   assert.equal(registered.length, 1);
   assert.equal(registered[0].preset.id, `user-${user.id.toLowerCase()}:link-1`);
+  assert.equal(registered[0].preset.label, "Saved link look");
+  assert.equal(registered[0].preset.version, 1);
+  assert.deepEqual(registered[0].preset.unset, []);
   assert.equal(registered[0].options.persist, true);
+  assert.deepEqual(registered[0].preset.values.link, {
+    materialId: "journalinator:link-linen",
+    thickness: 2.6,
+    hang: 0.09,
+    color: literal("#b85d4d"),
+    secondaryColor: literal("#c7a45e"),
+    pattern: "continuous",
+    ends: "standard"
+  });
   assert.deepEqual(Object.keys(registered[0].preset.values.link).sort(),
     ["color", "ends", "hang", "materialId", "pattern", "secondaryColor", "thickness"]);
-  await flush();
+  for (const key of ["sourceId", "targetId", "x", "y", "owner", "authority", "pins", "routeAnchors"]) {
+    assert.equal(Object.hasOwn(registered[0].preset.values.link, key), false,
+      `${key} is never copied into a link preset`);
+  }
   popover = canvas.floatingPopover;
+  assert.equal(popover.hidden, false, "saving keeps the inspector open");
   assert.ok(popover.querySelector(`[data-jn-link-preset="user-${user.id.toLowerCase()}:link-1"]`),
     "the new personal preset appears after registration");
+  assert.match(popover.querySelector(".jn-link-preset-status").textContent, /Link preset saved/);
   assert.equal(registered.some(entry => entry.preset.id.startsWith("journalinator:")), false,
     "built-ins are never overwritten");
+  promptValue = null;
   cleanup(canvas);
+});
+
+test("Save as preset also copies a pin link and applies back through its board-pin target", async () => {
+  const a = makeNote("InspPinPresetA", "# A");
+  const b = makeNote("InspPinPresetB", "# B");
+  const notes = [a, b];
+  const { canvas, writes, registered } = setup({
+    notes, layout: layoutFor(notes, { pinLinks: { p1: pinLink(a._id, b._id) } })
+  });
+  try {
+    selectPinLink(canvas);
+    const popover = open(canvas, "presets");
+    const save = popover.querySelector("[data-jn-link-save-preset]");
+    assert.equal(save.disabled, false, "a selected pin link can be saved");
+    promptValue = "Pin link look";
+    click(save);
+    await flush();
+    assert.equal(registered.length, 1);
+    assert.equal(registered[0].preset.id, `user-${user.id.toLowerCase()}:link-1`);
+    assert.deepEqual(registered[0].preset.values.link, {
+      materialId: "journalinator:link-linen",
+      thickness: 2.6,
+      hang: 0.09,
+      color: literal("#b85d4d"),
+      secondaryColor: literal("#c7a45e"),
+      pattern: "continuous",
+      ends: "standard"
+    });
+    assert.deepEqual(Object.keys(registered[0].preset.values.link).sort(),
+      ["color", "ends", "hang", "materialId", "pattern", "secondaryColor", "thickness"]);
+
+    const saved = canvas.floatingPopover.querySelector(
+      `[data-jn-link-preset="user-${user.id.toLowerCase()}:link-1"]`);
+    assert.ok(saved, "the pin-link preset is listed");
+    click(saved);
+    assert.equal(writes.length, 1, "applying the saved preset uses the existing commit path");
+    assert.equal(writes[0].target.boardPin, true);
+    assert.equal(writes[0].target.linkId, "p1");
+    assert.equal(writes[0].fields.materialId, "journalinator:link-linen");
+  } finally {
+    promptValue = null;
+    cleanup(canvas);
+  }
+});
+
+test("a failed register reports inline without closing the inspector", async () => {
+  const a = makeNote("InspSaveFailA", "# A");
+  const b = makeNote("InspSaveFailB", "# B");
+  a.system.links = [noteLink(b._id)];
+  const { canvas, registered } = setup({
+    notes: [a, b], layout: layoutFor([a, b]), registerError: new Error("library offline")
+  });
+  try {
+    selectNoteLink(canvas);
+    const popover = open(canvas, "presets");
+    promptValue = "Cannot save";
+    click(popover.querySelector("[data-jn-link-save-preset]"));
+    await flush();
+    assert.equal(registered.length, 0);
+    assert.equal(canvas.floatingPopover.hidden, false, "the inspector stays open");
+    const status = canvas.floatingPopover.querySelector(".jn-link-preset-status");
+    assert.ok(status);
+    assert.equal(status.dataset.error, "true");
+    assert.match(status.textContent, /Could not save the link preset/);
+    assert.equal(canvas.selectedLinkId, "l1");
+  } finally {
+    promptValue = null;
+    cleanup(canvas);
+  }
+});
+
+test("personal link presets rename and delete only the preset after confirmation", async () => {
+  const personal = {
+    version: 1,
+    id: `user-${user.id.toLowerCase()}:link-7`,
+    label: "Mine",
+    values: {
+      link: {
+        materialId: "journalinator:link-double", thickness: 3.1, hang: 0.12,
+        color: literal("#223344"), secondaryColor: literal("#556677"),
+        pattern: "alternating", ends: "loose"
+      }
+    },
+    unset: []
+  };
+  const a = makeNote("InspPresetEditA", "# A");
+  const b = makeNote("InspPresetEditB", "# B");
+  a.system.links = [noteLink(b._id)];
+  const { canvas, writes, registered, removed } = setup({
+    notes: [a, b], layout: layoutFor([a, b]), presets: [personal]
+  });
+  try {
+    selectNoteLink(canvas);
+    let popover = open(canvas, "presets");
+    const more = popover.querySelector(
+      `.jn-link-preset-row[data-preset-id="${personal.id}"] .jn-link-preset-more`);
+    assert.ok(more, "personal rows expose a labeled overflow action");
+    assert.equal(more.getAttribute("aria-haspopup"), "menu");
+    assert.equal(more.getAttribute("title"), "More actions");
+    assert.equal(more.getAttribute("aria-expanded"), "false");
+    click(more);
+    let actions = popover.querySelector(
+      `.jn-link-preset-row[data-preset-id="${personal.id}"] .jn-link-preset-actions`);
+    assert.equal(actions.hidden, false);
+    assert.equal(more.getAttribute("aria-expanded"), "true");
+    assert.match(actions.querySelector(".jn-link-preset-rename").textContent, /Rename/);
+    assert.match(actions.querySelector(".jn-link-preset-delete").textContent, /Delete/);
+
+    promptValue = "Renamed only";
+    click(actions.querySelector(".jn-link-preset-rename"));
+    await flush();
+    assert.equal(registered.length, 1);
+    assert.equal(registered[0].preset.id, personal.id);
+    assert.equal(registered[0].preset.label, "Renamed only");
+    assert.deepEqual(registered[0].preset.values, personal.values);
+    assert.deepEqual(registered[0].preset.unset, []);
+    assert.equal(registered[0].options.persist, true);
+
+    popover = canvas.floatingPopover;
+    assert.match(popover.querySelector(".jn-link-preset-status").textContent, /renamed/i);
+    const moreAgain = popover.querySelector(
+      `.jn-link-preset-row[data-preset-id="${personal.id}"] .jn-link-preset-more`);
+    click(moreAgain);
+    actions = popover.querySelector(
+      `.jn-link-preset-row[data-preset-id="${personal.id}"] .jn-link-preset-actions`);
+
+    confirmValue = false;
+    click(actions.querySelector(".jn-link-preset-delete"));
+    await flush();
+    assert.equal(confirmCalls.length, 1, "Delete asks for confirmation");
+    assert.equal(removed.length, 0, "Cancel keeps the preset");
+
+    confirmValue = true;
+    click(actions.querySelector(".jn-link-preset-delete"));
+    await flush();
+    assert.deepEqual(removed, [personal.id]);
+    assert.equal(writes.length, 0, "deleting a preset never restyles existing links");
+    popover = canvas.floatingPopover;
+    assert.equal(popover.hidden, false, "deleting keeps the inspector open");
+    assert.equal(popover.querySelector(`[data-jn-link-preset="${personal.id}"]`), null);
+    assert.match(popover.querySelector(".jn-link-preset-status").textContent, /deleted/i);
+  } finally {
+    promptValue = null;
+    confirmValue = true;
+    cleanup(canvas);
+  }
+});
+
+test("the pen target keeps editing but disables Save as preset with a reason", () => {
+  const a = makeNote("InspPenSaveA", "# A");
+  const b = makeNote("InspPenSaveB", "# B");
+  const { canvas, registered } = setup({ notes: [a, b], layout: layoutFor([a, b]) });
+  try {
+    canvas.togglePinTool();
+    const popover = open(canvas, "presets");
+    const save = popover.querySelector("[data-jn-link-save-preset]");
+    assert.ok(save, "the pen panel still owns the Link presets group");
+    assert.equal(save.disabled, true, "the pen has no selected link to save");
+    assert.match(popover.querySelector(".jn-link-preset-reason").textContent,
+      /Select one link/);
+    assert.equal(popover.querySelector("[data-jn-link-preset-new]"), null);
+    assert.equal(registered.length, 0);
+  } finally {
+    cleanup(canvas);
+  }
 });
 
 test("pin links share the canonical inspector and report boardPin true", () => {

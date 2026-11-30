@@ -72,7 +72,7 @@ test("with the Pin tool armed and nothing selected the right panel edits the pen
   assert.equal(canvas.floatingToolbar.hidden, false, "the pen panel appears with the tool");
   const groups = [...canvas.floatingToolbar.querySelectorAll(".jn-ft-btn")].map(button => button.dataset.group);
   assert.deepEqual(groups, ["presets", "color", "thickness", "slack", "material", "pattern", "ends"],
-    "the pen has every look control but no per-thread actions");
+    "the pen has every look control but no per-link actions");
   const open = group => {
     canvas.floatingToolbar.querySelector(`.jn-ft-btn[data-group="${group}"]`).click();
     return canvas.floatingPopover;
@@ -84,20 +84,15 @@ test("with the Pin tool armed and nothing selected the right panel edits the pen
   open("color").querySelector(".jn-ft-swatch-link2").click();
   assert.equal(getPen().current.color, "link2");
 
-  let pop = open("presets");
-  pop.querySelector(".jn-ft-preset-name").value = "Red rope";
-  pop.querySelector(".jn-ft-preset-save").click();
-  assert.deepEqual(getPen().presets.map(preset => preset.name), ["Red rope"]);
-  assert.equal(getPen().presets[0].style.thickness, 3.4);
-  pop = canvas.floatingPopover;
-  assert.ok(pop.querySelector(".jn-ft-presets-mine .jn-ft-preset"), "the saved preset is listed");
+  const pop = open("presets");
+  assert.equal(pop.querySelector(".jn-ft-preset-name"), null, "the in-list save form is gone");
+  const save = pop.querySelector(".jn-ft-preset-save");
+  assert.equal(save.disabled, true, "the pen has no selected link to save");
+  assert.match(pop.textContent, /Select one link/, "the disabled reason is visible");
   pop.querySelector('[data-preset="fine"]').click();
   assert.equal(getPen().current.thickness, 1.3);
   assert.equal(getPen().current.color, "link2", "a built-in keeps the dye");
-  canvas.floatingPopover.querySelector(".jn-ft-presets-mine .jn-ft-preset").click();
-  assert.equal(getPen().current.thickness, 3.4, "a saved preset restores its look");
-  canvas.floatingPopover.querySelector(".jn-ft-preset-delete").click();
-  assert.equal(getPen().presets.length, 0);
+  assert.equal(canvas.floatingPopover.hidden, false, "the panel stays open after choosing a style");
 
   canvas.togglePinTool();
   assert.equal(canvas.floatingToolbar.hidden, true, "the panel leaves with the tool");

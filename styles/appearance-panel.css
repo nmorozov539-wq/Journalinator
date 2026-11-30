@@ -183,6 +183,84 @@
 .jn-ft-presets-built-in,
 .jn-ft-presets-mine { display: flex; flex-direction: column; gap: 2px; }
 .jn-ft-presets-mine { margin-top: 4px; }
+.jn-link-preset-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 30px;
+  align-items: center;
+  gap: 2px;
+}
+.jn-link-preset-row.jn-link-preset-sealed { grid-template-columns: minmax(0, 1fr); }
+.jn-link-preset-more {
+  width: 28px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 17px;
+  line-height: 1;
+}
+.jn-link-preset-more:hover,
+.jn-link-preset-more:focus-visible {
+  border-color: var(--jn-line, rgba(246, 223, 174, .35));
+  background: var(--jn-bg, rgba(255, 255, 255, .08));
+}
+.jn-link-preset-actions {
+  position: absolute;
+  top: calc(100% - 2px);
+  right: 0;
+  z-index: 3;
+  min-width: 148px;
+  padding: 4px;
+  border: 1px solid var(--jn-line, rgba(246, 223, 174, .35));
+  border-radius: 6px;
+  background: var(--jn-panel, #2b2a2e);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .4);
+}
+.jn-link-preset-actions[hidden] { display: none; }
+.jn-link-preset-actions button {
+  display: block;
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: start;
+  font-size: 12px;
+}
+.jn-link-preset-actions button:hover,
+.jn-link-preset-actions button:focus-visible {
+  background: var(--jn-bg, rgba(255, 255, 255, .09));
+}
+.jn-ft-preset-save-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+}
+.jn-ft-preset-save-row .jn-link-preset-save { width: 100%; }
+.jn-link-preset-save[disabled] {
+  cursor: not-allowed;
+  opacity: .55;
+}
+.jn-link-preset-reason {
+  color: var(--jn-hint, #cdbfa9);
+  font-size: 11px;
+  line-height: 1.3;
+}
+.jn-link-preset-status {
+  margin-top: 6px;
+  color: var(--jn-text, #ece0cc);
+  font-size: 11px;
+  line-height: 1.3;
+}
+.jn-link-preset-status.is-error { color: var(--jn-danger, #ff9c8c); }
 
 /* Shared colour wells used by the note/link inspectors and other canonical
  * controls. The Appearance menu scopes its own compact swatch size below. */

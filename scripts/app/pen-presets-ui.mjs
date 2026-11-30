@@ -5,9 +5,10 @@ import { renderLink } from "../appearance/render/link.mjs";
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 /**
- * The right-panel Link inspector's preset list: built-in presets, the player's saved presets
- * (with delete) and a "save current look" row. The toolbar uses the selection-only helpers
- * below instead. Pure markup plus one binder.
+ * The right-panel Link inspector's legacy preset list: built-in presets, the player's saved
+ * presets with a labeled overflow menu, and a separate Save as preset action. The action is
+ * disabled here because the canonical panel owns saving a selected link. The toolbar uses the
+ * selection-only helpers below instead. Pure markup plus one binder.
  */
 
 const summary = (style, t) => {
@@ -15,51 +16,95 @@ const summary = (style, t) => {
   return `${material} · ${Number(style.thickness).toFixed(1)} px · ${Math.round(style.slack * 100)}%`;
 };
 
-export function renderPresetList({ pen, current, builtInLabel, t, esc }) {
-  const row = (preset, name, removable) => {
+export function renderPresetList({
+  pen, current, builtInLabel, t, esc, canSave = false, saveReason = "", status = null
+}) {
+  const row = (preset, name, personal) => {
     const on = sameStyle(preset.style, current)
       || (preset.builtIn && sameStyle({ ...current, ...preset.style, color: current.color, secondaryColor: current.secondaryColor,
         pattern: preset.style.pattern, ends: preset.style.ends }, current));
-    return `<div class="jn-ft-preset-row${on ? " on" : ""}">
+    return `<div class="jn-ft-preset-row${on ? " on" : ""}${personal ? " jn-link-preset-row" : ""}"
+        ${personal ? `data-preset-id="${esc(preset.id)}"` : ""}>
       <button type="button" class="jn-ft-preset" data-preset="${esc(preset.id)}"
         title="${esc(summary(preset.style, t))}" aria-pressed="${on}">${esc(name)}</button>
-      ${removable ? `<button type="button" class="jn-ft-preset-delete" data-delete="${esc(preset.id)}"
-        title="${esc(t("JN.Link.PresetDelete"))}" aria-label="${esc(t("JN.Link.PresetDelete"))}">✕</button>` : ""}
+      ${personal ? `<button type="button" class="jn-link-preset-more" data-preset-more="${esc(preset.id)}"
+          aria-haspopup="menu" aria-expanded="false"
+          aria-label="${esc(t("JN.Link.PresetMoreActions"))}"
+          title="${esc(t("JN.Link.PresetMoreActions"))}">\u22ef</button>
+        <div class="jn-link-preset-actions" role="menu" hidden>
+          <button type="button" role="menuitem" class="jn-link-preset-rename"
+            data-preset-rename="${esc(preset.id)}">${esc(t("JN.Link.PresetRename"))}</button>
+          <button type="button" role="menuitem" class="jn-link-preset-delete"
+            data-preset-delete="${esc(preset.id)}">${esc(t("JN.Link.PresetDelete"))}</button>
+        </div>` : ""}
     </div>`;
   };
   const builtIns = builtInPresets().filter(preset => THREAD_PRESET_IDS.includes(preset.id))
     .map(preset => row(preset, builtInLabel(preset.id), false)).join("");
   const mine = pen.presets.map(preset => row({ ...preset, builtIn: false }, preset.name, true)).join("");
+  const statusMarkup = status
+    ? `<div class="jn-link-preset-status${status.error ? " is-error" : ""}"
+        role="status" aria-live="polite" data-error="${status.error ? "true" : "false"}">${esc(status.text)}</div>`
+    : "";
   return `
     <div class="jn-ft-presets" role="group" aria-label="${esc(t("JN.Link.Presets"))}">${builtIns}</div>
     ${mine ? `<div class="jn-ft-sub">${esc(t("JN.Link.PresetsMine"))}</div>
       <div class="jn-ft-presets jn-ft-presets-mine">${mine}</div>` : ""}
-    <div class="jn-ft-save">
-      <input type="text" class="jn-ft-preset-name" maxlength="40"
-        placeholder="${esc(t("JN.Link.PresetName"))}" aria-label="${esc(t("JN.Link.PresetName"))}">
-      <button type="button" class="jn-ft-preset-save">${esc(t("JN.Link.PresetSave"))}</button>
-    </div>`;
+    <div class="jn-ft-preset-save-row">
+      <button type="button" class="jn-ft-preset-save jn-link-preset-save" data-preset-save
+        ${canSave ? "" : "disabled"}
+        ${!canSave && saveReason ? `title="${esc(saveReason)}"` : ""}>${esc(t("JN.Link.SaveAsPreset"))}</button>
+      ${!canSave && saveReason ? `<span class="jn-link-preset-reason">${esc(saveReason)}</span>` : ""}
+    </div>
+    ${statusMarkup}`;
 }
 
-export function bindPresetList(host, { apply, save, remove }) {
+function bindOverflow(host, { rename, remove }) {
+  const close = except => {
+    host.querySelectorAll(".jn-link-preset-actions").forEach(actions => {
+      if (actions === except) return;
+      actions.hidden = true;
+      actions.closest(".jn-link-preset-row")?.querySelector("[data-preset-more]")
+        ?.setAttribute("aria-expanded", "false");
+    });
+  };
+  host.querySelectorAll("[data-preset-more]").forEach(button => {
+    button.onclick = event => {
+      event.preventDefault();
+      event.stopPropagation();
+      const actions = button.closest(".jn-link-preset-row")?.querySelector(".jn-link-preset-actions");
+      if (!actions) return;
+      const open = actions.hidden;
+      close(actions);
+      actions.hidden = !open;
+      button.setAttribute("aria-expanded", String(open));
+    };
+  });
+  host.querySelectorAll("[data-preset-rename]").forEach(button => {
+    button.onclick = event => {
+      event.preventDefault();
+      event.stopPropagation();
+      rename?.(button.dataset.presetRename);
+    };
+  });
+  host.querySelectorAll("[data-preset-delete]").forEach(button => {
+    button.onclick = event => {
+      event.preventDefault();
+      event.stopPropagation();
+      remove?.(button.dataset.presetDelete);
+    };
+  });
+}
+
+export function bindPresetList(host, { apply, save, rename, remove } = {}) {
   host.querySelectorAll(".jn-ft-preset").forEach(button => {
-    button.onclick = () => apply(button.dataset.preset);
+    button.onclick = () => apply?.(button.dataset.preset);
   });
-  host.querySelectorAll(".jn-ft-preset-delete").forEach(button => {
-    button.onclick = () => remove(button.dataset.delete);
-  });
-  const name = host.querySelector(".jn-ft-preset-name");
-  const commit = () => {
-    const value = name.value.trim();
-    if (!value) { name.focus?.(); return; }
-    save(value);
-  };
-  host.querySelector(".jn-ft-preset-save").onclick = commit;
-  name.onkeydown = event => {
-    // Enter saves; keys typed here must not reach the canvas shortcuts (Backspace deletes).
-    event.stopPropagation();
-    if (event.key === "Enter") { event.preventDefault(); commit(); }
-  };
+  bindOverflow(host, { rename, remove });
+  const saveButton = host.querySelector("[data-preset-save]");
+  if (saveButton && typeof save === "function" && !saveButton.disabled) {
+    saveButton.onclick = () => save();
+  }
 }
 
 /**

@@ -213,7 +213,7 @@ test("the toolbar picker remains bounded and scrolls only its row list", () => {
   assert.match(css, /\.jn-link-style-preview\s*\{[^}]*background:/s);
 });
 
-test("the right-panel preset list still exposes its save/delete form", () => {
+test("the right-panel preset list has no in-list form and keeps a disabled Save as preset", () => {
   const host = document.createElement("div");
   const pen = { current: normalizePenStyle({}), presets: [{ id: "mine", name: "Mine", style: personalStyle() }] };
   host.innerHTML = renderPresetList({
@@ -221,10 +221,21 @@ test("the right-panel preset list still exposes its save/delete form", () => {
     current: pen.current,
     builtInLabel: id => id,
     t: key => key,
-    esc: value => value
+    esc: value => value,
+    saveReason: "Select one link"
   });
-  bindPresetList(host, { apply() {}, save() {}, remove() {} });
-  assert.ok(host.querySelector(".jn-ft-preset-name"));
-  assert.ok(host.querySelector(".jn-ft-preset-save"));
-  assert.ok(host.querySelector(".jn-ft-preset-delete"));
+  bindPresetList(host, { apply() {}, rename() {}, remove() {} });
+  assert.equal(host.querySelector(".jn-ft-preset-name"), null, "no in-list name form");
+  assert.equal(host.querySelector(".jn-ft-preset-delete"), null, "no bare delete cross");
+  assert.equal(host.querySelector(".jn-ft-preset-new"), null, "no New button inside the list");
+  const save = host.querySelector(".jn-ft-preset-save");
+  assert.ok(save);
+  assert.equal(save.disabled, true, "legacy pen panel cannot save a link preset");
+  assert.match(host.textContent, /JN\.Link\.SaveAsPreset/);
+  assert.match(host.textContent, /Select one link/);
+  const row = host.querySelector(".jn-link-preset-row");
+  assert.ok(row.querySelector(".jn-link-preset-more"));
+  assert.ok(row.querySelector(".jn-link-preset-actions").hidden);
+  assert.ok(row.querySelector(".jn-link-preset-rename"));
+  assert.ok(row.querySelector(".jn-link-preset-delete"));
 });

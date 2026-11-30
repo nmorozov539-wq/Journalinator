@@ -12,7 +12,7 @@ import {
 import { threadClasses, threadStrokes, threadStyle, updateThreadTails } from "../thread-render.mjs";
 import { literalColor, normalizeHex } from "../appearance/schema.mjs";
 import {
-  applyPenPreset, normalizePen, PEN_STYLE_KEYS, penCreateFields, removePenPreset, savePenPreset,
+  applyPenPreset, normalizePen, PEN_STYLE_KEYS, penCreateFields, removePenPreset,
   updatePenStyle, wheelAdjust, wheelSteps
 } from "../link-pen.mjs";
 import { bindPresetList, renderPresetList } from "./pen-presets-ui.mjs";
@@ -929,7 +929,9 @@ export default class JournalCanvas {
         id: preset.id,
         label: preset.label ?? preset.id,
         builtIn,
-        values: preset.values
+        values: preset.values,
+        version: preset.version ?? 1,
+        unset: Array.isArray(preset.unset) ? preset.unset : []
       });
     }
     for (const preset of this.#builtInLinkPresets()) {
@@ -949,26 +951,17 @@ export default class JournalCanvas {
     return { id: `${prefix}${index}`, index };
   }
 
-  #linkPresetValues(target) {
-    const appearance = target?.appearance ?? null;
-    const values = target?.values ?? {};
-    // Prefer the edited values (which commit() keeps current) so New copies a preset just
-    // applied in the same popover; fall back to the resolved look for color slots.
-    const canonicalValues = this.#canonicalValues(appearance);
-    const hasEditable = typeof values.materialId === "string";
-    const source = hasEditable ? values : canonicalValues;
-    return {
-      materialId: source.materialId ?? canonicalValues.materialId,
-      thickness: Number(source.thickness) || canonicalValues.thickness,
-      hang: Number.isFinite(Number(source.hang)) ? Number(source.hang) : canonicalValues.hang,
-      color: this.#canonicalColor(source.color) ?? this.#canonicalColor(canonicalValues.color)
-        ?? { ...BUILTIN_LINK_PRESET_DYES.color },
-      secondaryColor: this.#canonicalColor(source.secondaryColor)
-        ?? this.#canonicalColor(canonicalValues.secondaryColor)
-        ?? { ...BUILTIN_LINK_PRESET_DYES.secondaryColor },
-      pattern: source.pattern ?? canonicalValues.pattern,
-      ends: source.ends ?? canonicalValues.ends
-    };
+  /**
+   * The complete writable LinkSettings already stored on the link, or null when the link only
+   * has legacy cosmetics. A preset copies this snapshot; endpoints, geometry, owners and
+   * authority never live under `appearance.values.link`.
+   */
+  #storedLinkPresetValues(link) {
+    const stored = link?.appearance?.values?.link;
+    if (!stored || typeof stored !== "object") return null;
+    const fields = this.#canonicalFields(stored);
+    const required = ["materialId", "thickness", "hang", "color", "secondaryColor", "pattern", "ends"];
+    return required.every(key => fields[key] !== undefined) ? fields : null;
   }
 
   update(notes, layout, { dimMatch, deferGeometry = false } = {}) {
@@ -4718,27 +4711,52 @@ export default class JournalCanvas {
     return null;
   }
 
-  /** Built-in and saved presets. The same list backs the toolbar's pen menu. */
+  /** Legacy built-in and saved presets when the canonical link writer is unavailable. */
   #presetsPopover(target, commit) {
     const esc = text => foundry.utils.escapeHTML(String(text ?? ""));
     const builtInLabel = id => t(`JN.Link.Preset.${id.charAt(0).toUpperCase()}${id.slice(1)}`);
+    const saveReason = target.kind === "link"
+      ? t("JN.Link.PresetSaveUnavailable")
+      : t("JN.Link.PresetSaveSelectLink");
     return {
       title: t("JN.Link.Presets"),
       html: `<div class="jn-ft-presets-body"></div>`,
       bind: el => {
         const host = el.querySelector(".jn-ft-presets-body");
+        let status = null;
         const draw = () => {
           const pen = this.#getPen();
-          host.innerHTML = renderPresetList({ pen, current: target.values, builtInLabel, t, esc });
+          host.innerHTML = renderPresetList({
+            pen, current: target.values, builtInLabel, t, esc,
+            canSave: false, saveReason, status
+          });
           bindPresetList(host, {
-            pen,
             apply: id => {
               const next = applyPenPreset({ ...pen, current: target.values }, id).current;
               commit(Object.fromEntries(PEN_STYLE_KEYS.map(key => [key, next[key]])));
               draw();
             },
-            save: name => { this.#setPen(savePenPreset(this.#getPen(), name, target.values)); draw(); },
-            remove: id => { this.#setPen(removePenPreset(this.#getPen(), id)); draw(); }
+            rename: async id => {
+              const preset = this.#getPen().presets.find(item => item.id === id);
+              if (!preset) return;
+              const name = await this.#promptLinkPresetName(
+                t("JN.Link.PresetRenameTitle"), preset.name);
+              if (!name || !host.isConnected) return;
+              const next = normalizePen(this.#getPen());
+              next.presets = next.presets.map(item => item.id === id ? { ...item, name } : item);
+              this.#setPen(next);
+              status = { text: t("JN.Link.PresetRenamed"), error: false };
+              draw();
+            },
+            remove: async id => {
+              const preset = this.#getPen().presets.find(item => item.id === id);
+              if (!preset || !host.isConnected) return;
+              const confirmed = await this.#confirmLinkPresetDelete(preset.name);
+              if (!confirmed || !host.isConnected) return;
+              this.#setPen(removePenPreset(this.#getPen(), id));
+              status = { text: t("JN.Link.PresetDeleted"), error: false };
+              draw();
+            }
           });
         };
         draw();
@@ -4800,8 +4818,13 @@ export default class JournalCanvas {
           definition.id === "journalinator:link-linen" || definition.id === "journalinator:link-double")
       : this.#materialDefinitions();
     const current = target.values.materialId;
+    const labelFor = definition => {
+      if (definition.id === "journalinator:link-linen") return t("JN.Link.MaterialOption.linen");
+      if (definition.id === "journalinator:link-double") return t("JN.Link.MaterialOption.double");
+      return definition.label ?? definition.id;
+    };
     const rows = definitions.map(definition => {
-      const label = definition.label ?? definition.id;
+      const label = labelFor(definition);
       return `<label class="jn-ft-material-option">
         <input type="radio" name="jn-ft-link-material" value="${esc(definition.id)}"
           ${definition.id === current ? "checked" : ""}>
@@ -4960,32 +4983,178 @@ export default class JournalCanvas {
     };
   }
 
+  async #promptLinkPresetName(title, initial = "") {
+    const DialogV2 = globalThis.foundry?.applications?.api?.DialogV2;
+    if (typeof DialogV2?.prompt !== "function") return null;
+    const escape = value => globalThis.foundry?.utils?.escapeHTML?.(String(value ?? ""))
+      ?? String(value ?? "");
+    const value = await DialogV2.prompt({
+      window: { title },
+      content: `<input type="text" name="value" autofocus maxlength="120" value="${escape(initial)}">`,
+      render: (_event, dialog) => {
+        const input = dialog.element.querySelector('input[name="value"]');
+        input?.focus();
+        input?.select();
+      },
+      ok: {
+        label: t("JN.Common.OK"),
+        callback: (_event, button) => button.form.elements.value.value.trim()
+      },
+      rejectClose: false
+    });
+    return typeof value === "string" && value.trim() ? value.trim().slice(0, 120) : null;
+  }
+
+  async #confirmLinkPresetDelete(name) {
+    const DialogV2 = globalThis.foundry?.applications?.api?.DialogV2;
+    if (typeof DialogV2?.confirm !== "function") return false;
+    const escape = value => globalThis.foundry?.utils?.escapeHTML?.(String(value ?? ""))
+      ?? String(value ?? "");
+    return Boolean(await DialogV2.confirm({
+      window: { title: t("JN.Link.PresetDeleteTitle") },
+      content: `<p>${escape(t("JN.Link.PresetDeleteConfirm", { name: String(name ?? "") }))}</p>`
+    }));
+  }
+
   #canonicalPresetsPopover(target, commit) {
     const esc = text => foundry.utils.escapeHTML(String(text ?? ""));
     const label = text => esc(text);
-    const row = preset => `<button type="button" class="jn-ft-preset jn-ft-link-preset"
-        data-jn-link-preset="${esc(preset.id)}"${preset.builtIn ? ' data-sealed="true"' : ""}>
-        <svg class="jn-ft-material-sample" viewBox="0 0 44 14" width="44" height="14" aria-hidden="true"
-          data-preset-sample="${esc(preset.id)}"></svg>
-        <span>${label(preset.label)}</span>
-        ${preset.builtIn ? `<small>${esc(t("JN.Appearance.Sealed"))}</small>` : ""}
-      </button>`;
+    const userPrefix = `user-${String(globalThis.game?.user?.id ?? "local").toLowerCase()}:`;
+    const row = preset => {
+      const personal = !preset.builtIn && String(preset.id).startsWith(userPrefix);
+      return `<div class="jn-link-preset-row${personal ? "" : " jn-link-preset-sealed"}"
+          data-preset-id="${esc(preset.id)}">
+        <button type="button" class="jn-ft-preset jn-ft-link-preset"
+          data-jn-link-preset="${esc(preset.id)}"${preset.builtIn ? ' data-sealed="true"' : ""}>
+          <svg class="jn-ft-material-sample" viewBox="0 0 44 14" width="44" height="14" aria-hidden="true"
+            data-preset-sample="${esc(preset.id)}"></svg>
+          <span>${label(preset.label)}</span>
+          ${preset.builtIn ? `<small>${esc(t("JN.Appearance.Sealed"))}</small>` : ""}
+        </button>
+        ${personal ? `<button type="button" class="jn-link-preset-more"
+            data-preset-more="${esc(preset.id)}" aria-haspopup="menu" aria-expanded="false"
+            aria-label="${esc(t("JN.Link.PresetMoreActions"))}"
+            title="${esc(t("JN.Link.PresetMoreActions"))}">\u22ef</button>
+          <div class="jn-link-preset-actions" role="menu" hidden>
+            <button type="button" role="menuitem" class="jn-link-preset-rename"
+              data-preset-rename="${esc(preset.id)}">${esc(t("JN.Link.PresetRename"))}</button>
+            <button type="button" role="menuitem" class="jn-link-preset-delete"
+              data-preset-delete="${esc(preset.id)}">${esc(t("JN.Link.PresetDelete"))}</button>
+          </div>` : ""}
+      </div>`;
+    };
     return {
       title: t("JN.Link.Presets"),
       html: `<div class="jn-ft-presets-body"></div>`,
       bind: el => {
         const host = el.querySelector(".jn-ft-presets-body");
+        const service = this.appearance?.presets;
+        const register = service?.register;
+        const hasLink = target.kind === "link" && Boolean(target.link?.id);
+        const canSave = hasLink && typeof register === "function";
+        const saveReason = !hasLink
+          ? t("JN.Link.PresetSaveSelectLink")
+          : typeof register !== "function" ? t("JN.Link.PresetSaveUnavailable") : "";
+        let status = null;
+        const statusMarkup = () => status
+          ? `<div class="jn-link-preset-status${status.error ? " is-error" : ""}"
+              role="status" aria-live="polite" data-error="${status.error ? "true" : "false"}">${esc(status.text)}</div>`
+          : "";
+        const setStatus = (key, { error = false } = {}) => {
+          status = { text: t(key), error };
+          if (host.isConnected) draw();
+        };
+        const closeMenus = except => {
+          host.querySelectorAll(".jn-link-preset-actions").forEach(actions => {
+            if (actions === except) return;
+            actions.hidden = true;
+            actions.closest(".jn-link-preset-row")?.querySelector("[data-preset-more]")
+              ?.setAttribute("aria-expanded", "false");
+          });
+        };
+        const savePreset = async () => {
+          if (!hasLink || typeof register !== "function") {
+            setStatus("JN.Link.PresetSaveUnavailable", { error: true });
+            return;
+          }
+          const name = await this.#promptLinkPresetName(
+            t("JN.Link.PresetNameTitle"), t("JN.Link.PresetDefaultName"));
+          if (!name || !host.isConnected) return;
+          const stored = this.#storedLinkPresetValues(target.link);
+          if (!stored) {
+            setStatus("JN.Link.PresetSaveNoStored", { error: true });
+            return;
+          }
+          const { id } = this.#personalLinkPresetId();
+          const preset = {
+            version: 1,
+            id,
+            label: name,
+            values: { link: stored },
+            unset: []
+          };
+          try {
+            await register(preset, { persist: true });
+            if (!host.isConnected) return;
+            setStatus("JN.Link.PresetSaved");
+          } catch {
+            setStatus("JN.Link.PresetSaveFailed", { error: true });
+          }
+        };
+        const renamePreset = async preset => {
+          if (!preset || typeof register !== "function") return;
+          const name = await this.#promptLinkPresetName(
+            t("JN.Link.PresetRenameTitle"), String(preset.label ?? preset.id));
+          if (!name || !host.isConnected) return;
+          try {
+            await register({
+              version: preset.version ?? 1,
+              id: preset.id,
+              label: name,
+              values: preset.values,
+              unset: preset.unset ?? []
+            }, { persist: true });
+            if (!host.isConnected) return;
+            status = { text: t("JN.Link.PresetRenamed"), error: false };
+            draw();
+          } catch {
+            setStatus("JN.Link.PresetRenameFailed", { error: true });
+          }
+        };
+        const deletePreset = async preset => {
+          if (!preset || typeof service?.remove !== "function") {
+            setStatus("JN.Link.PresetDeleteFailed", { error: true });
+            return;
+          }
+          const confirmed = await this.#confirmLinkPresetDelete(preset.label ?? preset.id);
+          if (!confirmed || !host.isConnected) return;
+          try {
+            const removed = await service.remove(preset.id);
+            if (!host.isConnected) return;
+            status = {
+              text: t(removed === true ? "JN.Link.PresetDeleted" : "JN.Link.PresetDeleteFailed"),
+              error: removed !== true
+            };
+            draw();
+          } catch {
+            setStatus("JN.Link.PresetDeleteFailed", { error: true });
+          }
+        };
         const draw = () => {
           const presets = this.#linkPresets();
           const builtIns = presets.filter(preset => preset.builtIn);
           const personal = presets.filter(preset => !preset.builtIn);
-          const register = this.appearance?.presets?.register;
           host.innerHTML = `
-            <button type="button" class="jn-ft-preset-new jn-ft-preset" data-jn-link-preset-new
-              ${typeof register === "function" ? "" : "disabled"}>${esc(t("JN.Appearance.New"))}</button>
             <div class="jn-ft-presets-built-in">${builtIns.map(row).join("")}</div>
             ${personal.length ? `<div class="jn-ft-sub">${esc(t("JN.Link.PresetsMine"))}</div>
-              <div class="jn-ft-presets-mine">${personal.map(row).join("")}</div>` : ""}`;
+              <div class="jn-ft-presets-mine">${personal.map(row).join("")}</div>` : ""}
+            <div class="jn-ft-preset-save-row">
+              <button type="button" class="jn-ft-preset-save jn-link-preset-save"
+                data-jn-link-save-preset ${canSave ? "" : "disabled"}
+                ${!canSave && saveReason ? `title="${esc(saveReason)}"` : ""}>${esc(t("JN.Link.SaveAsPreset"))}</button>
+              ${!canSave && saveReason ? `<span class="jn-link-preset-reason">${esc(saveReason)}</span>` : ""}
+            </div>
+            ${statusMarkup()}`;
           for (const holder of host.querySelectorAll("[data-preset-sample]")) {
             const preset = presets.find(entry => entry.id === holder.dataset.presetSample);
             if (!preset) continue;
@@ -5006,24 +5175,37 @@ export default class JournalCanvas {
               commit(this.#canonicalFields(preset.values.link));
             };
           }
-          const newButton = host.querySelector("[data-jn-link-preset-new]");
-          if (newButton) newButton.onclick = () => {
-            if (typeof register !== "function") return;
-            const { id, index } = this.#personalLinkPresetId();
-            const preset = {
-              version: 1,
-              id,
-              label: `${t("JN.Appearance.NewLook")} ${index}`,
-              values: { link: this.#linkPresetValues(target) },
-              unset: []
+          for (const button of host.querySelectorAll("[data-preset-more]")) {
+            button.onclick = event => {
+              event.preventDefault();
+              event.stopPropagation();
+              const actions = button.closest(".jn-link-preset-row")
+                ?.querySelector(".jn-link-preset-actions");
+              if (!actions) return;
+              const open = actions.hidden;
+              closeMenus(actions);
+              actions.hidden = !open;
+              button.setAttribute("aria-expanded", String(open));
             };
-            try {
-              const result = register(preset, { persist: true });
-              Promise.resolve(result).then(() => { if (host.isConnected) draw(); }).catch(() => {});
-            } catch {
-              // A missing personal library leaves the current look untouched.
-            }
-          };
+          }
+          for (const button of host.querySelectorAll("[data-preset-rename]")) {
+            const preset = presets.find(entry => entry.id === button.dataset.presetRename);
+            button.onclick = event => {
+              event.preventDefault();
+              event.stopPropagation();
+              renamePreset(preset);
+            };
+          }
+          for (const button of host.querySelectorAll("[data-preset-delete]")) {
+            const preset = presets.find(entry => entry.id === button.dataset.presetDelete);
+            button.onclick = event => {
+              event.preventDefault();
+              event.stopPropagation();
+              deletePreset(preset);
+            };
+          }
+          const saveButton = host.querySelector("[data-jn-link-save-preset]");
+          if (saveButton) saveButton.onclick = savePreset;
         };
         draw();
       }
