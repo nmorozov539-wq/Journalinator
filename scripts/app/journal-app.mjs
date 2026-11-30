@@ -438,6 +438,83 @@ export default class JournalApp extends ApplicationV2 {
     }
   }
 
+  #noteTarget(noteId) {
+    if (!noteId) return null;
+    if (this.#view === "private") {
+      const page = this.#private.page;
+      if (!page?.id) return null;
+      return { kind: "note", board: "private", workspaceId: page.id, noteId };
+    }
+    return { kind: "note", board: "shared", noteId };
+  }
+
+  #resolveNoteAppearance(noteId) {
+    const appearance = appearanceFacade();
+    const target = this.#noteTarget(noteId);
+    if (!appearance || !target) return null;
+    try {
+      const resolved = appearance.resolve({ target });
+      const note = resolved?.value?.note ?? null;
+      if (!note) return null;
+      const requested = resolved.requestedIds ?? {};
+      const requestedRenderer = requested["/note/rendererId"] ?? requested["/rendererId"] ?? null;
+      const requestedMaterial = requested["/note/material/definitionId"]
+        ?? requested["/material/definitionId"] ?? null;
+      return {
+        ...note,
+        ...(requestedRenderer ? { rendererId: requestedRenderer } : {}),
+        ...(requestedMaterial
+          ? { material: { ...note.material, definitionId: requestedMaterial } }
+          : {}),
+        requestedIds: requested,
+        diagnostics: resolved.diagnostics ?? []
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async #applyNoteCanonical(noteId, patch, {
+    private: isPrivate = false, lease = null, workspaceRevision = null
+  } = {}) {
+    const appearance = appearanceFacade();
+    const target = this.#noteTarget(noteId);
+    if (!appearance || !target) return false;
+    const read = appearance.settings.read(target);
+    const request = {
+      target,
+      expectedRevision: Number.isInteger(read?.revision) ? read.revision : 0,
+      lease,
+      // The note controls pass a category patch (`{note:{...}}`); the public
+      // mutation boundary accepts only `{set,unset}`.
+      patch: patch && (Object.hasOwn(patch, "set") || Object.hasOwn(patch, "unset"))
+        ? patch : { set: patch ?? {}, unset: [] }
+    };
+    if (isPrivate) request.expectedWorkspaceRevision = workspaceRevision;
+    try {
+      const result = await appearance.settings.apply(request);
+      return result?.ok === true;
+    } catch {
+      return false;
+    }
+  }
+
+  async #updateNoteAppearance(ids, patch, context = {}) {
+    const noteIds = Array.isArray(ids) ? ids : [];
+    if (!noteIds.length) return false;
+    let ok = true;
+    for (const noteId of noteIds) {
+      if (this.#view === "private") {
+        ok = await this.#private.applyNoteAppearance(noteId, patch, context) && ok;
+      } else {
+        const result = await this.#withShortLease(noteId, lease =>
+          this.#applyNoteCanonical(noteId, patch, { lease }));
+        ok = (result === true) && ok;
+      }
+    }
+    return ok;
+  }
+
   #stampTarget(noteId) {
     if (!noteId) return null;
     if (this.#view === "private") {
@@ -725,7 +802,10 @@ export default class JournalApp extends ApplicationV2 {
     onHistory: id => this.#openHistory(id),
     onSendNote: id => this.#openSendPanel(this.element, null, id, "shared"),
     onCopyNotes: ids => this.#copyNotes(ids),
-    onDeleteNotes: ids => this.#deleteNotes(ids)
+    onDeleteNotes: ids => this.#deleteNotes(ids),
+    resolveNoteAppearance: noteId => this.#resolveNoteAppearance(noteId),
+    onUpdateNoteAppearance: (ids, patch, context) =>
+      this.#updateNoteAppearance(ids, patch, context)
   });
 
   #private = new PrivateWorkspace({
@@ -748,7 +828,10 @@ export default class JournalApp extends ApplicationV2 {
       button?.setAttribute("aria-pressed", String(active));
     },
     onStampAppearance: (noteId, fields, context) =>
-      this.#applyStampCanonical(noteId, fields, { ...context, private: true })
+      this.#applyStampCanonical(noteId, fields, { ...context, private: true }),
+    resolveNoteAppearance: noteId => this.#resolveNoteAppearance(noteId),
+    onUpdateNoteAppearance: (noteId, patch, context) =>
+      this.#applyNoteCanonical(noteId, patch, { ...context, private: true })
   });
 
   #select(noteId) {

@@ -368,6 +368,15 @@ export default class JournalCanvas {
       onStamp: (ids, trigger) => this.openStampPicker(ids[0], trigger),
       onLayout: (ids, layout) => this.callbacks.onSetLayout?.(ids, layout),
       onAppearance: (ids, patch) => this.callbacks.onSetAppearance?.(ids, patch),
+      ...(typeof this.callbacks.resolveNoteAppearance === "function"
+        ? { resolveNoteAppearance: id => this.callbacks.resolveNoteAppearance(id) }
+        : {}),
+      ...(typeof this.callbacks.onUpdateNoteAppearance === "function"
+        ? {
+            onUpdateNoteAppearance: (ids, patch, context) =>
+              this.callbacks.onUpdateNoteAppearance(ids, patch, context)
+          }
+        : {}),
       onChooseBackground: ids => this.callbacks.onChooseBackground?.(ids),
       onAuto: ids => {
         // Apply the automatic dimensions locally before the write round-trip so the toggle
@@ -395,6 +404,7 @@ export default class JournalCanvas {
   setAppearance(appearance = null, backgroundResolved = null) {
     this.appearance = appearance ?? null;
     this.backgroundAppearance = backgroundResolved ?? null;
+    this.selectionBar?.setAppearance?.(this.appearance);
     if (this.appearance && this.backgroundAppearance) {
       // CSS uses this attribute to hide the legacy ::before/::after board layers.
       this.root.dataset.jnAppearance = "on";
@@ -467,6 +477,119 @@ export default class JournalCanvas {
   #disposeBackgroundPainter() {
     this.backgroundPainter?.dispose?.();
     this.backgroundPainter = null;
+  }
+
+  // --- Canonical note appearance ------------------------------------------------------------
+  // The host resolves one NoteSettings value per note and supplies the renderNote adapter. The
+  // renderer owns the body/paper subtree only; the card root, in-place editor, selection/resize
+  // chrome, pins and stamps stay host-owned. Without both seams the legacy card render is exact.
+
+  #noteRenderer() {
+    const render = this.appearance?.renderers?.renderNote;
+    return typeof render === "function" ? render : null;
+  }
+
+  #resolveNoteAppearance(noteId) {
+    const resolve = this.callbacks?.resolveNoteAppearance;
+    if (typeof resolve !== "function" || !this.#noteRenderer()) return null;
+    try {
+      const value = resolve(noteId);
+      return value && typeof value === "object" ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Fold the renderer's detached paper into the card's existing paper element. The card keeps
+   * one in-flow `.jn-card-paper` rectangle, its `.jn-note-body` listener and the source editor;
+   * only material/effect style and the rendered body subtree move.
+   */
+  #applyCanonicalNotePaper(paper, view) {
+    if (!paper) return;
+    const rendererPaper = view?.paper ?? null;
+    if (!rendererPaper) {
+      paper.classList.remove("jn-ap-note-paper");
+      paper.removeAttribute("data-jn-appearance-paper");
+      paper.removeAttribute("style");
+      for (const node of paper.querySelectorAll(
+        ":scope > [data-jn-appearance-texture], :scope > [data-jn-appearance-image]"
+      )) node.remove();
+      return;
+    }
+
+    // Paint layers are re-created from the renderer paper on every appearance render.
+    for (const node of paper.querySelectorAll(
+      ":scope > [data-jn-appearance-texture], :scope > [data-jn-appearance-image]"
+    )) node.remove();
+
+    paper.classList.add("jn-ap-note-paper");
+    paper.setAttribute("data-jn-appearance-paper", "");
+    // Keep only the visual recipe inline. Sizing belongs to the host root/min-height seam, and
+    // the paper always stretches across the root so paper, hit area and chrome share a rect.
+    paper.setAttribute("style", rendererPaper.getAttribute("style") ?? "");
+    paper.style.setProperty("width", "100%");
+    paper.style.setProperty("flex", "1 1 auto");
+    paper.style.removeProperty("height");
+    paper.style.removeProperty("min-height");
+    paper.style.removeProperty("max-height");
+    // Card rotation overrides material tilt. When the card is unrotated, the
+    // canonical tilt is the only rotation and stays on the paper; otherwise the
+    // root owns rotation so paper/hit/selection/resize share one rectangle.
+    const transform = rendererPaper.style.transform;
+    const cardRotation = Number(view?.rotation) || 0;
+    const tilt = /rotate\(\s*(-?[\d.]+)deg\s*\)/i.exec(transform ?? "");
+    const card = paper.closest?.(".jn-card");
+    if (!cardRotation && tilt && card) {
+      // Rotate the root, not the paper: selection outline, hit area and resize
+      // handle must keep sharing the visible paper rectangle.
+      card.style.setProperty("--jn-note-rotation", `${tilt[1]}deg`);
+    }
+    paper.style.removeProperty("transform");
+
+    const body = paper.querySelector(":scope > .jn-note-body");
+    const paintLayers = [...rendererPaper.children]
+      .filter(node => node.matches?.("[data-jn-appearance-texture], [data-jn-appearance-image]"));
+    for (const layer of paintLayers) paper.insertBefore(layer, body ?? paper.firstChild);
+
+    if (body) body.setAttribute("data-jn-appearance-body", "");
+  }
+
+  #applyNoteDiagnostics(el, view) {
+    if (!el) return;
+    if (!view?.canonical && !view?.diagnostics?.length) {
+      el.querySelector(".jn-card-appearance-diagnostic")?.remove();
+      delete el.dataset.jnRenderer;
+      delete el.dataset.jnRendererRequested;
+      delete el.dataset.jnNoteDiagnostic;
+      delete el.dataset.jnNoteMaterial;
+      return;
+    }
+    el.dataset.jnRenderer = view.effectiveRendererId ?? "";
+    if (view.requestedRendererId) el.dataset.jnRendererRequested = view.requestedRendererId;
+    else delete el.dataset.jnRendererRequested;
+    if (view.diagnostics?.length) {
+      el.dataset.jnNoteDiagnostic = view.diagnostics.map(entry => entry.code ?? "diagnostic").join(",");
+    } else {
+      delete el.dataset.jnNoteDiagnostic;
+    }
+    let notice = el.querySelector(".jn-card-appearance-diagnostic");
+    if (!view.diagnostics?.length) {
+      notice?.remove();
+      return;
+    }
+    if (!notice) {
+      notice = el.ownerDocument.createElement("div");
+      notice.className = "jn-card-appearance-diagnostic";
+      notice.setAttribute("role", "status");
+      notice.setAttribute("aria-live", "polite");
+      const paper = el.querySelector(".jn-card-paper");
+      if (paper?.nextSibling) el.insertBefore(notice, paper.nextSibling);
+      else el.appendChild(notice);
+    }
+    notice.dataset.code = view.diagnostics[0]?.code ?? "diagnostic";
+    notice.textContent = view.diagnostics[0]?.message ?? "";
+    notice.title = view.diagnostics.map(entry => entry.message ?? entry.code ?? "").join("\n");
   }
 
   // --- Canonical link appearance ------------------------------------------------------------
@@ -1015,12 +1138,19 @@ export default class JournalCanvas {
     const editing = this.editingNoteId === note._id;
     const preview = locked ? getNotePreview(note._id) : null;
     const sanitizer = globalThis.foundry?.utils?.cleanHTML;
+    const appearance = this.#resolveNoteAppearance(note._id);
+    const availableWidth = this.root.clientWidth > 0 ? this.root.clientWidth : null;
     const view = createCardView(note, {
       readOnly: this.readOnly || locked,
       preview,
       card: cardData,
       sanitizer: typeof sanitizer === "function" ? sanitizer : undefined,
-      t
+      t,
+      appearance,
+      renderNote: appearance ? this.#noteRenderer() : null,
+      document: this.root.ownerDocument,
+      measure: this.measure,
+      availableWidth
     });
 
     let el = this.cardEls.get(note._id);
@@ -1083,7 +1213,7 @@ export default class JournalCanvas {
     // The board geometry code and selection outline still read the short token.
     el.style.setProperty("--jn-rotation", view.cssVars["--jn-note-rotation"]);
 
-    if (view.skin.torn) {
+    if (!view.canonical && view.skin.torn) {
       el.style.setProperty("--jn-tear", tearPolygon(note._id));
       el.dataset.tearSeed = String(tearSeed(note._id));
     } else {
@@ -1098,11 +1228,16 @@ export default class JournalCanvas {
     const author = game.users.get(note.system.authorId);
     el.style.setProperty("--jn-author-color", author?.color ?? "#8d8d97");
 
+    // Fold the canonical paper material/effects into the one host paper rectangle. This never
+    // touches the card root, source surface, selection outline or resize handle.
+    this.#applyCanonicalNotePaper(el.querySelector(".jn-card-paper"), view);
+    this.#applyNoteDiagnostics(el, view);
+
     // Never rebuild the rendered body under an open editor: a remote update must not reset the
     // caret, selection, IME composition or undo history. The read body is simply hidden by CSS.
     const content = el.querySelector(".jn-note-body");
     if (!editing) content.innerHTML = view.html;
-    if (view.parsed.effectiveLayout === "profile") {
+    if (view.effectiveLayout === "profile") {
       const portrait = content.querySelector("img");
       if (portrait) portrait.classList.add("jn-profile-portrait");
     }
@@ -1192,12 +1327,18 @@ export default class JournalCanvas {
     if (!input || typeof input.value !== "string") return view;
     const cardData = this.layout.cards?.[note._id] ?? null;
     const sanitizer = globalThis.foundry?.utils?.cleanHTML;
+    const appearance = this.#resolveNoteAppearance(note._id);
     return createCardView(note, {
       readOnly: false,
       preview: { body: input.value },
       card: cardData,
       sanitizer: typeof sanitizer === "function" ? sanitizer : undefined,
-      t
+      t,
+      appearance,
+      renderNote: appearance ? this.#noteRenderer() : null,
+      document: this.root.ownerDocument,
+      measure: this.measure,
+      availableWidth: this.root.clientWidth > 0 ? this.root.clientWidth : null
     });
   }
 
@@ -1217,6 +1358,43 @@ export default class JournalCanvas {
 
   #computeAutoSize(note, view) {
     const available = this.root.clientWidth > 0 ? this.root.clientWidth : undefined;
+    // Canonical output supplies its own measured proposal (renderer policy, rendered height).
+    // It is a proposal only: the existing auto/manual/origin seam still owns persistence.
+    if (view?.canonical && view.measurement) {
+      const key = [
+        "canonical", view.measurement.key ?? "",
+        available ?? "full", this.fontVersion, this.imageVersion
+      ].join("|");
+      const cached = this.autoSizes.get(note._id);
+      if (cached?.key === key) return { ...cached.size };
+      const proposal = view.measurement;
+      const width = Math.min(AUTO_MAX_WIDTH, Math.max(1,
+        Number.isFinite(proposal.width) ? proposal.width : 220));
+      let height = Math.max(AUTO_MIN_HEIGHT,
+        Number.isFinite(proposal.height) ? proposal.height : AUTO_MIN_HEIGHT);
+      if (proposal.measured !== true) {
+        // No real height was available (delayed image/font, test adapter). Keep the readable
+        // legacy content height rather than clipping a long note at the policy floor.
+        const fallbackMeasure = typeof this.measure === "function"
+          ? payload => {
+              const result = this.measure(payload);
+              return result === null || result === undefined ? undefined : result;
+            }
+          : this.measure;
+        const fallback = computeAutoSize({
+          parsed: view.parsed,
+          layout: view.effectiveLayout ?? view.parsed.effectiveLayout,
+          skin: view.skin,
+          measure: fallbackMeasure,
+          availableWidth: available,
+          html: view.html
+        });
+        height = Math.max(height, fallback.height);
+      }
+      const bounded = { width, height };
+      this.autoSizes.set(note._id, { key, size: bounded });
+      return { ...bounded };
+    }
     const key = autoSizeCacheKey({
       parsed: view.parsed,
       layout: view.parsed.effectiveLayout,

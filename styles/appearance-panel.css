@@ -688,3 +688,95 @@
   background-repeat: no-repeat;
   background-size: cover;
 }
+
+/* Note appearance popover: compact canonical rows in the existing control column. */
+.jn-ap-note-type,
+.jn-ap-note-material,
+.jn-ap-note-ink,
+.jn-ap-note-font,
+.jn-ap-note-effects { display: flex; flex-direction: column; gap: 4px; }
+.jn-ap-note-type-button,
+.jn-ap-note-effects-button {
+  width: 100%;
+  padding: 4px 6px;
+  border: 1px solid var(--jn-line);
+  border-radius: 4px;
+  background: var(--jn-control);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.jn-ap-note-type-panel,
+.jn-ap-note-effects-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid var(--jn-line);
+  border-radius: 5px;
+  background: var(--jn-panel);
+}
+.jn-ap-note-type-panel[hidden],
+.jn-ap-note-effects-popover[hidden] { display: none; }
+.jn-ap-note-type-grid,
+.jn-ap-note-materials,
+.jn-ap-note-fonts,
+.jn-ap-note-ink-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.jn-ap-note-type-card,
+.jn-ap-note-materials button,
+.jn-ap-note-fonts button {
+  padding: 4px 5px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.jn-ap-note-type-card:hover,
+.jn-ap-note-materials button:hover,
+.jn-ap-note-fonts button:hover { border-color: var(--jn-line); background: var(--jn-bg); }
+.jn-ap-note-type-card.is-selected,
+.jn-ap-note-materials button.is-selected,
+.jn-ap-note-fonts button.is-selected { border-color: var(--jn-acc); color: var(--jn-acc); }
+.jn-ap-note-type-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 46px;
+  height: 34px;
+  padding: 3px;
+  border: 1px solid var(--jn-line);
+  background: var(--jn-paper-memo, #e0cba4);
+}
+.jn-ap-note-type-line { height: 2px; background: color-mix(in srgb, var(--jn-text) 38%, transparent); }
+.jn-ap-note-type-portrait { height: 12px; border: 1px solid currentColor; }
+.jn-ap-note-type-rule { height: 1px; background: currentColor; }
+.jn-ap-note-auto-list { display: flex; flex-direction: column; gap: 3px; }
+.jn-ap-note-auto-row { display: flex; align-items: center; gap: 4px; }
+.jn-ap-note-auto-row button { padding: 0 4px; }
+.jn-ap-note-ink-well { display: flex; align-items: center; gap: 5px; }
+.jn-ap-note-ink-native { width: 34px; height: 24px; padding: 0; border: 1px solid var(--jn-line); background: transparent; }
+.jn-ap-note-ink-hex { width: 82px; min-height: 24px; border: 1px solid var(--jn-line); border-radius: 4px; background: var(--jn-control); color: inherit; }
+.jn-ap-note-ink-swatches button,
+.jn-ap-note-material button { min-width: 22px; min-height: 22px; }
+.jn-ap-note-effect { display: flex; flex-direction: column; gap: 3px; padding-top: 4px; border-top: 1px solid var(--jn-line); }
+.jn-ap-note-effect-title { font-weight: 600; font-size: 11px; }
+.jn-ap-note-effect-toggle { display: flex; align-items: center; gap: 4px; font-size: 11px; }
+.jn-ap-note-effect input[type="range"] { width: 100%; }
+.jn-ap-note-effects-done { align-self: flex-end; }
+.jn-ap-note-fonts button { width: 100%; font-size: 14px; }
+
+/* Canonical note ink reaches the actual body/headings, overriding legacy paper ink tokens. */
+.jn-canvas .jn-card-paper[data-jn-appearance-paper] .jn-note-body,
+.jn-canvas .jn-card-paper[data-jn-appearance-paper] .jn-note-body :is(h1,h2,h3,h4,h5,h6,p,li,blockquote) {
+  color: var(--jn-note-ink, inherit);
+}
+/* Legacy rows are hidden with the HTML attribute; repository CSS resets display. */
+.jn-selection-row[hidden] { display: none !important; }
+/* Keep the in-place editor/control popover above the canonical note paper. */
+.jn-canvas .jn-card-paper[data-jn-appearance-paper] { isolation: isolate; }

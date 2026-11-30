@@ -240,6 +240,9 @@ export function builtinDefinitions() {
     type: "edge", shape: "torn", amount: 0.024
   }));
   definitions.push(baseDefinition("shadow-paper", "note-effect", "Paper shadow", PAPER_SHADOW));
+  definitions.push(baseDefinition("shadow-none", "note-effect", "No shadow", {
+    type: "shadow", layers: []
+  }));
   definitions.push(baseDefinition("tilt-paper", "note-effect", "Paper tilt", {
     type: "tilt", amplitude: 2
   }));

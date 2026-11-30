@@ -3,7 +3,9 @@
  *
  * The card contains the parsed body exactly once. No label, heading, kind, image field,
  * location, blocks or secret data participates in rendering: appearance comes solely from
- * `system.layout` + `system.skin`, and title/caption/portrait are derived by the shared parser.
+ * `system.layout` + `system.skin`, unless the host supplies resolved canonical note appearance
+ * and the `renderNote` adapter. The canonical adapter owns only the rendered body/paper subtree;
+ * the Markdown source and the card root remain host-owned.
  */
 
 import { parseDocument } from "../document/parse.mjs";
@@ -14,6 +16,28 @@ function selectedLayoutOf(note) {
   return note?.system?.layout === "profile" ? "profile" : "plain";
 }
 
+function layoutForRenderer(rendererId, parsed) {
+  if (rendererId === "journalinator:profile") return "profile";
+  if (rendererId === "journalinator:document") return "document";
+  if (rendererId === "journalinator:plain") return "plain";
+  return parsed?.effectiveLayout ?? "plain";
+}
+
+/**
+ * Hand the host paper element back detached from the renderer fragment. The fragment itself is
+ * only a temporary carrier; the card keeps the single paper/body rectangle it already owns.
+ */
+function detachPaper(rendered) {
+  const fragment = rendered?.fragment;
+  if (!fragment) return null;
+  const paper = fragment.firstElementChild ?? null;
+  if (paper && typeof fragment.removeChild === "function") {
+    try { fragment.removeChild(paper); } catch { /* already detached */ }
+  }
+  try { rendered.dispose?.(); } catch { /* disposal must never break a render */ }
+  return paper;
+}
+
 /**
  * @param {Object} note Shared note page (`_id`, `system.body`, `system.layout`, `system.skin`).
  * @param {Object} [options]
@@ -21,14 +45,24 @@ function selectedLayoutOf(note) {
  * @param {{body?: string}|null} [options.preview] Ephemeral remote preview body.
  * @param {{rotation?: number, sizing?: Object}|null} [options.card] Layout card.
  * @param {(html: string) => string} [options.sanitizer]
- * @param {(key: string, data?: Object) => string} [options.t] Placeholder label resolver.
+ * @param {(key: string, data?: Object) => string} [options.t]
+ * @param {Object|null} [options.appearance] Resolved canonical NoteSettings.
+ * @param {Function|null} [options.renderNote] Host renderNote adapter.
+ * @param {Document|null} [options.document] Document used to build detached renderer output.
+ * @param {Function|Object|null} [options.measure] Existing sizing measurement seam.
+ * @param {number|null} [options.availableWidth] Canvas width available to the card.
  */
 export function createCardView(note, {
   readOnly = false,
   preview = null,
   card = null,
   sanitizer = null,
-  t = null
+  t = null,
+  appearance = null,
+  renderNote = null,
+  document: documentFactory = null,
+  measure = null,
+  availableWidth = null
 } = {}) {
   const system = note?.system ?? {};
   const selectedLayout = selectedLayoutOf(note);
@@ -45,18 +79,67 @@ export function createCardView(note, {
   const sanitize = typeof sanitizer === "function"
     ? sanitizer
     : globalThis.foundry?.utils?.cleanHTML;
-  const html = renderDocument(parsed, {
-    sanitizer: typeof sanitize === "function" ? sanitize : undefined,
-    interactiveTasks: !readOnly,
-    ...(typeof t === "function" ? { t } : {})
-  });
+
+  let html = "";
+  let paper = null;
+  let measurement = null;
+  let diagnostics = [];
+  let effectiveRendererId = null;
+  let requestedRendererId = appearance?.rendererId ?? null;
+  let effectiveLayout = parsed.effectiveLayout;
+  let canonical = false;
+
+  if (appearance && typeof renderNote === "function") {
+    try {
+      const rendered = renderNote({
+        appearance,
+        body,
+        noteId: note?._id ?? "",
+        readOnly,
+        legacySelectedLayout: selectedLayout,
+        template: system.template,
+        document: documentFactory ?? globalThis.document,
+        sanitizer: typeof sanitize === "function" ? sanitize : undefined,
+        measure,
+        availableWidth: Number.isFinite(availableWidth) ? availableWidth : null
+      });
+      if (rendered && typeof rendered.html === "string") {
+        canonical = true;
+        html = rendered.html;
+        measurement = rendered.measurement ?? null;
+        diagnostics = Array.isArray(rendered.diagnostics) ? rendered.diagnostics : [];
+        effectiveRendererId = rendered.effectiveRendererId ?? null;
+        effectiveLayout = layoutForRenderer(effectiveRendererId, parsed);
+        paper = detachPaper(rendered);
+      }
+    } catch (error) {
+      // A host adapter failure falls back to the readable legacy body and keeps that fact
+      // visible to the card instead of blanking the note.
+      diagnostics = [{
+        code: "renderer-error",
+        message: "note appearance renderer failed",
+        error: String(error)
+      }];
+    }
+  }
+
+  if (!canonical) {
+    html = renderDocument(parsed, {
+      sanitizer: typeof sanitize === "function" ? sanitize : undefined,
+      interactiveTasks: !readOnly,
+      ...(typeof t === "function" ? { t } : {})
+    });
+  }
+
   const classes = [
     "jn-card",
-    `jn-card-${parsed.effectiveLayout}`,
-    `jn-skin-paper-${skin.paper}`,
-    `jn-skin-font-${skin.font}`,
-    skin.torn ? "jn-torn" : "",
-    selectedLayout === "profile" && parsed.effectiveLayout === "plain"
+    `jn-card-${effectiveLayout}`,
+    ...(canonical ? [] : [
+      `jn-skin-paper-${skin.paper}`,
+      `jn-skin-font-${skin.font}`,
+      skin.torn ? "jn-torn" : ""
+    ]),
+    selectedLayout === "profile" && effectiveLayout === "plain"
       ? "jn-profile-fallback"
       : ""
   ].filter(Boolean);
@@ -68,7 +151,14 @@ export function createCardView(note, {
     rotation,
     cssVars,
     classes,
-    html
+    html,
+    canonical,
+    paper,
+    measurement,
+    diagnostics,
+    effectiveRendererId,
+    requestedRendererId,
+    effectiveLayout
   };
 }
 

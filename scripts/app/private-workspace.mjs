@@ -42,7 +42,7 @@ function clamp(value, min, max, fallback) {
 export default class PrivateWorkspace {
   constructor({
     onChange, onSelectionChange, onSend, onStamp, onPinToolChange, onCopy,
-    onStampAppearance
+    onStampAppearance, resolveNoteAppearance, onUpdateNoteAppearance
   } = {}) {
     this.onChange = onChange ?? (() => {});
     this.onSelectionChange = onSelectionChange ?? (() => {});
@@ -51,6 +51,7 @@ export default class PrivateWorkspace {
     this.onPinToolChange = onPinToolChange ?? (() => {});
     this.onCopy = onCopy ?? (() => {});
     this.onStampAppearance = typeof onStampAppearance === "function" ? onStampAppearance : null;
+    this.onNoteAppearance = typeof onUpdateNoteAppearance === "function" ? onUpdateNoteAppearance : null;
     this.page = null;
     this.workspace = null;
     this.selectedNoteId = null;
@@ -96,7 +97,12 @@ export default class PrivateWorkspace {
       onHistory: id => this.openHistory(id),
       onSendNote: id => this.onSend(id),
       onCopyNotes: ids => this.copyNotes(ids),
-      onDeleteNotes: ids => this.deleteNotes(ids)
+      onDeleteNotes: ids => this.deleteNotes(ids),
+      ...(typeof resolveNoteAppearance === "function" ? { resolveNoteAppearance } : {}),
+      ...(typeof onUpdateNoteAppearance === "function"
+        ? { onUpdateNoteAppearance: (ids, patch, context) =>
+            this.applyNoteAppearanceMany(ids, patch, context) }
+        : {})
     });
 
     this.editor = new PrivateNoteEditor({
@@ -529,6 +535,29 @@ export default class PrivateWorkspace {
         ? attachedStampIds(data.layout.labels ?? {}, label.noteId) : [id];
       for (const removeId of ids) delete data.layout.labels[removeId];
     });
+  }
+
+  async applyNoteAppearanceMany(ids, patch, context = {}) {
+    for (const noteId of Array.isArray(ids) ? ids : []) {
+      await this.applyNoteAppearance(noteId, patch, context);
+    }
+    return true;
+  }
+
+  /** Canonical note appearance through the private local lease/workspace revision. */
+  async applyNoteAppearance(noteId, patch, context = {}) {
+    if (!this.onNoteAppearance || !noteId || !this.workspace?.notes?.[noteId]) return false;
+    const result = await this.#withLease(noteId, (transport, grant) => this.onNoteAppearance(
+      noteId,
+      patch,
+      { ...context, lease: grant.lease, workspaceRevision: grant.workspaceRev }
+    ), { checkpoint: false });
+    if (result === true || result?.ok === true) {
+      try { this.reloadWorkspace(); } catch { /* app handles incompatible reload */ }
+      this.onChange?.();
+      return true;
+    }
+    return false;
   }
 
   async addImageNote(ids) {

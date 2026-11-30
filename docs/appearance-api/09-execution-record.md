@@ -358,3 +358,40 @@ Excluded pre-existing work: `docs/appearance-api/08-ui-map.md` formatting and un
 - Exact committed diff digest: `c4e7d0c74f5bcc5a65a690125358944dcd55956e6836c1935f2d58a046dbfb60` (`git diff --binary dbc32b2..ce30e71 | sha256sum`).
 - Review identity: base `dbc32b2`, tracked Stage 5 diff SHA-256 `3242aedab7850e206700f30d233edb23bcb4084a66a25e16b35271377bb7cab5`; new tests paint `b48b5a1b…`, picker `314a0d7b…`, private `2befdde1…`. The committed diff digest above includes them.
 - Approval is scoped to that diff. The follow-up execution-record commit changes documentation only.
+
+## UI phase Stage 6 - notes (2026-11-30)
+
+Status: complete, independently reviewed, committed.
+
+### Implemented
+
+- `createCardView` accepts resolved NoteSettings and hosts `renderNote` for renderer selection, sanitized body output, diagnostics, effective renderer and measurement. The host card keeps one `.jn-card-paper`/`.jn-note-body` rectangle, the in-place Markdown source/editor, pins, stamps, selection and resize handle. Renderer/material changes never rewrite Markdown.
+- Canonical paper material/effects are folded onto the existing paper: material color/ink/font, texture/image wash, torn edge, tilt and shadow. Missing renderers fall back to full readable Markdown with the requested ID retained; missing material IDs are merged back from resolver `requestedIds`.
+- Measurement feeds the existing sizing seam; auto/manual sizing, origins, main pin, long-note readability and paper/hit/selection/resize rectangle are preserved. Stamps remain outside measurement. Canonical tilt rotates the card root (paper stays axis-aligned); a manual card rotation overrides material tilt.
+- Note Appearance popover now exposes Type (registered renderer wireframes, unavailable row, Auto priority list), Material paper cards, Ink well (native/hex/registry swatches), Font sample list, and nested Effects (texture, torn amount, tilt seed/amplitude/reroll, shadow). Changes are immediate; multi-select shows mixed state and writes every selected note; material selection preserves ink/font only when common.
+- Canonical note writes wrap the category patch into `{set,unset}` and use the note target with a short shared lease or private coordinator/workspace revision. Immediate slider/color writes are queued to avoid lease/revision races. Shadow disable uses built-in `journalinator:shadow-none`; shadow can be re-enabled normally.
+- Legacy paper/font/torn/background controls remain only when canonical callbacks are absent; hidden legacy rows are actually hidden. Added the note-control localization keys and styles.
+
+### Files
+
+Tracked: `scripts/app/card-view.mjs`, `scripts/app/canvas.mjs`, `scripts/app/journal-app.mjs`, `scripts/app/private-workspace.mjs`, `scripts/app/selection-bar.mjs`, `scripts/appearance/builtins.mjs`, `styles/appearance-panel.css`, `lang/en.json`, `lang/ru.json`, `docs/appearance-api/09-execution-record.md`.
+New: `tests/appearance-note-render.test.mjs`, `tests/appearance-note-controls.test.mjs`.
+Excluded pre-existing work: `docs/appearance-api/08-ui-map.md` formatting and untracked `docs/appearance-api/UI-plan.md`.
+
+### Verification
+
+- `node --test tests/appearance-note-render.test.mjs tests/appearance-note-controls.test.mjs tests/card-render.test.mjs tests/note-geometry.test.mjs tests/paper-geometry.test.mjs tests/sizing.test.mjs tests/editor-ui.test.mjs tests/appearance-renderers.test.mjs` -> 97 pass, 0 fail.
+- `node --test tests/appearance-*.test.mjs` -> 395 pass, 0 fail.
+- `node --test tests/appearance-ui-shell.test.mjs tests/ui-smoke.test.mjs tests/private-ui.test.mjs tests/private.test.mjs tests/note-protocol.test.mjs` -> 58 pass, 0 fail.
+- `npm test` -> 1099 pass, 0 fail (reviewer-run on the approved diff).
+- `npm run check` -> pass; `git diff --check` -> clean; both languages valid and 538 keys each.
+- No Foundry process, world, socket session, browser connection or live macro was used.
+
+### Independent review and resolution
+
+- First review rejected: note writes used the wrong patch shape; missing renderer/material IDs were replaced before UI; ink did not reach the body; legacy rows/image control remained visible; shadow disable could not re-enable; tilt doubled/removed rotation; overlapping writes raced leases; mixed material selection flattened ink/font.
+- Fixes: normalized `{set,unset}` patch; merge `requestedIds`; ink CSS on the body; force-hide legacy rows; add `shadow-none` and exclude it from selectable definitions; serialized writes; preserve only common ink/font; root-owned canonical tilt with no paper transform.
+- Re-review rejected only tilt/shadow; fixed root tilt and shadow re-enable. Final delta approved with no High/Medium findings. Residual limitations: no full JournalApp shared/private note-write integration test; requested-ID merge and ink CSS inspected rather than integration-tested; nonzero-card-rotation branch and logical-pin visual nuance lack dedicated tests; offline pixels/font metrics not certified.
+
+- Commit: pending at record time.
+- Exact reviewed identity: base `1f97e64`; tracked diff SHA-256 `ef1e52f0ea87ed2ca2fbe1eaca9a0651998976fe880c7e864ed97c969ce0300a`; new tests render `324ad8a7…`, controls `8701ab13…`.
