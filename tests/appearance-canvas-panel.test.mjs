@@ -1,7 +1,7 @@
 /**
- * Stage 2 Canvas tab: draft state, editor groups, preset rail and parent
- * integration. The facade follows the public appearance shape; no Foundry
- * globals or timers are involved.
+ * Focused offline coverage for the compact Canvas tab: list/preview tiles,
+ * one expanded row, autosave, bounds, shared/private authority and Frame's
+ * read-only placeholder.
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -21,28 +21,37 @@ const STRINGS = {
   "JN.Appearance.Canvas": "Canvas",
   "JN.Appearance.Follow": "Follow GM appearance",
   "JN.Appearance.FollowHint": "Use the shared appearance",
-  "JN.Appearance.New": "New",
-  "JN.Appearance.Sealed": "Sealed",
-  "JN.Appearance.Color": "Color",
-  "JN.Appearance.Hex": "Hex",
-  "JN.Appearance.Swatches": "Swatches",
-  "JN.Appearance.Done": "Done",
-  "JN.Appearance.Save": "Save",
+  "JN.Appearance.NewPreset": "New preset",
+  "JN.Appearance.Notices": "Notices",
+  "JN.Appearance.CloseNotices": "Close notices",
+  "JN.Appearance.Presets": "Appearance looks",
+  "JN.Appearance.PresetActions": "Actions for {name}",
+  "JN.Appearance.Retry": "Retry",
+  "JN.Appearance.Rename": "Rename",
+  "JN.Appearance.SaveName": "Save name",
+  "JN.Appearance.Delete": "Delete",
   "JN.Appearance.Cancel": "Cancel",
-  "JN.Appearance.Revert": "Revert",
-  "JN.Appearance.ResetDefaults": "Reset defaults",
-  "JN.Appearance.Discard": "Discard",
-  "JN.Appearance.KeepEditing": "Keep editing",
-  "JN.Appearance.DiscardPrompt": "Discard changes?",
-  "JN.Appearance.RemoteUpdated": "Shared look updated",
-  "JN.Appearance.Reload": "Reload",
+  "JN.Appearance.DeletePresetConfirm": "Delete “{name}”? Existing surfaces keep their look.",
+  "JN.Appearance.Sealed": "Built-in",
   "JN.Appearance.SaveFailed": "Could not save",
+  "JN.Appearance.SceneToggle": "Use scene colors",
   "JN.Appearance.SceneReady": "Scene: {scene} · ready",
   "JN.Appearance.SceneLoading": "Loading…",
   "JN.Appearance.LastGood": "Last good palette",
   "JN.Appearance.SceneFallback": "Scene colors unavailable — using fallback",
+  "JN.Appearance.Role.Base": "Base",
+  "JN.Appearance.Role.Panel": "Panel",
+  "JN.Appearance.Role.Raised": "Raised",
+  "JN.Appearance.Role.Control": "Control",
+  "JN.Appearance.Role.Text": "Text",
+  "JN.Appearance.Role.Muted": "Muted",
+  "JN.Appearance.Role.Border": "Border",
+  "JN.Appearance.Role.Accent": "Accent",
+  "JN.Appearance.Role.Success": "Success",
+  "JN.Appearance.Role.Warning": "Warning",
+  "JN.Appearance.Role.Danger": "Danger",
+  "JN.Appearance.Role.PrivateWorkspace": "Private workspace",
   "JN.Canvas.SceneToggle": "Use scene color",
-  "JN.Canvas.BaseColor": "Base color",
   "JN.Canvas.Texture": "Texture",
   "JN.Canvas.Picture": "Picture",
   "JN.Canvas.Lighting": "Lighting",
@@ -52,53 +61,23 @@ const STRINGS = {
   "JN.Canvas.MissingTexture": "Texture {id} is missing",
   "JN.Canvas.Scale": "Scale",
   "JN.Canvas.Strength": "Strength",
-  "JN.Canvas.PictureEnable": "Show picture",
   "JN.Canvas.PictureLoading": "Loading",
   "JN.Canvas.PictureLoaded": "Loaded",
   "JN.Canvas.PictureNone": "No picture",
   "JN.Canvas.PicturePick": "Choose picture",
-  "JN.Canvas.PictureRemove": "Remove picture",
+  "JN.Canvas.PictureClear": "Clear picture",
   "JN.Canvas.PictureMode": "Mode",
   "JN.Canvas.PictureTiles": "Tiles",
   "JN.Canvas.PictureCover": "Full coverage",
   "JN.Canvas.LightingEnable": "Use lighting",
   "JN.Canvas.VignetteColor": "Vignette color",
-  "JN.Canvas.Start": "Start",
-  "JN.Canvas.End": "End",
-  "JN.Canvas.WarmHighlight": "Warm highlight",
-  "JN.Canvas.FrameEnable": "Show frame",
-  "JN.Canvas.FrameDefinition": "Frame style",
-  "JN.Canvas.FrameCustom": "Custom",
-  "JN.Canvas.FrameSides": "Frame sides",
-  "JN.Canvas.EdgeType": "Type",
-  "JN.Canvas.EdgeEmpty": "Empty",
-  "JN.Canvas.EdgeSolid": "Solid",
-  "JN.Canvas.EdgeImage": "Image",
-  "JN.Canvas.Thickness": "Thickness",
-  "JN.Canvas.EdgeColor": "Edge color",
-  "JN.Canvas.EdgeImagePick": "Choose image",
-  "JN.Canvas.EdgeFit": "Fit",
-  "JN.Canvas.FitStretch": "Stretch",
-  "JN.Canvas.FitRepeat": "Repeat",
-  "JN.Canvas.FitContain": "Fit",
-  "JN.Canvas.Corners": "Corners",
-  "JN.Canvas.CornerTopLeft": "Top left",
-  "JN.Canvas.CornerTopRight": "Top right",
-  "JN.Canvas.CornerBottomLeft": "Bottom left",
-  "JN.Canvas.CornerBottomRight": "Bottom right",
-  "JN.Canvas.CornerClear": "Clear corner",
-  "JN.Canvas.CornerOwnership": "Corner ownership",
-  "JN.Canvas.OwnerHorizontal": "Horizontal",
-  "JN.Canvas.OwnerVertical": "Vertical",
-  "JN.Canvas.NewToCustomize": "Choose New to customize",
+  "JN.Canvas.InnerRadius": "Inner radius",
+  "JN.Canvas.OuterRadius": "Outer radius",
+  "JN.Canvas.FrameComingSoon": "Coming soon",
   "JN.Canvas.NewLook": "Canvas look",
   "JN.Canvas.Presets": "Canvas looks",
   "JN.Canvas.Unavailable": "Canvas appearance is unavailable",
-  "JN.Canvas.UnavailableHint": "Open a board with an editable background",
-  "JN.Canvas.SideTop": "Top",
-  "JN.Canvas.SideRight": "Right",
-  "JN.Canvas.SideBottom": "Bottom",
-  "JN.Canvas.SideLeft": "Left"
+  "JN.Canvas.UnavailableHint": "Open a board with an editable background"
 };
 
 const literal = value => ({ type: "literal", value });
@@ -137,11 +116,11 @@ function backgroundValues(overrides = {}) {
       textureOverlay: false
     },
     frame: {
-      enabled: false,
-      definitionId: null,
+      enabled: true,
+      definitionId: "journalinator:frame-saved",
       edges: {
-        top: emptyEdge("#3a2c20"), right: emptyEdge("#3a2c20"),
-        bottom: emptyEdge("#3a2c20"), left: emptyEdge("#3a2c20")
+        top: { type: "solid", thickness: 4, color: literal("#3a2c20"), asset: null, fit: "stretch" },
+        right: emptyEdge("#3a2c20"), bottom: emptyEdge("#3a2c20"), left: emptyEdge("#3a2c20")
       },
       cornerOwner: "horizontal",
       corners: { tl: null, tr: null, bl: null, br: null }
@@ -157,6 +136,7 @@ function backgroundValues(overrides = {}) {
 const DEFAULT_VALUES = backgroundValues({
   color: literal("#101010"),
   texture: { enabled: false, definitionId: null },
+  frame: { enabled: false, definitionId: null },
   lighting: {
     enabled: false,
     vignette: { color: literal("#080400"), strength: 0.55, start: 0.38, end: 1 }
@@ -173,24 +153,6 @@ const TEXTURE_DEFINITIONS = [
     schemaVersion: 1, id: "test:texture-grain", provider: "test", kind: "texture",
     label: "Grain", preview: null,
     defaults: { asset: { src: "assets/grain.svg" }, tintable: true, tileSize: { width: 16, height: 16 } }
-  }
-];
-
-const FRAME_DEFINITIONS = [
-  {
-    schemaVersion: 1, id: "journalinator:frame-none", provider: "journalinator", kind: "frame",
-    label: "No frame", preview: null, defaults: { enabled: false }
-  },
-  {
-    schemaVersion: 1, id: "test:frame-ornate", provider: "test", kind: "frame",
-    label: "Ornate", preview: null,
-    defaults: {
-      enabled: true,
-      edges: {
-        top: { type: "solid", thickness: 6, color: literal("#222222"), asset: null, fit: "stretch" },
-        right: emptyEdge("#222222"), bottom: emptyEdge("#222222"), left: emptyEdge("#222222")
-      }
-    }
   }
 ];
 
@@ -212,17 +174,6 @@ const BACKGROUND_DEFINITIONS = [
       delete value.definitionId;
       return value;
     })()
-  }
-];
-
-const SWATCHES = [
-  {
-    schemaVersion: 1, id: "test:red", provider: "test", kind: "swatch",
-    label: "Red", preview: null, defaults: { color: "#ff0000" }
-  },
-  {
-    schemaVersion: 1, id: "test:blue", provider: "test", kind: "swatch",
-    label: "Blue", preview: null, defaults: { color: "#0000ff" }
   }
 ];
 
@@ -280,10 +231,12 @@ function createFacade({
     privateValues: clone(privateValues),
     applies: [],
     registers: [],
+    removed: [],
     listeners: [],
     presets: clone(presets),
     palettes: scenario.palettes ?? {},
     diagnostics: [],
+    failNextApply: null,
     status: scenario.status ?? {
       viewer: { status: "ready", hasPalette: true },
       world: { status: "ready", hasPalette: true }
@@ -302,6 +255,9 @@ function createFacade({
 
   function read(target) {
     const values = valuesFor(target);
+    if (target?.kind === "shared-interface") {
+      return { stored: null, effectiveInput: {}, revision: state.revision, diagnostics: [] };
+    }
     return {
       stored: clone(values),
       effectiveInput: target?.kind === "viewer"
@@ -336,13 +292,20 @@ function createFacade({
 
   async function apply(request) {
     state.applies.push(clone(request));
-    if (scenario.staleOnApply) {
-      return { ok: false, changed: false, revision: state.revision, error: { code: "staleRevision", message: "stale" } };
+    if (state.failNextApply) {
+      const error = state.failNextApply;
+      state.failNextApply = null;
+      return { ok: false, changed: false, revision: state.revision, error: clone(error) };
+    }
+    if (request.expectedRevision !== state.revision) {
+      return {
+        ok: false, changed: false, revision: state.revision,
+        error: { code: "staleRevision", message: "stale" }
+      };
     }
     const target = request.target;
     const root = rootFor(target);
     const patch = request.patch ?? {};
-    if (patch.set?.[root]) valuesFor(target).definitionId = patch.set[root].definitionId;
     if (patch.set?.[root]) {
       if (target?.kind === "viewer") state.personal = clone(patch.set[root]);
       else if (target?.kind === "private-background") state.privateValues = clone(patch.set[root]);
@@ -366,20 +329,22 @@ function createFacade({
         state.registers.push({ preset: clone(preset), options: clone(options) });
         state.presets = [...state.presets.filter(entry => entry.id !== preset.id), clone(preset)];
         return clone(preset);
+      },
+      remove: async id => {
+        state.removed.push(id);
+        state.presets = state.presets.filter(entry => entry.id !== id);
+        return true;
       }
     },
     definitions: {
       list: ({ kind } = {}) => {
         if (kind === "texture") return clone(TEXTURE_DEFINITIONS);
-        if (kind === "frame") return clone(FRAME_DEFINITIONS);
         if (kind === "background") return clone(BACKGROUND_DEFINITIONS);
-        if (kind === "swatch") return clone(SWATCHES);
         return [];
       },
       get: (kind, id) => {
         const list = kind === "texture" ? TEXTURE_DEFINITIONS
-          : kind === "frame" ? FRAME_DEFINITIONS
-            : kind === "swatch" ? SWATCHES : BACKGROUND_DEFINITIONS;
+          : kind === "background" ? BACKGROUND_DEFINITIONS : [];
         return clone(list.find(entry => entry.id === id) ?? null);
       }
     },
@@ -421,6 +386,10 @@ function click(element) {
   element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
 }
 
+function dblclick(element) {
+  element.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+}
+
 function change(element) {
   element.dispatchEvent(new Event("change", { bubbles: true }));
 }
@@ -429,19 +398,18 @@ function input(element) {
   element.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-function escapeKey(element) {
-  element.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+function keydown(element, key) {
+  element.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
 }
 
-async function flush() {
-  for (let index = 0; index < 8; index += 1) await Promise.resolve();
+function canvasPreset(id, label, values) {
+  return { version: 1, id, label, values: { background: values }, unset: [] };
 }
 
 function mountCanvas(facade, options = {}) {
   const host = document.createElement("div");
   document.body.append(host);
   const previews = [];
-  const afterSaves = [];
   const child = new CanvasAppearancePanel({
     appearance: facade.api,
     user: options.user ?? { id: "gm1", isGM: true },
@@ -452,11 +420,32 @@ function mountCanvas(facade, options = {}) {
     modePersonal: options.modePersonal ?? options.target?.kind === "viewer",
     pickImage: options.pickImage ?? (async () => "images/picked.png"),
     onPreview: value => previews.push(value),
-    onAfterSave: () => afterSaves.push(true),
     getSceneName: options.getSceneName ?? (() => "Harbor")
   });
   child.mount(host);
-  return { child, host, previews, afterSaves };
+  return { child, host, previews };
+}
+
+function mountParent(facade, options = {}) {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const previews = [];
+  const backgroundPreviews = [];
+  const panel = new AppearancePanel({
+    appearance: facade.api,
+    user: options.user ?? { id: "gm1", isGM: true },
+    t: translate,
+    escape: escapeHTML,
+    onPreview: value => previews.push(value),
+    backgroundTarget: Object.hasOwn(options, "backgroundTarget") ? options.backgroundTarget : SHARED_TARGET,
+    backgroundRoot: options.backgroundRoot ?? "background",
+    backgroundModePersonal: options.backgroundModePersonal ?? false,
+    pickImage: async () => "images/parent.png",
+    onPreviewBackground: value => backgroundPreviews.push(value),
+    getSceneName: () => "Harbor"
+  });
+  panel.mount(host);
+  return { panel, host, previews, backgroundPreviews };
 }
 
 test("backgroundSettingsFromResolved keeps only writable fields", () => {
@@ -472,629 +461,415 @@ test("backgroundSettingsFromResolved keeps only writable fields", () => {
   assert.equal(settings.lighting.vignette.color.value, "#080400");
 });
 
-test("markup opens every group in an editor/rail split with seeded controls", () => {
-  const facade = createFacade();
-  const { child, host } = mountCanvas(facade);
+test("Canvas lists built-ins then personal looks with 48x32 effective preview tiles", () => {
+  const presets = [canvasPreset("user-gm1:canvas-7", "Old board", backgroundValues({
+    color: literal("#222222"), texture: { enabled: false, definitionId: null }
+  }))];
+  const facade = createFacade({ presets });
+  const { host } = mountCanvas(facade);
 
-  assert.ok(host.querySelector(".jn-ap-canvas-editor"));
-  assert.ok(host.querySelector(".jn-ap-canvas-rail"));
-  assert.equal(host.querySelectorAll("details").length, 0, "no accordions");
-  assert.deepEqual(
-    [...host.querySelectorAll("[data-ap-canvas-group]")].map(group => group.dataset.apCanvasGroup),
-    ["base", "texture", "picture", "lighting", "frame"]
-  );
-  assert.ok(host.querySelector("[data-ap-canvas-scene]"));
-  assert.ok(host.querySelector('[data-ap-canvas-color="base"]'));
-  assert.ok(host.querySelector("[data-ap-canvas-texture]"));
-  assert.ok(host.querySelector("[data-ap-canvas-picture]"));
-  assert.ok(host.querySelector("[data-ap-canvas-frame-enabled]"));
-  assert.ok(host.querySelector("[data-ap-canvas-lighting-enabled]"));
-  assert.ok(host.querySelector("[data-ap-canvas-new]"));
-  assert.ok(host.querySelector('[data-ap-canvas-preset="journalinator:background-stylized"]'));
-  assert.equal(host.querySelectorAll("[data-ap-canvas-rail]").length > 0, true);
-  assert.equal(child.isDirty(), false);
-  assert.equal(child.isSealedSelection(), true, "the matching built-in starts sealed");
-  assert.equal(host.querySelector(".jn-ap-canvas-fieldset").disabled, true);
+  assert.equal(host.querySelector(".jn-ap-canvas-rail"), null);
+  assert.equal(host.querySelector(".jn-ap-rail"), null);
+  const rows = [...host.querySelectorAll("[data-ap-canvas-look]")].map(row => row.dataset.apCanvasLook);
+  assert.deepEqual(rows, [
+    "journalinator:background-stylized",
+    "journalinator:background-parchment",
+    "user-gm1:canvas-7"
+  ]);
+  for (const row of host.querySelectorAll("[data-ap-canvas-look]")) {
+    assert.ok(row.querySelector(".jn-ap-canvas-tile"));
+  }
+  const personalTile = host.querySelector('[data-ap-canvas-look="user-gm1:canvas-7"] .jn-ap-canvas-tile');
+  assert.equal(personalTile.style.backgroundColor, "rgb(34, 34, 34)");
+  assert.equal(host.querySelector('[data-ap-canvas-look="user-gm1:canvas-7"] .jn-ap-lock'), null);
+  assert.ok(host.querySelector('[data-ap-canvas-look="journalinator:background-stylized"] .jn-ap-lock'));
 });
 
-test("base colour edits preview without writing settings", () => {
+test("active row is highlighted and only one personal row expands", () => {
+  const presets = [
+    canvasPreset("user-gm1:canvas-1", "First", backgroundValues({ color: literal("#111111") })),
+    canvasPreset("user-gm1:canvas-2", "Second", backgroundValues({ color: literal("#222222") }))
+  ];
+  const facade = createFacade({ presets });
+  const { child, host } = mountCanvas(facade);
+
+  click(host.querySelector('[data-ap-canvas-preset="user-gm1:canvas-1"]'));
+  assert.ok(host.querySelector('[data-ap-canvas-look="user-gm1:canvas-1"]').classList.contains("is-selected"));
+  assert.ok(host.querySelector('[data-ap-canvas-look="user-gm1:canvas-1"] .jn-ap-canvas-controls'));
+  assert.equal(host.querySelectorAll(".jn-ap-canvas-controls").length, 1);
+  assert.equal(child.expandedPresetId, "user-gm1:canvas-1");
+
+  click(host.querySelector('[data-ap-canvas-preset="user-gm1:canvas-2"]'));
+  assert.equal(host.querySelectorAll(".jn-ap-canvas-controls").length, 1);
+  assert.ok(host.querySelector('[data-ap-canvas-look="user-gm1:canvas-2"] .jn-ap-canvas-controls'));
+  assert.equal(host.querySelector('[data-ap-canvas-look="user-gm1:canvas-1"] .jn-ap-canvas-controls'), null);
+
+  click(host.querySelector('[data-ap-canvas-preset="journalinator:background-parchment"]'));
+  assert.equal(host.querySelectorAll(".jn-ap-canvas-controls").length, 0, "built-ins stay sealed");
+});
+
+test("expanded controls are Picture, Texture, Lighting then a disabled Coming soon Frame", () => {
+  const facade = createFacade();
+  const { host } = mountCanvas(facade);
+  click(host.querySelector('[data-ap-canvas-preset="journalinator:background-stylized"]'));
+  click(host.querySelector('[data-ap-canvas-preset="journalinator:background-stylized"]'));
+  assert.equal(host.querySelector('[data-ap-canvas-look="journalinator:background-stylized"] .jn-ap-canvas-controls'), null);
+
+  const preset = canvasPreset("user-gm1:canvas-3", "Editable", backgroundValues());
+  const next = createFacade({ presets: [preset] });
+  const mounted = mountCanvas(next);
+  click(mounted.host.querySelector('[data-ap-canvas-preset="user-gm1:canvas-3"]'));
+  assert.deepEqual(
+    [...mounted.host.querySelectorAll("[data-ap-canvas-section]")].map(section => section.dataset.apCanvasSection),
+    ["picture", "texture", "lighting", "frame"]
+  );
+  const frame = mounted.host.querySelector('[data-ap-canvas-section="frame"]');
+  assert.equal(frame.getAttribute("aria-disabled"), "true");
+  assert.match(frame.textContent, /Coming soon/);
+  assert.equal(frame.querySelectorAll("input, select, button").length, 0, "no frame editor or writes");
+});
+
+test("New copies the effective look, registers persist:true and selects it", async () => {
+  const facade = createFacade({
+    scenario: { palettes: { world: { roles: { canvas: "#336699" } } } }
+  });
+  const { child, host } = mountCanvas(facade);
+  child.setScene(true);
+  await child.save();
+  click(host.querySelector('[data-ap-canvas-preset="journalinator:background-stylized"]'));
+  await child.save();
+
+  child.newLook();
+  await child.save();
+
+  assert.match(child.selectedPresetId, /^user-gm1:canvas-/);
+  const registered = facade.state.registers.at(-1);
+  assert.equal(registered.options.persist, true);
+  assert.equal(registered.preset.id, child.selectedPresetId);
+  assert.equal(registered.preset.values.background.color.value, "#5f4230");
+  assert.equal(registered.preset.values.background.live, null);
+  assert.ok(host.querySelector(".jn-ap-canvas-controls"), "the new look is expanded");
+  assert.equal(child.isDirty(), false);
+});
+
+test("New with scene colour freezes the effective canvas colour and preserves other layers", async () => {
+  const facade = createFacade({
+    scenario: { palettes: { world: { roles: { canvas: "#336699" } } } }
+  });
+  const { child } = mountCanvas(facade);
+  child.setScene(true);
+  await child.save();
+  const layers = clone(child.draft.values);
+  child.newLook();
+  await child.save();
+
+  const registered = facade.state.registers.at(-1).preset.values.background;
+  assert.equal(registered.color.value, "#336699");
+  assert.equal(registered.live, null);
+  assert.deepEqual(registered.texture, layers.texture);
+  assert.deepEqual(registered.picture, layers.picture);
+  assert.deepEqual(registered.lighting, layers.lighting);
+});
+
+test("picture picker and Clear autosave the canonical background root", async () => {
   const facade = createFacade();
   const { child, host, previews } = mountCanvas(facade);
   child.newLook();
+  await child.save();
+  const id = child.selectedPresetId;
+  const appliesBefore = facade.state.applies.length;
+  const revisionBefore = facade.state.revision;
 
-  click(host.querySelector('[data-ap-canvas-color="base"]'));
-  const popover = host.querySelector(".jn-ap-canvas-color-popover");
-  assert.equal(popover.hidden, false);
-  assert.equal(popover.querySelectorAll("[data-ap-canvas-color-swatch]").length, 2);
+  click(host.querySelector('[data-ap-canvas-action="picture-pick"]'));
+  await child.save();
+  assert.equal(facade.state.applies.length, appliesBefore + 1);
+  const request = facade.state.applies.at(-1);
+  assert.equal(request.expectedRevision, revisionBefore);
+  assert.equal(request.patch.set.background.picture.enabled, true);
+  assert.equal(request.patch.set.background.picture.asset.src, "images/picked.png");
+  assert.equal(request.patch.set.backgroundMode, undefined, "shared canvas keeps its authority shape");
+  assert.equal(previews.at(-1).picture.enabled, true);
+  assert.equal(facade.state.registers.at(-1).preset.id, id);
 
-  const native = host.querySelector("[data-ap-canvas-color-native]");
-  native.value = "#123456";
-  input(native);
+  const mode = host.querySelector("[data-ap-canvas-picture-mode]");
+  mode.value = "tile";
+  change(mode);
+  await child.save();
+  assert.equal(facade.state.applies.at(-1).patch.set.background.picture.mode, "tile");
 
-  assert.equal(child.isDirty(), true);
-  assert.equal(child.draft.values.color.value, "#123456");
-  assert.equal(previews.at(-1).color, "#123456");
-  assert.equal(facade.state.applies.length, 0);
-
-  click(host.querySelector('[data-ap-canvas-color-swatch="test:blue"]'));
-  assert.equal(previews.at(-1).color, "#0000ff");
-  escapeKey(host);
-  assert.equal(child.hasOpenPopover(), false);
+  click(host.querySelector('[data-ap-canvas-action="picture-clear"]'));
+  await child.save();
+  const cleared = facade.state.applies.at(-1).patch.set.background.picture;
+  assert.equal(cleared.enabled, false);
+  assert.equal(cleared.asset, null);
+  assert.equal(cleared.mode, "tile", "explicit Clear preserves the other picture values");
 });
 
-test("Save writes the background root and personal mode for a viewer", async () => {
+test("texture picker retains missing definitions and clamps scale and strength", async () => {
+  const values = backgroundValues({
+    texture: { enabled: true, definitionId: "test:texture-missing", scale: 1.5, strength: 0.4 }
+  });
+  const facade = createFacade({ shared: values });
+  const { child, host } = mountCanvas(facade);
+  child.newLook();
+  await child.save();
+
+  const select = host.querySelector("[data-ap-canvas-texture]");
+  assert.ok(select.querySelector('option[value="test:texture-missing"]'));
+  assert.equal(select.querySelector('option[value="test:texture-missing"]').selected, true);
+
+  select.value = "";
+  change(select);
+  assert.equal(child.draft.values.texture.enabled, false);
+  assert.equal(child.draft.values.texture.definitionId, "test:texture-missing");
+
+  const scale = host.querySelector("[data-ap-canvas-texture-scale]");
+  scale.value = "99";
+  input(scale);
+  const strength = host.querySelector("[data-ap-canvas-texture-strength]");
+  strength.value = "-4";
+  input(strength);
+  assert.equal(child.draft.values.texture.scale, 20);
+  assert.equal(child.draft.values.texture.strength, 0);
+  assert.equal(host.querySelector("[data-ap-canvas-texture-scale-number]").value, "20",
+    "the numeric readout follows the slider");
+  await child.save();
+  assert.equal(facade.state.applies.at(-1).patch.set.background.texture.scale, 20);
+  assert.equal(facade.state.applies.at(-1).patch.set.background.texture.strength, 0);
+
+  const next = host.querySelector("[data-ap-canvas-texture]");
+  next.value = "test:texture-grain";
+  change(next);
+  await child.save();
+  assert.equal(facade.state.applies.at(-1).patch.set.background.texture.definitionId, "test:texture-grain");
+});
+
+test("lighting values autosave with bounds and ordered radii", async () => {
+  const facade = createFacade();
+  const { child, host } = mountCanvas(facade);
+  child.newLook();
+  await child.save();
+
+  const strength = host.querySelector("[data-ap-canvas-light-strength]");
+  strength.value = "4";
+  input(strength);
+  const start = host.querySelector("[data-ap-canvas-light-start]");
+  start.value = "0.9";
+  input(start);
+  const end = host.querySelector("[data-ap-canvas-light-end]");
+  end.value = "0.01";
+  input(end);
+  assert.equal(child.draft.values.lighting.vignette.strength, 1);
+  assert.ok(child.draft.values.lighting.vignette.start < child.draft.values.lighting.vignette.end);
+
+  const color = host.querySelector("[data-ap-canvas-light-color]");
+  color.value = "#102030";
+  input(color);
+  const enabled = host.querySelector("[data-ap-canvas-lighting-enabled]");
+  enabled.checked = false;
+  change(enabled);
+  await child.save();
+
+  const saved = facade.state.applies.at(-1).patch.set.background.lighting;
+  assert.equal(saved.enabled, false);
+  assert.equal(saved.vignette.color.value, "#102030");
+  assert.ok(saved.vignette.start >= 0 && saved.vignette.start < saved.vignette.end);
+  assert.ok(saved.vignette.end <= 1 && saved.vignette.end > saved.vignette.start);
+  assert.equal(facade.state.applies.at(-1).patch.set.background.frame.enabled, true,
+    "the existing frame data is carried unchanged");
+});
+
+test("scene colour replaces only the effective base colour and preserves every layer", async () => {
+  const facade = createFacade({
+    scenario: { palettes: { world: { roles: { canvas: "#224466" } } } }
+  });
+  const { child, host, previews } = mountCanvas(facade);
+  child.newLook();
+  await child.save();
+  child.draft.values.picture = {
+    enabled: true, asset: { src: "images/bg.png" }, mode: "tile", scale: 1,
+    crop: { x: 0.5, y: 0.5 }, tint: null, brightness: 1, textureOverlay: false
+  };
+  child.markChanged();
+  await child.save();
+  const before = clone(child.draft.values);
+
+  child.setScene(true);
+  await child.save();
+
+  assert.deepEqual(child.draft.values.live, { source: "world", role: "canvas" });
+  assert.deepEqual(child.draft.values.picture, before.picture);
+  assert.deepEqual(child.draft.values.texture, before.texture);
+  assert.deepEqual(child.draft.values.lighting, before.lighting);
+  assert.equal(previews.at(-1).color, "#224466");
+  assert.equal(facade.state.applies.at(-1).patch.set.background.color.value, before.color.value);
+});
+
+test("shared, private and viewer canvas targets keep their authority roots", async () => {
   const sharedFacade = createFacade({ revision: 7 });
   const shared = mountCanvas(sharedFacade);
   shared.child.newLook();
-  shared.child.draft.values.color = literal("#123456");
-  shared.child.applyDraftChange();
   await shared.child.save();
-
-  assert.equal(sharedFacade.state.applies.length, 1);
+  assert.deepEqual(sharedFacade.state.applies[0].target, SHARED_TARGET);
   assert.equal(sharedFacade.state.applies[0].expectedRevision, 7);
-  assert.equal(sharedFacade.state.applies[0].patch.set.background.color.value, "#123456");
+  assert.ok(sharedFacade.state.applies[0].patch.set.background);
   assert.equal(sharedFacade.state.applies[0].patch.set.backgroundMode, undefined);
-  assert.equal(shared.child.isDirty(), false);
-  assert.equal(shared.afterSaves.length, 1);
-
-  const viewerFacade = createFacade();
-  const viewer = mountCanvas(viewerFacade, { target: VIEWER_TARGET });
-  viewer.child.newLook();
-  viewer.child.draft.values.color = literal("#654321");
-  viewer.child.applyDraftChange();
-  await viewer.child.save();
-
-  const request = viewerFacade.state.applies[0];
-  assert.equal(request.patch.set.personalBackground.color.value, "#654321");
-  assert.equal(request.patch.set.backgroundMode, "personal");
 
   const privateFacade = createFacade();
   const privatePanel = mountCanvas(privateFacade, {
     target: PRIVATE_TARGET, root: "background", modePersonal: false
   });
   privatePanel.child.newLook();
-  privatePanel.child.draft.values.color = literal("#abcdef");
-  privatePanel.child.applyDraftChange();
   await privatePanel.child.save();
-  const privateRequest = privateFacade.state.applies[0];
-  assert.deepEqual(privateRequest.target, PRIVATE_TARGET);
-  assert.equal(privateRequest.patch.set.background.color.value, "#abcdef");
-  assert.equal(privateRequest.patch.set.backgroundMode, undefined);
-});
-
-test("Cancel and Revert restore the saved draft without writing", () => {
-  const facade = createFacade();
-  const { child, host, previews } = mountCanvas(facade);
-  child.newLook();
-  child.draft.values.color = literal("#ff00ff");
-  child.applyDraftChange();
-  assert.equal(child.isDirty(), true);
-
-  child.revert();
-  assert.equal(child.isDirty(), false);
-  assert.equal(previews.at(-1).color, "#5f4230");
-  assert.equal(facade.state.applies.length, 0);
-
-  child.draft.values.color = literal("#00ff00");
-  child.applyDraftChange();
-  const closes = [];
-  child.onRequestClose = () => closes.push(true);
-  child.cancel();
-  assert.equal(child.isDirty(), false);
-  assert.equal(closes.length, 0, "Cancel only discards; the parent owns closing");
-  assert.ok(host.querySelector(".jn-ap-canvas-editor"), "discard re-renders in place");
-});
-
-test("Reset defaults previews defaults and saves an unset", async () => {
-  const facade = createFacade();
-  const { child, previews } = mountCanvas(facade);
-
-  child.resetDefaults();
-  assert.equal(child.isDirty(), true);
-  assert.equal(previews.at(-1).color, "#101010");
-  assert.equal(facade.state.applies.length, 0);
-  await child.save();
-
-  const request = facade.state.applies[0];
-  assert.deepEqual(request.patch.unset, ["/background"]);
-  assert.deepEqual(request.patch.set, {});
+  assert.deepEqual(privateFacade.state.applies[0].target, PRIVATE_TARGET);
+  assert.ok(privateFacade.state.applies[0].patch.set.background);
 
   const viewerFacade = createFacade();
   const viewer = mountCanvas(viewerFacade, { target: VIEWER_TARGET });
-  viewer.child.resetDefaults();
+  viewer.child.newLook();
   await viewer.child.save();
-  assert.deepEqual(viewerFacade.state.applies[0].patch.unset, ["/personalBackground"]);
-  assert.deepEqual(viewerFacade.state.applies[0].patch.set, { backgroundMode: "personal" });
+  const request = viewerFacade.state.applies[0];
+  assert.equal(request.patch.set.backgroundMode, "personal");
+  assert.ok(request.patch.set.personalBackground);
+  assert.equal(request.patch.set.background, undefined);
 });
 
-test("scene hookup sets only the canvas live colour and reports status", () => {
-  const facade = createFacade({
-    scenario: {
-      palettes: { viewer: { roles: { canvas: "#336699" } }, world: { roles: { canvas: "#224466" } } }
-    }
-  });
-  const { child, host, previews } = mountCanvas(facade);
-  child.newLook();
-
-  const scene = host.querySelector("[data-ap-canvas-scene]");
-  scene.checked = true;
-  change(scene);
-
-  assert.deepEqual(child.draft.values.live, { source: "world", role: "canvas" },
-    "the shared board follows the authoritative world palette");
-  assert.equal(previews.at(-1).live.role, "canvas");
-  assert.equal(previews.at(-1).color, "#224466", "the resolver substitutes the canvas colour");
-  assert.match(host.querySelector(".jn-ap-status").textContent, /Harbor · ready/);
-
-  const refresh = host.querySelector("[data-ap-canvas-scene]");
-  refresh.checked = false;
-  change(refresh);
-  assert.equal(child.draft.values.live, null);
-  assert.equal(child.draft.values.color.value, "#5f4230", "the requested colour is retained");
-});
-
-test("viewer scene status reads the viewer palette", () => {
-  const facade = createFacade({
-    scenario: { status: { viewer: { status: "loading", hasPalette: true }, world: null } }
-  });
-  const { child, host } = mountCanvas(facade, { target: VIEWER_TARGET });
-  child.newLook();
-  const scene = host.querySelector("[data-ap-canvas-scene]");
-  scene.checked = true;
-  change(scene);
-
-  assert.equal(child.draft.values.live.source, "viewer");
-  assert.equal(host.querySelector(".jn-ap-status").textContent, STRINGS["JN.Appearance.LastGood"]);
-});
-
-test("a missing saved texture stays selected and disabling keeps its definition", () => {
-  const values = backgroundValues({
-    texture: { enabled: true, definitionId: "test:texture-missing", scale: 1.5, strength: 0.4 }
-  });
-  const facade = createFacade({ shared: values });
+test("a rejected canvas write recovers the persisted look and exposes Retry", async () => {
+  const presets = [canvasPreset("user-gm1:canvas-9", "Saved", backgroundValues({ color: literal("#333333") }))];
+  const facade = createFacade({ presets });
   const { child, host } = mountCanvas(facade);
+  click(host.querySelector('[data-ap-canvas-preset="user-gm1:canvas-9"]'));
+  await child.save();
+  const persisted = hexOf(child.draft.values.color);
 
-  const select = host.querySelector("[data-ap-canvas-texture]");
-  const missing = select.querySelector('option[value="test:texture-missing"]');
-  assert.ok(missing);
-  assert.equal(missing.selected, true);
-  assert.match(host.querySelector(".jn-ap-canvas-warning-row").textContent, /test:texture-missing/);
-
-  select.value = "";
-  change(select);
-  assert.equal(child.draft.values.texture.enabled, false);
-  assert.equal(child.draft.values.texture.definitionId, "test:texture-missing",
-    "None keeps the saved selection");
-
-  const scale = host.querySelector("[data-ap-canvas-texture-scale]");
-  scale.value = "2.5";
-  input(scale);
-  const strength = host.querySelector("[data-ap-canvas-texture-strength]");
-  strength.value = "0.25";
-  input(strength);
-  assert.equal(child.draft.values.texture.scale, 2.5);
-  assert.equal(child.draft.values.texture.strength, 0.25);
-  assert.equal(facade.state.applies.length, 0);
-
-  const next = host.querySelector("[data-ap-canvas-texture]");
-  next.value = "test:texture-grain";
-  change(next);
-  assert.equal(child.draft.values.texture.enabled, true);
-  assert.equal(child.draft.values.texture.definitionId, "test:texture-grain");
-});
-
-test("picture picks, removes and clears on disable with only two modes", async () => {
-  const facade = createFacade();
-  const { child, host, previews } = mountCanvas(facade);
-  child.newLook();
-
-  const modes = [...host.querySelectorAll("[data-ap-canvas-picture-mode] option")].map(option => option.value);
-  assert.deepEqual(modes, ["tile", "cover"]);
-
-  click(host.querySelector("[data-ap-canvas-picture]"));
-  assert.equal(host.querySelector(".jn-ap-canvas-picture-state").textContent, STRINGS["JN.Canvas.PictureLoading"]);
-  await flush();
-
-  assert.equal(child.draft.values.picture.enabled, true);
-  assert.equal(child.draft.values.picture.asset.src, "images/picked.png");
-  assert.equal(previews.at(-1).picture.enabled, true);
-  assert.equal(facade.state.applies.length, 0);
-
-  click(host.querySelector("[data-ap-canvas-picture-remove]"));
-  assert.equal(child.draft.values.picture.asset, null);
-
-  const enable = host.querySelector("[data-ap-canvas-picture-enabled]");
-  enable.checked = true;
-  change(enable);
-  click(host.querySelector("[data-ap-canvas-picture]"));
-  await flush();
-  assert.ok(child.draft.values.picture.asset);
-
-  const disable = host.querySelector("[data-ap-canvas-picture-enabled]");
-  disable.checked = false;
-  change(disable);
-  assert.equal(child.draft.values.picture.enabled, false);
-  assert.equal(child.draft.values.picture.asset, null);
-});
-
-test("frame sides edit independently and corners and ownership update the draft", async () => {
-  const facade = createFacade();
-  const { child, host } = mountCanvas(facade);
-  child.newLook();
-
-  const enabled = host.querySelector("[data-ap-canvas-frame-enabled]");
-  enabled.checked = true;
-  change(enabled);
-  assert.equal(child.draft.values.frame.enabled, true);
-
-  click(host.querySelector('[data-ap-frame-side="right"]'));
-  assert.equal(child.selectedSide, "right");
-  assert.equal(host.querySelector('[data-ap-frame-side="right"]').getAttribute("aria-pressed"), "true");
-
-  const type = host.querySelector("[data-ap-frame-edge-type]");
-  type.value = "solid";
-  change(type);
-  const thickness = host.querySelector("[data-ap-canvas-frame-thickness]");
-  thickness.value = "12";
-  input(thickness);
-  const thicknessNumber = host.querySelector("[data-ap-canvas-frame-thickness-number]");
-  thicknessNumber.value = "14";
-  change(thicknessNumber);
-  const fit = host.querySelector("[data-ap-frame-edge-fit]");
-  fit.value = "repeat";
-  change(fit);
-
-  assert.equal(child.draft.values.frame.edges.right.type, "solid");
-  assert.equal(child.draft.values.frame.edges.right.thickness, 14);
-  assert.equal(child.draft.values.frame.edges.right.fit, "repeat");
-  assert.equal(child.draft.values.frame.edges.top.thickness, 0, "top stays independent");
-
-  click(host.querySelector('[data-ap-canvas-color="edge"]'));
-  const native = host.querySelector("[data-ap-canvas-color-native]");
-  native.value = "#abcdef";
-  input(native);
-  assert.equal(child.draft.values.frame.edges.right.color.value, "#abcdef");
-  assert.equal(child.draft.values.frame.edges.left.color.value, "#3a2c20");
-
-  click(host.querySelector('[data-ap-frame-corner="tl"]'));
-  await flush();
-  assert.equal(child.draft.values.frame.corners.tl.src, "images/picked.png");
-  click(host.querySelector('[data-ap-frame-corner-clear="tl"]'));
-  assert.equal(child.draft.values.frame.corners.tl, null);
-
-  click(host.querySelector('[data-ap-frame-owner="vertical"]'));
-  assert.equal(child.draft.values.frame.cornerOwner, "vertical");
-
-  const imageType = host.querySelector("[data-ap-frame-edge-type]");
-  imageType.value = "image";
-  change(imageType);
-  assert.ok(host.querySelector("[data-ap-frame-edge-image]"));
-  click(host.querySelector("[data-ap-frame-edge-image]"));
-  await flush();
-  assert.equal(child.draft.values.frame.edges.right.asset.src, "images/picked.png");
-});
-
-test("choosing a registered frame copies its edge defaults; Custom keeps the stored edges", () => {
-  const facade = createFacade();
-  const { child, host } = mountCanvas(facade);
-  child.newLook();
-
-  const select = host.querySelector("[data-ap-canvas-frame-definition]");
-  select.value = "test:frame-ornate";
-  change(select);
-
-  assert.equal(child.draft.values.frame.definitionId, "test:frame-ornate");
-  assert.equal(child.draft.values.frame.edges.top.type, "solid");
-  assert.equal(child.draft.values.frame.edges.top.thickness, 6);
-
-  const current = host.querySelector("[data-ap-canvas-frame-definition]");
-  current.value = "";
-  change(current);
-  assert.equal(child.draft.values.frame.definitionId, null);
-  assert.equal(child.draft.values.frame.edges.top.type, "solid", "Custom keeps the edited edges");
-});
-
-test("lighting keeps every value when disabled", () => {
-  const facade = createFacade();
-  const { child, host } = mountCanvas(facade);
-  child.newLook();
-
-  const strength = host.querySelector("[data-ap-canvas-light-strength]");
-  strength.value = "0.8";
-  input(strength);
-  const start = host.querySelector("[data-ap-canvas-light-start]");
-  start.value = "0.2";
-  input(start);
-  const end = host.querySelector("[data-ap-canvas-light-end]");
-  end.value = "0.9";
-  input(end);
-
-  assert.equal(child.draft.values.lighting.vignette.strength, 0.8);
-  assert.equal(child.draft.values.lighting.vignette.start, 0.2);
-  assert.equal(child.draft.values.lighting.vignette.end, 0.9);
-
-  click(host.querySelector('[data-ap-canvas-color="light"]'));
-  const hex = host.querySelector("[data-ap-canvas-color-hex]");
-  hex.value = "#102030";
-  input(hex);
-  assert.equal(child.draft.values.lighting.vignette.color.value, "#102030");
-
-  const highlight = host.querySelector("[data-ap-canvas-light-highlight]");
-  highlight.checked = false;
-  change(highlight);
-  const enabled = host.querySelector("[data-ap-canvas-lighting-enabled]");
-  enabled.checked = false;
-  change(enabled);
-
-  assert.equal(child.draft.values.lighting.enabled, false);
-  assert.equal(child.draft.values.lighting.highlight, false);
-  assert.equal(child.draft.values.lighting.vignette.color.value, "#102030");
-  assert.equal(child.draft.values.lighting.vignette.strength, 0.8);
-  assert.equal(child.draft.values.lighting.vignette.start, 0.2);
-  assert.equal(child.draft.values.lighting.vignette.end, 0.9);
-});
-
-test("start and end stay ordered", () => {
-  const facade = createFacade();
-  const { child, host } = mountCanvas(facade);
-  child.newLook();
-
-  const start = host.querySelector("[data-ap-canvas-light-start]");
-  start.value = "0.95";
-  input(start);
-  assert.ok(child.draft.values.lighting.vignette.start < child.draft.values.lighting.vignette.end);
-
-  const end = host.querySelector("[data-ap-canvas-light-end]");
-  end.value = "0.01";
-  input(end);
-  assert.ok(child.draft.values.lighting.vignette.end > child.draft.values.lighting.vignette.start);
-});
-
-test("preset rail seals built-ins, New makes a personal draft and Save persists it", async () => {
-  const facade = createFacade();
-  const { child, host, afterSaves } = mountCanvas(facade);
-
-  const builtin = host.querySelector('[data-ap-canvas-preset="journalinator:background-stylized"]');
-  assert.equal(builtin.dataset.apCanvasSealed, "true");
-  assert.ok(builtin.querySelector(".jn-ap-lock"));
-  assert.equal(host.querySelector('[data-ap-canvas-preset="journalinator:background-parchment"]').dataset.apCanvasSealed, "true");
-
-  click(host.querySelector("[data-ap-canvas-new]"));
-  assert.equal(child.selectedPresetId, "user-gm1:canvas-1");
-  assert.equal(child.isDirty(), true);
-  assert.equal(child.isSealedSelection(), false);
-  assert.equal(host.querySelector(".jn-ap-canvas-fieldset").disabled, false);
-  assert.equal(facade.state.registers.length, 0, "New alone does not persist");
-
-  child.draft.values.color = literal("#0a0b0c");
-  child.applyDraftChange();
+  facade.state.failNextApply = { code: "conflict", message: "denied" };
+  const color = host.querySelector("[data-ap-canvas-light-color]");
+  color.value = "#abcdef";
+  input(color);
   await child.save();
 
-  assert.equal(facade.state.registers.length, 1);
-  const { preset, options } = facade.state.registers[0];
-  assert.equal(options.persist, true);
-  assert.equal(preset.id, "user-gm1:canvas-1");
-  assert.equal(preset.values.background.color.value, "#0a0b0c");
-  assert.deepEqual(preset.unset, []);
-  assert.equal(afterSaves.length, 1);
-  const saved = host.querySelector('[data-ap-canvas-preset="user-gm1:canvas-1"]');
-  assert.ok(saved);
-  assert.ok(saved.classList.contains("on"), "the saved personal look is selected");
+  assert.equal(hexOf(child.draft.values.lighting.vignette.color), "#080400",
+    "the last persisted value is restored");
+  assert.equal(hexOf(child.draft.values.color), persisted);
+  assert.match(child.error, /conflict/);
+  const inline = host.querySelector(".jn-ap-canvas-error");
+  assert.ok(inline);
+  assert.match(inline.textContent, /conflict/);
+  const retry = inline.querySelector('[data-ap-canvas-action="retry"]');
+  assert.ok(retry);
+  click(retry);
+  await child.save();
+  assert.equal(hexOf(child.draft.values.lighting.vignette.color), "#abcdef");
+  assert.equal(child.error, "");
 });
 
-test("a personal preset loads into the rail and selecting it previews its background", () => {
-  const preset = {
-    version: 1,
-    id: "user-gm1:canvas-7",
-    label: "Old board",
-    values: {
-      background: backgroundValues({
-        color: literal("#222222"),
-        texture: { enabled: false, definitionId: null }
-      })
-    },
-    unset: []
-  };
-  const facade = createFacade({ presets: [preset] });
-  const { child, host, previews } = mountCanvas(facade);
+test("Canvas rename and delete use labelled actions and confirmation", async () => {
+  const presets = [canvasPreset("user-gm1:canvas-4", "Old board", backgroundValues())];
+  const facade = createFacade({ presets });
+  const { child, host } = mountCanvas(facade);
 
-  const entry = host.querySelector('[data-ap-canvas-preset="user-gm1:canvas-7"]');
-  assert.ok(entry);
-  assert.match(entry.textContent, /Old board/);
+  click(host.querySelector('[data-ap-canvas-look="user-gm1:canvas-4"] .jn-ap-look-more'));
+  click(host.querySelector('[data-ap-canvas-action="preset-rename"]'));
+  const field = host.querySelector("[data-ap-canvas-rename-input]");
+  field.value = "New board";
+  input(field);
+  keydown(field, "Enter");
+  await child.save();
+  assert.equal(facade.state.registers.at(-1).preset.label, "New board");
 
-  click(entry.querySelector(".jn-ap-preset-pick"));
-  assert.equal(child.selectedPresetId, "user-gm1:canvas-7");
-  assert.equal(child.draft.values.color.value, "#222222");
-  assert.equal(previews.at(-1).color, "#222222");
-  assert.ok(host.querySelector('[data-ap-canvas-preset-name]'));
+  dblclick(host.querySelector('[data-ap-canvas-preset="user-gm1:canvas-4"]'));
+  const second = host.querySelector("[data-ap-canvas-rename-input]");
+  second.value = "Double board";
+  input(second);
+  click(host.querySelector('[data-ap-canvas-action="preset-rename-save"]'));
+  await child.save();
+  assert.equal(facade.state.registers.at(-1).preset.label, "Double board");
+
+  click(host.querySelector('[data-ap-canvas-look="user-gm1:canvas-4"] .jn-ap-look-more'));
+  click(host.querySelector('[data-ap-canvas-action="preset-delete"]'));
+  assert.match(host.querySelector(".jn-ap-inline-confirm").textContent, /Double board/);
+  click(host.querySelector('[data-ap-canvas-action="preset-delete-confirm"]'));
+  await child.save();
+  assert.deepEqual(facade.state.removed, ["user-gm1:canvas-4"]);
+  assert.equal(host.querySelector('[data-ap-canvas-preset="user-gm1:canvas-4"]'), null);
 });
 
-test("selecting a sealed built-in never registers a preset on Save", async () => {
+test("built-in canvas selection applies but never registers a preset", async () => {
   const facade = createFacade();
-  const { child } = mountCanvas(facade);
-  child.newLook();
-  child.selectPreset("journalinator:background-parchment");
+  const { child, host } = mountCanvas(facade);
+  click(host.querySelector('[data-ap-canvas-preset="journalinator:background-parchment"]'));
   await child.save();
 
   assert.equal(facade.state.applies.length, 1);
   assert.equal(facade.state.registers.length, 0);
+  assert.equal(hexOf(child.draft.values.color), "#d8c7a0");
+  assert.equal(child.draft.values.frame.enabled, true, "selection never rewrites saved frame data");
+  assert.equal(child.draft.values.frame.edges.top.thickness, 4);
 });
 
-test("a stale save keeps the Canvas draft and reports inside the editor", async () => {
-  const facade = createFacade({ revision: 2 });
+test("notices appear for missing textures and stay hidden when clean", () => {
+  const clean = mountCanvas(createFacade());
+  assert.equal(clean.child.noticeLines().length, 0);
+
+  const facade = createFacade({ shared: backgroundValues({
+    texture: { enabled: true, definitionId: "test:texture-missing" }
+  }) });
+  const { child } = mountCanvas(facade);
+  const lines = child.noticeLines();
+  assert.ok(lines.some(line => /test:texture-missing/.test(line)));
+});
+
+test("rerender preserves the expanded row, focus and scroll offset", () => {
+  const presets = [canvasPreset("user-gm1:canvas-5", "Saved", backgroundValues())];
+  const facade = createFacade({ presets });
   const { child, host } = mountCanvas(facade);
-  child.newLook();
-  child.draft.values.color = literal("#123456");
-  child.applyDraftChange();
+  click(host.querySelector('[data-ap-canvas-preset="user-gm1:canvas-5"]'));
+  const select = host.querySelector("[data-ap-canvas-texture]");
+  select.focus();
+  host.querySelector(".jn-ap-canvas-editor").scrollTop = 24;
 
-  facade.bumpRevision();
-  await child.save();
-
-  assert.equal(facade.state.applies.length, 0);
-  assert.equal(child.isDirty(), true);
-  assert.equal(child.remoteStale, true);
-  assert.match(host.querySelector(".jn-ap-canvas-warning").textContent, /Shared look updated/);
+  child.render();
+  assert.ok(host.querySelector('[data-ap-canvas-look="user-gm1:canvas-5"] .jn-ap-canvas-controls'));
+  assert.equal(document.activeElement, host.querySelector("[data-ap-canvas-texture]"));
+  assert.equal(host.querySelector(".jn-ap-canvas-editor").scrollTop, 24);
 });
 
-function mountParent(facade, options = {}) {
-  const host = document.createElement("div");
-  document.body.append(host);
-  const previews = [];
-  const backgroundPreviews = [];
-  const closes = [];
-  const canvasSaves = [];
-  const panel = new AppearancePanel({
-    appearance: facade.api,
-    user: options.user ?? { id: "gm1", isGM: true },
-    t: translate,
-    escape: escapeHTML,
-    onPreview: value => previews.push(value),
-    onRequestClose: () => closes.push(true),
-    backgroundTarget: Object.hasOwn(options, "backgroundTarget") ? options.backgroundTarget : SHARED_TARGET,
-    backgroundRoot: options.backgroundRoot ?? "background",
-    backgroundModePersonal: options.backgroundModePersonal ?? false,
-    pickImage: async () => "images/parent.png",
-    onPreviewBackground: value => backgroundPreviews.push(value),
-    onCanvasAfterSave: () => canvasSaves.push(true),
-    getSceneName: () => "Harbor"
-  });
-  panel.mount(host);
-  return { panel, host, previews, backgroundPreviews, closes, canvasSaves };
-}
-
-test("parent mounts the Canvas child once and does not duplicate it on re-render", () => {
+test("parent keeps the Canvas content below fixed tabs and utilities", async () => {
   const facade = createFacade();
   const { panel, host } = mountParent(facade);
-
   panel.requestTab("canvas");
   const child = panel.canvasPanel;
   assert.ok(child);
   assert.equal(host.querySelectorAll(".jn-ap-canvas-editor").length, 1);
-  assert.equal(host.querySelectorAll(".jn-ap-canvas-panel").length, 0, "the host is the child root");
+  assert.ok(host.querySelector(".jn-ap-tabs"));
+  assert.ok(host.querySelector(".jn-ap-utilities"));
+  assert.ok(host.querySelector(".jn-ap-content .jn-ap-canvas-editor"));
+  assert.ok(host.querySelector('[data-ap-action="new"]'));
+  assert.ok(host.querySelector('[data-ap-action="scene"]'));
 
   panel.render();
-  panel.render();
-  assert.equal(panel.canvasPanel, child, "the same child is reused");
+  assert.equal(panel.canvasPanel, child);
   assert.equal(host.querySelectorAll(".jn-ap-canvas-editor").length, 1);
 
   panel.requestTab("interface");
-  assert.equal(host.querySelectorAll(".jn-ap-canvas-editor").length, 0, "the element is detached, not destroyed");
+  assert.equal(host.querySelectorAll(".jn-ap-canvas-editor").length, 0);
   panel.requestTab("canvas");
   assert.equal(panel.canvasPanel, child);
-  assert.equal(host.querySelectorAll(".jn-ap-canvas-editor").length, 1);
 });
 
-test("retargeting the Canvas child preserves an unrelated dirty Interface draft", () => {
+test("parent retargets only the Canvas child and preserves an unrelated Interface state", () => {
   const facade = createFacade();
   const { panel } = mountParent(facade);
-  panel.newLook();
-  panel.applyColor("accent", "#123456");
-  assert.equal(panel.isDirty(), true);
-
   const changed = panel.setBackgroundContext({
     target: PRIVATE_TARGET, root: "background", modePersonal: false
   });
-
   assert.equal(changed, true);
-  assert.equal(panel.isDirty(), true, "the Interface draft survives the target change");
-  assert.equal(panel.draft.values.roles.accent.value, "#123456");
-  assert.deepEqual(panel.backgroundTarget, PRIVATE_TARGET);
-  assert.equal(panel.canvasPanel, null, "the old Canvas child is rebuilt lazily");
-
-  panel.discardDraft();
+  assert.equal(panel.canvasPanel, null);
   panel.requestTab("canvas");
   assert.deepEqual(panel.canvasPanel.target, PRIVATE_TARGET);
 });
 
-test("combined Canvas dirtiness blocks tab switches and close until discarded", () => {
-  const facade = createFacade();
-  const { panel, host, closes } = mountParent(facade);
-  panel.requestTab("canvas");
-  panel.canvasPanel.newLook();
-  panel.canvasPanel.draft.values.color = literal("#333333");
-  panel.canvasPanel.applyDraftChange();
-
-  assert.equal(panel.isDirty(), true);
-  panel.requestTab("interface");
-  assert.equal(panel.activeTab, "canvas");
-  assert.equal(host.querySelector(".jn-ap-confirm").hidden, false);
-  click(host.querySelector('[data-ap-action="discard"]'));
-  assert.equal(panel.activeTab, "interface");
-  assert.equal(panel.canvasPanel.isDirty(), false);
-
-  panel.requestTab("canvas");
-  panel.canvasPanel.newLook();
-  panel.canvasPanel.draft.values.color = literal("#444444");
-  panel.canvasPanel.applyDraftChange();
-  panel.requestClose();
-  assert.equal(host.querySelector(".jn-ap-confirm").hidden, false);
-  assert.equal(closes.length, 0);
-  click(host.querySelector('[data-ap-action="discard"]'));
-  assert.equal(closes.length, 1);
-});
-
-test("parent delegates Save and Cancel on the Canvas tab", async () => {
-  const facade = createFacade();
-  const { panel, host, canvasSaves, closes } = mountParent(facade);
-  panel.requestTab("canvas");
-  panel.canvasPanel.newLook();
-  panel.canvasPanel.draft.values.color = literal("#555555");
-  panel.canvasPanel.applyDraftChange();
-
-  await panel.save();
-  assert.equal(facade.state.applies.length, 1);
-  assert.equal(canvasSaves.length, 1);
-
-  panel.canvasPanel.newLook();
-  panel.canvasPanel.draft.values.color = literal("#666666");
-  panel.canvasPanel.applyDraftChange();
-  panel.cancel();
-  assert.equal(facade.state.applies.length, 1, "Cancel does not write");
-  assert.equal(closes.length, 1);
-  assert.equal(host.querySelector(".jn-ap-confirm").hidden, true);
-});
-
-test("a remote Canvas revision shows the parent Reload strip and reloads on confirm", () => {
-  const facade = createFacade();
-  const { panel, host } = mountParent(facade);
-  panel.requestTab("canvas");
-  panel.canvasPanel.newLook();
-  panel.canvasPanel.draft.values.color = literal("#123456");
-  panel.canvasPanel.applyDraftChange();
-
-  facade.bumpRevision();
-  facade.emit();
-
-  assert.equal(host.querySelector(".jn-ap-remote").hidden, false);
-  assert.equal(panel.isDirty(), true);
-
-  click(host.querySelector('[data-ap-action="reload"]'));
-  assert.equal(host.querySelector(".jn-ap-confirm").hidden, false);
-  click(host.querySelector('[data-ap-action="discard"]'));
-
-  assert.equal(panel.isDirty(), false);
-  assert.equal(host.querySelector(".jn-ap-remote").hidden, true);
-  assert.equal(panel.canvasPanel.remoteStale, false);
-});
-
-test("Canvas Revert clears the parent remote strip", () => {
-  const facade = createFacade();
-  const { panel, host } = mountParent(facade);
-  panel.requestTab("canvas");
-  panel.canvasPanel.newLook();
-  panel.canvasPanel.draft.values.color = literal("#123456");
-  panel.canvasPanel.applyDraftChange();
-  facade.bumpRevision();
-  facade.emit();
-  assert.equal(host.querySelector(".jn-ap-remote").hidden, false);
-
-  panel.revert();
-
-  assert.equal(panel.isDirty(), false);
-  assert.equal(host.querySelector(".jn-ap-remote").hidden, true);
-});
-
-test("Canvas renders an explanatory disabled state without a background target", async () => {
+test("Canvas without a background target renders the compact unavailable state", async () => {
   const facade = createFacade();
   const { panel, host } = mountParent(facade, { backgroundTarget: null });
   panel.requestTab("canvas");
@@ -1103,7 +878,42 @@ test("Canvas renders an explanatory disabled state without a background target",
   assert.ok(host.querySelector(".jn-ap-canvas-disabled"));
   assert.match(host.querySelector(".jn-ap-canvas-disabled").textContent, /unavailable/);
   assert.equal(panel.isDirty(), false);
-  panel.resetDefaults();
+  assert.ok(host.querySelector('[data-ap-action="notices"]'), "the unavailable state stays reachable");
+});
+
+test("the shared utility row drives the Canvas scene toggle", async () => {
+  const facade = createFacade({
+    scenario: { palettes: { world: { roles: { canvas: "#336699" } } } }
+  });
+  const { panel, host, backgroundPreviews } = mountParent(facade);
+  panel.requestTab("canvas");
+
+  const toggle = host.querySelector('[data-ap-action="scene"]');
+  assert.equal(toggle.getAttribute("aria-pressed"), "false");
+  click(toggle);
   await panel.save();
-  assert.equal(facade.state.applies.length, 0);
+
+  assert.equal(panel.canvasPanel.sceneOn, true);
+  assert.equal(host.querySelector('[data-ap-action="scene"]').getAttribute("aria-pressed"), "true");
+  assert.deepEqual(facade.state.applies.at(-1).patch.set.background.live, { source: "world", role: "canvas" });
+  assert.equal(backgroundPreviews.at(-1).color, "#336699");
+
+  click(host.querySelector('[data-ap-action="scene"]'));
+  await panel.save();
+  assert.equal(panel.canvasPanel.sceneOn, false);
+  assert.equal(facade.state.applies.at(-1).patch.set.background.live, null);
+});
+
+test("parent notices expose Canvas diagnostics behind the utility button", () => {
+  const facade = createFacade({ shared: backgroundValues({
+    texture: { enabled: true, definitionId: "test:texture-missing" }
+  }) });
+  const { panel, host } = mountParent(facade);
+  panel.requestTab("canvas");
+
+  const button = host.querySelector('[data-ap-action="notices"]');
+  assert.ok(button, "the notices button appears only for the missing texture");
+  assert.match(button.textContent, /1/);
+  click(button);
+  assert.match(host.querySelector(".jn-ap-notices").textContent, /test:texture-missing/);
 });

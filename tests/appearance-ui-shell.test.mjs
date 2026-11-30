@@ -87,13 +87,17 @@ test("the Appearance button replaces the theme picker and binds --jn-ap-* to the
 
     details.open = true;
     details.dispatchEvent(new dom.window.Event("toggle"));
-    const panel = details.querySelector(".jn-ap-panel");
-    assert.ok(panel, "opening the dropdown mounts the panel");
+    const panel = details.querySelector(".jn-ap-panel.jn-ap-menu");
+    assert.ok(panel, "opening the dropdown mounts the compact menu");
     assert.ok(panel.querySelector('[data-ap-tab="interface"]'));
     assert.ok(panel.querySelector('[data-ap-tab="canvas"]'));
-    assert.ok(panel.querySelector('[data-ap-role="base"]'));
-    assert.ok(panel.querySelector(".jn-ap-token-strip"));
+    assert.ok(panel.querySelector(".jn-ap-utilities"));
+    assert.ok(panel.querySelector(".jn-ap-content"));
+    assert.equal(panel.querySelector(".jn-ap-rail"), null);
+    assert.equal(panel.querySelector(".jn-ap-footer"), null);
+    assert.equal(panel.querySelector(".jn-ap-token-strip"), null);
     assert.ok(panel.querySelector('[data-ap-preset="builtin:dark"]'));
+    assert.ok(panel.querySelector('[data-ap-preset="builtin:dark"] .jn-ap-lock'));
     assert.equal(panel.querySelector(".jn-ap-follow").hidden, true, "GMs see no Follow switch");
 
     app._onClose();
@@ -163,13 +167,15 @@ test("a player gets the Follow switch and a following player sees no tabs", asyn
     details.dispatchEvent(new dom.window.Event("toggle"));
     const panel = details.querySelector(".jn-ap-panel");
     assert.ok(panel.querySelector('[data-ap-action="follow"]'), "players see the single Follow switch");
-    assert.equal(panel.querySelector(".jn-ap-main").hidden, true, "while following, the tabs/main are hidden");
-    assert.equal(panel.querySelector('[data-ap-tab="interface"]')?.closest(".jn-ap-main").hidden, true);
+    assert.equal(panel.querySelector(".jn-ap-tabs").hidden, true, "while following, tabs are hidden");
+    assert.equal(panel.querySelector(".jn-ap-utilities").hidden, true);
+    assert.equal(panel.querySelector(".jn-ap-content").hidden, true);
 
     panel.querySelector('[data-ap-action="follow"]').checked = false;
     panel.querySelector('[data-ap-action="follow"]').dispatchEvent(new dom.window.Event("change", { bubbles: true }));
-    await new Promise(resolve => setTimeout(resolve, 0));
-    assert.equal(panel.querySelector(".jn-ap-main").hidden, false, "turning Follow off restores the editor");
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(panel.querySelector(".jn-ap-tabs").hidden, false, "turning Follow off restores the editor");
+    assert.ok(panel.querySelector(".jn-ap-content .jn-ap-look"));
     const stored = api.settings.read({ kind: "viewer", userId: player.id });
     assert.equal(stored.effectiveInput.followGM, false);
     assert.equal(stored.effectiveInput.interface != null, true, "personal interface values are retained");
@@ -191,40 +197,39 @@ test("applyTheme can leave interface colours to the resolver while keeping struc
   assert.equal(root.dataset.theme, "parchment");
 });
 
-test("the Canvas tab paints the shared board and saves the resolved background", async () => {
+test("the Canvas tab autosaves a compact personal background without a footer", async () => {
   const api = await startAppearanceRuntime();
   const { app, host } = await mountApp();
   try {
     const canvas = host.querySelector(".jn-canvas");
     assert.equal(canvas.dataset.jnAppearance, "on");
     assert.ok(canvas.querySelector(".jn-background").children.length > 0);
-    const before = canvas.querySelector(".jn-background").style.backgroundColor;
+    const beforeRevision = api.settings.read({ kind: "shared-background" }).revision;
 
     const details = host.querySelector(".journalinator-appearance");
     details.open = true;
     details.dispatchEvent(new dom.window.Event("toggle"));
     details.querySelector('[data-ap-tab="canvas"]').click();
-    let editor = details.querySelector(".jn-ap-canvas-editor");
-    assert.ok(editor, "the Canvas tab mounts the canvas editor");
-    assert.ok(editor.querySelector('[data-ap-canvas-group="texture"]'));
-    assert.ok(editor.querySelector('[data-ap-canvas-group="picture"]'));
-    assert.ok(editor.querySelector('[data-ap-canvas-group="frame"]'));
-    assert.ok(editor.querySelector('[data-ap-canvas-group="lighting"]'));
+    assert.ok(details.querySelector(".jn-ap-canvas-editor"), "the Canvas tab mounts the canvas editor");
+    assert.ok(details.querySelector('[data-ap-canvas-preset="journalinator:background-parchment"]'));
 
-    details.querySelector("[data-ap-canvas-new]").click();
-    editor = details.querySelector(".jn-ap-canvas-editor");
-    editor.querySelector('[data-ap-canvas-color="base"]').click();
-    const native = details.querySelector("[data-ap-canvas-color-native]");
-    native.value = "#123456";
-    native.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-    assert.equal(canvas.querySelector(".jn-background").style.backgroundColor, "rgb(18, 52, 86)",
-      "the live board is the draft preview");
-    assert.notEqual(before, canvas.querySelector(".jn-background").style.backgroundColor);
+    details.querySelector('[data-ap-action="new"]').click();
+    await new Promise(resolve => setTimeout(resolve, 30));
+    let editor = host.querySelector(".jn-ap-canvas-editor");
+    assert.ok(editor, "New persists and expands a personal canvas look");
+    const color = editor.querySelector("[data-ap-canvas-light-color]");
+    assert.ok(color, "personal rows expose the lighting controls");
+    color.value = "#123456";
+    color.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    await new Promise(resolve => setTimeout(resolve, 30));
 
-    editor.closest(".jn-ap-panel").querySelector('[data-ap-action="save"]').click();
-    await new Promise(resolve => setTimeout(resolve, 0));
+    editor = host.querySelector(".jn-ap-canvas-editor");
+    assert.equal(editor.closest(".jn-ap-panel").querySelector(".jn-ap-footer"), null);
     const stored = api.settings.read({ kind: "shared-background" }).stored.background;
-    assert.equal(stored.color.value, "#123456");
+    assert.equal(stored.lighting.vignette.color.value, "#123456");
+    assert.ok(api.settings.read({ kind: "shared-background" }).revision > beforeRevision);
+    assert.ok(host.querySelector(".jn-canvas .jn-background").children.length > 0,
+      "the live board remains the preview");
     assert.ok(containers.ids.shared);
     app._onClose();
   } finally {
@@ -306,15 +311,18 @@ test("a cancelled panel is removed so reopening the same dropdown has one panel"
     details.dispatchEvent(new dom.window.Event("toggle"));
     assert.equal(details.querySelectorAll(".jn-ap-panel").length, 1);
 
-    details.querySelector('[data-ap-action="cancel"]').click();
+    details.open = false;
+    details.dispatchEvent(new dom.window.Event("toggle"));
     assert.equal(details.querySelectorAll(".jn-ap-panel").length, 0,
-      "Cancel destroys and removes the panel surface");
+      "closing destroys and removes the panel surface");
 
     details.open = true;
     details.dispatchEvent(new dom.window.Event("toggle"));
     assert.equal(details.querySelectorAll(".jn-ap-panel").length, 1);
-    assert.equal(details.querySelectorAll('[data-ap-action="save"]').length, 1,
+    assert.equal(details.querySelectorAll(".jn-ap-menu").length, 1,
       "reopening builds one fresh panel, not a duplicate");
+    assert.equal(details.querySelectorAll('[data-ap-action="save"]').length, 0,
+      "there is no footer save button");
     app._onClose();
   } finally {
     disposeAppearanceRuntime();
@@ -330,7 +338,8 @@ test("Cancel after an app re-render closes the current dropdown", async () => {
     details.dispatchEvent(new dom.window.Event("toggle"));
     await redraw();
     details = host.querySelector(".journalinator-appearance");
-    details.querySelector('[data-ap-action="cancel"]').click();
+    details.open = false;
+    details.dispatchEvent(new dom.window.Event("toggle"));
     assert.equal(details.open, false, "the current details element is closed");
     assert.equal(details.querySelectorAll(".jn-ap-panel").length, 0);
     app._onClose();
@@ -351,7 +360,7 @@ test("palette status is a slim read-only DTO", async () => {
   }
 });
 
-test("an app re-render refreshes a clean panel and repaints a dirty draft preview", async () => {
+test("an app re-render keeps autosaved personal edits and refreshes a clean panel", async () => {
   const api = await startAppearanceRuntime();
   const { app, host, redraw } = await mountApp();
   try {
@@ -359,37 +368,32 @@ test("an app re-render refreshes a clean panel and repaints a dirty draft previe
     details.open = true;
     details.dispatchEvent(new dom.window.Event("toggle"));
     details.querySelector('[data-ap-action="new"]').click();
-    details.querySelector('[data-ap-role="accent"]').click();
+    await new Promise(resolve => setTimeout(resolve, 30));
+    details = host.querySelector(".journalinator-appearance");
+    const swatch = details.querySelector('[data-ap-swatch-role="accent"]');
+    assert.ok(swatch, "New creates an editable personal look");
+    swatch.click();
     const native = details.querySelector("[data-ap-color-native]");
     native.value = "#ff00ff";
     native.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-    const draftPreview = host.querySelector(".journalinator-root").style.getPropertyValue("--jn-ap-accent");
-    assert.match(draftPreview, /^#[0-9a-f]{6}$/i);
+    await new Promise(resolve => setTimeout(resolve, 30));
+
+    const persisted = api.settings.read({ kind: "shared-interface" }).effectiveInput.interface.roles.accent.value;
+    assert.equal(persisted, "#ff00ff", "the personal edit autosaved");
+    assert.equal(host.querySelector(".journalinator-root").style.getPropertyValue("--jn-ap-accent"), "#ff00ff");
 
     await redraw();
-    assert.equal(host.querySelector(".journalinator-root").style.getPropertyValue("--jn-ap-accent"), draftPreview,
-      "the dirty draft preview is repainted on the new app root");
+    assert.equal(host.querySelector(".journalinator-root").style.getPropertyValue("--jn-ap-accent"), "#ff00ff",
+      "the saved personal look is repainted on the new app root");
 
-    details = host.querySelector(".journalinator-appearance");
-    details.open = false;
-    details.dispatchEvent(new dom.window.Event("toggle"));
-    details.querySelector('[data-ap-action="discard"]').click();
-    const expected = api.resolve({ target: { kind: "shared-interface" } }).value.roles.accent;
     await api.settings.apply({
       target: { kind: "shared-interface" },
       expectedRevision: api.settings.read({ kind: "shared-interface" }).revision,
       patch: { set: { interface: { roles: { accent: { type: "literal", value: "#00ff00" } } } }, unset: [] }
     });
     await redraw();
-    details = host.querySelector(".journalinator-appearance");
-    details.open = true;
-    details.dispatchEvent(new dom.window.Event("toggle"));
-    assert.equal(
-      details.querySelector('[data-ap-role="accent"] .jn-ap-swatch').style.getPropertyValue("--jn-ap-well-color"),
-      api.resolve({ target: { kind: "shared-interface" } }).value.roles.accent,
-      "a clean reopen reflects the latest saved look"
-    );
-    assert.notEqual(expected, api.resolve({ target: { kind: "shared-interface" } }).value.roles.accent);
+    assert.equal(host.querySelector(".journalinator-root").style.getPropertyValue("--jn-ap-accent"), "#00ff00",
+      "a clean reopen reflects the latest saved look");
   } finally {
     app._onClose();
   }

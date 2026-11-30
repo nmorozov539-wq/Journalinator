@@ -1,45 +1,22 @@
 /**
- * Canvas appearance editor (Appearance panel, Canvas tab).
+ * Compact Canvas tab inside the Appearance menu.
  *
- * The component owns the Canvas tab DOM and draft state only. It never imports
- * Foundry or DOM globals: the facade, translator and image picker are injected.
- * The live board is the preview, so every edit resolves a background draft and
- * calls `onPreview`; settings are written only on Save.
+ * The component owns the Canvas list and its current editing session. Every
+ * personal change is applied immediately through the canonical facade using
+ * the background target's expected revision. Built-in backgrounds are sealed;
+ * personal looks can be selected, expanded, renamed and removed. Frame is
+ * intentionally read-only ("Coming soon") so existing saved frame data is
+ * preserved and continues to render.
  */
 
 const DEFAULT_BACKGROUND_DEFINITION = "journalinator:background-stylized";
+const PICTURE_MODES = Object.freeze(["tile", "cover"]);
+
+const CORNER_OWNERS = Object.freeze(["horizontal", "vertical"]);
 const EDGE_SIDES = Object.freeze(["top", "right", "bottom", "left"]);
-const CORNERS = Object.freeze(["tl", "tr", "bl", "br"]);
 const EDGE_TYPES = Object.freeze(["empty", "solid", "image"]);
 const EDGE_FITS = Object.freeze(["stretch", "repeat", "fit"]);
-const PICTURE_MODES = Object.freeze(["tile", "cover"]);
-const CORNER_OWNERS = Object.freeze(["horizontal", "vertical"]);
-
-const SIDE_LABEL_KEYS = Object.freeze({
-  top: "JN.Canvas.SideTop",
-  right: "JN.Canvas.SideRight",
-  bottom: "JN.Canvas.SideBottom",
-  left: "JN.Canvas.SideLeft"
-});
-
-const CORNER_LABEL_KEYS = Object.freeze({
-  tl: "JN.Canvas.CornerTopLeft",
-  tr: "JN.Canvas.CornerTopRight",
-  bl: "JN.Canvas.CornerBottomLeft",
-  br: "JN.Canvas.CornerBottomRight"
-});
-
-const EDGE_TYPE_KEYS = Object.freeze({
-  empty: "JN.Canvas.EdgeEmpty",
-  solid: "JN.Canvas.EdgeSolid",
-  image: "JN.Canvas.EdgeImage"
-});
-
-const EDGE_FIT_KEYS = Object.freeze({
-  stretch: "JN.Canvas.FitStretch",
-  repeat: "JN.Canvas.FitRepeat",
-  fit: "JN.Canvas.FitContain"
-});
+const CORNERS = Object.freeze(["tl", "tr", "bl", "br"]);
 
 function clone(value) {
   return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
@@ -194,10 +171,7 @@ export function backgroundSettingsFromResolved(raw) {
   };
 }
 
-/**
- * Canvas tab editor. `mount` is called once with the host element inside the
- * parent `.jn-ap-body`; later renders reuse the same DOM and listeners.
- */
+/** Compact Canvas tab list and inline editor. */
 export class CanvasAppearancePanel {
   constructor({
     appearance,
@@ -229,42 +203,49 @@ export class CanvasAppearancePanel {
     this.baseRevision = 0;
     this.baseValues = null;
     this.draft = null;
-    this.dirty = false;
-    this.remoteStale = false;
-    this.error = "";
     this.lastResolved = null;
+    this.dirty = false;
+    this.saving = false;
+    this.saveQueued = false;
+    this.changeSeq = 0;
+    this.idleWaiters = [];
+    this.error = "";
+    this.failedRetry = null;
+
     this.selectedPresetId = null;
     this.basePresetId = null;
     this.presetLabel = "";
     this.presetSequence = 1;
-    this.selectedSide = "top";
-    this.popoverTarget = null;
-    this.pictureState = "empty";
+    this.expandedPresetId = null;
+    this.presetMenuId = null;
+    this.renamePresetId = null;
+    this.renameDraft = "";
+    this.deletePresetId = null;
+    this.focusAfterRender = null;
+
     this.pictureBusy = false;
-    this.resetToDefaults = false;
     this.textureDefinitions = [];
-    this.frameDefinitions = [];
     this.backgroundDefinitions = [];
     this.builtins = [];
-    this.savedBusy = false;
 
     this.mounted = false;
     this.destroyed = false;
     this.host = null;
     this.doc = null;
     this.editor = null;
-    this.rail = null;
     this.listeners = [];
   }
 
   // --- public surface -----------------------------------------------------------------------
 
   get remoteStale() {
-    return Boolean(this._remoteStale);
+    return false;
   }
 
-  set remoteStale(value) {
-    this._remoteStale = Boolean(value);
+  set remoteStale(_value) {}
+
+  get sceneOn() {
+    return Boolean(this.draft?.values?.live);
   }
 
   mount(host) {
@@ -287,163 +268,135 @@ export class CanvasAppearancePanel {
   }
 
   hasOpenPopover() {
-    return this.popoverTarget !== null;
+    return this.expandedPresetId !== null || this.presetMenuId !== null
+      || this.renamePresetId !== null || this.deletePresetId !== null;
   }
 
   async save() {
-    if (this.destroyed || this.savedBusy) return;
-    this.savedBusy = true;
-    try {
-      const read = this.appearance.settings.read(this.target) ?? {};
-      const revision = Number.isInteger(read.revision) ? read.revision : 0;
-      if (revision !== this.baseRevision) {
-        this.remoteStale = true;
-        this.error = this.text("JN.Appearance.RemoteUpdated");
-        this.render();
-        return;
-      }
-      const patch = this.resetToDefaults
-        ? {
-            set: this.modePersonal ? { backgroundMode: "personal" } : {},
-            unset: [`/${this.root}`]
-          }
-        : {
-            set: {
-              [this.root]: clone(this.draft.values),
-              ...(this.modePersonal ? { backgroundMode: "personal" } : {})
-            },
-            unset: []
-          };
-      const result = await this.appearance.settings.apply({
-        target: this.target,
-        expectedRevision: this.baseRevision,
-        patch
-      });
-      if (!result?.ok) {
-        const code = result?.error?.code ?? "invalid";
-        const message = result?.error?.message;
-        this.error = `${this.text("JN.Appearance.SaveFailed")}: ${code}${message ? ` — ${message}` : ""}`;
-        this.render();
-        return;
-      }
-
-      if (this.selectedPresetId?.startsWith("user-")) {
-        const preset = {
-          version: 1,
-          id: this.selectedPresetId,
-          label: this.sanitizeLabel(this.presetLabel || this.text("JN.Canvas.NewLook")),
-          values: { background: clone(this.draft.values) },
-          unset: []
-        };
-        try {
-          await this.appearance.presets.register(preset, { persist: true });
-        } catch (error) {
-          this.error = `${this.text("JN.Appearance.SaveFailed")}: ${error?.code ?? "invalid"}${error?.message ? ` — ${error.message}` : ""}`;
-          this.render();
-          return;
-        }
-      }
-
-      const after = this.appearance.settings.read(this.target) ?? {};
-      if (Number.isInteger(after.revision)) this.baseRevision = after.revision;
-      this.baseValues = clone(this.draft.values);
-      this.basePresetId = this.selectedPresetId;
-      this.resetToDefaults = false;
-      this.dirty = false;
-      this.remoteStale = false;
-      this.error = "";
-      this.render();
-      this.onAfterSave?.();
-    } catch (error) {
-      this.error = `${this.text("JN.Appearance.SaveFailed")}: ${error?.code ?? "invalid"}${error?.message ? ` — ${error.message}` : ""}`;
-      this.render();
-    } finally {
-      this.savedBusy = false;
-    }
+    await this.waitForIdle();
   }
 
   cancel() {
-    if (this.destroyed) return;
     this.discard();
   }
 
   revert() {
-    if (this.destroyed) return;
     this.discard();
   }
 
   discard() {
     if (this.destroyed) return;
+    this.saveQueued = false;
+    this.dirty = false;
+    this.changeSeq += 1;
     this.draft = { values: clone(this.baseValues) };
     this.selectedPresetId = this.basePresetId;
     this.presetLabel = this.labelForPreset(this.basePresetId);
-    this.selectedSide = "top";
-    this.popoverTarget = null;
-    this.resetToDefaults = false;
-    this.dirty = false;
-    this.remoteStale = false;
+    this.expandedPresetId = null;
     this.error = "";
-    this.lastResolved = this.resolveWithBackground(this.baseValues);
-    this.updatePictureState();
+    this.failedRetry = null;
+    this.lastResolved = this.resolveDraft();
     this.preview();
     this.render();
   }
 
   resetDefaults() {
-    if (this.destroyed) return;
-    const set = this.modePersonal ? { backgroundMode: "personal" } : {};
-    const resolved = this.appearance.resolve({
-      target: this.target,
-      draft: { set, unset: [`/${this.root}`] }
-    });
-    this.draft = { values: backgroundSettingsFromResolved(this.backgroundOf(resolved)) };
-    this.selectedPresetId = null;
-    this.presetLabel = "";
-    this.selectedSide = "top";
-    this.popoverTarget = null;
-    this.resetToDefaults = true;
-    this.dirty = true;
-    this.remoteStale = false;
-    this.error = "";
-    this.lastResolved = resolved;
-    this.updatePictureState();
-    this.preview();
-    this.render();
+    // Harmless compatibility no-op; the footer is gone and edits autosave.
   }
 
-  /** Re-reads the target only when its revision changed, preserving a dirty draft. */
-  refreshIfStale() {
-    if (this.destroyed) return;
-    const read = this.appearance.settings.read(this.target) ?? {};
-    const revision = Number.isInteger(read.revision) ? read.revision : 0;
-    if (revision === this.baseRevision) {
-      if (!this.dirty) this.remoteStale = false;
-      return;
-    }
-    if (this.dirty) {
-      this.remoteStale = true;
-      this.render();
-      return;
-    }
-    this.loadState();
-    this.remoteStale = false;
-    this.render();
+  newLook() {
+    if (this.destroyed) return this;
+    const values = this.effectiveBackgroundValues();
+    const id = this.nextPersonalId();
+    const sequence = this.presetSequence - 1;
+    this.presetLabel = `${this.text("JN.Canvas.NewLook")} ${sequence}`;
+    this.draft = { values };
+    this.selectedPresetId = id;
+    this.expandedPresetId = id;
+    this.presetMenuId = null;
+    this.renamePresetId = null;
+    this.deletePresetId = null;
+    this.error = "";
+    this.failedRetry = null;
+    this.lastResolved = this.resolveDraft();
     this.preview();
+    this.markChanged({ structural: true });
+    return this;
   }
 
-  loadLatest() {
+  selectPreset(id, { expand = true } = {}) {
     if (this.destroyed) return;
-    this.loadState();
-    this.dirty = false;
-    this.remoteStale = false;
-    this.error = "";
-    this.render();
-    this.preview();
+    const builtin = this.builtins.find(entry => entry.id === id);
+    if (builtin) {
+      const frame = clone(this.draft.values.frame);
+      this.draft = { values: clone(builtin.values) };
+      // Frame has no editor in this menu: keep the currently stored frame so a
+      // look selection never rewrites or clears existing saved frame data.
+      this.draft.values.frame = frame;
+      this.selectedPresetId = builtin.id;
+      this.presetLabel = String(builtin.label ?? builtin.id);
+      this.expandedPresetId = null;
+      this.presetMenuId = null;
+      this.renamePresetId = null;
+      this.deletePresetId = null;
+      this.markChanged();
+      return;
+    }
+    const preset = this.personalPreset(id);
+    if (!preset) return;
+    const frame = clone(this.draft.values.frame);
+    this.draft = { values: this.presetValues(preset) };
+    this.draft.values.frame = frame;
+    this.selectedPresetId = preset.id;
+    this.presetLabel = preset.label ?? this.text("JN.Canvas.NewLook");
+    if (expand) this.expandedPresetId = preset.id;
+    this.presetMenuId = null;
+    this.renamePresetId = null;
+    this.deletePresetId = null;
+    this.markChanged();
+  }
+
+  toggleScene() {
+    this.setScene(!this.sceneOn);
+  }
+
+  setScene(on) {
+    if (this.destroyed) return;
+    if (on) {
+      this.draft.values.live = { source: this.liveSource(), role: "canvas" };
+    } else {
+      this.draft.values.live = null;
+    }
+    this.markChanged();
+  }
+
+  /** The shared board follows the authoritative world palette; personal/private follows the viewer. */
+  liveSource() {
+    return this.target.kind === "shared-background" ? "world" : "viewer";
   }
 
   preview() {
     if (this.destroyed || !this.onPreview) return;
     this.onPreview(this.backgroundOf(this.lastResolved));
+  }
+
+  /** Re-reads the target only when its revision changed and no write is pending. */
+  refreshIfStale() {
+    if (this.destroyed || this.saving || this.saveQueued || this.dirty) return;
+    const read = this.appearance.settings.read(this.target) ?? {};
+    const revision = Number.isInteger(read.revision) ? read.revision : 0;
+    if (revision === this.baseRevision) return;
+    this.loadState();
+    this.render();
+    this.preview();
+  }
+
+  retryFailed() {
+    const retry = this.failedRetry;
+    this.failedRetry = null;
+    this.error = "";
+    if (retry) retry();
+    this.render();
   }
 
   destroy() {
@@ -453,11 +406,14 @@ export class CanvasAppearancePanel {
       element.removeEventListener(type, listener);
     }
     this.listeners = [];
-    this.popoverTarget = null;
+    this.expandedPresetId = null;
+    this.presetMenuId = null;
+    this.renamePresetId = null;
+    this.deletePresetId = null;
+    this.resolveAllIdleWaiters();
     if (this.host) this.host.replaceChildren();
     this.host = null;
     this.editor = null;
-    this.rail = null;
     this.doc = null;
   }
 
@@ -467,7 +423,6 @@ export class CanvasAppearancePanel {
     const read = this.appearance.settings.read(this.target) ?? {};
     this.baseRevision = Number.isInteger(read.revision) ? read.revision : 0;
     this.textureDefinitions = this.definitionsFor("texture");
-    this.frameDefinitions = this.definitionsFor("frame");
     this.backgroundDefinitions = this.definitionsFor("background")
       .filter(definition => typeof definition?.id === "string"
         && definition.id.startsWith("journalinator:background-"));
@@ -478,13 +433,16 @@ export class CanvasAppearancePanel {
     this.basePresetId = this.matchPresetId(this.baseValues);
     this.selectedPresetId = this.basePresetId;
     this.presetLabel = this.labelForPreset(this.basePresetId);
-    this.selectedSide = "top";
-    this.popoverTarget = null;
-    this.resetToDefaults = false;
+    this.expandedPresetId = null;
+    this.presetMenuId = null;
+    this.renamePresetId = null;
+    this.deletePresetId = null;
     this.dirty = false;
-    this.remoteStale = false;
+    this.saving = false;
+    this.saveQueued = false;
     this.error = "";
-    this.updatePictureState();
+    this.failedRetry = null;
+    this.pictureBusy = false;
   }
 
   resolveWithBackground(values) {
@@ -500,14 +458,6 @@ export class CanvasAppearancePanel {
 
   backgroundOf(resolved) {
     return backgroundValueOf(resolved);
-  }
-
-  updatePictureState() {
-    if (this.pictureBusy) {
-      this.pictureState = "loading";
-      return;
-    }
-    this.pictureState = this.draft?.values?.picture?.asset ? "loaded" : "empty";
   }
 
   buildBuiltins() {
@@ -531,13 +481,15 @@ export class CanvasAppearancePanel {
       list = [];
     }
     return list.filter(preset => preset && preset.values && preset.values.background
-      && !String(preset.id ?? "").startsWith("builtin:")
-      && !String(preset.id ?? "").startsWith("journalinator:"));
+      && String(preset.id ?? "").startsWith("user-"));
+  }
+
+  personalPreset(id) {
+    return this.personalPresets().find(entry => entry?.id === id) ?? null;
   }
 
   isSealedSelection() {
-    const id = String(this.selectedPresetId ?? "");
-    return id.startsWith("builtin:") || id.startsWith("journalinator:");
+    return String(this.selectedPresetId ?? "").startsWith("journalinator:");
   }
 
   matchPresetId(values) {
@@ -564,7 +516,7 @@ export class CanvasAppearancePanel {
     if (!id) return "";
     const builtin = this.builtins.find(entry => entry.id === id);
     if (builtin) return String(builtin.label ?? id);
-    const preset = this.personalPresets().find(entry => entry?.id === id);
+    const preset = this.personalPreset(id);
     return preset?.label ?? "";
   }
 
@@ -599,167 +551,241 @@ export class CanvasAppearancePanel {
     return this.textureDefinitions.find(definition => definition?.id === id) ?? null;
   }
 
-  frameDefinition(id) {
-    return this.frameDefinitions.find(definition => definition?.id === id) ?? null;
+  effectiveBackgroundValues() {
+    const values = clone(this.draft.values);
+    const resolved = this.backgroundOf(this.lastResolved);
+    values.color = literal(hexFromColor(resolved?.color, hexFromColor(values.color)));
+    values.live = null;
+    return values;
   }
 
-  // --- draft mutations ----------------------------------------------------------------------
+  // --- persistence --------------------------------------------------------------------------
 
-  applyDraftChange({ structural = true } = {}) {
+  markChanged({ structural = true } = {}) {
+    this.changeSeq += 1;
     this.dirty = true;
-    this.resetToDefaults = false;
     this.error = "";
+    this.failedRetry = null;
     this.lastResolved = this.resolveDraft();
-    this.updatePictureState();
     this.preview();
     if (structural) this.render();
+    else this.updateNumericReadouts();
+    this.queueSave();
   }
 
-  newLook() {
-    if (this.destroyed) return;
-    const id = this.nextPersonalId();
-    this.presetLabel = `${this.text("JN.Canvas.NewLook")} ${this.presetSequence - 1}`;
-    this.draft = { values: clone(this.draft.values) };
-    this.selectedPresetId = id;
-    this.popoverTarget = null;
-    this.resetToDefaults = false;
-    this.dirty = true;
+  queueSave() {
+    this.saveQueued = true;
+    if (this.saving) return;
+    this.saving = true;
+    void this.runSave();
+  }
+
+  async runSave() {
+    try {
+      while (this.saveQueued && !this.destroyed) {
+        this.saveQueued = false;
+        await this.persistSnapshot();
+      }
+    } finally {
+      this.saving = false;
+      if (!this.destroyed) {
+        this.dirty = false;
+        this.render();
+        this.preview();
+        this.resolveIdleWaiters();
+      }
+    }
+  }
+
+  async persistSnapshot() {
+    const seq = this.changeSeq;
+    const values = clone(this.draft.values);
+    const selected = this.selectedPresetId;
+    const personal = String(selected ?? "").startsWith("user-");
+    const label = this.sanitizeLabel(this.presetLabel || this.text("JN.Canvas.NewLook"));
+    const read = this.appearance.settings.read(this.target) ?? {};
+    const expectedRevision = this.baseRevision;
+    const patch = {
+      set: {
+        [this.root]: clone(values),
+        ...(this.modePersonal ? { backgroundMode: "personal" } : {})
+      },
+      unset: []
+    };
+
+    let result;
+    try {
+      result = await this.appearance.settings.apply({
+        target: this.target,
+        expectedRevision,
+        patch
+      });
+    } catch (error) {
+      this.failWrite(values, selected, label, error);
+      return;
+    }
+    if (!result?.ok) {
+      this.failWrite(values, selected, label, result?.error);
+      return;
+    }
+
+    const after = this.appearance.settings.read(this.target) ?? {};
+    this.baseRevision = Number.isInteger(result.revision)
+      ? result.revision
+      : (Number.isInteger(after.revision) ? after.revision : expectedRevision + 1);
+
+    if (personal) {
+      try {
+        await this.appearance.presets.register({
+          version: 1,
+          id: selected,
+          label,
+          values: { background: clone(values) },
+          unset: []
+        }, { persist: true });
+      } catch (error) {
+        this.error = this.writeErrorText(error);
+        this.failedRetry = () => this.retryPresetWrite(selected, label, values);
+        this.render();
+        return;
+      }
+    }
+
+    if (seq !== this.changeSeq) return;
+    this.baseValues = clone(values);
+    this.basePresetId = selected;
+    this.dirty = false;
     this.error = "";
+    this.failedRetry = null;
+    this.render();
+  }
+
+  failWrite(values, selected, label, error) {
+    const read = this.appearance.settings.read(this.target) ?? {};
+    if (Number.isInteger(read.revision)) this.baseRevision = read.revision;
+    this.saveQueued = false;
+    this.dirty = false;
+    this.changeSeq += 1;
+    this.draft = { values: clone(this.baseValues) };
+    this.selectedPresetId = this.basePresetId;
+    this.presetLabel = this.labelForPreset(this.basePresetId);
+    this.expandedPresetId = null;
+    this.error = this.writeErrorText(error);
+    this.failedRetry = () => this.retryWrite(values, selected, label);
     this.lastResolved = this.resolveDraft();
-    this.updatePictureState();
     this.preview();
     this.render();
   }
 
-  selectPreset(id) {
+  retryWrite(values, selected, label) {
     if (this.destroyed) return;
-    if (id === this.selectedPresetId && !this.dirty) return;
-    const builtin = this.builtins.find(entry => entry.id === id);
-    if (builtin) {
-      this.draft = { values: clone(builtin.values) };
-      this.selectedPresetId = builtin.id;
-      this.presetLabel = String(builtin.label ?? builtin.id);
-      this.popoverTarget = null;
-      this.applyDraftChange();
-      return;
-    }
-    const preset = this.personalPresets().find(entry => entry?.id === id);
-    if (!preset) return;
-    this.draft = { values: this.presetValues(preset) };
-    this.selectedPresetId = preset.id;
-    this.presetLabel = preset.label ?? this.text("JN.Canvas.NewLook");
-    this.popoverTarget = null;
-    this.applyDraftChange();
-  }
-
-  applyFrameDefinition(id) {
-    const frame = this.draft.values.frame;
-    frame.definitionId = id || null;
-    if (!id) return;
-    const defaults = clone(this.frameDefinition(id)?.defaults ?? {});
-    if (defaults.edges) {
-      for (const side of EDGE_SIDES) {
-        if (defaults.edges[side]) frame.edges[side] = { ...frame.edges[side], ...clone(defaults.edges[side]) };
-      }
-    }
-    if (defaults.corners) frame.corners = { ...frame.corners, ...clone(defaults.corners) };
-    if (CORNER_OWNERS.includes(defaults.cornerOwner)) frame.cornerOwner = defaults.cornerOwner;
-  }
-
-  setScene(on) {
-    if (on) {
-      this.draft.values.live = { source: this.liveSource(), role: "canvas" };
-    } else {
-      this.draft.values.live = null;
-    }
-    this.popoverTarget = null;
-    this.applyDraftChange();
-  }
-
-  setColorTarget(target, hex) {
-    const color = normalizeHex(hex);
-    if (!color || !this.popoverTarget) return;
-    if (target === "base") this.draft.values.color = literal(color);
-    else if (target === "light") this.draft.values.lighting.vignette.color = literal(color);
-    else if (target === "edge") this.draft.values.frame.edges[this.selectedSide].color = literal(color);
-    else return;
-    this.applyDraftChange({ structural: false });
-    this.syncColorControls(target, color);
-  }
-
-  /** Keeps the open colour popover and its well in sync without replacing the focused input. */
-  syncColorControls(target, color) {
-    const well = this.host?.querySelector(`[data-ap-canvas-color="${target}"] .jn-ap-swatch`);
-    if (well) well.style.setProperty("--jn-ap-well-color", color);
-    if (target === "base") {
-      const railBase = this.host?.querySelector('[data-ap-canvas-rail="base"]');
-      if (railBase) {
-        railBase.style.setProperty("--jn-ap-preset-color", color);
-        railBase.style.backgroundColor = color;
-      }
-    }
-    const popover = this.host?.querySelector(".jn-ap-canvas-color-popover");
-    if (!popover || !this.popoverTarget) return;
-    const native = popover.querySelector("[data-ap-canvas-color-native]");
-    const field = popover.querySelector("[data-ap-canvas-color-hex]");
-    if (native && this.doc?.activeElement !== native) native.value = color;
-    if (field && this.doc?.activeElement !== field) field.value = color;
-    for (const swatch of popover.querySelectorAll("[data-ap-canvas-color-swatch]")) {
-      const definition = this.definitionsFor("swatch")
-        .find(entry => entry.id === swatch.getAttribute("data-ap-canvas-color-swatch"));
-      swatch.classList.toggle("on", normalizeHex(definition?.defaults?.color) === color);
-    }
-  }
-
-  async pickPicture() {
-    if (!this.pickImage || this.pictureBusy) return;
-    this.pictureBusy = true;
-    this.pictureState = "loading";
+    this.draft = { values: clone(values) };
+    this.selectedPresetId = selected;
+    this.presetLabel = label;
+    this.expandedPresetId = String(selected ?? "").startsWith("user-") ? selected : null;
+    this.error = "";
+    this.failedRetry = null;
+    this.changeSeq += 1;
+    this.lastResolved = this.resolveDraft();
+    this.preview();
     this.render();
-    try {
-      const src = await this.pickImage();
-      if (this.destroyed) return;
-      if (typeof src === "string" && src.trim()) {
-        this.draft.values.picture.enabled = true;
-        this.draft.values.picture.asset = { src: src.trim() };
-      }
-    } catch {
-      // A cancelled picker leaves the current picture untouched.
-    } finally {
-      this.pictureBusy = false;
-      if (!this.destroyed) {
-        this.updatePictureState();
-        this.applyDraftChange();
-      }
-    }
+    this.queueSave();
   }
 
-  async pickEdgeImage() {
-    if (!this.pickImage) return;
-    let src = null;
+  async retryPresetWrite(id, label, values) {
+    if (this.destroyed) return;
     try {
-      src = await this.pickImage();
-    } catch {
-      src = null;
+      await this.appearance.presets.register({
+        version: 1,
+        id,
+        label,
+        values: { background: clone(values) },
+        unset: []
+      }, { persist: true });
+      this.error = "";
+      this.failedRetry = null;
+    } catch (error) {
+      this.error = this.writeErrorText(error);
+      this.failedRetry = () => this.retryPresetWrite(id, label, values);
     }
-    if (this.destroyed || typeof src !== "string" || !src.trim()) return;
-    const edge = this.draft.values.frame.edges[this.selectedSide];
-    edge.type = "image";
-    edge.asset = { src: src.trim() };
-    this.applyDraftChange();
+    this.render();
   }
 
-  async pickCorner(corner) {
-    if (!this.pickImage) return;
-    let src = null;
+  async waitForIdle() {
+    if (!this.saving && !this.saveQueued) return;
+    await new Promise(resolve => this.idleWaiters.push(resolve));
+  }
+
+  resolveIdleWaiters() {
+    if (this.saving || this.saveQueued) return;
+    this.resolveAllIdleWaiters();
+  }
+
+  resolveAllIdleWaiters() {
+    const waiters = this.idleWaiters;
+    this.idleWaiters = [];
+    for (const resolve of waiters) resolve();
+  }
+
+  writeErrorText(error) {
+    const code = error?.code ?? "invalid";
+    const message = error?.message;
+    return `${this.text("JN.Appearance.SaveFailed")}: ${code}${message ? ` — ${message}` : ""}`;
+  }
+
+  // --- preset management --------------------------------------------------------------------
+
+  async renamePreset(id, label) {
+    const preset = this.personalPreset(id);
+    if (!preset) return;
+    const clean = this.sanitizeLabel(label);
+    const values = id === this.selectedPresetId
+      ? clone(this.draft.values)
+      : clone(preset.values.background);
     try {
-      src = await this.pickImage();
-    } catch {
-      src = null;
+      await this.appearance.presets.register({
+        ...clone(preset),
+        label: clean,
+        values: { ...clone(preset.values), background: values },
+        unset: Array.isArray(preset.unset) ? clone(preset.unset) : []
+      }, { persist: true });
+      if (id === this.selectedPresetId) this.presetLabel = clean;
+      this.error = "";
+      this.failedRetry = null;
+    } catch (error) {
+      this.error = this.writeErrorText(error);
+      this.failedRetry = () => { void this.renamePreset(id, label); };
     }
-    if (this.destroyed || typeof src !== "string" || !src.trim()) return;
-    this.draft.values.frame.corners[corner] = { src: src.trim() };
-    this.applyDraftChange();
+    this.renamePresetId = null;
+    this.presetMenuId = null;
+    this.render();
+  }
+
+  async deletePreset(id) {
+    const preset = this.personalPreset(id);
+    if (!preset) return;
+    try {
+      if (typeof this.appearance.presets?.remove === "function") {
+        await this.appearance.presets.remove(id);
+      } else {
+        throw Object.assign(new Error("preset removal is unavailable"), { code: "unavailable" });
+      }
+      this.error = "";
+      this.failedRetry = null;
+    } catch (error) {
+      this.error = this.writeErrorText(error);
+      this.failedRetry = () => { void this.deletePreset(id); };
+    }
+    if (this.selectedPresetId === id) {
+      this.selectedPresetId = this.matchPresetId(this.draft.values);
+      this.basePresetId = this.selectedPresetId;
+      this.presetLabel = this.labelForPreset(this.basePresetId);
+      this.expandedPresetId = null;
+    }
+    if (this.expandedPresetId === id) this.expandedPresetId = null;
+    this.deletePresetId = null;
+    this.presetMenuId = null;
+    this.render();
   }
 
   // --- shell and rendering ------------------------------------------------------------------
@@ -775,81 +801,261 @@ export class CanvasAppearancePanel {
 
   buildShell() {
     this.host.classList.add("jn-ap-canvas-host");
-    this.host.innerHTML = `
-      <div class="jn-ap-editor jn-ap-canvas-editor"></div>
-      <div class="jn-ap-rail jn-ap-canvas-rail"></div>
-      <div class="jn-ap-color-popover jn-ap-canvas-color-popover" hidden></div>`;
+    this.host.innerHTML = `<div class="jn-ap-canvas-editor"></div>`;
     this.editor = this.host.querySelector(".jn-ap-canvas-editor");
-    this.rail = this.host.querySelector(".jn-ap-canvas-rail");
   }
 
   render() {
     if (!this.mounted || this.destroyed) return;
-    if (!this.editor || !this.rail) return;
+    if (!this.editor) return;
+    const focus = this.captureFocus();
+    const scrollTop = this.editor.scrollTop ?? 0;
     this.editor.innerHTML = this.editorMarkup();
-    this.rail.innerHTML = this.railMarkup();
-    this.renderPopover();
-    this.placePopover();
+    this.editor.scrollTop = scrollTop;
+    this.restoreFocus(focus);
+    this.restoreDeferredFocus();
   }
 
   editorMarkup() {
-    const sealed = this.isSealedSelection();
-    const hint = sealed
-      ? `<p class="jn-ap-customize-hint">${this.esc(this.text("JN.Canvas.NewToCustomize"))}</p>`
+    const builtins = this.builtins.map(builtin => this.lookRowMarkup({
+      id: builtin.id,
+      label: builtin.label,
+      values: builtin.values,
+      sealed: true
+    }));
+    const personal = this.personalPresets().map(preset => this.lookRowMarkup({
+      id: preset.id,
+      label: preset.label ?? preset.id,
+      values: this.presetValues(preset),
+      sealed: false
+    }));
+    const error = this.error
+      ? `<div class="jn-ap-canvas-error" role="status">
+          <span>${this.esc(this.error)}</span>
+          <button type="button" class="jn-ap-inline-action" data-ap-canvas-action="retry">${this.esc(this.text("JN.Appearance.Retry"))}</button>
+        </div>`
       : "";
-    return `
-      ${this.warningMarkup()}
-      ${hint}
-      <fieldset class="jn-ap-canvas-fieldset"${sealed ? " disabled" : ""}>
-        ${this.sceneMarkup()}
-        ${this.groupMarkup("base", "JN.Canvas.BaseColor", this.baseMarkup())}
-        ${this.groupMarkup("texture", "JN.Canvas.Texture", this.textureMarkup())}
-        ${this.groupMarkup("picture", "JN.Canvas.Picture", this.pictureMarkup())}
-        ${this.groupMarkup("lighting", "JN.Canvas.Lighting", this.lightingMarkup())}
-        ${this.groupMarkup("frame", "JN.Canvas.Frame", this.frameMarkup())}
-      </fieldset>`;
-  }
-
-  warningMarkup() {
-    const lines = [];
-    if (this.error) lines.push(this.error);
-    for (const diagnostic of this.lastResolved?.diagnostics ?? []) {
-      if (!diagnostic || diagnostic.code === "live-fallback") continue;
-      if (diagnostic.message) {
-        lines.push(`${diagnostic.message}${diagnostic.code ? ` (${diagnostic.code})` : ""}`);
-      }
-    }
-    if (!lines.length) return `<div class="jn-ap-canvas-warning" role="status" hidden></div>`;
-    return `<div class="jn-ap-canvas-warning" role="status">${lines
-      .map(line => `<div class="jn-ap-canvas-warning-line">${this.esc(line)}</div>`)
-      .join("")}</div>`;
-  }
-
-  groupMarkup(key, titleKey, body) {
-    return `<section class="jn-ap-canvas-group" data-ap-canvas-group="${this.esc(key)}">
-      <div class="jn-ap-group-title">${this.esc(this.text(titleKey))}</div>
-      <div class="jn-ap-canvas-group-body">${body}</div>
-    </section>`;
-  }
-
-  sceneMarkup() {
-    const status = this.sceneStatusText();
-    return `<div class="jn-ap-scene-row jn-ap-canvas-scene">
-      <label class="jn-ap-field jn-ap-check">
-        <input type="checkbox" data-ap-canvas-scene${this.draft.values.live ? " checked" : ""}>
-        <span>${this.esc(this.text("JN.Canvas.SceneToggle"))}</span>
-      </label>
-      <span class="jn-ap-status"${status ? "" : " hidden"}>${this.esc(status)}</span>
+    return `${error}<div class="jn-ap-canvas-list" role="group" aria-label="${this.esc(this.text("JN.Canvas.Presets"))}">
+      ${builtins.join("")}${personal.join("")}
     </div>`;
   }
 
-  /** The shared board follows the authoritative world palette; personal/private follows the viewer. */
-  liveSource() {
-    return this.target.kind === "shared-background" ? "world" : "viewer";
+  lookRowMarkup({ id, label, values, sealed }) {
+    const selected = this.selectedPresetId === id;
+    const expanded = !sealed && this.expandedPresetId === id;
+    const tile = this.previewTileMarkup(values);
+    const lock = sealed
+      ? `<span class="jn-ap-lock" role="img" aria-label="${this.esc(this.text("JN.Appearance.Sealed"))}"
+          title="${this.esc(this.text("JN.Appearance.Sealed"))}"><i class="fa-solid fa-lock" aria-hidden="true"></i></span>`
+      : "";
+    const more = sealed ? "" : `<button type="button" class="jn-ap-look-more" data-ap-canvas-action="preset-menu"
+        data-ap-canvas-preset-id="${this.esc(id)}" aria-expanded="${this.presetMenuId === id}"
+        aria-label="${this.esc(this.text("JN.Appearance.PresetActions", { name: label }))}"
+        title="${this.esc(this.text("JN.Appearance.PresetActions", { name: label }))}"><i class="fa-solid fa-ellipsis" aria-hidden="true"></i></button>`;
+    const actions = this.presetActionsMarkup(id, label);
+    const controls = expanded ? this.expandedMarkup() : "";
+    return `<div class="jn-ap-canvas-item${selected ? " is-selected" : ""}${expanded ? " is-expanded" : ""}"
+      data-ap-canvas-look="${this.esc(id)}">
+      <div class="jn-ap-canvas-look${selected ? " is-selected" : ""}${expanded ? " is-expanded" : ""}">
+        <button type="button" class="jn-ap-canvas-look-main" data-ap-canvas-preset="${this.esc(id)}"
+          aria-pressed="${selected}" aria-expanded="${expanded}"
+          aria-label="${this.esc(label)}" title="${this.esc(label)}">
+          ${tile}
+          <span class="jn-ap-canvas-look-title">${this.esc(label)}${lock}</span>
+          ${sealed ? "" : `<i class="fa-solid fa-chevron-${expanded ? "up" : "down"} jn-ap-canvas-chevron" aria-hidden="true"></i>`}
+        </button>
+        ${more}
+      </div>
+      ${actions}
+      ${controls}
+    </div>`;
   }
 
+  previewTileMarkup(values) {
+    const resolved = this.backgroundOf(this.resolveWithBackground(values));
+    const color = hexFromColor(resolved?.color, hexFromColor(values?.color));
+    const picture = values?.picture?.enabled ? assetSource(values.picture.asset) : null;
+    const style = `background-color:${this.esc(color)}${picture
+      ? `;background-image:${this.esc(cssUrl(picture))};background-size:cover;background-position:center`
+      : ""}`;
+    return `<span class="jn-ap-canvas-tile" aria-hidden="true" style="${style}"></span>`;
+  }
+
+  presetActionsMarkup(id, label) {
+    if (this.deletePresetId === id) {
+      return `<div class="jn-ap-inline-confirm" role="alert">
+        <span>${this.esc(this.text("JN.Appearance.DeletePresetConfirm", { name: label }))}</span>
+        <button type="button" class="jn-ap-inline-action is-danger" data-ap-canvas-action="preset-delete-confirm"
+          data-ap-canvas-preset-id="${this.esc(id)}">${this.esc(this.text("JN.Appearance.Delete"))}</button>
+        <button type="button" class="jn-ap-inline-action" data-ap-canvas-action="preset-delete-cancel">${this.esc(this.text("JN.Appearance.Cancel"))}</button>
+      </div>`;
+    }
+    if (this.renamePresetId === id) {
+      return `<div class="jn-ap-inline-rename">
+        <input type="text" maxlength="120" data-ap-canvas-rename-input value="${this.esc(this.renameDraft)}"
+          aria-label="${this.esc(this.text("JN.Appearance.Rename"))}">
+        <button type="button" class="jn-ap-inline-action" data-ap-canvas-action="preset-rename-save">${this.esc(this.text("JN.Appearance.SaveName"))}</button>
+        <button type="button" class="jn-ap-inline-action" data-ap-canvas-action="preset-rename-cancel">${this.esc(this.text("JN.Appearance.Cancel"))}</button>
+      </div>`;
+    }
+    if (this.presetMenuId !== id) return "";
+    return `<div class="jn-ap-row-actions">
+      <button type="button" class="jn-ap-inline-action" data-ap-canvas-action="preset-rename"
+        data-ap-canvas-preset-id="${this.esc(id)}">${this.esc(this.text("JN.Appearance.Rename"))}</button>
+      <button type="button" class="jn-ap-inline-action is-danger" data-ap-canvas-action="preset-delete"
+        data-ap-canvas-preset-id="${this.esc(id)}">${this.esc(this.text("JN.Appearance.Delete"))}</button>
+      <button type="button" class="jn-ap-inline-action" data-ap-canvas-action="preset-menu-close">${this.esc(this.text("JN.Appearance.Cancel"))}</button>
+    </div>`;
+  }
+
+  expandedMarkup() {
+    return `<div class="jn-ap-canvas-controls">
+      ${this.pictureSectionMarkup()}
+      ${this.textureSectionMarkup()}
+      ${this.lightingSectionMarkup()}
+      ${this.frameSectionMarkup()}
+    </div>`;
+  }
+
+  sectionMarkup(key, titleKey, body) {
+    return `<section class="jn-ap-canvas-section" data-ap-canvas-section="${this.esc(key)}">
+      <div class="jn-ap-canvas-section-title">${this.esc(this.text(titleKey))}</div>
+      <div class="jn-ap-canvas-section-body">${body}</div>
+    </section>`;
+  }
+
+  pictureSectionMarkup() {
+    const picture = this.draft.values.picture;
+    const src = assetSource(picture.asset);
+    const stateKey = this.pictureBusy ? "JN.Canvas.PictureLoading"
+      : src ? "JN.Canvas.PictureLoaded" : "JN.Canvas.PictureNone";
+    const thumbStyle = src ? ` style="background-image:${this.esc(cssUrl(src))}"` : "";
+    return this.sectionMarkup("picture", "JN.Canvas.Picture", `
+      <div class="jn-ap-canvas-picture-row">
+        <span class="jn-ap-canvas-thumb${src ? "" : " is-empty"} jn-ap-canvas-picture-thumb"
+          aria-hidden="true"${thumbStyle}></span>
+        <span class="jn-ap-canvas-picture-state">${this.esc(this.text(stateKey))}</span>
+      </div>
+      <div class="jn-ap-canvas-button-row">
+        <button type="button" class="jn-ap-inline-action" data-ap-canvas-action="picture-pick">${this.esc(this.text("JN.Canvas.PicturePick"))}</button>
+        <button type="button" class="jn-ap-inline-action" data-ap-canvas-action="picture-clear">${this.esc(this.text("JN.Canvas.PictureClear"))}</button>
+      </div>
+      <label class="jn-ap-field">
+        <span class="jn-ap-field-label">${this.esc(this.text("JN.Canvas.PictureMode"))}</span>
+        <select data-ap-canvas-picture-mode>
+          <option value="tile"${picture.mode === "tile" ? " selected" : ""}>${this.esc(this.text("JN.Canvas.PictureTiles"))}</option>
+          <option value="cover"${picture.mode === "cover" ? " selected" : ""}>${this.esc(this.text("JN.Canvas.PictureCover"))}</option>
+        </select>
+      </label>`);
+  }
+
+  textureSectionMarkup() {
+    const texture = this.draft.values.texture;
+    const definition = this.textureDefinition(texture.definitionId);
+    const missing = Boolean(texture.definitionId) && !definition;
+    const thumbnail = definition?.defaults?.preview?.asset ?? definition?.defaults?.asset ?? null;
+    const options = [`<option value=""${texture.enabled ? "" : " selected"}>${this.esc(this.text("JN.Canvas.TextureNone"))}</option>`];
+    for (const entry of this.textureDefinitions) {
+      const selected = texture.enabled && entry.id === texture.definitionId;
+      const label = this.definitionLabel(entry, entry.id);
+      options.push(`<option value="${this.esc(entry.id)}"${selected ? " selected" : ""}>${this.esc(label)}</option>`);
+    }
+    if (missing) {
+      options.push(`<option value="${this.esc(texture.definitionId)}" selected>${this.esc(this.text("JN.Canvas.UnavailableDefinition", { id: texture.definitionId }))}</option>`);
+    }
+    return this.sectionMarkup("texture", "JN.Canvas.Texture", `
+      <div class="jn-ap-canvas-thumb-row">
+        <span class="jn-ap-canvas-thumb${thumbnail ? "" : " is-empty"} jn-ap-canvas-texture-thumb"
+          aria-hidden="true" style="${thumbnail ? `background-image:${this.esc(cssUrl(assetSource(thumbnail)))}` : ""}"></span>
+        <select data-ap-canvas-texture aria-label="${this.esc(this.text("JN.Canvas.Texture"))}">
+          ${options.join("")}
+        </select>
+      </div>
+      ${missing ? `<div class="jn-ap-canvas-warning-row">${this.esc(this.text("JN.Canvas.MissingTexture", { id: texture.definitionId }))}</div>` : ""}
+      ${this.rangeMarkup("texture-scale", "JN.Canvas.Scale", texture.scale, 0.05, 20, 0.05)}
+      ${this.rangeMarkup("texture-strength", "JN.Canvas.Strength", texture.strength, 0, 1, 0.01)}`);
+  }
+
+  lightingSectionMarkup() {
+    const lighting = this.draft.values.lighting;
+    const vignette = lighting.vignette;
+    return this.sectionMarkup("lighting", "JN.Canvas.Lighting", `
+      <label class="jn-ap-field jn-ap-check">
+        <input type="checkbox" data-ap-canvas-lighting-enabled${lighting.enabled ? " checked" : ""}>
+        <span>${this.esc(this.text("JN.Canvas.LightingEnable"))}</span>
+      </label>
+      <label class="jn-ap-color-field">
+        <span>${this.esc(this.text("JN.Canvas.VignetteColor"))}</span>
+        <input type="color" data-ap-canvas-light-color value="${this.esc(hexFromColor(vignette.color))}"
+          aria-label="${this.esc(this.text("JN.Canvas.VignetteColor"))}">
+      </label>
+      ${this.rangeMarkup("light-strength", "JN.Canvas.Strength", vignette.strength, 0, 1, 0.01)}
+      ${this.rangeMarkup("light-start", "JN.Canvas.InnerRadius", vignette.start, 0, 1, 0.01)}
+      ${this.rangeMarkup("light-end", "JN.Canvas.OuterRadius", vignette.end, 0, 1, 0.01)}`);
+  }
+
+  frameSectionMarkup() {
+    return `<section class="jn-ap-canvas-section jn-ap-canvas-frame-soon" data-ap-canvas-section="frame"
+      aria-disabled="true">
+      <div class="jn-ap-canvas-section-title">${this.esc(this.text("JN.Canvas.Frame"))}
+        <span class="jn-ap-canvas-coming">${this.esc(this.text("JN.Canvas.FrameComingSoon"))}</span>
+      </div>
+    </section>`;
+  }
+
+  rangeMarkup(name, labelKey, value, min, max, step) {
+    return `<div class="jn-ap-canvas-slider-row">
+      <label>${this.esc(this.text(labelKey))}
+        <input type="range" min="${min}" max="${max}" step="${step}" value="${this.esc(value)}" data-ap-canvas-${name}>
+        <input type="number" min="${min}" max="${max}" step="${step}" value="${this.esc(value)}" data-ap-canvas-${name}-number>
+      </label>
+    </div>`;
+  }
+
+  updateNumericReadouts() {
+    for (const range of this.editor?.querySelectorAll('.jn-ap-canvas-slider-row input[type="range"]') ?? []) {
+      const number = range.closest(".jn-ap-canvas-slider-row")?.querySelector('input[type="number"]');
+      if (number && this.doc?.activeElement !== number) number.value = range.value;
+    }
+  }
+
+  captureFocus() {
+    const active = this.doc?.activeElement;
+    if (!active || !this.host?.contains(active)) return null;
+    return {
+      tag: String(active.tagName ?? "").toLowerCase(),
+      data: { ...active.dataset },
+      scrollTop: this.editor?.scrollTop ?? 0
+    };
+  }
+
+  restoreFocus(snapshot) {
+    if (!snapshot) return;
+    const candidates = this.editor?.querySelectorAll("button, input, select, textarea") ?? [];
+    for (const element of candidates) {
+      if (String(element.tagName ?? "").toLowerCase() !== snapshot.tag) continue;
+      let match = true;
+      for (const [key, value] of Object.entries(snapshot.data)) {
+        if (element.dataset[key] !== value) { match = false; break; }
+      }
+      if (match) {
+        element.focus?.({ preventScroll: true });
+        return;
+      }
+    }
+  }
+
+  restoreDeferredFocus() {
+    if (!this.focusAfterRender) return;
+    const selector = this.focusAfterRender;
+    this.focusAfterRender = null;
+    this.editor?.querySelector(selector)?.focus?.({ preventScroll: true });
+  }
+
+  // --- notices ------------------------------------------------------------------------------
+
   sceneStatusText() {
-    if (!this.draft.values.live) return "";
+    if (!this.sceneOn) return "";
     let status = null;
     try {
       status = this.appearance.palettes?.status?.() ?? null;
@@ -868,310 +1074,46 @@ export class CanvasAppearancePanel {
     return this.text("JN.Appearance.SceneReady", { scene: this.getSceneName() ?? "" });
   }
 
-  wellMarkup(target, labelKey) {
-    const hex = this.targetColorHex(target);
-    return `<button type="button" class="jn-ap-well jn-ap-canvas-color-well" data-ap-canvas-color="${this.esc(target)}"
-      aria-label="${this.esc(this.text(labelKey))}">
-      <span class="jn-ap-swatch" style="--jn-ap-well-color:${this.esc(hex)}"></span>
-      <span class="jn-ap-well-label">${this.esc(this.text(labelKey))}</span>
-    </button>`;
+  sceneProblemText() {
+    if (!this.sceneOn) return "";
+    const text = this.sceneStatusText();
+    return text === this.text("JN.Appearance.SceneReady", { scene: this.getSceneName() ?? "" }) ? "" : text;
   }
 
-  targetColorHex(target) {
-    if (target === "base") return hexFromColor(this.draft.values.color);
-    if (target === "light") return hexFromColor(this.draft.values.lighting.vignette.color);
-    if (target === "edge") return hexFromColor(this.draft.values.frame.edges[this.selectedSide].color);
-    return "#000000";
-  }
-
-  baseMarkup() {
-    return `<div class="jn-ap-canvas-well-row">${this.wellMarkup("base", "JN.Canvas.BaseColor")}</div>`;
-  }
-
-  textureMarkup() {
-    const texture = this.draft.values.texture;
-    const definition = this.textureDefinition(texture.definitionId);
-    const missing = Boolean(texture.definitionId) && !definition;
-    const thumbnail = definition?.defaults?.preview?.asset ?? definition?.defaults?.asset ?? null;
-    const options = [`<option value=""${texture.enabled ? "" : " selected"}>${this.esc(this.text("JN.Canvas.TextureNone"))}</option>`];
-    for (const entry of this.textureDefinitions) {
-      const selected = texture.enabled && entry.id === texture.definitionId;
-      const label = this.definitionLabel(entry, entry.id);
-      options.push(`<option value="${this.esc(entry.id)}"${selected ? " selected" : ""}>${this.esc(label)}</option>`);
+  noticeLines() {
+    const lines = [];
+    if (this.error) lines.push(this.error);
+    const scene = this.sceneProblemText();
+    if (scene) lines.push(scene);
+    const texture = this.draft?.values?.texture;
+    if (texture?.definitionId && !this.textureDefinition(texture.definitionId)) {
+      lines.push(this.text("JN.Canvas.MissingTexture", { id: texture.definitionId }));
     }
-    if (missing) {
-      options.push(`<option value="${this.esc(texture.definitionId)}" selected>${this.esc(this.text("JN.Canvas.UnavailableDefinition", { id: texture.definitionId }))}</option>`);
+    for (const diagnostic of this.lastResolved?.diagnostics ?? []) {
+      if (!diagnostic) continue;
+      if (diagnostic.code === "live-fallback") continue;
+      if (diagnostic.message) {
+        lines.push(`${diagnostic.message}${diagnostic.code ? ` (${diagnostic.code})` : ""}`);
+      }
     }
-    const warning = missing
-      ? `<div class="jn-ap-canvas-warning-row">${this.esc(this.text("JN.Canvas.MissingTexture", { id: texture.definitionId }))}</div>`
-      : "";
-    return `
-      <div class="jn-ap-canvas-thumb-row">
-        <span class="jn-ap-canvas-thumb${thumbnail ? "" : " is-empty"}" data-ap-canvas-texture-thumb
-          style="${thumbnail ? `background-image:${this.esc(cssUrl(assetSource(thumbnail)))}` : ""}"></span>
-        <select data-ap-canvas-texture aria-label="${this.esc(this.text("JN.Canvas.Texture"))}">
-          ${options.join("")}
-        </select>
-      </div>
-      ${warning}
-      <div class="jn-ap-canvas-slider-row">
-        <label>${this.esc(this.text("JN.Canvas.Scale"))}
-          <input type="range" min="0.05" max="20" step="0.05" value="${this.esc(texture.scale)}" data-ap-canvas-texture-scale>
-          <span>${this.esc(texture.scale)}</span>
-        </label>
-      </div>
-      <div class="jn-ap-canvas-slider-row">
-        <label>${this.esc(this.text("JN.Canvas.Strength"))}
-          <input type="range" min="0" max="1" step="0.01" value="${this.esc(texture.strength)}" data-ap-canvas-texture-strength>
-          <span>${this.esc(texture.strength)}</span>
-        </label>
-      </div>`;
+    return lines;
   }
 
-  pictureMarkup() {
-    const picture = this.draft.values.picture;
-    const src = assetSource(picture.asset);
-    const stateKey = this.pictureState === "loading" ? "JN.Canvas.PictureLoading"
-      : this.pictureState === "loaded" ? "JN.Canvas.PictureLoaded" : "JN.Canvas.PictureNone";
-    const thumbStyle = src ? ` style="background-image:${this.esc(cssUrl(src))}"` : "";
-    return `
-      <div class="jn-ap-canvas-toggle-row">
-        <label class="jn-ap-field jn-ap-check">
-          <input type="checkbox" data-ap-canvas-picture-enabled${picture.enabled ? " checked" : ""}>
-          <span>${this.esc(this.text("JN.Canvas.PictureEnable"))}</span>
-        </label>
-      </div>
-      <div class="jn-ap-canvas-picture-row">
-        <button type="button" class="jn-ap-canvas-picture${src ? "" : " is-empty"}" data-ap-canvas-picture
-          aria-label="${this.esc(this.text("JN.Canvas.PicturePick"))}"${thumbStyle}>
-          <span class="jn-ap-canvas-picture-state">${this.esc(this.text(stateKey))}</span>
-        </button>
-        <button type="button" class="jn-ap-canvas-icon-button" data-ap-canvas-picture-remove
-          aria-label="${this.esc(this.text("JN.Canvas.PictureRemove"))}" title="${this.esc(this.text("JN.Canvas.PictureRemove"))}">×</button>
-      </div>
-      <label class="jn-ap-field">
-        <span class="jn-ap-field-label">${this.esc(this.text("JN.Canvas.PictureMode"))}</span>
-        <select data-ap-canvas-picture-mode>
-          <option value="tile"${picture.mode === "tile" ? " selected" : ""}>${this.esc(this.text("JN.Canvas.PictureTiles"))}</option>
-          <option value="cover"${picture.mode === "cover" ? " selected" : ""}>${this.esc(this.text("JN.Canvas.PictureCover"))}</option>
-        </select>
-      </label>`;
-  }
-
-  lightingMarkup() {
-    const lighting = this.draft.values.lighting;
-    const vignette = lighting.vignette;
-    return `
-      <div class="jn-ap-canvas-toggle-row">
-        <label class="jn-ap-field jn-ap-check">
-          <input type="checkbox" data-ap-canvas-lighting-enabled${lighting.enabled ? " checked" : ""}>
-          <span>${this.esc(this.text("JN.Canvas.LightingEnable"))}</span>
-        </label>
-      </div>
-      <div class="jn-ap-canvas-well-row">${this.wellMarkup("light", "JN.Canvas.VignetteColor")}</div>
-      ${this.rangeMarkup("light-strength", "JN.Canvas.Strength", vignette.strength, 0, 1, 0.01)}
-      ${this.rangeMarkup("light-start", "JN.Canvas.Start", vignette.start, 0, 1, 0.01)}
-      ${this.rangeMarkup("light-end", "JN.Canvas.End", vignette.end, 0, 1, 0.01)}
-      <label class="jn-ap-field jn-ap-check">
-        <input type="checkbox" data-ap-canvas-light-highlight${lighting.highlight ? " checked" : ""}>
-        <span>${this.esc(this.text("JN.Canvas.WarmHighlight"))}</span>
-      </label>`;
-  }
-
-  rangeMarkup(name, labelKey, value, min, max, step) {
-    return `<div class="jn-ap-canvas-slider-row">
-      <label>${this.esc(this.text(labelKey))}
-        <input type="range" min="${min}" max="${max}" step="${step}" value="${this.esc(value)}" data-ap-canvas-${name}>
-        <input type="number" min="${min}" max="${max}" step="${step}" value="${this.esc(value)}" data-ap-canvas-${name}-number>
-      </label>
-    </div>`;
-  }
-
-  frameMarkup() {
-    const frame = this.draft.values.frame;
-    const definition = this.frameDefinition(frame.definitionId);
-    const missing = Boolean(frame.definitionId) && !definition;
-    const options = [`<option value=""${frame.definitionId ? "" : " selected"}>${this.esc(this.text("JN.Canvas.FrameCustom"))}</option>`];
-    for (const entry of this.frameDefinitions) {
-      const selected = entry.id === frame.definitionId;
-      options.push(`<option value="${this.esc(entry.id)}"${selected ? " selected" : ""}>${this.esc(this.definitionLabel(entry, entry.id))}</option>`);
+  /** Compatibility helper for the parent Escape handling. */
+  handleEscape() {
+    if (this.presetMenuId || this.renamePresetId || this.deletePresetId) {
+      this.presetMenuId = null;
+      this.renamePresetId = null;
+      this.deletePresetId = null;
+      this.render();
+      return true;
     }
-    if (missing) {
-      options.push(`<option value="${this.esc(frame.definitionId)}" selected>${this.esc(this.text("JN.Canvas.UnavailableDefinition", { id: frame.definitionId }))}</option>`);
+    if (this.expandedPresetId) {
+      this.expandedPresetId = null;
+      this.render();
+      return true;
     }
-    const edge = frame.edges[this.selectedSide];
-    const edgeImage = edge.type === "image";
-    const edgeSrc = assetSource(edge.asset);
-    const sides = EDGE_SIDES.map(side => {
-      const selected = side === this.selectedSide;
-      return `<button type="button" class="jn-ap-frame-side jn-ap-frame-side-${side}${selected ? " on" : ""}"
-        data-ap-frame-side="${side}" aria-pressed="${selected}">${this.esc(this.text(SIDE_LABEL_KEYS[side]))}</button>`;
-    }).join("");
-    const corners = CORNERS.map(corner => {
-      const asset = frame.corners[corner];
-      const src = assetSource(asset);
-      return `<div class="jn-ap-frame-corner-slot">
-        <button type="button" class="jn-ap-frame-corner${src ? "" : " is-empty"}" data-ap-frame-corner="${corner}"
-          aria-label="${this.esc(this.text(CORNER_LABEL_KEYS[corner]))}"
-          style="${src ? `background-image:${this.esc(cssUrl(src))}` : ""}">
-          <span>${this.esc(this.text(CORNER_LABEL_KEYS[corner]))}</span>
-        </button>
-        <button type="button" class="jn-ap-canvas-icon-button" data-ap-frame-corner-clear="${corner}"
-          aria-label="${this.esc(this.text("JN.Canvas.CornerClear"))}" title="${this.esc(this.text("JN.Canvas.CornerClear"))}">×</button>
-      </div>`;
-    }).join("");
-    return `
-      <div class="jn-ap-canvas-toggle-row">
-        <label class="jn-ap-field jn-ap-check">
-          <input type="checkbox" data-ap-canvas-frame-enabled${frame.enabled ? " checked" : ""}>
-          <span>${this.esc(this.text("JN.Canvas.FrameEnable"))}</span>
-        </label>
-      </div>
-      <label class="jn-ap-field">
-        <span class="jn-ap-field-label">${this.esc(this.text("JN.Canvas.FrameDefinition"))}</span>
-        <select data-ap-canvas-frame-definition>${options.join("")}</select>
-      </label>
-      <div class="jn-ap-frame-diagram" role="group" aria-label="${this.esc(this.text("JN.Canvas.FrameSides"))}">
-        <div class="jn-ap-frame-diagram-inner">${sides}</div>
-      </div>
-      <div class="jn-ap-frame-edge-editor">
-        <label class="jn-ap-field">
-          <span class="jn-ap-field-label">${this.esc(this.text("JN.Canvas.EdgeType"))}</span>
-          <select data-ap-frame-edge-type>
-            ${EDGE_TYPES.map(type => `<option value="${type}"${edge.type === type ? " selected" : ""}>${this.esc(this.text(EDGE_TYPE_KEYS[type]))}</option>`).join("")}
-          </select>
-        </label>
-        ${this.rangeMarkup("frame-thickness", "JN.Canvas.Thickness", edge.thickness, 0, 256, 1)}
-        <div class="jn-ap-canvas-well-row">${this.wellMarkup("edge", "JN.Canvas.EdgeColor")}</div>
-        ${edgeImage ? `<div class="jn-ap-canvas-thumb-row">
-          <span class="jn-ap-canvas-thumb${edgeSrc ? "" : " is-empty"}" data-ap-frame-edge-thumb
-            style="${edgeSrc ? `background-image:${this.esc(cssUrl(edgeSrc))}` : ""}"></span>
-          <button type="button" class="jn-ap-canvas-pick" data-ap-frame-edge-image>${this.esc(this.text("JN.Canvas.EdgeImagePick"))}</button>
-        </div>` : ""}
-        <label class="jn-ap-field">
-          <span class="jn-ap-field-label">${this.esc(this.text("JN.Canvas.EdgeFit"))}</span>
-          <select data-ap-frame-edge-fit>
-            ${EDGE_FITS.map(fit => `<option value="${fit}"${edge.fit === fit ? " selected" : ""}>${this.esc(this.text(EDGE_FIT_KEYS[fit]))}</option>`).join("")}
-          </select>
-        </label>
-      </div>
-      <div class="jn-ap-frame-corners" role="group" aria-label="${this.esc(this.text("JN.Canvas.Corners"))}">${corners}</div>
-      <div class="jn-ap-canvas-owner-row">
-        <span class="jn-ap-field-label">${this.esc(this.text("JN.Canvas.CornerOwnership"))}</span>
-        <div class="jn-ap-canvas-segmented" role="group" aria-label="${this.esc(this.text("JN.Canvas.CornerOwnership"))}">
-          ${CORNER_OWNERS.map(owner => `<button type="button" data-ap-frame-owner="${owner}"
-            aria-pressed="${frame.cornerOwner === owner}" class="${frame.cornerOwner === owner ? "on" : ""}">${this.esc(this.text(owner === "horizontal" ? "JN.Canvas.OwnerHorizontal" : "JN.Canvas.OwnerVertical"))}</button>`).join("")}
-        </div>
-      </div>`;
-  }
-
-  railMarkup() {
-    const entries = [];
-    for (const builtin of this.builtins) {
-      entries.push(this.presetMarkup(builtin.id, builtin.label, builtin.values, true));
-    }
-    for (const preset of this.personalPresets()) {
-      entries.push(this.presetMarkup(preset.id, preset.label ?? preset.id, this.presetValues(preset), false));
-    }
-    return `
-      <button type="button" class="jn-ap-new" data-ap-canvas-new>${this.esc(this.text("JN.Appearance.New"))}</button>
-      <div class="jn-ap-presets" role="group" aria-label="${this.esc(this.text("JN.Canvas.Presets"))}">
-        ${entries.join("")}
-      </div>`;
-  }
-
-  presetMarkup(id, label, values, sealed) {
-    const selected = this.selectedPresetId === id;
-    const row = this.railSquareMarkup(values);
-    if (sealed) {
-      return `<button type="button" class="jn-ap-preset jn-ap-canvas-preset${selected ? " on" : ""}"
-        data-ap-canvas-preset="${this.esc(id)}" data-ap-canvas-sealed="true" aria-pressed="${selected}">
-        <span class="jn-ap-preset-title">${this.esc(label)}
-          <span class="jn-ap-lock" title="${this.esc(this.text("JN.Appearance.Sealed"))}"
-            aria-label="${this.esc(this.text("JN.Appearance.Sealed"))}">🔒</span>
-        </span>
-        ${row}
-      </button>`;
-    }
-    const name = selected
-      ? `<div class="jn-ap-preset-name"><input type="text" data-ap-canvas-preset-name maxlength="120"
-          value="${this.esc(this.presetLabel)}" aria-label="${this.esc(this.text("JN.Canvas.NewLook"))}"></div>`
-      : "";
-    return `<div class="jn-ap-preset jn-ap-canvas-preset${selected ? " on" : ""}" data-ap-canvas-preset="${this.esc(id)}"
-      aria-pressed="${selected}" role="group">
-      <button type="button" class="jn-ap-preset-pick" data-ap-canvas-preset="${this.esc(id)}" aria-pressed="${selected}">
-        <span class="jn-ap-preset-title">${this.esc(label)}</span>
-        ${row}
-      </button>
-      ${name}
-    </div>`;
-  }
-
-  railSquareMarkup(values) {
-    const base = hexFromColor(values?.color);
-    const texture = this.textureDefinition(values?.texture?.definitionId);
-    const textureAsset = values?.texture?.enabled
-      ? (texture?.defaults?.preview?.asset ?? texture?.defaults?.asset ?? null)
-      : null;
-    const pictureAsset = values?.picture?.enabled ? values.picture.asset : null;
-    const cue = values?.frame?.enabled
-      ? hexFromColor(values.frame.edges?.[this.selectedSide]?.color)
-      : hexFromColor(values?.lighting?.vignette?.color);
-    const square = (kind, value, asset) => `<span class="jn-ap-preset-square jn-ap-canvas-rail-${kind}${asset ? "" : " is-empty"}"
-      data-ap-canvas-rail="${kind}"
-      style="--jn-ap-preset-color:${this.esc(value)};background-color:${this.esc(value)}${asset ? `;background-image:${this.esc(cssUrl(assetSource(asset)))}` : ""}"></span>`;
-    return `<span class="jn-ap-preset-row jn-ap-canvas-rail-row">
-      ${square("base", base, null)}
-      ${square("texture", "#000000", textureAsset)}
-      ${square("picture", "#000000", pictureAsset)}
-      ${square("cue", cue, null)}
-    </span>`;
-  }
-
-  renderPopover() {
-    const popover = this.host.querySelector(".jn-ap-canvas-color-popover");
-    if (!popover) return;
-    if (!this.popoverTarget) {
-      popover.hidden = true;
-      popover.innerHTML = "";
-      return;
-    }
-    const hex = this.targetColorHex(this.popoverTarget);
-    const labelKey = this.popoverTarget === "base" ? "JN.Canvas.BaseColor"
-      : this.popoverTarget === "light" ? "JN.Canvas.VignetteColor" : "JN.Canvas.EdgeColor";
-    const swatches = this.definitionsFor("swatch").map(definition => {
-      const color = normalizeHex(definition?.defaults?.color);
-      if (!color) return "";
-      const label = definition.label ?? definition.id;
-      return `<button type="button" class="jn-ap-color-swatch" data-ap-canvas-color-swatch="${this.esc(definition.id)}"
-        title="${this.esc(label)}" aria-label="${this.esc(label)}"
-        style="--jn-ap-swatch-color:${this.esc(color)};background-color:${this.esc(color)}"></button>`;
-    }).join("");
-    popover.hidden = false;
-    popover.innerHTML = `
-      <div class="jn-ap-popover-title">${this.esc(this.text(labelKey))}</div>
-      <label class="jn-ap-color-field">
-        <span>${this.esc(this.text("JN.Appearance.Color"))}</span>
-        <input type="color" data-ap-canvas-color-native value="${this.esc(hex)}" aria-label="${this.esc(this.text("JN.Appearance.Color"))}">
-      </label>
-      <label class="jn-ap-color-field">
-        <span>${this.esc(this.text("JN.Appearance.Hex"))}</span>
-        <input type="text" data-ap-canvas-color-hex maxlength="7" value="${this.esc(hex)}" aria-label="${this.esc(this.text("JN.Appearance.Hex"))}">
-      </label>
-      <div class="jn-ap-swatches-label">${this.esc(this.text("JN.Appearance.Swatches"))}</div>
-      <div class="jn-ap-color-swatches">${swatches}</div>
-      <button type="button" class="jn-ap-popover-done" data-ap-canvas-action="color-done">${this.esc(this.text("JN.Appearance.Done"))}</button>`;
-  }
-
-  placePopover() {
-    if (!this.popoverTarget) return;
-    const popover = this.host?.querySelector(".jn-ap-canvas-color-popover");
-    const well = this.host?.querySelector(`[data-ap-canvas-color="${this.popoverTarget}"]`);
-    if (!popover || !well || !this.doc?.defaultView) return;
-    const rect = well.getBoundingClientRect?.();
-    popover.style.position = "fixed";
-    popover.style.top = `${Math.max(0, (rect?.bottom ?? 0) + 4)}px`;
-    popover.style.left = `${Math.max(0, rect?.left ?? 0)}px`;
+    return false;
   }
 
   // --- events -------------------------------------------------------------------------------
@@ -1182,95 +1124,93 @@ export class CanvasAppearancePanel {
       this.listeners.push([this.host, type, listener]);
     };
     add("click", event => this.handleClick(event));
+    add("dblclick", event => this.handleDoubleClick(event));
     add("change", event => this.handleChange(event));
     add("input", event => this.handleInput(event));
     add("keydown", event => this.handleKeyDown(event));
   }
 
   handleClick(event) {
-    const target = event.target;
-    if (target?.closest?.("[data-ap-canvas-preset-name]")) return;
-    const element = target?.closest?.(
-      "[data-ap-canvas-new],[data-ap-canvas-preset],[data-ap-canvas-color],[data-ap-canvas-color-swatch],"
-      + "[data-ap-canvas-picture],[data-ap-canvas-picture-remove],[data-ap-canvas-action],"
-      + "[data-ap-frame-side],[data-ap-frame-corner-clear],[data-ap-frame-corner],"
-      + "[data-ap-frame-owner],[data-ap-frame-edge-image]"
+    const element = event.target?.closest?.(
+      "[data-ap-canvas-action],[data-ap-canvas-preset]"
     );
     if (!element || !this.host.contains(element)) return;
 
-    if (element.hasAttribute("data-ap-frame-corner-clear")) {
-      if (this.isSealedSelection()) return;
-      this.draft.values.frame.corners[element.getAttribute("data-ap-frame-corner-clear")] = null;
-      this.applyDraftChange();
-      return;
-    }
-    if (element.hasAttribute("data-ap-canvas-new")) {
-      this.newLook();
-      return;
-    }
     if (element.hasAttribute("data-ap-canvas-preset")) {
       this.selectPreset(element.getAttribute("data-ap-canvas-preset"));
       return;
     }
-    if (element.hasAttribute("data-ap-canvas-color")) {
-      if (this.isSealedSelection()) return;
-      this.popoverTarget = element.getAttribute("data-ap-canvas-color");
-      this.render();
-      return;
+
+    switch (element.getAttribute("data-ap-canvas-action")) {
+      case "retry": this.retryFailed(); break;
+      case "picture-pick": void this.pickPicture(); break;
+      case "picture-clear": this.clearPicture(); break;
+      case "preset-menu": {
+        const id = element.getAttribute("data-ap-canvas-preset-id");
+        this.presetMenuId = this.presetMenuId === id ? null : id;
+        this.renamePresetId = null;
+        this.deletePresetId = null;
+        this.render();
+        break;
+      }
+      case "preset-menu-close": this.presetMenuId = null; this.render(); break;
+      case "preset-rename": {
+        const id = element.getAttribute("data-ap-canvas-preset-id");
+        const preset = this.personalPreset(id);
+        if (!preset) break;
+        this.renamePresetId = id;
+        this.renameDraft = preset.label ?? id;
+        this.presetMenuId = null;
+        this.deletePresetId = null;
+        this.focusAfterRender = "[data-ap-canvas-rename-input]";
+        this.render();
+        break;
+      }
+      case "preset-rename-save": {
+        const id = this.renamePresetId;
+        if (id) void this.renamePreset(id, this.renameDraft);
+        break;
+      }
+      case "preset-rename-cancel": this.renamePresetId = null; this.render(); break;
+      case "preset-delete": {
+        this.deletePresetId = element.getAttribute("data-ap-canvas-preset-id");
+        this.presetMenuId = null;
+        this.renamePresetId = null;
+        this.render();
+        break;
+      }
+      case "preset-delete-confirm": {
+        const id = element.getAttribute("data-ap-canvas-preset-id");
+        if (id) void this.deletePreset(id);
+        break;
+      }
+      case "preset-delete-cancel": this.deletePresetId = null; this.render(); break;
+      default: break;
     }
-    if (element.hasAttribute("data-ap-canvas-color-swatch")) {
-      if (this.isSealedSelection() || !this.popoverTarget) return;
-      const definition = this.definitionsFor("swatch")
-        .find(entry => entry.id === element.getAttribute("data-ap-canvas-color-swatch"));
-      const color = normalizeHex(definition?.defaults?.color);
-      if (color) this.setColorTarget(this.popoverTarget, color);
-      return;
-    }
-    if (element.hasAttribute("data-ap-canvas-picture")) {
-      if (this.isSealedSelection()) return;
-      void this.pickPicture();
-      return;
-    }
-    if (element.hasAttribute("data-ap-canvas-picture-remove")) {
-      if (this.isSealedSelection()) return;
-      this.draft.values.picture.asset = null;
-      this.applyDraftChange();
-      return;
-    }
-    if (element.hasAttribute("data-ap-frame-side")) {
-      this.selectedSide = element.getAttribute("data-ap-frame-side");
-      this.popoverTarget = null;
-      this.render();
-      return;
-    }
-    if (element.hasAttribute("data-ap-frame-corner")) {
-      if (this.isSealedSelection()) return;
-      void this.pickCorner(element.getAttribute("data-ap-frame-corner"));
-      return;
-    }
-    if (element.hasAttribute("data-ap-frame-owner")) {
-      if (this.isSealedSelection()) return;
-      this.draft.values.frame.cornerOwner = element.getAttribute("data-ap-frame-owner");
-      this.applyDraftChange();
-      return;
-    }
-    if (element.hasAttribute("data-ap-frame-edge-image")) {
-      if (this.isSealedSelection()) return;
-      void this.pickEdgeImage();
-      return;
-    }
-    if (element.getAttribute("data-ap-canvas-action") === "color-done") {
-      this.popoverTarget = null;
-      this.render();
-    }
+  }
+
+  handleDoubleClick(event) {
+    const row = event.target?.closest?.("[data-ap-canvas-look]");
+    if (!row || !this.host.contains(row)) return;
+    const id = row.getAttribute("data-ap-canvas-look");
+    if (!String(id ?? "").startsWith("user-")) return;
+    const preset = this.personalPreset(id);
+    if (!preset) return;
+    event.preventDefault?.();
+    this.renamePresetId = id;
+    this.renameDraft = preset.label ?? id;
+    this.presetMenuId = null;
+    this.deletePresetId = null;
+    this.focusAfterRender = "[data-ap-canvas-rename-input]";
+    this.render();
   }
 
   handleChange(event) {
     const target = event.target;
     if (!target?.matches) return;
-    if (this.isSealedSelection()) return;
-    if (target.matches("[data-ap-canvas-scene]")) {
-      this.setScene(target.checked);
+    if (target.matches("[data-ap-canvas-rename-input]") && this.renamePresetId) {
+      const id = this.renamePresetId;
+      void this.renamePreset(id, target.value);
       return;
     }
     if (target.matches("[data-ap-canvas-texture]")) {
@@ -1281,114 +1221,98 @@ export class CanvasAppearancePanel {
         this.draft.values.texture.enabled = true;
         this.draft.values.texture.definitionId = value;
       }
-      this.applyDraftChange();
-      return;
-    }
-    if (target.matches("[data-ap-canvas-picture-enabled]")) {
-      this.draft.values.picture.enabled = target.checked;
-      if (!target.checked) this.draft.values.picture.asset = null;
-      this.applyDraftChange();
+      this.markChanged();
       return;
     }
     if (target.matches("[data-ap-canvas-picture-mode]")) {
       this.draft.values.picture.mode = target.value === "tile" ? "tile" : "cover";
-      this.applyDraftChange();
-      return;
-    }
-    if (target.matches("[data-ap-canvas-frame-enabled]")) {
-      this.draft.values.frame.enabled = target.checked;
-      this.applyDraftChange();
-      return;
-    }
-    if (target.matches("[data-ap-canvas-frame-definition]")) {
-      this.applyFrameDefinition(target.value || null);
-      this.applyDraftChange();
-      return;
-    }
-    if (target.matches("[data-ap-frame-edge-type]")) {
-      const edge = this.draft.values.frame.edges[this.selectedSide];
-      edge.type = EDGE_TYPES.includes(target.value) ? target.value : "empty";
-      this.applyDraftChange();
-      return;
-    }
-    if (target.matches("[data-ap-frame-edge-fit]")) {
-      const edge = this.draft.values.frame.edges[this.selectedSide];
-      edge.fit = EDGE_FITS.includes(target.value) ? target.value : "stretch";
-      this.applyDraftChange();
+      this.markChanged();
       return;
     }
     if (target.matches("[data-ap-canvas-lighting-enabled]")) {
       this.draft.values.lighting.enabled = target.checked;
-      this.applyDraftChange();
+      this.markChanged();
       return;
     }
-    if (target.matches("[data-ap-canvas-light-highlight]")) {
-      this.draft.values.lighting.highlight = target.checked;
-      this.applyDraftChange();
+    if (target.matches("[data-ap-canvas-texture-scale-number]")) {
+      this.draft.values.texture.scale = clamp(target.value, 0.05, 20, 1);
+      this.markChanged();
+      return;
+    }
+    if (target.matches("[data-ap-canvas-texture-strength-number]")) {
+      this.draft.values.texture.strength = clamp(target.value, 0, 1, 1);
+      this.markChanged();
       return;
     }
     if (target.matches("[data-ap-canvas-light-strength-number]")) {
       this.draft.values.lighting.vignette.strength = clamp(target.value, 0, 1, 0.55);
-      this.applyDraftChange();
+      this.markChanged();
       return;
     }
     if (target.matches("[data-ap-canvas-light-start-number]")) {
       this.setVignetteStart(target.value);
-      this.applyDraftChange();
+      this.markChanged();
       return;
     }
     if (target.matches("[data-ap-canvas-light-end-number]")) {
       this.setVignetteEnd(target.value);
-      this.applyDraftChange();
-      return;
-    }
-    if (target.matches("[data-ap-canvas-frame-thickness-number]")) {
-      this.draft.values.frame.edges[this.selectedSide].thickness = clamp(target.value, 0, 256, 0);
-      this.applyDraftChange();
+      this.markChanged();
     }
   }
 
   handleInput(event) {
     const target = event.target;
     if (!target?.matches) return;
-    if (target.matches("[data-ap-canvas-preset-name]")) {
-      this.presetLabel = target.value;
-      if (this.selectedPresetId?.startsWith("user-")) this.dirty = true;
+    if (target.matches("[data-ap-canvas-rename-input]")) {
+      this.renameDraft = target.value;
       return;
     }
-    if (this.isSealedSelection()) return;
-    if (target.matches("[data-ap-canvas-color-native]") || target.matches("[data-ap-canvas-color-hex]")) {
-      if (this.popoverTarget) this.setColorTarget(this.popoverTarget, target.value);
+    if (target.matches("[data-ap-canvas-light-color]")) {
+      const hex = normalizeHex(target.value);
+      if (!hex) return;
+      this.draft.values.lighting.vignette.color = literal(hex);
+      this.markChanged({ structural: false });
       return;
     }
     if (target.matches("[data-ap-canvas-texture-scale]")) {
       this.draft.values.texture.scale = clamp(target.value, 0.05, 20, 1);
-      this.applyDraftChange({ structural: false });
+      this.markChanged({ structural: false });
       return;
     }
     if (target.matches("[data-ap-canvas-texture-strength]")) {
       this.draft.values.texture.strength = clamp(target.value, 0, 1, 1);
-      this.applyDraftChange({ structural: false });
-      return;
-    }
-    if (target.matches("[data-ap-canvas-frame-thickness]")) {
-      this.draft.values.frame.edges[this.selectedSide].thickness = clamp(target.value, 0, 256, 0);
-      this.applyDraftChange({ structural: false });
+      this.markChanged({ structural: false });
       return;
     }
     if (target.matches("[data-ap-canvas-light-strength]")) {
       this.draft.values.lighting.vignette.strength = clamp(target.value, 0, 1, 0.55);
-      this.applyDraftChange({ structural: false });
+      this.markChanged({ structural: false });
       return;
     }
     if (target.matches("[data-ap-canvas-light-start]")) {
       this.setVignetteStart(target.value);
-      this.applyDraftChange({ structural: false });
+      this.markChanged({ structural: false });
       return;
     }
     if (target.matches("[data-ap-canvas-light-end]")) {
       this.setVignetteEnd(target.value);
-      this.applyDraftChange({ structural: false });
+      this.markChanged({ structural: false });
+    }
+  }
+
+  handleKeyDown(event) {
+    const target = event.target;
+    if (target?.matches?.("[data-ap-canvas-rename-input]")) {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        const id = this.renamePresetId;
+        if (id) void this.renamePreset(id, target.value);
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        this.renamePresetId = null;
+        this.render();
+      }
     }
   }
 
@@ -1408,14 +1332,33 @@ export class CanvasAppearancePanel {
     }
   }
 
-  handleKeyDown(event) {
-    if (event.key !== "Escape") return;
-    if (this.popoverTarget) {
-      this.popoverTarget = null;
-      this.render();
-      event.preventDefault();
-      event.stopPropagation();
+  async pickPicture() {
+    if (!this.pickImage || this.pictureBusy) return;
+    this.pictureBusy = true;
+    this.render();
+    let src = null;
+    try {
+      src = await this.pickImage();
+    } catch {
+      src = null;
+    } finally {
+      this.pictureBusy = false;
     }
+    if (this.destroyed) return;
+    if (typeof src === "string" && src.trim()) {
+      this.draft.values.picture.enabled = true;
+      this.draft.values.picture.asset = { src: src.trim() };
+      this.markChanged();
+    } else {
+      this.render();
+    }
+  }
+
+  clearPicture() {
+    const picture = this.draft.values.picture;
+    picture.asset = null;
+    picture.enabled = false;
+    this.markChanged();
   }
 }
 

@@ -1,12 +1,11 @@
 /**
- * Appearance panel (Stage 1 shell + Interface editor).
+ * Compact Appearance menu shell and Interface tab.
  *
- * This component owns presentation and draft state only. It never imports
- * Foundry or DOM globals: the facade, current user and translator are injected,
- * and every element is created from the document of the supplied mount root.
- * Settings writes happen only on Save (and the direct Follow switch); role,
- * mode and scene edits stay in a local draft and are previewed through
- * `onPreview`.
+ * The component owns presentation and the current editing session only. Every
+ * personal change is applied immediately through the canonical appearance
+ * facade with the expected revision; the last persisted values are the
+ * recovery baseline for a rejected write. Built-in looks are sealed: they can
+ * be selected and copied with New, but never edited or removed.
  */
 
 import { CanvasAppearancePanel } from "./canvas-appearance-panel.mjs";
@@ -16,24 +15,6 @@ const INTERFACE_ROLES = Object.freeze([
 ]);
 const INTERFACE_SEMANTIC = Object.freeze([
   "success", "warning", "danger", "privateWorkspace"
-]);
-
-const GROUPS = Object.freeze([
-  Object.freeze({
-    key: "surfaces",
-    titleKey: "JN.Appearance.Surfaces",
-    roles: Object.freeze(["base", "panel", "raised", "control"])
-  }),
-  Object.freeze({
-    key: "text",
-    titleKey: "JN.Appearance.TextEdges",
-    roles: Object.freeze(["text", "mutedText", "border", "accent"])
-  }),
-  Object.freeze({
-    key: "semantic",
-    titleKey: "JN.Appearance.Semantic",
-    roles: INTERFACE_SEMANTIC
-  })
 ]);
 
 const ROLE_LABEL_KEYS = Object.freeze({
@@ -63,6 +44,7 @@ const BUILTIN_LOOKS = Object.freeze([
 ]);
 
 const DEFAULT_DEFINITION_ID = "journalinator:interface-stylized";
+const COLOR_HISTORY_LIMIT = 50;
 
 function clone(value) {
   return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
@@ -137,11 +119,7 @@ export function interfaceSettingsFromResolved(resolvedInterface) {
   };
 }
 
-/**
- * Appearance panel surface. `mount` is called once with the host element; the
- * panel builds a `.jn-ap-panel` wrapper inside it (or uses the host when it is
- * already that wrapper).
- */
+/** Compact Appearance menu and Interface editor. */
 export class AppearancePanel {
   constructor({
     appearance,
@@ -184,26 +162,39 @@ export class AppearancePanel {
     this.isGM = Boolean(this.user?.isGM);
     this.activeTab = "interface";
     this.following = false;
-    this.dirty = false;
-    this.remoteStale = false;
+
+    this.baseRevision = 0;
+    this.baseValues = null;
+    this.draft = null;
+    this.lastResolved = null;
+    this.tokens = {};
+    this.builtins = [];
+
     this.sceneOn = false;
     this.previousLive = null;
-    this.popoverRole = null;
-    this.pending = null;
-    this.error = "";
     this.selectedPresetId = null;
     this.basePresetId = null;
     this.presetLabel = "";
     this.presetSequence = 1;
-    this.savedBusy = false;
 
-    this.baseValues = null;
-    this.draft = null;
-    this.resetToDefaults = false;
-    this.lastResolved = null;
-    this.tokens = {};
-    this.builtins = [];
-    this.selectedBoard = selectedBoard ?? this.boardOptions[0]?.id ?? null;
+    this.dirty = false;
+    this.saving = false;
+    this.saveQueued = false;
+    this.changeSeq = 0;
+    this.idleWaiters = [];
+    this.pendingClose = false;
+    this.pendingTab = null;
+
+    this.error = "";
+    this.failedRetry = null;
+    this.popoverRole = null;
+    this.colorHistory = null;
+    this.noticesOpen = false;
+    this.presetMenuId = null;
+    this.renamePresetId = null;
+    this.renameDraft = "";
+    this.deletePresetId = null;
+    this.focusAfterRender = null;
 
     this.mounted = false;
     this.destroyed = false;
@@ -212,6 +203,7 @@ export class AppearancePanel {
     this.canvasPanel = null;
     this.canvasHost = null;
     this.listeners = [];
+    this.selectedBoard = selectedBoard ?? this.boardOptions[0]?.id ?? null;
   }
 
   // --- public surface -----------------------------------------------------------------------
@@ -237,227 +229,145 @@ export class AppearancePanel {
   }
 
   hasOpenPopover() {
-    return this.popoverRole !== null || Boolean(this.canvasPanel?.hasOpenPopover());
+    return this.popoverRole !== null
+      || this.noticesOpen
+      || this.presetMenuId !== null
+      || this.renamePresetId !== null
+      || this.deletePresetId !== null
+      || Boolean(this.canvasPanel?.hasOpenPopover());
   }
 
   discardActiveDraft() {
+    this.pendingClose = false;
+    this.pendingTab = null;
+    this.saveQueued = false;
     if (this.activeTab === "canvas" && this.canvasPanel) this.canvasPanel.discard();
-    else this.discardDraft();
-    this.remoteStale = false;
+    else this.recoverInterface();
+    this.noticesOpen = false;
+    this.presetMenuId = null;
+    this.renamePresetId = null;
+    this.deletePresetId = null;
+    this.closeColorEditor();
+    this.render();
   }
 
   requestClose({ force = false } = {}) {
     if (this.destroyed) return;
     if (force) {
-      this.pending = null;
-      this.discardActiveDraft();
-      this.render();
+      this.pendingClose = false;
+      this.pendingTab = null;
       this.onRequestClose?.();
       return;
     }
-    if (!this.isDirty()) {
-      this.pending = null;
+    if (this.saving) {
+      // Keep the panel open until the pending write settles; a rejected write
+      // must stay visible with its Retry action.
+      this.pendingClose = true;
       this.render();
-      this.onRequestClose?.();
       return;
     }
-    this.pending = { kind: "close", fromTab: this.activeTab };
-    this.render();
+    if (this.isDirty()) {
+      // Autosave normally clears this synchronously; flush then close.
+      void this.save().then(() => {
+        if (!this.destroyed && !this.error) this.onRequestClose?.();
+      });
+      return;
+    }
+    this.onRequestClose?.();
   }
 
   requestTab(tab) {
     if (this.destroyed) return;
     if (tab !== "interface" && tab !== "canvas") return;
     if (tab === this.activeTab) return;
-    if (this.isDirty()) {
-      this.pending = { kind: "tab", tab, fromTab: this.activeTab };
-      this.render();
+    if (this.saving) {
+      this.pendingTab = tab;
       return;
     }
     this.activeTab = tab;
-    this.popoverRole = null;
+    this.noticesOpen = false;
+    this.closeColorEditor({ render: false });
+    this.presetMenuId = null;
+    this.renamePresetId = null;
+    this.deletePresetId = null;
     this.render();
   }
 
   async save() {
-    if (this.destroyed) return;
-    if (this.activeTab === "canvas") {
-      if (this.canvasPanel) await this.canvasPanel.save();
-      return;
-    }
-    if (this.savedBusy) return;
-    this.savedBusy = true;
-    try {
-      const read = this.appearance.settings.read(this.target) ?? {};
-      const revision = Number.isInteger(read.revision) ? read.revision : 0;
-      if (revision !== this.baseRevision) {
-        this.remoteStale = true;
-        this.error = `${this.text("JN.Appearance.RemoteUpdated")} (staleRevision)`;
-        this.render();
-        return;
-      }
-
-      const result = await this.appearance.settings.apply({
-        target: this.target,
-        expectedRevision: this.baseRevision,
-        patch: this.resetToDefaults
-          ? { set: {}, unset: ["/interface"] }
-          : { set: { interface: clone(this.draft.values) }, unset: [] }
-      });
-      if (!result?.ok) {
-        const code = result?.error?.code ?? "invalid";
-        const message = result?.error?.message;
-        this.error = `${this.text("JN.Appearance.SaveFailed")}: ${code}${message ? ` — ${message}` : ""}`;
-        this.render();
-        return;
-      }
-
-      if (this.selectedPresetId?.startsWith("user-")) {
-        const preset = {
-          version: 1,
-          id: this.selectedPresetId,
-          label: this.sanitizeLabel(this.presetLabel || this.text("JN.Appearance.NewLook")),
-          values: { interface: clone(this.draft.values) },
-          unset: []
-        };
-        try {
-          await this.appearance.presets.register(preset, { persist: true });
-        } catch (error) {
-          this.error = `${this.text("JN.Appearance.SaveFailed")}: ${error?.code ?? "invalid"}${error?.message ? ` — ${error.message}` : ""}`;
-          this.render();
-          return;
-        }
-      }
-
-      const after = this.appearance.settings.read(this.target) ?? {};
-      if (Number.isInteger(after.revision)) this.baseRevision = after.revision;
-      this.baseValues = clone(this.draft.values);
-      this.basePresetId = this.selectedPresetId;
-      this.resetToDefaults = false;
-      this.dirty = false;
-      this.remoteStale = false;
-      this.error = "";
-      this.render();
-      this.onAfterSave?.();
-    } catch (error) {
-      this.error = `${this.text("JN.Appearance.SaveFailed")}: ${error?.code ?? "invalid"}${error?.message ? ` — ${error.message}` : ""}`;
-      this.render();
-    } finally {
-      this.savedBusy = false;
-    }
+    await this.waitForIdle();
+    if (this.canvasPanel) await this.canvasPanel.save();
   }
 
   cancel() {
     if (this.destroyed) return;
-    this.pending = null;
-    if (this.activeTab === "canvas") {
-      this.canvasPanel?.cancel();
-      this.remoteStale = false;
-      this.render();
-      this.onRequestClose?.();
-      return;
-    }
-    this.discardDraft();
-    this.render();
+    this.pendingClose = false;
+    this.pendingTab = null;
     this.onRequestClose?.();
   }
 
   revert() {
     if (this.destroyed) return;
-    this.pending = null;
-    if (this.activeTab === "canvas") {
-      this.canvasPanel?.revert();
-      this.remoteStale = false;
+    if (this.activeTab === "canvas" && this.canvasPanel) {
+      this.canvasPanel.revert();
       this.render();
       return;
     }
-    this.discardDraft();
+    this.recoverInterface();
     this.render();
   }
 
   resetDefaults() {
-    if (this.destroyed) return;
-    if (this.activeTab === "canvas") {
-      this.canvasPanel?.resetDefaults();
-      return;
-    }
-    const resolved = this.resolveReset();
-    this.draft = { values: interfaceSettingsFromResolved(this.interfaceOf(resolved)) };
-    this.sceneOn = Boolean(this.draft.values.live);
-    this.previousLive = null;
-    this.selectedPresetId = null;
-    this.presetLabel = "";
-    this.popoverRole = null;
-    this.resetToDefaults = true;
-    this.dirty = true;
-    this.error = "";
-    this.lastResolved = resolved;
-    this.refreshTokens();
-    this.preview();
-    this.render();
-  }
-
-  resolveReset() {
-    const set = this.target.kind === "viewer" ? { followGM: false } : {};
-    return this.appearance.resolve({ target: this.target, draft: { set, unset: ["/interface"] } });
+    // Footer controls are intentionally gone. Autosave makes a draft reset
+    // meaningless; keep the method as a harmless compatibility no-op.
   }
 
   newLook() {
-    if (this.destroyed) return;
+    if (this.destroyed) return this;
     const effective = this.effectiveValues();
     const id = this.nextPersonalId();
-    this.presetLabel = `${this.text("JN.Appearance.NewLook")} ${this.presetSequence - 1}`;
+    const sequence = this.presetSequence - 1;
+    this.presetLabel = `${this.text("JN.Appearance.NewLook")} ${sequence}`;
     this.draft = { values: effective };
-    this.draft.values.live = null;
     this.sceneOn = false;
     this.previousLive = null;
     this.selectedPresetId = id;
     this.popoverRole = null;
-    this.resetToDefaults = false;
-    this.dirty = true;
+    this.colorHistory = null;
+    this.noticesOpen = false;
+    this.presetMenuId = null;
+    this.renamePresetId = null;
+    this.deletePresetId = null;
     this.error = "";
+    this.failedRetry = null;
     this.lastResolved = this.resolveDraft();
     this.refreshTokens();
     this.preview();
-    this.render();
+    this.markInterfaceChanged({ structural: true });
+    return this;
   }
 
   refresh() {
     if (this.destroyed) return;
-    if (this.dirty) {
-      this.lastResolved = this.resolveDraft();
-      this.refreshTokens();
-      this.preview();
-      this.render();
-      return;
-    }
     this.loadState();
     this.render();
     this.preview();
   }
 
-  /** Re-reads the target only when its revision changed, preserving a dirty draft. */
+  /** Re-reads the target only when its revision changed, preserving pending writes. */
   refreshIfStale() {
     if (this.destroyed) return;
-    const read = this.appearance.settings.read(this.target) ?? {};
-    const revision = Number.isInteger(read.revision) ? read.revision : 0;
-    if (revision !== this.baseRevision) {
-      if (this.dirty) {
-        this.remoteStale = true;
+    if (!this.saving && !this.saveQueued && !this.dirty) {
+      const read = this.appearance.settings.read(this.target) ?? {};
+      const revision = Number.isInteger(read.revision) ? read.revision : 0;
+      if (revision !== this.baseRevision) {
+        this.loadState();
         this.render();
-        return;
+        this.preview();
       }
-      this.loadState();
-      this.remoteStale = false;
-      this.render();
-      this.preview();
     }
     if (this.canvasPanel) {
       this.canvasPanel.refreshIfStale();
-      if (this.canvasPanel.remoteStale) {
-        this.remoteStale = true;
-        this.render();
-      }
+      this.render();
     }
   }
 
@@ -476,19 +386,18 @@ export class AppearancePanel {
     }
     this.listeners = [];
     this.popoverRole = null;
-    this.pending = null;
-    // A destroyed panel must not remain visible: a fresh open builds a new one.
+    this.colorHistory = null;
+    this.pendingClose = false;
+    this.pendingTab = null;
+    this.resolveAllIdleWaiters();
     if (this.panel && this.panel !== this.root) this.panel.remove();
     else if (this.panel === this.root) this.panel.replaceChildren();
     this.root = null;
     this.panel = null;
     this.followRow = null;
     this.followCheckbox = null;
-    this.main = null;
     this.tabsEl = null;
-    this.warningEl = null;
-    this.confirmEl = null;
-    this.remoteEl = null;
+    this.utilitiesEl = null;
     this.body = null;
   }
 
@@ -503,39 +412,24 @@ export class AppearancePanel {
     this.draft = { values: clone(this.baseValues) };
     this.sceneOn = Boolean(this.draft.values.live);
     this.previousLive = null;
-    this.popoverRole = null;
-    this.resetToDefaults = false;
     this.basePresetId = this.matchPresetId(this.baseValues);
     this.selectedPresetId = this.basePresetId;
     this.presetLabel = this.labelForPreset(this.basePresetId);
     this.lastResolved = this.resolveActual();
     this.refreshTokens();
-  }
-
-  discardDraft() {
-    this.draft = { values: clone(this.baseValues) };
-    this.sceneOn = Boolean(this.draft.values.live);
-    this.previousLive = null;
-    this.selectedPresetId = this.basePresetId;
-    this.presetLabel = this.labelForPreset(this.basePresetId);
+    this.dirty = false;
+    this.saving = false;
+    this.saveQueued = false;
+    this.error = "";
+    this.failedRetry = null;
     this.popoverRole = null;
-    this.resetToDefaults = false;
-    this.dirty = false;
-    this.remoteStale = false;
-    this.error = "";
-    this.lastResolved = this.resolveActual();
-    this.refreshTokens();
-    this.preview();
-  }
-
-  loadLatest() {
-    this.loadState();
-    this.dirty = false;
-    this.remoteStale = false;
-    this.error = "";
-    this.pending = null;
-    this.render();
-    this.preview();
+    this.colorHistory = null;
+    this.noticesOpen = false;
+    this.presetMenuId = null;
+    this.renamePresetId = null;
+    this.deletePresetId = null;
+    this.pendingClose = false;
+    this.pendingTab = null;
   }
 
   buildBuiltins() {
@@ -546,8 +440,7 @@ export class AppearancePanel {
       } catch {
         definition = null;
       }
-      // Built-in looks are shipped compositions. Resolve their own defaults
-      // rather than the saved look so sealed entries never inherit user colours.
+      // Built-in looks resolve their shipped defaults, never saved colours.
       const draft = definition?.defaults
         ? { ...clone(definition.defaults), definitionId: look.definitionId, mode: look.mode }
         : { definitionId: look.definitionId, mode: look.mode };
@@ -608,126 +501,200 @@ export class AppearancePanel {
     this.onPreview(this.interfaceOf(this.lastResolved));
   }
 
-  // --- draft mutations ----------------------------------------------------------------------
+  // --- persistence --------------------------------------------------------------------------
 
-  applyDraftChange({ structural = true } = {}) {
+  markInterfaceChanged({ structural = true } = {}) {
+    this.changeSeq += 1;
     this.dirty = true;
-    this.resetToDefaults = false;
     this.error = "";
+    this.failedRetry = null;
     this.lastResolved = this.resolveDraft();
     this.refreshTokens();
     this.preview();
     if (structural) this.render();
-    else this.updateVisuals();
+    else this.updateInterfaceVisuals();
+    this.queueInterfaceSave();
   }
 
-  applyColor(role, value) {
-    const hex = normalizeHex(value);
-    if (!hex) return;
-    const values = this.draft.values;
-    if (isSemantic(role)) values.semantic[role] = literal(hex);
-    else values.roles[role] = literal(hex);
-    this.applyDraftChange({ structural: false });
+  queueInterfaceSave() {
+    this.saveQueued = true;
+    if (this.saving) return;
+    this.saving = true;
+    void this.runInterfaceSave();
   }
 
-  toggleScene(on) {
-    if (on) {
-      this.previousLive = clone(this.draft.values.live);
-      this.draft.values.live = { source: "viewer", surfaceRole: "surface", accentRole: "accent" };
-      this.sceneOn = true;
-    } else {
-      this.draft.values.live = this.previousLive ?? null;
-      this.previousLive = null;
-      this.sceneOn = false;
-    }
-    this.popoverRole = null;
-    this.applyDraftChange();
-  }
-
-  async setFollow(value) {
-    this.following = Boolean(value);
-    if (this.target.kind === "viewer") {
-      try {
-        const read = this.appearance.settings.read(this.target) ?? {};
-        const result = await this.appearance.settings.apply({
-          target: this.target,
-          expectedRevision: Number.isInteger(read.revision) ? read.revision : 0,
-          patch: { set: { followGM: this.following }, unset: [] }
-        });
-        if (result?.ok && Number.isInteger(result.revision)) this.baseRevision = result.revision;
-      } catch {
-        // Follow is a local presentation switch; a failed persistence attempt
-        // still restores the player's retained personal values.
+  async runInterfaceSave() {
+    try {
+      while (this.saveQueued && !this.destroyed) {
+        this.saveQueued = false;
+        await this.persistInterfaceSnapshot();
+      }
+    } finally {
+      this.saving = false;
+      if (!this.destroyed) {
+        this.dirty = false;
+        this.render();
+        this.preview();
+        this.resolveIdleWaiters();
+        if (this.pendingClose && !this.error) {
+          this.pendingClose = false;
+          this.onRequestClose?.();
+        } else if (this.pendingTab && !this.error) {
+          const tab = this.pendingTab;
+          this.pendingTab = null;
+          this.requestTab(tab);
+        }
       }
     }
-    this.lastResolved = this.resolveActual();
+  }
+
+  async persistInterfaceSnapshot() {
+    const seq = this.changeSeq;
+    const values = clone(this.draft.values);
+    const selected = this.selectedPresetId;
+    const personal = String(selected ?? "").startsWith("user-");
+    const label = this.sanitizeLabel(this.presetLabel || this.text("JN.Appearance.NewLook"));
+    const read = this.appearance.settings.read(this.target) ?? {};
+    const expectedRevision = this.baseRevision;
+
+    let result;
+    try {
+      result = await this.appearance.settings.apply({
+        target: this.target,
+        expectedRevision,
+        patch: { set: { interface: clone(values) }, unset: [] }
+      });
+    } catch (error) {
+      this.failInterfaceWrite(values, selected, label, error);
+      return;
+    }
+    if (!result?.ok) {
+      this.failInterfaceWrite(values, selected, label, result?.error);
+      return;
+    }
+
+    const after = this.appearance.settings.read(this.target) ?? {};
+    this.baseRevision = Number.isInteger(result.revision)
+      ? result.revision
+      : (Number.isInteger(after.revision) ? after.revision : expectedRevision + 1);
+
+    if (personal) {
+      try {
+        await this.appearance.presets.register({
+          version: 1,
+          id: selected,
+          label,
+          values: { interface: clone(values) },
+          unset: []
+        }, { persist: true });
+      } catch (error) {
+        this.error = this.writeErrorText(error);
+        this.failedRetry = () => this.retryPresetWrite(selected, label, values);
+        this.render();
+        return;
+      }
+    }
+
+    if (seq !== this.changeSeq) return;
+    this.baseValues = clone(values);
+    this.basePresetId = selected;
+    this.dirty = false;
+    this.error = "";
+    this.failedRetry = null;
+    this.render();
+  }
+
+  failInterfaceWrite(values, selected, label, error) {
+    const read = this.appearance.settings.read(this.target) ?? {};
+    if (Number.isInteger(read.revision)) this.baseRevision = read.revision;
+    this.recoverInterface();
+    this.error = this.writeErrorText(error);
+    this.failedRetry = () => this.retryInterfaceWrite(values, selected, label);
+    this.render();
+  }
+
+  retryInterfaceWrite(values, selected, label) {
+    if (this.destroyed) return;
+    this.draft = { values: clone(values) };
+    this.sceneOn = Boolean(this.draft.values.live);
+    this.selectedPresetId = selected;
+    this.presetLabel = label;
+    this.error = "";
+    this.failedRetry = null;
+    this.changeSeq += 1;
+    this.lastResolved = this.resolveDraft();
     this.refreshTokens();
     this.preview();
     this.render();
+    this.queueInterfaceSave();
   }
 
-  selectPreset(id) {
-    if (id === this.selectedPresetId && !this.dirty) return;
-    const builtin = this.builtins.find(entry => entry.id === id);
-    if (builtin) {
-      this.draft = { values: clone(builtin.values) };
-      this.sceneOn = Boolean(this.draft.values.live);
-      this.previousLive = null;
-      this.selectedPresetId = builtin.id;
-      this.presetLabel = this.text(builtin.labelKey);
-      this.popoverRole = null;
-      this.applyDraftChange();
-      return;
+  async retryPresetWrite(id, label, values) {
+    if (this.destroyed) return;
+    try {
+      await this.appearance.presets.register({
+        version: 1,
+        id,
+        label,
+        values: { interface: clone(values) },
+        unset: []
+      }, { persist: true });
+      this.error = "";
+      this.failedRetry = null;
+    } catch (error) {
+      this.error = this.writeErrorText(error);
+      this.failedRetry = () => this.retryPresetWrite(id, label, values);
     }
-    const preset = this.personalPresets().find(entry => entry?.id === id);
-    if (!preset) return;
-    const resolved = this.resolveWithInterface(preset.values?.interface ?? {});
-    this.draft = { values: interfaceSettingsFromResolved(this.interfaceOf(resolved)) };
+    this.render();
+  }
+
+  retryFailed() {
+    const retry = this.failedRetry;
+    this.failedRetry = null;
+    this.error = "";
+    if (retry) retry();
+    this.render();
+  }
+
+  recoverInterface() {
+    this.saveQueued = false;
+    this.dirty = false;
+    this.changeSeq += 1;
+    this.draft = { values: clone(this.baseValues) };
     this.sceneOn = Boolean(this.draft.values.live);
     this.previousLive = null;
-    this.selectedPresetId = preset.id;
-    this.presetLabel = preset.label ?? this.text("JN.Appearance.NewLook");
+    this.selectedPresetId = this.basePresetId;
+    this.presetLabel = this.labelForPreset(this.basePresetId);
     this.popoverRole = null;
-    this.applyDraftChange();
+    this.colorHistory = null;
+    this.noticesOpen = false;
+    this.error = "";
+    this.failedRetry = null;
+    this.lastResolved = this.resolveDraft();
+    this.refreshTokens();
+    this.preview();
   }
 
-  requestReload() {
-    if (!this.remoteStale) {
-      if (this.activeTab === "canvas") this.canvasPanel?.refreshIfStale();
-      else this.loadLatest();
-      return;
-    }
-    this.pending = { kind: "reload", fromTab: this.activeTab };
-    this.render();
+  async waitForIdle() {
+    if (!this.saving && !this.saveQueued) return;
+    await new Promise(resolve => this.idleWaiters.push(resolve));
   }
 
-  confirmDiscard() {
-    const pending = this.pending;
-    this.pending = null;
-    const fromTab = pending?.fromTab ?? this.activeTab;
-    if (pending?.kind === "reload") {
-      if (fromTab === "canvas") this.canvasPanel?.loadLatest();
-      else this.loadLatest();
-      this.remoteStale = false;
-      this.render();
-      return;
-    }
-    if (fromTab === "canvas") this.canvasPanel?.discard();
-    else this.discardDraft();
-    this.remoteStale = false;
-    if (pending?.kind === "tab") {
-      this.activeTab = pending.tab;
-      this.popoverRole = null;
-      this.render();
-      return;
-    }
-    this.render();
-    this.onRequestClose?.();
+  resolveIdleWaiters() {
+    if (this.saving || this.saveQueued) return;
+    this.resolveAllIdleWaiters();
   }
 
-  keepEditing() {
-    this.pending = null;
-    this.render();
+  resolveAllIdleWaiters() {
+    const waiters = this.idleWaiters;
+    this.idleWaiters = [];
+    for (const resolve of waiters) resolve();
+  }
+
+  writeErrorText(error) {
+    const code = error?.code ?? "invalid";
+    const message = error?.message;
+    return `${this.text("JN.Appearance.SaveFailed")}: ${code}${message ? ` — ${message}` : ""}`;
   }
 
   // --- effective values ---------------------------------------------------------------------
@@ -772,16 +739,21 @@ export class AppearancePanel {
       list = [];
     }
     return list.filter(preset => preset && preset.values && preset.values.interface
+      && String(preset.id ?? "").startsWith("user-")
       && preset.id !== "builtin:dark" && preset.id !== "builtin:light");
+  }
+
+  personalPreset(id) {
+    return this.personalPresets().find(entry => entry?.id === id) ?? null;
   }
 
   isSealedSelection() {
     return String(this.selectedPresetId ?? "").startsWith("builtin:");
   }
 
-  canCustomizeRoles() {
-    if (this.isGM || this.sceneOn) return true;
-    return String(this.selectedPresetId ?? "").startsWith("user-");
+  canEditSelected() {
+    return String(this.selectedPresetId ?? "").startsWith("user-")
+      && Boolean(this.personalPreset(this.selectedPresetId));
   }
 
   matchPresetId(values) {
@@ -790,12 +762,14 @@ export class AppearancePanel {
       if (this.sameLook(values, builtin.values)) return builtin.id;
     }
     for (const preset of this.personalPresets()) {
-      const resolved = this.resolveWithInterface(preset.values?.interface ?? {});
-      if (this.sameLook(values, interfaceSettingsFromResolved(this.interfaceOf(resolved)))) {
-        return preset.id;
-      }
+      if (this.sameLook(values, this.presetDisplayValues(preset))) return preset.id;
     }
     return null;
+  }
+
+  presetDisplayValues(preset) {
+    const resolved = this.resolveWithInterface(preset?.values?.interface ?? {});
+    return interfaceSettingsFromResolved(this.interfaceOf(resolved));
   }
 
   sameLook(a, b) {
@@ -813,29 +787,13 @@ export class AppearancePanel {
     if (!id) return "";
     const builtin = this.builtins.find(entry => entry.id === id);
     if (builtin) return this.text(builtin.labelKey);
-    const preset = this.personalPresets().find(entry => entry?.id === id);
+    const preset = this.personalPreset(id);
     return preset?.label ?? "";
   }
 
   sanitizeLabel(value) {
     const text = String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 120);
     return text || this.text("JN.Appearance.NewLook");
-  }
-
-  colorValueHex(value) {
-    if (typeof value === "string") return normalizeHex(value);
-    if (!value || typeof value !== "object") return null;
-    if (value.type === "literal") return normalizeHex(value.value);
-    if (value.type === "swatch") {
-      let definition = null;
-      try {
-        definition = this.appearance.definitions?.get?.("swatch", value.id) ?? null;
-      } catch {
-        definition = null;
-      }
-      return normalizeHex(definition?.defaults?.color) ?? normalizeHex(value.fallback);
-    }
-    return normalizeHex(value.fallback);
   }
 
   draftRoleHex(role) {
@@ -852,9 +810,184 @@ export class AppearancePanel {
     return this.draftRoleHex(role);
   }
 
-  tokenColor(role) {
-    const token = isSemantic(role) ? this.tokens?.semantic?.[role] : this.tokens?.[role];
-    return normalizeHex(token) ?? this.draftRoleHex(role);
+  // --- mutations ----------------------------------------------------------------------------
+
+  selectPreset(id) {
+    if (id === this.selectedPresetId && !this.sceneOn) return;
+    const builtin = this.builtins.find(entry => entry.id === id);
+    if (builtin) {
+      this.draft = { values: clone(builtin.values) };
+      this.sceneOn = false;
+      this.previousLive = null;
+      this.selectedPresetId = builtin.id;
+      this.presetLabel = this.text(builtin.labelKey);
+      this.closeColorEditor({ render: false });
+      this.noticesOpen = false;
+      this.presetMenuId = null;
+      this.renamePresetId = null;
+      this.deletePresetId = null;
+      this.markInterfaceChanged();
+      return;
+    }
+    const preset = this.personalPreset(id);
+    if (!preset) return;
+    this.draft = { values: this.presetDisplayValues(preset) };
+    this.sceneOn = Boolean(this.draft.values.live);
+    this.previousLive = null;
+    this.selectedPresetId = preset.id;
+    this.presetLabel = preset.label ?? this.text("JN.Appearance.NewLook");
+    this.closeColorEditor({ render: false });
+    this.noticesOpen = false;
+    this.presetMenuId = null;
+    this.renamePresetId = null;
+    this.deletePresetId = null;
+    this.markInterfaceChanged();
+  }
+
+  toggleScene(on = !this.sceneOn) {
+    if (this.destroyed) return;
+    if (on) {
+      this.previousLive = clone(this.draft.values.live);
+      this.draft.values.live = { source: "viewer", surfaceRole: "surface", accentRole: "accent" };
+      this.sceneOn = true;
+    } else {
+      this.draft.values.live = this.previousLive ?? null;
+      this.previousLive = null;
+      this.sceneOn = false;
+    }
+    this.closeColorEditor({ render: false });
+    this.markInterfaceChanged();
+  }
+
+  applyColor(role, value, { record = true } = {}) {
+    if (!this.canEditSelected() || this.sceneOn) return;
+    const hex = normalizeHex(value);
+    if (!hex) return;
+    const values = this.draft.values;
+    if (isSemantic(role)) values.semantic[role] = literal(hex);
+    else values.roles[role] = literal(hex);
+    if (record && this.colorHistory?.role === role) {
+      const history = this.colorHistory;
+      history.states = history.states.slice(0, history.index + 1);
+      if (history.states[history.index] !== hex) {
+        history.states.push(hex);
+        if (history.states.length > COLOR_HISTORY_LIMIT) history.states.shift();
+        history.index = history.states.length - 1;
+      }
+    }
+    this.markInterfaceChanged({ structural: false });
+  }
+
+  undoColor() {
+    const history = this.colorHistory;
+    if (!history || history.index <= 0) return;
+    history.index -= 1;
+    this.applyColor(history.role, history.states[history.index], { record: false });
+  }
+
+  redoColor() {
+    const history = this.colorHistory;
+    if (!history || history.index >= history.states.length - 1) return;
+    history.index += 1;
+    this.applyColor(history.role, history.states[history.index], { record: false });
+  }
+
+  openColorEditor(presetId, role) {
+    if (!String(presetId ?? "").startsWith("user-")) return;
+    if (this.selectedPresetId !== presetId || this.sceneOn) this.selectPreset(presetId);
+    if (!this.canEditSelected()) return;
+    const hex = this.roleColor(role);
+    this.popoverRole = role;
+    this.colorHistory = { role, states: [hex], index: 0 };
+    this.noticesOpen = false;
+    this.presetMenuId = null;
+    this.renamePresetId = null;
+    this.deletePresetId = null;
+    this.render();
+    this.focusAfterRender = "[data-ap-color-native]";
+    this.restoreDeferredFocus();
+  }
+
+  closeColorEditor({ render = true } = {}) {
+    this.popoverRole = null;
+    this.colorHistory = null;
+    if (render) this.render();
+  }
+
+  async setFollow(value) {
+    this.following = Boolean(value);
+    if (this.target.kind === "viewer") {
+      try {
+        const read = this.appearance.settings.read(this.target) ?? {};
+        const result = await this.appearance.settings.apply({
+          target: this.target,
+          expectedRevision: Number.isInteger(read.revision) ? read.revision : 0,
+          patch: { set: { followGM: this.following }, unset: [] }
+        });
+        if (result?.ok && Number.isInteger(result.revision)) this.baseRevision = result.revision;
+      } catch {
+        // Follow is a local presentation switch; a failed persistence attempt
+        // still restores the player's retained personal values.
+      }
+    }
+    this.lastResolved = this.resolveActual();
+    this.refreshTokens();
+    this.closeColorEditor({ render: false });
+    this.noticesOpen = false;
+    this.preview();
+    this.render();
+  }
+
+  async renamePreset(id, label) {
+    const preset = this.personalPreset(id);
+    if (!preset) return;
+    const clean = this.sanitizeLabel(label);
+    const values = id === this.selectedPresetId
+      ? clone(this.draft.values)
+      : clone(preset.values.interface);
+    try {
+      await this.appearance.presets.register({
+        ...clone(preset),
+        label: clean,
+        values: { ...clone(preset.values), interface: values },
+        unset: Array.isArray(preset.unset) ? clone(preset.unset) : []
+      }, { persist: true });
+      if (id === this.selectedPresetId) this.presetLabel = clean;
+      this.error = "";
+      this.failedRetry = null;
+    } catch (error) {
+      this.error = this.writeErrorText(error);
+      this.failedRetry = () => { void this.renamePreset(id, label); };
+    }
+    this.renamePresetId = null;
+    this.presetMenuId = null;
+    this.render();
+  }
+
+  async deletePreset(id) {
+    const preset = this.personalPreset(id);
+    if (!preset) return;
+    try {
+      if (typeof this.appearance.presets?.remove === "function") {
+        await this.appearance.presets.remove(id);
+      } else {
+        throw Object.assign(new Error("preset removal is unavailable"), { code: "unavailable" });
+      }
+      this.error = "";
+      this.failedRetry = null;
+    } catch (error) {
+      this.error = this.writeErrorText(error);
+      this.failedRetry = () => { void this.deletePreset(id); };
+    }
+    // Removing a preset never restyles existing surfaces.
+    if (this.selectedPresetId === id) {
+      this.selectedPresetId = this.matchPresetId(this.draft.values);
+      this.basePresetId = this.selectedPresetId;
+      this.presetLabel = this.labelForPreset(this.basePresetId);
+    }
+    this.deletePresetId = null;
+    this.presetMenuId = null;
+    this.render();
   }
 
   // --- shell and rendering ------------------------------------------------------------------
@@ -873,85 +1006,437 @@ export class AppearancePanel {
     let panel = this.root;
     if (!panel.classList?.contains("jn-ap-panel")) {
       panel = doc.createElement("div");
-      panel.className = "jn-ap-panel";
+      panel.className = "jn-ap-panel jn-ap-menu";
       this.root.append(panel);
     }
+    panel.classList.add("jn-ap-panel", "jn-ap-menu");
     panel.setAttribute("role", "region");
     panel.setAttribute("aria-label", this.text("JN.Appearance.Title"));
     panel.innerHTML = `
-      <div class="jn-ap-follow">
+      <div class="jn-ap-follow" hidden>
         <label class="jn-ap-follow-label">
           <input type="checkbox" data-ap-action="follow">
           <span>${this.esc(this.text("JN.Appearance.Follow"))}</span>
         </label>
         <span class="jn-ap-follow-hint">${this.esc(this.text("JN.Appearance.FollowHint"))}</span>
       </div>
-      <div class="jn-ap-confirm" hidden>
-        <span class="jn-ap-confirm-text">${this.esc(this.text("JN.Appearance.DiscardPrompt"))}</span>
-        <button type="button" data-ap-action="discard">${this.esc(this.text("JN.Appearance.Discard"))}</button>
-        <button type="button" data-ap-action="keep-editing">${this.esc(this.text("JN.Appearance.KeepEditing"))}</button>
+      <div class="jn-ap-tabs" role="tablist" aria-label="${this.esc(this.text("JN.Appearance.Title"))}">
+        <button type="button" role="tab" data-ap-tab="interface">${this.esc(this.text("JN.Appearance.Interface"))}</button>
+        <button type="button" role="tab" data-ap-tab="canvas">${this.esc(this.text("JN.Appearance.Canvas"))}</button>
       </div>
-      <div class="jn-ap-remote" hidden>
-        <span class="jn-ap-remote-text">${this.esc(this.text("JN.Appearance.RemoteUpdated"))}</span>
-        <button type="button" data-ap-action="reload">${this.esc(this.text("JN.Appearance.Reload"))}</button>
-      </div>
-      <div class="jn-ap-main">
-        <div class="jn-ap-tabs" role="tablist">
-          <button type="button" role="tab" data-ap-tab="interface">${this.esc(this.text("JN.Appearance.Interface"))}</button>
-          <button type="button" role="tab" data-ap-tab="canvas">${this.esc(this.text("JN.Appearance.Canvas"))}</button>
-        </div>
-        <div class="jn-ap-warning" role="status" hidden></div>
-        <div class="jn-ap-body"></div>
-        <div class="jn-ap-footer">
-          <button type="button" data-ap-action="revert">${this.esc(this.text("JN.Appearance.Revert"))}</button>
-          <button type="button" data-ap-action="reset-defaults">${this.esc(this.text("JN.Appearance.ResetDefaults"))}</button>
-          <button type="button" data-ap-action="cancel">${this.esc(this.text("JN.Appearance.Cancel"))}</button>
-          <button type="button" data-ap-action="save">${this.esc(this.text("JN.Appearance.Save"))}</button>
-        </div>
-      </div>`;
+      <div class="jn-ap-utilities"></div>
+      <div class="jn-ap-error" role="status" hidden></div>
+      <div class="jn-ap-notices" hidden></div>
+      <div class="jn-ap-content"></div>
+      <div class="jn-ap-color-editor" hidden></div>`;
     this.panel = panel;
     this.followRow = panel.querySelector(".jn-ap-follow");
     this.followCheckbox = panel.querySelector('[data-ap-action="follow"]');
-    this.main = panel.querySelector(".jn-ap-main");
     this.tabsEl = panel.querySelector(".jn-ap-tabs");
-    this.warningEl = panel.querySelector(".jn-ap-warning");
-    this.confirmEl = panel.querySelector(".jn-ap-confirm");
-    this.remoteEl = panel.querySelector(".jn-ap-remote");
-    this.body = panel.querySelector(".jn-ap-body");
+    this.utilitiesEl = panel.querySelector(".jn-ap-utilities");
+    this.errorEl = panel.querySelector(".jn-ap-error");
+    this.noticesEl = panel.querySelector(".jn-ap-notices");
+    this.body = panel.querySelector(".jn-ap-content");
+    this.colorEditorEl = panel.querySelector(".jn-ap-color-editor");
   }
 
   render() {
     if (!this.panel || this.destroyed) return;
+    const focus = this.captureFocus();
+    const scrollTop = this.body?.scrollTop ?? 0;
+    const following = !this.isGM && this.following;
     this.followRow.hidden = this.isGM;
     if (this.followCheckbox) this.followCheckbox.checked = this.following;
-    this.main.hidden = !this.isGM && this.following;
-    this.tabsEl.hidden = !this.isGM && this.following;
-    // The discard/reload prompts live outside .jn-ap-main so a player can still
-    // resolve a dirty draft after turning Follow on and hiding the editor.
-    this.confirmEl.hidden = !this.pending;
-    this.remoteEl.hidden = !this.remoteStale;
-    if (this.main.hidden) return;
+    this.tabsEl.hidden = following;
+    this.utilitiesEl.hidden = following;
+    this.errorEl.hidden = following || !this.error;
+    this.noticesEl.hidden = following || !this.noticesOpen;
+    this.body.hidden = following;
+    if (following) {
+      this.body.replaceChildren();
+      this.colorEditorEl.hidden = true;
+      return;
+    }
 
     for (const tab of this.panel.querySelectorAll("[data-ap-tab]")) {
       const selected = tab.dataset.apTab === this.activeTab;
       tab.setAttribute("aria-selected", String(selected));
-      tab.classList.toggle("on", selected);
+      tab.classList.toggle("is-selected", selected);
     }
+
+    let noticeLines = [];
     if (this.activeTab === "canvas") {
-      if (this.warningEl) this.warningEl.hidden = true;
+      const child = this.ensureCanvasPanel();
+      if (child) noticeLines = child.noticeLines();
+      else noticeLines = [this.canvasUnavailableMessage()];
+      this.renderUtilities(noticeLines);
+      this.renderError();
+      this.renderNotices(noticeLines);
       this.renderCanvasBody();
-      return;
+    } else {
+      noticeLines = this.interfaceNoticeLines();
+      this.renderUtilities(noticeLines);
+      this.renderError();
+      this.renderNotices(noticeLines);
+      this.body.innerHTML = this.interfaceMarkup();
+      this.renderColorEditor();
     }
-    this.renderWarnings();
-    this.body.innerHTML = this.interfaceMarkup();
-    this.placePopover();
+
+    if (this.body) this.body.scrollTop = scrollTop;
+    this.restoreFocus(focus);
+    this.restoreDeferredFocus();
   }
 
-  /**
-   * Updates the Canvas target without disturbing an unrelated Interface draft.
-   * The Canvas child is rebuilt against the new target; the Interface draft and
-   * its revision stay intact.
-   */
+  renderUtilities(noticeLines) {
+    if (!this.utilitiesEl) return;
+    const canvas = this.activeTab === "canvas";
+    const sceneOn = canvas ? Boolean(this.canvasPanel?.sceneOn) : this.sceneOn;
+    const sceneLabel = canvas ? this.text("JN.Canvas.SceneToggle") : this.text("JN.Appearance.SceneToggle");
+    const sceneStatus = canvas
+      ? (this.canvasPanel?.sceneStatusText?.() ?? "")
+      : this.sceneStatusText();
+    const toggleTitle = sceneStatus ? `${sceneLabel} — ${sceneStatus}` : sceneLabel;
+    const noticeCount = noticeLines.length;
+    const noticesLabel = noticeCount
+      ? `${this.text("JN.Appearance.Notices")} (${noticeCount})`
+      : this.text("JN.Appearance.Notices");
+    this.utilitiesEl.innerHTML = `
+      <button type="button" class="jn-ap-utility jn-ap-scene-toggle${sceneOn ? " is-on" : ""}"
+        data-ap-action="scene" aria-pressed="${sceneOn}" title="${this.esc(toggleTitle)}"
+        aria-label="${this.esc(toggleTitle)}"><i class="fa-solid fa-eye-dropper" aria-hidden="true"></i></button>
+      <button type="button" class="jn-ap-utility jn-ap-new-preset" data-ap-action="new">${this.esc(this.text("JN.Appearance.NewPreset"))}</button>
+      ${noticeCount ? `<button type="button" class="jn-ap-utility jn-ap-notice-toggle"
+        data-ap-action="notices" aria-expanded="${this.noticesOpen}"
+        title="${this.esc(noticesLabel)}" aria-label="${this.esc(noticesLabel)}">
+        <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i><span class="jn-ap-notice-count">${noticeCount}</span>
+      </button>` : ""}`;
+  }
+
+  renderError() {
+    if (!this.errorEl) return;
+    if (!this.error) {
+      this.errorEl.hidden = true;
+      this.errorEl.innerHTML = "";
+      return;
+    }
+    this.errorEl.hidden = false;
+    this.errorEl.innerHTML = `<span class="jn-ap-error-text">${this.esc(this.error)}</span>
+      <button type="button" class="jn-ap-inline-action" data-ap-action="retry">${this.esc(this.text("JN.Appearance.Retry"))}</button>`;
+  }
+
+  renderNotices(lines) {
+    if (!this.noticesEl) return;
+    this.noticesEl.hidden = !this.noticesOpen || lines.length === 0;
+    if (this.noticesEl.hidden) {
+      this.noticesEl.innerHTML = "";
+      return;
+    }
+    this.noticesEl.innerHTML = `
+      <div class="jn-ap-notices-head">
+        <span>${this.esc(this.text("JN.Appearance.Notices"))}</span>
+        <button type="button" class="jn-ap-icon-button" data-ap-action="notices-close"
+          aria-label="${this.esc(this.text("JN.Appearance.CloseNotices"))}"
+          title="${this.esc(this.text("JN.Appearance.CloseNotices"))}">×</button>
+      </div>
+      ${lines.map(line => `<div class="jn-ap-notice-line">${this.esc(line)}</div>`).join("")}`;
+  }
+
+  interfaceMarkup() {
+    const entries = [
+      ...this.builtins.map(builtin => this.lookRowMarkup({
+        id: builtin.id,
+        label: this.text(builtin.labelKey),
+        values: builtin.values,
+        sealed: true
+      })),
+      ...this.personalPresets().map(preset => this.lookRowMarkup({
+        id: preset.id,
+        label: preset.label ?? preset.id,
+        values: this.presetDisplayValues(preset),
+        sealed: false
+      }))
+    ];
+    return `<div class="jn-ap-list" role="group" aria-label="${this.esc(this.text("JN.Appearance.Presets"))}">
+      ${entries.join("")}
+    </div>`;
+  }
+
+  lookDisplayValues(id, storedValues, sealed) {
+    if (id === this.selectedPresetId) {
+      if (this.sceneOn) return this.effectiveValues();
+      if (!sealed) return this.draft.values;
+    }
+    return storedValues;
+  }
+
+  lookRowMarkup({ id, label, values, sealed }) {
+    const selected = this.selectedPresetId === id;
+    const dimmed = this.sceneOn && !selected;
+    const display = this.lookDisplayValues(id, values, sealed);
+    const swatches = INTERFACE_ROLES.map(role => this.swatchMarkup(id, role, display, sealed));
+    const summary = this.paletteSummary(display);
+    const mainLabel = `${label} — ${summary}`;
+    const lock = sealed
+      ? `<span class="jn-ap-lock" role="img" aria-label="${this.esc(this.text("JN.Appearance.Sealed"))}"
+          title="${this.esc(this.text("JN.Appearance.Sealed"))}"><i class="fa-solid fa-lock" aria-hidden="true"></i></span>`
+      : "";
+    const more = sealed ? "" : `<button type="button" class="jn-ap-look-more" data-ap-action="preset-menu"
+        data-ap-preset-id="${this.esc(id)}" aria-expanded="${this.presetMenuId === id}"
+        aria-label="${this.esc(this.text("JN.Appearance.PresetActions", { name: label }))}"
+        title="${this.esc(this.text("JN.Appearance.PresetActions", { name: label }))}"><i class="fa-solid fa-ellipsis" aria-hidden="true"></i></button>`;
+    const actions = this.presetActionsMarkup(id, label);
+    return `<div class="jn-ap-look${selected ? " is-selected" : ""}${dimmed ? " is-dimmed" : ""}"
+      data-ap-look-row="${this.esc(id)}" data-ap-preset-row="${this.esc(id)}">
+      <button type="button" class="jn-ap-look-main" data-ap-preset="${this.esc(id)}"
+        aria-pressed="${selected}" aria-label="${this.esc(mainLabel)}" title="${this.esc(mainLabel)}">
+        <span class="jn-ap-look-title">${this.esc(label)}${lock}</span>
+      </button>
+      <span class="jn-ap-look-swatches" role="group" aria-label="${this.esc(this.text("JN.Appearance.Palette"))}">${swatches.join("")}</span>
+      ${more}
+    </div>
+    ${actions}`;
+  }
+
+  swatchMarkup(id, role, values, sealed) {
+    const source = isSemantic(role) ? values?.semantic : values?.roles;
+    const hex = hexFromColorValue(source?.[role]);
+    const title = `${this.roleLabel(role)} ${hex}`;
+    const style = `--jn-ap-swatch-color:${this.esc(hex)};background-color:${this.esc(hex)}`;
+    if (sealed) {
+      return `<span class="jn-ap-swatch" title="${this.esc(title)}" aria-label="${this.esc(title)}" style="${style}"></span>`;
+    }
+    return `<button type="button" class="jn-ap-swatch" data-ap-swatch-role="${this.esc(role)}"
+      data-ap-swatch-preset="${this.esc(id)}" title="${this.esc(title)}" aria-label="${this.esc(title)}"
+      style="${style}"></button>`;
+  }
+
+  paletteSummary(values) {
+    return INTERFACE_ROLES
+      .map(role => `${this.roleLabel(role)} ${hexFromColorValue((isSemantic(role) ? values?.semantic : values?.roles)?.[role])}`)
+      .join(", ");
+  }
+
+  presetActionsMarkup(id, label) {
+    if (this.deletePresetId === id) {
+      return `<div class="jn-ap-inline-confirm" role="alert">
+        <span>${this.esc(this.text("JN.Appearance.DeletePresetConfirm", { name: label }))}</span>
+        <button type="button" class="jn-ap-inline-action is-danger" data-ap-action="preset-delete-confirm"
+          data-ap-preset-id="${this.esc(id)}">${this.esc(this.text("JN.Appearance.Delete"))}</button>
+        <button type="button" class="jn-ap-inline-action" data-ap-action="preset-delete-cancel">${this.esc(this.text("JN.Appearance.Cancel"))}</button>
+      </div>`;
+    }
+    if (this.renamePresetId === id) {
+      return `<div class="jn-ap-inline-rename">
+        <input type="text" maxlength="120" data-ap-rename-input value="${this.esc(this.renameDraft)}"
+          aria-label="${this.esc(this.text("JN.Appearance.Rename"))}">
+        <button type="button" class="jn-ap-inline-action" data-ap-action="preset-rename-save">${this.esc(this.text("JN.Appearance.SaveName"))}</button>
+        <button type="button" class="jn-ap-inline-action" data-ap-action="preset-rename-cancel">${this.esc(this.text("JN.Appearance.Cancel"))}</button>
+      </div>`;
+    }
+    if (this.presetMenuId !== id) return "";
+    return `<div class="jn-ap-row-actions">
+      <button type="button" class="jn-ap-inline-action" data-ap-action="preset-rename"
+        data-ap-preset-id="${this.esc(id)}">${this.esc(this.text("JN.Appearance.Rename"))}</button>
+      <button type="button" class="jn-ap-inline-action is-danger" data-ap-action="preset-delete"
+        data-ap-preset-id="${this.esc(id)}">${this.esc(this.text("JN.Appearance.Delete"))}</button>
+      <button type="button" class="jn-ap-inline-action" data-ap-action="preset-menu-close">${this.esc(this.text("JN.Appearance.Cancel"))}</button>
+    </div>`;
+  }
+
+  roleLabel(role) {
+    const key = ROLE_LABEL_KEYS[role];
+    return key ? this.text(key) : String(role ?? "");
+  }
+
+  renderColorEditor() {
+    const editor = this.colorEditorEl;
+    if (!editor) return;
+    if (!this.popoverRole || !this.canEditSelected() || this.sceneOn) {
+      editor.hidden = true;
+      editor.innerHTML = "";
+      return;
+    }
+    const role = this.popoverRole;
+    const hex = this.roleColor(role);
+    const history = this.colorHistory ?? { states: [hex], index: 0 };
+    editor.hidden = false;
+    editor.setAttribute("role", "dialog");
+    editor.setAttribute("aria-label", `${this.roleLabel(role)} ${this.text("JN.Appearance.Color")}`);
+    editor.innerHTML = `
+      <div class="jn-ap-color-title">${this.esc(this.roleLabel(role))}</div>
+      <label class="jn-ap-color-field">
+        <span>${this.esc(this.text("JN.Appearance.Color"))}</span>
+        <input type="color" data-ap-color-native value="${this.esc(hex)}" aria-label="${this.esc(this.text("JN.Appearance.Color"))}">
+      </label>
+      <label class="jn-ap-color-field">
+        <span>${this.esc(this.text("JN.Appearance.Hex"))}</span>
+        <input type="text" maxlength="7" data-ap-color-hex value="${this.esc(hex)}" aria-label="${this.esc(this.text("JN.Appearance.Hex"))}">
+      </label>
+      <div class="jn-ap-color-history">
+        <button type="button" class="jn-ap-inline-action" data-ap-action="color-undo"
+          ${history.index <= 0 ? "disabled" : ""}>${this.esc(this.text("JN.Appearance.Undo"))}</button>
+        <button type="button" class="jn-ap-inline-action" data-ap-action="color-redo"
+          ${history.index >= history.states.length - 1 ? "disabled" : ""}>${this.esc(this.text("JN.Appearance.Redo"))}</button>
+      </div>
+      <button type="button" class="jn-ap-inline-action jn-ap-color-done" data-ap-action="color-done">${this.esc(this.text("JN.Appearance.Done"))}</button>`;
+    this.placeColorEditor();
+  }
+
+  placeColorEditor() {
+    const editor = this.colorEditorEl;
+    const swatch = this.findSwatchElement(this.selectedPresetId, this.popoverRole);
+    if (!editor || !swatch || !this.panel || !this.doc?.defaultView) return;
+    const panelRect = this.panel.getBoundingClientRect?.() ?? {};
+    const swatchRect = swatch.getBoundingClientRect?.() ?? {};
+    const width = 232;
+    const height = 190;
+    const maxLeft = Math.max(0, (panelRect.width ?? width) - width - 4);
+    const left = Math.min(maxLeft, Math.max(0, (swatchRect.left ?? 0) - (panelRect.left ?? 0) - width + (swatchRect.width ?? 0)));
+    const below = (swatchRect.bottom ?? 0) - (panelRect.top ?? 0) + 4;
+    const maxTop = Math.max(0, (panelRect.height ?? height) - height - 4);
+    const top = Math.min(maxTop, Math.max(0, below));
+    editor.style.position = "absolute";
+    editor.style.left = `${Math.round(left)}px`;
+    editor.style.top = `${Math.round(top)}px`;
+  }
+
+  findSwatchElement(presetId, role) {
+    return [...(this.body?.querySelectorAll("[data-ap-swatch-role]") ?? [])]
+      .find(element => element.dataset.apSwatchRole === role
+        && element.dataset.apSwatchPreset === presetId) ?? null;
+  }
+
+  updateInterfaceVisuals() {
+    if (!this.panel || this.destroyed) return;
+    const id = this.selectedPresetId;
+    for (const role of INTERFACE_ROLES) {
+      const element = this.findSwatchElement(id, role);
+      if (!element) continue;
+      const hex = this.roleColor(role);
+      element.style.setProperty("--jn-ap-swatch-color", hex);
+      element.style.backgroundColor = hex;
+      const title = `${this.roleLabel(role)} ${hex}`;
+      element.setAttribute("title", title);
+      element.setAttribute("aria-label", title);
+    }
+    this.syncColorEditor();
+  }
+
+  syncColorEditor() {
+    if (!this.colorEditorEl || !this.popoverRole || this.colorEditorEl.hidden) return;
+    const hex = this.roleColor(this.popoverRole);
+    const native = this.colorEditorEl.querySelector("[data-ap-color-native]");
+    const field = this.colorEditorEl.querySelector("[data-ap-color-hex]");
+    if (native && this.doc?.activeElement !== native) native.value = hex;
+    if (field && this.doc?.activeElement !== field) field.value = hex;
+    const history = this.colorHistory;
+    const undo = this.colorEditorEl.querySelector('[data-ap-action="color-undo"]');
+    const redo = this.colorEditorEl.querySelector('[data-ap-action="color-redo"]');
+    if (undo && history) undo.disabled = history.index <= 0;
+    if (redo && history) redo.disabled = history.index >= history.states.length - 1;
+  }
+
+  captureFocus() {
+    const active = this.doc?.activeElement;
+    if (!active || !this.panel?.contains(active)) return null;
+    return {
+      tag: String(active.tagName ?? "").toLowerCase(),
+      data: { ...active.dataset },
+      scrollTop: this.body?.scrollTop ?? 0
+    };
+  }
+
+  restoreFocus(snapshot) {
+    if (!snapshot) return;
+    const candidates = this.panel.querySelectorAll("button, input, select, textarea");
+    for (const element of candidates) {
+      if (String(element.tagName ?? "").toLowerCase() !== snapshot.tag) continue;
+      let match = true;
+      for (const [key, value] of Object.entries(snapshot.data)) {
+        if (element.dataset[key] !== value) { match = false; break; }
+      }
+      if (match) {
+        element.focus?.({ preventScroll: true });
+        return;
+      }
+    }
+  }
+
+  restoreDeferredFocus() {
+    if (!this.focusAfterRender) return;
+    const selector = this.focusAfterRender;
+    this.focusAfterRender = null;
+    const element = this.panel.querySelector(selector);
+    element?.focus?.({ preventScroll: true });
+  }
+
+  // --- Canvas integration -------------------------------------------------------------------
+
+  sceneStatusText() {
+    if (!this.sceneOn) return "";
+    let state = null;
+    try {
+      const status = this.appearance.palettes?.status?.();
+      state = this.target.kind === "shared-interface" ? status?.world : status?.viewer;
+    } catch {
+      state = null;
+    }
+    if (state?.status === "loading") {
+      return state.hasPalette ? this.text("JN.Appearance.LastGood") : this.text("JN.Appearance.SceneLoading");
+    }
+    if (state?.status === "fallback") return this.text("JN.Appearance.SceneFallback");
+    const diagnostics = this.lastResolved?.diagnostics ?? [];
+    if (diagnostics.some(entry => entry?.code === "live-fallback")) {
+      return this.text("JN.Appearance.SceneFallback");
+    }
+    return this.text("JN.Appearance.SceneReady", { scene: this.getSceneName() ?? "" });
+  }
+
+  sceneProblemText() {
+    if (!this.sceneOn) return "";
+    let state = null;
+    try {
+      const status = this.appearance.palettes?.status?.();
+      state = this.target.kind === "shared-interface" ? status?.world : status?.viewer;
+    } catch {
+      state = null;
+    }
+    if (state?.status === "loading") {
+      return state.hasPalette ? this.text("JN.Appearance.LastGood") : this.text("JN.Appearance.SceneLoading");
+    }
+    if (state?.status === "fallback") return this.text("JN.Appearance.SceneFallback");
+    if ((this.lastResolved?.diagnostics ?? []).some(entry => entry?.code === "live-fallback")) {
+      return this.text("JN.Appearance.SceneFallback");
+    }
+    return "";
+  }
+
+  interfaceNoticeLines() {
+    const lines = [];
+    if (this.error) lines.push(this.error);
+    const problem = this.sceneProblemText();
+    if (problem) lines.push(problem);
+    for (const diagnostic of this.lastResolved?.diagnostics ?? []) {
+      if (!diagnostic) continue;
+      if (diagnostic.code === "contrast-adjusted") {
+        const roleMatch = /\/roles\/([^/]+)(?:\/([^/]+))?/.exec(diagnostic.path ?? "");
+        const semanticMatch = /\/semantic\/([^/]+)/.exec(diagnostic.path ?? "");
+        const role = roleMatch?.[1] ?? semanticMatch?.[1] ?? "";
+        const surface = roleMatch?.[2] ?? "";
+        let line = this.text("JN.Appearance.ContrastWarning");
+        if (role) line += `: ${this.roleLabel(role)}`;
+        if (surface) line += ` · ${this.roleLabel(surface)}`;
+        if (diagnostic.message) line += ` — ${diagnostic.message}`;
+        lines.push(line);
+        continue;
+      }
+      if (diagnostic.message) {
+        lines.push(`${diagnostic.message}${diagnostic.code ? ` (${diagnostic.code})` : ""}`);
+      }
+    }
+    return lines;
+  }
+
   setBackgroundContext({ target = null, root = "background", modePersonal = false } = {}) {
     const nextRoot = root === "personalBackground" ? "personalBackground" : "background";
     const nextMode = Boolean(modePersonal);
@@ -962,12 +1447,10 @@ export class AppearancePanel {
     }
     this.canvasPanel?.destroy();
     this.canvasPanel = null;
+    this.canvasHost = null;
     this.backgroundTarget = target ?? null;
     this.backgroundRoot = nextRoot;
     this.backgroundModePersonal = nextMode;
-    // Keep an unrelated Interface remote warning; only a Canvas-only stale
-    // state is invalidated with the child.
-    if (!this.dirty) this.remoteStale = false;
     this.bindBackgroundSubscription();
     if (this.activeTab === "canvas") this.render();
     return true;
@@ -1022,281 +1505,17 @@ export class AppearancePanel {
       this.body.replaceChildren(this.canvasHost);
     }
     child.render();
-    if (child.remoteStale) {
-      this.remoteStale = true;
-      if (this.remoteEl) this.remoteEl.hidden = false;
-    }
   }
 
-  renderWarnings() {
-    if (!this.warningEl) return;
-    const lines = this.diagnosticLines();
-    this.warningEl.hidden = lines.length === 0;
-    this.warningEl.innerHTML = lines
-      .map(line => `<div class="jn-ap-warning-line">${this.esc(line)}</div>`)
-      .join("");
-  }
-
-  diagnosticLines() {
-    const lines = [];
-    if (this.error) lines.push(this.error);
-    for (const diagnostic of this.lastResolved?.diagnostics ?? []) {
-      if (!diagnostic) continue;
-      if (diagnostic.code === "contrast-adjusted") {
-        const roleMatch = /\/roles\/([^/]+)(?:\/([^/]+))?/.exec(diagnostic.path ?? "");
-        const semanticMatch = /\/semantic\/([^/]+)/.exec(diagnostic.path ?? "");
-        const role = roleMatch?.[1] ?? semanticMatch?.[1] ?? "";
-        const surface = roleMatch?.[2] ?? "";
-        let line = this.text("JN.Appearance.ContrastWarning");
-        if (role) line += `: ${this.roleLabel(role)}`;
-        if (surface) line += ` · ${this.roleLabel(surface)}`;
-        if (diagnostic.message) line += ` — ${diagnostic.message}`;
-        lines.push(line);
-        continue;
-      }
-      if (diagnostic.message) {
-        lines.push(`${diagnostic.message}${diagnostic.code ? ` (${diagnostic.code})` : ""}`);
-      }
-    }
-    return lines;
-  }
-
-  roleLabel(role) {
-    const key = ROLE_LABEL_KEYS[role];
-    return key ? this.text(key) : String(role ?? "");
-  }
-
-  sceneStatusText() {
-    if (!this.sceneOn) return "";
-    let state = null;
-    try {
-      const status = this.appearance.palettes?.status?.();
-      state = this.target.kind === "shared-interface" ? status?.world : status?.viewer;
-    } catch {
-      state = null;
-    }
-    if (state?.status === "loading") {
-      return state.hasPalette ? this.text("JN.Appearance.LastGood") : this.text("JN.Appearance.SceneLoading");
-    }
-    if (state?.status === "fallback") return this.text("JN.Appearance.SceneFallback");
-    const diagnostics = this.lastResolved?.diagnostics ?? [];
-    if (diagnostics.some(entry => entry?.code === "live-fallback")) {
-      return this.text("JN.Appearance.SceneFallback");
-    }
-    return this.text("JN.Appearance.SceneReady", { scene: this.getSceneName() ?? "" });
-  }
-
-  wellMarkup(role) {
-    const disabled = this.sceneOn || this.isSealedSelection() ? " disabled" : "";
-    const color = this.roleColor(role);
-    const label = this.roleLabel(role);
-    return `<button type="button" class="jn-ap-well" data-ap-role="${this.esc(role)}"${disabled} aria-label="${this.esc(label)}">
-      <span class="jn-ap-swatch" style="--jn-ap-well-color:${this.esc(color)}"></span>
-      <span class="jn-ap-well-label">${this.esc(label)}</span>
-    </button>`;
-  }
-
-  tokenMarkup(role) {
-    const color = this.tokenColor(role);
-    const label = this.roleLabel(role);
-    return `<div class="jn-ap-token" data-ap-token="${this.esc(role)}">
-      <span class="jn-ap-swatch" style="--jn-ap-well-color:${this.esc(color)}"></span>
-      <span class="jn-ap-token-label">${this.esc(label)}</span>
-    </div>`;
-  }
-
-  tokenStripMarkup() {
-    return [...INTERFACE_ROLES, ...INTERFACE_SEMANTIC].map(role => this.tokenMarkup(role)).join("");
-  }
-
-  interfaceMarkup() {
-    const modeHidden = this.sceneOn ? " hidden" : "";
-    const status = this.sceneStatusText();
-    const mode = this.draft.values.mode === "light" ? "light" : "dark";
-    const sealed = this.isSealedSelection();
-    const canCustomize = this.canCustomizeRoles();
-    const groups = canCustomize ? GROUPS.map(group => `
-      <div class="jn-ap-group" data-ap-group="${this.esc(group.key)}">
-        <div class="jn-ap-group-title">${this.esc(this.text(group.titleKey))}</div>
-        <div class="jn-ap-wells">${group.roles.map(role => this.wellMarkup(role)).join("")}</div>
-      </div>`).join("") : "";
-    const customizeHint = sealed || !canCustomize
-      ? `<p class="jn-ap-customize-hint">${this.esc(this.text("JN.Appearance.NewToCustomize"))}</p>`
-      : "";
-
-    return `
-      <div class="jn-ap-editor">
-        <div class="jn-ap-mode-row"${modeHidden}>
-          <label class="jn-ap-field">
-            <span class="jn-ap-field-label">${this.esc(this.text("JN.Appearance.Interface"))}</span>
-            <select data-ap-mode aria-label="${this.esc(this.text("JN.Appearance.Interface"))}">
-              <option value="dark"${mode === "dark" ? " selected" : ""}>${this.esc(this.text("JN.Appearance.Dark"))}</option>
-              <option value="light"${mode === "light" ? " selected" : ""}>${this.esc(this.text("JN.Appearance.Light"))}</option>
-            </select>
-          </label>
-        </div>
-        <div class="jn-ap-scene-row">
-          <label class="jn-ap-field jn-ap-check">
-            <input type="checkbox" data-ap-action="scene"${this.sceneOn ? " checked" : ""}>
-            <span>${this.esc(this.text("JN.Appearance.SceneToggle"))}</span>
-          </label>
-          <span class="jn-ap-status"${status ? "" : " hidden"}>${this.esc(status)}</span>
-        </div>
-        ${customizeHint}
-        <div class="jn-ap-groups">${groups}</div>
-        <div class="jn-ap-token-strip" role="list" aria-label="${this.esc(this.text("JN.Appearance.Preview"))}">${this.tokenStripMarkup()}</div>
-        ${this.popoverMarkup()}
-      </div>
-      ${this.railMarkup()}`;
-  }
-
-  popoverMarkup() {
-    const role = this.popoverRole;
-    if (!role || !this.canCustomizeRoles() || this.isSealedSelection()) {
-      return `<div class="jn-ap-color-popover" hidden></div>`;
-    }
-    const hex = this.roleColor(role);
-    const swatches = this.swatchDefinitions().map(definition => {
-      const color = normalizeHex(definition?.defaults?.color);
-      if (!color) return "";
-      const label = definition.label ?? definition.id;
-      return `<button type="button" class="jn-ap-color-swatch" data-ap-color-swatch="${this.esc(definition.id)}"
-        title="${this.esc(label)}" aria-label="${this.esc(label)}"
-        style="--jn-ap-swatch-color:${this.esc(color)};background-color:${this.esc(color)}"></button>`;
-    }).join("");
-    return `
-      <div class="jn-ap-color-popover" role="dialog" aria-label="${this.esc(this.text("JN.Appearance.Color"))}">
-        <div class="jn-ap-popover-title">${this.esc(this.roleLabel(role))}</div>
-        <label class="jn-ap-color-field">
-          <span>${this.esc(this.text("JN.Appearance.Color"))}</span>
-          <input type="color" data-ap-color-native value="${this.esc(hex)}" aria-label="${this.esc(this.text("JN.Appearance.Color"))}">
-        </label>
-        <label class="jn-ap-color-field">
-          <span>${this.esc(this.text("JN.Appearance.Hex"))}</span>
-          <input type="text" data-ap-color-hex maxlength="7" value="${this.esc(hex)}" aria-label="${this.esc(this.text("JN.Appearance.Hex"))}">
-        </label>
-        <div class="jn-ap-swatches-label">${this.esc(this.text("JN.Appearance.Swatches"))}</div>
-        <div class="jn-ap-color-swatches">${swatches}</div>
-        <button type="button" class="jn-ap-popover-done" data-ap-action="color-done">${this.esc(this.text("JN.Appearance.Done"))}</button>
-      </div>`;
-  }
-
-  swatchDefinitions() {
-    try {
-      return this.appearance.definitions?.list?.({ kind: "swatch" }) ?? [];
-    } catch {
-      return [];
-    }
-  }
-
-  railMarkup() {
-    const entries = [];
-    for (const builtin of this.builtins) {
-      entries.push(this.presetMarkup(builtin.id, this.text(builtin.labelKey), builtin.values, true));
-    }
-    for (const preset of this.personalPresets()) {
-      entries.push(this.presetMarkup(preset.id, preset.label ?? preset.id, preset.values?.interface ?? {}, false));
-    }
-    return `
-      <div class="jn-ap-rail">
-        <button type="button" class="jn-ap-new" data-ap-action="new">${this.esc(this.text("JN.Appearance.New"))}</button>
-        <div class="jn-ap-presets" role="group" aria-label="${this.esc(this.text("JN.Appearance.Preview"))}">
-          ${entries.join("")}
-        </div>
-      </div>`;
-  }
-
-  presetSquares(values) {
-    const roles = values?.roles ?? {};
-    return INTERFACE_ROLES.map(role => {
-      const hex = this.colorValueHex(roles[role]) ?? "#000000";
-      return `<span class="jn-ap-preset-square" style="--jn-ap-preset-color:${this.esc(hex)};background-color:${this.esc(hex)}"></span>`;
-    });
-  }
-
-  presetMarkup(id, label, values, sealed) {
-    const selected = this.selectedPresetId === id;
-    const squares = this.presetSquares(values);
-    const rows = `<span class="jn-ap-preset-rows">
-      <span class="jn-ap-preset-row">${squares.slice(0, 4).join("")}</span>
-      <span class="jn-ap-preset-row">${squares.slice(4, 8).join("")}</span>
-    </span>`;
-    if (sealed) {
-      return `<button type="button" class="jn-ap-preset${selected ? " on" : ""}" data-ap-preset="${this.esc(id)}"
-        data-ap-sealed="true" aria-pressed="${selected}">
-        <span class="jn-ap-preset-title">${this.esc(label)}
-          <span class="jn-ap-lock" title="${this.esc(this.text("JN.Appearance.Sealed"))}"
-            aria-label="${this.esc(this.text("JN.Appearance.Sealed"))}">🔒</span>
-        </span>
-        ${rows}
-      </button>`;
-    }
-    const name = selected
-      ? `<div class="jn-ap-preset-name"><input type="text" data-ap-preset-name maxlength="120"
-          value="${this.esc(this.presetLabel)}" aria-label="${this.esc(this.text("JN.Appearance.NewLook"))}"></div>`
-      : "";
-    return `<div class="jn-ap-preset${selected ? " on" : ""}" data-ap-preset="${this.esc(id)}"
-      aria-pressed="${selected}" role="group">
-      <button type="button" class="jn-ap-preset-pick" data-ap-preset="${this.esc(id)}" aria-pressed="${selected}">
-        <span class="jn-ap-preset-title">${this.esc(label)}</span>
-        ${rows}
-      </button>
-      ${name}
-    </div>`;
+  canvasUnavailableMessage() {
+    return this.text("JN.Canvas.Unavailable");
   }
 
   canvasUnavailableMarkup() {
-    return `
-      <div class="jn-ap-editor jn-ap-canvas-editor">
-        <div class="jn-ap-canvas-disabled" role="status">
-          <p>${this.esc(this.text("JN.Canvas.Unavailable"))}</p>
-          <p class="jn-ap-canvas-disabled-hint">${this.esc(this.text("JN.Canvas.UnavailableHint"))}</p>
-        </div>
-      </div>
-      <div class="jn-ap-rail"></div>`;
-  }
-
-  placePopover() {
-    if (!this.popoverRole) return;
-    const popover = this.panel.querySelector(".jn-ap-color-popover");
-    const well = this.panel.querySelector(`[data-ap-role="${this.popoverRole}"]`);
-    if (!popover || !well || !this.doc?.defaultView) return;
-    const panelRect = this.panel.getBoundingClientRect?.();
-    const wellRect = well.getBoundingClientRect?.();
-    if (!panelRect || !wellRect) return;
-    const top = Math.max(0, (wellRect.bottom ?? 0) - (panelRect.top ?? 0) + 4);
-    const left = Math.max(0, (wellRect.left ?? 0) - (panelRect.left ?? 0));
-    popover.style.position = "absolute";
-    popover.style.top = `${top}px`;
-    popover.style.left = `${left}px`;
-  }
-
-  updateVisuals() {
-    if (!this.panel || this.main.hidden) return;
-    this.renderWarnings();
-    for (const button of this.panel.querySelectorAll("[data-ap-role]")) {
-      const role = button.dataset.apRole;
-      button.disabled = this.sceneOn || this.isSealedSelection() || !this.canCustomizeRoles();
-      const swatch = button.querySelector(".jn-ap-swatch");
-      if (swatch) swatch.style.setProperty("--jn-ap-well-color", this.roleColor(role));
-    }
-    const strip = this.panel.querySelector(".jn-ap-token-strip");
-    if (strip) strip.innerHTML = this.tokenStripMarkup();
-    this.syncPopoverInputs();
-  }
-
-  syncPopoverInputs() {
-    const popover = this.panel?.querySelector(".jn-ap-color-popover");
-    if (!popover || !this.popoverRole || popover.hidden) return;
-    const hex = this.roleColor(this.popoverRole);
-    const native = popover.querySelector("[data-ap-color-native]");
-    const field = popover.querySelector("[data-ap-color-hex]");
-    if (native && this.doc.activeElement !== native) native.value = hex;
-    if (field && this.doc.activeElement !== field) field.value = hex;
-    for (const swatch of popover.querySelectorAll("[data-ap-color-swatch]")) {
-      const definition = this.swatchDefinitions().find(entry => entry.id === swatch.dataset.apColorSwatch);
-      swatch.classList.toggle("on", normalizeHex(definition?.defaults?.color) === hex);
-    }
+    return `<div class="jn-ap-canvas-disabled" role="status">
+      <p>${this.esc(this.text("JN.Canvas.Unavailable"))}</p>
+      <p class="jn-ap-canvas-disabled-hint">${this.esc(this.text("JN.Canvas.UnavailableHint"))}</p>
+    </div>`;
   }
 
   // --- events -------------------------------------------------------------------------------
@@ -1307,6 +1526,7 @@ export class AppearancePanel {
       this.listeners.push([this.panel, type, listener]);
     };
     add("click", event => this.handleClick(event));
+    add("dblclick", event => this.handleDoubleClick(event));
     add("change", event => this.handleChange(event));
     add("input", event => this.handleInput(event));
     add("keydown", event => this.handleKeyDown(event));
@@ -1318,33 +1538,22 @@ export class AppearancePanel {
 
   handleRemote() {
     if (this.destroyed) return;
-    const read = this.appearance.settings.read(this.target) ?? {};
-    const revision = Number.isInteger(read.revision) ? read.revision : 0;
-    if (this.dirty && revision !== this.baseRevision) {
-      this.remoteStale = true;
-    }
-    if (this.canvasPanel) {
-      this.canvasPanel.refreshIfStale();
-      if (this.activeTab === "canvas" && this.canvasPanel.remoteStale) this.remoteStale = true;
-    }
+    this.refreshIfStale();
     this.render();
   }
 
   handleClick(event) {
     const target = event.target;
-    if (target?.closest?.("[data-ap-preset-name]")) return;
+    const swatch = target?.closest?.("[data-ap-swatch-role]");
+    if (swatch && this.panel.contains(swatch)) {
+      this.openColorEditor(swatch.dataset.apSwatchPreset, swatch.dataset.apSwatchRole);
+      return;
+    }
     const element = target?.closest?.(
-      "[data-ap-role],[data-ap-tab],[data-ap-preset],[data-ap-color-swatch],[data-ap-action]"
+      "[data-ap-tab],[data-ap-preset],[data-ap-action]"
     );
     if (!element || !this.panel.contains(element)) return;
 
-    if (element.hasAttribute("data-ap-role")) {
-      const role = element.getAttribute("data-ap-role");
-      if (this.sceneOn || this.isSealedSelection() || !this.canCustomizeRoles()) return;
-      this.popoverRole = role;
-      this.render();
-      return;
-    }
     if (element.hasAttribute("data-ap-tab")) {
       this.requestTab(element.getAttribute("data-ap-tab"));
       return;
@@ -1353,28 +1562,75 @@ export class AppearancePanel {
       this.selectPreset(element.getAttribute("data-ap-preset"));
       return;
     }
-    if (element.hasAttribute("data-ap-color-swatch")) {
-      const definition = this.swatchDefinitions().find(entry => entry.id === element.getAttribute("data-ap-color-swatch"));
-      const hex = normalizeHex(definition?.defaults?.color);
-      if (hex && this.popoverRole) this.applyColor(this.popoverRole, hex);
-      return;
-    }
 
     switch (element.getAttribute("data-ap-action")) {
-      case "discard": this.confirmDiscard(); break;
-      case "keep-editing": this.keepEditing(); break;
-      case "reload": this.requestReload(); break;
-      case "revert": this.revert(); break;
-      case "reset-defaults": this.resetDefaults(); break;
-      case "cancel": this.cancel(); break;
-      case "save": void this.save(); break;
-      case "new": this.newLook(); break;
-      case "color-done":
-        this.popoverRole = null;
+      case "follow": break;
+      case "scene": this.toggleSceneForActiveTab(); break;
+      case "new": this.newPresetForActiveTab(); break;
+      case "notices": this.noticesOpen = !this.noticesOpen; this.render(); break;
+      case "notices-close": this.noticesOpen = false; this.render(); break;
+      case "retry": this.retryFailed(); break;
+      case "preset-menu": {
+        const id = element.getAttribute("data-ap-preset-id");
+        this.presetMenuId = this.presetMenuId === id ? null : id;
+        this.renamePresetId = null;
+        this.deletePresetId = null;
         this.render();
         break;
+      }
+      case "preset-menu-close": this.presetMenuId = null; this.render(); break;
+      case "preset-rename": {
+        const id = element.getAttribute("data-ap-preset-id");
+        const preset = this.personalPreset(id);
+        if (!preset) break;
+        this.renamePresetId = id;
+        this.renameDraft = preset.label ?? id;
+        this.presetMenuId = null;
+        this.deletePresetId = null;
+        this.focusAfterRender = "[data-ap-rename-input]";
+        this.render();
+        break;
+      }
+      case "preset-rename-save": {
+        const id = this.renamePresetId;
+        if (id) void this.renamePreset(id, this.renameDraft);
+        break;
+      }
+      case "preset-rename-cancel": this.renamePresetId = null; this.render(); break;
+      case "preset-delete": {
+        this.deletePresetId = element.getAttribute("data-ap-preset-id");
+        this.presetMenuId = null;
+        this.renamePresetId = null;
+        this.render();
+        break;
+      }
+      case "preset-delete-confirm": {
+        const id = element.getAttribute("data-ap-preset-id");
+        if (id) void this.deletePreset(id);
+        break;
+      }
+      case "preset-delete-cancel": this.deletePresetId = null; this.render(); break;
+      case "color-undo": this.undoColor(); break;
+      case "color-redo": this.redoColor(); break;
+      case "color-done": this.closeColorEditor(); break;
       default: break;
     }
+  }
+
+  handleDoubleClick(event) {
+    const row = event.target?.closest?.("[data-ap-look-row]");
+    if (!row || !this.panel.contains(row)) return;
+    const id = row.getAttribute("data-ap-look-row");
+    if (!String(id ?? "").startsWith("user-")) return;
+    const preset = this.personalPreset(id);
+    if (!preset) return;
+    event.preventDefault?.();
+    this.renamePresetId = id;
+    this.renameDraft = preset.label ?? id;
+    this.presetMenuId = null;
+    this.deletePresetId = null;
+    this.focusAfterRender = "[data-ap-rename-input]";
+    this.render();
   }
 
   handleChange(event) {
@@ -1384,20 +1640,10 @@ export class AppearancePanel {
       void this.setFollow(target.checked);
       return;
     }
-    if (target.matches('[data-ap-action="scene"]')) {
-      this.toggleScene(target.checked);
+    if (target.matches('[data-ap-rename-input]') && this.renamePresetId) {
+      const id = this.renamePresetId;
+      void this.renamePreset(id, target.value);
       return;
-    }
-    if (target.matches("[data-ap-mode]")) {
-      const mode = target.value === "light" ? "light" : "dark";
-      if (this.isSealedSelection() || !this.canCustomizeRoles()) {
-        // The named selector chooses the sealed named look; it never mutates it.
-        const builtin = this.builtins.find(entry => entry.mode === mode);
-        if (builtin) this.selectPreset(builtin.id);
-        return;
-      }
-      this.draft.values.mode = mode;
-      this.applyDraftChange();
     }
   }
 
@@ -1405,21 +1651,44 @@ export class AppearancePanel {
     const target = event.target;
     if (!target?.matches) return;
     if (target.matches("[data-ap-color-native]") || target.matches("[data-ap-color-hex]")) {
-      if (!this.popoverRole || !this.canCustomizeRoles() || this.isSealedSelection()) return;
+      if (!this.popoverRole || !this.canEditSelected() || this.sceneOn) return;
       this.applyColor(this.popoverRole, target.value);
       return;
     }
-    if (target.matches("[data-ap-preset-name]")) {
-      this.presetLabel = target.value;
-      if (this.selectedPresetId?.startsWith("user-")) this.dirty = true;
+    if (target.matches("[data-ap-rename-input]")) {
+      this.renameDraft = target.value;
+      return;
     }
   }
 
   handleKeyDown(event) {
+    const target = event.target;
+    if (target?.matches?.("[data-ap-rename-input]")) {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        const id = this.renamePresetId;
+        if (id) void this.renamePreset(id, target.value);
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        this.renamePresetId = null;
+        this.render();
+      }
+      return;
+    }
     if (event.key !== "Escape") return;
-    if (this.popoverRole) {
-      this.popoverRole = null;
+    if (this.popoverRole || this.noticesOpen || this.presetMenuId || this.renamePresetId || this.deletePresetId) {
+      this.closeColorEditor({ render: false });
+      this.noticesOpen = false;
+      this.presetMenuId = null;
+      this.renamePresetId = null;
+      this.deletePresetId = null;
       this.render();
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    if (this.activeTab === "canvas" && this.canvasPanel?.handleEscape?.()) {
       event.preventDefault();
       event.stopPropagation();
       return;
@@ -1427,5 +1696,23 @@ export class AppearancePanel {
     this.requestClose();
     event.preventDefault();
     event.stopPropagation();
+  }
+
+  toggleSceneForActiveTab() {
+    if (this.activeTab === "canvas") {
+      this.canvasPanel?.toggleScene();
+      this.render();
+      return;
+    }
+    this.toggleScene();
+  }
+
+  newPresetForActiveTab() {
+    if (this.activeTab === "canvas") {
+      this.canvasPanel?.newLook();
+      this.render();
+      return;
+    }
+    this.newLook();
   }
 }

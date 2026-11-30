@@ -1,7 +1,6 @@
 /**
- * Focused offline coverage for the Appearance panel component. The facade here
- * follows the public Stage 0 contract; no Foundry globals, timers or product
- * styles are involved.
+ * Focused offline coverage for the compact Appearance menu and Interface tab.
+ * The facade follows the public contract; no Foundry globals or timers.
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -22,35 +21,32 @@ const STRINGS = {
   "JN.Appearance.FollowHint": "Use the shared appearance",
   "JN.Appearance.Dark": "Dark",
   "JN.Appearance.Light": "Light",
-  "JN.Appearance.SceneToggle": "Use scene palette",
+  "JN.Appearance.SceneToggle": "Use scene colors",
   "JN.Appearance.SceneReady": "Scene: {scene} · ready",
   "JN.Appearance.SceneLoading": "Loading…",
   "JN.Appearance.LastGood": "Last good palette",
   "JN.Appearance.SceneFallback": "Scene colors unavailable — using fallback",
   "JN.Appearance.New": "New",
-  "JN.Appearance.Revert": "Revert",
-  "JN.Appearance.ResetDefaults": "Reset defaults",
-  "JN.Appearance.Save": "Save",
+  "JN.Appearance.NewPreset": "New preset",
+  "JN.Appearance.Notices": "Notices",
+  "JN.Appearance.CloseNotices": "Close notices",
+  "JN.Appearance.Presets": "Appearance looks",
+  "JN.Appearance.Palette": "Palette",
+  "JN.Appearance.PresetActions": "Actions for {name}",
+  "JN.Appearance.Retry": "Retry",
+  "JN.Appearance.Rename": "Rename",
+  "JN.Appearance.SaveName": "Save name",
+  "JN.Appearance.Delete": "Delete",
   "JN.Appearance.Cancel": "Cancel",
-  "JN.Appearance.Discard": "Discard",
-  "JN.Appearance.KeepEditing": "Keep editing",
-  "JN.Appearance.DiscardPrompt": "Discard changes?",
-  "JN.Appearance.RemoteUpdated": "Shared look updated",
-  "JN.Appearance.Reload": "Reload",
-  "JN.Appearance.Sealed": "Sealed",
+  "JN.Appearance.DeletePresetConfirm": "Delete “{name}”? Existing surfaces keep their look.",
+  "JN.Appearance.Undo": "Undo",
+  "JN.Appearance.Redo": "Redo",
+  "JN.Appearance.Sealed": "Built-in",
   "JN.Appearance.NewLook": "New look",
-  "JN.Appearance.NewToCustomize": "Choose New to customize",
-  "JN.Appearance.Surfaces": "Surfaces",
-  "JN.Appearance.TextEdges": "Text and edges",
-  "JN.Appearance.Semantic": "Semantic",
-  "JN.Appearance.Preview": "Preview",
   "JN.Appearance.Color": "Color",
   "JN.Appearance.Hex": "Hex",
-  "JN.Appearance.Swatches": "Swatches",
   "JN.Appearance.Done": "Done",
-  "JN.Appearance.CanvasBridge": "Canvas appearance is coming next",
-  "JN.Appearance.CanvasPending": "No boards are available yet",
-  "JN.Appearance.ContrastWarning": "Contrast warning",
+  "JN.Appearance.ContrastWarning": "Contrast adjusted",
   "JN.Appearance.SaveFailed": "Could not save",
   "JN.Appearance.Role.Base": "Base",
   "JN.Appearance.Role.Panel": "Panel",
@@ -63,7 +59,10 @@ const STRINGS = {
   "JN.Appearance.Role.Success": "Success",
   "JN.Appearance.Role.Warning": "Warning",
   "JN.Appearance.Role.Danger": "Danger",
-  "JN.Appearance.Role.PrivateWorkspace": "Private workspace"
+  "JN.Appearance.Role.PrivateWorkspace": "Private workspace",
+  "JN.Canvas.Unavailable": "Canvas appearance is unavailable here.",
+  "JN.Canvas.UnavailableHint": "Open a writable canvas to edit its appearance.",
+  "JN.Canvas.NewLook": "New canvas look"
 };
 
 const ROLES = ["base", "panel", "raised", "control", "text", "mutedText", "border", "accent"];
@@ -100,20 +99,15 @@ const SHARED_VALUES = interfaceValues({
   base: "#202830", panel: "#28323c", raised: "#303b46", control: "#384450",
   text: "#f0f0f0", mutedText: "#c0c0c0", border: "#607080", accent: "#4a90d9"
 });
-const DEFAULTS = interfaceValues({
-  base: "#111111", panel: "#191919", raised: "#212121", control: "#292929",
-  text: "#dddddd", mutedText: "#999999", border: "#444444", accent: "#336699",
-  success: "#1f6b3a", warning: "#7a4d00", danger: "#8a1f18", privateWorkspace: "#4b2b63"
+const SHIPPED_VALUES = interfaceValues({
+  base: "#050505", panel: "#0a0a0a", raised: "#0f0f0f", control: "#141414",
+  text: "#fafafa", mutedText: "#bbbbbb", border: "#333333", accent: "#7a4f9c"
 });
 
-function hexOf(value, swatches = []) {
+function hexOf(value) {
   if (typeof value === "string") return value.toLowerCase();
   if (!value || typeof value !== "object") return null;
   if (value.type === "literal") return String(value.value).toLowerCase();
-  if (value.type === "swatch") {
-    const definition = swatches.find(entry => entry.id === value.id);
-    return definition?.defaults?.color?.toLowerCase() ?? value.fallback?.toLowerCase() ?? null;
-  }
   return value.fallback?.toLowerCase() ?? null;
 }
 
@@ -135,18 +129,22 @@ function mergeInterface(base, patch) {
   return output;
 }
 
-function resolveValues(values, scenario, swatches) {
+function resolveValues(values, scenario) {
   const roles = {};
-  for (const role of ROLES) roles[role] = hexOf(values.roles?.[role], swatches) ?? "#000000";
+  for (const role of ROLES) roles[role] = hexOf(values.roles?.[role]) ?? "#000000";
   const semantic = {};
-  for (const role of SEMANTIC) semantic[role] = hexOf(values.semantic?.[role], swatches) ?? "#000000";
+  for (const role of SEMANTIC) semantic[role] = hexOf(values.semantic?.[role]) ?? "#000000";
   let tokens = { ...roles, semantic: { ...semantic } };
   const diagnostics = [];
   if (values.live) {
     if (scenario.liveFallback) {
       diagnostics.push({ code: "live-fallback", path: "/live", message: "no live palette" });
     } else if (scenario.liveTokens) {
-      tokens = { ...tokens, ...scenario.liveTokens, semantic: { ...tokens.semantic, ...(scenario.liveTokens.semantic ?? {}) } };
+      tokens = {
+        ...tokens,
+        ...scenario.liveTokens,
+        semantic: { ...tokens.semantic, ...(scenario.liveTokens.semantic ?? {}) }
+      };
     }
   }
   return {
@@ -164,7 +162,7 @@ function resolveValues(values, scenario, swatches) {
 
 function createFacade({
   user, interfaceValues: personalValues = PERSONAL_VALUES, sharedValues = SHARED_VALUES,
-  revision = 4, followGM = false, presets = [], swatches = [], interfaceDefinitions = [], scenario = {}
+  revision = 4, followGM = false, presets = [], interfaceDefinitions = [], scenario = {}
 } = {}) {
   const target = appearanceTargetFor(user);
   const state = {
@@ -174,8 +172,12 @@ function createFacade({
     shared: clone(sharedValues),
     applies: [],
     registers: [],
+    removed: [],
+    presets: clone(presets),
     listeners: new Set(),
-    unsubs: 0
+    failNextApply: null,
+    failNextRegister: null,
+    scenario: clone(scenario)
   };
 
   function read() {
@@ -203,16 +205,12 @@ function createFacade({
     let values = clone(requested?.kind === "viewer" && following
       ? state.shared
       : (requested?.kind === "viewer" ? state.personal : state.shared));
-    if ((draft?.unset ?? []).includes("/interface")) {
-      values = clone(DEFAULTS);
-    } else if (patch.interface) {
-      values = mergeInterface(values, patch.interface);
-    }
-    const resolved = resolveValues(values, scenario, swatches);
+    if (patch.interface) values = mergeInterface(values, patch.interface);
+    const resolved = resolveValues(values, state.scenario);
     return {
       domain: requested?.kind === "viewer" ? "viewer" : "interface",
       value: requested?.kind === "viewer" ? { interface: resolved.value } : resolved.value,
-      diagnostics: [...(scenario.diagnostics ?? []), ...resolved.diagnostics],
+      diagnostics: [...(state.scenario.diagnostics ?? []), ...resolved.diagnostics],
       dependencies: {},
       requestedIds: {},
       key: "fake"
@@ -221,54 +219,62 @@ function createFacade({
 
   async function apply(request) {
     state.applies.push(clone(request));
-    if (scenario.staleOnApply) {
-      return { ok: false, changed: false, revision: state.revision, error: { code: "staleRevision", message: "stale revision" } };
+    if (state.failNextApply) {
+      const error = state.failNextApply;
+      state.failNextApply = null;
+      return { ok: false, changed: false, revision: state.revision, error: clone(error) };
     }
-    if (scenario.failApply) {
-      return { ok: false, changed: false, revision: state.revision, error: clone(scenario.failApply) };
+    if (request.expectedRevision !== state.revision) {
+      return {
+        ok: false, changed: false, revision: state.revision,
+        error: { code: "staleRevision", message: "stale revision" }
+      };
     }
     const patch = request.patch?.set ?? {};
     if (target.kind === "viewer" && typeof patch.followGM === "boolean") {
       state.followGM = patch.followGM;
     }
     if (patch.interface) {
-      const next = mergeInterface(target.kind === "viewer" ? state.personal : state.shared, patch.interface);
-      if (target.kind === "viewer") state.personal = next;
-      else state.shared = next;
+      state.personal = target.kind === "viewer"
+        ? mergeInterface(state.personal, patch.interface)
+        : state.personal;
+      if (target.kind !== "viewer") state.shared = mergeInterface(state.shared, patch.interface);
     }
     state.revision += 1;
     return { ok: true, changed: true, revision: state.revision, diagnostics: [] };
   }
 
   const api = {
-    settings: {
-      read,
-      apply
-    },
+    settings: { read, apply },
     resolve,
     presets: {
-      list: () => clone(presets),
+      list: () => clone(state.presets),
       register: async (preset, options) => {
+        if (state.failNextRegister) {
+          const error = state.failNextRegister;
+          state.failNextRegister = null;
+          throw Object.assign(new Error(error.message), error);
+        }
         state.registers.push({ preset: clone(preset), options: clone(options) });
-        const next = presets.filter(entry => entry.id !== preset.id);
-        next.push(clone(preset));
-        presets = next;
+        state.presets = [...state.presets.filter(entry => entry.id !== preset.id), clone(preset)];
         return clone(preset);
+      },
+      remove: async id => {
+        state.removed.push(id);
+        state.presets = state.presets.filter(entry => entry.id !== id);
+        return true;
       }
     },
     definitions: {
-      list: ({ kind } = {}) => (kind === "swatch" ? clone(swatches) : []),
+      list: ({ kind } = {}) => [],
       get: (kind, id) => {
-        if (kind === "swatch") return clone(swatches.find(entry => entry.id === id) ?? null);
         if (kind === "interface") return clone(interfaceDefinitions.find(entry => entry.id === id) ?? null);
         return null;
       }
     },
     subscribe(options, listener) {
       state.listeners.add(listener);
-      return () => {
-        if (state.listeners.delete(listener)) state.unsubs += 1;
-      };
+      return () => state.listeners.delete(listener);
     }
   };
 
@@ -299,26 +305,26 @@ function mountPanel(facade, user, options = {}) {
   document.body.append(host);
   const previews = [];
   const closes = [];
-  const saves = [];
   const panel = new AppearancePanel({
     appearance: facade.api,
     user,
     t: translate,
     escape: escapeHTML,
-    boardOptions: options.boardOptions ?? [],
-    selectedBoard: options.selectedBoard ?? null,
-    onBoardSelect: options.onBoardSelect ?? null,
     onPreview: value => previews.push(value),
-    onAfterSave: () => saves.push(true),
     onRequestClose: () => closes.push(true),
+    backgroundTarget: options.backgroundTarget ?? null,
     getSceneName: options.getSceneName ?? (() => "Harbor")
   });
   panel.mount(host);
-  return { panel, host, previews, closes, saves };
+  return { panel, host, previews, closes };
 }
 
 function click(element) {
   element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+}
+
+function dblclick(element) {
+  element.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
 }
 
 function change(element) {
@@ -329,16 +335,12 @@ function input(element) {
   element.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-function escape(element) {
-  element.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+function keydown(element, key) {
+  element.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
 }
 
-async function flush() {
-  for (let index = 0; index < 5; index += 1) await Promise.resolve();
-}
-
-function openRole(host, role) {
-  click(host.querySelector(`[data-ap-role="${role}"]`));
+function preset(id, label, values, extra = {}) {
+  return { version: 1, id, label, values: { interface: values }, unset: [], ...extra };
 }
 
 test("targets: GMs edit the shared interface, players edit themselves", () => {
@@ -377,82 +379,92 @@ test("interfaceSettingsFromResolved returns complete literals without mutating i
   assert.notEqual(settings.live, resolved.live);
 });
 
-test("GM panel has no Follow switch and builds the Interface editor", () => {
+test("compact shell: anchored menu, visible tabs/utilities, no rail/footer/token strip", () => {
   const gm = { id: "gm1", isGM: true };
   const facade = createFacade({ user: gm });
   const { panel, host, previews } = mountPanel(facade, gm);
 
-  assert.equal(panel.target.kind, "shared-interface");
-  assert.equal(host.querySelector(".jn-ap-follow").hidden, true);
-  assert.equal(host.querySelector(".jn-ap-main").hidden, false);
-  assert.ok(host.querySelector('[data-ap-tab="interface"]'));
-  assert.ok(host.querySelector('[data-ap-tab="canvas"]'));
-  assert.equal(host.querySelectorAll(".jn-ap-group").length, 3);
-  assert.equal(host.querySelectorAll("[data-ap-role]").length, 12);
-  assert.equal(host.querySelectorAll(".jn-ap-token").length, 12);
-  assert.equal(previews.length, 1);
-  assert.equal(previews[0].roles.accent, hexOf(SHARED_VALUES.roles.accent));
+  const menu = host.querySelector(".jn-ap-menu");
+  assert.ok(menu);
+  assert.ok(menu.classList.contains("jn-ap-panel"));
+  assert.equal(menu.querySelector(".jn-ap-rail"), null);
+  assert.equal(menu.querySelector(".jn-ap-footer"), null);
+  assert.equal(menu.querySelector(".jn-ap-token-strip"), null);
+  assert.equal(menu.querySelector(".jn-ap-main"), null);
+  assert.equal(menu.querySelector(".jn-ap-body"), null);
+  assert.equal(menu.querySelector(".jn-ap-tabs").getAttribute("role"), "tablist");
+  assert.equal(menu.querySelectorAll('[role="tab"]').length, 2);
+  assert.ok(menu.querySelector(".jn-ap-content"));
+  assert.ok(menu.querySelector('[data-ap-action="scene"]'));
+  assert.equal(menu.querySelector('[data-ap-action="scene"]').getAttribute("aria-pressed"), "false");
+  assert.ok(menu.querySelector('[data-ap-action="new"]'));
+  assert.equal(menu.querySelector('[data-ap-action="notices"]'), null, "no notices button when clean");
+  assert.equal(menu.querySelector('[data-ap-action="save"]'), null);
+  assert.equal(menu.querySelector('[data-ap-action="cancel"]'), null);
+  assert.equal(menu.querySelector('[data-ap-action="revert"]'), null);
+  assert.equal(menu.querySelector('[data-ap-action="reset-defaults"]'), null);
+
+  assert.ok(host.querySelector('[data-ap-preset="builtin:dark"]'));
+  assert.ok(host.querySelector('[data-ap-preset="builtin:light"]'));
+  assert.equal(host.querySelectorAll("[data-ap-swatch-role]").length, 0, "built-ins are not editable");
+  assert.ok(host.querySelector('[data-ap-preset="builtin:dark"] .jn-ap-lock'));
+  assert.equal(previews.at(-1).roles.accent, hexOf(SHARED_VALUES.roles.accent));
 });
 
-test("player Follow hides tabs/main and turning it off restores personal values", async () => {
+test("active built-in row is highlighted and sealed", () => {
+  const gm = { id: "gm1", isGM: true };
+  const facade = createFacade({ user: gm });
+  const { host } = mountPanel(facade, gm);
+
+  const active = host.querySelector('[data-ap-preset="builtin:dark"]');
+  assert.equal(active.getAttribute("aria-pressed"), "true");
+  assert.ok(active.closest(".jn-ap-look").classList.contains("is-selected"));
+  assert.equal(active.closest(".jn-ap-look").querySelector(".jn-ap-look-more"), null);
+});
+
+test("player Follow hides tabs/utilities/content and preserves personal choices", async () => {
   const player = { id: "alex", isGM: false };
   const facade = createFacade({ user: player, followGM: true });
   const { panel, host, previews } = mountPanel(facade, player);
 
   assert.equal(host.querySelector(".jn-ap-follow").hidden, false);
-  assert.equal(host.querySelector(".jn-ap-main").hidden, true);
   assert.equal(host.querySelector(".jn-ap-tabs").hidden, true);
+  assert.equal(host.querySelector(".jn-ap-utilities").hidden, true);
+  assert.equal(host.querySelector(".jn-ap-content").hidden, true);
   assert.equal(previews.at(-1).roles.accent, hexOf(SHARED_VALUES.roles.accent));
 
   const toggle = host.querySelector('[data-ap-action="follow"]');
   toggle.checked = false;
   change(toggle);
-  await flush();
+  await panel.save();
 
-  assert.equal(panel.isDirty(), false);
-  assert.equal(host.querySelector(".jn-ap-main").hidden, false);
   assert.equal(host.querySelector(".jn-ap-tabs").hidden, false);
+  assert.equal(host.querySelector(".jn-ap-utilities").hidden, false);
+  assert.equal(host.querySelector(".jn-ap-content").hidden, false);
   assert.equal(previews.at(-1).roles.accent, hexOf(PERSONAL_VALUES.roles.accent));
-  assert.equal(host.querySelector('[data-ap-role="accent"]'), null,
-    "the player base state exposes the named look, not free colour wells");
-  assert.ok(host.querySelector(".jn-ap-customize-hint"));
-  panel.newLook();
-  const swatch = host.querySelector('[data-ap-role="accent"] .jn-ap-swatch');
-  assert.equal(swatch.style.getPropertyValue("--jn-ap-well-color"), hexOf(PERSONAL_VALUES.roles.accent));
+  assert.equal(facade.state.applies.length, 1, "only the follow flag was written");
+  assert.deepEqual(facade.state.applies[0].patch, { set: { followGM: false }, unset: [] });
 });
 
-test("rail pins sealed built-ins and lists personal interface presets", () => {
+test("rail lists personal looks with editable swatches and a labelled overflow", () => {
   const player = { id: "alex", isGM: false };
-  const presets = [{
-    version: 1,
-    id: "user-alex:saved-1",
-    label: "Saved look",
-    values: { interface: { mode: "light", roles: { base: literal("#eeeeee") } } },
-    unset: []
-  }];
+  const presets = [preset("user-alex:look-9", "Saved look", interfaceValues({ mode: "light" }))];
   const facade = createFacade({ user: player, presets });
   const { host } = mountPanel(facade, player);
 
-  const dark = host.querySelector('[data-ap-preset="builtin:dark"]');
-  const light = host.querySelector('[data-ap-preset="builtin:light"]');
-  assert.equal(dark.dataset.apSealed, "true");
-  assert.equal(light.dataset.apSealed, "true");
-  assert.equal(dark.querySelectorAll(".jn-ap-preset-row").length, 2);
-  assert.equal(dark.querySelectorAll(".jn-ap-preset-square").length, 8);
-  assert.ok(dark.querySelector(".jn-ap-lock"));
-
-  const personal = host.querySelector('[data-ap-preset="user-alex:saved-1"]');
+  const personal = host.querySelector('[data-ap-preset="user-alex:look-9"]');
   assert.ok(personal);
   assert.match(personal.textContent, /Saved look/);
-  assert.equal(personal.querySelectorAll(".jn-ap-preset-row").length, 2);
+  assert.equal(personal.getAttribute("aria-pressed"), "false");
+  assert.equal(personal.closest(".jn-ap-look").querySelectorAll("[data-ap-swatch-role]").length, 8);
+  const more = personal.closest(".jn-ap-look").querySelector(".jn-ap-look-more");
+  assert.ok(more);
+  assert.match(more.getAttribute("aria-label"), /Saved look/);
+  assert.equal(personal.closest(".jn-ap-look").querySelector(".jn-ap-lock"), null);
 });
 
 test("sealed built-in looks use shipped defaults rather than saved colours", () => {
   const player = { id: "alex", isGM: false };
-  const shipped = interfaceValues({
-    base: "#050505", panel: "#0a0a0a", raised: "#0f0f0f", control: "#141414",
-    text: "#fafafa", mutedText: "#bbbbbb", border: "#333333", accent: "#7a4f9c"
-  });
   const interfaceDefinitions = [{
     schemaVersion: 1,
     id: "journalinator:interface-stylized",
@@ -461,162 +473,182 @@ test("sealed built-in looks use shipped defaults rather than saved colours", () 
     label: "Stylized interface",
     labelKey: null,
     preview: null,
-    defaults: { mode: "dark", roles: shipped.roles, semantic: shipped.semantic, live: null }
+    defaults: { mode: "dark", roles: SHIPPED_VALUES.roles, semantic: SHIPPED_VALUES.semantic, live: null }
   }];
   const facade = createFacade({ user: player, interfaceDefinitions });
   const { host } = mountPanel(facade, player);
 
-  const dark = host.querySelector('[data-ap-preset="builtin:dark"]');
-  const first = dark.querySelector(".jn-ap-preset-square");
-  assert.equal(first.style.getPropertyValue("--jn-ap-preset-color"), "#050505");
-  assert.notEqual(first.style.getPropertyValue("--jn-ap-preset-color"), hexOf(PERSONAL_VALUES.roles.base));
+  const swatch = host.querySelector('[data-ap-preset="builtin:dark"]')
+    .closest(".jn-ap-look").querySelector(".jn-ap-swatch");
+  assert.equal(swatch.style.getPropertyValue("--jn-ap-swatch-color"), "#050505");
+  assert.notEqual(swatch.style.getPropertyValue("--jn-ap-swatch-color"), hexOf(PERSONAL_VALUES.roles.base));
 });
 
-test("role and mode changes preview, mark dirty and never write settings", () => {
+test("selecting a built-in autosaves with the expected revision and never mutates it", async () => {
   const player = { id: "alex", isGM: false };
-  const facade = createFacade({ user: player });
+  const facade = createFacade({ user: player, revision: 4, interfaceDefinitions: [{
+    schemaVersion: 1, id: "journalinator:interface-parchment", provider: "journalinator",
+    kind: "interface", label: "Parchment", defaults: { mode: "light", roles: SHARED_VALUES.roles }
+  }] });
   const { panel, host, previews } = mountPanel(facade, player);
-  panel.newLook();
 
-  openRole(host, "accent");
-  const popover = host.querySelector(".jn-ap-color-popover");
-  assert.equal(popover.hidden, false);
-
-  const native = popover.querySelector("[data-ap-color-native]");
-  native.value = "#123456";
-  input(native);
-
-  assert.equal(panel.isDirty(), true);
-  assert.equal(previews.at(-1).roles.accent, "#123456");
-  assert.equal(facade.state.applies.length, 0);
-
-  const mode = host.querySelector("[data-ap-mode]");
-  mode.value = "light";
-  change(mode);
-
-  assert.equal(previews.at(-1).mode, "light");
-  assert.equal(facade.state.applies.length, 0);
-});
-
-test("Save writes the whole draft with the expected revision and calls onAfterSave", async () => {
-  const player = { id: "alex", isGM: false };
-  const facade = createFacade({ user: player, revision: 7 });
-  const { panel, host, saves } = mountPanel(facade, player);
-  panel.newLook();
-
-  openRole(host, "accent");
-  const hex = host.querySelector("[data-ap-color-hex]");
-  hex.value = "#123456";
-  input(hex);
+  click(host.querySelector('[data-ap-preset="builtin:light"]'));
   await panel.save();
 
   assert.equal(facade.state.applies.length, 1);
-  const request = facade.state.applies[0];
-  assert.equal(request.target.kind, "viewer");
-  assert.equal(request.expectedRevision, 7);
-  assert.equal(request.patch.set.interface.roles.accent.value, "#123456");
-  assert.deepEqual(request.patch.unset, []);
+  assert.equal(facade.state.applies[0].expectedRevision, 4);
+  assert.equal(facade.state.applies[0].patch.set.interface.mode, "light");
+  assert.equal(facade.state.registers.length, 0);
+  assert.equal(panel.selectedPresetId, "builtin:light");
+  assert.equal(host.querySelector('[data-ap-preset="builtin:light"]').getAttribute("aria-pressed"), "true");
+  assert.equal(previews.at(-1).mode, "light");
   assert.equal(panel.isDirty(), false);
-  assert.equal(saves.length, 1);
-  assert.equal(facade.state.registers.length, 1, "a new personal look is persisted with the save");
 });
 
-test("Cancel discards the draft, previews the saved look and requests close", () => {
+test("New copies the effective look, registers persist:true and selects it without mutating built-ins", async () => {
   const player = { id: "alex", isGM: false };
-  const facade = createFacade({ user: player });
-  const { panel, host, previews, closes } = mountPanel(facade, player);
-  panel.newLook();
-
-  openRole(host, "accent");
-  const native = host.querySelector("[data-ap-color-native]");
-  native.value = "#ff0000";
-  input(native);
-  assert.equal(panel.isDirty(), true);
-
-  panel.cancel();
-
-  assert.equal(panel.isDirty(), false);
-  assert.equal(previews.at(-1).roles.accent, hexOf(PERSONAL_VALUES.roles.accent));
-  assert.equal(closes.length, 1);
-  assert.equal(facade.state.applies.length, 0);
-});
-
-test("Revert restores the last saved copy without closing", () => {
-  const player = { id: "alex", isGM: false };
-  const facade = createFacade({ user: player });
-  const { panel, host, previews, closes } = mountPanel(facade, player);
-  panel.newLook();
-
-  openRole(host, "border");
-  const native = host.querySelector("[data-ap-color-native]");
-  native.value = "#abcdef";
-  input(native);
-
-  panel.revert();
-
-  assert.equal(panel.isDirty(), false);
-  assert.equal(previews.at(-1).roles.border, hexOf(PERSONAL_VALUES.roles.border));
-  assert.equal(closes.length, 0);
-});
-
-test("Reset defaults makes a clean draft dirty but does not write", () => {
-  const player = { id: "alex", isGM: false };
-  const facade = createFacade({ user: player });
-  const { panel, previews } = mountPanel(facade, player);
-
-  panel.resetDefaults();
-
-  assert.equal(panel.isDirty(), true);
-  assert.equal(previews.at(-1).roles.accent, hexOf(DEFAULTS.roles.accent));
-  assert.equal(facade.state.applies.length, 0);
-});
-
-test("scene toggle hides the mode row, disables wells and sets live", () => {
-  const player = { id: "alex", isGM: false };
+  const presets = [preset("user-alex:look-1", "Existing", PERSONAL_VALUES)];
   const facade = createFacade({
     user: player,
-    scenario: { liveTokens: { base: "#223344", panel: "#2b3c4d", raised: "#344455", control: "#3d4c5b", accent: "#6699cc" } }
+    presets,
+    scenario: {
+      liveTokens: {
+        base: "#223344", panel: "#2b3c4d", raised: "#344455", control: "#3d4c5b",
+        text: "#eeeeee", mutedText: "#bbbbbb", border: "#556677", accent: "#6699cc"
+      }
+    }
   });
-  const { panel, host, previews } = mountPanel(facade, player, { getSceneName: () => "Harbor" });
+  const { panel, host } = mountPanel(facade, player);
+  const builtinBefore = host.querySelector('[data-ap-preset="builtin:dark"]').closest(".jn-ap-look")
+    .querySelector(".jn-ap-swatch").style.getPropertyValue("--jn-ap-swatch-color");
 
-  assert.equal(host.querySelector(".jn-ap-mode-row").hidden, false);
-  const scene = host.querySelector('[data-ap-action="scene"]');
-  scene.checked = true;
-  change(scene);
+  panel.toggleScene(true);
+  await panel.save();
+  click(host.querySelector('[data-ap-action="new"]'));
+  await panel.save();
 
-  assert.equal(panel.draft.values.live.source, "viewer");
-  assert.equal(panel.draft.values.live.surfaceRole, "surface");
-  assert.equal(panel.draft.values.live.accentRole, "accent");
-  assert.deepEqual(previews.at(-1).live, panel.draft.values.live);
-  assert.equal(host.querySelector(".jn-ap-mode-row").hidden, true);
-  assert.equal(host.querySelector('[data-ap-role="base"]').disabled, true);
-  assert.match(host.querySelector(".jn-ap-status").textContent, /Harbor/);
-  assert.equal(host.querySelector('[data-ap-role="base"] .jn-ap-swatch').style.getPropertyValue("--jn-ap-well-color"), "#223344");
-
-  const off = host.querySelector('[data-ap-action="scene"]');
-  off.checked = false;
-  change(off);
-
-  assert.equal(panel.draft.values.live, null);
-  assert.equal(host.querySelector(".jn-ap-mode-row").hidden, false);
-  assert.equal(host.querySelector('[data-ap-role="base"]'), null,
-    "turning scene colours off returns a player to the named-look base state");
+  assert.match(panel.selectedPresetId, /^user-alex:look-/);
+  const registered = facade.state.registers.at(-1);
+  assert.equal(registered.options.persist, true);
+  assert.equal(registered.preset.id, panel.selectedPresetId);
+  assert.equal(registered.preset.values.interface.roles.base.value, "#223344",
+    "scene-derived effective colours are copied");
+  assert.equal(registered.preset.values.interface.live, null);
+  assert.equal(panel.sceneOn, false);
+  assert.equal(facade.state.registers.every(entry => !entry.preset.id.startsWith("builtin:")), true);
+  assert.equal(host.querySelector('[data-ap-preset="builtin:dark"]').closest(".jn-ap-look")
+    .querySelector(".jn-ap-swatch").style.getPropertyValue("--jn-ap-swatch-color"),
+  builtinBefore, "the built-in is unchanged");
+  assert.equal(panel.isDirty(), false);
 });
 
-test("scene fallback diagnostics drive the palette status", () => {
+test("personal colour edits paint live and autosave to settings and the personal preset", async () => {
   const player = { id: "alex", isGM: false };
-  const facade = createFacade({ user: player, scenario: { liveFallback: true } });
-  const { host } = mountPanel(facade, player);
+  const facade = createFacade({ user: player, revision: 7 });
+  const { panel, host, previews } = mountPanel(facade, player);
 
-  const scene = host.querySelector('[data-ap-action="scene"]');
-  scene.checked = true;
-  change(scene);
+  panel.newLook();
+  await panel.save();
+  const newId = panel.selectedPresetId;
+  const registerCount = facade.state.registers.length;
 
-  assert.equal(host.querySelector(".jn-ap-status").textContent, STRINGS["JN.Appearance.SceneFallback"]);
+  const swatch = host.querySelector(`[data-ap-swatch-preset="${newId}"][data-ap-swatch-role="accent"]`);
+  click(swatch);
+  const editor = host.querySelector(".jn-ap-color-editor");
+  assert.equal(editor.hidden, false);
+  assert.equal(editor.getAttribute("role"), "dialog");
+  assert.ok(editor.querySelector('input[type="color"]'));
+  assert.ok(editor.querySelector("[data-ap-color-hex]"));
+
+  const hex = editor.querySelector("[data-ap-color-hex]");
+  hex.value = "#123456";
+  input(hex);
+  assert.equal(previews.at(-1).roles.accent, "#123456", "paint is live");
+  await panel.save();
+
+  const editApply = facade.state.applies.at(-1);
+  assert.equal(editApply.expectedRevision, 8, "the current expected revision after New");
+  assert.equal(editApply.patch.set.interface.roles.accent.value, "#123456");
+  assert.deepEqual(editApply.patch.unset, []);
+  assert.equal(facade.state.registers.length, registerCount + 1);
+  const updated = facade.state.registers.at(-1);
+  assert.equal(updated.options.persist, true);
+  assert.equal(updated.preset.values.interface.roles.accent.value, "#123456");
+  assert.equal(panel.isDirty(), false);
 });
 
-test("contrast and missing diagnostics appear in the inline warning strip", () => {
+test("colour editor undo/redo writes the restored value and resets on close", async () => {
+  const player = { id: "alex", isGM: false };
+  const facade = createFacade({ user: player });
+  const { panel, host } = mountPanel(facade, player);
+  panel.newLook();
+  await panel.save();
+  const id = panel.selectedPresetId;
+  click(host.querySelector(`[data-ap-swatch-preset="${id}"][data-ap-swatch-role="accent"]`));
+
+  const first = host.querySelector("[data-ap-color-hex]");
+  first.value = "#111111";
+  input(first);
+  await panel.save();
+  const second = host.querySelector("[data-ap-color-hex]");
+  second.value = "#222222";
+  input(second);
+  await panel.save();
+  const appliesBeforeUndo = facade.state.applies.length;
+
+  click(host.querySelector('[data-ap-action="color-undo"]'));
+  await panel.save();
+  assert.equal(facade.state.applies.length, appliesBeforeUndo + 1);
+  assert.equal(facade.state.applies.at(-1).patch.set.interface.roles.accent.value, "#111111");
+  assert.equal(panel.draft.values.roles.accent.value, "#111111", "undo writes the restored value");
+
+  click(host.querySelector('[data-ap-action="color-redo"]'));
+  await panel.save();
+  assert.equal(facade.state.applies.at(-1).patch.set.interface.roles.accent.value, "#222222");
+
+  click(host.querySelector('[data-ap-action="color-done"]'));
+  assert.equal(panel.hasOpenPopover(), false);
+  assert.equal(panel.colorHistory, null);
+});
+
+test("a rejected write recovers the last persisted value, shows Retry and stays open", async () => {
+  const player = { id: "alex", isGM: false };
+  const presets = [preset("user-alex:look-1", "Saved", PERSONAL_VALUES)];
+  const facade = createFacade({ user: player, presets, revision: 2 });
+  const { panel, host } = mountPanel(facade, player);
+  click(host.querySelector('[data-ap-preset="user-alex:look-1"]'));
+  await panel.save();
+  const persistedAccent = panel.baseValues.roles.accent.value;
+
+  facade.state.failNextApply = { code: "conflict", message: "denied" };
+  click(host.querySelector('[data-ap-swatch-preset="user-alex:look-1"][data-ap-swatch-role="accent"]'));
+  const hex = host.querySelector("[data-ap-color-hex]");
+  hex.value = "#abcdef";
+  input(hex);
+  await panel.save();
+
+  const error = host.querySelector(".jn-ap-error");
+  assert.equal(error.hidden, false);
+  assert.match(error.textContent, /Could not save/);
+  assert.match(error.textContent, /conflict/);
+  assert.ok(error.querySelector('[data-ap-action="retry"]'));
+  assert.ok(host.querySelector(".jn-ap-menu"), "the menu stays open");
+  assert.equal(panel.draft.values.roles.accent.value, persistedAccent, "last persisted value recovered");
+  assert.equal(panel.isDirty(), false);
+  assert.equal(host.querySelector(".jn-ap-content").hidden, false);
+
+  click(error.querySelector('[data-ap-action="retry"]'));
+  await panel.save();
+  assert.equal(facade.state.applies.at(-1).patch.set.interface.roles.accent.value, "#abcdef");
+  assert.equal(host.querySelector(".jn-ap-error").hidden, true);
+  assert.equal(panel.draft.values.roles.accent.value, "#abcdef");
+});
+
+test("notices appear only when needed and carry human-readable diagnostics", () => {
   const gm = { id: "gm1", isGM: true };
+  const clean = mountPanel(createFacade({ user: gm }), gm);
+  assert.equal(clean.host.querySelector('[data-ap-action="notices"]'), null);
+
   const facade = createFacade({
     user: gm,
     scenario: {
@@ -627,329 +659,197 @@ test("contrast and missing diagnostics appear in the inline warning strip", () =
     }
   });
   const { host } = mountPanel(facade, gm);
-
-  const warning = host.querySelector(".jn-ap-warning");
-  assert.equal(warning.hidden, false);
-  assert.match(warning.textContent, /Contrast warning/);
-  assert.match(warning.textContent, /Text/);
-  assert.match(warning.textContent, /Base/);
-  assert.match(warning.textContent, /missing interface definition x/);
+  const button = host.querySelector('[data-ap-action="notices"]');
+  assert.ok(button);
+  assert.match(button.textContent, /2/);
+  assert.equal(button.getAttribute("aria-expanded"), "false");
+  click(button);
+  const notices = host.querySelector(".jn-ap-notices");
+  assert.equal(notices.hidden, false);
+  assert.match(notices.textContent, /Contrast adjusted/);
+  assert.match(notices.textContent, /Text/);
+  assert.match(notices.textContent, /Base/);
+  assert.match(notices.textContent, /missing interface definition x/);
+  assert.match(notices.textContent, /missing-definition/);
 });
 
-test("blocked close shows the confirm strip; keep editing retains, discard closes", () => {
+test("scene toggle dims other looks and clicking one turns scene off in a single update", async () => {
   const player = { id: "alex", isGM: false };
-  const facade = createFacade({ user: player });
-  const { panel, host, closes } = mountPanel(facade, player);
+  const facade = createFacade({
+    user: player,
+    scenario: {
+      liveTokens: { base: "#223344", panel: "#2b3c4d", raised: "#344455", control: "#3d4c5b", accent: "#6699cc" }
+    }
+  });
+  const { panel, host, previews } = mountPanel(facade, player);
 
-  const mode = host.querySelector("[data-ap-mode]");
-  mode.value = "light";
-  change(mode);
+  const scene = host.querySelector('[data-ap-action="scene"]');
+  click(scene);
+  await panel.save();
+  assert.equal(panel.sceneOn, true);
+  assert.equal(host.querySelector('[data-ap-action="scene"]').getAttribute("aria-pressed"), "true");
+  assert.ok(host.querySelector('[data-ap-preset="builtin:dark"]').closest(".jn-ap-look").classList.contains("is-selected"));
+  assert.ok(host.querySelector('[data-ap-preset="builtin:light"]').closest(".jn-ap-look").classList.contains("is-dimmed"));
+  assert.equal(previews.at(-1).tokens.base, "#223344");
 
-  panel.requestClose();
-  assert.equal(host.querySelector(".jn-ap-confirm").hidden, false);
-  assert.equal(closes.length, 0);
-  assert.equal(panel.isDirty(), true);
-
-  click(host.querySelector('[data-ap-action="keep-editing"]'));
-  assert.equal(host.querySelector(".jn-ap-confirm").hidden, true);
-  assert.equal(panel.isDirty(), true);
-  assert.equal(closes.length, 0);
-
-  panel.requestClose();
-  click(host.querySelector('[data-ap-action="discard"]'));
-  assert.equal(panel.isDirty(), false);
-  assert.equal(closes.length, 1);
-  assert.equal(host.querySelector(".jn-ap-confirm").hidden, true);
+  const appliesBefore = facade.state.applies.length;
+  click(host.querySelector('[data-ap-preset="builtin:light"]'));
+  await panel.save();
+  assert.equal(facade.state.applies.length, appliesBefore + 1, "one coherent update");
+  const request = facade.state.applies.at(-1);
+  assert.equal(request.patch.set.interface.live, null);
+  assert.equal(request.patch.set.interface.mode, "light");
+  assert.equal(panel.sceneOn, false);
+  assert.equal(host.querySelector(".jn-ap-look.is-dimmed"), null);
 });
 
-test("tab switches prompt while dirty and proceed after discard; force close skips", () => {
+test("scene fallback and loading states live behind the notices button", async () => {
   const player = { id: "alex", isGM: false };
-  const facade = createFacade({ user: player });
-  const { panel, host, closes } = mountPanel(facade, player);
+  const facade = createFacade({ user: player, scenario: { liveFallback: true } });
+  const { panel, host } = mountPanel(facade, player);
+  click(host.querySelector('[data-ap-action="scene"]'));
+  await panel.save();
 
-  const mode = host.querySelector("[data-ap-mode]");
-  mode.value = "light";
-  change(mode);
+  const button = host.querySelector('[data-ap-action="notices"]');
+  assert.ok(button);
+  click(button);
+  assert.equal(host.querySelector(".jn-ap-notices").textContent.includes(STRINGS["JN.Appearance.SceneFallback"]), true);
+  click(host.querySelector('[data-ap-action="notices"]'));
+  assert.equal(host.querySelector(".jn-ap-notices").hidden, true);
 
-  panel.requestTab("canvas");
-  assert.equal(host.querySelector(".jn-ap-confirm").hidden, false);
-  assert.equal(panel.activeTab, "interface");
-
-  click(host.querySelector('[data-ap-action="discard"]'));
-  assert.equal(panel.activeTab, "canvas");
-  assert.equal(panel.isDirty(), false);
-
-  const canvasMode = host.querySelector("[data-ap-mode]");
-  assert.equal(canvasMode, null);
-  assert.ok(host.querySelector(".jn-ap-canvas-disabled"),
-    "without a background target the Canvas tab explains the disabled state");
-
-  panel.requestTab("interface");
-  const nextMode = host.querySelector("[data-ap-mode]");
-  nextMode.value = "light";
-  change(nextMode);
-  assert.equal(panel.isDirty(), true);
-  panel.requestClose({ force: true });
-  assert.equal(panel.isDirty(), false);
-  assert.equal(closes.length, 1);
-  assert.equal(host.querySelector(".jn-ap-confirm").hidden, true);
+  facade.api.palettes = { status: () => ({ viewer: { status: "loading", hasPalette: false }, world: null }) };
+  panel.toggleScene(true);
+  await panel.save();
+  const next = host.querySelector('[data-ap-action="notices"]');
+  click(next);
+  assert.match(host.querySelector(".jn-ap-notices").textContent, /Loading/);
 });
 
-test("remote change while dirty shows Reload and keeps the draft until confirmed", () => {
+test("rename works by double-click and by the explicit overflow action", async () => {
+  const player = { id: "alex", isGM: false };
+  const presets = [preset("user-alex:look-4", "Old name", PERSONAL_VALUES)];
+  const facade = createFacade({ user: player, presets });
+  const { panel, host } = mountPanel(facade, player);
+
+  const row = host.querySelector('[data-ap-look-row="user-alex:look-4"]');
+  dblclick(row.querySelector(".jn-ap-look-main"));
+  const rename = host.querySelector("[data-ap-rename-input]");
+  assert.ok(rename);
+  rename.value = "New name";
+  input(rename);
+  keydown(rename, "Enter");
+  await panel.save();
+
+  assert.equal(facade.state.registers.at(-1).options.persist, true);
+  assert.equal(facade.state.registers.at(-1).preset.label, "New name");
+  assert.match(host.textContent, /New name/);
+
+  click(host.querySelector('[data-ap-look-row="user-alex:look-4"] .jn-ap-look-more'));
+  click(host.querySelector('[data-ap-action="preset-rename"]'));
+  const second = host.querySelector("[data-ap-rename-input]");
+  second.value = "Second name";
+  input(second);
+  click(host.querySelector('[data-ap-action="preset-rename-save"]'));
+  await panel.save();
+  assert.equal(facade.state.registers.at(-1).preset.label, "Second name");
+});
+
+test("delete uses a labelled overflow action with confirmation and never restyles surfaces", async () => {
+  const player = { id: "alex", isGM: false };
+  const presets = [preset("user-alex:look-2", "Remove me", PERSONAL_VALUES)];
+  const facade = createFacade({ user: player, presets });
+  const { panel, host, previews } = mountPanel(facade, player);
+  const previewCount = previews.length;
+
+  click(host.querySelector('[data-ap-look-row="user-alex:look-2"] .jn-ap-look-more'));
+  click(host.querySelector('[data-ap-action="preset-delete"]'));
+  const confirm = host.querySelector(".jn-ap-inline-confirm");
+  assert.ok(confirm);
+  assert.match(confirm.textContent, /Remove me/);
+  assert.equal(facade.state.removed.length, 0, "nothing happens before confirmation");
+  click(host.querySelector('[data-ap-action="preset-delete-confirm"]'));
+  await panel.save();
+
+  assert.deepEqual(facade.state.removed, ["user-alex:look-2"]);
+  assert.equal(host.querySelector('[data-ap-preset="user-alex:look-2"]'), null);
+  assert.equal(previews.length, previewCount, "removing a preset does not restyle the target");
+});
+
+test("built-in looks cannot be edited or deleted", async () => {
   const player = { id: "alex", isGM: false };
   const facade = createFacade({ user: player });
   const { panel, host } = mountPanel(facade, player);
-  panel.newLook();
-
-  openRole(host, "accent");
-  const native = host.querySelector("[data-ap-color-native]");
-  native.value = "#123456";
-  input(native);
-
-  facade.bumpRevision();
-  facade.emit();
-
-  assert.equal(host.querySelector(".jn-ap-remote").hidden, false);
-  assert.equal(panel.isDirty(), true);
-  assert.equal(panel.draft.values.roles.accent.value, "#123456");
-
-  click(host.querySelector('[data-ap-action="reload"]'));
-  assert.equal(host.querySelector(".jn-ap-confirm").hidden, false);
-  assert.equal(panel.isDirty(), true);
-
-  click(host.querySelector('[data-ap-action="discard"]'));
-  assert.equal(panel.isDirty(), false);
-  assert.equal(host.querySelector(".jn-ap-remote").hidden, true);
-  assert.equal(panel.draft.values.roles.accent.value, hexOf(PERSONAL_VALUES.roles.accent));
-});
-
-test("Save persists a new personal look under the user namespace", async () => {
-  const player = { id: "Alex", isGM: false };
-  const facade = createFacade({ user: player });
-  const { panel } = mountPanel(facade, player);
-
-  panel.newLook();
-  assert.equal(panel.selectedPresetId, "user-alex:look-1");
-  assert.match(panel.presetLabel, /New look/);
-
-  panel.applyColor("accent", "#123456");
+  click(host.querySelector('[data-ap-preset="builtin:light"]'));
   await panel.save();
 
-  assert.equal(facade.state.registers.length, 1);
-  const { preset, options } = facade.state.registers[0];
-  assert.equal(options.persist, true);
-  assert.equal(preset.id, "user-alex:look-1");
-  assert.ok(preset.id.startsWith("user-alex:"));
-  assert.ok(preset.label.length <= 120);
-  assert.equal(preset.values.interface.roles.accent.value, "#123456");
-  assert.equal(panel.isDirty(), false);
-});
-
-test("Save never persists a sealed built-in look", async () => {
-  const player = { id: "alex", isGM: false };
-  const facade = createFacade({ user: player });
-  const { panel } = mountPanel(facade, player);
-
-  panel.selectPreset("builtin:light");
+  assert.equal(panel.canEditSelected(), false);
+  assert.equal(host.querySelector("[data-ap-swatch-role]"), null);
+  assert.equal(host.querySelector('[data-ap-preset="builtin:light"]').closest(".jn-ap-look").querySelector(".jn-ap-look-more"), null);
   panel.applyColor("accent", "#010203");
   await panel.save();
-
-  assert.equal(facade.state.applies.length, 1);
+  assert.equal(facade.state.applies.at(-1).patch.set.interface.roles.accent.value,
+    hexOf(PERSONAL_VALUES.roles.accent));
   assert.equal(facade.state.registers.length, 0);
 });
 
-test("stale revision keeps the draft and warns without writing", async () => {
+test("Escape closes the colour editor before the menu", () => {
   const player = { id: "alex", isGM: false };
-  const facade = createFacade({ user: player, revision: 2 });
-  const { panel, host } = mountPanel(facade, player);
-  panel.newLook();
-
-  openRole(host, "accent");
-  const native = host.querySelector("[data-ap-color-native]");
-  native.value = "#123456";
-  input(native);
-
-  facade.bumpRevision();
-  await panel.save();
-
-  assert.equal(facade.state.applies.length, 0);
-  assert.equal(panel.isDirty(), true);
-  assert.match(host.querySelector(".jn-ap-warning").textContent, /staleRevision|Shared look updated/);
-  assert.equal(host.querySelector(".jn-ap-remote").hidden, false);
-});
-
-test("color popover offers only registry swatches and native/hex apply", () => {
-  const player = { id: "alex", isGM: false };
-  const swatches = [
-    { schemaVersion: 1, id: "test:red", provider: "test", kind: "swatch", label: "Red", labelKey: null, preview: null, defaults: { color: "#ff0000" } },
-    { schemaVersion: 1, id: "test:blue", provider: "test", kind: "swatch", label: "Blue", labelKey: null, preview: null, defaults: { color: "#0000ff" } }
-  ];
-  const facade = createFacade({ user: player, swatches });
-  const { panel, host, previews, closes } = mountPanel(facade, player);
-  panel.newLook();
-
-  openRole(host, "accent");
-  const popover = host.querySelector(".jn-ap-color-popover");
-  assert.equal(popover.hidden, false);
-  assert.equal(popover.querySelectorAll("[data-ap-color-swatch]").length, 2);
-  assert.deepEqual(
-    [...popover.querySelectorAll("[data-ap-color-swatch]")].map(button => button.dataset.apColorSwatch),
-    ["test:red", "test:blue"]
-  );
-
-  click(popover.querySelector('[data-ap-color-swatch="test:blue"]'));
-  assert.equal(previews.at(-1).roles.accent, "#0000ff");
-
-  const hex = host.querySelector("[data-ap-color-hex]");
-  hex.value = "#abcdef";
-  input(hex);
-  assert.equal(previews.at(-1).roles.accent, "#abcdef");
-
-  escape(host.querySelector(".jn-ap-panel"));
-  assert.equal(host.querySelector(".jn-ap-color-popover").hidden, true);
+  const presets = [preset("user-alex:look-3", "Saved", PERSONAL_VALUES)];
+  const facade = createFacade({ user: player, presets });
+  const { panel, host, closes } = mountPanel(facade, player);
+  click(host.querySelector('[data-ap-swatch-preset="user-alex:look-3"][data-ap-swatch-role="accent"]'));
+  assert.equal(panel.hasOpenPopover(), true);
+  keydown(host.querySelector(".jn-ap-menu"), "Escape");
   assert.equal(panel.hasOpenPopover(), false);
-  assert.equal(panel.isDirty(), true);
   assert.equal(closes.length, 0);
 });
 
-test("destroy unsubscribes and later events do not repaint the panel", () => {
+test("rerender preserves focus, scroll and the open menu state", async () => {
   const player = { id: "alex", isGM: false };
-  const facade = createFacade({ user: player });
+  const presets = [preset("user-alex:look-6", "Saved", PERSONAL_VALUES)];
+  const facade = createFacade({ user: player, presets });
   const { panel, host } = mountPanel(facade, player);
-  panel.newLook();
+  click(host.querySelector('[data-ap-swatch-preset="user-alex:look-6"][data-ap-swatch-role="accent"]'));
+  const field = host.querySelector("[data-ap-color-hex]");
+  field.focus();
+  host.querySelector(".jn-ap-content").scrollTop = 42;
 
-  openRole(host, "accent");
-  const native = host.querySelector("[data-ap-color-native]");
-  native.value = "#123456";
-  input(native);
+  panel.render();
+  const next = host.querySelector("[data-ap-color-hex]");
+  assert.equal(document.activeElement, next);
+  assert.equal(host.querySelector(".jn-ap-content").scrollTop, 42);
+  assert.equal(host.querySelector(".jn-ap-color-editor").hidden, false);
 
-  assert.equal(facade.state.listeners.size, 1);
   panel.destroy();
-  assert.equal(facade.state.listeners.size, 0);
-  assert.equal(facade.state.unsubs, 1);
-
-  facade.bumpRevision();
-  assert.doesNotThrow(() => facade.emit());
-  assert.equal(panel.isDirty(), true);
-  assert.equal(host.querySelector(".jn-ap-panel"), null, "a destroyed panel is removed");
+  assert.equal(host.querySelector(".jn-ap-menu"), null);
 });
 
-test("players get the named base look, New unlocks colour wells, and built-ins stay sealed", () => {
-  const player = { id: "alex", isGM: false };
-  const playerFacade = createFacade({ user: player });
-  const { panel: playerPanel, host: playerHost } = mountPanel(playerFacade, player);
-  assert.equal(playerHost.querySelector('[data-ap-role="base"]'), null,
-    "base player state exposes the named look and scene toggle only");
-  playerPanel.newLook();
-  assert.ok(playerHost.querySelector('[data-ap-role="base"]'), "New exposes editable role wells");
-  playerPanel.selectPreset("builtin:light");
-  assert.equal(playerHost.querySelector('[data-ap-role="base"]'), null,
-    "selecting a sealed built-in returns to the named-look scope");
-
-  const gm = { id: "gm", isGM: true };
-  const gmFacade = createFacade({ user: gm });
-  const { panel: gmPanel, host: gmHost } = mountPanel(gmFacade, gm);
-  gmPanel.selectPreset("builtin:light");
-  assert.equal(gmHost.querySelector('[data-ap-role="base"]').disabled, true,
-    "GMs see the built-in composition but cannot edit a sealed look");
-  assert.ok(gmHost.querySelector(".jn-ap-customize-hint"));
-});
-
-test("Reset defaults saves an interface unset, not a copy of the effective values", async () => {
-  const player = { id: "alex", isGM: false };
-  const facade = createFacade({ user: player });
-  const { panel } = mountPanel(facade, player);
-
-  panel.resetDefaults();
-  await panel.save();
-
-  assert.equal(facade.state.applies.length, 1);
-  assert.deepEqual(facade.state.applies[0].patch.unset, ["/interface"]);
-  assert.deepEqual(facade.state.applies[0].patch.set, {});
-});
-
-test("a dirty draft remains resolvable when Follow hides the editor", async () => {
+test("compatibility save/cancel/revert/reset do not crash or render footer controls", async () => {
   const player = { id: "alex", isGM: false };
   const facade = createFacade({ user: player });
   const { panel, host, closes } = mountPanel(facade, player);
-  panel.newLook();
-  openRole(host, "accent");
-  const native = host.querySelector("[data-ap-color-native]");
-  native.value = "#123456";
-  input(native);
-
-  const toggle = host.querySelector('[data-ap-action="follow"]');
-  toggle.checked = true;
-  change(toggle);
-  await flush();
-
-  assert.equal(host.querySelector(".jn-ap-main").hidden, true);
-  panel.requestClose();
-  assert.equal(host.querySelector(".jn-ap-confirm").hidden, false,
-    "the discard prompt is outside the hidden editor");
-  click(host.querySelector('[data-ap-action="discard"]'));
+  await panel.save();
+  panel.revert();
+  panel.resetDefaults();
+  await panel.save();
+  assert.equal(host.querySelector(".jn-ap-footer"), null);
+  assert.equal(host.querySelector('[data-ap-action="save"]'), null);
+  panel.cancel();
   assert.equal(closes.length, 1);
 });
 
-test("scene status shows Loading and Last good from the palette service state", () => {
+test("discarding a failed operation keeps the persisted personal look", async () => {
   const player = { id: "alex", isGM: false };
-  const facade = createFacade({ user: player });
-  facade.api.palettes = { status: () => ({ viewer: { status: "loading", hasPalette: false }, world: null }) };
-  const { host } = mountPanel(facade, player);
-
-  const scene = host.querySelector('[data-ap-action="scene"]');
-  scene.checked = true;
-  change(scene);
-  assert.equal(host.querySelector(".jn-ap-status").textContent, STRINGS["JN.Appearance.SceneLoading"]);
-
-  facade.api.palettes = { status: () => ({ viewer: { status: "loading", hasPalette: true }, world: null }) };
-  const refreshed = host.querySelector('[data-ap-action="scene"]');
-  refreshed.checked = false;
-  change(refreshed);
-  const next = host.querySelector('[data-ap-action="scene"]');
-  next.checked = true;
-  change(next);
-  assert.equal(host.querySelector(".jn-ap-status").textContent, STRINGS["JN.Appearance.LastGood"]);
-});
-
-test("an open colour popover cannot edit a sealed built-in", () => {
-  const player = { id: "alex", isGM: false };
-  const facade = createFacade({ user: player });
-  const { panel, host } = mountPanel(facade, player);
-  panel.newLook();
-  openRole(host, "accent");
-  assert.equal(host.querySelector(".jn-ap-color-popover").hidden, false);
-
-  click(host.querySelector('[data-ap-preset="builtin:light"]'));
-
-  assert.equal(host.querySelector(".jn-ap-color-popover").hidden, true);
-  assert.equal(host.querySelector('[data-ap-role="base"]'), null);
-});
-
-test("the player mode selector switches named looks instead of mutating a sealed one", () => {
-  const player = { id: "alex", isGM: false };
-  const facade = createFacade({ user: player });
-  const { panel, host } = mountPanel(facade, player);
-
-  const mode = host.querySelector("[data-ap-mode]");
-  mode.value = "light";
-  change(mode);
-
-  assert.equal(panel.selectedPresetId, "builtin:light");
-  assert.equal(host.querySelector(".jn-ap-color-popover").hidden, true);
-  assert.equal(host.querySelector('[data-ap-role="base"]'), null);
-});
-
-test("legacy board options are accepted but the Canvas tab no longer renders the bridge", () => {
-  const player = { id: "alex", isGM: false };
-  const facade = createFacade({ user: player });
-  const { host } = mountPanel(facade, player, {
-    boardOptions: [{ id: "first", label: "First" }, { id: "saved", label: "Saved" }],
-    selectedBoard: "saved"
-  });
-  click(host.querySelector('[data-ap-tab="canvas"]'));
-
-  assert.equal(host.querySelector("[data-ap-board]"), null);
-  assert.equal(host.querySelector(".jn-ap-canvas-bridge"), null);
-  assert.ok(host.querySelector(".jn-ap-canvas-disabled"));
+  const presets = [preset("user-alex:look-8", "Saved", PERSONAL_VALUES)];
+  const facade = createFacade({ user: player, presets });
+  const { panel, host, previews } = mountPanel(facade, player);
+  click(host.querySelector('[data-ap-preset="user-alex:look-8"]'));
+  await panel.save();
+  facade.state.failNextApply = { code: "conflict", message: "denied" };
+  panel.applyColor("accent", "#ff0000");
+  await panel.save();
+  assert.equal(panel.draft.values.roles.accent.value, hexOf(PERSONAL_VALUES.roles.accent));
+  panel.discardActiveDraft();
+  assert.equal(previews.at(-1).roles.accent, hexOf(PERSONAL_VALUES.roles.accent));
+  assert.equal(host.querySelector(".jn-ap-error").hidden, true);
 });
