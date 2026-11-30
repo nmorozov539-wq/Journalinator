@@ -393,5 +393,6 @@ Excluded pre-existing work: `docs/appearance-api/08-ui-map.md` formatting and un
 - Fixes: normalized `{set,unset}` patch; merge `requestedIds`; ink CSS on the body; force-hide legacy rows; add `shadow-none` and exclude it from selectable definitions; serialized writes; preserve only common ink/font; root-owned canonical tilt with no paper transform.
 - Re-review rejected only tilt/shadow; fixed root tilt and shadow re-enable. Final delta approved with no High/Medium findings. Residual limitations: no full JournalApp shared/private note-write integration test; requested-ID merge and ink CSS inspected rather than integration-tested; nonzero-card-rotation branch and logical-pin visual nuance lack dedicated tests; offline pixels/font metrics not certified.
 
-- Commit: pending at record time.
-- Exact reviewed identity: base `1f97e64`; tracked diff SHA-256 `ef1e52f0ea87ed2ca2fbe1eaca9a0651998976fe880c7e864ed97c969ce0300a`; new tests render `324ad8a7…`, controls `8701ab13…`.
+- Commit: `e91d588` (`1f97e64..e91d588`) on `appearance-api` only.
+- Exact committed diff digest: `62a5d1defd5a0fe8763804430196b5c0614e0771de739f2f82ce79ef73cd14e0` (`git diff --binary 1f97e64..e91d588 | sha256sum`).
+- Review identity: base `1f97e64`; tracked diff SHA-256 `ef1e52f0ea87ed2ca2fbe1eaca9a0651998976fe880c7e864ed97c969ce0300a`; new tests render `324ad8a7…`, controls `8701ab13…`.
