@@ -69,7 +69,11 @@ export function createSharedAdapter(deps) {
     if (target.kind === "anchor-pin") {
       const layout = getLayoutPage();
       const anchor = layout?.system?.cards?.[target.noteId]?.anchors?.[target.anchorId];
-      return { raw: anchor?.appearance ?? null, page: layout, anchor };
+      const note = getNotePage?.(target.noteId) ?? null;
+      return {
+        raw: anchor?.appearance ?? null, page: layout, anchor,
+        pinStyle: note?.system?.attachment?.pinStyle ?? null
+      };
     }
     if (target.kind === "board-pin") {
       const layout = getLayoutPage();
@@ -97,8 +101,13 @@ export function createSharedAdapter(deps) {
     if (target.kind === "note-link" || target.kind === "pin-link") {
       return { link: projectLegacyLink(source.link ?? {}, theme, { boardPin: target.kind === "pin-link" }) };
     }
-    if (target.kind === "anchor-pin" || target.kind === "board-pin") {
-      return { pin: projectLegacyPin(source.anchor ?? source.pin ?? {}) };
+    if (target.kind === "anchor-pin") {
+      return { pin: projectLegacyPin({ pinStyle: source.pinStyle ?? undefined }) };
+    }
+    if (target.kind === "board-pin") {
+      // Board pins have no note-level attachment style; their legacy hardcoded
+      // look is enamel.
+      return { pin: projectLegacyPin({}) };
     }
     return null;
   }

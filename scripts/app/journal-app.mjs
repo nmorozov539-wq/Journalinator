@@ -438,6 +438,101 @@ export default class JournalApp extends ApplicationV2 {
     }
   }
 
+  #pinAppearanceTarget({ noteId = null, anchorId = null, pinId = null, attached = false } = {}) {
+    const target = attached
+      ? { kind: "anchor-pin", noteId, anchorId }
+      : { kind: "board-pin", pinId };
+    if (!target.noteId && !target.pinId) return null;
+    if (this.#view === "private") {
+      const page = this.#private.page;
+      if (!page?.id) return null;
+      return { ...target, board: "private", workspaceId: page.id };
+    }
+    return { ...target, board: "shared" };
+  }
+
+  #resolvePinAppearance(context = {}) {
+    const appearance = appearanceFacade();
+    const target = this.#pinAppearanceTarget(context);
+    if (!appearance || !target) return null;
+    try {
+      const stored = appearance.settings.read(target)?.stored?.pin ?? null;
+      const resolved = appearance.resolve({ target });
+      const value = resolved?.value ?? null;
+      if (!value) return null;
+      // A saved-but-missing definition keeps its stored ID for diagnostics and
+      // subsequent complete writes; the renderer already falls back to enamel.
+      const definitionId = stored?.definitionId ?? value.definitionId;
+      // `playerId:null` means "follow creator". Preserve the explicit/stored
+      // selection (including absence) so the creator swatch stays selected and a
+      // style write cannot freeze the effective creator ID.
+      const playerId = Object.hasOwn(stored ?? {}, "playerId") ? stored.playerId : null;
+      return { ...value, definitionId, playerId };
+    } catch {
+      return null;
+    }
+  }
+
+  async #updatePinAppearance(context = {}, fields = {}) {
+    const appearance = appearanceFacade();
+    const target = this.#pinAppearanceTarget(context);
+    if (!appearance || !target) return false;
+    const read = appearance.settings.read(target);
+    const request = {
+      target,
+      expectedRevision: Number.isInteger(read?.revision) ? read.revision : 0,
+      patch: { set: { pin: fields }, unset: [] }
+    };
+    if (target.board === "private") {
+      const page = this.#private.page;
+      const status = page ? privateStore.inspectWorkspace(page) : null;
+      if (!status?.ok) return false;
+      request.expectedWorkspaceRevision = status.rev;
+    }
+    try {
+      const result = await appearance.settings.apply(request);
+      return result?.ok === true;
+    } catch {
+      return false;
+    }
+  }
+
+  #resolvePinDefault() {
+    const appearance = appearanceFacade();
+    if (!appearance) return null;
+    const target = { kind: "viewer", userId: game.user.id };
+    try {
+      const stored = appearance.settings.read(target)?.stored?.placement?.pin ?? null;
+      const resolved = appearance.resolve({ target });
+      const value = resolved?.value?.placement?.pin ?? null;
+      if (!value) return null;
+      return {
+        ...value,
+        definitionId: stored?.definitionId ?? value.definitionId,
+        playerId: Object.hasOwn(stored ?? {}, "playerId") ? stored.playerId : null
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async #updatePinDefault(fields = {}) {
+    const appearance = appearanceFacade();
+    if (!appearance) return false;
+    const target = { kind: "viewer", userId: game.user.id };
+    const read = appearance.settings.read(target);
+    try {
+      const result = await appearance.settings.apply({
+        target,
+        expectedRevision: Number.isInteger(read?.revision) ? read.revision : 0,
+        patch: { set: { placement: { pin: fields } }, unset: [] }
+      });
+      return result?.ok === true;
+    } catch {
+      return false;
+    }
+  }
+
   async #updateLinkAppearance(context = {}, fields = {}) {
     const appearance = appearanceFacade();
     const target = this.#linkAppearanceTarget(context);
@@ -1099,8 +1194,20 @@ export default class JournalApp extends ApplicationV2 {
       onUpdateLinkAppearance: (context, fields) => this.#updateLinkAppearance(context, fields),
       resolvePenAppearance: style => this.#resolvePenAppearance(style)
     };
-    Object.assign(this.#canvas.callbacks, linkAppearanceCallbacks);
-    Object.assign(this.#private.canvas.callbacks, linkAppearanceCallbacks);
+    const pinAppearanceCallbacks = {
+      resolvePinAppearance: context => this.#resolvePinAppearance(context),
+      onUpdatePinAppearance: (context, fields) => this.#updatePinAppearance(context, fields),
+      resolvePinDefault: () => this.#resolvePinDefault(),
+      onUpdatePinDefault: fields => this.#updatePinDefault(fields),
+      onPinPopoverClosed: () => {
+        for (const details of this.element?.querySelectorAll?.(".journalinator-pin-defaults") ?? []) {
+          if (details.open) details.open = false;
+        }
+      }
+    };
+    for (const callbacks of [this.#canvas.callbacks, this.#private.canvas.callbacks]) {
+      Object.assign(callbacks, linkAppearanceCallbacks, pinAppearanceCallbacks);
+    }
     this.#hookIds.push(["journalinatorWriteApplied", Hooks.on("journalinatorWriteApplied", message => {
       // Commit client-side undo only after the active GM confirms the write actually landed.
       // A rejected, rolled-back or stale operation sends no acknowledgement (or one without an
@@ -1923,11 +2030,19 @@ export default class JournalApp extends ApplicationV2 {
       <div class="jn-toolbar-panel jn-ap-host"></div>
     </details>`;
     const themePicker = appearanceAvailable ? appearancePicker : legacyThemePicker;
+    const pinDefaultsLabel = t("JN.Pin.DefaultAppearance");
+    const pinDefaultsMenu = appearanceAvailable
+      ? `<details class="jn-toolbar-dropdown journalinator-pin-defaults" aria-label="${escape(pinDefaultsLabel)}">
+          <summary class="jn-toolbar-icon" ${tooltipAttrs(pinDefaultsLabel)}>
+            <i class="fa-solid fa-sliders" aria-hidden="true"></i></summary>
+        </details>`
+      : "";
     const sharedToolbar = `
       <div class="jn-toolbar-group">
         ${toolbarButton("journalinator-new", "fa-note-sticky", t("JN.TopBar.NewNote"), offline)}
         ${toolbarButton("journalinator-add-label", "fa-font", t("JN.TopBar.AddLabel"), offline)}
         ${toolbarButton("journalinator-add-pin", "fa-thumbtack", t("JN.Pin.Tool"), offline, null, this.#canvas.pinTool)}
+        ${pinDefaultsMenu}
         ${penMenuMarkup("journalinator-pen-menu", offline)}
       </div>
       <div class="jn-toolbar-group">
@@ -1959,6 +2074,7 @@ export default class JournalApp extends ApplicationV2 {
         ${privatePage ? toolbarButton("journalinator-private-new", "fa-note-sticky", t("JN.TopBar.NewNote")) : ""}
         ${privatePage ? toolbarButton("journalinator-private-add-label", "fa-font", t("JN.TopBar.AddLabel")) : ""}
         ${privatePage ? toolbarButton("journalinator-private-add-pin", "fa-thumbtack", t("JN.Pin.Tool"), false, null, this.#private.canvas.pinTool) : ""}
+        ${privatePage ? pinDefaultsMenu : ""}
         ${privatePage ? penMenuMarkup("journalinator-private-pen-menu") : ""}
       </div>
       <div class="jn-toolbar-group">
@@ -2359,6 +2475,8 @@ export default class JournalApp extends ApplicationV2 {
         if (this.#view === "shared") this.#editor.suspend();
         else this.#private.editor.close();
         this.#view = next;
+        this.#canvas.closePinPopover?.();
+        this.#private.canvas.closePinPopover?.();
         this.#appearancePanel?.destroy();
         this.#appearancePanel = null;
         this.#appearanceOpen = false;
@@ -2409,6 +2527,13 @@ export default class JournalApp extends ApplicationV2 {
       this.#canvas.addLabelButton();
     });
     root.querySelector(".journalinator-add-pin")?.addEventListener("click", () => this.#canvas.togglePinTool());
+    root.querySelectorAll(".journalinator-pin-defaults").forEach(details => {
+      details.addEventListener("toggle", () => {
+        const canvas = this.#view === "private" ? this.#private.canvas : this.#canvas;
+        if (details.open) canvas.openPinDefaults(details.querySelector("summary"));
+        else canvas.closePinPopover();
+      });
+    });
     bindPenMenu(root, "journalinator-pen-menu");
     bindPenMenu(root, "journalinator-private-pen-menu");
 

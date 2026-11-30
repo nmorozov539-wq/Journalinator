@@ -37,6 +37,13 @@ import { noteSearchLabel } from "./note-search.mjs";
 import { createSelectionBar } from "./selection-bar.mjs";
 
 const DRAG_THRESHOLD = 5;
+const SVG_NS = "http://www.w3.org/2000/svg";
+// Canonical pins paint their own SVG head; only the legacy fill/rim/shadow is suppressed so
+// hover, focus and snap outlines keep their existing CSS behaviour. Scoped here instead of
+// styles/* so legacy pins keep their current pixel art.
+const PIN_APPEARANCE_STYLE = `.jn-canvas .jn-pin.jn-pin-appearance::before {`
+  + ` background: none !important; border-color: transparent !important;`
+  + ` box-shadow: none !important; }`;
 // Pin heads are board objects: their world size stays fixed so they shrink/grow naturally with
 // the cards as the board zooms. Only the interaction target is compensated to remain usable on
 // screen, and the link magnet follows that same screen-space radius.
@@ -73,6 +80,7 @@ const PROTECTED_UI_SELECTOR = [
   ".jn-image-dialog",
   ".jn-floating-toolbar",
   ".jn-floating-popover",
+  ".jn-pin-popover",
   ".jn-selection-bar",
   ".jn-lock-unlock"
 ].join(", ");
@@ -233,6 +241,9 @@ export default class JournalCanvas {
     this.pinsEnabled = null; // null = read the world setting; boolean lets JournalApp/tests override
     this.pinTarget = null;
     this.snappedPinEl = null;
+    // Screen-space selected-pin / future-pin editor. Kept out of undo and object geometry.
+    this.pinPopover = null;
+    this.pinPopoverElement = null;
     this.movingThreads = new Set();
     // Automatic sizing state. Views are the same objects used for the rendered body; the
     // dirty set coalesces all invalidations (input, fonts, images, resize) into one geometry
@@ -304,8 +315,14 @@ export default class JournalCanvas {
       <div class="jn-context-menu"></div>
       <div class="jn-floating-toolbar" role="toolbar" aria-orientation="vertical" aria-label="${t("JN.Toolbar.Title")}" hidden></div>
       <div class="jn-floating-popover" role="dialog" aria-label="${t("JN.Toolbar.Title")}" hidden></div>
+      <div class="jn-pin-popover" role="dialog" aria-label="${t("JN.Pin.Appearance")}" hidden></div>
       <div class="jn-link-placement-hint" role="status" hidden></div>
     `;
+    {
+      const style = document.createElement("style");
+      style.textContent = PIN_APPEARANCE_STYLE;
+      this.root.appendChild(style);
+    }
     this.backgroundLayer = this.root.querySelector(".jn-background");
     // Screen-space and input-transparent even before the coordinated stylesheet rule lands.
     this.backgroundLayer.style.position = "absolute";
@@ -326,6 +343,7 @@ export default class JournalCanvas {
     this.linkPlacementHint = this.root.querySelector(".jn-link-placement-hint");
     this.floatingToolbar = this.root.querySelector(".jn-floating-toolbar");
     this.floatingPopover = this.root.querySelector(".jn-floating-popover");
+    this.pinPopoverElement = this.root.querySelector(".jn-pin-popover");
     this.floatingPopoverId = `jn-floating-popover-${threadMaskSequence}`;
     this.floatingPopover.id = this.floatingPopoverId;
     this.floatingToolbarSignature = "none";
@@ -386,6 +404,23 @@ export default class JournalCanvas {
       this.#disposeBackgroundPainter();
     }
     return this;
+  }
+
+  /** Opens the future-pin default editor anchored to the host's pin-tool menu trigger. */
+  openPinDefaults(anchor) {
+    if (this.readOnly) return false;
+    const resolved = this.#resolvePinDefault();
+    if (!resolved) return false;
+    return this.#openPinPopover({
+      mode: "default",
+      anchor: anchor ?? null,
+      resolved
+    });
+  }
+
+  /** Host cleanup: remove both listeners and the screen-space editor. */
+  closePinPopover() {
+    this.#closePinPopover();
   }
 
   /**
@@ -795,6 +830,7 @@ export default class JournalCanvas {
     }
     this.#renderBoardPins();
     this.#syncPinSelection();
+    this.#syncPinPopover();
 
     for (const [id, el] of [...this.labelEls]) {
       if (!seenLabels.has(id)) { el.remove(); this.labelEls.delete(id); }
@@ -909,6 +945,7 @@ export default class JournalCanvas {
     if (this.linkDrawTimer !== null) this.linkDrawCancel?.(this.linkDrawTimer);
     this.linkDrawTimer = null;
     this.#closeFloatingPopover();
+    this.#closePinPopover();
     this.floatingToolbar.hidden = true;
     this.floatingToolbar.replaceChildren();
     this.floatingToolbarSignature = "none";
@@ -939,6 +976,7 @@ export default class JournalCanvas {
   /** Releases canvas-owned appearance paint nodes; safe to call more than once. */
   dispose() {
     this.#disposeBackgroundPainter();
+    this.#closePinPopover();
   }
 
   setDimMatch(dimMatch) {
@@ -1368,6 +1406,613 @@ export default class JournalCanvas {
     }
   }
 
+  // --- Canonical pin appearance ---------------------------------------------------------------
+  // The host resolves one PinSettings value per pin. Resolved art size/attachment stay
+  // authoritative; the logical point (and therefore every anchor, pin reference and link
+  // endpoint) never moves. Without callbacks/facade every pin keeps its existing CSS look.
+
+  #pinRenderer() {
+    const render = this.appearance?.renderers?.renderPin;
+    return typeof render === "function" ? render : null;
+  }
+
+  #resolvePinAppearance(context) {
+    const resolve = this.callbacks?.resolvePinAppearance;
+    if (typeof resolve !== "function" || !this.#pinRenderer()) return null;
+    try {
+      const value = resolve(context);
+      return value && typeof value === "object" ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  #resolvePinDefault() {
+    const resolve = this.callbacks?.resolvePinDefault;
+    if (typeof resolve !== "function" || !this.#pinRenderer()) return null;
+    try {
+      const value = resolve();
+      return value && typeof value === "object" ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  #renderCanonicalPin(appearance, point) {
+    const render = this.#pinRenderer();
+    if (!render || !appearance) return null;
+    try {
+      return render({
+        appearance,
+        point: { x: point.x, y: point.y },
+        zoom: this.view.k || 1,
+        document: this.root.ownerDocument
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Replace the legacy CSS head with the renderer's detached SVG. The button remains centered
+   * on the logical point and owns the hit target; the art is a pointer-transparent child placed
+   * by the definition's normalized attachment.
+   */
+  #applyCanonicalPin(pin, appearance, point) {
+    const result = this.#renderCanonicalPin(appearance, point);
+    if (!result?.fragment || !result.artBox || !result.hitBox) return false;
+    const doc = this.root.ownerDocument;
+    const art = doc.createElementNS(SVG_NS, "svg");
+    const artBox = result.artBox;
+    art.setAttribute("class", "jn-pin-appearance-art");
+    art.setAttribute("aria-hidden", "true");
+    art.setAttribute("focusable", "false");
+    art.setAttribute("viewBox", `${artBox.x} ${artBox.y} ${artBox.width} ${artBox.height}`);
+    art.setAttribute("width", String(artBox.width));
+    art.setAttribute("height", String(artBox.height));
+    art.style.position = "absolute";
+    art.style.overflow = "visible";
+    art.style.pointerEvents = "none";
+    art.style.width = `${artBox.width}px`;
+    art.style.height = `${artBox.height}px`;
+    art.append(result.fragment);
+
+    pin.classList.add("jn-pin-appearance");
+    pin.dataset.pinDefinition = String(appearance.definitionId ?? "");
+    pin.dataset.pinDefinitionId = String(appearance.definitionId ?? "");
+    pin.dataset.pinPlayerId = appearance.playerId == null ? "" : String(appearance.playerId);
+    pin.dataset.pinArtExtent = String(Math.min(artBox.width, artBox.height));
+    pin.dataset.pinArtOffsetX = String(artBox.x - point.x);
+    pin.dataset.pinArtOffsetY = String(artBox.y - point.y);
+    pin.append(art);
+    this.#sizeCanonicalPin(pin, result.hitBox.width, result.hitBox.height);
+    return true;
+  }
+
+  #sizeCanonicalPin(pin, width, height) {
+    pin.style.width = `${width}px`;
+    pin.style.height = `${height}px`;
+    pin.style.minWidth = "0";
+    pin.style.minHeight = "0";
+    const art = pin.querySelector(".jn-pin-appearance-art");
+    if (!art) return;
+    const offsetX = Number(pin.dataset.pinArtOffsetX) || 0;
+    const offsetY = Number(pin.dataset.pinArtOffsetY) || 0;
+    art.style.left = `${width / 2 + offsetX}px`;
+    art.style.top = `${height / 2 + offsetY}px`;
+  }
+
+  /** Refresh only the zoom-dependent hit target; art size/position stay definition-authored. */
+  #syncCanonicalPinSizes() {
+    const k = this.view.k || 1;
+    for (const pin of this.pinLayer.querySelectorAll(".jn-pin-appearance")) {
+      const extent = Number(pin.dataset.pinArtExtent);
+      if (!Number.isFinite(extent)) continue;
+      const size = Math.max(PIN_SCREEN_HIT_SIZE / k, extent);
+      this.#sizeCanonicalPin(pin, size, size);
+    }
+  }
+
+  #pinContextForElement(pin) {
+    const ref = pin?.dataset?.pinRef ?? "";
+    if (ref.startsWith("n:")) {
+      const split = ref.indexOf(":", 2);
+      const noteId = split > 2 ? ref.slice(2, split) : "";
+      const anchorId = split > 2 ? ref.slice(split + 1) : "";
+      if (!noteId || !anchorId) return null;
+      return { attached: true, noteId, anchorId };
+    }
+    if (ref.startsWith("p:")) {
+      return { attached: false, pinId: ref.slice(2) };
+    }
+    return null;
+  }
+
+  // --- Selected-pin / future-pin popover -------------------------------------------------------
+  // Screen-space, owned by the canvas root. Writes are immediate object writes; this surface
+  // never stores x/y, attachment or anchor identity and never participates in undo.
+
+  #pinPopoverDefinitions() {
+    const list = this.appearance?.definitions?.list;
+    if (typeof list !== "function") return [];
+    try {
+      const values = list({ kind: "pin" });
+      return Array.isArray(values) ? values.filter(definition => definition?.id) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  #pinDefinitionLabel(definition) {
+    if (!definition) return "";
+    if (definition.labelKey) return t(definition.labelKey);
+    return String(definition.label ?? definition.id ?? "");
+  }
+
+  #pinPreview(definition, resolved) {
+    const render = this.#pinRenderer();
+    if (typeof render !== "function") return null;
+    const defaults = definition?.defaults ?? {};
+    const appearance = {
+      definitionId: definition?.id ?? resolved?.definitionId ?? "journalinator:pin-enamel",
+      playerId: resolved?.playerId ?? null,
+      playerColor: resolved?.playerColor,
+      artwork: defaults.artwork ?? resolved?.artwork ?? { type: "builtin", style: "enamel" },
+      size: defaults.size ?? resolved?.size ?? { width: 20, height: 20 },
+      attachment: defaults.attachment ?? resolved?.attachment ?? { x: 0.5, y: 0.5 }
+    };
+    let result;
+    try {
+      result = render({
+        appearance, point: { x: 0, y: 0 }, zoom: 1, document: this.root.ownerDocument
+      });
+    } catch {
+      return null;
+    }
+    if (!result?.fragment || !result.artBox) return null;
+    const box = result.artBox;
+    const svg = this.root.ownerDocument.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("class", "jn-pin-style-preview");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("focusable", "false");
+    svg.setAttribute("viewBox", `${box.x} ${box.y} ${box.width} ${box.height}`);
+    svg.setAttribute("width", "32");
+    svg.setAttribute("height", "32");
+    svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
+    svg.append(result.fragment);
+    return svg;
+  }
+
+  #pinPlayers() {
+    let list = null;
+    const getPlayers = this.callbacks?.getPinPlayers;
+    if (typeof getPlayers === "function") {
+      try { list = getPlayers(); } catch { list = null; }
+    }
+    if (!list) {
+      const users = globalThis.game?.users;
+      if (users && typeof users[Symbol.iterator] === "function") list = [...users];
+      else if (Array.isArray(users?.contents)) list = users.contents;
+      else if (Array.isArray(users)) list = users;
+    }
+    if (list instanceof Map) list = [...list.values()];
+    else if (!Array.isArray(list) && Array.isArray(list?.contents)) list = list.contents;
+    else if (list && !Array.isArray(list) && typeof list[Symbol.iterator] !== "function") {
+      list = Object.values(list);
+    }
+    const values = Array.isArray(list) ? list : list ? [...list] : [];
+    return values
+      .map(user => ({
+        id: user?.id ?? user?._id ?? "",
+        name: user?.name ?? user?.id ?? "",
+        color: normalizeHex(user?.color)
+      }))
+      .filter(user => user.id && user.color);
+  }
+
+  #pinPopoverResolved() {
+    const state = this.pinPopover;
+    if (!state) return null;
+    return state.mode === "default"
+      ? this.#resolvePinDefault()
+      : this.#resolvePinAppearance(state.context);
+  }
+
+  #pinPopoverSelected(definitionId, resolved) {
+    return String(definitionId) === String(resolved?.definitionId ?? "");
+  }
+
+  #renderPinPopover() {
+    const state = this.pinPopover;
+    const el = this.pinPopoverElement;
+    if (!state || !el) return false;
+    const resolved = this.#pinPopoverResolved();
+    if (!resolved) {
+      this.#closePinPopover();
+      return false;
+    }
+    state.resolved = resolved;
+    const doc = this.root.ownerDocument;
+    const escape = value => globalThis.foundry?.utils?.escapeHTML?.(String(value ?? ""))
+      ?? String(value ?? "");
+    const definitions = this.#pinPopoverDefinitions();
+    const known = new Set(definitions.map(definition => definition.id));
+    const missingId = resolved.definitionId && !known.has(resolved.definitionId)
+      ? String(resolved.definitionId) : null;
+    const header = t(state.mode === "default" ? "JN.Pin.DefaultAppearance" : "JN.Pin.Appearance");
+    const styleLabel = t("JN.Pin.Style");
+    const colorLabel = t("JN.Pin.Color");
+    el.dataset.mode = state.mode;
+    el.setAttribute("aria-label", header);
+    el.innerHTML = `
+      <div class="jn-pin-popover-head">
+        <b class="jn-pin-popover-title">${escape(header)}</b>
+        <button type="button" class="jn-pin-popover-close" aria-label="${escape(t("JN.Toolbar.Close"))}"
+          title="${escape(t("JN.Toolbar.Close"))}">\u00d7</button>
+      </div>
+      <div class="jn-pin-popover-body">
+        <div class="jn-pin-style-grid" role="group" aria-label="${escape(styleLabel)}"></div>
+        <div class="jn-pin-color-row" role="group" aria-label="${escape(colorLabel)}"></div>
+        <div class="jn-pin-popover-actions"></div>
+      </div>
+    `;
+    const head = el.querySelector(".jn-pin-popover-head");
+    Object.assign(head.style, { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" });
+    const close = el.querySelector(".jn-pin-popover-close");
+    Object.assign(close.style, {
+      border: "0", background: "transparent", color: "inherit", cursor: "pointer",
+      fontSize: "16px", lineHeight: "1", padding: "0 2px"
+    });
+    close.addEventListener("click", event => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.#closePinPopover({ restoreFocus: true });
+    });
+
+    const grid = el.querySelector(".jn-pin-style-grid");
+    Object.assign(grid.style, {
+      display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+      gap: "6px", marginTop: "6px"
+    });
+    const makeStyleOption = (id, label, definition, selected, unavailable = false) => {
+      const option = doc.createElement("button");
+      option.type = "button";
+      option.className = "jn-pin-style-option"
+        + (selected ? " jn-pin-style-selected" : "")
+        + (unavailable ? " jn-pin-style-unavailable" : "");
+      option.dataset.definitionId = id;
+      option.setAttribute("title", label);
+      option.setAttribute("aria-label", label);
+      option.setAttribute("aria-pressed", selected ? "true" : "false");
+      Object.assign(option.style, {
+        display: "flex", flexDirection: "column", alignItems: "center", gap: "2px",
+        minWidth: "0", padding: "4px", border: "1px solid transparent", borderRadius: "4px",
+        background: "transparent", color: "inherit", cursor: "pointer",
+        outline: selected ? "2px solid var(--jn-sc-pin-ring, #f6dfae)" : "none",
+        outlineOffset: "-2px"
+      });
+      const preview = this.#pinPreview(definition, resolved);
+      if (preview) {
+        preview.style.width = "32px";
+        preview.style.height = "32px";
+        preview.style.display = "block";
+        preview.style.pointerEvents = "none";
+        option.append(preview);
+      }
+      const text = doc.createElement("span");
+      text.className = "jn-pin-style-label";
+      text.textContent = label;
+      Object.assign(text.style, {
+        maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis",
+        whiteSpace: "nowrap", fontSize: "10px"
+      });
+      option.append(text);
+      option.addEventListener("click", event => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.#writePinLook({ definitionId: id });
+      });
+      return option;
+    };
+
+    for (const definition of definitions) {
+      const label = this.#pinDefinitionLabel(definition);
+      grid.append(makeStyleOption(definition.id, label, definition,
+        this.#pinPopoverSelected(definition.id, resolved)));
+    }
+    if (missingId) {
+      const label = `${t("JN.Pin.Unavailable")}: ${missingId}`;
+      grid.append(makeStyleOption(missingId, label, { id: missingId }, true, true));
+    }
+
+    const colorRow = el.querySelector(".jn-pin-color-row");
+    Object.assign(colorRow.style, {
+      display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px", marginTop: "8px"
+    });
+    for (const player of this.#pinPlayers()) {
+      const swatch = doc.createElement("button");
+      swatch.type = "button";
+      swatch.className = "jn-pin-player-swatch"
+        + (String(resolved.playerId ?? "") === player.id ? " jn-pin-player-selected" : "");
+      swatch.dataset.playerId = player.id;
+      swatch.setAttribute("title", player.name);
+      swatch.setAttribute("aria-label", player.name);
+      swatch.setAttribute("aria-pressed", String(resolved.playerId ?? "") === player.id ? "true" : "false");
+      Object.assign(swatch.style, {
+        width: "18px", height: "18px", padding: "0", borderRadius: "50%",
+        border: "2px solid transparent", background: player.color, cursor: "pointer",
+        outline: String(resolved.playerId ?? "") === player.id
+          ? "2px solid var(--jn-sc-pin-ring, #f6dfae)" : "none",
+        outlineOffset: "1px"
+      });
+      swatch.addEventListener("click", event => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.#writePinLook({ playerId: player.id });
+      });
+      colorRow.append(swatch);
+    }
+    const creator = doc.createElement("button");
+    creator.type = "button";
+    creator.className = "jn-pin-creator-color"
+      + ((resolved.playerId ?? null) === null ? " jn-pin-player-selected" : "");
+    creator.dataset.pinCreator = "true";
+    creator.setAttribute("aria-pressed", (resolved.playerId ?? null) === null ? "true" : "false");
+    creator.textContent = t("JN.Pin.UseCreatorColor");
+    Object.assign(creator.style, {
+      padding: "2px 6px", border: "1px solid currentColor", borderRadius: "4px",
+      background: "transparent", color: "inherit", cursor: "pointer", fontSize: "11px",
+      outline: (resolved.playerId ?? null) === null
+        ? "2px solid var(--jn-sc-pin-ring, #f6dfae)" : "none",
+      outlineOffset: "1px"
+    });
+    creator.addEventListener("click", event => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.#writePinLook({ playerId: null });
+    });
+    colorRow.append(creator);
+
+    const actions = el.querySelector(".jn-pin-popover-actions");
+    Object.assign(actions.style, {
+      display: "flex", alignItems: "center", gap: "8px", marginTop: "8px", minHeight: "18px"
+    });
+    if (state.mode === "pin") {
+      const setDefault = doc.createElement("button");
+      setDefault.type = "button";
+      setDefault.className = "jn-pin-default-action";
+      setDefault.textContent = t("JN.Pin.SetDefault");
+      Object.assign(setDefault.style, {
+        padding: "2px 8px", border: "1px solid currentColor", borderRadius: "4px",
+        background: "transparent", color: "inherit", cursor: "pointer", fontSize: "11px"
+      });
+      setDefault.addEventListener("click", event => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.#setPinAsDefault();
+      });
+      actions.append(setDefault);
+    }
+    const confirm = doc.createElement("span");
+    confirm.className = "jn-pin-default-confirm";
+    confirm.setAttribute("role", "status");
+    confirm.hidden = true;
+    Object.assign(confirm.style, { fontSize: "11px", opacity: "0.9" });
+    actions.append(confirm);
+
+    this.#stylePinPopover(el);
+    return true;
+  }
+
+  #stylePinPopover(el) {
+    Object.assign(el.style, {
+      position: "absolute", zIndex: "40", boxSizing: "border-box",
+      minWidth: "200px", maxWidth: "260px", padding: "8px", borderRadius: "6px",
+      background: "var(--jn-sc-panel, #2b2a2e)", color: "var(--jn-sc-text, #f3eddf)",
+      boxShadow: "0 6px 24px rgba(0, 0, 0, .45)", fontSize: "12px", lineHeight: "1.3",
+      userSelect: "none"
+    });
+  }
+
+  #pinAnchorRect(anchor) {
+    if (anchor?.getBoundingClientRect) {
+      const rect = anchor.getBoundingClientRect();
+      if (rect && (rect.width || rect.height)) return rect;
+    }
+    const rootRect = this.root.getBoundingClientRect();
+    const state = this.pinPopover;
+    const point = state?.mode === "pin" && state.ref ? this.#pinPoint(state.ref) : null;
+    if (point) {
+      const k = this.view.k || 1;
+      const size = PIN_SCREEN_HIT_SIZE;
+      return {
+        left: (Number(rootRect.left) || 0) + this.view.x + point.x * k - size / 2,
+        top: (Number(rootRect.top) || 0) + this.view.y + point.y * k - size / 2,
+        width: size, height: size, right: 0, bottom: 0
+      };
+    }
+    const width = Number(rootRect.width) || 0;
+    return {
+      left: (Number(rootRect.left) || 0) + Math.max(0, width - 228),
+      top: (Number(rootRect.top) || 0) + 40, width: 0, height: 0, right: 0, bottom: 0
+    };
+  }
+
+  #positionPinPopover(anchor) {
+    const el = this.pinPopoverElement;
+    if (!el || !this.pinPopover) return;
+    this.#stylePinPopover(el);
+    const rootRect = this.root.getBoundingClientRect();
+    const anchorRect = this.#pinAnchorRect(anchor);
+    const measured = el.getBoundingClientRect();
+    const width = Number(measured?.width) || 220;
+    const height = Number(measured?.height) || 180;
+    const margin = 6;
+    const gap = 8;
+    const rootWidth = Number(rootRect.width) || 0;
+    const rootHeight = Number(rootRect.height) || 0;
+    const anchorLeft = anchorRect.left - rootRect.left;
+    const anchorTop = anchorRect.top - rootRect.top;
+    let left = anchorLeft + (Number(anchorRect.width) || 0) + gap;
+    if (left + width > rootWidth - margin) left = anchorLeft - width - gap;
+    const maxLeft = Math.max(margin, rootWidth - width - margin);
+    left = Math.max(margin, Math.min(left, maxLeft));
+    let top = anchorTop + (Number(anchorRect.height) || 0) / 2 - height / 2;
+    const maxTop = Math.max(margin, rootHeight - height - margin);
+    top = Math.max(margin, Math.min(top, maxTop));
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
+    el.style.maxWidth = `${Math.max(160, rootWidth - margin * 2)}px`;
+    if (rootHeight > 0) el.style.maxHeight = `${Math.max(120, rootHeight - margin * 2)}px`;
+    el.style.overflow = "auto";
+  }
+
+  #bindPinPopoverDismiss() {
+    const doc = this.root.ownerDocument;
+    this.pinPopoverDismiss = event => {
+      if (!this.pinPopover) return;
+      if (this.pinPopoverElement?.contains?.(event.target)) return;
+      this.#closePinPopover();
+    };
+    this.pinPopoverKeydown = event => {
+      if (event.key !== "Escape" || !this.pinPopover) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.#closePinPopover({ restoreFocus: true });
+    };
+    doc.addEventListener("pointerdown", this.pinPopoverDismiss, true);
+    doc.addEventListener("keydown", this.pinPopoverKeydown, true);
+  }
+
+  #openPinPopover({ mode, context = null, anchor = null, ref = null, resolved = null }) {
+    const el = this.pinPopoverElement;
+    if (!el) return false;
+    this.#closePinPopover();
+    this.pinPopover = { mode, context, anchor, ref, resolved };
+    el.hidden = false;
+    el.dataset.mode = mode;
+    if (!this.#renderPinPopover()) return false;
+    this.#bindPinPopoverDismiss();
+    this.#positionPinPopover(anchor);
+    return true;
+  }
+
+  #closePinPopover({ restoreFocus = false } = {}) {
+    const doc = this.root.ownerDocument;
+    if (this.pinPopoverDismiss) {
+      doc.removeEventListener("pointerdown", this.pinPopoverDismiss, true);
+      this.pinPopoverDismiss = null;
+    }
+    if (this.pinPopoverKeydown) {
+      doc.removeEventListener("keydown", this.pinPopoverKeydown, true);
+      this.pinPopoverKeydown = null;
+    }
+    const state = this.pinPopover;
+    this.pinPopover = null;
+    const wasDefault = state?.mode === "default";
+    const el = this.pinPopoverElement;
+    if (el) {
+      el.hidden = true;
+      el.replaceChildren();
+      el.removeAttribute("style");
+      delete el.dataset.mode;
+    }
+    if (wasDefault) this.callbacks?.onPinPopoverClosed?.();
+    if (restoreFocus && state?.anchor?.isConnected) {
+      state.anchor.focus?.({ preventScroll: true });
+    }
+  }
+
+  #refreshPinPopover() {
+    if (!this.pinPopover) return;
+    this.#renderPinPopover();
+    this.#positionPinPopover(this.pinPopover?.anchor ?? null);
+  }
+
+  #writePinLook(fields) {
+    const state = this.pinPopover;
+    if (!state?.resolved) return false;
+    const update = state.mode === "default"
+      ? this.callbacks?.onUpdatePinDefault
+      : this.callbacks?.onUpdatePinAppearance;
+    if (typeof update !== "function") return false;
+    const resolved = state.resolved;
+    const snapshot = {
+      definitionId: resolved.definitionId ?? null,
+      playerId: resolved.playerId ?? null,
+      ...fields
+    };
+    let result;
+    try {
+      result = state.mode === "default"
+        ? update(snapshot)
+        : update(state.context, snapshot);
+    } catch {
+      return false;
+    }
+    Promise.resolve(result).then(value => {
+      if (value === false || this.pinPopover !== state) return;
+      this.#refreshPinPopover();
+    }).catch(() => {});
+    return true;
+  }
+
+  #setPinAsDefault() {
+    const state = this.pinPopover;
+    if (!state?.resolved) return false;
+    const update = this.callbacks?.onUpdatePinDefault;
+    if (typeof update !== "function") return false;
+    const snapshot = {
+      definitionId: state.resolved.definitionId ?? null,
+      playerId: state.resolved.playerId ?? null
+    };
+    let result;
+    try {
+      result = update(snapshot);
+    } catch {
+      return false;
+    }
+    Promise.resolve(result).then(value => {
+      if (value === false || this.pinPopover !== state) return;
+      const confirm = this.pinPopoverElement?.querySelector(".jn-pin-default-confirm");
+      if (!confirm) return;
+      confirm.textContent = t("JN.Pin.DefaultSaved");
+      confirm.hidden = false;
+      globalThis.setTimeout?.(() => {
+        if (confirm.isConnected) confirm.hidden = true;
+      }, 2600);
+    }).catch(() => {});
+    return true;
+  }
+
+  #openPinPopoverForRef(ref) {
+    if (!ref || this.readOnly) return false;
+    const pin = [...this.pinLayer.querySelectorAll("[data-pin-ref]")]
+      .find(candidate => candidate.dataset.pinRef === ref);
+    const context = this.#pinContextForElement(pin);
+    if (!context) return false;
+    const resolved = this.#resolvePinAppearance(context);
+    if (!resolved) return false;
+    return this.#openPinPopover({ mode: "pin", context, anchor: pin, ref, resolved });
+  }
+
+  #syncPinPopover() {
+    const state = this.pinPopover;
+    if (!state) return;
+    if (state.mode === "default") {
+      this.#refreshPinPopover();
+      return;
+    }
+    const pin = [...this.pinLayer.querySelectorAll("[data-pin-ref]")]
+      .find(candidate => candidate.dataset.pinRef === state.ref);
+    if (!pin) {
+      this.#closePinPopover();
+      return;
+    }
+    state.anchor = pin;
+    this.#refreshPinPopover();
+  }
+
   /**
    * Paper pins live outside `.jn-card-main`, so the torn clip-path, paper glow and selection
    * outline never hide their hit areas. They are positioned in normalized card coordinates and
@@ -1438,6 +2083,10 @@ export default class JournalCanvas {
       pin.style.top = `${world.y}px`;
       const base = t(main ? "JN.Pin.Main" : "JN.Pin.Minor");
       pin.setAttribute("aria-label", base);
+      const pinAppearance = this.#resolvePinAppearance({
+        attached: true, noteId: note._id, anchorId
+      });
+      if (pinAppearance) this.#applyCanonicalPin(pin, pinAppearance, world);
       pins.push(pin);
     }
     this.pinLayer.append(...pins);
@@ -1462,6 +2111,8 @@ export default class JournalCanvas {
       const world = owner ? anchorWorld(this.#cardBox(data.noteId), { x: data.x, y: data.y }) : data;
       pin.style.left = `${world.x}px`;
       pin.style.top = `${world.y}px`;
+      const canonical = this.#resolvePinAppearance({ attached: false, pinId: id });
+      if (canonical) this.#applyCanonicalPin(pin, canonical, world);
     }
   }
 
@@ -1493,6 +2144,9 @@ export default class JournalCanvas {
   #setSelectedPin(ref) {
     this.selectedPinRef = ref ?? null;
     if (ref) this.selectedPinRefs.clear();
+    if (this.pinPopover?.mode === "pin" && ref && this.pinPopover.ref !== ref) {
+      this.#closePinPopover();
+    }
     this.#syncPinSelection();
   }
 
@@ -3565,6 +4219,8 @@ export default class JournalCanvas {
     this.root.style.setProperty("--jn-zoom-comp", String(comp));
     this.root.style.setProperty("--jn-main-pin-size", `${PIN_WORLD_SIZE}px`);
     this.root.style.setProperty("--jn-pin-hit-size", `${PIN_SCREEN_HIT_SIZE / k}px`);
+    this.#syncCanonicalPinSizes();
+    if (this.pinPopover) this.#positionPinPopover(this.pinPopover.anchor);
   }
 
   #queueZoomComp() {
@@ -5056,7 +5712,13 @@ export default class JournalCanvas {
           if (press.moved > DRAG_THRESHOLD || press.finish) this.#finishPinMove(ev);
           else this.#updatePinInteraction(ev);
         } else if (press.moved > DRAG_THRESHOLD || press.finish) this.#finishPinConnection(ev);
-        else this.#updatePinInteraction(ev);
+        else {
+          // A plain first click is both the existing thread-arm click and the selected-pin
+          // editor trigger. Opening never consumes the link flow; a following pin press still
+          // completes a connection after closing this editor.
+          if (state.mode === "thread") this.#openPinPopoverForRef(state.sourceRef);
+          this.#updatePinInteraction(ev);
+        }
         return;
       }
       if (!drag) return;

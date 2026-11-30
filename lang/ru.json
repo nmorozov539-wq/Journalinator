@@ -500,5 +500,13 @@
   "JN.Canvas.NewLook": "Новый вид полотна",
   "JN.Canvas.Presets": "Виды полотна",
   "JN.Canvas.Unavailable": "Оформление полотна здесь недоступно.",
-  "JN.Canvas.UnavailableHint": "Откройте доступное полотно, чтобы изменить его оформление."
+  "JN.Canvas.UnavailableHint": "Откройте доступное полотно, чтобы изменить его оформление.",
+  "JN.Pin.Appearance": "Оформление булавки",
+  "JN.Pin.DefaultAppearance": "Оформление новых булавок",
+  "JN.Pin.Style": "Стиль",
+  "JN.Pin.Color": "Цвет",
+  "JN.Pin.Unavailable": "Недоступно",
+  "JN.Pin.UseCreatorColor": "Цвет создателя",
+  "JN.Pin.SetDefault": "Сделать по умолчанию",
+  "JN.Pin.DefaultSaved": "Сохранено по умолчанию"
 }

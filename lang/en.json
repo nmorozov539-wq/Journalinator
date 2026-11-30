@@ -500,5 +500,13 @@
   "JN.Canvas.NewLook": "New canvas look",
   "JN.Canvas.Presets": "Canvas looks",
   "JN.Canvas.Unavailable": "Canvas appearance is unavailable here.",
-  "JN.Canvas.UnavailableHint": "Open a writable canvas to edit its appearance."
+  "JN.Canvas.UnavailableHint": "Open a writable canvas to edit its appearance.",
+  "JN.Pin.Appearance": "Pin appearance",
+  "JN.Pin.DefaultAppearance": "Default pin appearance",
+  "JN.Pin.Style": "Style",
+  "JN.Pin.Color": "Color",
+  "JN.Pin.Unavailable": "Unavailable",
+  "JN.Pin.UseCreatorColor": "Use creator color",
+  "JN.Pin.SetDefault": "Set as default",
+  "JN.Pin.DefaultSaved": "Default saved"
 }

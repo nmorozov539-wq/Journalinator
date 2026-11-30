@@ -279,3 +279,42 @@ Excluded pre-existing work: `docs/appearance-api/08-ui-map.md` formatting and un
 - Exact committed diff digest: `42b6ec84b2fd50bf6804d0b4a1bd5198f0d2c6de8631d5617a95692f24e60cdb` (`git diff --binary 173cbb4..39a7e31 | sha256sum`).
 - Review identity before the final Low color-dedup/preview fix: base `173cbb4`, tracked Stage 3 diff SHA-256 `6eda532e92d814c650b5e4304c4b179726b65718cbd831569f4648d7db420f7c`; new tests `appearance-link-paint` `2d44556f…`, `appearance-link-inspector` `53364c12…`. Final Low delta tracked diff SHA-256 `c75d343754b45dad4c27fdd38de102ae054b07060f67a389b4872deefc9d9535`; delta review approved. The committed diff digest above includes both.
 - Approval is scoped to that diff. The follow-up execution-record commit changes documentation only.
+
+## UI phase Stage 4 - pins (2026-11-30)
+
+Status: complete, independently reviewed, committed. No stamp/note cutover.
+
+### Implemented
+
+- Attached anchors and free/note-owned board pins resolve canonical PinSettings per pin and paint through `renderPin` when the facade/callback exists. Legacy CSS pins remain exact otherwise. The logical point, saved coordinates, anchor/pin references, link endpoints, drag/link-creation/delete and undo stay unchanged.
+- Canonical buttons keep all pin data attributes/classes and selection/snap/hover states. Artwork size/attachment come from the definition; the button remains centered on the logical point and the hit target is at least 20 screen px (`max(20/zoom, art extent)`) independent of art size.
+- Player colors use the resolver's explicit → creator → note author → neutral precedence. Player swatches and **Use creator color** write `playerId` only; no literal user color or geometry is stored. Stored explicit `playerId:null`/absence is preserved through style writes and Set as default, so creator-follow never freezes to the effective creator ID.
+- A plain pin click opens a screen-space anchored popover with every registered pin definition/live preview, an unavailable saved-definition entry, player swatches, Use creator, and Set as default. Drags/connections do not open it; outside/Escape/different-pin/view-switch/pin disappearance close it.
+- `openPinDefaults(anchor)` edits `viewer.placement.pin` without a selected pin and respects read-only. The toolbar slider menu opens/closes it on both canvases; closing the popover closes the owning `<details>`.
+- Stage 2's anchor-pin legacy projection was corrected to read the owning note's `attachment.pinStyle`; board pins stay legacy enamel. This prevents the Stage 4 cutover from silently restyling existing note pins or canonicalizing the wrong definition on first write.
+- Localization keys for the pin appearance/default menu were added in English and Russian.
+
+### Files
+
+Tracked: `scripts/app/canvas.mjs`, `scripts/app/journal-app.mjs`, `scripts/appearance/adapters/shared.mjs`, `scripts/appearance/adapters/private.mjs`, `lang/en.json`, `lang/ru.json`, `docs/appearance-api/09-execution-record.md`.
+New: `tests/appearance-pin-legacy.test.mjs`, `tests/appearance-pin-paint.test.mjs`, `tests/appearance-pin-popover.test.mjs`.
+Excluded pre-existing work: `docs/appearance-api/08-ui-map.md` formatting and untracked `docs/appearance-api/UI-plan.md`.
+
+### Verification
+
+- `node --test tests/appearance-pin-legacy.test.mjs tests/appearance-pin-paint.test.mjs tests/appearance-pin-popover.test.mjs tests/pin-gestures.test.mjs tests/pin-delete.test.mjs tests/pin-routing.test.mjs tests/pin-transfer.test.mjs tests/pin-transition.test.mjs tests/appearance-board-pin-regression.test.mjs` -> 47 pass, 0 fail.
+- `node --test tests/appearance-*.test.mjs` -> 369 pass, 0 fail.
+- `node --test tests/canvas-ui.test.mjs tests/private-ui.test.mjs tests/appearance-ui-shell.test.mjs tests/ui-smoke.test.mjs` -> 44 pass, 0 fail.
+- `npm test` -> 1073 pass, 0 fail (reviewer-run on the approved diff; focused suites re-run after).
+- `npm run check` -> pass; `git diff --check` -> clean; both languages valid and 510 keys each.
+- No Foundry process, world, socket session, browser connection or live macro was used.
+
+### Independent review and resolution
+
+- First review rejected: attached pins projected enamel because adapters read the anchor instead of the owning note's `attachment.pinStyle`; creator-follow round-tripped to the effective creator ID on the next style/default write; the toolbar defaults `<details>` stayed open after outside dismissal; tests missed both boundaries.
+- Fixes: adapters read the note pin style for anchor pins (board pins remain enamel); JournalApp preserves stored explicit `playerId`/definition ID through resolve and complete writes; default popover close callback closes the toolbar details; added shared-adapter projection tests and an attached creator-follow popover test.
+- Re-review approved with no High/Medium findings. Remaining limitations: private-adapter projection and JournalApp stored-player preservation were manually probed but not committed as dedicated tests; toolbar-details sync has no committed regression test; copying viewer pin defaults into newly created pins is correctly deferred to Stage 7; offline tests cannot certify pixels/native pointer geometry/Foundry internals.
+
+- Commit: pending at record time.
+- Exact reviewed diff identity: base `79ce2dd`, tracked Stage 4 diff SHA-256 `643a8213e72d0012add1301de5662b02b8da820fd573448fd0b4ffc8de5d92b0`; new tests `appearance-pin-legacy` `f7160e7e…`, `appearance-pin-paint` `43b205a9…`, `appearance-pin-popover` `7198d258…`; combined tracked+new SHA-256 `55fe421062e6054fc27489b444e53d12227a362327f518772fd16a7f8f053a2f`.
+- Approval is scoped to that diff. The follow-up execution-record commit changes documentation only.

@@ -173,6 +173,7 @@ export function createPrivateAdapter(deps = {}) {
         found: true,
         raw: anchor.appearance ?? null,
         anchor,
+        pinStyle: workspace?.notes?.[target.noteId]?.attachment?.pinStyle ?? null,
         set: envelope => { anchor.appearance = envelope; }
       };
     }
@@ -207,8 +208,11 @@ export function createPrivateAdapter(deps = {}) {
     if (target.kind === "note-link" || target.kind === "pin-link") {
       return { link: projectLegacyLink(source.link ?? {}, null, { boardPin: target.kind === "pin-link" }) };
     }
-    if (target.kind === "anchor-pin" || target.kind === "board-pin") {
-      return { pin: projectLegacyPin(source.anchor ?? source.pin ?? {}) };
+    if (target.kind === "anchor-pin") {
+      return { pin: projectLegacyPin({ pinStyle: source.pinStyle ?? undefined }) };
+    }
+    if (target.kind === "board-pin") {
+      return { pin: projectLegacyPin({}) };
     }
     if (target.kind === "private-background") {
       const theme = typeof deps.getTheme === "function" ? deps.getTheme() : null;
