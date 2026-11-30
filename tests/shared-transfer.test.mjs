@@ -444,6 +444,60 @@ test("private→shared publish attributes the copy to the publisher and records 
   assert.equal(totalCreated, 2, "creation counters are not duplicated");
 });
 
+test("creation provenance survives shared→private and private→shared transfers", async () => {
+  const sharedSource = await makeSharedNote("# Provenance shared source\n\nBody", { x: 900, y: 900 });
+  await sharedSource.update({ "system.creationTypeId": "document" });
+
+  await requestWrite({
+    type: "sendSharedToPrivate", toUserId: recipient.id, noteIds: [sharedSource.id]
+  });
+  const pending = pendingFor("Provenance shared source");
+  assert.ok(pending);
+  assert.equal(pending.notes[0].note.creationTypeId, "document",
+    "shared→private packing keeps validated provenance");
+  await privateStore.acceptTransfer(pending.id, recipient.id);
+  const recipientPage = privateStore.findActive(recipient.id);
+  const privateCopy = Object.values(privateStore.read(recipientPage).notes)
+    .find(note => note.body === "# Provenance shared source\n\nBody");
+  assert.ok(privateCopy);
+  assert.equal(privateCopy.creationTypeId, "document",
+    "shared→private acceptance preserves provenance in private storage");
+
+  const gmPage = privateStore.findActive(gm.id) ?? await privateStore.createFor(gm);
+  const workspace = privateStore.read(gmPage);
+  const made = privateStore.makeNote({
+    body: "# Provenance private source\n\nBody",
+    noteId: "ProvenancePublish1",
+    creationTypeId: "profile",
+    x: 1200,
+    y: 1200,
+    cards: workspace.layout.cards,
+    notes: workspace.notes
+  });
+  workspace.notes[made.note.id] = made.note;
+  workspace.layout.cards[made.note.id] = made.card;
+  await privateStore.save(gmPage, workspace, privateStore.flags(gmPage).rev ?? 0);
+  await requestWrite({ type: "publishPrivateNotes", noteIds: [made.note.id] });
+  const published = sharedBody("# Provenance private source\n\nBody");
+  assert.ok(published);
+  assert.equal(published.system.creationTypeId, "profile",
+    "private→shared publishing keeps provenance outside the appearance envelope");
+
+  const legacy = await makeSharedNote("# Provenance-free source\n\nOld body", { x: 1500, y: 900 });
+  await requestWrite({
+    type: "sendSharedToPrivate", toUserId: recipient.id, noteIds: [legacy.id]
+  });
+  const legacyPending = pendingFor("Provenance-free source");
+  assert.ok(legacyPending);
+  assert.equal(Object.hasOwn(legacyPending.notes[0].note, "creationTypeId"), false,
+    "old shared notes without provenance still pack");
+  await privateStore.acceptTransfer(legacyPending.id, recipient.id);
+  const legacyCopy = Object.values(privateStore.read(privateStore.findActive(recipient.id)).notes)
+    .find(note => note.body === "# Provenance-free source\n\nOld body");
+  assert.ok(legacyCopy, "old notes without provenance still transfer");
+  assert.equal(Object.hasOwn(legacyCopy, "creationTypeId"), false);
+});
+
 test("an oversized shared transfer is rejected without a pending offer", async () => {
   const source = await makeSharedNote("x".repeat(MAX_TRANSFER_TEXT + 1), { x: 1200, y: 1200 });
   const pendingBefore = Object.keys(privateStore.transfers()).length;

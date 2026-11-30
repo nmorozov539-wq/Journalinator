@@ -42,7 +42,8 @@ foundry.applications = {
 
 const socket = await import("../scripts/socket.mjs");
 const edit = await import("../scripts/edit-session.mjs");
-const { default: JournalApp, quickCreateModel } = await import("../scripts/app/journal-app.mjs");
+const { default: JournalApp, quickCreateModel, clipboardEntryForNote, clipboardPasteMessage } =
+  await import("../scripts/app/journal-app.mjs");
 const { buildCreationPayload } = await import("../scripts/app/creation-menu.mjs");
 const { viewerCreationAppearance } = await import("../scripts/appearance/creation-defaults.mjs");
 const { createPreferencesAdapter } = await import("../scripts/appearance/adapters/preferences.mjs");
@@ -656,6 +657,7 @@ test("private copy/paste preserves copied appearance instead of applying fresh-n
       body: "Copied private note",
       layout: "plain",
       skin: { ...SKIN },
+      creationTypeId: "profile",
       appearance: creationEnvelope(),
       x: 0,
       y: 0
@@ -671,9 +673,146 @@ test("private copy/paste preserves copied appearance instead of applying fresh-n
     const copied = privateStore.read(page).notes[ids[0]];
     assert.deepEqual(copied.appearance, creationEnvelope());
     assert.notDeepEqual(copied.appearance, creationEnvelope(SECOND_STORED_NOTE));
+    assert.equal(copied.creationTypeId, "profile",
+      "private copy/paste preserves creation provenance");
     assert.deepEqual(privateStore.read(page).notes[note.id].appearance, creationEnvelope());
   } finally {
     workspace.destroy();
     game.user = gm;
   }
+});
+
+test("shared create stores and replies validated creation provenance outside appearance", async () => {
+  game.user = gm;
+  game.journalinator = {};
+  const appearance = creationEnvelope();
+  const createdEvents = [];
+  const hookId = Hooks.on("journalinatorNoteCreated", event => createdEvents.push(event));
+  let reply;
+  try {
+    reply = await socket.requestEditReply(createMessage({
+      body: "provenance shared create",
+      appearance,
+      creationTypeId: "document",
+      requestEdit: true,
+      clientSessionId: "provenance-create-tab"
+    }));
+    assert.equal(reply.type, "noteCreated");
+    assert.equal(reply.creationTypeId, "document");
+    const page = containers.shared.pages.get(reply.noteId);
+    assert.equal(page.system.creationTypeId, "document");
+    assert.deepEqual(page.system.appearance, appearance);
+    assert.equal(Object.hasOwn(page.system.appearance, "creationTypeId"), false,
+      "provenance is note metadata, never part of the appearance envelope");
+    const event = createdEvents.find(entry => entry.noteId === reply.noteId);
+    assert.ok(event, "creation still fires the existing activity hook");
+    assert.equal(event.creationTypeId, "document");
+    assert.ok(reply.lease);
+    assert.equal(edit.leaseFor(reply.noteId)?.leaseToken, reply.lease.leaseToken,
+      "provenance does not affect the existing creation lease");
+  } finally {
+    if (reply?.lease) {
+      await socket.requestEditReply({ type: "endNoteEdit", noteId: reply.noteId, lease: reply.lease });
+    }
+    Hooks.off("journalinatorNoteCreated", hookId);
+  }
+});
+
+test("invalid creation provenance is dropped without rejecting the note", async () => {
+  game.user = gm;
+  game.journalinator = {};
+  for (const [index, value] of ["Document", "bad id", "x".repeat(81), 42, "", null].entries()) {
+    const body = `invalid provenance ${index}`;
+    const reply = await socket.requestEditReply(createMessage({ body, creationTypeId: value }));
+    assert.equal(reply.type, "noteCreated", `${JSON.stringify(value)} must not reject the note`);
+    assert.equal(Object.hasOwn(reply, "creationTypeId"), false);
+    const page = containers.shared.pages.get(reply.noteId);
+    assert.equal(Object.hasOwn(page.system, "creationTypeId"), false);
+  }
+});
+
+test("private menu creation records provenance and preserves appearance", async () => {
+  const owner = makeUser("PrivateProvenance001", { name: "Provenance owner" });
+  game.user = owner;
+  const page = await privateStore.createFor(owner);
+  const workspace = new PrivateWorkspace({
+    resolveNoteCreationAppearance: () => creationEnvelope()
+  });
+  workspace.setPage(page);
+  try {
+    const id = await workspace.createFromTemplate("document");
+    assert.ok(id);
+    const note = privateStore.read(page).notes[id];
+    assert.equal(note.creationTypeId, "document");
+    assert.deepEqual(note.appearance, creationEnvelope());
+    assert.equal(note.revision, 0);
+    assert.equal(note.lastSave, null);
+    assert.equal(privateStore.noteView(page, note).system.creationTypeId, "document",
+      "the private note view exposes provenance outside its appearance payload");
+
+    const invalid = privateStore.makeNote({ body: "uppercase provenance", creationTypeId: "Document" });
+    assert.equal(Object.hasOwn(invalid.note, "creationTypeId"), false);
+    const valid = privateStore.makeNote({ body: "valid provenance", creationTypeId: "profile" });
+    assert.equal(valid.note.creationTypeId, "profile");
+    const absent = privateStore.makeNote({ body: "no provenance" });
+    assert.equal(Object.hasOwn(absent.note, "creationTypeId"), false);
+  } finally {
+    workspace.destroy();
+    game.user = gm;
+  }
+});
+
+test("shared copy/paste carries provenance while legacy notes still paste", async () => {
+  game.user = gm;
+  game.journalinator = {};
+  const note = {
+    system: {
+      body: "# Clipboard provenance",
+      layout: "plain",
+      skin: { ...SKIN },
+      template: { id: "document", slots: { title: true } },
+      creationTypeId: "document"
+    }
+  };
+  const entry = clipboardEntryForNote(note);
+  assert.equal(entry.creationTypeId, "document");
+  const message = clipboardPasteMessage(entry);
+  assert.equal(message.creationTypeId, "document");
+  await socket.requestWrite(message);
+  const pasted = [...containers.shared.pages.values()].find(page =>
+    page.type === NOTE_TYPE && page.system.body === "# Clipboard provenance");
+  assert.ok(pasted);
+  assert.equal(pasted.system.creationTypeId, "document");
+
+  const legacy = {
+    system: {
+      body: "# Legacy template provenance",
+      layout: "plain",
+      skin: { ...SKIN },
+      template: { id: "profile" }
+    }
+  };
+  const legacyEntry = clipboardEntryForNote(legacy);
+  assert.equal(legacyEntry.creationTypeId, "profile",
+    "an older note falls back to its valid built-in template id");
+  await socket.requestWrite(clipboardPasteMessage(legacyEntry));
+  const fallback = [...containers.shared.pages.values()].find(page =>
+    page.type === NOTE_TYPE && page.system.body === "# Legacy template provenance");
+  assert.ok(fallback);
+  assert.equal(fallback.system.creationTypeId, "profile");
+
+  const unprovenanced = {
+    system: {
+      body: "# No provenance paste",
+      layout: "plain",
+      skin: { ...SKIN }
+    }
+  };
+  const unprovenancedEntry = clipboardEntryForNote(unprovenanced);
+  assert.equal(Object.hasOwn(unprovenancedEntry, "creationTypeId"), false);
+  await socket.requestWrite(clipboardPasteMessage(unprovenancedEntry));
+  const plain = [...containers.shared.pages.values()].find(page =>
+    page.type === NOTE_TYPE && page.system.body === "# No provenance paste");
+  assert.ok(plain, "a note without provenance still copies and pastes");
+  assert.equal(Object.hasOwn(plain.system, "creationTypeId"), false);
 });

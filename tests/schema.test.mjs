@@ -76,8 +76,8 @@ function assertNumber(field, { required = true, integer = false, min, max, initi
 
 test("NoteModel top level is exactly the schema v2 shape", () => {
   assert.deepEqual(keysOf(noteSchema), [
-    "appearance", "attachment", "authorId", "body", "createdAt", "deleted", "lastSave",
-    "layout", "links", "revision", "schemaVersion", "skin", "template", "updatedAt"
+    "appearance", "attachment", "authorId", "body", "createdAt", "creationTypeId", "deleted",
+    "lastSave", "layout", "links", "revision", "schemaVersion", "skin", "template", "updatedAt"
   ]);
   assert.equal(kindOf(noteSchema.appearance), "ObjectField");
   assert.equal(noteSchema.appearance.options.required, false);
@@ -152,6 +152,26 @@ test("NoteModel template metadata is optional and only marks creation slots", ()
     assert.equal(kindOf(slots.schema[key]), "BooleanField", key);
     assert.equal(slots.schema[key].options.initial, false, key);
   }
+});
+
+test("NoteModel creation provenance is optional validated metadata", () => {
+  const creationTypeId = noteSchema.creationTypeId;
+  assert.equal(kindOf(creationTypeId), "StringField");
+  assert.equal(creationTypeId.options.required, false);
+  assert.equal(creationTypeId.options.nullable, true);
+  assert.equal(creationTypeId.options.initial, null);
+  assert.equal(creationTypeId.options.blank, false);
+  assert.equal(typeof creationTypeId.options.validate, "function");
+
+  const validate = creationTypeId.options.validate;
+  assert.equal(validate("document"), true);
+  assert.equal(validate("third-party.slug_1"), true);
+  assert.equal(validate(null), true);
+  assert.equal(validate(undefined), true);
+  assert.equal(validate("Document"), false, "uppercase provenance is rejected");
+  assert.equal(validate("bad id"), false, "spaces are rejected");
+  assert.equal(validate("x".repeat(81)), false, "oversized provenance is rejected");
+  assert.equal(validate(""), false, "blank is rejected");
 });
 
 test("NoteModel attachment configuration is preserved", () => {

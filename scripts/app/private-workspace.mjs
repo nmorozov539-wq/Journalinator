@@ -13,6 +13,8 @@ import {
   PIN_STYLES, defaultLinkCosmetics, resolveAttachment
 } from "../presentation.mjs";
 import { getCreationChoice, openCreationMenu } from "./creation-menu.mjs";
+import { creationTypeIdForTemplate } from "./creation-registry.mjs";
+import { normalizeCreationTypeId } from "../creation-provenance.mjs";
 import { createNoteFromQuery } from "../templates.mjs";
 import { getLayout } from "../layouts/registry.mjs";
 import { resolveSkin } from "../skins/registry.mjs";
@@ -322,6 +324,7 @@ export default class PrivateWorkspace {
       layout: choice.layout,
       skin: choice.skin,
       template: choice.template,
+      creationTypeId: creationTypeIdForTemplate(choice.id),
       x,
       y,
       focus: choice.focus
@@ -335,7 +338,7 @@ export default class PrivateWorkspace {
   }
 
   async #createNote({
-    body = "", layout = "plain", skin = null, template = null,
+    body = "", layout = "plain", skin = null, template = null, creationTypeId = null,
     x = 0, y = 0, focus = "body-start"
   }) {
     const cards = this.workspace?.layout?.cards ?? {};
@@ -345,7 +348,7 @@ export default class PrivateWorkspace {
     try {
       const appearance = validatedCreationAppearance(this.resolveNoteCreationAppearance?.() ?? null);
       ({ note, card } = privateStore.makeNote({
-        body, layout, skin, template, appearance, x, y, cards, notes
+        body, layout, skin, template, creationTypeId, appearance, x, y, cards, notes
       }));
     } catch {
       ui.notifications?.warn(t("JN.Creation.Failed"));
@@ -995,13 +998,17 @@ export default class PrivateWorkspace {
     const entries = (Array.isArray(ids) ? ids : [])
       .map(id => this.workspace?.notes?.[id])
       .filter(Boolean)
-      .map(note => ({
-        body: note.body,
-        layout: note.layout,
-        skin: resolveSkin(note.skin),
-        ...(note.appearance && typeof note.appearance === "object"
-          ? { appearance: JSON.parse(JSON.stringify(note.appearance)) } : {})
-      }));
+      .map(note => {
+        const creationTypeId = normalizeCreationTypeId(note.creationTypeId);
+        return {
+          body: note.body,
+          layout: note.layout,
+          skin: resolveSkin(note.skin),
+          ...(creationTypeId ? { creationTypeId } : {}),
+          ...(note.appearance && typeof note.appearance === "object"
+            ? { appearance: JSON.parse(JSON.stringify(note.appearance)) } : {})
+        };
+      });
     if (!entries.length) return false;
     this.clipboard = entries;
     this.onCopy?.(entries);
@@ -1018,6 +1025,7 @@ export default class PrivateWorkspace {
           body: typeof entry?.body === "string" ? entry.body : "",
           layout: entry?.layout === "profile" ? "profile" : "plain",
           skin: entry?.skin ?? null,
+          creationTypeId: entry?.creationTypeId ?? null,
           appearance: entry?.appearance && typeof entry.appearance === "object"
             ? entry.appearance : null,
           x, y,

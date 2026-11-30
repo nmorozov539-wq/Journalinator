@@ -29,6 +29,7 @@ import { parseDocument, deriveTitle } from "./document/index.mjs";
 import { getLayout, isLayout } from "./layouts/registry.mjs";
 import { resolveSkin } from "./skins/registry.mjs";
 import { normalizeTemplateMeta } from "./templates.mjs";
+import { normalizeCreationTypeId } from "./creation-provenance.mjs";
 import { t } from "./i18n.mjs";
 
 export const TRANSFER_VERSION = 2;
@@ -454,6 +455,7 @@ export function countSharedTransferDrops(sharedPages, noteIds) {
 function sharedTransferNote(page) {
   const system = sharedSystem(page);
   const template = normalizeTemplateMeta(system.template);
+  const creationTypeId = normalizeCreationTypeId(system.creationTypeId);
   const note = {
     schemaVersion: NOTE_SCHEMA_VERSION,
     id: typeof page?.id === "string" ? page.id : page?._id,
@@ -462,6 +464,7 @@ function sharedTransferNote(page) {
     layout: system.layout,
     skin: resolveSkin(system.skin),
     ...(template ? { template } : {}),
+    ...(creationTypeId ? { creationTypeId } : {}),
     attachment: resolveAttachment({ attachment: system.attachment }),
     links: (Array.isArray(system.links) ? system.links : []).map(packLink),
     authorId: typeof system.authorId === "string" ? system.authorId : "",
@@ -640,6 +643,7 @@ export function buildPrivateTransfer(workspace, noteIds, {
   const packed = selected.map(noteId => {
     const source = notes[noteId];
     const template = normalizeTemplateMeta(source.template);
+    const creationTypeId = normalizeCreationTypeId(source.creationTypeId);
     const note = {
       schemaVersion: NOTE_SCHEMA_VERSION,
       id: source.id,
@@ -648,6 +652,7 @@ export function buildPrivateTransfer(workspace, noteIds, {
       layout: source.layout,
       skin: resolveSkin(source.skin),
       ...(template ? { template } : {}),
+      ...(creationTypeId ? { creationTypeId } : {}),
       attachment: resolveAttachment({ attachment: source.attachment }),
       links: (Array.isArray(source.links) ? source.links : []).map(packLink),
       authorId: typeof source.authorId === "string" ? source.authorId : "",
@@ -886,6 +891,7 @@ export function importPrivateTransfer(workspace, transfer, recipientId) {
     const sourceNote = entry.note;
     const oldId = sourceNote.id;
     const newId = noteIdMap.get(oldId);
+    const creationTypeId = normalizeCreationTypeId(sourceNote.creationTypeId);
     const note = {
       id: newId,
       body: sourceNote.body,
@@ -893,6 +899,7 @@ export function importPrivateTransfer(workspace, transfer, recipientId) {
       layout: sourceNote.layout,
       skin: resolveSkin(sourceNote.skin),
       template: normalizeTemplateMeta(sourceNote.template),
+      ...(creationTypeId ? { creationTypeId } : {}),
       attachment: resolveAttachment({ attachment: sourceNote.attachment }),
       links: [],
       authorId: recipientId,

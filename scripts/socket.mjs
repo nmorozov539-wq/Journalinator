@@ -23,6 +23,7 @@ import {
 } from "./edit-session.mjs";
 import { t } from "./i18n.mjs";
 import { normalizeTemplateMeta } from "./templates.mjs";
+import { normalizeCreationTypeId } from "./creation-provenance.mjs";
 import { templateMetaForBody } from "./editor/session.mjs";
 import {
   MAX_TRANSFER_NOTES, MAX_TRANSFER_TEXT, buildPrivateTransfer, buildSharedTransfer, importPrivateTransfer
@@ -1173,6 +1174,7 @@ async function createV2NotePage(shared, fields, senderUserId, { noteId, source =
     ? noteId : foundry.utils.randomID();
   const body = typeof fields?.body === "string" ? fields.body : null;
   if (body === null || body.length > MAX_NOTE_BODY_LENGTH) return { error: "invalid" };
+  const creationTypeId = normalizeCreationTypeId(fields?.creationTypeId);
   if (!isLayout(fields?.layout)) return { error: "invalid" };
   const skin = cleanNoteSkin(fields?.skin);
   if (!skin) return { error: "invalid" };
@@ -1213,6 +1215,7 @@ async function createV2NotePage(shared, fields, senderUserId, { noteId, source =
         layout: fields.layout,
         skin: seeded,
         template,
+        ...(creationTypeId ? { creationTypeId } : {}),
         attachment: {
           mainPinEnabled: true,
           mainSnapRadius: 24,
@@ -1270,11 +1273,12 @@ async function createV2NotePage(shared, fields, senderUserId, { noteId, source =
     layout: fields.layout,
     skin: seeded,
     template,
+    ...(creationTypeId ? { creationTypeId } : {}),
     revision: 0,
     source: source === "paste" ? "paste" : "create",
     createdAt: now
   });
-  return { page, card, skin: seeded, template };
+  return { page, card, skin: seeded, template, creationTypeId };
 }
 
 /** A pending-transfer id that is not already stored on the private container. */
@@ -1590,6 +1594,7 @@ async function handlePublishPrivateMessage(message, senderUserId) {
   try {
     for (const noteId of imported.imported) {
       const note = imported.workspace.notes[noteId];
+      const creationTypeId = normalizeCreationTypeId(note.creationTypeId);
       const created = await JournalEntryPage.create({
         _id: noteId,
         name: notePageName(noteId),
@@ -1601,6 +1606,7 @@ async function handlePublishPrivateMessage(message, senderUserId) {
           layout: note.layout,
           skin: note.skin,
           template: normalizeTemplateMeta(note.template),
+          ...(creationTypeId ? { creationTypeId } : {}),
           attachment: note.attachment,
           links: note.links,
           ...(cleanIncomingAppearance(note.appearance) ? { appearance: cleanIncomingAppearance(note.appearance) } : {}),
@@ -1637,6 +1643,7 @@ async function handlePublishPrivateMessage(message, senderUserId) {
   const newPins = imported.workspace.layout.pins;
   for (const created of createdPages) {
     const note = imported.workspace.notes[created.id];
+    const creationTypeId = normalizeCreationTypeId(note.creationTypeId);
     Hooks.callAll("journalinatorNoteCreated", {
       noteId: created.id,
       authorId: senderUserId,
@@ -1644,6 +1651,7 @@ async function handlePublishPrivateMessage(message, senderUserId) {
       previousBody: "",
       layout: note.layout,
       skin: note.skin,
+      ...(creationTypeId ? { creationTypeId } : {}),
       revision: 0,
       source: "paste",
       createdAt: now
@@ -1759,6 +1767,7 @@ async function handleMessage(message, senderUserId) {
       const created = await createV2NotePage(shared, {
         body: message.body, layout: message.layout, skin: message.skin,
         template: message.template,
+        creationTypeId: normalizeCreationTypeId(message.creationTypeId),
         appearance: isObject(message.appearance) ? message.appearance : null,
         x: message.x, y: message.y
       }, senderUserId, { source: "paste" });
@@ -3263,6 +3272,7 @@ async function handleCreateNote(shared, message, senderUserId) {
     layout: page.system.layout,
     skin,
     template: normalizeTemplateMeta(page.system.template),
+    ...(created.creationTypeId ? { creationTypeId: created.creationTypeId } : {}),
     ...(page.system.appearance && typeof page.system.appearance === "object"
       ? { appearance: deepClone(page.system.appearance) } : {}),
     card,

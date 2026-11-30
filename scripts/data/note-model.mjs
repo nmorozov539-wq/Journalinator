@@ -3,6 +3,7 @@ import {
   LINK_ENDS, LINK_MATERIALS, LINK_PATTERNS, LINK_SLACK, LINK_THICKNESS, PIN_STYLES
 } from "../presentation.mjs";
 import { FONTS, PAPERS } from "../skins/registry.mjs";
+import { CREATION_TYPE_ID_PATTERN } from "../creation-provenance.mjs";
 
 const fields = foundry.data.fields;
 
@@ -118,6 +119,21 @@ export default class NoteModel extends foundry.abstract.TypeDataModel {
           annotation: new fields.BooleanField({ initial: false })
         }, { required: true, initial: () => ({}) })
       }, { required: false, nullable: true, initial: null }),
+      /**
+       * Optional creation-entry provenance. This is metadata for future preset
+       * grouping only: never a renderer selector or content field. StringField has
+       * no pattern/max options, so the shared slug rule is enforced by the validator.
+       */
+      creationTypeId: new fields.StringField({
+        required: false,
+        nullable: true,
+        initial: null,
+        blank: false,
+        validate: value => value === null || value === undefined
+          || (typeof value === "string"
+            && value.length <= 80
+            && CREATION_TYPE_ID_PATTERN.test(value))
+      }),
       authorId: new fields.StringField({ required: true }),
       createdAt: new fields.NumberField({ required: true }),
       updatedAt: new fields.NumberField({ required: true }),

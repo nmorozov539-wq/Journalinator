@@ -11,6 +11,8 @@ import {
   noteMatchesFilters, noteMatchesQuery, noteSearchLabel, noteSecondaryExcerpt
 } from "./note-search.mjs";
 import { createNoteFromQuery } from "../templates.mjs";
+import { normalizeCreationTypeId } from "../creation-provenance.mjs";
+import { creationTypeIdForTemplate } from "./creation-registry.mjs";
 import { openHistoryDialog } from "./history-dialog.mjs";
 import {
   incompatibleNoticeHTML,
@@ -208,14 +210,23 @@ export async function createSharedNoteFromQuery({
   return result;
 }
 
+/** Optional creation provenance for a note, never inferred from renderer or Auto output. */
+function noteCreationTypeId(note) {
+  return normalizeCreationTypeId(note?.creationTypeId)
+    ?? normalizeCreationTypeId(note?.system?.creationTypeId)
+    ?? creationTypeIdForTemplate(note?.system?.template ?? note?.template);
+}
+
 /** Internal clipboard entry: current v2 content only, never title/blocks/identity. */
 export function clipboardEntryForNote(note) {
   const system = note?.system ?? {};
+  const creationTypeId = noteCreationTypeId(note);
   return {
     body: typeof system.body === "string" ? system.body : "",
     layout: system.layout === "profile" ? "profile" : "plain",
     skin: resolveSkin(note),
     template: normalizeTemplateMeta(system.template),
+    ...(creationTypeId ? { creationTypeId } : {}),
     ...(system.appearance && typeof system.appearance === "object"
       ? { appearance: JSON.parse(JSON.stringify(system.appearance)) } : {})
   };
@@ -223,12 +234,14 @@ export function clipboardEntryForNote(note) {
 
 /** `pasteNote` protocol message; the active GM allocates fresh ids. */
 export function clipboardPasteMessage(entry, { x = 0, y = 0 } = {}) {
+  const creationTypeId = noteCreationTypeId(entry);
   return {
     type: "pasteNote",
     body: typeof entry?.body === "string" ? entry.body : "",
     layout: entry?.layout === "profile" ? "profile" : "plain",
     skin: entry?.skin ?? resolveSkin({}),
     template: normalizeTemplateMeta(entry?.template),
+    ...(creationTypeId ? { creationTypeId } : {}),
     ...(entry?.appearance && typeof entry.appearance === "object"
       ? { appearance: JSON.parse(JSON.stringify(entry.appearance)) } : {}),
     x: Number.isFinite(x) ? x : 0,
@@ -1016,6 +1029,7 @@ export default class JournalApp extends ApplicationV2 {
       y,
       clientSessionId,
       appearance,
+      creationTypeId: creationTypeIdForTemplate(templateId),
       requestEditReply,
       onCreated: created => this.#onNoteCreated(created)
     });

@@ -274,19 +274,24 @@ test("clipboard is v2 body/layout/skin/template only and paste allocates fresh i
     }
   };
   const entry = clipboardEntryForNote(note);
-  assert.deepEqual(Object.keys(entry).sort(), ["body", "layout", "skin", "template"]);
+  assert.deepEqual(Object.keys(entry).sort(),
+    ["body", "creationTypeId", "layout", "skin", "template"]);
   assert.equal(entry.body, "# Title\n\nBody");
   assert.equal(entry.layout, "profile");
   assert.equal(entry.skin.paper, "parchment");
+  assert.equal(entry.creationTypeId, "profile",
+    "the clipboard carries provenance, not a renderer or content field");
   assert.deepEqual(entry.template, {
     id: "profile", slots: { title: false, image: true, annotation: true }
   });
 
   const paste = clipboardPasteMessage(entry, { x: 40, y: 50 });
-  assert.deepEqual(Object.keys(paste).sort(), ["body", "layout", "skin", "template", "type", "x", "y"]);
+  assert.deepEqual(Object.keys(paste).sort(),
+    ["body", "creationTypeId", "layout", "skin", "template", "type", "x", "y"]);
   assert.equal(paste.type, "pasteNote");
   assert.equal(paste.x, 40);
   assert.equal(paste.y, 50);
+  assert.equal(paste.creationTypeId, "profile");
   assert.deepEqual(paste.template, entry.template);
   assert.equal("title" in paste, false);
   assert.equal("id" in paste, false);

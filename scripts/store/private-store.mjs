@@ -17,6 +17,7 @@ import {
 } from "../skins/registry.mjs";
 import { originFromBox } from "../sizing/geometry.mjs";
 import { normalizeTemplateMeta, templateSkin } from "../templates.mjs";
+import { normalizeCreationTypeId } from "../creation-provenance.mjs";
 import {
   MAX_TRANSFER_NOTES, MAX_TRANSFER_TEXT, importPrivateTransfer
 } from "../private-transfer.mjs";
@@ -323,6 +324,7 @@ function normalizeLastSave(lastSave) {
 export function normalizeNoteV2(note, id = null) {
   const noteId = typeof note?.id === "string" && note.id
     ? note.id : (typeof id === "string" && id ? id : randomID());
+  const creationTypeId = normalizeCreationTypeId(note?.creationTypeId);
   return copyOptionalAppearance(note, {
     id: noteId,
     body: typeof note?.body === "string" ? note.body : "",
@@ -330,6 +332,7 @@ export function normalizeNoteV2(note, id = null) {
     layout: isLayout(note?.layout) ? note.layout : "plain",
     skin: resolveSkin(note?.skin),
     template: normalizeTemplateMeta(note?.template),
+    ...(creationTypeId ? { creationTypeId } : {}),
     attachment: resolveAttachment({ attachment: note?.attachment }),
     links: (Array.isArray(note?.links) ? note.links : []).map(normalizeLink),
     authorId: typeof note?.authorId === "string" ? note.authorId : "",
@@ -1143,6 +1146,7 @@ class PrivateStore {
    */
   noteView(page, note) {
     const id = note.id;
+    const creationTypeId = normalizeCreationTypeId(note.creationTypeId);
     const system = {
       schemaVersion: NOTE_SCHEMA_VERSION,
       body: note.body,
@@ -1150,6 +1154,7 @@ class PrivateStore {
       layout: note.layout,
       skin: resolveSkin(note.skin),
       template: note.template ? clone(note.template) : null,
+      ...(creationTypeId ? { creationTypeId } : {}),
       attachment: resolveAttachment({ attachment: note.attachment }),
       links: (note.links ?? []).map(link => clone(link)),
       authorId: typeof note.authorId === "string" ? note.authorId : (this.ownerId(page) || ""),
@@ -1262,7 +1267,7 @@ class PrivateStore {
    * layout presentation and portrait are derived on read. Skins seed deterministic tilt.
    */
   makeNote({
-    body = "", layout = "plain", skin = null, template = null,
+    body = "", layout = "plain", skin = null, template = null, creationTypeId = null,
     appearance = null, noteId, x = 0, y = 0, cards = {}, notes = null
   } = {}) {
     const id = typeof noteId === "string" && noteId ? noteId : randomID();
@@ -1283,6 +1288,7 @@ class PrivateStore {
     const spot = this.findFreeSpot(cards, width, height, x, y, rotation, notes);
     const ownerId = game.user?.id ?? "";
     const now = Date.now();
+    const cleanCreationTypeId = normalizeCreationTypeId(creationTypeId);
     const note = {
       id,
       body: bodyText,
@@ -1290,6 +1296,7 @@ class PrivateStore {
       layout: resolvedLayout,
       skin: resolvedSkin,
       template: normalizeTemplateMeta(template),
+      ...(cleanCreationTypeId ? { creationTypeId: cleanCreationTypeId } : {}),
       attachment: resolveAttachment({}),
       links: [],
       authorId: ownerId,
