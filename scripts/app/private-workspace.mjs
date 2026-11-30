@@ -41,7 +41,8 @@ function clamp(value, min, max, fallback) {
 /** The private tab's v2 canvas, shared editor, selection, history, trash and clipboard actions. */
 export default class PrivateWorkspace {
   constructor({
-    onChange, onSelectionChange, onSend, onStamp, onPinToolChange, onCopy
+    onChange, onSelectionChange, onSend, onStamp, onPinToolChange, onCopy,
+    onStampAppearance
   } = {}) {
     this.onChange = onChange ?? (() => {});
     this.onSelectionChange = onSelectionChange ?? (() => {});
@@ -49,6 +50,7 @@ export default class PrivateWorkspace {
     this.onStamp = onStamp ?? (() => {});
     this.onPinToolChange = onPinToolChange ?? (() => {});
     this.onCopy = onCopy ?? (() => {});
+    this.onStampAppearance = typeof onStampAppearance === "function" ? onStampAppearance : null;
     this.page = null;
     this.workspace = null;
     this.selectedNoteId = null;
@@ -496,6 +498,37 @@ export default class PrivateWorkspace {
       this.onSelectionChange(this.getSelectedNoteIds());
     }
     return applied;
+  }
+
+  /**
+   * Runs a canonical note-stamp write inside the private note's local lease so
+   * the appearance adapter sees the same coordinator/workspace revision as the
+   * existing private appearance path.
+   */
+  async applyStampAppearance(noteId, fields, context = {}) {
+    if (!this.onStampAppearance || !noteId || !this.workspace?.notes?.[noteId]) return false;
+    const result = await this.#withLease(noteId, (transport, grant) => this.onStampAppearance(
+      noteId,
+      fields,
+      { ...context, lease: grant.lease, workspaceRevision: grant.workspaceRev }
+    ), { checkpoint: false });
+    if (result === true || result?.ok === true) {
+      try { this.reloadWorkspace(); } catch { /* app handles incompatible reload */ }
+      this.onChange?.();
+      return true;
+    }
+    return false;
+  }
+
+  /** Remove a private layout label; attached legacy stamps clear with their note. */
+  async removeLabel(id) {
+    const label = this.workspace?.layout?.labels?.[id];
+    if (!label) return false;
+    return this.#save(data => {
+      const ids = label.noteId && stampUrl(label.stamp)
+        ? attachedStampIds(data.layout.labels ?? {}, label.noteId) : [id];
+      for (const removeId of ids) delete data.layout.labels[removeId];
+    });
   }
 
   async addImageNote(ids) {

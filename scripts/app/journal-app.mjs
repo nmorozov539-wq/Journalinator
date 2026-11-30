@@ -438,6 +438,89 @@ export default class JournalApp extends ApplicationV2 {
     }
   }
 
+  #stampTarget(noteId) {
+    if (!noteId) return null;
+    if (this.#view === "private") {
+      const page = this.#private.page;
+      if (!page?.id) return null;
+      return { kind: "note", board: "private", workspaceId: page.id, noteId };
+    }
+    return { kind: "note", board: "shared", noteId };
+  }
+
+  #resolveStampAppearance(noteId) {
+    const appearance = appearanceFacade();
+    const target = this.#stampTarget(noteId);
+    if (!appearance || !target) return null;
+    try {
+      const read = appearance.settings.read(target);
+      const resolved = appearance.resolve({ target });
+      const stamp = resolved?.value?.stamp ?? null;
+      const stored = read?.stored?.stamp ?? null;
+      if (stamp) {
+        // A saved-but-missing definition keeps its stored ID so the picker can
+        // retain and diagnose it; the renderer will not paint a substitute.
+        const requested = stored?.definitionId;
+        return requested && requested !== stamp.definitionId
+          ? { ...stamp, definitionId: requested, missing: true }
+          : stamp;
+      }
+      if (stored?.enabled === true && stored.definitionId) {
+        return {
+          enabled: true,
+          definitionId: stored.definitionId,
+          ink: stored.ink ?? { type: "literal", value: "#b85347" },
+          size: stored.size ?? 108,
+          missing: true
+        };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  async #applyStampCanonical(noteId, fields, {
+    private: isPrivate = false, lease = null, workspaceRevision = null
+  } = {}) {
+    const appearance = appearanceFacade();
+    const target = this.#stampTarget(noteId);
+    if (!appearance || !target) return false;
+    const read = appearance.settings.read(target);
+    const request = {
+      target,
+      expectedRevision: Number.isInteger(read?.revision) ? read.revision : 0,
+      lease,
+      patch: { set: { stamp: fields }, unset: [] }
+    };
+    if (isPrivate) request.expectedWorkspaceRevision = workspaceRevision;
+    try {
+      const result = await appearance.settings.apply(request);
+      return result?.ok === true;
+    } catch {
+      return false;
+    }
+  }
+
+  async #updateStampAppearance(noteId, fields, context = {}) {
+    // Capture the board with the write: a view switch during the async apply must
+    // not redirect legacy-label cleanup to another board.
+    const isPrivate = this.#view === "private";
+    let result = false;
+    if (isPrivate) {
+      result = await this.#private.applyStampAppearance(noteId, fields, context);
+    } else {
+      result = await this.#withShortLease(noteId, lease =>
+        this.#applyStampCanonical(noteId, fields, { lease })) === true;
+    }
+    if (result && context?.legacyLabelId) {
+      const labelId = context.legacyLabelId;
+      if (isPrivate) await this.#private.removeLabel(labelId);
+      else await requestWrite({ type: "removeLabel", labelId });
+    }
+    return result;
+  }
+
   #pinAppearanceTarget({ noteId = null, anchorId = null, pinId = null, attached = false } = {}) {
     const target = attached
       ? { kind: "anchor-pin", noteId, anchorId }
@@ -663,7 +746,9 @@ export default class JournalApp extends ApplicationV2 {
       const button = this.element?.querySelector(".journalinator-private-add-pin");
       button?.classList.toggle("on", active);
       button?.setAttribute("aria-pressed", String(active));
-    }
+    },
+    onStampAppearance: (noteId, fields, context) =>
+      this.#applyStampCanonical(noteId, fields, { ...context, private: true })
   });
 
   #select(noteId) {
@@ -1194,6 +1279,11 @@ export default class JournalApp extends ApplicationV2 {
       onUpdateLinkAppearance: (context, fields) => this.#updateLinkAppearance(context, fields),
       resolvePenAppearance: style => this.#resolvePenAppearance(style)
     };
+    const stampAppearanceCallbacks = {
+      resolveStampAppearance: noteId => this.#resolveStampAppearance(noteId),
+      onUpdateStampAppearance: (noteId, fields, context) =>
+        this.#updateStampAppearance(noteId, fields, context)
+    };
     const pinAppearanceCallbacks = {
       resolvePinAppearance: context => this.#resolvePinAppearance(context),
       onUpdatePinAppearance: (context, fields) => this.#updatePinAppearance(context, fields),
@@ -1206,7 +1296,7 @@ export default class JournalApp extends ApplicationV2 {
       }
     };
     for (const callbacks of [this.#canvas.callbacks, this.#private.canvas.callbacks]) {
-      Object.assign(callbacks, linkAppearanceCallbacks, pinAppearanceCallbacks);
+      Object.assign(callbacks, linkAppearanceCallbacks, pinAppearanceCallbacks, stampAppearanceCallbacks);
     }
     this.#hookIds.push(["journalinatorWriteApplied", Hooks.on("journalinatorWriteApplied", message => {
       // Commit client-side undo only after the active GM confirms the write actually landed.

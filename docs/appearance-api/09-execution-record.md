@@ -319,3 +319,41 @@ Excluded pre-existing work: `docs/appearance-api/08-ui-map.md` formatting and un
 - Exact committed diff digest: `6999d7fb6aee0d34c6d6c9031144e894c45edcbdaed300436eefa57be8f2d2ed` (`git diff --binary 79ce2dd..6b37fb3 | sha256sum`).
 - Review identity: base `79ce2dd`, tracked Stage 4 diff SHA-256 `643a8213e72d0012add1301de5662b02b8da820fd573448fd0b4ffc8de5d92b0`; new tests `appearance-pin-legacy` `f7160e7e…`, `appearance-pin-paint` `43b205a9…`, `appearance-pin-popover` `7198d258…`; combined tracked+new SHA-256 `55fe421062e6054fc27489b444e53d12227a362327f518772fd16a7f8f053a2f`. The committed diff digest above includes both.
 - Approval is scoped to that diff. The follow-up execution-record commit changes documentation only.
+
+## UI phase Stage 5 - stamps (2026-11-30)
+
+Status: complete, independently reviewed, committed. No note-appearance cutover.
+
+### Implemented
+
+- Canonical note stamps are stored in the note appearance envelope and painted by `renderStamp` in a dedicated card-level SVG slot outside `.jn-note-body`/paper. New stamps use the fixed bottom-right slot with the contract's 10/16 outward offsets; size changes keep that slot and only shift the inward origin. Stamps never participate in measurement, auto sizing, hit testing, selection/resize or pins.
+- Legacy attached stamp labels keep their existing image and stored visual corner until edited. A projected `legacyLabelId` suppresses canonical paint; after the first successful canonical write the host removes the legacy label and canonical art takes over.
+- The canonical picker replaces the legacy color/corner picker: current artwork grid, shared ink well (native picker + built-in registry swatches), 8–512 size slider with readout (default 108), Remove, and an unavailable saved-definition warning that retains the ID and paints nothing. No corner control or corner write is offered.
+- Writes are complete `{enabled,definitionId,ink,size}` snapshots. Shared writes use the note target through the existing short whole-note lease; private writes run inside the private workspace's local coordinator/workspace-revision path and reload the workspace after success. The board is captured before async cleanup, and legacy labels are removed only after a successful canonical write.
+- `PrivateWorkspace.removeLabel()` now implements real private legacy-stamp cleanup through the existing private save/CAS path, removing every attached stamp for that note while keeping unrelated labels.
+- Added the missing stamp warning key in English and Russian; canonical stamp/picker CSS lives in `appearance-panel.css`.
+
+### Files
+
+Tracked: `scripts/app/canvas.mjs`, `scripts/app/journal-app.mjs`, `scripts/app/private-workspace.mjs`, `styles/appearance-panel.css`, `lang/en.json`, `lang/ru.json`, `docs/appearance-api/09-execution-record.md`.
+New: `tests/appearance-stamp-paint.test.mjs`, `tests/appearance-stamp-picker.test.mjs`, `tests/appearance-stamp-private.test.mjs`.
+Excluded pre-existing work: `docs/appearance-api/08-ui-map.md` formatting and untracked `docs/appearance-api/UI-plan.md`.
+
+### Verification
+
+- `node --test tests/appearance-stamp-private.test.mjs tests/appearance-stamp-paint.test.mjs tests/appearance-stamp-picker.test.mjs tests/note-geometry.test.mjs tests/paper-geometry.test.mjs tests/canvas-ui.test.mjs tests/editor-ui.test.mjs tests/private-ui.test.mjs` -> 77 pass, 0 fail.
+- `node --test tests/appearance-*.test.mjs` -> 382 pass, 0 fail.
+- `node --test tests/appearance-ui-shell.test.mjs tests/ui-smoke.test.mjs tests/private.test.mjs tests/note-protocol.test.mjs` -> 47 pass, 0 fail.
+- `npm test` -> 1086 pass, 0 fail (reviewer-run on the approved diff).
+- `npm run check` -> pass; `git diff --check` -> clean; both languages valid and 511 keys each.
+- No Foundry process, world, socket session, browser connection or live macro was used.
+
+### Independent review and resolution
+
+- First review rejected: private legacy-stamp removal called a nonexistent `PrivateWorkspace.removeLabel`, so successful private canonical writes threw and left the legacy visual; cleanup used mutable `#view`; full App stamp-write coverage was absent.
+- Fixes: implemented private `removeLabel` through the private save/CAS path; awaited cleanup using the captured board; added the private cleanup regression test. Reviewer verified the full private path with a probe and approved with no High/Medium findings.
+- Remaining Low limitations: no committed full JournalApp shared/private stamp-write integration test (private cleanup regression plus an offline probe cover it); failed label cleanup remains silent and can leave canonical settings with a visible legacy label; shared player cleanup cannot await a remote GM acknowledgement; the write target still derives from `#view` inside the async lease action, a narrow race validated away by target/lease checks.
+
+- Commit: pending at record time.
+- Exact reviewed tracked diff digest: `3242aedab7850e206700f30d233edb23bcb4084a66a25e16b35271377bb7cab5` (`git diff --binary dbc32b2 -- . ':(exclude)docs/appearance-api/08-ui-map.md' | sha256sum`). New test hashes: paint `b48b5a1b…`, picker `314a0d7b…`, private `2befdde1…`.
+- Approval is scoped to that diff. The follow-up execution-record commit changes documentation only.

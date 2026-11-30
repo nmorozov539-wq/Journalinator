@@ -1039,6 +1039,7 @@ export default class JournalCanvas {
           <div class="jn-note-body"></div>
         </div>
         <div class="jn-card-stamps"></div>
+        <svg class="jn-card-canonical-stamp" aria-hidden="true"></svg>
         <b class="jn-card-resize"></b>
       `;
       el.querySelector(".jn-lock-unlock").addEventListener("click", event => {
@@ -1126,6 +1127,9 @@ export default class JournalCanvas {
     if (stamp) el.dataset.sealCorner = stamp.dataset.sealCorner;
     else delete el.dataset.sealCorner;
     stampSlot.replaceChildren(...(stamp ? [stamp] : []));
+    // The canonical slot is decoration only: it sits outside the paper/body, never contributes
+    // to measurement and is skipped while a projected legacy label still owns the visual.
+    this.#paintCanonicalStamp(note, el, { legacyStamp: !!stamp });
     // Pin projection measures the finished paper. Measuring before the body above was populated
     // cached a placeholder, leaving links on an auto-sized note far from its pin.
     this.#renderCardPins(el, note, cardData, resolveAttachment(note));
@@ -1376,6 +1380,7 @@ export default class JournalCanvas {
         continue;
       }
       this.#applyCardSizing(note, this.layout.cards?.[id] ?? {}, view, el);
+      this.#paintCanonicalStamp(note, el);
     }
   }
 
@@ -1392,6 +1397,7 @@ export default class JournalCanvas {
       this.autoSizes.delete(id);
       this.sizingDirty.add(id);
       this.#applyCardSizing(note, this.layout.cards?.[id] ?? {}, view, el, { mode: "auto" });
+      this.#paintCanonicalStamp(note, el);
     }
     this.#queueLinkDraw();
   }
@@ -5106,6 +5112,261 @@ export default class JournalCanvas {
     return Object.values(STAMP_COLORS).includes(color) ? color : STAMP_COLORS.red;
   }
 
+  // --- Canonical note stamp ----------------------------------------------------------------
+  // The host resolves one StampSettings value per note. A projected legacy label arrives with
+  // `legacyLabelId`, so its existing image/corner stays authoritative until the host removes
+  // the label. The canonical slot is fixed bottom-right, decoration-only and pointer-inert.
+
+  #stampRenderer() {
+    const render = this.appearance?.renderers?.renderStamp;
+    return typeof render === "function" ? render : null;
+  }
+
+  #resolveStampAppearance(noteId) {
+    const resolve = this.callbacks?.resolveStampAppearance;
+    if (typeof resolve !== "function" || !this.appearance) return null;
+    try {
+      const value = resolve(noteId);
+      return value && typeof value === "object" ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  #canonicalStampPickerAvailable() {
+    return !!this.appearance
+      && typeof this.callbacks?.resolveStampAppearance === "function"
+      && typeof this.callbacks?.onUpdateStampAppearance === "function";
+  }
+
+  #builtinStampDefinitionId(definitionId) {
+    const prefix = "journalinator:stamp-";
+    if (typeof definitionId !== "string" || !definitionId.startsWith(prefix)) return null;
+    const stamp = definitionId.slice(prefix.length);
+    return STAMP_IDS.includes(stamp) ? stamp : null;
+  }
+
+  #stampDefinitionAvailable(definitionId) {
+    if (!definitionId || this.#builtinStampDefinitionId(definitionId)) return true;
+    const definitions = this.appearance?.definitions;
+    if (!definitions) return true;
+    try {
+      if (typeof definitions.get === "function") return !!definitions.get("stamp", definitionId);
+      if (typeof definitions.list === "function") {
+        return (definitions.list({ kind: "stamp" }) ?? []).some(definition => definition?.id === definitionId);
+      }
+    } catch {
+      // A broken registry must not hide a paintable stamp; the renderer's asset result decides.
+    }
+    return true;
+  }
+
+  #stampDefinitionUnavailable(resolved) {
+    if (!resolved) return false;
+    if (resolved.missing === true) return true;
+    return !this.#stampDefinitionAvailable(resolved.definitionId);
+  }
+
+  #stampInkHex(value) {
+    const candidate = typeof value === "string"
+      ? value
+      : value?.type === "literal" ? value.value : null;
+    return normalizeHex(candidate) ?? STAMP_COLORS.red;
+  }
+
+  #stampSize(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return 108;
+    return Math.max(8, Math.min(512, Math.round(number)));
+  }
+
+  #legacyStampLabel(legacyLabelId) {
+    return legacyLabelId ? this.layout.labels?.[legacyLabelId] ?? null : null;
+  }
+
+  /** Keep a legacy label's artwork when the first canonical write converts it to settings. */
+  #currentStampDefinitionId(resolved, legacyLabelId) {
+    if (typeof resolved?.definitionId === "string" && resolved.definitionId) {
+      return resolved.definitionId;
+    }
+    const stamp = this.#legacyStampLabel(legacyLabelId)?.stamp;
+    return STAMP_IDS.includes(stamp) ? `journalinator:stamp-${stamp}` : null;
+  }
+
+  #currentStampInk(resolved, legacyLabelId) {
+    if (resolved?.ink) return this.#stampInkHex(resolved.ink);
+    return this.#stampInkHex(this.#legacyStampLabel(legacyLabelId)?.color);
+  }
+
+  #currentStampSize(resolved) {
+    return this.#stampSize(resolved?.size);
+  }
+
+  #selectedStampId(resolved, legacyLabelId) {
+    return this.#builtinStampDefinitionId(resolved?.definitionId)
+      ?? this.#legacyStampLabel(legacyLabelId)?.stamp
+      ?? null;
+  }
+
+  /** Complete StampSettings snapshot; every write preserves the fields it does not touch. */
+  #stampFields(resolved, patch = {}, legacyLabelId = null) {
+    const currentDefinitionId = this.#currentStampDefinitionId(resolved, legacyLabelId);
+    const has = key => Object.hasOwn(patch ?? {}, key);
+    return {
+      enabled: has("enabled") ? patch.enabled === true : resolved?.enabled === true || !!legacyLabelId,
+      definitionId: has("definitionId") ? patch.definitionId : currentDefinitionId,
+      ink: { type: "literal", value: has("ink")
+        ? this.#stampInkHex(patch.ink) : this.#currentStampInk(resolved, legacyLabelId) },
+      size: has("size") ? this.#stampSize(patch.size) : this.#currentStampSize(resolved)
+    };
+  }
+
+  #updateCanonicalStamp(noteId, patch = {}, legacyLabelId = null) {
+    const update = this.callbacks?.onUpdateStampAppearance;
+    if (typeof update !== "function") return null;
+    const fields = this.#stampFields(this.#resolveStampAppearance(noteId), patch, legacyLabelId);
+    const context = legacyLabelId ? { legacyLabelId } : {};
+    try {
+      const result = update(noteId, fields, context);
+      if (result && typeof result.catch === "function") result.catch(() => {});
+      return result;
+    } catch {
+      return null;
+    }
+  }
+
+  #canonicalStampSlot(el) {
+    if (!el) return null;
+    let svg = el.querySelector(".jn-card-canonical-stamp");
+    if (!svg) {
+      svg = this.root.ownerDocument.createElementNS(SVG_NS, "svg");
+      svg.setAttribute("class", "jn-card-canonical-stamp");
+      svg.setAttribute("aria-hidden", "true");
+      el.append(svg);
+    }
+    // Absolute and pointer-inert: the slot never participates in paper measurement, hit
+    // testing, selection or resize handles.
+    svg.setAttribute("overflow", "visible");
+    svg.style.position = "absolute";
+    svg.style.left = "0";
+    svg.style.top = "0";
+    svg.style.width = "100%";
+    svg.style.height = "100%";
+    svg.style.overflow = "visible";
+    svg.style.pointerEvents = "none";
+    svg.style.zIndex = "4";
+    return svg;
+  }
+
+  #paintCanonicalStamp(note, el, { legacyStamp = false } = {}) {
+    const svg = this.#canonicalStampSlot(el);
+    if (!svg) return;
+    svg.replaceChildren();
+    svg.removeAttribute("viewBox");
+    delete svg.dataset.stampMissing;
+    const resolved = this.#resolveStampAppearance(note?._id);
+    const definitionId = typeof resolved?.definitionId === "string" ? resolved.definitionId : "";
+    if (definitionId) svg.dataset.stampDefinition = definitionId;
+    else delete svg.dataset.stampDefinition;
+    if (!resolved) return;
+    // A projected legacy label keeps its current image and stored visual corner.
+    if (legacyStamp || resolved.legacyLabelId) return;
+    if (resolved.enabled !== true) return;
+    if (this.#stampDefinitionUnavailable(resolved)) {
+      svg.dataset.stampMissing = "true";
+      return;
+    }
+    if (!resolved.asset?.src || resolved.asset.status === "failed") {
+      svg.dataset.stampMissing = "true";
+      return;
+    }
+    const render = this.#stampRenderer();
+    if (typeof render !== "function") return;
+    const box = this.#cardBox(note._id);
+    if (!(box.w > 0) || !(box.h > 0)) return;
+    // The viewBox is the card box, so the renderer's outward offsets stay visible instead of
+    // being clipped to the paper. Canonical stamps always use the fixed bottom-right slot.
+    svg.setAttribute("viewBox", `0 0 ${box.w} ${box.h}`);
+    let result = null;
+    try {
+      result = render({
+        appearance: resolved,
+        slot: { width: box.w, height: box.h, corner: "bottom-right" },
+        document: this.root.ownerDocument
+      });
+    } catch {
+      result = null;
+    }
+    if (!result?.fragment) {
+      svg.dataset.stampMissing = "true";
+      return;
+    }
+    svg.append(result.fragment);
+  }
+
+  #stampSwatchDefinitions() {
+    try {
+      return (this.appearance?.definitions?.list?.({ kind: "swatch" }) ?? [])
+        .map(definition => ({
+          definition,
+          color: normalizeHex(definition?.defaults?.color)
+        }))
+        .filter(entry => entry.color);
+    } catch {
+      return [];
+    }
+  }
+
+  #canonicalStampPickerMarkup(resolved, legacyLabelId) {
+    const escape = value => globalThis.foundry?.utils?.escapeHTML?.(String(value ?? ""))
+      ?? String(value ?? "");
+    const selected = this.#selectedStampId(resolved, legacyLabelId);
+    const ink = this.#currentStampInk(resolved, legacyLabelId);
+    const size = this.#currentStampSize(resolved);
+    const unavailable = this.#stampDefinitionUnavailable(resolved);
+    const stampId = resolved?.definitionId ?? "";
+    const warning = unavailable ? `
+      <div class="jn-stamp-unavailable" role="alert" data-stamp-unavailable="${escape(stampId)}">
+        <span>${escape(t("JN.Stamp.MissingDefinition", { id: stampId }))}</span>
+        <code>${escape(stampId)}</code>
+      </div>` : "";
+    const artwork = STAMP_IDS.map(stamp => {
+      const definitionId = `journalinator:stamp-${stamp}`;
+      return `<button type="button" data-stamp-definition="${definitionId}"
+        title="${escape(t(`JN.Stamp.${stamp}`))}" aria-label="${escape(t(`JN.Stamp.${stamp}`))}"
+        aria-pressed="${stamp === selected}"><img src="${stampUrl(stamp)}"
+        alt="${escape(t(`JN.Stamp.${stamp}`))}" draggable="false"></button>`;
+    }).join("");
+    const swatches = this.#stampSwatchDefinitions().map(({ definition, color }) => {
+      const label = definition.labelKey ? t(definition.labelKey) : definition.label ?? definition.id;
+      return `<button type="button" data-stamp-swatch="${escape(definition.id)}"
+        title="${escape(label)}" aria-label="${escape(label)}" aria-pressed="${color === ink}"
+        style="--jn-swatch:${escape(color)}"></button>`;
+    }).join("");
+    return `
+      <div class="jn-canonical-stamp-picker" data-stamp-picker="canonical">
+        ${warning}
+        <div class="jn-stamp-picker" role="group" aria-label="${escape(t("JN.Stamp.Add"))}">
+          ${artwork}
+        </div>
+        <label class="jn-stamp-ink-field">
+          <span>${escape(t("JN.Appearance.Color"))}</span>
+          <input type="color" data-stamp-ink value="${escape(ink)}"
+            aria-label="${escape(t("JN.Appearance.Color"))}">
+        </label>
+        <div class="jn-stamp-colors" role="group" aria-label="${escape(t("JN.Appearance.Swatches"))}">
+          ${swatches}
+        </div>
+        <label class="jn-stamp-size-field">
+          <span>${escape(t("JN.Selection.Size"))}</span>
+          <input type="range" data-stamp-size min="8" max="512" step="1" value="${size}"
+            aria-label="${escape(t("JN.Selection.Size"))}">
+          <output data-stamp-size-value>${size}</output>
+        </label>
+        <button type="button" data-action="remove-stamp">${escape(t("JN.Stamp.Remove"))}</button>
+      </div>`;
+  }
+
   openStampPicker(noteId, trigger) {
     if (!noteId || !trigger) return;
     const rect = trigger.getBoundingClientRect();
@@ -5123,7 +5384,20 @@ export default class JournalCanvas {
       ${Object.entries(STAMP_COLORS).map(([name, value]) => `<button type="button" data-stamp-color="${value}"
         aria-pressed="${value === color}" title="${t(`JN.Stamp.Color.${name}`)}" aria-label="${t(`JN.Stamp.Color.${name}`)}"
         style="--jn-swatch:${value}"></button>`).join("")}</div>`;
-    if (editStamp && noteId) {
+    const canonicalPicker = !!editStamp && !!noteId && this.#canonicalStampPickerAvailable();
+    let canonicalResolved = null;
+    let legacyStampLabelId = null;
+    if (canonicalPicker) {
+      canonicalResolved = this.#resolveStampAppearance(noteId);
+      legacyStampLabelId = typeof canonicalResolved?.legacyLabelId === "string"
+        ? canonicalResolved.legacyLabelId : null;
+      // A still-present attached stamp label remains the visual source until the host removes
+      // it; the picker may write through it so the first canonical edit keeps the artwork.
+      if (!legacyStampLabelId && labelId && label?.noteId === noteId && stampUrl(label?.stamp)) {
+        legacyStampLabelId = labelId;
+      }
+      this.contextMenu.innerHTML = this.#canonicalStampPickerMarkup(canonicalResolved, legacyStampLabelId);
+    } else if (editStamp && noteId) {
       this.contextMenu.innerHTML = `
         ${stampColors()}
         <div class="jn-stamp-corners" role="group" aria-label="${t("JN.Stamp.CornerPicker")}">
@@ -5177,6 +5451,32 @@ export default class JournalCanvas {
           });
           return;
         }
+        if (button.dataset.stampDefinition) {
+          this.#updateCanonicalStamp(noteId, {
+            enabled: true,
+            definitionId: button.dataset.stampDefinition
+          }, legacyStampLabelId);
+          this.#closeContextMenu();
+          return;
+        }
+        if (button.dataset.stampSwatch) {
+          const swatch = this.#stampSwatchDefinitions()
+            .find(entry => entry.definition.id === button.dataset.stampSwatch);
+          if (swatch) {
+            this.#updateCanonicalStamp(noteId, { ink: swatch.color }, legacyStampLabelId);
+            this.contextMenu.querySelectorAll("[data-stamp-swatch]").forEach(choice => {
+              choice.setAttribute("aria-pressed", String(choice === button));
+            });
+            const inkInput = this.contextMenu.querySelector("[data-stamp-ink]");
+            if (inkInput) inkInput.value = swatch.color;
+          }
+          return;
+        }
+        if (action === "remove-stamp") {
+          this.#updateCanonicalStamp(noteId, { enabled: false, definitionId: null }, legacyStampLabelId);
+          this.#closeContextMenu();
+          return;
+        }
         if (action === "card-stamp") {
           this.#openContextMenu(clientX, clientY, { noteId, editStamp: true });
           return;
@@ -5198,6 +5498,33 @@ export default class JournalCanvas {
         this.#closeContextMenu();
       });
     });
+
+    const inkInput = this.contextMenu.querySelector("[data-stamp-ink]");
+    if (canonicalPicker && inkInput) {
+      inkInput.addEventListener("change", () => {
+        const ink = normalizeHex(inkInput.value);
+        if (!ink) return;
+        this.#updateCanonicalStamp(noteId, { ink }, legacyStampLabelId);
+        this.contextMenu.querySelectorAll("[data-stamp-swatch]").forEach(button => {
+          const swatch = this.#stampSwatchDefinitions()
+            .find(entry => entry.definition.id === button.dataset.stampSwatch);
+          button.setAttribute("aria-pressed", String(swatch?.color === ink));
+        });
+      });
+    }
+    const sizeInput = this.contextMenu.querySelector("[data-stamp-size]");
+    const sizeOutput = this.contextMenu.querySelector("[data-stamp-size-value]");
+    if (canonicalPicker && sizeInput) {
+      sizeInput.addEventListener("input", () => {
+        if (sizeOutput) sizeOutput.textContent = String(this.#stampSize(sizeInput.value));
+      });
+      sizeInput.addEventListener("change", () => {
+        const size = this.#stampSize(sizeInput.value);
+        sizeInput.value = String(size);
+        if (sizeOutput) sizeOutput.textContent = String(size);
+        this.#updateCanonicalStamp(noteId, { size }, legacyStampLabelId);
+      });
+    }
   }
 
   #bindPointerEvents() {

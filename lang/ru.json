@@ -508,5 +508,6 @@
   "JN.Pin.Unavailable": "Недоступно",
   "JN.Pin.UseCreatorColor": "Цвет создателя",
   "JN.Pin.SetDefault": "Сделать по умолчанию",
-  "JN.Pin.DefaultSaved": "Сохранено по умолчанию"
+  "JN.Pin.DefaultSaved": "Сохранено по умолчанию",
+  "JN.Stamp.MissingDefinition": "Недоступная печать: {id}"
 }
