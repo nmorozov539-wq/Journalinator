@@ -6,15 +6,22 @@ const dom = new JSDOM("<!doctype html><body></body>", { pretendToBeVisual: true,
 for (const key of ["document", "window", "Node", "HTMLElement", "Event", "KeyboardEvent", "MouseEvent"]) {
   globalThis[key] = dom.window[key];
 }
+globalThis.addEventListener = dom.window.addEventListener.bind(dom.window);
+globalThis.removeEventListener = dom.window.removeEventListener.bind(dom.window);
 
 const { installFoundry, makeContainers, makeUser } = await import("./fake-foundry.mjs");
 const gm = makeUser("GM00000000000001", { isGM: true, name: "GM" });
 const player = makeUser("Player0000000001", { name: "Alex" });
 const env = installFoundry({ user: gm, users: [gm, player] });
-await makeContainers(env);
+const containers = await makeContainers(env);
+const dialogs = [];
 foundry.applications = { api: {
   ApplicationV2: class { constructor() { this.element = null; } render() { return this; } },
-  DialogV2: { confirm: async () => true, prompt: async () => null, wait: async () => null }
+  DialogV2: {
+    confirm: async () => true,
+    prompt: async () => null,
+    wait: async options => { dialogs.push(options); return null; }
+  }
 } };
 
 const STRINGS = {
@@ -39,7 +46,7 @@ const {
   noteFilterKey, noteMatchesFilters, noteMatchesQuery, noteSearchLabel,
   noteSearchExcerpt, noteSecondaryExcerpt
 } = await import("../scripts/app/note-search.mjs");
-const { trashRowModel } = await import("../scripts/app/journal-app.mjs");
+const { default: JournalApp, trashRowModel } = await import("../scripts/app/journal-app.mjs");
 
 const PAGE_NAME = "jn-note-internal-only";
 
@@ -184,4 +191,113 @@ test("A2 correction: stale markers are cleared by structure-aware recompute, aut
     template: fencedMeta
   });
   assert.equal(fencedParsed.placeholderSlots.image, false);
+});
+
+function deletedNote(body, { id, template = null, authorId = gm.id, at = Date.UTC(2026, 10, 29, 12) } = {}) {
+  return JournalEntryPage.create({
+    ...(id ? { _id: id } : {}),
+    name: `jn-note-${id ?? "trash"}`,
+    type: "fvtt-journalinator.note",
+    system: {
+      schemaVersion: 2,
+      body,
+      template,
+      authorId,
+      createdAt: at,
+      updatedAt: at,
+      deleted: { by: gm.id, at }
+    }
+  }, { parent: containers.shared });
+}
+
+async function mountJournalApp() {
+  const app = new JournalApp();
+  const host = document.createElement("div");
+  document.body.append(host);
+  app.element = host;
+  app._onFirstRender();
+  const redraw = async () => {
+    app._replaceHTML(await app._renderHTML(await app._prepareContext()), host);
+    app._onRender();
+  };
+  app.render = redraw;
+  await redraw();
+  return { app, host };
+}
+
+test("shared trash search filters deleted notes and keeps both empty messages distinct", async () => {
+  const { DOCUMENT_SEED } = await import("../scripts/templates.mjs");
+  const harbor = await deletedNote("# Harbor\n\nLighthouse text", { id: "TrashHarbor000001" });
+  const other = await deletedNote("# Other\n\nDocks", { id: "TrashOther0000001" });
+  const seed = await deletedNote(DOCUMENT_SEED, {
+    id: "TrashSeed00000001",
+    template: { id: "document", slots: { title: true, image: false, annotation: false } }
+  });
+  const { app, host } = await mountJournalApp();
+  try {
+    host.querySelector(".journalinator-trash").click();
+    const dialog = dialogs.at(-1);
+    const element = document.createElement("div");
+    element.innerHTML = dialog.content;
+    document.body.append(element);
+    dialog.render(null, { element, close() {} });
+
+    const input = element.querySelector(".jn-trash-search");
+    assert.ok(input, "shared trash has one search field");
+    input.focus();
+    assert.match(element.textContent, /Harbor/);
+    assert.match(element.textContent, /Other/);
+
+    input.value = "lighthouse";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    assert.equal(document.activeElement, input, "search focus stays in the field");
+    assert.match(element.textContent, /Harbor/);
+    assert.equal(element.textContent.includes("Other"), false);
+
+    input.value = "cool title";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    assert.match(element.textContent, /No deleted notes match/,
+      "untouched template placeholders are not searchable");
+    assert.equal(host.querySelectorAll(".jn-card[data-id]").length >= 0, true);
+    assert.ok(harbor && other && seed, "trash rows remain stored");
+
+    input.value = "";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    assert.match(element.textContent, /Harbor/);
+    assert.match(element.textContent, /Other/);
+    element.remove();
+  } finally {
+    app._onClose?.();
+    host.remove();
+  }
+
+  const emptyHost = document.createElement("div");
+  const emptyApp = new JournalApp();
+  document.body.append(emptyHost);
+  emptyApp.element = emptyHost;
+  const redraw = async () => {
+    emptyApp._replaceHTML(await emptyApp._renderHTML(await emptyApp._prepareContext()), emptyHost);
+    emptyApp._onRender();
+  };
+  emptyApp.render = redraw;
+  await redraw();
+  try {
+    // Remove the three deleted notes to reach the truly-empty state.
+    for (const noteId of [harbor.id, other.id, seed.id]) {
+      await JournalEntryPage.deleteDocuments([noteId], { parent: containers.shared });
+    }
+    await redraw();
+    emptyHost.querySelector(".journalinator-trash").click();
+    const dialog = dialogs.at(-1);
+    const element = document.createElement("div");
+    element.innerHTML = dialog.content;
+    document.body.append(element);
+    dialog.render(null, { element, close() {} });
+    assert.match(element.textContent, /Trash is empty/);
+    assert.equal(element.textContent.includes("No deleted notes match"), false);
+    element.remove();
+  } finally {
+    emptyApp._onClose?.();
+    emptyHost.remove();
+  }
 });

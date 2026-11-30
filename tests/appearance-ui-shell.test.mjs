@@ -45,6 +45,7 @@ const socket = await import("../scripts/socket.mjs");
 const { startAppearanceRuntime, disposeAppearanceRuntime } = await import("../scripts/appearance/runtime.mjs");
 socket.registerSocket();
 const { default: JournalApp, pickAppearanceImage } = await import("../scripts/app/journal-app.mjs");
+const { notesStore } = await import("../scripts/store/notes-store.mjs");
 const { bindOwnedAppearanceRoot } = await import("../scripts/app/appearance-roots.mjs");
 const { applyTheme, getTheme } = await import("../scripts/styles/themes.mjs");
 const { openCreationMenu } = await import("../scripts/app/creation-menu.mjs");
@@ -101,29 +102,45 @@ test("the Appearance button replaces the theme picker and binds --jn-ap-* to the
   }
 });
 
-test("New note keeps its creation action and opens a separate default appearance editor", async () => {
+test("New note is a split control: main creates directly and the chevron opens the picker", async () => {
   await startAppearanceRuntime();
   const { app, host, redraw } = await mountApp();
   try {
-    const main = host.querySelector(".journalinator-new");
-    const defaults = host.querySelector(".journalinator-new-defaults");
-    assert.ok(main);
-    assert.ok(defaults);
-    defaults.click();
-    const editor = document.querySelector(".jn-note-default-editor");
-    assert.ok(editor);
-    assert.ok(editor.querySelector(".jn-note-appearance-canonical"));
-    assert.equal(document.querySelector(".jn-creation-menu"), null);
-    defaults.click();
-    assert.equal(document.querySelectorAll(".jn-note-default-editor").length, 1);
-    await redraw();
-    host.querySelector(".journalinator-new-defaults").click();
-    assert.equal(document.querySelectorAll(".jn-note-default-editor").length, 1,
-      "a rerender reanchors the open draft instead of opening a second editor");
-    editor.querySelector('[data-action="cancel"]').click();
-    assert.equal(document.querySelector(".jn-note-default-editor"), null);
+    const split = host.querySelector(".jn-note-split");
+    const main = split?.querySelector(".journalinator-new");
+    const more = split?.querySelector(".journalinator-new-menu");
+    assert.ok(split, "the joined New note control is present");
+    assert.ok(main?.classList.contains("jn-split-main"));
+    assert.ok(more?.classList.contains("jn-split-more"));
+    assert.equal(more.getAttribute("aria-haspopup"), "menu");
+    assert.equal(host.querySelector(".journalinator-new-defaults"), null,
+      "the separate default-appearance toolbar button is gone");
+
+    const before = notesStore.getAllNotes().length;
     main.click();
-    assert.ok(document.querySelector(".jn-creation-menu"));
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.equal(notesStore.getAllNotes().length, before + 1,
+      "the main split action creates the chosen note without opening a menu");
+    assert.equal(document.querySelector(".jn-creation-menu, .jn-creation-picker"), null);
+
+    more.click();
+    const menu = document.querySelector(".jn-creation-picker");
+    assert.ok(menu, "the chevron opens the creation picker");
+    assert.equal(more.getAttribute("aria-expanded"), "true");
+    assert.deepEqual(
+      [...menu.querySelectorAll("[data-creation-entry]")].map(row => row.dataset.creationEntry),
+      ["blank", "document", "profile"]
+    );
+    assert.ok(menu.querySelector('[data-creation-entry="document"] .jn-type-scheme'));
+    assert.equal(menu.querySelectorAll('[role="menuitemradio"]').length >= 3, true);
+
+    menu.dispatchEvent(new dom.window.KeyboardEvent("keydown", {
+      key: "Escape", bubbles: true, cancelable: true
+    }));
+    assert.equal(document.querySelector(".jn-creation-picker"), null);
+    await redraw();
+    assert.match(host.querySelector(".journalinator-new").getAttribute("aria-label"), /Blank/,
+      "the viewer creation choice survives a rerender");
     app._onClose();
   } finally {
     disposeAppearanceRuntime();

@@ -165,6 +165,37 @@ test("empty-board creation opens the Blank/Document/Profile menu and mounts the 
   }
 });
 
+test("the New note split control uses the chevron for the picker and the main button for creation", async () => {
+  const before = notesStore.getAllNotes().length;
+  const { app, host } = await mountApp();
+  try {
+    const split = host.querySelector(".jn-note-split");
+    assert.ok(split, "the joined New note control is the toolbar creation surface");
+    assert.equal(host.querySelector(".journalinator-new-defaults"), null);
+
+    host.querySelector(".journalinator-new-menu").click();
+    const menu = document.querySelector(".jn-creation-picker");
+    assert.ok(menu, "the chevron opens the creation picker");
+    assert.deepEqual(
+      [...menu.querySelectorAll("[data-creation-entry]")].map(row => row.dataset.creationEntry),
+      ["blank", "document", "profile"]
+    );
+    menu.querySelector('[data-creation-entry="document"]').click();
+    assert.equal(document.querySelector(".jn-creation-picker"), null);
+    assert.equal(notesStore.getAllNotes().length, before, "choosing a type does not create yet");
+
+    host.querySelector(".journalinator-new").click();
+    const opened = await waitFor(() => host.querySelector(".jn-source-input"));
+    assert.equal(opened, true, "the main button creates the chosen Document directly");
+    assert.equal(notesStore.getAllNotes().length, before + 1);
+    const created = notesStore.getAllNotes().at(-1);
+    assert.equal(created.system.body, "# Your cool title");
+    assert.equal(created.system.creationTypeId, "document");
+  } finally {
+    closeApp(app, host);
+  }
+});
+
 test("a remote whole-note lease shows the lock badge and refuses to mount a second editor", async () => {
   const noteId = await createNote("# Locked smoke\n\nRead only");
   edit.applyLeaseChanged({

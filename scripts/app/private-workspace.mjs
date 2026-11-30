@@ -12,7 +12,10 @@ import {
   LINK_ENDS, LINK_MATERIALS, LINK_PATTERNS, LINK_SLACK, LINK_THICKNESS, MAX_CARD_ANCHORS,
   PIN_STYLES, defaultLinkCosmetics, resolveAttachment
 } from "../presentation.mjs";
-import { getCreationChoice, openCreationMenu } from "./creation-menu.mjs";
+import {
+  creationSeedForEntry, getCreationChoice, openCreationMenu, openCreationPicker,
+  resolveCreationSelection
+} from "./creation-menu.mjs";
 import { creationTypeIdForTemplate } from "./creation-registry.mjs";
 import { normalizeCreationTypeId } from "../creation-provenance.mjs";
 import { createNoteFromQuery } from "../templates.mjs";
@@ -28,7 +31,9 @@ import {
   registerPrivateCoordinator
 } from "../private/private-session.mjs";
 import { deletePrivateHistory } from "../private/private-history.mjs";
-import { noteAuthorName, noteDateText, noteSearchExcerpt, noteSearchLabel } from "./note-search.mjs";
+import {
+  noteAuthorName, noteDateText, noteMatchesQuery, noteSearchExcerpt, noteSearchLabel
+} from "./note-search.mjs";
 import { t } from "../i18n.mjs";
 import { getLinkPen, setLinkPen } from "../pen-store.mjs";
 import { validatedCreationAppearance } from "../appearance/creation-defaults.mjs";
@@ -67,6 +72,7 @@ export default class PrivateWorkspace {
     this.clipboard = [];
     this.deleteConfirmPending = false;
     this.dimMatch = () => true;
+    this.creationContext = null;
 
     this.canvas = new JournalCanvas({
       onSelectNote: id => {
@@ -297,7 +303,29 @@ export default class PrivateWorkspace {
     return (await this.persistWorkspace(mutator, { silent })).ok;
   }
 
-  /** Opens the shared Blank/Document/Profile menu, anchored to a toolbar button or board point. */
+  /** Viewer preference/context supplied by the app: entries, presets and chosen row. */
+  setCreationContext({ entries = [], presets = [], selection = null, onSelect = null } = {}) {
+    this.creationContext = { entries, presets, selection, onSelect };
+  }
+
+  /** Opens the picker from a toolbar chevron; selecting only changes the future default. */
+  openCreationPickerForToolbar(anchor) {
+    const context = this.creationContext;
+    if (!context) return null;
+    const menu = openCreationPicker({
+      anchor,
+      entries: context.entries,
+      presets: context.presets,
+      selection: context.selection,
+      t,
+      onSelect: selection => context.onSelect?.(selection),
+      onClose: () => anchor?.setAttribute?.("aria-expanded", "false")
+    });
+    anchor?.setAttribute?.("aria-expanded", "true");
+    return menu;
+  }
+
+  /** Opens the shared creation picker, anchored to a toolbar button or board point. */
   openCreationMenuAt({ x = 0, y = 0, clientX, clientY, anchor = null } = {}) {
     if (!this.page) return null;
     const rect = this.canvas.root.getBoundingClientRect?.() ?? { left: 0, top: 0 };
@@ -307,12 +335,58 @@ export default class PrivateWorkspace {
     const screenY = Number.isFinite(clientY) && clientY > 0
       ? clientY
       : rect.top + this.canvas.view.y + y * this.canvas.view.k;
+    if (this.creationContext) {
+      return openCreationPicker({
+        anchor,
+        clientX: screenX,
+        clientY: screenY,
+        entries: this.creationContext.entries,
+        presets: this.creationContext.presets,
+        selection: this.creationContext.selection,
+        t,
+        onSelect: selection => {
+          this.creationContext.onSelect?.(selection);
+          void this.createFromSelection(selection, { x, y });
+        }
+      });
+    }
     return openCreationMenu({
       anchor,
       clientX: screenX,
       clientY: screenY,
       t,
       onChoose: templateId => { void this.createFromTemplate(templateId, { x, y }); }
+    });
+  }
+
+  async createFromSelection(selection, { x = 0, y = 0 } = {}) {
+    const context = this.creationContext;
+    if (!context) return null;
+    const resolved = resolveCreationSelection(selection, {
+      entries: context.entries, presets: context.presets
+    });
+    if (!resolved.ok) {
+      ui.notifications?.warn(t("JN.Creation.UnavailableNotice"));
+      return null;
+    }
+    return this.createFromEntry(resolved.entry, {
+      x, y, appearance: resolved.appearance ?? null
+    });
+  }
+
+  async createFromEntry(entry, { x = 0, y = 0, appearance = null } = {}) {
+    if (!this.page) return null;
+    const seed = creationSeedForEntry(entry);
+    return this.#createNote({
+      body: seed.body,
+      layout: seed.layout,
+      skin: seed.skin,
+      template: seed.template,
+      creationTypeId: entry.id,
+      x,
+      y,
+      focus: seed.focus,
+      appearance
     });
   }
 
@@ -339,16 +413,18 @@ export default class PrivateWorkspace {
 
   async #createNote({
     body = "", layout = "plain", skin = null, template = null, creationTypeId = null,
-    x = 0, y = 0, focus = "body-start"
+    x = 0, y = 0, focus = "body-start", appearance = null
   }) {
     const cards = this.workspace?.layout?.cards ?? {};
     const notes = this.workspace?.notes ?? {};
     let note;
     let card;
     try {
-      const appearance = validatedCreationAppearance(this.resolveNoteCreationAppearance?.() ?? null);
+      const creationAppearance = appearance === null
+        ? validatedCreationAppearance(this.resolveNoteCreationAppearance?.() ?? null)
+        : validatedCreationAppearance(appearance);
       ({ note, card } = privateStore.makeNote({
-        body, layout, skin, template, creationTypeId, appearance, x, y, cards, notes
+        body, layout, skin, template, creationTypeId, appearance: creationAppearance, x, y, cards, notes
       }));
     } catch {
       ui.notifications?.warn(t("JN.Creation.Failed"));
@@ -946,7 +1022,7 @@ export default class PrivateWorkspace {
       if (!grouped.has(entry.key)) grouped.set(entry.key, []);
       grouped.get(entry.key).push(entry);
     }
-    const rows = [...grouped].map(([key, entries]) => {
+    const groups = [...grouped].map(([key, entries]) => {
       const note = entries[0]?.note;
       const view = note ? privateStore.noteView(this.page, note) : null;
       const label = view ? noteSearchLabel(view) : t("JN.Search.EmptyNote");
@@ -960,28 +1036,57 @@ export default class PrivateWorkspace {
         ? t("JN.Trash.DeletedByYouAt", { date: esc(date) })
         : t("JN.Trash.MetadataUnknown");
       const details = [excerpt, author, created].filter(Boolean).join(" · ");
-      return `
+      const html = `
       <div class="jn-trash-row">
         <span class="jn-trash-title">${esc(label)}</span>
         ${details ? `<span class="jn-trash-excerpt">${esc(details)}</span>` : ""}
         <span class="jn-trash-meta">${meta}</span>
         <button type="button" class="jn-trash-restore" data-id="${key}">${t("JN.Common.Restore")}</button></div>`;
-    }).join("") || `<p class="journalinator-empty">${t("JN.Trash.Empty")}</p>`;
+      const matches = query => !query.trim() || entries.some(entry => {
+        const entryNote = entry?.note;
+        const entryView = entryNote ? privateStore.noteView(this.page, entryNote) : null;
+        return entryView
+          ? noteMatchesQuery(entryView, query, noteAuthorName(entryView))
+          : false;
+      });
+      return { key, html, matches };
+    });
     await DialogV2.wait({
       window: { title: t("JN.Trash.Title") },
-      content: (grouped.size ? `<p class="jn-trash-hint">${t("JN.Trash.RecoverableHint")}</p>` : "")
-        + `<div class="jn-trash-list">${rows}</div>` +
-        (grouped.size ? `<button type="button" class="jn-trash-empty">${t("JN.Trash.EmptyButton")}</button>` : ""),
+      content: `<label class="jn-trash-search-wrap">
+          <input type="search" class="jn-trash-search" autocomplete="off"
+            aria-label="${esc(t("JN.Trash.SearchLabel"))}" placeholder="${esc(t("JN.Trash.Search"))}">
+        </label>
+        <div class="jn-trash-results" role="region" aria-live="polite" aria-label="${esc(t("JN.Trash.Title"))}"></div>` +
+        (groups.length ? `<button type="button" class="jn-trash-empty">${t("JN.Trash.EmptyButton")}</button>` : ""),
       buttons: [{ action: "close", label: t("JN.Common.Close"), default: true }],
       rejectClose: false,
       render: (event, dialog) => {
-        dialog.element.querySelectorAll(".jn-trash-restore").forEach(button => {
-          button.addEventListener("click", async () => {
-            await this.restoreTrash(button.dataset.id);
-            dialog.close();
+        const root = dialog.element;
+        const input = root.querySelector(".jn-trash-search");
+        const results = root.querySelector(".jn-trash-results");
+        const paint = query => {
+          if (!groups.length) {
+            results.innerHTML = `<p class="journalinator-empty jn-trash-empty-message">${t("JN.Trash.Empty")}</p>`;
+            return;
+          }
+          const filtered = groups.filter(group => group.matches(query));
+          if (!filtered.length) {
+            results.innerHTML = `<p class="journalinator-empty jn-trash-no-match">${t("JN.Trash.NoMatches")}</p>`;
+            return;
+          }
+          results.innerHTML = `<p class="jn-trash-hint">${t("JN.Trash.RecoverableHint")}</p>
+            <div class="jn-trash-list">${filtered.map(group => group.html).join("")}</div>`;
+          results.querySelectorAll(".jn-trash-restore").forEach(button => {
+            button.addEventListener("click", async () => {
+              await this.restoreTrash(button.dataset.id);
+              dialog.close();
+            });
           });
-        });
-        dialog.element.querySelector(".jn-trash-empty")?.addEventListener("click", async () => {
+        };
+        input?.addEventListener("input", () => paint(input.value));
+        paint("");
+        root.querySelector(".jn-trash-empty")?.addEventListener("click", async () => {
           const confirmed = await DialogV2.confirm({
             window: { title: t("JN.Trash.EmptyConfirmTitle") },
             content: `<p>${t("JN.Trash.EmptyConfirm")}</p>`

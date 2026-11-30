@@ -6,13 +6,18 @@ import PrivateWorkspace from "./private-workspace.mjs";
 import { openPrivateAdmin } from "./private-admin.mjs";
 import { privateStore } from "../store/private-store.mjs";
 import { countSharedTransferDrops, countTransferDrops } from "../private-transfer.mjs";
-import { createNoteFromMenu, openCreationMenu } from "./note-dialog.mjs";
+import {
+  creationEntryLabel, createNoteFromEntry, createNoteFromMenu, openCreationMenu,
+  openCreationPicker, personalNotePresets, resolveCreationSelection
+} from "./note-dialog.mjs";
 import {
   noteMatchesFilters, noteMatchesQuery, noteSearchLabel, noteSecondaryExcerpt
 } from "./note-search.mjs";
 import { createNoteFromQuery } from "../templates.mjs";
 import { normalizeCreationTypeId } from "../creation-provenance.mjs";
-import { creationTypeIdForTemplate } from "./creation-registry.mjs";
+import {
+  createBuiltinCreationRegistry, creationTypeIdForTemplate
+} from "./creation-registry.mjs";
 import { openHistoryDialog } from "./history-dialog.mjs";
 import {
   incompatibleNoticeHTML,
@@ -24,7 +29,6 @@ import { defaultControlTarget } from "./scene-control.mjs";
 import { BOARD_BACKGROUND_IDS, applyTheme, getTheme, listThemes } from "../styles/themes.mjs";
 import { AppearancePanel, appearanceTargetFor } from "./appearance-panel.mjs";
 import { bindAppearanceRoot } from "./appearance-roots.mjs";
-import { openNoteDefaultEditor } from "./note-default-editor.mjs";
 import {
   validatedCreationAppearance, viewerCreationAppearance
 } from "../appearance/creation-defaults.mjs";
@@ -40,13 +44,42 @@ import { parseDocument } from "../document/parse.mjs";
 import { normalizeTemplateMeta } from "../templates.mjs";
 import { toggleTaskListItem } from "../markdown.mjs";
 import { getLinkPen, onLinkPenChange, setLinkPen } from "../pen-store.mjs";
-import { applyPenPreset, removePenPreset, savePenPreset } from "../link-pen.mjs";
-import { bindPresetList, renderPresetList } from "./pen-presets-ui.mjs";
+import { applyPenPreset } from "../link-pen.mjs";
+import { threadLayerSpecs } from "../link-thread.mjs";
+import { bindLinkStyleList, renderLinkStyleList } from "./pen-presets-ui.mjs";
 
 /** The appearance facade, or null while it is not installed (legacy fallback). */
 function appearanceFacade() {
   const api = game.journalinator?.appearance;
   return api?.apiVersion === 1 ? api : null;
+}
+
+/**
+ * One app-session creation registry. Built-ins install through the public seam;
+ * when the appearance facade is unavailable they are still shape-validated.
+ */
+let appCreationRegistry = null;
+function creationRegistry() {
+  if (!appCreationRegistry) {
+    const appearance = appearanceFacade();
+    appCreationRegistry = createBuiltinCreationRegistry(appearance ? { appearance } : {});
+  }
+  return appCreationRegistry;
+}
+
+/** Register a third-party creation entry for this app session. Duplicates throw. */
+export function registerCreationEntry(entry) {
+  return creationRegistry().register(entry);
+}
+
+/** Remove a non-built-in creation entry (used by providers and tests). */
+export function unregisterCreationEntry(id) {
+  return creationRegistry().unregister(id);
+}
+
+/** Snapshot of the registered creation entries, built-ins first in registration order. */
+export function listCreationEntries() {
+  return creationRegistry().list();
 }
 
 /** Current scene label for the scene-palette status line. */
@@ -286,7 +319,7 @@ export function collectCopyableNotes(notes, ids, isLocked = () => false) {
   };
 }
 
-/** The link-style menu that sits beside the Pin tool: default look, built-in and own presets. */
+/** The selection-only Link style picker that sits beside the Pin tool. */
 function penMenuMarkup(className, disabled = false) {
   const label = t("JN.Pen.Menu");
   return `<details class="jn-toolbar-dropdown jn-pen-menu ${className}">
@@ -295,25 +328,35 @@ function penMenuMarkup(className, disabled = false) {
     <div class="jn-toolbar-panel jn-pen-panel">
       <div class="jn-menu-heading">${t("JN.Pen.Title")}</div>
       <div class="jn-pen-body"></div>
-      <p class="jn-ft-note">${t("JN.Pen.Hint")}</p>
     </div>
   </details>`;
 }
 
-/** Fills and rebinds the pen menu each time it opens, so it always shows the live pen. */
-function bindPenMenu(root, className) {
+/** Fills the picker on open; selecting a row changes only the viewer's future link style. */
+function bindPenMenu(root, className, { resolveAppearance } = {}) {
   const details = root.querySelector(`.${className}`);
   if (!details) return;
   const body = details.querySelector(".jn-pen-body");
-  const esc = text => foundry.utils.escapeHTML(String(text ?? ""));
   const builtInLabel = id => t(`JN.Link.Preset.${id.charAt(0).toUpperCase()}${id.slice(1)}`);
   const draw = () => {
     const pen = getLinkPen();
-    body.innerHTML = renderPresetList({ pen, current: pen.current, builtInLabel, t, esc });
-    bindPresetList(body, {
-      apply: id => { setLinkPen(applyPenPreset(getLinkPen(), id)); draw(); },
-      save: name => { setLinkPen(savePenPreset(getLinkPen(), name)); draw(); },
-      remove: id => { setLinkPen(removePenPreset(getLinkPen(), id)); draw(); }
+    body.replaceChildren(renderLinkStyleList({
+      pen,
+      current: pen.current,
+      builtInLabel,
+      t,
+      resolveAppearance
+    }));
+    bindLinkStyleList(body, {
+      apply: id => {
+        const hadFocus = body.contains(body.ownerDocument.activeElement);
+        setLinkPen(applyPenPreset(getLinkPen(), id));
+        draw();
+        if (hadFocus) {
+          [...body.querySelectorAll(".jn-link-style-row")]
+            .find(row => row.dataset.preset === id)?.focus({ preventScroll: true });
+        }
+      }
     });
   };
   details.addEventListener("toggle", () => { if (details.open) draw(); });
@@ -397,8 +440,13 @@ export default class JournalApp extends ApplicationV2 {
   #appearanceOpen = false;
   #appearanceContext = null;
   #appearanceChangeUnsubscribe = null;
-  #noteDefaultEditor = null;
   #linkPenDefaultUnsubscribe = null;
+  // Viewer preferences: chosen creation entry/preset and selection shell. These
+  // survive app re-renders and shared/private switches for this app session.
+  #creationSelection = Object.freeze({ type: "entry", id: "blank", label: "Blank" });
+  #selectionMode = "all";
+  #excludeMainPins = false;
+  #viewMenuOpen = false;
 
   #linkAppearanceTarget({ noteId = null, linkId = null, boardPin = false } = {}) {
     if (!linkId) return null;
@@ -465,6 +513,34 @@ export default class JournalApp extends ApplicationV2 {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Canonical appearance used only by the toolbar's miniature link previews. The
+   * live facade is preferred; without it, the same theme palette and layer recipe
+   * still paint a readable preview.
+   */
+  #resolvePenPreviewAppearance(style = {}) {
+    const canonical = this.#resolvePenAppearance(style);
+    if (canonical?.material?.layers?.length) return canonical;
+    const theme = this.#penTheme();
+    const palette = theme?.links?.colors ?? {};
+    const primarySlot = style.color || "link1";
+    const secondarySlot = style.secondaryColor || "link2";
+    const primary = palette[primarySlot] ?? theme?.materials?.threads?.dyes?.[0] ?? "#b85d4d";
+    const secondary = palette[secondarySlot] ?? theme?.materials?.threads?.dyes?.[1] ?? "#c7a45e";
+    const spec = threadLayerSpecs(style.material, style.thickness);
+    return {
+      materialId: style.material === "double"
+        ? "journalinator:link-double" : "journalinator:link-linen",
+      material: { base: spec.base, layers: spec.layers },
+      thickness: spec.thickness,
+      color: primary,
+      secondaryColor: secondary,
+      pattern: style.pattern,
+      ends: style.ends,
+      hang: Number.isFinite(Number(style.slack)) ? Number(style.slack) : 0.09
+    };
   }
 
   #resolveStampDefault() {
@@ -1049,6 +1125,146 @@ export default class JournalApp extends ApplicationV2 {
     return viewerCreationAppearance(appearanceFacade(), category, game.user.id);
   }
 
+  #creationEntries() {
+    return creationRegistry().list();
+  }
+
+  #notePresets() {
+    return personalNotePresets(appearanceFacade(), game.user?.id);
+  }
+
+  #creationSelectionData() {
+    const entries = this.#creationEntries();
+    const presets = this.#notePresets();
+    return {
+      entries,
+      presets,
+      resolved: resolveCreationSelection(this.#creationSelection, { entries, presets })
+    };
+  }
+
+  #creationSelectionName(data = this.#creationSelectionData()) {
+    if (data.resolved.ok) {
+      return data.resolved.preset
+        ? data.resolved.preset.label
+        : creationEntryLabel(data.resolved.entry, t);
+    }
+    return this.#creationSelection?.label
+      ?? this.#creationSelection?.id
+      ?? "";
+  }
+
+  #setCreationSelection(selection) {
+    if (!selection || (selection.type !== "entry" && selection.type !== "preset")) return;
+    const id = selection.type === "preset"
+      ? String(selection.id ?? "")
+      : normalizeCreationTypeId(selection.id);
+    if (!id) return;
+    this.#creationSelection = Object.freeze({
+      type: selection.type,
+      id,
+      ...(selection.label ? { label: String(selection.label) } : {})
+    });
+    this.#private.setCreationContext?.({
+      entries: this.#creationEntries(),
+      presets: this.#notePresets(),
+      selection: this.#creationSelection,
+      onSelect: next => this.#setCreationSelection(next)
+    });
+    this.#updateCreationLabels();
+  }
+
+  /** Keeps the split main button's accessible name in step with the viewer choice. */
+  #updateCreationLabels() {
+    const data = this.#creationSelectionData();
+    const name = this.#creationSelectionName(data);
+    const label = t("JN.Creation.CreateEntry", { name });
+    for (const selector of [".journalinator-new", ".journalinator-private-new"]) {
+      const button = this.element?.querySelector?.(selector);
+      if (!button) continue;
+      button.setAttribute("aria-label", label);
+      if (game.tooltip) {
+        button.dataset.tooltip = label;
+        button.removeAttribute("title");
+      } else {
+        button.setAttribute("title", label);
+      }
+    }
+  }
+
+  #openCreationPicker(anchor) {
+    const data = this.#creationSelectionData();
+    const menu = openCreationPicker({
+      anchor,
+      entries: data.entries,
+      presets: data.presets,
+      selection: this.#creationSelection,
+      t,
+      onSelect: selection => this.#setCreationSelection(selection),
+      onClose: () => anchor?.setAttribute?.("aria-expanded", "false")
+    });
+    anchor?.setAttribute?.("aria-expanded", "true");
+    return menu;
+  }
+
+  /** Creates the viewer's chosen entry at the existing viewport-centered spot. */
+  async #createSelectedNote() {
+    if (!this.#sharedWritable()) {
+      if (!game.users?.activeGM) ui.notifications?.warn(t("JN.Notices.NoGM"));
+      else this.#warnIncompatible();
+      return null;
+    }
+    const data = this.#creationSelectionData();
+    if (!data.resolved.ok) {
+      ui.notifications?.warn(t("JN.Creation.UnavailableNotice"));
+      return null;
+    }
+    let appearance;
+    try {
+      appearance = data.resolved.appearance ?? this.#noteCreationAppearance();
+    } catch {
+      ui.notifications?.warn(t("JN.Creation.Failed"));
+      return null;
+    }
+    const position = this.#canvas.newCardPosition(220, 120);
+    const result = await createNoteFromEntry({
+      entry: data.resolved.entry,
+      x: position.x,
+      y: position.y,
+      clientSessionId,
+      appearance,
+      creationTypeId: data.resolved.entry.id,
+      requestEditReply,
+      onCreated: created => this.#onNoteCreated(created)
+    });
+    if (!result.ok) {
+      ui.notifications?.warn(t("JN.Creation.Failed"));
+      return null;
+    }
+    return result;
+  }
+
+  async #createSelectedPrivateNote() {
+    if (!this.#private.page) return null;
+    const data = this.#creationSelectionData();
+    if (!data.resolved.ok) {
+      ui.notifications?.warn(t("JN.Creation.UnavailableNotice"));
+      return null;
+    }
+    this.#private.setCreationContext?.({
+      entries: data.entries,
+      presets: data.presets,
+      selection: this.#creationSelection,
+      onSelect: next => this.#setCreationSelection(next)
+    });
+    const position = this.#private.canvas.newCardPosition();
+    return this.#private.createFromEntry(data.resolved.entry, {
+      x: position.x,
+      y: position.y,
+      appearance: data.resolved.appearance ?? null
+    });
+  }
+
   #penTheme() {
     return getTheme(game.settings.get("fvtt-journalinator", "boardTheme") ?? "stylized");
   }
@@ -1061,43 +1277,6 @@ export default class JournalApp extends ApplicationV2 {
       theme?.links?.colors, theme?.materials?.threads?.dyes);
     await waitForLinkPenDefault(game.user.id);
     return this.#creationAppearance("link");
-  }
-
-  async #saveNoteCreationDefault(note) {
-    const appearance = appearanceFacade();
-    if (!appearance) return false;
-    const target = { kind: "viewer", userId: game.user.id };
-    try {
-      const valid = validatedCreationAppearance({
-        version: 1, revision: 0, values: { note }, lastWrite: null
-      });
-      const read = appearance.settings.read(target);
-      const result = await appearance.settings.apply({
-        target,
-        expectedRevision: Number.isInteger(read?.revision) ? read.revision : 0,
-        patch: { set: { placement: { note: valid.values.note } }, unset: [] }
-      });
-      return result?.ok === true;
-    } catch {
-      return false;
-    }
-  }
-
-  #openNoteCreationDefaultEditor(anchor) {
-    const appearance = appearanceFacade();
-    if (!appearance || !anchor) return;
-    if (this.#noteDefaultEditor?.element?.isConnected) {
-      this.#noteDefaultEditor.element.focus?.({ preventScroll: true });
-      return;
-    }
-    try {
-      this.#noteDefaultEditor = openNoteDefaultEditor({
-        anchor, appearance, userId: game.user.id, t,
-        onSave: note => this.#saveNoteCreationDefault(note)
-      });
-    } catch {
-      ui.notifications?.warn(t("JN.Creation.Failed"));
-    }
   }
 
   async #onNoteCreated(result) {
@@ -1541,7 +1720,8 @@ export default class JournalApp extends ApplicationV2 {
       resolvePinDefault: () => this.#resolvePinDefault(),
       onUpdatePinDefault: fields => this.#updatePinDefault(fields),
       onPinPopoverClosed: () => {
-        for (const details of this.element?.querySelectorAll?.(".journalinator-pin-defaults") ?? []) {
+        for (const details of this.element?.querySelectorAll?.(
+          ".journalinator-pin-defaults, .journalinator-private-pin-defaults") ?? []) {
           if (details.open) details.open = false;
         }
       }
@@ -1708,8 +1888,6 @@ export default class JournalApp extends ApplicationV2 {
   _onClose() {
     this.#historyDialog?.close?.();
     this.#historyDialog = null;
-    this.#noteDefaultEditor?.close?.();
-    this.#noteDefaultEditor = null;
     this.#linkPenDefaultUnsubscribe?.();
     this.#linkPenDefaultUnsubscribe = null;
     this.#appearancePanel?.destroy();
@@ -2376,25 +2554,66 @@ export default class JournalApp extends ApplicationV2 {
     </details>`;
     const themePicker = appearanceAvailable ? appearancePicker : legacyThemePicker;
     const pinDefaultsLabel = t("JN.Pin.DefaultAppearance");
-    const pinDefaultsMenu = appearanceAvailable
-      ? `<details class="jn-toolbar-dropdown journalinator-pin-defaults" aria-label="${escape(pinDefaultsLabel)}">
-          <summary class="jn-toolbar-icon" ${tooltipAttrs(pinDefaultsLabel)}>
-            <i class="fa-solid fa-sliders" aria-hidden="true"></i></summary>
+    const pinDefaultsMenu = (isPrivate = false) => appearanceAvailable
+      ? `<details class="jn-toolbar-dropdown ${isPrivate
+          ? "journalinator-private-pin-defaults" : "journalinator-pin-defaults"}" aria-label="${escape(pinDefaultsLabel)}">
+          <summary class="jn-toolbar-icon jn-split-more" ${tooltipAttrs(pinDefaultsLabel)}>
+            <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></summary>
         </details>`
       : "";
-    const newNoteDefaultButton = appearanceAvailable
-      ? `<button type="button" class="jn-toolbar-icon journalinator-new-defaults"
-          aria-label="${escape(t("JN.TopBar.NewNoteDefaults"))}"
-          ${tooltipAttrs(t("JN.TopBar.NewNoteDefaults"))}>
-          <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></button>`
-      : "";
+    const pinSplit = ({ isPrivate, disabled, active }) => {
+      const mainClass = `${isPrivate ? "journalinator-private-add-pin" : "journalinator-add-pin"} jn-split-main`;
+      const button = toolbarButton(mainClass, "fa-thumbtack", t("JN.Pin.Tool"),
+        disabled, null, active);
+      const menu = pinDefaultsMenu(isPrivate);
+      return `<div class="jn-split-tool jn-pin-split${menu ? "" : " jn-split-single"}"
+        role="group" aria-label="${escape(t("JN.Pin.Tool"))}">${button}${menu}</div>`;
+    };
+    const creationName = this.#creationSelectionName();
+    const createLabel = t("JN.Creation.CreateEntry", { name: creationName });
+    const noteSplit = ({ isPrivate, disabled }) => {
+      const mainClass = `${isPrivate ? "journalinator-private-new" : "journalinator-new"} jn-split-main`;
+      const menuClass = `${isPrivate ? "journalinator-private-new-menu" : "journalinator-new-menu"} jn-split-more`;
+      const menuLabel = t("JN.Creation.ChooseType");
+      return `<div class="jn-split-tool jn-note-split" role="group"
+        aria-label="${escape(t("JN.Creation.NewNoteGroup"))}">
+        <button type="button" class="${mainClass}"${disabled ? " disabled" : ""}
+          ${tooltipAttrs(createLabel)}>
+          <i class="fa-solid fa-note-sticky" aria-hidden="true"></i>
+          <span class="jn-split-label">${escape(t("JN.Creation.NewNoteButton"))}</span>
+        </button>
+        <button type="button" class="${menuClass}" aria-haspopup="menu" aria-expanded="false"
+          ${tooltipAttrs(menuLabel)}>
+          <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+        </button>
+      </div>`;
+    };
+    const selectionMode = ({ isPrivate }) => {
+      const pins = this.#selectionMode === "pins";
+      const group = t("JN.Selection.ModeGroup");
+      return `<details class="jn-toolbar-dropdown journalinator-selection-mode${pins ? " on" : ""}"
+        aria-label="${escape(t("JN.Selection.Mode"))}">
+        <summary class="jn-toolbar-icon" ${tooltipAttrs(t("JN.Selection.Mode"))}>
+          <i class="fa-solid fa-arrow-pointer" aria-hidden="true"></i></summary>
+        <div class="jn-toolbar-panel jn-selection-mode-panel" role="group" aria-label="${escape(group)}">
+          <div class="jn-menu-heading">${escape(t("JN.Selection.Mode"))}</div>
+          <label class="jn-menu-option${pins ? "" : " is-selected"}"><input type="radio"
+            name="jn-selection-mode-${isPrivate ? "private" : "shared"}" value="all"
+            data-selection-mode="all"${pins ? "" : " checked"}><span>${escape(t("JN.Selection.ModeAll"))}</span></label>
+          <label class="jn-menu-option${pins ? " is-selected" : ""}"><input type="radio"
+            name="jn-selection-mode-${isPrivate ? "private" : "shared"}" value="pins"
+            data-selection-mode="pins"${pins ? " checked" : ""}><span>${escape(t("JN.Selection.ModePins"))}</span></label>
+          <label class="jn-menu-option jn-selection-exclude"${pins ? "" : " hidden"}>
+            <input type="checkbox" data-selection-exclude-main${this.#excludeMainPins ? " checked" : ""}
+              ${pins ? "" : " disabled"}><span>${escape(t("JN.Selection.ExcludeMainPins"))}</span></label>
+        </div>
+      </details>`;
+    };
     const sharedToolbar = `
       <div class="jn-toolbar-group">
-        ${toolbarButton("journalinator-new", "fa-note-sticky", t("JN.TopBar.NewNote"), offline)}
-        ${newNoteDefaultButton}
+        ${noteSplit({ isPrivate: false, disabled: offline })}
         ${toolbarButton("journalinator-add-label", "fa-font", t("JN.TopBar.AddLabel"), offline)}
-        ${toolbarButton("journalinator-add-pin", "fa-thumbtack", t("JN.Pin.Tool"), offline, null, this.#canvas.pinTool)}
-        ${pinDefaultsMenu}
+        ${pinSplit({ isPrivate: false, disabled: offline, active: this.#canvas.pinTool })}
         ${penMenuMarkup("journalinator-pen-menu", offline)}
       </div>
       <div class="jn-toolbar-group">
@@ -2407,6 +2626,7 @@ export default class JournalApp extends ApplicationV2 {
             ${layoutFilters()}
           </div>
         </details>
+        ${selectionMode({ isPrivate: false })}
         ${themePicker}
       </div>
       <div class="jn-toolbar-group">
@@ -2423,11 +2643,9 @@ export default class JournalApp extends ApplicationV2 {
     </button>`;
     const privateToolbar = `
       <div class="jn-toolbar-group">
-        ${privatePage ? toolbarButton("journalinator-private-new", "fa-note-sticky", t("JN.TopBar.NewNote")) : ""}
-        ${privatePage && appearanceAvailable ? newNoteDefaultButton.replace("journalinator-new-defaults", "journalinator-private-new-defaults") : ""}
+        ${privatePage ? noteSplit({ isPrivate: true, disabled: false }) : ""}
         ${privatePage ? toolbarButton("journalinator-private-add-label", "fa-font", t("JN.TopBar.AddLabel")) : ""}
-        ${privatePage ? toolbarButton("journalinator-private-add-pin", "fa-thumbtack", t("JN.Pin.Tool"), false, null, this.#private.canvas.pinTool) : ""}
-        ${privatePage ? pinDefaultsMenu : ""}
+        ${privatePage ? pinSplit({ isPrivate: true, disabled: false, active: this.#private.canvas.pinTool }) : ""}
         ${privatePage ? penMenuMarkup("journalinator-private-pen-menu") : ""}
       </div>
       <div class="jn-toolbar-group">
@@ -2438,6 +2656,7 @@ export default class JournalApp extends ApplicationV2 {
             ${layoutFilters()}
           </div>
         </details>
+        ${selectionMode({ isPrivate: true })}
         ${themePicker}
       </div>
       <div class="jn-toolbar-group">
@@ -2448,15 +2667,22 @@ export default class JournalApp extends ApplicationV2 {
         ${context.canManagePrivate ? `<button type="button" class="jn-toolbar-icon journalinator-private-admin"
           ${tooltipAttrs(t("JN.Private.AdminTitle"))}><i class="fa-solid fa-user-shield" aria-hidden="true"></i></button>` : ""}
       </div>`;
+    // Rename depends on an existing owned workspace, never a transient page read.
+    let ownedPrivatePage = null;
+    try { ownedPrivatePage = privateStore.findActive(game.user.id); } catch { ownedPrivatePage = null; }
     const viewLabel = privateView ? t("JN.Private.PrivateCanvas") : t("JN.Private.MainCanvas");
-    const viewSwitch = `<details class="jn-view-menu jn-toolbar-dropdown" aria-label="${t("JN.Private.ViewSwitch")}">
+    const privateViewAction = ownedPrivatePage
+      ? `<button type="button" class="jn-view-rename" title="${t("JN.Private.RenameWorkspace")}"
+          aria-label="${t("JN.Private.RenameWorkspace")}"><i class="fa-solid fa-pen" aria-hidden="true"></i></button>`
+      : `<button type="button" class="jn-view-create" title="${t("JN.Private.CreateShort")}"
+          aria-label="${t("JN.Private.CreateShort")}"><i class="fa-solid fa-plus" aria-hidden="true"></i></button>`;
+    const viewSwitch = `<details class="jn-view-menu jn-toolbar-dropdown" aria-label="${t("JN.Private.ViewSwitch")}"${this.#viewMenuOpen ? " open" : ""}>
           <summary class="jn-view-switch" ${tooltipAttrs(t("JN.Private.ViewSwitch"))}>${viewLabel}<i class="fa-solid fa-chevron-down" aria-hidden="true"></i></summary>
           <div class="jn-view-panel">
             <button type="button" class="jn-view-option${privateView ? "" : " on"}" data-view="shared">${t("JN.Private.MainCanvas")}</button>
             <div class="jn-view-private-row">
               <button type="button" class="jn-view-option${privateView ? " on" : ""}" data-view="private">${t("JN.Private.PrivateCanvas")}</button>
-              ${privatePage ? `<button type="button" class="jn-view-rename" title="${t("JN.Private.RenameWorkspace")}"
-                aria-label="${t("JN.Private.RenameWorkspace")}"><i class="fa-solid fa-pen" aria-hidden="true"></i></button>` : ""}
+              ${privateViewAction}
             </div>
           </div>
         </details>`;
@@ -2520,6 +2746,12 @@ export default class JournalApp extends ApplicationV2 {
       if (privatePage && context.privateData && !context.privateIncompatible) {
         try {
           this.#private.setPage(privatePage);
+          this.#private.setCreationContext?.({
+            entries: this.#creationEntries(),
+            presets: this.#notePresets(),
+            selection: this.#creationSelection,
+            onSelect: next => this.#setCreationSelection(next)
+          });
           this.#private.canvas.setTheme(context.themeObj);
           this.#private.canvas.setAppearance(appearanceFacade(), context.appearanceBackground);
           this.#private.canvas.pinsEnabled = this.#pinsEnabled();
@@ -2536,6 +2768,7 @@ export default class JournalApp extends ApplicationV2 {
         }
       }
       if (this.#switcherOpen) this.#renderSwitcher(root, context.allNotes);
+      this.#applySelectionModeToCanvases();
       return root;
     }
 
@@ -2552,6 +2785,7 @@ export default class JournalApp extends ApplicationV2 {
       deferGeometry: true,
       dimMatch: note => this.#matchesQuery(note, context.query) && this.#matchesFilters(note)
     });
+    this.#applySelectionModeToCanvases();
 
     if (this.#switcherOpen) this.#renderSwitcher(root, context.allNotes);
 
@@ -2680,6 +2914,40 @@ export default class JournalApp extends ApplicationV2 {
     </div>`;
   }
 
+  /**
+   * Stage 2 shell only: publish the viewer's selection mode to both canvases. A future
+   * Pin-stage setter consumes it; plain properties stay harmless until then.
+   */
+  #applySelectionModeToCanvases() {
+    const value = {
+      mode: this.#selectionMode,
+      excludeMainPins: this.#excludeMainPins
+    };
+    for (const canvas of [this.#canvas, this.#private?.canvas]) {
+      if (!canvas) continue;
+      if (typeof canvas.setSelectionMode === "function") {
+        try {
+          canvas.setSelectionMode(value);
+          continue;
+        } catch { /* fall through to the property contract */ }
+      }
+      canvas.selectionMode = value.mode;
+      canvas.excludeMainPins = value.excludeMainPins;
+    }
+  }
+
+  #addPinContextLabel(canvas) {
+    const element = canvas?.pinPopoverElement;
+    if (!element || element.hidden) return;
+    if (element.querySelector(".jn-pin-context-label")) return;
+    const label = element.ownerDocument.createElement("div");
+    label.className = "jn-pin-context-label";
+    label.textContent = t("JN.Pin.ForNewPins");
+    const head = element.querySelector(".jn-pin-popover-head");
+    if (head?.after) head.after(label);
+    else element.prepend(label);
+  }
+
   _replaceHTML(result, content) {
     const oldSearch = content.querySelector(".journalinator-search");
     const restoreSearch = oldSearch && oldSearch === document.activeElement;
@@ -2729,10 +2997,6 @@ export default class JournalApp extends ApplicationV2 {
 
   _onRender() {
     const root = this.element;
-    if (this.#noteDefaultEditor?.element?.isConnected) {
-      const anchor = root.querySelector(".journalinator-new-defaults, .journalinator-private-new-defaults");
-      if (anchor) this.#noteDefaultEditor.reanchor?.(anchor);
-    }
     this.#normalizePinsOnce();
     // The window element survives re-renders, so install the delegated listener only once. It
     // queries live dropdown nodes instead of closing over the ones from a particular render.
@@ -2824,10 +3088,13 @@ export default class JournalApp extends ApplicationV2 {
     });
     search?.addEventListener("keydown", ev => this.#onSearchKeydown(ev));
 
+    const viewMenu = root.querySelector(".jn-view-menu");
+    viewMenu?.addEventListener("toggle", () => { this.#viewMenuOpen = viewMenu.open; });
     root.querySelectorAll(".jn-view-option").forEach(option => {
       option.addEventListener("click", () => {
         const next = option.dataset.view === "private" ? "private" : "shared";
         option.closest("details")?.removeAttribute("open");
+        this.#viewMenuOpen = false;
         if (next === this.#view) return;
         if (this.#view === "shared") this.#editor.suspend();
         else this.#private.editor.close();
@@ -2850,19 +3117,18 @@ export default class JournalApp extends ApplicationV2 {
       });
     });
 
-    root.querySelector(".journalinator-private-new")?.addEventListener("click", event => {
+    root.querySelector(".journalinator-private-new")?.addEventListener("click", () => {
       this.#private.canvas.deactivatePinTool();
-      const position = this.#private.canvas.newCardPosition();
-      const rect = event.currentTarget.getBoundingClientRect?.();
-      this.#private.openCreationMenuAt({
-        ...position,
-        clientX: rect?.left,
-        clientY: rect?.bottom,
-        anchor: event.currentTarget
-      });
+      void this.#createSelectedPrivateNote();
     });
-    root.querySelector(".journalinator-private-new-defaults")?.addEventListener("click", event => {
-      this.#openNoteCreationDefaultEditor(event.currentTarget);
+    root.querySelector(".journalinator-private-new-menu")?.addEventListener("click", event => {
+      this.#private.setCreationContext?.({
+        entries: this.#creationEntries(),
+        presets: this.#notePresets(),
+        selection: this.#creationSelection,
+        onSelect: next => this.#setCreationSelection(next)
+      });
+      this.#private.openCreationPickerForToolbar?.(event.currentTarget);
     });
     root.querySelector(".journalinator-private-add-label")?.addEventListener("click", () => {
       this.#private.canvas.deactivatePinTool();
@@ -2872,17 +3138,12 @@ export default class JournalApp extends ApplicationV2 {
       this.#private.canvas.togglePinTool();
     });
 
-    root.querySelector(".journalinator-new")?.addEventListener("click", event => {
+    root.querySelector(".journalinator-new")?.addEventListener("click", () => {
       this.#canvas.deactivatePinTool();
-      const position = this.#canvas.newCardPosition(220, 120);
-      const rect = event.currentTarget.getBoundingClientRect?.();
-      this.#openCreationMenuAt(position.x, position.y, {
-        clientX: rect?.left,
-        clientY: rect?.bottom
-      });
+      void this.#createSelectedNote();
     });
-    root.querySelector(".journalinator-new-defaults")?.addEventListener("click", event => {
-      this.#openNoteCreationDefaultEditor(event.currentTarget);
+    root.querySelector(".journalinator-new-menu")?.addEventListener("click", event => {
+      this.#openCreationPicker(event.currentTarget);
     });
 
     root.querySelector(".journalinator-add-label")?.addEventListener("click", () => {
@@ -2890,15 +3151,43 @@ export default class JournalApp extends ApplicationV2 {
       this.#canvas.addLabelButton();
     });
     root.querySelector(".journalinator-add-pin")?.addEventListener("click", () => this.#canvas.togglePinTool());
-    root.querySelectorAll(".journalinator-pin-defaults").forEach(details => {
+    root.querySelectorAll(".journalinator-pin-defaults, .journalinator-private-pin-defaults").forEach(details => {
       details.addEventListener("toggle", () => {
-        const canvas = this.#view === "private" ? this.#private.canvas : this.#canvas;
-        if (details.open) canvas.openPinDefaults(details.querySelector("summary"));
-        else canvas.closePinPopover();
+        const isPrivateMenu = details.classList.contains("journalinator-private-pin-defaults");
+        const canvas = isPrivateMenu ? this.#private.canvas : this.#canvas;
+        if (details.open) {
+          if (canvas.openPinDefaults(details.querySelector("summary"))) {
+            this.#addPinContextLabel(canvas);
+          }
+        } else {
+          canvas.closePinPopover();
+        }
       });
     });
-    bindPenMenu(root, "journalinator-pen-menu");
-    bindPenMenu(root, "journalinator-private-pen-menu");
+    root.querySelectorAll(".journalinator-selection-mode input").forEach(input => {
+      input.addEventListener("change", () => {
+        if (input.dataset.selectionMode) {
+          this.#selectionMode = input.value === "pins" ? "pins" : "all";
+        } else if (Object.hasOwn(input.dataset, "selectionExcludeMain")) {
+          this.#excludeMainPins = input.checked;
+        }
+        const details = input.closest(".journalinator-selection-mode");
+        const pins = this.#selectionMode === "pins";
+        details?.classList.toggle("on", pins);
+        details?.querySelectorAll("[data-selection-mode]").forEach(radio => {
+          radio.closest("label")?.classList.toggle("is-selected", radio.checked);
+        });
+        const exclude = details?.querySelector("[data-selection-exclude-main]");
+        if (exclude) {
+          exclude.disabled = !pins;
+          exclude.closest("label")?.toggleAttribute("hidden", !pins);
+        }
+        this.#applySelectionModeToCanvases();
+      });
+    });
+    const penPreview = style => this.#resolvePenPreviewAppearance(style);
+    bindPenMenu(root, "journalinator-pen-menu", { resolveAppearance: penPreview });
+    bindPenMenu(root, "journalinator-private-pen-menu", { resolveAppearance: penPreview });
 
     root.querySelector(".journalinator-trash")?.addEventListener("click", () => {
       if (this.#view === "private") this.#private.openTrash();
@@ -2908,7 +3197,6 @@ export default class JournalApp extends ApplicationV2 {
     root.querySelector(".journalinator-private-admin")?.addEventListener("click", () => openPrivateAdmin());
     root.querySelector(".jn-view-rename")?.addEventListener("click", async event => {
       event.stopPropagation();
-      event.currentTarget.closest("details")?.removeAttribute("open");
       const page = privateStore.findActive(game.user.id);
       if (!page) return;
       const name = await foundry.applications.api.DialogV2.prompt({
@@ -2918,8 +3206,20 @@ export default class JournalApp extends ApplicationV2 {
         rejectClose: false
       });
       if (!name) return;
-      try { await privateStore.rename(page, name); this.render(); }
-      catch (err) { ui.notifications?.warn(err.message); }
+      try {
+        await privateStore.rename(page, name);
+        // Keep the view picker open through the rerender so the renamed canvas stays reachable.
+        this.#viewMenuOpen = true;
+        await this.render();
+        this.element?.querySelector?.(".jn-view-menu summary")?.focus?.({ preventScroll: true });
+      } catch (err) { ui.notifications?.warn(err.message); }
+    });
+    root.querySelector(".jn-view-create")?.addEventListener("click", event => {
+      event.stopPropagation();
+      event.currentTarget.closest("details")?.removeAttribute("open");
+      this.#viewMenuOpen = false;
+      if (!game.users.activeGM) return ui.notifications?.warn(t("JN.Private.NeedGM"));
+      requestWrite({ type: "privateCreate" });
     });
     root.querySelector(".jn-private-create")?.addEventListener("click", () => {
       if (!game.users.activeGM) return ui.notifications?.warn(t("JN.Private.NeedGM"));
@@ -2978,6 +3278,7 @@ export default class JournalApp extends ApplicationV2 {
         if (this.#switcherOpen) this.#renderSwitcher(root, this.#activeNotes());
       });
     });
+    this.#applySelectionModeToCanvases();
     this.#syncSelectionControls();
     this.#updateFilterIndicator(root);
   }
@@ -3151,33 +3452,54 @@ export default class JournalApp extends ApplicationV2 {
     const offline = !game.users.activeGM || !notesStore.getSchemaStatus().current;
     const trashed = notesStore.getTrashedNotes();
     const esc = foundry.utils.escapeHTML;
-    const rows = trashed
-      .map(n => {
-        const row = trashRowModel(n, { t, users: game.users });
-        return `<div class="jn-trash-row">
-          <span class="jn-trash-title">${esc(row.label)}</span>
-          ${row.excerpt ? `<span class="jn-trash-excerpt">${esc(row.excerpt)}</span>` : ""}
-          <span class="jn-trash-meta">${esc(row.metadata)}</span>
-          <button type="button" class="jn-trash-restore" data-id="${esc(n._id)}"${offline ? " disabled" : ""}>${t("JN.Common.Restore")}</button>
-        </div>`;
-      })
-      .join("") || `<p class="journalinator-empty">${t("JN.Trash.Empty")}</p>`;
+    const rowHTML = note => {
+      const row = trashRowModel(note, { t, users: game.users });
+      return `<div class="jn-trash-row" data-note-id="${esc(note._id)}">
+        <span class="jn-trash-title">${esc(row.label)}</span>
+        ${row.excerpt ? `<span class="jn-trash-excerpt">${esc(row.excerpt)}</span>` : ""}
+        <span class="jn-trash-meta">${esc(row.metadata)}</span>
+        <button type="button" class="jn-trash-restore" data-id="${esc(note._id)}"${offline ? " disabled" : ""}>${t("JN.Common.Restore")}</button>
+      </div>`;
+    };
+    const matches = (note, query) => noteMatchesQuery(
+      note, query, game.users.get(note.system?.authorId)?.name ?? "");
 
     await foundry.applications.api.DialogV2.wait({
       window: { title: t("JN.Trash.Title") },
-      content: (trashed.length ? `<p class="jn-trash-hint">${t("JN.Trash.RecoverableHint")}</p>` : "")
-        + `<div class="jn-trash-list">${rows}</div>` +
+      content: `<label class="jn-trash-search-wrap">
+          <input type="search" class="jn-trash-search" autocomplete="off"
+            aria-label="${esc(t("JN.Trash.SearchLabel"))}" placeholder="${esc(t("JN.Trash.Search"))}">
+        </label>
+        <div class="jn-trash-results" role="region" aria-live="polite" aria-label="${esc(t("JN.Trash.Title"))}"></div>` +
         (game.user.isGM && trashed.length ? `<button type="button" class="jn-trash-empty"${offline ? " disabled" : ""}>${t("JN.Trash.EmptyButton")}</button>` : ""),
       buttons: [{ action: "close", label: t("JN.Common.Close"), default: true }],
       rejectClose: false,
       render: (event, dialog) => {
-        dialog.element.querySelectorAll(".jn-trash-restore").forEach(btn => {
-          btn.addEventListener("click", () => {
-            requestWrite({ type: "restoreNote", noteId: btn.dataset.id });
-            dialog.close();
+        const root = dialog.element;
+        const input = root.querySelector(".jn-trash-search");
+        const results = root.querySelector(".jn-trash-results");
+        const paint = query => {
+          const filtered = query.trim() ? trashed.filter(note => matches(note, query)) : trashed;
+          if (!trashed.length) {
+            results.innerHTML = `<p class="journalinator-empty jn-trash-empty-message">${t("JN.Trash.Empty")}</p>`;
+            return;
+          }
+          if (!filtered.length) {
+            results.innerHTML = `<p class="journalinator-empty jn-trash-no-match">${t("JN.Trash.NoMatches")}</p>`;
+            return;
+          }
+          results.innerHTML = `<p class="jn-trash-hint">${t("JN.Trash.RecoverableHint")}</p>
+            <div class="jn-trash-list">${filtered.map(rowHTML).join("")}</div>`;
+          results.querySelectorAll(".jn-trash-restore").forEach(btn => {
+            btn.addEventListener("click", () => {
+              requestWrite({ type: "restoreNote", noteId: btn.dataset.id });
+              dialog.close();
+            });
           });
-        });
-        dialog.element.querySelector(".jn-trash-empty")?.addEventListener("click", async () => {
+        };
+        input?.addEventListener("input", () => paint(input.value));
+        paint("");
+        root.querySelector(".jn-trash-empty")?.addEventListener("click", async () => {
           const confirmed = await foundry.applications.api.DialogV2.confirm({
             window: { title: t("JN.Trash.EmptyConfirmTitle") },
             content: `<p>${t("JN.Trash.EmptyConfirm")}</p>`

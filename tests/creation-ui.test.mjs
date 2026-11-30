@@ -7,10 +7,14 @@ for (const key of ["document", "window", "Node", "HTMLElement", "Event", "Keyboa
   globalThis[key] = dom.window[key];
 }
 
-const { CREATION_CHOICES, buildCreationPayload, createNoteFromMenu, openCreationMenu, getCreationChoice } =
-  await import("../scripts/app/creation-menu.mjs");
+const {
+  CREATION_CHOICES, buildCreationPayload, buildCreationPayloadFromEntry, createNoteFromMenu,
+  createNoteFromEntry, openCreationMenu, openCreationPicker, getCreationChoice,
+  creationSeedForEntry
+} = await import("../scripts/app/creation-menu.mjs");
 const { createNoteFromTemplate, DOCUMENT_SEED, PROFILE_SEED } =
   await import("../scripts/templates.mjs");
+const { NOTE_DEFAULTS } = await import("../scripts/appearance/defaults.mjs");
 
 const t = (key, data) => {
   const strings = {
@@ -218,4 +222,144 @@ test("creation menu passes provenance to the request and echoes it on the result
   });
   assert.equal(Object.hasOwn(invalidRequest[0], "creationTypeId"), false);
   assert.equal(Object.hasOwn(invalid.note, "creationTypeId"), false);
+});
+
+const customEntry = Object.freeze({
+  id: "provider-doc",
+  label: "Provider document",
+  description: "Provider seed",
+  rendererId: "journalinator:document",
+  seed: { body: "# Provider\n\nSeeded", layout: "plain", template: null },
+  preview: { variant: "custom", heading: true, lines: 3, image: false }
+});
+
+function noteEnvelope(font = "serif") {
+  return {
+    version: 1,
+    revision: 0,
+    lastWrite: null,
+    values: {
+      note: {
+        ...structuredClone(NOTE_DEFAULTS),
+        material: { ...structuredClone(NOTE_DEFAULTS.material), font }
+      }
+    }
+  };
+}
+
+test("registered entries build one createNote payload with their seed and one appearance copy", () => {
+  const payload = buildCreationPayloadFromEntry(customEntry, {
+    x: 7,
+    y: 9,
+    clientSessionId: "tab-7",
+    appearance: noteEnvelope(),
+    creationTypeId: "provider-doc"
+  });
+  assert.equal(payload.type, "createNote");
+  assert.equal(payload.body, "# Provider\n\nSeeded");
+  assert.equal(payload.layout, "plain");
+  assert.equal(payload.template, null);
+  assert.equal(payload.requestEdit, true);
+  assert.equal(payload.creationTypeId, "provider-doc", "provenance stays outside appearance");
+  assert.equal(payload.appearance.values.note.material.font, "serif");
+  assert.equal(payload.appearance.revision, 0);
+  assert.equal(Object.hasOwn(payload.appearance, "creationTypeId"), false);
+
+  const builtin = creationSeedForEntry({ id: "document", seed: { body: "ignored" } });
+  assert.equal(builtin.body, DOCUMENT_SEED, "built-in seed behavior is byte-for-byte");
+  assert.deepEqual(builtin.template, {
+    id: "document", slots: { title: true, image: false, annotation: false }
+  });
+  assert.equal(builtin.skin.paper, "cream");
+});
+
+test("createNoteFromEntry sends one atomic message and never adds a post-create write", async () => {
+  const requests = [];
+  const result = await createNoteFromEntry({
+    entry: customEntry,
+    x: 3,
+    y: 4,
+    appearance: noteEnvelope(),
+    requestEditReply: async message => {
+      requests.push(message);
+      return {
+        type: "noteCreated",
+        noteId: "Note000000000099",
+        revision: 0,
+        body: message.body,
+        layout: message.layout,
+        appearance: message.appearance
+      };
+    }
+  });
+  assert.equal(requests.length, 1, "creation and its appearance are one request");
+  assert.equal(requests[0].requestEdit, true, "the existing create-time lease request is unchanged");
+  assert.equal(result.ok, true);
+  assert.equal(result.note.revision, 0);
+  assert.equal(result.note.appearance.values.note.material.font, "serif");
+  assert.equal(result.note.creationTypeId, "provider-doc");
+});
+
+test("openCreationPicker renders safe structural previews and grouped presets", () => {
+  const preset = {
+    id: "user-test:blue", label: "Blue Document", creationTypeId: "document",
+    values: { note: structuredClone(NOTE_DEFAULTS) }
+  };
+  const entries = [
+    { id: "blank", label: "Blank", description: "", preview: { variant: "blank", heading: false, lines: 0, image: false } },
+    { id: "document", label: "Document", description: "", preview: { variant: "document", heading: true, lines: 4, image: false } }
+  ];
+  const picked = [];
+  const menu = openCreationPicker({
+    entries,
+    presets: [preset],
+    selection: { type: "entry", id: "blank" },
+    onSelect: selection => picked.push(selection),
+    t: (key, data) => data ? `${key}:${data.name}` : key
+  });
+  assert.equal(menu.element.querySelector(".jn-preview-row[aria-checked='true']")?.dataset.creationEntry, "blank");
+  assert.equal(menu.element.querySelectorAll('[role="menuitemradio"]').length, 3);
+  assert.ok(menu.element.querySelector('[data-creation-preset="user-test:blue"] .jn-type-scheme'));
+  assert.equal(menu.element.textContent.includes("<script"), false);
+
+  menu.rows.find(row => row.dataset.creationEntry === "document").click();
+  assert.deepEqual(picked.map(item => item.id), ["document"]);
+  assert.equal(menu.element.isConnected, false);
+});
+
+test("the creation picker supports roving arrows, Escape focus restore and outside click", () => {
+  document.body.innerHTML = "";
+  const anchor = document.createElement("button");
+  anchor.textContent = "chevron";
+  document.body.append(anchor);
+  const entries = [
+    { id: "blank", label: "Blank", preview: { variant: "blank", heading: false, lines: 0, image: false } },
+    { id: "document", label: "Document", preview: { variant: "document", heading: true, lines: 2, image: false } }
+  ];
+  const menu = openCreationPicker({
+    anchor,
+    entries,
+    selection: { type: "entry", id: "blank" },
+    t: key => key
+  });
+  const [first, second] = menu.rows;
+  assert.equal(document.activeElement, first, "the selected row receives focus");
+  first.dispatchEvent(new KeyboardEvent("keydown", {
+    key: "ArrowDown", bubbles: true, cancelable: true
+  }));
+  assert.equal(document.activeElement, second, "arrow keys rove through rows");
+  menu.element.dispatchEvent(new KeyboardEvent("keydown", {
+    key: "Escape", bubbles: true, cancelable: true
+  }));
+  assert.equal(menu.element.isConnected, false);
+  assert.equal(document.activeElement, anchor, "Escape restores focus to the trigger");
+
+  const outsideMenu = openCreationPicker({
+    anchor,
+    entries,
+    selection: { type: "entry", id: "blank" },
+    t: key => key
+  });
+  document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+  assert.equal(outsideMenu.element.isConnected, false, "outside click closes the picker");
 });

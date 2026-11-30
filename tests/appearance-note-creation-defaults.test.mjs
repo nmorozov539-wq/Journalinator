@@ -183,6 +183,12 @@ function fakeAppearance({ storedNote = STORED_NOTE, applyCalls = [] } = {}) {
   };
 }
 
+function chooseCreation(host, entryId, { private: isPrivate = false } = {}) {
+  host.querySelector(isPrivate ? ".journalinator-private-new-menu" : ".journalinator-new-menu").click();
+  document.querySelector(`.jn-creation-picker [data-creation-entry="${entryId}"]`).click();
+  host.querySelector(isPrivate ? ".journalinator-private-new" : ".journalinator-new").click();
+}
+
 async function attemptSharedFailure(host, path, leaseEvents) {
   const layout = containers.shared.pages.get(containers.ids.layoutPage);
   const pagesBefore = new Set(containers.shared.pages.keys());
@@ -190,8 +196,7 @@ async function attemptSharedFailure(host, path, leaseEvents) {
   const warningsBefore = env.notifications.length;
   const leasesBefore = leaseEvents.length;
   if (path === "menu") {
-    host.querySelector(".journalinator-new").click();
-    document.querySelector('.jn-creation-menu [data-template="document"]').click();
+    chooseCreation(host, "document");
   } else {
     const search = host.querySelector(".journalinator-search");
     search.value = `Shared ${path} failure ${warningsBefore}`;
@@ -522,8 +527,7 @@ test("JournalApp shared menu and quick creation copy stored defaults once withou
   const beganId = Hooks.on("journalinatorNoteEditBegan", event => leaseEvents.push(["began", event.noteId]));
   const endedId = Hooks.on("journalinatorNoteEditEnded", event => leaseEvents.push(["ended", event.noteId]));
   try {
-    host.querySelector(".journalinator-new").click();
-    document.querySelector('.jn-creation-menu [data-template="document"]').click();
+    chooseCreation(host, "document");
     assert.equal(await waitFor(() => host.querySelector(".jn-editing textarea.jn-source-input")), true);
     const menuNote = [...containers.shared.pages.values()].find(page =>
       page.type === NOTE_TYPE && page.system.body === "# Your cool title");
@@ -567,8 +571,7 @@ test("Blank and empty-quick creation keep one editor lease and issue no post-cre
     page.type === NOTE_TYPE && !before.has(page.id));
   try {
     let before = new Set(containers.shared.pages.keys());
-    host.querySelector(".journalinator-new").click();
-    document.querySelector('.jn-creation-menu [data-template="blank"]').click();
+    chooseCreation(host, "blank");
     assert.equal(await waitFor(() => newNotes(before).length === 1
       && host.querySelector(".jn-editing textarea.jn-source-input")), true);
     const blank = newNotes(before)[0];
@@ -610,8 +613,7 @@ test("JournalApp private fresh-note menu and quick creation mirror stored defaul
   try {
     host.querySelector('.jn-view-option[data-view="private"]').click();
     await redraw();
-    host.querySelector(".journalinator-private-new").click();
-    document.querySelector('.jn-creation-menu [data-template="profile"]').click();
+    chooseCreation(host, "profile", { private: true });
     assert.equal(await waitFor(() => host.querySelector(".jn-editing textarea.jn-source-input")), true);
 
     let notes = Object.values(privateStore.read(page).notes);

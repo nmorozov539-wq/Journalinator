@@ -10,8 +10,17 @@ export {
   CREATION_CHOICES,
   getCreationChoice,
   buildCreationPayload,
+  buildCreationPayloadFromEntry,
   createNoteFromMenu,
-  openCreationMenu
+  createNoteFromEntry,
+  creationSeedForEntry,
+  creationEntryLabel,
+  creationEntryDescription,
+  creationAppearanceFromPreset,
+  personalNotePresets,
+  resolveCreationSelection,
+  openCreationMenu,
+  openCreationPicker
 } from "./creation-menu.mjs";
 
 /**

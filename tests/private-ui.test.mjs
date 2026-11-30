@@ -52,6 +52,11 @@ game.i18n.localize = (key, data) => {
 const dialogs = [];
 foundry.applications = {
   api: {
+    ApplicationV2: class {
+      constructor() { this.element = null; }
+      render() { return this; }
+      close() { this.closed = true; return this; }
+    },
     DialogV2: {
       confirm: async () => true,
       prompt: async () => null,
@@ -64,6 +69,7 @@ const { privateStore } = await import("../scripts/store/private-store.mjs");
 const { originFromBox, mainPinWorld } = await import("../scripts/sizing/geometry.mjs");
 const { noteSearchLabel } = await import("../scripts/app/note-search.mjs");
 const { default: PrivateWorkspace } = await import("../scripts/app/private-workspace.mjs");
+const { default: JournalApp } = await import("../scripts/app/journal-app.mjs");
 
 let userSequence = 0;
 const users = new Map([[owner.id, owner], [other.id, other]]);
@@ -111,6 +117,29 @@ async function persist(workspace, page) {
 
 async function createPageFor(user) {
   return privateStore.createFor(user);
+}
+
+async function mountJournalApp() {
+  const app = new JournalApp();
+  const host = document.createElement("div");
+  document.body.append(host);
+  app.element = host;
+  app._onFirstRender();
+  const redraw = async () => {
+    app._replaceHTML(await app._renderHTML(await app._prepareContext()), host);
+    app._onRender();
+  };
+  app.render = redraw;
+  await redraw();
+  return { app, host, redraw };
+}
+
+function renderDialog(dialog) {
+  const element = document.createElement("div");
+  element.innerHTML = dialog.content;
+  document.body.append(element);
+  dialog.render(null, { element, close() {} });
+  return element;
 }
 
 function click(element, { dbl = false } = {}) {
@@ -416,14 +445,17 @@ test("private trash uses derived labels/excerpts and never internal page or note
     await workspace.deleteNotes([empty.note.id]);
     dialogs.length = 0;
     await workspace.openTrash();
-    const content = dialogs.at(-1)?.content ?? "";
-    assert.match(content, /Empty note/, "derived empty label, not the note id");
-    assert.match(content, /Deleted by you/);
-    assert.equal(dialogs.at(-1).content.includes(page.name), false);
-    const row = document.createElement("div");
-    row.innerHTML = content;
-    assert.equal(row.querySelector(".jn-trash-title").textContent, "Empty note");
-    assert.equal(row.textContent.includes(empty.note.id), false);
+    const dialog = dialogs.at(-1);
+    const element = document.createElement("div");
+    element.innerHTML = dialog.content;
+    document.body.append(element);
+    dialog.render(null, { element, close() {} });
+    assert.match(element.textContent, /Empty note/, "derived empty label, not the note id");
+    assert.match(element.textContent, /Deleted by you/);
+    assert.equal(element.textContent.includes(page.name), false);
+    assert.equal(element.querySelector(".jn-trash-title").textContent, "Empty note");
+    assert.equal(element.textContent.includes(empty.note.id), false);
+    element.remove();
 
     await workspace.restoreTrash(workspace.workspace.trash[0].undoId);
     assert.ok(workspace.workspace.notes[empty.note.id]);
@@ -523,6 +555,99 @@ test("A2/A5: private placeholder click opens that slot for replacement, not the 
       true,
       "the annotation placeholder text, not the clicked caret, is selected"
     );
+  } finally {
+    await discard(workspace, slot);
+  }
+});
+
+test("the view picker offers Rename for an owned workspace and Create when none exists", async () => {
+  const withoutWorkspace = freshUser();
+  game.user = withoutWorkspace;
+  const first = await mountJournalApp();
+  try {
+    assert.equal(first.host.querySelector(".jn-view-rename"), null);
+    assert.ok(first.host.querySelector(".jn-view-create"), "a Create action replaces the dead Rename");
+    env.notifications.length = 0;
+    first.host.querySelector(".jn-view-create").click();
+    assert.equal(env.notifications.at(-1)?.[0], "warn");
+    assert.match(env.notifications.at(-1)?.[1] ?? "", /GM/);
+  } finally {
+    first.app._onClose();
+    first.host.remove();
+  }
+
+  const withWorkspace = freshUser();
+  const page = await createPageFor(withWorkspace);
+  game.user = withWorkspace;
+  const prompt = foundry.applications.api.DialogV2.prompt;
+  foundry.applications.api.DialogV2.prompt = async () => "Renamed journal";
+  const second = await mountJournalApp();
+  try {
+    assert.ok(second.host.querySelector(".jn-view-rename"));
+    assert.equal(second.host.querySelector(".jn-view-create"), null);
+    let details = second.host.querySelector(".jn-view-menu");
+    details.open = true;
+    details.dispatchEvent(new Event("toggle"));
+    await second.redraw();
+    details = second.host.querySelector(".jn-view-menu");
+    assert.equal(details.open, true, "an open view picker survives a rerender");
+    assert.ok(details.querySelector(".jn-view-rename"), "Rename is not tied to transient privatePage state");
+
+    details.querySelector(".jn-view-rename").click();
+    await waitFor(() => privateStore.findActive(withWorkspace.id)?.name === "Renamed journal");
+    assert.equal(privateStore.findActive(withWorkspace.id)?.name, "Renamed journal");
+    assert.equal(second.host.querySelector(".jn-view-menu")?.open, true,
+      "the picker reopens after the rename rerender");
+    assert.equal(page.id, privateStore.findActive(withWorkspace.id)?.id);
+  } finally {
+    foundry.applications.api.DialogV2.prompt = prompt;
+    second.app._onClose();
+    second.host.remove();
+    game.user = owner;
+  }
+});
+
+test("private trash search filters rows without changing them and distinguishes empty states", async () => {
+  const user = freshUser();
+  const page = await createPageFor(user);
+  const { workspace, slot } = await mountWorkspace(page);
+  try {
+    const harbor = addNote(workspace, "# Harbor\n\nLighthouse text", { x: 20 });
+    const other = addNote(workspace, "# Other\n\nDocks", { x: 260 });
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    await workspace.deleteNotes([harbor.note.id]);
+    await workspace.deleteNotes([other.note.id]);
+
+    dialogs.length = 0;
+    await workspace.openTrash();
+    const element = renderDialog(dialogs.at(-1));
+    const input = element.querySelector(".jn-trash-search");
+    assert.ok(input, "private trash has one search field");
+    input.focus();
+    assert.match(element.textContent, /Harbor/);
+
+    input.value = "lighthouse";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    assert.equal(document.activeElement, input, "search focus stays in the field");
+    assert.match(element.textContent, /Harbor/);
+    assert.equal(element.textContent.includes("Other"), false);
+
+    input.value = "no-such-note";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    assert.match(element.textContent, /No deleted notes match/);
+    assert.equal(workspace.workspace.trash.length, 2, "filtering never mutates trash data");
+    element.remove();
+
+    const emptyPage = await createPageFor(freshUser());
+    const empty = await mountWorkspace(emptyPage);
+    dialogs.length = 0;
+    await empty.workspace.openTrash();
+    const emptyElement = renderDialog(dialogs.at(-1));
+    assert.match(emptyElement.textContent, /Trash is empty/);
+    assert.equal(emptyElement.textContent.includes("No deleted notes match"), false);
+    emptyElement.remove();
+    await discard(empty.workspace, empty.slot);
   } finally {
     await discard(workspace, slot);
   }
