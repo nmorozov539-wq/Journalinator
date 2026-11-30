@@ -315,6 +315,7 @@ Excluded pre-existing work: `docs/appearance-api/08-ui-map.md` formatting and un
 - Fixes: adapters read the note pin style for anchor pins (board pins remain enamel); JournalApp preserves stored explicit `playerId`/definition ID through resolve and complete writes; default popover close callback closes the toolbar details; added shared-adapter projection tests and an attached creator-follow popover test.
 - Re-review approved with no High/Medium findings. Remaining limitations: private-adapter projection and JournalApp stored-player preservation were manually probed but not committed as dedicated tests; toolbar-details sync has no committed regression test; copying viewer pin defaults into newly created pins is correctly deferred to Stage 7; offline tests cannot certify pixels/native pointer geometry/Foundry internals.
 
-- Commit: pending at record time.
-- Exact reviewed diff identity: base `79ce2dd`, tracked Stage 4 diff SHA-256 `643a8213e72d0012add1301de5662b02b8da820fd573448fd0b4ffc8de5d92b0`; new tests `appearance-pin-legacy` `f7160e7e…`, `appearance-pin-paint` `43b205a9…`, `appearance-pin-popover` `7198d258…`; combined tracked+new SHA-256 `55fe421062e6054fc27489b444e53d12227a362327f518772fd16a7f8f053a2f`.
+- Commit: `6b37fb3` (`79ce2dd..6b37fb3`) on `appearance-api` only.
+- Exact committed diff digest: `6999d7fb6aee0d34c6d6c9031144e894c45edcbdaed300436eefa57be8f2d2ed` (`git diff --binary 79ce2dd..6b37fb3 | sha256sum`).
+- Review identity: base `79ce2dd`, tracked Stage 4 diff SHA-256 `643a8213e72d0012add1301de5662b02b8da820fd573448fd0b4ffc8de5d92b0`; new tests `appearance-pin-legacy` `f7160e7e…`, `appearance-pin-paint` `43b205a9…`, `appearance-pin-popover` `7198d258…`; combined tracked+new SHA-256 `55fe421062e6054fc27489b444e53d12227a362327f518772fd16a7f8f053a2f`. The committed diff digest above includes both.
 - Approval is scoped to that diff. The follow-up execution-record commit changes documentation only.
