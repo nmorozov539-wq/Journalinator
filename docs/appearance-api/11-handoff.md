@@ -1,6 +1,6 @@
 # Appearance UI handoff
 
-Date: 2026-11-30. Branch: `appearance-api`. Last approved HEAD: `97786ec`.
+Date: 2026-11-30. Branch: `appearance-api`. Last approved implementation HEAD: `ef676ca`.
 
 This document hands the appearance-UI cutover to the next agent. Read `AGENTS.md`,
 `UI-plan.md`, and `09-execution-record.md` first. The API-only work order (01-10) and
@@ -11,8 +11,8 @@ what is validated, what is still uncommitted, and where the remaining work start
 
 - Branch: `appearance-api` only. No worker worktrees, extra branches, merges, pushes,
   releases or version bumps.
-- Last approved/committed state: `97786ec`.
-- Full test suite at the last approved state: **1099 pass, 0 fail**.
+- Last approved implementation state: `ef676ca` (UI Stage 7).
+- Full test suite at the approved state: **113 test files pass, 0 fail** under Node 26's file-level reporter.
 - `npm run check`: pass. `git diff --check`: clean at the last approved state.
 - No Foundry process, world, socket session, browser connection or live macro was used.
 
@@ -23,21 +23,15 @@ what is validated, what is still uncommitted, and where the remaining work start
 - Neither has been staged. Do not reset, revert, clean, overwrite or commit them as
   part of appearance work, and do not stage unrelated hunks.
 
-### Uncommitted Stage 7 attempt: do not commit as-is
+### UI Stage 7 result
 
-The working tree currently contains a rejected Stage 7 attempt. It is **not**
-approved and must not be committed unchanged:
-
-- `lang/en.json`, `lang/ru.json` — `JN.Stamp.SetDefault`, `JN.Stamp.DefaultSaved`,
-  `JN.TopBar.NewNoteDefaults`.
-- `scripts/app/canvas.mjs` — stamp-default seeding and a Set as default action.
-- `scripts/app/journal-app.mjs` — stamp default callbacks and note creation-default
-  application.
-
-There are **no Stage 7 tests**. The full suite still passes because neither defect is
-covered. See "Stage 7 blockers" below. The next agent may either rework these changes
-or discard only these uncommitted edits and restart Stage 7; preserve the two
-pre-existing docs paths either way.
+Stage 7 was reworked, independently reviewed and committed as `ef676ca`. The rejected
+attempt described in the original handoff is historical. The final implementation
+copies stored defaults during fresh creation, keeps the note creation lease intact,
+supports shared/private note, link, pin and stamp paths, and provides the split New
+note control with a rendered default-appearance draft editor. The pen menu mirrors
+its future-link style into viewer placement. Details, review findings and exact diff
+identity are in `09-execution-record.md`.
 
 ## Completed stages
 
@@ -53,6 +47,7 @@ a coordinator commit. Approval evidence and limitations are in `09-execution-rec
 | 4 pins | `6b37fb3` | `dbc32b2` | per-pin canonical art/player color, anchored popover, player swatches, pin-tool defaults, corrected legacy pin projection |
 | 5 stamps | `ce30e71` | `1f97e64` | canonical note slot/renderer, fixed bottom-right, ink/size/remove/unavailable, legacy corner preservation, private cleanup |
 | 6 notes | `e91d588` | `97786ec` | `renderNote` host, material/effects/ink/font/tilt/shadow, Type/Material/Ink/Font/Effects, Auto order, multi-select, measurement invariants |
+| 7 creation defaults | `ef676ca` | `09-execution-record.md` | atomic stored note defaults, link/pin/stamp defaults, split New note editor, focused regression tests |
 
 The API stages before this UI phase are `60c491f`, `b7f6b7a`, `d87f1c4`, `9f795ee`,
 `da52819`, plus the repair and documentation commits recorded in `09`.
@@ -82,40 +77,23 @@ The API stages before this UI phase are `60c491f`, `b7f6b7a`, `d87f1c4`, `9f795e
   palette status, link material/missing rows, pin unavailable, stamp unavailable,
   and note card diagnostics. They are not yet a single unified diagnostics system.
 
-## Stage 7 blockers (must be resolved before approval/commit)
+## Stage 7 resolution
 
-The Stage 7 attempt was independently rejected. Required work:
-
-1. **Note creation defaults never applied.**
-   - The attempt wrote resolved `viewer.placement.note` into the note target.
-   - Resolved values contain a derived `renderer` object and resolved color strings;
-     the note schema rejects them (`note.renderer is not allowed`; material colors must
-     be `ColorValue`).
-   - Use stored/validated placement settings (or a validated writable projection), not
-     the resolved display value. Do nothing when placement is unset.
-2. **Creation lease regression.**
-   - Applying defaults through `#withShortLease` after `createNote` ends the creation
-     lease before the editor reopens, creating a window for another client.
-   - Apply defaults inside the existing creation/edit flow or extend the create protocol
-     so defaults copy atomically without releasing/reacquiring.
-3. **“Set as default” can erase a working stamp default.**
-   - On an unstamped note it can write `{enabled:false, definitionId, ink, size}`;
-     `resolveStampDefault()` then stops resolving.
-   - Always write `enabled:true` (or preserve an existing valid default), await the
-     result, close the picker, and show success only on a successful write.
-4. **Missing Stage 7 scope.**
-   - Split New note button and a default-appearance editor are not implemented; the
-     `JN.TopBar.NewNoteDefaults` key is currently dead.
-   - Pin and link creation still do not copy `viewer.placement`.
-   - Private creation defaults are not wired.
-   - Superseded legacy controls/settings/CSS consumers have not been removed.
-5. **No Stage 7 tests.** Add focused tests for note/link/pin/stamp creation defaults,
-   stamp default re-enable/preserve, failure paths, private parity and the split button/
-   default editor before reconsidering approval.
-
-Suggested correct direction for note defaults: extend the create-note protocol/payload to
-carry validated placement appearance at creation, or apply the appearance under the same
-lease granted by creation before it is released. Do not silently swallow the failure.
+- Fresh note creation takes validated stored placement settings in the initial shared
+  create request or private workspace save. It does not resolve display values or
+  perform a second write after the editor lease is granted. Creation rejects invalid,
+  stale and unavailable defaults without creating an unstyled fallback note.
+- New links, board pins, pin links and minor anchors copy canonical placement once.
+  The pen menu persists its current future-link style to viewer placement; link
+  creation waits for a pending local pen write. Existing objects are not restyled.
+- The New note control has a separate default-editor arrow on both boards. Its draft
+  uses canonical note controls and a rendered sample. Save writes viewer placement;
+  Cancel discards. A normal toolbar rerender reanchors the open draft.
+- Stamp “Set as default” stores `enabled:true`, waits for success and keeps the picker
+  open with feedback on failure.
+- Legacy theme settings, no-facade paint fallbacks and the `--jn-*` compatibility map
+  remain because they still have live consumers and tested API/fallback contracts.
+  This is recorded explicitly in `09-execution-record.md`.
 
 ## Remaining limitations across completed stages
 
@@ -124,9 +102,9 @@ lease granted by creation before it is released. Do not silently swallow the fai
   certified.
 - Shared/private writes are last-write-wins at the application layer; private revisions
   are optimistic CAS, not server transactions.
-- Full JournalApp integration tests are still missing for some boundaries: shared/private
-  note appearance writes, link/ pin target/revision wiring, private stamp label cleanup
-  and the Stage 7 defaults.
+- Full JournalApp integration tests are still missing for some older boundaries:
+  shared/private note appearance writes, link/pin target/revision wiring and private
+  stamp label cleanup. Stage 7 has focused creation and split-control tests.
 - Link color control has no contrast warning; canonical `swatch`/`palette` references
   literalize on full-snapshot edits; selection width/zoom compensation differs from
   legacy; wheel trailing flush is not serialized.
@@ -135,6 +113,8 @@ lease granted by creation before it is released. Do not silently swallow the fai
 - Note controls do not visibly render all missing-asset diagnostics; some legacy paper
   decoration can remain over canonical paper; several note-control popovers lack final
   positioning/spacing polish.
+- If a rerender removes the New note arrow entirely, an open default editor remains
+  until Save/Cancel or application close.
 - `08-ui-map.md` still describes the pre-cutover inventory; `UI-plan.md` remains the
   authority where they differ.
 
@@ -154,18 +134,14 @@ npm run check
 git diff --check
 ```
 
-Baseline at `97786ec`: `npm test` 1099 pass / 0 fail; `npm run check` pass;
-`git diff --check` clean. A full suite after the rejected Stage 7 attempt also passed
-1099/1099, but that does not certify the Stage 7 defects above.
+Approved Stage 7 state at `ef676ca`: `npm test` passed all 113 test files (Node 26
+file-level reporter), `npm run check` passed and `git diff --check` was clean.
 
 ## Start here for the next agent
 
 1. Read `AGENTS.md`, `UI-plan.md`, `09-execution-record.md`, this handoff.
 2. Check `git branch --show-current` is `appearance-api` and inspect `git status`.
-3. Decide whether to preserve or discard only the uncommitted Stage 7 attempt; never
-   touch the pre-existing `08-ui-map.md` formatting or untracked `UI-plan.md`.
-4. Re-read the Stage 7 section of `UI-plan.md` and rework the blockers above.
-5. Add tests first at the failing boundaries, then implement, run focused checks,
-   obtain independent review, record the exact diff, and commit explicitly staged paths.
-6. Update `09-execution-record.md` with the final Stage 7 evidence; keep the final
-   `npm test`, `npm run check` and `git diff --check` results honest.
+3. Preserve the pre-existing `08-ui-map.md` formatting and untracked `UI-plan.md`.
+4. Treat the UI stages as implemented. Use the residual limitations above for any
+   subsequent polish or live integration work; keep verification offline under the
+   current work order.
