@@ -370,6 +370,96 @@ export default class JournalApp extends ApplicationV2 {
   #appearanceOpen = false;
   #appearanceContext = null;
   #appearanceChangeUnsubscribe = null;
+
+  #linkAppearanceTarget({ noteId = null, linkId = null, boardPin = false } = {}) {
+    if (!linkId) return null;
+    if (this.#view === "private") {
+      const page = this.#private.page;
+      if (!page?.id) return null;
+      return {
+        kind: boardPin ? "pin-link" : "note-link",
+        board: "private",
+        workspaceId: page.id,
+        ...(boardPin ? {} : { noteId }),
+        linkId
+      };
+    }
+    return {
+      kind: boardPin ? "pin-link" : "note-link",
+      board: "shared",
+      ...(boardPin ? {} : { noteId }),
+      linkId
+    };
+  }
+
+  #resolveLinkAppearance(context = {}) {
+    const appearance = appearanceFacade();
+    const target = this.#linkAppearanceTarget(context);
+    if (!appearance || !target) return null;
+    try {
+      const resolved = appearance.resolve({ target });
+      const value = resolved?.value ?? null;
+      return value?.link ?? value ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Canonical preview appearance for the legacy pen style. */
+  #resolvePenAppearance(style = {}) {
+    const appearance = appearanceFacade();
+    if (!appearance || !style) return null;
+    const theme = getTheme(game.settings.get("fvtt-journalinator", "boardTheme") ?? "stylized");
+    const palette = theme?.links?.colors ?? {};
+    // Match projectLegacyLink: an empty slot resolves to link1/link2, not the
+    // material dye/accent. A new link without an envelope must look like the preview.
+    const primarySlot = style.color || "link1";
+    const secondarySlot = style.secondaryColor || "link2";
+    const primary = palette[primarySlot] ?? theme?.materials?.threads?.dyes?.[0] ?? "#b85d4d";
+    const secondary = palette[secondarySlot] ?? theme?.materials?.threads?.dyes?.[1] ?? "#c7a45e";
+    const values = {
+      materialId: style.material === "double"
+        ? "journalinator:link-double" : "journalinator:link-linen",
+      thickness: Number(style.thickness) || 2.6,
+      hang: Number.isFinite(Number(style.slack)) ? Number(style.slack) : 0.09,
+      color: { type: "literal", value: primary },
+      secondaryColor: { type: "literal", value: secondary },
+      pattern: style.pattern,
+      ends: style.ends
+    };
+    try {
+      const resolved = appearance.resolve({
+        target: { kind: "viewer", userId: game.user.id },
+        draft: { set: { placement: { link: values } } }
+      });
+      return resolved?.value?.placement?.link ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  async #updateLinkAppearance(context = {}, fields = {}) {
+    const appearance = appearanceFacade();
+    const target = this.#linkAppearanceTarget(context);
+    if (!appearance || !target) return { ok: false };
+    const read = appearance.settings.read(target);
+    const request = {
+      target,
+      expectedRevision: Number.isInteger(read?.revision) ? read.revision : 0,
+      patch: { set: { link: fields }, unset: [] }
+    };
+    if (target.board === "private") {
+      const page = this.#private.page;
+      const status = page ? privateStore.inspectWorkspace(page) : null;
+      if (!status?.ok) return { ok: false };
+      request.expectedWorkspaceRevision = status.rev;
+    }
+    try {
+      return await appearance.settings.apply(request);
+    } catch (error) {
+      return { ok: false, error: { code: "storage-failed", message: error?.message ?? String(error) } };
+    }
+  }
   // One chronological undo stack for every client-visible operation. Delete entries are pushed
   // when the request is sent; pin/route entries only after the active GM acknowledges the write,
   // so a rejected or rolled-back operation can never consume a Ctrl+Z.
@@ -1004,6 +1094,13 @@ export default class JournalApp extends ApplicationV2 {
     if (typeof appearance?.subscribe === "function") {
       this.#appearanceChangeUnsubscribe = appearance.subscribe({}, rerender);
     }
+    const linkAppearanceCallbacks = {
+      resolveLinkAppearance: context => this.#resolveLinkAppearance(context),
+      onUpdateLinkAppearance: (context, fields) => this.#updateLinkAppearance(context, fields),
+      resolvePenAppearance: style => this.#resolvePenAppearance(style)
+    };
+    Object.assign(this.#canvas.callbacks, linkAppearanceCallbacks);
+    Object.assign(this.#private.canvas.callbacks, linkAppearanceCallbacks);
     this.#hookIds.push(["journalinatorWriteApplied", Hooks.on("journalinatorWriteApplied", message => {
       // Commit client-side undo only after the active GM confirms the write actually landed.
       // A rejected, rolled-back or stale operation sends no acknowledgement (or one without an

@@ -48,6 +48,63 @@
   display: none;
 }
 
+/* Canonical thread paint. The renderer owns the layer stack/colors; canvas keeps
+ * selection, dimming and hit paths. */
+.jn-canvas .jn-ap-link,
+.jn-canvas .jn-ap-link-layer,
+.jn-canvas .jn-ap-link-accent-layer,
+.jn-canvas .jn-ap-link-tail {
+  pointer-events: none;
+}
+.jn-canvas .jn-link-hidden .jn-ap-link { opacity: .28; }
+.jn-canvas .jn-ap-link-mount { display: none; }
+
+/* Link inspector registry rows and shared color wells. */
+.jn-ft-material-list { display: flex; flex-direction: column; gap: 4px; }
+.jn-ft-material-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.jn-ft-material-option:hover { background: var(--jn-bg); }
+.jn-ft-material-option input { flex: none; }
+.jn-ft-material-sample { flex: none; overflow: visible; }
+.jn-ft-diagnostic {
+  padding: 4px 6px;
+  color: var(--jn-hint);
+  font-size: 11px;
+}
+.jn-ft-color-well { width: 100%; }
+.jn-ft-link-color-popover {
+  position: static;
+  width: auto;
+  margin-top: 6px;
+  box-shadow: none;
+}
+.jn-ft-link-color-popover[hidden] { display: none; }
+.jn-ft-preset {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 5px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.jn-ft-preset:hover { border-color: var(--jn-line); background: var(--jn-bg); }
+.jn-ft-preset small { margin-left: auto; opacity: .7; }
+.jn-ft-preset-new { font-weight: 600; }
+.jn-ft-presets-built-in,
+.jn-ft-presets-mine { display: flex; flex-direction: column; gap: 2px; }
+.jn-ft-presets-mine { margin-top: 4px; }
+
 /* The anchored Appearance surface. Both tabs use editor-left / rail-right. */
 .jn-toolbar-panel.jn-ap-host {
   width: min(680px, calc(100vw - 32px));

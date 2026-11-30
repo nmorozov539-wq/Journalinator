@@ -6,8 +6,11 @@ import {
   minorOnEdge, nearestAnchor, nearestMinorAnchor, validAnchorId
 } from "../anchors.mjs";
 import { boardPinRef, pinRef, resolvePin } from "../board-pins.mjs";
-import { pinnedThreadPath, threadLayerSpecs, ThreadMotion } from "../link-thread.mjs";
+import {
+  pinnedThreadPath, THREAD_PRESETS, threadLayerSpecs, ThreadMotion
+} from "../link-thread.mjs";
 import { threadClasses, threadStrokes, threadStyle, updateThreadTails } from "../thread-render.mjs";
+import { literalColor, normalizeHex } from "../appearance/schema.mjs";
 import {
   applyPenPreset, normalizePen, PEN_STYLE_KEYS, penCreateFields, removePenPreset, savePenPreset,
   updatePenStyle, wheelAdjust, wheelSteps
@@ -46,6 +49,14 @@ const PIN_SCREEN_HIT_RADIUS = PIN_SCREEN_HIT_SIZE / 2;
 const BOARD_MENU_PIN_GRACE_MS = 500;
 let threadMaskSequence = 0;
 const LINK_COLOR_OPTIONS = ["", ...LINK_COLOR_SLOTS];
+// The runtime may publish full-look link presets later. Until it does, the three approved
+// structural looks are synthesized here as sealed presets with theme-neutral literal dyes.
+const BUILTIN_LINK_PRESET_DYES = Object.freeze({
+  color: { type: "literal", value: "#b85d4d" },
+  secondaryColor: { type: "literal", value: "#c7a45e" }
+});
+const BUILTIN_LINK_PRESET_IDS = Object.freeze(["journalinator:link-fine", "journalinator:link-standard",
+  "journalinator:link-double"]);
 const CARD_CORNERS = Object.freeze([{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }]);
 const PATCH_NOTES_SELECTOR = ".jn-patch-notes, .jn-patch-notes-button";
 // Screen-level UI that must keep its own pointer/click/keyboard behaviour. `.jn-note-editor`
@@ -421,6 +432,281 @@ export default class JournalCanvas {
   #disposeBackgroundPainter() {
     this.backgroundPainter?.dispose?.();
     this.backgroundPainter = null;
+  }
+
+  // --- Canonical link appearance ------------------------------------------------------------
+  // The host resolves one LinkSettings value per link. The canvas never resolves a target,
+  // reads a setting or substitutes a stored definition ID; when the callback or renderer is
+  // absent the legacy thread renderer stays authoritative.
+
+  #linkRenderer() {
+    const render = this.appearance?.renderers?.renderLink;
+    return typeof render === "function" ? render : null;
+  }
+
+  /** Resolve one link's canonical look, or null when the host has not cut this surface over. */
+  #resolveLinkAppearance({ noteId, linkId, boardPin = false, link = null }) {
+    const resolve = this.callbacks?.resolveLinkAppearance;
+    if (typeof resolve !== "function" || !this.#linkRenderer()) return null;
+    try {
+      const value = resolve({ noteId, linkId, boardPin, link });
+      return value && typeof value === "object" ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Resolve the current pen style through its canonical look, if the host supplies one. */
+  #resolvePenAppearance(style = null) {
+    const resolve = this.callbacks?.resolvePenAppearance;
+    if (typeof resolve !== "function" || !this.#linkRenderer()) return null;
+    try {
+      const value = resolve(style ?? this.#getPen().current);
+      return value && typeof value === "object" ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Detached canonical strokes for one path; null means the legacy renderer must paint. */
+  #renderCanonicalLink(appearance, path, start = null, end = null) {
+    const render = this.#linkRenderer();
+    if (!render || !appearance) return null;
+    try {
+      const result = render({
+        appearance, path, start, end, document: this.root.ownerDocument
+      });
+      return result?.fragment ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** The stroke placeholder is replaced by the rendered fragment inside the host group. */
+  #canonicalStrokeMount() {
+    return `<g class="jn-ap-link-mount"></g>`;
+  }
+
+  #canonicalHostMarkup(appearance, strokes) {
+    return appearance ? this.#canonicalStrokeMount() : strokes;
+  }
+
+  /** Replace a string-built placeholder with the detached renderer output after innerHTML. */
+  #mountCanonicalLink(host, appearance, path, start, end, { maskId = null, fallback = null } = {}) {
+    const mount = host?.querySelector?.(".jn-ap-link-mount");
+    const fragment = this.#renderCanonicalLink(appearance, path, start, end);
+    if (!mount) return null;
+    if (!fragment) {
+      // Optional adapters are trusted, but a thrown renderer must not make a link vanish.
+      if (fallback) {
+        mount.insertAdjacentHTML("beforebegin", fallback);
+        mount.remove();
+      }
+      return null;
+    }
+    const group = fragment.firstElementChild;
+    if (!group) return null;
+    // Host-only state stays on the renderer group: the shared mask and the CSS hooks used by
+    // selection/fade/drop-target. Endpoint pins remain siblings and are never masked.
+    group.classList.add("jn-link-strokes");
+    if (maskId) group.setAttribute("mask", `url(#${maskId})`);
+    mount.replaceWith(fragment);
+    return group;
+  }
+
+  /** Canonical links keep the legacy hit/tail update behaviour without rebuilding the group. */
+  #applyCanonicalGeometry(thread, path, start, end) {
+    if (!thread) return;
+    thread.canonicalLayers?.forEach(layer => layer.setAttribute("d", path));
+    updateThreadTails(thread.canonicalTails, start, end);
+    thread.lines?.forEach(line => line.setAttribute("d", path));
+    updateThreadTails(thread.tails, start, end);
+  }
+
+  /** Resolved LinkSettings in the human-editable field shape used by the inspector. */
+  #canonicalValues(appearance) {
+    return {
+      materialId: appearance?.materialId ?? "journalinator:link-linen",
+      thickness: Number(appearance?.thickness) || 2.6,
+      hang: Number.isFinite(Number(appearance?.hang)) ? Number(appearance.hang) : 0.09,
+      color: this.#colorHex(appearance?.color),
+      secondaryColor: this.#colorHex(appearance?.secondaryColor),
+      pattern: appearance?.pattern ?? "continuous",
+      ends: appearance?.ends ?? "standard"
+    };
+  }
+
+  /** Accepts a resolved hex string or a ColorValue; the inspector always shows a hex. */
+  #colorHex(value, fallback = "#000000") {
+    if (typeof value === "string") return normalizeHex(value) ?? fallback;
+    if (value?.type === "literal") return normalizeHex(value.value) ?? fallback;
+    return fallback;
+  }
+
+  #canonicalColor(value) {
+    if (typeof value === "string") return literalColor(value);
+    if (value?.type === "literal") return literalColor(value.value);
+    if (value?.type === "swatch") return value;
+    if (value?.type === "palette") return value;
+    return null;
+  }
+
+  /** Only the writable LinkSettings fields cross the callback boundary. */
+  #canonicalFields(fields = {}) {
+    const output = {};
+    if (typeof fields.materialId === "string") output.materialId = fields.materialId;
+    if (Number.isFinite(Number(fields.thickness))) output.thickness = Number(fields.thickness);
+    if (Number.isFinite(Number(fields.hang))) output.hang = Number(fields.hang);
+    if (Object.hasOwn(fields, "color")) {
+      const color = this.#canonicalColor(fields.color);
+      if (color) output.color = color;
+    }
+    if (Object.hasOwn(fields, "secondaryColor")) {
+      const color = this.#canonicalColor(fields.secondaryColor);
+      if (color) output.secondaryColor = color;
+    }
+    if (["continuous", "interrupted", "alternating"].includes(fields.pattern)) {
+      output.pattern = fields.pattern;
+    }
+    if (["standard", "loose"].includes(fields.ends)) output.ends = fields.ends;
+    return output;
+  }
+
+  /** Canonical map for the legacy pen store: colors stay slots until a pen write callback exists. */
+  #penFieldsFromCanonical(fields = {}) {
+    const output = {};
+    if (typeof fields.materialId === "string") {
+      output.material = /link-double$/.test(fields.materialId) ? "double" : "linen";
+    }
+    if (Number.isFinite(Number(fields.thickness))) output.thickness = Number(fields.thickness);
+    if (Number.isFinite(Number(fields.hang))) output.slack = Number(fields.hang);
+    if (["continuous", "interrupted", "alternating"].includes(fields.pattern)) {
+      output.pattern = fields.pattern;
+    }
+    if (["standard", "loose"].includes(fields.ends)) output.ends = fields.ends;
+    // Literal colors cannot be represented by the legacy pen slot vocabulary. Keep the current
+    // slot rather than silently rewriting an arbitrary dye to a closest slot.
+    if (typeof fields.color === "string") output.color = fields.color;
+    if (typeof fields.secondaryColor === "string") output.secondaryColor = fields.secondaryColor;
+    return output;
+  }
+
+  /** Raw saved material ID, used only to keep an unavailable row visible. */
+  #storedMaterialId(link) {
+    const value = link?.appearance?.values?.link?.materialId;
+    return typeof value === "string" && value ? value : null;
+  }
+
+  #linkAppearanceContext(link) {
+    const boardPin = !!link?.boardPinLink;
+    return {
+      noteId: boardPin ? null : (link?.sourceId ?? null),
+      linkId: link?.id ?? null,
+      boardPin,
+      link
+    };
+  }
+
+  #updateCanonicalLink(link, values, fields = {}) {
+    const update = this.callbacks?.onUpdateLinkAppearance;
+    if (typeof update !== "function") return;
+    // A canonical write is a complete snapshot: writing one field alone would make the
+    // resolver ignore the link's remaining legacy cosmetics.
+    const next = { ...(values ?? {}), ...(fields ?? {}) };
+    const storedMaterial = this.#storedMaterialId(link);
+    if (storedMaterial && !Object.hasOwn(fields ?? {}, "materialId")) {
+      next.materialId = storedMaterial;
+    }
+    const canonical = this.#canonicalFields(next);
+    if (!Object.keys(canonical).length) return;
+    try {
+      const result = update(this.#linkAppearanceContext(link), canonical);
+      // A failed write is surfaced by the host; the inspector must not create a second UI.
+      if (result && typeof result.catch === "function") result.catch(() => {});
+    } catch {
+      // Keep the current look; no local fallback is written.
+    }
+  }
+
+  #builtInLinkPresets() {
+    const label = id => t(`JN.Link.Preset.${id[0].toUpperCase()}${id.slice(1)}`);
+    return ["fine", "standard", "double"].map((id, index) => {
+      const style = THREAD_PRESETS[id];
+      return {
+        id: BUILTIN_LINK_PRESET_IDS[index],
+        label: label(id),
+        builtIn: true,
+        values: {
+          link: {
+            materialId: style.material === "double"
+              ? "journalinator:link-double" : "journalinator:link-linen",
+            thickness: style.thickness,
+            hang: style.slack,
+            color: { ...BUILTIN_LINK_PRESET_DYES.color },
+            secondaryColor: { ...BUILTIN_LINK_PRESET_DYES.secondaryColor },
+            pattern: "continuous",
+            ends: "standard"
+          }
+        }
+      };
+    });
+  }
+
+  /** Runtime full-look presets plus the three sealed built-ins, without duplicate IDs. */
+  #linkPresets() {
+    const runtime = this.appearance?.presets?.list?.() ?? [];
+    const presets = [];
+    const seen = new Set();
+    const builtInLabels = new Set();
+    for (const preset of runtime) {
+      if (!preset?.values?.link || seen.has(preset.id)) continue;
+      seen.add(preset.id);
+      const builtIn = String(preset.id).startsWith("journalinator:");
+      if (builtIn) builtInLabels.add(String(preset.label ?? "").trim().toLowerCase());
+      presets.push({
+        id: preset.id,
+        label: preset.label ?? preset.id,
+        builtIn,
+        values: preset.values
+      });
+    }
+    for (const preset of this.#builtInLinkPresets()) {
+      if (seen.has(preset.id) || builtInLabels.has(preset.label.trim().toLowerCase())) continue;
+      seen.add(preset.id);
+      presets.unshift(preset);
+    }
+    return presets;
+  }
+
+  #personalLinkPresetId() {
+    const userId = String(globalThis.game?.user?.id ?? "local").toLowerCase();
+    const prefix = `user-${userId}:link-`;
+    let index = 1;
+    const used = new Set((this.appearance?.presets?.list?.() ?? []).map(preset => preset?.id));
+    while (used.has(`${prefix}${index}`)) index += 1;
+    return { id: `${prefix}${index}`, index };
+  }
+
+  #linkPresetValues(target) {
+    const appearance = target?.appearance ?? null;
+    const values = target?.values ?? {};
+    // Prefer the edited values (which commit() keeps current) so New copies a preset just
+    // applied in the same popover; fall back to the resolved look for color slots.
+    const canonicalValues = this.#canonicalValues(appearance);
+    const hasEditable = typeof values.materialId === "string";
+    const source = hasEditable ? values : canonicalValues;
+    return {
+      materialId: source.materialId ?? canonicalValues.materialId,
+      thickness: Number(source.thickness) || canonicalValues.thickness,
+      hang: Number.isFinite(Number(source.hang)) ? Number(source.hang) : canonicalValues.hang,
+      color: this.#canonicalColor(source.color) ?? this.#canonicalColor(canonicalValues.color)
+        ?? { ...BUILTIN_LINK_PRESET_DYES.color },
+      secondaryColor: this.#canonicalColor(source.secondaryColor)
+        ?? this.#canonicalColor(canonicalValues.secondaryColor)
+        ?? { ...BUILTIN_LINK_PRESET_DYES.secondaryColor },
+      pattern: source.pattern ?? canonicalValues.pattern,
+      ends: source.ends ?? canonicalValues.ends
+    };
   }
 
   update(notes, layout, { dimMatch, deferGeometry = false } = {}) {
@@ -1236,34 +1522,49 @@ export default class JournalCanvas {
   #drawPinLinks() {
     for (const [id, link] of this.linksById) if (link.boardPinLink) this.linksById.delete(id);
     const pieces = [];
+    const canonicalMounts = [];
     const boxes = new Map([...this.cardEls.keys()].map(id => [id, this.#cardBox(id)]));
     for (const [id, link] of Object.entries(this.layout.pinLinks ?? {})) {
       const start = this.#pinPoint(link.source, boxes), end = this.#pinPoint(link.target, boxes);
       if (!start || !end) continue;
+      const canonical = this.#resolveLinkAppearance({ noteId: null, linkId: id, boardPin: true, link });
       const cosmetics = resolveLinkCosmetics(link);
+      const slack = canonical && Number.isFinite(Number(canonical.hang))
+        ? Number(canonical.hang) : cosmetics.slack;
       const { path: d, center, start: aimedStart, end: aimedEnd } = pinnedThreadPath(
-        { ...start, nx: 0, ny: 0 }, { ...end, nx: 0, ny: 0 }, [], null, cosmetics.slack);
+        { ...start, nx: 0, ny: 0 }, { ...end, nx: 0, ny: 0 }, [], null, slack);
       const safeId = foundry.utils.escapeHTML(id);
       const specs = threadLayerSpecs(cosmetics.material, cosmetics.thickness);
       // Same renderer as note links, so every cosmetic (ends, alternating dye, material,
       // pattern) behaves identically on a link drawn between pins.
+      const strokes = threadStrokes({ d, cosmetics, start: aimedStart, end: aimedEnd });
       pieces.push(`<g data-pin-link="${safeId}"
         class="${threadClasses({ color: link.color, cosmetics, extra: [this.selectedLinkId === id ? "jn-link-selected" : ""] })}"
         style="${threadStyle(specs)}">
-        ${threadStrokes({ d, cosmetics, start: aimedStart, end: aimedEnd })}
+        ${this.#canonicalHostMarkup(canonical, strokes)}
         <path class="jn-pin-link-hit" data-id="${safeId}" d="${d}"/>
         </g>`);
+      if (canonical) canonicalMounts.push({ id, appearance: canonical, d, start: aimedStart, end: aimedEnd, fallback: strokes });
       this.linksById.set(id, { ...link, id, sourceId: null, boardPinLink: true,
-        mx: center.x, my: center.y });
+        mx: center.x, my: center.y, canonicalSlack: slack });
     }
     this.pinLinksSvg.innerHTML = pieces.join("");
+    for (const mount of canonicalMounts) {
+      const group = [...this.pinLinksSvg.querySelectorAll("g[data-pin-link]")]
+        .find(candidate => candidate.dataset.pinLink === mount.id);
+      this.#mountCanonicalLink(group, mount.appearance, mount.d, mount.start, mount.end,
+        { fallback: mount.fallback });
+    }
     this.pinLinkEls = new Map([...this.pinLinksSvg.querySelectorAll("g[data-pin-link]")].map(group => [
       group.dataset.pinLink,
       {
         group,
         lines: [...group.querySelectorAll(".jn-thread-layer")],
         tails: [...group.querySelectorAll(".jn-thread-tail")],
-        hit: group.querySelector(".jn-pin-link-hit")
+        canonicalLayers: [...group.querySelectorAll(".jn-ap-link-layer, .jn-ap-link-accent-layer")],
+        canonicalTails: [...group.querySelectorAll(".jn-ap-link-tail")],
+        hit: group.querySelector(".jn-pin-link-hit"),
+        slack: this.linksById.get(group.dataset.pinLink)?.canonicalSlack
       }
     ]));
   }
@@ -1285,10 +1586,13 @@ export default class JournalCanvas {
         return;
       }
       const cosmetics = resolveLinkCosmetics(link);
+      const slack = Number.isFinite(entry.slack) ? entry.slack : cosmetics.slack;
       const { path: d, center, start: aimedStart, end: aimedEnd } = pinnedThreadPath(
-        { ...start, nx: 0, ny: 0 }, { ...end, nx: 0, ny: 0 }, [], null, cosmetics.slack);
+        { ...start, nx: 0, ny: 0 }, { ...end, nx: 0, ny: 0 }, [], null, slack);
       for (const line of entry.lines) line.setAttribute("d", d);
+      for (const layer of entry.canonicalLayers ?? []) layer.setAttribute("d", d);
       updateThreadTails(entry.tails, aimedStart, aimedEnd);
+      updateThreadTails(entry.canonicalTails, aimedStart, aimedEnd);
       entry.hit?.setAttribute("d", d);
       const stored = this.linksById.get(id);
       if (stored) {
@@ -1509,6 +1813,12 @@ export default class JournalCanvas {
 
     const animate = this.root.isConnected && !this.root.ownerDocument.defaultView.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     const dimmedIds = new Set(this.notes.filter(n => !this.dimMatch(n)).map(n => n._id));
+    // Resolve once per link: the same value drives the signature and the painted strokes.
+    for (const entry of links) {
+      entry.canonical = this.#resolveLinkAppearance({
+        noteId: entry.note._id, linkId: entry.link.id, boardPin: false, link: entry.link
+      });
+    }
     const signature = this.#linkSignature(links, boxes, dimmedIds);
 
     // A drag only moves cards: link topology, cosmetics and state are unchanged, so rebuild the
@@ -1523,11 +1833,12 @@ export default class JournalCanvas {
     let body = "";
     let hits = "";
     const threads = new Map();
+    const canonicalMounts = [];
     for (const entry of links) {
-      const { note, link } = entry;
-      const { p, r, cosmetics, pins, routePoints, waypoints, motion } = this.#resolveThread(entry, boxes, animate);
-      threads.set(link.id, { start: p, end: r, pins, routePoints, waypoints, motion });
-      const { path: d, center: { x: mx, y: my }, start, end } = pinnedThreadPath(p, r, waypoints, motion, cosmetics.slack);
+      const { note, link, canonical } = entry;
+      const { p, r, cosmetics, pins, routePoints, waypoints, motion, slack } = this.#resolveThread(entry, boxes, animate);
+      threads.set(link.id, { start: p, end: r, pins, routePoints, waypoints, motion, slack });
+      const { path: d, center: { x: mx, y: my }, start, end } = pinnedThreadPath(p, r, waypoints, motion, slack);
       // No arrowheads and no direction UI: a thread is an undirected visual relationship.
       const endpoint = (anchor, attached) => `<circle class="jn-thread-pin${attached ? " jn-thread-pin-attached" : ""}" cx="${anchor.x - anchor.nx * THREAD_PIN_RADIUS}"
           cy="${anchor.y - anchor.ny * THREAD_PIN_RADIUS}"/>`;
@@ -1546,16 +1857,24 @@ export default class JournalCanvas {
           link.hint ? "jn-link-hint" : ""
         ]
       });
+      const strokes = threadStrokes({ d, cosmetics, start, end, hidden: !!link.hidden, maskId: this.threadMaskId });
       // Threads carry no text. Notes placed next to a thread say what it means; a hinted
       // thread keeps only its spark so GM hints stay findable.
       body += `<g data-id="${linkId}" class="${linkClasses}" style="${threadStyle(specs)}">
-        ${threadStrokes({ d, cosmetics, start, end, hidden: !!link.hidden, maskId: this.threadMaskId })}
+        ${this.#canonicalHostMarkup(canonical, strokes)}
         ${endpoint(start, !!link.sourcePinRef || this.#visibleEndpointPin(note._id, link.sourceAnchorId))}
         ${endpoint(end, !!link.targetPinRef || this.#visibleEndpointPin(link.targetId, link.targetAnchorId))}
         ${pins.map((pin, index) => `<circle class="jn-thread-pin jn-board-pin" data-pin-index="${index}" cx="${pin.x}" cy="${pin.y}"/>`).join("")}
         ${link.hint ? `<text class="jn-link-label" x="${mx}" y="${my + 4}">&#10022;</text>` : ""}
       </g>`;
       hits += `<path class="jn-link-hit" data-id="${linkId}" d="${d}"/>`;
+      if (canonical) {
+        canonicalMounts.push({
+          id: link.id,
+          appearance: link.hidden ? { ...canonical, pattern: "continuous" } : canonical,
+          d, start, end, fallback: strokes
+        });
+      }
 
       this.linksById.set(link.id, { sourceId: note._id, targetId: link.targetId, mx, my, ...link });
     }
@@ -1565,6 +1884,11 @@ export default class JournalCanvas {
     this.linkGroupEls = new Map([...this.svg.querySelectorAll("g[data-id]")].map(group => [group.dataset.id, group]));
     this.linkHitEls = new Map([...this.linkHits.querySelectorAll(".jn-link-hit")].map(hit => [hit.dataset.id, hit]));
     this.maskShapeEls = new Map([...this.svg.querySelectorAll(".jn-thread-mask-shape")].map(shape => [shape.dataset.noteId, shape]));
+    for (const mount of canonicalMounts) {
+      const group = this.linkGroupEls.get(String(mount.id));
+      this.#mountCanonicalLink(group, mount.appearance, mount.d, mount.start, mount.end,
+        { maskId: this.threadMaskId, fallback: mount.fallback });
+    }
     for (const [id, thread] of threads) {
       const key = String(id);
       const group = this.linkGroupEls.get(key);
@@ -1572,6 +1896,8 @@ export default class JournalCanvas {
       thread.group = group;
       thread.lines = [...group.querySelectorAll(".jn-thread-layer")];
       thread.tails = [...group.querySelectorAll(".jn-thread-tail")];
+      thread.canonicalLayers = [...group.querySelectorAll(".jn-ap-link-layer, .jn-ap-link-accent-layer")];
+      thread.canonicalTails = [...group.querySelectorAll(".jn-ap-link-tail")];
       thread.endpointPins = [...group.querySelectorAll(".jn-thread-pin:not(.jn-board-pin)")];
       thread.label = group.querySelector(".jn-link-label");
       thread.markers = [...group.querySelectorAll("[data-pin-index]")];
@@ -1591,7 +1917,7 @@ export default class JournalCanvas {
   }
 
   /** Resolves one link's endpoints, pins, cosmetics and reusable spring state. */
-  #resolveThread({ note, link, sourceSide, targetSide }, boxes, animate) {
+  #resolveThread({ note, link, sourceSide, targetSide, canonical = null }, boxes, animate) {
     const sourceBox = boxes.get(note._id);
     const targetBox = boxes.get(link.targetId);
     const p = this.#anchorAttachment(note._id, sourceBox, link.sourceAnchorId)
@@ -1605,8 +1931,12 @@ export default class JournalCanvas {
     if (sourcePin) Object.assign(p, sourcePin, { nx: 0, ny: 0 });
     if (targetPin) Object.assign(r, targetPin, { nx: 0, ny: 0 });
     const cosmetics = resolveLinkCosmetics(link);
-    const motion = this.threads.get(link.id)?.motion ?? new ThreadMotion(p, r, cosmetics.slack);
-    motion.retarget(p, r, animate, cosmetics.slack);
+    // Canonical hang drives the real curve when the link has been cut over; the legacy slack is
+    // only the fallback. Thickness/material stay renderer-owned paint properties.
+    const slack = canonical && Number.isFinite(Number(canonical.hang))
+      ? Number(canonical.hang) : cosmetics.slack;
+    const motion = this.threads.get(link.id)?.motion ?? new ThreadMotion(p, r, slack);
+    motion.retarget(p, r, animate, slack);
     const savedPins = Array.isArray(link.pins) ? link.pins.slice(0, MAX_THREAD_PINS).filter(validThreadPin) : [];
     const pins = this.pinDrag?.id === link.id ? moveThreadPin(savedPins, this.pinDrag) ?? savedPins : savedPins;
     // Stable route order: source endpoint -> free board pins (in stored order) -> routed note
@@ -1615,7 +1945,7 @@ export default class JournalCanvas {
     // minor pin; missing anchors are ignored rather than synthesized.
     const routePoints = this.#routeWorldPoints(link, boxes);
     const waypoints = [...pins, ...routePoints];
-    return { p, r, cosmetics, savedPins, pins, routePoints, waypoints, motion };
+    return { p, r, cosmetics, slack, savedPins, pins, routePoints, waypoints, motion };
   }
 
   /** Resolve `link.routeAnchors` to world points, canonical main anchors only. */
@@ -1730,10 +2060,9 @@ export default class JournalCanvas {
       return;
     }
     const waypoints = [...(thread.waypoints ?? thread.pins), main];
-    const cosmetics = resolveLinkCosmetics(link);
     // Preview the same physics as the live thread: passing the real motion keeps the tentative
     // path from jumping when a settled/pulled thread is already offset by its spring state.
-    const { path } = pinnedThreadPath(thread.start, thread.end, waypoints, thread.motion, cosmetics.slack);
+    const { path } = pinnedThreadPath(thread.start, thread.end, waypoints, thread.motion, thread.slack);
     if (!this.routePreview) {
       this.routePreview = document.createElementNS("http://www.w3.org/2000/svg", "path");
       this.routePreview.setAttribute("class", "jn-route-preview");
@@ -1910,7 +2239,7 @@ export default class JournalCanvas {
       }).join("|");
       cards.push(`${String(id)}:${this.cardEls.get(id)?.classList.contains("jn-torn") ? 1 : 0}:${anchorKey}`);
     }
-    const parts = links.map(({ note, link, sourceSide, targetSide }) => {
+    const parts = links.map(({ note, link, sourceSide, targetSide, canonical }) => {
       const cosmetics = resolveLinkCosmetics(link);
       const savedPins = Array.isArray(link.pins) ? link.pins.slice(0, MAX_THREAD_PINS).filter(validThreadPin) : [];
       const dimmed = dimmedIds.has(note._id) || dimmedIds.has(link.targetId);
@@ -1921,7 +2250,10 @@ export default class JournalCanvas {
         savedPins.length, link.id === this.selectedLinkId ? 1 : 0, dimmed ? 1 : 0,
         sourceSide, targetSide, link.sourceAnchorId ?? "", link.targetAnchorId ?? "",
         link.sourcePinRef ?? "", link.targetPinRef ?? "",
-        (link.routeAnchors ?? []).map(entry => `${entry?.noteId ?? ""}:${entry?.anchorId ?? ""}`).join(",")
+        (link.routeAnchors ?? []).map(entry => `${entry?.noteId ?? ""}:${entry?.anchorId ?? ""}`).join(","),
+        // The resolved look is structure-level: a settings change rebuilds, while a pure
+        // geometry drag leaves this key untouched and stays on the fast path.
+        canonical ? JSON.stringify(canonical) : ""
       ].join("\u0001");
     });
     return `${cards.join("\u0002")}\u0003${parts.join("\u0002")}`;
@@ -1948,9 +2280,14 @@ export default class JournalCanvas {
   #updateLinkGeometry(links, boxes, animate, dimmedIds, { partial = false } = {}) {
     const threads = partial ? new Map(this.threads) : new Map();
     for (const entry of links) {
+      if (entry.canonical === undefined) {
+        entry.canonical = this.#resolveLinkAppearance({
+          noteId: entry.note._id, linkId: entry.link.id, boardPin: false, link: entry.link
+        });
+      }
       const { note, link } = entry;
-      const { p, r, cosmetics, pins, routePoints, waypoints, motion } = this.#resolveThread(entry, boxes, animate);
-      const { path: d, center: { x: mx, y: my }, start, end } = pinnedThreadPath(p, r, waypoints, motion, cosmetics.slack);
+      const { p, r, cosmetics, pins, routePoints, waypoints, motion, slack } = this.#resolveThread(entry, boxes, animate);
+      const { path: d, center: { x: mx, y: my }, start, end } = pinnedThreadPath(p, r, waypoints, motion, slack);
       const key = String(link.id);
       const group = this.linkGroupEls.get(key);
       const hit = this.linkHitEls.get(key);
@@ -1960,15 +2297,17 @@ export default class JournalCanvas {
       }
       const previous = this.threads.get(link.id);
       const thread = {
-        start: p, end: r, pins, routePoints, waypoints, motion, group, hit,
+        start: p, end: r, pins, routePoints, waypoints, motion, slack, group, hit,
         lines: previous?.lines ?? [...group.querySelectorAll(".jn-thread-layer")],
         tails: previous?.tails ?? [...group.querySelectorAll(".jn-thread-tail")],
+        canonicalLayers: previous?.canonicalLayers
+          ?? [...group.querySelectorAll(".jn-ap-link-layer, .jn-ap-link-accent-layer")],
+        canonicalTails: previous?.canonicalTails ?? [...group.querySelectorAll(".jn-ap-link-tail")],
         endpointPins: previous?.endpointPins ?? [...group.querySelectorAll(".jn-thread-pin:not(.jn-board-pin)")],
         label: previous?.label ?? group.querySelector(".jn-link-label"),
         markers: previous?.markers ?? [...group.querySelectorAll("[data-pin-index]")]
       };
-      for (const line of thread.lines) line.setAttribute("d", d);
-      updateThreadTails(thread.tails, start, end);
+      this.#applyCanonicalGeometry(thread, d, start, end);
       thread.endpointPins.forEach((pin, index) => {
         const anchor = index === 0 ? start : end;
         pin.setAttribute("cx", anchor.x - anchor.nx * THREAD_PIN_RADIUS);
@@ -2126,8 +2465,7 @@ export default class JournalCanvas {
 
   #paintThread(id, thread) {
     const { path, center, start, end } = pinnedThreadPath(thread.start, thread.end, thread.waypoints ?? thread.pins, thread.motion);
-    thread.lines?.forEach(line => line.setAttribute("d", path));
-    updateThreadTails(thread.tails, start, end);
+    this.#applyCanonicalGeometry(thread, path, start, end);
     thread.endpointPins?.forEach((pin, index) => {
       const anchor = index === 0 ? start : end;
       pin.setAttribute("cx", anchor.x - anchor.nx * THREAD_PIN_RADIUS);
@@ -2566,12 +2904,44 @@ export default class JournalCanvas {
   /** What a right-panel control edits: the selected thread, or the pen when none is selected. */
   #linkTarget(selection) {
     if (selection.kind === "pen") {
+      const pen = this.#getPen();
+      const canonical = this.#resolvePenAppearance(pen.current);
+      if (canonical) {
+        const values = this.#canonicalValues(canonical);
+        // Colors stay in the legacy slot vocabulary because Stage 3 has no pen write callback;
+        // the canonical pen value still drives the live preview.
+        values.color = pen.current.color;
+        values.secondaryColor = pen.current.secondaryColor;
+        return {
+          kind: "pen", link: null, canonical: true, legacyColors: true,
+          appearance: canonical, values,
+          update: fields => this.#setPen(updatePenStyle(
+            this.#getPen(), this.#penFieldsFromCanonical(fields)))
+        };
+      }
       return {
-        kind: "pen", link: null, values: { ...this.#getPen().current },
+        kind: "pen", link: null, values: { ...pen.current },
         update: fields => this.#setPen(updatePenStyle(this.#getPen(), fields))
       };
     }
     const link = selection.link;
+    const canonical = this.#resolveLinkAppearance(this.#linkAppearanceContext(link));
+    if (canonical && typeof this.callbacks?.onUpdateLinkAppearance === "function") {
+      const values = this.#canonicalValues(canonical);
+      return {
+        kind: "link", link, canonical: true, appearance: canonical,
+        missingMaterialId: (() => {
+          const stored = this.#storedMaterialId(link);
+          if (!stored) return null;
+          const list = this.appearance?.definitions?.list;
+          if (typeof list !== "function") return stored;
+          return list({ kind: "link-material" })
+            .some(definition => definition.id === stored) ? null : stored;
+        })(),
+        values,
+        update: fields => this.#updateCanonicalLink(link, values, fields)
+      };
+    }
     return {
       kind: "link", link,
       values: { ...resolveLinkCosmetics(link), color: normalizeLinkColor(link.color) },
@@ -2589,6 +2959,7 @@ export default class JournalCanvas {
     const commit = fields => { Object.assign(values, fields); target.update(fields); };
     // A pen is local, so it can follow a slider live; a real thread writes once on release.
     const live = target.kind === "pen";
+    // One commit per distinct value, even when an input event is followed by a change event.
     const range = (name, label, min, max, step, value, shown, toField) => ({
       title: label,
       html: `<label class="jn-ft-field"><span>${esc(label)}
@@ -2598,28 +2969,48 @@ export default class JournalCanvas {
       bind: el => {
         const input = el.querySelector(`.jn-ft-${name}`);
         const out = el.querySelector(`.jn-ft-${name}-out`);
-        input.oninput = () => {
-          out.textContent = shown(Number(input.value));
-          if (live) commit(toField(Number(input.value)));
+        let last = Number(value);
+        const update = () => {
+          const next = Number(input.value);
+          out.textContent = shown(next);
+          if (next === last) return;
+          last = next;
+          commit(toField(next));
         };
-        input.onchange = () => commit(toField(Number(input.value)));
+        input.oninput = () => {
+          const next = Number(input.value);
+          out.textContent = shown(next);
+          if (live && next !== last) {
+            last = next;
+            commit(toField(next));
+          }
+        };
+        input.onchange = update;
       }
     });
 
-    if (group === "material" || group === "ends") {
-      const isMaterial = group === "material";
-      const field = isMaterial ? "material" : "ends";
-      const values_ = isMaterial ? ["linen", "double"] : ["standard", "loose"];
-      const labelKey = isMaterial ? "JN.Link.Material" : "JN.Link.Ends";
-      const optionKey = isMaterial ? "JN.Link.MaterialOption" : "JN.Link.EndOption";
+    if (group === "material") {
+      if (target.canonical) return this.#materialPopover(target, commit);
       return {
-        title: t(labelKey),
+        title: t("JN.Link.Material"),
         html: this.#selectField({
-          className: `jn-ft-${group}`, label: t(labelKey), value: values[field], mixed: false,
-          options: values_.map(value => [value, t(`${optionKey}.${value}`)])
+          className: "jn-ft-material", label: t("JN.Link.Material"), value: values.material, mixed: false,
+          options: ["linen", "double"].map(value => [value, t(`JN.Link.MaterialOption.${value}`)])
         }),
         bind: el => {
-          el.querySelector(`.jn-ft-${group}`).onchange = event => commit({ [field]: event.target.value });
+          el.querySelector(".jn-ft-material").onchange = event => commit({ material: event.target.value });
+        }
+      };
+    }
+    if (group === "ends") {
+      return {
+        title: t("JN.Link.Ends"),
+        html: this.#selectField({
+          className: "jn-ft-ends", label: t("JN.Link.Ends"), value: values.ends, mixed: false,
+          options: ["standard", "loose"].map(value => [value, t(`JN.Link.EndOption.${value}`)])
+        }),
+        bind: el => {
+          el.querySelector(".jn-ft-ends").onchange = event => commit({ ends: event.target.value });
         }
       };
     }
@@ -2628,10 +3019,14 @@ export default class JournalCanvas {
         value => `${Number(value).toFixed(1)} px`, value => ({ thickness: value }));
     }
     if (group === "slack") {
-      return range("slack", t("JN.Link.Slack"), 0, 25, 1, Math.round(values.slack * 100),
-        value => `${Math.round(Number(value))}%`, value => ({ slack: value / 100 }));
+      const canonical = !!target.canonical;
+      const current = canonical ? Number(values.hang) : Number(values.slack);
+      return range("slack", t("JN.Link.Slack"), 0, 25, 1, Math.round(current * 100),
+        value => `${Math.round(Number(value))}%`,
+        value => (canonical ? { hang: value / 100 } : { slack: value / 100 }));
     }
     if (group === "color") {
+      if (target.canonical && !target.legacyColors) return this.#linkColorPopover(target, commit);
       const swatches = (field, prefix, labelKey, current) => LINK_COLOR_OPTIONS.map(slot => {
         const label = t(slot ? `${labelKey}.${slot}` : `${labelKey}.default`);
         return `<button type="button" class="jn-ft-swatch jn-ft-swatch-${slot || "default"}${slot === current ? " on" : ""}"
@@ -2657,6 +3052,19 @@ export default class JournalCanvas {
       };
     }
     if (group === "pattern") {
+      if (target.canonical) {
+        return {
+          title: t("JN.Link.Pattern"),
+          html: this.#selectField({
+            className: "jn-ft-pattern", label: t("JN.Link.Pattern"), value: values.pattern, mixed: false,
+            options: ["continuous", "interrupted", "alternating"]
+              .map(value => [value, t(`JN.Link.PatternOption.${value}`)])
+          }),
+          bind: el => {
+            el.querySelector(".jn-ft-pattern").onchange = event => commit({ pattern: event.target.value });
+          }
+        };
+      }
       const accent = LINK_COLOR_OPTIONS.map(slot => {
         const label = t(slot ? `JN.Link.Secondary.${slot}` : "JN.Link.Secondary.default");
         return `<button type="button" class="jn-ft-swatch jn-ft-swatch-${slot || "default"}${slot === values.secondaryColor ? " on" : ""}"
@@ -2693,7 +3101,11 @@ export default class JournalCanvas {
         }
       };
     }
-    if (group === "presets") return this.#presetsPopover(target, commit);
+    if (group === "presets") {
+      return target.canonical
+        ? this.#canonicalPresetsPopover(target, commit)
+        : this.#presetsPopover(target, commit);
+    }
     if (group === "actions" && target.kind === "link") return this.#linkActionsPopover(target.link);
     return null;
   }
@@ -2720,6 +3132,290 @@ export default class JournalCanvas {
             save: name => { this.#setPen(savePenPreset(this.#getPen(), name, target.values)); draw(); },
             remove: id => { this.#setPen(removePenPreset(this.#getPen(), id)); draw(); }
           });
+        };
+        draw();
+      }
+    };
+  }
+
+  // --- Canonical link inspector -------------------------------------------------------------
+
+  #materialDefinitions() {
+    try {
+      return this.appearance?.definitions?.list?.({ kind: "link-material" }) ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  #swatchDefinitions() {
+    try {
+      return (this.appearance?.definitions?.list?.({ kind: "swatch" }) ?? [])
+        .filter(definition => !definition.provider || definition.provider === "journalinator");
+    } catch {
+      return [];
+    }
+  }
+
+  /** Sample appearance for a registered material, keeping the edited link's dye and structure. */
+  #sampleMaterialAppearance(definition, target) {
+    const resolved = target.appearance ?? {};
+    const values = target.values ?? {};
+    return {
+      ...resolved,
+      materialId: definition?.id ?? resolved.materialId ?? "journalinator:link-linen",
+      material: definition?.defaults ?? resolved.material ?? null,
+      thickness: Number(values.thickness) || Number(resolved.thickness) || 2.6,
+      color: this.#colorHex(values.color, this.#colorHex(resolved.color, "#b85d4d")),
+      secondaryColor: this.#colorHex(
+        values.secondaryColor, this.#colorHex(resolved.secondaryColor, "#c7a45e")),
+      pattern: values.pattern ?? resolved.pattern ?? "continuous",
+      ends: values.ends ?? resolved.ends ?? "standard"
+    };
+  }
+
+  /** Fill one already-sized SVG sample slot with the same renderer used by real links. */
+  #fillLinkSample(svg, appearance) {
+    if (!svg || !appearance) return;
+    const fragment = this.#renderCanonicalLink(
+      appearance, "M2 11 Q22 3 42 11",
+      { x: 2, y: 11, nx: 1, ny: 0 }, { x: 42, y: 11, nx: -1, ny: 0 });
+    if (fragment) svg.append(fragment);
+  }
+
+  #materialPopover(target, commit) {
+    const esc = text => foundry.utils.escapeHTML(String(text ?? ""));
+    // The legacy pen store only represents the two built-in structural recipes;
+    // do not offer an extension material that would be silently downgraded.
+    const definitions = target.kind === "pen"
+      ? this.#materialDefinitions().filter(definition =>
+          definition.id === "journalinator:link-linen" || definition.id === "journalinator:link-double")
+      : this.#materialDefinitions();
+    const current = target.values.materialId;
+    const rows = definitions.map(definition => {
+      const label = definition.label ?? definition.id;
+      return `<label class="jn-ft-material-option">
+        <input type="radio" name="jn-ft-link-material" value="${esc(definition.id)}"
+          ${definition.id === current ? "checked" : ""}>
+        <svg class="jn-ft-material-sample" viewBox="0 0 44 14" width="44" height="14" aria-hidden="true"
+          data-material-sample="${esc(definition.id)}"></svg>
+        <span>${esc(label)}</span>
+      </label>`;
+    }).join("");
+    const missing = target.missingMaterialId
+      ? `<div class="jn-ft-diagnostic" data-material-missing="${esc(target.missingMaterialId)}">
+          ${esc(t("JN.Toolbar.Disabled"))} · ${esc(target.missingMaterialId)}</div>`
+      : "";
+    return {
+      title: t("JN.Link.Material"),
+      html: `<div class="jn-ft-material-list" role="radiogroup" aria-label="${esc(t("JN.Link.Material"))}">
+        ${rows}${missing}</div>`,
+      bind: el => {
+        for (const holder of el.querySelectorAll("[data-material-sample]")) {
+          const definition = definitions.find(entry => entry.id === holder.dataset.materialSample);
+          this.#fillLinkSample(holder, this.#sampleMaterialAppearance(definition, target));
+        }
+        el.querySelectorAll('input[name="jn-ft-link-material"]').forEach(input => {
+          input.onchange = () => {
+            if (input.checked) commit({ materialId: input.value });
+          };
+        });
+      }
+    };
+  }
+
+  #linkColorPopover(target, commit) {
+    const esc = text => foundry.utils.escapeHTML(String(text ?? ""));
+    const values = target.values;
+    const swatches = this.#swatchDefinitions().map(definition => {
+      const color = this.#colorHex(definition?.defaults?.color);
+      const label = definition.label ?? definition.id;
+      return `<button type="button" class="jn-ap-color-swatch" data-jn-link-color-swatch="${esc(definition.id)}"
+        title="${esc(label)}" aria-label="${esc(label)}"
+        style="--jn-ap-swatch-color:${esc(color)};background-color:${esc(color)}"></button>`;
+    }).join("");
+    const well = (field, labelKey) => `<button type="button" class="jn-ap-well jn-ft-color-well"
+      data-jn-link-color-well="${field}" aria-label="${esc(t(labelKey))}">
+      <span class="jn-ap-swatch" style="--jn-ap-well-color:${esc(this.#colorHex(values[field]))}"></span>
+      <span class="jn-ap-well-label">${esc(t(labelKey))}</span>
+    </button>`;
+    return {
+      title: t("JN.Link.Color.default"),
+      html: `<div class="jn-ap-wells">
+          ${well("color", "JN.Link.Color.default")}
+          ${well("secondaryColor", "JN.Link.SecondaryColor")}
+        </div>
+        <div class="jn-ap-color-popover jn-ft-link-color-popover" hidden>
+          <div class="jn-ap-popover-title"></div>
+          <label class="jn-ap-color-field">
+            <span>${esc(t("JN.Appearance.Color"))}</span>
+            <input type="color" data-jn-link-color-native value="${esc(this.#colorHex(values.color))}"
+              aria-label="${esc(t("JN.Appearance.Color"))}">
+          </label>
+          <label class="jn-ap-color-field">
+            <span>${esc(t("JN.Appearance.Hex"))}</span>
+            <input type="text" data-jn-link-color-hex maxlength="7"
+              value="${esc(this.#colorHex(values.color))}" aria-label="${esc(t("JN.Appearance.Hex"))}">
+          </label>
+          <div class="jn-ap-swatches-label">${esc(t("JN.Appearance.Swatches"))}</div>
+          <div class="jn-ap-color-swatches">${swatches}</div>
+          <button type="button" class="jn-ap-popover-done" data-jn-link-color-done>
+            ${esc(t("JN.Appearance.Done"))}</button>
+        </div>`,
+      bind: el => {
+        const popover = el.querySelector(".jn-ft-link-color-popover");
+        const title = popover?.querySelector(".jn-ap-popover-title");
+        const native = popover?.querySelector("[data-jn-link-color-native]");
+        const hex = popover?.querySelector("[data-jn-link-color-hex]");
+        const done = popover?.querySelector("[data-jn-link-color-done]");
+        let field = "color";
+        const previews = {};
+        const committed = {
+          color: this.#colorHex(values.color),
+          secondaryColor: this.#colorHex(values.secondaryColor)
+        };
+        const labels = {
+          color: "JN.Link.Color.default",
+          secondaryColor: "JN.Link.SecondaryColor"
+        };
+        const shownColor = key => previews[key] ?? committed[key];
+        const syncWells = () => {
+          for (const key of ["color", "secondaryColor"]) {
+            const swatch = el.querySelector(`[data-jn-link-color-well="${key}"] .jn-ap-swatch`);
+            if (swatch) swatch.style.setProperty("--jn-ap-well-color", shownColor(key));
+          }
+        };
+        const sync = () => {
+          const color = shownColor(field);
+          syncWells();
+          if (native && el.ownerDocument.activeElement !== native) native.value = color;
+          if (hex && el.ownerDocument.activeElement !== hex) hex.value = color;
+          for (const swatch of popover?.querySelectorAll("[data-jn-link-color-swatch]") ?? []) {
+            const definition = this.#swatchDefinitions()
+              .find(entry => entry.id === swatch.dataset.jnLinkColorSwatch);
+            swatch.classList.toggle("on", this.#colorHex(definition?.defaults?.color) === color);
+          }
+        };
+        const preview = next => {
+          const color = normalizeHex(next);
+          if (!color) return null;
+          // Preview only: an uncommitted picker frame must not ride along in the
+          // full snapshot committed by another well.
+          previews[field] = color;
+          sync();
+          return color;
+        };
+        const write = next => {
+          const color = normalizeHex(next);
+          if (!color || committed[field] === color) return;
+          delete previews[field];
+          committed[field] = color;
+          values[field] = literalColor(color);
+          sync();
+          // Commit once on change, not on every native-picker input frame: rapid
+          // applies would all capture the same expected revision and the later
+          // colours would be rejected as stale.
+          commit({ [field]: literalColor(color) });
+        };
+        const open = nextField => {
+          field = nextField;
+          if (!popover) return;
+          if (title) title.textContent = t(labels[field]);
+          popover.hidden = false;
+          for (const key of Object.keys(previews)) delete previews[key];
+          const color = shownColor(field);
+          if (native) native.value = color;
+          if (hex) hex.value = color;
+          sync();
+        };
+        for (const button of el.querySelectorAll("[data-jn-link-color-well]")) {
+          button.onclick = () => open(button.dataset.jnLinkColorWell);
+        }
+        if (native) {
+          native.oninput = () => preview(native.value);
+          native.onchange = () => write(native.value);
+        }
+        if (hex) {
+          hex.oninput = () => preview(hex.value);
+          hex.onchange = () => write(hex.value);
+          hex.onblur = () => write(hex.value);
+        }
+        for (const swatch of popover?.querySelectorAll("[data-jn-link-color-swatch]") ?? []) {
+          swatch.onclick = () => {
+            const definition = this.#swatchDefinitions()
+              .find(entry => entry.id === swatch.dataset.jnLinkColorSwatch);
+            write(this.#colorHex(definition?.defaults?.color));
+          };
+        }
+        if (done) done.onclick = () => { popover.hidden = true; };
+      }
+    };
+  }
+
+  #canonicalPresetsPopover(target, commit) {
+    const esc = text => foundry.utils.escapeHTML(String(text ?? ""));
+    const label = text => esc(text);
+    const row = preset => `<button type="button" class="jn-ft-preset jn-ft-link-preset"
+        data-jn-link-preset="${esc(preset.id)}"${preset.builtIn ? ' data-sealed="true"' : ""}>
+        <svg class="jn-ft-material-sample" viewBox="0 0 44 14" width="44" height="14" aria-hidden="true"
+          data-preset-sample="${esc(preset.id)}"></svg>
+        <span>${label(preset.label)}</span>
+        ${preset.builtIn ? `<small>${esc(t("JN.Appearance.Sealed"))}</small>` : ""}
+      </button>`;
+    return {
+      title: t("JN.Link.Presets"),
+      html: `<div class="jn-ft-presets-body"></div>`,
+      bind: el => {
+        const host = el.querySelector(".jn-ft-presets-body");
+        const draw = () => {
+          const presets = this.#linkPresets();
+          const builtIns = presets.filter(preset => preset.builtIn);
+          const personal = presets.filter(preset => !preset.builtIn);
+          const register = this.appearance?.presets?.register;
+          host.innerHTML = `
+            <button type="button" class="jn-ft-preset-new jn-ft-preset" data-jn-link-preset-new
+              ${typeof register === "function" ? "" : "disabled"}>${esc(t("JN.Appearance.New"))}</button>
+            <div class="jn-ft-presets-built-in">${builtIns.map(row).join("")}</div>
+            ${personal.length ? `<div class="jn-ft-sub">${esc(t("JN.Link.PresetsMine"))}</div>
+              <div class="jn-ft-presets-mine">${personal.map(row).join("")}</div>` : ""}`;
+          for (const holder of host.querySelectorAll("[data-preset-sample]")) {
+            const preset = presets.find(entry => entry.id === holder.dataset.presetSample);
+            if (!preset) continue;
+            const values = preset.values.link;
+            const definition = this.#materialDefinitions()
+              .find(entry => entry.id === values.materialId);
+            this.#fillLinkSample(holder, {
+              ...values,
+              material: definition?.defaults ?? null,
+              color: this.#colorHex(values.color, "#b85d4d"),
+              secondaryColor: this.#colorHex(values.secondaryColor, "#c7a45e")
+            });
+          }
+          for (const button of host.querySelectorAll("[data-jn-link-preset]")) {
+            button.onclick = () => {
+              const preset = presets.find(entry => entry.id === button.dataset.jnLinkPreset);
+              if (!preset) return;
+              commit(this.#canonicalFields(preset.values.link));
+            };
+          }
+          const newButton = host.querySelector("[data-jn-link-preset-new]");
+          if (newButton) newButton.onclick = () => {
+            if (typeof register !== "function") return;
+            const { id, index } = this.#personalLinkPresetId();
+            const preset = {
+              version: 1,
+              id,
+              label: `${t("JN.Appearance.NewLook")} ${index}`,
+              values: { link: this.#linkPresetValues(target) },
+              unset: []
+            };
+            try {
+              const result = register(preset, { persist: true });
+              Promise.resolve(result).then(() => { if (host.isConnected) draw(); }).catch(() => {});
+            } catch {
+              // A missing personal library leaves the current look untouched.
+            }
+          };
         };
         draw();
       }
@@ -2925,6 +3621,7 @@ export default class JournalCanvas {
   #startLinkPreview() {
     this.previewPath = document.createElementNS("http://www.w3.org/2000/svg", "g");
     this.previewGeometry = null;
+    this.previewCanonical = null;
     this.#restylePreview();
     this.svg.appendChild(this.previewPath);
   }
@@ -2933,6 +3630,17 @@ export default class JournalCanvas {
     const group = this.previewPath;
     if (!group) return;
     const style = this.#getPen().current;
+    const canonical = this.#resolvePenAppearance(style);
+    if (canonical) {
+      this.previewCanonical = canonical;
+      group.setAttribute("class", "jn-link-preview");
+      group.removeAttribute("style");
+      const geometry = this.previewGeometry;
+      if (!geometry) { group.replaceChildren(); return; }
+      this.#paintPreview(geometry.start, geometry.end, geometry.pins, true);
+      return;
+    }
+    this.previewCanonical = null;
     const cosmetics = resolveLinkCosmetics(style);
     const specs = threadLayerSpecs(cosmetics.material, cosmetics.thickness);
     group.setAttribute("class", `jn-link-preview ${threadClasses({ color: style.color, cosmetics })}`);
@@ -2951,11 +3659,30 @@ export default class JournalCanvas {
   #paintPreview(start, end, pins = [], rebuild = false) {
     const group = this.previewPath;
     if (!group) return;
-    const cosmetics = resolveLinkCosmetics(this.#getPen().current);
+    const style = this.#getPen().current;
+    const cosmetics = resolveLinkCosmetics(style);
+    const canonical = this.previewCanonical ?? this.#resolvePenAppearance(style);
+    const slack = canonical && Number.isFinite(Number(canonical.hang))
+      ? Number(canonical.hang) : cosmetics.slack;
     const { path: d, start: aimedStart, end: aimedEnd } = pinnedThreadPath(
       { ...start, nx: start.nx ?? 0, ny: start.ny ?? 0 }, { ...end, nx: end.nx ?? 0, ny: end.ny ?? 0 },
-      pins, null, cosmetics.slack);
+      pins, null, slack);
     this.previewGeometry = { start, end, pins };
+    if (canonical) {
+      this.previewCanonical = canonical;
+      if (rebuild || !group.querySelector(".jn-ap-link")) {
+        const fragment = this.#renderCanonicalLink(canonical, d, aimedStart, aimedEnd);
+        if (fragment) {
+          group.replaceChildren(fragment);
+          return;
+        }
+      } else {
+        group.querySelectorAll(".jn-ap-link-layer, .jn-ap-link-accent-layer")
+          .forEach(layer => layer.setAttribute("d", d));
+        updateThreadTails([...group.querySelectorAll(".jn-ap-link-tail")], aimedStart, aimedEnd);
+        return;
+      }
+    }
     if (rebuild || !group.firstElementChild) {
       group.innerHTML = threadStrokes({ d, cosmetics, start: aimedStart, end: aimedEnd });
       return;
@@ -3086,16 +3813,29 @@ export default class JournalCanvas {
     if (!link) return;
     const now = Date.now();
     let edit = this.wheelEdit;
+    const canonical = this.#resolveLinkAppearance(this.#linkAppearanceContext(link));
+    const canonicalMode = Boolean(canonical && typeof this.callbacks?.onUpdateLinkAppearance === "function");
     // A burst of notches is one edit: it keeps a running value (the document round trip lags)
     // and is written at most every 120 ms, plus once more when the burst ends.
     if (!edit || edit.id !== link.id || now - edit.touched > 600) {
-      edit = this.wheelEdit = {
-        id: link.id, values: { ...resolveLinkCosmetics(link) }, pending: {}, last: 0, timer: null, touched: now
-      };
+      edit = this.wheelEdit = canonicalMode
+        ? {
+            id: link.id, canonical: true, values: this.#canonicalValues(canonical),
+            pending: {}, last: 0, timer: null, touched: now
+          }
+        : {
+            id: link.id, canonical: false, values: { ...resolveLinkCosmetics(link) },
+            pending: {}, last: 0, timer: null, touched: now
+          };
     }
-    const fields = wheelAdjust(edit.values, options);
-    Object.assign(edit.values, fields);
-    Object.assign(edit.pending, fields);
+    const fields = canonicalMode
+      ? wheelAdjust({ thickness: edit.values.thickness, slack: edit.values.hang }, options)
+      : wheelAdjust(edit.values, options);
+    const mapped = canonicalMode
+      ? (fields.slack !== undefined ? { hang: fields.slack } : { thickness: fields.thickness })
+      : fields;
+    Object.assign(edit.values, mapped);
+    Object.assign(edit.pending, mapped);
     edit.touched = now;
     this.#showWheelHint(ev, fields);
     const flush = () => {
@@ -3106,8 +3846,13 @@ export default class JournalCanvas {
       edit.last = Date.now();
       const current = this.linksById.get(edit.id);
       if (!current) return;
-      if (current.boardPinLink) this.callbacks.onBoardPinAction?.({ type: "updateLink", linkId: current.id, fields: pending });
-      else this.callbacks.onUpdateLink?.(current.sourceId, current.id, pending);
+      if (edit.canonical) {
+        this.#updateCanonicalLink(current, edit.values, {});
+      } else if (current.boardPinLink) {
+        this.callbacks.onBoardPinAction?.({ type: "updateLink", linkId: current.id, fields: pending });
+      } else {
+        this.callbacks.onUpdateLink?.(current.sourceId, current.id, pending);
+      }
     };
     if (now - edit.last >= 120) flush();
     else if (edit.timer === null) {

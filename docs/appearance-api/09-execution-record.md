@@ -239,3 +239,42 @@ Excluded pre-existing work: `docs/appearance-api/08-ui-map.md` formatting and un
 - Exact committed diff digest: `3762b9053252b9e4fec75a89b22aefffa776b45541a91d331b366263afa8d211` (`git diff --binary 79da796..af7486c | sha256sum`).
 - Review identity before the final L3 warning-visibility fix: base `79da796`, tracked Stage 2 diff SHA-256 `d102a03fc01ca31edfb742543bae37fe3319608e4fa66cbf9981ee9f1abcf29f`; combined tracked+new SHA-256 `e44282611be7f074fc71f2f80134fbc8126ddae17596329a48367bd39c9b990c`. New files: `background-painter.mjs` `47ea50b5…`, `canvas-appearance-panel.mjs` `f2eb5460…`, background test `d8949ef4…`, canvas panel test `88456616…`. The final L3 guard (`if (!this.dirty) this.remoteStale=false`) is covered by the same approval scope and focused re-run; the committed diff digest above includes it.
 - Approval is scoped to that diff. The follow-up execution-record commit changes documentation only.
+
+## UI phase Stage 3 - links (2026-11-29/30)
+
+Status: complete, independently reviewed, committed. No pin/stamp/note cutover.
+
+### Implemented
+
+- One canonical `renderLink` path now paints note links, pin links and the live draw preview when the host supplies resolved LinkSettings; the legacy layered renderer remains the exact fallback when no facade/callback exists. Hit paths, endpoint pins, board-pin markers, masks/fade, selection/dim/hidden classes, routes, link IDs and undo stay host-owned. Geometry fast-path updates canonical strokes, accent strokes, tails, endpoints and hits without rebuilding; the structure signature includes the resolved look.
+- `JournalApp` supplies resolve/apply callbacks for shared/private note links and pin links. Canonical writes send the **complete** `{materialId,thickness,hang,color,secondaryColor,pattern,ends}` snapshot, preserving the other legacy-resolved fields on the first write and retaining a stored missing material ID when material is not being changed. Shared writes use the shared target/revision; private writes include the active workspace revision.
+- The wheel shortcut writes canonical thickness/hang with a complete snapshot on canonical links; legacy links keep the legacy write.
+- Inspector: registry `link-material` radio list with renderer samples and unavailable-ID diagnostics; primary/secondary shared color wells with native picker, hex and built-in registry swatches; thickness/hang sliders; pattern/ends; full-look presets with sealed Fine/Standard/Double, personal list and New (`user-<lowercase>:link-<n>`). Built-ins cannot be overwritten. Selected-link inspector stays open through writes.
+- Pen preview uses the canonical renderer when available; empty slots map to `link1`/`link2` to match `projectLegacyLink`; the pen material list is limited to the two structural recipes the legacy pen store can represent. Pen writes remain in the legacy pen store until the creation-defaults cutover.
+- Color input previews do not leak into another well's full-snapshot write; commits are deduped on `change`/blur/swatch so rapid picker frames cannot race `expectedRevision`.
+
+### Files
+
+Tracked: `scripts/app/canvas.mjs`, `scripts/app/journal-app.mjs`, `styles/appearance-panel.css`, `docs/appearance-api/09-execution-record.md`.
+New: `tests/appearance-link-paint.test.mjs`, `tests/appearance-link-inspector.test.mjs`.
+Excluded pre-existing work: `docs/appearance-api/08-ui-map.md` formatting and untracked `docs/appearance-api/UI-plan.md`.
+
+### Verification
+
+- `node --test tests/appearance-link-paint.test.mjs tests/appearance-link-inspector.test.mjs tests/link-inspector-ux.test.mjs tests/link-pen-canvas.test.mjs tests/link-thread.test.mjs tests/appearance-links.test.mjs tests/link-colors.test.mjs` -> 52 pass, 0 fail.
+- `node --test tests/appearance-panel.test.mjs tests/appearance-ui-shell.test.mjs tests/canvas-geometry.test.mjs tests/canvas-ui.test.mjs tests/private-ui.test.mjs tests/appearance-runtime.test.mjs` -> 88 pass, 0 fail.
+- `node --test tests/appearance-*.test.mjs` -> 356 pass, 0 fail.
+- `npm test` -> 1060 pass, 0 fail (reviewer-run on the approved diff before the final Low color-dedup/preview fix; focused suites re-run after).
+- `npm run check` -> pass; `git diff --check` -> clean; both languages unchanged at 502 keys.
+- No Foundry process, world, socket session, browser connection or live macro was used.
+
+### Independent review and resolution
+
+- First review rejected: single-field canonical writes reset the rest of a legacy link's look; wheel wrote ignored legacy fields; rapid color inputs raced `expectedRevision`; pen preview colors did not match `projectLegacyLink`; pen material list downgraded extension materials.
+- Fixes: full-snapshot writes retaining stored missing material IDs; canonical wheel path; preview-only color input with change/blur commit and dedupe; link1/link2 preview mapping; pen material filter; CSS state selectors corrected. Regression tests added for first-write completeness, rapid color commits and canonical wheel writes.
+- Re-review approved with no High/Medium findings. A final Low delta removed an uncommitted-preview leak into another well's commit, deduped hex blur/no-op writes, and removed a double selection glow; delta review approved.
+- Remaining Low/visual limitations: wheel trailing flush is throttled but not serialized; an unchanged swatch/palette ColorValue reference is literalized on a full-snapshot edit; canonical hidden opacity is intentional; legacy selection width/zoom compensation is not reproduced; link color control has no contrast warning; pen preset application can still downgrade an extension material; failed color writes remain optimistic in the local well; full-snapshot writes are last-write-wins and freeze theme-slot colors after canonicalization. Offline tests cannot certify browser pixels, native color-picker timing or Foundry internals.
+
+- Commit: pending at record time.
+- Exact reviewed diff identity before the final Low color-dedup/preview fix: base `173cbb4`, tracked Stage 3 diff SHA-256 `6eda532e92d814c650b5e4304c4b179726b65718cbd831569f4648d7db420f7c`; new tests `appearance-link-paint` `2d44556f…`, `appearance-link-inspector` `53364c12…`. Final Low delta tracked diff SHA-256 `c75d343754b45dad4c27fdd38de102ae054b07060f67a389b4872deefc9d9535`; delta review approved. The commit below includes both.
+- Approval is scoped to that diff. The follow-up execution-record commit changes documentation only.
