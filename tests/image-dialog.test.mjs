@@ -201,3 +201,31 @@ test("A7: persisted Markdown never receives an OS path or blob URL", async () =>
   assert.equal(insertion.body.includes("blob:"), false);
   assert.equal(insertion.body.includes("/home/me"), false);
 });
+
+test("A7: direct picker returns an empty-alt Markdown asset and rejects unsafe paths", async () => {
+  const { pickImageAsset } = await import("../scripts/app/image-dialog.mjs");
+  assert.deepEqual(await pickImageAsset({ pick: async () => "worlds/w/direct.webp" }), {
+    src: "worlds/w/direct.webp",
+    alt: "",
+    markdown: "![](worlds/w/direct.webp)"
+  });
+  assert.equal(await pickImageAsset({ pick: async () => null }), null);
+
+  for (const unsafe of [
+    "/home/me/photo.png", "C:\\Users\\me\\photo.png", "data:image/png;base64,AAAA",
+    "blob:http://localhost/123", "file:///tmp/photo.png"
+  ]) {
+    assert.equal(await pickImageAsset({ pick: async () => unsafe }), null, unsafe);
+  }
+});
+
+test("A7: the editor picker factory resolves the same asset shape without a form", async () => {
+  const { createPickerImageDialog } = await import("../scripts/app/image-dialog.mjs");
+  const factory = createPickerImageDialog({ pick: async () => "modules/w/portrait.webp" });
+  const result = await factory({ title: "ignored", mode: "insert", t });
+  assert.deepEqual(result, {
+    src: "modules/w/portrait.webp",
+    alt: "",
+    markdown: "![](modules/w/portrait.webp)"
+  });
+});

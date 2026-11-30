@@ -682,9 +682,18 @@ export default class JournalCanvas {
       if (paper?.nextSibling) el.insertBefore(notice, paper.nextSibling);
       else el.appendChild(notice);
     }
-    notice.dataset.code = view.diagnostics[0]?.code ?? "diagnostic";
-    notice.textContent = view.diagnostics[0]?.message ?? "";
-    notice.title = view.diagnostics.map(entry => entry.message ?? entry.code ?? "").join("\n");
+    const first = view.diagnostics[0] ?? null;
+    const noticeText = entry => {
+      if (entry?.reason === "incomplete-profile") return t("JN.Note.ProfileIncompleteNotice");
+      return entry?.message ?? entry?.code ?? "";
+    };
+    notice.dataset.code = first?.code ?? "diagnostic";
+    if (first?.reason) notice.dataset.reason = first.reason;
+    else delete notice.dataset.reason;
+    notice.textContent = noticeText(first);
+    notice.title = view.diagnostics
+      .map(entry => [noticeText(entry), entry?.code ?? ""].filter(Boolean).join(": "))
+      .join("\n");
   }
 
   // --- Canonical link appearance ------------------------------------------------------------
@@ -6314,18 +6323,21 @@ export default class JournalCanvas {
         <span>${escape(t("JN.Stamp.MissingDefinition", { id: stampId }))}</span>
         <code>${escape(stampId)}</code>
       </div>` : "";
+    const artworkStyle = stamp => `--jn-stamp-url:url(&quot;${escape(stampUrl(stamp))}&quot;);`
+      + ` --jn-stamp-ink:${escape(ink)}`;
     const artwork = STAMP_IDS.map(stamp => {
       const definitionId = `journalinator:stamp-${stamp}`;
       return `<button type="button" data-stamp-definition="${definitionId}"
         title="${escape(t(`JN.Stamp.${stamp}`))}" aria-label="${escape(t(`JN.Stamp.${stamp}`))}"
-        aria-pressed="${stamp === selected}"><img src="${stampUrl(stamp)}"
-        alt="${escape(t(`JN.Stamp.${stamp}`))}" draggable="false"></button>`;
+        aria-pressed="${stamp === selected}"><span class="jn-stamp-art" aria-hidden="true"
+        style="${artworkStyle(stamp)}"></span></button>`;
     }).join("");
     const swatches = this.#stampSwatchDefinitions().map(({ definition, color }) => {
       const label = definition.labelKey ? t(definition.labelKey) : definition.label ?? definition.id;
       return `<button type="button" data-stamp-swatch="${escape(definition.id)}"
-        title="${escape(label)}" aria-label="${escape(label)}" aria-pressed="${color === ink}"
-        style="--jn-swatch:${escape(color)}"></button>`;
+        class="jn-stamp-swatch" title="${escape(label)}" aria-label="${escape(label)}"
+        aria-pressed="${color === ink}" style="--jn-swatch:${escape(color)}">
+        <span class="jn-stamp-swatch-check" aria-hidden="true">✓</span></button>`;
     }).join("");
     return `
       <div class="jn-canonical-stamp-picker" data-stamp-picker="canonical">
@@ -6333,11 +6345,6 @@ export default class JournalCanvas {
         <div class="jn-stamp-picker" role="group" aria-label="${escape(t("JN.Stamp.Add"))}">
           ${artwork}
         </div>
-        <label class="jn-stamp-ink-field">
-          <span>${escape(t("JN.Appearance.Color"))}</span>
-          <input type="color" data-stamp-ink value="${escape(ink)}"
-            aria-label="${escape(t("JN.Appearance.Color"))}">
-        </label>
         <div class="jn-stamp-colors" role="group" aria-label="${escape(t("JN.Appearance.Swatches"))}">
           ${swatches}
         </div>
@@ -6348,7 +6355,6 @@ export default class JournalCanvas {
           <output data-stamp-size-value>${size}</output>
         </label>
         <div class="jn-stamp-picker-actions">
-          <button type="button" data-action="default-stamp">${escape(t("JN.Stamp.SetDefault"))}</button>
           <button type="button" data-action="remove-stamp">${escape(t("JN.Stamp.Remove"))}</button>
         </div>
       </div>`;
@@ -6374,6 +6380,8 @@ export default class JournalCanvas {
     const canonicalPicker = !!editStamp && !!noteId && this.#canonicalStampPickerAvailable();
     let canonicalResolved = null;
     let legacyStampLabelId = null;
+    let canonicalInk = null;
+    let canonicalSize = null;
     if (canonicalPicker) {
       canonicalResolved = this.#resolveStampAppearance(noteId);
       legacyStampLabelId = typeof canonicalResolved?.legacyLabelId === "string"
@@ -6383,6 +6391,8 @@ export default class JournalCanvas {
       if (!legacyStampLabelId && labelId && label?.noteId === noteId && stampUrl(label?.stamp)) {
         legacyStampLabelId = labelId;
       }
+      canonicalInk = this.#currentStampInk(canonicalResolved, legacyStampLabelId);
+      canonicalSize = this.#currentStampSize(canonicalResolved);
       this.contextMenu.innerHTML = this.#canonicalStampPickerMarkup(canonicalResolved, legacyStampLabelId);
     } else if (editStamp && noteId) {
       this.contextMenu.innerHTML = `
@@ -6422,7 +6432,7 @@ export default class JournalCanvas {
     this.contextMenu.style.top = `${Math.max(6, top)}px`;
 
     this.contextMenu.querySelectorAll("button").forEach(button => {
-      button.addEventListener("click", async ev => {
+      button.addEventListener("click", ev => {
         ev.stopPropagation();
         const action = button.dataset.action;
         if (action === "delete-private") {
@@ -6441,7 +6451,9 @@ export default class JournalCanvas {
         if (button.dataset.stampDefinition) {
           this.#updateCanonicalStamp(noteId, {
             enabled: true,
-            definitionId: button.dataset.stampDefinition
+            definitionId: button.dataset.stampDefinition,
+            ...(canonicalInk ? { ink: canonicalInk } : {}),
+            ...(canonicalSize ? { size: canonicalSize } : {})
           }, legacyStampLabelId);
           this.#closeContextMenu();
           return;
@@ -6450,44 +6462,25 @@ export default class JournalCanvas {
           const swatch = this.#stampSwatchDefinitions()
             .find(entry => entry.definition.id === button.dataset.stampSwatch);
           if (swatch) {
+            canonicalInk = swatch.color;
             this.#updateCanonicalStamp(noteId, { ink: swatch.color }, legacyStampLabelId);
             this.contextMenu.querySelectorAll("[data-stamp-swatch]").forEach(choice => {
               choice.setAttribute("aria-pressed", String(choice === button));
             });
-            const inkInput = this.contextMenu.querySelector("[data-stamp-ink]");
-            if (inkInput) inkInput.value = swatch.color;
-          }
-          return;
-        }
-        if (action === "default-stamp") {
-          const fields = this.#stampFields(canonicalResolved, {
-            enabled: true,
-            ink: this.contextMenu.querySelector("[data-stamp-ink]")?.value,
-            size: this.contextMenu.querySelector("[data-stamp-size]")?.value
-          }, legacyStampLabelId);
-          const updateDefault = this.callbacks?.onUpdateStampDefault;
-          if (!fields.definitionId || typeof updateDefault !== "function") {
-            ui.notifications?.warn?.(t("JN.Stamp.SaveFailed"));
-            return;
-          }
-          button.disabled = true;
-          try {
-            const result = await updateDefault(fields);
-            if (result !== true && result?.ok !== true) {
-              ui.notifications?.warn?.(t("JN.Stamp.SaveFailed"));
-              return;
-            }
-            this.#closeContextMenu();
-            ui.notifications?.info?.(t("JN.Stamp.DefaultSaved"));
-          } catch {
-            ui.notifications?.warn?.(t("JN.Stamp.SaveFailed"));
-          } finally {
-            button.disabled = false;
+            // Every artwork preview uses the current ink; retint them together.
+            this.contextMenu.querySelectorAll(".jn-stamp-art").forEach(art => {
+              art.style.setProperty("--jn-stamp-ink", swatch.color);
+            });
           }
           return;
         }
         if (action === "remove-stamp") {
-          this.#updateCanonicalStamp(noteId, { enabled: false, definitionId: null }, legacyStampLabelId);
+          this.#updateCanonicalStamp(noteId, {
+            enabled: false,
+            definitionId: null,
+            ...(canonicalInk ? { ink: canonicalInk } : {}),
+            ...(canonicalSize ? { size: canonicalSize } : {})
+          }, legacyStampLabelId);
           this.#closeContextMenu();
           return;
         }
@@ -6513,27 +6506,17 @@ export default class JournalCanvas {
       });
     });
 
-    const inkInput = this.contextMenu.querySelector("[data-stamp-ink]");
-    if (canonicalPicker && inkInput) {
-      inkInput.addEventListener("change", () => {
-        const ink = normalizeHex(inkInput.value);
-        if (!ink) return;
-        this.#updateCanonicalStamp(noteId, { ink }, legacyStampLabelId);
-        this.contextMenu.querySelectorAll("[data-stamp-swatch]").forEach(button => {
-          const swatch = this.#stampSwatchDefinitions()
-            .find(entry => entry.definition.id === button.dataset.stampSwatch);
-          button.setAttribute("aria-pressed", String(swatch?.color === ink));
-        });
-      });
-    }
     const sizeInput = this.contextMenu.querySelector("[data-stamp-size]");
     const sizeOutput = this.contextMenu.querySelector("[data-stamp-size-value]");
     if (canonicalPicker && sizeInput) {
       sizeInput.addEventListener("input", () => {
-        if (sizeOutput) sizeOutput.textContent = String(this.#stampSize(sizeInput.value));
+        const size = this.#stampSize(sizeInput.value);
+        canonicalSize = size;
+        if (sizeOutput) sizeOutput.textContent = String(size);
       });
       sizeInput.addEventListener("change", () => {
         const size = this.#stampSize(sizeInput.value);
+        canonicalSize = size;
         sizeInput.value = String(size);
         if (sizeOutput) sizeOutput.textContent = String(size);
         this.#updateCanonicalStamp(noteId, { size }, legacyStampLabelId);

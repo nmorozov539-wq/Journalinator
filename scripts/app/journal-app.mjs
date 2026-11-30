@@ -16,7 +16,7 @@ import {
 import { createNoteFromQuery } from "../templates.mjs";
 import { normalizeCreationTypeId } from "../creation-provenance.mjs";
 import {
-  createBuiltinCreationRegistry, creationTypeIdForTemplate
+  createBuiltinCreationRegistry, creationTypeForNote, creationTypeIdForTemplate
 } from "./creation-registry.mjs";
 import { openHistoryDialog } from "./history-dialog.mjs";
 import {
@@ -39,19 +39,69 @@ import { SCENE_THEME_ID, clearSceneThemeCache, sceneTheme } from "../scene-palet
 import { t } from "../i18n.mjs";
 import { clientSessionId } from "../edit-session.mjs";
 import { resolveSkin } from "../skins/registry.mjs";
-import { promptImageSource, openImageDialog, imageInsertionForBody } from "./image-dialog.mjs";
-import { parseDocument } from "../document/parse.mjs";
+import {
+  createPickerImageDialog, imageInsertionForBody, pickImageAsset, promptImageSource
+} from "./image-dialog.mjs";
+import { pickImagePath } from "../image-picker.mjs";
 import { normalizeTemplateMeta } from "../templates.mjs";
 import { toggleTaskListItem } from "../markdown.mjs";
 import { getLinkPen, onLinkPenChange, setLinkPen } from "../pen-store.mjs";
 import { applyPenPreset } from "../link-pen.mjs";
 import { threadLayerSpecs } from "../link-thread.mjs";
 import { bindLinkStyleList, renderLinkStyleList } from "./pen-presets-ui.mjs";
+import { cloneJson } from "../appearance/schema.mjs";
+import { personalPresetId } from "../appearance/presets.mjs";
 
 /** The appearance facade, or null while it is not installed (legacy fallback). */
 function appearanceFacade() {
   const api = game.journalinator?.appearance;
   return api?.apiVersion === 1 ? api : null;
+}
+
+/**
+ * Build and persist one personal note preset from the canonical STORED note appearance.
+ * Exported for focused tests; production always enters through the selected-note column.
+ */
+export async function persistNoteAppearancePreset({
+  appearance, target, note, label, userId, localId = notePresetLocalId()
+} = {}) {
+  const name = typeof label === "string" ? label.trim() : "";
+  if (!appearance || !target || !note || !userId || !name) return { ok: false };
+  let stored = null;
+  try {
+    stored = appearance.settings.read(target)?.stored?.note ?? null;
+  } catch {
+    return { ok: false };
+  }
+  if (!stored || typeof stored !== "object") return { ok: false };
+  const preset = {
+    version: 1,
+    id: personalPresetId(userId, localId),
+    label: name,
+    values: { note: cloneJson(stored) },
+    creationTypeId: creationTypeForNote(note),
+    unset: []
+  };
+  try {
+    const saved = await appearance.presets.register(preset, { persist: true });
+    return saved ? { ok: true, preset: saved } : { ok: false };
+  } catch (error) {
+    return { ok: false, error };
+  }
+}
+
+/** Unique personal preset local id (the personal namespace is added by the preset API). */
+function notePresetLocalId() {
+  let random = "";
+  try {
+    if (globalThis.crypto?.getRandomValues) {
+      const buffer = new Uint32Array(1);
+      globalThis.crypto.getRandomValues(buffer);
+      random = buffer[0].toString(36);
+    }
+  } catch { /* fall through to Math.random */ }
+  if (!random) random = Math.floor(Math.random() * 0xffffffff).toString(36);
+  return `note-${Date.now().toString(36)}-${random}`.toLowerCase().slice(0, 80);
 }
 
 /**
@@ -87,35 +137,9 @@ function appearanceSceneName() {
   return globalThis.canvas?.scene?.name ?? game.scenes?.active?.name ?? "";
 }
 
-/** Foundry FilePicker bridge for Canvas texture/picture/frame assets. */
+/** Foundry FilePicker bridge for Canvas texture/picture/frame and quick note-image assets. */
 export function pickAppearanceImage() {
-  const Picker = globalThis.foundry?.applications?.apps?.FilePicker?.implementation
-    ?? globalThis.foundry?.applications?.apps?.FilePicker
-    ?? globalThis.FilePicker;
-  if (!Picker) return Promise.resolve(null);
-  return new Promise(resolve => {
-    let settled = false;
-    const finish = value => {
-      if (settled) return;
-      settled = true;
-      resolve(typeof value === "string" && value.trim() ? value.trim() : null);
-    };
-    try {
-      const picker = new Picker({
-        type: "image",
-        current: "",
-        callback: path => finish(path),
-        // Cancelling/closing the native picker must release the Canvas picker,
-        // not leave it waiting for a change event that will never arrive.
-        close: () => finish(null)
-      });
-      if (typeof picker.browse === "function") picker.browse();
-      else picker.render?.({ force: true });
-    } catch (error) {
-      console.error("Journalinator: could not open the file picker", error);
-      finish(null);
-    }
-  });
+  return pickImagePath();
 }
 
 /** The saved theme choice, resolved to a registered theme. `scene` is generated on demand. */
@@ -554,23 +578,6 @@ export default class JournalApp extends ApplicationV2 {
     }
   }
 
-  async #updateStampDefault(fields = {}) {
-    const appearance = appearanceFacade();
-    if (!appearance) return false;
-    const target = { kind: "viewer", userId: game.user.id };
-    const read = appearance.settings.read(target);
-    try {
-      const result = await appearance.settings.apply({
-        target,
-        expectedRevision: Number.isInteger(read?.revision) ? read.revision : 0,
-        patch: { set: { placement: { stamp: fields } }, unset: [] }
-      });
-      return result?.ok === true;
-    } catch {
-      return false;
-    }
-  }
-
   #noteTarget(noteId) {
     if (!noteId) return null;
     if (this.#view === "private") {
@@ -945,7 +952,8 @@ export default class JournalApp extends ApplicationV2 {
   #editor = new NoteEditor({
     onClose: ({ noteId }) => this.#onEditorClosed(noteId),
     onRequestEdit: id => this.#beginEditing(id),
-    onNoteChanged: () => this.#syncSelectionControls()
+    onNoteChanged: () => this.#syncSelectionControls(),
+    imageDialog: createPickerImageDialog({ pick: pickAppearanceImage })
   });
   #canvas = new JournalCanvas({
     onSelectNote: id => {
@@ -1084,6 +1092,24 @@ export default class JournalApp extends ApplicationV2 {
       this.#applyNoteCanonical(noteId, patch, { ...context, private: true })
   });
 
+  // Stage 5a adds effective-renderer freezing and stored-appearance preset saving to the
+  // existing right-edge columns. The canvas owns construction; this seam keeps canvas.mjs
+  // free of the new callback plumbing for Stage 5b.
+  #noteControlsWired = this.#wireNoteControls();
+
+  #wireNoteControls() {
+    const callbacks = {
+      resolveEffectiveRendererId: noteId => this.#resolveEffectiveRendererId(noteId),
+      onSetNoteRenderers: entries => this.#setNoteRenderers(entries),
+      onSaveNotePreset: (ids, label) => this.#saveNotePreset(ids, label),
+      hasStoredNoteAppearance: noteId => this.#hasStoredNoteAppearance(noteId)
+    };
+    for (const canvas of [this.#canvas, this.#private?.canvas]) {
+      canvas?.selectionBar?.configure?.(callbacks);
+    }
+    return true;
+  }
+
   #select(noteId) {
     if (!noteId) return;
     this.#selectedNoteId = noteId;
@@ -1094,8 +1120,138 @@ export default class JournalApp extends ApplicationV2 {
     return notesStore.getNote(noteId);
   }
 
+  #noteRecord(noteId) {
+    if (this.#view === "private") return this.#private?.getNote?.(noteId) ?? null;
+    return notesStore.getNote(noteId);
+  }
+
   #noteLocked(noteId) {
     return this.#canvas.isNoteLocked?.(noteId) === true;
+  }
+
+  #selectionNoteLocked(noteId) {
+    const canvas = this.#view === "private" ? this.#private?.canvas : this.#canvas;
+    return canvas?.isNoteLocked?.(noteId) === true;
+  }
+
+  /**
+   * The renderer a note currently shows. Explicit stored renderers are returned as stored
+   * (an incomplete Profile or missing custom renderer keeps its selection and readable
+   * fallback); Auto is evaluated through the canonical renderer, never inferred from a title.
+   */
+  #resolveEffectiveRendererId(noteId) {
+    const resolved = this.#resolveNoteAppearance(noteId);
+    if (!resolved) return null;
+    const requested = resolved.rendererId ?? "journalinator:auto";
+    if (requested !== "journalinator:auto") return requested;
+    const appearance = appearanceFacade();
+    const render = appearance?.renderers?.renderNote;
+    if (typeof render !== "function") return null;
+    const note = this.#noteRecord(noteId);
+    const body = typeof note?.system?.body === "string" ? note.system.body : "";
+    const template = normalizeTemplateMeta(note?.system?.template);
+    const document = this.#canvas?.root?.ownerDocument ?? globalThis.document;
+    let rendered = null;
+    try {
+      rendered = render({
+        appearance: resolved,
+        body,
+        noteId,
+        readOnly: true,
+        template,
+        legacySelectedLayout: note?.system?.layout === "profile" ? "profile" : "plain",
+        document
+      });
+      const effective = typeof rendered?.effectiveRendererId === "string"
+        ? rendered.effectiveRendererId : null;
+      if (!effective) return null;
+      // A broken/missing renderer falls back to readable plain Markdown. Keep the stored Auto
+      // selection instead of freezing that fallback as a new explicit renderer.
+      const failed = (rendered.diagnostics ?? []).some(diagnostic =>
+        diagnostic.code === "missing-definition" || diagnostic.code === "renderer-error");
+      if (effective === "journalinator:plain" && failed) return requested;
+      return effective;
+    } catch {
+      return null;
+    } finally {
+      try { rendered?.dispose?.(); } catch { /* dispose is best effort */ }
+    }
+  }
+
+  /**
+   * Per-note renderer batch for freezing Auto. Every target is preflighted for write
+   * permission and readability before the first lease; a locked or unreadable note rejects
+   * the whole batch without styling an unlocked subset.
+   */
+  async #setNoteRenderers(entries) {
+    const list = (Array.isArray(entries) ? entries : [])
+      .filter(entry => entry && typeof entry.noteId === "string" && typeof entry.rendererId === "string");
+    if (!list.length) return false;
+    const appearance = appearanceFacade();
+    if (!appearance) return false;
+    const canvas = this.#view === "private" ? this.#private?.canvas : this.#canvas;
+    if (!canvas || canvas.readOnly) return false;
+    if (this.#view !== "private" && !this.#sharedWritable()) return false;
+    if (list.some(entry => this.#selectionNoteLocked(entry.noteId))) {
+      this.#warnLocked();
+      return false;
+    }
+    for (const entry of list) {
+      const target = this.#noteTarget(entry.noteId);
+      const note = this.#noteRecord(entry.noteId);
+      if (!target || !note) return false;
+      let read = null;
+      try { read = appearance.settings.read(target); } catch { return false; }
+      if (!read || (read.diagnostics ?? []).some(diagnostic => [
+        "forbidden", "unavailable", "invalid-input", "incompatible", "unsupported-version"
+      ].includes(diagnostic.code))) {
+        return false;
+      }
+    }
+    let ok = true;
+    for (const entry of list) {
+      const patch = { note: { rendererId: entry.rendererId } };
+      if (this.#view === "private") {
+        ok = await this.#private.applyNoteAppearance(entry.noteId, patch) && ok;
+      } else {
+        const result = await this.#withShortLease(entry.noteId, lease =>
+          this.#applyNoteCanonical(entry.noteId, patch, { lease }));
+        ok = (result === true) && ok;
+      }
+      if (!ok) break;
+    }
+    return ok;
+  }
+
+  /** True only when the canonical note target has a stored note appearance to copy. */
+  #hasStoredNoteAppearance(noteId) {
+    const appearance = appearanceFacade();
+    const target = this.#noteTarget(noteId);
+    if (!appearance || !target) return false;
+    try {
+      const stored = appearance.settings.read(target)?.stored?.note;
+      return stored !== null && stored !== undefined && typeof stored === "object";
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Persist the selected note's STORED appearance as a personal preset. Resolved fallback
+   * colours, geometry and content are deliberately never copied. The note stays selected.
+   */
+  async #saveNotePreset(ids, label) {
+    const noteId = Array.isArray(ids) ? ids[0] : null;
+    if (!noteId || ids.length !== 1) return { ok: false };
+    const appearance = appearanceFacade();
+    const target = this.#noteTarget(noteId);
+    const note = this.#noteRecord(noteId);
+    if (!appearance || !target || !note) return { ok: false };
+    const user = game.user;
+    if (!user?.id) return { ok: false };
+    return persistNoteAppearancePreset({
+      appearance, target, note, label, userId: user.id
+    });
   }
 
   /** Shared writes require both an active GM and a current stored schema. */
@@ -1609,7 +1765,9 @@ export default class JournalApp extends ApplicationV2 {
     const noteId = Array.isArray(ids) ? ids[0] : ids;
     if (!noteId) return false;
     if (this.#editor.isEditing() && this.#editor.noteId === noteId) {
-      return this.#editor.insertImage();
+      const asset = await pickImageAsset({ pick: pickAppearanceImage });
+      if (!asset) return false;
+      return this.#editor.insertImageAsset(asset.src);
     }
     if (!notesStore.getSchemaStatus().current) {
       this.#warnIncompatible();
@@ -1625,15 +1783,9 @@ export default class JournalApp extends ApplicationV2 {
     const template = normalizeTemplateMeta(note.system?.template);
     const selectedLayout = note.system?.layout === "profile" ? "profile" : "plain";
     const body = typeof note.system?.body === "string" ? note.system.body : "";
-    const parsed = parseDocument(body, { selectedLayout, template });
-    const replaceSlot = Boolean(parsed.placeholderSlots?.image);
-    const result = await openImageDialog({
-      title: t("JN.Note.AddImage"),
-      mode: replaceSlot ? "replace" : "insert",
-      t
-    });
-    if (!result?.src) return false;
-    const insertion = imageInsertionForBody(body, result.markdown, { selectedLayout, template });
+    const asset = await pickImageAsset({ pick: pickAppearanceImage });
+    if (!asset?.src) return false;
+    const insertion = imageInsertionForBody(body, asset.markdown, { selectedLayout, template });
     if (!insertion || insertion.body === body) return false;
     const reply = await this.#withShortLease(noteId, (lease, grant) => requestEditReply({
       type: "saveNoteBody",
@@ -1798,8 +1950,7 @@ export default class JournalApp extends ApplicationV2 {
       resolveStampAppearance: noteId => this.#resolveStampAppearance(noteId),
       onUpdateStampAppearance: (noteId, fields, context) =>
         this.#updateStampAppearance(noteId, fields, context),
-      resolveStampDefault: () => this.#resolveStampDefault(),
-      onUpdateStampDefault: fields => this.#updateStampDefault(fields)
+      resolveStampDefault: () => this.#resolveStampDefault()
     };
     const pinAppearanceCallbacks = {
       resolvePinAppearance: context => this.#resolvePinAppearance(context),

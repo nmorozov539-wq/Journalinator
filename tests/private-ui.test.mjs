@@ -39,6 +39,23 @@ const STRINGS = {
   "JN.Selection.History": "History",
   "JN.Transfer.SendTo": "Send to…",
   "JN.Selection.Copy": "Copy",
+  "JN.NoteControls.Auto": "Auto",
+  "JN.NoteControls.AutoOn": "Auto rendering on",
+  "JN.NoteControls.AutoOff": "Auto rendering off",
+  "JN.NoteControls.AutoMixed": "Auto (mixed)",
+  "JN.NoteControls.Material": "Material",
+  "JN.NoteControls.Text": "Text",
+  "JN.NoteControls.Effects": "Effects",
+  "JN.NoteControls.AddImage": "Add image",
+  "JN.NoteControls.Stamp": "Stamp",
+  "JN.NoteControls.History": "History",
+  "JN.NoteControls.Delete": "Delete",
+  "JN.NoteControls.SavePreset": "Save as preset",
+  "JN.NoteControls.NoStoredAppearance": "This note has no saved appearance to copy.",
+  "JN.NoteControls.SingleNote": "Select one note.",
+  "JN.NoteControls.AppearanceUnavailable": "Appearance is unavailable.",
+  "JN.NoteAppearance.Mixed": "Mixed",
+  "JN.NoteAppearance.Unavailable": "Unavailable",
   "JN.Common.Delete": "Delete",
   "JN.History.Title": "Note history",
   "JN.Search.EmptyNote": "Empty note",
@@ -49,6 +66,23 @@ game.i18n.localize = (key, data) => {
   const value = STRINGS[key] ?? localize(key, data);
   return data ? String(value).replace(/\{(\w+)\}/g, (_, name) => String(data[name] ?? "")) : value;
 };
+function withDirectPicker(path) {
+  const apps = foundry.applications.apps ?? (foundry.applications.apps = {});
+  const previous = apps.FilePicker;
+  let options = null;
+  apps.FilePicker = class {
+    constructor(config) { options = config; }
+    browse() { options.callback(path); }
+  };
+  return {
+    get options() { return options; },
+    restore() {
+      if (previous === undefined) delete apps.FilePicker;
+      else apps.FilePicker = previous;
+    }
+  };
+}
+
 const dialogs = [];
 foundry.applications = {
   api: {
@@ -390,15 +424,10 @@ test("private layout/appearance and Auto use short local leases and v2 sizing", 
   }
 });
 
-test("private selection uses the shared right-side note controls and More→History opens the shared dialog", async () => {
+test("private selection uses the direct shared right-side controls and History opens the shared dialog", async () => {
   const user = freshUser();
   const page = await createPageFor(user);
-  const sent = [];
-  const copied = [];
-  const { workspace, slot } = await mountWorkspace(page, {
-    onSend: id => sent.push(id),
-    onCopy: entries => copied.push(...entries)
-  });
+  const { workspace, slot } = await mountWorkspace(page);
   try {
     const { note } = addNote(workspace, "# Selected\n\nBody");
     await persist(workspace, page);
@@ -410,24 +439,19 @@ test("private selection uses the shared right-side note controls and More→Hist
     const order = [...bar.querySelectorAll(
       ":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control"
     )].map(button => button.querySelector(".jn-note-control-label").textContent);
-    assert.deepEqual(order, ["Edit", "Add image", "Place a stamp", "Appearance", "More"]);
-    assert.equal(bar.querySelector('[data-action="layout"]'), null);
+    assert.deepEqual(order, [
+      "Auto", "Material", "Text", "Effects", "Add image", "Stamp",
+      "History", "Delete", "Save as preset"
+    ]);
+    for (const removed of ["edit", "appearance", "more", "send", "copy", "layout"]) {
+      assert.equal(bar.querySelector(`[data-action="${removed}"]`), null, `${removed} is not in the column`);
+    }
     assert.equal(bar.querySelector(".jn-lock-badge"), null, "private selection has no shared lock badge");
 
-    bar.querySelector('[data-action="more"]').click();
-    assert.deepEqual([...bar.querySelectorAll(".jn-selection-more [data-action]")]
-      .map(item => item.textContent), ["History", "Send to…", "Copy", "Delete"]);
-    bar.querySelector('.jn-selection-more [data-action="history"]').click();
+    bar.querySelector('[data-action="history"]').click();
     assert.ok(document.querySelector(".jn-history-dialog"));
     assert.equal(document.querySelector(".jn-history-dialog").textContent.includes("Note history"), true);
     document.querySelector(".jn-history-dialog .jn-history-close").click();
-
-    bar.querySelector('[data-action="more"]').click();
-    bar.querySelector('.jn-selection-more [data-action="send"]').click();
-    assert.deepEqual(sent, [note.id], "Send uses the derived note id on the private canvas");
-    bar.querySelector('[data-action="more"]').click();
-    bar.querySelector('.jn-selection-more [data-action="copy"]').click();
-    assert.deepEqual(copied.map(entry => entry.body), ["# Selected\n\nBody"]);
   } finally {
     await discard(workspace, slot);
   }
@@ -473,15 +497,16 @@ test("A7: private camera+ appends an image outside editing through the local lea
     await persist(workspace, page);
     workspace.reloadWorkspace();
 
-    const pending = workspace.addImageNote([note.id]);
-    const dialog = await waitFor(() => document.querySelector(".jn-image-dialog"));
-    assert.equal(dialog, true);
-    const element = document.querySelector(".jn-image-dialog");
-    const input = element.querySelector(".jn-image-url");
-    input.value = "worlds/w/added.webp";
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    element.querySelector(".jn-image-insert").click();
-    assert.equal(await pending, true);
+    const picker = withDirectPicker("worlds/w/added.webp");
+    try {
+      const pending = workspace.addImageNote([note.id]);
+      assert.equal(await pending, true);
+      assert.equal(picker.options.type, "image", "the quick action opens FilePicker directly");
+      assert.equal(document.querySelector(".jn-image-dialog"), null,
+        "no intermediate URL/alt form is shown");
+    } finally {
+      picker.restore();
+    }
 
     const stored = privateStore.read(page).notes[note.id];
     assert.equal(stored.body, "# Selected\n\nBody\n\n![](worlds/w/added.webp)");
@@ -505,18 +530,36 @@ test("A7: a denied private image write warns and leaves the stored body intact",
     const before = privateStore.read(page).notes[note.id].body;
 
     privateStore.save = async () => { throw new Error("permission denied"); };
-    const pending = workspace.addImageNote([note.id]);
-    await waitFor(() => document.querySelector(".jn-image-dialog"));
-    const element = document.querySelector(".jn-image-dialog");
-    const input = element.querySelector(".jn-image-url");
-    input.value = "worlds/w/denied.webp";
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    element.querySelector(".jn-image-insert").click();
-    assert.equal(await pending, false);
+    const picker = withDirectPicker("worlds/w/denied.webp");
+    try {
+      assert.equal(await workspace.addImageNote([note.id]), false);
+    } finally {
+      picker.restore();
+    }
     assert.equal(privateStore.read(page).notes[note.id].body, before);
     assert.equal(document.querySelector(".jn-image-dialog"), null);
   } finally {
     privateStore.save = originalSave;
+    await discard(workspace, slot);
+  }
+});
+
+test("A7: cancelling the private direct picker writes nothing and opens no form", async () => {
+  const user = freshUser();
+  const page = await createPageFor(user);
+  const { workspace, slot } = await mountWorkspace(page);
+  const picker = withDirectPicker(null);
+  try {
+    const { note } = addNote(workspace, "# Cancel\n\nBody");
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    const before = privateStore.read(page).notes[note.id].body;
+
+    assert.equal(await workspace.addImageNote([note.id]), false);
+    assert.equal(document.querySelector(".jn-image-dialog"), null);
+    assert.equal(privateStore.read(page).notes[note.id].body, before);
+  } finally {
+    picker.restore();
     await discard(workspace, slot);
   }
 });

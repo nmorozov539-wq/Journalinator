@@ -1,9 +1,9 @@
 /**
- * Stage 6 selected-note appearance controls.
+ * Stage 5a selected-note controls.
  *
- * Canonical controls replace the legacy paper/font/torn/background rows only when the host
- * supplies resolve/update callbacks. Selection is immediate, multi-note writes all selected
- * IDs, mixed values stay visible and missing stored IDs are retained as diagnostics.
+ * The right-edge column offers nine direct controls in a fixed order. Cosmetic controls
+ * support multi-note selection with mixed state, Auto freezes per note, Effects keeps its
+ * open popover and scroll/focus across writes, and Save as preset is single-note only.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -103,8 +103,15 @@ function applyPatch(target, patch) {
   }
 }
 
-function makeBar({ notes, values, canonical = true } = {}) {
+function makeBar({
+  notes, values, canonical = true, lockedIds = [], readOnly = false,
+  effective = null, stored = true, onPreset = null, onDelete = null,
+  onHistory = null, onImage = null, onStamp = null
+} = {}) {
   const calls = [];
+  const rendererBatches = [];
+  const presets = [];
+  const actions = { delete: [], history: [], image: [], stamp: [] };
   const appearances = values ?? new Map(notes.map(item => [item._id, appearance()]));
   const bar = createSelectionBar({
     t,
@@ -112,17 +119,33 @@ function makeBar({ notes, values, canonical = true } = {}) {
       appearance: facade,
       resolveNoteAppearance: id => appearances.get(id) ?? null,
       onUpdateNoteAppearance: (ids, patch, context) => {
+        if (readOnly || lockedIds.length) return false;
         calls.push({ ids: [...ids], patch, context });
         for (const id of ids) {
           const value = appearances.get(id);
           if (value) applyPatch(value, patch);
         }
-      }
-    } : {})
+        return true;
+      },
+      resolveEffectiveRendererId: effective ?? (() => null),
+      onSetNoteRenderers: entries => {
+        rendererBatches.push(entries.map(entry => ({ ...entry })));
+        return true;
+      },
+      onSaveNotePreset: async (ids, label) => {
+        presets.push({ ids: [...ids], label });
+        return onPreset ? onPreset(ids, label) : { ok: true };
+      },
+      hasStoredNoteAppearance: () => stored
+    } : {}),
+    onDelete: ids => { actions.delete.push([...ids]); onDelete?.(ids); },
+    onHistory: id => { actions.history.push(id); onHistory?.(id); },
+    onAddImage: ids => { actions.image.push([...ids]); onImage?.(ids); },
+    onStamp: ids => { actions.stamp.push([...ids]); onStamp?.(ids); }
   });
   document.body.append(bar.element);
-  bar.update({ notes });
-  return { bar, calls, appearances };
+  bar.update({ notes, lockedIds, readOnly });
+  return { bar, calls, appearances, rendererBatches, presets, actions };
 }
 
 const click = (node, type = "click") => node.dispatchEvent(
@@ -132,224 +155,348 @@ const input = (node, value, type = "input") => {
   node.dispatchEvent(new dom.window.Event(type, { bubbles: true, cancelable: true }));
 };
 const change = (node, value) => input(node, value, "change");
-
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 const q = (bar, selector) => bar.element.querySelector(selector);
+const controls = bar => [...bar.element.querySelectorAll(
+  ":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control"
+)].map(button => button.dataset.action);
 
-test("type grid lists registered renderers with previews, unavailable rows and Auto ordering", () => {
-  const item = note("ControlsType");
-  const { bar, calls, appearances } = makeBar({ notes: [item] });
-
-  const cards = [...bar.element.querySelectorAll(".jn-ap-note-type-card")];
-  assert.ok(cards.length >= 5, "every registered renderer is listed");
-  assert.ok(cards.some(card => card.dataset.rendererId === "ext:custom-renderer"));
-  for (const card of cards) {
-    assert.ok(card.querySelector(".jn-ap-note-type-preview"), "each card has a structural preview");
-    assert.ok(card.querySelector(".jn-ap-note-type-name")?.textContent);
-    assert.ok(card.querySelector(".jn-ap-note-type-description")?.textContent);
+test("toolbar has the exact direct control order and no Edit/Appearance/More/Send/Copy", () => {
+  const item = note("ControlsOrder");
+  const { bar } = makeBar({ notes: [item] });
+  assert.deepEqual(controls(bar), [
+    "auto", "material", "text", "effects", "image", "stamp", "history", "delete", "preset"
+  ]);
+  for (const gone of ["edit", "appearance", "more", "send", "copy"]) {
+    assert.equal(bar.element.querySelector(`[data-action="${gone}"]`), null, `${gone} is removed`);
   }
-  const autoCard = bar.element.querySelector('.jn-ap-note-type-card[data-renderer-id="journalinator:auto"]');
-  click(autoCard);
-  assert.equal(q(bar, ".jn-ap-note-type-panel").hidden, false, "Auto expands the preview panel");
-  assert.equal(q(bar, ".jn-ap-note-type-button").getAttribute("aria-expanded"), "true");
+  assert.equal(bar.element.querySelector(".jn-selection-appearance"), null);
+  assert.equal(bar.element.querySelector(".jn-selection-more"), null);
+  assert.equal(bar.element.querySelector(".jn-note-default-editor"), null, "no detached studio");
+  assert.equal(bar.element.querySelector(".jn-ap-note-type-card"), null, "no renderer type grid");
 
-  const rows = [...bar.element.querySelectorAll(".jn-ap-note-auto-row")];
-  assert.equal(rows[0].dataset.rendererId, "ext:custom-renderer", "stored order is priority");
-  assert.equal(rows[1].dataset.rendererId, "journalinator:plain");
-  const profileRow = bar.element.querySelector('.jn-ap-note-auto-row[data-renderer-id="journalinator:profile"]');
-  const profileCheck = profileRow.querySelector(".jn-ap-note-auto-check");
-  profileCheck.checked = true;
-  change(profileCheck);
-  assert.deepEqual(calls.at(-1).patch.note.autoRenderers.at(-1), "journalinator:profile",
-    "checking appends the renderer to priority order");
-  assert.deepEqual(calls.at(-1).ids, [item._id]);
-
-  const firstUp = rows[0].querySelector(".jn-ap-note-auto-up");
-  const firstDown = rows[0].querySelector(".jn-ap-note-auto-down");
-  assert.equal(firstUp.disabled, true, "first enabled renderer cannot move up");
-  click(firstDown);
-  assert.deepEqual(calls.at(-1).patch.note.autoRenderers,
-    ["journalinator:plain", "ext:custom-renderer"], "down swaps priority");
-
-  appearances.get(item._id).rendererId = "ext:missing-renderer";
-  bar.update({ notes: [item] });
-  const missing = bar.element.querySelector('.jn-ap-note-type-unavailable[data-renderer-id="ext:missing-renderer"]');
-  assert.ok(missing, "an unavailable saved renderer keeps a diagnostic card");
-  assert.match(missing.textContent, /unavailable/i);
-
+  const auto = q(bar, '[data-action="auto"]');
+  assert.equal(auto.getAttribute("aria-pressed"), "true", "Auto on is exposed to AT");
+  for (const button of bar.element.querySelectorAll(".jn-note-control")) {
+    assert.ok(button.getAttribute("aria-label"), "every control has an accessible name");
+    assert.ok(button.getAttribute("title"), "every control has a visible tooltip");
+  }
+  assert.equal(q(bar, '[data-action="material"]').getAttribute("aria-haspopup"), "dialog");
+  assert.equal(q(bar, '[data-action="text"]').getAttribute("aria-haspopup"), "dialog");
+  assert.equal(q(bar, '[data-action="effects"]').getAttribute("aria-haspopup"), "dialog");
   bar.element.remove();
 });
 
-test("material cards, ink well, independent font samples and no note image/preset controls", () => {
-  const item = note("ControlsMaterial");
-  const { bar, calls, appearances } = makeBar({ notes: [item] });
-  const materialCards = [...bar.element.querySelectorAll(".jn-ap-note-material-card")];
-  assert.ok(materialCards.length >= 3, "paper material cards are listed");
-  const parchment = bar.element.querySelector('.jn-ap-note-material-card[data-material-id="journalinator:paper-parchment"]');
-  assert.ok(parchment.querySelector(".jn-ap-note-material-swatch"));
+test("Auto on writes canonical auto for every note; off freezes each effective renderer per note", async () => {
+  const a = note("ControlsAutoA");
+  const b = note("ControlsAutoB");
+  const values = new Map([
+    [a._id, appearance({ rendererId: "journalinator:document" })],
+    [b._id, appearance({ rendererId: "journalinator:plain" })]
+  ]);
+  const { bar, rendererBatches, calls } = makeBar({ notes: [a, b], values });
+  const auto = q(bar, '[data-action="auto"]');
+  assert.equal(auto.getAttribute("aria-pressed"), "false", "all explicit renderers is off");
+  assert.equal(auto.dataset.mixed, "false");
+
+  click(auto);
+  await tick();
+  assert.deepEqual(rendererBatches.at(-1), [
+    { noteId: a._id, rendererId: "journalinator:auto" },
+    { noteId: b._id, rendererId: "journalinator:auto" }
+  ], "Auto on writes canonical auto for every selected note");
+  assert.equal(calls.length, 0, "Auto on does not rewrite note bodies or other appearance");
+
+  values.get(a._id).rendererId = "journalinator:auto";
+  values.get(b._id).rendererId = "journalinator:auto";
+  bar.update({ notes: [a, b] });
+  assert.equal(auto.getAttribute("aria-pressed"), "true");
+
+  // Freeze is per note: each effective renderer comes from the canonical render callback.
+  const frozen = new Map([[a._id, "journalinator:profile"], [b._id, "journalinator:document"]]);
+  const next = makeBar({
+    notes: [a, b],
+    values,
+    effective: id => frozen.get(id)
+  });
+  click(q(next.bar, '[data-action="auto"]'));
+  await tick();
+  assert.deepEqual(next.rendererBatches.at(-1), [
+    { noteId: a._id, rendererId: "journalinator:profile" },
+    { noteId: b._id, rendererId: "journalinator:document" }
+  ], "Auto off freezes each note's current effective renderer");
+  assert.equal(next.calls.length, 0);
+  next.bar.element.remove();
+  bar.element.remove();
+});
+
+test("mixed Auto is explicit and a mixed selection turns Auto on for all notes", async () => {
+  const a = note("ControlsAutoMixedA");
+  const b = note("ControlsAutoMixedB");
+  const values = new Map([
+    [a._id, appearance({ rendererId: "journalinator:auto" })],
+    [b._id, appearance({ rendererId: "journalinator:document" })]
+  ]);
+  const { bar, rendererBatches } = makeBar({ notes: [a, b], values });
+  const auto = q(bar, '[data-action="auto"]');
+  assert.equal(auto.dataset.mixed, "true");
+  assert.equal(auto.classList.contains("is-mixed"), true);
+  assert.equal(auto.getAttribute("aria-pressed"), "false");
+  click(auto);
+  await tick();
+  assert.deepEqual(rendererBatches.at(-1).map(entry => entry.rendererId),
+    ["journalinator:auto", "journalinator:auto"]);
+  bar.element.remove();
+});
+
+test("material popover lists full-width preview rows, unavailable diagnostics and mixed state", () => {
+  const a = note("ControlsMaterialA");
+  const b = note("ControlsMaterialB");
+  const missing = appearance({
+    material: { ...appearance().material, definitionId: "ext:missing-material" }
+  });
+  const { bar, calls } = makeBar({
+    notes: [a],
+    values: new Map([[a._id, missing]])
+  });
+  click(q(bar, '[data-action="material"]'));
+  assert.equal(q(bar, ".jn-note-material-panel").hidden, false);
+  const cards = [...bar.element.querySelectorAll(".jn-ap-note-material-card")];
+  assert.ok(cards.length >= 4, "registered materials plus the unavailable saved row");
+  for (const card of cards.slice(0, 3)) {
+    assert.ok(card.querySelector(".jn-note-material-preview"), "each row has a paper preview");
+    assert.ok(card.querySelector(".jn-note-material-name")?.textContent);
+    assert.ok(card.querySelector(".jn-check"), "each row has a check marker");
+  }
+  const unavailable = bar.element.querySelector(
+    '.jn-ap-note-material-unavailable[data-material-id="ext:missing-material"]');
+  assert.ok(unavailable, "saved-but-unavailable material retains its ID");
+  assert.match(unavailable.textContent, /unavailable/i);
+  assert.equal(unavailable.disabled, true);
+
+  const parchment = bar.element.querySelector(
+    '[data-material-id="journalinator:paper-parchment"]');
   click(parchment);
-  const materialPatch = calls.at(-1).patch.note.material;
-  assert.equal(materialPatch.definitionId, "journalinator:paper-parchment");
-  assert.equal(materialPatch.color.type, "literal");
-  assert.equal(materialPatch.font, "default", "choosing paper preserves the chosen font");
-  assert.equal(materialPatch.ink.type, "literal", "choosing paper preserves the chosen ink");
+  const patch = calls.at(-1).patch.note.material;
+  assert.equal(patch.definitionId, "journalinator:paper-parchment");
+  assert.equal(patch.color.type, "literal");
+  assert.equal(patch.font, undefined, "material does not overwrite the independent font");
+  assert.equal(patch.ink, undefined, "material does not overwrite the independent ink");
+  bar.element.remove();
 
-  const native = q(bar, ".jn-ap-note-ink-native");
-  assert.equal(native.type, "color");
-  input(native, "#123456");
-  assert.deepEqual(calls.at(-1).patch.note.material.ink, literal("#123456"),
-    "the native picker writes literal ink");
-  const hex = q(bar, ".jn-ap-note-ink-hex");
-  change(hex, "#abcdef");
-  assert.deepEqual(calls.at(-1).patch.note.material.ink, literal("#abcdef"),
-    "the hex field writes literal ink");
-  const swatch = q(bar, ".jn-ap-note-ink-swatch");
-  assert.ok(swatch, "built-in registry swatches are offered");
-  click(swatch);
-  assert.equal(calls.at(-1).patch.note.material.ink.type, "literal");
+  const mixed = makeBar({
+    notes: [a, b],
+    values: new Map([
+      [a._id, appearance()],
+      [b._id, appearance({
+        material: { ...appearance().material, definitionId: "journalinator:paper-parchment" }
+      })]
+    ])
+  });
+  click(q(mixed.bar, '[data-action="material"]'));
+  assert.equal(q(mixed.bar, ".jn-note-material-list").dataset.mixed, "true");
+  assert.equal(q(mixed.bar, ".jn-note-material-panel .jn-note-popover-mixed").hidden, false);
+  assert.equal(mixed.bar.element.querySelectorAll(".jn-ap-note-material-card.is-selected").length, 0);
+  click(mixed.bar.element.querySelector('[data-material-id="journalinator:paper-cream"]'));
+  assert.deepEqual(mixed.calls.at(-1).ids, [a._id, b._id], "mixed material applies to all notes");
+  mixed.bar.element.remove();
+});
 
+test("text popover uses full-width font samples and an ink well in the same panel", () => {
+  const item = note("ControlsText");
+  const { bar, calls } = makeBar({ notes: [item] });
+  click(q(bar, '[data-action="text"]'));
+  const panel = q(bar, ".jn-note-text-panel");
+  assert.equal(panel.hidden, false);
   const fonts = [...bar.element.querySelectorAll(".jn-ap-note-font-choice")];
   assert.equal(fonts.length, 4);
+  for (const font of fonts) {
+    assert.ok(font.querySelector(".jn-note-font-sample")?.textContent.includes("quick brown fox"));
+    assert.ok(font.querySelector(".jn-note-font-name")?.textContent);
+    assert.ok(font.querySelector(".jn-check"));
+  }
   const serif = bar.element.querySelector('.jn-ap-note-font-choice[data-font="serif"]');
-  assert.match(serif.querySelector(".jn-ap-note-font-sample").style.fontFamily, /--jn-sc-font/);
+  assert.match(serif.querySelector(".jn-note-font-sample").style.fontFamily, /--jn-sc-font/);
+  assert.equal(serif.getAttribute("aria-checked"), "false");
   click(serif);
-  assert.deepEqual(calls.at(-1).patch.note.material, { font: "serif" },
-    "font selection does not reset material definition");
+  assert.deepEqual(calls.at(-1).patch.note.material, { font: "serif" });
+  bar.update({ notes: [item] });
+  assert.equal(bar.element.querySelector(
+    '.jn-ap-note-font-choice[data-font="default"]').getAttribute("aria-checked"), "false");
+  assert.equal(bar.element.querySelector(
+    '.jn-ap-note-font-choice[data-font="serif"]').getAttribute("aria-checked"), "true");
 
-  assert.equal(bar.element.querySelector('input[type="file"]'), null, "there is no note image control");
-  assert.equal(bar.element.querySelector(".jn-selection-background").hidden, true,
-    "the legacy background-image row is replaced");
-  assert.equal(bar.element.querySelector(".jn-selection-paper").hidden, true);
-  assert.equal(bar.element.querySelector('[data-action*="preset"]'), null, "there are no note presets");
-  assert.equal(appearances.get(item._id).rendererId, "journalinator:auto");
+  const native = q(bar, ".jn-ap-note-ink-native");
+  input(native, "#123456");
+  assert.deepEqual(calls.at(-1).patch.note.material.ink, literal("#123456"));
+  assert.equal(q(bar, ".jn-note-ink-label").textContent, "Ink");
+  const hex = q(bar, ".jn-ap-note-ink-hex");
+  change(hex, "#abcdef");
+  assert.deepEqual(calls.at(-1).patch.note.material.ink, literal("#abcdef"));
   bar.element.remove();
-});
 
-test("effects are a nested popover with texture, torn, tilt seed and shadow controls", () => {
-  const item = note("ControlsEffects");
-  const { bar, calls } = makeBar({ notes: [item] });
-  const effectsButton = q(bar, ".jn-ap-note-effects-button");
-  const popover = q(bar, ".jn-ap-note-effects-popover");
-  assert.equal(popover.hidden, true);
-  click(effectsButton);
-  assert.equal(popover.hidden, false, "Effects opens a nested popover");
-  assert.ok(q(bar, ".jn-ap-note-effects-done"), "the nested popover has its own Done");
-
-  const textureEnable = q(bar, ".jn-ap-note-texture-enabled");
-  textureEnable.checked = true;
-  change(textureEnable);
-  assert.equal(calls.at(-1).patch.note.material.texture.enabled, true);
-  assert.ok(calls.at(-1).patch.note.material.texture.definitionId);
-  assert.ok(q(bar, ".jn-ap-note-texture-thumb"), "texture selection exposes a thumbnail");
-
-  change(q(bar, ".jn-ap-note-texture-select"), "journalinator:texture-grain");
-  assert.equal(calls.at(-1).patch.note.material.texture.definitionId, "journalinator:texture-grain");
-  input(q(bar, ".jn-ap-note-texture-scale"), "2");
-  assert.equal(calls.at(-1).patch.note.material.texture.scale, 2);
-  input(q(bar, ".jn-ap-note-texture-strength"), "0.4");
-  assert.equal(calls.at(-1).patch.note.material.texture.strength, 0.4);
-
-  const torn = q(bar, ".jn-ap-note-torn-enabled");
-  torn.checked = true;
-  change(torn);
-  assert.equal(calls.at(-1).patch.note.effects.edge.definitionId, "journalinator:edge-torn");
-  input(q(bar, ".jn-ap-note-torn-amount"), "0.09");
-  assert.equal(calls.at(-1).patch.note.effects.edge.amount, 0.09);
-
-  const beforeSeed = Number(q(bar, ".jn-ap-note-tilt-seed").dataset.seed);
-  click(q(bar, ".jn-ap-note-tilt-reroll"));
-  const seed = calls.at(-1).patch.note.effects.tilt.seed;
-  assert.ok(Number.isInteger(seed) && seed > 0, "re-roll writes a uint32 seed");
-  assert.notEqual(seed, beforeSeed);
-  input(q(bar, ".jn-ap-note-tilt-amplitude"), "7");
-  assert.equal(calls.at(-1).patch.note.effects.tilt.amplitude, 7);
-
-  change(q(bar, ".jn-ap-note-shadow-select"), "journalinator:shadow-paper");
-  assert.equal(calls.at(-1).patch.note.effects.shadow.definitionId, "journalinator:shadow-paper");
-
-  click(q(bar, ".jn-ap-note-effects-done"));
-  assert.equal(popover.hidden, true, "Done closes only the nested effects popover");
-  bar.element.remove();
-});
-
-test("multi-select shows a mixed state and writes every selected note", () => {
-  const a = note("ControlsMultiA");
-  const b = note("ControlsMultiB");
-  const values = new Map([
-    [a._id, appearance({ rendererId: "journalinator:plain" })],
-    [b._id, appearance({
-      rendererId: "journalinator:document",
-      autoRenderers: ["journalinator:plain"],
-      material: {
-        ...appearance().material,
-        definitionId: "journalinator:paper-parchment",
-        font: "serif",
-        ink: "#112233"
-      }
-    })]
-  ]);
-  const { bar, calls } = makeBar({ notes: [a, b], values });
-  assert.equal(q(bar, ".jn-ap-note-type-button").classList.contains("is-mixed"), true,
-    "mixed renderer selection is visible");
-  assert.equal(q(bar, ".jn-ap-note-materials").dataset.mixed, "true");
-  assert.equal(q(bar, ".jn-ap-note-fonts").dataset.mixed, "true");
-  assert.equal(bar.element.querySelectorAll(".jn-ap-note-font-choice.is-selected").length, 0);
-  assert.equal(q(bar, ".jn-ap-note-auto-mixed").hidden, false);
-
-  click(bar.element.querySelector('.jn-ap-note-font-choice[data-font="handwritten"]'));
-  assert.deepEqual(calls.at(-1).ids, [a._id, b._id], "every selected note is written");
-  assert.deepEqual(calls.at(-1).patch.note.material, { font: "handwritten" });
-  assert.deepEqual(calls.at(-1).context.notes.map(entry => entry.noteId), [a._id, b._id]);
-  bar.element.remove();
-});
-
-test("missing material, texture and shadow IDs stay selected with diagnostics", () => {
-  const item = note("ControlsMissing");
-  const value = appearance({
-    material: {
-      ...appearance().material,
-      definitionId: "ext:missing-material",
-      texture: {
-        enabled: true,
-        definitionId: "ext:missing-texture",
-        scale: 1,
-        strength: 1,
-        asset: null
-      }
-    },
-    effects: {
-      ...appearance().effects,
-      shadow: { definitionId: "ext:missing-shadow", layers: [] }
-    }
+  const mixed = makeBar({
+    notes: [note("ControlsTextA"), note("ControlsTextB")],
+    values: new Map([
+      ["ControlsTextA", appearance()],
+      ["ControlsTextB", appearance({
+        material: { ...appearance().material, font: "serif", ink: "#112233" }
+      })]
+    ])
   });
-  const { bar } = makeBar({ notes: [item], values: new Map([[item._id, value]]) });
-  const material = bar.element.querySelector(
-    '.jn-ap-note-material-unavailable[data-material-id="ext:missing-material"]');
-  assert.ok(material, "the stored material ID is retained");
-  click(q(bar, ".jn-ap-note-effects-button"));
-  const texture = bar.element.querySelector(
-    '.jn-ap-note-texture-select option[data-missing="true"]');
-  assert.equal(texture.value, "ext:missing-texture");
-  assert.equal(q(bar, ".jn-ap-note-texture-select").value, "ext:missing-texture");
-  const shadow = bar.element.querySelector(
-    '.jn-ap-note-shadow-select option[data-missing="true"]');
-  assert.equal(shadow.value, "ext:missing-shadow");
-  assert.equal(q(bar, ".jn-ap-note-shadow-select").value, "ext:missing-shadow");
+  click(q(mixed.bar, '[data-action="text"]'));
+  assert.equal(q(mixed.bar, ".jn-note-font-list").dataset.mixed, "true");
+  assert.equal(q(mixed.bar, ".jn-note-text-panel .jn-note-popover-mixed").hidden, false);
+  assert.equal(q(mixed.bar, ".jn-ap-note-ink-hex").placeholder, "Mixed");
+  click(mixed.bar.element.querySelector('.jn-ap-note-font-choice[data-font="handwritten"]'));
+  assert.deepEqual(mixed.calls.at(-1).ids, ["ControlsTextA", "ControlsTextB"]);
+  mixed.bar.element.remove();
+});
+
+test("effects popover keeps open, scroll, focus, slider identity and value across rerender", () => {
+  const item = note("ControlsEffects");
+  const notes = [item];
+  const { bar, calls } = makeBar({ notes });
+  const button = q(bar, ".jn-ap-note-effects-button");
+  const popover = q(bar, ".jn-ap-note-effects-popover");
+  click(button);
+  assert.equal(popover.hidden, false);
+  const body = q(bar, ".jn-note-effects-body");
+  body.scrollTop = 120;
+  const scale = q(bar, ".jn-ap-note-texture-scale");
+  scale.focus();
+  assert.equal(document.activeElement, scale);
+  const identity = scale;
+
+  input(scale, "2");
+  assert.deepEqual(calls.at(-1).patch.note.material.texture, { scale: 2 });
+  bar.update({ notes });
+
+  assert.equal(popover.hidden, false, "Effects stays open");
+  assert.equal(q(bar, ".jn-note-effects-body"), body, "the scroll container is not rebuilt");
+  assert.equal(body.scrollTop, 120, "content scroll offset survives");
+  assert.equal(document.activeElement, identity, "the active slider keeps focus");
+  assert.equal(q(bar, ".jn-ap-note-texture-scale"), identity);
+  assert.equal(identity.value, "2");
+  assert.equal(q(bar, ".jn-ap-note-value").textContent, "2", "the numeric readout updates");
+  assert.ok(q(bar, ".jn-ap-note-texture"));
+  assert.ok(q(bar, ".jn-ap-note-torn"));
+  assert.ok(q(bar, ".jn-ap-note-tilt"));
+  assert.ok(q(bar, ".jn-ap-note-shadow"));
+
+  const seedBefore = Number(q(bar, ".jn-ap-note-tilt-seed").dataset.seed);
+  click(q(bar, ".jn-ap-note-tilt-reroll"));
+  assert.ok(Number.isInteger(calls.at(-1).patch.note.effects.tilt.seed));
+  assert.notEqual(calls.at(-1).patch.note.effects.tilt.seed, seedBefore);
   bar.element.remove();
 });
 
-test("legacy paper/font/torn/background controls stay when canonical callbacks are absent", () => {
-  const item = note("ControlsLegacy");
+test("single-note actions disable on multi-selection while Delete keeps the batch", () => {
+  const a = note("ControlsSingleA");
+  const b = note("ControlsSingleB");
+  const { bar, actions } = makeBar({ notes: [a, b] });
+  for (const action of ["image", "stamp", "history", "preset"]) {
+    assert.equal(q(bar, `[data-action="${action}"]`).disabled, true, `${action} is single-note only`);
+    assert.match(q(bar, `[data-action="${action}"]`).getAttribute("title"), /Select one note/);
+  }
+  assert.equal(q(bar, '[data-action="delete"]').disabled, false);
+  assert.equal(q(bar, '[data-action="auto"]').disabled, false);
+  assert.equal(q(bar, '[data-action="material"]').disabled, false);
+  assert.equal(q(bar, '[data-action="text"]').disabled, false);
+  assert.equal(q(bar, '[data-action="effects"]').disabled, false);
+  click(q(bar, '[data-action="delete"]'));
+  assert.deepEqual(actions.delete.at(-1), [a._id, b._id], "Delete keeps multi-note confirmation");
+  bar.element.remove();
+});
+
+test("a locked note blocks the whole cosmetic batch and all direct actions", () => {
+  const a = note("ControlsLockedA");
+  const b = note("ControlsLockedB");
+  const values = new Map([[a._id, appearance()], [b._id, appearance()]]);
+  const { bar, calls } = makeBar({ notes: [a, b], values });
+  click(q(bar, '[data-action="material"]'));
+  const parchment = bar.element.querySelector(
+    '[data-material-id="journalinator:paper-parchment"]');
+  const before = calls.length;
+
+  bar.update({ notes: [a, b], lockedIds: [b._id] });
+  for (const action of ["auto", "material", "text", "effects", "image", "stamp", "history", "delete", "preset"]) {
+    assert.equal(q(bar, `[data-action="${action}"]`).disabled, true, `${action} is blocked`);
+    assert.match(q(bar, `[data-action="${action}"]`).getAttribute("title"), /being edited/);
+  }
+  assert.equal(q(bar, ".jn-selection-notice").hidden, false);
+  click(parchment);
+  assert.equal(calls.length, before, "the unlocked note is not styled alone");
+  assert.equal(bar.element.querySelectorAll(".jn-ap-note-material-card.is-selected").length, 1);
+  assert.ok(bar.element.querySelector(
+    '.jn-ap-note-material-card[data-material-id="journalinator:paper-amber"]').classList.contains("is-selected"));
+  bar.element.remove();
+});
+
+test("Save as preset prompts, calls the JournalApp callback and keeps the note selected", async () => {
+  const item = note("ControlsPreset");
+  const previous = globalThis.foundry;
+  globalThis.foundry = {
+    applications: { api: { DialogV2: { prompt: async () => "  Tavern look  " } } }
+  };
+  try {
+    const { bar, presets } = makeBar({ notes: [item], onPreset: async () => ({ ok: true }) });
+    const preset = q(bar, '[data-action="preset"]');
+    assert.equal(preset.disabled, false);
+    click(preset);
+    await tick();
+    assert.deepEqual(presets.at(-1), { ids: [item._id], label: "Tavern look" });
+    assert.equal(q(bar, ".jn-selection-feedback").hidden, false);
+    assert.match(q(bar, ".jn-selection-feedback").textContent, /saved/i);
+    assert.equal(bar.element.hidden, false, "selection is not closed");
+    bar.element.remove();
+
+    const unavailable = makeBar({ notes: [item], stored: false });
+    assert.equal(q(unavailable.bar, '[data-action="preset"]').disabled, true);
+    assert.match(q(unavailable.bar, '[data-action="preset"]').getAttribute("title"),
+      /no saved appearance/i);
+    unavailable.bar.element.remove();
+
+    const failed = makeBar({ notes: [item], onPreset: async () => ({ ok: false }) });
+    click(q(failed.bar, '[data-action="preset"]'));
+    await tick();
+    assert.match(q(failed.bar, ".jn-selection-feedback").textContent, /could not be saved/i);
+    failed.bar.element.remove();
+  } finally {
+    if (previous === undefined) delete globalThis.foundry;
+    else globalThis.foundry = previous;
+  }
+});
+
+test("a rerender preserves an open material popover and its content scroll", () => {
+  const item = note("ControlsOpen");
+  const notes = [item];
+  const { bar } = makeBar({ notes });
+  click(q(bar, '[data-action="material"]'));
+  const popover = q(bar, ".jn-note-material-panel");
+  q(bar, ".jn-note-material-list").scrollTop = 48;
+  bar.update({ notes });
+  assert.equal(popover.hidden, false);
+  assert.equal(q(bar, ".jn-note-material-list").scrollTop, 48);
+  const escape = new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true });
+  document.dispatchEvent(escape);
+  assert.equal(popover.hidden, true);
+  assert.equal(document.activeElement, q(bar, '[data-action="material"]'),
+    "Escape restores focus to the trigger");
+  bar.element.remove();
+});
+
+test("without canonical callbacks the cosmetic controls stay disabled with a reason", () => {
+  const item = note("ControlsUnavailable");
   const bar = createSelectionBar({ t });
   document.body.append(bar.element);
   bar.update({ notes: [item] });
-  assert.equal(bar.element.querySelector(".jn-note-appearance-canonical"), null,
-    "canonical controls are not mounted without callbacks");
-  for (const selector of [
-    ".jn-selection-paper", ".jn-selection-font", ".jn-selection-torn", ".jn-selection-background"
-  ]) {
-    assert.equal(bar.element.querySelector(selector)?.hidden, false, `${selector} stays visible`);
+  assert.deepEqual(controls(bar), [
+    "auto", "material", "text", "effects", "image", "stamp", "history", "delete", "preset"
+  ]);
+  for (const action of ["auto", "material", "text", "effects"]) {
+    assert.equal(q(bar, `[data-action="${action}"]`).disabled, true);
+    assert.match(q(bar, `[data-action="${action}"]`).getAttribute("title"), /Appearance is unavailable/);
   }
-  assert.equal(bar.element.querySelectorAll(".jn-selection-paper .jn-selection-swatch").length, 3);
-  assert.equal(bar.element.querySelectorAll(".jn-selection-font .jn-selection-font-choice").length, 4);
   bar.element.remove();
 });

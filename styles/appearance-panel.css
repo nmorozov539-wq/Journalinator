@@ -60,25 +60,59 @@
   max-width: 280px;
 }
 .jn-canonical-stamp-picker .jn-stamp-picker {
-  grid-template-columns: repeat(5, 34px);
+  grid-template-columns: repeat(5, 46px);
+  gap: 6px;
 }
-.jn-canonical-stamp-picker .jn-stamp-picker img {
-  width: 28px;
-  height: 28px;
+.jn-canonical-stamp-picker .jn-stamp-picker button {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  padding: 5px;
+  border: 1px solid var(--jn-line);
+  border-radius: 6px;
+  background: #f1e6cf;
 }
-.jn-stamp-ink-field,
+.jn-canonical-stamp-picker .jn-stamp-picker button[aria-pressed="true"] {
+  border-color: var(--jn-acc);
+  box-shadow: 0 0 0 2px var(--jn-acc);
+}
+.jn-stamp-art {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background-color: var(--jn-stamp-ink, #b85347);
+  -webkit-mask: var(--jn-stamp-url) center / contain no-repeat;
+  mask: var(--jn-stamp-url) center / contain no-repeat;
+}
+.jn-canonical-stamp-picker .jn-stamp-colors {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 2px 0;
+}
+.jn-canonical-stamp-picker .jn-stamp-colors button.jn-stamp-swatch {
+  display: grid;
+  place-items: center;
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--jn-swatch);
+}
+.jn-stamp-swatch-check {
+  color: #fff;
+  font-size: 13px;
+  line-height: 1;
+  text-shadow: 0 0 2px #000, 0 0 2px #000;
+  opacity: 0;
+}
+.jn-stamp-swatch[aria-pressed="true"] .jn-stamp-swatch-check { opacity: 1; }
 .jn-stamp-size-field {
   display: flex;
   align-items: center;
   gap: 6px;
   font-size: 12px;
-}
-.jn-stamp-ink-field input[type="color"] {
-  width: 38px;
-  height: 24px;
-  padding: 0;
-  border: 1px solid var(--jn-line);
-  background: transparent;
 }
 .jn-stamp-size-field input[type="range"] { flex: 1 1 auto; min-width: 80px; }
 .jn-stamp-unavailable {
@@ -716,46 +750,6 @@
 .jn-ap-note-ink,
 .jn-ap-note-font,
 .jn-ap-note-effects { display: flex; flex-direction: column; gap: 4px; }
-/* The future-note editor hosts the same canonical controls on a sample card. */
-.jn-note-default-editor {
-  position: fixed;
-  z-index: 1001;
-  width: min(340px, calc(100vw - 16px));
-  max-height: min(640px, calc(100vh - 16px));
-  overflow: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px;
-  box-sizing: border-box;
-  border: 1px solid var(--jn-line);
-  border-radius: 8px;
-  background: var(--jn-panel);
-  color: var(--jn-text);
-  box-shadow: 0 12px 28px color-mix(in srgb, #000 50%, transparent);
-  font: 12px/1.3 var(--jn-ui-font, system-ui, sans-serif);
-}
-.jn-note-default-editor h3 { margin: 0; font-size: 13px; }
-.jn-note-default-preview {
-  min-height: 52px;
-  padding: 14px 12px;
-  overflow: hidden;
-  border: 1px solid var(--jn-line);
-  border-radius: 4px;
-  background: var(--jn-bg);
-  font: 14px/1.4 serif;
-}
-.jn-note-default-preview .jn-ap-note-paper {
-  width: 100% !important;
-  max-width: 100%;
-  min-height: 84px !important;
-  padding: 12px !important;
-}
-.jn-note-default-editor .jn-note-appearance-canonical { display: flex; flex-direction: column; gap: 8px; }
-.jn-note-default-actions { display: flex; justify-content: flex-end; gap: 6px; }
-.jn-note-default-status { min-height: 1em; color: var(--jn-hint); }
-.jn-note-default-editor .jn-ap-note-type-panel,
-.jn-note-default-editor .jn-ap-note-effects-popover { position: static; }
 .jn-ap-note-type-button,
 .jn-ap-note-effects-button {
   width: 100%;

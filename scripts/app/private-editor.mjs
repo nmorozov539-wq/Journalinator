@@ -12,6 +12,7 @@
  */
 
 import NoteEditor from "./editor.mjs";
+import { createPickerImageDialog } from "./image-dialog.mjs";
 import { DraftStore } from "../editor/drafts.mjs";
 import { PrivateEditCoordinator, createPrivateTransport } from "../private/private-session.mjs";
 import { privateStore } from "../store/private-store.mjs";
@@ -112,6 +113,8 @@ export default class PrivateNoteEditor {
     const editor = new NoteEditor({
       transport,
       drafts: this.#drafts(),
+      imageDialog: typeof this.callbacks.imageDialog === "function"
+        ? this.callbacks.imageDialog : createPickerImageDialog(),
       onState: status => this.callbacks.onState?.(status),
       onRequestEdit: id => {
         // A lost private lock is not retried automatically; the shared status offers Close and

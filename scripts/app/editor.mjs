@@ -36,7 +36,7 @@ import {
 import { createSocketTransport, readStateEntry } from "../editor/socket-transport.mjs";
 import { parseDocument } from "../document/parse.mjs";
 import { normalizeTemplateMeta } from "../templates.mjs";
-import { buildImageDialog } from "./image-dialog.mjs";
+import { buildImageDialog, buildImageMarkdown, validateImageSource } from "./image-dialog.mjs";
 import { resolveSkin } from "../skins/registry.mjs";
 import { t as defaultT } from "../i18n.mjs";
 
@@ -773,12 +773,34 @@ export default class NoteEditor {
       return false;
     }
     if (!result.src) return false;
+    return this.#insertImageMarkdown(result.markdown, selection, slot);
+  }
+
+  /**
+   * Insert an already-picked Foundry image asset at the caret (or replace an untouched
+   * profile image slot) without opening the old URL/alt form. The host opens FilePicker and
+   * passes the resulting path here. Cancel/invalid values return false and write nothing.
+   */
+  insertImageAsset(src) {
+    if (!this._source || !this._session || this._readOnly) return false;
+    const validation = validateImageSource(src);
+    if (!validation.ok || !validation.src) return false;
+    const selection = this._source.getSelection();
+    const parsed = this._currentParse();
+    const slot = parsed.placeholderSlots?.image ? parsed.placeholderRanges?.image : null;
+    return this.#insertImageMarkdown(buildImageMarkdown({ src: validation.src }), selection, slot);
+  }
+
+  #insertImageMarkdown(markdown, selection, slot) {
+    if (!this._source || !this._session || !this.isEditing()) return false;
+    const value = String(markdown ?? "");
+    if (!value) return false;
     if (slot) {
-      this._source.replaceRange(slot.start, slot.end, result.markdown);
-      this._focusFollowing(slot.start + result.markdown.length);
+      this._source.replaceRange(slot.start, slot.end, value);
+      this._focusFollowing(slot.start + value.length);
     } else {
-      this._source.replaceRange(selection.start, selection.end, result.markdown);
-      const caret = selection.start + result.markdown.length;
+      this._source.replaceRange(selection.start, selection.end, value);
+      const caret = selection.start + value.length;
       this._source.focusRange(caret, caret);
     }
     this._clearHint();

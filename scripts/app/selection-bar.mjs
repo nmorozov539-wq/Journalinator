@@ -1,18 +1,17 @@
 /**
  * Selected-note control column.
  *
- * R4 replaces the floating horizontal note toolbar with the existing right-side column
- * pattern used by the link inspector: small icon buttons at the canvas right edge, labels
- * appearing on hover/focus, and anchored popovers. The column owns only DOM/local state;
- * every mutation is a callback so JournalApp can use the existing short lease/write path.
+ * A compact right-edge toolbar with one direct control per note action:
+ * Auto, Material, Text, Effects, Add image, Stamp, History, Delete and
+ * Save as preset. Edit, the combined Appearance popup, More, Send and Copy are
+ * deliberately absent: editing is the existing double-click route and
+ * send/copy remain on the top bar and keyboard shortcuts.
  *
- * Offered controls: Edit, Add image (camera+), Appearance, More
- * (History/Send/Copy/Delete). Layout is intentionally absent: presentation is inferred from
- * the Markdown body. Sizing is automatic and restored by double-clicking the resize handle,
- * so the column carries no Size/Auto button. The link column is a separate, unchanged surface.
+ * The column owns DOM/local state only. Every mutation is a callback so
+ * JournalApp can use the existing short lease, batch and permission paths.
  */
 
-import { FONTS, PAPERS, resolveSkin, isPaper, isFont } from "../skins/registry.mjs";
+import { FONTS } from "../skins/registry.mjs";
 import { normalizeHex } from "../appearance/schema.mjs";
 
 const MIXED = Symbol("mixed");
@@ -37,6 +36,11 @@ function commonValue(values, getter) {
   return values.every(value => sameValue(getter(value), first)) ? first : MIXED;
 }
 
+function commonNoteValue(values, getter) {
+  if (!values.length || values.some(value => !value)) return MIXED;
+  return commonValue(values, getter);
+}
+
 function colorHex(value) {
   if (typeof value === "string") return normalizeHex(value) ?? value;
   if (value?.type === "literal") return normalizeHex(value.value) ?? value.value ?? null;
@@ -45,6 +49,10 @@ function colorHex(value) {
 
 function definitionColor(definition) {
   return colorHex(definition?.defaults?.color);
+}
+
+function cssUrl(value) {
+  return `url("${String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/[\r\n\f]/g, " ")}")`;
 }
 
 function makeElement(tag, className, text = null) {
@@ -59,6 +67,7 @@ function iconButton({ action, label, icon, className = "jn-note-control" }) {
   element.type = "button";
   element.className = className;
   element.dataset.action = action;
+  element.dataset.label = label;
   element.setAttribute("aria-label", label);
   element.setAttribute("title", label);
   const text = document.createElement("span");
@@ -72,214 +81,106 @@ function iconButton({ action, label, icon, className = "jn-note-control" }) {
   return element;
 }
 
-function menuButton({ label, action, role = "menuitem", pressed }) {
-  const element = document.createElement("button");
-  element.type = "button";
-  element.className = "jn-selection-menu-item";
-  element.dataset.action = action;
-  element.setAttribute("role", role);
-  if (typeof pressed === "boolean") element.setAttribute("aria-checked", String(pressed));
-  element.textContent = label;
-  return element;
+function makePopover({ action, label, className }) {
+  const wrap = makeElement("div", "jn-note-control-wrap");
+  const button = iconButton({ action, label, icon: "fa-circle" });
+  button.setAttribute("aria-haspopup", "dialog");
+  button.setAttribute("aria-expanded", "false");
+  const popover = makeElement("div", `jn-note-popover ${className}`);
+  popover.setAttribute("role", "dialog");
+  popover.setAttribute("aria-label", label);
+  popover.hidden = true;
+  wrap.append(button, popover);
+  return { wrap, button, popover };
 }
 
 export function createSelectionBar({
-  t,
-  onEdit,
+  t = key => key,
   onAddImage,
   onStamp,
-  onAppearance,
   onHistory,
-  onSend,
-  onCopy,
   onDelete,
-  onChooseBackground,
   resolveNoteAppearance = null,
   onUpdateNoteAppearance = null,
+  resolveEffectiveRendererId = null,
+  onSetNoteRenderers = null,
+  onSaveNotePreset = null,
+  hasStoredNoteAppearance = null,
   definitions: definitionsSource = null,
   appearance: appearanceFacade = null
 } = {}) {
   let definitionsProvider = definitionsSource;
   let facade = appearanceFacade;
-  const element = document.createElement("div");
-  element.className = "jn-note-controls";
-  element.setAttribute("role", "toolbar");
-  element.setAttribute("aria-orientation", "vertical");
-  element.setAttribute("aria-label", t("JN.Selection.Toolbar"));
-  element.hidden = true;
+  let effectiveRendererResolver = resolveEffectiveRendererId;
+  let rendererBatchWriter = onSetNoteRenderers;
+  let presetSaver = onSaveNotePreset;
+  let storedAppearanceCheck = hasStoredNoteAppearance;
 
-  const notice = document.createElement("div");
-  notice.className = "jn-selection-notice";
-  notice.setAttribute("role", "status");
-  notice.hidden = true;
-
-  const edit = iconButton({ action: "edit", label: t("JN.Selection.Edit"), icon: "fa-pen" });
-
-  const image = iconButton({
-    action: "image",
-    label: t("JN.Selection.AddImage"),
-    icon: "fa-camera"
-  });
-  const plus = document.createElement("span");
-  plus.className = "jn-note-control-plus";
-  plus.setAttribute("aria-hidden", "true");
-  plus.textContent = "+";
-  image.appendChild(plus);
-
-  const stamp = iconButton({
-    action: "stamp",
-    label: t("JN.Stamp.Add"),
-    icon: "fa-stamp"
-  });
-
-  const appearanceWrap = document.createElement("div");
-  appearanceWrap.className = "jn-note-control-wrap";
-  const appearanceButton = iconButton({
-    action: "appearance",
-    label: t("JN.Selection.Appearance"),
-    icon: "fa-palette"
-  });
-  appearanceButton.setAttribute("aria-haspopup", "dialog");
-  appearanceButton.setAttribute("aria-expanded", "false");
-  const appearancePopover = document.createElement("div");
-  appearancePopover.className = "jn-note-popover jn-selection-popover jn-selection-appearance";
-  appearancePopover.setAttribute("role", "dialog");
-  appearancePopover.setAttribute("aria-label", t("JN.Selection.Appearance"));
-  appearancePopover.hidden = true;
-  appearanceWrap.append(appearanceButton, appearancePopover);
-
-  const moreWrap = document.createElement("div");
-  moreWrap.className = "jn-note-control-wrap";
-  const moreButton = iconButton({
-    action: "more",
-    label: t("JN.Selection.More"),
-    icon: "fa-ellipsis"
-  });
-  moreButton.setAttribute("aria-haspopup", "menu");
-  moreButton.setAttribute("aria-expanded", "false");
-  const moreMenu = document.createElement("div");
-  moreMenu.className = "jn-note-popover jn-selection-popover jn-selection-more";
-  moreMenu.setAttribute("role", "menu");
-  moreMenu.hidden = true;
-  moreWrap.append(moreButton, moreMenu);
-
-  element.append(edit, image, stamp, appearanceWrap, moreWrap, notice);
-
-  // --- Appearance rows ---------------------------------------------------------------
-  const paperRow = document.createElement("div");
-  paperRow.className = "jn-selection-row jn-selection-paper";
-  paperRow.append(Object.assign(document.createElement("span"), {
-    className: "jn-selection-row-label", textContent: t("JN.Skin.Paper")
-  }));
-  const paperGroup = document.createElement("div");
-  paperGroup.className = "jn-selection-swatches";
-  paperGroup.setAttribute("role", "radiogroup");
-  paperGroup.setAttribute("aria-label", t("JN.Skin.Paper"));
-  const paperButtons = new Map();
-  for (const [id, paper] of Object.entries(PAPERS)) {
-    const choice = menuButton({
-      label: t(paper.labelKey), action: id, role: "radio", pressed: false
-    });
-    choice.className = "jn-selection-swatch";
-    choice.dataset.paper = id;
-    paperGroup.appendChild(choice);
-    paperButtons.set(id, choice);
-  }
-  paperRow.appendChild(paperGroup);
-
-  const fontRow = document.createElement("div");
-  fontRow.className = "jn-selection-row jn-selection-font";
-  fontRow.append(Object.assign(document.createElement("span"), {
-    className: "jn-selection-row-label", textContent: t("JN.Skin.Font")
-  }));
-  const fontGroup = document.createElement("div");
-  fontGroup.className = "jn-selection-fonts";
-  fontGroup.setAttribute("role", "radiogroup");
-  fontGroup.setAttribute("aria-label", t("JN.Skin.Font"));
-  const fontButtons = new Map();
-  for (const [id, font] of Object.entries(FONTS)) {
-    const choice = menuButton({
-      label: t(font.labelKey), action: id, role: "radio", pressed: false
-    });
-    choice.className = "jn-selection-font-choice";
-    choice.dataset.font = id;
-    fontGroup.appendChild(choice);
-    fontButtons.set(id, choice);
-  }
-  fontRow.appendChild(fontGroup);
-
-  const tornRow = document.createElement("label");
-  tornRow.className = "jn-selection-row jn-selection-torn";
-  const tornText = document.createElement("span");
-  tornText.className = "jn-selection-row-label";
-  tornText.textContent = t("JN.Skin.Torn");
-  const tornInput = document.createElement("input");
-  tornInput.type = "checkbox";
-  tornInput.className = "jn-selection-torn-input";
-  tornRow.append(tornText, tornInput);
-
-  const backgroundRow = document.createElement("div");
-  backgroundRow.className = "jn-selection-row jn-selection-background";
-  backgroundRow.append(Object.assign(document.createElement("span"), {
-    className: "jn-selection-row-label", textContent: t("JN.Skin.BackgroundImage")
-  }));
-  const backgroundActions = document.createElement("div");
-  backgroundActions.className = "jn-selection-background-actions";
-  const backgroundChoose = menuButton({
-    label: t("JN.Skin.Choose"), action: "background-choose"
-  });
-  backgroundChoose.className = "jn-selection-background-choose";
-  const backgroundRemove = menuButton({
-    label: t("JN.Skin.Remove"), action: "background-remove"
-  });
-  backgroundRemove.className = "jn-selection-background-remove";
-  backgroundActions.append(backgroundChoose, backgroundRemove);
-  backgroundRow.appendChild(backgroundActions);
-
-  const legacyRows = [paperRow, fontRow, tornRow, backgroundRow];
-  appearancePopover.append(...legacyRows);
-
-  // --- Canonical note appearance controls --------------------------------------------------
-  // Present only when the host resolves canonical NoteSettings. Until then the legacy rows
-  // above keep their exact DOM, order and behaviour.
   const textFor = (key, fallback) => {
     let value = null;
     try { value = t?.(key); } catch { value = null; }
     return value && value !== key ? value : fallback;
   };
-  const canonical = makeElement("div", "jn-note-appearance-canonical");
-  canonical.dataset.jnNoteAppearance = "";
-  canonical.hidden = true;
 
-  const typeRow = makeElement("div", "jn-selection-row jn-ap-note-type");
-  typeRow.append(makeElement("span", "jn-selection-row-label", textFor("JN.NoteAppearance.Type", "Type")));
-  const typeButton = makeElement("button", "jn-ap-note-type-button");
-  typeButton.type = "button";
-  typeButton.setAttribute("aria-haspopup", "true");
-  typeButton.setAttribute("aria-expanded", "false");
-  const typePanel = makeElement("div", "jn-ap-note-type-panel");
-  typePanel.hidden = true;
-  const typeGrid = makeElement("div", "jn-ap-note-type-grid");
-  const autoBlock = makeElement("div", "jn-ap-note-auto");
-  const autoHeader = makeElement("div", "jn-ap-note-auto-header");
-  autoHeader.append(
-    makeElement("span", "jn-ap-note-auto-title", textFor("JN.NoteAppearance.AutoOrder", "Auto order")),
-    makeElement("span", "jn-ap-note-auto-mixed", textFor("JN.NoteAppearance.Mixed", "Mixed"))
-  );
-  const autoList = makeElement("div", "jn-ap-note-auto-list");
-  autoBlock.append(autoHeader, autoList);
-  typePanel.append(typeGrid, autoBlock);
-  typeRow.append(typeButton, typePanel);
+  const element = document.createElement("div");
+  element.className = "jn-note-controls";
+  element.setAttribute("role", "toolbar");
+  element.setAttribute("aria-orientation", "vertical");
+  element.setAttribute("aria-label", textFor("JN.Selection.Toolbar", "Note actions"));
+  element.hidden = true;
 
-  const materialRow = makeElement("div", "jn-selection-row jn-ap-note-material");
-  materialRow.append(makeElement("span", "jn-selection-row-label",
-    textFor("JN.NoteAppearance.Material", "Material")));
-  const materialGrid = makeElement("div", "jn-ap-note-materials");
-  materialRow.append(materialGrid);
+  const notice = makeElement("div", "jn-selection-notice");
+  notice.setAttribute("role", "status");
+  notice.hidden = true;
 
-  const inkRow = makeElement("div", "jn-selection-row jn-ap-note-ink");
-  inkRow.append(makeElement("span", "jn-selection-row-label", textFor("JN.NoteAppearance.Ink", "Ink")));
-  const inkWell = makeElement("div", "jn-ap-note-ink-well");
+  const feedback = makeElement("div", "jn-selection-feedback");
+  feedback.setAttribute("role", "status");
+  feedback.setAttribute("aria-live", "polite");
+  feedback.hidden = true;
+
+  const auto = iconButton({
+    action: "auto", label: textFor("JN.NoteControls.Auto", "Auto"), icon: "fa-wand-magic-sparkles"
+  });
+  auto.classList.add("jn-ap-note-auto-button");
+  auto.setAttribute("aria-pressed", "false");
+
+  const material = makePopover({
+    action: "material",
+    label: textFor("JN.NoteControls.Material", "Material"),
+    className: "jn-note-material-panel"
+  });
+  material.button.classList.add("jn-ap-note-material-button");
+  const materialHeader = makeElement("div", "jn-note-popover-header");
+  const materialTitle = makeElement("span", "jn-note-popover-title",
+    textFor("JN.NoteControls.Material", "Material"));
+  const materialMixed = makeElement("span", "jn-note-popover-mixed",
+    textFor("JN.NoteAppearance.Mixed", "Mixed"));
+  materialMixed.hidden = true;
+  materialHeader.append(materialTitle, materialMixed);
+  const materialList = makeElement("div", "jn-ap-note-materials jn-note-material-list");
+  materialList.setAttribute("role", "radiogroup");
+  materialList.setAttribute("aria-label", textFor("JN.NoteControls.Material", "Material"));
+  material.popover.append(materialHeader, materialList);
+
+  const text = makePopover({
+    action: "text",
+    label: textFor("JN.NoteControls.Text", "Text"),
+    className: "jn-note-text-panel"
+  });
+  text.button.classList.add("jn-ap-note-text-button");
+  const textHeader = makeElement("div", "jn-note-popover-header");
+  const textTitle = makeElement("span", "jn-note-popover-title",
+    textFor("JN.NoteControls.Text", "Text"));
+  const textMixed = makeElement("span", "jn-note-popover-mixed",
+    textFor("JN.NoteAppearance.Mixed", "Mixed"));
+  textMixed.hidden = true;
+  textHeader.append(textTitle, textMixed);
+  const fontList = makeElement("div", "jn-ap-note-fonts jn-note-font-list");
+  fontList.setAttribute("role", "radiogroup");
+  fontList.setAttribute("aria-label", textFor("JN.NoteAppearance.Font", "Font"));
+  const inkRow = makeElement("div", "jn-note-ink-row");
+  inkRow.append(makeElement("span", "jn-note-ink-label", textFor("JN.NoteAppearance.Ink", "Ink")));
+  const inkWell = makeElement("div", "jn-ap-note-ink-well jn-note-ink-well");
   const inkNative = document.createElement("input");
   inkNative.type = "color";
   inkNative.className = "jn-ap-note-ink-native";
@@ -290,34 +191,35 @@ export function createSelectionBar({
   inkHex.maxLength = 7;
   inkHex.spellcheck = false;
   inkHex.setAttribute("aria-label", textFor("JN.NoteAppearance.InkHex", "Ink hex"));
-  const inkSwatches = makeElement("div", "jn-ap-note-ink-swatches");
+  const inkSwatches = makeElement("div", "jn-ap-note-ink-swatches jn-note-ink-swatches");
   inkWell.append(inkNative, inkHex, inkSwatches);
   inkRow.append(inkWell);
+  text.popover.append(textHeader, fontList, inkRow);
 
-  const fontRowCanonical = makeElement("div", "jn-selection-row jn-ap-note-font");
-  fontRowCanonical.append(makeElement("span", "jn-selection-row-label",
-    textFor("JN.NoteAppearance.Font", "Font")));
-  const fontList = makeElement("div", "jn-ap-note-fonts");
-  fontRowCanonical.append(fontList);
-
-  const effectsRow = makeElement("div", "jn-selection-row jn-ap-note-effects");
-  effectsRow.append(makeElement("span", "jn-selection-row-label",
-    textFor("JN.NoteAppearance.Effects", "Effects")));
-  const effectsButton = makeElement("button", "jn-ap-note-effects-button",
-    textFor("JN.NoteAppearance.Effects", "Effects"));
-  effectsButton.type = "button";
-  effectsButton.setAttribute("aria-expanded", "false");
-  effectsRow.append(effectsButton);
-
-  const effectsPopover = makeElement("div", "jn-ap-note-effects-popover");
-  effectsPopover.setAttribute("role", "dialog");
-  effectsPopover.setAttribute("aria-label", textFor("JN.NoteAppearance.Effects", "Effects"));
-  effectsPopover.hidden = true;
+  const effects = makePopover({
+    action: "effects",
+    label: textFor("JN.NoteControls.Effects", "Effects"),
+    className: "jn-note-effects-panel jn-ap-note-effects-popover"
+  });
+  effects.button.classList.add("jn-ap-note-effects-button");
+  const effectsHeader = makeElement("div", "jn-note-popover-header");
+  const effectsTitle = makeElement("span", "jn-note-popover-title",
+    textFor("JN.NoteControls.Effects", "Effects"));
+  const effectsMixed = makeElement("span", "jn-note-popover-mixed",
+    textFor("JN.NoteAppearance.Mixed", "Mixed"));
+  effectsMixed.hidden = true;
+  effectsHeader.append(effectsTitle, effectsMixed);
+  const effectsBody = makeElement("div", "jn-note-effects-body jn-ap-note-effects-body");
 
   const effectGroup = (className, titleKey, fallback) => {
     const group = makeElement("div", `jn-ap-note-effect ${className}`);
     group.append(makeElement("div", "jn-ap-note-effect-title", textFor(titleKey, fallback)));
     return group;
+  };
+  const sliderRow = (labelText, input, readout) => {
+    const row = makeElement("label", "jn-ap-note-slider");
+    row.append(makeElement("span", "jn-ap-note-slider-label", labelText), readout, input);
+    return row;
   };
 
   const textureGroup = effectGroup("jn-ap-note-texture", "JN.NoteAppearance.Texture", "Texture");
@@ -337,13 +239,24 @@ export function createSelectionBar({
   textureScale.max = "20";
   textureScale.step = "0.05";
   textureScale.className = "jn-ap-note-texture-scale";
+  textureScale.setAttribute("aria-label", textFor("JN.NoteControls.Scale", "Scale"));
+  const textureScaleValue = makeElement("span", "jn-ap-note-value", "1");
   const textureStrength = document.createElement("input");
   textureStrength.type = "range";
   textureStrength.min = "0";
   textureStrength.max = "1";
   textureStrength.step = "0.01";
   textureStrength.className = "jn-ap-note-texture-strength";
-  textureGroup.append(textureEnableLabel, textureThumb, textureSelect, textureScale, textureStrength);
+  textureStrength.setAttribute("aria-label", textFor("JN.NoteControls.Strength", "Strength"));
+  const textureStrengthValue = makeElement("span", "jn-ap-note-value", "1");
+  const texturePickRow = makeElement("div", "jn-ap-note-effect-pick");
+  texturePickRow.append(textureThumb, textureSelect);
+  textureGroup.append(
+    textureEnableLabel,
+    texturePickRow,
+    sliderRow(textFor("JN.NoteControls.Scale", "Scale"), textureScale, textureScaleValue),
+    sliderRow(textFor("JN.NoteControls.Strength", "Strength"), textureStrength, textureStrengthValue)
+  );
 
   const tornGroup = effectGroup("jn-ap-note-torn", "JN.NoteAppearance.Torn", "Torn edge");
   const tornEnable = document.createElement("input");
@@ -358,7 +271,12 @@ export function createSelectionBar({
   tornAmount.max = "0.2";
   tornAmount.step = "0.001";
   tornAmount.className = "jn-ap-note-torn-amount";
-  tornGroup.append(tornEnableLabel, tornAmount);
+  tornAmount.setAttribute("aria-label", textFor("JN.NoteControls.Amount", "Amount"));
+  const tornAmountValue = makeElement("span", "jn-ap-note-value", "0.024");
+  tornGroup.append(
+    tornEnableLabel,
+    sliderRow(textFor("JN.NoteControls.Amount", "Amount"), tornAmount, tornAmountValue)
+  );
 
   const tiltGroup = effectGroup("jn-ap-note-tilt", "JN.NoteAppearance.Tilt", "Tilt");
   const tiltEnable = document.createElement("input");
@@ -373,11 +291,19 @@ export function createSelectionBar({
   tiltAmplitude.max = "15";
   tiltAmplitude.step = "0.5";
   tiltAmplitude.className = "jn-ap-note-tilt-amplitude";
+  tiltAmplitude.setAttribute("aria-label", textFor("JN.NoteControls.Amplitude", "Amplitude"));
+  const tiltAmplitudeValue = makeElement("span", "jn-ap-note-value", "2");
   const tiltSeed = makeElement("span", "jn-ap-note-tilt-seed");
   const tiltReroll = makeElement("button", "jn-ap-note-tilt-reroll",
     textFor("JN.NoteAppearance.Reroll", "Re-roll"));
   tiltReroll.type = "button";
-  tiltGroup.append(tiltEnableLabel, tiltAmplitude, tiltSeed, tiltReroll);
+  const tiltSeedRow = makeElement("div", "jn-ap-note-seed-row");
+  tiltSeedRow.append(tiltSeed, tiltReroll);
+  tiltGroup.append(
+    tiltEnableLabel,
+    sliderRow(textFor("JN.NoteControls.Amplitude", "Amplitude"), tiltAmplitude, tiltAmplitudeValue),
+    tiltSeedRow
+  );
 
   const shadowGroup = effectGroup("jn-ap-note-shadow", "JN.NoteAppearance.Shadow", "Shadow");
   const shadowEnable = document.createElement("input");
@@ -391,19 +317,53 @@ export function createSelectionBar({
   shadowSelect.setAttribute("aria-label", textFor("JN.NoteAppearance.Shadow", "Shadow"));
   shadowGroup.append(shadowEnableLabel, shadowSelect);
 
+  effectsBody.append(textureGroup, tornGroup, tiltGroup, shadowGroup);
   const effectsDone = makeElement("button", "jn-ap-note-effects-done",
     textFor("JN.NoteAppearance.Done", "Done"));
   effectsDone.type = "button";
-  effectsPopover.append(textureGroup, tornGroup, tiltGroup, shadowGroup, effectsDone);
+  effects.popover.append(effectsHeader, effectsBody, effectsDone);
 
-  canonical.append(typeRow, materialRow, inkRow, fontRowCanonical, effectsRow, effectsPopover);
+  const image = iconButton({
+    action: "image", label: textFor("JN.NoteControls.AddImage", "Add image"), icon: "fa-camera"
+  });
+  const plus = makeElement("span", "jn-note-control-plus", "+");
+  plus.setAttribute("aria-hidden", "true");
+  image.appendChild(plus);
 
-  const historyItem = menuButton({ label: t("JN.Selection.History"), action: "history" });
-  const sendItem = menuButton({ label: t("JN.Transfer.SendTo"), action: "send" });
-  const copyItem = menuButton({ label: t("JN.Selection.Copy"), action: "copy" });
-  const deleteItem = menuButton({ label: t("JN.Common.Delete"), action: "delete" });
-  deleteItem.classList.add("jn-selection-delete");
-  moreMenu.append(historyItem, sendItem, copyItem, deleteItem);
+  const stamp = iconButton({
+    action: "stamp", label: textFor("JN.NoteControls.Stamp", "Stamp"), icon: "fa-stamp"
+  });
+  const history = iconButton({
+    action: "history", label: textFor("JN.NoteControls.History", "History"),
+    icon: "fa-clock-rotate-left"
+  });
+  const remove = iconButton({
+    action: "delete", label: textFor("JN.NoteControls.Delete", "Delete"), icon: "fa-trash-can"
+  });
+  const preset = iconButton({
+    action: "preset", label: textFor("JN.NoteControls.SavePreset", "Save as preset"),
+    icon: "fa-floppy-disk"
+  });
+
+  element.append(
+    auto,
+    material.wrap,
+    text.wrap,
+    effects.wrap,
+    image,
+    stamp,
+    history,
+    remove,
+    preset,
+    notice,
+    feedback
+  );
+
+  const popovers = {
+    material: { ...material, scroll: () => material.popover },
+    text: { ...text, scroll: () => text.popover },
+    effects: { ...effects, scroll: () => effectsBody }
+  };
 
   let current = {
     ids: [], notes: [], lockedIds: [], readOnly: false, editingNoteId: null,
@@ -421,17 +381,41 @@ export function createSelectionBar({
     keydown = null;
   };
 
+  const placePopover = entry => {
+    const view = doc().defaultView;
+    if (!view || !entry.popover || entry.popover.hidden) return;
+    const trigger = entry.button.getBoundingClientRect();
+    const panel = entry.popover.getBoundingClientRect();
+    const width = view.innerWidth ?? 0;
+    const height = view.innerHeight ?? 0;
+    if (!width || !height) return;
+    if (panel.width) {
+      const left = trigger.left - panel.width - 7;
+      const right = trigger.right + panel.width + 7;
+      entry.popover.dataset.side = left < 8 && right <= width - 8 ? "right" : "left";
+      const panelHeight = panel.height || Math.min(560, height - 16);
+      let top = trigger.top;
+      if (top + panelHeight > height - 8) top = height - 8 - panelHeight;
+      if (top < 8) top = 8;
+      entry.popover.style.top = `${Math.round(top - trigger.top)}px`;
+    }
+    entry.popover.style.maxHeight = `${Math.max(120, Math.min(560, height - 16))}px`;
+  };
+
   const setOpen = open => {
     removeDismiss();
     current.open = open;
-    appearancePopover.hidden = open !== "appearance";
-    moreMenu.hidden = open !== "more";
-    appearanceButton.setAttribute("aria-expanded", String(open === "appearance"));
-    moreButton.setAttribute("aria-expanded", String(open === "more"));
+    for (const [name, entry] of Object.entries(popovers)) {
+      const visible = open === name;
+      entry.popover.hidden = !visible;
+      entry.button.setAttribute("aria-expanded", String(visible));
+      entry.wrap.classList.toggle("is-open", visible);
+      if (visible) placePopover(entry);
+    }
     if (!open) return;
-    const wrap = open === "appearance" ? appearanceWrap : moreWrap;
+    const entry = popovers[open];
     dismiss = event => {
-      if (wrap.contains(event.target) || element.contains(event.target)) return;
+      if (entry.wrap.contains(event.target) || element.contains(event.target)) return;
       setOpen(null);
     };
     keydown = event => {
@@ -439,7 +423,7 @@ export function createSelectionBar({
       event.preventDefault();
       event.stopPropagation();
       setOpen(null);
-      (open === "appearance" ? appearanceButton : moreButton).focus({ preventScroll: true });
+      entry.button.focus({ preventScroll: true });
     };
     doc().addEventListener("pointerdown", dismiss, true);
     doc().addEventListener("keydown", keydown, true);
@@ -447,32 +431,6 @@ export function createSelectionBar({
 
   const getIds = () => current.ids;
 
-  const renderAppearance = () => {
-    const skins = current.notes.map(note => resolveSkin(note));
-    const common = key => {
-      const value = skins[0]?.[key];
-      return skins.length > 0 && skins.every(skin => skin[key] === value) ? value : null;
-    };
-    const paper = common("paper");
-    const font = common("font");
-    for (const [id, choice] of paperButtons) {
-      const checked = id === paper;
-      choice.setAttribute("aria-checked", String(checked));
-      choice.classList.toggle("is-selected", checked);
-    }
-    for (const [id, choice] of fontButtons) {
-      const checked = id === font;
-      choice.setAttribute("aria-checked", String(checked));
-      choice.classList.toggle("is-selected", checked);
-    }
-    const torn = common("torn");
-    tornInput.checked = torn === true;
-    tornInput.indeterminate = torn === null;
-    const background = common("backgroundImage");
-    backgroundRemove.disabled = !background;
-  };
-
-  // --- Canonical appearance state and rendering -------------------------------------------
   const canonicalAvailable = () =>
     typeof resolveNoteAppearance === "function" && typeof onUpdateNoteAppearance === "function";
 
@@ -499,6 +457,8 @@ export function createSelectionBar({
   let noteWriteBusy = false;
   const updateNote = (patch, extraContext = null) => {
     if (!canonicalAvailable() || !current.ids.length) return;
+    // A locked or read-only selection rejects the whole cosmetic batch.
+    if (current.readOnly || current.lockedIds.length > 0) return;
     noteWriteQueue.push({
       ids: [...current.ids],
       context: {
@@ -528,8 +488,8 @@ export function createSelectionBar({
         drain();
       });
     };
-    // The first write starts synchronously; overlapping slider/colour events
-    // queue, so they cannot reuse/release the same short lease or race revisions.
+    // Start the first write synchronously; overlapping slider/colour events queue
+    // so they cannot reuse/release the same short lease or race revisions.
     drain();
   };
 
@@ -556,48 +516,6 @@ export function createSelectionBar({
     }
   });
 
-  const rendererPreview = definition => {
-    const preview = makeElement("span", "jn-ap-note-type-preview");
-    preview.dataset.previewFor = definition.id;
-    const id = definition.id;
-    if (id === "journalinator:profile") {
-      preview.append(makeElement("span", "jn-ap-note-type-portrait"));
-    }
-    if (id === "journalinator:document") {
-      preview.append(makeElement("span", "jn-ap-note-type-rule"));
-    }
-    for (let index = 0; index < 3; index += 1) {
-      preview.append(makeElement("span", "jn-ap-note-type-line"));
-    }
-    if (id === "journalinator:auto") preview.classList.add("jn-ap-note-type-preview-auto");
-    return preview;
-  };
-
-  const rendererDescription = definition => {
-    switch (definition.id) {
-      case "journalinator:auto": return textFor("JN.NoteAppearance.RendererAuto",
-        "Uses the first enabled Auto renderer that matches.");
-      case "journalinator:plain": return textFor("JN.NoteAppearance.RendererPlain",
-        "Renders the body as ordinary Markdown.");
-      case "journalinator:document": return textFor("JN.NoteAppearance.RendererDocument",
-        "Renders a titled document.");
-      case "journalinator:profile": return textFor("JN.NoteAppearance.RendererProfile",
-        "Renders a title, portrait and caption.");
-      default: return textFor("JN.NoteAppearance.RendererCustom", "Custom note renderer.");
-    }
-  };
-
-  const makeOption = (select, value, label, { missing = false } = {}) => {
-    const option = document.createElement("option");
-    option.value = value;
-    option.textContent = label;
-    if (missing) option.dataset.missing = "true";
-    select.append(option);
-    return option;
-  };
-
-  const rendererDefinitions = () => definitionsFor("note-renderer")
-    .filter(definition => definition && typeof definition.id === "string");
   const materialDefinitions = () => definitionsFor("note-material")
     .filter(definition => definition && typeof definition.id === "string"
       && !/^journalinator:font-/.test(definition.id));
@@ -609,208 +527,142 @@ export function createSelectionBar({
   const swatchDefinitions = () => definitionsFor("swatch")
     .filter(definition => definition && typeof definition.id === "string");
 
-  let canonicalState = {
-    appearances: [], renderer: MIXED, material: MIXED, ink: MIXED, font: MIXED,
-    texture: null, edge: null, tilt: null, shadow: MIXED, auto: []
+  const setFeedback = (message, tone = "info") => {
+    feedback.hidden = !message;
+    feedback.textContent = message ?? "";
+    feedback.dataset.tone = tone;
   };
 
-  const renderAutoList = (definitions, appearances, autoValue) => {
-    autoList.replaceChildren();
-    const mixed = autoValue === MIXED;
-    const first = appearances.find(Boolean);
-    const base = Array.isArray(autoValue) ? autoValue
-      : (Array.isArray(first?.autoRenderers) ? first.autoRenderers : []);
-    markMixed(autoBlock, mixed);
-    autoHeader.querySelector(".jn-ap-note-auto-mixed").hidden = !mixed;
-    const byId = new Map(definitions.map(definition => [definition.id, definition]));
-    const ordered = [...base];
-    for (const definition of definitions) {
-      if (definition.id !== "journalinator:auto" && !ordered.includes(definition.id)) {
-        ordered.push(definition.id);
-      }
-    }
-    if (!ordered.length) {
-      autoList.append(makeElement("div", "jn-ap-note-auto-empty",
-        textFor("JN.NoteAppearance.NoAutoRenderers", "No registered renderers")));
-      return;
-    }
-    for (const id of ordered) {
-      const definition = byId.get(id) ?? null;
-      const row = makeElement("div", "jn-ap-note-auto-row");
-      row.dataset.rendererId = id;
-      if (!definition) row.classList.add("jn-ap-note-auto-missing");
-      const check = document.createElement("input");
-      check.type = "checkbox";
-      check.className = "jn-ap-note-auto-check";
-      check.checked = base.includes(id);
-      check.indeterminate = mixed;
-      if (mixed) check.setAttribute("aria-checked", "mixed");
-      check.setAttribute("aria-label", definition?.label ?? id);
-      const name = makeElement("span", "jn-ap-note-auto-name",
-        definition?.label ?? `${id} (${textFor("JN.NoteAppearance.Unavailable", "unavailable")})`);
-      const up = makeElement("button", "jn-ap-note-auto-up", "\u2191");
-      const down = makeElement("button", "jn-ap-note-auto-down", "\u2193");
-      up.type = "button";
-      down.type = "button";
-      up.dataset.direction = "up";
-      down.dataset.direction = "down";
-      up.setAttribute("aria-label", textFor("JN.NoteAppearance.MoveUp", "Move up"));
-      down.setAttribute("aria-label", textFor("JN.NoteAppearance.MoveDown", "Move down"));
-      const enabledIndex = base.indexOf(id);
-      up.disabled = enabledIndex <= 0;
-      down.disabled = enabledIndex < 0 || enabledIndex >= base.length - 1;
-      check.addEventListener("change", event => {
-        event.preventDefault();
-        event.stopPropagation();
-        const next = check.checked
-          ? [...base.filter(entry => entry !== id), id]
-          : base.filter(entry => entry !== id);
-        updateNote({ autoRenderers: next });
-      });
-      const move = direction => event => {
-        event.preventDefault();
-        event.stopPropagation();
-        const index = base.indexOf(id);
-        if (index < 0) return;
-        const target = direction === "up" ? index - 1 : index + 1;
-        if (target < 0 || target >= base.length) return;
-        const next = [...base];
-        [next[index], next[target]] = [next[target], next[index]];
-        updateNote({ autoRenderers: next });
-      };
-      up.addEventListener("click", move("up"));
-      down.addEventListener("click", move("down"));
-      row.append(check, name, up, down);
-      autoList.append(row);
-    }
+  const setButtonState = (button, disabled, reason = "") => {
+    const label = button.dataset.label ?? button.textContent ?? "";
+    const stateLabel = button.dataset.stateLabel || label;
+    button.disabled = disabled;
+    button.setAttribute("aria-disabled", String(disabled));
+    const title = disabled && reason ? `${label} — ${reason}` : stateLabel;
+    button.setAttribute("aria-label", title);
+    button.setAttribute("title", title);
   };
 
-  const renderCanonical = () => {
-    const active = canonicalAvailable();
-    canonical.hidden = !active;
-    for (const row of legacyRows) row.hidden = active;
-    if (!active) {
-      canonical.remove();
-      return;
-    }
-    if (canonical.parentElement !== appearancePopover) appearancePopover.append(canonical);
+  const renderAuto = appearances => {
+    const total = appearances.length;
+    const autoCount = appearances
+      .filter(value => value?.rendererId === "journalinator:auto").length;
+    const on = total > 0 && autoCount === total;
+    const mixed = autoCount > 0 && autoCount < total;
+    auto.classList.toggle("is-selected", on);
+    auto.classList.toggle("is-mixed", mixed);
+    auto.dataset.mixed = mixed ? "true" : "false";
+    auto.setAttribute("aria-pressed", String(on));
+    const label = textFor("JN.NoteControls.Auto", "Auto");
+    const state = mixed
+      ? textFor("JN.NoteControls.AutoMixed", `${label} (mixed)`)
+      : (on ? textFor("JN.NoteControls.AutoOn", `${label} on`)
+        : textFor("JN.NoteControls.AutoOff", `${label} off`));
+    auto.dataset.stateLabel = state;
+    auto.setAttribute("aria-label", state);
+    auto.setAttribute("title", state);
+  };
 
-    const appearances = resolvedNotes();
-    const first = appearances.find(Boolean) ?? null;
-    const defs = rendererDefinitions();
-    const renderer = commonValue(appearances, value => value?.rendererId ?? null);
-    const material = commonValue(appearances, value => value?.material?.definitionId ?? null);
-    const ink = commonValue(appearances, value => colorHex(value?.material?.ink));
-    const font = commonValue(appearances, value => value?.material?.font ?? null);
-    const texture = commonValue(appearances, value => value?.material?.texture ?? null);
-    const edge = commonValue(appearances, value => value?.effects?.edge ?? null);
-    const tilt = commonValue(appearances, value => value?.effects?.tilt ?? null);
-    const shadow = commonValue(appearances, value => value?.effects?.shadow?.definitionId ?? null);
-    const auto = commonValue(appearances, value => value?.autoRenderers ?? []);
+  const bindMaterial = (card, definition, color, appearances) => {
+    const selected = commonNoteValue(appearances,
+      value => value?.material?.definitionId ?? null) === definition.id;
+    card.classList.toggle("is-selected", selected);
+    card.setAttribute("aria-checked", String(selected));
+    card.setAttribute("aria-pressed", String(selected));
+    card.addEventListener("click", event => {
+      event.preventDefault();
+      event.stopPropagation();
+      const patch = { definitionId: definition.id };
+      // Only the material changes. Existing ink and font stay independent.
+      if (color) patch.color = literal(color);
+      updateNote({ material: patch });
+    });
+  };
 
-    canonicalState = { appearances, renderer, material, ink, font, texture, edge, tilt, shadow, auto };
+  const materialPreview = definition => {
+    const preview = makeElement("span", "jn-ap-note-material-swatch jn-note-material-preview");
+    const color = definitionColor(definition);
+    if (color) preview.style.backgroundColor = color;
+    const textureId = definition?.defaults?.texture?.definitionId;
+    const texture = textureId
+      ? textureDefinitions().find(candidate => candidate.id === textureId) : null;
+    const src = texture?.defaults?.asset?.src;
+    if (src) preview.style.backgroundImage = cssUrl(src);
+    return preview;
+  };
 
-    // Type grid: structural previews for every registered renderer.
-    typeGrid.replaceChildren();
-    for (const definition of defs) {
-      const card = makeElement("button", "jn-ap-note-type-card");
-      card.type = "button";
-      card.dataset.rendererId = definition.id;
-      card.append(rendererPreview(definition));
-      card.append(makeElement("span", "jn-ap-note-type-name", definition.label));
-      card.append(makeElement("span", "jn-ap-note-type-description", rendererDescription(definition)));
-      const selected = renderer === definition.id;
-      card.classList.toggle("is-selected", selected);
-      card.setAttribute("aria-pressed", String(selected));
-      card.addEventListener("click", event => {
-        event.preventDefault();
-        event.stopPropagation();
-        updateNote({ rendererId: definition.id });
-        if (definition.id === "journalinator:auto") {
-          typePanel.hidden = false;
-          typeButton.setAttribute("aria-expanded", "true");
-        }
-      });
-      typeGrid.append(card);
-    }
-    const missingRenderers = [...new Set(appearances
-      .map(value => value?.rendererId)
-      .filter(id => typeof id === "string" && !defs.some(definition => definition.id === id)))];
-    for (const id of missingRenderers) {
-      const card = makeElement("button", "jn-ap-note-type-card jn-ap-note-type-unavailable");
-      card.type = "button";
-      card.dataset.rendererId = id;
-      card.append(rendererPreview({ id }));
-      card.append(makeElement("span", "jn-ap-note-type-name", id));
-      card.append(makeElement("span", "jn-ap-note-type-description",
-        textFor("JN.NoteAppearance.RendererUnavailable", "Saved renderer is unavailable.")));
-      if (renderer === id) {
-        card.classList.add("is-selected");
-        card.setAttribute("aria-pressed", "true");
-      }
-      typeGrid.append(card);
-    }
-    const rendererLabel = renderer === MIXED
-      ? textFor("JN.NoteAppearance.Mixed", "Mixed")
-      : (defs.find(definition => definition.id === renderer)?.label ?? renderer ?? "");
-    typeButton.textContent = rendererLabel;
-    typeButton.classList.toggle("is-mixed", renderer === MIXED);
-    typeButton.dataset.rendererId = typeof renderer === "string" ? renderer : "";
-
-    renderAutoList(defs, appearances, auto);
-
-    // Material paper cards.
-    materialGrid.replaceChildren();
+  const renderMaterial = appearances => {
+    materialList.replaceChildren();
     const materials = materialDefinitions();
+    const materialValue = commonNoteValue(appearances,
+      value => value?.material?.definitionId ?? null);
     for (const definition of materials) {
-      const card = makeElement("button", "jn-ap-note-material-card");
+      const card = makeElement("button", "jn-ap-note-material-card jn-note-material-row");
       card.type = "button";
       card.dataset.materialId = definition.id;
-      const swatch = makeElement("span", "jn-ap-note-material-swatch");
+      card.setAttribute("role", "radio");
       const color = definitionColor(definition);
-      if (color) swatch.style.backgroundColor = color;
-      card.append(swatch, makeElement("span", "jn-ap-note-material-name", definition.label));
-      const selected = material === definition.id;
-      card.classList.toggle("is-selected", selected);
-      card.setAttribute("aria-pressed", String(selected));
-      card.addEventListener("click", event => {
-        event.preventDefault();
-        event.stopPropagation();
-        const patch = { definitionId: definition.id };
-        if (color) patch.color = literal(color);
-        // Material and font are independent. Preserve only common ink/font values;
-        // a mixed selection must not be flattened to the first note.
-        const currentInk = commonValue(appearances, value => colorHex(value?.material?.ink));
-        if (currentInk && currentInk !== MIXED) patch.ink = literal(currentInk);
-        const currentFont = commonValue(appearances, value => value?.material?.font ?? null);
-        if (currentFont && currentFont !== MIXED) patch.font = currentFont;
-        updateNote({ material: patch });
-      });
-      materialGrid.append(card);
+      card.append(
+        materialPreview(definition),
+        makeElement("span", "jn-ap-note-material-name jn-note-material-name", definition.label),
+        makeElement("span", "jn-check", "\u2713")
+      );
+      bindMaterial(card, definition, color, appearances);
+      materialList.append(card);
     }
-    const missingMaterials = [...new Set(appearances
+    const missing = [...new Set(appearances
       .map(value => value?.material?.definitionId)
       .filter(id => typeof id === "string" && !materials.some(definition => definition.id === id)))];
-    for (const id of missingMaterials) {
-      const card = makeElement("button", "jn-ap-note-material-card jn-ap-note-material-unavailable");
+    for (const id of missing) {
+      const card = makeElement("button", "jn-ap-note-material-card jn-note-material-row jn-ap-note-material-unavailable");
       card.type = "button";
+      card.disabled = true;
       card.dataset.materialId = id;
-      card.append(makeElement("span", "jn-ap-note-material-swatch"));
-      card.append(makeElement("span", "jn-ap-note-material-name", id));
-      if (material === id) {
-        card.classList.add("is-selected");
-        card.setAttribute("aria-pressed", "true");
-      }
-      materialGrid.append(card);
+      card.setAttribute("role", "radio");
+      card.setAttribute("aria-disabled", "true");
+      const selected = materialValue === id;
+      card.classList.toggle("is-selected", selected);
+      card.setAttribute("aria-checked", String(selected));
+      card.setAttribute("aria-pressed", String(selected));
+      const reason = textFor("JN.NoteAppearance.Unavailable", "Unavailable");
+      card.setAttribute("aria-label", `${id} (${reason})`);
+      card.setAttribute("title", `${id} (${reason})`);
+      card.append(
+        makeElement("span", "jn-ap-note-material-swatch jn-note-material-preview"),
+        makeElement("span", "jn-ap-note-material-name jn-note-material-name", `${id} (${reason})`),
+        makeElement("span", "jn-check", "\u2713")
+      );
+      materialList.append(card);
     }
-    markMixed(materialGrid, material === MIXED);
+    const mixed = materialValue === MIXED;
+    markMixed(materialList, mixed);
+    materialMixed.hidden = !mixed;
+    material.button.classList.toggle("is-mixed", mixed);
+    const label = textFor("JN.NoteControls.Material", "Material");
+    const title = mixed ? `${label} — ${textFor("JN.NoteAppearance.Mixed", "Mixed")}` : label;
+    material.button.dataset.stateLabel = title;
+    material.button.setAttribute("aria-label", title);
+    material.button.setAttribute("title", title);
+  };
 
-    // Ink well.
-    const inkValue = colorHex(ink) ?? colorHex(first?.material?.ink) ?? "#000000";
-    const inkMixed = ink === MIXED;
-    markMixed(inkWell, inkMixed);
-    if (/^#[0-9a-f]{6}$/i.test(inkValue)) inkNative.value = inkValue.toLowerCase();
-    inkHex.value = inkValue;
+  const renderInk = (appearances, mixed) => {
+    const ink = commonNoteValue(appearances, value => colorHex(value?.material?.ink));
+    const first = appearances.find(Boolean);
+    const value = ink === MIXED
+      ? (colorHex(first?.material?.ink) ?? "#000000")
+      : (colorHex(ink) ?? "#000000");
+    markMixed(inkWell, mixed);
+    if (/^#[0-9a-f]{6}$/i.test(value)) {
+      const normalized = value.toLowerCase();
+      if (inkNative.value !== normalized) inkNative.value = normalized;
+    }
+    if (mixed) {
+      if (inkHex.value !== "") inkHex.value = "";
+      inkHex.placeholder = textFor("JN.NoteAppearance.Mixed", "Mixed");
+    } else {
+      if (inkHex.value !== value) inkHex.value = value;
+      inkHex.placeholder = "";
+    }
     inkSwatches.replaceChildren();
     for (const definition of swatchDefinitions()) {
       const color = definitionColor(definition);
@@ -821,7 +673,8 @@ export function createSelectionBar({
       swatch.style.backgroundColor = color;
       swatch.setAttribute("aria-label", definition.label);
       swatch.setAttribute("title", definition.label);
-      swatch.classList.toggle("is-selected", color.toLowerCase() === inkValue.toLowerCase());
+      swatch.setAttribute("aria-pressed", String(!mixed && color.toLowerCase() === value.toLowerCase()));
+      swatch.classList.toggle("is-selected", !mixed && color.toLowerCase() === value.toLowerCase());
       swatch.addEventListener("click", event => {
         event.preventDefault();
         event.stopPropagation();
@@ -829,19 +682,27 @@ export function createSelectionBar({
       });
       inkSwatches.append(swatch);
     }
+  };
 
-    // Font samples.
+  const renderText = appearances => {
+    const font = commonNoteValue(appearances, value => value?.material?.font ?? null);
+    const ink = commonNoteValue(appearances, value => colorHex(value?.material?.ink));
+    const fontMixed = font === MIXED;
+    const inkMixed = ink === MIXED;
     fontList.replaceChildren();
     for (const [id, definition] of Object.entries(FONTS)) {
-      const choice = makeElement("button", "jn-ap-note-font-choice");
+      const choice = makeElement("button", "jn-ap-note-font-choice jn-note-font-row");
       choice.type = "button";
       choice.dataset.font = id;
-      const sample = makeElement("span", "jn-ap-note-font-sample", FONT_SAMPLE);
-      sample.style.fontFamily = `var(${definition.stackToken})`;
-      choice.append(sample, makeElement("span", "jn-ap-note-font-name", t(definition.labelKey)));
+      choice.setAttribute("role", "radio");
       const selected = font === id;
       choice.classList.toggle("is-selected", selected);
+      choice.setAttribute("aria-checked", String(selected));
       choice.setAttribute("aria-pressed", String(selected));
+      const sample = makeElement("span", "jn-ap-note-font-sample jn-note-font-sample", FONT_SAMPLE);
+      sample.style.fontFamily = `var(${definition.stackToken})`;
+      const name = makeElement("span", "jn-ap-note-font-name jn-note-font-name", t(definition.labelKey));
+      choice.append(sample, name, makeElement("span", "jn-check", "\u2713"));
       choice.addEventListener("click", event => {
         event.preventDefault();
         event.stopPropagation();
@@ -849,9 +710,49 @@ export function createSelectionBar({
       });
       fontList.append(choice);
     }
-    markMixed(fontList, font === MIXED);
+    markMixed(fontList, fontMixed);
+    renderInk(appearances, inkMixed);
+    const mixed = fontMixed || inkMixed;
+    textMixed.hidden = !mixed;
+    text.button.classList.toggle("is-mixed", mixed);
+    const label = textFor("JN.NoteControls.Text", "Text");
+    const title = mixed ? `${label} — ${textFor("JN.NoteAppearance.Mixed", "Mixed")}` : label;
+    text.button.dataset.stateLabel = title;
+    text.button.setAttribute("aria-label", title);
+    text.button.setAttribute("title", title);
+  };
 
-    // Effects nested popover.
+  const syncOptions = (select, options) => {
+    const wanted = new Map();
+    for (const option of options) {
+      wanted.set(option.value, option);
+      let node = [...select.options].find(candidate => candidate.value === option.value);
+      if (!node) {
+        node = document.createElement("option");
+        node.value = option.value;
+      }
+      node.textContent = option.label;
+      if (option.missing) node.dataset.missing = "true";
+      else delete node.dataset.missing;
+      select.append(node);
+    }
+    for (const node of [...select.options]) {
+      if (!wanted.has(node.value)) node.remove();
+    }
+  };
+
+  const setValue = (input, value) => {
+    const next = String(value);
+    if (input.value !== next) input.value = next;
+  };
+
+  const renderEffects = appearances => {
+    const first = appearances.find(Boolean);
+    const texture = commonNoteValue(appearances, value => value?.material?.texture ?? null);
+    const edge = commonNoteValue(appearances, value => value?.effects?.edge ?? null);
+    const tilt = commonNoteValue(appearances, value => value?.effects?.tilt ?? null);
+    const shadow = commonNoteValue(appearances,
+      value => value?.effects?.shadow?.definitionId ?? null);
     const firstTexture = first?.material?.texture ?? {};
     const firstEdge = first?.effects?.edge ?? {};
     const firstTilt = first?.effects?.tilt ?? {};
@@ -860,22 +761,27 @@ export function createSelectionBar({
     const textureEnabled = texture === MIXED ? null : texture?.enabled === true;
     setChecked(textureEnable, textureEnabled === true, textureEnabled === null);
     markMixed(textureGroup, texture === MIXED);
-    textureSelect.replaceChildren();
-    const textures = textureDefinitions();
     const textureId = texture === MIXED ? firstTexture.definitionId : texture?.definitionId ?? null;
-    for (const definition of textures) {
-      makeOption(textureSelect, definition.id, definition.label);
-    }
+    const textures = textureDefinitions();
+    const textureOptions = textures.map(definition => ({
+      value: definition.id, label: definition.label
+    }));
     if (textureId && !textures.some(definition => definition.id === textureId)) {
-      makeOption(textureSelect, textureId, `${textureId} (${textFor("JN.NoteAppearance.Unavailable", "unavailable")})`,
-        { missing: true });
+      textureOptions.push({
+        value: textureId,
+        label: `${textureId} (${textFor("JN.NoteAppearance.Unavailable", "unavailable")})`,
+        missing: true
+      });
     }
-    if (!textureId) makeOption(textureSelect, "", textFor("JN.NoteAppearance.None", "None"));
-    textureSelect.value = textureId ?? "";
+    if (!textureId) {
+      textureOptions.push({ value: "", label: textFor("JN.NoteAppearance.None", "None") });
+    }
+    syncOptions(textureSelect, textureOptions);
+    setValue(textureSelect, textureId ?? "");
     const textureDefinition = textures.find(definition => definition.id === textureId) ?? null;
     const thumbSrc = textureDefinition?.defaults?.asset?.src ?? firstTexture.asset?.src ?? "";
     if (thumbSrc) {
-      textureThumb.style.backgroundImage = `url("${String(thumbSrc).replace(/"/g, '\\"')}")`;
+      textureThumb.style.backgroundImage = cssUrl(thumbSrc);
       textureThumb.dataset.asset = thumbSrc;
     } else {
       textureThumb.style.backgroundImage = "";
@@ -883,66 +789,221 @@ export function createSelectionBar({
     }
     const scale = texture === MIXED ? firstTexture.scale : texture?.scale;
     const strength = texture === MIXED ? firstTexture.strength : texture?.strength;
-    textureScale.value = String(Number.isFinite(scale) ? scale : 1);
-    textureStrength.value = String(Number.isFinite(strength) ? strength : 1);
+    const scaleValue = Number.isFinite(scale) ? scale : 1;
+    const strengthValue = Number.isFinite(strength) ? strength : 1;
+    setValue(textureScale, scaleValue);
+    setValue(textureStrength, strengthValue);
+    textureScaleValue.textContent = String(scaleValue);
+    textureStrengthValue.textContent = String(strengthValue);
 
     const torn = edge === MIXED ? firstEdge.shape === "torn" : edge?.shape === "torn";
     setChecked(tornEnable, torn === true, edge === MIXED);
     markMixed(tornGroup, edge === MIXED);
     const amount = edge === MIXED ? firstEdge.amount : edge?.amount;
-    tornAmount.value = String(Number.isFinite(amount) && amount > 0 ? amount : 0.024);
+    const amountValue = Number.isFinite(amount) && amount > 0 ? amount : 0.024;
+    setValue(tornAmount, amountValue);
+    tornAmountValue.textContent = String(amountValue);
 
     setChecked(tiltEnable, firstTilt.enabled !== false, tilt === MIXED);
     markMixed(tiltGroup, tilt === MIXED);
-    tiltAmplitude.value = String(Number.isFinite(firstTilt.amplitude) ? firstTilt.amplitude : 2);
+    const amplitude = Number.isFinite(firstTilt.amplitude) ? firstTilt.amplitude : 2;
+    setValue(tiltAmplitude, amplitude);
+    tiltAmplitudeValue.textContent = String(amplitude);
     tiltSeed.textContent = `${textFor("JN.NoteAppearance.Seed", "Seed")}: ${firstTilt.seed ?? 0}`;
     tiltSeed.dataset.seed = String(firstTilt.seed ?? 0);
 
     const shadowId = shadow === MIXED ? firstShadow.definitionId : shadow;
     setChecked(shadowEnable, !!shadowId && shadowId !== NO_SHADOW, shadow === MIXED);
     markMixed(shadowGroup, shadow === MIXED);
-    shadowSelect.replaceChildren();
     const shadows = shadowDefinitions();
-    for (const definition of shadows) makeOption(shadowSelect, definition.id, definition.label);
+    const shadowOptions = shadows.map(definition => ({
+      value: definition.id, label: definition.label
+    }));
     if (shadowId && shadowId !== NO_SHADOW && !shadows.some(definition => definition.id === shadowId)) {
-      makeOption(shadowSelect, shadowId, `${shadowId} (${textFor("JN.NoteAppearance.Unavailable", "unavailable")})`,
-        { missing: true });
+      shadowOptions.push({
+        value: shadowId,
+        label: `${shadowId} (${textFor("JN.NoteAppearance.Unavailable", "unavailable")})`,
+        missing: true
+      });
     }
     if (!shadowId || shadowId === NO_SHADOW) {
-      makeOption(shadowSelect, NO_SHADOW, textFor("JN.NoteAppearance.None", "None"));
+      shadowOptions.push({ value: NO_SHADOW, label: textFor("JN.NoteAppearance.None", "None") });
     }
-    shadowSelect.value = shadowId ?? NO_SHADOW;
+    syncOptions(shadowSelect, shadowOptions);
+    setValue(shadowSelect, shadowId ?? NO_SHADOW);
+
+    const mixed = texture === MIXED || edge === MIXED || tilt === MIXED || shadow === MIXED;
+    effectsMixed.hidden = !mixed;
+    effects.button.classList.toggle("is-mixed", mixed);
+    const label = textFor("JN.NoteControls.Effects", "Effects");
+    const title = mixed ? `${label} — ${textFor("JN.NoteAppearance.Mixed", "Mixed")}` : label;
+    effects.button.dataset.stateLabel = title;
+    effects.button.setAttribute("aria-label", title);
+    effects.button.setAttribute("title", title);
   };
 
-  const randomSeed = () => {
-    try {
-      if (globalThis.crypto?.getRandomValues) {
-        const buffer = new Uint32Array(1);
-        globalThis.crypto.getRandomValues(buffer);
-        if (buffer[0]) return buffer[0];
+  const renderCanonical = () => {
+    const appearances = resolvedNotes();
+    renderAuto(appearances);
+    if (!canonicalAvailable()) {
+      materialList.replaceChildren(makeElement("div", "jn-note-popover-empty",
+        textFor("JN.NoteControls.AppearanceUnavailable", "Appearance is unavailable.")));
+      fontList.replaceChildren();
+      markMixed(inkWell, true);
+      nodeEffectsEmpty();
+      return;
+    }
+    renderMaterial(appearances);
+    renderText(appearances);
+    renderEffects(appearances);
+  };
+
+  const nodeEffectsEmpty = () => {
+    markMixed(textureGroup, true);
+    markMixed(tornGroup, true);
+    markMixed(tiltGroup, true);
+    markMixed(shadowGroup, true);
+  };
+
+  const renderDisabled = () => {
+    const ids = getIds();
+    const blocked = current.readOnly || current.lockedIds.length > 0;
+    const single = ids.length === 1;
+    const canonical = canonicalAvailable();
+    const lockReason = current.readOnly
+      ? textFor("JN.Selection.ReadOnly", "Read-only: controls are disabled.")
+      : textFor("JN.Selection.LockedGroup", "A note in this selection is being edited.");
+    const singleReason = textFor("JN.NoteControls.SingleNote", "Select one note.");
+    const unavailableReason = canonical
+      ? "" : textFor("JN.NoteControls.AppearanceUnavailable", "Appearance is unavailable.");
+    const cosmeticReason = blocked ? lockReason : unavailableReason;
+
+    setButtonState(auto, blocked || !canonical, cosmeticReason);
+    setButtonState(material.button, blocked || !canonical, cosmeticReason);
+    setButtonState(text.button, blocked || !canonical, cosmeticReason);
+    setButtonState(effects.button, blocked || !canonical, cosmeticReason);
+    setButtonState(image, blocked || !single, blocked ? lockReason : singleReason);
+    setButtonState(stamp, blocked || !single, blocked ? lockReason : singleReason);
+    setButtonState(history, blocked || !single, blocked ? lockReason : singleReason);
+    setButtonState(remove, blocked || !ids.length, lockReason);
+    let stored = true;
+    if (single && typeof storedAppearanceCheck === "function") {
+      try { stored = storedAppearanceCheck(ids[0]) === true; } catch { stored = false; }
+    }
+    const presetReason = blocked
+      ? lockReason
+      : (!single
+        ? singleReason
+        : (!stored
+          ? textFor("JN.NoteControls.NoStoredAppearance", "This note has no saved appearance to copy.")
+          : ""));
+    setButtonState(preset, blocked || !single || !stored, presetReason);
+
+    notice.hidden = !blocked;
+    if (blocked) notice.textContent = current.readOnly
+      ? textFor("JN.Selection.ReadOnly", "Read-only: controls are disabled.")
+      : textFor("JN.Selection.LockedGroup", "A note in this selection is being edited.");
+  };
+
+  const captureFocus = () => {
+    const active = doc().activeElement;
+    if (!active || !element.contains(active)) return null;
+    return {
+      font: active.dataset?.font ?? null,
+      materialId: active.dataset?.materialId ?? null,
+      swatchId: active.dataset?.swatchId ?? null,
+      action: active.dataset?.action ?? null
+    };
+  };
+
+  const restoreFocus = token => {
+    if (!token) return;
+    let next = null;
+    if (token.font) next = element.querySelector(`.jn-ap-note-font-choice[data-font="${token.font}"]`);
+    if (!next && token.materialId) {
+      next = element.querySelector(`.jn-ap-note-material-card[data-material-id="${token.materialId}"]`);
+    }
+    if (!next && token.swatchId) next = element.querySelector(`.jn-ap-note-ink-swatch[data-swatch-id="${token.swatchId}"]`);
+    if (!next && token.action) next = element.querySelector(`[data-action="${token.action}"]`);
+    try { next?.focus?.({ preventScroll: true }); } catch { /* focus is best effort */ }
+  };
+
+  const captureScroll = () => {
+    const positions = {};
+    for (const [name, entry] of Object.entries(popovers)) {
+      if (!entry.popover.hidden) positions[name] = entry.scroll().scrollTop ?? 0;
+    }
+    return positions;
+  };
+
+  const restoreScroll = positions => {
+    for (const [name, value] of Object.entries(positions ?? {})) {
+      const entry = popovers[name];
+      if (entry) entry.scroll().scrollTop = value;
+    }
+  };
+
+  // --- Event handlers --------------------------------------------------------------------
+  auto.addEventListener("click", async event => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (auto.disabled) return;
+    const appearances = resolvedNotes();
+    const allOn = appearances.length > 0
+      && appearances.every(value => value?.rendererId === "journalinator:auto");
+    let entries = [];
+    if (!allOn) {
+      entries = current.ids.map(noteId => ({ noteId, rendererId: "journalinator:auto" }));
+    } else {
+      // Freezing Auto must be all-or-nothing: a note whose effective renderer cannot be
+      // resolved leaves the whole batch alone rather than freezing only a subset.
+      let unresolved = false;
+      for (const noteId of current.ids) {
+        let rendererId = null;
+        try { rendererId = effectiveRendererResolver?.(noteId) ?? null; } catch { rendererId = null; }
+        if (typeof rendererId === "string" && rendererId) {
+          entries.push({ noteId, rendererId });
+        } else {
+          unresolved = true;
+        }
       }
-    } catch { /* fall through to Math.random */ }
-    return (Math.floor(Math.random() * 0xffffffff) >>> 0) || 1;
-  };
+      if (unresolved) {
+        setFeedback(textFor("JN.NoteControls.AutoFailed", "Auto could not be changed."), "error");
+        return;
+      }
+    }
+    if (!entries.length) return;
+    if (typeof rendererBatchWriter === "function") {
+      try {
+        const result = await rendererBatchWriter(entries);
+        if (result === false) {
+          setFeedback(textFor("JN.NoteControls.AutoFailed", "Auto could not be changed."), "error");
+        } else {
+          setFeedback("", "info");
+        }
+      } catch {
+        setFeedback(textFor("JN.NoteControls.AutoFailed", "Auto could not be changed."), "error");
+      }
+      return;
+    }
+    // Compatibility fallback: one common renderer can still use the canonical bulk write.
+    const renderers = [...new Set(entries.map(entry => entry.rendererId))];
+    if (renderers.length === 1) updateNote({ rendererId: renderers[0] });
+  });
 
-  // --- Canonical control events -----------------------------------------------------------
-  typeButton.addEventListener("click", event => {
-    event.preventDefault();
-    event.stopPropagation();
-    typePanel.hidden = !typePanel.hidden;
-    typeButton.setAttribute("aria-expanded", String(!typePanel.hidden));
-  });
-  effectsButton.addEventListener("click", event => {
-    event.preventDefault();
-    event.stopPropagation();
-    effectsPopover.hidden = !effectsPopover.hidden;
-    effectsButton.setAttribute("aria-expanded", String(!effectsPopover.hidden));
-  });
+  for (const [name, entry] of Object.entries(popovers)) {
+    entry.button.addEventListener("click", event => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (entry.button.disabled) return;
+      setOpen(current.open === name ? null : name);
+    });
+  }
   effectsDone.addEventListener("click", event => {
     event.preventDefault();
     event.stopPropagation();
-    effectsPopover.hidden = true;
-    effectsButton.setAttribute("aria-expanded", "false");
+    setOpen(null);
+    effects.button.focus({ preventScroll: true });
   });
 
   const writeInk = value => {
@@ -958,18 +1019,15 @@ export function createSelectionBar({
     writeInk(inkHex.value);
   });
 
-  const currentTexture = () => {
-    const appearance = canonicalState.appearances.find(Boolean);
-    return appearance?.material?.texture ?? {};
-  };
+  const currentTexture = () => resolvedNotes().find(Boolean)?.material?.texture ?? {};
   const writeTexture = patch => updateNote({ material: { texture: patch } });
   textureEnable.addEventListener("change", () => {
-    const current = currentTexture();
+    const value = currentTexture();
     const textures = textureDefinitions();
     if (textureEnable.checked) {
       writeTexture({
         enabled: true,
-        definitionId: current.definitionId ?? textures[0]?.id ?? null
+        definitionId: value.definitionId ?? textures[0]?.id ?? null
       });
     } else {
       writeTexture({ enabled: false });
@@ -979,9 +1037,11 @@ export function createSelectionBar({
     writeTexture({ enabled: true, definitionId: textureSelect.value || null });
   });
   textureScale.addEventListener("input", () => {
+    textureScaleValue.textContent = textureScale.value;
     writeTexture({ scale: Number(textureScale.value) });
   });
   textureStrength.addEventListener("input", () => {
+    textureStrengthValue.textContent = textureStrength.value;
     writeTexture({ strength: Number(textureStrength.value) });
   });
 
@@ -997,24 +1057,28 @@ export function createSelectionBar({
     writeEdge(tornEnable.checked ? "torn" : "rectangle", Number(tornAmount.value));
   });
   tornAmount.addEventListener("input", () => {
+    tornAmountValue.textContent = tornAmount.value;
     writeEdge("torn", Number(tornAmount.value));
   });
 
-  const currentTilt = () => canonicalState.appearances.find(Boolean)?.effects?.tilt ?? {};
+  const currentTilt = () => resolvedNotes().find(Boolean)?.effects?.tilt ?? {};
   const writeTilt = patch => {
-    const current = currentTilt();
+    const value = currentTilt();
     updateNote({
       effects: {
         tilt: {
-          enabled: patch.enabled ?? current.enabled !== false,
-          amplitude: patch.amplitude ?? current.amplitude ?? 2,
-          seed: patch.seed ?? current.seed ?? 0
+          enabled: patch.enabled ?? value.enabled !== false,
+          amplitude: patch.amplitude ?? value.amplitude ?? 2,
+          seed: patch.seed ?? value.seed ?? 0
         }
       }
     });
   };
   tiltEnable.addEventListener("change", () => writeTilt({ enabled: tiltEnable.checked }));
-  tiltAmplitude.addEventListener("input", () => writeTilt({ amplitude: Number(tiltAmplitude.value) }));
+  tiltAmplitude.addEventListener("input", () => {
+    tiltAmplitudeValue.textContent = tiltAmplitude.value;
+    writeTilt({ amplitude: Number(tiltAmplitude.value) });
+  });
   tiltReroll.addEventListener("click", event => {
     event.preventDefault();
     event.stopPropagation();
@@ -1024,11 +1088,13 @@ export function createSelectionBar({
   shadowEnable.addEventListener("change", () => {
     const shadows = shadowDefinitions();
     if (shadowEnable.checked) {
-      const current = canonicalState.shadow === MIXED
-        ? canonicalState.appearances.find(Boolean)?.effects?.shadow?.definitionId
-        : canonicalState.shadow;
-      const id = shadows.some(definition => definition.id === current)
-        ? current
+      const resolved = resolvedNotes();
+      const common = commonNoteValue(resolved,
+        value => value?.effects?.shadow?.definitionId ?? null);
+      const currentShadow = common === MIXED
+        ? resolved.find(Boolean)?.effects?.shadow?.definitionId : common;
+      const id = shadows.some(definition => definition.id === currentShadow)
+        ? currentShadow
         : (shadows.find(definition => definition.id === PAPER_SHADOW)?.id ?? shadows[0]?.id ?? PAPER_SHADOW);
       updateNote({ effects: { shadow: { definitionId: id } } });
     } else {
@@ -1039,119 +1105,85 @@ export function createSelectionBar({
     updateNote({ effects: { shadow: { definitionId: shadowSelect.value } } });
   });
 
-  const renderDisabled = () => {
-    const ids = getIds();
-    const blocked = current.readOnly || current.lockedIds.length > 0;
-    const editing = !!current.editingNoteId && ids.length === 1
-      && ids[0] === current.editingNoteId;
-    edit.disabled = current.readOnly || ids.length !== 1
-      || (current.lockedIds.length > 0 && !editing);
-    image.disabled = blocked || ids.length !== 1;
-    stamp.disabled = blocked || ids.length !== 1;
-    appearanceButton.disabled = blocked;
-    moreButton.disabled = ids.length === 0;
-    for (const item of [historyItem, sendItem, copyItem, deleteItem]) item.disabled = blocked;
-    historyItem.disabled = current.readOnly || ids.length !== 1;
-    notice.hidden = !(blocked && (current.lockedIds.length > 0));
-    if (!notice.hidden) {
-      notice.textContent = current.readOnly
-        ? t("JN.Selection.ReadOnly")
-        : t("JN.Selection.LockedGroup");
-    }
-    edit.setAttribute("aria-disabled", String(edit.disabled));
-    image.setAttribute("aria-disabled", String(image.disabled));
-    stamp.setAttribute("aria-disabled", String(stamp.disabled));
-  };
-
-  const onClick = callback => event => {
+  const onAction = callback => event => {
     event.preventDefault();
     event.stopPropagation();
     if (callback) callback(getIds());
   };
 
-  edit.addEventListener("click", onClick(() => {
-    if (!edit.disabled) onEdit?.(current.ids[0]);
+  image.addEventListener("click", onAction(ids => {
+    if (!image.disabled) onAddImage?.(ids);
   }));
-  image.addEventListener("click", onClick(() => {
-    if (!image.disabled) onAddImage?.(current.ids);
+  stamp.addEventListener("click", onAction(ids => {
+    if (!stamp.disabled) onStamp?.(ids, stamp);
   }));
-  stamp.addEventListener("click", onClick(() => {
-    if (!stamp.disabled) onStamp?.(current.ids, stamp);
+  history.addEventListener("click", onAction(ids => {
+    if (!history.disabled) onHistory?.(ids[0]);
   }));
-  appearanceButton.addEventListener("click", event => {
-    event.preventDefault();
-    event.stopPropagation();
-    if (appearanceButton.disabled) return;
-    setOpen(current.open === "appearance" ? null : "appearance");
-  });
-  moreButton.addEventListener("click", event => {
-    event.preventDefault();
-    event.stopPropagation();
-    if (moreButton.disabled) return;
-    setOpen(current.open === "more" ? null : "more");
-  });
-
-  for (const [id, choice] of paperButtons) {
-    choice.addEventListener("click", event => {
-      event.preventDefault();
-      event.stopPropagation();
-      if (choice.disabled || !isPaper(id)) return;
-      onAppearance?.(current.ids, { paper: id });
-    });
-  }
-  for (const [id, choice] of fontButtons) {
-    choice.addEventListener("click", event => {
-      event.preventDefault();
-      event.stopPropagation();
-      if (choice.disabled || !isFont(id)) return;
-      onAppearance?.(current.ids, { font: id });
-    });
-  }
-  tornInput.addEventListener("change", () => {
-    if (tornInput.disabled) return;
-    onAppearance?.(current.ids, { torn: tornInput.checked });
-  });
-  backgroundChoose.addEventListener("click", event => {
-    event.preventDefault();
-    event.stopPropagation();
-    if (backgroundChoose.disabled) return;
-    onChooseBackground?.(current.ids);
-  });
-  backgroundRemove.addEventListener("click", event => {
-    event.preventDefault();
-    event.stopPropagation();
-    if (backgroundRemove.disabled) return;
-    onAppearance?.(current.ids, { backgroundImage: null });
-  });
-
-  historyItem.addEventListener("click", onClick(() => {
-    if (historyItem.disabled) return;
-    setOpen(null);
-    onHistory?.(current.ids[0]);
-  }));
-  sendItem.addEventListener("click", onClick(() => {
-    if (sendItem.disabled) return;
-    setOpen(null);
-    onSend?.(current.ids[0]);
-  }));
-  copyItem.addEventListener("click", onClick(() => {
-    if (copyItem.disabled) return;
-    setOpen(null);
-    onCopy?.(current.ids);
-  }));
-  deleteItem.addEventListener("click", onClick(() => {
-    if (deleteItem.disabled) return;
-    setOpen(null);
-    onDelete?.(current.ids);
+  remove.addEventListener("click", onAction(ids => {
+    if (!remove.disabled) onDelete?.(ids);
   }));
 
-  return {
+  const promptPresetLabel = () => {
+    const DialogV2 = globalThis.foundry?.applications?.api?.DialogV2;
+    if (typeof DialogV2?.prompt === "function") {
+      try {
+        const result = DialogV2.prompt({
+          window: { title: textFor("JN.NoteControls.SavePresetTitle", "Save note appearance as preset") },
+          content: `<input type="text" name="value" autofocus maxlength="120" aria-label="${
+            textFor("JN.NoteControls.PresetName", "Preset name")}">`,
+          ok: {
+            label: textFor("JN.Common.Save", "Save"),
+            callback: (event, button) => button?.form?.elements?.value?.value ?? null
+          },
+          rejectClose: false
+        });
+        return Promise.resolve(result).then(value => (
+          typeof value === "string" ? value : null
+        ), () => null);
+      } catch {
+        return Promise.resolve(null);
+      }
+    }
+    const view = doc().defaultView;
+    if (typeof view?.prompt === "function") {
+      try {
+        return Promise.resolve(view.prompt(textFor("JN.NoteControls.PresetName", "Preset name"), ""));
+      } catch {
+        return Promise.resolve(null);
+      }
+    }
+    return Promise.resolve(null);
+  };
+
+  preset.addEventListener("click", async event => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (preset.disabled) return;
+    const ids = [...current.ids];
+    if (ids.length !== 1) return;
+    const label = await promptPresetLabel();
+    if (typeof label !== "string" || !label.trim()) return;
+    try {
+      const result = typeof presetSaver === "function" ? await presetSaver(ids, label.trim()) : false;
+      if (result === true || result?.ok === true) {
+        setFeedback(textFor("JN.NoteControls.PresetSaved", "Preset saved."), "success");
+      } else {
+        setFeedback(textFor("JN.NoteControls.PresetFailed", "The preset could not be saved."), "error");
+      }
+    } catch {
+      setFeedback(textFor("JN.NoteControls.PresetFailed", "The preset could not be saved."), "error");
+    }
+  });
+
+  const api = {
     element,
-    /** Canonical controls can also be hosted by the future-note default editor. */
-    appearancePopover,
-    canonicalEditor: canonical,
     notice,
-    buttons: { edit, image, stamp, appearance: appearanceButton, more: moreButton },
+    feedback,
+    buttons: {
+      auto, material: material.button, text: text.button, effects: effects.button,
+      image, stamp, history, delete: remove, preset
+    },
     update({ notes = [], lockedIds = [], readOnly = false, editingNoteId = null } = {}) {
       const ids = notes.map(note => note._id);
       const signature = [
@@ -1164,22 +1196,44 @@ export function createSelectionBar({
       const changed = signature !== current.signature;
       current = { ids, notes, lockedIds, readOnly, editingNoteId, signature, open: current.open };
       element.dataset.noteId = ids.length === 1 ? ids[0] : "";
-      if (changed && current.open) setOpen(null);
-      renderAppearance();
-      renderCanonical();
-      renderDisabled();
       if (!ids.length) {
+        setOpen(null);
         element.hidden = true;
         return false;
       }
       element.hidden = false;
+      const focus = captureFocus();
+      const scroll = captureScroll();
+      renderCanonical();
+      renderDisabled();
+      restoreScroll(scroll);
+      restoreFocus(focus);
+      if (changed) setFeedback("", "info");
       return true;
     },
     /** Connect the appearance facade used to list registered definitions. */
     setAppearance(appearance) {
       facade = appearance ?? null;
       renderCanonical();
-      return this;
+      renderDisabled();
+      return api;
+    },
+    /** JournalApp adds the effective-renderer and preset callbacks after canvas construction. */
+    configure(callbacks = {}) {
+      if (Object.hasOwn(callbacks, "resolveEffectiveRendererId")) {
+        effectiveRendererResolver = callbacks.resolveEffectiveRendererId;
+      }
+      if (Object.hasOwn(callbacks, "onSetNoteRenderers")) {
+        rendererBatchWriter = callbacks.onSetNoteRenderers;
+      }
+      if (Object.hasOwn(callbacks, "onSaveNotePreset")) {
+        presetSaver = callbacks.onSaveNotePreset;
+      }
+      if (Object.hasOwn(callbacks, "hasStoredNoteAppearance")) {
+        storedAppearanceCheck = callbacks.hasStoredNoteAppearance;
+      }
+      renderDisabled();
+      return api;
     },
     /** The column is anchored by CSS to the canvas right edge; kept for the canvas call seam. */
     position() {},
@@ -1194,6 +1248,19 @@ export function createSelectionBar({
       return [...current.ids];
     }
   };
+
+  const randomSeed = () => {
+    try {
+      if (globalThis.crypto?.getRandomValues) {
+        const buffer = new Uint32Array(1);
+        globalThis.crypto.getRandomValues(buffer);
+        if (buffer[0]) return buffer[0];
+      }
+    } catch { /* fall through to Math.random */ }
+    return (Math.floor(Math.random() * 0xffffffff) >>> 0) || 1;
+  };
+
+  return api;
 }
 
 export default createSelectionBar;

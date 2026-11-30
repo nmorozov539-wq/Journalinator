@@ -26,6 +26,23 @@ const STRINGS = {
   "JN.Selection.More": "More",
   "JN.Selection.History": "History",
   "JN.Selection.Copy": "Copy",
+  "JN.NoteControls.Auto": "Auto",
+  "JN.NoteControls.AutoOn": "Auto rendering on",
+  "JN.NoteControls.AutoOff": "Auto rendering off",
+  "JN.NoteControls.AutoMixed": "Auto (mixed)",
+  "JN.NoteControls.Material": "Material",
+  "JN.NoteControls.Text": "Text",
+  "JN.NoteControls.Effects": "Effects",
+  "JN.NoteControls.AddImage": "Add image",
+  "JN.NoteControls.Stamp": "Stamp",
+  "JN.NoteControls.History": "History",
+  "JN.NoteControls.Delete": "Delete",
+  "JN.NoteControls.SavePreset": "Save as preset",
+  "JN.NoteControls.NoStoredAppearance": "This note has no saved appearance to copy.",
+  "JN.NoteControls.SingleNote": "Select one note.",
+  "JN.NoteControls.AppearanceUnavailable": "Appearance is unavailable.",
+  "JN.NoteAppearance.Mixed": "Mixed",
+  "JN.NoteAppearance.Unavailable": "Unavailable",
   "JN.Selection.LockedGroup": "Some selected notes are being edited. Nothing was changed.",
   "JN.Selection.ReadOnly": "Read-only: controls are disabled.",
   "JN.Layout.Plain": "Plain",
@@ -132,7 +149,7 @@ function cleanup(canvas) {
   canvas.root.remove();
 }
 
-test("note controls are a right-edge column: Edit, Add image, Appearance, More", async () => {
+test("note controls are a right-edge direct column without Edit, Appearance or More", async () => {
   const note = await createNote({ body: "# One" });
   const actions = [];
   const canvas = mountCanvas([note], notesStore.getLayout(), {
@@ -150,15 +167,15 @@ test("note controls are a right-edge column: Edit, Add image, Appearance, More",
     const controls = [...bar.querySelectorAll(":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control")];
     assert.deepEqual(
       controls.map(button => button.dataset.action),
-      ["edit", "image", "stamp", "appearance", "more"]
+      ["auto", "material", "text", "effects", "image", "stamp", "history", "delete", "preset"]
     );
     assert.deepEqual(
       controls.map(button => button.querySelector(".jn-note-control-label").textContent),
-      ["Edit", "Add image", "Place a stamp", "Appearance", "More"]
+      ["Auto", "Material", "Text", "Effects", "Add image", "Stamp", "History", "Delete", "Save as preset"]
     );
-    assert.equal(bar.querySelector('[data-action="size"]'), null,
-      "the no-op Size/Auto button is gone from the note column");
-    assert.equal(bar.querySelector('[data-action="layout"]'), null, "Layout is not a note control");
+    for (const removed of ["edit", "appearance", "more", "send", "copy", "size", "layout"]) {
+      assert.equal(bar.querySelector(`[data-action="${removed}"]`), null, `${removed} is not a note control`);
+    }
 
     bar.querySelector('[data-action="image"]').click();
     assert.deepEqual(actions.at(-1), ["image", [note._id]]);
@@ -169,24 +186,7 @@ test("note controls are a right-edge column: Edit, Add image, Appearance, More",
       "the right menu offers the stamp picker");
     canvas.contextMenu.style.display = "none";
 
-    bar.querySelector('[data-action="appearance"]').click();
-    const rows = [...bar.querySelectorAll(".jn-selection-appearance .jn-selection-row-label")]
-      .map(node => node.textContent);
-    assert.deepEqual(rows, ["Paper", "Font", "Torn edges", "Background image"]);
-    bar.querySelector('.jn-selection-swatch[data-paper="parchment"]').click();
-    assert.deepEqual(actions.at(-1), ["appearance", [note._id], { paper: "parchment" }]);
-    bar.querySelector(".jn-selection-torn-input").checked = true;
-    bar.querySelector(".jn-selection-torn-input").dispatchEvent(new Event("change", { bubbles: true }));
-    assert.deepEqual(actions.at(-1), ["appearance", [note._id], { torn: true }]);
-
-    bar.querySelector('[data-action="more"]').click();
-    const more = [...bar.querySelectorAll(".jn-selection-more [data-action]")]
-      .map(item => item.textContent);
-    assert.deepEqual(more, ["History", "Send to…", "Copy", "Delete"]);
-    bar.querySelector('.jn-selection-more [data-action="copy"]').click();
-    assert.deepEqual(actions.at(-1), ["copy", [note._id]]);
-    bar.querySelector('[data-action="more"]').click();
-    bar.querySelector('.jn-selection-more [data-action="delete"]').click();
+    bar.querySelector('[data-action="delete"]').click();
     assert.deepEqual(actions.at(-1), ["delete", [note._id]]);
   } finally { cleanup(canvas); }
 });
@@ -424,7 +424,9 @@ test("a mixed selection with a locked note disables every mutating group action"
     lockNote(a._id);
     canvas.update([a, b], notesStore.getLayout());
     const bar = canvas.root.querySelector(".jn-note-controls");
-    for (const action of ["appearance", "image", "edit"]) {
+    for (const action of [
+      "auto", "material", "text", "effects", "image", "stamp", "history", "delete", "preset"
+    ]) {
       assert.equal(bar.querySelector(`[data-action="${action}"]`).disabled, true, `${action} disabled`);
     }
     assert.equal(bar.querySelector(".jn-selection-notice").hidden, false);
@@ -432,7 +434,7 @@ test("a mixed selection with a locked note disables every mutating group action"
   } finally { cleanup(canvas); }
 });
 
-test("group drag uses moveCards and More/Delete sends one deleteNotes request", async () => {
+test("group drag uses moveCards and the direct Delete sends one deleteNotes request", async () => {
   const a = await createNote({ body: "# A", x: 10, y: 20 });
   const b = await createNote({ body: "# B", x: 300, y: 20 });
   const moves = [];
@@ -458,8 +460,7 @@ test("group drag uses moveCards and More/Delete sends one deleteNotes request", 
     assert.deepEqual(new Set(moves[0].map(move => move.noteId)), new Set([a._id, b._id]));
 
     const bar = canvas.root.querySelector(".jn-note-controls");
-    bar.querySelector('[data-action="more"]').click();
-    bar.querySelector('.jn-selection-more [data-action="delete"]').click();
+    bar.querySelector('[data-action="delete"]').click();
     assert.deepEqual(deletes, [[a._id, b._id]]);
   } finally { cleanup(canvas); }
 });
@@ -580,8 +581,9 @@ test("A6: the note-control column stays available while editing and is not a pap
     const image = bar.querySelector('[data-action="image"]');
     assert.equal(image.disabled, false, "camera+ remains available inside editing");
     assert.equal(image.getAttribute("aria-label"), "Add image");
-    assert.equal(bar.querySelector('[data-action="edit"]').getAttribute("aria-label"), "Edit");
-    assert.equal(bar.querySelector('[data-action="appearance"]').getAttribute("aria-label"), "Appearance");
+    assert.equal(bar.querySelector('[data-action="edit"]'), null);
+    assert.equal(bar.querySelector('[data-action="appearance"]'), null);
+    assert.equal(bar.querySelector('[data-action="more"]'), null);
     assert.equal(bar.querySelector('[data-action="size"]'), null);
     assert.equal(canvas.cardEls.get(note._id).querySelector(".jn-editor-toolbar"), null,
       "no horizontal paper toolbar exists");

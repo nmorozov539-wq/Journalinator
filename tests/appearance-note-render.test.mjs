@@ -379,3 +379,63 @@ test("renderer changes only replace the rendered subtree, never the body source"
   assert.equal(plainCard, null, "the type card control is not part of the card body");
   cleanup(canvas);
 });
+
+test("explicit Profile keeps its stored renderer and falls back without fetching the seed portrait", () => {
+  const body = "# Still a title\n\nIntro prose.\n\n![](image-link-here)\n\n## Later caption";
+  const note = makeNote("RenderProfileIncomplete", body);
+  const notes = [note];
+  const layout = makeLayout(notes);
+  const appearance = rawAppearance({ rendererId: "journalinator:profile" });
+  const { canvas } = makeCanvas({ appearances: new Map([[note._id, appearance]]) });
+
+  canvas.update(notes, layout);
+  const card = cardOf(canvas, note);
+  assert.equal(appearance.rendererId, "journalinator:profile", "the stored selection is never rewritten");
+  assert.equal(card.dataset.jnRendererRequested, "journalinator:profile");
+  assert.equal(card.dataset.jnRenderer, "journalinator:plain", "the host reports the readable fallback");
+  assert.equal(card.querySelector(".jn-note-body img"), null,
+    "the untouched placeholder image is never turned into a request");
+  assert.match(bodyOf(card).textContent, /Still a title/);
+  assert.match(bodyOf(card).textContent, /image-link-here/, "the placeholder stays readable as text");
+  const notice = card.querySelector(".jn-card-appearance-diagnostic");
+  assert.equal(notice?.dataset.reason, "incomplete-profile");
+  assert.equal(
+    notice?.textContent,
+    "Profile needs a title and portrait; showing readable Markdown.",
+    "the note shows a concise localized notice instead of a technical renderer string"
+  );
+  assert.match(card.dataset.jnNoteDiagnostic ?? "", /renderer-error/);
+  assert.equal(note.system.body, body, "the body is never rewritten");
+
+  note.system.body = "# Still a title\n\n![](worlds/w/portrait.webp)\n\n## Later caption";
+  canvas.update(notes, layout);
+  assert.equal(card.dataset.jnRenderer, "journalinator:profile", "restoring the structure renders Profile again");
+  assert.equal(card.querySelector(".jn-card-appearance-diagnostic"), null);
+  assert.ok(card.querySelector(".jn-note-body img"), "the real portrait renders");
+  cleanup(canvas);
+});
+
+test("Auto follows structure without rewriting the body or showing the Profile notice", () => {
+  const structured = "# Auto title\n\n![](worlds/w/portrait.webp)\n\n## Caption";
+  const note = makeNote("RenderAutoProfileSwitch", structured);
+  const notes = [note];
+  const layout = makeLayout(notes);
+  const appearance = rawAppearance({ rendererId: "journalinator:auto" });
+  const { canvas } = makeCanvas({ appearances: new Map([[note._id, appearance]]) });
+
+  canvas.update(notes, layout);
+  const card = cardOf(canvas, note);
+  assert.equal(card.dataset.jnRenderer, "journalinator:auto");
+  assert.match(card.className, /jn-card-profile/);
+  assert.equal(card.querySelector(".jn-card-appearance-diagnostic"), null);
+
+  note.system.body = "# Auto title\n\nOnly prose remains.";
+  canvas.update(notes, layout);
+  assert.equal(note.system.body, "# Auto title\n\nOnly prose remains.");
+  assert.equal(card.dataset.jnRenderer, "journalinator:auto");
+  assert.match(card.className, /jn-card-plain/);
+  assert.equal(card.querySelector(".jn-card-appearance-diagnostic"), null,
+    "Auto choosing the fitting plain renderer is not an incomplete-Profile failure");
+  assert.match(bodyOf(card).textContent, /Only prose remains/);
+  cleanup(canvas);
+});

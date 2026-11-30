@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { pickImage } from "../scripts/image-picker.mjs";
+import { pickImage, pickImagePath } from "../scripts/image-picker.mjs";
 
 class FakePicker {
   static instances = [];
@@ -55,4 +55,25 @@ test("pickImage is a no-op when no picker exists or no input is given", () => {
   globalThis.foundry = {};
   assert.doesNotThrow(() => pickImage(fakeInput()));
   assert.doesNotThrow(() => pickImage(null));
+});
+
+test("pickImagePath resolves a trimmed direct picker value", async () => {
+  globalThis.foundry = { applications: { apps: { FilePicker: { implementation: FakePicker } } } };
+  const pending = pickImagePath();
+  const picker = FakePicker.instances.at(-1);
+  assert.equal(picker.options.type, "image");
+  assert.equal(picker.options.current, "");
+  picker.options.callback("  worlds/w/picked.webp  ");
+  assert.equal(await pending, "worlds/w/picked.webp");
+});
+
+test("pickImagePath resolves null when the picker closes or is unavailable", async () => {
+  globalThis.foundry = { applications: { apps: { FilePicker: { implementation: FakePicker } } } };
+  const pending = pickImagePath();
+  FakePicker.instances.at(-1).options.close();
+  assert.equal(await pending, null);
+
+  globalThis.foundry = {};
+  delete globalThis.FilePicker;
+  assert.equal(await pickImagePath(), null);
 });

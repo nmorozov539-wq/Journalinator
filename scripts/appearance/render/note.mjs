@@ -255,13 +255,21 @@ function builtinRender(rendererId, parsed, { sanitizer, readOnly, legacySelected
   if (rendererId === "journalinator:profile" && parsed.effectiveLayout !== "profile") {
     return {
       ok: false,
-      diagnostic: diagnosticsFor("renderer-error", "profile renderer requires title and portrait")
+      diagnostic: diagnosticsFor(
+        "renderer-error",
+        "Profile needs a title and portrait; showing readable Markdown.",
+        { rendererId, reason: "incomplete-profile" }
+      )
     };
   }
   if (rendererId === "journalinator:document" && !(parsed.title?.present && !parsed.title.empty)) {
     return {
       ok: false,
-      diagnostic: diagnosticsFor("renderer-error", "document renderer requires a title")
+      diagnostic: diagnosticsFor(
+        "renderer-error",
+        "Document needs a title; showing readable Markdown.",
+        { rendererId, reason: "incomplete-document" }
+      )
     };
   }
   let selected = parsed;
@@ -277,10 +285,22 @@ function builtinRender(rendererId, parsed, { sanitizer, readOnly, legacySelected
   return { ok: true, html, measureKey: `${rendererId}:v1`, effectiveRendererId: rendererId, parsed: selected };
 }
 
+const PLACEHOLDER_IMAGE_SRC = "image-link-here";
+
+/** The untouched profile seed must stay inert in every fallback path. */
+function suppressPlaceholderImages(html) {
+  return String(html).replace(
+    /<img\b[^>]*\bsrc\s*=\s*(["'])image-link-here\1[^>]*>/gi,
+    '<span class="jn-placeholder jn-placeholder-image" role="img" aria-label="image-link-here">image-link-here</span>'
+  );
+}
+
 function safeMarkdown(parsed, { sanitizer, readOnly, template }) {
   void sanitizer;
   const plain = parseDocument(parsed.body, { selectedLayout: "plain", template });
-  return renderDocument(plain, { sanitizer: identity, interactiveTasks: !readOnly });
+  return suppressPlaceholderImages(
+    renderDocument(plain, { sanitizer: identity, interactiveTasks: !readOnly })
+  );
 }
 
 /**

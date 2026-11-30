@@ -223,7 +223,7 @@ test("a remote whole-note lease shows the lock badge and refuses to mount a seco
   }
 });
 
-test("selecting a card exposes the right-edge note controls and More opens the shared history dialog", async () => {
+test("selecting a card exposes the direct right-edge controls and History opens the shared dialog", async () => {
   const noteId = await createNote("# History smoke\n\nVersion one");
   const { app, host } = await mountApp();
   try {
@@ -238,10 +238,16 @@ test("selecting a card exposes the right-edge note controls and More opens the s
     assert.equal(bar.hidden, false);
     const actions = [...bar.querySelectorAll(":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control")]
       .map(button => button.dataset.action);
-    assert.deepEqual(actions, ["edit", "image", "stamp", "appearance", "more"]);
+    assert.deepEqual(actions, [
+      "auto", "material", "text", "effects", "image", "stamp", "history", "delete", "preset"
+    ]);
     assert.equal(bar.querySelector('[data-action="layout"]'), null);
-    bar.querySelector('[data-action="more"]').click();
-    bar.querySelector('.jn-selection-more [data-action="history"]').click();
+    assert.equal(bar.querySelector('[data-action="edit"]'), null);
+    assert.equal(bar.querySelector('[data-action="appearance"]'), null);
+    assert.equal(bar.querySelector('[data-action="more"]'), null);
+    assert.equal(bar.querySelector('[data-action="send"]'), null);
+    assert.equal(bar.querySelector('[data-action="copy"]'), null);
+    bar.querySelector('[data-action="history"]').click();
     const dialog = document.querySelector(".jn-history-dialog");
     assert.ok(dialog, "the history dialog is current UI");
     assert.match(dialog.textContent, /Note history/);

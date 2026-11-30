@@ -25,7 +25,7 @@ import { originFromBox, validAutoOrigin } from "../sizing/geometry.mjs";
 import { attachedStampIds, DEFAULT_STAMP_CORNER, isStampCorner, STAMP_COLORS, stampUrl } from "../stamps.mjs";
 import { toggleTaskListItem } from "../markdown.mjs";
 import { openHistoryDialog } from "./history-dialog.mjs";
-import { openImageDialog, imageInsertionForBody } from "./image-dialog.mjs";
+import { imageInsertionForBody, pickImageAsset } from "./image-dialog.mjs";
 import {
   PrivateEditCoordinator, createPrivateTransport, persistPrivateWorkspace,
   registerPrivateCoordinator
@@ -664,19 +664,17 @@ export default class PrivateWorkspace {
     const noteId = Array.isArray(ids) ? ids[0] : ids;
     if (!noteId) return false;
     if (this.editor.isEditing && this.editor.noteId === noteId) {
-      return this.editor.editor?.insertImage();
+      const asset = await pickImageAsset();
+      if (!asset) return false;
+      return this.editor.editor?.insertImageAsset(asset.src) ?? false;
     }
     const note = this.workspace?.notes?.[noteId];
     if (!note || !this.page) return false;
     const selectedLayout = note.layout === "profile" ? "profile" : "plain";
     const template = note.template ?? null;
-    const result = await openImageDialog({
-      title: t("JN.Note.AddImage"),
-      mode: template?.slots?.image ? "replace" : "insert",
-      t
-    });
-    if (!result?.src) return false;
-    const insertion = imageInsertionForBody(note.body, result.markdown, {
+    const asset = await pickImageAsset();
+    if (!asset?.src) return false;
+    const insertion = imageInsertionForBody(note.body, asset.markdown, {
       selectedLayout, template
     });
     if (!insertion || insertion.body === note.body) return false;

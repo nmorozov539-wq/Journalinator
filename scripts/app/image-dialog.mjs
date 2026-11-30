@@ -8,7 +8,7 @@
  */
 
 import { noteImagePath } from "../image-url.mjs";
-import { pickImage } from "../image-picker.mjs";
+import { pickImage, pickImagePath } from "../image-picker.mjs";
 import { parseDocument } from "../document/parse.mjs";
 import { t as defaultT } from "../i18n.mjs";
 import { bindOwnedAppearanceRoot } from "./appearance-roots.mjs";
@@ -66,6 +66,41 @@ export function escapeMarkdownDestination(src) {
 /** @returns {string} `![alt](src)`, safe to insert as a standalone paragraph. */
 export function buildImageMarkdown({ src, alt = "" } = {}) {
   return `![${escapeMarkdownText(alt)}](${escapeMarkdownDestination(src)})`;
+}
+
+/**
+ * Direct FilePicker path for quick image actions. No URL/alt form is shown. Resolves
+ * `{src, alt: "", markdown}` for a safe Foundry asset, or null on cancel/invalid input.
+ * An external http(s) image is accepted; OS-absolute, data and base64 values are not.
+ *
+ * @param {{pick?: () => Promise<string|null>}} [options]
+ * @returns {Promise<{src: string, alt: string, markdown: string}|null>}
+ */
+export async function pickImageAsset({ pick = pickImagePath } = {}) {
+  let picked = null;
+  try {
+    picked = await pick();
+  } catch {
+    picked = null;
+  }
+  const result = validateImageSource(picked ?? "");
+  if (!result.ok || !result.src) return null;
+  return {
+    src: result.src,
+    alt: "",
+    markdown: buildImageMarkdown({ src: result.src })
+  };
+}
+
+/**
+ * Editor `imageDialog` factory backed by the direct FilePicker. Editors keep their own
+ * insert/background code; this only replaces the intermediate form with the native picker.
+ *
+ * @param {{pick?: () => Promise<string|null>}} [options]
+ * @returns {(options: Object) => Promise<{src: string, alt: string, markdown: string}|null>}
+ */
+export function createPickerImageDialog({ pick = pickImagePath } = {}) {
+  return () => pickImageAsset({ pick });
 }
 
 /** True when the body already ends with a blank line before a new paragraph. */
