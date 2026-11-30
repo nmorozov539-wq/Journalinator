@@ -2,6 +2,17 @@
 
 Patch notes for every published Journalinator version, plus the historical investigation-board/pre-alpha builds that were skipped at the time. Versions 0.4–0.7 were not published as separate Journalinator releases; 0.7.25 is the investigation-board build recorded here.
 
+## 0.11.1 — Interface polish and appearance presets
+
+- Replaced the full-screen Appearance editor with a compact toolbar menu that autosaves personal looks. Interface look rows show labeled palette swatches with an inline color editor; Canvas rows show background previews and expand into Picture, Texture and Lighting controls. Scene color, notices and Frame-as-“Coming soon” stay explicit, built-ins remain sealed, and failed writes stay visible and retryable.
+- Split New note and Pin into joined main-action/chooser controls. The New note picker groups registered creation entries and personal note presets by creation type; note presets store appearance only and new notes record creation-entry provenance. The Pin picker applies registered or saved pin appearances and colors to new pins or the current selection.
+- Added Pins only selection with an optional main-pin exclusion. Attached pins drag their owning note, grouped drags move each affected note once, and grouped deletion removes removable pins and their links while retaining main pins after a single confirmation. Main-pin disabling is no longer offered.
+- Decomposed the selected-note controls into Auto, Material, Text, Effects, Add image, Stamp, History, Delete and Save as preset. Auto freezes or resumes renderer following without rewriting body text, incomplete Profile content keeps its stored renderer with a readable fallback, Add image opens Foundry's FilePicker directly, and stamp choices show tinted artwork on a contrasting tile.
+- Made the top Link style menu selection-only with canonical link previews. The link right panel now saves one selected link's stored appearance as a personal preset, with labeled rename/delete overflow actions and consistent Link terminology.
+- Added search to shared and private Trash using the main Search matching rules, and kept private canvas Rename reachable whenever an owned workspace exists.
+- Kept shared and private surfaces on the same appearance, lease, revision and permission paths. Updated the source version and download URL to 0.11.1, and excluded `docs/appearance-api/archive/` and `docs/appearance-api/screenshots/` from future module archives.
+- Verified with offline Node and jsdom tests only. No live Foundry session, pixel comparison or window-size check was performed for this version.
+
 ## 0.11.0 — Appearance API and first UI integration
 
 - Added the canonical appearance API for interface, canvas, note, link, pin, and stamp settings, with registry definitions, resolution, presets, scene palettes, and permission-aware storage.

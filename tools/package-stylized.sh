@@ -17,7 +17,10 @@ cp "$ROOT/README.md" "$ROOT/CHANGELOG.md" "$MODULE_DIR/"
 cp -a "$ROOT/docs" "$MODULE_DIR/"
 cp -a "$ROOT/scripts" "$ROOT/styles" "$ROOT/lang" "$ROOT/assets" "$MODULE_DIR/"
 
-# Never ship design references, tests, source maps, node_modules, or the stale legacy dist.
+# Never ship design references, visual evidence, tests, source maps, node_modules,
+# or the stale legacy dist.
+rm -rf "$MODULE_DIR/docs/appearance-api/archive"
+rm -rf "$MODULE_DIR/docs/appearance-api/screenshots"
 find "$MODULE_DIR" -name '*.map' -delete
 ( cd "$OUT" && zip -qr "$NAME.zip" fvtt-journalinator )
 ( cd "$OUT" && sha256sum "$NAME.zip" > "$NAME.zip.sha256" )
