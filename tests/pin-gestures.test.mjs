@@ -49,8 +49,9 @@ test("pin tool and all four pin gestures use distinct pointer transactions", asy
   const b = noteByBody("# Pin B");
   assert.ok(a && b);
   const actions = [];
+  const movedCards = [];
   const canvas = new JournalCanvas({ onBoardPinAction: action => actions.push(action),
-    onSelectNote() {}, onMoveCard() {}, onCreateNoteAt() {} });
+    onSelectNote() {}, onMoveCard: (...args) => movedCards.push(args), onCreateNoteAt() {} });
   document.body.append(canvas.root);
   canvas.pinsEnabled = true;
   canvas.update(notes, notesStore.getLayout());
@@ -119,23 +120,37 @@ test("pin tool and all four pin gestures use distinct pointer transactions", asy
   assert.deepEqual([toBody.type, toBody.source, toBody.target], ["connect", `n:${a.id}:main`, `n:${b.id}:main`],
     "a drag released on note body uses its default pin");
 
+  const cardStart = {
+    left: Number.parseFloat(cardA.style.left),
+    top: Number.parseFloat(cardA.style.top)
+  };
   event(manual, "pointerdown", 67, 48);
   event(manual, "pointerup", 67, 48);
   event(manual, "pointerdown", 67, 48);
   event(manual, "pointerup", 67, 48);
   event(canvas.root, "pointermove", 500, 300);
-  assert.ok(canvas.root.querySelector(".jn-moving-pin"), "double click picks the pin up");
+  assert.equal(canvas.root.querySelector(".jn-moving-pin"), null,
+    "an attached pin drags its owner instead of becoming a free pin ghost");
+  assert.equal(Number.parseFloat(cardA.style.left), cardStart.left + 433,
+    "the owning note follows the pin handle");
   event(canvas.root, "pointerdown", 500, 300);
   event(canvas.root, "pointerup", 500, 300);
-  assert.deepEqual(actions.at(-1), { type: "move", ref: "p:manual1", noteId: "", x: 500, y: 300 });
+  assert.equal(movedCards.at(-1)?.[0], a.id,
+    "release commits one canonical card move for the pin owner");
+  assert.ok(movedCards.at(-1)?.[1] > cardStart.left && movedCards.at(-1)?.[2] > cardStart.top,
+    "the committed card move follows the drag direction");
+  assert.equal(actions.filter(action => action.type === "move").length, 0,
+    "an attached pin handle never emits a free board-pin move");
 
+  // A second drag keeps the same owner: the handle is not converted to a free board pin.
   event(manual, "pointerdown", 67, 48);
   event(manual, "pointerup", 67, 48);
   event(manual, "pointerdown", 67, 48);
   event(canvas.root, "pointermove", 390, 60);
   event(cardB, "pointerup", 390, 60);
-  assert.deepEqual(actions.at(-1), { type: "move", ref: "p:manual1", noteId: b.id,
-    ...cardLocalPoint(canvas, b.id, 390, 60) });
+  await tick();
+  assert.equal(actions.filter(action => action.type === "move").length, 0,
+    "dropping an attached pin on another note still moves only its owner");
   canvas.disconnectGeometry();
   canvas.root.remove();
 });
@@ -487,14 +502,18 @@ test("saved pins and links survive ownership changes and reload", async () => {
   assert.deepEqual([layout.pins[id].noteId, layout.pins[id].x, layout.pins[id].y], [a.id, 0.8, 0.1]);
   assert.equal(Object.values(layout.pinLinks)[0].source, `p:${id}`);
 
+  const movedCards = [];
   const canvas = new JournalCanvas({ onBoardPinAction: action =>
-    requestWrite({ type: "boardPinAction", action }), onSelectNote() {} });
+    requestWrite({ type: "boardPinAction", action }), onSelectNote() {},
+  onMoveCard: (...args) => { movedCards.push(args); return requestWrite({ type: "moveCard", noteId: args[0], x: args[1], y: args[2] }); } });
   document.body.append(canvas.root);
   canvas.pinsEnabled = true;
   canvas.view = { x: 50, y: -20, k: 1.5 };
   const refresh = () => canvas.update(notesStore.getAllNotes(), notesStore.getLayout());
   const pin = () => canvas.root.querySelector(`[data-pin-ref="p:${id}"]`);
   refresh();
+  layout = notesStore.getLayout();
+  const startCard = { x: layout.cards[a.id].x, y: layout.cards[a.id].y };
   const at = (x, y) => [x * canvas.view.k + canvas.view.x,
     y * canvas.view.k + canvas.view.y];
   let [sx, sy] = at(162, 27);
@@ -507,39 +526,14 @@ test("saved pins and links survive ownership changes and reload", async () => {
   await tick();
   refresh();
   layout = notesStore.getLayout();
-  assert.deepEqual([layout.pins[id].noteId, layout.pins[id].x, layout.pins[id].y], ["", 600, 300],
-    "note to canvas keeps world coordinates after pan and zoom");
-
-  event(pin(), "pointerdown", sx, sy);
-  event(pin(), "pointerup", sx, sy);
-  event(pin(), "pointerdown", sx, sy);
-  event(pin(), "pointerup", sx, sy);
-  [sx, sy] = at(390, 60);
-  event(canvas.root, "pointermove", sx, sy);
-  const cardB = canvas.cardEls.get(b.id);
-  event(cardB, "pointerdown", sx, sy);
-  event(cardB, "pointerup", sx, sy);
-  await tick();
-  refresh();
-  layout = notesStore.getLayout();
-  const onB = cardLocalPoint(canvas, b.id, 390, 60);
-  assert.deepEqual([layout.pins[id].noteId, layout.pins[id].x, layout.pins[id].y],
-    [b.id, onB.x, onB.y], "canvas to note uses exact local coordinates");
-
-  event(pin(), "pointerdown", sx, sy);
-  event(pin(), "pointerup", sx, sy);
-  event(pin(), "pointerdown", sx, sy);
-  [sx, sy] = at(100, 65);
-  event(canvas.root, "pointermove", sx, sy);
-  event(canvas.cardEls.get(a.id), "pointerup", sx, sy);
-  await tick();
-  refresh();
-  layout = notesStore.getLayout();
-  assert.equal(layout.pins[id].noteId, a.id);
-  const onA = cardLocalPoint(canvas, a.id, 100, 65);
-  assert.ok(Math.abs(layout.pins[id].x - onA.x) < 1e-9
-    && Math.abs(layout.pins[id].y - onA.y) < 1e-9,
-  "note to note changes owner without snapping");
+  assert.deepEqual([layout.pins[id].noteId, layout.pins[id].x, layout.pins[id].y], [a.id, 0.8, 0.1],
+    "dragging an attached pin keeps its normalized position and owner");
+  assert.ok(Math.abs(layout.cards[a.id].x - (startCard.x + 438)) < 1e-6
+    && Math.abs(layout.cards[a.id].y - (startCard.y + 273)) < 1e-6,
+  "the owning note moves by the handle's world delta after pan and zoom");
+  assert.deepEqual(movedCards.at(-1)?.slice(0, 1), [a.id],
+    "the move uses the canonical card callback, not a board-pin conversion");
+  assert.equal(Object.values(layout.pinLinks)[0].source, `p:${id}`);
 
   const before = canvas.root.querySelector(".jn-pin-links path")?.getAttribute("d");
   await requestWrite({ type: "moveCard", noteId: b.id, x: 450, y: 120 });
@@ -698,7 +692,9 @@ test("pin drag repaints attached threads and pin links in place before release",
     color: "", label: "normal"
   }];
   const actions = [];
+  const movedCards = [];
   const canvas = new JournalCanvas({ onSelectNote() {},
+    onMoveCard: (...args) => { movedCards.push(args); },
     onBoardPinAction: action => { actions.push(action); } });
   document.body.append(canvas.root);
   canvas.pinsEnabled = true;
@@ -711,6 +707,7 @@ test("pin drag repaints attached threads and pin links in place before release",
   const beforePin = pinPath.getAttribute("d");
   const pin = canvas.root.querySelector(`[data-pin-ref="p:${ownedId}"]`);
   assert.ok(pin);
+  const startLeft = Number.parseFloat(canvas.cardEls.get(a.id).style.left);
 
   event(pin, "pointerdown", 100, 100);
   event(pin, "pointerup", 100, 100);
@@ -718,28 +715,27 @@ test("pin drag repaints attached threads and pin links in place before release",
   const target = { x: 960, y: 760 };
   const [sx, sy] = screenPoint(canvas, target.x, target.y);
   event(canvas.root, "pointermove", sx, sy);
-  const ghost = canvas.pinLayer.querySelector(".jn-moving-pin");
-  assert.ok(ghost, "the pin is picked up immediately");
-  assert.match(ghost.style.transform, new RegExp(`translate3d\\(${target.x}px, ${target.y}px`),
-    "the ghost follows the pointer through a composited transform");
+  assert.equal(canvas.pinLayer.querySelector(".jn-moving-pin"), null,
+    "an attached board pin moves its owner, not a free pin ghost");
+  assert.equal(Number.parseFloat(canvas.cardEls.get(a.id).style.left), startLeft + 860,
+    "the owning card follows the pin handle before release");
   assert.equal(actions.length, 0, "no write happens on pointermove");
 
   await frame();
   assert.notEqual(normalPath.getAttribute("d"), beforeNormal,
-    "the attached normal thread follows the ghost before release");
-  assert.notEqual(pinPath.getAttribute("d"), beforePin,
-    "the attached pin link follows the ghost before release");
-  assert.equal(canvas.pinLinksSvg.querySelector('[data-pin-link="dragPinLink"]'), pinGroup,
-    "the fast path reuses the existing pin-link group");
-  assert.equal(pinGroup.querySelector(".jn-thread-layer"), pinPath,
-    "existing pin-link paths are updated in place");
-  assert.ok(pinGroup.classList.contains("jn-link-material-linen"));
-  assert.equal(pinGroup.querySelector(".jn-link-label"), null, "threads carry no text");
+    "the attached normal thread follows the owner before release");
+  const afterPin = canvas.pinLinksSvg.querySelector('[data-pin-link="dragPinLink"] .jn-thread-layer');
+  assert.ok(afterPin && afterPin.getAttribute("d") !== beforePin,
+    "the attached pin link follows the owner before release");
+  assert.ok(canvas.pinLinksSvg.querySelector('[data-pin-link="dragPinLink"]'));
+  assert.equal(canvas.pinLinksSvg.querySelector(".jn-link-label"), null, "threads carry no text");
 
   event(canvas.root, "pointerup", sx, sy);
-  assert.equal(actions.length, 1, "release emits one final move write");
-  assert.deepEqual(actions[0], { type: "move", ref: `p:${ownedId}`,
-    noteId: "", x: target.x, y: target.y });
+  assert.equal(movedCards.at(-1)?.[0], a.id,
+    "release emits one canonical owner move");
+  assert.ok(Number.isFinite(movedCards.at(-1)?.[1]) && Number.isFinite(movedCards.at(-1)?.[2]));
+  assert.equal(actions.length, 0, "an attached pin never converts to a free board pin");
+  assert.equal(canvas.pinOverride, null);
   canvas.disconnectGeometry();
   canvas.root.remove();
 });
@@ -761,8 +757,9 @@ test("dragging a note pin never uses percent positions or snaps back before its 
   await tick();
   const link = notesStore.getNote(a.id).system.links.find(item => item.targetId === b.id);
   assert.ok(link);
+  const movedCards = [];
   const canvas = new JournalCanvas({ onSelectNote() {},
-    onBoardPinAction: () => new Promise(() => {}) });
+    onMoveCard: (...args) => { movedCards.push(args); } });
   document.body.append(canvas.root);
   canvas.pinsEnabled = true;
   canvas.update(notesStore.getAllNotes(), notesStore.getLayout());
@@ -771,6 +768,7 @@ test("dragging a note pin never uses percent positions or snaps back before its 
   assert.ok(pin && path?.getAttribute("d"));
   const before = { left: pin.style.left, top: pin.style.top };
   const beforePath = path.getAttribute("d");
+  const startLeft = Number.parseFloat(canvas.cardEls.get(a.id).style.left);
   assert.match(before.left, /px$/);
 
   event(pin, "pointerdown", 100, 100);
@@ -781,20 +779,21 @@ test("dragging a note pin never uses percent positions or snaps back before its 
   event(canvas.root, "pointermove", sx, sy);
   await frame();
   assert.notEqual(path.getAttribute("d"), beforePath,
-    "a link attached by anchor id follows the moving note pin");
-  const ghost = canvas.pinLayer.querySelector(".jn-moving-pin");
-  assert.ok(ghost, "the dragged pin has a live ghost");
-  assert.match(ghost.style.transform, new RegExp(`translate3d\\(${target.x}px, ${target.y}px`),
-    "the ghost follows the pointer in world pixels without a percent position");
-  assert.equal(pin.style.visibility, "hidden", "the stored pin is hidden under the ghost");
+    "a link attached by anchor id follows the moving owner");
+  assert.equal(canvas.pinLayer.querySelector(".jn-moving-pin"), null,
+    "an attached anchor pin moves its owner instead of becoming a free pin");
+  assert.equal(Number.parseFloat(canvas.cardEls.get(a.id).style.left), startLeft + 880,
+    "the owner follows the pin handle by the world delta");
+  assert.equal(canvas.pinOverride, null, "no percent/free-pin override is created");
 
   event(canvas.root, "pointerup", sx, sy);
-  assert.equal(canvas.pinOverride?.ref, `n:${a.id}:${anchorId}`);
-  assert.match(ghost.style.transform, new RegExp(`translate3d\\(${target.x}px, ${target.y}px`),
-    "the pending write keeps the ghost at the drop point");
-  assert.equal(pin.style.visibility, "hidden");
-  assert.equal(Number.parseFloat(pin.style.left), target.x,
-    "the hidden pin follows the pending override in world pixels");
+  assert.equal(movedCards.at(-1)?.[0], a.id,
+    "release moves the owning note once");
+  assert.ok(Number.isFinite(movedCards.at(-1)?.[1]));
+  assert.equal(canvas.pinOverride, null);
+  assert.equal(pin.style.visibility, "", "the stored pin is visible again after the move");
+  assert.match(pin.style.left, /px$/,
+    "the pin keeps a normalized world position relative to its moved owner");
   canvas.disconnectGeometry();
   canvas.root.remove();
 });

@@ -1801,11 +1801,11 @@ async function handleMessage(message, senderUserId) {
 
     case "moveCard": {
       const note = shared.pages.get(message.noteId);
-      if (!note || note.type !== `${MODULE_ID}.note` || note.system.deleted) return;
-      if (!Number.isFinite(message.x) || !Number.isFinite(message.y)) return;
+      if (!note || note.type !== `${MODULE_ID}.note` || note.system.deleted) return false;
+      if (!Number.isFinite(message.x) || !Number.isFinite(message.y)) return false;
       const layout = layoutPage(shared);
-      if (!layout) return;
-      if (!unlockedOrReject(message.noteId, senderUserId)) return;
+      if (!layout) return false;
+      if (!unlockedOrReject(message.noteId, senderUserId)) return false;
       const card = layout.system.cards?.[message.noteId] ?? {};
       const changes = {
         [`system.cards.${message.noteId}.x`]: message.x,
@@ -1814,24 +1814,24 @@ async function handleMessage(message, senderUserId) {
       const origin = movedAutoSizeOrigin(card, message.x, message.y);
       if (origin) changes[`system.cards.${message.noteId}.autoSizeOrigin`] = origin;
       await layout.update(changes);
-      return;
+      return true;
     }
 
     case "moveCards": {
       if (!Array.isArray(message.moves) || !message.moves.length
-          || message.moves.length > MAX_NOTE_BATCH) return;
+          || message.moves.length > MAX_NOTE_BATCH) return false;
       const layout = layoutPage(shared);
-      if (!layout) return;
+      if (!layout) return false;
       const seen = new Set();
       for (const move of message.moves) {
-        if (!move || typeof move !== "object" || Array.isArray(move)) return;
-        if (typeof move.noteId !== "string" || seen.has(move.noteId)) return;
+        if (!move || typeof move !== "object" || Array.isArray(move)) return false;
+        if (typeof move.noteId !== "string" || seen.has(move.noteId)) return false;
         const note = shared.pages.get(move.noteId);
-        if (!note || note.type !== `${MODULE_ID}.note` || note.system.deleted) return;
-        if (!Number.isFinite(move.x) || !Number.isFinite(move.y)) return;
+        if (!note || note.type !== `${MODULE_ID}.note` || note.system.deleted) return false;
+        if (!Number.isFinite(move.x) || !Number.isFinite(move.y)) return false;
         seen.add(move.noteId);
       }
-      if (!unlockedOrReject([...seen], senderUserId)) return;
+      if (!unlockedOrReject([...seen], senderUserId)) return false;
       const changes = {};
       for (const move of message.moves) {
         const card = layout.system.cards?.[move.noteId] ?? {};
@@ -1842,7 +1842,7 @@ async function handleMessage(message, senderUserId) {
       }
       // One layout write for the whole group; no partial move is possible.
       await layout.update(changes);
-      return;
+      return true;
     }
 
     case "setCardPorts": {
@@ -2180,6 +2180,83 @@ async function handleMessage(message, senderUserId) {
         ...pins[id], noteId, x: action.x, y: action.y, isDefault: false
       };
       await layout.update({ "system.pins": pins });
+      return;
+    }
+
+    case "deletePins": {
+      // Pins-only selection deletion is one transaction: validate every ref, ownership and lock
+      // before the first write so an invalid/main/missing/locked ref rejects the whole batch.
+      if (!pinsEnabled()) return;
+      const refs = message.refs;
+      if (!Array.isArray(refs) || !refs.length || refs.length > 2000) return;
+      const layout = layoutPage(shared);
+      if (!layout) return;
+      const cards = layout.system.cards ?? {};
+      const pins = layout.system.pins ?? {};
+      const pinLinks = layout.system.pinLinks ?? {};
+      const live = new Set(allSharedNoteList(shared).filter(isLiveSharedNotePage).map(page => page.id));
+      const seen = new Set();
+      const removals = [];
+      for (const ref of refs) {
+        if (typeof ref !== "string" || !ref || ref.length > 200 || seen.has(ref)) return;
+        seen.add(ref);
+        if (ref.startsWith("p:")) {
+          const id = ref.slice(2);
+          const pin = pins[id];
+          if (!validAnchorId(id) || !pin || pin.isDefault) return;
+          if (pin.noteId && !live.has(pin.noteId)) return;
+          removals.push({ ref, kind: "p", id, ownerId: pin.noteId ?? "" });
+        } else if (ref.startsWith("n:")) {
+          const split = ref.indexOf(":", 2);
+          if (split < 0) return;
+          const ownerId = ref.slice(2, split), anchorId = ref.slice(split + 1);
+          if (!DOCUMENT_ID_RE.test(ownerId) || !live.has(ownerId) || !validAnchorId(anchorId)) return;
+          const anchor = cards[ownerId]?.anchors?.[anchorId];
+          // Main anchors are permanent: a batch naming one is invalid rather than a disable.
+          if (!anchor || anchor.kind !== "minor") return;
+          removals.push({ ref, kind: "n", ownerId, anchorId });
+        } else return;
+      }
+      const owners = [...new Set(removals.map(rem => rem.ownerId).filter(Boolean))];
+      const updates = {};
+      for (const rem of removals) {
+        if (rem.kind === "p") updates[`system.pins.-=${rem.id}`] = null;
+        else updates[`system.cards.${rem.ownerId}.anchors.-=${rem.anchorId}`] = null;
+      }
+      for (const [id, link] of Object.entries(pinLinks)) {
+        if (seen.has(link.source) || seen.has(link.target)) updates[`system.pinLinks.-=${id}`] = null;
+      }
+      const pageUpdates = [];
+      for (const owner of allSharedNoteList(shared)) {
+        let changed = false;
+        const links = (owner.system.links ?? []).filter(link => {
+          if (seen.has(link.sourcePinRef) || seen.has(link.targetPinRef)) {
+            changed = true;
+            return false;
+          }
+          for (const rem of removals) {
+            if (rem.kind !== "n") continue;
+            if (owner.id === rem.ownerId && link.sourceAnchorId === rem.anchorId) {
+              changed = true;
+              return false;
+            }
+            if (link.targetId === rem.ownerId && link.targetAnchorId === rem.anchorId) {
+              changed = true;
+              return false;
+            }
+          }
+          return true;
+        });
+        if (changed) {
+          pageUpdates.push([owner, links]);
+          owners.push(owner.id);
+        }
+      }
+      // Every affected owner (pin owners and page owners whose links change) is checked before
+      // the first write, so a locked endpoint rejects the whole transaction.
+      if (!unlockedOrReject([...new Set(owners)], senderUserId)) return;
+      await layout.update(updates);
+      for (const [owner, links] of pageUpdates) await owner.update({ "system.links": links });
       return;
     }
 

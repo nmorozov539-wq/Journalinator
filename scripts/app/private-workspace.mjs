@@ -51,13 +51,15 @@ export default class PrivateWorkspace {
   constructor({
     onChange, onSelectionChange, onSend, onStamp, onPinToolChange, onCopy,
     onStampAppearance, resolveNoteAppearance, resolveNoteCreationAppearance,
-    resolveCreationAppearance, onUpdateNoteAppearance
+    resolveCreationAppearance, onUpdateNoteAppearance, onSelectionModeChange, onDeletePins
   } = {}) {
     this.onChange = onChange ?? (() => {});
     this.onSelectionChange = onSelectionChange ?? (() => {});
     this.onSend = onSend ?? (() => {});
     this.onStamp = onStamp ?? (() => {});
     this.onPinToolChange = onPinToolChange ?? (() => {});
+    this.onSelectionModeChange = onSelectionModeChange ?? (() => {});
+    this.onDeletePins = onDeletePins ?? (() => {});
     this.onCopy = onCopy ?? (() => {});
     this.onStampAppearance = typeof onStampAppearance === "function" ? onStampAppearance : null;
     this.onNoteAppearance = typeof onUpdateNoteAppearance === "function" ? onUpdateNoteAppearance : null;
@@ -82,6 +84,9 @@ export default class PrivateWorkspace {
       onEditNote: (id, point, options) => this.beginEditing(id, point, null, null, options?.slot ?? null),
       onCreateNoteAt: (x, y) => this.openCreationMenuAt({ x, y }),
       onPinToolChange: active => this.onPinToolChange(active),
+      onSelectionModeChange: mode => this.onSelectionModeChange(mode),
+      onDeletePins: plan => this.onDeletePins(plan),
+      onDeletePinsBatch: refs => this.deletePins(refs),
       onMoveCard: (id, x, y) => this.moveCard(id, x, y),
       onMoveCards: moves => this.moveCards(moves),
       onResizeCard: (id, width, height) => this.resizeCard(id, width, height),
@@ -1280,6 +1285,68 @@ export default class PrivateWorkspace {
         origin: "drawn", edited: false, createdBy: this.page ? privateStore.ownerId(this.page) || "" : "",
         ...(appearance ? { appearance } : {})
       });
+    });
+  }
+
+  /**
+   * One all-or-nothing private pin batch delete. Every ref is validated (existence, owner,
+   * minor-only anchor, live note) before the single workspace save mutates anything.
+   */
+  async deletePins(refs) {
+    if (!this.workspace || !Array.isArray(refs) || !refs.length || refs.length > 2000) return false;
+    const layout = this.workspace.layout ?? {};
+    const pins = layout.pins ?? {};
+    const seen = new Set();
+    const removals = [];
+    for (const ref of refs) {
+      if (typeof ref !== "string" || !ref || seen.has(ref)) return false;
+      seen.add(ref);
+      if (ref.startsWith("p:")) {
+        const id = ref.slice(2);
+        const pin = pins[id];
+        if (!validAnchorId(id) || !pin || pin.isDefault) return false;
+        if (pin.noteId && !this.workspace.notes?.[pin.noteId]) return false;
+        removals.push({ ref, kind: "p", id, ownerId: pin.noteId ?? "" });
+      } else if (ref.startsWith("n:")) {
+        const split = ref.indexOf(":", 2);
+        if (split < 0) return false;
+        const ownerId = ref.slice(2, split), anchorId = ref.slice(split + 1);
+        const anchor = layout.cards?.[ownerId]?.anchors?.[anchorId];
+        if (!this.workspace.notes?.[ownerId] || !validAnchorId(anchorId)
+            || anchor?.kind !== "minor") return false;
+        removals.push({ ref, kind: "n", ownerId, anchorId });
+      } else return false;
+    }
+    const owners = [...new Set(removals.map(rem => rem.ownerId).filter(Boolean))];
+    if (owners.some(id => this.canvas.isNoteLocked?.(id) === true)) return false;
+    return this.#save(data => {
+      // Re-validate against the cloned workspace before the first mutation.
+      for (const rem of removals) {
+        if (rem.kind === "p") {
+          if (!data.layout.pins?.[rem.id] || data.layout.pins[rem.id].isDefault) return;
+        } else if (data.layout.cards?.[rem.ownerId]?.anchors?.[rem.anchorId]?.kind !== "minor") return;
+      }
+      for (const rem of removals) {
+        if (rem.kind === "p") {
+          delete data.layout.pins[rem.id];
+          continue;
+        }
+        delete data.layout.cards[rem.ownerId].anchors[rem.anchorId];
+      }
+      for (const [id, link] of Object.entries(data.layout.pinLinks ?? {})) {
+        if (seen.has(link.source) || seen.has(link.target)) delete data.layout.pinLinks[id];
+      }
+      for (const note of Object.values(data.notes ?? {})) {
+        note.links = (note.links ?? []).filter(link => {
+          if (seen.has(link.sourcePinRef) || seen.has(link.targetPinRef)) return false;
+          for (const rem of removals) {
+            if (rem.kind !== "n") continue;
+            if (note.id === rem.ownerId && link.sourceAnchorId === rem.anchorId) return false;
+            if (link.targetId === rem.ownerId && link.targetAnchorId === rem.anchorId) return false;
+          }
+          return true;
+        });
+      }
     });
   }
 

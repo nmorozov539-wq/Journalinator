@@ -161,6 +161,7 @@ const openFromPin = (canvas, ref) => {
   const pin = pinEl(canvas, ref);
   event(pin, "pointerdown", 700, 300);
   event(pin, "pointerup", 700, 300);
+  return canvas.openPinAppearance(ref);
 };
 const settlePinGesture = canvas => {
   event(canvas.root, "pointerdown", 5, 5);
@@ -170,13 +171,15 @@ const selectedStyle = canvas => popover(canvas).querySelector(".jn-pin-style-opt
 const previewFill = canvas => selectedStyle(canvas)
   ?.querySelector(".jn-ap-pin circle")?.getAttribute("fill");
 
-test("plain click opens an anchored popover; drag, link creation, outside, Escape and another pin close it", async () => {
+test("explicit appearance command opens an anchored popover; drag, link creation, outside, Escape and another pin close it", async () => {
   const { canvas, actions } = makeCanvas();
   const source = pinEl(canvas, "p:free1");
   source.getBoundingClientRect = () => ({ left: 200, top: 100, width: 20, height: 20, right: 220, bottom: 120 });
   openFromPin(canvas, "p:free1");
   const el = popover(canvas);
-  assert.equal(isOpen(canvas), true, "plain click opens the selected-pin popover");
+  assert.equal(isOpen(canvas), true, "the explicit selected-pin command opens the popover");
+  assert.equal(canvas.selectedPinRef, boardPinRef("free1"),
+    "a plain tap selects the pin without opening the popover");
   assert.equal(el.parentElement, canvas.root, "the popover is owned by the canvas root");
   assert.equal(el.style.position, "absolute", "the popover is screen-space");
   assert.ok(el.style.left && el.style.top, "the popover is anchored beside the pin");
@@ -265,8 +268,7 @@ test("an attached pin with a creator keeps Use creator selected and writes null"
   const { canvas, writes, getLastContext } = makeCanvas({ attached: true });
   try {
     const ref = pinRef(note._id, "main");
-    event(pinEl(canvas, ref), "pointerdown", 120, 80);
-    event(pinEl(canvas, ref), "pointerup", 120, 80);
+    openFromPin(canvas, ref);
     await tick();
     const creator = popover(canvas).querySelector(".jn-pin-creator-color");
     assert.equal(creator.getAttribute("aria-pressed"), "true",

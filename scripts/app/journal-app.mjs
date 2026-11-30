@@ -878,6 +878,9 @@ export default class JournalApp extends ApplicationV2 {
       button?.classList.toggle("on", active);
       button?.setAttribute("aria-pressed", String(active));
     },
+    onSelectionModeChange: mode => this.#onCanvasSelectionModeChange(mode),
+    onDeletePins: plan => this.#promptDeletePins(plan, this.#canvas),
+    onDeletePinsBatch: refs => requestWrite({ type: "deletePins", refs }),
     onMoveCard: (noteId, x, y) => requestWrite({ type: "moveCard", noteId, x, y }),
     onMoveCards: moves => requestWrite({ type: "moveCards", moves }),
     onResizeCard: (noteId, width, height) => this.#resizeCard(noteId, width, height),
@@ -987,6 +990,8 @@ export default class JournalApp extends ApplicationV2 {
       button?.classList.toggle("on", active);
       button?.setAttribute("aria-pressed", String(active));
     },
+    onSelectionModeChange: mode => this.#onCanvasSelectionModeChange(mode),
+    onDeletePins: plan => this.#promptDeletePins(plan, this.#private.canvas),
     onStampAppearance: (noteId, fields, context) =>
       this.#applyStampCanonical(noteId, fields, { ...context, private: true }),
     resolveNoteAppearance: noteId => this.#resolveNoteAppearance(noteId),
@@ -2936,6 +2941,71 @@ export default class JournalApp extends ApplicationV2 {
     }
   }
 
+  /**
+   * Placement tools end Pins only. Publish that back to the toolbar radios without re-clearing
+   * the canvas that just changed; the setter is idempotent for an unchanged mode.
+   */
+  #onCanvasSelectionModeChange(mode) {
+    const next = mode === "pins" ? "pins" : "all";
+    if (this.#selectionMode === next) return;
+    this.#selectionMode = next;
+    this.#applySelectionModeToCanvases();
+    this.#syncSelectionModeControls();
+  }
+
+  /** Mirrors the selection-mode fields into whichever toolbar is currently rendered. */
+  #syncSelectionModeControls() {
+    const root = this.element;
+    if (!root) return;
+    const pins = this.#selectionMode === "pins";
+    root.querySelectorAll(".journalinator-selection-mode").forEach(details => {
+      details.classList.toggle("on", pins);
+      details.querySelectorAll("[data-selection-mode]").forEach(input => {
+        input.checked = input.value === this.#selectionMode;
+        input.closest("label")?.classList.toggle("is-selected", input.checked);
+      });
+      const exclude = details.querySelector("[data-selection-exclude-main]");
+      if (exclude) {
+        exclude.checked = this.#excludeMainPins;
+        exclude.disabled = !pins;
+        exclude.closest("label")?.toggleAttribute("hidden", !pins);
+      }
+    });
+  }
+
+  /**
+   * One confirmation for a pin selection. Mixed selections keep mains and remove only the
+   * removable refs; Cancel writes nothing. The canvas performs the single grouped write.
+   */
+  #promptDeletePins(plan, canvas) {
+    if (!canvas || !plan?.removable?.length) {
+      if (plan?.main?.length) ui.notifications?.warn(t("JN.Pin.MainUndeletable"));
+      return false;
+    }
+    const removable = plan.removable.length;
+    const main = plan.main.length;
+    const links = plan.connectedLinks ?? 0;
+    const text = main
+      ? t("JN.Pin.DeleteConfirmMixed", { removable, main, links })
+      : t("JN.Pin.DeleteConfirm", { removable, links });
+    const deleteNow = () => canvas.deletePins(plan.removable);
+    if (removable <= 1 && !main) {
+      void deleteNow();
+      return true;
+    }
+    if (this.#deleteConfirmPending) return true;
+    this.#deleteConfirmPending = true;
+    void foundry.applications.api.DialogV2.confirm({
+      window: { title: t("JN.Pin.DeleteConfirmTitle") },
+      content: `<p>${foundry.utils.escapeHTML(text)}</p>`
+    }).then(confirmed => {
+      if (confirmed) return deleteNow();
+      return false;
+    }).catch(err => console.error("Journalinator: pin delete confirmation failed", err))
+      .finally(() => { this.#deleteConfirmPending = false; });
+    return true;
+  }
+
   #addPinContextLabel(canvas) {
     const element = canvas?.pinPopoverElement;
     if (!element || element.hidden) return;
@@ -3171,17 +3241,7 @@ export default class JournalApp extends ApplicationV2 {
         } else if (Object.hasOwn(input.dataset, "selectionExcludeMain")) {
           this.#excludeMainPins = input.checked;
         }
-        const details = input.closest(".journalinator-selection-mode");
-        const pins = this.#selectionMode === "pins";
-        details?.classList.toggle("on", pins);
-        details?.querySelectorAll("[data-selection-mode]").forEach(radio => {
-          radio.closest("label")?.classList.toggle("is-selected", radio.checked);
-        });
-        const exclude = details?.querySelector("[data-selection-exclude-main]");
-        if (exclude) {
-          exclude.disabled = !pins;
-          exclude.closest("label")?.toggleAttribute("hidden", !pins);
-        }
+        this.#syncSelectionModeControls();
         this.#applySelectionModeToCanvases();
       });
     });

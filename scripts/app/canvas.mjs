@@ -222,6 +222,10 @@ export default class JournalCanvas {
     this.lastPinGestureAt = 0;
     this.selectedPinRef = null;
     this.selectedPinRefs = new Set();
+    // Pins-only selection is a viewer mode; attached pins stay stable pin refs instead of
+    // selecting their owning note. All mode preserves the historical note-owned selection.
+    this.selectionMode = "all";
+    this.excludeMainPins = false;
     this.hoverPinRef = null;
     this.pinOverride = null;
     this.groupPinOverrides = new Map();
@@ -316,6 +320,7 @@ export default class JournalCanvas {
       <div class="jn-floating-toolbar" role="toolbar" aria-orientation="vertical" aria-label="${t("JN.Toolbar.Title")}" hidden></div>
       <div class="jn-floating-popover" role="dialog" aria-label="${t("JN.Toolbar.Title")}" hidden></div>
       <div class="jn-pin-popover" role="dialog" aria-label="${t("JN.Pin.Appearance")}" hidden></div>
+      <div class="jn-pin-selection-status" role="status" aria-live="polite" hidden></div>
       <div class="jn-link-placement-hint" role="status" hidden></div>
     `;
     {
@@ -344,6 +349,7 @@ export default class JournalCanvas {
     this.floatingToolbar = this.root.querySelector(".jn-floating-toolbar");
     this.floatingPopover = this.root.querySelector(".jn-floating-popover");
     this.pinPopoverElement = this.root.querySelector(".jn-pin-popover");
+    this.pinSelectionStatus = this.root.querySelector(".jn-pin-selection-status");
     this.floatingPopoverId = `jn-floating-popover-${threadMaskSequence}`;
     this.floatingPopover.id = this.floatingPopoverId;
     this.floatingToolbarSignature = "none";
@@ -414,6 +420,63 @@ export default class JournalCanvas {
       this.#disposeBackgroundPainter();
     }
     return this;
+  }
+
+  /**
+   * Viewer selection mode. "pins" makes every pin (attached or free) its own selectable object;
+   * "all" keeps the historical behavior where an attached pin selects its owner note.
+   * Entering Pins only ends placement gestures and clears incompatible object selections.
+   */
+  setSelectionMode({ mode, excludeMainPins } = {}) {
+    const next = mode === "pins" ? "pins" : "all";
+    const changed = next !== this.selectionMode;
+    this.selectionMode = next;
+    this.excludeMainPins = next === "pins" ? !!excludeMainPins : false;
+    if (changed) {
+      if (next === "pins") this.#enterPinsSelectionMode();
+      else this.#clearPinSelection();
+    } else if (next === "pins" && this.excludeMainPins) {
+      // The viewer just excluded mains while some were selected; drop only those refs.
+      const refs = this.#pinSelectionRefs().filter(ref => !this.#isMainPinRef(ref));
+      this.#setPinSelection(refs, refs[0] ?? null);
+    }
+    this.#syncPinSelection();
+    this.#syncFloatingToolbar();
+    return this;
+  }
+
+  /** Clears every incompatible object and any armed pin/link gesture when Pins only starts. */
+  #enterPinsSelectionMode() {
+    this.#cancelPinInteraction();
+    this.cancelLinkTool();
+    this.#clearRouteDrop();
+    this.#closePinPopover();
+    if (this.pinTool) this.deactivatePinTool();
+    this.#setSelection([], null, [], []);
+  }
+
+  /** Placement wins over Pins only: arming a tool publishes the switch back to the host. */
+  #leavePinsSelectionMode() {
+    if (this.selectionMode !== "pins") return false;
+    this.selectionMode = "all";
+    this.#syncPinSelection();
+    this.callbacks.onSelectionModeChange?.("all");
+    return true;
+  }
+
+  /**
+   * Explicit selected-pin appearance command for host UI (for example a toolbar dropdown).
+   * Tapping a pin never calls this automatically; it is opt-in and read-only aware.
+   */
+  openPinAppearance(ref, anchor = null) {
+    if (!ref || this.readOnly) return false;
+    const pin = [...this.pinLayer.querySelectorAll("[data-pin-ref]")]
+      .find(candidate => candidate.dataset.pinRef === ref) ?? anchor;
+    const context = this.#pinContextForElement(pin);
+    if (!context) return false;
+    const resolved = this.#resolvePinAppearance(context);
+    if (!resolved) return false;
+    return this.#openPinPopover({ mode: "pin", context, anchor: pin ?? anchor, ref, resolved });
   }
 
   /** Opens the future-pin default editor anchored to the host's pin-tool menu trigger. */
@@ -2169,17 +2232,6 @@ export default class JournalCanvas {
     return true;
   }
 
-  #openPinPopoverForRef(ref) {
-    if (!ref || this.readOnly) return false;
-    const pin = [...this.pinLayer.querySelectorAll("[data-pin-ref]")]
-      .find(candidate => candidate.dataset.pinRef === ref);
-    const context = this.#pinContextForElement(pin);
-    if (!context) return false;
-    const resolved = this.#resolvePinAppearance(context);
-    if (!resolved) return false;
-    return this.#openPinPopover({ mode: "pin", context, anchor: pin, ref, resolved });
-  }
-
   #syncPinPopover() {
     const state = this.pinPopover;
     if (!state) return;
@@ -2300,6 +2352,24 @@ export default class JournalCanvas {
     }
   }
 
+  /** All selected pin refs, attached (`n:`) and free/board (`p:`), in stable order. */
+  #pinSelectionRefs() {
+    const refs = new Set(this.selectedPinRefs);
+    if (this.selectedPinRef) refs.add(this.selectedPinRef);
+    return [...refs].filter(ref => this.#pinPoint(ref));
+  }
+
+  #isMainPinRef(ref) {
+    if (typeof ref !== "string" || !ref.startsWith("n:")) return false;
+    return ref.slice(ref.indexOf(":", 2) + 1) === "main";
+  }
+
+  #setPinSelection(refs, primary = null) {
+    this.selectedPinRefs = new Set([...new Set(refs)].filter(ref => this.#pinPoint(ref)));
+    this.selectedPinRef = primary && this.selectedPinRefs.has(primary) ? primary : null;
+    this.#syncPinSelection();
+  }
+
   /** Selected pins get a persistent ring and an accessible label explaining the delete keys. */
   #syncPinSelection() {
     const pins = this.pinLayer.querySelectorAll("[data-pin-ref]");
@@ -2311,9 +2381,10 @@ export default class JournalCanvas {
     for (const ref of this.selectedPinRefs) {
       if (!valid.has(ref)) this.selectedPinRefs.delete(ref);
     }
+    const selected = new Set(this.selectedPinRefs);
+    if (this.selectedPinRef) selected.add(this.selectedPinRef);
     for (const pin of pins) {
-      const isSelected = pin.dataset.pinRef === this.selectedPinRef
-        || this.selectedPinRefs.has(pin.dataset.pinRef);
+      const isSelected = selected.has(pin.dataset.pinRef);
       const main = pin.dataset.anchorKind === "main";
       const label = isSelected
         ? t(main ? "JN.Pin.SelectedMain" : "JN.Pin.SelectedMinor")
@@ -2322,6 +2393,12 @@ export default class JournalCanvas {
       pin.setAttribute("aria-label", label);
       if (isSelected) pin.setAttribute("title", label);
       else pin.removeAttribute("title");
+    }
+    const status = this.pinSelectionStatus;
+    if (status) {
+      const count = [...selected].filter(ref => valid.has(ref)).length;
+      status.hidden = this.selectionMode !== "pins" || count === 0;
+      if (!status.hidden) status.textContent = t("JN.Pin.SelectionCount", { count });
     }
   }
 
@@ -2338,6 +2415,299 @@ export default class JournalCanvas {
     this.selectedPinRef = null;
     this.selectedPinRefs.clear();
     this.#syncPinSelection();
+  }
+
+  /** Pins-only click: replace the selection, or add/remove one ref with Ctrl/Cmd. */
+  #applyPinClick(ref, additive) {
+    if (!ref || !this.#pinPoint(ref)) return;
+    // Excluded mains are not selectable through either click or box selection.
+    if (this.selectionMode === "pins" && this.excludeMainPins && this.#isMainPinRef(ref)) return;
+    if (additive) {
+      const refs = new Set(this.#pinSelectionRefs());
+      if (refs.has(ref)) refs.delete(ref); else refs.add(ref);
+      const list = [...refs];
+      this.#setSelection([], null, [], list);
+      this.#setPinSelection(list, refs.has(ref) ? ref : (list[0] ?? null));
+      return;
+    }
+    this.#setSelection([], null, [], [ref]);
+    this.#setPinSelection([ref], ref);
+  }
+
+  /**
+   * Unique affected owners and free pins for a pin group drag. Two pins on one note contribute
+   * that note once; free board pins move by the same world delta independently.
+   */
+  #pinGroupOrigins(refs) {
+    const origins = new Map();
+    const freeOrigins = new Map();
+    const ownerIds = new Set();
+    for (const ref of refs) {
+      const point = this.#pinPoint(ref);
+      if (!point) continue;
+      const noteId = this.#pinOwnerNoteId(ref);
+      if (noteId && this.cardEls.has(noteId)) ownerIds.add(noteId);
+      else if (ref.startsWith("p:")) freeOrigins.set(ref, { x: point.x, y: point.y });
+    }
+    for (const noteId of ownerIds) {
+      const box = this.#cardBox(noteId);
+      const stored = this.layout.cards?.[noteId] ?? {};
+      origins.set(noteId, {
+        x: box.x,
+        y: box.y,
+        storedX: Number.isFinite(stored.x) ? stored.x : box.x,
+        storedY: Number.isFinite(stored.y) ? stored.y : box.y,
+        auto: stored.sizing?.mode !== "manual" || !stored.sizing
+      });
+    }
+    const locked = this.readOnly || [...ownerIds].some(id => this.#isLocked(id));
+    return { origins, freeOrigins, ownerIds, locked };
+  }
+
+  #pinSelectionDrag(ref, ev) {
+    const additive = ev.ctrlKey || ev.metaKey;
+    const current = this.#pinSelectionRefs();
+    const refs = additive
+      ? [...new Set([...current, ref])]
+      : (current.includes(ref) ? current : [ref]);
+    const plan = this.#pinGroupOrigins(refs);
+    return {
+      type: "pin-selection",
+      ref,
+      refs,
+      additive,
+      sx: ev.clientX,
+      sy: ev.clientY,
+      moved: 0,
+      ...plan
+    };
+  }
+
+  #previewPinGroupDrag(drag, ev) {
+    if (!drag || drag.locked) return;
+    const dx = (ev.clientX - drag.sx) / this.view.k;
+    const dy = (ev.clientY - drag.sy) / this.view.k;
+    for (const [id, origin] of drag.origins) {
+      const el = this.cardEls.get(id);
+      if (!el) continue;
+      el.style.left = `${origin.x + dx}px`;
+      el.style.top = `${origin.y + dy}px`;
+    }
+    if (drag.freeOrigins.size) {
+      this.groupPinOverrides = new Map([...drag.freeOrigins].map(([ref, origin]) => [
+        ref, { x: origin.x + dx, y: origin.y + dy, nx: 0, ny: 0, movable: true }
+      ]));
+    }
+    this.#queueLinkDraw();
+  }
+
+  #restorePinGroupDrag(drag) {
+    if (!drag) return;
+    for (const [id, origin] of drag.origins) {
+      const el = this.cardEls.get(id);
+      if (!el) continue;
+      el.style.left = `${origin.x}px`;
+      el.style.top = `${origin.y}px`;
+    }
+    for (const ref of drag.freeOrigins.keys()) this.groupPinOverrides.delete(ref);
+    this.#flushLinkDraw();
+  }
+
+  /**
+   * One grouped move: owner notes are written through the canonical card-move batch, then free
+   * pins move by the same world delta. Any lock/read-only/refused write restores all previews and
+   * reports failure, never a partial success.
+   */
+  async #commitPinGroupDrag(drag, ev) {
+    if (!drag) return false;
+    if (this.readOnly) {
+      this.#restorePinGroupDrag(drag);
+      this.#warnReadOnly();
+      return false;
+    }
+    if ([...drag.origins.keys()].some(id => this.#isLocked(id))) {
+      this.#restorePinGroupDrag(drag);
+      this.#warnLocked();
+      return false;
+    }
+    const dx = (ev.clientX - drag.sx) / this.view.k;
+    const dy = (ev.clientY - drag.sy) / this.view.k;
+    const moves = [];
+    for (const [id, origin] of drag.origins) {
+      const el = this.cardEls.get(id);
+      const liveX = Number.parseFloat(el?.style.left);
+      const liveY = Number.parseFloat(el?.style.top);
+      const x = origin.auto && Number.isFinite(liveX) ? origin.storedX + (liveX - origin.x) : liveX;
+      const y = origin.auto && Number.isFinite(liveY) ? origin.storedY + (liveY - origin.y) : liveY;
+      if (Number.isFinite(x) && Number.isFinite(y)) moves.push({ noteId: id, x, y });
+    }
+    const freeTargets = new Map([...drag.freeOrigins].map(([ref, origin]) => [
+      ref, { x: origin.x + dx, y: origin.y + dy }
+    ]));
+    let noteWrite = null;
+    const noteCallback = moves.length > 1 ? this.callbacks.onMoveCards : this.callbacks.onMoveCard;
+    if (moves.length && typeof noteCallback !== "function") {
+      this.#restorePinGroupDrag(drag);
+      ui.notifications?.warn(t("JN.Pin.MoveRejected"));
+      return false;
+    }
+    if (moves.length > 1) noteWrite = this.callbacks.onMoveCards?.(moves);
+    else if (moves.length === 1) {
+      noteWrite = this.callbacks.onMoveCard?.(moves[0].noteId, moves[0].x, moves[0].y);
+    }
+    try {
+      const result = await Promise.resolve(noteWrite);
+      if (result === false) throw new Error("rejected");
+    } catch {
+      this.#restorePinGroupDrag(drag);
+      ui.notifications?.warn(t("JN.Pin.MoveRejected"));
+      return false;
+    }
+    if (freeTargets.size) {
+      this.groupPinOverrides = new Map([...freeTargets].map(([ref, point]) => [
+        ref, { ...point, nx: 0, ny: 0, movable: true }
+      ]));
+      this.pendingGroupPinMoves = freeTargets;
+      if (this.groupPinDropTimer !== null) globalThis.clearTimeout(this.groupPinDropTimer);
+      this.groupPinDropTimer = globalThis.setTimeout(() => {
+        this.groupPinDropTimer = null;
+        if (!this.pendingGroupPinMoves.size) return;
+        this.pendingGroupPinMoves.clear();
+        this.groupPinOverrides.clear();
+        this.#flushLinkDraw();
+      }, 2000);
+      const writes = [];
+      for (const [ref, point] of freeTargets) {
+        writes.push(this.callbacks.onBoardPinAction?.({
+          type: "move", ref, noteId: "", x: point.x, y: point.y
+        }));
+      }
+      Promise.allSettled(writes).then(results => {
+        if (!results.some(item => item.status === "rejected" || item.value === false)) return;
+        for (const ref of freeTargets.keys()) {
+          this.pendingGroupPinMoves.delete(ref);
+          this.groupPinOverrides.delete(ref);
+        }
+        this.#flushLinkDraw();
+      });
+    }
+    return true;
+  }
+
+  /** Connected pin links and note-link endpoints touching one removable pin ref. */
+  #pinLinkRefsFor(ref) {
+    const links = new Set();
+    for (const [id, link] of Object.entries(this.layout.pinLinks ?? {})) {
+      if (link?.source === ref || link?.target === ref) links.add(`pin:${id}`);
+    }
+    const split = ref.startsWith("n:") ? ref.indexOf(":", 2) : -1;
+    const noteId = split > 2 ? ref.slice(2, split) : "";
+    const anchorId = split > 2 ? ref.slice(split + 1) : "";
+    for (const note of this.notes ?? []) {
+      for (const link of note.system?.links ?? []) {
+        if (link?.sourcePinRef === ref || link?.targetPinRef === ref) {
+          links.add(`note:${note._id}:${link.id}`);
+          continue;
+        }
+        if (!noteId || !anchorId) continue;
+        if (note._id === noteId && link?.sourceAnchorId === anchorId
+            || link?.targetId === noteId && link?.targetAnchorId === anchorId) {
+          links.add(`note:${note._id}:${link.id}`);
+        }
+      }
+    }
+    return links;
+  }
+
+  /** Removable/main split and unique connected-link count for the current pin selection. */
+  getPinDeletionPlan() {
+    const refs = this.#pinSelectionRefs();
+    const removable = [];
+    const main = [];
+    for (const ref of refs) {
+      if (this.#isMainPinRef(ref) || this.#pinPoint(ref)?.movable !== true) main.push(ref);
+      else removable.push(ref);
+    }
+    const links = new Set();
+    const affectedNoteIds = new Set();
+    for (const ref of removable) {
+      const noteId = this.#pinOwnerNoteId(ref);
+      if (noteId) affectedNoteIds.add(noteId);
+      for (const id of this.#pinLinkRefsFor(ref)) {
+        links.add(id);
+        const [kind, note] = id.split(":");
+        if (kind === "note" && note) affectedNoteIds.add(note);
+      }
+    }
+    return { refs, removable, main, connectedLinks: links.size, affectedNoteIds: [...affectedNoteIds] };
+  }
+
+  /** Host prompt entry point for Delete/Backspace on a pin selection. */
+  requestDeleteSelectedPins() {
+    const plan = this.getPinDeletionPlan();
+    if (!plan.removable.length) {
+      if (plan.main.length) ui.notifications?.warn(t("JN.Pin.MainUndeletable"));
+      return plan.main.length > 0;
+    }
+    if (typeof this.callbacks.onDeletePins === "function") {
+      this.callbacks.onDeletePins(plan);
+      return true;
+    }
+    if (plan.removable.length === 1 && !plan.main.length) {
+      return this.#deleteTargetPin(plan.removable[0]);
+    }
+    return false;
+  }
+
+  /** Grouped batch delete after the host confirmation. One callback, all refs at once. */
+  async deletePins(refs) {
+    if (this.readOnly) {
+      this.#warnReadOnly();
+      return false;
+    }
+    const list = [...new Set(Array.isArray(refs) ? refs : [])]
+      .filter(ref => typeof ref === "string" && this.#pinPoint(ref));
+    if (!list.length) return false;
+    if (list.some(ref => this.#isMainPinRef(ref) || this.#pinPoint(ref)?.movable !== true)) {
+      ui.notifications?.warn(t("JN.Pin.MainUndeletable"));
+      return false;
+    }
+    const owners = [...new Set(list.map(ref => this.#pinOwnerNoteId(ref)).filter(Boolean))];
+    const plan = this.getPinDeletionPlan();
+    for (const id of plan.affectedNoteIds) owners.push(id);
+    if ([...new Set(owners)].some(id => this.#isLocked(id))) {
+      this.#warnLocked();
+      return false;
+    }
+    this.#cancelPinInteraction();
+    this.#clearRouteDrop();
+    const batch = this.callbacks.onDeletePinsBatch;
+    let write = null;
+    try {
+      write = typeof batch === "function"
+        ? batch(list)
+        : Promise.all(list.map(ref => this.callbacks.onBoardPinAction?.({ type: "delete", ref })));
+    } catch {
+      ui.notifications?.warn(t("JN.Pin.DeleteRejected"));
+      return false;
+    }
+    try {
+      const result = await Promise.resolve(write);
+      if (result === false) {
+        ui.notifications?.warn(t("JN.Pin.DeleteRejected"));
+        return false;
+      }
+    } catch {
+      ui.notifications?.warn(t("JN.Pin.DeleteRejected"));
+      return false;
+    }
+    // Clear only after the grouped write was accepted, so a rejected batch leaves the
+    // selection available for a retry.
+    if (this.selectedPinRef && list.includes(this.selectedPinRef)) this.selectedPinRef = null;
+    for (const ref of list) this.selectedPinRefs.delete(ref);
+    if (this.hoverPinRef && list.includes(this.hoverPinRef)) this.hoverPinRef = null;
+    this.#syncPinSelection();
+    return true;
   }
 
   #pinPoint(ref, boxes = null) {
@@ -3444,11 +3814,34 @@ export default class JournalCanvas {
   }
 
   /**
-   * Returns true when a selected or hovered pin owns this Delete/Backspace press. Movable pins
-   * are removed once per press; the permanent main pin consumes the key without any write so the
-   * shortcut cannot fall through to note or link deletion.
+   * Returns true when a selected or hovered pin owns this Delete/Backspace press. A Pins-only
+   * selection uses the grouped host prompt/batch path; the legacy single selected/hovered pin
+   * keeps its immediate single-ref delete. A main-only selection consumes the key with a reason
+   * and never falls through to note/link deletion.
    */
   deletePinForShortcut({ repeat = false } = {}) {
+    const selected = this.#pinSelectionRefs();
+    if (this.selectionMode === "pins" || selected.length > 1) {
+      if (!selected.length && !this.hoverPinRef) return false;
+      if (repeat) return true;
+      this.#cancelPinInteraction();
+      if (selected.length) {
+        // The host may prompt or batch this; either way the pin selection owns the key so it
+        // can never fall through to note/link deletion.
+        this.requestDeleteSelectedPins();
+        return true;
+      }
+      if (this.hoverPinRef) {
+        if (this.#isMainPinRef(this.hoverPinRef)
+            || this.#pinPoint(this.hoverPinRef)?.movable !== true) {
+          ui.notifications?.warn(t("JN.Pin.MainUndeletable"));
+        } else {
+          this.#deleteTargetPin(this.hoverPinRef);
+        }
+        return true;
+      }
+      return false;
+    }
     const ref = this.#pinDeleteRef();
     if (!ref) {
       // A ref left behind by a render/pin removal must not consume the shortcut as a no-op.
@@ -3460,7 +3853,11 @@ export default class JournalCanvas {
       // main pin still refuses the delete, but must not leave the next pin click interpreted as
       // the second half of a connection instead of a fresh selection.
       this.#cancelPinInteraction();
-      this.#deleteTargetPin(ref);
+      if (this.#isMainPinRef(ref) || this.#pinPoint(ref)?.movable !== true) {
+        ui.notifications?.warn(t("JN.Pin.MainUndeletable"));
+      } else {
+        this.#deleteTargetPin(ref);
+      }
     }
     return true;
   }
@@ -4579,7 +4976,7 @@ export default class JournalCanvas {
   #finishSelection(drag, clientX, clientY) {
     this.selectionBox.style.display = "none";
     if (drag.moved <= DRAG_THRESHOLD) {
-      this.#setSelection([], null);
+      this.#setSelection([], null, [], []);
       return;
     }
     const left = Math.min(drag.sx, clientX);
@@ -4590,6 +4987,23 @@ export default class JournalCanvas {
       const box = el.getBoundingClientRect();
       return box.right >= left && box.left <= right && box.bottom >= top && box.top <= bottom;
     };
+    const topLeft = this.#toWorld(left, top);
+    const bottomRight = this.#toWorld(right, bottom);
+    const x0 = Math.min(topLeft.x, bottomRight.x), x1 = Math.max(topLeft.x, bottomRight.x);
+    const y0 = Math.min(topLeft.y, bottomRight.y), y1 = Math.max(topLeft.y, bottomRight.y);
+    if (this.selectionMode === "pins") {
+      // Pins only: attached pins stay stable refs; owners/labels/links are never added.
+      const refs = new Set(drag.additive ? drag.initialPinRefs ?? [] : []);
+      for (const pin of this.pinLayer.querySelectorAll("[data-pin-ref]")) {
+        const ref = pin.dataset.pinRef;
+        if (this.excludeMainPins && this.#isMainPinRef(ref)) continue;
+        const point = this.#pinPoint(ref);
+        if (!point || point.x < x0 || point.x > x1 || point.y < y0 || point.y > y1) continue;
+        refs.add(ref);
+      }
+      this.#setSelection([], null, [], [...refs]);
+      return;
+    }
     const notes = new Set(drag.additive ? drag.initialIds : []);
     const labels = new Set(drag.additive ? drag.initialLabelIds : []);
     for (const [id, el] of this.cardEls) {
@@ -4602,10 +5016,6 @@ export default class JournalCanvas {
     // embedded/nonvisual environments. An attached pin selects its owning note; only free board
     // pins join the selection as independent objects.
     const pins = new Set(drag.additive ? drag.initialPinRefs ?? [] : []);
-    const topLeft = this.#toWorld(left, top);
-    const bottomRight = this.#toWorld(right, bottom);
-    const x0 = Math.min(topLeft.x, bottomRight.x), x1 = Math.max(topLeft.x, bottomRight.x);
-    const y0 = Math.min(topLeft.y, bottomRight.y), y1 = Math.max(topLeft.y, bottomRight.y);
     for (const pin of this.pinLayer.querySelectorAll("[data-pin-ref]")) {
       const ref = pin.dataset.pinRef;
       const point = this.#pinPoint(ref);
@@ -4725,7 +5135,9 @@ export default class JournalCanvas {
 
   /** True while a pin drag (new thread or moving a pin) may auto-scroll the camera. */
   #edgePanWanted() {
-    return !!this.pinInteraction && (this.pinInteraction.mode === "thread" || this.pinInteraction.mode === "move");
+    return !!this.pinInteraction
+      && (this.pinInteraction.mode === "thread" || this.pinInteraction.mode === "move"
+        || this.pinInteraction.mode === "move-owner");
   }
 
   #startEdgePan() {
@@ -4763,6 +5175,8 @@ export default class JournalCanvas {
 
   togglePinTool() {
     if (this.readOnly) return this.#warnReadOnly();
+    // Placement and Pins-only selection have explicit precedence: arming placement ends it.
+    this.#leavePinsSelectionMode();
     this.pinTool = !this.pinTool;
     this.root.classList.toggle("jn-placing-pin", this.pinTool);
     this.callbacks.onPinToolChange?.(this.pinTool);
@@ -4908,6 +5322,16 @@ export default class JournalCanvas {
     // pointermove never forces a fresh layout just to convert client to world coordinates.
     state.rect ??= this.root.getBoundingClientRect();
     const point = this.#toWorld(ev.clientX, ev.clientY, state.rect);
+    if (state.mode === "move-owner") {
+      const drag = state.groupDrag;
+      if (!drag) return;
+      drag.moved = Math.max(drag.moved, Math.abs(ev.clientX - drag.sx) + Math.abs(ev.clientY - drag.sy));
+      for (const pin of this.root.querySelectorAll("[data-pin-ref]")) {
+        if (pin.dataset.pinRef === state.sourceRef) pin.style.visibility = "hidden";
+      }
+      this.#previewPinGroupDrag(drag, ev);
+      return;
+    }
     if (state.mode === "thread") {
       const start = this.#pinPoint(state.sourceRef);
       if (start && this.previewPath) this.#paintPreview({ ...start, nx: 0, ny: 0 }, { ...point, nx: 0, ny: 0 });
@@ -4966,7 +5390,13 @@ export default class JournalCanvas {
 
   #finishPinMove(ev) {
     const state = this.pinInteraction;
-    if (!state || state.mode !== "move") return;
+    if (!state || state.mode !== "move" && state.mode !== "move-owner") return;
+    if (state.mode === "move-owner") {
+      const drag = state.groupDrag;
+      this.#cancelPinInteraction();
+      if (drag) void this.#commitPinGroupDrag(drag, ev);
+      return;
+    }
     const point = this.#toWorld(ev.clientX, ev.clientY, state.rect ?? null);
     const noteId = this.#hitCanvas(ev).noteId;
     if (noteId && this.#isLocked(noteId)) {
@@ -5014,6 +5444,7 @@ export default class JournalCanvas {
   toggleLinkTool() {
     if (this.readOnly) return this.#warnReadOnly();
     if (this.linkPlacement) return this.cancelLinkTool();
+    this.#leavePinsSelectionMode();
     this.#closeContextMenu();
     this.linkPlacement = { source: null, pins: [] };
     this.root.dataset.placingLink = "true";
@@ -5935,7 +6366,7 @@ export default class JournalCanvas {
         // click that completes a connection still leaves that clicked pin selected.
         if (hit.directPin) {
           this.hoverPinRef = hit.ref;
-          if (!this.readOnly) this.#setSelectedPin(hit.ref);
+          if (!this.readOnly && this.selectionMode !== "pins") this.#setSelectedPin(hit.ref);
         }
         if (this.pinInteraction) {
           ev.preventDefault();
@@ -5948,10 +6379,38 @@ export default class JournalCanvas {
               && Date.now() - state.firstAt <= 450) {
             state.mode = "move";
             this.#endLinkPreview();
+            // An attached pin moves its owning note; it never converts into a free board pin.
+            // Main pins are moved through a Pins-only selection drag so the click-armed link
+            // gesture in All mode keeps using them as a connection endpoint.
+            if (this.#pinOwnerNoteId(state.sourceRef)) {
+              const selected = this.#pinSelectionRefs();
+              const refs = selected.includes(state.sourceRef) ? selected : [state.sourceRef];
+              state.groupDrag = {
+                ref: state.sourceRef,
+                sx: ev.clientX,
+                sy: ev.clientY,
+                moved: 0,
+                ...this.#pinGroupOrigins(refs)
+              };
+              state.mode = "move-owner";
+            }
           }
           state.press = { sx: ev.clientX, sy: ev.clientY, moved: 0,
-            finish: state.mode === "thread" || state.mode === "move" && !same };
+            finish: state.mode === "thread" || state.mode === "move" && !same
+              || state.mode === "move-owner" && !same };
           // Capture is taken on the first real movement, not on a plain press.
+          return;
+        }
+        if (hit.directPin && this.selectionMode === "pins") {
+          // Pins only: a press selects/drags pins and never starts a link thread. A click that
+          // both selects and starts a connection is therefore impossible in this mode.
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (this.excludeMainPins && this.#isMainPinRef(hit.ref)) return;
+          this.root.focus({ preventScroll: true });
+          this.#markPinGesture();
+          lastBoardClick = null;
+          drag = this.#pinSelectionDrag(hit.ref, ev);
           return;
         }
         if (hit.directPin && !this.readOnly) {
@@ -5987,6 +6446,21 @@ export default class JournalCanvas {
       if (ev.target.closest(PATCH_NOTES_SELECTOR)) return;
       if (ev.target.closest(".jn-route-chooser")) return;
       if (ev.target.closest(".jn-floating-toolbar, .jn-floating-popover, .jn-note-controls, .jn-note-popover, .jn-selection-bar")) return;
+      if (this.selectionMode === "pins" && ev.button === 0
+          && !ev.target.closest(".jn-card input, .jn-card textarea, .jn-context-menu")) {
+        // Empty canvas, a card, a label or a link all clear/box-select pins in this mode. They
+        // never select the card, label or link that happens to sit under the pointer.
+        this.root.focus({ preventScroll: true });
+        this.#closeContextMenu();
+        this.#clearRouteDrop();
+        lastBoardClick = null;
+        drag = {
+          type: "selection", sx: ev.clientX, sy: ev.clientY, moved: 0,
+          additive: ev.ctrlKey || ev.metaKey, initialIds: [], initialLabelIds: [],
+          initialPinRefs: this.#pinSelectionRefs()
+        };
+        return;
+      }
       if (!this.linkPlacement && !ev.altKey
           && ev.target.closest(".jn-note-body a[href], .jn-note-body input[type=\"checkbox\"]")) return;
       if (this.linkPlacement && ev.button === 0 && !ev.target.closest(".jn-context-menu, input, textarea")) {
@@ -6187,6 +6661,8 @@ export default class JournalCanvas {
         el.classList.add("jn-sized");
         this.cardSizes.delete(drag.id);
         this.#queueLinkDraw();
+      } else if (drag.type === "pin-selection") {
+        if (drag.moved > DRAG_THRESHOLD) this.#previewPinGroupDrag(drag, ev);
       } else if (drag.type === "card") {
         if (drag.readOnly) return;
         for (const id of drag.ids) {
@@ -6254,15 +6730,13 @@ export default class JournalCanvas {
         const press = state.press;
         state.press = null;
         if (ev.type !== "pointerup") this.#cancelPinInteraction();
-        else if (state.mode === "move") {
+        else if (state.mode === "move" || state.mode === "move-owner") {
           if (press.moved > DRAG_THRESHOLD || press.finish) this.#finishPinMove(ev);
           else this.#updatePinInteraction(ev);
         } else if (press.moved > DRAG_THRESHOLD || press.finish) this.#finishPinConnection(ev);
         else {
-          // A plain first click is both the existing thread-arm click and the selected-pin
-          // editor trigger. Opening never consumes the link flow; a following pin press still
-          // completes a connection after closing this editor.
-          if (state.mode === "thread") this.#openPinPopoverForRef(state.sourceRef);
+          // A plain first click arms the thread. Selection feedback already happened on press;
+          // the on-pin appearance popover deliberately never opens from a tap.
           this.#updatePinInteraction(ev);
         }
         return;
@@ -6302,6 +6776,9 @@ export default class JournalCanvas {
         } else if (!wasClick) {
           this.#flushLinkDraw();
         }
+      } else if (drag.type === "pin-selection") {
+        if (wasClick) this.#applyPinClick(drag.ref, drag.additive);
+        else void this.#commitPinGroupDrag(drag, ev);
       } else if (drag.type === "card") {
         if (wasClick) {
           if (drag.toggle) {
@@ -6565,10 +7042,15 @@ export default class JournalCanvas {
     return [...ids].filter(id => this.cardEls.has(id));
   }
 
-  /** Free board pins selected independently of a note; attached pins travel with their card. */
+  /** Every selected pin ref, attached (`n:`) and free/board (`p:`), in stable order. */
   getSelectedPinRefs() {
-    return [...this.selectedPinRefs].filter(ref =>
-      ref.startsWith("p:") && this.layout.pins?.[ref.slice(2)]);
+    return this.#pinSelectionRefs();
+  }
+
+  /** Free board pins only, for callers that move pins independently of their owners. */
+  getSelectedFreePinRefs() {
+    return this.#pinSelectionRefs().filter(ref =>
+      ref.startsWith("p:") && this.layout.pins?.[ref.slice(2)] && !this.layout.pins[ref.slice(2)].noteId);
   }
 
   getSelectedLabelIds() {

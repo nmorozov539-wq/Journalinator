@@ -483,6 +483,29 @@
   line-height: 1.3;
 }
 
+/* Pins-only feedback: visible count keeps additive selections legible. */
+.jn-pin-selection-status {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  z-index: 30;
+  transform: translateX(-50%);
+  max-width: min(80%, 320px);
+  padding: 4px 10px;
+  border: 1px solid var(--jn-ap-border, rgba(246, 223, 174, .45));
+  border-radius: 999px;
+  background: var(--jn-ap-panel, rgba(43, 42, 46, .92));
+  color: var(--jn-ap-text, #f3eddf);
+  font-size: 11px;
+  line-height: 1.4;
+  text-align: center;
+  pointer-events: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.jn-pin-selection-status[hidden] { display: none; }
+
 @media (max-width: 720px) {
   .jn-split-tool .jn-split-label { display: none; }
   .jn-split-tool { grid-template-columns: minmax(0, 2fr) minmax(32px, 1fr); }
