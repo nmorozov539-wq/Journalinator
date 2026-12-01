@@ -171,3 +171,28 @@ test("panning reuses cached background geometry instead of re-rendering", () => 
     canvas.root.remove();
   }
 });
+
+test("an image load invalidates only its owning card", () => {
+  const board = makePerfBoard({ noteCount: 2, linkCount: 0, pinCount: 0, stampCount: 0 });
+  board.notes[0].system.body = "![art](assets/art.png)";
+  const canvas = mount();
+  try {
+    canvas.update(board.notes, board.layout);
+    for (const id of board.notes.map(note => note._id)) {
+      canvas.cardSizes.set(id, { w: 220, h: 120 });
+    }
+    const version = canvas.imageVersion;
+    const image = canvas.cardEls.get(board.notes[0]._id).querySelector("img");
+    assert.ok(image, "the image note rendered");
+    image.dispatchEvent(new Event("load"));
+    assert.equal(canvas.cardSizes.has(board.notes[0]._id), false,
+      "the owner's measurement is invalidated");
+    assert.equal(canvas.cardSizes.has(board.notes[1]._id), true,
+      "an unrelated card keeps its measurement");
+    assert.equal(canvas.imageVersion, version,
+      "a card image does not bump the global image revision");
+  } finally {
+    canvas.disconnectGeometry();
+    canvas.root.remove();
+  }
+});

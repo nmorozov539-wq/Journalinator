@@ -255,6 +255,7 @@ export default class JournalCanvas {
     // pass per animation frame. Automatic results are never persisted.
     this.cardViews = new Map();
     this.cardRenderKeys = new Map();
+    this.boxMapCache = null;
     this.autoSizes = new Map();
     this.autoOrigins = new Map();
     this.sizingDirty = new Set();
@@ -1044,6 +1045,7 @@ export default class JournalCanvas {
   }
 
   update(notes, layout, { dimMatch, deferGeometry = false } = {}) {
+    this.boxMapCache = null;
     // A document update is authoritative: drop local-only Auto/manual previews. If the write
     // landed, the layout card now says auto/manual; if it failed, the card's sizing is restored.
     const previewReset = new Set([...this.autoPreviewIds, ...this.manualPreviewIds]);
@@ -1179,6 +1181,7 @@ export default class JournalCanvas {
   }
 
   refreshGeometry() {
+    this.boxMapCache = null;
     // A deferred render (the app builds the canvas detached, then reconnects it) must measure
     // the finished cards on the connected pass. Do not let a detached fallback or a stale cache
     // position pins after remount, even when an existing ResizeObserver sees no size change.
@@ -1512,6 +1515,7 @@ export default class JournalCanvas {
     }
 
     const stampSlot = el.querySelector(".jn-card-stamps");
+    el.dataset.jnLegacyStamp = stamp ? "1" : "0";
     if (stamp) el.dataset.sealCorner = stamp.dataset.sealCorner;
     else delete el.dataset.sealCorner;
     stampSlot.replaceChildren(...(stamp ? [stamp] : []));
@@ -1541,15 +1545,25 @@ export default class JournalCanvas {
       this.sizingDirty.add(id);
       this.#queueLinkDraw();
     }, options);
-    const mediaChanged = () => {
+    const mediaChanged = ev => {
+      const ownerId = ev?.target?.closest?.(".jn-card")?.dataset?.id ?? "";
+      if (ownerId && this.cardEls.has(ownerId)) {
+        // Only the owning card's measurement changes; keep the rest of the board cached.
+        this.cardSizes.delete(ownerId);
+        this.autoSizes.delete(ownerId);
+        this.sizingDirty.add(ownerId);
+        this.#queueLinkDraw();
+        this.scheduleGeometry();
+        return;
+      }
       this.imageVersion += 1;
       this.#invalidateAllAutoSizing();
     };
     this.root.addEventListener("load", ev => {
-      if (ev.target?.tagName === "IMG") mediaChanged();
+      if (ev.target?.tagName === "IMG") mediaChanged(ev);
     }, options);
     this.root.addEventListener("error", ev => {
-      if (ev.target?.tagName === "IMG") mediaChanged();
+      if (ev.target?.tagName === "IMG") mediaChanged(ev);
     }, options);
 
     const doc = this.root.ownerDocument;
@@ -1799,6 +1813,7 @@ export default class JournalCanvas {
       this.unmeasuredCards.add(note._id);
     }
     this.sizingDirty.delete(note._id);
+    this.boxMapCache = null;
     return true;
   }
 
@@ -1814,7 +1829,7 @@ export default class JournalCanvas {
         continue;
       }
       this.#applyCardSizing(note, this.layout.cards?.[id] ?? {}, view, el, { availableWidth });
-      this.#paintCanonicalStamp(note, el);
+      this.#paintCanonicalStamp(note, el, { legacyStamp: el.dataset.jnLegacyStamp === "1" });
     }
   }
 
@@ -1831,7 +1846,7 @@ export default class JournalCanvas {
       this.autoSizes.delete(id);
       this.sizingDirty.add(id);
       this.#applyCardSizing(note, this.layout.cards?.[id] ?? {}, view, el, { mode: "auto" });
-      this.#paintCanonicalStamp(note, el);
+      this.#paintCanonicalStamp(note, el, { legacyStamp: el.dataset.jnLegacyStamp === "1" });
     }
     this.#queueLinkDraw();
   }
@@ -3239,11 +3254,11 @@ export default class JournalCanvas {
     if (this.pinOverride?.ref === ref) return this.pinOverride.point;
     if (this.groupPinOverrides.has(ref)) return this.groupPinOverrides.get(ref);
     return resolvePin(ref, this.layout, boxes
-      ?? new Map([...this.cardEls.keys()].map(id => [id, this.#cardBox(id)])));
+      ?? this.#boxMap());
   }
 
   #syncPinPositions() {
-    const boxes = new Map([...this.cardEls.keys()].map(id => [id, this.#cardBox(id)]));
+    const boxes = this.#boxMap();
     for (const pin of this.pinLayer.querySelectorAll("[data-pin-ref]")) {
       const point = this.#pinPoint(pin.dataset.pinRef, boxes);
       if (!point) continue;
@@ -3256,7 +3271,7 @@ export default class JournalCanvas {
     for (const [id, link] of this.linksById) if (link.boardPinLink) this.linksById.delete(id);
     const pieces = [];
     const canonicalMounts = [];
-    const boxes = new Map([...this.cardEls.keys()].map(id => [id, this.#cardBox(id)]));
+    const boxes = this.#boxMap();
     for (const [id, link] of Object.entries(this.layout.pinLinks ?? {})) {
       const start = this.#pinPoint(link.source, boxes), end = this.#pinPoint(link.target, boxes);
       if (!start || !end) continue;
@@ -3307,7 +3322,7 @@ export default class JournalCanvas {
    * stroke paths, hit path and label instead of rebuilding every pin-link node.
    */
   #updatePinLinkGeometry(ref, boxes = null) {
-    const resolved = boxes ?? new Map([...this.cardEls.keys()].map(id => [id, this.#cardBox(id)]));
+    const resolved = boxes ?? this.#boxMap();
     for (const [id, link] of Object.entries(this.layout.pinLinks ?? {})) {
       if (!link || link.source !== ref && link.target !== ref) continue;
       const start = this.#pinPoint(link.source, resolved), end = this.#pinPoint(link.target, resolved);
@@ -3476,6 +3491,13 @@ export default class JournalCanvas {
     return cardEdgeAt(a, { x: b.x + b.w / 2, y: b.y + b.h / 2 }).side;
   }
 
+  /** One card-box map per geometry pass; callers never rebuild it per link/pin. */
+  #boxMap() {
+    if (this.boxMapCache) return this.boxMapCache;
+    this.boxMapCache = new Map([...this.cardEls.keys()].map(id => [id, this.#cardBox(id)]));
+    return this.boxMapCache;
+  }
+
   #cardBox(id) {
     const data = this.layout.cards?.[id] ?? { x: 0, y: 0 };
     const el = this.cardEls.get(id);
@@ -3523,7 +3545,8 @@ export default class JournalCanvas {
   }
 
   #drawLinks() {
-    const boxes = new Map([...this.cardEls.keys()].map(id => [id, this.#cardBox(id)]));
+    this.boxMapCache = null;
+    const boxes = this.#boxMap();
     const links = [];
 
     for (const note of this.notes) {
@@ -4283,7 +4306,7 @@ export default class JournalCanvas {
     if (!override?.point) return;
     // The override is the source of truth for the drag; the hidden source element does not need
     // its own layout update. Avoid touching it so the pointer path stays layout-free.
-    const boxes = new Map([...this.cardEls.keys()].map(id => [id, this.#cardBox(id)]));
+    const boxes = this.#boxMap();
     const links = this.#linksTouchingPin(override.ref);
     if (links.length) this.#updateLinkGeometry(links, boxes, false, null, { partial: true });
     this.#updatePinLinkGeometry(override.ref, boxes);
@@ -7394,7 +7417,7 @@ export default class JournalCanvas {
         const x = Number(mask.getAttribute("x")), y = Number(mask.getAttribute("y"));
         if (move.x < x + 110 || move.x > x + Number(mask.getAttribute("width")) - 110
           || move.y < y + 110 || move.y > y + Number(mask.getAttribute("height")) - 110) {
-          const boxes = new Map([...this.cardEls.keys()].map(id => [id, this.#cardBox(id)]));
+          const boxes = this.#boxMap();
           this.svg.querySelector("defs").outerHTML = this.#threadMask(boxes, this.threads);
           this.maskShapeEls = new Map([...this.svg.querySelectorAll(".jn-thread-mask-shape")].map(shape => [shape.dataset.noteId, shape]));
           this.#syncMaskState();
