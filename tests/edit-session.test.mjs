@@ -226,3 +226,14 @@ test("active-GM failover clears the mirror and starts a fresh authority epoch", 
   gm2.active = false;
   Hooks.callAll("updateUser", gm);
 });
+
+test("nextSaveSequence seeds from the granted last save and defaults to one", () => {
+  assert.equal(es.nextSaveSequence({ lastSave: { sequence: 7 } }), 8);
+  assert.equal(es.nextSaveSequence({ lastSave: { sequence: 2 }, lastSequence: 5 }), 6,
+    "the authority high-water mark wins over a stale persisted receipt");
+  assert.equal(es.nextSaveSequence({ lastSave: null, lastSequence: 3 }), 4);
+  assert.equal(es.nextSaveSequence({ lastSave: { sequence: 0 } }), 1);
+  assert.equal(es.nextSaveSequence({ lastSave: null }), 1);
+  assert.equal(es.nextSaveSequence({ lastSave: { sequence: -1 } }), 1);
+  assert.equal(es.nextSaveSequence(null), 1);
+});

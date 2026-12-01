@@ -65,6 +65,20 @@ export function noteBodyHash(body) {
   return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
+/**
+ * Next strictly-increasing body-save sequence for a fresh short lease. Autosave may already
+ * have advanced the persisted sequence, so a helper write (task toggle, history restore, image
+ * insert) must seed from the granted receipt instead of restarting at 1.
+ */
+export function nextSaveSequence(grant) {
+  const persisted = grant?.lastSave?.sequence;
+  const highWater = grant?.lastSequence;
+  const last = Number.isInteger(highWater) && highWater > (persisted ?? -1)
+    ? highWater
+    : persisted;
+  return Number.isInteger(last) && last >= 0 ? last + 1 : 1;
+}
+
 // --- Authority state (only meaningful on the active GM's client) --------------------------
 
 let epoch = null;
@@ -115,7 +129,80 @@ function liveEntry(noteId, now) {
 export function initializeAuthority() {
   epoch = randomToken();
   leases.clear();
+  bodySequenceMarks.clear();
   return epoch;
+}
+
+// --- Body-save sequence high-water marks --------------------------------------------------
+//
+// `lastSave` on the page only remembers the last *changed* body. A no-op ack, or two writes
+// derived from the same grant, would otherwise reuse a sequence. Marks are per note and client
+// session and are seeded from the persisted receipt after a GM reload. They reset with the
+// authority epoch.
+const bodySequenceMarks = new Map();
+const MAX_BODY_SEQUENCE_MARKS = 5000;
+
+function bodySequenceKey(noteId, clientSessionId) {
+  return `${noteId}\u0000${clientSessionId}`;
+}
+
+function writeBodySequenceMark(mark) {
+  const key = bodySequenceKey(mark.noteId, mark.clientSessionId);
+  bodySequenceMarks.delete(key);
+  bodySequenceMarks.set(key, mark);
+  while (bodySequenceMarks.size > MAX_BODY_SEQUENCE_MARKS) {
+    const oldest = bodySequenceMarks.keys().next().value;
+    bodySequenceMarks.delete(oldest);
+  }
+}
+
+/** Seed the high-water mark from a persisted `lastSave` after a reload or failover. */
+export function seedBodySequence(noteId, clientSessionId, receipt) {
+  if (!receipt || !Number.isInteger(receipt.sequence)) return;
+  const key = bodySequenceKey(noteId, clientSessionId);
+  const existing = bodySequenceMarks.get(key);
+  if (existing && existing.sequence >= receipt.sequence) return;
+  writeBodySequenceMark({
+    noteId,
+    clientSessionId,
+    sequence: receipt.sequence,
+    bodyHash: receipt.bodyHash ?? "",
+    requestId: receipt.requestId ?? "",
+    revision: receipt.revision ?? 0
+  });
+}
+
+/**
+ * Returns `{ ok: true }` for a new sequence, `{ ok: true, replay, mark }` only for the exact
+ * same request/sequence/body, and `{ ok: false }` for reuse with different content.
+ */
+export function checkBodySequence(noteId, clientSessionId, sequence, bodyHash, requestId) {
+  const mark = bodySequenceMarks.get(bodySequenceKey(noteId, clientSessionId));
+  if (!mark || sequence > mark.sequence) return { ok: true };
+  if (sequence === mark.sequence
+      && bodyHash === mark.bodyHash
+      && requestId === mark.requestId) {
+    return { ok: true, replay: true, mark };
+  }
+  return { ok: false, mark };
+}
+
+export function recordBodySequence(noteId, clientSessionId, { sequence, bodyHash, requestId, revision }) {
+  if (!Number.isInteger(sequence)) return;
+  writeBodySequenceMark({
+    noteId,
+    clientSessionId,
+    sequence,
+    bodyHash: bodyHash ?? "",
+    requestId: requestId ?? "",
+    revision: revision ?? 0
+  });
+}
+
+/** Highest sequence the authority has accepted for this note/session, including no-ops. */
+export function bodySequenceHighWater(noteId, clientSessionId) {
+  const mark = bodySequenceMarks.get(bodySequenceKey(noteId, clientSessionId));
+  return Number.isInteger(mark?.sequence) ? mark.sequence : null;
 }
 
 export function authorityEpoch() {

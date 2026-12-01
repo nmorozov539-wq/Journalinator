@@ -37,7 +37,7 @@ import {
 } from "../appearance/link-creation.mjs";
 import { SCENE_THEME_ID, clearSceneThemeCache, sceneTheme } from "../scene-palette.mjs";
 import { t } from "../i18n.mjs";
-import { clientSessionId } from "../edit-session.mjs";
+import { clientSessionId, nextSaveSequence } from "../edit-session.mjs";
 import { resolveSkin } from "../skins/registry.mjs";
 import {
   createPickerImageDialog, imageInsertionForBody, pickImageAsset, promptImageSource
@@ -1649,7 +1649,7 @@ export default class JournalApp extends ApplicationV2 {
       type: "saveNoteBody",
       noteId,
       lease,
-      sequence: 1,
+      sequence: nextSaveSequence(grant),
       baseRevision: Number.isInteger(grant.revision) ? grant.revision : (note.system.revision ?? 0),
       body,
       geometry: null,
@@ -1796,7 +1796,7 @@ export default class JournalApp extends ApplicationV2 {
       type: "saveNoteBody",
       noteId,
       lease,
-      sequence: Number.isInteger(grant?.lastSave?.sequence) ? grant.lastSave.sequence + 1 : 1,
+      sequence: nextSaveSequence(grant),
       baseRevision: Number.isInteger(grant?.revision)
         ? grant.revision : (note.system?.revision ?? 0),
       body: insertion.body,

@@ -213,7 +213,12 @@ test("restore confirmation, lease/pre-restore/save/end order and toast", async (
     requestEditReply: async message => {
       calls.push(message);
       if (message.type === "beginNoteEdit") {
-        return { type: "noteEditGranted", lease: { noteId: note._id, leaseToken: "lease-1" }, revision: 4 };
+        return {
+          type: "noteEditGranted",
+          lease: { noteId: note._id, leaseToken: "lease-1" },
+          revision: 4,
+          lastSave: { sequence: 4, revision: 4, bodyHash: "old" }
+        };
       }
       if (message.type === "saveNoteBody") {
         return { type: "noteSaveAck", revision: 5, sequence: message.sequence };
@@ -244,7 +249,7 @@ test("restore confirmation, lease/pre-restore/save/end order and toast", async (
   assert.deepEqual(leases, [[note._id, CURRENT_BODY, 4, "Player0000000001"]]);
   assert.equal(calls[1].body, OLD_BODY);
   assert.equal(calls[1].baseRevision, 4);
-  assert.equal(calls[1].sequence, 1);
+  assert.equal(calls[1].sequence, 5, "history restore seeds from the granted lastSave");
   assert.equal(calls[1].geometry, null);
   assert.deepEqual(calls[1].eventIds, []);
   assert.deepEqual(notifications, [["info", "Version restored"]]);

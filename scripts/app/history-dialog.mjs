@@ -9,6 +9,7 @@
  * No geometry, links, skin, author identity or thread state is restored from history.
  */
 import { listHistory, recordPreRestore as recordSharedPreRestore } from "../history.mjs";
+import { nextSaveSequence } from "../edit-session.mjs";
 import { renderNoteBody } from "../document/index.mjs";
 import { t as defaultT } from "../i18n.mjs";
 import { bindOwnedAppearanceRoot } from "./appearance-roots.mjs";
@@ -296,7 +297,7 @@ export function createHistoryDialog({
         type: "saveNoteBody",
         noteId,
         lease,
-        sequence: 1,
+        sequence: nextSaveSequence(grant),
         baseRevision,
         body: entry.body,
         geometry: null,

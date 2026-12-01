@@ -878,3 +878,121 @@ test("a lease cannot save another note's body, appearance or end its edit", asyn
   Hooks.off("journalinatorNoteSaved", savedHook);
   Hooks.off("journalinatorNoteEditEnded", endedHook);
 });
+
+test("a short lease seeds from the last autosave sequence and rejects changed-body reuse", async () => {
+  const created = await createNote({ body: "task list" });
+  const { result: granted } = await playerRequest(player, {
+    type: "beginNoteEdit", noteId: created.noteId, clientSessionId: "task-seq-tab"
+  });
+  const first = await playerRequest(player, {
+    type: "saveNoteBody", noteId: created.noteId, lease: granted.lease,
+    sequence: 1, baseRevision: 0, body: "auto one"
+  });
+  assert.equal(first.result.type, "noteSaveAck");
+  const second = await playerRequest(player, {
+    type: "saveNoteBody", noteId: created.noteId, lease: granted.lease,
+    sequence: 2, baseRevision: 1, body: "auto two"
+  });
+  assert.equal(second.result.type, "noteSaveAck");
+  await playerRequest(player, { type: "endNoteEdit", noteId: created.noteId, lease: granted.lease });
+
+  const { result: regrant } = await playerRequest(player, {
+    type: "beginNoteEdit", noteId: created.noteId, clientSessionId: "task-seq-tab"
+  });
+  assert.equal(regrant.lastSave.sequence, 2);
+  const toggled = await playerRequest(player, {
+    type: "saveNoteBody", noteId: created.noteId, lease: regrant.lease,
+    sequence: edit.nextSaveSequence(regrant), baseRevision: regrant.revision,
+    body: "- [x] task list"
+  });
+  assert.equal(toggled.result.type, "noteSaveAck");
+  assert.equal(toggled.result.sequence, 3);
+
+  // Reusing the newly accepted sequence with different content is not a retry.
+  const reused = await playerRequest(player, {
+    type: "saveNoteBody", noteId: created.noteId, lease: regrant.lease,
+    sequence: 3, baseRevision: toggled.result.revision, body: "different body"
+  });
+  assert.equal(reused.result.type, "noteSaveRejected");
+  assert.equal(reused.result.reason, "sequenceOutOfOrder");
+  assert.equal(containers.shared.pages.get(created.noteId).system.body, "- [x] task list");
+  await playerRequest(player, { type: "endNoteEdit", noteId: created.noteId, lease: regrant.lease });
+});
+
+test("a no-op ack advances the sequence high-water mark for changed content", async () => {
+  const created = await createNote({ body: "same" });
+  const { result: granted } = await playerRequest(player, {
+    type: "beginNoteEdit", noteId: created.noteId, clientSessionId: "noop-seq-tab"
+  });
+  const first = await playerRequest(player, {
+    type: "saveNoteBody", noteId: created.noteId, lease: granted.lease,
+    sequence: 1, baseRevision: 0, body: "changed once"
+  });
+  assert.equal(first.result.type, "noteSaveAck");
+
+  const noop = await playerRequest(player, {
+    type: "saveNoteBody", noteId: created.noteId, lease: granted.lease,
+    sequence: 2, baseRevision: 1, body: "changed once"
+  });
+  assert.equal(noop.result.type, "noteSaveAck");
+  assert.equal(noop.result.revision, 1, "a no-op does not create a revision");
+
+  const replayNoop = await playerRequest(player, {
+    type: "saveNoteBody", noteId: created.noteId, lease: granted.lease,
+    sequence: 2, baseRevision: 1, body: "changed once",
+    requestId: noop.sent.requestId
+  });
+  assert.equal(replayNoop.result.type, "noteSaveAck");
+  assert.equal(replayNoop.result.revision, 1);
+
+  const hijack = await playerRequest(player, {
+    type: "saveNoteBody", noteId: created.noteId, lease: granted.lease,
+    sequence: 2, baseRevision: 1, body: "overwritten at a reused sequence"
+  });
+  assert.equal(hijack.result.type, "noteSaveRejected");
+  assert.equal(hijack.result.reason, "sequenceOutOfOrder");
+  assert.equal(containers.shared.pages.get(created.noteId).system.body, "changed once");
+
+  const next = await playerRequest(player, {
+    type: "saveNoteBody", noteId: created.noteId, lease: granted.lease,
+    sequence: 3, baseRevision: 1, body: "next body"
+  });
+  assert.equal(next.result.type, "noteSaveAck");
+  await playerRequest(player, { type: "endNoteEdit", noteId: created.noteId, lease: granted.lease });
+});
+
+test("a no-op end flush raises the grant high-water mark for the next short-lease write", async () => {
+  const created = await createNote({ body: "unchanged" });
+  const { result: granted } = await playerRequest(player, {
+    type: "beginNoteEdit", noteId: created.noteId, clientSessionId: "noop-end-tab"
+  });
+  const first = await playerRequest(player, {
+    type: "saveNoteBody", noteId: created.noteId, lease: granted.lease,
+    sequence: 1, baseRevision: 0, body: "unchanged"
+  });
+  assert.equal(first.result.type, "noteSaveAck", "the unchanged body is a no-op ack");
+  assert.equal(containers.shared.pages.get(created.noteId).system.lastSave, null,
+    "a no-op ack does not persist a receipt");
+
+  const ended = await playerRequest(player, {
+    type: "endNoteEdit", noteId: created.noteId, lease: granted.lease,
+    sequence: 2, baseRevision: 0, body: "unchanged"
+  });
+  assert.equal(ended.result.type, "noteEditEnded");
+
+  const { result: regrant } = await playerRequest(player, {
+    type: "beginNoteEdit", noteId: created.noteId, clientSessionId: "noop-end-tab"
+  });
+  assert.equal(regrant.lastSave, null);
+  assert.equal(regrant.lastSequence, 2, "the authority exposes the no-op high-water mark");
+  assert.equal(edit.nextSaveSequence(regrant), 3);
+
+  const toggled = await playerRequest(player, {
+    type: "saveNoteBody", noteId: created.noteId, lease: regrant.lease,
+    sequence: edit.nextSaveSequence(regrant), baseRevision: regrant.revision,
+    body: "- [x] after a no-op end"
+  });
+  assert.equal(toggled.result.type, "noteSaveAck");
+  assert.equal(containers.shared.pages.get(created.noteId).system.body, "- [x] after a no-op end");
+  await playerRequest(player, { type: "endNoteEdit", noteId: created.noteId, lease: regrant.lease });
+});

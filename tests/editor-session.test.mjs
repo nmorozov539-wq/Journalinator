@@ -300,6 +300,20 @@ test("open seeds the sequence from the grant's persisted lastSave receipt", asyn
   assert.equal(transport.calls.save[0].sequence, 6, "the first save advances past the receipt");
 });
 
+test("open seeds above the authority high-water mark when lastSave is stale", async () => {
+  const { session, transport } = setup({ revision: 5 });
+  transport.beginReply = transport.grant({
+    lastSave: { clientSessionId: "sess-a", sequence: 2, revision: 4 },
+    lastSequence: 5
+  });
+  await session.open();
+  assert.equal(session.sequence, 5, "the higher accepted no-op mark is used");
+  session.setBody("after no-op flush");
+  const result = await session.flush();
+  assert.equal(result.type, "noteSaveAck");
+  assert.equal(transport.calls.save[0].sequence, 6);
+});
+
 test("reopening the same note never sends a lower sequence (sequenceOutOfOrder regression)", async () => {
   const { clock, transport, drafts, note } = setup({ body: "base", revision: 2 });
   let lastSequence = 5;

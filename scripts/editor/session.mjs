@@ -272,7 +272,7 @@ export class NoteEditorSession {
         // The server persists `lastSave.sequence` for this note/client session and rejects a
         // later save that reuses or goes below it. Each new session starts at zero, so seed
         // from the grant receipt before any preview/save/end can advance the counter.
-        this._seedSequence(reply.lastSave);
+        this._seedSequence(reply.lastSave, reply.lastSequence);
         this._confirmedRevision = isRevision(reply.revision)
           ? reply.revision
           : this._confirmedRevision;
@@ -1291,8 +1291,11 @@ export class NoteEditorSession {
    * Raises the session counter to the highest sequence already persisted for this note.
    * A fresh note has no receipt and starts at zero, so its first save uses sequence 1.
    */
-  _seedSequence(lastSave) {
-    const sequence = lastSave?.sequence;
+  _seedSequence(lastSave, lastSequence = null) {
+    const persisted = lastSave?.sequence;
+    const sequence = Number.isInteger(lastSequence) && lastSequence > (persisted ?? -1)
+      ? lastSequence
+      : persisted;
     if (Number.isInteger(sequence) && sequence >= 0 && sequence > this._sequence) {
       this._sequence = sequence;
     }

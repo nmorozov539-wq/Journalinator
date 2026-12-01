@@ -19,8 +19,9 @@ import { noteSchemaProblem, worldSchemaStatus } from "./store/schema-guard.mjs";
 import {
   applyEditState, applyLeaseChanged, applyPreview, applyRevoked, assertUnlocked, authorityEpoch,
   authoritySnapshot, broadcastLeaseChanged, broadcastPreview, broadcastRevoked, clientSessionId,
-  consumeLease, getAuthorityPreview, grantLease, heartbeat as heartbeatLease, initializeAuthority,
-  isLeaseValid, leaseFor, noteBodyHash, releaseLease, setAuthorityRevision, setPreview
+  checkBodySequence, consumeLease, getAuthorityPreview, grantLease, heartbeat as heartbeatLease,
+  bodySequenceHighWater, initializeAuthority, isLeaseValid, leaseFor, noteBodyHash,
+  recordBodySequence, releaseLease, seedBodySequence, setAuthorityRevision, setPreview
 } from "./edit-session.mjs";
 import { t } from "./i18n.mjs";
 import { normalizeTemplateMeta } from "./templates.mjs";
@@ -3398,6 +3399,7 @@ async function handleCreateNote(shared, message, senderUserId) {
     });
     if (grant.lease) {
       reply.lease = grant.lease;
+      reply.lastSequence = bodySequenceHighWater(page.id, session);
       reply.expiresAt = grant.expiresAt;
       broadcastLeaseChanged(page.id, publicLeaseFor(page.id), null, authorityEpoch());
       Hooks.callAll("journalinatorNoteEditBegan", {
@@ -3468,6 +3470,7 @@ async function handleBeginNoteEdit(shared, message, senderUserId) {
     template: normalizeTemplateMeta(page.system.template),
     deleted: false,
     lastSave: page.system.lastSave ?? null,
+    lastSequence: bodySequenceHighWater(page.id, session),
     expiresAt: grant.expiresAt
   };
 }
@@ -3593,29 +3596,35 @@ async function performBodySave(shared, message, senderUserId) {
   const previousBody = page.system.body ?? "";
   const last = page.system.lastSave;
 
-  if (last && last.requestId === requestId
-      && last.clientSessionId === lease.clientSessionId
-      && last.sequence === sequence
-      && last.bodyHash === bodyHash) {
+  // The persisted receipt only remembers the last changed body. Seed the per-session high-water
+  // mark so a no-op ack or an idempotent re-begin cannot hide a reused sequence after reload.
+  if (last && last.clientSessionId === lease.clientSessionId) {
+    seedBodySequence(noteId, lease.clientSessionId, last);
+  }
+  const sequenceCheck = checkBodySequence(
+    noteId, lease.clientSessionId, sequence, bodyHash, requestId
+  );
+  if (!sequenceCheck.ok) {
+    return rejectedBody(requestId, senderUserId, noteId, "sequenceOutOfOrder", currentRevision, last);
+  }
+  if (sequenceCheck.replay) {
     return {
       type: "noteSaveAck",
       ...replyBase(requestId, senderUserId, noteId),
       leaseToken: lease.leaseToken,
       gmEpoch: authorityEpoch(),
-      revision: last.revision,
-      sequence: last.sequence,
-      bodyHash: last.bodyHash,
-      acceptedAt: last.at,
-      receipt: last
+      revision: sequenceCheck.mark.revision,
+      sequence: sequenceCheck.mark.sequence,
+      bodyHash: sequenceCheck.mark.bodyHash,
+      acceptedAt: Date.now(),
+      ...(last && last.requestId === requestId ? { receipt: last } : {})
     };
   }
 
-  if (last && last.clientSessionId === lease.clientSessionId
-      && Number.isInteger(last.sequence) && sequence < last.sequence) {
-    return rejectedBody(requestId, senderUserId, noteId, "sequenceOutOfOrder", currentRevision, last);
-  }
-
   if (body === previousBody) {
+    recordBodySequence(noteId, lease.clientSessionId, {
+      sequence, bodyHash, requestId, revision: currentRevision
+    });
     return {
       type: "noteSaveAck",
       ...replyBase(requestId, senderUserId, noteId),
@@ -3659,6 +3668,9 @@ async function performBodySave(shared, message, senderUserId) {
   }
 
   setAuthorityRevision(noteId, revision);
+  recordBodySequence(noteId, lease.clientSessionId, {
+    sequence, bodyHash, requestId, revision
+  });
   Hooks.callAll("journalinatorNoteSaved", {
     noteId,
     page,
