@@ -3,10 +3,18 @@
  * acknowledgement handling, timeout reconciliation, appearance saves and local recovery
  * drafts. Nothing in this module touches the DOM, Foundry globals, sockets or the app
  * shell; callers inject a transport and a draft store.
+ *
+ * The pure body-derived metadata (template slot flags and the persisted body hash) lives in
+ * `editor/session/body-meta.mjs`. Everything else here is one state machine: the timers,
+ * draft writes, preview sends and save reconciliation are ordered by the same lease
+ * lifecycle, so splitting them would spread that ordering across modules without creating
+ * an independent reason to change. Public helpers stay exported from this path.
  */
 
+import { noteBodyHash, templateMetaForBody } from "./session/body-meta.mjs";
 import { normalizeTemplateMeta } from "../templates.mjs";
-import { parseDocument } from "../document/parse.mjs";
+
+export { noteBodyHash, templateMetaForBody } from "./session/body-meta.mjs";
 
 export const PREVIEW_MS = 150;
 export const AUTOSAVE_MS = 700;
@@ -14,30 +22,6 @@ export const AUTOSAVE_MAX_MS = 3000;
 export const HEARTBEAT_MS = 5000;
 
 const MAX_BODY_LENGTH = 200000;
-
-/**
- * Structure-aware template metadata for a body. This is the single authority used when a
- * save persists `system.template`: line presence alone is not enough. `parseDocument`
- * only reports a slot as untouched when the seed source is at the parsed slot (a real
- * first-line title, a valid portrait, an immediate H2 caption), so seed-looking text in
- * code or a broken profile structure clears the marker instead of leaving it searchable.
- * Existing flags gate the result. Metadata is retained (with all-false slots) so read-side
- * search can still recognise seed-origin text after every placeholder was replaced; only a
- * note that never had template metadata returns `null`.
- */
-export function templateMetaForBody(body, template, { selectedLayout } = {}) {
-  const meta = normalizeTemplateMeta(template);
-  if (!meta) return null;
-  const parsed = parseDocument(body, { selectedLayout, template: meta });
-  return {
-    id: meta.id,
-    slots: {
-      title: meta.slots.title && parsed.placeholderSlots?.title === true,
-      image: meta.slots.image && parsed.placeholderSlots?.image === true,
-      annotation: meta.slots.annotation && parsed.placeholderSlots?.annotation === true
-    }
-  };
-}
 
 /**
  * @typedef {Object} NoteEditLease
@@ -93,17 +77,6 @@ function isRevision(value) {
 
 function errorReason(error) {
   return error?.name || error?.message || "transport";
-}
-
-/** FNV-1a over UTF-16 code units, matching the persisted `lastSave.bodyHash`. */
-export function noteBodyHash(body) {
-  const text = typeof body === "string" ? body : "";
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < text.length; index += 1) {
-    hash ^= text.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
 const TERMINAL_STATES = new Set(["denied", "leaseLost", "forced", "closed", "disposed"]);

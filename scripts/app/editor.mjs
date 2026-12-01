@@ -2,12 +2,16 @@
  * In-place shared note editor.
  *
  * One continuous Markdown source surface replaces the old paragraph/block editor. This
- * module owns the source surface, autosave status, image dialog, recovery UI and template
- * placeholder selection. Selected-note controls live in the canvas right-side column
- * (`selection-bar.mjs`), not on the paper: there is no horizontal toolbar, add-title ghost
- * or Done action. It composes the approved T6a `NoteEditorSession` and `DraftStore` with
- * the T4a socket adapter, but does not mount the canvas, render cards, size the paper or
- * register board shortcuts. T8 supplies the host; tests inject a fake transport.
+ * class owns the editor lifecycle, source-surface DOM/input, image insertion, lease hooks
+ * and close. Its separable pieces live in `editor/text.mjs` (pure Markdown insertion
+ * helpers), `editor/session-id.mjs` (per-tab/per-page ids), `editor/status.mjs`
+ * (status-copy/action policy) and `editor/draft-recovery.mjs` (the interactive recovery
+ * loop); the stable exports are re-exported here. Selected-note controls live in the canvas
+ * right-side column (`selection-bar.mjs`), not on the paper: there is no horizontal
+ * toolbar, add-title ghost or Done action. It composes the approved T6a `NoteEditorSession`
+ * and `DraftStore` with the T4a socket adapter, but does not mount the canvas, render
+ * cards, size the paper or register board shortcuts. T8 supplies the host; tests inject a
+ * fake transport.
  *
  * Constructor options:
  * - `transport`       NoteEditTransport. Omit to lazily build the socket adapter.
@@ -27,73 +31,21 @@ import { NoteEditorSession } from "../editor/session.mjs";
 import { DraftStore } from "../editor/drafts.mjs";
 import { SourceSurface } from "../editor/source-surface.mjs";
 import { createSecondaryRow } from "../editor/toolbar.mjs";
-import {
-  classifyDraft,
-  copyToClipboard,
-  draftTimestamp,
-  openRecoveryDialog
-} from "../editor/recovery.mjs";
-import { createSocketTransport, readStateEntry } from "../editor/socket-transport.mjs";
+import { copyToClipboard } from "../editor/recovery.mjs";
+import { createSocketTransport } from "../editor/socket-transport.mjs";
 import { parseDocument } from "../document/parse.mjs";
 import { normalizeTemplateMeta } from "../templates.mjs";
 import { buildImageDialog, buildImageMarkdown, validateImageSource } from "./image-dialog.mjs";
 import { resolveSkin } from "../skins/registry.mjs";
 import { t as defaultT } from "../i18n.mjs";
+import { getTabSessionId, randomId } from "./editor/session-id.mjs";
+import { STATUS_KEYS, statusPresentation } from "./editor/status.mjs";
+import { recoverDraft } from "./editor/draft-recovery.mjs";
 
-export const TAB_SESSION_ID_KEY = "journalinator.editor.sessionId";
-const MAX_SESSION_ID_LENGTH = 100;
+export { TAB_SESSION_ID_KEY, getTabSessionId } from "./editor/session-id.mjs";
+export { insertionAt, titleTextRange } from "./editor/text.mjs";
+
 const MAX_BODY_LENGTH = 200000;
-
-let fallbackSequence = 0;
-
-function randomId(prefix = "") {
-  const cryptoApi = globalThis.crypto;
-  let body = "";
-  if (cryptoApi?.randomUUID) {
-    try {
-      body = cryptoApi.randomUUID();
-    } catch {
-      body = "";
-    }
-  }
-  if (!body && cryptoApi?.getRandomValues) {
-    const bytes = new Uint8Array(16);
-    cryptoApi.getRandomValues(bytes);
-    body = [...bytes].map(byte => byte.toString(16).padStart(2, "0")).join("");
-  }
-  if (!body) {
-    fallbackSequence += 1;
-    body = `${Date.now().toString(36)}-${fallbackSequence.toString(36)}`;
-  }
-  return `${prefix}${body}`.slice(0, MAX_SESSION_ID_LENGTH);
-}
-
-function sessionStorageSafe() {
-  try {
-    return globalThis.sessionStorage ?? null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Per-tab id persisted in sessionStorage (never localStorage). The id names this tab's
- * draft and is reused when the lease is re-begun, so a reload can reclaim the same tab's
- * lease; it is not a fresh lease id.
- */
-export function getTabSessionId(storage = sessionStorageSafe()) {
-  try {
-    const existing = storage?.getItem?.(TAB_SESSION_ID_KEY);
-    if (typeof existing === "string" && existing && existing.length <= MAX_SESSION_ID_LENGTH) {
-      return existing;
-    }
-    const id = randomId("tab-");
-    storage?.setItem?.(TAB_SESSION_ID_KEY, id);
-    return id;
-  } catch {
-    return randomId("tab-");
-  }
-}
 
 function normalizeNote(noteId, raw) {
   if (!raw) return null;
@@ -114,61 +66,6 @@ function isNonEmptyTitle(parsed) {
   return Boolean(parsed?.title?.present && parsed.title.empty !== true
     && typeof parsed.title.text === "string" && parsed.title.text.trim().length > 0);
 }
-
-/** Absolute range of the visible first-line title text (excluding `# ` and closing hashes). */
-export function titleTextRange(value) {
-  const text = String(value ?? "");
-  const lineEnd = text.indexOf("\n");
-  const raw = lineEnd < 0 ? text : text.slice(0, lineEnd);
-  const atx = parseAtxHeadingLite(raw);
-  if (!atx) return null;
-  const marker = /^( {0,3}#{1,6})(?:[ \t]+)?/.exec(raw);
-  const start = marker ? marker[0].length : 0;
-  const title = atx.text ?? "";
-  if (!title) return { start, end: start };
-  return { start, end: Math.min(raw.length, start + title.length) };
-}
-
-function parseAtxHeadingLite(raw) {
-  const match = /^( {0,3})(#{1,6})(?:[ \t]+(.*))?$/.exec(raw);
-  if (!match) return null;
-  let content = match[3] ?? "";
-  if (/^#+[ \t]*$/.test(content)) content = "";
-  else content = content.replace(/[ \t]+#+[ \t]*$/, "");
-  return { level: match[2].length, text: content.replace(/[ \t]+$/, "") };
-}
-
-/**
- * Builds a standalone block insertion at a caret/selection, adding newlines only where
- * needed. Returns the text and the caret after the block (before a following line break).
- */
-export function insertionAt(value, start, end, block) {
-  const text = String(value ?? "");
-  const from = Math.max(0, Math.min(text.length, start ?? 0));
-  const to = Math.max(from, Math.min(text.length, end ?? from));
-  const before = text.slice(0, from);
-  const after = text.slice(to);
-  const lead = before.length === 0 || before.endsWith("\n") ? "" : "\n";
-  const trail = after.length === 0 || after.startsWith("\n") ? "" : "\n";
-  return {
-    text: lead + block + trail,
-    caret: from + lead.length + block.length + trail.length
-  };
-}
-
-const STATUS_KEYS = {
-  opening: "JN.Editor.Status.Opening",
-  saved: "JN.Editor.Status.Saved",
-  saving: "JN.Editor.Status.Saving",
-  offline: "JN.Editor.Status.Offline",
-  offlineSaved: "JN.Editor.Status.OfflineSaved",
-  storageUnavailable: "JN.Editor.Status.StorageUnavailable",
-  saveFailed: "JN.Editor.Status.SaveFailed",
-  gmEnded: "JN.Editor.Status.GmEnded",
-  leaseLost: "JN.Editor.Status.LeaseLost",
-  locked: "JN.Editor.Status.Locked",
-  conflictChanged: "JN.Editor.Status.ConflictChanged"
-};
 
 const TERMINAL_STATES = new Set(["closed", "disposed"]);
 // States in which an editor must never ask the host to reopen/acquire again. A done/escape
@@ -351,13 +248,18 @@ export default class NoteEditor {
         draft = null;
       }
       if (draft) {
-        const outcome = await this._recoverDraft({
+        const outcome = await recoverDraft({
           draft,
           note: confirmed,
           exists,
           drafts,
           sessionId,
-          transport
+          noteId,
+          transport,
+          t: this._t,
+          now: this._now,
+          host: globalThis.document?.body ?? this.root,
+          onDialog: dialog => { this._recoveryDialog = dialog; }
         });
         if (!outcome.proceed) {
           this.noteId = null;
@@ -979,56 +881,10 @@ export default class NoteEditor {
     const storageUnavailable = !this._draftAvailable();
     this._storageUnavailable = storageUnavailable;
     const actions = this._statusActions(state);
-
-    let label = "";
-    let actionsToShow = [];
-    let visualState = state;
-
-    if (state === "acquiring") {
-      label = t(STATUS_KEYS.opening);
-    } else if (TERMINAL_STATES.has(state) || state === "idle") {
-      label = "";
-    } else if (storageUnavailable) {
-      label = t(STATUS_KEYS.storageUnavailable);
-      visualState = "storageUnavailable";
-      actionsToShow = [actions.copy];
-    } else if (state === "forced") {
-      label = t(STATUS_KEYS.gmEnded);
-      actionsToShow = [actions.close, actions.copy];
-    } else if (state === "leaseLost") {
-      label = t(STATUS_KEYS.leaseLost);
-      actionsToShow = [actions.close, actions.copy];
-    } else if (state === "denied") {
-      label = t(STATUS_KEYS.locked);
-      actionsToShow = [actions.close, actions.copy];
-    } else if (state === "offline") {
-      if (status?.savedLocally) {
-        label = t(STATUS_KEYS.offlineSaved);
-      } else {
-        label = t(STATUS_KEYS.offline);
-      }
-      actionsToShow = [actions.close, actions.copy];
-    } else if (state === "rejected" || state === "conflict") {
-      // A server rejection is not a storage failure. Only claim the storage-unavailable
-      // copy when the recovery write itself failed; otherwise the draft (if any) is on
-      // this device and Retry/Copy stay available. `status.error` keeps the reason.
-      const persistenceFailed = storageUnavailable || status?.draftError === "unavailable";
-      if (persistenceFailed) {
-        label = t(STATUS_KEYS.storageUnavailable);
-        visualState = "storageUnavailable";
-        actionsToShow = [actions.copy];
-      } else {
-        label = t(STATUS_KEYS.saveFailed);
-        actionsToShow = [actions.retry, actions.copy];
-      }
-    } else if (state === "saving" || status?.dirty) {
-      label = t(STATUS_KEYS.saving);
-    } else if (state === "editing") {
-      label = t(STATUS_KEYS.saved);
-    } else {
-      label = t(STATUS_KEYS.saveFailed);
-      actionsToShow = status?.savedLocally ? [actions.retry, actions.copy] : [actions.copy];
-    }
+    const view = statusPresentation({ state, status, storageUnavailable });
+    const label = view.labelKey ? t(view.labelKey) : "";
+    const actionsToShow = view.actionIds.map(id => actions[id]);
+    const visualState = view.visualState;
 
     this._ui.secondary.setStatus({
       text: label,
@@ -1039,9 +895,8 @@ export default class NoteEditor {
     // separately for the card chrome/CSS.
     this._ui.secondary.statusElement.dataset.serverState = state;
 
-    const readOnly = ["acquiring", "denied", "forced", "leaseLost", "closed", "disposed"].includes(state);
-    this._readOnly = readOnly;
-    if (this._source) this._source.textarea.readOnly = readOnly;
+    this._readOnly = view.readOnly;
+    if (this._source) this._source.textarea.readOnly = view.readOnly;
     this.root.dataset.state = visualState;
   }
 
@@ -1078,114 +933,6 @@ export default class NoteEditor {
     if (payload?.noteId !== (this.noteId ?? this._session.noteId)) return;
     this._session.applyLeaseLost("forced");
     this._renderStatus(this._session.status());
-  }
-
-  // --- Recovery --------------------------------------------------------------------------
-
-  async _recoverDraft({ draft, note, exists, drafts, sessionId, transport }) {
-    let state = classifyDraft({ draft, note, exists });
-    if (state.kind === "none") return { proceed: true, note };
-    if (state.kind === "identical") {
-      drafts.remove(this.noteId, sessionId);
-      return { proceed: true, note };
-    }
-
-    for (let attempt = 0; attempt < 6; attempt += 1) {
-      const dialog = openRecoveryDialog({
-        state,
-        t: this._t,
-        host: globalThis.document?.body ?? this.root,
-        formatTime: at => draftTimestamp(at, { now: this._now() })
-      });
-      this._recoveryDialog = dialog;
-      const { action } = await dialog.promise;
-      this._recoveryDialog = null;
-
-      if (action === "defer") {
-        return { proceed: false, reason: "recoveryDeferred" };
-      }
-      if (action === "discard") {
-        drafts.remove(this.noteId, sessionId);
-        return { proceed: true, note: state.note ?? note, exists: state.kind !== "missing" };
-      }
-      if (action !== "recover") continue;
-
-      let latest = null;
-      try {
-        latest = await this._readLatest(transport);
-      } catch {
-        latest = null;
-      }
-      if (!latest) {
-        // Offline/unverifiable: the author explicitly chose their local draft. The session
-        // will keep it dirty and report the actual save state.
-        return { proceed: true, body: draft.body, note, exists };
-      }
-
-      const recheck = classifyDraft({
-        draft,
-        note: latest.note,
-        exists: latest.exists
-      });
-      if (recheck.kind === "missing") {
-        state = recheck;
-        continue;
-      }
-      if (recheck.kind === "identical") {
-        drafts.remove(this.noteId, sessionId);
-        return { proceed: true, note: latest.note, exists: true };
-      }
-
-      const shownBody = state.note?.body ?? "";
-      const shownRevision = state.note?.revision ?? 0;
-      const latestBody = recheck.note?.body ?? "";
-      const latestRevision = recheck.note?.revision ?? 0;
-      if (latestBody !== shownBody || (latestRevision !== shownRevision && latestBody !== draft.body)) {
-        // Another client changed the note after the comparison was drawn. Refresh rather
-        // than silently replacing text the author has not seen.
-        state = recheck;
-        continue;
-      }
-
-      return {
-        proceed: true,
-        body: draft.body,
-        note: latest.note ?? note,
-        exists: true
-      };
-    }
-
-    return { proceed: false, reason: "recoveryLoop" };
-  }
-
-  async _readLatest(transport) {
-    const reply = await transport.state({ noteId: this.noteId });
-    const entry = readStateEntry(reply, this.noteId);
-    if (!entry) return null;
-    if (entry.deleted === true) {
-      return {
-        exists: false,
-        note: {
-          noteId: this.noteId,
-          revision: Number.isInteger(entry.revision) ? entry.revision : 0,
-          body: "",
-          deleted: true
-        }
-      };
-    }
-    if (typeof entry.body !== "string") return null;
-    return {
-      exists: true,
-      note: {
-        noteId: this.noteId,
-        revision: Number.isInteger(entry.revision) ? entry.revision : 0,
-        body: entry.body,
-        layout: entry.layout,
-        skin: entry.skin,
-        template: entry.template ?? null,
-        deleted: false
-      }
-    };
   }
 
   // --- Drafts and transport ---------------------------------------------------------------
