@@ -1,0 +1,348 @@
+/**
+ * Canvas sizing controller.
+ *
+ * Owns the automatic-sizing measurement cache, the per-card origin memory, the dirty set and
+ * the manual/auto preview sets, plus the input/image/font listeners that invalidate them. It
+ * writes the host's public sizing fields (`autoSizes`, `autoOrigins`, `sizingDirty`,
+ * `autoPreviewIds`, `manualPreviewIds`, `cardSizes`, `unmeasuredCards`, `cardViews`,
+ * `fontVersion`, `imageVersion`, `boxMapCache`, `sizingListeners`, `sizingDisposed`) and calls a
+ * small, documented set of host integration methods:
+ *
+ *   host._resolveNoteAppearance(id)   canonical note settings for the measurement view
+ *   host._noteRenderer()              canonical body renderer for the measurement view
+ *   host._editorContentHeight(note, el)  live in-place source height (editor-owned)
+ *   host._paintCanonicalStamp(note, el, options)  stamp slot follows the new box (stamp-owned)
+ *   host.scheduleGeometry()           coalesced one-frame geometry pass
+ *
+ * Measurement math, cache keys, width/height clamps and auto-origin math are unchanged from the
+ * canvas class; only the owner moved.
+ */
+import { t } from "../../i18n.mjs";
+import {
+  AUTO_MAX_WIDTH, AUTO_MIN_HEIGHT, autoSizeCacheKey, autoSizing, clampManualSizing,
+  computeAutoSize
+} from "../../sizing/measure.mjs";
+import { originFromBox, translateForAutoOrigin, validAutoOrigin } from "../../sizing/geometry.mjs";
+import { createCardView } from "../card-view.mjs";
+
+export function createSizingController(host) {
+  /**
+   * Sizing/geometry listeners. Input, image decode and font readiness all invalidate cached
+   * automatic results; the dirty set is flushed by the existing one-frame link draw scheduler.
+   */
+  function bind() {
+    const view = host.root.ownerDocument.defaultView;
+    const Abort = view?.AbortController ?? globalThis.AbortController;
+    const controller = Abort ? new Abort() : null;
+    host.sizingListeners = controller;
+    const options = controller ? { signal: controller.signal, capture: true } : true;
+    host.root.addEventListener("input", ev => {
+      const card = ev.target?.closest?.(".jn-card");
+      const id = card?.dataset?.id;
+      if (!id || !host.cardEls.has(id)) return;
+      host.autoSizes.delete(id);
+      host.sizingDirty.add(id);
+      host.scheduleGeometry();
+    }, options);
+    const mediaChanged = ev => {
+      const ownerId = ev?.target?.closest?.(".jn-card")?.dataset?.id ?? "";
+      if (ownerId && host.cardEls.has(ownerId)) {
+        // Only the owning card's measurement changes; keep the rest of the board cached.
+        host.cardSizes.delete(ownerId);
+        host.autoSizes.delete(ownerId);
+        host.sizingDirty.add(ownerId);
+        host.scheduleGeometry();
+        return;
+      }
+      host.imageVersion += 1;
+      invalidateAll();
+    };
+    host.root.addEventListener("load", ev => {
+      if (ev.target?.tagName === "IMG") mediaChanged(ev);
+    }, options);
+    host.root.addEventListener("error", ev => {
+      if (ev.target?.tagName === "IMG") mediaChanged(ev);
+    }, options);
+
+    const doc = host.root.ownerDocument;
+    const fonts = doc.fonts;
+    const fontReady = () => {
+      if (host.sizingDisposed) return;
+      host.fontVersion += 1;
+      invalidateAll();
+    };
+    if (fonts?.ready?.then) Promise.resolve(fonts.ready).then(fontReady, () => {});
+    if (typeof fonts?.addEventListener === "function") {
+      fonts.addEventListener("loadingdone", fontReady);
+      controller.signal.addEventListener("abort",
+        () => fonts.removeEventListener("loadingdone", fontReady), { once: true });
+    }
+  }
+
+  function invalidateAll() {
+    host.autoSizes.clear();
+    for (const id of host.cardEls.keys()) host.sizingDirty.add(id);
+    host.scheduleGeometry();
+  }
+
+  /** The editor's textarea is the freshest body while typing; readers use the preview view. */
+  function viewForAutoSize(note, view, el, availableWidth = null) {
+    if (host.editingNoteId !== note?._id) return view;
+    const input = el?.querySelector?.(".jn-source-input");
+    if (!input || typeof input.value !== "string") return view;
+    const cardData = host.layout.cards?.[note._id] ?? null;
+    const sanitizer = globalThis.foundry?.utils?.cleanHTML;
+    const appearance = host._resolveNoteAppearance(note._id);
+    return createCardView(note, {
+      readOnly: false,
+      preview: { body: input.value },
+      card: cardData,
+      sanitizer: typeof sanitizer === "function" ? sanitizer : undefined,
+      t,
+      appearance,
+      renderNote: appearance ? host._noteRenderer() : null,
+      document: host.root.ownerDocument,
+      measure: host.measure,
+      availableWidth: Number.isFinite(availableWidth) && availableWidth > 0
+        ? availableWidth : (host.root.clientWidth > 0 ? host.root.clientWidth : null)
+    });
+  }
+
+  function computeCardAutoSize(note, view, availableWidth = null) {
+    const available = Number.isFinite(availableWidth) && availableWidth > 0
+      ? availableWidth
+      : (host.root.clientWidth > 0 ? host.root.clientWidth : undefined);
+    // Canonical output supplies its own measured proposal (renderer policy, rendered height).
+    // It is a proposal only: the existing auto/manual/origin seam still owns persistence.
+    if (view?.canonical && view.measurement) {
+      const key = [
+        "canonical", view.measurement.key ?? "",
+        available ?? "full", host.fontVersion, host.imageVersion
+      ].join("|");
+      const cached = host.autoSizes.get(note._id);
+      if (cached?.key === key) return { ...cached.size };
+      const proposal = view.measurement;
+      const width = Math.min(AUTO_MAX_WIDTH, Math.max(1,
+        Number.isFinite(proposal.width) ? proposal.width : 220));
+      let height = Math.max(AUTO_MIN_HEIGHT,
+        Number.isFinite(proposal.height) ? proposal.height : AUTO_MIN_HEIGHT);
+      if (proposal.measured !== true) {
+        // No real height was available (delayed image/font, test adapter). Keep the readable
+        // legacy content height rather than clipping a long note at the policy floor.
+        const fallbackMeasure = typeof host.measure === "function"
+          ? payload => {
+              const result = host.measure(payload);
+              return result === null || result === undefined ? undefined : result;
+            }
+          : host.measure;
+        const fallback = computeAutoSize({
+          parsed: view.parsed,
+          layout: view.effectiveLayout ?? view.parsed.effectiveLayout,
+          skin: view.skin,
+          measure: fallbackMeasure,
+          availableWidth: available,
+          html: view.html
+        });
+        height = Math.max(height, fallback.height);
+      }
+      const bounded = { width, height };
+      host.autoSizes.set(note._id, { key, size: bounded });
+      return { ...bounded };
+    }
+    const key = autoSizeCacheKey({
+      parsed: view.parsed,
+      layout: view.parsed.effectiveLayout,
+      skin: view.skin,
+      availableWidth: available,
+      fontVersion: host.fontVersion,
+      imageVersion: host.imageVersion
+    });
+    const cached = host.autoSizes.get(note._id);
+    if (cached?.key === key) return { ...cached.size };
+    const size = computeAutoSize({
+      parsed: view.parsed,
+      // A selected-but-invalid Profile renders Plain, so its dimensions follow Plain steps.
+      layout: view.parsed.effectiveLayout,
+      skin: view.skin,
+      measure: host.measure,
+      availableWidth: available,
+      html: view.html
+    });
+    const bounded = {
+      width: Math.min(AUTO_MAX_WIDTH, Math.max(1, size.width)),
+      height: Math.max(AUTO_MIN_HEIGHT, size.height)
+    };
+    host.autoSizes.set(note._id, { key, size: bounded });
+    return { ...bounded };
+  }
+
+  function autoOriginFor(noteId, cardData, previousBox, width, height, rotation) {
+    const baseX = Number.isFinite(cardData?.x) ? cardData.x : 0;
+    const baseY = Number.isFinite(cardData?.y) ? cardData.y : 0;
+    if (validAutoOrigin(cardData?.autoSizeOrigin)) {
+      const origin = { x: cardData.autoSizeOrigin.x, y: cardData.autoSizeOrigin.y };
+      host.autoOrigins.set(noteId, { origin, baseX, baseY });
+      return origin;
+    }
+    const known = host.autoOrigins.get(noteId);
+    if (known && known.baseX === baseX && known.baseY === baseY) return known.origin;
+    const fallback = previousBox && previousBox.w > 0 && previousBox.h > 0
+      ? previousBox
+      : {
+        x: baseX,
+        y: baseY,
+        w: width,
+        h: height,
+        rotation
+      };
+    const origin = originFromBox(fallback, rotation);
+    host.autoOrigins.set(noteId, { origin, baseX, baseY });
+    return origin;
+  }
+
+  /**
+   * Applies one card's geometry. Automatic mode derives x/y from the stable origin and the
+   * final rendered box; manual mode keeps the normal top-left and only grows vertically.
+   * The caller owns cache invalidation and the surrounding refresh of pins/threads.
+   */
+  function applyCardSizing(note, cardData, view, el, { previousBox = null, mode = null, availableWidth = null } = {}) {
+    if (!note || !el || !view) return false;
+    // Only schema-v2 notes own measured sizing. Old test/import cards keep their measured box
+    // and stored top-left; they are never rendered in a real v2 world and must not gain an
+    // automatic origin or persisted dimensions.
+    const managed = typeof note.system?.body === "string" || note.system?.schemaVersion === 2;
+    if (!managed) {
+      el.classList.remove("jn-sized");
+      el.style.left = `${Number.isFinite(cardData?.x) ? cardData.x : 0}px`;
+      el.style.top = `${Number.isFinite(cardData?.y) ? cardData.y : 0}px`;
+      const measuredW = el.offsetWidth > 0 ? el.offsetWidth
+        : Number.isFinite(cardData?.width) && cardData.width > 0 ? cardData.width : 220;
+      const measuredH = el.offsetHeight > 0 ? el.offsetHeight
+        : Number.isFinite(cardData?.height) && cardData.height > 0 ? cardData.height : AUTO_MIN_HEIGHT;
+      if (el.isConnected) {
+        host.cardSizes.set(note._id, { w: measuredW, h: measuredH });
+        host.unmeasuredCards.delete(note._id);
+      } else {
+        host.unmeasuredCards.add(note._id);
+      }
+      host.sizingDirty.delete(note._id);
+      return true;
+    }
+    // While a resize gesture is live (or its write is in flight), keep the user's inline
+    // manual dimensions even if a ResizeObserver or document update arrives.
+    if (!mode && host.manualPreviewIds.has(note._id)) {
+      const width = el.offsetWidth > 0 ? el.offsetWidth
+        : Number.parseFloat(el.style.width) || 220;
+      const height = el.offsetHeight > 0 ? el.offsetHeight
+        : Number.parseFloat(el.style.minHeight) || AUTO_MIN_HEIGHT;
+      if (el.isConnected) {
+        host.cardSizes.set(note._id, { w: width, h: height });
+        host.unmeasuredCards.delete(note._id);
+      }
+      host.sizingDirty.delete(note._id);
+      return true;
+    }
+    const requested = mode === "auto" || (!mode && host.autoPreviewIds.has(note._id))
+      ? autoSizing()
+      : cardData?.sizing;
+    const manual = requested?.mode === "manual"
+      ? clampManualSizing(requested)
+      : null;
+    const rotation = Number.isFinite(cardData?.rotation) ? cardData.rotation : view.rotation ?? 0;
+
+    let width;
+    let minimumHeight;
+    if (manual) {
+      width = manual.width;
+      minimumHeight = manual.minHeight;
+      el.classList.add("jn-sized");
+    } else {
+      const renderedView = viewForAutoSize(note, view, el, availableWidth);
+      const auto = computeCardAutoSize(note, renderedView, availableWidth);
+      width = auto.width;
+      minimumHeight = auto.height;
+      el.classList.remove("jn-sized");
+    }
+    el.style.width = `${width}px`;
+    // While editing, the source mirror owns the true content height. In automatic mode this
+    // normally matches the measured preview; in manual mode it is the only thing that can grow
+    // the card, so long edits never become an internal textarea scrollbar or get clipped.
+    const editorHeight = host._editorContentHeight(note, el);
+    if (editorHeight > minimumHeight) minimumHeight = editorHeight;
+    el.style.minHeight = `${minimumHeight}px`;
+
+    // Read the finished box once. With real layout this includes any content that grows past
+    // the minimum; detached/jsdom cards fall back to the requested dimensions.
+    const measuredW = el.offsetWidth > 0 ? el.offsetWidth : width;
+    const measuredH = el.offsetHeight > 0 ? el.offsetHeight : minimumHeight;
+
+    let x;
+    let y;
+    if (manual) {
+      x = Number.isFinite(cardData?.x) ? cardData.x : 0;
+      y = Number.isFinite(cardData?.y) ? cardData.y : 0;
+    } else {
+      const origin = autoOriginFor(note._id, cardData, previousBox, width, minimumHeight, rotation);
+      const next = translateForAutoOrigin({ origin, w: measuredW, h: measuredH, rotation });
+      x = next.x;
+      y = next.y;
+    }
+    el.style.left = `${x}px`;
+    el.style.top = `${y}px`;
+
+    if (el.isConnected) {
+      host.cardSizes.set(note._id, { w: measuredW, h: measuredH });
+      host.unmeasuredCards.delete(note._id);
+    } else {
+      host.unmeasuredCards.add(note._id);
+    }
+    host.sizingDirty.delete(note._id);
+    host.boxMapCache = null;
+    return true;
+  }
+
+  /** One dirty-card sizing pass; called at the start of refreshGeometry. */
+  function applyGeometry(availableWidth = null) {
+    if (!host.sizingDirty.size) return;
+    for (const id of [...host.sizingDirty]) {
+      const note = host.notesById.get(id);
+      const el = host.cardEls.get(id);
+      const view = host.cardViews.get(id);
+      if (!note || !el || !view || host.manualPreviewIds.has(id)) {
+        host.sizingDirty.delete(id);
+        continue;
+      }
+      applyCardSizing(note, host.layout.cards?.[id] ?? {}, view, el, { availableWidth });
+      host._paintCanonicalStamp(note, el, { legacyStamp: el.dataset.jnLegacyStamp === "1" });
+    }
+  }
+
+  /** Local immediate automatic preview while the setCardSizing write is in flight. */
+  function previewAutomatic(ids) {
+    const requested = Array.isArray(ids) ? ids : [];
+    for (const id of requested) {
+      const note = host.notesById.get(id);
+      const el = host.cardEls.get(id);
+      const view = host.cardViews.get(id);
+      if (!note || !el || !view) continue;
+      host.manualPreviewIds.delete(id);
+      host.autoPreviewIds.add(id);
+      host.autoSizes.delete(id);
+      host.sizingDirty.add(id);
+      applyCardSizing(note, host.layout.cards?.[id] ?? {}, view, el, { mode: "auto" });
+      host._paintCanonicalStamp(note, el, { legacyStamp: el.dataset.jnLegacyStamp === "1" });
+    }
+    host.scheduleGeometry();
+  }
+
+  function dispose() {
+    host.sizingListeners?.abort?.();
+    host.sizingListeners = null;
+    host.sizingDisposed = true;
+  }
+
+  return {
+    bind, invalidateAll, viewForAutoSize, computeCardAutoSize, autoOriginFor, applyCardSizing,
+    applyGeometry, previewAutomatic, dispose
+  };
+}

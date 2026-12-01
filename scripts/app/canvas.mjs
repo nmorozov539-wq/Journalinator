@@ -20,18 +20,17 @@ import { LINK_COLOR_SLOTS, normalizeLinkColor } from "../link-colors.mjs";
 import PatchNotesPanel from "./patch-notes.mjs";
 import { t } from "../i18n.mjs";
 import { resolveAttachment, resolveLinkCosmetics } from "../presentation.mjs";
-import { tearPoints, tearPolygon, tearSeed } from "../tear.mjs";
+import { tearPoints } from "../tear.mjs";
 import { MAX_ROUTE_ANCHORS } from "../route-notes.mjs";
 import { DEFAULT_STAMP_CORNER, isStampCorner, STAMP_COLORS, STAMP_CORNERS, STAMP_IDS, stampUrl } from "../stamps.mjs";
-import { getNoteEditor, getNotePreview, noteIsLocked } from "../edit-session.mjs";
+import { getNoteEditor, noteIsLocked } from "../edit-session.mjs";
 import { requestEditReply } from "../socket.mjs";
 import {
-  AUTO_MAX_WIDTH, AUTO_MIN_HEIGHT, autoSizeCacheKey, autoSizing, clampManualSizing,
-  computeAutoSize, createDomMeasure
+  AUTO_MIN_HEIGHT, clampManualSizing, createDomMeasure
 } from "../sizing/measure.mjs";
-import { originFromBox, translateForAutoOrigin, validAutoOrigin } from "../sizing/geometry.mjs";
-import { createCardView } from "./card-view.mjs";
 import { createBackgroundController } from "./canvas/background.mjs";
+import { createCardController } from "./canvas/cards.mjs";
+import { createSizingController } from "./canvas/sizing.mjs";
 import { createViewportController } from "./canvas/viewport.mjs";
 import { noteSearchLabel } from "./note-search.mjs";
 import { createSelectionBar } from "./selection-bar.mjs";
@@ -380,7 +379,7 @@ export default class JournalCanvas {
     this.editingNoteId = null;
     this.selectionBar = createSelectionBar({
       t,
-      onEdit: id => this.#requestEdit(id, null),
+      onEdit: id => this._requestEdit(id, null),
       onAddImage: ids => this.callbacks.onAddImage?.(ids),
       onStamp: (ids, trigger) => this.openStampPicker(ids[0], trigger),
       onLayout: (ids, layout) => this.callbacks.onSetLayout?.(ids, layout),
@@ -398,7 +397,7 @@ export default class JournalCanvas {
       onAuto: ids => {
         // Apply the automatic dimensions locally before the write round-trip so the toggle
         // responds in the same frame; a rejected/failed write is corrected on the next update.
-        this.#previewAutomatic(ids);
+        this.sizing.previewAutomatic(ids);
         return this.callbacks.onAutoSize?.(ids);
       },
       onHistory: id => this.callbacks.onHistory?.(id),
@@ -411,9 +410,11 @@ export default class JournalCanvas {
 
     this.viewport = createViewportController(this);
     this.background = createBackgroundController(this);
+    this.cards = createCardController(this);
+    this.sizing = createSizingController(this);
 
     this.#bindPointerEvents();
-    this.#bindSizingEvents();
+    this.sizing.bind();
   }
 
   /**
@@ -476,7 +477,7 @@ export default class JournalCanvas {
       .find(candidate => candidate.dataset.pinRef === ref) ?? anchor;
     const context = this.#pinContextForElement(pin);
     if (!context) return false;
-    const resolved = this.#resolvePinAppearance(context);
+    const resolved = this._resolvePinAppearance(context);
     if (!resolved) return false;
     return this.#openPinPopover({
       mode: "pin",
@@ -512,7 +513,7 @@ export default class JournalCanvas {
       const context = this.#pinContextForElement(pin);
       if (!context) continue;
       contexts.push({ ref, context, pin,
-        resolved: this.#resolvePinAppearance(context) });
+        resolved: this._resolvePinAppearance(context) });
     }
     const display = contexts.find(item => item.resolved)?.resolved ?? null;
     if (!contexts.length || !display) return false;
@@ -535,14 +536,14 @@ export default class JournalCanvas {
   // renderer owns the body/paper subtree only; the card root, in-place editor, selection/resize
   // chrome, pins and stamps stay host-owned. Without both seams the legacy card render is exact.
 
-  #noteRenderer() {
+  _noteRenderer() {
     const render = this.appearance?.renderers?.renderNote;
     return typeof render === "function" ? render : null;
   }
 
-  #resolveNoteAppearance(noteId) {
+  _resolveNoteAppearance(noteId) {
     const resolve = this.callbacks?.resolveNoteAppearance;
-    if (typeof resolve !== "function" || !this.#noteRenderer()) return null;
+    if (typeof resolve !== "function" || !this._noteRenderer()) return null;
     try {
       const value = resolve(noteId);
       return value && typeof value === "object" ? value : null;
@@ -556,7 +557,7 @@ export default class JournalCanvas {
    * one in-flow `.jn-card-paper` rectangle, its `.jn-note-body` listener and the source editor;
    * only material/effect style and the rendered body subtree move.
    */
-  #applyCanonicalNotePaper(paper, view) {
+  _applyCanonicalNotePaper(paper, view) {
     if (!paper) return;
     const rendererPaper = view?.paper ?? null;
     if (!rendererPaper) {
@@ -606,7 +607,7 @@ export default class JournalCanvas {
     if (body) body.setAttribute("data-jn-appearance-body", "");
   }
 
-  #applyNoteDiagnostics(el, view) {
+  _applyNoteDiagnostics(el, view) {
     if (!el) return;
     if (!view?.canonical && !view?.diagnostics?.length) {
       el.querySelector(".jn-card-appearance-diagnostic")?.remove();
@@ -927,8 +928,8 @@ export default class JournalCanvas {
     const el = this.cardEls.get(noteId);
     const stamp = el.querySelector(":scope > .jn-card-stamps > .jn-stamp");
     const width = this.root.clientWidth > 0 ? this.root.clientWidth : null;
-    this.#renderCard(note, stamp ?? null, width);
-    this.cardRenderKeys.set(noteId, this.#cardRenderKey(note, stamp ?? null, width));
+    this.cards.renderCard(note, stamp ?? null, width);
+    this.cardRenderKeys.set(noteId, this.cards.cardRenderKey(note, stamp ?? null, width));
     this.#syncSelectionBar();
     this._syncFloatingToolbar();
     this.#syncPinSelection();
@@ -1000,12 +1001,12 @@ export default class JournalCanvas {
         if (!url) continue;
         const previous = attached.get(data.noteId);
         if (previous && (data.hidden || !previous.classList.contains("jn-stamp-private"))) continue;
-        const image = this.#stampImage(id, data, url);
+        const image = this.cards.stampImage(id, data, url);
         image.classList.toggle("jn-stamp-private", !!data.hidden);
         attached.set(data.noteId, image);
       } else {
         seenLabels.add(id);
-        this.#renderLabel(id, data);
+        this.cards.renderLabel(id, data);
       }
     }
     const seenCards = new Set();
@@ -1025,7 +1026,7 @@ export default class JournalCanvas {
     for (const note of notes) {
       seenCards.add(note._id);
       const stamp = attached.get(note._id) ?? null;
-      const renderKey = this.#cardRenderKey(note, stamp, availableWidth, pinsByNote, labelsByNote);
+      const renderKey = this.cards.cardRenderKey(note, stamp, availableWidth, pinsByNote, labelsByNote);
       if (!deferGeometry && !previewReset.has(note._id) && this.cardEls.has(note._id)
           && this.cardRenderKeys.get(note._id) === renderKey
           && !this.unmeasuredCards.has(note._id)) {
@@ -1034,7 +1035,7 @@ export default class JournalCanvas {
       for (const key of [...this.pinAliases.keys()]) {
         if (key.startsWith(`${note._id}\u0000`)) this.pinAliases.delete(key);
       }
-      this.#renderCard(note, stamp, availableWidth);
+      this.cards.renderCard(note, stamp, availableWidth);
       this.cardRenderKeys.set(note._id, renderKey);
     }
     for (const [id, el] of [...this.cardEls]) {
@@ -1091,7 +1092,7 @@ export default class JournalCanvas {
     }
     // Size/position every dirty card before pins and threads read the boxes, so the whole
     // board uses one coherent geometry pass.
-    this.#applyAutoGeometry(this.root.clientWidth > 0 ? this.root.clientWidth : null);
+    this.sizing.applyGeometry(this.root.clientWidth > 0 ? this.root.clientWidth : null);
     this.viewport.applyTransform();
     this.#flushLinkDraw();
     // Bind the overlay resize observer before the card observer so UI tests that stub the
@@ -1196,9 +1197,7 @@ export default class JournalCanvas {
     this.movingThreads.clear();
     this.#closeRouteChooser();
     this.#clearRouteDrop();
-    this.sizingListeners?.abort?.();
-    this.sizingListeners = null;
-    this.sizingDisposed = true;
+    this.sizing.dispose();
     if (this.ownsMeasure) this.measure?.dispose?.();
   }
 
@@ -1213,11 +1212,11 @@ export default class JournalCanvas {
     for (const note of this.notes ?? []) {
       this.cardEls.get(note._id)?.classList.toggle("jn-dimmed", !dimMatch(note));
     }
-    this.#drawLinks();
+    this._drawLinks();
     this._syncFloatingToolbar();
   }
 
-  #warnReadOnly() {
+  _warnReadOnly() {
     ui.notifications?.warn(t("JN.TopBar.Offline"));
   }
 
@@ -1238,514 +1237,18 @@ export default class JournalCanvas {
     return this.#isLocked(noteId);
   }
 
-  /** Structural identity for skipping unchanged card DOM during a document update. */
-  #cardRenderKey(note, stamp, availableWidth = null, pinsByNote = null, labelsByNote = null) {
-    const appearance = this.#resolveNoteAppearance(note._id);
-    const stampAppearance = typeof this.callbacks.resolveStampAppearance === "function"
-      ? this.callbacks.resolveStampAppearance(note._id) : null;
-    const preview = this.#isLocked(note._id) ? getNotePreview(note._id) : null;
-    const system = note.system ?? {};
-    const card = this.layout.cards?.[note._id] ?? null;
-    const attachedPins = pinsByNote ? (pinsByNote.get(note._id) ?? []) : [];
-    const attachedLabels = labelsByNote ? (labelsByNote.get(note._id) ?? []) : [];
-    const pinAppearances = Object.keys(card?.anchors ?? {}).map(anchorId =>
-      JSON.stringify(this.#resolvePinAppearance?.({ attached: true, noteId: note._id, anchorId }) ?? null));
-    const lock = this.#isLocked(note._id) ? getNoteEditor(note._id) : null;
-    const author = game.users?.get?.(system.authorId);
-    const stampKey = stamp
-      ? `${stamp.dataset?.stampLabelId ?? ""}:${stamp.dataset?.sealCorner ?? ""}:${stamp.getAttribute?.("style") ?? ""}`
-      : "";
-    return [
-      system.body ?? "",
-      system.revision ?? 0,
-      system.layout ?? "",
-      JSON.stringify(system.skin ?? {}),
-      JSON.stringify(system.template ?? null),
-      JSON.stringify(system.attachment ?? null),
-      appearance?.key ?? (appearance ? JSON.stringify(appearance) : ""),
-      JSON.stringify(stampAppearance),
-      JSON.stringify(pinAppearances),
-      preview?.sequence ?? "",
-      preview?.body ?? "",
-      JSON.stringify(card),
-      JSON.stringify(attachedPins),
-      JSON.stringify(attachedLabels),
-      Number.isFinite(availableWidth) ? String(availableWidth) : "full",
-      this.fontVersion,
-      this.imageVersion,
-      this.#isLocked(note._id) ? 1 : 0,
-      lock?.userName ?? "",
-      lock?.leaseToken ?? "",
-      this.editingNoteId === note._id ? 1 : 0,
-      this.readOnly ? 1 : 0,
-      this.dimMatch(note) ? 1 : 0,
-      this.selectedNoteIds.has(note._id) || this.selectedNoteId === note._id ? 1 : 0,
-      author?.color ?? "",
-      stampKey
-    ].join("|");
-  }
-
-  #renderCard(note, stamp, availableWidth = null) {
-    const cardData = this.layout.cards?.[note._id] ?? { x: 0, y: 0, rotation: 0 };
-    const locked = this.#isLocked(note._id);
-    const editing = this.editingNoteId === note._id;
-    const preview = locked ? getNotePreview(note._id) : null;
-    const sanitizer = globalThis.foundry?.utils?.cleanHTML;
-    const appearance = this.#resolveNoteAppearance(note._id);
-    const width = availableWidth ?? (this.root.clientWidth > 0 ? this.root.clientWidth : null);
-    const view = createCardView(note, {
-      readOnly: this.readOnly || locked,
-      preview,
-      card: cardData,
-      sanitizer: typeof sanitizer === "function" ? sanitizer : undefined,
-      t,
-      appearance,
-      renderNote: appearance ? this.#noteRenderer() : null,
-      document: this.root.ownerDocument,
-      measure: this.measure,
-      availableWidth: width
-    });
-
-    let el = this.cardEls.get(note._id);
-    if (!el) {
-      el = document.createElement("div");
-      el.className = "jn-card";
-      el.dataset.id = note._id;
-      el.tabIndex = 0;
-      el.innerHTML = `
-        <div class="jn-lock-badge" role="status" hidden>
-          <i class="fa-solid fa-lock" aria-hidden="true"></i>
-          <span class="jn-lock-text"></span>
-          <button type="button" class="jn-lock-unlock" hidden></button>
-        </div>
-        <div class="jn-card-paper">
-          <div class="jn-note-body"></div>
-        </div>
-        <div class="jn-card-stamps"></div>
-        <svg class="jn-card-canonical-stamp" aria-hidden="true"></svg>
-        <b class="jn-card-resize"></b>
-      `;
-      el.querySelector(".jn-lock-unlock").addEventListener("click", event => {
-        event.preventDefault();
-        event.stopPropagation();
-        void this.#confirmUnlock(note._id);
-      });
-      // R2: a placeholder is an entry point into the editor. It must be handled before the
-      // canvas double-click path so a single click selects that slot for replacement.
-      el.querySelector(".jn-note-body").addEventListener("click", event => {
-        const placeholder = event.target.closest?.("[data-jn-placeholder]");
-        if (!placeholder) return;
-        event.preventDefault();
-        event.stopPropagation();
-        const id = el.dataset.id;
-        if (this.readOnly) return this.#warnReadOnly();
-        if (this.#isLocked(id)) return this.#warnLocked();
-        const slot = placeholder.dataset.jnPlaceholder;
-        if (!slot) return;
-        this.#requestEdit(id, { clientX: event.clientX, clientY: event.clientY }, { slot });
-      });
-      this.world.appendChild(el);
-      this.cardEls.set(note._id, el);
-      this.cardResizeObserver?.observe(el, { box: "border-box" });
-    }
-    // Capture the prior rendered box before replacing size/content. It is only used to
-    // initialize a missing autoSizeOrigin once, never written back on each frame.
-    const previousBox = this._cardBox(note._id);
-
-    el.className = [
-      ...view.classes,
-      this.selectedNoteIds.has(note._id) || note._id === this.selectedNoteId ? "selected" : "",
-      locked ? "jn-being-edited" : "",
-      editing ? "jn-editing" : "",
-      this.dimMatch(note) ? "" : "jn-dimmed"
-    ].filter(Boolean).join(" ");
-
-    for (const [property, value] of Object.entries(view.cssVars)) {
-      el.style.setProperty(property, value);
-    }
-    // The board geometry code and selection outline still read the short token.
-    el.style.setProperty("--jn-rotation", view.cssVars["--jn-note-rotation"]);
-
-    if (!view.canonical && view.skin.torn) {
-      el.style.setProperty("--jn-tear", tearPolygon(note._id));
-      el.dataset.tearSeed = String(tearSeed(note._id));
-    } else {
-      el.style.removeProperty("--jn-tear");
-      delete el.dataset.tearSeed;
-    }
-
-    // Any render can change the paper's intrinsic size, so the next geometry pass re-measures.
-    this.cardSizes.delete(note._id);
-    this.cardViews.set(note._id, view);
-
-    const author = game.users.get(note.system.authorId);
-    el.style.setProperty("--jn-author-color", author?.color ?? "#8d8d97");
-
-    // Fold the canonical paper material/effects into the one host paper rectangle. This never
-    // touches the card root, source surface, selection outline or resize handle.
-    this.#applyCanonicalNotePaper(el.querySelector(".jn-card-paper"), view);
-    this.#applyNoteDiagnostics(el, view);
-
-    // Never rebuild the rendered body under an open editor: a remote update must not reset the
-    // caret, selection, IME composition or undo history. The read body is simply hidden by CSS.
-    const content = el.querySelector(".jn-note-body");
-    if (!editing && content.innerHTML !== view.html) content.innerHTML = view.html;
-    if (view.effectiveLayout === "profile") {
-      const portrait = content.querySelector("img");
-      if (portrait) portrait.classList.add("jn-profile-portrait");
-    }
-    // Measure/apply size and origin-derived position before pins consume the box.
-    this.#applyCardSizing(note, cardData, view, el, { previousBox, availableWidth: width });
-
-    const badge = el.querySelector(".jn-lock-badge");
-    badge.hidden = !locked;
-    if (locked) {
-      const lease = getNoteEditor(note._id);
-      const name = String(lease?.userName ?? "").trim();
-      el.querySelector(".jn-lock-text").textContent = name
-        ? t("JN.Lock.Editing", { name })
-        : t("JN.Lock.SomeoneEditing");
-      const unlock = el.querySelector(".jn-lock-unlock");
-      unlock.hidden = !game.user?.isGM;
-      unlock.textContent = t("JN.Lock.Unlock");
-      unlock.setAttribute("aria-label", t("JN.Lock.UnlockNote", { name: name || t("JN.Lock.Someone") }));
-    }
-
-    const stampSlot = el.querySelector(".jn-card-stamps");
-    el.dataset.jnLegacyStamp = stamp ? "1" : "0";
-    if (stamp) el.dataset.sealCorner = stamp.dataset.sealCorner;
-    else delete el.dataset.sealCorner;
-    stampSlot.replaceChildren(...(stamp ? [stamp] : []));
-    // The canonical slot is decoration only: it sits outside the paper/body, never contributes
-    // to measurement and is skipped while a projected legacy label still owns the visual.
-    this.#paintCanonicalStamp(note, el, { legacyStamp: !!stamp });
-    // Pin projection measures the finished paper. Measuring before the body above was populated
-    // cached a placeholder, leaving links on an auto-sized note far from its pin.
-    this.#renderCardPins(el, note, cardData, resolveAttachment(note));
-  }
-
-  /**
-   * Sizing/geometry listeners. Input, image decode and font readiness all invalidate cached
-   * automatic results; the dirty set is flushed by the existing one-frame link draw scheduler.
-   */
-  #bindSizingEvents() {
-    const view = this.root.ownerDocument.defaultView;
-    const Abort = view?.AbortController ?? globalThis.AbortController;
-    const controller = Abort ? new Abort() : null;
-    this.sizingListeners = controller;
-    const options = controller ? { signal: controller.signal, capture: true } : true;
-    this.root.addEventListener("input", ev => {
-      const card = ev.target?.closest?.(".jn-card");
-      const id = card?.dataset?.id;
-      if (!id || !this.cardEls.has(id)) return;
-      this.autoSizes.delete(id);
-      this.sizingDirty.add(id);
-      this.#queueLinkDraw();
-    }, options);
-    const mediaChanged = ev => {
-      const ownerId = ev?.target?.closest?.(".jn-card")?.dataset?.id ?? "";
-      if (ownerId && this.cardEls.has(ownerId)) {
-        // Only the owning card's measurement changes; keep the rest of the board cached.
-        this.cardSizes.delete(ownerId);
-        this.autoSizes.delete(ownerId);
-        this.sizingDirty.add(ownerId);
-        this.#queueLinkDraw();
-        this.scheduleGeometry();
-        return;
-      }
-      this.imageVersion += 1;
-      this.#invalidateAllAutoSizing();
-    };
-    this.root.addEventListener("load", ev => {
-      if (ev.target?.tagName === "IMG") mediaChanged(ev);
-    }, options);
-    this.root.addEventListener("error", ev => {
-      if (ev.target?.tagName === "IMG") mediaChanged(ev);
-    }, options);
-
-    const doc = this.root.ownerDocument;
-    const fonts = doc.fonts;
-    const fontReady = () => {
-      if (this.sizingDisposed) return;
-      this.fontVersion += 1;
-      this.#invalidateAllAutoSizing();
-    };
-    if (fonts?.ready?.then) Promise.resolve(fonts.ready).then(fontReady, () => {});
-    if (typeof fonts?.addEventListener === "function") {
-      fonts.addEventListener("loadingdone", fontReady);
-      controller.signal.addEventListener("abort",
-        () => fonts.removeEventListener("loadingdone", fontReady), { once: true });
-    }
-  }
-
-  #invalidateAllAutoSizing() {
-    this.autoSizes.clear();
-    for (const id of this.cardEls.keys()) this.sizingDirty.add(id);
-    this.#queueLinkDraw();
-  }
-
-  /** The editor's textarea is the freshest body while typing; readers use the preview view. */
-  #viewForAutoSize(note, view, el, availableWidth = null) {
-    if (this.editingNoteId !== note?._id) return view;
-    const input = el?.querySelector?.(".jn-source-input");
-    if (!input || typeof input.value !== "string") return view;
-    const cardData = this.layout.cards?.[note._id] ?? null;
-    const sanitizer = globalThis.foundry?.utils?.cleanHTML;
-    const appearance = this.#resolveNoteAppearance(note._id);
-    return createCardView(note, {
-      readOnly: false,
-      preview: { body: input.value },
-      card: cardData,
-      sanitizer: typeof sanitizer === "function" ? sanitizer : undefined,
-      t,
-      appearance,
-      renderNote: appearance ? this.#noteRenderer() : null,
-      document: this.root.ownerDocument,
-      measure: this.measure,
-      availableWidth: Number.isFinite(availableWidth) && availableWidth > 0
-        ? availableWidth : (this.root.clientWidth > 0 ? this.root.clientWidth : null)
-    });
-  }
-
   /**
    * Content height of the mounted in-place source, independent of the card's current
    * minimum height. The mirror is in flow and includes its 20 px padding, so this can be
    * used directly as a paper-height floor. Returns 0 when no editor is mounted or layout
    * cannot be measured (detached/jsdom cards).
    */
-  #editorContentHeight(note, el) {
+  _editorContentHeight(note, el) {
     if (!note || this.editingNoteId !== note._id) return 0;
     const inner = el?.querySelector?.(".jn-source-mirror-inner");
     const mirror = inner ?? el?.querySelector?.(".jn-source-mirror");
     const height = Number(mirror?.offsetHeight ?? 0);
     return Number.isFinite(height) && height > 0 ? Math.ceil(height) : 0;
-  }
-
-  #computeAutoSize(note, view, availableWidth = null) {
-    const available = Number.isFinite(availableWidth) && availableWidth > 0
-      ? availableWidth
-      : (this.root.clientWidth > 0 ? this.root.clientWidth : undefined);
-    // Canonical output supplies its own measured proposal (renderer policy, rendered height).
-    // It is a proposal only: the existing auto/manual/origin seam still owns persistence.
-    if (view?.canonical && view.measurement) {
-      const key = [
-        "canonical", view.measurement.key ?? "",
-        available ?? "full", this.fontVersion, this.imageVersion
-      ].join("|");
-      const cached = this.autoSizes.get(note._id);
-      if (cached?.key === key) return { ...cached.size };
-      const proposal = view.measurement;
-      const width = Math.min(AUTO_MAX_WIDTH, Math.max(1,
-        Number.isFinite(proposal.width) ? proposal.width : 220));
-      let height = Math.max(AUTO_MIN_HEIGHT,
-        Number.isFinite(proposal.height) ? proposal.height : AUTO_MIN_HEIGHT);
-      if (proposal.measured !== true) {
-        // No real height was available (delayed image/font, test adapter). Keep the readable
-        // legacy content height rather than clipping a long note at the policy floor.
-        const fallbackMeasure = typeof this.measure === "function"
-          ? payload => {
-              const result = this.measure(payload);
-              return result === null || result === undefined ? undefined : result;
-            }
-          : this.measure;
-        const fallback = computeAutoSize({
-          parsed: view.parsed,
-          layout: view.effectiveLayout ?? view.parsed.effectiveLayout,
-          skin: view.skin,
-          measure: fallbackMeasure,
-          availableWidth: available,
-          html: view.html
-        });
-        height = Math.max(height, fallback.height);
-      }
-      const bounded = { width, height };
-      this.autoSizes.set(note._id, { key, size: bounded });
-      return { ...bounded };
-    }
-    const key = autoSizeCacheKey({
-      parsed: view.parsed,
-      layout: view.parsed.effectiveLayout,
-      skin: view.skin,
-      availableWidth: available,
-      fontVersion: this.fontVersion,
-      imageVersion: this.imageVersion
-    });
-    const cached = this.autoSizes.get(note._id);
-    if (cached?.key === key) return { ...cached.size };
-    const size = computeAutoSize({
-      parsed: view.parsed,
-      // A selected-but-invalid Profile renders Plain, so its dimensions follow Plain steps.
-      layout: view.parsed.effectiveLayout,
-      skin: view.skin,
-      measure: this.measure,
-      availableWidth: available,
-      html: view.html
-    });
-    const bounded = {
-      width: Math.min(AUTO_MAX_WIDTH, Math.max(1, size.width)),
-      height: Math.max(AUTO_MIN_HEIGHT, size.height)
-    };
-    this.autoSizes.set(note._id, { key, size: bounded });
-    return { ...bounded };
-  }
-
-  #autoOriginFor(noteId, cardData, previousBox, width, height, rotation) {
-    const baseX = Number.isFinite(cardData?.x) ? cardData.x : 0;
-    const baseY = Number.isFinite(cardData?.y) ? cardData.y : 0;
-    if (validAutoOrigin(cardData?.autoSizeOrigin)) {
-      const origin = { x: cardData.autoSizeOrigin.x, y: cardData.autoSizeOrigin.y };
-      this.autoOrigins.set(noteId, { origin, baseX, baseY });
-      return origin;
-    }
-    const known = this.autoOrigins.get(noteId);
-    if (known && known.baseX === baseX && known.baseY === baseY) return known.origin;
-    const fallback = previousBox && previousBox.w > 0 && previousBox.h > 0
-      ? previousBox
-      : {
-        x: baseX,
-        y: baseY,
-        w: width,
-        h: height,
-        rotation
-      };
-    const origin = originFromBox(fallback, rotation);
-    this.autoOrigins.set(noteId, { origin, baseX, baseY });
-    return origin;
-  }
-
-  /**
-   * Applies one card's geometry. Automatic mode derives x/y from the stable origin and the
-   * final rendered box; manual mode keeps the normal top-left and only grows vertically.
-   * The caller owns cache invalidation and the surrounding refresh of pins/threads.
-   */
-  #applyCardSizing(note, cardData, view, el, { previousBox = null, mode = null, availableWidth = null } = {}) {
-    if (!note || !el || !view) return false;
-    // Only schema-v2 notes own measured sizing. Old test/import cards keep their measured box
-    // and stored top-left; they are never rendered in a real v2 world and must not gain an
-    // automatic origin or persisted dimensions.
-    const managed = typeof note.system?.body === "string" || note.system?.schemaVersion === 2;
-    if (!managed) {
-      el.classList.remove("jn-sized");
-      el.style.left = `${Number.isFinite(cardData?.x) ? cardData.x : 0}px`;
-      el.style.top = `${Number.isFinite(cardData?.y) ? cardData.y : 0}px`;
-      const measuredW = el.offsetWidth > 0 ? el.offsetWidth
-        : Number.isFinite(cardData?.width) && cardData.width > 0 ? cardData.width : 220;
-      const measuredH = el.offsetHeight > 0 ? el.offsetHeight
-        : Number.isFinite(cardData?.height) && cardData.height > 0 ? cardData.height : AUTO_MIN_HEIGHT;
-      if (el.isConnected) {
-        this.cardSizes.set(note._id, { w: measuredW, h: measuredH });
-        this.unmeasuredCards.delete(note._id);
-      } else {
-        this.unmeasuredCards.add(note._id);
-      }
-      this.sizingDirty.delete(note._id);
-      return true;
-    }
-    // While a resize gesture is live (or its write is in flight), keep the user's inline
-    // manual dimensions even if a ResizeObserver or document update arrives.
-    if (!mode && this.manualPreviewIds.has(note._id)) {
-      const width = el.offsetWidth > 0 ? el.offsetWidth
-        : Number.parseFloat(el.style.width) || 220;
-      const height = el.offsetHeight > 0 ? el.offsetHeight
-        : Number.parseFloat(el.style.minHeight) || AUTO_MIN_HEIGHT;
-      if (el.isConnected) {
-        this.cardSizes.set(note._id, { w: width, h: height });
-        this.unmeasuredCards.delete(note._id);
-      }
-      this.sizingDirty.delete(note._id);
-      return true;
-    }
-    const requested = mode === "auto" || (!mode && this.autoPreviewIds.has(note._id))
-      ? autoSizing()
-      : cardData?.sizing;
-    const manual = requested?.mode === "manual"
-      ? clampManualSizing(requested)
-      : null;
-    const rotation = Number.isFinite(cardData?.rotation) ? cardData.rotation : view.rotation ?? 0;
-
-    let width;
-    let minimumHeight;
-    if (manual) {
-      width = manual.width;
-      minimumHeight = manual.minHeight;
-      el.classList.add("jn-sized");
-    } else {
-      const renderedView = this.#viewForAutoSize(note, view, el, availableWidth);
-      const auto = this.#computeAutoSize(note, renderedView, availableWidth);
-      width = auto.width;
-      minimumHeight = auto.height;
-      el.classList.remove("jn-sized");
-    }
-    el.style.width = `${width}px`;
-    // While editing, the source mirror owns the true content height. In automatic mode this
-    // normally matches the measured preview; in manual mode it is the only thing that can grow
-    // the card, so long edits never become an internal textarea scrollbar or get clipped.
-    const editorHeight = this.#editorContentHeight(note, el);
-    if (editorHeight > minimumHeight) minimumHeight = editorHeight;
-    el.style.minHeight = `${minimumHeight}px`;
-
-    // Read the finished box once. With real layout this includes any content that grows past
-    // the minimum; detached/jsdom cards fall back to the requested dimensions.
-    const measuredW = el.offsetWidth > 0 ? el.offsetWidth : width;
-    const measuredH = el.offsetHeight > 0 ? el.offsetHeight : minimumHeight;
-
-    let x;
-    let y;
-    if (manual) {
-      x = Number.isFinite(cardData?.x) ? cardData.x : 0;
-      y = Number.isFinite(cardData?.y) ? cardData.y : 0;
-    } else {
-      const origin = this.#autoOriginFor(note._id, cardData, previousBox, width, minimumHeight, rotation);
-      const next = translateForAutoOrigin({ origin, w: measuredW, h: measuredH, rotation });
-      x = next.x;
-      y = next.y;
-    }
-    el.style.left = `${x}px`;
-    el.style.top = `${y}px`;
-
-    if (el.isConnected) {
-      this.cardSizes.set(note._id, { w: measuredW, h: measuredH });
-      this.unmeasuredCards.delete(note._id);
-    } else {
-      this.unmeasuredCards.add(note._id);
-    }
-    this.sizingDirty.delete(note._id);
-    this.boxMapCache = null;
-    return true;
-  }
-
-  /** One dirty-card sizing pass; called at the start of refreshGeometry. */
-  #applyAutoGeometry(availableWidth = null) {
-    if (!this.sizingDirty.size) return;
-    for (const id of [...this.sizingDirty]) {
-      const note = this.notesById.get(id);
-      const el = this.cardEls.get(id);
-      const view = this.cardViews.get(id);
-      if (!note || !el || !view || this.manualPreviewIds.has(id)) {
-        this.sizingDirty.delete(id);
-        continue;
-      }
-      this.#applyCardSizing(note, this.layout.cards?.[id] ?? {}, view, el, { availableWidth });
-      this.#paintCanonicalStamp(note, el, { legacyStamp: el.dataset.jnLegacyStamp === "1" });
-    }
-  }
-
-  /** Local immediate automatic preview while the setCardSizing write is in flight. */
-  #previewAutomatic(ids) {
-    const requested = Array.isArray(ids) ? ids : [];
-    for (const id of requested) {
-      const note = this.notesById.get(id);
-      const el = this.cardEls.get(id);
-      const view = this.cardViews.get(id);
-      if (!note || !el || !view) continue;
-      this.manualPreviewIds.delete(id);
-      this.autoPreviewIds.add(id);
-      this.autoSizes.delete(id);
-      this.sizingDirty.add(id);
-      this.#applyCardSizing(note, this.layout.cards?.[id] ?? {}, view, el, { mode: "auto" });
-      this.#paintCanonicalStamp(note, el, { legacyStamp: el.dataset.jnLegacyStamp === "1" });
-    }
-    this.#queueLinkDraw();
   }
 
   /** Pins are an experimental world feature; an unset legacy setting still means enabled. */
@@ -1768,7 +1271,7 @@ export default class JournalCanvas {
     return typeof render === "function" ? render : null;
   }
 
-  #resolvePinAppearance(context) {
+  _resolvePinAppearance(context) {
     const resolve = this.callbacks?.resolvePinAppearance;
     if (typeof resolve !== "function" || !this.#pinRenderer()) return null;
     try {
@@ -1957,7 +1460,7 @@ export default class JournalCanvas {
         }]
       : (state.contexts ?? []).map(item => ({
           stored: this.#pinStoredForContext(item.context),
-          resolved: item.resolved ?? this.#resolvePinAppearance(item.context)
+          resolved: item.resolved ?? this._resolvePinAppearance(item.context)
         }));
     const definitions = [];
     const players = [];
@@ -2215,7 +1718,7 @@ export default class JournalCanvas {
     if (state.mode === "pin") {
       state.contexts = (state.contexts ?? []).map(item => ({
         ...item,
-        resolved: this.#resolvePinAppearance(item.context) ?? item.resolved
+        resolved: this._resolvePinAppearance(item.context) ?? item.resolved
       }));
       state.resolved = state.contexts.find(item => item.resolved)?.resolved ?? resolved;
     } else {
@@ -2691,7 +2194,7 @@ export default class JournalCanvas {
       const pin = pins.find(candidate => candidate.dataset.pinRef === item.ref);
       if (!pin) continue;
       contexts.push({ ...item, pin, anchor: pin,
-        resolved: this.#resolvePinAppearance(item.context) ?? item.resolved });
+        resolved: this._resolvePinAppearance(item.context) ?? item.resolved });
     }
     if (!contexts.length) {
       this.#closePinPopover();
@@ -2708,7 +2211,7 @@ export default class JournalCanvas {
    * outline never hide their hit areas. They are positioned in normalized card coordinates and
    * therefore rotate/resize with the card without any per-frame JavaScript.
    */
-  #renderCardPins(el, note, cardData, attachment) {
+  _renderCardPins(el, note, cardData, attachment) {
     for (const pin of this.pinLayer.querySelectorAll(`[data-note-id="${note._id}"][data-anchor-id]`)) pin.remove();
     const anchors = cardData?.anchors && typeof cardData.anchors === "object" ? cardData.anchors : {};
     const enabled = this.#pinsOn();
@@ -2773,7 +2276,7 @@ export default class JournalCanvas {
       pin.style.top = `${world.y}px`;
       const base = t(main ? "JN.Pin.Main" : "JN.Pin.Minor");
       pin.setAttribute("aria-label", base);
-      const pinAppearance = this.#resolvePinAppearance({
+      const pinAppearance = this._resolvePinAppearance({
         attached: true, noteId: note._id, anchorId
       });
       if (pinAppearance) this.#applyCanonicalPin(pin, pinAppearance, world);
@@ -2801,7 +2304,7 @@ export default class JournalCanvas {
       const world = owner ? anchorWorld(this._cardBox(data.noteId), { x: data.x, y: data.y }) : data;
       pin.style.left = `${world.x}px`;
       pin.style.top = `${world.y}px`;
-      const canonical = this.#resolvePinAppearance({ attached: false, pinId: id });
+      const canonical = this._resolvePinAppearance({ attached: false, pinId: id });
       if (canonical) this.#applyCanonicalPin(pin, canonical, world);
     }
   }
@@ -2976,12 +2479,12 @@ export default class JournalCanvas {
     if (!drag) return false;
     if (this.readOnly) {
       this.#restorePinGroupDrag(drag);
-      this.#warnReadOnly();
+      this._warnReadOnly();
       return false;
     }
     if ([...drag.origins.keys()].some(id => this.#isLocked(id))) {
       this.#restorePinGroupDrag(drag);
-      this.#warnLocked();
+      this._warnLocked();
       return false;
     }
     const dx = (ev.clientX - drag.sx) / this.view.k;
@@ -3116,7 +2619,7 @@ export default class JournalCanvas {
   /** Grouped batch delete after the host confirmation. One callback, all refs at once. */
   async deletePins(refs) {
     if (this.readOnly) {
-      this.#warnReadOnly();
+      this._warnReadOnly();
       return false;
     }
     const list = [...new Set(Array.isArray(refs) ? refs : [])]
@@ -3130,7 +2633,7 @@ export default class JournalCanvas {
     const plan = this.getPinDeletionPlan();
     for (const id of plan.affectedNoteIds) owners.push(id);
     if ([...new Set(owners)].some(id => this.#isLocked(id))) {
-      this.#warnLocked();
+      this._warnLocked();
       return false;
     }
     this.#cancelPinInteraction();
@@ -3168,11 +2671,11 @@ export default class JournalCanvas {
     if (this.pinOverride?.ref === ref) return this.pinOverride.point;
     if (this.groupPinOverrides.has(ref)) return this.groupPinOverrides.get(ref);
     return resolvePin(ref, this.layout, boxes
-      ?? this.#boxMap());
+      ?? this._boxMap());
   }
 
   #syncPinPositions() {
-    const boxes = this.#boxMap();
+    const boxes = this._boxMap();
     for (const pin of this.pinLayer.querySelectorAll("[data-pin-ref]")) {
       const point = this.#pinPoint(pin.dataset.pinRef, boxes);
       if (!point) continue;
@@ -3185,7 +2688,7 @@ export default class JournalCanvas {
     for (const [id, link] of this.linksById) if (link.boardPinLink) this.linksById.delete(id);
     const pieces = [];
     const canonicalMounts = [];
-    const boxes = this.#boxMap();
+    const boxes = this._boxMap();
     for (const [id, link] of Object.entries(this.layout.pinLinks ?? {})) {
       const start = this.#pinPoint(link.source, boxes), end = this.#pinPoint(link.target, boxes);
       if (!start || !end) continue;
@@ -3236,7 +2739,7 @@ export default class JournalCanvas {
    * stroke paths, hit path and label instead of rebuilding every pin-link node.
    */
   #updatePinLinkGeometry(ref, boxes = null) {
-    const resolved = boxes ?? this.#boxMap();
+    const resolved = boxes ?? this._boxMap();
     for (const [id, link] of Object.entries(this.layout.pinLinks ?? {})) {
       if (!link || link.source !== ref && link.target !== ref) continue;
       const start = this.#pinPoint(link.source, resolved), end = this.#pinPoint(link.target, resolved);
@@ -3284,12 +2787,12 @@ export default class JournalCanvas {
     return this.#anchorWorldAttachment(box, this.#cardAnchor(noteId, anchorId));
   }
 
-  #warnLocked() {
+  _warnLocked() {
     ui.notifications?.warn(t("JN.Lock.LockedAction"));
   }
 
   /** GM-only force unlock, after the exact confirmation copy. No passphrase is involved. */
-  async #confirmUnlock(noteId) {
+  async _confirmUnlock(noteId) {
     if (!game.user?.isGM || !noteId) return false;
     const lease = getNoteEditor(noteId);
     // The mirror carries `userName` from the lease broadcast. Older/stale mirrors may only
@@ -3326,10 +2829,10 @@ export default class JournalCanvas {
   }
 
   /** Requests the shared editor for one note. Locked notes stay readable but never editable. */
-  #requestEdit(id, point = null, options = null) {
-    if (this.readOnly) return this.#warnReadOnly();
+  _requestEdit(id, point = null, options = null) {
+    if (this.readOnly) return this._warnReadOnly();
     if (!id) return;
-    if (this.#isLocked(id)) return this.#warnLocked();
+    if (this.#isLocked(id)) return this._warnLocked();
     this.#setSelection([id], id);
     this.callbacks.onEditNote?.(id, point, options ?? undefined);
   }
@@ -3357,100 +2860,19 @@ export default class JournalCanvas {
   /** Kept for the app-close path; inline text editing no longer exists. */
   finishInlineText() {}
 
-  #stampImage(labelId, data, url) {
-    const image = document.createElement("img");
-    image.className = "jn-stamp";
-    image.classList.toggle("jn-label-selected", this.selectedLabelIds.has(labelId));
-    image.dataset.stampLabelId = labelId;
-    image.dataset.sealCorner = isStampCorner(data.corner) ? data.corner : DEFAULT_STAMP_CORNER;
-    image.src = url;
-    image.alt = t(`JN.Stamp.${data.stamp}`);
-    image.style.setProperty("--jn-seal-color", this.#stampColor(data.color));
-    // Ink stamps are painted through the glyph's alpha (see stylized.css). Use the resolved
-    // absolute src for the mask so a route prefix or the current game URL cannot make the
-    // glyph layer fail while leaving a textured square of noise behind.
-    const maskUrl = String(image.src || url).replace(/"/g, "%22");
-    image.style.setProperty("--jn-stamp-url", `url("${maskUrl}")`);
-    let hash = 0;
-    for (const ch of String(labelId)) hash = (hash * 31 + ch.charCodeAt(0)) | 0;
-    image.style.setProperty("--jn-stamp-tilt", `${(Math.abs(hash) % 17) - 8}deg`);
-    image.classList.toggle("jn-stamp-colored", !!data.color);
-    image.title = image.alt;
-    image.draggable = false;
-    return image;
-  }
-
-  #renderLabel(id, data) {
-    let el = this.labelEls.get(id);
-    if (!el) {
-      el = document.createElement("div");
-      el.className = "jn-label";
-      el.dataset.id = id;
-      this.world.appendChild(el);
-      this.labelEls.set(id, el);
-    }
-    el.style.left = `${data.x}px`;
-    el.style.top = `${data.y}px`;
-    el.style.fontSize = `${data.size ?? 14}px`;
-    el.style.color = data.color || "";
-    el.classList.toggle("jn-label-hidden", !!data.hidden);
-    el.classList.toggle("jn-label-selected", this.selectedLabelIds.has(id));
-    const url = stampUrl(data.stamp);
-    if (url) el.replaceChildren(this.#stampImage(id, data, url));
-    else el.textContent = data.text ?? "";
-  }
-
   /** Older links have no pinned side. Route them through the side facing the other card. */
   #facingSide(a, b) {
     return cardEdgeAt(a, { x: b.x + b.w / 2, y: b.y + b.h / 2 }).side;
   }
 
   /** One card-box map per geometry pass; callers never rebuild it per link/pin. */
-  #boxMap() {
-    if (this.boxMapCache) return this.boxMapCache;
-    this.boxMapCache = new Map([...this.cardEls.keys()].map(id => [id, this._cardBox(id)]));
-    return this.boxMapCache;
+  _boxMap() {
+    return this.cards.boxMap();
   }
 
+  /** Measured card box used by links, pins and the viewport fit. */
   _cardBox(id) {
-    const data = this.layout.cards?.[id] ?? { x: 0, y: 0 };
-    const el = this.cardEls.get(id);
-    const liveX = Number.parseFloat(el?.style.left);
-    const liveY = Number.parseFloat(el?.style.top);
-    // Width/height change only on render, resize or a ResizeObserver callback. Reusing the last
-    // measurement avoids forcing a full board layout on every drag frame (the path endpoints
-    // still read live x/y, which is all a card move changes).
-    let size = this.cardSizes.get(id);
-    if (!size) {
-      // Measure each axis independently: a test/embedded DOM may expose a real height while a
-      // manual width supplies the other axis. Only a fully known box is cacheable.
-      const measuredW = el?.offsetWidth > 0 ? el.offsetWidth : 0;
-      const measuredH = el?.offsetHeight > 0 ? el.offsetHeight : 0;
-      const manualW = Number.parseFloat(el?.style.width);
-      const manualH = Number.parseFloat(el?.style.minHeight);
-      const knownW = measuredW || (Number.isFinite(manualW) && manualW > 0 ? manualW : 0);
-      const knownH = measuredH || (Number.isFinite(manualH) && manualH > 0 ? manualH : 0);
-      if (el?.isConnected && knownW > 0 && knownH > 0) {
-        size = { w: knownW, h: knownH };
-        this.cardSizes.set(id, size);
-        this.unmeasuredCards.delete(id);
-      } else {
-        // Detached or otherwise nonmeasurable: paint with known/manual/placeholder dimensions only.
-        // Never cache these, because the connected refresh must measure the finished card.
-        size = {
-          w: knownW > 0 ? knownW : 220,
-          h: knownH > 0 ? knownH : AUTO_MIN_HEIGHT
-        };
-        if (el) this.unmeasuredCards.add(id);
-      }
-    }
-    return {
-      x: Number.isFinite(liveX) ? liveX : data.x,
-      y: Number.isFinite(liveY) ? liveY : data.y,
-      w: size.w,
-      h: size.h,
-      rotation: data.rotation ?? 0
-    };
+    return this.cards.cardBox(id);
   }
 
   /** Public measured card box, e.g. for main-pin projection from the app/editor. */
@@ -3458,9 +2880,9 @@ export default class JournalCanvas {
     return this._cardBox(id);
   }
 
-  #drawLinks() {
+  _drawLinks() {
     this.boxMapCache = null;
-    const boxes = this.#boxMap();
+    const boxes = this._boxMap();
     const links = [];
 
     for (const note of this.notes) {
@@ -4244,7 +3666,7 @@ export default class JournalCanvas {
     if (!override?.point) return;
     // The override is the source of truth for the drag; the hidden source element does not need
     // its own layout update. Avoid touching it so the pointer path stays layout-free.
-    const boxes = this.#boxMap();
+    const boxes = this._boxMap();
     const links = this.#linksTouchingPin(override.ref);
     if (links.length) this.#updateLinkGeometry(links, boxes, false, null, { partial: true });
     this.#updatePinLinkGeometry(override.ref, boxes);
@@ -4269,7 +3691,7 @@ export default class JournalCanvas {
     if (this.linkDrawTimer !== null) this.linkDrawCancel?.(this.linkDrawTimer);
     this.linkDrawTimer = null;
     this.#syncPinPositions();
-    this.#drawLinks();
+    this._drawLinks();
     this.#drawPinLinks();
     this._syncFloatingToolbar();
     this._syncFloatingToolbar();
@@ -5721,7 +5143,7 @@ export default class JournalCanvas {
   // and this.viewport.stopEdgePan().
 
   togglePinTool() {
-    if (this.readOnly) return this.#warnReadOnly();
+    if (this.readOnly) return this._warnReadOnly();
     // Placement and Pins-only selection have explicit precedence: arming placement ends it.
     this.#leavePinsSelectionMode();
     this.pinTool = !this.pinTool;
@@ -5770,7 +5192,7 @@ export default class JournalCanvas {
     const pin = [...this.pinLayer.querySelectorAll("[data-pin-ref]")]
       .find(candidate => candidate.dataset.pinRef === ref);
     if (pin?.dataset.noteId && this.#isLocked(pin.dataset.noteId)) {
-      this.#warnLocked();
+      this._warnLocked();
       return false;
     }
     this.#cancelPinInteraction();
@@ -5924,7 +5346,7 @@ export default class JournalCanvas {
     if (target && target !== state.sourceRef && this.#pinPoint(target)) {
       const owner = this.#pinOwnerNoteId(target);
       if (owner && this.#isLocked(owner)) {
-        this.#warnLocked();
+        this._warnLocked();
         this.#cancelPinInteraction();
         return;
       }
@@ -5947,7 +5369,7 @@ export default class JournalCanvas {
     const point = this.viewport.toWorld(ev.clientX, ev.clientY, state.rect ?? null);
     const noteId = this.#hitCanvas(ev).noteId;
     if (noteId && this.#isLocked(noteId)) {
-      this.#warnLocked();
+      this._warnLocked();
       this.#cancelPinInteraction();
       return;
     }
@@ -5989,7 +5411,7 @@ export default class JournalCanvas {
   }
 
   toggleLinkTool() {
-    if (this.readOnly) return this.#warnReadOnly();
+    if (this.readOnly) return this._warnReadOnly();
     if (this.linkPlacement) return this.cancelLinkTool();
     this.#leavePinsSelectionMode();
     this.#closeContextMenu();
@@ -6138,7 +5560,7 @@ export default class JournalCanvas {
       ? { ...edge, anchor: { kind: "minor", ...edge.point } } : edge);
     const { source, pins } = this.linkPlacement;
     if (target?.id && this.#isLocked(target.id)) {
-      this.#warnLocked();
+      this._warnLocked();
       this.cancelLinkTool();
       return;
     }
@@ -6264,7 +5686,7 @@ export default class JournalCanvas {
     this.#highlightSnappedPin(hit.id ?? null, hit.anchorId ?? null);
   }
 
-  #stampColor(color) {
+  _stampColor(color) {
     return Object.values(STAMP_COLORS).includes(color) ? color : STAMP_COLORS.red;
   }
 
@@ -6425,7 +5847,7 @@ export default class JournalCanvas {
     return svg;
   }
 
-  #paintCanonicalStamp(note, el, { legacyStamp = false } = {}) {
+  _paintCanonicalStamp(note, el, { legacyStamp = false } = {}) {
     const svg = this.#canonicalStampSlot(el);
     if (!svg) return;
     svg.replaceChildren();
@@ -6541,12 +5963,12 @@ export default class JournalCanvas {
   }
 
   #openContextMenu(clientX, clientY, { noteId, labelId, editStamp = false } = {}) {
-    if (this.readOnly) return this.#warnReadOnly();
+    if (this.readOnly) return this._warnReadOnly();
     const point = this.viewport.toWorld(clientX, clientY);
     if (editStamp) labelId ??= this.cardEls.get(noteId)?.querySelector(".jn-card-stamps .jn-stamp")?.dataset.stampLabelId;
     const label = this.layout.labels?.[labelId];
     let corner = isStampCorner(label?.corner) ? label.corner : DEFAULT_STAMP_CORNER;
-    let color = this.#stampColor(label?.color);
+    let color = this._stampColor(label?.color);
     const stampColors = () => `<div class="jn-stamp-colors" role="group" aria-label="${t("JN.Stamp.Colors")}">
       ${Object.entries(STAMP_COLORS).map(([name, value]) => `<button type="button" data-stamp-color="${value}"
         aria-pressed="${value === color}" title="${t(`JN.Stamp.Color.${name}`)}" aria-label="${t(`JN.Stamp.Color.${name}`)}"
@@ -6758,8 +6180,8 @@ export default class JournalCanvas {
       ev.stopPropagation();
       const noteId = box.closest(".jn-card")?.dataset.id;
       if (!noteId) return;
-      if (this.readOnly) return this.#warnReadOnly();
-      if (this.#isLocked(noteId)) return this.#warnLocked();
+      if (this.readOnly) return this._warnReadOnly();
+      if (this.#isLocked(noteId)) return this._warnLocked();
       const content = box.closest(".jn-note-body");
       const index = [...content.querySelectorAll('input[type="checkbox"]')].indexOf(box);
       if (index >= 0) this.callbacks.onToggleTask?.(noteId, index);
@@ -6827,7 +6249,7 @@ export default class JournalCanvas {
           && !ev.target.closest("input, textarea, select, [contenteditable]")) {
         ev.preventDefault();
         ev.stopPropagation();
-        this.#requestEdit(this.selectedNoteId, null);
+        this._requestEdit(this.selectedNoteId, null);
         return;
       }
     });
@@ -6938,7 +6360,7 @@ export default class JournalCanvas {
           ev.preventDefault();
           ev.stopPropagation();
           if (hit.noteId && this.#isLocked(hit.noteId)) {
-            this.#warnLocked();
+            this._warnLocked();
             return;
           }
           this.root.focus({ preventScroll: true });
@@ -6956,7 +6378,7 @@ export default class JournalCanvas {
           ev.preventDefault();
           ev.stopPropagation();
           if (hit.noteId && this.#isLocked(hit.noteId)) {
-            this.#warnLocked();
+            this._warnLocked();
             return;
           }
           drag = { type: "place-pin", sx: ev.clientX, sy: ev.clientY, moved: 0,
@@ -7015,7 +6437,7 @@ export default class JournalCanvas {
       } else if (pin) {
         const id = pin.closest("[data-id]").dataset.id;
         if (this.#linkLocked(this.linksById.get(id))) {
-          this.#warnLocked();
+          this._warnLocked();
           return;
         }
         const index = Number(pin.dataset.pinIndex);
@@ -7052,7 +6474,7 @@ export default class JournalCanvas {
         if (selected.some(noteId => this.#isLocked(noteId))) {
           // A lock can arrive while a group is selected. Reject the whole gesture rather than
           // moving an allowed subset of the selection.
-          this.#warnLocked();
+          this._warnLocked();
           drag = { type: "locked", moved: 0 };
           return;
         }
@@ -7097,7 +6519,7 @@ export default class JournalCanvas {
       } else if (linkHit) {
         const id = linkHit.dataset.id;
         if (this.#linkLocked(this.linksById.get(id))) {
-          this.#warnLocked();
+          this._warnLocked();
           return;
         }
         const motion = this.threads.get(id)?.motion;
@@ -7220,7 +6642,7 @@ export default class JournalCanvas {
         const x = Number(mask.getAttribute("x")), y = Number(mask.getAttribute("y"));
         if (move.x < x + 110 || move.x > x + Number(mask.getAttribute("width")) - 110
           || move.y < y + 110 || move.y > y + Number(mask.getAttribute("height")) - 110) {
-          const boxes = this.#boxMap();
+          const boxes = this._boxMap();
           this.svg.querySelector("defs").outerHTML = this.#threadMask(boxes, this.threads);
           this.maskShapeEls = new Map([...this.svg.querySelectorAll(".jn-thread-mask-shape")].map(shape => [shape.dataset.noteId, shape]));
           this.#syncMaskState();
@@ -7385,7 +6807,7 @@ export default class JournalCanvas {
       } else if (drag.type === "resize" && !wasClick) {
         if (this.#isLocked(drag.id)) {
           this.manualPreviewIds.delete(drag.id);
-          this.#warnLocked();
+          this._warnLocked();
           this.cardSizes.delete(drag.id);
           this.#flushLinkDraw();
         } else {
@@ -7517,19 +6939,19 @@ export default class JournalCanvas {
       if (ev.target.closest?.("[data-jn-placeholder]")
           || layers.some(element => element.closest?.("[data-jn-placeholder]"))) return;
       if (ev.target.closest(".jn-card-resize") || layers.some(element => element.closest?.(".jn-card-resize"))) {
-        if (this.readOnly) return this.#warnReadOnly();
+        if (this.readOnly) return this._warnReadOnly();
         const id = targetCard?.dataset.id;
         if (!id) return;
-        if (this.#isLocked(id)) return this.#warnLocked();
-        this.#previewAutomatic([id]);
+        if (this.#isLocked(id)) return this._warnLocked();
+        this.sizing.previewAutomatic([id]);
         this.callbacks.onAutoSize?.([id]);
         return;
       }
       if (targetCard) {
-        if (this.readOnly) return this.#warnReadOnly();
-        if (this.#isLocked(targetCard.dataset.id)) return this.#warnLocked();
+        if (this.readOnly) return this._warnReadOnly();
+        if (this.#isLocked(targetCard.dataset.id)) return this._warnLocked();
         ev.preventDefault();
-        this.#requestEdit(targetCard.dataset.id, { clientX: ev.clientX, clientY: ev.clientY });
+        this._requestEdit(targetCard.dataset.id, { clientX: ev.clientX, clientY: ev.clientY });
         return;
       }
       this.#openBoardMenu(ev, layers);
@@ -7537,7 +6959,7 @@ export default class JournalCanvas {
   }
 
   addLabelButton() {
-    if (this.readOnly) return this.#warnReadOnly();
+    if (this.readOnly) return this._warnReadOnly();
     const rect = this.root.getBoundingClientRect();
     const { x, y } = this.viewport.toWorld(rect.left + rect.width / 2, rect.top + rect.height / 2);
     this.callbacks.onAddLabelAt(x, y);
