@@ -11,6 +11,7 @@
 import { parseDocument } from "../document/parse.mjs";
 import { renderDocument } from "../document/render.mjs";
 import { resolveSkin, skinToCssVars, tiltForSkin } from "../skins/registry.mjs";
+import { normalizeTemplateMeta } from "../templates.mjs";
 
 function selectedLayoutOf(note) {
   return note?.system?.layout === "profile" ? "profile" : "plain";
@@ -51,6 +52,9 @@ function detachPaper(rendered) {
  * @param {Document|null} [options.document] Document used to build detached renderer output.
  * @param {Function|Object|null} [options.measure] Existing sizing measurement seam.
  * @param {number|null} [options.availableWidth] Canvas width available to the card.
+ * @param {Object|null} [options.parsed] Already-parsed body (for example from an open editor).
+ *   Reused only when body, selected layout and normalized template all still match; otherwise
+ *   the body is parsed normally so rendered content and title behavior cannot go stale.
  */
 export function createCardView(note, {
   readOnly = false,
@@ -62,17 +66,21 @@ export function createCardView(note, {
   renderNote = null,
   document: documentFactory = null,
   measure = null,
-  availableWidth = null
+  availableWidth = null,
+  parsed: suppliedParsed = null
 } = {}) {
   const system = note?.system ?? {};
   const selectedLayout = selectedLayoutOf(note);
   const body = preview && typeof preview.body === "string"
     ? preview.body
     : (typeof system.body === "string" ? system.body : "");
-  const parsed = parseDocument(body, {
-    selectedLayout,
-    template: system.template
-  });
+  const template = normalizeTemplateMeta(system.template);
+  const parsed = suppliedParsed
+    && suppliedParsed.body === body
+    && suppliedParsed.selectedLayout === selectedLayout
+    && JSON.stringify(suppliedParsed.template ?? null) === JSON.stringify(template ?? null)
+    ? suppliedParsed
+    : parseDocument(body, { selectedLayout, template });
   const skin = resolveSkin(note);
   const rotation = Number.isFinite(card?.rotation) ? card.rotation : tiltForSkin(skin);
   const cssVars = skinToCssVars(skin, { rotation });

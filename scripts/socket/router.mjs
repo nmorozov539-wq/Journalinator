@@ -113,7 +113,7 @@ export async function handleMessage(message, senderUserId) {
 }
 
 /** Whole-note edit protocol routing; the handlers themselves live in the edit/appearance domains. */
-export async function handleEditCommand(shared, message, senderUserId) {
+async function handleEditCommand(shared, message, senderUserId) {
   switch (message.type) {
     case "createNote": return handleCreateNote(shared, message, senderUserId);
     case "beginNoteEdit": return handleBeginNoteEdit(shared, message, senderUserId);

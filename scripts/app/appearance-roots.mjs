@@ -11,7 +11,7 @@ import { appearanceTargetFor } from "./appearance-panel.mjs";
 const NOOP = Object.freeze({ update() {}, dispose() {} });
 
 /** Resolves the interface value for one target, or null when unavailable. */
-export function resolveInterfaceFor(appearance, target) {
+function resolveInterfaceFor(appearance, target) {
   if (!appearance || !target) return null;
   try {
     const resolved = appearance.resolve({ target });

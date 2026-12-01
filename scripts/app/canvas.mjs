@@ -109,6 +109,9 @@ export default class JournalCanvas {
     this.cardViews = new Map();
     this.cardRenderKeys = new Map();
     this.boxMapCache = null;
+    // Frozen per-pass box snapshot while refreshGeometry runs. Link/pin code invalidates
+    // boxMapCache mid-pass; this keeps the settled geometry from being rebuilt twice.
+    this.geometryBoxes = null;
     this.autoSizes = new Map();
     this.autoOrigins = new Map();
     this.sizingDirty = new Set();
@@ -488,6 +491,7 @@ export default class JournalCanvas {
 
   update(notes, layout, { dimMatch, deferGeometry = false } = {}) {
     this.boxMapCache = null;
+    this.geometryBoxes = null;
     // A document update is authoritative: drop local-only Auto/manual previews. If the write
     // landed, the layout card now says auto/manual; if it failed, the card's sizing is restored.
     const previewReset = new Set([...this.autoPreviewIds, ...this.manualPreviewIds]);
@@ -638,7 +642,15 @@ export default class JournalCanvas {
     // board uses one coherent geometry pass.
     this.sizing.applyGeometry(this.root.clientWidth > 0 ? this.root.clientWidth : null);
     this.viewport.applyTransform();
-    this.links.flushLinkDraw();
+    try {
+      // Freeze the settled boxes once. The link/pin controllers still invalidate boxMapCache
+      // between their sub-steps; within this pass they read the same snapshot instead of
+      // rebuilding a second full card-box map.
+      this.geometryBoxes = this.cards.boxMap();
+      this.links.flushLinkDraw();
+    } finally {
+      this.geometryBoxes = null;
+    }
     // Bind the overlay resize observer before the card observer so UI tests that stub the
     // global ResizeObserver still receive card-size callbacks (the card observer is created last).
     this.#bindGeometryResize();
@@ -963,7 +975,7 @@ export default class JournalCanvas {
 
   /** One card-box map per geometry pass; callers never rebuild it per link/pin. */
   _boxMap() {
-    return this.cards.boxMap();
+    return this.geometryBoxes ?? this.cards.boxMap();
   }
 
   /** Measured card box used by links, pins and the viewport fit. */

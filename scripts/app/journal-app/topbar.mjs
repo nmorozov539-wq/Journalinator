@@ -22,7 +22,7 @@ export function tooltipAttrs(label) {
   return `${game.tooltip ? `data-tooltip="${text}" data-tooltip-direction="DOWN"` : `title="${text}"`} aria-label="${text}"`;
 }
 
-export function toolbarButton(className, icon, label, disabled = false, badge = null, pressed = false) {
+function toolbarButton(className, icon, label, disabled = false, badge = null, pressed = false) {
   const count = Number.isFinite(badge) && badge > 0
     ? `<span class="jn-toolbar-badge" aria-hidden="true">${badge}</span>` : "";
   return `<button type="button" class="jn-toolbar-icon ${className}${pressed ? " on" : ""}"${disabled ? " disabled" : ""}
@@ -31,13 +31,13 @@ export function toolbarButton(className, icon, label, disabled = false, badge = 
 }
 
 /** Stored-layout filters only: All is represented by `null`. */
-export const NOTE_LAYOUT_FILTERS = Object.freeze([
+const NOTE_LAYOUT_FILTERS = Object.freeze([
   ["plain", "JN.Layout.Plain"],
   ["profile", "JN.Layout.Profile"]
 ]);
 
 /** The selection-only Link style picker that sits beside the Pin tool. */
-export function penMenuMarkup(className, disabled = false) {
+function penMenuMarkup(className, disabled = false) {
   const label = t("JN.Pen.Menu");
   return `<details class="jn-toolbar-dropdown jn-pen-menu ${className}">
     <summary class="jn-toolbar-icon" ${tooltipAttrs(label)}${disabled ? " inert" : ""}>
@@ -50,7 +50,7 @@ export function penMenuMarkup(className, disabled = false) {
 }
 
 /** Fills the picker on open; selecting a row changes only the viewer's future link style. */
-export function bindPenMenu(root, className, { resolveAppearance } = {}) {
+function bindPenMenu(root, className, { resolveAppearance } = {}) {
   const details = root.querySelector(`.${className}`);
   if (!details) return;
   const body = details.querySelector(".jn-pen-body");

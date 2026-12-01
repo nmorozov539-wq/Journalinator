@@ -17,7 +17,7 @@ import { pageOf } from "./persistence.mjs";
  * checkpoint through the workspace CAS; the transport is rebuilt afterwards so its captured
  * workspace revision includes that checkpoint, then begin/save/end run through T7a.
  */
-export function historySession(ws, noteId) {
+function historySession(ws, noteId) {
   const page = pageOf(ws);
   const live = page ? editorCoordinator(ws, page.id, noteId) : null;
   if (page && !live) {

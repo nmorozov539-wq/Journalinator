@@ -17,6 +17,7 @@
  * Measurement math, cache keys, width/height clamps and auto-origin math are unchanged from the
  * canvas class; only the owner moved.
  */
+import { getEditorDocument } from "../../edit-session.mjs";
 import { t } from "../../i18n.mjs";
 import {
   AUTO_MAX_WIDTH, AUTO_MIN_HEIGHT, autoSizeCacheKey, autoSizing, clampManualSizing,
@@ -85,7 +86,18 @@ export function createSizingController(host) {
     host.scheduleGeometry();
   }
 
-  /** The editor's textarea is the freshest body while typing; readers use the preview view. */
+  /**
+   * The editor's textarea is the freshest body while typing; readers use the preview view.
+   * When the mounted editor already parsed that exact body, reuse its parse for measurement.
+   * The card view still validates body/layout/template and falls back to a fresh parse.
+   */
+  function editorParsedFor(note, el, body) {
+    const entry = getEditorDocument(note?._id);
+    if (!entry || entry.body !== body) return null;
+    if (!entry.element || !el?.contains?.(entry.element)) return null;
+    return entry.parsed;
+  }
+
   function viewForAutoSize(note, view, el, availableWidth = null) {
     if (host.editingNoteId !== note?._id) return view;
     const input = el?.querySelector?.(".jn-source-input");
@@ -103,6 +115,7 @@ export function createSizingController(host) {
       renderNote: appearance ? host._noteRenderer() : null,
       document: host.root.ownerDocument,
       measure: host.measure,
+      parsed: editorParsedFor(note, el, input.value),
       availableWidth: Number.isFinite(availableWidth) && availableWidth > 0
         ? availableWidth : (host.root.clientWidth > 0 ? host.root.clientWidth : null)
     });

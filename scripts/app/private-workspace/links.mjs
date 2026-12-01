@@ -20,13 +20,8 @@ import { pinsEnabled, save } from "./persistence.mjs";
 import { box } from "./layout.mjs";
 import { noteLockedByOther } from "./pins.mjs";
 
-// Kept for parity with the historical private module; no current caller.
-export function anchorPoint(value) {
-  return Math.min(1, Math.max(0, value));
-}
-
 /** A minor anchor is safe to delete only when no private link still names it. */
-export function anchorReferenced(noteId, anchorId, data) {
+function anchorReferenced(noteId, anchorId, data) {
   const owners = [
     ...Object.values(data.notes ?? {}),
     ...(data.trash ?? []).map(entry => entry?.note).filter(Boolean)

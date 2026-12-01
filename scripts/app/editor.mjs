@@ -3,8 +3,8 @@
  *
  * One continuous Markdown source surface replaces the old paragraph/block editor. This
  * class owns the editor lifecycle, source-surface DOM/input, image insertion, lease hooks
- * and close. Its separable pieces live in `editor/text.mjs` (pure Markdown insertion
- * helpers), `editor/session-id.mjs` (per-tab/per-page ids), `editor/status.mjs`
+ * and close. Its separable pieces live in `editor/session-id.mjs` (per-tab/per-page ids),
+ * `editor/status.mjs`
  * (status-copy/action policy) and `editor/draft-recovery.mjs` (the interactive recovery
  * loop); the stable exports are re-exported here. Selected-note controls live in the canvas
  * right-side column (`selection-bar.mjs`), not on the paper: there is no horizontal
@@ -27,6 +27,7 @@
  */
 
 import { notesStore } from "../store/notes-store.mjs";
+import { registerEditorDocument, unregisterEditorDocument } from "../edit-session.mjs";
 import { NoteEditorSession } from "../editor/session.mjs";
 import { DraftStore } from "../editor/drafts.mjs";
 import { SourceSurface } from "../editor/source-surface.mjs";
@@ -43,7 +44,6 @@ import { STATUS_KEYS, statusPresentation } from "./editor/status.mjs";
 import { recoverDraft } from "./editor/draft-recovery.mjs";
 
 export { TAB_SESSION_ID_KEY, getTabSessionId } from "./editor/session-id.mjs";
-export { insertionAt, titleTextRange } from "./editor/text.mjs";
 
 const MAX_BODY_LENGTH = 200000;
 
@@ -123,6 +123,15 @@ export default class NoteEditor {
 
   get element() {
     return this.root;
+  }
+
+  /**
+   * The parse produced by the last document-state update. Read-only measurement aid: the canvas
+   * sizing path may reuse it instead of parsing the same source again, and callers must not
+   * mutate it. Null when no session/surface is mounted.
+   */
+  get parsed() {
+    return this._parsed;
   }
 
   // --- Lifecycle -------------------------------------------------------------------------
@@ -593,6 +602,16 @@ export default class NoteEditor {
     const body = this._source.getValue();
     this._parsed = parseDocument(body, { selectedLayout, template });
     this._source.updateParsed(this._parsed);
+    // Publishes the same parse the editor uses for placeholder/title state. The sizing reader
+    // validates body/layout/template and the mounted element before reusing it.
+    if (this.noteId) {
+      registerEditorDocument(this.noteId, {
+        element: this.root,
+        body,
+        selectedLayout,
+        parsed: this._parsed
+      });
+    }
   }
 
   _setHint(text) {
@@ -993,6 +1012,7 @@ export default class NoteEditor {
 
   _finishClose({ reason, result }) {
     const noteId = this.noteId;
+    if (noteId) unregisterEditorDocument(noteId, this.root);
     this._removeOutsideDismiss();
     this._source?.destroy();
     this._source = null;

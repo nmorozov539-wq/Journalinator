@@ -11,7 +11,7 @@ import { classifyDraft, draftTimestamp, openRecoveryDialog } from "../../editor/
 import { readStateEntry } from "../../editor/socket-transport.mjs";
 
 /** Read the authoritative body/revision for one note through the editor transport. */
-export async function readLatestNote({ transport, noteId }) {
+async function readLatestNote({ transport, noteId }) {
   const reply = await transport.state({ noteId });
   const entry = readStateEntry(reply, noteId);
   if (!entry) return null;

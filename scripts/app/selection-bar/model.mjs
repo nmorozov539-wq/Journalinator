@@ -16,14 +16,14 @@ export const PAPER_SHADOW = "journalinator:shadow-paper";
 
 export const literal = value => ({ type: "literal", value });
 
-export function sameValue(a, b) {
+function sameValue(a, b) {
   if (Array.isArray(a) || Array.isArray(b) || (a && typeof a === "object") || (b && typeof b === "object")) {
     return JSON.stringify(a) === JSON.stringify(b);
   }
   return a === b;
 }
 
-export function commonValue(values, getter) {
+function commonValue(values, getter) {
   if (!values.length) return MIXED;
   const first = getter(values[0]);
   return values.every(value => sameValue(getter(value), first)) ? first : MIXED;

@@ -112,7 +112,7 @@ export function bindPresetList(host, { apply, save, rename, remove } = {}) {
  * preview viewBox; only the sag follows the preset's clamped hang/slack so a
  * 0–25% link can never leave the tile.
  */
-export function linkStylePreviewGeometry(style) {
+function linkStylePreviewGeometry(style) {
   const start = { x: 12, y: 12 };
   const end = { x: 88, y: 12 };
   return threadPath(start, end, undefined, clampThreadSlack(style?.slack));

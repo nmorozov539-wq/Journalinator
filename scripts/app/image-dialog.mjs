@@ -39,7 +39,7 @@ export function validateImageSource(input, { allowEmpty = false } = {}) {
 }
 
 /** Escapes alt text for `![alt](...)`. */
-export function escapeMarkdownText(text) {
+function escapeMarkdownText(text) {
   return String(text ?? "")
     .replace(/\r\n?/g, " ")
     .replace(/\n/g, " ")
@@ -51,7 +51,7 @@ export function escapeMarkdownText(text) {
  * Destination escaping: angle brackets when whitespace/parentheses make the bare form
  * ambiguous, otherwise backslash-escaped parentheses. The parser accepts both.
  */
-export function escapeMarkdownDestination(src) {
+function escapeMarkdownDestination(src) {
   const value = String(src ?? "");
   if (/[\s()<>]/.test(value)) {
     const inner = value
@@ -306,7 +306,7 @@ export function buildImageDialog({
  * Appends the dialog to `host` (document.body by default) and resolves
  * `{src, alt, markdown}` or `null` on cancel/Escape.
  */
-export function openImageDialog(options = {}) {
+function openImageDialog(options = {}) {
   const host = options.host ?? document.body;
   const dialog = buildImageDialog(options);
   host.appendChild(dialog.element);

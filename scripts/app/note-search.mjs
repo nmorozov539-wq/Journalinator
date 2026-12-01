@@ -25,7 +25,7 @@ function noteLayout(note) {
 }
 
 /** Parsed v2 document for a page or note-view object. Never throws on odd body values. */
-export function parseNoteDocument(note) {
+function parseNoteDocument(note) {
   try {
     return parseDocument(noteBody(note), {
       selectedLayout: noteLayout(note),
@@ -37,7 +37,7 @@ export function parseNoteDocument(note) {
 }
 
 /** Localized fallback labels for notes without a derived title. */
-export function noteFallbackLabels() {
+function noteFallbackLabels() {
   return {
     emptyLabel: t("JN.Search.EmptyNote"),
     imageLabel: t("JN.Search.ImageNote")

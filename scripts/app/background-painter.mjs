@@ -249,7 +249,7 @@ function applyFrame(node, command) {
   return true;
 }
 
-export class BackgroundPainter {
+class BackgroundPainter {
   constructor(container, paint = null) {
     if (!container?.ownerDocument?.createElement) {
       throw new TypeError("paintBackground requires a DOM container element");

@@ -110,7 +110,7 @@ export function latestPatchNoteId(sections) {
 }
 
 /** Fetches the module's changelog through Foundry's route helper. */
-export async function fetchPatchNotes(fetchImpl = globalThis.fetch) {
+async function fetchPatchNotes(fetchImpl = globalThis.fetch) {
   if (typeof fetchImpl !== "function") throw new Error("fetch is unavailable");
   const route = globalThis.foundry?.utils?.getRoute?.(CHANGELOG_ROUTE) ?? CHANGELOG_ROUTE;
   const response = await fetchImpl(route, { cache: "no-cache" });

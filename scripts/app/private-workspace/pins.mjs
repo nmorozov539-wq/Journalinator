@@ -14,7 +14,7 @@ import { pageOf, pinsEnabled, save } from "./persistence.mjs";
 import { box } from "./layout.mjs";
 
 /** Note id named by a private pin ref (`p:pinId` or `n:noteId:anchorId`). */
-export function pinRefNoteId(ws, ref, data = ws.workspace) {
+function pinRefNoteId(ws, ref, data = ws.workspace) {
   if (typeof ref !== "string") return "";
   if (ref.startsWith("p:")) {
     return data?.layout?.pins?.[ref.slice(2)]?.noteId ?? "";
@@ -52,7 +52,7 @@ export function noteLockedByOther(ws, noteId) {
  * True when any private link (including a trashed note's link, which returns on restore)
  * references this note's canonical main anchor as an endpoint or route waypoint.
  */
-export function mainPinReferenced(noteId, data) {
+function mainPinReferenced(noteId, data) {
   if (!data || !noteId) return false;
   const owners = [
     ...Object.values(data.notes ?? {}),

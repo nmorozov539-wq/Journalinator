@@ -568,6 +568,46 @@ export function gmEpoch() {
   return mirrorEpoch;
 }
 
+// --- Active editor measurement snapshots -------------------------------------------------
+//
+// The in-place editor parses its source on every input. While it is mounted, the canvas sizing
+// path may reuse that exact parse for measurement instead of parsing the same body a second
+// time. This registry is presentation-only: it carries no lease, authority, persistence or
+// mutation state. Readers still validate body/layout/template/owner before reusing a snapshot,
+// so a stale or cross-board entry is ignored rather than trusted.
+
+const editorDocuments = new Map(); // noteId -> { element, body, selectedLayout, parsed }
+
+/** Publishes the current editor parse for one note. Later calls replace the snapshot. */
+export function registerEditorDocument(noteId, snapshot) {
+  if (typeof noteId !== "string" || !noteId) return false;
+  if (!snapshot || typeof snapshot !== "object" || !snapshot.parsed) return false;
+  editorDocuments.set(noteId, {
+    element: snapshot.element ?? null,
+    body: typeof snapshot.body === "string" ? snapshot.body : "",
+    selectedLayout: snapshot.selectedLayout === "profile" ? "profile" : "plain",
+    parsed: snapshot.parsed
+  });
+  return true;
+}
+
+/**
+ * Removes a snapshot. When `element` is supplied only that editor's own entry is removed, so a
+ * closing stale editor cannot drop the snapshot of a newer editor for the same note.
+ */
+export function unregisterEditorDocument(noteId, element = null) {
+  const entry = editorDocuments.get(noteId);
+  if (!entry) return false;
+  if (element && entry.element && entry.element !== element) return false;
+  editorDocuments.delete(noteId);
+  return true;
+}
+
+/** Current editor parse snapshot for one note, or null. Callers must validate it. */
+export function getEditorDocument(noteId) {
+  return editorDocuments.get(noteId) ?? null;
+}
+
 // --- Broadcasts --------------------------------------------------------------------------
 
 function emitBroadcast(message) {
