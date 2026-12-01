@@ -65,6 +65,7 @@ const {
   createSharedNoteFromQuery,
   clipboardEntryForNote,
   clipboardPasteMessage,
+  activeClipboardEntries,
   collectCopyableNotes
 } = await import("../scripts/app/journal-app.mjs");
 const { notesStore } = await import("../scripts/store/notes-store.mjs");
@@ -394,4 +395,15 @@ test("stats, vault, secret and location controls are absent from the app", async
     closeApp(app, host);
     containers.shared.pages.delete(live.id);
   }
+});
+
+test("keyboard paste selects the clipboard for the active view", () => {
+  const shared = [{ body: "shared" }];
+  const own = [{ body: "private" }];
+  assert.deepEqual(activeClipboardEntries("private", shared, own), own);
+  assert.deepEqual(activeClipboardEntries("shared", shared, own), shared);
+  assert.deepEqual(activeClipboardEntries("private", shared, []), [],
+    "a shared-only clipboard does not paste into the private view");
+  assert.deepEqual(activeClipboardEntries("shared", [], own), [],
+    "a private-only clipboard does not paste into the shared view");
 });

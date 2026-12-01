@@ -274,6 +274,11 @@ function noteCreationTypeId(note) {
     ?? creationTypeIdForTemplate(note?.system?.template ?? note?.template);
 }
 
+/** Keyboard paste must read the clipboard that belongs to the active view. */
+export function activeClipboardEntries(view, sharedClipboard = [], privateClipboard = []) {
+  return view === "private" ? privateClipboard : sharedClipboard;
+}
+
 /** Internal clipboard entry: current v2 content only, never title/blocks/identity. */
 export function clipboardEntryForNote(note) {
   const system = note?.system ?? {};
@@ -2042,7 +2047,10 @@ export default class JournalApp extends ApplicationV2 {
           return;
         }
         if (plainCommand && ev.key.toLowerCase() === "v") {
-          if (!this.#clipboard.length) return;
+          const clipboard = activeClipboardEntries(
+            this.#view, this.#clipboard, this.#private.clipboard
+          );
+          if (!clipboard.length) return;
           consume();
           this.#pasteClipboard();
           return;

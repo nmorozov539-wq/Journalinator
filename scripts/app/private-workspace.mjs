@@ -19,7 +19,7 @@ import {
 } from "./creation-menu.mjs";
 import { creationTypeIdForTemplate } from "./creation-registry.mjs";
 import { normalizeCreationTypeId } from "../creation-provenance.mjs";
-import { createNoteFromQuery } from "../templates.mjs";
+import { createNoteFromQuery, normalizeTemplateMeta } from "../templates.mjs";
 import { getLayout } from "../layouts/registry.mjs";
 import { resolveSkin } from "../skins/registry.mjs";
 import { originFromBox, validAutoOrigin } from "../sizing/geometry.mjs";
@@ -1416,6 +1416,7 @@ export default class PrivateWorkspace {
           body: note.body,
           layout: note.layout,
           skin: resolveSkin(note.skin),
+          template: normalizeTemplateMeta(note.template),
           ...(creationTypeId ? { creationTypeId } : {}),
           ...(note.appearance && typeof note.appearance === "object"
             ? { appearance: JSON.parse(JSON.stringify(note.appearance)) } : {})
@@ -1437,6 +1438,7 @@ export default class PrivateWorkspace {
           body: typeof entry?.body === "string" ? entry.body : "",
           layout: entry?.layout === "profile" ? "profile" : "plain",
           skin: entry?.skin ?? null,
+          template: normalizeTemplateMeta(entry?.template),
           creationTypeId: entry?.creationTypeId ?? null,
           appearance: entry?.appearance && typeof entry.appearance === "object"
             ? entry.appearance : null,

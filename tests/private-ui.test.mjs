@@ -1037,3 +1037,88 @@ test("a double delete does not leave a phantom undo entry", async () => {
     await discard(workspace, slot);
   }
 });
+
+test("private copy/paste preserves template metadata across reload", async () => {
+  const user = freshUser();
+  const page = await createPageFor(user);
+  const { workspace, slot } = await mountWorkspace(page);
+  try {
+    const template = { id: "profile", slots: { title: true, image: true, annotation: false } };
+    const { note } = addNote(workspace, "# Template title\n\nBody", {
+      layout: "profile", template, x: 10, y: 10
+    });
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+
+    assert.equal(workspace.copyNotes([note.id]), true);
+    assert.deepEqual(workspace.clipboard[0].template, template,
+      "private copy carries the template slots");
+
+    const [pastedId] = await workspace.pasteClipboard({ x: 400, y: 20 });
+    assert.ok(pastedId);
+    assert.deepEqual(workspace.workspace.notes[pastedId].template, template);
+    workspace.reloadWorkspace();
+    assert.deepEqual(workspace.workspace.notes[pastedId].template, template,
+      "template metadata survives persistence and reload");
+    assert.notEqual(pastedId, note.id, "paste allocates a fresh id");
+  } finally {
+    await discard(workspace, slot);
+  }
+});
+
+test("private keyboard copy/paste uses the private clipboard", async () => {
+  const user = freshUser();
+  const page = await createPageFor(user);
+  const workspace = privateStore.read(page);
+  const { note, card } = privateStore.makeNote({
+    body: "# Keyboard\n\nCopy me", layout: "profile",
+    template: { id: "profile", slots: { title: true, image: true, annotation: false } },
+    x: 20, y: 20, cards: workspace.layout.cards, notes: workspace.notes
+  });
+  workspace.notes[note.id] = note;
+  workspace.layout.cards[note.id] = card;
+  await privateStore.save(page, workspace, privateStore.flags(page).rev);
+
+  game.user = user;
+  const { app, host } = await mountJournalApp();
+  try {
+    const before = Object.keys(privateStore.read(privateStore.findActive(user.id)).notes).length;
+    host.querySelector('.jn-view-option[data-view="private"]')?.click();
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    const cardEl = app.element.querySelector(`.jn-card[data-id="${note.id}"]`);
+    assert.ok(cardEl, "private card rendered");
+    cardEl.dispatchEvent(new MouseEvent("pointerdown", {
+      bubbles: true, cancelable: true, button: 0, clientX: 30, clientY: 30
+    }));
+    cardEl.dispatchEvent(new MouseEvent("pointerup", {
+      bubbles: true, cancelable: true, button: 0, clientX: 30, clientY: 30
+    }));
+
+    const canvas = app.element.querySelector(".jn-canvas");
+    const copy = new KeyboardEvent("keydown", {
+      key: "c", ctrlKey: true, bubbles: true, cancelable: true
+    });
+    canvas.dispatchEvent(copy);
+    assert.equal(copy.defaultPrevented, true, "private Ctrl+C is consumed");
+
+    const paste = new KeyboardEvent("keydown", {
+      key: "v", ctrlKey: true, bubbles: true, cancelable: true
+    });
+    canvas.dispatchEvent(paste);
+    assert.equal(paste.defaultPrevented, true, "private Ctrl+V is consumed");
+
+    const pasted = await waitFor(() =>
+      Object.keys(privateStore.read(privateStore.findActive(user.id)).notes).length > before);
+    assert.equal(pasted, true, "the private clipboard pasted a note");
+    const notes = privateStore.read(privateStore.findActive(user.id)).notes;
+    const copyNote = Object.values(notes).find(item => item.id !== note.id);
+    assert.ok(copyNote);
+    assert.equal(copyNote.body, note.body);
+    assert.deepEqual(copyNote.template, note.template);
+  } finally {
+    app._onClose?.();
+    game.user = owner;
+    host.remove();
+  }
+});
