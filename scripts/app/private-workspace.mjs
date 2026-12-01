@@ -28,7 +28,7 @@ import { toggleTaskListItem } from "../markdown.mjs";
 import { openHistoryDialog } from "./history-dialog.mjs";
 import { imageInsertionForBody, pickImageAsset } from "./image-dialog.mjs";
 import {
-  PrivateEditCoordinator, createPrivateTransport, persistPrivateWorkspace,
+  PrivateEditCoordinator, createPrivateTransport, findPrivateCoordinator, persistPrivateWorkspace,
   registerPrivateCoordinator
 } from "../private/private-session.mjs";
 import { deletePrivateHistory } from "../private/private-history.mjs";
@@ -94,6 +94,7 @@ export default class PrivateWorkspace {
       ? resolveCreationAppearance : null;
     this.page = null;
     this.workspace = null;
+    this.historyDialog = null;
     this.selectedNoteId = null;
     this.history = [];
     this.clipboard = [];
@@ -567,15 +568,33 @@ export default class PrivateWorkspace {
   }
 
   /** Short local lease around one private write (no GM, no shared preview). */
+  /** The open editor's coordinator, only when it is editing exactly this private note. */
+  #editorCoordinator(pageId, noteId) {
+    const editor = this.editor;
+    if (!editor?.isEditing) return null;
+    const coordinator = editor.coordinator;
+    if (!coordinator) return null;
+    if (coordinator.workspacePageId !== pageId || coordinator.noteId !== noteId) return null;
+    return coordinator;
+  }
+
   async #withLease(noteId, action, { checkpoint = true } = {}) {
     const page = this.#page();
     if (!page || !this.workspace?.notes?.[noteId]) return null;
-    const coordinator = registerPrivateCoordinator(new PrivateEditCoordinator({
+    // Only borrow the coordinator that the currently open editor owns for this same note.
+    const editorCoordinator = this.#editorCoordinator(page.id, noteId);
+    const stale = findPrivateCoordinator(page.id, noteId);
+    if (stale && stale !== editorCoordinator) {
+      try { stale.release?.(); } catch { /* already released */ }
+      try { stale.dispose?.(); } catch { /* listener cleanup is best effort */ }
+    }
+    const ownsCoordinator = !editorCoordinator;
+    const coordinator = editorCoordinator ?? new PrivateEditCoordinator({
       worldId: game.world?.id ?? "",
       userId: game.user?.id ?? "",
       workspacePageId: page.id,
       noteId
-    }));
+    });
     const transport = createPrivateTransport({
       privateStore,
       pageProvider: () => this.#page(),
@@ -584,6 +603,7 @@ export default class PrivateWorkspace {
       userId: game.user?.id ?? "",
       coordinator
     });
+    if (ownsCoordinator) registerPrivateCoordinator(coordinator);
     let grant = null;
     try {
       grant = await transport.begin({ noteId });
@@ -593,14 +613,20 @@ export default class PrivateWorkspace {
       }
       return await action(transport, grant);
     } finally {
-      if (grant?.type === "noteEditGranted") {
+      if (grant?.type === "noteEditGranted" && ownsCoordinator) {
         try {
           if (checkpoint) await transport.end({ noteId, lease: grant.lease });
-          else coordinator.release();
         } catch (error) {
           console.error("Journalinator: private lease release failed", error);
         }
+        try { coordinator.release(); } catch { /* already released */ }
       }
+      if (ownsCoordinator) {
+        try { coordinator.dispose(); } catch { /* listener cleanup is best effort */ }
+      }
+      // Any write may have advanced the shared workspace revision, including a write on a
+      // different note while this editor stays open. Refresh it unconditionally.
+      try { this.editor?.transport?.refreshWorkspaceRevision?.(); } catch { /* best effort */ }
     }
   }
 
@@ -916,7 +942,20 @@ export default class PrivateWorkspace {
    */
   #historySession(noteId) {
     const page = this.#page();
-    let coordinator = null;
+    const live = page ? this.#editorCoordinator(page.id, noteId) : null;
+    if (page && !live) {
+      const stale = findPrivateCoordinator(page.id, noteId);
+      if (stale) {
+        try { stale.release?.(); } catch { /* already released */ }
+        try { stale.dispose?.(); } catch { /* listener cleanup is best effort */ }
+      }
+    }
+    const existing = live;
+    const ownsCoordinator = !existing;
+    const refreshEditor = () => {
+      try { this.editor?.transport?.refreshWorkspaceRevision?.(); } catch { /* best effort */ }
+    };
+    let coordinator = existing;
     let transport = null;
     const newTransport = () => {
       coordinator ??= registerPrivateCoordinator(new PrivateEditCoordinator({
@@ -938,12 +977,17 @@ export default class PrivateWorkspace {
     const request = async message => {
       if (!page) return { type: "timeout" };
       if (message?.type === "beginNoteEdit") {
+        // Restoring while the note is already open in this tab would hand the editor's local
+        // lock to a second writer; report the same locked state as the shared dialog.
+        if (!ownsCoordinator) {
+          return { type: "noteEditDenied", noteId, reason: "locked" };
+        }
         return newTransport().begin({ noteId });
       }
       if (message?.type === "saveNoteBody") {
         const active = transport ?? newTransport();
         if (!active.lease) await active.begin({ noteId });
-        return active.save({
+        const reply = await active.save({
           noteId,
           lease: message.lease,
           sequence: message.sequence,
@@ -952,16 +996,20 @@ export default class PrivateWorkspace {
             : privateStore.read(this.#page()).notes[noteId]?.revision ?? 0,
           body: message.body
         });
+        refreshEditor();
+        return reply;
       }
       if (message?.type === "endNoteEdit") {
         if (!transport) return { type: "noteEditEnded", noteId, released: false, saved: false };
-        return transport.end({
+        const reply = await transport.end({
           noteId,
           lease: message.lease,
           sequence: message.sequence,
           baseRevision: message.baseRevision,
           body: message.body
         });
+        refreshEditor();
+        return reply;
       }
       return { type: "timeout" };
     };
@@ -976,11 +1024,21 @@ export default class PrivateWorkspace {
         authorId: authorId || game.user?.id || "",
         at: Date.now()
       }, { expectedRev: status.rev });
-      // The checkpoint moved the workspace rev; the restore save must re-begin on the new data.
+      // The checkpoint moved the workspace rev; the restore save must re-begin on the new data,
+      // and any editor open on another note must refresh its own transport too.
       transport = null;
+      refreshEditor();
       return result;
     };
-    return { request, recordPreRestore };
+    return {
+      request,
+      recordPreRestore,
+      close() {
+        if (!ownsCoordinator || !coordinator) return;
+        try { coordinator.release?.(); } catch { /* the lock may already be released */ }
+        try { coordinator.dispose?.(); } catch { /* listener cleanup is best effort */ }
+      }
+    };
   }
 
   /** Shared history modal with workspace-local adapters; never touches shared history. */
@@ -989,7 +1047,8 @@ export default class PrivateWorkspace {
     const note = this.getNote(noteId);
     if (!page || !note) return null;
     const adapters = this.#historySession(noteId);
-    return openHistoryDialog({
+    let dialog;
+    dialog = openHistoryDialog({
       noteId,
       note,
       list: () => privateStore.listHistory(page, noteId),
@@ -1002,8 +1061,14 @@ export default class PrivateWorkspace {
         try { this.reloadWorkspace(); } catch { /* app handles incompatible reload */ }
         this.onChange();
       },
+      onClose: () => {
+        adapters.close();
+        if (this.historyDialog === dialog) this.historyDialog = null;
+      },
       t
     });
+    this.historyDialog = dialog;
+    return dialog;
   }
 
   moveCard(id, x, y) {
@@ -1313,9 +1378,15 @@ export default class PrivateWorkspace {
     return this.pasteNotes(this.clipboard, position);
   }
 
-  destroy() {
-    void this.editor.destroy();
-    this.canvas.disconnectGeometry();
+  async destroy() {
+    try { this.historyDialog?.close?.(); } catch { /* best effort */ }
+    this.historyDialog = null;
+    try {
+      await this.editor.destroy();
+    } catch (error) {
+      console.error("Journalinator: private editor teardown failed", error);
+    }
+    this.canvas.disconnectGeometry?.();
     this.canvas.root.remove();
     this.editor.root.remove();
   }

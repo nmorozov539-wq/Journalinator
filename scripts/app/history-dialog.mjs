@@ -119,6 +119,7 @@ export function createHistoryDialog({
   getCurrent = null,
   notify,
   onRestored,
+  onClose = null,
   t = defaultT,
   users = globalThis.game?.users,
   document: doc = globalThis.document
@@ -354,6 +355,11 @@ export function createHistoryDialog({
       previousFocus?.focus?.({ preventScroll: true });
     } catch {
       previousFocus?.focus?.();
+    }
+    try {
+      onClose?.();
+    } catch (error) {
+      console.error("Journalinator: history close cleanup failed", error);
     }
   }
 

@@ -2132,7 +2132,7 @@ export default class JournalApp extends ApplicationV2 {
     addEventListener("keydown", this.#onGlobalKeydown, true);
   }
 
-  _onClose() {
+  async _onClose() {
     this.#historyDialog?.close?.();
     this.#historyDialog = null;
     this.#linkPenDefaultUnsubscribe?.();
@@ -2145,11 +2145,19 @@ export default class JournalApp extends ApplicationV2 {
     if (typeof this.#appearanceChangeUnsubscribe === "function") this.#appearanceChangeUnsubscribe();
     this.#appearanceChangeUnsubscribe = null;
     this.#canvas.finishInlineText();
-    this.#editor.deactivate();
+    try {
+      await this.#editor.deactivate();
+    } catch (error) {
+      console.error("Journalinator: shared editor teardown failed", error);
+    }
     this.#canvas.cancelLinkTool();
     this.#canvas.disconnectGeometry();
     this.#closeTransferPanels();
-    this.#private.destroy();
+    try {
+      await this.#private.destroy();
+    } catch (error) {
+      console.error("Journalinator: private workspace teardown failed", error);
+    }
     this.#switcherOpen = false;
     for (const [hook, id] of this.#hookIds) Hooks.off(hook, id);
     this.#hookIds = [];
@@ -3391,13 +3399,29 @@ export default class JournalApp extends ApplicationV2 {
     const viewMenu = root.querySelector(".jn-view-menu");
     viewMenu?.addEventListener("toggle", () => { this.#viewMenuOpen = viewMenu.open; });
     root.querySelectorAll(".jn-view-option").forEach(option => {
-      option.addEventListener("click", () => {
+      option.addEventListener("click", async () => {
         const next = option.dataset.view === "private" ? "private" : "shared";
         option.closest("details")?.removeAttribute("open");
         this.#viewMenuOpen = false;
         if (next === this.#view) return;
-        if (this.#view === "shared") this.#editor.suspend();
-        else this.#private.editor.close();
+        if (this.#view === "shared") {
+          if (this.#editor.isEditing()) {
+            try {
+              await this.#editor.suspend();
+            } catch (error) {
+              console.error("Journalinator: shared editor did not suspend", error);
+            }
+          }
+        } else {
+          if (this.#private.editor.isEditing) {
+            try {
+              await this.#private.editor.close();
+            } catch (error) {
+              console.error("Journalinator: private editor did not close", error);
+            }
+            if (this.#private.editor.isEditing) return;
+          }
+        }
         this.#view = next;
         this.#canvas.closePinPopover?.();
         this.#private.canvas.closePinPopover?.();

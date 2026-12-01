@@ -100,6 +100,7 @@ foundry.applications = {
 };
 
 const { privateStore } = await import("../scripts/store/private-store.mjs");
+const { findPrivateCoordinator } = await import("../scripts/private/private-session.mjs");
 const { originFromBox, mainPinWorld } = await import("../scripts/sizing/geometry.mjs");
 const { noteSearchLabel } = await import("../scripts/app/note-search.mjs");
 const { default: PrivateWorkspace } = await import("../scripts/app/private-workspace.mjs");
@@ -795,6 +796,97 @@ test("private label APIs reject unsafe ids and silent normalization loss", async
     }
     assert.equal(Object.hasOwn(workspace.workspace.layout.labels, labelId), false,
       "clearing the text removes the label");
+  } finally {
+    await discard(workspace, slot);
+  }
+});
+
+test("the open private editor coordinator is registered, reused and disposed", async () => {
+  const user = freshUser();
+  const page = await createPageFor(user);
+  const coordinatorCalls = [];
+  const { workspace, slot } = await mountWorkspace(page, {
+    onUpdateNoteAppearance: async (noteId, _patch, context) => {
+      coordinatorCalls.push({
+        registered: findPrivateCoordinator(page.id, noteId),
+        lease: context?.lease ?? null,
+        workspaceRevision: context?.workspaceRevision ?? null
+      });
+      // Real workspace CAS write, like the appearance adapter: this advances the page revision
+      // and proves the open editor transport is refreshed afterwards.
+      const current = privateStore.findById(page.id);
+      const status = privateStore.inspectWorkspace(current);
+      if (!status.ok) return false;
+      const next = status.workspace;
+      next.notes[noteId].layout = "profile";
+      await privateStore.save(current, next, status.rev);
+      return true;
+    }
+  });
+  try {
+    const { note } = addNote(workspace, "appearance while editing");
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    assert.equal(findPrivateCoordinator(page.id, note.id), null, "no coordinator before opening");
+
+    const result = await workspace.beginEditing(note.id);
+    assert.equal(result.ok, true);
+    const coordinator = findPrivateCoordinator(page.id, note.id);
+    assert.ok(coordinator, "the editor coordinator is registered for the appearance adapter");
+    assert.equal(coordinator, workspace.editor.coordinator);
+
+    assert.equal(await workspace.applyNoteAppearance(note.id, { layout: "profile" }), true);
+    assert.equal(coordinatorCalls.length, 1);
+    assert.equal(coordinatorCalls[0].registered, coordinator, "the short write reuses the editor coordinator");
+    assert.equal(workspace.editor.isEditing, true, "the editor stays open");
+    assert.equal(coordinator.state().byUs, true, "the editor still owns its local lock");
+
+    // The borrowed write advanced the workspace revision; the editor transport must have been
+    // refreshed or this autosave would be rejected as stale.
+    const session = workspace.editor.editor._session;
+    session.setBody("after borrowed appearance");
+    const saved = await session.flush();
+    assert.notEqual(saved.type, "noteSaveRejected",
+      "the open editor can still save after a borrowed appearance write");
+
+    await workspace.editor.close();
+    assert.equal(findPrivateCoordinator(page.id, note.id), null, "close unregisters and disposes");
+    assert.equal(coordinator.state().byUs, false, "the local lock is released");
+
+    assert.equal(await workspace.applyNoteAppearance(note.id, { layout: "plain" }), true);
+    assert.equal(findPrivateCoordinator(page.id, note.id), null,
+      "a short write without an editor disposes its ephemeral coordinator");
+  } finally {
+    await discard(workspace, slot);
+  }
+});
+
+test("a short write for another private note does not borrow the open editor's lock", async () => {
+  const user = freshUser();
+  const page = await createPageFor(user);
+  const { workspace, slot } = await mountWorkspace(page);
+  try {
+    const a = addNote(workspace, "open note", { x: 20, y: 20 });
+    const b = addNote(workspace, "other note", { x: 400, y: 20 });
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    assert.equal((await workspace.beginEditing(a.note.id)).ok, true);
+
+    assert.equal(await workspace.applyAppearance([b.note.id], { layout: "profile" }), true);
+    assert.equal(workspace.editor.isEditing, true, "the open note's editor is untouched");
+    assert.equal(findPrivateCoordinator(page.id, b.note.id), null,
+      "the other note's short lease is disposed, not left registered");
+    const stored = privateStore.read(privateStore.findById(page.id));
+    assert.equal(stored.notes[b.note.id].layout, "profile");
+    assert.equal(workspace.editor.coordinator.noteId, a.note.id);
+
+    const session = workspace.editor.editor._session;
+    session.setBody("still editable after another note's write");
+    const saved = await session.flush();
+    assert.equal(saved.type, "noteSaveAck",
+      "the open note remains savable after another note's short write");
+    await workspace.editor.close();
+    assert.equal(workspace.editor.isEditing, false);
   } finally {
     await discard(workspace, slot);
   }

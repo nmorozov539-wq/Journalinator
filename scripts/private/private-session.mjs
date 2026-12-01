@@ -34,16 +34,26 @@ export const MAX_BODY_LENGTH = 200_000;
  */
 const activeCoordinators = new Map();
 
+function coordinatorKey(workspacePageId, noteId) {
+  return `${workspacePageId}\u0000${noteId}`;
+}
+
 export function registerPrivateCoordinator(coordinator) {
   if (!coordinator?.workspacePageId || !coordinator?.noteId) return coordinator;
-  activeCoordinators.set(
-    `${coordinator.workspacePageId}\u0000${coordinator.noteId}`, coordinator
-  );
+  activeCoordinators.set(coordinatorKey(coordinator.workspacePageId, coordinator.noteId), coordinator);
   return coordinator;
 }
 
 export function findPrivateCoordinator(workspacePageId, noteId) {
-  return activeCoordinators.get(`${workspacePageId}\u0000${noteId}`) ?? null;
+  return activeCoordinators.get(coordinatorKey(workspacePageId, noteId)) ?? null;
+}
+
+export function unregisterPrivateCoordinator(coordinator) {
+  if (!coordinator?.workspacePageId || !coordinator?.noteId) return false;
+  const key = coordinatorKey(coordinator.workspacePageId, coordinator.noteId);
+  if (activeCoordinators.get(key) !== coordinator) return false;
+  activeCoordinators.delete(key);
+  return true;
 }
 const MAX_BACKGROUND_LENGTH = 2048;
 
@@ -479,9 +489,11 @@ export class PrivateEditCoordinator {
   }
 
   dispose() {
+    if (this._disposed) return;
     this._disposed = true;
     this._stopHeartbeat();
     this._listeners.clear();
+    unregisterPrivateCoordinator(this);
     try {
       this._broadcast?.removeEventListener?.("message", this._broadcastHandler);
       this._broadcast?.close?.();
@@ -1061,6 +1073,14 @@ export function createPrivateTransport({
     now: () => now(),
     setTimeout: (fn, ms) => timerSource.setTimeout(fn, ms),
     clearTimeout: id => timerSource.clearTimeout(id),
+
+    /** A borrowed writer (appearance/stamp) may have advanced the workspace CAS. */
+    refreshWorkspaceRevision() {
+      const { status } = inspect();
+      if (!status?.ok) return null;
+      workspaceRev = status.rev;
+      return workspaceRev;
+    },
 
     // Test/introspection helpers; not part of the editor protocol.
     get lease() { return lease; },

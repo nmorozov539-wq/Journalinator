@@ -14,7 +14,7 @@
 import NoteEditor from "./editor.mjs";
 import { createPickerImageDialog } from "./image-dialog.mjs";
 import { DraftStore } from "../editor/drafts.mjs";
-import { PrivateEditCoordinator, createPrivateTransport } from "../private/private-session.mjs";
+import { PrivateEditCoordinator, createPrivateTransport, registerPrivateCoordinator } from "../private/private-session.mjs";
 import { privateStore } from "../store/private-store.mjs";
 import { t } from "../i18n.mjs";
 
@@ -95,12 +95,12 @@ export default class PrivateNoteEditor {
     if (!page || !resolved) return { ok: false, reason: "missing" };
 
     const userId = globalThis.game?.user?.id ?? "";
-    const coordinator = new PrivateEditCoordinator({
+    const coordinator = registerPrivateCoordinator(new PrivateEditCoordinator({
       worldId: globalThis.game?.world?.id ?? "",
       userId,
       workspacePageId: page.id,
       noteId
-    });
+    }));
     const transport = createPrivateTransport({
       privateStore,
       pageProvider: () => this.#page(),
@@ -130,17 +130,20 @@ export default class PrivateNoteEditor {
         this.callbacks.onNoteChanged?.(info);
       },
       onClose: info => {
-        const closedNoteId = info?.noteId ?? this.noteId;
+        const closedNoteId = info?.noteId ?? coordinator.noteId;
         this.editor = null;
         this.coordinator = null;
         this.transport = null;
         this.noteId = null;
         this.root.dataset.noteId = "";
         try {
-          editor.deactivate();
+          void Promise.resolve(editor.deactivate()).catch(error => {
+            console.error("Journalinator: private editor cleanup failed", error);
+          });
         } catch (error) {
           console.error("Journalinator: private editor cleanup failed", error);
         }
+        this.#cleanupCoordinator(coordinator, editor);
         this.callbacks.onClosed?.({ ...info, noteId: closedNoteId });
       }
     });
@@ -160,6 +163,7 @@ export default class PrivateNoteEditor {
       if (this.editor === editor) {
         try { await editor.close({ reason: "switch" }); } catch { /* best effort */ }
         try { editor.deactivate(); } catch { /* best effort */ }
+        this.#cleanupCoordinator(coordinator, editor);
         this.editor = null;
         this.coordinator = null;
         this.transport = null;
@@ -202,11 +206,48 @@ export default class PrivateNoteEditor {
     return this;
   }
 
-  /** Flushes and releases the shared editor session. */
+  /** Flushes and releases the shared editor session. Cleanup is unconditional on failure. */
   async close() {
     const editor = this.editor;
-    if (!editor) return { ok: true, type: "closed", released: false };
-    return editor.close({ reason: "done" });
+    const coordinator = this.coordinator;
+    if (!editor) {
+      this.#cleanupCoordinator(coordinator, null);
+      return { ok: true, type: "closed", released: false };
+    }
+    let result;
+    try {
+      result = await editor.close({ reason: "done" });
+    } catch (error) {
+      console.error("Journalinator: private editor close failed", error);
+      result = { ok: false, type: "error", reason: "closeFailed" };
+    } finally {
+      this.#cleanupCoordinator(coordinator, editor);
+    }
+    return result;
+  }
+
+  /** Release/dispose a coordinator and the editor session, even after a failed close. */
+  #cleanupCoordinator(coordinator, editor) {
+    if (!coordinator) return;
+    try { coordinator.release?.(); } catch { /* the lock may already be released */ }
+    try { coordinator.dispose?.(); } catch (error) {
+      console.error("Journalinator: private coordinator cleanup failed", error);
+    }
+    try { editor?._session?.dispose?.(); } catch { /* best effort */ }
+    try {
+      void Promise.resolve(editor?.deactivate?.()).catch(error => {
+        console.error("Journalinator: private editor cleanup failed", error);
+      });
+    } catch (error) {
+      console.error("Journalinator: private editor cleanup failed", error);
+    }
+    if (this.coordinator === coordinator) {
+      this.coordinator = null;
+      this.transport = null;
+      this.noteId = null;
+      this.root.dataset.noteId = "";
+    }
+    if (!this.editor || this.editor === editor) this.editor = null;
   }
 
   detach() {
