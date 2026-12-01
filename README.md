@@ -6,7 +6,7 @@ A shared corkboard journal for Foundry VTT v14, with per-user private canvases, 
 
 Current source version: **0.11.1**. Implemented features can still have bugs; historical verification is not a guarantee of current behavior. See [CHANGELOG.md](CHANGELOG.md) for release history.
 
-For code-level appearance changes, read [the styling guide](docs/STYLING-GUIDE.md). It maps persisted settings, the theme API, current CSS consumers and dormant scene-color support. The [documentation index](docs/README.md) separates system concepts from implementation guides. Completed implementation handouts have been removed; their history remains in Git.
+The [documentation index](docs/README.md) now contains the 0.11.2 implementation plan and agent workflow. The previous styling guide, system concept, and appearance API work orders are preserved under [the 0.11.1 documentation archive](docs/archive/0.11.1/). The source version remains 0.11.1 until the 0.11.2 release gate passes.
 
 ## Implemented note system
 
@@ -46,7 +46,7 @@ Use a separate checkout for development; the local canonical checkout may be lin
 
 ## Private canvases
 
-Private canvases are isolated through application UI and Foundry document ownership, not encryption. The shared canvas must never include private content, and private work is not a live shared document. [The private workspace reference](docs/concepts/PRIVATE-WORKSPACES.md) records the implemented boundary.
+Private canvases are isolated through application UI and Foundry document ownership, not encryption. The shared canvas must never include private content, and private work is not a live shared document. [The archived private workspace reference](docs/archive/0.11.1/concepts/PRIVATE-WORKSPACES.md) records the implemented boundary.
 
 ## Development
 
@@ -70,8 +70,8 @@ npm run check
 | Board, selection and app surfaces | `scripts/app/canvas.mjs`, `scripts/app/journal-app.mjs`, `scripts/app/selection-bar.mjs`, `scripts/app/history-dialog.mjs` |
 | Pins, routes and threads | `scripts/board-pins.mjs`, `scripts/anchors.mjs`, `scripts/link-thread.mjs`, `scripts/route-notes.mjs` |
 | Tests and localization | `tests/`, `lang/` |
-| System concepts | [docs/concepts/](docs/concepts/) |
-| Styling data flow and theme API | [docs/STYLING-GUIDE.md](docs/STYLING-GUIDE.md) |
+| Active 0.11.2 plan and workflow | [docs/](docs/README.md) |
+| Historical system concepts and styling guide | [docs/archive/0.11.1/](docs/archive/0.11.1/) |
 
 ## License
 
