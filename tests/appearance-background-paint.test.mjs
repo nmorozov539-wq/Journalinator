@@ -510,3 +510,40 @@ test("the private workspace canvas paints through the same appearance adapter", 
   assert.equal(workspace.canvas.root.dataset.jnAppearance, undefined);
   workspace.canvas.root.remove();
 });
+
+test("failed texture, picture and frame assets are not painted", () => {
+  const failed = src => ({ src, status: "failed" });
+  const description = renderBackground({
+    appearance: {
+      color: "#1a1a1a",
+      texture: {
+        enabled: true, asset: failed("textures/broken.png"),
+        tileSize: { width: 256, height: 128 }, scale: 1, strength: 1, tintable: false
+      },
+      picture: {
+        enabled: true, asset: { src: "art/broken.png", status: "failed", width: 400, height: 300 },
+        mode: "cover", scale: 1
+      },
+      lighting: { enabled: false },
+      frame: {
+        enabled: true, cornerOwner: "horizontal",
+        edges: {
+          top: { type: "image", thickness: 8, color: "#222222", asset: failed("frames/top.png") },
+          right: { type: "empty", thickness: 0 },
+          bottom: { type: "empty", thickness: 0 },
+          left: { type: "empty", thickness: 0 }
+        },
+        corners: { tl: failed("frames/tl.png") }
+      }
+    },
+    viewport: VIEW
+  });
+  assert.equal(description.commands.some(command => command.layer === "texture"), false);
+  assert.equal(description.commands.some(command => command.layer === "picture"), false);
+  assert.equal(description.commands.some(command => command.layer === "frame"), false);
+  assert.ok(description.diagnostics.some(entry => entry.code === "missing-asset"));
+  assert.ok(description.diagnostics.some(entry => entry.id === "textures/broken.png"));
+  assert.ok(description.diagnostics.some(entry => entry.id === "art/broken.png"));
+  assert.ok(description.diagnostics.some(entry => entry.id === "frames/top.png"));
+  assert.ok(description.diagnostics.some(entry => entry.id === "frames/tl.png"));
+});

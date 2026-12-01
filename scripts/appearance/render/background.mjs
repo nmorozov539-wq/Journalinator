@@ -12,6 +12,17 @@ function textureGeometry(appearance, viewport) {
   if (!texture.enabled || !texture.asset) {
     return { enabled: false, pending: Boolean(texture.enabled && !texture.asset), asset: texture.asset ?? null };
   }
+  if (texture.asset.status === "failed") {
+    return {
+      enabled: false,
+      pending: false,
+      asset: texture.asset,
+      diagnostics: [{
+        code: "missing-asset", path: "/texture/asset",
+        message: "texture asset failed to load", id: texture.asset.src
+      }]
+    };
+  }
   const width = Number(texture.tileSize?.width) || 256;
   const height = Number(texture.tileSize?.height) || 256;
   const scale = Number(texture.scale) || 1;
@@ -38,6 +49,17 @@ function pictureGeometry(appearance, viewport) {
   const picture = appearance.picture ?? {};
   if (!picture.enabled || !picture.asset) {
     return { enabled: false, pending: Boolean(picture.enabled && !picture.asset), asset: picture.asset ?? null };
+  }
+  if (picture.asset.status === "failed") {
+    return {
+      enabled: false,
+      pending: false,
+      asset: picture.asset,
+      diagnostics: [{
+        code: "missing-asset", path: "/picture/asset",
+        message: "picture asset failed to load", id: picture.asset.src
+      }]
+    };
   }
   const naturalWidth = picture.asset.width;
   const naturalHeight = picture.asset.height;
@@ -101,12 +123,20 @@ function pictureGeometry(appearance, viewport) {
 
 function frameGeometry(appearance, viewport) {
   const frame = appearance.frame ?? {};
-  if (!frame.enabled) return { enabled: false, edges: {}, corners: {} };
+  if (!frame.enabled) return { enabled: false, edges: {}, corners: {}, diagnostics: [] };
   const owner = frame.cornerOwner === "vertical" ? "vertical" : "horizontal";
   const edges = {};
+  const diagnostics = [];
   for (const side of ["top", "right", "bottom", "left"]) {
     const edge = frame.edges?.[side] ?? { type: "empty" };
-    const painted = edge.type !== "empty" && Number(edge.thickness) > 0;
+    const failedImage = edge.type === "image" && edge.asset?.status === "failed";
+    if (failedImage) {
+      diagnostics.push({
+        code: "missing-asset", path: `/frame/edges/${side}/asset`,
+        message: "frame edge asset failed to load", id: edge.asset.src
+      });
+    }
+    const painted = !failedImage && edge.type !== "empty" && Number(edge.thickness) > 0;
     edges[side] = {
       side,
       painted,
@@ -135,6 +165,13 @@ function frameGeometry(appearance, viewport) {
   for (const corner of ["tl", "tr", "bl", "br"]) {
     const asset = frame.corners?.[corner] ?? null;
     if (!asset) continue;
+    if (asset.status === "failed") {
+      diagnostics.push({
+        code: "missing-asset", path: `/frame/corners/${corner}`,
+        message: "frame corner asset failed to load", id: asset.src
+      });
+      continue;
+    }
     const cornerWidth = corner === "tl" || corner === "bl" ? left : right;
     const cornerHeight = corner === "tl" || corner === "tr" ? top : bottom;
     corners[corner] = {
@@ -147,7 +184,7 @@ function frameGeometry(appearance, viewport) {
       }
     };
   }
-  return { enabled: true, owner, edges, corners };
+  return { enabled: true, owner, edges, corners, diagnostics };
 }
 
 /** Pure geometry shared by tests and any future adapter. */
@@ -192,6 +229,8 @@ export function renderBackground({ appearance, viewport, assets } = {}) {
     });
   } else if (geometry.texture.pending) {
     diagnostics.push({ code: "missing-asset", path: "/texture", message: "texture asset not ready" });
+  } else if (geometry.texture.diagnostics) {
+    diagnostics.push(...geometry.texture.diagnostics);
   }
 
   if (geometry.picture.enabled) {
@@ -211,6 +250,8 @@ export function renderBackground({ appearance, viewport, assets } = {}) {
     });
   } else if (geometry.picture.pending) {
     diagnostics.push(...(geometry.picture.diagnostics ?? [{ code: "missing-asset", path: "/picture", message: "picture not ready" }]));
+  } else if (geometry.picture.diagnostics) {
+    diagnostics.push(...geometry.picture.diagnostics);
   }
 
   if (geometry.picture.enabled && geometry.picture.textureOverlay && geometry.texture.enabled) {
@@ -234,6 +275,7 @@ export function renderBackground({ appearance, viewport, assets } = {}) {
   }
 
   if (geometry.frame.enabled) {
+    diagnostics.push(...(geometry.frame.diagnostics ?? []));
     for (const side of ["top", "right", "bottom", "left"]) {
       const edge = geometry.frame.edges[side];
       if (!edge?.painted) continue;

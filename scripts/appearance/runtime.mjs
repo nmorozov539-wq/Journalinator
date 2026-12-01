@@ -663,8 +663,17 @@ export function createAppearanceRuntime({
         targets.push({ kind: "private-background", workspaceId: page.id });
       }
       for (const [noteId, note] of Object.entries(status.workspace.notes ?? {})) {
-        if (note?.deleted || !isObject(note?.appearance)) continue;
-        targets.push({ kind: "note", board: "private", workspaceId: page.id, noteId });
+        if (note?.deleted) continue;
+        if (isObject(note?.appearance)) {
+          targets.push({ kind: "note", board: "private", workspaceId: page.id, noteId });
+        }
+        for (const link of note?.links ?? []) {
+          if (isObject(link?.appearance) && link?.id) {
+            targets.push({
+              kind: "note-link", board: "private", workspaceId: page.id, noteId, linkId: link.id
+            });
+          }
+        }
       }
       for (const [noteId, card] of Object.entries(status.workspace.layout?.cards ?? {})) {
         for (const [anchorId, anchor] of Object.entries(card?.anchors ?? {})) {
@@ -786,12 +795,15 @@ export function createAppearanceRuntime({
       addHook("canvasReady", refreshSources);
       addHook("updateScene", refreshSources);
       addHook("createUser", refreshSources);
-      addHook("updateUser", refreshSources);
       addHook("deleteUser", refreshSources);
       addHook("userConnected", refreshSources);
       addHook("updateSetting", detail => {
         const key = typeof detail?.key === "string" ? detail.key : "";
         const matches = name => key === name || key.endsWith(`.${name}`);
+        // Scene images and palettes are expensive; an unrelated module setting must not reload.
+        const ownKeys = [...Object.values(SETTINGS), "boardTheme"];
+        const ours = key.startsWith(`${MODULE_ID}.`) || ownKeys.includes(key);
+        if (!ours) return;
         refreshSources();
         if (key.includes("appearance") || key === "boardTheme") {
           eventHub.emit("settings", []);
@@ -809,6 +821,7 @@ export function createAppearanceRuntime({
         schedulePreload();
       });
       addHook("updateUser", user => {
+        refreshSources();
         if (user?.id) eventHub.emit("settings", []);
         schedulePreload();
       });
@@ -836,6 +849,9 @@ export function createAppearanceRuntime({
       assetService.dispose();
       sceneService.dispose();
       eventHub.dispose();
+      if (globalThis.game?.journalinator?.appearance === api) {
+        delete globalThis.game.journalinator.appearance;
+      }
     },
     bridgeTheme(theme) {
       if (!ready || disposed) return null;

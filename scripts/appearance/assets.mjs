@@ -74,15 +74,30 @@ export function createAssetService({
 
   function setStatus(key, status, width = null, height = null) {
     if (disposed && status === "loading") return null;
-    const revision = revisionFor(key) + 1;
-    revisions.set(key, revision);
     serviceRevision += 1;
-    const snapshot = { status, width, height, revision };
+    revisions.set(key, serviceRevision);
+    const snapshot = { status, width, height, revision: serviceRevision };
     statuses.set(key, snapshot);
+    pruneStatuses();
     // Only successful completions consume the bounded completed LRU. Failures
     // stay cached until an explicit refresh or a different URL is requested.
     if (status === "ready") remember(key, snapshot);
     return snapshot;
+  }
+
+  function pruneStatuses() {
+    while (statuses.size > limit * 2) {
+      let removed = false;
+      for (const key of statuses.keys()) {
+        if (jobs.get(key)?.started) continue;
+        statuses.delete(key);
+        revisions.delete(key);
+        terminal.delete(key);
+        removed = true;
+        break;
+      }
+      if (!removed) break;
+    }
   }
 
   function remember(key, snapshot) {
@@ -205,6 +220,8 @@ export function createAssetService({
       settle(job, failedStatus(revisionFor(job.key)));
       return;
     }
+    job.started = true;
+    setStatus(job.key, "loading");
     let image;
     try {
       image = createImage();
@@ -300,6 +317,9 @@ export function createAssetService({
       jobs.clear();
       queue.length = 0;
       active = 0;
+      statuses.clear();
+      revisions.clear();
+      terminal.clear();
     }
   };
 }

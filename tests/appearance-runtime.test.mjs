@@ -183,3 +183,31 @@ test("late legacy theme registration bridges compatibility definitions", async (
   assert.equal(runtime.provenance.get(bridged.id), "late-companion");
   disposeAppearanceRuntime();
 });
+
+test("unrelated setting hooks do not refresh or notify appearance subscribers", async () => {
+  fresh();
+  const { startAppearanceRuntime, disposeAppearanceRuntime } =
+    await import("../scripts/appearance/runtime.mjs");
+  disposeAppearanceRuntime();
+  const api = await startAppearanceRuntime();
+  const events = [];
+  const unsubscribe = api.subscribe({}, event => events.push(event));
+  try {
+    const before = events.length;
+    Hooks.callAll("updateSetting", { key: "some-other-module.setting" });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(events.length, before, "an unrelated setting emits no appearance event");
+    Hooks.callAll("updateSetting", { key: "another-module.appearancePreferences" });
+    await Promise.resolve();
+    assert.equal(events.length, before,
+      "another namespace ending in an own key is still unrelated");
+
+    Hooks.callAll("updateSetting", { key: "fvtt-journalinator.appearancePreferences" });
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+    assert.ok(events.length > before, "this module's setting still invalidates appearance");
+  } finally {
+    unsubscribe();
+    disposeAppearanceRuntime();
+  }
+});

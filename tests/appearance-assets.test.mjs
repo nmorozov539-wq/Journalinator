@@ -183,3 +183,40 @@ test("invalid asset loads fail without starting an image request", async () => {
   assert.equal(invalidations.length, 1);
   assert.equal(invalidations[0].error.code, "invalid");
 });
+
+test("failed and stale status maps stay bounded", async () => {
+  const { service, images } = harness({ maxCompleted: 2 });
+  for (let index = 0; index < 12; index++) {
+    const pending = service.load({ src: `modules/bounded/${index}.png` });
+    const image = images.images.at(-1);
+    image.naturalWidth = 0;
+    image.naturalHeight = 0;
+    image.onerror(new Error("broken"));
+    assert.equal((await pending).status, "failed");
+  }
+  assert.ok(service.status.size <= 4, `status map is bounded (got ${service.status.size})`);
+});
+
+test("asset revisions stay monotonic across status-map pruning", async () => {
+  const { service, images } = harness({ maxCompleted: 2 });
+  const firstPending = service.load({ src: "modules/bounded/target.png" });
+  images.images.at(-1).onerror(new Error("broken"));
+  const first = await firstPending;
+  assert.equal(first.status, "failed");
+
+  for (let index = 0; index < 12; index++) {
+    const pending = service.load({ src: `modules/bounded/flood-${index}.png` });
+    images.images.at(-1).onerror(new Error("broken"));
+    await pending;
+  }
+
+  const retry = service.load({ src: "modules/bounded/target.png", force: true });
+  const image = images.images.at(-1);
+  image.naturalWidth = 320;
+  image.naturalHeight = 180;
+  image.onload();
+  const ready = await retry;
+  assert.equal(ready.status, "ready");
+  assert.ok(ready.revision > first.revision,
+    "a later asset state cannot reuse an older cache revision");
+});
