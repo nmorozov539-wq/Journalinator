@@ -5,7 +5,7 @@
  * context getters. Every target read/resolve is permission-filtered by its
  * adapter; rendering is detached.
  */
-import { applyPatchToValues, cloneJson, deepFreeze, validatePatch, validateTarget } from "./schema.mjs";
+import { applyPatchToValues, cloneJson, deepFreeze, stableStringify, validatePatch, validateTarget } from "./schema.mjs";
 import { resolveAppearance } from "./resolve.mjs";
 import { resolveTokens, bindRoot } from "./interface.mjs";
 import { renderBackground } from "./render/background.mjs";
@@ -16,6 +16,32 @@ import { renderStamp } from "./render/stamp.mjs";
 import { rootsForTarget } from "./storage.mjs";
 
 const LRU_MAX = 128;
+
+/** Strip non-JSON context members (callbacks) before building a cache lookup key. */
+function cacheable(value, seen = new WeakSet()) {
+  if (value === null || typeof value === "number" || typeof value === "boolean" || typeof value === "string") {
+    return value;
+  }
+  if (typeof value === "function" || typeof value === "undefined" || typeof value === "symbol") {
+    return undefined;
+  }
+  if (Array.isArray(value)) {
+    return value.map(child => cacheable(child, seen)).filter(child => child !== undefined);
+  }
+  if (value && typeof value === "object") {
+    if (seen.has(value)) return "[cycle]";
+    seen.add(value);
+    const output = {};
+    for (const [key, child] of Object.entries(value)) {
+      if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
+      const next = cacheable(child, seen);
+      if (next !== undefined) output[key] = next;
+    }
+    seen.delete(value);
+    return output;
+  }
+  return undefined;
+}
 
 function lru() {
   const entries = new Map();
@@ -84,6 +110,13 @@ export function createAppearanceApi(deps) {
     isReady = () => true, randomID = () => `${Date.now()}`
   } = deps;
   const cache = lru();
+  // Any appearance/definition/palette/asset publication invalidates resolved results. This
+  // covers dependencies that are not purely JSON (for example player-colour callbacks).
+  try {
+    events?.subscribe?.({}, () => cache.clear());
+  } catch {
+    // An event service without subscribe is allowed for pure tests.
+  }
 
   function adapterFor(target) {
     if (target?.kind === "viewer") return adapters.preferences ?? null;
@@ -206,21 +239,41 @@ export function createAppearanceApi(deps) {
         if (patch.ok) effective = applyPatchToValues(effective, patch.value);
       }
       const baseContext = typeof getContext === "function" ? getContext(target) : {};
+      const mergedContext = { ...baseContext, ...context };
+      const lookup = snapshot.diagnostics?.length ? null : (() => {
+        try {
+          return `appearance|${stableStringify(cacheable({
+            target,
+            effective,
+            context: mergedContext,
+            revision: snapshot.revision ?? 0,
+            registry: registry?.revision ?? 0,
+            palettes: (typeof palettesService?.revisionFor === "function"
+              ? palettesService.revisionFor("") : palettesService?.revision) ?? 0,
+            assets: assets?.revision ?? 0
+          }))}`;
+        } catch {
+          // Cache-key serialization is best effort; resolution still works uncached.
+          return null;
+        }
+      })();
+      if (lookup) {
+        const cached = cache.get(lookup);
+        if (cached) return cached;
+      }
       const result = resolveAppearance({
         target,
         settings: { effectiveInput: effective },
         registry,
         palettes: palettesService,
         assets,
-        context: { ...baseContext, ...context }
+        context: mergedContext
       });
-      const cached = cache.get(result.key);
-      if (cached && !snapshot.diagnostics?.length) return cached;
       if (snapshot.diagnostics?.length) {
         // Do not cache a diagnostic-augmented copy under the clean result key.
         return deepFreeze({ ...result, diagnostics: [...snapshot.diagnostics, ...result.diagnostics] });
       }
-      cache.set(result.key, result);
+      cache.set(lookup ?? result.key, result);
       return result;
     } catch (error) {
       return unavailable(error);

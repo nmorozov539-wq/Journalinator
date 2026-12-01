@@ -592,6 +592,9 @@ export function createAppearanceRuntime({
       }
       values.legacyThemeId = globalThis.game?.settings?.get?.(MODULE_ID, "boardTheme") ?? "stylized";
       values.playerColorFor = playerColorFor;
+      values.playerColors = Object.fromEntries(
+        [...(globalThis.game?.users ?? [])].map(user => [user.id, user.color ?? null])
+      );
       Object.assign(values, targetPinPlayers(target));
       if (target?.noteId) {
         const note = target.board === "private"
