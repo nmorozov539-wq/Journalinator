@@ -1,0 +1,225 @@
+/**
+ * Journal app shell markup and shell navigation behavior.
+ *
+ * Builds the top-level topbar/body/transfer-popover HTML (including the incompatible and
+ * no-workspace states) and owns the view switch and private workspace actions. The renderer is
+ * pure; the controller works through the host's documented internal seams and
+ * underscore-prefixed shell state.
+ */
+import { t } from "../../i18n.mjs";
+import { requestWrite } from "../../socket.mjs";
+import { privateStore } from "../../store/private-store.mjs";
+import {
+  incompatibleNoticeHTML,
+  noGmBannerHTML,
+  privateIncompatibleNoticeHTML
+} from "../notices.mjs";
+import { renderSearchBox } from "./search.mjs";
+import { renderToolbar, renderUserBadge, renderViewSwitch, tooltipAttrs } from "./topbar.mjs";
+
+function privateBodyHTML(context) {
+  if (context.privateIncompatible) {
+    return `<div class="journalinator-body jn-format-notice-body">${
+      privateIncompatibleNoticeHTML(t)
+    }</div>`;
+  }
+  if (context.privatePage) {
+    return `<div class="journalinator-body jn-private-body">
+      <div class="journalinator-canvas-slot"></div>
+      <aside class="journalinator-editor"></aside>
+    </div>`;
+  }
+  if (context.pendingPage) {
+    const disabled = context.gmOnline ? "" : " disabled";
+    return `<div class="journalinator-body jn-private-gate-wrap">
+      <div class="jn-private-gate">
+        <h3>${t("JN.Private.PendingTitle")}</h3>
+        <p>${t("JN.Private.PendingBody", { name: foundry.utils.escapeHTML(context.pendingPage.name) })}</p>
+        <div class="jn-private-gate-actions">
+          <button type="button" class="jn-private-accept"${disabled}>${t("JN.Private.Accept")}</button>
+          <button type="button" class="jn-private-decline"${disabled}>${t("JN.Private.Decline")}</button>
+        </div>
+      </div>
+    </div>`;
+  }
+  const disabled = context.gmOnline ? "" : " disabled";
+  return `<div class="journalinator-body jn-private-gate-wrap">
+    <div class="jn-private-gate">
+      <h3>${t("JN.Private.NoWorkspaceTitle")}</h3>
+      <p>${context.gmOnline ? t("JN.Private.NoWorkspaceBody") : t("JN.Private.NeedGM")}</p>
+      <div class="jn-private-gate-actions">
+        <button type="button" class="jn-private-create"${disabled}>${t("JN.Private.Create")}</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+/**
+ * Returns the complete `root.innerHTML` for one render. Keeps the original branch order:
+ * shared-incompatible, private-incompatible, then the normal topbar/body/popover shell.
+ */
+export function renderShellHTML({
+  context,
+  privateView,
+  query,
+  filterAuthors,
+  layoutFilter,
+  selectionMode,
+  excludeMainPins,
+  sharedPinActive,
+  privatePinActive,
+  creationName,
+  viewMenuOpen,
+  incomingCount
+}) {
+  const offline = !context.gmOnline;
+  const userBadge = renderUserBadge();
+  const viewSwitch = renderViewSwitch({ privateView, viewMenuOpen });
+
+  if (!privateView && context.incompatible) {
+    return `
+      <header class="journalinator-topbar">
+        ${userBadge}
+        ${viewSwitch}
+      </header>
+      <div class="journalinator-body jn-format-notice-body">${incompatibleNoticeHTML(t)}</div>`;
+  }
+  if (privateView && context.privatePage && context.privateIncompatible) {
+    return `
+      <header class="journalinator-topbar">
+        ${userBadge}
+        ${viewSwitch}
+        ${context.canManagePrivate ? `<button type="button" class="jn-toolbar-icon journalinator-private-admin"
+          ${tooltipAttrs(t("JN.Private.AdminTitle"))}><i class="fa-solid fa-user-shield" aria-hidden="true"></i></button>` : ""}
+      </header>
+      <div class="journalinator-body jn-format-notice-body">${privateIncompatibleNoticeHTML(t)}</div>`;
+  }
+
+  return `
+    <header class="journalinator-topbar">
+      ${userBadge}
+      ${viewSwitch}
+      ${renderSearchBox({ privateView, query })}
+      <span class="jn-filter-indicator" role="status" aria-live="polite" hidden></span>
+      <div class="jn-toolbar-tools">
+        ${renderToolbar({
+          context,
+          privateView,
+          offline,
+          incomingCount,
+          creationName,
+          filterAuthors,
+          layoutFilter,
+          selectionMode,
+          excludeMainPins,
+          sharedPinActive,
+          privatePinActive
+        })}
+      </div>
+    </header>
+    ${!privateView && !context.gmOnline ? noGmBannerHTML(t) : ""}
+    ${privateView && incomingCount ? `<button type="button" class="jn-transfer-banner journalinator-transfer-banner${offline ? " disabled" : ""}"
+      ${offline ? "disabled" : ""}>
+      <i class="fa-solid fa-inbox" aria-hidden="true"></i>
+      ${t("JN.Transfer.InboxBanner", { count: incomingCount })}
+    </button>` : ""}
+    ${privateView ? privateBodyHTML(context) : `<div class="journalinator-body">
+      <div class="journalinator-canvas-slot"></div>
+    </div>`}
+    <div class="jn-transfer-popover journalinator-transfer-send" role="dialog"
+      aria-labelledby="jn-transfer-send-title" hidden></div>
+    ${privateView ? `
+      <div class="jn-transfer-popover journalinator-transfer-inbox-panel" role="dialog"
+        aria-labelledby="jn-transfer-inbox-title" hidden></div>` : ""}
+  `;
+}
+
+export function createShellController(host) {
+  function bindViewSwitch(root) {
+    const viewMenu = root.querySelector(".jn-view-menu");
+    viewMenu?.addEventListener("toggle", () => { host._viewMenuOpen = viewMenu.open; });
+    root.querySelectorAll(".jn-view-option").forEach(option => {
+      option.addEventListener("click", async () => {
+        const next = option.dataset.view === "private" ? "private" : "shared";
+        option.closest("details")?.removeAttribute("open");
+        host._viewMenuOpen = false;
+        if (next === host._currentView()) return;
+        if (host._currentView() === "shared") {
+          if (host._sharedEditor().isEditing()) {
+            try {
+              await host._sharedEditor().suspend();
+            } catch (error) {
+              console.error("Journalinator: shared editor did not suspend", error);
+            }
+          }
+        } else {
+          if (host._privateEditor().isEditing) {
+            try {
+              await host._privateEditor().close();
+            } catch (error) {
+              console.error("Journalinator: private editor did not close", error);
+            }
+            if (host._privateEditor().isEditing) return;
+          }
+        }
+        host._setView(next);
+        host._sharedCanvas().closePinPopover?.();
+        host._privateWorkspace().canvas.closePinPopover?.();
+        host._resetAppearancePanel();
+        host._query = "";
+        host._switcherOpen = false;
+        host._switcherHighlight = 0;
+        host._filterAuthors.clear();
+        host._layoutFilter = null;
+        host._sharedCanvas().cancelLinkTool();
+        host._privateWorkspace().canvas.cancelLinkTool();
+        host._sharedCanvas().deactivatePinTool();
+        host._privateWorkspace().canvas.deactivatePinTool();
+        host.render();
+      });
+    });
+  }
+
+  function bindPrivateActions(root) {
+    root.querySelector(".jn-view-rename")?.addEventListener("click", async event => {
+      event.stopPropagation();
+      const page = privateStore.findActive(game.user.id);
+      if (!page) return;
+      const name = await foundry.applications.api.DialogV2.prompt({
+        window: { title: t("JN.Private.RenameWorkspace") },
+        content: `<input type="text" name="value" autofocus value="${foundry.utils.escapeHTML(page.name)}" maxlength="100">`,
+        ok: { label: t("JN.Common.Save"), callback: (event, button) => button.form.elements.value.value.trim() },
+        rejectClose: false
+      });
+      if (!name) return;
+      try {
+        await privateStore.rename(page, name);
+        // Keep the view picker open through the rerender so the renamed canvas stays reachable.
+        host._viewMenuOpen = true;
+        await host.render();
+        host.element?.querySelector?.(".jn-view-menu summary")?.focus?.({ preventScroll: true });
+      } catch (err) { ui.notifications?.warn(err.message); }
+    });
+    root.querySelector(".jn-view-create")?.addEventListener("click", event => {
+      event.stopPropagation();
+      event.currentTarget.closest("details")?.removeAttribute("open");
+      host._viewMenuOpen = false;
+      if (!game.users.activeGM) return ui.notifications?.warn(t("JN.Private.NeedGM"));
+      requestWrite({ type: "privateCreate" });
+    });
+    root.querySelector(".jn-private-create")?.addEventListener("click", () => {
+      if (!game.users.activeGM) return ui.notifications?.warn(t("JN.Private.NeedGM"));
+      requestWrite({ type: "privateCreate" });
+    });
+    root.querySelector(".jn-private-accept")?.addEventListener("click", () => {
+      if (!game.users.activeGM) return ui.notifications?.warn(t("JN.Private.NeedGM"));
+      requestWrite({ type: "privateAccept" });
+    });
+    root.querySelector(".jn-private-decline")?.addEventListener("click", () => {
+      if (!game.users.activeGM) return ui.notifications?.warn(t("JN.Private.NeedGM"));
+      requestWrite({ type: "privateDecline" });
+    });
+  }
+
+  return { bindViewSwitch, bindPrivateActions };
+}
