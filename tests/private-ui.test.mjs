@@ -100,7 +100,7 @@ foundry.applications = {
 };
 
 const { privateStore } = await import("../scripts/store/private-store.mjs");
-const { findPrivateCoordinator } = await import("../scripts/private/private-session.mjs");
+const { findPrivateCoordinator, PrivateEditCoordinator } = await import("../scripts/private/private-session.mjs");
 const { originFromBox, mainPinWorld } = await import("../scripts/sizing/geometry.mjs");
 const { noteSearchLabel } = await import("../scripts/app/note-search.mjs");
 const { default: PrivateWorkspace } = await import("../scripts/app/private-workspace.mjs");
@@ -1062,6 +1062,7 @@ test("private copy/paste preserves template metadata across reload", async () =>
       "template metadata survives persistence and reload");
     assert.notEqual(pastedId, note.id, "paste allocates a fresh id");
   } finally {
+    game.user = owner;
     await discard(workspace, slot);
   }
 });
@@ -1198,6 +1199,90 @@ test("private trash/undo keeps the note graph and permanent delete removes every
     assert.equal(survivorLinks[0].id, "routeonly0000001");
     assert.deepEqual(survivorLinks[0].routeAnchors, [],
       "route waypoints into the deleted note are removed but the live link stays");
+  } finally {
+    await discard(workspace, slot);
+  }
+});
+
+test("private pin actions enforce reference scans, appearance transfer and local locks", async () => {
+  const user = freshUser();
+  const page = await createPageFor(user);
+  const { workspace, slot } = await mountWorkspace(page);
+  try {
+    const { note } = addNote(workspace, "pin parity", { x: 20, y: 20 });
+    const { note: other } = addNote(workspace, "pin target", { x: 400, y: 20 });
+    const data = workspace.workspace;
+    data.layout.cards[note.id].anchors.minorPinRefOnly = {
+      kind: "minor", x: 0, y: 0.5
+    };
+    data.notes[other.id].links = [{
+      id: "pinrefonly000001", targetId: note.id,
+      sourceAnchorId: "main", targetAnchorId: "main",
+      sourcePinRef: "", targetPinRef: `n:${note.id}:minorPinRefOnly`
+    }];
+    data.layout.cards[note.id].anchors.minorParityPin = {
+      kind: "minor", x: 0.5, y: 1,
+      appearance: {
+        version: 1, revision: 1,
+        values: { pin: { definitionId: "journalinator:pin-brass" } },
+        lastWrite: null
+      }
+    };
+    data.layout.pins.freeParityPin = { noteId: "", x: 800, y: 400, isDefault: false };
+    data.layout.pinLinks.parityEdge = {
+      source: `n:${note.id}:main`, target: "p:freeParityPin",
+      color: "#6b5137", material: "thread", thickness: 1, slack: 1,
+      pattern: "solid", ends: "none"
+    };
+    data.layout.pinLinks.parityMinorEdge = {
+      source: `n:${note.id}:minorParityPin`, target: "p:freeParityPin",
+      color: "#6b5137", material: "thread", thickness: 1, slack: 1,
+      pattern: "solid", ends: "none"
+    };
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+
+    // A pin-link to the main anchor blocks disabling it.
+    assert.ok(workspace.workspace.layout.pinLinks.parityEdge, "pin link survived reload");
+    assert.equal(workspace.workspace.layout.pinLinks.parityEdge.source, `n:${note.id}:main`);
+    assert.equal(await workspace.setMainPinEnabled(note.id, false), false);
+    assert.equal(workspace.workspace.notes[note.id].attachment.mainPinEnabled, true);
+    // A pin-link to a minor anchor blocks removing it.
+    assert.equal(await workspace.removeCardAnchor(note.id, "minorParityPin"), false);
+    // A note-link pin ref (not an anchor id) also blocks removing that anchor.
+    assert.equal(await workspace.removeCardAnchor(note.id, "minorPinRefOnly"), false);
+
+    // Converting the minor to a board pin carries its appearance onto the new pin.
+    assert.equal(await workspace.boardPinAction({
+      type: "move", ref: `n:${note.id}:minorParityPin`, noteId: "", x: 900, y: 450
+    }), true);
+    const converted = Object.values(workspace.workspace.layout.pins)
+      .find(pin => pin.x === 900 && pin.y === 450);
+    assert.ok(converted, "converted anchor became a board pin");
+    assert.deepEqual(converted.appearance.values.pin,
+      { definitionId: "journalinator:pin-brass" }, "convertedAppearance is transferred");
+    const rewired = workspace.workspace.layout.pinLinks.parityMinorEdge;
+    assert.ok(rewired, "the minor pin-link survives conversion");
+    assert.notEqual(rewired.source, `n:${note.id}:minorParityPin`,
+      "the converted pin-link points at the new board pin");
+    assert.match(rewired.source, /^p:/);
+
+    // A lock held by the same user's other tab blocks private anchor/pin writes.
+    game.user = user;
+    const otherTab = new PrivateEditCoordinator({
+      worldId: game.world?.id ?? "",
+      userId: user.id,
+      workspacePageId: page.id,
+      noteId: note.id
+    });
+    assert.equal(otherTab.acquire().ok, true);
+    try {
+      assert.equal(await workspace.moveCardAnchor(note.id, "main", 0.5, 0), false);
+      assert.equal(await workspace.addCardAnchor(note.id, { kind: "minor", x: 0, y: 0.5 }), null);
+    } finally {
+      otherTab.release();
+      otherTab.dispose();
+    }
   } finally {
     await discard(workspace, slot);
   }

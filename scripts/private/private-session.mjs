@@ -119,7 +119,8 @@ export async function persistPrivateWorkspace({
   }
 
   const data = deepClone(workspace);
-  mutator(data);
+  const signal = mutator(data);
+  if (signal === false) return { aborted: true };
 
   const owners = [
     ...Object.values(data.notes ?? {}),
