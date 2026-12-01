@@ -3,10 +3,10 @@ import {
   threadAttachment, validThreadPin
 } from "../card-ports.mjs";
 import {
-  ANCHOR_MERGE_TOLERANCE, MAIN_ANCHOR_ID, anchorWorld, cardNormalizedPoint, isMainAnchor,
+  MAIN_ANCHOR_ID, anchorWorld, cardNormalizedPoint, isMainAnchor,
   minorOnEdge, nearestAnchor, nearestMinorAnchor, validAnchorId
 } from "../anchors.mjs";
-import { boardPinRef, pinRef, resolvePin } from "../board-pins.mjs";
+import { pinRef } from "../board-pins.mjs";
 import {
   pinnedThreadPath, THREAD_PRESETS, threadLayerSpecs
 } from "../link-thread.mjs";
@@ -30,6 +30,11 @@ import {
 import { createBackgroundController } from "./canvas/background.mjs";
 import { createCardController } from "./canvas/cards.mjs";
 import { createLinkController } from "./canvas/links.mjs";
+import { createPinPopoverController } from "./canvas/pin-popover.mjs";
+import {
+  createPinController, PIN_APPEARANCE_STYLE, PIN_SCREEN_HIT_RADIUS, PIN_SCREEN_HIT_SIZE,
+  PIN_WORLD_SIZE
+} from "./canvas/pins.mjs";
 import { createRouteController } from "./canvas/routes.mjs";
 import { createSizingController } from "./canvas/sizing.mjs";
 import { createViewportController } from "./canvas/viewport.mjs";
@@ -38,18 +43,6 @@ import { createSelectionBar } from "./selection-bar.mjs";
 
 const DRAG_THRESHOLD = 5;
 const SVG_NS = "http://www.w3.org/2000/svg";
-// Canonical pins paint their own SVG head; only the legacy fill/rim/shadow is suppressed so
-// hover, focus and snap outlines keep their existing CSS behaviour. Scoped here instead of
-// styles/* so legacy pins keep their current pixel art.
-const PIN_APPEARANCE_STYLE = `.jn-canvas .jn-pin.jn-pin-appearance::before {`
-  + ` background: none !important; border-color: transparent !important;`
-  + ` box-shadow: none !important; }`;
-// Pin heads are board objects: their world size stays fixed so they shrink/grow naturally with
-// the cards as the board zooms. Only the interaction target is compensated to remain usable on
-// screen, and the link magnet follows that same screen-space radius.
-const PIN_WORLD_SIZE = 14;
-const PIN_SCREEN_HIT_SIZE = 20;
-const PIN_SCREEN_HIT_RADIUS = PIN_SCREEN_HIT_SIZE / 2;
 // A pin pick-up and move is a double press, so the browser also emits a native dblclick at the
 // release point. That point can look like empty canvas once the pin has moved or been hidden.
 // Board menus are ignored for a short window after any pin gesture.
@@ -340,6 +333,8 @@ export default class JournalCanvas {
     this.sizing = createSizingController(this);
     this.routes = createRouteController(this);
     this.links = createLinkController(this);
+    this.pins = createPinController(this);
+    this.pinPopoverController = createPinPopoverController(this);
 
     this.#bindPointerEvents();
     this.sizing.bind();
@@ -365,13 +360,13 @@ export default class JournalCanvas {
     this.excludeMainPins = next === "pins" ? !!excludeMainPins : false;
     if (changed) {
       if (next === "pins") this.#enterPinsSelectionMode();
-      else this.#clearPinSelection();
+      else this.pins.clearSelection();
     } else if (next === "pins" && this.excludeMainPins) {
       // The viewer just excluded mains while some were selected; drop only those refs.
-      const refs = this.#pinSelectionRefs().filter(ref => !this.#isMainPinRef(ref));
-      this.#setPinSelection(refs, refs[0] ?? null);
+      const refs = this.pins.selectionRefs().filter(ref => !this.pins.isMainRef(ref));
+      this.pins.setSelection(refs, refs[0] ?? null);
     }
-    this.#syncPinSelection();
+    this.pins.syncSelection();
     this._syncFloatingToolbar();
     return this;
   }
@@ -381,7 +376,7 @@ export default class JournalCanvas {
     this.#cancelPinInteraction();
     this.cancelLinkTool();
     this.routes.clearRouteDrop();
-    this.#closePinPopover();
+    this.pinPopoverController.close();
     if (this.pinTool) this.deactivatePinTool();
     this.#setSelection([], null, [], []);
   }
@@ -390,7 +385,7 @@ export default class JournalCanvas {
   #leavePinsSelectionMode() {
     if (this.selectionMode !== "pins") return false;
     this.selectionMode = "all";
-    this.#syncPinSelection();
+    this.pins.syncSelection();
     this.callbacks.onSelectionModeChange?.("all");
     return true;
   }
@@ -400,63 +395,22 @@ export default class JournalCanvas {
    * Tapping a pin never calls this automatically; it is opt-in and read-only aware.
    */
   openPinAppearance(ref, anchor = null) {
-    if (!ref || this.readOnly) return false;
-    const pin = [...this.pinLayer.querySelectorAll("[data-pin-ref]")]
-      .find(candidate => candidate.dataset.pinRef === ref) ?? anchor;
-    const context = this.#pinContextForElement(pin);
-    if (!context) return false;
-    const resolved = this._resolvePinAppearance(context);
-    if (!resolved) return false;
-    return this.#openPinPopover({
-      mode: "pin",
-      context,
-      contexts: [{ ref, context, resolved, pin }],
-      anchor: pin ?? anchor,
-      ref,
-      resolved
-    });
+    return this.pinPopoverController.openAppearance(ref, anchor);
   }
 
   /** Opens the Pin dropdown for the current selection, or the future-pin default with none. */
   openPinDefaults(anchor) {
-    if (this.readOnly) return false;
-    const refs = this.#pinSelectionRefs();
-    if (refs.length) return this.openPinSelectionAppearance(anchor);
-    const resolved = this.#resolvePinDefault();
-    if (!resolved) return false;
-    return this.#openPinPopover({
-      mode: "default",
-      anchor: anchor ?? null,
-      resolved
-    });
+    return this.pinPopoverController.openDefaults(anchor);
   }
 
   /** Opens the Pin dropdown for every selected pin ref without altering the selection. */
   openPinSelectionAppearance(anchor = null) {
-    if (this.readOnly) return false;
-    const contexts = [];
-    for (const ref of this.#pinSelectionRefs()) {
-      const pin = [...this.pinLayer.querySelectorAll("[data-pin-ref]")]
-        .find(candidate => candidate.dataset.pinRef === ref);
-      const context = this.#pinContextForElement(pin);
-      if (!context) continue;
-      contexts.push({ ref, context, pin,
-        resolved: this._resolvePinAppearance(context) });
-    }
-    const display = contexts.find(item => item.resolved)?.resolved ?? null;
-    if (!contexts.length || !display) return false;
-    return this.#openPinPopover({
-      mode: "pin",
-      contexts,
-      ref: contexts.length === 1 ? contexts[0].ref : null,
-      anchor: anchor ?? contexts[0].pin,
-      resolved: display
-    });
+    return this.pinPopoverController.openSelectionAppearance(anchor);
   }
 
   /** Host cleanup: remove both listeners and the screen-space editor. */
   closePinPopover() {
-    this.#closePinPopover();
+    this.pinPopoverController.close();
   }
 
   // --- Canonical note appearance ------------------------------------------------------------
@@ -866,7 +820,7 @@ export default class JournalCanvas {
     this.cardRenderKeys.set(noteId, this.cards.cardRenderKey(note, stamp ?? null, width));
     this.#syncSelectionBar();
     this._syncFloatingToolbar();
-    this.#syncPinSelection();
+    this.pins.syncSelection();
     this.refreshGeometry();
     return true;
   }
@@ -991,9 +945,9 @@ export default class JournalCanvas {
     for (const pin of this.pinLayer.querySelectorAll("[data-anchor-id]")) {
       if (!seenCards.has(pin.dataset.noteId)) pin.remove();
     }
-    this.#renderBoardPins();
-    this.#syncPinSelection();
-    this.#syncPinPopover();
+    this.pins.renderBoardPins();
+    this.pins.syncSelection();
+    this.pinPopoverController.sync();
 
     for (const [id, el] of [...this.labelEls]) {
       if (!seenLabels.has(id)) { el.remove(); this.labelEls.delete(id); }
@@ -1109,7 +1063,7 @@ export default class JournalCanvas {
     if (this.linkDrawTimer !== null) this.linkDrawCancel?.(this.linkDrawTimer);
     this.linkDrawTimer = null;
     this.#closeFloatingPopover();
-    this.#closePinPopover();
+    this.pinPopoverController.close();
     this.floatingToolbar.hidden = true;
     this.floatingToolbar.replaceChildren();
     this.floatingToolbarSignature = "none";
@@ -1123,7 +1077,7 @@ export default class JournalCanvas {
     this.wheelEdit = null;
     this.threads.clear();
     this.pinDrag = null;
-    this.#cancelPinDragFrame();
+    this.pins.cancelDragFrame();
     this.#cancelPinInteraction();
     this.#clearPendingPinDrop();
     this.pinTarget = null;
@@ -1138,7 +1092,7 @@ export default class JournalCanvas {
   /** Releases canvas-owned appearance paint nodes; safe to call more than once. */
   dispose() {
     this.background.dispose();
-    this.#closePinPopover();
+    this.pinPopoverController.close();
   }
 
   setDimMatch(dimMatch) {
@@ -1178,1540 +1132,69 @@ export default class JournalCanvas {
     return Number.isFinite(height) && height > 0 ? Math.ceil(height) : 0;
   }
 
-  /** Pins are an experimental world feature; an unset legacy setting still means enabled. */
-  #pinsOn() {
-    if (typeof this.pinsEnabled === "boolean") return this.pinsEnabled;
-    try {
-      return game.settings?.get?.("fvtt-journalinator", "pinsEnabled") !== false;
-    } catch {
-      return true;
-    }
-  }
+  // --- Pin façade ---------------------------------------------------------------------------
+  // Canonical pin projection, selection/group drag, pin links and deletion live in
+  // canvas/pins.mjs; these seams keep the public canvas API and the link/route controllers
+  // stable while the input controller remains here until the final extraction.
 
   /** Host seam for the route controller's pin feature gate. */
   _pinsOn() {
-    return this.#pinsOn();
+    return this.pins.pinsOn();
   }
 
-  // --- Canonical pin appearance ---------------------------------------------------------------
-  // The host resolves one PinSettings value per pin. Resolved art size/attachment stay
-  // authoritative; the logical point (and therefore every anchor, pin reference and link
-  // endpoint) never moves. Without callbacks/facade every pin keeps its existing CSS look.
-
-  #pinRenderer() {
-    const render = this.appearance?.renderers?.renderPin;
-    return typeof render === "function" ? render : null;
-  }
-
+  /** Host seam for canonical PinSettings resolution (card and popover controllers). */
   _resolvePinAppearance(context) {
-    const resolve = this.callbacks?.resolvePinAppearance;
-    if (typeof resolve !== "function" || !this.#pinRenderer()) return null;
-    try {
-      const value = resolve(context);
-      return value && typeof value === "object" ? value : null;
-    } catch {
-      return null;
-    }
+    return this.pins.resolveAppearance(context);
   }
 
-  #resolvePinDefault() {
-    const resolve = this.callbacks?.resolvePinDefault;
-    if (typeof resolve !== "function" || !this.#pinRenderer()) return null;
-    try {
-      const value = resolve();
-      return value && typeof value === "object" ? value : null;
-    } catch {
-      return null;
-    }
-  }
-
-  #renderCanonicalPin(appearance, point) {
-    const render = this.#pinRenderer();
-    if (!render || !appearance) return null;
-    try {
-      return render({
-        appearance,
-        point: { x: point.x, y: point.y },
-        zoom: this.view.k || 1,
-        document: this.root.ownerDocument
-      });
-    } catch {
-      return null;
-    }
-  }
-
-  /**
-   * Replace the legacy CSS head with the renderer's detached SVG. The button remains centered
-   * on the logical point and owns the hit target; the art is a pointer-transparent child placed
-   * by the definition's normalized attachment.
-   */
-  #applyCanonicalPin(pin, appearance, point) {
-    const result = this.#renderCanonicalPin(appearance, point);
-    if (!result?.fragment || !result.artBox || !result.hitBox) return false;
-    const doc = this.root.ownerDocument;
-    const art = doc.createElementNS(SVG_NS, "svg");
-    const artBox = result.artBox;
-    art.setAttribute("class", "jn-pin-appearance-art");
-    art.setAttribute("aria-hidden", "true");
-    art.setAttribute("focusable", "false");
-    art.setAttribute("viewBox", `${artBox.x} ${artBox.y} ${artBox.width} ${artBox.height}`);
-    art.setAttribute("width", String(artBox.width));
-    art.setAttribute("height", String(artBox.height));
-    art.style.position = "absolute";
-    art.style.overflow = "visible";
-    art.style.pointerEvents = "none";
-    art.style.width = `${artBox.width}px`;
-    art.style.height = `${artBox.height}px`;
-    art.append(result.fragment);
-
-    pin.classList.add("jn-pin-appearance");
-    pin.dataset.pinDefinition = String(appearance.definitionId ?? "");
-    pin.dataset.pinDefinitionId = String(appearance.definitionId ?? "");
-    pin.dataset.pinPlayerId = appearance.playerId == null ? "" : String(appearance.playerId);
-    pin.dataset.pinArtExtent = String(Math.min(artBox.width, artBox.height));
-    pin.dataset.pinArtOffsetX = String(artBox.x - point.x);
-    pin.dataset.pinArtOffsetY = String(artBox.y - point.y);
-    pin.append(art);
-    this.#sizeCanonicalPin(pin, result.hitBox.width, result.hitBox.height);
-    return true;
-  }
-
-  #sizeCanonicalPin(pin, width, height) {
-    pin.style.width = `${width}px`;
-    pin.style.height = `${height}px`;
-    pin.style.minWidth = "0";
-    pin.style.minHeight = "0";
-    const art = pin.querySelector(".jn-pin-appearance-art");
-    if (!art) return;
-    const offsetX = Number(pin.dataset.pinArtOffsetX) || 0;
-    const offsetY = Number(pin.dataset.pinArtOffsetY) || 0;
-    art.style.left = `${width / 2 + offsetX}px`;
-    art.style.top = `${height / 2 + offsetY}px`;
-  }
-
-  /** Refresh only the zoom-dependent hit target; art size/position stay definition-authored. */
-  #syncCanonicalPinSizes() {
-    const k = this.view.k || 1;
-    for (const pin of this.pinLayer.querySelectorAll(".jn-pin-appearance")) {
-      const extent = Number(pin.dataset.pinArtExtent);
-      if (!Number.isFinite(extent)) continue;
-      const size = Math.max(PIN_SCREEN_HIT_SIZE / k, extent);
-      this.#sizeCanonicalPin(pin, size, size);
-    }
-  }
-
-  #pinContextForElement(pin) {
-    const ref = pin?.dataset?.pinRef ?? "";
-    if (ref.startsWith("n:")) {
-      const split = ref.indexOf(":", 2);
-      const noteId = split > 2 ? ref.slice(2, split) : "";
-      const anchorId = split > 2 ? ref.slice(split + 1) : "";
-      if (!noteId || !anchorId) return null;
-      return { attached: true, noteId, anchorId };
-    }
-    if (ref.startsWith("p:")) {
-      const pinId = ref.slice(2);
-      return { attached: false, pinId, noteId: this.layout.pins?.[pinId]?.noteId ?? "" };
-    }
-    return null;
-  }
-
-  // --- Selected-pin / future-pin popover -------------------------------------------------------
-  // Screen-space, owned by the canvas root. Writes are immediate object writes; this surface
-  // never stores x/y, attachment or anchor identity and never participates in undo.
-
-  #pinPopoverDefinitions() {
-    const list = this.appearance?.definitions?.list;
-    if (typeof list !== "function") return [];
-    try {
-      const values = list({ kind: "pin" });
-      return Array.isArray(values) ? values.filter(definition => definition?.id) : [];
-    } catch {
-      return [];
-    }
-  }
-
-  #pinDefinitionLabel(definition) {
-    if (!definition) return "";
-    if (definition.labelKey) return t(definition.labelKey);
-    return String(definition.label ?? definition.id ?? "");
-  }
-
-  #pinStoredForContext(context) {
-    const resolve = this.callbacks?.resolvePinStored;
-    if (typeof resolve !== "function") return null;
-    try {
-      const value = resolve(context);
-      return value && typeof value === "object" ? value : null;
-    } catch {
-      return null;
-    }
-  }
-
-  #pinDefaultStored() {
-    const resolve = this.callbacks?.resolvePinDefaultStored;
-    if (typeof resolve !== "function") return null;
-    try {
-      const value = resolve();
-      return value && typeof value === "object" ? value : null;
-    } catch {
-      return null;
-    }
-  }
-
-  #pinValueKey(value) {
-    if (Array.isArray(value)) return `[${value.map(item => this.#pinValueKey(item)).join(",")}]`;
-    if (value && typeof value === "object") {
-      return `{${Object.keys(value).sort().map(key =>
-        `${JSON.stringify(key)}:${this.#pinValueKey(value[key])}`).join(",")}}`;
-    }
-    return JSON.stringify(value ?? null);
-  }
-
-  #pinPresets() {
-    const list = this.appearance?.presets?.list?.();
-    if (!Array.isArray(list)) return [];
-    return list.filter(preset => preset?.values?.pin
-      && typeof preset.id === "string" && !preset.id.startsWith("journalinator:"));
-  }
-
-  #pinPersonalPresetId() {
-    const userId = String(globalThis.game?.user?.id ?? "local").toLowerCase();
-    const prefix = `user-${userId}:pin-`;
-    let index = 1;
-    const used = new Set((this.appearance?.presets?.list?.() ?? []).map(preset => preset?.id));
-    while (used.has(`${prefix}${index}`)) index += 1;
-    return `${prefix}${index}`;
-  }
-
-  #pinCardPlayerState(state) {
-    const entries = state.mode === "default"
-      ? [{
-          stored: this.#pinDefaultStored(),
-          resolved: this.#resolvePinDefault()
-        }]
-      : (state.contexts ?? []).map(item => ({
-          stored: this.#pinStoredForContext(item.context),
-          resolved: item.resolved ?? this._resolvePinAppearance(item.context)
-        }));
-    const definitions = [];
-    const players = [];
-    for (const entry of entries) {
-      const stored = entry.stored ?? null;
-      definitions.push(stored?.definitionId ?? entry.resolved?.definitionId ?? null);
-      players.push(Object.hasOwn(stored ?? {}, "playerId")
-        ? stored.playerId
-        : (entry.resolved?.playerId ?? null));
-    }
-    const same = values => values.length > 0 && values.every(value => value === values[0]);
-    return {
-      entries,
-      definitionId: same(definitions) ? definitions[0] : null,
-      playerId: same(players) ? players[0] : null,
-      playerColor: same(players) ? (entries[0]?.resolved?.playerColor ?? null) : null,
-      mixedDefinition: !same(definitions),
-      mixedPlayer: !same(players),
-      singleStored: entries.length === 1 ? entries[0].stored ?? null : null,
-      resolved: entries[0]?.resolved ?? null
-    };
-  }
-
-  #pinPreview(definition, current, values = null) {
-    const render = this.#pinRenderer();
-    if (typeof render !== "function") return null;
-    const stored = values && typeof values === "object" ? values : null;
-    const defaults = definition?.defaults ?? {};
-    const playerId = stored && Object.hasOwn(stored, "playerId")
-      ? stored.playerId
-      : (current?.playerId ?? null);
-    const playerColor = playerId && current?.playerId && playerId !== current.playerId
-      ? null : current?.playerColor;
-    const resolvedPlayerColor = playerColor
-      ?? (playerId ? this.#pinPlayers().find(entry => entry.id === playerId)?.color : null);
-    const appearance = {
-      definitionId: stored?.definitionId ?? definition?.id ?? current?.definitionId
-        ?? "journalinator:pin-enamel",
-      playerId,
-      ...(resolvedPlayerColor ? { playerColor: resolvedPlayerColor } : {}),
-      artwork: defaults.artwork ?? current?.artwork ?? { type: "builtin", style: "enamel" },
-      size: defaults.size ?? current?.size ?? { width: 20, height: 20 },
-      attachment: defaults.attachment ?? current?.attachment ?? { x: 0.5, y: 0.5 }
-    };
-    let result;
-    try {
-      result = render({
-        appearance, point: { x: 0, y: 0 }, zoom: 1, document: this.root.ownerDocument
-      });
-    } catch {
-      return null;
-    }
-    if (!result?.fragment || !result.artBox) return null;
-    const box = result.artBox;
-    const svg = this.root.ownerDocument.createElementNS(SVG_NS, "svg");
-    svg.setAttribute("class", "jn-pin-style-preview");
-    svg.setAttribute("aria-hidden", "true");
-    svg.setAttribute("focusable", "false");
-    svg.setAttribute("viewBox", `${box.x} ${box.y} ${box.width} ${box.height}`);
-    svg.setAttribute("width", "36");
-    svg.setAttribute("height", "36");
-    svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
-    svg.append(result.fragment);
-    return svg;
-  }
-
-  #pinPlayers() {
-    let list = null;
-    const getPlayers = this.callbacks?.getPinPlayers;
-    if (typeof getPlayers === "function") {
-      try { list = getPlayers(); } catch { list = null; }
-    }
-    if (!list) {
-      const users = globalThis.game?.users;
-      if (users && typeof users[Symbol.iterator] === "function") list = [...users];
-      else if (Array.isArray(users?.contents)) list = users.contents;
-      else if (Array.isArray(users)) list = users;
-    }
-    if (list instanceof Map) list = [...list.values()];
-    else if (!Array.isArray(list) && Array.isArray(list?.contents)) list = list.contents;
-    else if (list && !Array.isArray(list) && typeof list[Symbol.iterator] !== "function") {
-      list = Object.values(list);
-    }
-    const values = Array.isArray(list) ? list : list ? [...list] : [];
-    return values
-      .map(user => ({
-        id: user?.id ?? user?._id ?? "",
-        name: user?.name ?? user?.id ?? "",
-        color: normalizeHex(user?.color)
-      }))
-      .filter(user => user.id && user.color);
-  }
-
-  #pinPopoverResolved() {
-    const state = this.pinPopover;
-    if (!state) return null;
-    if (state.mode === "default") return this.#resolvePinDefault();
-    return state.resolved
-      ?? state.contexts?.find(item => item.resolved)?.resolved
-      ?? null;
-  }
-
-  #pinPopoverSelected(definitionId, resolved) {
-    return String(definitionId) === String(resolved?.definitionId ?? "");
-  }
-
-  #pinPresetSelected(preset, current) {
-    if (!current || current.mixedDefinition || current.mixedPlayer) return false;
-    const stored = current.singleStored;
-    if (!stored) return false;
-    const values = preset?.values?.pin ?? null;
-    if (!values) return false;
-    return this.#pinValueKey(stored) === this.#pinValueKey(values);
-  }
-
-  #pinSetStatus(key, { error = false, args = null } = {}) {
-    const state = this.pinPopover;
-    if (!state) return;
-    state.status = { text: key ? t(key, args ?? undefined) : "", error };
-    const status = this.pinPopoverElement?.querySelector(".jn-pin-menu-status");
-    if (!status) return;
-    status.textContent = state.status.text;
-    status.dataset.state = error ? "error" : "ok";
-    status.hidden = !state.status.text;
-  }
-
-  #pinMakePreviewTile(doc, definition, current, values = null, unavailable = false) {
-    const tile = doc.createElement("span");
-    tile.className = "jn-pin-preview-tile";
-    const preview = unavailable ? null : this.#pinPreview(definition, current, values);
-    if (preview) tile.append(preview);
-    else {
-      const fallback = doc.createElement("span");
-      fallback.className = "jn-pin-preview-missing";
-      fallback.textContent = "?";
-      fallback.setAttribute("aria-hidden", "true");
-      tile.append(fallback);
-    }
-    return tile;
-  }
-
-  #pinMakeStyleRow(doc, { id = null, preset = null, label, definition, current, selected, unavailable = false }) {
-    const row = doc.createElement("button");
-    row.type = "button";
-    row.className = "jn-pin-style-option"
-      + (selected ? " jn-pin-style-selected" : "")
-      + (unavailable ? " jn-pin-style-unavailable" : "");
-    if (id) row.dataset.definitionId = id;
-    if (preset) row.dataset.presetId = preset.id;
-    row.setAttribute("title", label);
-    row.setAttribute("aria-label", label);
-    row.setAttribute("aria-pressed", selected ? "true" : "false");
-    row.append(this.#pinMakePreviewTile(doc, definition, current,
-      preset?.values?.pin ?? null, unavailable));
-    const text = doc.createElement("span");
-    text.className = "jn-pin-style-label";
-    text.textContent = label;
-    row.append(text);
-    const check = doc.createElement("span");
-    check.className = "jn-pin-style-check";
-    check.setAttribute("aria-hidden", "true");
-    check.textContent = selected ? "\u2713" : "";
-    row.append(check);
-    if (preset) {
-      row.addEventListener("click", event => {
-        event.preventDefault();
-        event.stopPropagation();
-        this.#applyPinPreset(preset);
-      });
-    } else {
-      row.addEventListener("click", event => {
-        event.preventDefault();
-        event.stopPropagation();
-        this.#writePinLook({ definitionId: id });
-      });
-    }
-    return row;
-  }
-
-  #pinMakePresetRow(doc, preset, current) {
-    const known = new Set(this.#pinPopoverDefinitions().map(definition => definition.id));
-    const values = preset.values.pin;
-    const defId = values.definitionId ?? null;
-    const missing = defId && !known.has(defId);
-    const definition = defId ? this.#pinPopoverDefinitions()
-      .find(item => item.id === defId) : null;
-    const label = missing
-      ? `${preset.label ?? preset.id} \u2014 ${t("JN.Pin.MissingDefinition", { id: defId })}`
-      : String(preset.label ?? preset.id);
-    const selected = this.#pinPresetSelected(preset, current);
-    const holder = doc.createElement("div");
-    holder.className = "jn-pin-preset-row";
-    holder.dataset.presetId = preset.id;
-    const row = this.#pinMakeStyleRow(doc, {
-      preset, label, definition, current, selected, unavailable: !!missing
-    });
-    row.classList.add("jn-pin-preset-option");
-    const more = doc.createElement("button");
-    more.type = "button";
-    more.className = "jn-pin-preset-more";
-    more.dataset.presetId = preset.id;
-    more.setAttribute("aria-haspopup", "menu");
-    more.setAttribute("aria-expanded", "false");
-    more.setAttribute("aria-label", t("JN.Pin.PresetMoreActions"));
-    more.setAttribute("title", t("JN.Pin.PresetMoreActions"));
-    more.textContent = "\u22ef";
-    const actions = doc.createElement("div");
-    actions.className = "jn-pin-preset-actions";
-    actions.setAttribute("role", "menu");
-    actions.hidden = true;
-    const rename = doc.createElement("button");
-    rename.type = "button";
-    rename.setAttribute("role", "menuitem");
-    rename.className = "jn-pin-preset-rename";
-    rename.textContent = t("JN.Pin.PresetRename");
-    rename.addEventListener("click", event => {
-      event.preventDefault();
-      event.stopPropagation();
-      this.#renamePinPreset(preset);
-    });
-    const remove = doc.createElement("button");
-    remove.type = "button";
-    remove.setAttribute("role", "menuitem");
-    remove.className = "jn-pin-preset-delete";
-    remove.textContent = t("JN.Pin.PresetDelete");
-    remove.addEventListener("click", event => {
-      event.preventDefault();
-      event.stopPropagation();
-      this.#deletePinPreset(preset);
-    });
-    actions.append(rename, remove);
-    more.addEventListener("click", event => {
-      event.preventDefault();
-      event.stopPropagation();
-      const open = actions.hidden;
-      actions.hidden = !open;
-      more.setAttribute("aria-expanded", String(open));
-    });
-    holder.append(row);
-    const userId = String(globalThis.game?.user?.id ?? "local").toLowerCase();
-    if (preset.id.startsWith(`user-${userId}:`)) holder.append(more, actions);
-    return holder;
-  }
-
-  #renderPinPopover() {
-    const state = this.pinPopover;
-    const el = this.pinPopoverElement;
-    if (!state || !el) return false;
-    const resolved = this.#pinPopoverResolved();
-    if (!resolved) {
-      this.#closePinPopover();
-      return false;
-    }
-    state.resolved = resolved;
-    if (state.mode === "pin") {
-      state.contexts = (state.contexts ?? []).map(item => ({
-        ...item,
-        resolved: this._resolvePinAppearance(item.context) ?? item.resolved
-      }));
-      state.resolved = state.contexts.find(item => item.resolved)?.resolved ?? resolved;
-    } else {
-      state.resolved = this.#resolvePinDefault() ?? resolved;
-    }
-    state.current = this.#pinCardPlayerState(state);
-    const current = state.current;
-    const doc = this.root.ownerDocument;
-    const escape = value => globalThis.foundry?.utils?.escapeHTML?.(String(value ?? ""))
-      ?? String(value ?? "");
-    const definitions = this.#pinPopoverDefinitions();
-    const known = new Set(definitions.map(definition => definition.id));
-    const missingId = current.definitionId && !known.has(current.definitionId)
-      ? String(current.definitionId) : null;
-    const selectedCount = state.mode === "pin" ? (state.contexts?.length ?? 0) : 0;
-    const header = t(state.mode === "default" ? "JN.Pin.DefaultAppearance" : "JN.Pin.Appearance");
-    const contextLabel = state.mode === "default"
-      ? t("JN.Pin.ForNewPins")
-      : t("JN.Pin.ForSelectedPins", { count: selectedCount });
-    const styleLabel = t("JN.Pin.Style");
-    const colorLabel = t("JN.Pin.Color");
-    const status = state.status ?? { text: "", error: false };
-    el.dataset.mode = state.mode;
-    el.setAttribute("aria-label", header);
-    el.innerHTML = `
-      <section class="jn-pin-menu">
-        <div class="jn-pin-popover-head">
-          <div class="jn-pin-menu-heading">
-            <b class="jn-pin-popover-title">${escape(header)}</b>
-            <span class="jn-pin-menu-context jn-pin-context-label">${escape(contextLabel)}</span>
-          </div>
-          <button type="button" class="jn-pin-popover-close" aria-label="${escape(t("JN.Toolbar.Close"))}"
-            title="${escape(t("JN.Toolbar.Close"))}">\u00d7</button>
-        </div>
-        <div class="jn-pin-menu-scroll">
-          <div class="jn-pin-menu-section-title">${escape(t("JN.Pin.RegisteredTypes"))}</div>
-          <div class="jn-pin-style-list" role="group" aria-label="${escape(styleLabel)}"></div>
-          <div class="jn-pin-preset-section" hidden>
-            <div class="jn-pin-menu-section-title">${escape(t("JN.Pin.PersonalPresets"))}</div>
-            <div class="jn-pin-preset-list" role="group" aria-label="${escape(t("JN.Pin.PersonalPresets"))}"></div>
-          </div>
-          <div class="jn-pin-color-section">
-            <div class="jn-pin-menu-section-title">${escape(colorLabel)}</div>
-            <div class="jn-pin-color-row" role="group" aria-label="${escape(colorLabel)}"></div>
-          </div>
-        </div>
-        <div class="jn-pin-menu-footer">
-          <button type="button" class="jn-pin-save-preset" hidden></button>
-          <span class="jn-pin-menu-status" role="status" aria-live="polite"
-            data-state="${status.error ? "error" : "ok"}"${status.text ? "" : " hidden"}>${escape(status.text)}</span>
-        </div>
-      </section>
-    `;
-    const close = el.querySelector(".jn-pin-popover-close");
-    close.addEventListener("click", event => {
-      event.preventDefault();
-      event.stopPropagation();
-      this.#closePinPopover({ restoreFocus: true });
-    });
-
-    const list = el.querySelector(".jn-pin-style-list");
-    for (const definition of definitions) {
-      const label = this.#pinDefinitionLabel(definition);
-      const selected = !current.mixedDefinition && this.#pinPopoverSelected(definition.id, current);
-      list.append(this.#pinMakeStyleRow(doc, {
-        id: definition.id, label, definition, current, selected
-      }));
-    }
-    if (missingId) {
-      const label = `${t("JN.Pin.Unavailable")}: ${missingId}`;
-      list.append(this.#pinMakeStyleRow(doc, {
-        id: missingId,
-        label,
-        definition: null,
-        current,
-        selected: !current.mixedDefinition,
-        unavailable: true
-      }));
-    }
-
-    const presets = this.#pinPresets();
-    const section = el.querySelector(".jn-pin-preset-section");
-    const presetList = el.querySelector(".jn-pin-preset-list");
-    if (presets.length) {
-      section.hidden = false;
-      for (const preset of presets) {
-        presetList.append(this.#pinMakePresetRow(doc, preset, current));
-      }
-    }
-
-    const colorRow = el.querySelector(".jn-pin-color-row");
-    for (const player of this.#pinPlayers()) {
-      const swatch = doc.createElement("button");
-      swatch.type = "button";
-      const selected = !current.mixedPlayer && String(current.playerId ?? "") === player.id;
-      swatch.className = "jn-pin-player-swatch"
-        + (selected ? " jn-pin-player-selected" : "");
-      swatch.dataset.playerId = player.id;
-      swatch.setAttribute("title", player.name);
-      swatch.setAttribute("aria-label", player.name);
-      swatch.setAttribute("aria-pressed", String(selected));
-      swatch.style.background = player.color;
-      const check = doc.createElement("span");
-      check.className = "jn-pin-color-check";
-      check.setAttribute("aria-hidden", "true");
-      check.textContent = selected ? "\u2713" : "";
-      swatch.append(check);
-      swatch.addEventListener("click", event => {
-        event.preventDefault();
-        event.stopPropagation();
-        this.#writePinLook({ playerId: player.id });
-      });
-      colorRow.append(swatch);
-    }
-    const creator = doc.createElement("button");
-    creator.type = "button";
-    const creatorSelected = !current.mixedPlayer && current.playerId === null;
-    creator.className = "jn-pin-creator-color"
-      + (creatorSelected ? " jn-pin-player-selected" : "");
-    creator.dataset.pinCreator = "true";
-    creator.setAttribute("aria-pressed", String(creatorSelected));
-    creator.textContent = t("JN.Pin.UseCreatorColor");
-    creator.addEventListener("click", event => {
-      event.preventDefault();
-      event.stopPropagation();
-      this.#writePinLook({ playerId: null });
-    });
-    colorRow.append(creator);
-
-    const save = el.querySelector(".jn-pin-save-preset");
-    if (state.mode === "pin" && selectedCount === 1) {
-      save.hidden = false;
-      save.textContent = t("JN.Pin.SaveAsPreset");
-      save.addEventListener("click", event => {
-        event.preventDefault();
-        event.stopPropagation();
-        this.#savePinPreset();
-      });
-    }
-
-    this.#stylePinPopover(el);
-    return true;
-  }
-
-  #stylePinPopover(el) {
-    Object.assign(el.style, {
-      position: "absolute", zIndex: "40", boxSizing: "border-box",
-      width: "340px", maxWidth: "calc(100% - 12px)", padding: "0", borderRadius: "8px",
-      background: "var(--jn-sc-panel, #2b2a2e)", color: "var(--jn-sc-text, #f3eddf)",
-      boxShadow: "0 8px 28px rgba(0, 0, 0, .48)", fontSize: "12px", lineHeight: "1.35",
-      userSelect: "none", overflow: "hidden"
-    });
-  }
-
-  #pinAnchorRect(anchor) {
-    if (anchor?.getBoundingClientRect) {
-      const rect = anchor.getBoundingClientRect();
-      if (rect && (rect.width || rect.height)) return rect;
-    }
-    const rootRect = this.root.getBoundingClientRect();
-    const state = this.pinPopover;
-    const point = state?.mode === "pin" && state.ref ? this.#pinPoint(state.ref) : null;
-    if (point) {
-      const k = this.view.k || 1;
-      const size = PIN_SCREEN_HIT_SIZE;
-      return {
-        left: (Number(rootRect.left) || 0) + this.view.x + point.x * k - size / 2,
-        top: (Number(rootRect.top) || 0) + this.view.y + point.y * k - size / 2,
-        width: size, height: size, right: 0, bottom: 0
-      };
-    }
-    const width = Number(rootRect.width) || 0;
-    return {
-      left: (Number(rootRect.left) || 0) + Math.max(0, width - 348),
-      top: (Number(rootRect.top) || 0) + 48, width: 0, height: 0, right: 0, bottom: 0
-    };
-  }
-
-  #positionPinPopover(anchor) {
-    const el = this.pinPopoverElement;
-    if (!el || !this.pinPopover) return;
-    this.#stylePinPopover(el);
-    const rootRect = this.root.getBoundingClientRect();
-    const anchorRect = this.#pinAnchorRect(anchor);
-    const measured = el.getBoundingClientRect();
-    const width = Number(measured?.width) || 340;
-    const height = Number(measured?.height) || 360;
-    const margin = 6;
-    const gap = 8;
-    const rootWidth = Number(rootRect.width) || 0;
-    const rootHeight = Number(rootRect.height) || 0;
-    const anchorLeft = anchorRect.left - rootRect.left;
-    const anchorTop = anchorRect.top - rootRect.top;
-    let left = anchorLeft + (Number(anchorRect.width) || 0) + gap;
-    if (left + width > rootWidth - margin) left = anchorLeft - width - gap;
-    const maxLeft = Math.max(margin, rootWidth - width - margin);
-    left = Math.max(margin, Math.min(left, maxLeft));
-    let top = anchorTop + (Number(anchorRect.height) || 0) / 2 - height / 2;
-    const maxTop = Math.max(margin, rootHeight - height - margin);
-    top = Math.max(margin, Math.min(top, maxTop));
-    el.style.left = `${left}px`;
-    el.style.top = `${top}px`;
-    el.style.maxWidth = `${Math.max(260, Math.min(360, rootWidth - margin * 2))}px`;
-    if (rootHeight > 0) el.style.maxHeight = `${Math.max(160, rootHeight - margin * 2)}px`;
-    el.style.overflow = "hidden";
-  }
-
-  #bindPinPopoverDismiss() {
-    const doc = this.root.ownerDocument;
-    this.pinPopoverDismiss = event => {
-      if (!this.pinPopover) return;
-      if (this.pinPopoverElement?.contains?.(event.target)) return;
-      // Foundry's DialogV2 and FilePicker are body-mounted. A pointer press inside them must
-      // not close the dropdown that launched the prompt.
-      if (event.target?.closest?.(".application, dialog, .dialog, .filepicker")) return;
-      this.#closePinPopover();
-    };
-    this.pinPopoverKeydown = event => {
-      if (event.key !== "Escape" || !this.pinPopover) return;
-      if (event.target?.closest?.(".application, dialog, .dialog, .filepicker")) return;
-      event.preventDefault();
-      event.stopPropagation();
-      this.#closePinPopover({ restoreFocus: true });
-    };
-    doc.addEventListener("pointerdown", this.pinPopoverDismiss, true);
-    doc.addEventListener("keydown", this.pinPopoverKeydown, true);
-  }
-
-  #openPinPopover({ mode, context = null, contexts = null, anchor = null, ref = null, resolved = null }) {
-    const el = this.pinPopoverElement;
-    if (!el) return false;
-    this.#closePinPopover();
-    const list = Array.isArray(contexts) ? contexts.filter(item => item?.context) : null;
-    this.pinPopover = {
-      mode,
-      context,
-      contexts: list,
-      anchor,
-      ref,
-      resolved,
-      current: null,
-      status: null
-    };
-    el.hidden = false;
-    el.dataset.mode = mode;
-    if (!this.#renderPinPopover()) return false;
-    this.#bindPinPopoverDismiss();
-    this.#positionPinPopover(anchor);
-    return true;
-  }
-
-  #closePinPopover({ restoreFocus = false } = {}) {
-    const doc = this.root.ownerDocument;
-    if (this.pinPopoverDismiss) {
-      doc.removeEventListener("pointerdown", this.pinPopoverDismiss, true);
-      this.pinPopoverDismiss = null;
-    }
-    if (this.pinPopoverKeydown) {
-      doc.removeEventListener("keydown", this.pinPopoverKeydown, true);
-      this.pinPopoverKeydown = null;
-    }
-    const state = this.pinPopover;
-    this.pinPopover = null;
-    const wasDefault = state?.mode === "default";
-    const el = this.pinPopoverElement;
-    if (el) {
-      el.hidden = true;
-      el.replaceChildren();
-      el.removeAttribute("style");
-      delete el.dataset.mode;
-    }
-    if (wasDefault) this.callbacks?.onPinPopoverClosed?.();
-    if (restoreFocus && state?.anchor?.isConnected) {
-      state.anchor.focus?.({ preventScroll: true });
-    }
-  }
-
-  #refreshPinPopover() {
-    if (!this.pinPopover) return;
-    const el = this.pinPopoverElement;
-    const scrollTop = el?.querySelector?.(".jn-pin-menu-scroll")?.scrollTop ?? 0;
-    const active = this.root.ownerDocument?.activeElement ?? null;
-    let focus = null;
-    if (el && active && el.contains(active)) {
-      const same = [...el.querySelectorAll(active.tagName)]
-        .filter(node => node.className === active.className);
-      const index = same.indexOf(active);
-      if (index >= 0) focus = { tag: active.tagName, className: active.className, index };
-    }
-    this.#renderPinPopover();
-    const scroll = el?.querySelector?.(".jn-pin-menu-scroll");
-    if (scroll) scroll.scrollTop = scrollTop;
-    if (focus && el) {
-      const same = [...el.querySelectorAll(focus.tag)]
-        .filter(node => node.className === focus.className);
-      same[focus.index]?.focus?.({ preventScroll: true });
-    }
-    this.#positionPinPopover(this.pinPopover?.anchor ?? null);
-  }
-
-  #updatePinTargets(fields) {
-    const state = this.pinPopover;
-    if (!state) return false;
-    if (state.mode === "default") {
-      const update = this.callbacks?.onUpdatePinDefault;
-      if (typeof update !== "function") return false;
-      try {
-        return Promise.resolve(update(fields));
-      } catch {
-        return Promise.resolve(false);
-      }
-    }
-    const contexts = (state.contexts ?? []).map(item => item.context);
-    if (!contexts.length) return false;
-    const batch = this.callbacks?.onUpdatePinAppearanceBatch;
-    if (typeof batch === "function") {
-      try {
-        return Promise.resolve(batch(contexts, fields));
-      } catch {
-        return Promise.resolve(false);
-      }
-    }
-    const update = this.callbacks?.onUpdatePinAppearance;
-    if (typeof update !== "function") return Promise.resolve(false);
-    return Promise.all(contexts.map(context => {
-      try { return Promise.resolve(update(context, fields)); }
-      catch { return Promise.resolve(false); }
-    })).then(results => results.every(value => value !== false));
-  }
-
-  #writePinLook(fields) {
-    const state = this.pinPopover;
-    if (!state) return false;
-    this.#pinSetStatus("");
-    return Promise.resolve(this.#updatePinTargets(fields)).then(ok => {
-      if (this.pinPopover !== state) return false;
-      if (!ok) {
-        this.#pinSetStatus("JN.Pin.ApplyFailed", { error: true });
-        return false;
-      }
-      this.#refreshPinPopover();
-      this.#pinSetStatus("JN.Pin.Applied");
-      return true;
-    }).catch(() => {
-      if (this.pinPopover === state) this.#pinSetStatus("JN.Pin.ApplyFailed", { error: true });
-      return false;
-    });
-  }
-
-  #applyPinPreset(preset) {
-    const values = preset?.values?.pin;
-    if (!values) return false;
-    const fields = JSON.parse(JSON.stringify(values));
-    return this.#writePinLook(fields);
-  }
-
-  async #promptPinPresetName(title, initial = "") {
-    const DialogV2 = globalThis.foundry?.applications?.api?.DialogV2;
-    if (typeof DialogV2?.prompt !== "function") return null;
-    const escape = value => globalThis.foundry?.utils?.escapeHTML?.(String(value ?? ""))
-      ?? String(value ?? "");
-    const value = await DialogV2.prompt({
-      window: { title },
-      content: `<input type="text" name="value" autofocus value="${escape(initial)}">`,
-      render: (_event, dialog) => {
-        const input = dialog.element.querySelector('input[name="value"]');
-        input?.focus();
-        input?.select();
-      },
-      ok: {
-        label: t("JN.Common.OK"),
-        callback: (_event, button) => button.form.elements.value.value.trim()
-      },
-      rejectClose: false
-    });
-    return typeof value === "string" && value.trim() ? value.trim().slice(0, 120) : null;
-  }
-
-  async #savePinPreset() {
-    const state = this.pinPopover;
-    if (!state || state.mode !== "pin" || (state.contexts?.length ?? 0) !== 1) return false;
-    const presets = this.appearance?.presets;
-    if (!presets || typeof presets.register !== "function") {
-      this.#pinSetStatus("JN.Pin.PresetSaveFailed", { error: true });
-      return false;
-    }
-    const name = await this.#promptPinPresetName(t("JN.Pin.PresetNameTitle"),
-      t("JN.Pin.PresetDefaultName"));
-    if (!name || this.pinPopover !== state) return false;
-    const stored = this.#pinStoredForContext(state.contexts[0].context);
-    // A preset must copy stored inputs, never resolved fallback paint. A pin that has never
-    // been styled has no stored PinSettings yet, so there is nothing meaningful to save.
-    if (!stored || typeof stored !== "object" || !Object.keys(stored).length) {
-      this.#pinSetStatus("JN.Pin.PresetSaveNoStored", { error: true });
-      return false;
-    }
-    const preset = {
-      version: 1,
-      id: this.#pinPersonalPresetId(),
-      label: name,
-      values: { pin: JSON.parse(JSON.stringify(stored)) },
-      unset: []
-    };
-    try {
-      await presets.register(preset, { persist: true });
-      if (this.pinPopover !== state) return true;
-      this.#refreshPinPopover();
-      this.#pinSetStatus("JN.Pin.PresetSaved");
-      return true;
-    } catch {
-      if (this.pinPopover === state) this.#pinSetStatus("JN.Pin.PresetSaveFailed", { error: true });
-      return false;
-    }
-  }
-
-  async #renamePinPreset(preset) {
-    const state = this.pinPopover;
-    const presets = this.appearance?.presets;
-    if (!state || !preset || typeof presets?.register !== "function") return false;
-    const name = await this.#promptPinPresetName(t("JN.Pin.PresetRenameTitle"),
-      String(preset.label ?? preset.id));
-    if (!name || this.pinPopover !== state) return false;
-    try {
-      await presets.register({ ...preset, label: name }, { persist: true });
-      if (this.pinPopover !== state) return true;
-      this.#refreshPinPopover();
-      this.#pinSetStatus("JN.Pin.PresetRenamed");
-      return true;
-    } catch {
-      if (this.pinPopover === state) this.#pinSetStatus("JN.Pin.PresetRenameFailed", { error: true });
-      return false;
-    }
-  }
-
-  async #deletePinPreset(preset) {
-    const state = this.pinPopover;
-    const presets = this.appearance?.presets;
-    if (!state || !preset || typeof presets?.remove !== "function") return false;
-    const DialogV2 = globalThis.foundry?.applications?.api?.DialogV2;
-    let confirmed = false;
-    if (typeof DialogV2?.confirm === "function") {
-      confirmed = await DialogV2.confirm({
-        window: { title: t("JN.Pin.PresetDeleteTitle") },
-        content: `<p>${globalThis.foundry?.utils?.escapeHTML?.(
-          t("JN.Pin.PresetDeleteConfirm", { name: String(preset.label ?? preset.id) })
-        ) ?? t("JN.Pin.PresetDeleteConfirm", { name: String(preset.label ?? preset.id) })}</p>`
-      });
-    }
-    if (!confirmed || this.pinPopover !== state) return false;
-    try {
-      const removed = await presets.remove(preset.id);
-      if (this.pinPopover !== state) return true;
-      this.#refreshPinPopover();
-      this.#pinSetStatus(removed ? "JN.Pin.PresetDeleted" : "JN.Pin.PresetDeleteFailed",
-        { error: removed !== true });
-      return removed === true;
-    } catch {
-      if (this.pinPopover === state) this.#pinSetStatus("JN.Pin.PresetDeleteFailed", { error: true });
-      return false;
-    }
-  }
-
-  #syncPinPopover() {
-    const state = this.pinPopover;
-    if (!state) return;
-    if (state.mode === "default") {
-      this.#refreshPinPopover();
-      return;
-    }
-    const pins = [...this.pinLayer.querySelectorAll("[data-pin-ref]")];
-    const contexts = [];
-    for (const item of state.contexts ?? []) {
-      const pin = pins.find(candidate => candidate.dataset.pinRef === item.ref);
-      if (!pin) continue;
-      contexts.push({ ...item, pin, anchor: pin,
-        resolved: this._resolvePinAppearance(item.context) ?? item.resolved });
-    }
-    if (!contexts.length) {
-      this.#closePinPopover();
-      return;
-    }
-    state.contexts = contexts;
-    state.ref = contexts.length === 1 ? contexts[0].ref : null;
-    state.anchor = contexts[0].pin;
-    this.#refreshPinPopover();
-  }
-
-  /**
-   * Paper pins live outside `.jn-card-main`, so the torn clip-path, paper glow and selection
-   * outline never hide their hit areas. They are positioned in normalized card coordinates and
-   * therefore rotate/resize with the card without any per-frame JavaScript.
-   */
+  /** Host seam: render one card's attachment pins (card controller). */
   _renderCardPins(el, note, cardData, attachment) {
-    for (const pin of this.pinLayer.querySelectorAll(`[data-note-id="${note._id}"][data-anchor-id]`)) pin.remove();
-    const anchors = cardData?.anchors && typeof cardData.anchors === "object" ? cardData.anchors : {};
-    const enabled = this.#pinsOn();
-    el.classList.toggle("jn-pins-disabled", !enabled);
-    el.dataset.pinStyle = attachment.pinStyle || "default";
-    if (!enabled) {
-      return;
-    }
-    // Do not measure an anchor-less card here: tests and startup can bind late, and caching a
-    // placeholder height before the card is laid out would place every later pin incorrectly.
-    if (!Object.keys(anchors).length) return;
-    const box = this._cardBox(note._id);
-    const candidates = [];
-    for (const [anchorId, anchor] of Object.entries(anchors)) {
-      if (!validAnchorId(anchorId)) continue;
-      if (!anchor || !Number.isFinite(anchor.x) || !Number.isFinite(anchor.y)) continue;
-      const main = isMainAnchor(anchor);
-      if (main && !attachment.mainPinEnabled) continue;
-      const world = anchorWorld(box, { ...anchor, x: anchor.x, y: anchor.y, kind: main ? "main" : "minor" });
-      if (!world) continue;
-      candidates.push({ anchorId, anchor, main, world });
-    }
-    // A main pin wins over any coincident legacy anchor; otherwise the lexicographically first id
-    // is canonical. Old boards can still contain several anchors at one physical point, so the
-    // renderer paints one pin immediately instead of showing a stack until the next data cleanup.
-    candidates.sort((left, right) =>
-      Number(right.main) - Number(left.main) || left.anchorId.localeCompare(right.anchorId));
-    const rendered = [];
-    const styleKey = attachment.pinStyle || "default";
-    const style = styleKey === "default" ? "enamel" : styleKey;
-    const pins = [];
-    for (const candidate of candidates) {
-      const canonical = rendered.find(entry => Math.hypot(
-        entry.world.x - candidate.world.x, entry.world.y - candidate.world.y) <= ANCHOR_MERGE_TOLERANCE);
-      if (canonical) {
-        this.pinAliases.set(`${note._id}\u0000${candidate.anchorId}`, canonical.anchorId);
-        continue;
-      }
-      rendered.push(candidate);
-      const { anchorId, anchor, main, world } = candidate;
-      const pin = document.createElement("button");
-      pin.type = "button";
-      // There is one pin type: every attachment pin uses the same main-pin visual, including
-      // anchors stored internally as `minor`. Anchor kind still drives behaviour, never styling.
-      pin.className = `jn-pin jn-pin-main jn-pin-style-${style}`
-        + (styleKey === "default" ? " jn-pin-style-default" : "");
-      pin.dataset.noteId = note._id;
-      pin.dataset.anchorId = anchorId;
-      pin.dataset.pinRef = pinRef(note._id, anchorId);
-      if (this.pinInteraction?.mode === "move" && this.pinInteraction.sourceRef === pin.dataset.pinRef
-          || this.pendingPinDrop?.ref === pin.dataset.pinRef) {
-        pin.style.visibility = "hidden";
-      }
-      pin.dataset.anchorKind = main ? "main" : "minor";
-      pin.dataset.pinStyle = style;
-      pin.dataset.pinStyleKey = styleKey;
-      if (main && anchor.createdBy) {
-        const creator = game.users?.get?.(anchor.createdBy);
-        if (creator?.color) pin.style.setProperty("--jn-pin-color", creator.color);
-      }
-      pin.style.left = `${world.x}px`;
-      pin.style.top = `${world.y}px`;
-      const base = t(main ? "JN.Pin.Main" : "JN.Pin.Minor");
-      pin.setAttribute("aria-label", base);
-      const pinAppearance = this._resolvePinAppearance({
-        attached: true, noteId: note._id, anchorId
-      });
-      if (pinAppearance) this.#applyCanonicalPin(pin, pinAppearance, world);
-      pins.push(pin);
-    }
-    this.pinLayer.append(...pins);
+    return this.pins.renderCardPins(el, note, cardData, attachment);
   }
 
-  #renderBoardPins() {
-    for (const pin of this.pinLayer.querySelectorAll(".jn-board-pin-control:not(.jn-moving-pin)")) pin.remove();
-    for (const [id, data] of Object.entries(this.layout.pins ?? {})) {
-      const owner = data.noteId ? this.cardEls.get(data.noteId) : null;
-      if (data.noteId && !owner) continue;
-      const pin = document.createElement("button");
-      pin.type = "button";
-      pin.className = "jn-pin jn-pin-main jn-pin-style-enamel jn-board-pin-control";
-      pin.dataset.pinRef = boardPinRef(id);
-      if (this.pinInteraction?.mode === "move" && this.pinInteraction.sourceRef === pin.dataset.pinRef
-          || this.pendingPinDrop?.ref === pin.dataset.pinRef) {
-        pin.style.visibility = "hidden";
-      }
-      pin.dataset.noteId = data.noteId ?? "";
-      pin.setAttribute("aria-label", t("JN.Pin.Minor"));
-      this.pinLayer.append(pin);
-      const world = owner ? anchorWorld(this._cardBox(data.noteId), { x: data.x, y: data.y }) : data;
-      pin.style.left = `${world.x}px`;
-      pin.style.top = `${world.y}px`;
-      const canonical = this._resolvePinAppearance({ attached: false, pinId: id });
-      if (canonical) this.#applyCanonicalPin(pin, canonical, world);
-    }
-  }
-
-  /** All selected pin refs, attached (`n:`) and free/board (`p:`), in stable order. */
-  #pinSelectionRefs() {
-    const refs = new Set(this.selectedPinRefs);
-    if (this.selectedPinRef) refs.add(this.selectedPinRef);
-    return [...refs].filter(ref => this.#pinPoint(ref));
-  }
-
-  #isMainPinRef(ref) {
-    if (typeof ref !== "string" || !ref.startsWith("n:")) return false;
-    return ref.slice(ref.indexOf(":", 2) + 1) === "main";
-  }
-
-  #setPinSelection(refs, primary = null) {
-    this.selectedPinRefs = new Set([...new Set(refs)].filter(ref => this.#pinPoint(ref)));
-    this.selectedPinRef = primary && this.selectedPinRefs.has(primary) ? primary : null;
-    this.#syncPinSelection();
-  }
-
-  /** Selected pins get a persistent ring and an accessible label explaining the delete keys. */
-  #syncPinSelection() {
-    const pins = this.pinLayer.querySelectorAll("[data-pin-ref]");
-    const valid = new Set([...pins].map(pin => pin.dataset.pinRef));
-    if (this.selectedPinRef && !valid.has(this.selectedPinRef)) this.selectedPinRef = null;
-    // A hovered pin that a render removed must not keep owning Delete/Backspace through a stale
-    // ref; otherwise the next press is swallowed as an empty no-op.
-    if (this.hoverPinRef && !valid.has(this.hoverPinRef)) this.hoverPinRef = null;
-    for (const ref of this.selectedPinRefs) {
-      if (!valid.has(ref)) this.selectedPinRefs.delete(ref);
-    }
-    const selected = new Set(this.selectedPinRefs);
-    if (this.selectedPinRef) selected.add(this.selectedPinRef);
-    for (const pin of pins) {
-      const isSelected = selected.has(pin.dataset.pinRef);
-      const main = pin.dataset.anchorKind === "main";
-      const label = isSelected
-        ? t(main ? "JN.Pin.SelectedMain" : "JN.Pin.SelectedMinor")
-        : t(main ? "JN.Pin.Main" : "JN.Pin.Minor");
-      pin.classList.toggle("jn-pin-selected", isSelected);
-      pin.setAttribute("aria-label", label);
-      if (isSelected) pin.setAttribute("title", label);
-      else pin.removeAttribute("title");
-    }
-    const status = this.pinSelectionStatus;
-    if (status) {
-      const count = [...selected].filter(ref => valid.has(ref)).length;
-      status.hidden = this.selectionMode !== "pins" || count === 0;
-      if (!status.hidden) status.textContent = t("JN.Pin.SelectionCount", { count });
-    }
-  }
-
-  #setSelectedPin(ref) {
-    this.selectedPinRef = ref ?? null;
-    if (ref) this.selectedPinRefs.clear();
-    if (this.pinPopover?.mode === "pin" && ref && this.pinPopover.ref !== ref) {
-      this.#closePinPopover();
-    }
-    this.#syncPinSelection();
-  }
-
-  #clearPinSelection() {
-    this.selectedPinRef = null;
-    this.selectedPinRefs.clear();
-    this.#syncPinSelection();
-  }
-
-  /** Pins-only click: replace the selection, or add/remove one ref with Ctrl/Cmd. */
-  #applyPinClick(ref, additive) {
-    if (!ref || !this.#pinPoint(ref)) return;
-    // Excluded mains are not selectable through either click or box selection.
-    if (this.selectionMode === "pins" && this.excludeMainPins && this.#isMainPinRef(ref)) return;
-    if (additive) {
-      const refs = new Set(this.#pinSelectionRefs());
-      if (refs.has(ref)) refs.delete(ref); else refs.add(ref);
-      const list = [...refs];
-      this.#setSelection([], null, [], list);
-      this.#setPinSelection(list, refs.has(ref) ? ref : (list[0] ?? null));
-      return;
-    }
-    this.#setSelection([], null, [], [ref]);
-    this.#setPinSelection([ref], ref);
-  }
-
-  /**
-   * Unique affected owners and free pins for a pin group drag. Two pins on one note contribute
-   * that note once; free board pins move by the same world delta independently.
-   */
-  #pinGroupOrigins(refs) {
-    const origins = new Map();
-    const freeOrigins = new Map();
-    const ownerIds = new Set();
-    for (const ref of refs) {
-      const point = this.#pinPoint(ref);
-      if (!point) continue;
-      const noteId = this.#pinOwnerNoteId(ref);
-      if (noteId && this.cardEls.has(noteId)) ownerIds.add(noteId);
-      else if (ref.startsWith("p:")) freeOrigins.set(ref, { x: point.x, y: point.y });
-    }
-    for (const noteId of ownerIds) {
-      const box = this._cardBox(noteId);
-      const stored = this.layout.cards?.[noteId] ?? {};
-      origins.set(noteId, {
-        x: box.x,
-        y: box.y,
-        storedX: Number.isFinite(stored.x) ? stored.x : box.x,
-        storedY: Number.isFinite(stored.y) ? stored.y : box.y,
-        auto: stored.sizing?.mode !== "manual" || !stored.sizing
-      });
-    }
-    const locked = this.readOnly || [...ownerIds].some(id => this.#isLocked(id));
-    return { origins, freeOrigins, ownerIds, locked };
-  }
-
-  #pinSelectionDrag(ref, ev) {
-    const additive = ev.ctrlKey || ev.metaKey;
-    const current = this.#pinSelectionRefs();
-    const refs = additive
-      ? [...new Set([...current, ref])]
-      : (current.includes(ref) ? current : [ref]);
-    const plan = this.#pinGroupOrigins(refs);
-    return {
-      type: "pin-selection",
-      ref,
-      refs,
-      additive,
-      sx: ev.clientX,
-      sy: ev.clientY,
-      moved: 0,
-      ...plan
-    };
-  }
-
-  #previewPinGroupDrag(drag, ev) {
-    if (!drag || drag.locked) return;
-    const dx = (ev.clientX - drag.sx) / this.view.k;
-    const dy = (ev.clientY - drag.sy) / this.view.k;
-    for (const [id, origin] of drag.origins) {
-      const el = this.cardEls.get(id);
-      if (!el) continue;
-      el.style.left = `${origin.x + dx}px`;
-      el.style.top = `${origin.y + dy}px`;
-    }
-    if (drag.freeOrigins.size) {
-      this.groupPinOverrides = new Map([...drag.freeOrigins].map(([ref, origin]) => [
-        ref, { x: origin.x + dx, y: origin.y + dy, nx: 0, ny: 0, movable: true }
-      ]));
-    }
-    this.links.queueLinkDraw();
-  }
-
-  #restorePinGroupDrag(drag) {
-    if (!drag) return;
-    for (const [id, origin] of drag.origins) {
-      const el = this.cardEls.get(id);
-      if (!el) continue;
-      el.style.left = `${origin.x}px`;
-      el.style.top = `${origin.y}px`;
-    }
-    for (const ref of drag.freeOrigins.keys()) this.groupPinOverrides.delete(ref);
-    this.links.flushLinkDraw();
-  }
-
-  /**
-   * One grouped move: owner notes are written through the canonical card-move batch, then free
-   * pins move by the same world delta. Any lock/read-only/refused write restores all previews and
-   * reports failure, never a partial success.
-   */
-  async #commitPinGroupDrag(drag, ev) {
-    if (!drag) return false;
-    if (this.readOnly) {
-      this.#restorePinGroupDrag(drag);
-      this._warnReadOnly();
-      return false;
-    }
-    if ([...drag.origins.keys()].some(id => this.#isLocked(id))) {
-      this.#restorePinGroupDrag(drag);
-      this._warnLocked();
-      return false;
-    }
-    const dx = (ev.clientX - drag.sx) / this.view.k;
-    const dy = (ev.clientY - drag.sy) / this.view.k;
-    const moves = [];
-    for (const [id, origin] of drag.origins) {
-      const el = this.cardEls.get(id);
-      const liveX = Number.parseFloat(el?.style.left);
-      const liveY = Number.parseFloat(el?.style.top);
-      const x = origin.auto && Number.isFinite(liveX) ? origin.storedX + (liveX - origin.x) : liveX;
-      const y = origin.auto && Number.isFinite(liveY) ? origin.storedY + (liveY - origin.y) : liveY;
-      if (Number.isFinite(x) && Number.isFinite(y)) moves.push({ noteId: id, x, y });
-    }
-    const freeTargets = new Map([...drag.freeOrigins].map(([ref, origin]) => [
-      ref, { x: origin.x + dx, y: origin.y + dy }
-    ]));
-    let noteWrite = null;
-    const noteCallback = moves.length > 1 ? this.callbacks.onMoveCards : this.callbacks.onMoveCard;
-    if (moves.length && typeof noteCallback !== "function") {
-      this.#restorePinGroupDrag(drag);
-      ui.notifications?.warn(t("JN.Pin.MoveRejected"));
-      return false;
-    }
-    if (moves.length > 1) noteWrite = this.callbacks.onMoveCards?.(moves);
-    else if (moves.length === 1) {
-      noteWrite = this.callbacks.onMoveCard?.(moves[0].noteId, moves[0].x, moves[0].y);
-    }
-    try {
-      const result = await Promise.resolve(noteWrite);
-      if (result === false) throw new Error("rejected");
-    } catch {
-      this.#restorePinGroupDrag(drag);
-      ui.notifications?.warn(t("JN.Pin.MoveRejected"));
-      return false;
-    }
-    if (freeTargets.size) {
-      this.groupPinOverrides = new Map([...freeTargets].map(([ref, point]) => [
-        ref, { ...point, nx: 0, ny: 0, movable: true }
-      ]));
-      this.pendingGroupPinMoves = freeTargets;
-      if (this.groupPinDropTimer !== null) globalThis.clearTimeout(this.groupPinDropTimer);
-      this.groupPinDropTimer = globalThis.setTimeout(() => {
-        this.groupPinDropTimer = null;
-        if (!this.pendingGroupPinMoves.size) return;
-        this.pendingGroupPinMoves.clear();
-        this.groupPinOverrides.clear();
-        this.links.flushLinkDraw();
-      }, 2000);
-      const writes = [];
-      for (const [ref, point] of freeTargets) {
-        writes.push(this.callbacks.onBoardPinAction?.({
-          type: "move", ref, noteId: "", x: point.x, y: point.y
-        }));
-      }
-      Promise.allSettled(writes).then(results => {
-        if (!results.some(item => item.status === "rejected" || item.value === false)) return;
-        for (const ref of freeTargets.keys()) {
-          this.pendingGroupPinMoves.delete(ref);
-          this.groupPinOverrides.delete(ref);
-        }
-        this.links.flushLinkDraw();
-      });
-    }
-    return true;
-  }
-
-  /** Connected pin links and note-link endpoints touching one removable pin ref. */
-  #pinLinkRefsFor(ref) {
-    const links = new Set();
-    for (const [id, link] of Object.entries(this.layout.pinLinks ?? {})) {
-      if (link?.source === ref || link?.target === ref) links.add(`pin:${id}`);
-    }
-    const split = ref.startsWith("n:") ? ref.indexOf(":", 2) : -1;
-    const noteId = split > 2 ? ref.slice(2, split) : "";
-    const anchorId = split > 2 ? ref.slice(split + 1) : "";
-    for (const note of this.notes ?? []) {
-      for (const link of note.system?.links ?? []) {
-        if (link?.sourcePinRef === ref || link?.targetPinRef === ref) {
-          links.add(`note:${note._id}:${link.id}`);
-          continue;
-        }
-        if (!noteId || !anchorId) continue;
-        if (note._id === noteId && link?.sourceAnchorId === anchorId
-            || link?.targetId === noteId && link?.targetAnchorId === anchorId) {
-          links.add(`note:${note._id}:${link.id}`);
-        }
-      }
-    }
-    return links;
-  }
-
-  /** Removable/main split and unique connected-link count for the current pin selection. */
-  getPinDeletionPlan() {
-    const refs = this.#pinSelectionRefs();
-    const removable = [];
-    const main = [];
-    for (const ref of refs) {
-      if (this.#isMainPinRef(ref) || this.#pinPoint(ref)?.movable !== true) main.push(ref);
-      else removable.push(ref);
-    }
-    const links = new Set();
-    const affectedNoteIds = new Set();
-    for (const ref of removable) {
-      const noteId = this.#pinOwnerNoteId(ref);
-      if (noteId) affectedNoteIds.add(noteId);
-      for (const id of this.#pinLinkRefsFor(ref)) {
-        links.add(id);
-        const [kind, note] = id.split(":");
-        if (kind === "note" && note) affectedNoteIds.add(note);
-      }
-    }
-    return { refs, removable, main, connectedLinks: links.size, affectedNoteIds: [...affectedNoteIds] };
-  }
-
-  /** Host prompt entry point for Delete/Backspace on a pin selection. */
-  requestDeleteSelectedPins() {
-    const plan = this.getPinDeletionPlan();
-    if (!plan.removable.length) {
-      if (plan.main.length) ui.notifications?.warn(t("JN.Pin.MainUndeletable"));
-      return plan.main.length > 0;
-    }
-    if (typeof this.callbacks.onDeletePins === "function") {
-      this.callbacks.onDeletePins(plan);
-      return true;
-    }
-    if (plan.removable.length === 1 && !plan.main.length) {
-      return this.#deleteTargetPin(plan.removable[0]);
-    }
-    return false;
-  }
-
-  /** Grouped batch delete after the host confirmation. One callback, all refs at once. */
-  async deletePins(refs) {
-    if (this.readOnly) {
-      this._warnReadOnly();
-      return false;
-    }
-    const list = [...new Set(Array.isArray(refs) ? refs : [])]
-      .filter(ref => typeof ref === "string" && this.#pinPoint(ref));
-    if (!list.length) return false;
-    if (list.some(ref => this.#isMainPinRef(ref) || this.#pinPoint(ref)?.movable !== true)) {
-      ui.notifications?.warn(t("JN.Pin.MainUndeletable"));
-      return false;
-    }
-    const owners = [...new Set(list.map(ref => this.#pinOwnerNoteId(ref)).filter(Boolean))];
-    const plan = this.getPinDeletionPlan();
-    for (const id of plan.affectedNoteIds) owners.push(id);
-    if ([...new Set(owners)].some(id => this.#isLocked(id))) {
-      this._warnLocked();
-      return false;
-    }
-    this.#cancelPinInteraction();
-    this.routes.clearRouteDrop();
-    const batch = this.callbacks.onDeletePinsBatch;
-    let write = null;
-    try {
-      write = typeof batch === "function"
-        ? batch(list)
-        : Promise.all(list.map(ref => this.callbacks.onBoardPinAction?.({ type: "delete", ref })));
-    } catch {
-      ui.notifications?.warn(t("JN.Pin.DeleteRejected"));
-      return false;
-    }
-    try {
-      const result = await Promise.resolve(write);
-      if (result === false) {
-        ui.notifications?.warn(t("JN.Pin.DeleteRejected"));
-        return false;
-      }
-    } catch {
-      ui.notifications?.warn(t("JN.Pin.DeleteRejected"));
-      return false;
-    }
-    // Clear only after the grouped write was accepted, so a rejected batch leaves the
-    // selection available for a retry.
-    if (this.selectedPinRef && list.includes(this.selectedPinRef)) this.selectedPinRef = null;
-    for (const ref of list) this.selectedPinRefs.delete(ref);
-    if (this.hoverPinRef && list.includes(this.hoverPinRef)) this.hoverPinRef = null;
-    this.#syncPinSelection();
-    return true;
-  }
-
-  #pinPoint(ref, boxes = null) {
-    if (this.pinOverride?.ref === ref) return this.pinOverride.point;
-    if (this.groupPinOverrides.has(ref)) return this.groupPinOverrides.get(ref);
-    return resolvePin(ref, this.layout, boxes
-      ?? this._boxMap());
-  }
-
-  /** Host seam for a pin's live/attached world point (link and route controllers). */
+  /** Host seam: a pin's live/attached world point (link and route controllers). */
   _pinPoint(ref, boxes = null) {
-    return this.#pinPoint(ref, boxes);
-  }
-
-  #syncPinPositions() {
-    const boxes = this._boxMap();
-    for (const pin of this.pinLayer.querySelectorAll("[data-pin-ref]")) {
-      const point = this.#pinPoint(pin.dataset.pinRef, boxes);
-      if (!point) continue;
-      pin.style.left = `${point.x}px`;
-      pin.style.top = `${point.y}px`;
-    }
+    return this.pins.point(ref, boxes);
   }
 
   /** Link draw flush seam: keep pin heads aligned with the settled geometry. */
   _syncPinPositions() {
-    this.#syncPinPositions();
-  }
-
-  #drawPinLinks() {
-    for (const [id, link] of this.linksById) if (link.boardPinLink) this.linksById.delete(id);
-    const pieces = [];
-    const canonicalMounts = [];
-    const boxes = this._boxMap();
-    for (const [id, link] of Object.entries(this.layout.pinLinks ?? {})) {
-      const start = this.#pinPoint(link.source, boxes), end = this.#pinPoint(link.target, boxes);
-      if (!start || !end) continue;
-      const canonical = this.#resolveLinkAppearance({ noteId: null, linkId: id, boardPin: true, link });
-      const cosmetics = this.links.cosmeticsFor(link);
-      const slack = canonical && Number.isFinite(Number(canonical.hang))
-        ? Number(canonical.hang) : cosmetics.slack;
-      const { path: d, center, start: aimedStart, end: aimedEnd } = pinnedThreadPath(
-        { ...start, nx: 0, ny: 0 }, { ...end, nx: 0, ny: 0 }, [], null, slack);
-      const safeId = foundry.utils.escapeHTML(id);
-      const specs = threadLayerSpecs(cosmetics.material, cosmetics.thickness);
-      // Same renderer as note links, so every cosmetic (ends, alternating dye, material,
-      // pattern) behaves identically on a link drawn between pins.
-      const strokes = threadStrokes({ d, cosmetics, start: aimedStart, end: aimedEnd });
-      pieces.push(`<g data-pin-link="${safeId}"
-        class="${threadClasses({ color: link.color, cosmetics, extra: [this.selectedLinkId === id ? "jn-link-selected" : ""] })}"
-        style="${threadStyle(specs)}">
-        ${this.#canonicalHostMarkup(canonical, strokes)}
-        <path class="jn-pin-link-hit" data-id="${safeId}" d="${d}"/>
-        </g>`);
-      if (canonical) canonicalMounts.push({ id, appearance: canonical, d, start: aimedStart, end: aimedEnd, fallback: strokes });
-      this.linksById.set(id, { ...link, id, sourceId: null, boardPinLink: true,
-        mx: center.x, my: center.y, canonicalSlack: slack });
-    }
-    this.pinLinksSvg.innerHTML = pieces.join("");
-    for (const mount of canonicalMounts) {
-      const group = [...this.pinLinksSvg.querySelectorAll("g[data-pin-link]")]
-        .find(candidate => candidate.dataset.pinLink === mount.id);
-      this.#mountCanonicalLink(group, mount.appearance, mount.d, mount.start, mount.end,
-        { fallback: mount.fallback });
-    }
-    this.pinLinkEls = new Map([...this.pinLinksSvg.querySelectorAll("g[data-pin-link]")].map(group => [
-      group.dataset.pinLink,
-      {
-        group,
-        lines: [...group.querySelectorAll(".jn-thread-layer")],
-        tails: [...group.querySelectorAll(".jn-thread-tail")],
-        canonicalLayers: [...group.querySelectorAll(".jn-ap-link-layer, .jn-ap-link-accent-layer")],
-        canonicalTails: [...group.querySelectorAll(".jn-ap-link-tail")],
-        hit: group.querySelector(".jn-pin-link-hit"),
-        slack: this.linksById.get(group.dataset.pinLink)?.canonicalSlack
-      }
-    ]));
+    this.pins.syncPositions();
   }
 
   /** Link draw flush seam: repaint pin-link nodes after the note links. */
   _drawPinLinks() {
-    this.#drawPinLinks();
+    this.pins.drawPinLinks();
   }
 
-  /**
-   * Fast path for a live pin drag: only pin links touching `ref` change, so reuse their group,
-   * stroke paths, hit path and label instead of rebuilding every pin-link node.
-   */
-  #updatePinLinkGeometry(ref, boxes = null) {
-    const resolved = boxes ?? this._boxMap();
-    for (const [id, link] of Object.entries(this.layout.pinLinks ?? {})) {
-      if (!link || link.source !== ref && link.target !== ref) continue;
-      const start = this.#pinPoint(link.source, resolved), end = this.#pinPoint(link.target, resolved);
-      const entry = this.pinLinkEls.get(id);
-      // A missing endpoint or element means the structure changed under the drag (for example
-      // the pin was deleted); fall back to the complete draw rather than leaving stale markup.
-      if (!start || !end || !entry) {
-        this.#drawPinLinks();
-        return;
-      }
-      const cosmetics = this.links.cosmeticsFor(link);
-      const slack = Number.isFinite(entry.slack) ? entry.slack : cosmetics.slack;
-      const { path: d, center, start: aimedStart, end: aimedEnd } = pinnedThreadPath(
-        { ...start, nx: 0, ny: 0 }, { ...end, nx: 0, ny: 0 }, [], null, slack);
-      for (const line of entry.lines) line.setAttribute("d", d);
-      for (const layer of entry.canonicalLayers ?? []) layer.setAttribute("d", d);
-      updateThreadTails(entry.tails, aimedStart, aimedEnd);
-      updateThreadTails(entry.canonicalTails, aimedStart, aimedEnd);
-      entry.hit?.setAttribute("d", d);
-      const stored = this.linksById.get(id);
-      if (stored) {
-        stored.mx = center.x;
-        stored.my = center.y;
-      }
-    }
+  /** Host seam for legacy endpoint-dot visibility (link controller). */
+  _visibleEndpointPin(noteId, anchorId) {
+    return this.pins.visibleEndpointPin(noteId, anchorId);
+  }
+
+  /** Removable/main split and unique connected-link count for the current pin selection. */
+  getPinDeletionPlan() {
+    return this.pins.deletionPlan();
+  }
+
+  /** Host prompt entry point for Delete/Backspace on a pin selection. */
+  requestDeleteSelectedPins() {
+    return this.pins.requestDeleteSelected();
+  }
+
+  /** Grouped batch delete after the host confirmation. One callback, all refs at once. */
+  async deletePins(refs) {
+    return this.pins.deletePins(refs);
+  }
+
+  /** Host seam: cancel the transient pin gesture (pin controller deletion). */
+  _cancelPinInteraction(options) {
+    return this.#cancelPinInteraction(options);
+  }
+
+  /** Host seam: replace the object selection for a Pins-only click (pin controller). */
+  _setSelection(ids, primary = null, labelIds = [], pinRefs = []) {
+    return this.#setSelection(ids, primary, labelIds, pinRefs);
   }
 
   /** Persisted anchor projected onto its card edge. Live pin drags use `pinOverride`. */
@@ -2842,39 +1325,6 @@ export default class JournalCanvas {
     return this.links.drawLinks();
   }
 
-  #cancelPinDragFrame() {
-    if (this.pinDragFrame === null) return;
-    this.pinDragCancel?.(this.pinDragFrame);
-    this.pinDragFrame = null;
-  }
-
-  /** At most one local pin-drag repaint per frame; the ghost itself already follows the pointer. */
-  #schedulePinDragPaint() {
-    if (this.pinDragFrame !== null) return;
-    const view = this.root.ownerDocument.defaultView;
-    if (!view?.requestAnimationFrame) {
-      this.#paintPinDrag();
-      return;
-    }
-    this.pinDragCancel = view.cancelAnimationFrame.bind(view);
-    this.pinDragFrame = view.requestAnimationFrame(() => {
-      this.pinDragFrame = null;
-      this.#paintPinDrag();
-    });
-  }
-
-  /** Local repaint for a live pin drag: only threads/pin links touching the moving pin. */
-  #paintPinDrag() {
-    const override = this.pinOverride;
-    if (!override?.point) return;
-    // The override is the source of truth for the drag; the hidden source element does not need
-    // its own layout update. Avoid touching it so the pointer path stays layout-free.
-    const boxes = this._boxMap();
-    const links = this.links.linksTouchingPin(override.ref);
-    if (links.length) this.links.updateLinkGeometry(links, boxes, false, null, { partial: true });
-    this.#updatePinLinkGeometry(override.ref, boxes);
-    this.links.ensureThreadMaskContains(override.point, boxes);
-  }
 
   /**
    * Deselects the link (and with it the right-panel inspector). `restoreFocus` is for Escape:
@@ -2907,7 +1357,7 @@ export default class JournalCanvas {
    * and never falls through to note/link deletion.
    */
   deletePinForShortcut({ repeat = false } = {}) {
-    const selected = this.#pinSelectionRefs();
+    const selected = this.pins.selectionRefs();
     if (this.selectionMode === "pins" || selected.length > 1) {
       if (!selected.length && !this.hoverPinRef) return false;
       if (repeat) return true;
@@ -2919,20 +1369,20 @@ export default class JournalCanvas {
         return true;
       }
       if (this.hoverPinRef) {
-        if (this.#isMainPinRef(this.hoverPinRef)
-            || this.#pinPoint(this.hoverPinRef)?.movable !== true) {
+        if (this.pins.isMainRef(this.hoverPinRef)
+            || this.pins.point(this.hoverPinRef)?.movable !== true) {
           ui.notifications?.warn(t("JN.Pin.MainUndeletable"));
         } else {
-          this.#deleteTargetPin(this.hoverPinRef);
+          this.pins.deleteTargetPin(this.hoverPinRef);
         }
         return true;
       }
       return false;
     }
-    const ref = this.#pinDeleteRef();
+    const ref = this.pins.deleteRef();
     if (!ref) {
       // A ref left behind by a render/pin removal must not consume the shortcut as a no-op.
-      if (this.selectedPinRef || this.hoverPinRef) this.#syncPinSelection();
+      if (this.selectedPinRef || this.hoverPinRef) this.pins.syncSelection();
       return false;
     }
     if (!repeat) {
@@ -2940,10 +1390,10 @@ export default class JournalCanvas {
       // main pin still refuses the delete, but must not leave the next pin click interpreted as
       // the second half of a connection instead of a fresh selection.
       this.#cancelPinInteraction();
-      if (this.#isMainPinRef(ref) || this.#pinPoint(ref)?.movable !== true) {
+      if (this.pins.isMainRef(ref) || this.pins.point(ref)?.movable !== true) {
         ui.notifications?.warn(t("JN.Pin.MainUndeletable"));
       } else {
-        this.#deleteTargetPin(ref);
+        this.pins.deleteTargetPin(ref);
       }
     }
     return true;
@@ -4023,8 +2473,8 @@ export default class JournalCanvas {
     this.root.style.setProperty("--jn-zoom-comp", String(comp));
     this.root.style.setProperty("--jn-main-pin-size", `${PIN_WORLD_SIZE}px`);
     this.root.style.setProperty("--jn-pin-hit-size", `${PIN_SCREEN_HIT_SIZE / k}px`);
-    this.#syncCanonicalPinSizes();
-    if (this.pinPopover) this.#positionPinPopover(this.pinPopover.anchor);
+    this.pins.syncCanonicalSizes();
+    if (this.pinPopover) this.pinPopoverController.reposition(this.pinPopover.anchor);
   }
 
   _queueZoomComp() {
@@ -4129,7 +2579,7 @@ export default class JournalCanvas {
     this.selectedPinRef = null;
     this.selectedPinRefs = new Set(pinRefs);
     this.selectedLinkId = null;
-    this.#syncPinSelection();
+    this.pins.syncSelection();
     this.#syncLinkSelection();
     for (const [id, el] of this.cardEls) el.classList.toggle("selected", this.selectedNoteIds.has(id));
     this._syncFloatingToolbar();
@@ -4182,8 +2632,8 @@ export default class JournalCanvas {
       const refs = new Set(drag.additive ? drag.initialPinRefs ?? [] : []);
       for (const pin of this.pinLayer.querySelectorAll("[data-pin-ref]")) {
         const ref = pin.dataset.pinRef;
-        if (this.excludeMainPins && this.#isMainPinRef(ref)) continue;
-        const point = this.#pinPoint(ref);
+        if (this.excludeMainPins && this.pins.isMainRef(ref)) continue;
+        const point = this.pins.point(ref);
         if (!point || point.x < x0 || point.x > x1 || point.y < y0 || point.y > y1) continue;
         refs.add(ref);
       }
@@ -4204,7 +2654,7 @@ export default class JournalCanvas {
     const pins = new Set(drag.additive ? drag.initialPinRefs ?? [] : []);
     for (const pin of this.pinLayer.querySelectorAll("[data-pin-ref]")) {
       const ref = pin.dataset.pinRef;
-      const point = this.#pinPoint(ref);
+      const point = this.pins.point(ref);
       if (!point || point.x < x0 || point.x > x1 || point.y < y0 || point.y > y1) continue;
       if (ref.startsWith("p:")) {
         const data = this.layout.pins?.[ref.slice(2)];
@@ -4359,29 +2809,6 @@ export default class JournalCanvas {
     return true;
   }
 
-  /** The live selected pin first, then the live hovered pin. A stale ref never wins. */
-  #pinDeleteRef() {
-    if (this.selectedPinRef && this.#pinPoint(this.selectedPinRef)) return this.selectedPinRef;
-    if (this.hoverPinRef && this.#pinPoint(this.hoverPinRef)) return this.hoverPinRef;
-    return null;
-  }
-
-  #deleteTargetPin(ref = this.#pinDeleteRef()) {
-    if (!ref || !this.#pinPoint(ref)?.movable || this.readOnly) return false;
-    const pin = [...this.pinLayer.querySelectorAll("[data-pin-ref]")]
-      .find(candidate => candidate.dataset.pinRef === ref);
-    if (pin?.dataset.noteId && this.#isLocked(pin.dataset.noteId)) {
-      this._warnLocked();
-      return false;
-    }
-    this.#cancelPinInteraction();
-    // The deleted pin must not keep owning a later Delete press through the hover slot.
-    if (this.hoverPinRef === ref) this.hoverPinRef = null;
-    this.selectedPinRefs.delete(ref);
-    this.#setSelectedPin(null);
-    this.callbacks.onBoardPinAction?.({ type: "delete", ref });
-    return true;
-  }
 
   #hitCanvas(ev) {
     const layers = this.root.ownerDocument.elementsFromPoint?.(ev.clientX, ev.clientY) ?? [ev.target];
@@ -4450,7 +2877,7 @@ export default class JournalCanvas {
 
   #cancelPinInteraction({ pending = false } = {}) {
     if (!this.pinInteraction) return;
-    this.#cancelPinDragFrame();
+    this.pins.cancelDragFrame();
     this.viewport.stopEdgePan();
     const ghost = this.pinInteraction.ghost;
     this.pinInteraction = null;
@@ -4477,11 +2904,11 @@ export default class JournalCanvas {
       for (const pin of this.root.querySelectorAll("[data-pin-ref]")) {
         if (pin.dataset.pinRef === state.sourceRef) pin.style.visibility = "hidden";
       }
-      this.#previewPinGroupDrag(drag, ev);
+      this.pins.previewGroupDrag(drag, ev);
       return;
     }
     if (state.mode === "thread") {
-      const start = this.#pinPoint(state.sourceRef);
+      const start = this.pins.point(state.sourceRef);
       if (start && this.previewPath) this.#paintPreview({ ...start, nx: 0, ny: 0 }, { ...point, nx: 0, ny: 0 });
     } else {
       this.pinOverride = { ref: state.sourceRef, point: { ...point, nx: 0, ny: 0, movable: true } };
@@ -4504,26 +2931,16 @@ export default class JournalCanvas {
       state.ghost.style.left = "0px";
       state.ghost.style.top = "0px";
       state.ghost.style.transform = `translate3d(${point.x}px, ${point.y}px, 0) translate(-50%, -50%)`;
-      this.#schedulePinDragPaint();
+      this.pins.scheduleDragPaint();
     }
-  }
-
-  #pinOwnerNoteId(ref) {
-    if (typeof ref !== "string") return "";
-    if (ref.startsWith("n:")) {
-      const split = ref.indexOf(":", 2);
-      return split > 2 ? ref.slice(2, split) : "";
-    }
-    if (ref.startsWith("p:")) return this.layout.pins?.[ref.slice(2)]?.noteId ?? "";
-    return "";
   }
 
   #finishPinConnection(ev) {
     const state = this.pinInteraction;
     if (!state || state.mode !== "thread") return;
     const target = this.#hitCanvas(ev).ref;
-    if (target && target !== state.sourceRef && this.#pinPoint(target)) {
-      const owner = this.#pinOwnerNoteId(target);
+    if (target && target !== state.sourceRef && this.pins.point(target)) {
+      const owner = this.pins.ownerNoteId(target);
       if (owner && this.#isLocked(owner)) {
         this._warnLocked();
         this.#cancelPinInteraction();
@@ -4542,7 +2959,7 @@ export default class JournalCanvas {
     if (state.mode === "move-owner") {
       const drag = state.groupDrag;
       this.#cancelPinInteraction();
-      if (drag) void this.#commitPinGroupDrag(drag, ev);
+      if (drag) void this.pins.commitGroupDrag(drag, ev);
       return;
     }
     const point = this.viewport.toWorld(ev.clientX, ev.clientY, state.rect ?? null);
@@ -4622,7 +3039,7 @@ export default class JournalCanvas {
     this.draftPins = null;
     this.pinTarget?.remove();
     this.pinTarget = null;
-    this.#highlightSnappedPin(null, null);
+    this.pins.highlightSnapped(null, null);
     this.#endLinkPreview();
   }
 
@@ -4658,7 +3075,7 @@ export default class JournalCanvas {
 
   /** A rendered main/minor pin within its per-note screen-space magnet radius. */
   #linkAnchorAt(card, world, directPin = null) {
-    if (!card || !this.#pinsOn()) return null;
+    if (!card || !this.pins.pinsOn()) return null;
     const id = card.dataset.id;
     const note = this.notes.find(item => item._id === id);
     if (!note) return null;
@@ -4712,7 +3129,7 @@ export default class JournalCanvas {
    * stacking a fresh pin every time.
    */
   #reusableEdgeAnchor(edge) {
-    if (!edge || !this.#pinsOn()) return null;
+    if (!edge || !this.pins.pinsOn()) return null;
     const note = this.notes.find(item => item._id === edge.id);
     const attachment = note ? resolveAttachment(note) : null;
     const tolerance = Math.max(
@@ -4735,7 +3152,7 @@ export default class JournalCanvas {
     const anchorHit = this.#linkAnchorAt(card, world, ev.target.closest?.(".jn-pin"));
     const edge = anchorHit ? null : this.#linkEdgeAt(card, world);
     const reusable = edge ? this.#reusableEdgeAnchor(edge) : null;
-    const target = anchorHit ?? reusable ?? (edge && this.#pinsOn()
+    const target = anchorHit ?? reusable ?? (edge && this.pins.pinsOn()
       ? { ...edge, anchor: { kind: "minor", ...edge.point } } : edge);
     const { source, pins } = this.linkPlacement;
     if (target?.id && this.#isLocked(target.id)) {
@@ -4793,47 +3210,6 @@ export default class JournalCanvas {
     this.#paintPreview(start, cursor, this.linkPlacement.pins);
   }
 
-  #pinElement(noteId, anchorId) {
-    for (const pin of this.pinLayer.querySelectorAll(`[data-note-id="${noteId}"][data-anchor-id]`)) {
-      if (pin.dataset.anchorId === anchorId) return pin;
-    }
-    return null;
-  }
-
-  /**
-   * With pins enabled the DOM pin is the only visible endpoint marker. This also hides legacy
-   * SVG endpoint dots (the old "small pin" leftovers) and resolves duplicate anchor ids to the
-   * one rendered pin at that physical point.
-   */
-  #visibleEndpointPin(noteId, anchorId) {
-    if (!this.#pinsOn()) return false;
-    if (anchorId) {
-      const canonicalId = this.pinAliases.get(`${noteId}\u0000${anchorId}`) ?? anchorId;
-      if (this.#pinElement(noteId, canonicalId)) return true;
-      if (isMainAnchor(this.#cardAnchor(noteId, anchorId))
-          && this.#pinElement(noteId, MAIN_ANCHOR_ID)) return true;
-    }
-    return true;
-  }
-
-  /** Host seam for legacy endpoint-dot visibility (link controller). */
-  _visibleEndpointPin(noteId, anchorId) {
-    return this.#visibleEndpointPin(noteId, anchorId);
-  }
-
-  #highlightSnappedPin(cardId, anchorId) {
-    if (this.snappedPinEl && (this.snappedPinEl.dataset.noteId !== cardId
-        || this.snappedPinEl.dataset.anchorId !== anchorId)) {
-      this.snappedPinEl.classList.remove("jn-pin-snap");
-      this.snappedPinEl = null;
-    }
-    if (!cardId || !anchorId) return;
-    const pin = this.#pinElement(cardId, anchorId);
-    if (!pin || pin === this.snappedPinEl) return;
-    this.snappedPinEl?.classList.remove("jn-pin-snap");
-    pin.classList.add("jn-pin-snap");
-    this.snappedPinEl = pin;
-  }
 
   /** Live link-tool magnet preview: an existing pin or the proposed new minor point. */
   #updateLinkTargetPreview(ev, world) {
@@ -4844,7 +3220,7 @@ export default class JournalCanvas {
     const reusable = edge ? this.#reusableEdgeAnchor(edge) : null;
     if (!anchorHit && !edge) {
       this.pinTarget.style.display = "none";
-      this.#highlightSnappedPin(null, null);
+      this.pins.highlightSnapped(null, null);
       return;
     }
     const hit = anchorHit ?? reusable ?? edge;
@@ -4853,7 +3229,7 @@ export default class JournalCanvas {
       : reusable ? anchorWorld(reusable.box, reusable.anchor) : cardPointAnchor(hit.box, hit.point);
     if (!worldPoint) {
       this.pinTarget.style.display = "none";
-      this.#highlightSnappedPin(null, null);
+      this.pins.highlightSnapped(null, null);
       return;
     }
     const main = !!anchorHit && isMainAnchor(anchorHit.anchor);
@@ -4867,7 +3243,7 @@ export default class JournalCanvas {
     this.pinTarget.setAttribute("r", String((main ? 12 : minor ? 7 : 6) / this.view.k));
     if (hit.anchorId) this.pinTarget.dataset.anchorId = hit.anchorId;
     else delete this.pinTarget.dataset.anchorId;
-    this.#highlightSnappedPin(hit.id ?? null, hit.anchorId ?? null);
+    this.pins.highlightSnapped(hit.id ?? null, hit.anchorId ?? null);
   }
 
   _stampColor(color) {
@@ -5420,13 +3796,13 @@ export default class JournalCanvas {
         ev.preventDefault();
         ev.stopPropagation();
         this.#cancelPinInteraction();
-        this.#setSelectedPin(null);
+        this.pins.setSelected(null);
         return;
       }
       if (ev.key === "Escape" && (this.selectedPinRef || this.selectedPinRefs.size)) {
         ev.preventDefault();
         ev.stopPropagation();
-        this.#clearPinSelection();
+        this.pins.clearSelection();
         return;
       }
       if (ev.key === "Enter" && this.selectedNoteId
@@ -5483,7 +3859,7 @@ export default class JournalCanvas {
       }
       if (ev.button === 0 && !ev.target.closest(".jn-floating-toolbar, .jn-floating-popover, .jn-route-chooser")) {
         if (!ev.target.closest("[data-pin-ref]")) {
-          this.#setSelectedPin(null);
+          this.pins.setSelected(null);
           // A press elsewhere ends hover ownership even when no pointermove follows it.
           this.hoverPinRef = null;
         }
@@ -5493,7 +3869,7 @@ export default class JournalCanvas {
         // click that completes a connection still leaves that clicked pin selected.
         if (hit.directPin) {
           this.hoverPinRef = hit.ref;
-          if (!this.readOnly && this.selectionMode !== "pins") this.#setSelectedPin(hit.ref);
+          if (!this.readOnly && this.selectionMode !== "pins") this.pins.setSelected(hit.ref);
         }
         if (this.pinInteraction) {
           ev.preventDefault();
@@ -5509,15 +3885,15 @@ export default class JournalCanvas {
             // An attached pin moves its owning note; it never converts into a free board pin.
             // Main pins are moved through a Pins-only selection drag so the click-armed link
             // gesture in All mode keeps using them as a connection endpoint.
-            if (this.#pinOwnerNoteId(state.sourceRef)) {
-              const selected = this.#pinSelectionRefs();
+            if (this.pins.ownerNoteId(state.sourceRef)) {
+              const selected = this.pins.selectionRefs();
               const refs = selected.includes(state.sourceRef) ? selected : [state.sourceRef];
               state.groupDrag = {
                 ref: state.sourceRef,
                 sx: ev.clientX,
                 sy: ev.clientY,
                 moved: 0,
-                ...this.#pinGroupOrigins(refs)
+                ...this.pins.groupOrigins(refs)
               };
               state.mode = "move-owner";
             }
@@ -5533,11 +3909,11 @@ export default class JournalCanvas {
           // both selects and starts a connection is therefore impossible in this mode.
           ev.preventDefault();
           ev.stopPropagation();
-          if (this.excludeMainPins && this.#isMainPinRef(hit.ref)) return;
+          if (this.excludeMainPins && this.pins.isMainRef(hit.ref)) return;
           this.root.focus({ preventScroll: true });
           this.#markPinGesture();
           lastBoardClick = null;
-          drag = this.#pinSelectionDrag(hit.ref, ev);
+          drag = this.pins.selectionDrag(hit.ref, ev);
           return;
         }
         if (hit.directPin && !this.readOnly) {
@@ -5551,7 +3927,7 @@ export default class JournalCanvas {
           this.#markPinGesture();
           lastBoardClick = null;
           this.pinInteraction = { mode: "thread", sourceRef: hit.ref,
-            movable: !!this.#pinPoint(hit.ref)?.movable, firstAt: Date.now(),
+            movable: !!this.pins.point(hit.ref)?.movable, firstAt: Date.now(),
             press: { sx: ev.clientX, sy: ev.clientY, moved: 0 } };
           this.#startLinkPreview();
           this._updatePinInteraction(ev);
@@ -5584,7 +3960,7 @@ export default class JournalCanvas {
         drag = {
           type: "selection", sx: ev.clientX, sy: ev.clientY, moved: 0,
           additive: ev.ctrlKey || ev.metaKey, initialIds: [], initialLabelIds: [],
-          initialPinRefs: this.#pinSelectionRefs()
+          initialPinRefs: this.pins.selectionRefs()
         };
         return;
       }
@@ -5676,7 +4052,7 @@ export default class JournalCanvas {
         if (!this.selectedNoteIds.has(id)) {
           this.selectedNoteIds = new Set([id]);
           this.selectedPinRefs.clear();
-          this.#syncPinSelection();
+          this.pins.syncSelection();
           for (const [noteId, el] of this.cardEls) el.classList.toggle("selected", noteId === id);
           this.#syncSelectionBar();
         }
@@ -5687,7 +4063,7 @@ export default class JournalCanvas {
           const pinId = ref.startsWith("p:") ? ref.slice(2) : "";
           const data = pinId ? this.layout.pins?.[pinId] : null;
           if (!data || data.noteId) continue;
-          const point = this.#pinPoint(ref);
+          const point = this.pins.point(ref);
           if (point) pinOrigins.set(ref, { x: point.x, y: point.y });
         }
         drag = {
@@ -5789,7 +4165,7 @@ export default class JournalCanvas {
         this.cardSizes.delete(drag.id);
         this.links.queueLinkDraw();
       } else if (drag.type === "pin-selection") {
-        if (drag.moved > DRAG_THRESHOLD) this.#previewPinGroupDrag(drag, ev);
+        if (drag.moved > DRAG_THRESHOLD) this.pins.previewGroupDrag(drag, ev);
       } else if (drag.type === "card") {
         if (drag.readOnly) return;
         for (const id of drag.ids) {
@@ -5903,8 +4279,8 @@ export default class JournalCanvas {
           this.links.flushLinkDraw();
         }
       } else if (drag.type === "pin-selection") {
-        if (wasClick) this.#applyPinClick(drag.ref, drag.additive);
-        else void this.#commitPinGroupDrag(drag, ev);
+        if (wasClick) this.pins.applyClick(drag.ref, drag.additive);
+        else void this.pins.commitGroupDrag(drag, ev);
       } else if (drag.type === "card") {
         if (wasClick) {
           if (drag.toggle) {
@@ -6170,12 +4546,12 @@ export default class JournalCanvas {
 
   /** Every selected pin ref, attached (`n:`) and free/board (`p:`), in stable order. */
   getSelectedPinRefs() {
-    return this.#pinSelectionRefs();
+    return this.pins.selectionRefs();
   }
 
   /** Free board pins only, for callers that move pins independently of their owners. */
   getSelectedFreePinRefs() {
-    return this.#pinSelectionRefs().filter(ref =>
+    return this.pins.selectionRefs().filter(ref =>
       ref.startsWith("p:") && this.layout.pins?.[ref.slice(2)] && !this.layout.pins[ref.slice(2)].noteId);
   }
 

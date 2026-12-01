@@ -1,0 +1,849 @@
+/**
+ * Canvas pin controller.
+ *
+ * Owns canonical pin projection/art sizing, attached and free board-pin rendering, pin
+ * selection and group dragging, pin-link drawing/geometry, pin deletion planning and the
+ * pin context/owner helpers that are not part of the pointer gesture state machine.
+ *
+ * It reads and writes the host's public canvas state (`pinLayer`, `pinInteraction`,
+ * `pendingPinDrop`, `pinAliases`, `pinLinkEls`, `pinOverride`, `groupPinOverrides`,
+ * `pendingGroupPinMoves`, `groupPinDropTimer`, `pinDragFrame`, `pinDragCancel`,
+ * `selectedPinRef`, `selectedPinRefs`, `selectionMode`, `excludeMainPins`, `hoverPinRef`,
+ * `snappedPinEl`, `pinSelectionStatus`, `layout`, `notes`, `cardEls`, `linksById`, `readOnly`,
+ * `appearance`, `callbacks`, `root`, `view`, `pinLinksSvg`, `selectedLinkId`, `_boxMap`,
+ * `_cardBox`, `_cardAnchor`, `_resolveLinkAppearance`, `_canonicalHostMarkup`,
+ * `_mountCanonicalLink`, `_cancelPinInteraction`, `_setSelection`, `_warnReadOnly`,
+ * `_warnLocked`, `isNoteLocked`, `links`) and calls a small, documented set of host seams.
+ */
+import {
+  ANCHOR_MERGE_TOLERANCE, MAIN_ANCHOR_ID, anchorWorld, isMainAnchor, minorOnEdge,
+  validAnchorId
+} from "../../anchors.mjs";
+import { boardPinRef, pinRef, resolvePin } from "../../board-pins.mjs";
+import { pinnedThreadPath, threadLayerSpecs } from "../../link-thread.mjs";
+import { t } from "../../i18n.mjs";
+import { threadClasses, threadStrokes, threadStyle, updateThreadTails } from "../../thread-render.mjs";
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+// Pin heads are board objects: their world size stays fixed so they shrink/grow naturally with
+// the cards as the board zooms. Only the interaction target is compensated to remain usable on
+// screen, and the link magnet follows that same screen-space radius.
+export const PIN_WORLD_SIZE = 14;
+export const PIN_SCREEN_HIT_SIZE = 20;
+export const PIN_SCREEN_HIT_RADIUS = PIN_SCREEN_HIT_SIZE / 2;
+export const PIN_APPEARANCE_STYLE = `.jn-canvas .jn-pin.jn-pin-appearance::before {`
+  + ` background: none !important; border-color: transparent !important;`
+  + ` box-shadow: none !important; }`;
+
+export function createPinController(host) {
+  /** Pins are an experimental world feature; an unset legacy setting still means enabled. */
+  function pinsOn() {
+    if (typeof host.pinsEnabled === "boolean") return host.pinsEnabled;
+    try {
+      return game.settings?.get?.("fvtt-journalinator", "pinsEnabled") !== false;
+    } catch {
+      return true;
+    }
+  }
+
+  // --- Canonical pin appearance ---------------------------------------------------------------
+  // The host resolves one PinSettings value per pin. Resolved art size/attachment stay
+  // authoritative; the logical point (and therefore every anchor, pin reference and link
+  // endpoint) never moves. Without callbacks/facade every pin keeps its existing CSS look.
+
+  function pinRenderer() {
+    const render = host.appearance?.renderers?.renderPin;
+    return typeof render === "function" ? render : null;
+  }
+
+  function resolveAppearance(context) {
+    const resolve = host.callbacks?.resolvePinAppearance;
+    if (typeof resolve !== "function" || !pinRenderer()) return null;
+    try {
+      const value = resolve(context);
+      return value && typeof value === "object" ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function resolveDefault() {
+    const resolve = host.callbacks?.resolvePinDefault;
+    if (typeof resolve !== "function" || !pinRenderer()) return null;
+    try {
+      const value = resolve();
+      return value && typeof value === "object" ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function renderCanonicalPin(appearance, point) {
+    const render = pinRenderer();
+    if (!render || !appearance) return null;
+    try {
+      return render({
+        appearance,
+        point: { x: point.x, y: point.y },
+        zoom: host.view.k || 1,
+        document: host.root.ownerDocument
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Replace the legacy CSS head with the renderer's detached SVG. The button remains centered
+   * on the logical point and owns the hit target; the art is a pointer-transparent child placed
+   * by the definition's normalized attachment.
+   */
+  function applyCanonicalPin(pin, appearance, point) {
+    const result = renderCanonicalPin(appearance, point);
+    if (!result?.fragment || !result.artBox || !result.hitBox) return false;
+    const doc = host.root.ownerDocument;
+    const art = doc.createElementNS(SVG_NS, "svg");
+    const artBox = result.artBox;
+    art.setAttribute("class", "jn-pin-appearance-art");
+    art.setAttribute("aria-hidden", "true");
+    art.setAttribute("focusable", "false");
+    art.setAttribute("viewBox", `${artBox.x} ${artBox.y} ${artBox.width} ${artBox.height}`);
+    art.setAttribute("width", String(artBox.width));
+    art.setAttribute("height", String(artBox.height));
+    art.style.position = "absolute";
+    art.style.overflow = "visible";
+    art.style.pointerEvents = "none";
+    art.style.width = `${artBox.width}px`;
+    art.style.height = `${artBox.height}px`;
+    art.append(result.fragment);
+
+    pin.classList.add("jn-pin-appearance");
+    pin.dataset.pinDefinition = String(appearance.definitionId ?? "");
+    pin.dataset.pinDefinitionId = String(appearance.definitionId ?? "");
+    pin.dataset.pinPlayerId = appearance.playerId == null ? "" : String(appearance.playerId);
+    pin.dataset.pinArtExtent = String(Math.min(artBox.width, artBox.height));
+    pin.dataset.pinArtOffsetX = String(artBox.x - point.x);
+    pin.dataset.pinArtOffsetY = String(artBox.y - point.y);
+    pin.append(art);
+    sizeCanonicalPin(pin, result.hitBox.width, result.hitBox.height);
+    return true;
+  }
+
+  function sizeCanonicalPin(pin, width, height) {
+    pin.style.width = `${width}px`;
+    pin.style.height = `${height}px`;
+    pin.style.minWidth = "0";
+    pin.style.minHeight = "0";
+    const art = pin.querySelector(".jn-pin-appearance-art");
+    if (!art) return;
+    const offsetX = Number(pin.dataset.pinArtOffsetX) || 0;
+    const offsetY = Number(pin.dataset.pinArtOffsetY) || 0;
+    art.style.left = `${width / 2 + offsetX}px`;
+    art.style.top = `${height / 2 + offsetY}px`;
+  }
+
+  /** Refresh only the zoom-dependent hit target; art size/position stay definition-authored. */
+  function syncCanonicalSizes() {
+    const k = host.view.k || 1;
+    for (const pin of host.pinLayer.querySelectorAll(".jn-pin-appearance")) {
+      const extent = Number(pin.dataset.pinArtExtent);
+      if (!Number.isFinite(extent)) continue;
+      const size = Math.max(PIN_SCREEN_HIT_SIZE / k, extent);
+      sizeCanonicalPin(pin, size, size);
+    }
+  }
+
+  function contextForElement(pin) {
+    const ref = pin?.dataset?.pinRef ?? "";
+    if (ref.startsWith("n:")) {
+      const split = ref.indexOf(":", 2);
+      const noteId = split > 2 ? ref.slice(2, split) : "";
+      const anchorId = split > 2 ? ref.slice(split + 1) : "";
+      if (!noteId || !anchorId) return null;
+      return { attached: true, noteId, anchorId };
+    }
+    if (ref.startsWith("p:")) {
+      const pinId = ref.slice(2);
+      return { attached: false, pinId, noteId: host.layout.pins?.[pinId]?.noteId ?? "" };
+    }
+    return null;
+  }
+
+  /**
+   * Paper pins live outside `.jn-card-main`, so the torn clip-path, paper glow and selection
+   * outline never hide their hit areas. They are positioned in normalized card coordinates and
+   * therefore rotate/resize with the card without any per-frame JavaScript.
+   */
+  function renderCardPins(el, note, cardData, attachment) {
+    for (const pin of host.pinLayer.querySelectorAll(`[data-note-id="${note._id}"][data-anchor-id]`)) pin.remove();
+    const anchors = cardData?.anchors && typeof cardData.anchors === "object" ? cardData.anchors : {};
+    const enabled = pinsOn();
+    el.classList.toggle("jn-pins-disabled", !enabled);
+    el.dataset.pinStyle = attachment.pinStyle || "default";
+    if (!enabled) {
+      return;
+    }
+    // Do not measure an anchor-less card here: tests and startup can bind late, and caching a
+    // placeholder height before the card is laid out would place every later pin incorrectly.
+    if (!Object.keys(anchors).length) return;
+    const box = host._cardBox(note._id);
+    const candidates = [];
+    for (const [anchorId, anchor] of Object.entries(anchors)) {
+      if (!validAnchorId(anchorId)) continue;
+      if (!anchor || !Number.isFinite(anchor.x) || !Number.isFinite(anchor.y)) continue;
+      const main = isMainAnchor(anchor);
+      if (main && !attachment.mainPinEnabled) continue;
+      const world = anchorWorld(box, { ...anchor, x: anchor.x, y: anchor.y, kind: main ? "main" : "minor" });
+      if (!world) continue;
+      candidates.push({ anchorId, anchor, main, world });
+    }
+    // A main pin wins over any coincident legacy anchor; otherwise the lexicographically first id
+    // is canonical. Old boards can still contain several anchors at one physical point, so the
+    // renderer paints one pin immediately instead of showing a stack until the next data cleanup.
+    candidates.sort((left, right) =>
+      Number(right.main) - Number(left.main) || left.anchorId.localeCompare(right.anchorId));
+    const rendered = [];
+    const styleKey = attachment.pinStyle || "default";
+    const style = styleKey === "default" ? "enamel" : styleKey;
+    const pins = [];
+    for (const candidate of candidates) {
+      const canonical = rendered.find(entry => Math.hypot(
+        entry.world.x - candidate.world.x, entry.world.y - candidate.world.y) <= ANCHOR_MERGE_TOLERANCE);
+      if (canonical) {
+        host.pinAliases.set(`${note._id}\u0000${candidate.anchorId}`, canonical.anchorId);
+        continue;
+      }
+      rendered.push(candidate);
+      const { anchorId, anchor, main, world } = candidate;
+      const pin = document.createElement("button");
+      pin.type = "button";
+      // There is one pin type: every attachment pin uses the same main-pin visual, including
+      // anchors stored internally as `minor`. Anchor kind still drives behaviour, never styling.
+      pin.className = `jn-pin jn-pin-main jn-pin-style-${style}`
+        + (styleKey === "default" ? " jn-pin-style-default" : "");
+      pin.dataset.noteId = note._id;
+      pin.dataset.anchorId = anchorId;
+      pin.dataset.pinRef = pinRef(note._id, anchorId);
+      if (host.pinInteraction?.mode === "move" && host.pinInteraction.sourceRef === pin.dataset.pinRef
+          || host.pendingPinDrop?.ref === pin.dataset.pinRef) {
+        pin.style.visibility = "hidden";
+      }
+      pin.dataset.anchorKind = main ? "main" : "minor";
+      pin.dataset.pinStyle = style;
+      pin.dataset.pinStyleKey = styleKey;
+      if (main && anchor.createdBy) {
+        const creator = game.users?.get?.(anchor.createdBy);
+        if (creator?.color) pin.style.setProperty("--jn-pin-color", creator.color);
+      }
+      pin.style.left = `${world.x}px`;
+      pin.style.top = `${world.y}px`;
+      const base = t(main ? "JN.Pin.Main" : "JN.Pin.Minor");
+      pin.setAttribute("aria-label", base);
+      const pinAppearance = resolveAppearance({
+        attached: true, noteId: note._id, anchorId
+      });
+      if (pinAppearance) applyCanonicalPin(pin, pinAppearance, world);
+      pins.push(pin);
+    }
+    host.pinLayer.append(...pins);
+  }
+
+  function renderBoardPins() {
+    for (const pin of host.pinLayer.querySelectorAll(".jn-board-pin-control:not(.jn-moving-pin)")) pin.remove();
+    for (const [id, data] of Object.entries(host.layout.pins ?? {})) {
+      const owner = data.noteId ? host.cardEls.get(data.noteId) : null;
+      if (data.noteId && !owner) continue;
+      const pin = document.createElement("button");
+      pin.type = "button";
+      pin.className = "jn-pin jn-pin-main jn-pin-style-enamel jn-board-pin-control";
+      pin.dataset.pinRef = boardPinRef(id);
+      if (host.pinInteraction?.mode === "move" && host.pinInteraction.sourceRef === pin.dataset.pinRef
+          || host.pendingPinDrop?.ref === pin.dataset.pinRef) {
+        pin.style.visibility = "hidden";
+      }
+      pin.dataset.noteId = data.noteId ?? "";
+      pin.setAttribute("aria-label", t("JN.Pin.Minor"));
+      host.pinLayer.append(pin);
+      const world = owner ? anchorWorld(host._cardBox(data.noteId), { x: data.x, y: data.y }) : data;
+      pin.style.left = `${world.x}px`;
+      pin.style.top = `${world.y}px`;
+      const canonical = resolveAppearance({ attached: false, pinId: id });
+      if (canonical) applyCanonicalPin(pin, canonical, world);
+    }
+  }
+
+  /** All selected pin refs, attached (`n:`) and free/board (`p:`), in stable order. */
+  function selectionRefs() {
+    const refs = new Set(host.selectedPinRefs);
+    if (host.selectedPinRef) refs.add(host.selectedPinRef);
+    return [...refs].filter(ref => point(ref));
+  }
+
+  function isMainRef(ref) {
+    if (typeof ref !== "string" || !ref.startsWith("n:")) return false;
+    return ref.slice(ref.indexOf(":", 2) + 1) === "main";
+  }
+
+  function setSelection(refs, primary = null) {
+    host.selectedPinRefs = new Set([...new Set(refs)].filter(ref => point(ref)));
+    host.selectedPinRef = primary && host.selectedPinRefs.has(primary) ? primary : null;
+    syncSelection();
+  }
+
+  /** Selected pins get a persistent ring and an accessible label explaining the delete keys. */
+  function syncSelection() {
+    const pins = host.pinLayer.querySelectorAll("[data-pin-ref]");
+    const valid = new Set([...pins].map(pin => pin.dataset.pinRef));
+    if (host.selectedPinRef && !valid.has(host.selectedPinRef)) host.selectedPinRef = null;
+    // A hovered pin that a render removed must not keep owning Delete/Backspace through a stale
+    // ref; otherwise the next press is swallowed as an empty no-op.
+    if (host.hoverPinRef && !valid.has(host.hoverPinRef)) host.hoverPinRef = null;
+    for (const ref of host.selectedPinRefs) {
+      if (!valid.has(ref)) host.selectedPinRefs.delete(ref);
+    }
+    const selected = new Set(host.selectedPinRefs);
+    if (host.selectedPinRef) selected.add(host.selectedPinRef);
+    for (const pin of pins) {
+      const isSelected = selected.has(pin.dataset.pinRef);
+      const main = pin.dataset.anchorKind === "main";
+      const label = isSelected
+        ? t(main ? "JN.Pin.SelectedMain" : "JN.Pin.SelectedMinor")
+        : t(main ? "JN.Pin.Main" : "JN.Pin.Minor");
+      pin.classList.toggle("jn-pin-selected", isSelected);
+      pin.setAttribute("aria-label", label);
+      if (isSelected) pin.setAttribute("title", label);
+      else pin.removeAttribute("title");
+    }
+    const status = host.pinSelectionStatus;
+    if (status) {
+      const count = [...selected].filter(ref => valid.has(ref)).length;
+      status.hidden = host.selectionMode !== "pins" || count === 0;
+      if (!status.hidden) status.textContent = t("JN.Pin.SelectionCount", { count });
+    }
+  }
+
+  function setSelected(ref) {
+    host.selectedPinRef = ref ?? null;
+    if (ref) host.selectedPinRefs.clear();
+    if (host.pinPopover?.mode === "pin" && ref && host.pinPopover.ref !== ref) {
+      host.pinPopoverController.close();
+    }
+    syncSelection();
+  }
+
+  function clearSelection() {
+    host.selectedPinRef = null;
+    host.selectedPinRefs.clear();
+    syncSelection();
+  }
+
+  /** Pins-only click: replace the selection, or add/remove one ref with Ctrl/Cmd. */
+  function applyClick(ref, additive) {
+    if (!ref || !point(ref)) return;
+    // Excluded mains are not selectable through either click or box selection.
+    if (host.selectionMode === "pins" && host.excludeMainPins && isMainRef(ref)) return;
+    if (additive) {
+      const refs = new Set(selectionRefs());
+      if (refs.has(ref)) refs.delete(ref); else refs.add(ref);
+      const list = [...refs];
+      host._setSelection([], null, [], list);
+      setSelection(list, refs.has(ref) ? ref : (list[0] ?? null));
+      return;
+    }
+    host._setSelection([], null, [], [ref]);
+    setSelection([ref], ref);
+  }
+
+  /**
+   * Unique affected owners and free pins for a pin group drag. Two pins on one note contribute
+   * that note once; free board pins move by the same world delta independently.
+   */
+  function groupOrigins(refs) {
+    const origins = new Map();
+    const freeOrigins = new Map();
+    const ownerIds = new Set();
+    for (const ref of refs) {
+      const point_ = point(ref);
+      if (!point_) continue;
+      const noteId = ownerNoteId(ref);
+      if (noteId && host.cardEls.has(noteId)) ownerIds.add(noteId);
+      else if (ref.startsWith("p:")) freeOrigins.set(ref, { x: point_.x, y: point_.y });
+    }
+    for (const noteId of ownerIds) {
+      const box = host._cardBox(noteId);
+      const stored = host.layout.cards?.[noteId] ?? {};
+      origins.set(noteId, {
+        x: box.x,
+        y: box.y,
+        storedX: Number.isFinite(stored.x) ? stored.x : box.x,
+        storedY: Number.isFinite(stored.y) ? stored.y : box.y,
+        auto: stored.sizing?.mode !== "manual" || !stored.sizing
+      });
+    }
+    const locked = host.readOnly || [...ownerIds].some(id => host.isNoteLocked(id));
+    return { origins, freeOrigins, ownerIds, locked };
+  }
+
+  function selectionDrag(ref, ev) {
+    const additive = ev.ctrlKey || ev.metaKey;
+    const current = selectionRefs();
+    const refs = additive
+      ? [...new Set([...current, ref])]
+      : (current.includes(ref) ? current : [ref]);
+    const plan = groupOrigins(refs);
+    return {
+      type: "pin-selection",
+      ref,
+      refs,
+      additive,
+      sx: ev.clientX,
+      sy: ev.clientY,
+      moved: 0,
+      ...plan
+    };
+  }
+
+  function previewGroupDrag(drag, ev) {
+    if (!drag || drag.locked) return;
+    const dx = (ev.clientX - drag.sx) / host.view.k;
+    const dy = (ev.clientY - drag.sy) / host.view.k;
+    for (const [id, origin] of drag.origins) {
+      const el = host.cardEls.get(id);
+      if (!el) continue;
+      el.style.left = `${origin.x + dx}px`;
+      el.style.top = `${origin.y + dy}px`;
+    }
+    if (drag.freeOrigins.size) {
+      host.groupPinOverrides = new Map([...drag.freeOrigins].map(([ref, origin]) => [
+        ref, { x: origin.x + dx, y: origin.y + dy, nx: 0, ny: 0, movable: true }
+      ]));
+    }
+    host.links.queueLinkDraw();
+  }
+
+  function restoreGroupDrag(drag) {
+    if (!drag) return;
+    for (const [id, origin] of drag.origins) {
+      const el = host.cardEls.get(id);
+      if (!el) continue;
+      el.style.left = `${origin.x}px`;
+      el.style.top = `${origin.y}px`;
+    }
+    for (const ref of drag.freeOrigins.keys()) host.groupPinOverrides.delete(ref);
+    host.links.flushLinkDraw();
+  }
+
+  /**
+   * One grouped move: owner notes are written through the canonical card-move batch, then free
+   * pins move by the same world delta. Any lock/read-only/refused write restores all previews and
+   * reports failure, never a partial success.
+   */
+  async function commitGroupDrag(drag, ev) {
+    if (!drag) return false;
+    if (host.readOnly) {
+      restoreGroupDrag(drag);
+      host._warnReadOnly();
+      return false;
+    }
+    if ([...drag.origins.keys()].some(id => host.isNoteLocked(id))) {
+      restoreGroupDrag(drag);
+      host._warnLocked();
+      return false;
+    }
+    const dx = (ev.clientX - drag.sx) / host.view.k;
+    const dy = (ev.clientY - drag.sy) / host.view.k;
+    const moves = [];
+    for (const [id, origin] of drag.origins) {
+      const el = host.cardEls.get(id);
+      const liveX = Number.parseFloat(el?.style.left);
+      const liveY = Number.parseFloat(el?.style.top);
+      const x = origin.auto && Number.isFinite(liveX) ? origin.storedX + (liveX - origin.x) : liveX;
+      const y = origin.auto && Number.isFinite(liveY) ? origin.storedY + (liveY - origin.y) : liveY;
+      if (Number.isFinite(x) && Number.isFinite(y)) moves.push({ noteId: id, x, y });
+    }
+    const freeTargets = new Map([...drag.freeOrigins].map(([ref, origin]) => [
+      ref, { x: origin.x + dx, y: origin.y + dy }
+    ]));
+    let noteWrite = null;
+    const noteCallback = moves.length > 1 ? host.callbacks.onMoveCards : host.callbacks.onMoveCard;
+    if (moves.length && typeof noteCallback !== "function") {
+      restoreGroupDrag(drag);
+      ui.notifications?.warn(t("JN.Pin.MoveRejected"));
+      return false;
+    }
+    if (moves.length > 1) noteWrite = host.callbacks.onMoveCards?.(moves);
+    else if (moves.length === 1) {
+      noteWrite = host.callbacks.onMoveCard?.(moves[0].noteId, moves[0].x, moves[0].y);
+    }
+    try {
+      const result = await Promise.resolve(noteWrite);
+      if (result === false) throw new Error("rejected");
+    } catch {
+      restoreGroupDrag(drag);
+      ui.notifications?.warn(t("JN.Pin.MoveRejected"));
+      return false;
+    }
+    if (freeTargets.size) {
+      host.groupPinOverrides = new Map([...freeTargets].map(([ref, point_]) => [
+        ref, { ...point_, nx: 0, ny: 0, movable: true }
+      ]));
+      host.pendingGroupPinMoves = freeTargets;
+      if (host.groupPinDropTimer !== null) globalThis.clearTimeout(host.groupPinDropTimer);
+      host.groupPinDropTimer = globalThis.setTimeout(() => {
+        host.groupPinDropTimer = null;
+        if (!host.pendingGroupPinMoves.size) return;
+        host.pendingGroupPinMoves.clear();
+        host.groupPinOverrides.clear();
+        host.links.flushLinkDraw();
+      }, 2000);
+      const writes = [];
+      for (const [ref, point_] of freeTargets) {
+        writes.push(host.callbacks.onBoardPinAction?.({
+          type: "move", ref, noteId: "", x: point_.x, y: point_.y
+        }));
+      }
+      Promise.allSettled(writes).then(results => {
+        if (!results.some(item => item.status === "rejected" || item.value === false)) return;
+        for (const ref of freeTargets.keys()) {
+          host.pendingGroupPinMoves.delete(ref);
+          host.groupPinOverrides.delete(ref);
+        }
+        host.links.flushLinkDraw();
+      });
+    }
+    return true;
+  }
+
+  /** Connected pin links and note-link endpoints touching one removable pin ref. */
+  function linkRefsFor(ref) {
+    const links = new Set();
+    for (const [id, link] of Object.entries(host.layout.pinLinks ?? {})) {
+      if (link?.source === ref || link?.target === ref) links.add(`pin:${id}`);
+    }
+    const split = ref.startsWith("n:") ? ref.indexOf(":", 2) : -1;
+    const noteId = split > 2 ? ref.slice(2, split) : "";
+    const anchorId = split > 2 ? ref.slice(split + 1) : "";
+    for (const note of host.notes ?? []) {
+      for (const link of note.system?.links ?? []) {
+        if (link?.sourcePinRef === ref || link?.targetPinRef === ref) {
+          links.add(`note:${note._id}:${link.id}`);
+          continue;
+        }
+        if (!noteId || !anchorId) continue;
+        if (note._id === noteId && link?.sourceAnchorId === anchorId
+            || link?.targetId === noteId && link?.targetAnchorId === anchorId) {
+          links.add(`note:${note._id}:${link.id}`);
+        }
+      }
+    }
+    return links;
+  }
+
+  /** Removable/main split and unique connected-link count for the current pin selection. */
+  function deletionPlan() {
+    const refs = selectionRefs();
+    const removable = [];
+    const main = [];
+    for (const ref of refs) {
+      if (isMainRef(ref) || point(ref)?.movable !== true) main.push(ref);
+      else removable.push(ref);
+    }
+    const links = new Set();
+    const affectedNoteIds = new Set();
+    for (const ref of removable) {
+      const noteId = ownerNoteId(ref);
+      if (noteId) affectedNoteIds.add(noteId);
+      for (const id of linkRefsFor(ref)) {
+        links.add(id);
+        const [kind, note] = id.split(":");
+        if (kind === "note" && note) affectedNoteIds.add(note);
+      }
+    }
+    return { refs, removable, main, connectedLinks: links.size, affectedNoteIds: [...affectedNoteIds] };
+  }
+
+  /** Host prompt entry point for Delete/Backspace on a pin selection. */
+  function requestDeleteSelected() {
+    const plan = deletionPlan();
+    if (!plan.removable.length) {
+      if (plan.main.length) ui.notifications?.warn(t("JN.Pin.MainUndeletable"));
+      return plan.main.length > 0;
+    }
+    if (typeof host.callbacks.onDeletePins === "function") {
+      host.callbacks.onDeletePins(plan);
+      return true;
+    }
+    if (plan.removable.length === 1 && !plan.main.length) {
+      return deleteTargetPin(plan.removable[0]);
+    }
+    return false;
+  }
+
+  /** Grouped batch delete after the host confirmation. One callback, all refs at once. */
+  async function deletePins(refs) {
+    if (host.readOnly) {
+      host._warnReadOnly();
+      return false;
+    }
+    const list = [...new Set(Array.isArray(refs) ? refs : [])]
+      .filter(ref => typeof ref === "string" && point(ref));
+    if (!list.length) return false;
+    if (list.some(ref => isMainRef(ref) || point(ref)?.movable !== true)) {
+      ui.notifications?.warn(t("JN.Pin.MainUndeletable"));
+      return false;
+    }
+    const owners = [...new Set(list.map(ref => ownerNoteId(ref)).filter(Boolean))];
+    const plan = deletionPlan();
+    for (const id of plan.affectedNoteIds) owners.push(id);
+    if ([...new Set(owners)].some(id => host.isNoteLocked(id))) {
+      host._warnLocked();
+      return false;
+    }
+    host._cancelPinInteraction();
+    host.routes.clearRouteDrop();
+    const batch = host.callbacks.onDeletePinsBatch;
+    let write = null;
+    try {
+      write = typeof batch === "function"
+        ? batch(list)
+        : Promise.all(list.map(ref => host.callbacks.onBoardPinAction?.({ type: "delete", ref })));
+    } catch {
+      ui.notifications?.warn(t("JN.Pin.DeleteRejected"));
+      return false;
+    }
+    try {
+      const result = await Promise.resolve(write);
+      if (result === false) {
+        ui.notifications?.warn(t("JN.Pin.DeleteRejected"));
+        return false;
+      }
+    } catch {
+      ui.notifications?.warn(t("JN.Pin.DeleteRejected"));
+      return false;
+    }
+    // Clear only after the grouped write was accepted, so a rejected batch leaves the
+    // selection available for a retry.
+    if (host.selectedPinRef && list.includes(host.selectedPinRef)) host.selectedPinRef = null;
+    for (const ref of list) host.selectedPinRefs.delete(ref);
+    if (host.hoverPinRef && list.includes(host.hoverPinRef)) host.hoverPinRef = null;
+    syncSelection();
+    return true;
+  }
+
+  function point(ref, boxes = null) {
+    if (host.pinOverride?.ref === ref) return host.pinOverride.point;
+    if (host.groupPinOverrides.has(ref)) return host.groupPinOverrides.get(ref);
+    return resolvePin(ref, host.layout, boxes
+      ?? host._boxMap());
+  }
+
+  function syncPositions() {
+    const boxes = host._boxMap();
+    for (const pin of host.pinLayer.querySelectorAll("[data-pin-ref]")) {
+      const point_ = point(pin.dataset.pinRef, boxes);
+      if (!point_) continue;
+      pin.style.left = `${point_.x}px`;
+      pin.style.top = `${point_.y}px`;
+    }
+  }
+
+  function drawPinLinks() {
+    for (const [id, link] of host.linksById) if (link.boardPinLink) host.linksById.delete(id);
+    const pieces = [];
+    const canonicalMounts = [];
+    const boxes = host._boxMap();
+    for (const [id, link] of Object.entries(host.layout.pinLinks ?? {})) {
+      const start = point(link.source, boxes), end = point(link.target, boxes);
+      if (!start || !end) continue;
+      const canonical = host._resolveLinkAppearance({ noteId: null, linkId: id, boardPin: true, link });
+      const cosmetics = host.links.cosmeticsFor(link);
+      const slack = canonical && Number.isFinite(Number(canonical.hang))
+        ? Number(canonical.hang) : cosmetics.slack;
+      const { path: d, center, start: aimedStart, end: aimedEnd } = pinnedThreadPath(
+        { ...start, nx: 0, ny: 0 }, { ...end, nx: 0, ny: 0 }, [], null, slack);
+      const safeId = foundry.utils.escapeHTML(id);
+      const specs = threadLayerSpecs(cosmetics.material, cosmetics.thickness);
+      // Same renderer as note links, so every cosmetic (ends, alternating dye, material,
+      // pattern) behaves identically on a link drawn between pins.
+      const strokes = threadStrokes({ d, cosmetics, start: aimedStart, end: aimedEnd });
+      pieces.push(`<g data-pin-link="${safeId}"
+        class="${threadClasses({ color: link.color, cosmetics, extra: [host.selectedLinkId === id ? "jn-link-selected" : ""] })}"
+        style="${threadStyle(specs)}">
+        ${host._canonicalHostMarkup(canonical, strokes)}
+        <path class="jn-pin-link-hit" data-id="${safeId}" d="${d}"/>
+        </g>`);
+      if (canonical) canonicalMounts.push({ id, appearance: canonical, d, start: aimedStart, end: aimedEnd, fallback: strokes });
+      host.linksById.set(id, { ...link, id, sourceId: null, boardPinLink: true,
+        mx: center.x, my: center.y, canonicalSlack: slack });
+    }
+    host.pinLinksSvg.innerHTML = pieces.join("");
+    for (const mount of canonicalMounts) {
+      const group = [...host.pinLinksSvg.querySelectorAll("g[data-pin-link]")]
+        .find(candidate => candidate.dataset.pinLink === mount.id);
+      host._mountCanonicalLink(group, mount.appearance, mount.d, mount.start, mount.end,
+        { fallback: mount.fallback });
+    }
+    host.pinLinkEls = new Map([...host.pinLinksSvg.querySelectorAll("g[data-pin-link]")].map(group => [
+      group.dataset.pinLink,
+      {
+        group,
+        lines: [...group.querySelectorAll(".jn-thread-layer")],
+        tails: [...group.querySelectorAll(".jn-thread-tail")],
+        canonicalLayers: [...group.querySelectorAll(".jn-ap-link-layer, .jn-ap-link-accent-layer")],
+        canonicalTails: [...group.querySelectorAll(".jn-ap-link-tail")],
+        hit: group.querySelector(".jn-pin-link-hit"),
+        slack: host.linksById.get(group.dataset.pinLink)?.canonicalSlack
+      }
+    ]));
+  }
+
+  /**
+   * Fast path for a live pin drag: only pin links touching `ref` change, so reuse their group,
+   * stroke paths, hit path and label instead of rebuilding every pin-link node.
+   */
+  function updatePinLinkGeometry(ref, boxes = null) {
+    const resolved = boxes ?? host._boxMap();
+    for (const [id, link] of Object.entries(host.layout.pinLinks ?? {})) {
+      if (!link || link.source !== ref && link.target !== ref) continue;
+      const start = point(link.source, resolved), end = point(link.target, resolved);
+      const entry = host.pinLinkEls.get(id);
+      // A missing endpoint or element means the structure changed under the drag (for example
+      // the pin was deleted); fall back to the complete draw rather than leaving stale markup.
+      if (!start || !end || !entry) {
+        drawPinLinks();
+        return;
+      }
+      const cosmetics = host.links.cosmeticsFor(link);
+      const slack = Number.isFinite(entry.slack) ? entry.slack : cosmetics.slack;
+      const { path: d, center, start: aimedStart, end: aimedEnd } = pinnedThreadPath(
+        { ...start, nx: 0, ny: 0 }, { ...end, nx: 0, ny: 0 }, [], null, slack);
+      for (const line of entry.lines) line.setAttribute("d", d);
+      for (const layer of entry.canonicalLayers ?? []) layer.setAttribute("d", d);
+      updateThreadTails(entry.tails, aimedStart, aimedEnd);
+      updateThreadTails(entry.canonicalTails, aimedStart, aimedEnd);
+      entry.hit?.setAttribute("d", d);
+      const stored = host.linksById.get(id);
+      if (stored) {
+        stored.mx = center.x;
+        stored.my = center.y;
+      }
+    }
+  }
+
+  /** The live selected pin first, then the live hovered pin. A stale ref never wins. */
+  function deleteRef() {
+    if (host.selectedPinRef && point(host.selectedPinRef)) return host.selectedPinRef;
+    if (host.hoverPinRef && point(host.hoverPinRef)) return host.hoverPinRef;
+    return null;
+  }
+
+  function deleteTargetPin(ref = deleteRef()) {
+    if (!ref || !point(ref)?.movable || host.readOnly) return false;
+    const pin = [...host.pinLayer.querySelectorAll("[data-pin-ref]")]
+      .find(candidate => candidate.dataset.pinRef === ref);
+    if (pin?.dataset.noteId && host.isNoteLocked(pin.dataset.noteId)) {
+      host._warnLocked();
+      return false;
+    }
+    host._cancelPinInteraction();
+    // The deleted pin must not keep owning a later Delete press through the hover slot.
+    if (host.hoverPinRef === ref) host.hoverPinRef = null;
+    host.selectedPinRefs.delete(ref);
+    setSelected(null);
+    host.callbacks.onBoardPinAction?.({ type: "delete", ref });
+    return true;
+  }
+
+  function ownerNoteId(ref) {
+    if (typeof ref !== "string") return "";
+    if (ref.startsWith("n:")) {
+      const split = ref.indexOf(":", 2);
+      return split > 2 ? ref.slice(2, split) : "";
+    }
+    if (ref.startsWith("p:")) return host.layout.pins?.[ref.slice(2)]?.noteId ?? "";
+    return "";
+  }
+
+  function elementFor(noteId, anchorId) {
+    for (const pin of host.pinLayer.querySelectorAll(`[data-note-id="${noteId}"][data-anchor-id]`)) {
+      if (pin.dataset.anchorId === anchorId) return pin;
+    }
+    return null;
+  }
+
+  /**
+   * With pins enabled the DOM pin is the only visible endpoint marker. This also hides legacy
+   * SVG endpoint dots (the old "small pin" leftovers) and resolves duplicate anchor ids to the
+   * one rendered pin at that physical point.
+   */
+  function visibleEndpointPin(noteId, anchorId) {
+    if (!pinsOn()) return false;
+    if (anchorId) {
+      const canonicalId = host.pinAliases.get(`${noteId}\u0000${anchorId}`) ?? anchorId;
+      if (elementFor(noteId, canonicalId)) return true;
+      if (isMainAnchor(host._cardAnchor(noteId, anchorId))
+          && elementFor(noteId, MAIN_ANCHOR_ID)) return true;
+    }
+    return true;
+  }
+
+  function highlightSnapped(cardId, anchorId) {
+    if (host.snappedPinEl && (host.snappedPinEl.dataset.noteId !== cardId
+        || host.snappedPinEl.dataset.anchorId !== anchorId)) {
+      host.snappedPinEl.classList.remove("jn-pin-snap");
+      host.snappedPinEl = null;
+    }
+    if (!cardId || !anchorId) return;
+    const pin = elementFor(cardId, anchorId);
+    if (!pin || pin === host.snappedPinEl) return;
+    host.snappedPinEl?.classList.remove("jn-pin-snap");
+    pin.classList.add("jn-pin-snap");
+    host.snappedPinEl = pin;
+  }
+
+  function cancelDragFrame() {
+    if (host.pinDragFrame === null) return;
+    host.pinDragCancel?.(host.pinDragFrame);
+    host.pinDragFrame = null;
+  }
+
+  /** At most one local pin-drag repaint per frame; the ghost itself already follows the pointer. */
+  function scheduleDragPaint() {
+    if (host.pinDragFrame !== null) return;
+    const view = host.root.ownerDocument.defaultView;
+    if (!view?.requestAnimationFrame) {
+      paintDrag();
+      return;
+    }
+    host.pinDragCancel = view.cancelAnimationFrame.bind(view);
+    host.pinDragFrame = view.requestAnimationFrame(() => {
+      host.pinDragFrame = null;
+      paintDrag();
+    });
+  }
+
+  /** Local repaint for a live pin drag: only threads/pin links touching the moving pin. */
+  function paintDrag() {
+    const override = host.pinOverride;
+    if (!override?.point) return;
+    // The override is the source of truth for the drag; the hidden source element does not need
+    // its own layout update. Avoid touching it so the pointer path stays layout-free.
+    const boxes = host._boxMap();
+    const links = host.links.linksTouchingPin(override.ref);
+    if (links.length) host.links.updateLinkGeometry(links, boxes, false, null, { partial: true });
+    updatePinLinkGeometry(override.ref, boxes);
+    host.links.ensureThreadMaskContains(override.point, boxes);
+  }
+
+  return {
+    pinsOn, pinRenderer, resolveAppearance, resolveDefault, renderCanonicalPin,
+    applyCanonicalPin, sizeCanonicalPin, syncCanonicalSizes, contextForElement,
+    renderCardPins, renderBoardPins, selectionRefs, isMainRef, setSelection, syncSelection,
+    setSelected, clearSelection, applyClick, groupOrigins, selectionDrag, previewGroupDrag,
+    restoreGroupDrag, commitGroupDrag, linkRefsFor, deletionPlan, requestDeleteSelected,
+    deletePins, point, syncPositions, drawPinLinks, updatePinLinkGeometry, deleteRef,
+    deleteTargetPin, ownerNoteId, elementFor, visibleEndpointPin, highlightSnapped,
+    cancelDragFrame, scheduleDragPaint, paintDrag
+  };
+}
