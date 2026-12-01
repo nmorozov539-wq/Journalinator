@@ -23,16 +23,15 @@ test("module and package versions agree with the manifest download URL", () => {
   );
 });
 
-test("the packaging script excludes design archive and screenshot directories", () => {
-  for (const directory of ["archive", "screenshots"]) {
-    const path = `$MODULE_DIR/docs/appearance-api/${directory}`;
-    assert.match(
-      script,
-      new RegExp(`^rm -rf "${path.replace(/[$/]/g, "\\$&")}"$`, "m"),
-      `tools/package-stylized.sh must remove ${path} from the module archive`
-    );
-  }
+test("the packaging script excludes the archived design documentation", () => {
+  const path = "$MODULE_DIR/docs/archive";
+  assert.match(
+    script,
+    new RegExp(`^rm -rf "${path.replace(/[$/]/g, "\\$&")}"$`, "m"),
+    `tools/package-stylized.sh must remove ${path} from the module archive`
+  );
 });
+
 
 test("the packaging script still excludes tests, node_modules, source maps and old dist", () => {
   assert.doesNotMatch(script, /cp[^\n]*\bnode_modules\b/, "node_modules must not be copied");
