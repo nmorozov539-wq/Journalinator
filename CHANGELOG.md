@@ -2,6 +2,15 @@
 
 Patch notes for every published Journalinator version, plus the historical investigation-board/pre-alpha builds that were skipped at the time. Versions 0.4–0.7 were not published as separate Journalinator releases; 0.7.25 is the investigation-board build recorded here.
 
+## 0.11.2 — Integrity, appearance and render hardening
+
+- Bound every whole-note command to its lease's own note, added ingress-safe object keys and own-property appearance lookups, and made renderer/asset/stored-envelope handling fail closed.
+- Restored private label and stamp controls, reused the open private editor's coordinator for short writes, serialized private writes/undo around a single CAS snapshot, and kept private copy/paste template metadata and viewports.
+- Made delete/trash/undo/permanent delete preserve or clean the complete note/card/pin/pin-link/label/link graph on both boards; expanded shared lock/write sets and rollback, made pin undo requester-scoped, and bounded move coordinates.
+- Corrected live note-link contrast on all papers, preserved `expectedRevision:null`, made viewer presets stop following the GM, fixed private legacy layout and auto-renderer/asset dependencies, filtered runtime hooks and bounded asset status maps.
+- Fixed measurement layout/width/cache dependencies, added per-card render diffing, selection-bar signature gating, pre-resolver appearance caching, static background pan geometry, shared card-box geometry and interactive hit/write coalescing.
+- Known limitation: the planned socket/canvas/journal-app/private-workspace/appearance-panel/CSS decompositions are not complete in this build. Offline tests pass; the dedicated Foundry v14 multiplayer/visual gate remains pending.
+
 ## 0.11.1 — Interface polish and appearance presets
 
 - Replaced the full-screen Appearance editor with a compact toolbar menu that autosaves personal looks. Interface look rows show labeled palette swatches with an inline color editor; Canvas rows show background previews and expand into Picture, Texture and Lighting controls. Scene color, notices and Frame-as-“Coming soon” stay explicit, built-ins remain sealed, and failed writes stay visible and retryable.

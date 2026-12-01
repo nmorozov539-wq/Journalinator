@@ -4,9 +4,11 @@ A shared corkboard journal for Foundry VTT v14, with per-user private canvases, 
 
 ## Development status
 
-Current source version: **0.11.1**. Implemented features can still have bugs; historical verification is not a guarantee of current behavior. See [CHANGELOG.md](CHANGELOG.md) for release history.
+Current source version: **0.11.2**. Implemented features can still have bugs; historical verification is not a guarantee of current behavior. See [CHANGELOG.md](CHANGELOG.md) for release history.
 
-The [documentation index](docs/README.md) now contains the 0.11.2 implementation plan and agent workflow. The previous styling guide, system concept, and appearance API work orders are preserved under [the 0.11.1 documentation archive](docs/archive/0.11.1/). The source version remains 0.11.1 until the 0.11.2 release gate passes.
+The [documentation index](docs/README.md) contains the 0.11.2 plan, decisions, workflow, verification gate, finding ledger and [execution record](docs/0.11.2-EXECUTION.md). The previous styling guide, system concept, and appearance API work orders are preserved under [the 0.11.1 documentation archive](docs/archive/0.11.1/).
+
+0.11.2 hardens lease/target authority and object-key ingress, restores private label/stamp controls and editor-coordinator reuse, keeps delete/undo/permanent-delete graphs intact on both boards, validates appearance storage and asset paths, fixes live link contrast, bounds measurement and interactive hot paths, and corrects card/selection/background render caching. The large-module and CSS splits listed in the plan are not complete in this build; the execution record states each remaining item explicitly.
 
 ## Implemented note system
 
@@ -69,8 +71,10 @@ npm run check
 | Persistence, schema guard and transfers | `scripts/store/`, `scripts/socket.mjs`, `scripts/private-transfer.mjs` |
 | Board, selection and app surfaces | `scripts/app/canvas.mjs`, `scripts/app/journal-app.mjs`, `scripts/app/selection-bar.mjs`, `scripts/app/history-dialog.mjs` |
 | Pins, routes and threads | `scripts/board-pins.mjs`, `scripts/anchors.mjs`, `scripts/link-thread.mjs`, `scripts/route-notes.mjs` |
+| Shared pure board rules | `scripts/board/` (keys, graph, card geometry) |
+| Appearance API, storage, resolution and rendering | `scripts/appearance/` |
 | Tests and localization | `tests/`, `lang/` |
-| Active 0.11.2 plan and workflow | [docs/](docs/README.md) |
+| Active 0.11.2 plan, workflow and execution record | [docs/](docs/README.md) |
 | Historical system concepts and styling guide | [docs/archive/0.11.1/](docs/archive/0.11.1/) |
 
 ## License
