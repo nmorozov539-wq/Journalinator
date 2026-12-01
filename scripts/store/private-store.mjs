@@ -1,58 +1,42 @@
+/**
+ * Owner-scoped private journal store.
+ *
+ * This module owns the private journal container/page lifecycle and the single
+ * workspace CAS path (`rev` guard + per-page serialized writes). The persisted
+ * workspace schema and pure normalization live in `./private-store/workspace.mjs`,
+ * note projection/placement/creation in `./private-store/notes.mjs`, transfer
+ * record rules in `./private-store/transfers.mjs` and the history persistence
+ * adapters in `./private-store/history.mjs`. There is no shared socket or shared
+ * CAS here.
+ */
+
 import { getContainerIds } from "./containers.mjs";
-import {
-  CARD_SIDES, DEFAULT_CARD_PORTS, MAX_THREAD_PINS, validCardPorts, validLinkPoint, validThreadPin
-} from "../card-ports.mjs";
-import { normalizeLinkColor } from "../link-colors.mjs";
-import { validAnchorId } from "../anchors.mjs";
-import { isSafeTargetId } from "../board/keys.mjs";
-import { placementSize as sharedPlacementSize } from "../board/geometry.mjs";
-import { normalizePinLink, resolvePin, validPinPosition } from "../board-pins.mjs";
-import { DEFAULT_STAMP_CORNER, STAMP_COLORS, isStampCorner, stampUrl } from "../stamps.mjs";
-import {
-  resolveAttachment, resolveLinkCosmetics, sanitizeCardAnchorsWithMain
-} from "../presentation.mjs";
 import { t } from "../i18n.mjs";
-import { parseDocument, deriveTitle } from "../document/index.mjs";
-import { getLayout, isLayout } from "../layouts/registry.mjs";
+import { importPrivateTransfer } from "../private-transfer.mjs";
 import {
-  isFont, isPaper, resolveSkin, seededSkin, tiltForSkin
-} from "../skins/registry.mjs";
-import { originFromBox } from "../sizing/geometry.mjs";
-import { normalizeTemplateMeta, templateSkin } from "../templates.mjs";
-import { normalizeCreationTypeId } from "../creation-provenance.mjs";
+  MAX_ACCEPTED_TRANSFERS, MAX_PENDING_PER_SENDER, MAX_PENDING_TRANSFERS,
+  RESERVED_TRANSFER_IDS, TRANSFER_ID_RE,
+  applyTransferSummary, cleanTransferRecords, partitionExpiredTransfers, validateTransferRecord
+} from "./private-store/transfers.mjs";
 import {
-  MAX_TRANSFER_NOTES, MAX_TRANSFER_TEXT, importPrivateTransfer
-} from "../private-transfer.mjs";
+  PrivateIncompatibleFormat, emptyWorkspace, inspectWorkspace, requireCurrentWorkspace
+} from "./private-store/workspace.mjs";
 import {
-  appendPrivateSnapshot, checkpointPrivateHistory, deletePrivateHistory,
-  privateHistoryList, privateSnapshot
-} from "../private/private-history.mjs";
-import { readEnvelope, validateEnvelopeForWrite } from "../appearance/schema.mjs";
+  findFreeSpot, makePrivateNote, noteViewFor
+} from "./private-store/notes.mjs";
+import {
+  checkpointHistoryIfDue as checkpointHistoryIfDueAdapter,
+  deleteHistory as deleteHistoryAdapter,
+  listHistory as listHistoryAdapter,
+  recordHistory as recordHistoryAdapter,
+  recordPreRestore as recordPreRestoreAdapter
+} from "./private-store/history.mjs";
 
 const MODULE_ID = "fvtt-journalinator";
 const PRIVATE_TYPE = "text";
 const FLAG = "private";
 const TRANSFERS_FLAG = "transfers";
 const MAX_NAME_LENGTH = 100;
-const MAX_TITLE_LENGTH = 200;
-const MAX_ROUTE_ANCHORS = 24;
-const MAX_ANCHOR_ID_LENGTH = 64;
-const MAX_PENDING_TRANSFERS = 20;
-const MAX_PENDING_PER_SENDER = 5;
-const TRANSFER_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-const MAX_TRANSFER_STORAGE = 4000000;
-const MAX_ACCEPTED_TRANSFERS = 50;
-const TRANSFER_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
-const RESERVED_TRANSFER_IDS = new Set(["__proto__", "prototype", "constructor"]);
-
-export const WORKSPACE_FORMAT = 3;
-export const NOTE_SCHEMA_VERSION = 2;
-
-const SIZING_WIDTH_MIN = 160;
-const SIZING_WIDTH_MAX = 800;
-const SIZING_MIN_HEIGHT_MIN = 80;
-const SIZING_MIN_HEIGHT_MAX = 1600;
-const CARD_PADDING = 16;
 
 /** Per-page serialization for every private workspace save, across tabs/widgets in this client. */
 const pageWriteTails = new Map();
@@ -69,556 +53,8 @@ function queuePageWrite(key, task) {
   });
   return run;
 }
-const PLACEMENT_STEP = 45;
-
-const randomID = () => foundry.utils.randomID();
 const NONE = () => CONST.DOCUMENT_OWNERSHIP_LEVELS.NONE;
 const OWNER = () => CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER;
-
-function isObject(value) {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
-
-function clone(value) {
-  const deepClone = globalThis.foundry?.utils?.deepClone;
-  if (typeof deepClone === "function") return deepClone(value);
-  return structuredClone(value);
-}
-
-const NOTE_APPEARANCE_CATEGORIES = Object.freeze(["note", "stamp"]);
-
-/**
- * Copies an optional appearance envelope verbatim. Absence stays absent, explicit
- * null stays null, and unknown future versions are neither validated nor rewritten.
- * Definition/provider IDs inside the envelope are opaque data here: no registry
- * lookup, defaulting or replacement happens during persistence serialization.
- *
- * Own-property presence is preferred (private workspaces are plain JSON); the value
- * fallback covers Foundry DataModel getters without treating a null schema default
- * as a stored envelope.
- */
-function hasAppearance(source) {
-  if (!isObject(source)) return false;
-  if (Object.hasOwn(source, "appearance")) return true;
-  return source.appearance !== undefined && source.appearance !== null;
-}
-
-function copyOptionalAppearance(source, target = {}) {
-  if (hasAppearance(source)) {
-    target.appearance = clone(source.appearance);
-  }
-  return target;
-}
-
-/**
- * Re-attaches appearance envelopes after the legacy anchor sanitizer rebuilds the
- * registry. The sanitizer owns the anchor set/geometry and intentionally ignores
- * unknown fields; appearance must follow the surviving anchor, including the
- * folded canonical `main` when its source id was non-canonical.
- */
-function withAnchorAppearance(anchors, source) {
-  if (!isObject(source)) return anchors;
-  const sourceMain = Object.values(source).find(anchor => isObject(anchor) && anchor.kind === "main");
-  for (const [id, anchor] of Object.entries(anchors)) {
-    const original = anchor.kind === "main"
-      ? sourceMain
-      : (isObject(source[id]) ? source[id] : null);
-    if (hasAppearance(original)) {
-      anchor.appearance = clone(original.appearance);
-    }
-  }
-  return anchors;
-}
-
-/**
- * Optional validated envelope for creation calls that already accept object data.
- * Unknown versions are preserved verbatim (copy semantics); a known version must
- * pass the shared appearance envelope validator before it is attached.
- */
-function validatedCreationAppearance(raw) {
-  if (raw === undefined || raw === null) return undefined;
-  const read = readEnvelope(raw);
-  if (!read.ok) throw new Error(read.error?.message ?? "invalid appearance envelope");
-  if (read.unknownVersion) return clone(raw);
-  const result = validateEnvelopeForWrite(raw, {
-    allowedCategories: NOTE_APPEARANCE_CATEGORIES
-  });
-  if (!result.ok) throw new Error(result.error?.message ?? "invalid appearance envelope");
-  return result.value;
-}
-
-function hasOwn(value, key) {
-  return !!value && typeof value === "object" && Object.hasOwn(value, key);
-}
-
-function finite(value) {
-  return Number.isFinite(value);
-}
-
-function clamp(value, min, max, fallback) {
-  return finite(value) ? Math.min(max, Math.max(min, value)) : fallback;
-}
-
-/** Typed non-destructive guard error: old private data is never normalized into empty v2 notes. */
-export class PrivateIncompatibleFormat extends Error {
-  constructor(reason = "legacy-format", details = {}) {
-    super(t("JN.Private.IncompatibleFormat"));
-    this.name = "JN.Private.IncompatibleFormat";
-    this.code = reason;
-    this.reason = reason;
-    this.format = details.format ?? null;
-    this.rev = details.rev ?? 0;
-  }
-}
-
-export function isIncompatibleFormat(error) {
-  return error?.name === "JN.Private.IncompatibleFormat";
-}
-
-/**
- * Pure expiry partition for pending transfers. Records older than the TTL are returned separately
- * so a read can hide them immediately and a later write can delete their flag keys. Invalid or
- * future timestamps stay until a valid clock catches up; the sender handler always stamps `now`.
- */
-export function partitionExpiredTransfers(transfers, now = Date.now(), ttl = TRANSFER_TTL_MS) {
-  const fresh = {};
-  const expired = [];
-  for (const [id, record] of Object.entries(transfers ?? {})) {
-    if (record && typeof record === "object"
-        && Number.isFinite(record.createdAt) && now - record.createdAt > ttl) {
-      expired.push(id);
-    } else {
-      fresh[id] = record;
-    }
-  }
-  return { fresh, expired };
-}
-
-export function emptyWorkspace() {
-  return {
-    format: WORKSPACE_FORMAT,
-    notes: {},
-    layout: { cards: {}, labels: {}, pins: {}, pinLinks: {}, viewport: null },
-    trash: [],
-    history: {}
-  };
-}
-
-function anchorId(value) {
-  return validAnchorId(value) ? value : "";
-}
-
-function normalizeRouteAnchors(list) {
-  if (!Array.isArray(list)) return [];
-  const seen = new Set();
-  const anchors = [];
-  for (const anchor of list) {
-    if (typeof anchor?.noteId !== "string" || !anchor.noteId) continue;
-    if (!validAnchorId(anchor?.anchorId)) continue;
-    const key = `${anchor.noteId}:${anchor.anchorId}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    anchors.push({
-      noteId: anchor.noteId.slice(0, MAX_ANCHOR_ID_LENGTH),
-      anchorId: anchor.anchorId
-    });
-    if (anchors.length >= MAX_ROUTE_ANCHORS) break;
-  }
-  return anchors;
-}
-
-function normalizeLink(link) {
-  const direction = ["none", "one", "two"].includes(link?.direction) ? link.direction : "none";
-  const lineStyle = link?.lineStyle === "dashed" ? "dashed" : "solid";
-  const cosmetics = resolveLinkCosmetics(link);
-  const clean = {
-    id: typeof link?.id === "string" && link.id ? link.id : randomID(),
-    targetId: typeof link?.targetId === "string" ? link.targetId : "",
-    label: typeof link?.label === "string" ? link.label.slice(0, MAX_TITLE_LENGTH) : "",
-    direction,
-    color: normalizeLinkColor(link?.color),
-    lineStyle,
-    origin: link?.origin === "typed" ? "typed" : "drawn",
-    edited: link?.edited === true,
-    createdBy: typeof link?.createdBy === "string" ? link.createdBy : "",
-    sourceAnchorId: anchorId(link?.sourceAnchorId),
-    targetAnchorId: anchorId(link?.targetAnchorId),
-    sourcePinRef: typeof link?.sourcePinRef === "string" ? link.sourcePinRef.slice(0, 200) : "",
-    targetPinRef: typeof link?.targetPinRef === "string" ? link.targetPinRef.slice(0, 200) : "",
-    routeAnchors: normalizeRouteAnchors(link?.routeAnchors),
-    material: cosmetics.material,
-    thickness: cosmetics.thickness,
-    slack: cosmetics.slack,
-    pattern: cosmetics.pattern,
-    ends: cosmetics.ends,
-    secondaryColor: cosmetics.secondaryColor
-  };
-  for (const key of ["sourceSide", "targetSide"]) {
-    if (CARD_SIDES.includes(link?.[key])) clean[key] = link[key];
-  }
-  for (const key of ["sourcePoint", "targetPoint"]) {
-    if (validLinkPoint(link?.[key])) clean[key] = { x: link[key].x, y: link[key].y };
-  }
-  if (Array.isArray(link?.pins)) {
-    clean.pins = link.pins.slice(0, MAX_THREAD_PINS).filter(validThreadPin).map(({ x, y }) => ({ x, y }));
-  }
-  return copyOptionalAppearance(link, clean);
-}
-
-function normalizeAnchors(anchors, mainPinEnabled = true) {
-  return withAnchorAppearance(
-    sanitizeCardAnchorsWithMain(anchors, mainPinEnabled), anchors
-  );
-}
-
-function normalizeSizing(sizing) {
-  if (sizing?.mode === "manual") {
-    const width = finite(sizing.width)
-      ? clamp(sizing.width, SIZING_WIDTH_MIN, SIZING_WIDTH_MAX, null) : null;
-    const minHeight = finite(sizing.minHeight)
-      ? clamp(sizing.minHeight, SIZING_MIN_HEIGHT_MIN, SIZING_MIN_HEIGHT_MAX, null) : null;
-    if (width !== null && minHeight !== null) {
-      return { mode: "manual", width, minHeight };
-    }
-  }
-  return { mode: "auto", width: null, minHeight: null };
-}
-
-function normalizeCard(card, mainPinEnabled = true) {
-  if (!finite(card?.x) || !finite(card?.y)) return null;
-  const origin = card?.autoSizeOrigin;
-  return copyOptionalAppearance(card, {
-    x: card.x,
-    y: card.y,
-    sizing: normalizeSizing(card?.sizing),
-    autoSizeOrigin: finite(origin?.x) && finite(origin?.y)
-      ? { x: origin.x, y: origin.y } : null,
-    rotation: finite(card.rotation) ? card.rotation : 0,
-    ports: validCardPorts(card.ports) ? [...card.ports] : [...DEFAULT_CARD_PORTS],
-    anchors: normalizeAnchors(card.anchors, mainPinEnabled)
-  });
-}
-
-function normalizeLabel(label) {
-  const stamp = typeof label?.stamp === "string" && stampUrl(label.stamp) ? label.stamp : "";
-  const color = Object.values(STAMP_COLORS).includes(label?.color) ? label.color : "";
-  return copyOptionalAppearance(label, {
-    text: typeof label?.text === "string" ? label.text.slice(0, 500) : "",
-    x: finite(label?.x) ? label.x : 0,
-    y: finite(label?.y) ? label.y : 0,
-    size: finite(label?.size) ? label.size : 14,
-    color,
-    stamp,
-    noteId: typeof label?.noteId === "string" ? label.noteId : "",
-    corner: isStampCorner(label?.corner) ? label.corner : DEFAULT_STAMP_CORNER
-  });
-}
-
-function normalizeDeleted(deleted) {
-  if (!isObject(deleted)) return null;
-  return {
-    at: finite(deleted.at) ? deleted.at : 0,
-    by: typeof deleted.by === "string" ? deleted.by : "",
-    undoId: typeof deleted.undoId === "string" ? deleted.undoId : null,
-    ...(isObject(deleted.lastCard) ? { lastCard: clone(deleted.lastCard) } : {})
-  };
-}
-
-function normalizeLastSave(lastSave) {
-  if (!isObject(lastSave)) return null;
-  return {
-    requestId: typeof lastSave.requestId === "string" ? lastSave.requestId : "",
-    clientSessionId: typeof lastSave.clientSessionId === "string" ? lastSave.clientSessionId : "",
-    sequence: Number.isInteger(lastSave.sequence) && lastSave.sequence >= 0 ? lastSave.sequence : 0,
-    revision: Number.isInteger(lastSave.revision) && lastSave.revision >= 0 ? lastSave.revision : 0,
-    bodyHash: typeof lastSave.bodyHash === "string" ? lastSave.bodyHash : "",
-    at: finite(lastSave.at) ? lastSave.at : 0,
-    eventIds: Array.isArray(lastSave.eventIds)
-      ? lastSave.eventIds.filter(id => typeof id === "string").slice(0, 32) : []
-  };
-}
-
-/** A complete current-schema private note, with no legacy content fields. */
-export function normalizeNoteV2(note, id = null) {
-  const noteId = typeof note?.id === "string" && note.id
-    ? note.id : (typeof id === "string" && id ? id : randomID());
-  const creationTypeId = normalizeCreationTypeId(note?.creationTypeId);
-  return copyOptionalAppearance(note, {
-    id: noteId,
-    body: typeof note?.body === "string" ? note.body : "",
-    revision: Number.isInteger(note?.revision) && note.revision >= 0 ? note.revision : 0,
-    layout: isLayout(note?.layout) ? note.layout : "plain",
-    skin: resolveSkin(note?.skin),
-    template: normalizeTemplateMeta(note?.template),
-    ...(creationTypeId ? { creationTypeId } : {}),
-    attachment: resolveAttachment({ attachment: note?.attachment }),
-    links: (Array.isArray(note?.links) ? note.links : []).map(normalizeLink),
-    authorId: typeof note?.authorId === "string" ? note.authorId : "",
-    createdAt: finite(note?.createdAt) ? note.createdAt : Date.now(),
-    updatedAt: finite(note?.updatedAt) ? note.updatedAt : Date.now(),
-    schemaVersion: NOTE_SCHEMA_VERSION,
-    deleted: normalizeDeleted(note?.deleted),
-    lastSave: normalizeLastSave(note?.lastSave)
-  });
-}
-
-function isV2Note(note) {
-  if (!isObject(note)) return false;
-  if (note.schemaVersion !== NOTE_SCHEMA_VERSION) return false;
-  if (typeof note.body !== "string") return false;
-  if (!Number.isInteger(note.revision) || note.revision < 0) return false;
-  if (!isLayout(note.layout)) return false;
-  if (!isObject(note.skin) || !isPaper(note.skin.paper) || !isFont(note.skin.font)) return false;
-  if (typeof note.skin.torn !== "boolean") return false;
-  if (note.skin.backgroundImage !== null && note.skin.backgroundImage !== undefined
-      && typeof note.skin.backgroundImage !== "string") return false;
-  if (!Number.isInteger(note.skin.tiltSeed) || note.skin.tiltSeed < 0) return false;
-  if (!isObject(note.attachment)) return false;
-  if (!Array.isArray(note.links)) return false;
-  if (typeof note.authorId !== "string") return false;
-  if (!finite(note.createdAt) || !finite(note.updatedAt)) return false;
-  if (note.deleted !== undefined && note.deleted !== null && !isObject(note.deleted)) return false;
-  if (note.lastSave !== undefined && note.lastSave !== null && !isObject(note.lastSave)) return false;
-  return true;
-}
-
-function isSnapshot(entry) {
-  return isObject(entry)
-    && typeof entry.id === "string" && entry.id.length > 0
-    && typeof entry.body === "string"
-    && finite(entry.at)
-    && typeof entry.authorId === "string"
-    && Number.isInteger(entry.revision) && entry.revision >= 0;
-}
-
-function isCurrentWorkspace(value) {
-  if (!isObject(value) || value.format !== WORKSPACE_FORMAT) return false;
-  if (!isObject(value.notes) || !isObject(value.layout)) return false;
-  if (!isObject(value.layout.cards) || !isObject(value.layout.labels)
-      || !isObject(value.layout.pins) || !isObject(value.layout.pinLinks)) return false;
-  if (value.layout.viewport !== null && value.layout.viewport !== undefined
-      && !isObject(value.layout.viewport)) return false;
-  if (!Array.isArray(value.trash)) return false;
-  if (!isObject(value.history)) return false;
-
-  for (const [id, note] of Object.entries(value.notes)) {
-    if (!id || !isV2Note(note)) return false;
-    if (note.id !== undefined && note.id !== id) return false;
-  }
-  for (const list of Object.values(value.history)) {
-    if (!Array.isArray(list)) return false;
-    if (list.some(entry => !isSnapshot(entry))) return false;
-  }
-  for (const entry of value.trash) {
-    if (!isObject(entry) || !isV2Note(entry.note)) return false;
-    if (entry.card !== null && entry.card !== undefined && !isObject(entry.card)) return false;
-    if (!finite(entry.deletedAt)) return false;
-    if (entry.undoId !== null && entry.undoId !== undefined && typeof entry.undoId !== "string") {
-      return false;
-    }
-  }
-  return true;
-}
-
-function normalizeViewport(viewport) {
-  if (!isObject(viewport)) return null;
-  return {
-    x: finite(viewport.x) ? viewport.x : 0,
-    y: finite(viewport.y) ? viewport.y : 0,
-    zoom: finite(viewport.zoom) && viewport.zoom > 0 ? viewport.zoom : 1
-  };
-}
-
-/** Normalizes already-validated format 3 data. Never invents notes. */
-function normalizeCurrentWorkspace(input) {
-  const source = input && typeof input === "object" ? input : {};
-  const notes = {};
-  for (const [id, note] of Object.entries(source.notes ?? {})) {
-    const clean = normalizeNoteV2(note, id);
-    notes[clean.id] = clean;
-  }
-
-  const cards = {};
-  for (const [id, card] of Object.entries(source.layout?.cards ?? {})) {
-    const note = notes[id];
-    const clean = normalizeCard(card, note ? resolveAttachment(note).mainPinEnabled : false);
-    if (clean) cards[id] = clean;
-  }
-
-  // Trashed cards/notes still own their attached pins and pin-links until the trash is
-  // permanently emptied. Normalization must not drop that recoverable graph on delete.
-  const trashSource = Array.isArray(source.trash) ? source.trash : [];
-  const trash = trashSource.map(entry => {
-    const note = normalizeNoteV2(entry?.note);
-    return {
-      note,
-      card: normalizeCard(entry?.card, resolveAttachment(note).mainPinEnabled),
-      deletedAt: finite(entry?.deletedAt) ? entry.deletedAt : Date.now(),
-      undoId: typeof entry?.undoId === "string" ? entry.undoId : null
-    };
-  });
-  const trashNotes = {};
-  const trashCards = {};
-  for (const entry of trash) {
-    if (typeof entry.note.id !== "string" || !isSafeTargetId(entry.note.id)) continue;
-    trashNotes[entry.note.id] = entry.note;
-    if (entry.card) trashCards[entry.note.id] = entry.card;
-  }
-  const ownedCards = { ...cards, ...trashCards };
-  const ownedNotes = { ...notes, ...trashNotes };
-
-  const labels = {};
-  for (const [id, label] of Object.entries(source.layout?.labels ?? {})) {
-    labels[id] = normalizeLabel(label);
-  }
-
-  const pins = {};
-  for (const [id, pin] of Object.entries(source.layout?.pins ?? {})) {
-    if (!validAnchorId(id) || typeof pin?.noteId !== "string"
-        || !validPinPosition(pin.noteId, pin.x, pin.y)
-        || (pin.noteId && !ownedCards[pin.noteId])) continue;
-    pins[id] = copyOptionalAppearance(pin, {
-      noteId: pin.noteId, x: pin.x, y: pin.y, isDefault: false
-    });
-  }
-
-  const pinLinks = {};
-  const pinLayout = { cards: ownedCards, pins };
-  const boxes = new Map(Object.entries(ownedCards).map(([id, card]) => {
-    const size = cardPlacementSize(card, ownedNotes[id]);
-    return [id, { ...card, w: size.width, h: size.height }];
-  }));
-  for (const [id, link] of Object.entries(source.layout?.pinLinks ?? {})) {
-    if (!validAnchorId(id) || typeof link?.source !== "string"
-        || typeof link?.target !== "string" || link.source === link.target) continue;
-    if (resolvePin(link.source, pinLayout, boxes) && resolvePin(link.target, pinLayout, boxes)) {
-      pinLinks[id] = copyOptionalAppearance(link, normalizePinLink(link));
-    }
-  }
-
-  const history = {};
-  for (const [noteId, list] of Object.entries(source.history ?? {})) {
-    const normalized = privateHistoryList({ history: { [noteId]: list } }, noteId);
-    if (normalized.length) history[noteId] = normalized;
-  }
-  const layout = copyOptionalAppearance(source.layout, {
-    cards,
-    labels,
-    pins,
-    pinLinks,
-    viewport: normalizeViewport(source.layout?.viewport)
-  });
-
-  return {
-    format: WORKSPACE_FORMAT,
-    notes,
-    layout,
-    trash,
-    history
-  };
-}
-
-/** Normalizes current format 3 data, or throws the typed incompatibility error. */
-export function normalizeWorkspace(input) {
-  if (!isObject(input) || input.format !== WORKSPACE_FORMAT) {
-    throw new PrivateIncompatibleFormat("legacy-format", { format: input?.format ?? null });
-  }
-  if (!isCurrentWorkspace(input)) {
-    throw new PrivateIncompatibleFormat("invalid-workspace", { format: input.format });
-  }
-  return normalizeCurrentWorkspace(input);
-}
-
-function deriveNoteName(note) {
-  let parsed = null;
-  try {
-    parsed = parseDocument(note?.body ?? "", {
-      selectedLayout: note?.layout,
-      template: note?.template
-    });
-  } catch {
-    parsed = null;
-  }
-  return deriveTitle(parsed, {
-    emptyLabel: t("JN.Search.EmptyNote"),
-    imageLabel: t("JN.Search.ImageNote")
-  });
-}
-
-function positive(value) {
-  return finite(value) && value > 0 ? value : null;
-}
-
-/** Rendered size hint for placement from v2 `sizing`, never old width/height. */
-function cardPlacementSize(card, note) {
-  const layout = getLayout(note?.layout ?? "plain");
-  // Automatic cards have no stored rendered box. Reserve the layout's widest step so
-  // placement can only err by leaving breathing room, never by overlapping measured text.
-  return sharedPlacementSize(card, {
-    width: layout.widths[layout.widths.length - 1], height: layout.minHeight
-  });
-}
-
-function rotatedCardBounds(card, note) {
-  const { width, height } = cardPlacementSize(card, note);
-  const rotation = finite(card?.rotation) ? card.rotation : 0;
-  const radians = rotation * Math.PI / 180;
-  const cos = Math.abs(Math.cos(radians));
-  const sin = Math.abs(Math.sin(radians));
-  const rotatedWidth = width * cos + height * sin;
-  const rotatedHeight = width * sin + height * cos;
-  const centerX = (finite(card?.x) ? card.x : 0) + width / 2;
-  const centerY = (finite(card?.y) ? card.y : 0) + height / 2;
-  return {
-    left: centerX - rotatedWidth / 2,
-    top: centerY - rotatedHeight / 2,
-    right: centerX + rotatedWidth / 2,
-    bottom: centerY + rotatedHeight / 2
-  };
-}
-
-function boundsOverlap(a, b, padding = CARD_PADDING) {
-  return !(a.right + padding < b.left || a.left > b.right + padding
-    || a.bottom + padding < b.top || a.top > b.bottom + padding);
-}
-
-/**
- * Non-destructive format inspection for a private page.
- *
- * Returns `{ ok: true, workspace, rev }` only for current format 3 data with v2 notes.
- * Anything older or corrupt returns a bounded reason with `workspace: null`. It never
- * writes, migrates or fabricates notes. The private workspace is read from
- * `flags.private.workspace`; `page.system.workspace` is a legacy inspection fallback
- * only and is never written.
- */
-export function inspectWorkspace(page) {
-  const privateFlag = page?.flags?.[MODULE_ID]?.[FLAG] ?? {};
-  const rev = finite(privateFlag.rev) ? privateFlag.rev : 0;
-  const raw = privateFlag.workspace ?? page?.system?.workspace;
-  if (raw === undefined || raw === null) {
-    return { ok: false, reason: "invalid-workspace", format: null, rev, workspace: null };
-  }
-  let value = raw;
-  if (typeof raw === "string") {
-    try {
-      value = JSON.parse(raw);
-    } catch {
-      return { ok: false, reason: "invalid-workspace", format: null, rev, workspace: null };
-    }
-  }
-  const format = Number.isInteger(value?.format) ? value.format : null;
-  if (format !== WORKSPACE_FORMAT) {
-    return { ok: false, reason: "legacy-format", format, rev, workspace: null };
-  }
-  if (!isCurrentWorkspace(value)) {
-    return { ok: false, reason: "invalid-workspace", format, rev, workspace: null };
-  }
-  try {
-    return { ok: true, workspace: normalizeCurrentWorkspace(value), rev };
-  } catch {
-    return { ok: false, reason: "invalid-workspace", format, rev, workspace: null };
-  }
-}
 
 class PrivateStore {
   /** The private journal container entry. Also hosts pending transfer flags. */
@@ -687,16 +123,7 @@ class PrivateStore {
 
   /** Valid transfer records before TTL filtering, so add/remove can physically drop old keys. */
   rawTransfers() {
-    const value = this.container()?.flags?.[MODULE_ID]?.[TRANSFERS_FLAG];
-    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-    const clean = {};
-    for (const [id, record] of Object.entries(value)) {
-      if (TRANSFER_ID_RE.test(id) && !RESERVED_TRANSFER_IDS.has(id)
-          && record && typeof record === "object") {
-        clean[id] = record;
-      }
-    }
-    return clean;
+    return cleanTransferRecords(this.container()?.flags?.[MODULE_ID]?.[TRANSFERS_FLAG]);
   }
 
   pendingTransfers(userId) {
@@ -716,45 +143,7 @@ class PrivateStore {
   async addTransfer(record) {
     const container = this.container();
     if (!container) throw new Error(t("JN.Private.ContainerMissing"));
-    if (!record || typeof record !== "object" || Array.isArray(record)) {
-      throw new Error(t("JN.Transfer.Stale"));
-    }
-    if (typeof record.id !== "string" || !TRANSFER_ID_RE.test(record.id)
-        || RESERVED_TRANSFER_IDS.has(record.id)) {
-      throw new Error(t("JN.Transfer.Stale"));
-    }
-    if (typeof record.fromUserId !== "string" || !record.fromUserId
-        || typeof record.toUserId !== "string" || !record.toUserId) {
-      throw new Error(t("JN.Transfer.UserMissing"));
-    }
-    if (record.fromUserId === record.toUserId) throw new Error(t("JN.Transfer.Self"));
-    const notes = Array.isArray(record.notes) ? record.notes : null;
-    if (!notes || !notes.length) throw new Error(t("JN.Transfer.None"));
-    if (notes.length > MAX_TRANSFER_NOTES) {
-      throw new Error(t("JN.Transfer.TooMany", { max: MAX_TRANSFER_NOTES }));
-    }
-    let totalText = 0;
-    for (const entry of notes) {
-      if (!entry || typeof entry !== "object" || !entry.note || typeof entry.note !== "object") {
-        throw new Error(t("JN.Transfer.Stale"));
-      }
-      totalText += typeof entry.note.body === "string"
-        ? entry.note.body.length
-        : (Array.isArray(entry.note.blocks) ? entry.note.blocks : [])
-          .reduce((sum, block) => sum + (typeof block?.text === "string" ? block.text.length : 0), 0);
-    }
-    if (totalText > MAX_TRANSFER_TEXT) {
-      throw new Error(t("JN.Transfer.TooLarge", { max: MAX_TRANSFER_TEXT }));
-    }
-    let serialized;
-    try {
-      serialized = JSON.stringify(record);
-    } catch {
-      throw new Error(t("JN.Transfer.TooLarge", { max: MAX_TRANSFER_TEXT }));
-    }
-    if (serialized.length > MAX_TRANSFER_STORAGE) {
-      throw new Error(t("JN.Transfer.TooLarge", { max: MAX_TRANSFER_TEXT }));
-    }
+    const notes = validateTransferRecord(record);
 
     const before = this.rawTransfers();
     if (Object.hasOwn(before, record.id)) throw new Error(t("JN.Transfer.Stale"));
@@ -771,16 +160,7 @@ class PrivateStore {
       throw new Error(t("JN.Transfer.SenderInboxFull", { max: MAX_PENDING_PER_SENDER }));
     }
 
-    const clean = foundry.utils.deepClone(record);
-    clean.summary = {
-      count: notes.length,
-      titles: notes.map(entry => deriveNoteName(entry.note).slice(0, MAX_TITLE_LENGTH)),
-      droppedLinks: Number.isFinite(record.summary?.droppedLinks)
-        ? Math.max(0, Math.trunc(record.summary.droppedLinks)) : 0,
-      droppedWaypoints: Number.isFinite(record.summary?.droppedWaypoints)
-        ? Math.max(0, Math.trunc(record.summary.droppedWaypoints)) : 0
-    };
-    if (!Number.isFinite(clean.createdAt)) clean.createdAt = Date.now();
+    const clean = applyTransferSummary(record, notes);
     const changes = {};
     for (const id of expired) {
       changes[`flags.${MODULE_ID}.${TRANSFERS_FLAG}.-=${id}`] = null;
@@ -838,33 +218,6 @@ class PrivateStore {
     return noteIds.every(id => Object.hasOwn(notes, id));
   }
 
-  #requireCurrent(workspace, details = {}) {
-    if (!isObject(workspace) || workspace.format !== WORKSPACE_FORMAT) {
-      throw new PrivateIncompatibleFormat("legacy-format", {
-        format: workspace?.format ?? null,
-        rev: details.rev ?? 0
-      });
-    }
-    if (!isCurrentWorkspace(workspace)) {
-      throw new PrivateIncompatibleFormat("invalid-workspace", {
-        format: workspace.format,
-        rev: details.rev ?? 0
-      });
-    }
-    return normalizeCurrentWorkspace(workspace);
-  }
-
-  #inspectOrThrow(page) {
-    const status = this.inspectWorkspace(page);
-    if (!status.ok) {
-      throw new PrivateIncompatibleFormat(status.reason, {
-        format: status.format,
-        rev: status.rev
-      });
-    }
-    return status;
-  }
-
   /**
    * Saves the imported workspace and the acceptance receipt in one page update. If the later
    * transfer removal fails, a retry finds the receipt and only removes the pending record instead
@@ -887,7 +240,7 @@ class PrivateStore {
     if (expectedRev !== null && expectedRev !== rev) {
       throw new Error(t("JN.Private.SaveConflict"));
     }
-    const clean = this.#requireCurrent(workspace, { rev });
+    const clean = requireCurrentWorkspace(workspace, { rev });
     const receipts = this.acceptedTransfers(page).filter(id => id !== transferId);
     receipts.push(transferId);
     while (receipts.length > MAX_ACCEPTED_TRANSFERS) receipts.shift();
@@ -955,7 +308,7 @@ class PrivateStore {
     const first = importPrivateTransfer(this.read(page), record, userId);
     // T11 replaces transfer payloads with body/layout/skin. Until then the legacy importer
     // produces old note shapes; refuse loudly rather than storing old blocks as private notes.
-    this.#requireCurrent(first.workspace, { rev: this.flags(page).rev ?? 0 });
+    requireCurrentWorkspace(first.workspace, { rev: this.flags(page).rev ?? 0 });
     await this.saveAccepted(
       page, first.workspace, this.flags(page).rev ?? 0, transferId, first.imported
     );
@@ -966,7 +319,7 @@ class PrivateStore {
       // A stale workspace save overwrote the imported notes. Try once more against the latest
       // page state and a fresh revision; if that still does not stick, keep the offer.
       result = importPrivateTransfer(this.read(page), record, userId);
-      this.#requireCurrent(result.workspace, { rev: this.flags(page).rev ?? 0 });
+      requireCurrentWorkspace(result.workspace, { rev: this.flags(page).rev ?? 0 });
       await this.saveAccepted(
         page, result.workspace, this.flags(page).rev ?? 0, transferId, result.imported
       );
@@ -1071,7 +424,7 @@ class PrivateStore {
     if (expectedRev !== null && expectedRev !== rev) {
       throw new Error(t("JN.Private.SaveConflict"));
     }
-    const clean = this.#requireCurrent(workspace, { rev });
+    const clean = requireCurrentWorkspace(workspace, { rev });
     await page.update({
       [`flags.${MODULE_ID}.${FLAG}.workspace`]: JSON.stringify(clean),
       [`flags.${MODULE_ID}.${FLAG}.rev`]: rev + 1
@@ -1176,35 +529,9 @@ class PrivateStore {
     return count;
   }
 
-  /**
-   * v2 note view for the canvas. `name` is derived from the body on read and never stored.
-   * Legacy secrecy/type/hint fields are absent by construction.
-   */
+  /** v2 note view for the canvas; the name is derived from the body on read. */
   noteView(page, note) {
-    const id = note.id;
-    const creationTypeId = normalizeCreationTypeId(note.creationTypeId);
-    const system = {
-      schemaVersion: NOTE_SCHEMA_VERSION,
-      body: note.body,
-      revision: note.revision,
-      layout: note.layout,
-      skin: resolveSkin(note.skin),
-      template: note.template ? clone(note.template) : null,
-      ...(creationTypeId ? { creationTypeId } : {}),
-      attachment: resolveAttachment({ attachment: note.attachment }),
-      links: (note.links ?? []).map(link => clone(link)),
-      authorId: typeof note.authorId === "string" ? note.authorId : (this.ownerId(page) || ""),
-      createdAt: note.createdAt,
-      updatedAt: note.updatedAt,
-      deleted: note.deleted ?? null,
-      lastSave: note.lastSave ? clone(note.lastSave) : null
-    };
-    return {
-      _id: id,
-      id,
-      name: deriveNoteName(note),
-      system: copyOptionalAppearance(note, system)
-    };
+    return noteViewFor(note, this.ownerId(page));
   }
 
   noteViews(page, workspace = undefined) {
@@ -1216,155 +543,53 @@ class PrivateStore {
 
   /** Newest-first private history for a note. Legacy workspaces read as `[]`. */
   listHistory(page, noteId) {
-    const status = this.inspectWorkspace(page);
-    if (!status.ok) return [];
-    return privateHistoryList(status.workspace, noteId);
+    return listHistoryAdapter(page, noteId);
   }
 
   /**
    * Appends one history snapshot in its own workspace update. Prefer the private transport's
    * combined body+history write when a note body changes; this method is for explicit captures.
    */
-  async recordHistory(page, noteId, entry, { expectedRev = null } = {}) {
-    const status = this.#inspectOrThrow(page);
-    const result = appendPrivateSnapshot(status.workspace, noteId, entry);
-    if (!result.recorded) {
-      return { recorded: false, entry: null, workspace: status.workspace, rev: status.rev };
-    }
-    const saved = await this.save(page, result.workspace, expectedRev ?? status.rev);
-    return { recorded: true, entry: result.entry, workspace: saved.workspace, rev: saved.rev };
+  async recordHistory(page, noteId, entry, options = {}) {
+    return recordHistoryAdapter(this, page, noteId, entry, options);
   }
 
   /** Periodic checkpoint honoring the shared 60-second cooldown. */
-  async checkpointHistoryIfDue(page, noteId, entry, { expectedRev = null, now } = {}) {
-    const status = this.#inspectOrThrow(page);
-    const result = checkpointPrivateHistory(status.workspace, noteId, entry, { now });
-    if (!result.recorded) {
-      return { recorded: false, entry: null, workspace: status.workspace, rev: status.rev };
-    }
-    const saved = await this.save(page, result.workspace, expectedRev ?? status.rev);
-    return { recorded: true, entry: result.entry, workspace: saved.workspace, rev: saved.rev };
+  async checkpointHistoryIfDue(page, noteId, entry, options = {}) {
+    return checkpointHistoryIfDueAdapter(this, page, noteId, entry, options);
   }
 
   /** Mandatory pre-restore capture, ignoring the cooldown. */
-  async recordPreRestore(page, noteId, entry, { expectedRev = null } = {}) {
-    const status = this.#inspectOrThrow(page);
-    const result = checkpointPrivateHistory(status.workspace, noteId, entry, {
-      now: entry?.at,
-      force: true
-    });
-    if (!result.recorded) {
-      return { recorded: false, entry: null, workspace: status.workspace, rev: status.rev };
-    }
-    const saved = await this.save(page, result.workspace, expectedRev ?? status.rev);
-    return { recorded: true, entry: result.entry, workspace: saved.workspace, rev: saved.rev };
+  async recordPreRestore(page, noteId, entry, options = {}) {
+    return recordPreRestoreAdapter(this, page, noteId, entry, options);
   }
 
   /** Removes history only for permanently deleted notes. Trash keeps history. */
-  async deleteHistory(page, noteIds, { expectedRev = null } = {}) {
-    const status = this.#inspectOrThrow(page);
-    const result = deletePrivateHistory(status.workspace, noteIds);
-    if (!result.removed) {
-      return { removed: 0, workspace: status.workspace, rev: status.rev };
-    }
-    const saved = await this.save(page, result.workspace, expectedRev ?? status.rev);
-    return { removed: result.removed, workspace: saved.workspace, rev: saved.rev };
+  async deleteHistory(page, noteIds, options = {}) {
+    return deleteHistoryAdapter(this, page, noteIds, options);
   }
 
   // --- Placement and creation -----------------------------------------------------------
 
-  /**
-   * Placement helper for the private canvas. Uses v2 `sizing` for existing cards and
-   * rotated world-space bounds for every box, matching the board placement rule.
-   */
+  /** Placement helper for the private canvas; matches the shared board placement rule. */
   findFreeSpot(cards, w, h, nearX, nearY, rotation = 0, notes = null) {
-    const width = positive(w) ?? getLayout("plain").widths[0];
-    const height = positive(h) ?? getLayout("plain").minHeight;
-    const originX = finite(nearX) ? nearX : 0;
-    const originY = finite(nearY) ? nearY : 0;
-    const existing = Object.entries(cards ?? {})
-      .filter(([, card]) => card && finite(card.x) && finite(card.y))
-      .map(([id, card]) => rotatedCardBounds(card, notes?.[id]));
-    for (let radius = 0; radius < 40; radius++) {
-      for (let step = 0; step < 8; step += 1) {
-        const x = originX + Math.cos(step * 0.785) * radius * PLACEMENT_STEP;
-        const y = originY + Math.sin(step * 0.785) * radius * PLACEMENT_STEP;
-        const candidate = rotatedCardBounds({ x, y, sizing: {
-          mode: "manual", width, minHeight: height
-        } });
-        if (!existing.some(bounds => boundsOverlap(candidate, bounds))) return { x, y };
-      }
-    }
-    return { x: originX, y: originY };
+    return findFreeSpot(cards, w, h, nearX, nearY, rotation, notes);
   }
 
-  /**
-   * Builds a fresh v2 private note and card. Body is the only content authority: title,
-   * layout presentation and portrait are derived on read. Skins seed deterministic tilt.
-   */
-  makeNote({
-    body = "", layout = "plain", skin = null, template = null, creationTypeId = null,
-    appearance = null, noteId, x = 0, y = 0, cards = {}, notes = null
-  } = {}) {
-    const id = typeof noteId === "string" && noteId ? noteId : randomID();
-    const resolvedLayout = isLayout(layout) ? layout : "plain";
-    const bodyText = typeof body === "string" ? body : "";
-    // No explicit skin: use the creation-template defaults (Blank -> Amber, Document ->
-    // Cream, Profile -> Parchment), seeded from the note id for stable tilt.
-    const templateId = resolvedLayout === "profile"
-      ? "profile"
-      : (/^ {0,3}#[ \t]/.test(bodyText) ? "document" : "blank");
-    const resolvedSkin = skin
-      ? seededSkin(resolveSkin(skin), id)
-      : templateSkin(templateId, { noteId: id });
-    const size = getLayout(resolvedLayout);
-    const width = size.widths[0];
-    const height = size.minHeight;
-    const rotation = tiltForSkin(resolvedSkin);
-    const spot = this.findFreeSpot(cards, width, height, x, y, rotation, notes);
-    const ownerId = game.user?.id ?? "";
-    const now = Date.now();
-    const cleanCreationTypeId = normalizeCreationTypeId(creationTypeId);
-    const note = {
-      id,
-      body: bodyText,
-      revision: 0,
-      layout: resolvedLayout,
-      skin: resolvedSkin,
-      template: normalizeTemplateMeta(template),
-      ...(cleanCreationTypeId ? { creationTypeId: cleanCreationTypeId } : {}),
-      attachment: resolveAttachment({}),
-      links: [],
-      authorId: ownerId,
-      createdAt: now,
-      updatedAt: now,
-      schemaVersion: NOTE_SCHEMA_VERSION,
-      deleted: null,
-      lastSave: null
-    };
-    const cleanAppearance = validatedCreationAppearance(appearance);
-    if (cleanAppearance !== undefined) note.appearance = cleanAppearance;
-    return {
-      note,
-      card: {
-        x: spot.x,
-        y: spot.y,
-        sizing: { mode: "auto", width: null, minHeight: null },
-        // Initial main-pin (rotated top-center) world point, matching shared creation and
-        // T10 geometry, so the first automatic render cannot shift a tilted private card.
-        autoSizeOrigin: originFromBox({ x: spot.x, y: spot.y, w: width, h: height }, rotation),
-        rotation,
-        ports: [...DEFAULT_CARD_PORTS],
-        anchors: {
-          main: { kind: "main", x: 0.5, y: 0, createdBy: ownerId }
-        }
-      }
-    };
+  /** Builds a fresh v2 private note and card with deterministic skin tilt. */
+  makeNote(options = {}) {
+    return makePrivateNote(options);
   }
 }
 
 export const privateStore = new PrivateStore();
+
+export { MAX_NAME_LENGTH };
 export {
-  MAX_NAME_LENGTH, MAX_TITLE_LENGTH, MAX_PENDING_TRANSFERS, MAX_PENDING_PER_SENDER,
-  MAX_TRANSFER_STORAGE, MAX_ACCEPTED_TRANSFERS, TRANSFER_TTL_MS
-};
+  WORKSPACE_FORMAT, NOTE_SCHEMA_VERSION, MAX_TITLE_LENGTH, PrivateIncompatibleFormat,
+  isIncompatibleFormat, emptyWorkspace, normalizeNoteV2, normalizeWorkspace, inspectWorkspace
+} from "./private-store/workspace.mjs";
+export {
+  MAX_PENDING_TRANSFERS, MAX_PENDING_PER_SENDER, TRANSFER_TTL_MS, MAX_TRANSFER_STORAGE,
+  MAX_ACCEPTED_TRANSFERS, partitionExpiredTransfers
+} from "./private-store/transfers.mjs";
