@@ -16,6 +16,7 @@ import { renderDocument } from "../scripts/document/render.mjs";
 import { renderNote } from "../scripts/appearance/render/note.mjs";
 import {
   createMeasurementCache,
+  measureNote,
   measurementCacheKey
 } from "../scripts/appearance/render/measurement.mjs";
 
@@ -502,4 +503,57 @@ test("renderer sizing follows declared custom and built-in Document/Profile floo
     body: "# Title\n\nBody", document: document(), sanitizer: identity
   });
   assert.deepEqual(documentResult.measurement.policy, { widths: [300, 380], minHeight: 190, padding: 20 });
+});
+
+test("measurement uses the effective layout, clamps narrow viewports and bounds long bodies", () => {
+  const parsed = {
+    body: Array.from({ length: 900 }, (_, index) => `line ${index}`).join("\n"),
+    effectiveLayout: "profile",
+    template: { id: "profile", slots: { title: true, image: true, annotation: false } },
+    title: { present: true, text: "Title" },
+    blocks: []
+  };
+  let textCalls = 0;
+  const measure = payload => {
+    if (payload.kind === "text") {
+      textCalls += 1;
+      return 120;
+    }
+    return 150;
+  };
+  const narrow = measureNote({
+    appearance: { rendererId: "journalinator:auto", effectiveLayout: "profile" },
+    parsed, html: "", rendererId: "journalinator:auto",
+    measure, availableWidth: 150
+  });
+  assert.ok(narrow.width <= 150, `width ${narrow.width} must fit the available viewport`);
+  assert.ok(narrow.width >= 80);
+  assert.deepEqual(narrow.policy,
+    { widths: [300, 380], minHeight: 190, padding: 20 },
+    "profile effectiveLayout selects the profile policy, not effectLayout");
+  assert.ok(textCalls <= 400, `long-body text measurement is bounded (got ${textCalls})`);
+  const tiny = measureNote({
+    appearance: { rendererId: "journalinator:auto" }, parsed, measure, availableWidth: 70
+  });
+  assert.ok(tiny.width <= 70, "a viewport below the old floor is still clamped");
+  const justBelow = measureNote({
+    appearance: { rendererId: "journalinator:plain" }, parsed, measure, availableWidth: 219
+  });
+  assert.equal(justBelow.width, 219, "the fallback uses the available outer width, not padding-reduced width");
+
+  const base = measurementCacheKey({
+    appearance: { rendererId: "journalinator:plain" }, parsed, rendererId: "journalinator:plain"
+  });
+  const withTemplate = measurementCacheKey({
+    appearance: { rendererId: "journalinator:plain" },
+    parsed: { ...parsed, template: { id: "blank", slots: {} } },
+    rendererId: "journalinator:plain"
+  });
+  const withTitle = measurementCacheKey({
+    appearance: { rendererId: "journalinator:plain" },
+    parsed: { ...parsed, title: { present: false, text: "" } },
+    rendererId: "journalinator:plain"
+  });
+  assert.notEqual(base, withTemplate, "template metadata is part of the measurement key");
+  assert.notEqual(base, withTitle, "title structure is part of the measurement key");
 });

@@ -273,10 +273,8 @@ function builtinRender(rendererId, parsed, { sanitizer, readOnly, legacySelected
     };
   }
   let selected = parsed;
-  if (rendererId === "journalinator:auto") {
-    selected = parseDocument(parsed.body, { selectedLayout: legacySelectedLayout, template });
-  } else if (rendererId === "journalinator:plain") {
-    selected = plainDocument(parseDocument(parsed.body, { selectedLayout: "plain", template }));
+  if (rendererId === "journalinator:plain") {
+    selected = plainDocument(parsed);
   }
   const html = renderDocument(selected, {
     sanitizer: identity,

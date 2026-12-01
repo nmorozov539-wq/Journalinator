@@ -22,12 +22,17 @@ function estimateTextWidth(text, size = 16) {
   return String(text ?? "").length * size * 0.55;
 }
 
+const MAX_MEASURE_LINES = 400;
+const MAX_MEASURE_CHARS = 20000;
+
 function textRuns(parsed) {
-  const body = String(parsed?.body ?? "");
+  const body = String(parsed?.body ?? "").slice(0, MAX_MEASURE_CHARS);
   const runs = [];
   for (const line of body.split(/\n/)) {
     const clean = line.replace(/^\s{0,3}(?:#{1,6}\s+|>\s?|(?:[-*+]|\d{1,9}[.)])\s+)/, "").replace(/[*_~`]/g, "").trim();
-    if (clean) runs.push(clean);
+    if (!clean) continue;
+    runs.push(clean);
+    if (runs.length >= MAX_MEASURE_LINES) break;
   }
   return runs;
 }
@@ -68,7 +73,7 @@ export function sizingFor(appearance) {
   }
   const rendererId = appearance?.rendererId;
   if (rendererId === "journalinator:document" || rendererId === "journalinator:profile"
-      || appearance?.effectLayout === "profile") {
+      || appearance?.effectiveLayout === "profile") {
     return { widths: [300, 380], minHeight: 190, padding: 20 };
   }
   return { widths: [220, 300, 380], minHeight: 120, padding: 20 };
@@ -85,6 +90,10 @@ export function measurementCacheKey({
     fnv1a(JSON.stringify(appearance?.material ?? {})),
     fnv1a(JSON.stringify(appearance?.effects ?? {})),
     Number.isFinite(availableWidth) ? String(availableWidth) : "full",
+    fnv1a(JSON.stringify(sizingFor(appearance))),
+    fnv1a(JSON.stringify(parsed?.template ?? null)),
+    parsed?.effectiveLayout ?? "",
+    fnv1a(JSON.stringify(parsed?.title ?? null)),
     String(registryRevision),
     String(fontRevision),
     String(imageRevision)
@@ -102,7 +111,9 @@ export function measureNote({
   const fitting = Number.isFinite(availableWidth) && availableWidth > 0
     ? sizing.widths.filter(width => width <= availableWidth)
     : sizing.widths;
-  const steps = fitting.length ? fitting : [sizing.widths[0]];
+  const steps = fitting.length
+    ? fitting
+    : [Math.max(1, Math.floor(availableWidth))];
   const width = steps.find(step => step >= required) ?? steps[steps.length - 1];
   const measured = measuredHeight(measure, {
     html, parsed, width, layout: rendererId === "journalinator:profile" ? "profile" : "plain"
