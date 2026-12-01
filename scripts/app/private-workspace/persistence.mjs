@@ -1,0 +1,173 @@
+/**
+ * Private workspace persistence seam.
+ *
+ * Owns the single mutation model for the owner-scoped private workspace: one snapshot for
+ * data + expected revision (D17), serialized writes, page capture so a queued write cannot
+ * retarget a page switch, and the coalesced viewport write. Notes/layout/links/pins modules
+ * call `save` instead of cloning or writing their own CAS.
+ */
+import { privateStore } from "../../store/private-store.mjs";
+import { persistPrivateWorkspace } from "../../private/private-session.mjs";
+
+/** Pins are an optional world feature; an unset legacy setting still means enabled. */
+export function pinsEnabled() {
+  try {
+    return game.settings?.get?.("fvtt-journalinator", "pinsEnabled") !== false;
+  } catch {
+    return true;
+  }
+}
+
+/** The fresh stored page for this workspace, or its last confirmed page object. */
+export function pageOf(ws) {
+  return ws.page ? privateStore.findById(ws.page.id) ?? ws.page : null;
+}
+
+/**
+ * Reusable non-UI persistence seam for the confirmed private workspace.
+ *
+ * Clones the current workspace, lets the caller mutate it, runs the historical
+ * anchor/link normalization and persists with an explicit workspace revision.
+ * It syncs `workspace` on success and mirrors the old `#save` recovery path on
+ * failure. UI output is unchanged; `save`, the viewport queue/flush and the
+ * public `PrivateWorkspace.persistWorkspace` seam all route through this function.
+ */
+export function persistWorkspaceRun(ws, mutator, { silent = false, expectedRev = null, notify = true } = {}) {
+  // Capture the target page at enqueue time so a later setPage cannot retarget this write.
+  const pageId = ws.page?.id ?? null;
+  const run = ws.writeTail.then(
+    () => persistWorkspaceNow(ws, mutator, { silent, expectedRev, notify, pageId }),
+    () => persistWorkspaceNow(ws, mutator, { silent, expectedRev, notify, pageId })
+  );
+  ws.writeTail = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+async function persistWorkspaceNow(ws, mutator, { silent = false, expectedRev = null, notify = true, pageId = null } = {}) {
+  if (!pageId || ws.page?.id !== pageId) return { ok: false, reason: "pageChanged" };
+  const page = pageOf(ws);
+  if (!page || page.id !== pageId) return { ok: false, reason: "pageChanged" };
+  let status;
+  try {
+    status = privateStore.inspectWorkspace(page);
+  } catch (error) {
+    status = { ok: false, error };
+  }
+  if (!status?.ok) {
+    const error = status?.error ?? new Error("incompatible private workspace");
+    if (notify) ui.notifications?.warn(error.message);
+    return {
+      ok: false,
+      reason: "incompatible",
+      error
+    };
+  }
+  // Data and expected revision come from one snapshot, so a page another tab already advanced
+  // is never overwritten with this tab's stale in-memory copy.
+  const rev = Number.isInteger(expectedRev) ? expectedRev : status.rev;
+  try {
+    const result = await persistPrivateWorkspace({
+      page,
+      workspace: status.workspace,
+      privateStore,
+      expectedRev: rev,
+      mutator,
+      pinsEnabled: pinsEnabled()
+    });
+    if (result?.aborted) return { ok: false, reason: "rejected" };
+    if (ws.page?.id !== pageId) {
+      return { ok: false, reason: "pageChanged", rev: result.rev };
+    }
+    ws.workspace = result.workspace;
+    if (!silent) ws.onChange();
+    return { ok: true, workspace: result.workspace, rev: result.rev };
+  } catch (err) {
+    if (notify) ui.notifications?.warn(err.message);
+    let reason = err?.name === "JN.Private.IncompatibleFormat" ? "incompatible" : "storage-failed";
+    let after = null;
+    try { after = privateStore.inspectWorkspace(pageOf(ws)); } catch { /* keep the generic reason */ }
+    if (after?.ok && after.rev !== rev) reason = "staleRevision";
+    if (ws.page?.id === pageId) {
+      try { ws.reloadWorkspace(); } catch { /* keep the last confirmed workspace */ }
+      if (!silent) ws.onChange();
+    }
+    return {
+      ok: false,
+      reason,
+      rev: after?.ok ? after.rev : null,
+      error: err
+    };
+  }
+}
+
+/** Boolean `#save` compatibility: true only when the caller's change persisted. */
+export async function save(ws, mutator, { silent = false } = {}) {
+  return (await ws.persistWorkspace(mutator, { silent })).ok;
+}
+
+/** Resolve after every queued write so undo sees its delete's entry. */
+export function waitForWrites(ws) {
+  return ws.writeTail;
+}
+
+function clearViewportTimer(ws) {
+  if (ws.viewportTimer !== null) {
+    globalThis.clearTimeout?.(ws.viewportTimer);
+    ws.viewportTimer = null;
+  }
+}
+
+/** Save the pending user viewport before the page changes or the workspace is destroyed. */
+export function flushViewport(ws) {
+  clearViewportTimer(ws);
+  const pending = ws.pendingViewport;
+  ws.pendingViewport = null;
+  if (!pending) return;
+  const page = privateStore.findById(pending.pageId);
+  if (!page) return;
+  const status = privateStore.inspectWorkspace(page);
+  if (!status?.ok) return;
+  // Target the captured page directly: the queued setPage may already have swapped ws.page.
+  void persistPrivateWorkspace({
+    page,
+    workspace: status.workspace,
+    privateStore,
+    expectedRev: status.rev,
+    mutator: data => { data.layout.viewport = pending.value; },
+    pinsEnabled: pinsEnabled()
+  }).catch(() => { /* a failed viewport save is cosmetic */ });
+}
+
+/** Coalesced viewport persistence: one write per gesture, tied to its workspace page. */
+export function queueViewport(ws, view) {
+  if (!ws.page?.id || !view) return;
+  if (!Number.isFinite(view.x) || !Number.isFinite(view.y)
+      || !Number.isFinite(view.k) || view.k <= 0) return;
+  const stored = ws.workspace?.layout?.viewport;
+  if (!stored && Math.abs(view.x) < 0.5 && Math.abs(view.y) < 0.5
+      && Math.abs(view.k - 1) < 0.001) {
+    return; // the initial centered view is not a user viewport change
+  }
+  if (stored && Math.abs(stored.x - view.x) < 0.5
+      && Math.abs(stored.y - view.y) < 0.5 && Math.abs(stored.zoom - view.k) < 0.001) {
+    return;
+  }
+  ws.pendingViewport = {
+    pageId: ws.page.id,
+    value: { x: view.x, y: view.y, zoom: view.k }
+  };
+  if (ws.viewportTimer !== null) {
+    globalThis.clearTimeout?.(ws.viewportTimer);
+    ws.viewportTimer = null;
+  }
+  ws.viewportTimer = globalThis.setTimeout?.(() => {
+    ws.viewportTimer = null;
+    const pending = ws.pendingViewport;
+    ws.pendingViewport = null;
+    if (!pending || ws.page?.id !== pending.pageId) return;
+    void ws.persistWorkspace(data => {
+      data.layout.viewport = pending.value;
+    }, { silent: true, notify: false });
+  }, 150);
+  ws.viewportTimer?.unref?.();
+}
