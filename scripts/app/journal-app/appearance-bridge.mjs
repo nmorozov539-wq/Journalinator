@@ -1,0 +1,1089 @@
+/**
+ * Journal app appearance bridge.
+ *
+ * Owns every canonical appearance target/resolve/apply path used by the app chrome: note,
+ * stamp, pin and link appearance, canonical note renderers, stored-appearance checks, personal
+ * note presets, the pinned link-pen default, board background refresh and the appearance
+ * dropdown/panel lifecycle. The controller works through the host's documented internal seams
+ * (`_currentView`, `_sharedCanvas`, `_privateWorkspace`, `_noteFor`, `_noteRecord`,
+ * `_noteLocked`, `_selectionNoteLocked`, `_sharedWritable`, `_warnIncompatible`, `_warnLocked`,
+ * `_withShortLease`, `_refreshBoard`, `_creation`) and never touches another module's private
+ * class fields.
+ */
+import { t } from "../../i18n.mjs";
+import { requestEditReply, requestWrite } from "../../socket.mjs";
+import { notesStore } from "../../store/notes-store.mjs";
+import { privateStore } from "../../store/private-store.mjs";
+import { getTheme } from "../../styles/themes.mjs";
+import { resolveSkin } from "../../skins/registry.mjs";
+import { threadLayerSpecs } from "../../link-thread.mjs";
+import { pickImagePath } from "../../image-picker.mjs";
+import { cloneJson } from "../../appearance/schema.mjs";
+import { personalPresetId } from "../../appearance/presets.mjs";
+import { normalizeTemplateMeta } from "../../templates.mjs";
+import { creationTypeForNote } from "../creation-registry.mjs";
+import { AppearancePanel } from "../appearance-panel.mjs";
+import { bindAppearanceRoot } from "../appearance-roots.mjs";
+import {
+  ensureLinkPenDefault, persistLinkPenDefault, waitForLinkPenDefault
+} from "../../appearance/link-creation.mjs";
+import { getLinkPen, onLinkPenChange } from "../../pen-store.mjs";
+import { promptImageSource } from "../image-dialog.mjs";
+import { creationRegistry } from "./creation.mjs";
+import { appearanceFacade } from "./access.mjs";
+
+/**
+ * Build and persist one personal note preset from the canonical STORED note appearance.
+ * Exported for focused tests; production always enters through the selected-note column.
+ */
+export async function persistNoteAppearancePreset({
+  appearance, target, note, label, userId, localId = notePresetLocalId()
+} = {}) {
+  const name = typeof label === "string" ? label.trim() : "";
+  if (!appearance || !target || !note || !userId || !name) return { ok: false };
+  let stored = null;
+  try {
+    stored = appearance.settings.read(target)?.stored?.note ?? null;
+  } catch {
+    return { ok: false };
+  }
+  if (!stored || typeof stored !== "object") return { ok: false };
+  const preset = {
+    version: 1,
+    id: personalPresetId(userId, localId),
+    label: name,
+    values: { note: cloneJson(stored) },
+    creationTypeId: creationTypeForNote(note),
+    unset: []
+  };
+  try {
+    const saved = await appearance.presets.register(preset, { persist: true });
+    return saved ? { ok: true, preset: saved } : { ok: false };
+  } catch (error) {
+    return { ok: false, error };
+  }
+}
+
+/** Unique personal preset local id (the personal namespace is added by the preset API). */
+function notePresetLocalId() {
+  let random = "";
+  try {
+    if (globalThis.crypto?.getRandomValues) {
+      const buffer = new Uint32Array(1);
+      globalThis.crypto.getRandomValues(buffer);
+      random = buffer[0].toString(36);
+    }
+  } catch { /* fall through to Math.random */ }
+  if (!random) random = Math.floor(Math.random() * 0xffffffff).toString(36);
+  return `note-${Date.now().toString(36)}-${random}`.toLowerCase().slice(0, 80);
+}
+
+/** Current scene label for the scene-palette status line. */
+function appearanceSceneName() {
+  return globalThis.canvas?.scene?.name ?? game.scenes?.active?.name ?? "";
+}
+
+/** Foundry FilePicker bridge for Canvas texture/picture/frame and quick note-image assets. */
+export function pickAppearanceImage() {
+  return pickImagePath();
+}
+
+/**
+ * Debounces `journalinatorThemeChanged`. The id catches ordinary theme switches; the object
+ * reference catches a regenerated scene palette that keeps the synthetic "scene" id. Repeated
+ * renders return the same cached scene theme object, so they stay silent.
+ */
+export function themeApplicationChanged(previous, next) {
+  if (!next) return false;
+  return !previous || previous.id !== next.id || previous.theme !== next;
+}
+
+export function createAppearanceBridge(host) {
+  let appearancePanel = null;
+  let appearanceBinding = null;
+  let appearanceOpen = false;
+  let appearanceContext = null;
+  let appearanceChangeUnsubscribe = null;
+  let linkPenDefaultUnsubscribe = null;
+  let lastAppliedTheme = null;
+  let onToolbarPointerDown = null;
+  let toolbarPointerTarget = null;
+
+  function penTheme() {
+    return getTheme(game.settings.get("fvtt-journalinator", "boardTheme") ?? "stylized");
+  }
+
+  function linkAppearanceTarget({ noteId = null, linkId = null, boardPin = false } = {}) {
+    if (!linkId) return null;
+    if (host._currentView() === "private") {
+      const page = host._privateWorkspace().page;
+      if (!page?.id) return null;
+      return {
+        kind: boardPin ? "pin-link" : "note-link",
+        board: "private",
+        workspaceId: page.id,
+        ...(boardPin ? {} : { noteId }),
+        linkId
+      };
+    }
+    return {
+      kind: boardPin ? "pin-link" : "note-link",
+      board: "shared",
+      ...(boardPin ? {} : { noteId }),
+      linkId
+    };
+  }
+
+  function resolveLinkAppearance(context = {}) {
+    const appearance = appearanceFacade();
+    const target = linkAppearanceTarget(context);
+    if (!appearance || !target) return null;
+    try {
+      const resolved = appearance.resolve({ target });
+      const value = resolved?.value ?? null;
+      return value?.link ?? value ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Canonical preview appearance for the legacy pen style. */
+  function resolvePenAppearance(style = {}) {
+    const appearance = appearanceFacade();
+    if (!appearance || !style) return null;
+    const theme = getTheme(game.settings.get("fvtt-journalinator", "boardTheme") ?? "stylized");
+    const palette = theme?.links?.colors ?? {};
+    // Match projectLegacyLink: an empty slot resolves to link1/link2, not the
+    // material dye/accent. A new link without an envelope must look like the preview.
+    const primarySlot = style.color || "link1";
+    const secondarySlot = style.secondaryColor || "link2";
+    const primary = palette[primarySlot] ?? theme?.materials?.threads?.dyes?.[0] ?? "#b85d4d";
+    const secondary = palette[secondarySlot] ?? theme?.materials?.threads?.dyes?.[1] ?? "#c7a45e";
+    const values = {
+      materialId: style.material === "double"
+        ? "journalinator:link-double" : "journalinator:link-linen",
+      thickness: Number(style.thickness) || 2.6,
+      hang: Number.isFinite(Number(style.slack)) ? Number(style.slack) : 0.09,
+      color: { type: "literal", value: primary },
+      secondaryColor: { type: "literal", value: secondary },
+      pattern: style.pattern,
+      ends: style.ends
+    };
+    try {
+      const resolved = appearance.resolve({
+        target: { kind: "viewer", userId: game.user.id },
+        draft: { set: { placement: { link: values } } }
+      });
+      return resolved?.value?.placement?.link ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Canonical appearance used only by the toolbar's miniature link previews. The
+   * live facade is preferred; without it, the same theme palette and layer recipe
+   * still paint a readable preview.
+   */
+  function resolvePenPreviewAppearance(style = {}) {
+    const canonical = resolvePenAppearance(style);
+    if (canonical?.material?.layers?.length) return canonical;
+    const theme = penTheme();
+    const palette = theme?.links?.colors ?? {};
+    const primarySlot = style.color || "link1";
+    const secondarySlot = style.secondaryColor || "link2";
+    const primary = palette[primarySlot] ?? theme?.materials?.threads?.dyes?.[0] ?? "#b85d4d";
+    const secondary = palette[secondarySlot] ?? theme?.materials?.threads?.dyes?.[1] ?? "#c7a45e";
+    const spec = threadLayerSpecs(style.material, style.thickness);
+    return {
+      materialId: style.material === "double"
+        ? "journalinator:link-double" : "journalinator:link-linen",
+      material: { base: spec.base, layers: spec.layers },
+      thickness: spec.thickness,
+      color: primary,
+      secondaryColor: secondary,
+      pattern: style.pattern,
+      ends: style.ends,
+      hang: Number.isFinite(Number(style.slack)) ? Number(style.slack) : 0.09
+    };
+  }
+
+  function resolveStampDefault() {
+    const appearance = appearanceFacade();
+    if (!appearance) return null;
+    try {
+      const resolved = appearance.resolve({ target: { kind: "viewer", userId: game.user.id } });
+      return resolved?.value?.placement?.stamp ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  function noteTarget(noteId) {
+    if (!noteId) return null;
+    if (host._currentView() === "private") {
+      const page = host._privateWorkspace().page;
+      if (!page?.id) return null;
+      return { kind: "note", board: "private", workspaceId: page.id, noteId };
+    }
+    return { kind: "note", board: "shared", noteId };
+  }
+
+  function resolveNoteAppearance(noteId) {
+    const appearance = appearanceFacade();
+    const target = noteTarget(noteId);
+    if (!appearance || !target) return null;
+    try {
+      const resolved = appearance.resolve({ target });
+      const note = resolved?.value?.note ?? null;
+      if (!note) return null;
+      const requested = resolved.requestedIds ?? {};
+      const requestedRenderer = requested["/note/rendererId"] ?? requested["/rendererId"] ?? null;
+      const requestedMaterial = requested["/note/material/definitionId"]
+        ?? requested["/material/definitionId"] ?? null;
+      return {
+        ...note,
+        ...(requestedRenderer ? { rendererId: requestedRenderer } : {}),
+        ...(requestedMaterial
+          ? { material: { ...note.material, definitionId: requestedMaterial } }
+          : {}),
+        key: resolved.key ?? null,
+        requestedIds: requested,
+        diagnostics: resolved.diagnostics ?? []
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async function applyNoteCanonical(noteId, patch, {
+    private: isPrivate = false, lease = null, workspaceRevision = null
+  } = {}) {
+    const appearance = appearanceFacade();
+    const target = noteTarget(noteId);
+    if (!appearance || !target) return false;
+    const read = appearance.settings.read(target);
+    const request = {
+      target,
+      expectedRevision: Number.isInteger(read?.revision) ? read.revision : 0,
+      lease,
+      // The note controls pass a category patch (`{note:{...}}`); the public
+      // mutation boundary accepts only `{set,unset}`.
+      patch: patch && (Object.hasOwn(patch, "set") || Object.hasOwn(patch, "unset"))
+        ? patch : { set: patch ?? {}, unset: [] }
+    };
+    if (isPrivate) request.expectedWorkspaceRevision = workspaceRevision;
+    try {
+      const result = await appearance.settings.apply(request);
+      return result?.ok === true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function updateNoteAppearance(ids, patch, context = {}) {
+    const noteIds = Array.isArray(ids) ? ids : [];
+    if (!noteIds.length) return false;
+    let ok = true;
+    for (const noteId of noteIds) {
+      if (host._currentView() === "private") {
+        ok = await host._privateWorkspace().applyNoteAppearance(noteId, patch, context) && ok;
+      } else {
+        const result = await host._withShortLease(noteId, lease =>
+          applyNoteCanonical(noteId, patch, { lease }));
+        ok = (result === true) && ok;
+      }
+    }
+    return ok;
+  }
+
+  function stampTarget(noteId) {
+    if (!noteId) return null;
+    if (host._currentView() === "private") {
+      const page = host._privateWorkspace().page;
+      if (!page?.id) return null;
+      return { kind: "note", board: "private", workspaceId: page.id, noteId };
+    }
+    return { kind: "note", board: "shared", noteId };
+  }
+
+  function resolveStampAppearance(noteId) {
+    const appearance = appearanceFacade();
+    const target = stampTarget(noteId);
+    if (!appearance || !target) return null;
+    try {
+      const read = appearance.settings.read(target);
+      const resolved = appearance.resolve({ target });
+      const stamp = resolved?.value?.stamp ?? null;
+      const stored = read?.stored?.stamp ?? null;
+      if (stamp) {
+        // A saved-but-missing definition keeps its stored ID so the picker can
+        // retain and diagnose it; the renderer will not paint a substitute.
+        const requested = stored?.definitionId;
+        return requested && requested !== stamp.definitionId
+          ? { ...stamp, definitionId: requested, missing: true }
+          : stamp;
+      }
+      if (stored?.enabled === true && stored.definitionId) {
+        return {
+          enabled: true,
+          definitionId: stored.definitionId,
+          ink: stored.ink ?? { type: "literal", value: "#b85347" },
+          size: stored.size ?? 108,
+          missing: true
+        };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function applyStampCanonical(noteId, fields, {
+    private: isPrivate = false, lease = null, workspaceRevision = null
+  } = {}) {
+    const appearance = appearanceFacade();
+    const target = stampTarget(noteId);
+    if (!appearance || !target) return false;
+    const read = appearance.settings.read(target);
+    const request = {
+      target,
+      expectedRevision: Number.isInteger(read?.revision) ? read.revision : 0,
+      lease,
+      patch: { set: { stamp: fields }, unset: [] }
+    };
+    if (isPrivate) request.expectedWorkspaceRevision = workspaceRevision;
+    try {
+      const result = await appearance.settings.apply(request);
+      return result?.ok === true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function updateStampAppearance(noteId, fields, context = {}) {
+    // Capture the board with the write: a view switch during the async apply must
+    // not redirect legacy-label cleanup to another board.
+    const isPrivate = host._currentView() === "private";
+    let result = false;
+    if (isPrivate) {
+      result = await host._privateWorkspace().applyStampAppearance(noteId, fields, context);
+    } else {
+      result = await host._withShortLease(noteId, lease =>
+        applyStampCanonical(noteId, fields, { lease })) === true;
+    }
+    if (result && context?.legacyLabelId) {
+      const labelId = context.legacyLabelId;
+      if (isPrivate) await host._privateWorkspace().removeLabel(labelId);
+      else await requestWrite({ type: "removeLabel", labelId });
+    }
+    return result;
+  }
+
+  function pinAppearanceTarget({ noteId = null, anchorId = null, pinId = null, attached = false } = {}) {
+    const target = attached
+      ? { kind: "anchor-pin", noteId, anchorId }
+      : { kind: "board-pin", pinId };
+    if (!target.noteId && !target.pinId) return null;
+    if (host._currentView() === "private") {
+      const page = host._privateWorkspace().page;
+      if (!page?.id) return null;
+      return { ...target, board: "private", workspaceId: page.id };
+    }
+    return { ...target, board: "shared" };
+  }
+
+  function resolvePinAppearance(context = {}) {
+    const appearance = appearanceFacade();
+    const target = pinAppearanceTarget(context);
+    if (!appearance || !target) return null;
+    try {
+      const stored = appearance.settings.read(target)?.stored?.pin ?? null;
+      const resolved = appearance.resolve({ target });
+      const value = resolved?.value ?? null;
+      if (!value) return null;
+      // A saved-but-missing definition keeps its stored ID for diagnostics and
+      // subsequent complete writes; the renderer already falls back to enamel.
+      const definitionId = stored?.definitionId ?? value.definitionId;
+      // `playerId:null` means "follow creator". Preserve the explicit/stored
+      // selection (including absence) so the creator swatch stays selected and a
+      // style write cannot freeze the effective creator ID.
+      const playerId = Object.hasOwn(stored ?? {}, "playerId") ? stored.playerId : null;
+      return { ...value, definitionId, playerId };
+    } catch {
+      return null;
+    }
+  }
+
+  function resolvePinStored(context = {}) {
+    const appearance = appearanceFacade();
+    const target = pinAppearanceTarget(context);
+    if (!appearance || !target) return null;
+    try {
+      const stored = appearance.settings.read(target)?.stored?.pin ?? null;
+      return stored && typeof stored === "object" ? stored : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function resolvePinDefaultStored() {
+    const appearance = appearanceFacade();
+    if (!appearance) return null;
+    try {
+      const stored = appearance.settings.read({
+        kind: "viewer", userId: game.user.id
+      })?.stored?.placement?.pin ?? null;
+      return stored && typeof stored === "object" ? stored : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Batch pin appearance: preflight every target, then apply with each expected revision. */
+  async function updatePinAppearanceBatch(contexts = [], fields = {}) {
+    const appearance = appearanceFacade();
+    if (!appearance || !Array.isArray(contexts) || !contexts.length) return false;
+    const blocked = new Set([
+      "missing-target", "forbidden", "locked", "invalid-input", "no-active-gm",
+      "incompatible", "unsupported-version", "leaseLost", "unavailable"
+    ]);
+    const writes = [];
+    const seen = new Set();
+    for (const context of contexts) {
+      const target = pinAppearanceTarget(context);
+      if (!target) return false;
+      const key = JSON.stringify(target);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const lockCanvas = target.board === "private"
+        ? host._privateWorkspace().canvas : host._sharedCanvas();
+      if (context?.noteId && lockCanvas?.isNoteLocked?.(context.noteId)) return false;
+      const read = appearance.settings.read(target);
+      if (!read || (read.diagnostics ?? []).some(entry => blocked.has(entry.code))) return false;
+      const write = {
+        target,
+        expectedRevision: Number.isInteger(read.revision) ? read.revision : 0,
+        patch: { set: { pin: fields }, unset: [] }
+      };
+      if (target.board === "private") {
+        const page = host._privateWorkspace().page;
+        const status = page && page.id === target.workspaceId
+          ? privateStore.inspectWorkspace(page) : null;
+        if (!status?.ok) return false;
+        write.expectedWorkspaceRevision = status.rev;
+      }
+      writes.push(write);
+    }
+    if (!writes.length) return false;
+    // The appearance API has no cross-page transaction for ordinary multi-target patches.
+    // Preflight is all-or-nothing; storage is applied sequentially and the first rejected
+    // write makes the whole command report failure. Private writes share one workspace
+    // revision, so each application refreshes that revision against the same workspace.
+    for (const write of writes) {
+      if (write.target.board === "private") {
+        const page = host._privateWorkspace().page;
+        const status = page && page.id === write.target.workspaceId
+          ? privateStore.inspectWorkspace(page) : null;
+        if (!status?.ok) return false;
+        write.expectedWorkspaceRevision = status.rev;
+      }
+      try {
+        const result = await appearance.settings.apply(write);
+        if (result?.ok !== true) return false;
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  async function updatePinAppearance(context = {}, fields = {}) {
+    const appearance = appearanceFacade();
+    const target = pinAppearanceTarget(context);
+    if (!appearance || !target) return false;
+    const read = appearance.settings.read(target);
+    const request = {
+      target,
+      expectedRevision: Number.isInteger(read?.revision) ? read.revision : 0,
+      patch: { set: { pin: fields }, unset: [] }
+    };
+    if (target.board === "private") {
+      const page = host._privateWorkspace().page;
+      const status = page ? privateStore.inspectWorkspace(page) : null;
+      if (!status?.ok) return false;
+      request.expectedWorkspaceRevision = status.rev;
+    }
+    try {
+      const result = await appearance.settings.apply(request);
+      return result?.ok === true;
+    } catch {
+      return false;
+    }
+  }
+
+  function resolvePinDefault() {
+    const appearance = appearanceFacade();
+    if (!appearance) return null;
+    const target = { kind: "viewer", userId: game.user.id };
+    try {
+      const stored = appearance.settings.read(target)?.stored?.placement?.pin ?? null;
+      const resolved = appearance.resolve({ target });
+      const value = resolved?.value?.placement?.pin ?? null;
+      if (!value) return null;
+      return {
+        ...value,
+        definitionId: stored?.definitionId ?? value.definitionId,
+        playerId: Object.hasOwn(stored ?? {}, "playerId") ? stored.playerId : null
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async function updatePinDefault(fields = {}) {
+    const appearance = appearanceFacade();
+    if (!appearance) return false;
+    const target = { kind: "viewer", userId: game.user.id };
+    const read = appearance.settings.read(target);
+    try {
+      const result = await appearance.settings.apply({
+        target,
+        expectedRevision: Number.isInteger(read?.revision) ? read.revision : 0,
+        patch: { set: { placement: { pin: fields } }, unset: [] }
+      });
+      return result?.ok === true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function updateLinkAppearance(context = {}, fields = {}) {
+    const appearance = appearanceFacade();
+    const target = linkAppearanceTarget(context);
+    if (!appearance || !target) return { ok: false };
+    const read = appearance.settings.read(target);
+    const request = {
+      target,
+      expectedRevision: Number.isInteger(read?.revision) ? read.revision : 0,
+      patch: { set: { link: fields }, unset: [] }
+    };
+    if (target.board === "private") {
+      const page = host._privateWorkspace().page;
+      const status = page ? privateStore.inspectWorkspace(page) : null;
+      if (!status?.ok) return { ok: false };
+      request.expectedWorkspaceRevision = status.rev;
+    }
+    try {
+      return await appearance.settings.apply(request);
+    } catch (error) {
+      return { ok: false, error: { code: "storage-failed", message: error?.message ?? String(error) } };
+    }
+  }
+
+  async function linkCreationAppearance() {
+    const appearance = appearanceFacade();
+    if (!appearance) return null;
+    const theme = penTheme();
+    await ensureLinkPenDefault(appearance, game.user.id, getLinkPen(),
+      theme?.links?.colors, theme?.materials?.threads?.dyes);
+    await waitForLinkPenDefault(game.user.id);
+    return host._creation.appearance("link");
+  }
+
+  function appearanceSkinPatch(patch) {
+    const clean = {};
+    for (const key of ["paper", "font", "torn", "backgroundImage"]) {
+      if (Object.hasOwn(patch ?? {}, key)) clean[key] = patch[key];
+    }
+    return clean;
+  }
+
+  /** Short-lease appearance/layout write; body text and revision are untouched. */
+  async function applyAppearance(ids, patch = {}) {
+    if (!Array.isArray(ids) || !ids.length) return false;
+    if (!notesStore.getSchemaStatus().current) {
+      host._warnIncompatible();
+      return false;
+    }
+    if (host._sharedCanvas().readOnly) return false;
+    if (ids.some(id => host._noteLocked(id))) {
+      host._warnLocked();
+      return false;
+    }
+    let applied = false;
+    for (const noteId of ids) {
+      const note = host._noteFor(noteId);
+      if (!note) continue;
+      const layout = patch.layout === "profile" || patch.layout === "plain"
+        ? patch.layout
+        : (note.system.layout === "profile" ? "profile" : "plain");
+      const skin = resolveSkin({ ...resolveSkin(note), ...appearanceSkinPatch(patch) });
+      const reply = await host._withShortLease(noteId, lease => requestEditReply({
+        type: "saveNoteAppearance", noteId, lease, layout, skin
+      }));
+      if (reply?.type === "noteAppearanceAck") applied = true;
+    }
+    if (applied) {
+      if (host._currentView() === "shared" && host._sharedCanvas().root.isConnected) {
+        host._sharedCanvas().update(notesStore.getAllNotes(), notesStore.getLayout());
+      }
+    }
+    return applied;
+  }
+
+  async function chooseBackground(ids) {
+    if (!Array.isArray(ids) || !ids.length) return false;
+    const note = host._noteFor(ids[0]);
+    const current = resolveSkin(note).backgroundImage ?? "";
+    const src = await promptImageSource(
+      t("JN.Skin.BackgroundImage"),
+      current,
+      t("JN.Skin.BackgroundHint")
+    );
+    if (src === null || src === undefined) return false;
+    return applyAppearance(ids, { backgroundImage: src.trim() || null });
+  }
+
+  /**
+   * The renderer a note currently shows. Explicit stored renderers are returned as stored
+   * (an incomplete Profile or missing custom renderer keeps its selection and readable
+   * fallback); Auto is evaluated through the canonical renderer, never inferred from a title.
+   */
+  function resolveEffectiveRendererId(noteId) {
+    const resolved = resolveNoteAppearance(noteId);
+    if (!resolved) return null;
+    const requested = resolved.rendererId ?? "journalinator:auto";
+    if (requested !== "journalinator:auto") return requested;
+    const appearance = appearanceFacade();
+    const render = appearance?.renderers?.renderNote;
+    if (typeof render !== "function") return null;
+    const note = host._noteRecord(noteId);
+    const body = typeof note?.system?.body === "string" ? note.system.body : "";
+    const template = normalizeTemplateMeta(note?.system?.template);
+    const document = host._sharedCanvas()?.root?.ownerDocument ?? globalThis.document;
+    let rendered = null;
+    try {
+      rendered = render({
+        appearance: resolved,
+        body,
+        noteId,
+        readOnly: true,
+        template,
+        legacySelectedLayout: note?.system?.layout === "profile" ? "profile" : "plain",
+        document
+      });
+      const effective = typeof rendered?.effectiveRendererId === "string"
+        ? rendered.effectiveRendererId : null;
+      if (!effective) return null;
+      // A broken/missing renderer falls back to readable plain Markdown. Keep the stored Auto
+      // selection instead of freezing that fallback as a new explicit renderer.
+      const failed = (rendered.diagnostics ?? []).some(diagnostic =>
+        diagnostic.code === "missing-definition" || diagnostic.code === "renderer-error");
+      if (effective === "journalinator:plain" && failed) return requested;
+      return effective;
+    } catch {
+      return null;
+    } finally {
+      try { rendered?.dispose?.(); } catch { /* dispose is best effort */ }
+    }
+  }
+
+  /**
+   * Per-note renderer batch for freezing Auto. Every target is preflighted for write
+   * permission and readability before the first lease; a locked or unreadable note rejects
+   * the whole batch without styling an unlocked subset.
+   */
+  async function setNoteRenderers(entries) {
+    const list = (Array.isArray(entries) ? entries : [])
+      .filter(entry => entry && typeof entry.noteId === "string" && typeof entry.rendererId === "string");
+    if (!list.length) return false;
+    const appearance = appearanceFacade();
+    if (!appearance) return false;
+    const canvas = host._currentView() === "private"
+      ? host._privateWorkspace()?.canvas : host._sharedCanvas();
+    if (!canvas || canvas.readOnly) return false;
+    if (host._currentView() !== "private" && !host._sharedWritable()) return false;
+    if (list.some(entry => host._selectionNoteLocked(entry.noteId))) {
+      host._warnLocked();
+      return false;
+    }
+    for (const entry of list) {
+      const target = noteTarget(entry.noteId);
+      const note = host._noteRecord(entry.noteId);
+      if (!target || !note) return false;
+      let read = null;
+      try { read = appearance.settings.read(target); } catch { return false; }
+      if (!read || (read.diagnostics ?? []).some(diagnostic => [
+        "forbidden", "unavailable", "invalid-input", "incompatible", "unsupported-version"
+      ].includes(diagnostic.code))) {
+        return false;
+      }
+    }
+    let ok = true;
+    for (const entry of list) {
+      const patch = { note: { rendererId: entry.rendererId } };
+      if (host._currentView() === "private") {
+        ok = await host._privateWorkspace().applyNoteAppearance(entry.noteId, patch) && ok;
+      } else {
+        const result = await host._withShortLease(entry.noteId, lease =>
+          applyNoteCanonical(entry.noteId, patch, { lease }));
+        ok = (result === true) && ok;
+      }
+      if (!ok) break;
+    }
+    return ok;
+  }
+
+  /** True only when the canonical note target has a stored note appearance to copy. */
+  function hasStoredNoteAppearance(noteId) {
+    const appearance = appearanceFacade();
+    const target = noteTarget(noteId);
+    if (!appearance || !target) return false;
+    try {
+      const stored = appearance.settings.read(target)?.stored?.note;
+      return stored !== null && stored !== undefined && typeof stored === "object";
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Persist the selected note's STORED appearance as a personal preset. Resolved fallback
+   * colours, geometry and content are deliberately never copied. The note stays selected.
+   */
+  async function saveNotePreset(ids, label) {
+    const noteId = Array.isArray(ids) ? ids[0] : null;
+    if (!noteId || ids.length !== 1) return { ok: false };
+    const appearance = appearanceFacade();
+    const target = noteTarget(noteId);
+    const note = host._noteRecord(noteId);
+    if (!appearance || !target || !note) return { ok: false };
+    const user = game.user;
+    if (!user?.id) return { ok: false };
+    // A new preset may only name a creation type that currently resolves. An older saved
+    // preset with a vanished provider stays readable, but saving a new one must not create
+    // another dangling association.
+    const creationTypeId = creationTypeForNote(note);
+    if (!creationRegistry().has(creationTypeId)) return { ok: false, reason: "unregistered-creation-type" };
+    return persistNoteAppearancePreset({
+      appearance, target, note, label, userId: user.id
+    });
+  }
+
+  function wireNoteControls() {
+    const callbacks = {
+      resolveEffectiveRendererId: noteId => resolveEffectiveRendererId(noteId),
+      onSetNoteRenderers: entries => setNoteRenderers(entries),
+      onSaveNotePreset: (ids, label) => saveNotePreset(ids, label),
+      hasStoredNoteAppearance: noteId => hasStoredNoteAppearance(noteId)
+    };
+    for (const canvas of [host._sharedCanvas(), host._privateWorkspace()?.canvas]) {
+      canvas?.selectionBar?.configure?.(callbacks);
+    }
+    return true;
+  }
+
+  /** Repaint the live board when an appearance change arrives during in-place editing. */
+  function refreshBackground() {
+    const appearance = appearanceFacade();
+    const target = appearanceContext?.backgroundTarget;
+    if (!appearance || !target) return;
+    try {
+      const resolved = appearance.resolve({ target });
+      const value = resolved?.value ?? null;
+      const background = value?.background ?? value ?? null;
+      const canvas = host._currentView() === "private"
+        ? host._privateWorkspace().canvas : host._sharedCanvas();
+      canvas?.setAppearance?.(appearance, background);
+    } catch {
+      // A transiently unavailable background keeps the previous paint.
+    }
+  }
+
+  /** Bind the live appearance root and record the render's appearance context. */
+  function bindRoot(root, context) {
+    const appearanceAvailable = Boolean(context.appearanceAvailable);
+    appearanceBinding?.dispose();
+    appearanceBinding = appearanceAvailable
+      ? bindAppearanceRoot(appearanceFacade(), root, context.appearanceInterface)
+      : null;
+    appearanceContext = {
+      boardOptions: context.themeList,
+      selectedBoard: context.themeChoice,
+      backgroundTarget: context.appearanceBackgroundTarget,
+      backgroundRoot: context.appearanceBackgroundRoot,
+      backgroundModePersonal: context.appearanceModePersonal
+    };
+    // Announce only real changes: a re-render of the same theme (including the cached scene
+    // theme) must not spam the hook, but a scene palette regeneration must.
+    if (themeApplicationChanged(lastAppliedTheme, context.themeObj)) {
+      lastAppliedTheme = { id: context.themeObj.id, theme: context.themeObj };
+      Hooks.callAll("journalinatorThemeChanged", context.themeObj.id, context.themeObj);
+    }
+  }
+
+  function disposeLinkPenDefault() {
+    linkPenDefaultUnsubscribe?.();
+    linkPenDefaultUnsubscribe = null;
+  }
+
+  /** Persist the viewer's chosen pen style as the appearance default. */
+  function bindLinkPenDefault() {
+    disposeLinkPenDefault();
+    linkPenDefaultUnsubscribe = onLinkPenChange(pen => {
+      const appearance = appearanceFacade();
+      if (!appearance) return;
+      const theme = penTheme();
+      persistLinkPenDefault(appearance, game.user.id, pen,
+        theme?.links?.colors, theme?.materials?.threads?.dyes).catch(() => {
+          ui.notifications?.warn(t("JN.Appearance.SaveFailed"));
+        });
+    });
+  }
+
+  /** Subscribe to canonical appearance invalidation for in-place board refreshes. */
+  function subscribeChanges() {
+    const appearance = appearanceFacade();
+    if (typeof appearance?.subscribe === "function") {
+      appearanceChangeUnsubscribe = appearance.subscribe({}, () => {
+        host._refreshBoard();
+      });
+    }
+  }
+
+  /** Forward every shared/private canvas appearance callback to this bridge. */
+  function applyCanvasCallbacks() {
+    const linkAppearanceCallbacks = {
+      resolveLinkAppearance: context => resolveLinkAppearance(context),
+      onUpdateLinkAppearance: (context, fields) => updateLinkAppearance(context, fields),
+      resolvePenAppearance: style => resolvePenAppearance(style)
+    };
+    const stampAppearanceCallbacks = {
+      resolveStampAppearance: noteId => resolveStampAppearance(noteId),
+      onUpdateStampAppearance: (noteId, fields, context) =>
+        updateStampAppearance(noteId, fields, context),
+      resolveStampDefault: () => resolveStampDefault()
+    };
+    const pinAppearanceCallbacks = {
+      resolvePinAppearance: context => resolvePinAppearance(context),
+      resolvePinStored: context => resolvePinStored(context),
+      onUpdatePinAppearance: (context, fields) => updatePinAppearance(context, fields),
+      onUpdatePinAppearanceBatch: (contexts, fields) =>
+        updatePinAppearanceBatch(contexts, fields),
+      resolvePinDefault: () => resolvePinDefault(),
+      resolvePinDefaultStored: () => resolvePinDefaultStored(),
+      onUpdatePinDefault: fields => updatePinDefault(fields),
+      onPinPopoverClosed: () => {
+        for (const details of host.element?.querySelectorAll?.(
+          ".journalinator-pin-defaults, .journalinator-private-pin-defaults") ?? []) {
+          if (details.open) details.open = false;
+        }
+      }
+    };
+    for (const callbacks of [
+      host._sharedCanvas().callbacks, host._privateWorkspace().canvas.callbacks
+    ]) {
+      Object.assign(callbacks, linkAppearanceCallbacks, pinAppearanceCallbacks, stampAppearanceCallbacks);
+    }
+  }
+
+  /** Close the appearance panel as part of a view switch. */
+  function resetPanel() {
+    appearancePanel?.destroy();
+    appearancePanel = null;
+    appearanceOpen = false;
+  }
+
+  function dispose() {
+    disposeLinkPenDefault();
+    appearancePanel?.destroy();
+    appearancePanel = null;
+    appearanceBinding?.dispose();
+    appearanceBinding = null;
+    appearanceOpen = false;
+    if (typeof appearanceChangeUnsubscribe === "function") appearanceChangeUnsubscribe();
+    appearanceChangeUnsubscribe = null;
+  }
+
+  function ensureAppearancePanel(hostElement, details) {
+    if (!hostElement) return null;
+    const appearance = appearanceFacade();
+    if (!appearance) return null;
+    if (!appearancePanel) {
+      appearancePanel = new AppearancePanel({
+        appearance,
+        user: game.user,
+        t,
+        escape: foundry.utils.escapeHTML,
+        selectedBoard: appearanceContext?.selectedBoard ?? null,
+        backgroundTarget: appearanceContext?.backgroundTarget ?? null,
+        backgroundRoot: appearanceContext?.backgroundRoot ?? "background",
+        backgroundModePersonal: Boolean(appearanceContext?.backgroundModePersonal),
+        pickImage: pickAppearanceImage,
+        onPreview: value => appearanceBinding?.update(value),
+        onPreviewBackground: value => {
+          const canvas = host._currentView() === "private"
+            ? host._privateWorkspace().canvas : host._sharedCanvas();
+          canvas.setAppearance(appearanceFacade(), value);
+        },
+        onCanvasAfterSave: () => {
+          const current = host.element?.querySelector?.(".journalinator-appearance") ?? details;
+          appearanceOpen = false;
+          if (current) current.open = false;
+          appearancePanel?.destroy();
+          appearancePanel = null;
+          host.render();
+        },
+        onAfterSave: () => {
+          const current = host.element?.querySelector?.(".journalinator-appearance") ?? details;
+          appearanceOpen = false;
+          if (current) current.open = false;
+          appearancePanel?.destroy();
+          appearancePanel = null;
+          host.render();
+        },
+        onRequestClose: () => {
+          const current = host.element?.querySelector?.(".journalinator-appearance") ?? details;
+          appearanceOpen = false;
+          if (current) current.open = false;
+          appearancePanel?.destroy();
+          appearancePanel = null;
+        },
+        getSceneName: appearanceSceneName
+      });
+      appearancePanel.mount(hostElement);
+      return appearancePanel;
+    }
+    const context = appearanceContext ?? {};
+    // A private workspace removal/acceptance changes the Canvas target while
+    // the dropdown may still be open. Retarget only the Canvas child so an
+    // unrelated dirty Interface draft survives.
+    appearancePanel.setBackgroundContext({
+      target: context.backgroundTarget ?? null,
+      root: context.backgroundRoot ?? "background",
+      modePersonal: Boolean(context.backgroundModePersonal)
+    });
+    appearancePanel.boardOptions = context.boardOptions ?? appearancePanel.boardOptions;
+    appearancePanel.selectedBoard = context.selectedBoard
+      ?? appearancePanel.selectedBoard;
+    if (appearancePanel.panel && appearancePanel.panel.parentElement !== hostElement) {
+      hostElement.append(appearancePanel.panel);
+    }
+    appearancePanel.refreshIfStale();
+    // A re-render creates a new app root and binding; repaint the draft preview.
+    appearancePanel.preview();
+    return appearancePanel;
+  }
+
+  /** Install the once-per-window dropdown dismissal and per-render appearance panel hooks. */
+  function bindPanel(root) {
+    // The window element survives re-renders, so install the delegated listener only once. It
+    // queries live dropdown nodes instead of closing over the ones from a particular render.
+    if (!onToolbarPointerDown) {
+      onToolbarPointerDown = ev => {
+        for (const dropdown of toolbarPointerTarget?.querySelectorAll(".jn-toolbar-dropdown") ?? []) {
+          if (dropdown.contains(ev.target)) continue;
+          if (dropdown.classList.contains("journalinator-appearance") && appearancePanel?.isDirty()) {
+            // A dirty Appearance draft blocks outside-click dismissal; the panel
+            // shows its own Discard / Keep editing confirmation instead.
+            appearancePanel.requestClose();
+            continue;
+          }
+          dropdown.open = false;
+        }
+      };
+      toolbarPointerTarget = root;
+      root.addEventListener("pointerdown", onToolbarPointerDown);
+    }
+    const dropdowns = [...root.querySelectorAll(".jn-toolbar-dropdown")];
+    for (const dropdown of dropdowns) {
+      dropdown.addEventListener("keydown", event => {
+        if (event.key !== "Escape" || !dropdown.open) return;
+        if (dropdown.classList.contains("journalinator-appearance") && appearancePanel) {
+          event.stopPropagation();
+          appearancePanel.requestClose();
+          if (!appearancePanel.isDirty()) {
+            dropdown.open = false;
+            dropdown.querySelector("summary").focus();
+          }
+          return;
+        }
+        event.stopPropagation();
+        dropdown.open = false;
+        dropdown.querySelector("summary").focus();
+      });
+    }
+    const appearanceDetails = root.querySelector(".journalinator-appearance");
+    if (appearanceDetails) {
+      appearanceDetails.addEventListener("toggle", () => {
+        appearanceOpen = appearanceDetails.open;
+        if (appearanceDetails.open) {
+          ensureAppearancePanel(appearanceDetails.querySelector(".jn-ap-host"), appearanceDetails);
+        } else if (appearancePanel?.isDirty()) {
+          // Native details toggling cannot discard a draft: reopen and ask.
+          appearanceDetails.open = true;
+          appearanceOpen = true;
+          appearancePanel.requestClose();
+        } else if (appearancePanel) {
+          appearancePanel.requestClose({ force: true });
+        }
+      });
+      if (appearanceOpen) {
+        appearanceDetails.open = true;
+        ensureAppearancePanel(appearanceDetails.querySelector(".jn-ap-host"), appearanceDetails);
+      }
+    } else {
+      appearancePanel?.destroy();
+      appearancePanel = null;
+      appearanceOpen = false;
+    }
+  }
+
+  function disposeDropdownDismissal() {
+    if (onToolbarPointerDown && toolbarPointerTarget) {
+      toolbarPointerTarget.removeEventListener("pointerdown", onToolbarPointerDown);
+    }
+    onToolbarPointerDown = null;
+    toolbarPointerTarget = null;
+  }
+
+  return {
+    resolveLinkAppearance,
+    resolvePenAppearance,
+    resolvePenPreviewAppearance,
+    resolveStampDefault,
+    resolveNoteAppearance,
+    applyNoteCanonical,
+    updateNoteAppearance,
+    resolveStampAppearance,
+    applyStampCanonical,
+    updateStampAppearance,
+    resolvePinAppearance,
+    resolvePinStored,
+    resolvePinDefaultStored,
+    updatePinAppearanceBatch,
+    updatePinAppearance,
+    resolvePinDefault,
+    updatePinDefault,
+    updateLinkAppearance,
+    linkCreationAppearance,
+    appearanceSkinPatch,
+    applyAppearance,
+    chooseBackground,
+    resolveEffectiveRendererId,
+    setNoteRenderers,
+    hasStoredNoteAppearance,
+    saveNotePreset,
+    wireNoteControls,
+    refreshBackground,
+    bindRoot,
+    bindLinkPenDefault,
+    subscribeChanges,
+    applyCanvasCallbacks,
+    resetPanel,
+    dispose,
+    bindPanel,
+    disposeDropdownDismissal
+  };
+}
