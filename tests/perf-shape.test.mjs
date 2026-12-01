@@ -21,6 +21,7 @@ await makeContainers(env);
 foundry.utils.cleanHTML = html => html;
 
 const { default: JournalCanvas } = await import("../scripts/app/canvas.mjs");
+const { createSelectionBar } = await import("../scripts/app/selection-bar.mjs");
 
 function mount() {
   const canvas = new JournalCanvas({ onSelectNote() {} });
@@ -102,5 +103,29 @@ test("attachment pin style changes invalidate the card render key", () => {
   } finally {
     canvas.disconnectGeometry();
     canvas.root.remove();
+  }
+});
+
+test("an unchanged selection-bar signature performs no option rebuild", () => {
+  let resolves = 0;
+  const bar = createSelectionBar({
+    t: key => key,
+    resolveNoteAppearance: () => {
+      resolves += 1;
+      return { key: "stable", material: {}, effects: {}, renderer: {} };
+    },
+    onUpdateNoteAppearance: () => true
+  });
+  document.body.append(bar.element);
+  const note = { _id: "StableNote000001", system: { layout: "plain", skin: {} } };
+  try {
+    bar.update({ notes: [note] });
+    assert.ok(resolves > 0);
+    resolves = 0;
+    bar.update({ notes: [note] });
+    assert.equal(resolves, 0,
+      "a pan/zoom-equivalent update performs no appearance resolve");
+  } finally {
+    bar.element.remove();
   }
 });

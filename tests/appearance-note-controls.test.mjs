@@ -209,6 +209,7 @@ test("Auto on writes canonical auto for every note; off freezes each effective r
 
   values.get(a._id).rendererId = "journalinator:auto";
   values.get(b._id).rendererId = "journalinator:auto";
+  bar.invalidateAppearance();
   bar.update({ notes: [a, b] });
   assert.equal(auto.getAttribute("aria-pressed"), "true");
 
@@ -320,6 +321,7 @@ test("text popover uses full-width font samples and an ink well in the same pane
   assert.equal(serif.getAttribute("aria-checked"), "false");
   click(serif);
   assert.deepEqual(calls.at(-1).patch.note.material, { font: "serif" });
+  bar.invalidateAppearance();
   bar.update({ notes: [item] });
   assert.equal(bar.element.querySelector(
     '.jn-ap-note-font-choice[data-font="default"]').getAttribute("aria-checked"), "false");

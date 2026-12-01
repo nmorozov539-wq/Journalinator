@@ -615,6 +615,7 @@ export default class JournalApp extends ApplicationV2 {
         ...(requestedMaterial
           ? { material: { ...note.material, definitionId: requestedMaterial } }
           : {}),
+        key: resolved.key ?? null,
         requestedIds: requested,
         diagnostics: resolved.diagnostics ?? []
       };

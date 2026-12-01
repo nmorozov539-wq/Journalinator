@@ -294,6 +294,7 @@ export function createAppearanceApi(deps) {
       return removed;
     },
     get(kind, id) { return registry.get(kind, id); },
+    get revision() { return registry.revision; },
     list(options = {}) { return registry.list(options); },
     async refreshAssets(kind, id) {
       const definition = registry.get(kind, id);

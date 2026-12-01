@@ -115,6 +115,17 @@ export function createSelectionBar({
   let rendererBatchWriter = onSetNoteRenderers;
   let presetSaver = onSaveNotePreset;
   let storedAppearanceCheck = hasStoredNoteAppearance;
+  let definitionsCache = new Map();
+  let appearanceCache = new Map();
+  let appearanceCacheRevision = null;
+
+  const definitionRevision = () => {
+    try {
+      return facade?.registry?.revision ?? facade?.definitions?.revision ?? facade?.revision ?? 0;
+    } catch {
+      return 0;
+    }
+  };
 
   const textFor = (key, fallback) => {
     let value = null;
@@ -435,15 +446,21 @@ export function createSelectionBar({
     typeof resolveNoteAppearance === "function" && typeof onUpdateNoteAppearance === "function";
 
   const definitionsFor = kind => {
+    const cache = definitionsCache;
+    if (cache && cache.has(kind)) return cache.get(kind);
     const source = facade?.definitions ?? definitionsProvider;
+    let value = [];
+    let ok = true;
     try {
-      if (typeof source?.list === "function") return source.list({ kind }) ?? [];
-      if (typeof source === "function") return source(kind) ?? [];
-      if (Array.isArray(source)) return source.filter(definition => !kind || definition.kind === kind);
+      if (typeof source?.list === "function") value = source.list({ kind }) ?? [];
+      else if (typeof source === "function") value = source(kind) ?? [];
+      else if (Array.isArray(source)) value = source.filter(definition => !kind || definition.kind === kind);
     } catch {
-      return [];
+      ok = false;
+      value = [];
     }
-    return [];
+    if (cache && ok) cache.set(kind, value);
+    return value;
   };
 
   const noteContext = () => ({
@@ -723,21 +740,22 @@ export function createSelectionBar({
   };
 
   const syncOptions = (select, options) => {
+    const existing = new Map([...select.options].map(option => [option.value, option]));
     const wanted = new Map();
-    for (const option of options) {
-      wanted.set(option.value, option);
-      let node = [...select.options].find(candidate => candidate.value === option.value);
+    for (const option of options) wanted.set(option.value, option);
+    for (const [value, option] of wanted) {
+      let node = existing.get(value);
       if (!node) {
         node = document.createElement("option");
-        node.value = option.value;
+        node.value = value;
+        select.append(node);
       }
       node.textContent = option.label;
       if (option.missing) node.dataset.missing = "true";
       else delete node.dataset.missing;
-      select.append(node);
     }
-    for (const node of [...select.options]) {
-      if (!wanted.has(node.value)) node.remove();
+    for (const [value, node] of existing) {
+      if (!wanted.has(value)) node.remove();
     }
   };
 
@@ -1186,12 +1204,43 @@ export function createSelectionBar({
     },
     update({ notes = [], lockedIds = [], readOnly = false, editingNoteId = null } = {}) {
       const ids = notes.map(note => note._id);
+      const definitionRev = String(definitionRevision());
+      if (appearanceCacheRevision !== definitionRev) {
+        appearanceCache.clear();
+        appearanceCacheRevision = definitionRev;
+      }
+      const appearanceSignature = notes.map(note => {
+        const noteKey = [
+          note._id, note.system?.revision ?? 0, note.system?.layout ?? "",
+          JSON.stringify(note.system?.skin ?? null),
+          JSON.stringify(note.system?.template ?? null),
+          String(note.system?.body ?? "").length
+        ].join("|");
+        const cached = appearanceCache.get(note._id);
+        if (cached && cached.noteKey === noteKey && cached.revision === definitionRev) {
+          return cached.key;
+        }
+        if (typeof resolveNoteAppearance !== "function") return "";
+        try {
+          const value = resolveNoteAppearance(note._id);
+          const key = value?.key ?? JSON.stringify(value ?? null);
+          appearanceCache.set(note._id, { noteKey, revision: definitionRev, key });
+          return key;
+        } catch {
+          return "unavailable";
+        }
+      }).join(";");
       const signature = [
         ids.join(","),
         lockedIds.join(","),
         readOnly ? "1" : "0",
         editingNoteId ?? "",
-        notes.map(note => `${note.system?.layout ?? "plain"}|${JSON.stringify(note.system?.skin ?? null)}`).join(";")
+        notes.map(note => `${note.system?.layout ?? "plain"}|${JSON.stringify(note.system?.skin ?? null)}`).join(";"),
+        appearanceSignature,
+        definitionRev,
+        notes.length === 1 && typeof storedAppearanceCheck === "function"
+          ? (() => { try { return storedAppearanceCheck(notes[0]._id) ? "1" : "0"; } catch { return "e"; } })()
+          : ""
       ].join("::");
       const changed = signature !== current.signature;
       current = { ids, notes, lockedIds, readOnly, editingNoteId, signature, open: current.open };
@@ -1202,6 +1251,9 @@ export function createSelectionBar({
         return false;
       }
       element.hidden = false;
+      // Pan/zoom and other geometry-only updates keep the same signature: no option DOM work.
+      if (!changed) return true;
+      if (changed) definitionsCache = new Map();
       const focus = captureFocus();
       const scroll = captureScroll();
       renderCanonical();
@@ -1214,12 +1266,21 @@ export function createSelectionBar({
     /** Connect the appearance facade used to list registered definitions. */
     setAppearance(appearance) {
       facade = appearance ?? null;
+      definitionsCache = new Map();
+      this.invalidateAppearance();
       renderCanonical();
       renderDisabled();
       return api;
     },
+    /** The next update must re-resolve appearance (definition/settings/draft change). */
+    invalidateAppearance() {
+      appearanceCache = new Map();
+      appearanceCacheRevision = null;
+      return api;
+    },
     /** JournalApp adds the effective-renderer and preset callbacks after canvas construction. */
     configure(callbacks = {}) {
+      definitionsCache = new Map();
       if (Object.hasOwn(callbacks, "resolveEffectiveRendererId")) {
         effectiveRendererResolver = callbacks.resolveEffectiveRendererId;
       }
