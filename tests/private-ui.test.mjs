@@ -703,6 +703,8 @@ test("private label and stamp controls persist without undefined callbacks", asy
   const { workspace, slot } = await mountWorkspace(page);
   try {
     const { note } = addNote(workspace, "stamp target", { x: 40, y: 40 });
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
     assert.equal(await workspace.addLabel({ x: 12, y: 18, text: "Secret" }), true);
     const labelId = Object.keys(workspace.workspace.layout.labels)
       .find(id => workspace.workspace.layout.labels[id].text === "Secret");
@@ -762,6 +764,8 @@ test("private label APIs reject unsafe ids and silent normalization loss", async
   const { workspace, slot } = await mountWorkspace(page);
   try {
     const { note } = addNote(workspace, "stamp target", { x: 40, y: 40 });
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
     const before = JSON.stringify(workspace.workspace.layout.labels ?? {});
     for (const dangerous of ["constructor", "__proto__", "toString", "label.1", "label/1"]) {
       assert.equal(await workspace.updateLabel(dangerous, { text: "pwned" }), false);
@@ -887,6 +891,148 @@ test("a short write for another private note does not borrow the open editor's l
       "the open note remains savable after another note's short write");
     await workspace.editor.close();
     assert.equal(workspace.editor.isEditing, false);
+  } finally {
+    await discard(workspace, slot);
+  }
+});
+
+test("private writes use one fresh snapshot, serialize and never clobber a newer revision", async () => {
+  const user = freshUser();
+  const page = await createPageFor(user);
+  const { workspace, slot } = await mountWorkspace(page);
+  const { workspace: other, slot: otherSlot } = await mountWorkspace(page);
+  try {
+    const { note } = addNote(workspace, "base", { x: 10, y: 10 });
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    other.reloadWorkspace();
+    const startRev = privateStore.flags(page).rev;
+
+    // Delay the store write so two rapid writes would overlap without the queue.
+    const originalSave = privateStore.save;
+    privateStore.save = async (...args) => {
+      await new Promise(resolve => setTimeout(resolve, 5));
+      return originalSave.apply(privateStore, args);
+    };
+    let results;
+    try {
+      results = await Promise.all([
+        workspace.addLabel({ x: 1, y: 2, text: "one" }),
+        workspace.addLabel({ x: 3, y: 4, text: "two" })
+      ]);
+    } finally {
+      privateStore.save = originalSave;
+    }
+    assert.deepEqual(results, [true, true]);
+    assert.equal(privateStore.flags(page).rev, startRev + 2);
+    const labels = Object.values(privateStore.read(page).layout.labels);
+    assert.equal(labels.filter(label => label.text === "one").length, 1);
+    assert.equal(labels.filter(label => label.text === "two").length, 1);
+
+    // The other tab was mounted before those writes; its next write must apply to the fresh
+    // snapshot and keep the first tab's labels instead of overwriting them.
+    assert.equal(await other.addLabel({ x: 5, y: 6, text: "three" }), true);
+    const after = privateStore.read(page).layout.labels;
+    assert.equal(Object.values(after).filter(label => label.text === "one").length, 1);
+    assert.equal(Object.values(after).filter(label => label.text === "three").length, 1);
+    assert.equal(note.id, Object.keys(privateStore.read(page).notes)[0]);
+  } finally {
+    await discard(other, otherSlot);
+    await discard(workspace, slot);
+  }
+});
+
+test("a failed undo keeps its entry, and an incompatible page leaves the old pair intact", async () => {
+  const user = freshUser();
+  const page = await createPageFor(user);
+  const { workspace, slot } = await mountWorkspace(page);
+  try {
+    const { note } = addNote(workspace, "delete me", { x: 10, y: 10 });
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    await workspace.deleteNotes([note.id]);
+    assert.equal(workspace.history.length, 1);
+
+    const originalSave = privateStore.save;
+    privateStore.save = async () => { throw new Error("simulated conflict"); };
+    try {
+      assert.equal(await workspace.undo(), false);
+      assert.equal(workspace.history.length, 1, "a failed undo keeps its entry");
+    } finally {
+      privateStore.save = originalSave;
+    }
+    assert.equal(await workspace.undo(), true);
+    assert.equal(workspace.history.length, 0, "a successful undo consumes the entry");
+    assert.ok(workspace.workspace.notes[note.id]);
+
+    const previousPage = workspace.page;
+    const previousWorkspace = workspace.workspace;
+    const incompatible = await createPageFor(freshUser());
+    incompatible.flags["fvtt-journalinator"].private.workspace = JSON.stringify({ format: 2 });
+    assert.throws(() => workspace.setPage(incompatible), /JN\.Private\.IncompatibleFormat/);
+    assert.equal(workspace.page, previousPage, "a failed setPage keeps the previous page");
+    assert.equal(workspace.workspace, previousWorkspace, "page and workspace stay paired");
+  } finally {
+    await discard(workspace, slot);
+  }
+});
+
+test("an explicit stale revision fails without writing, and a queued write cannot retarget a page switch", async () => {
+  const user = freshUser();
+  const page = await createPageFor(user);
+  const { workspace, slot } = await mountWorkspace(page);
+  try {
+    addNote(workspace, "base", { x: 10, y: 10 });
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    const before = privateStore.read(page);
+    const stale = await workspace.persistWorkspace(() => {}, {
+      expectedRev: 0, notify: false
+    });
+    assert.equal(stale.ok, false);
+    assert.equal(stale.reason, "staleRevision");
+    assert.deepEqual(privateStore.read(page), before, "a stale writer made no change");
+
+    const second = await createPageFor(freshUser());
+    const originalSave = privateStore.save;
+    privateStore.save = async (...args) => {
+      await new Promise(resolve => setTimeout(resolve, 5));
+      return originalSave.apply(privateStore, args);
+    };
+    try {
+      const pending = workspace.addLabel({ x: 7, y: 8, text: "old page" });
+      workspace.setPage(second);
+      const result = await pending;
+      assert.equal(result, false, "a queued write is abandoned when the page changes");
+    } finally {
+      privateStore.save = originalSave;
+    }
+    assert.equal(Object.values(privateStore.read(second).layout.labels).length, 0,
+      "the new page was not written");
+    assert.equal(workspace.page.id, second.id);
+  } finally {
+    await discard(workspace, slot);
+  }
+});
+
+test("a double delete does not leave a phantom undo entry", async () => {
+  const user = freshUser();
+  const page = await createPageFor(user);
+  const { workspace, slot } = await mountWorkspace(page);
+  try {
+    const { note } = addNote(workspace, "delete once", { x: 10, y: 10 });
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    const results = await Promise.all([
+      workspace.deleteNotes([note.id]),
+      workspace.deleteNotes([note.id])
+    ]);
+    assert.deepEqual(results, [true, false]);
+    assert.equal(workspace.history.length, 1);
+    assert.equal(workspace.workspace.trash.length, 1);
+    assert.equal(await workspace.undo(), true);
+    assert.ok(workspace.workspace.notes[note.id]);
+    assert.equal(workspace.history.length, 0);
   } finally {
     await discard(workspace, slot);
   }

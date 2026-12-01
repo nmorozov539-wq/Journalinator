@@ -51,6 +51,22 @@ const SIZING_WIDTH_MAX = 800;
 const SIZING_MIN_HEIGHT_MIN = 80;
 const SIZING_MIN_HEIGHT_MAX = 1600;
 const CARD_PADDING = 16;
+
+/** Per-page serialization for every private workspace save, across tabs/widgets in this client. */
+const pageWriteTails = new Map();
+
+function queuePageWrite(key, task) {
+  const previous = pageWriteTails.get(key) ?? Promise.resolve();
+  const run = previous.then(task, task);
+  const tail = run.then(() => undefined, () => undefined);
+  pageWriteTails.set(key, tail);
+  tail.then(() => {
+    if (pageWriteTails.get(key) === tail) pageWriteTails.delete(key);
+  }, () => {
+    if (pageWriteTails.get(key) === tail) pageWriteTails.delete(key);
+  });
+  return run;
+}
 const PLACEMENT_STEP = 45;
 
 const randomID = () => foundry.utils.randomID();
@@ -850,6 +866,11 @@ class PrivateStore {
    * confirmed import from a workspace that was overwritten.
    */
   async saveAccepted(page, workspace, expectedRev, transferId, importedNoteIds = []) {
+    return queuePageWrite(page.id, () =>
+      this.#saveAcceptedNow(page, workspace, expectedRev, transferId, importedNoteIds));
+  }
+
+  async #saveAcceptedNow(page, workspace, expectedRev, transferId, importedNoteIds = []) {
     const current = this.flags(page);
     const rev = Number.isFinite(current.rev) ? current.rev : 0;
     if (expectedRev !== null && expectedRev !== rev) {
@@ -1030,6 +1051,10 @@ class PrivateStore {
    * replaced by an empty v2 workspace.
    */
   async save(page, workspace, expectedRev = null) {
+    return queuePageWrite(page.id, () => this.#saveNow(page, workspace, expectedRev));
+  }
+
+  async #saveNow(page, workspace, expectedRev = null) {
     const current = this.flags(page);
     const rev = Number.isFinite(current.rev) ? current.rev : 0;
     if (expectedRev !== null && expectedRev !== rev) {

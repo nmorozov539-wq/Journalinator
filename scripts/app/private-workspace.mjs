@@ -98,6 +98,8 @@ export default class PrivateWorkspace {
     this.selectedNoteId = null;
     this.history = [];
     this.clipboard = [];
+    this.writeTail = Promise.resolve();
+    this.undoTail = Promise.resolve();
     this.deleteConfirmPending = false;
     this.dimMatch = () => true;
     this.creationContext = null;
@@ -161,9 +163,12 @@ export default class PrivateWorkspace {
   }
 
   setPage(page) {
-    const changed = this.page?.id !== page?.id;
-    this.page = page ?? null;
-    this.workspace = page ? privateStore.read(page) : null;
+    const nextPage = page ?? null;
+    // Read first: an incompatible workspace must leave the previous page/workspace pair intact.
+    const nextWorkspace = nextPage ? privateStore.read(nextPage) : null;
+    const changed = this.page?.id !== nextPage?.id;
+    this.page = nextPage;
+    this.workspace = nextWorkspace;
     if (changed) {
       this.selectedNoteId = null;
       this.history = [];
@@ -251,8 +256,9 @@ export default class PrivateWorkspace {
   reloadWorkspace() {
     const page = this.#page();
     if (!page) return;
+    const workspace = privateStore.read(page);
     this.page = page;
-    this.workspace = privateStore.read(page);
+    this.workspace = workspace;
     if (this.selectedNoteId && !this.workspace.notes[this.selectedNoteId]) this.selectedNoteId = null;
     this.refreshCanvas();
   }
@@ -302,29 +308,67 @@ export default class PrivateWorkspace {
    * failure. UI output is unchanged: `#save` below is the only existing caller.
    */
   async persistWorkspace(mutator, { silent = false, expectedRev = null, notify = true } = {}) {
-    if (!this.page) return { ok: false, reason: "missing" };
+    // Capture the target page at enqueue time so a later setPage cannot retarget this write.
+    const pageId = this.page?.id ?? null;
+    const run = this.writeTail.then(
+      () => this.#persistWorkspaceNow(mutator, { silent, expectedRev, notify, pageId }),
+      () => this.#persistWorkspaceNow(mutator, { silent, expectedRev, notify, pageId })
+    );
+    this.writeTail = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  async #persistWorkspaceNow(mutator, { silent = false, expectedRev = null, notify = true, pageId = null } = {}) {
+    if (!pageId || this.page?.id !== pageId) return { ok: false, reason: "pageChanged" };
     const page = this.#page();
-    const currentRev = privateStore.flags(page).rev ?? 0;
-    const rev = Number.isInteger(expectedRev) ? expectedRev : currentRev;
+    if (!page || page.id !== pageId) return { ok: false, reason: "pageChanged" };
+    let status;
+    try {
+      status = privateStore.inspectWorkspace(page);
+    } catch (error) {
+      status = { ok: false, error };
+    }
+    if (!status?.ok) {
+      const error = status?.error ?? new Error("incompatible private workspace");
+      if (notify) ui.notifications?.warn(error.message);
+      return {
+        ok: false,
+        reason: "incompatible",
+        error
+      };
+    }
+    // Data and expected revision come from one snapshot, so a page another tab already advanced
+    // is never overwritten with this tab's stale in-memory copy.
+    const rev = Number.isInteger(expectedRev) ? expectedRev : status.rev;
     try {
       const result = await persistPrivateWorkspace({
         page,
-        workspace: this.workspace,
+        workspace: status.workspace,
         privateStore,
         expectedRev: rev,
         mutator,
         pinsEnabled: this.#pinsEnabled()
       });
+      if (this.page?.id !== pageId) {
+        return { ok: false, reason: "pageChanged", rev: result.rev };
+      }
       this.workspace = result.workspace;
       if (!silent) this.onChange();
       return { ok: true, workspace: result.workspace, rev: result.rev };
     } catch (err) {
       if (notify) ui.notifications?.warn(err.message);
-      try { this.reloadWorkspace(); } catch { /* keep the last confirmed workspace */ }
-      if (!silent) this.onChange();
+      let reason = err?.name === "JN.Private.IncompatibleFormat" ? "incompatible" : "storage-failed";
+      let after = null;
+      try { after = privateStore.inspectWorkspace(this.#page()); } catch { /* keep the generic reason */ }
+      if (after?.ok && after.rev !== rev) reason = "staleRevision";
+      if (this.page?.id === pageId) {
+        try { this.reloadWorkspace(); } catch { /* keep the last confirmed workspace */ }
+        if (!silent) this.onChange();
+      }
       return {
         ok: false,
-        reason: err?.name === "JN.Private.IncompatibleFormat" ? "incompatible" : "storage-failed",
+        reason,
+        rev: after?.ok ? after.rev : null,
         error: err
       };
     }
@@ -781,13 +825,13 @@ export default class PrivateWorkspace {
     if (corner !== null && !isStampCorner(corner)) return false;
     const ink = privateStampColor(color);
     if (ink === null) return false;
-    const labels = this.workspace.layout?.labels ?? {};
-    const existing = attachedStampIds(labels, noteId)
-      .filter(id => isSafeLabelId(id) && hasOwnEntry(labels, id));
     let applied = false;
+    let appliedId = null;
     const ok = await this.#save(data => {
       if (!data.layout.labels || typeof data.layout.labels !== "object") data.layout.labels = {};
       const target = data.layout.labels;
+      const existing = attachedStampIds(target, noteId)
+        .filter(id => isSafeLabelId(id) && hasOwnEntry(target, id));
       const keepId = existing[0] ?? foundry.utils.randomID();
       if (!isSafeLabelId(keepId)) return;
       for (const duplicate of existing.slice(1)) delete target[duplicate];
@@ -805,8 +849,9 @@ export default class PrivateWorkspace {
           : (isStampCorner(previous?.corner) ? previous.corner : DEFAULT_STAMP_CORNER)
       };
       applied = true;
+      appliedId = keepId;
     });
-    return ok && applied;
+    return ok && applied && isSafeLabelId(appliedId);
   }
 
   /** Remove a private layout label; attached legacy stamps clear with their note. */
@@ -1123,12 +1168,14 @@ export default class PrivateWorkspace {
     });
   }
 
-  deleteNotes(ids) {
+  async deleteNotes(ids) {
     const noteIds = ids.filter(id => this.workspace?.notes?.[id]);
     if (!noteIds.length) return false;
     const undoId = foundry.utils.randomID();
     const deletedAt = Date.now();
-    return this.#save(data => {
+    let pushed = null;
+    let deleted = 0;
+    const ok = await this.#save(data => {
       for (const id of noteIds) {
         const note = data.notes[id];
         if (!note) continue;
@@ -1136,17 +1183,27 @@ export default class PrivateWorkspace {
         data.trash.unshift({ note, card: data.layout.cards[id] ?? null, deletedAt, undoId });
         delete data.notes[id];
         delete data.layout.cards[id];
+        deleted += 1;
       }
-    }).then(ok => {
-      if (!ok) return false;
-      this.history.push({ noteIds, undoId });
-      if (this.history.length > 20) this.history.shift();
-      if (noteIds.includes(this.selectedNoteId)) this.selectedNoteId = null;
-      this.canvas.clearSelection();
-      ui.notifications?.info(t("JN.Delete.Notice", { count: noteIds.length }));
-      this.onChange();
-      return true;
+      if (deleted > 0) {
+        pushed = { noteIds, undoId };
+        this.history.push(pushed);
+      }
     });
+    if (!ok) {
+      if (pushed) this.history = this.history.filter(entry => entry !== pushed);
+      return false;
+    }
+    if (pushed) {
+      while (this.history.length > 20) this.history.shift();
+    } else {
+      return false;
+    }
+    if (noteIds.includes(this.selectedNoteId)) this.selectedNoteId = null;
+    this.canvas.clearSelection();
+    ui.notifications?.info(t("JN.Delete.Notice", { count: deleted }));
+    this.onChange();
+    return true;
   }
 
   async deleteSelected() {
@@ -1169,6 +1226,8 @@ export default class PrivateWorkspace {
     }
     const undoId = foundry.utils.randomID();
     const deletedAt = Date.now();
+    let pushed = null;
+    let deleted = 0;
     const ok = await this.#save(data => {
       for (const id of labelIds) {
         const label = data.layout.labels[id];
@@ -1183,45 +1242,68 @@ export default class PrivateWorkspace {
         data.trash.unshift({ note, card: data.layout.cards[id] ?? null, deletedAt, undoId });
         delete data.notes[id];
         delete data.layout.cards[id];
+        deleted += 1;
+      }
+      if (deleted > 0) {
+        pushed = { noteIds, undoId };
+        this.history.push(pushed);
       }
     });
-    if (!ok) return;
-    if (noteIds.length) {
-      this.history.push({ noteIds, undoId });
-      if (this.history.length > 20) this.history.shift();
+    if (!ok) {
+      if (pushed) this.history = this.history.filter(entry => entry !== pushed);
+      return;
     }
+    if (pushed) while (this.history.length > 20) this.history.shift();
     if (noteIds.includes(this.selectedNoteId)) this.selectedNoteId = null;
     this.canvas.clearSelection();
-    if (noteIds.length) ui.notifications?.info(t("JN.Delete.Notice", { count: noteIds.length }));
+    if (deleted) ui.notifications?.info(t("JN.Delete.Notice", { count: deleted }));
     this.onChange();
   }
 
-  async undo() {
-    const deletion = this.history.pop();
-    if (!deletion) return;
-    await this.#save(data => {
+  undo() {
+    const run = this.undoTail.then(() => this.#undoNow(), () => this.#undoNow());
+    this.undoTail = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  async #undoNow() {
+    // Wait for any in-flight delete/write so the delete's undo entry is already recorded.
+    await this.writeTail;
+    const deletion = this.history.at(-1);
+    if (!deletion) return false;
+    let restored = 0;
+    const ok = await this.#save(data => {
       const keep = [];
       for (const entry of data.trash) {
         if (entry.undoId !== deletion.undoId) { keep.push(entry); continue; }
         data.notes[entry.note.id] = entry.note;
         if (entry.card) data.layout.cards[entry.note.id] = entry.card;
+        restored += 1;
       }
       data.trash = keep;
     });
+    // Consume the undo entry only after persistence succeeds and actually restored something.
+    if (ok && restored > 0 && this.history.at(-1) === deletion) this.history.pop();
     this.onChange();
+    return ok && restored > 0;
   }
 
   async restoreTrash(key) {
-    await this.#save(data => {
+    const restoredUndoIds = new Set();
+    const ok = await this.#save(data => {
       const keep = [];
       for (const entry of data.trash) {
         const matches = entry.undoId === key || (!entry.undoId && entry.note?.id === key);
         if (key && !matches) { keep.push(entry); continue; }
         data.notes[entry.note.id] = entry.note;
         if (entry.card) data.layout.cards[entry.note.id] = entry.card;
+        if (entry.undoId) restoredUndoIds.add(entry.undoId);
       }
       data.trash = keep;
     });
+    if (ok && restoredUndoIds.size) {
+      this.history = this.history.filter(entry => !restoredUndoIds.has(entry.undoId));
+    }
     this.onChange();
   }
 
