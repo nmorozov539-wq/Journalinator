@@ -7,56 +7,41 @@ import {
   minorOnEdge, nearestAnchor, nearestMinorAnchor, validAnchorId
 } from "../anchors.mjs";
 import { pinRef } from "../board-pins.mjs";
-import {
-  pinnedThreadPath, THREAD_PRESETS, threadLayerSpecs
-} from "../link-thread.mjs";
+import { pinnedThreadPath, threadLayerSpecs } from "../link-thread.mjs";
 import { threadClasses, threadStrokes, threadStyle, updateThreadTails } from "../thread-render.mjs";
-import { literalColor, normalizeHex } from "../appearance/schema.mjs";
-import {
-  applyPenPreset, normalizePen, PEN_STYLE_KEYS, penCreateFields, removePenPreset,
-  updatePenStyle, wheelAdjust, wheelSteps
-} from "../link-pen.mjs";
-import { bindPresetList, renderPresetList } from "./pen-presets-ui.mjs";
-import { LINK_COLOR_SLOTS, normalizeLinkColor } from "../link-colors.mjs";
+import { normalizePen, penCreateFields, updatePenStyle, wheelAdjust, wheelSteps } from "../link-pen.mjs";
 import PatchNotesPanel from "./patch-notes.mjs";
 import { t } from "../i18n.mjs";
 import { resolveAttachment, resolveLinkCosmetics } from "../presentation.mjs";
-import { DEFAULT_STAMP_CORNER, isStampCorner, STAMP_COLORS, STAMP_CORNERS, STAMP_IDS, stampUrl } from "../stamps.mjs";
+import { stampUrl } from "../stamps.mjs";
 import { getNoteEditor, noteIsLocked } from "../edit-session.mjs";
 import { requestEditReply } from "../socket.mjs";
 import {
   AUTO_MIN_HEIGHT, clampManualSizing, createDomMeasure
 } from "../sizing/measure.mjs";
 import { createBackgroundController } from "./canvas/background.mjs";
+import { createContextMenuController } from "./canvas/context-menu.mjs";
 import { createCardController } from "./canvas/cards.mjs";
 import { createLinkController } from "./canvas/links.mjs";
+import { createInspectorController } from "./canvas/inspector.mjs";
 import { createPinPopoverController } from "./canvas/pin-popover.mjs";
 import {
   createPinController, PIN_APPEARANCE_STYLE, PIN_SCREEN_HIT_RADIUS, PIN_SCREEN_HIT_SIZE,
   PIN_WORLD_SIZE
 } from "./canvas/pins.mjs";
 import { createRouteController } from "./canvas/routes.mjs";
+import { createSelectionController } from "./canvas/selection.mjs";
 import { createSizingController } from "./canvas/sizing.mjs";
+import { createStampController } from "./canvas/stamps.mjs";
 import { createViewportController } from "./canvas/viewport.mjs";
-import { noteSearchLabel } from "./note-search.mjs";
 import { createSelectionBar } from "./selection-bar.mjs";
 
 const DRAG_THRESHOLD = 5;
-const SVG_NS = "http://www.w3.org/2000/svg";
 // A pin pick-up and move is a double press, so the browser also emits a native dblclick at the
 // release point. That point can look like empty canvas once the pin has moved or been hidden.
 // Board menus are ignored for a short window after any pin gesture.
 const BOARD_MENU_PIN_GRACE_MS = 500;
 let threadMaskSequence = 0;
-const LINK_COLOR_OPTIONS = ["", ...LINK_COLOR_SLOTS];
-// The runtime may publish full-look link presets later. Until it does, the three approved
-// structural looks are synthesized here as sealed presets with theme-neutral literal dyes.
-const BUILTIN_LINK_PRESET_DYES = Object.freeze({
-  color: { type: "literal", value: "#b85d4d" },
-  secondaryColor: { type: "literal", value: "#c7a45e" }
-});
-const BUILTIN_LINK_PRESET_IDS = Object.freeze(["journalinator:link-fine", "journalinator:link-standard",
-  "journalinator:link-double"]);
 const PATCH_NOTES_SELECTOR = ".jn-patch-notes, .jn-patch-notes-button";
 // Screen-level UI that must keep its own pointer/click/keyboard behaviour. `.jn-note-editor`
 // contains the whole in-place editor (toolbar, source, menus, hint), so one ancestor check
@@ -81,22 +66,6 @@ function isProtectedUiTarget(target) {
   return !!target?.closest?.(PROTECTED_UI_SELECTOR);
 }
 
-// A26 multi-link bulk is intentionally out of scope for this canvas: selection is a single
-// `selectedLinkId`, so choosing another thread replaces it and the link popover edits one link.
-// (Multi-note cosmetic batches remain supported through `selectedNoteIds`.)
-const LINK_TOOL_GROUPS = Object.freeze({
-  presets: { icon: "fa-wand-magic-sparkles", label: "JN.Link.Presets" },
-  color: { icon: "fa-palette", label: "JN.Link.Color.default" },
-  thickness: { icon: "fa-grip-lines", label: "JN.Link.Thickness" },
-  slack: { icon: "fa-wind", label: "JN.Link.Slack" },
-  material: { icon: "fa-layer-group", label: "JN.Link.Material" },
-  pattern: { icon: "fa-bars-staggered", label: "JN.Link.Pattern" },
-  ends: { icon: "fa-scissors", label: "JN.Link.Ends" },
-  actions: { icon: "fa-ellipsis", label: "JN.Link.Actions" }
-});
-// The pen (the style new threads start with) has every look control, but no per-link actions.
-const PEN_TOOL_GROUPS = Object.freeze(Object.fromEntries(
-  Object.entries(LINK_TOOL_GROUPS).filter(([group]) => group !== "actions")));
 
 /**
  * The note canvas: pan/zoom viewport, absolutely-positioned cards, free text labels, and now
@@ -335,6 +304,10 @@ export default class JournalCanvas {
     this.links = createLinkController(this);
     this.pins = createPinController(this);
     this.pinPopoverController = createPinPopoverController(this);
+    this.selection = createSelectionController(this);
+    this.inspector = createInspectorController(this);
+    this.stamps = createStampController(this);
+    this.contextMenuController = createContextMenuController(this);
 
     this.#bindPointerEvents();
     this.sizing.bind();
@@ -378,7 +351,7 @@ export default class JournalCanvas {
     this.routes.clearRouteDrop();
     this.pinPopoverController.close();
     if (this.pinTool) this.deactivatePinTool();
-    this.#setSelection([], null, [], []);
+    this.selection.setSelection([], null, [], []);
   }
 
   /** Placement wins over Pins only: arming a tool publishes the switch back to the host. */
@@ -535,279 +508,23 @@ export default class JournalCanvas {
       .join("\n");
   }
 
-  // --- Canonical link appearance ------------------------------------------------------------
-  // The host resolves one LinkSettings value per link. The canvas never resolves a target,
-  // reads a setting or substitutes a stored definition ID; when the callback or renderer is
-  // absent the legacy thread renderer stays authoritative.
-
-  #linkRenderer() {
-    const render = this.appearance?.renderers?.renderLink;
-    return typeof render === "function" ? render : null;
-  }
-
-  /** Resolve one link's canonical look, or null when the host has not cut this surface over. */
-  #resolveLinkAppearance({ noteId, linkId, boardPin = false, link = null }) {
-    const resolve = this.callbacks?.resolveLinkAppearance;
-    if (typeof resolve !== "function" || !this.#linkRenderer()) return null;
-    try {
-      const value = resolve({ noteId, linkId, boardPin, link });
-      return value && typeof value === "object" ? value : null;
-    } catch {
-      return null;
-    }
-  }
 
   /** Host seam for the link controller's canonical link look. */
   _resolveLinkAppearance(context) {
-    return this.#resolveLinkAppearance(context);
+    return this.inspector.resolveLinkAppearance(context);
   }
 
-  /** Resolve the current pen style through its canonical look, if the host supplies one. */
-  #resolvePenAppearance(style = null) {
-    const resolve = this.callbacks?.resolvePenAppearance;
-    if (typeof resolve !== "function" || !this.#linkRenderer()) return null;
-    try {
-      const value = resolve(style ?? this.#getPen().current);
-      return value && typeof value === "object" ? value : null;
-    } catch {
-      return null;
-    }
-  }
-
-  /** Detached canonical strokes for one path; null means the legacy renderer must paint. */
-  #renderCanonicalLink(appearance, path, start = null, end = null) {
-    const render = this.#linkRenderer();
-    if (!render || !appearance) return null;
-    try {
-      const result = render({
-        appearance, path, start, end, document: this.root.ownerDocument
-      });
-      return result?.fragment ?? null;
-    } catch {
-      return null;
-    }
-  }
-
-  /** The stroke placeholder is replaced by the rendered fragment inside the host group. */
-  #canonicalStrokeMount() {
-    return `<g class="jn-ap-link-mount"></g>`;
-  }
-
-  #canonicalHostMarkup(appearance, strokes) {
-    return appearance ? this.#canonicalStrokeMount() : strokes;
-  }
 
   /** Host seam for the link controller's markup placeholder. */
   _canonicalHostMarkup(appearance, strokes) {
-    return this.#canonicalHostMarkup(appearance, strokes);
-  }
-
-  /** Replace a string-built placeholder with the detached renderer output after innerHTML. */
-  #mountCanonicalLink(host, appearance, path, start, end, { maskId = null, fallback = null } = {}) {
-    const mount = host?.querySelector?.(".jn-ap-link-mount");
-    const fragment = this.#renderCanonicalLink(appearance, path, start, end);
-    if (!mount) return null;
-    if (!fragment) {
-      // Optional adapters are trusted, but a thrown renderer must not make a link vanish.
-      if (fallback) {
-        mount.insertAdjacentHTML("beforebegin", fallback);
-        mount.remove();
-      }
-      return null;
-    }
-    const group = fragment.firstElementChild;
-    if (!group) return null;
-    // Host-only state stays on the renderer group: the shared mask and the CSS hooks used by
-    // selection/fade/drop-target. Endpoint pins remain siblings and are never masked.
-    group.classList.add("jn-link-strokes");
-    if (maskId) group.setAttribute("mask", `url(#${maskId})`);
-    mount.replaceWith(fragment);
-    return group;
+    return this.inspector.canonicalHostMarkup(appearance, strokes);
   }
 
   /** Host seam for the link controller's canonical stroke mount. */
   _mountCanonicalLink(host, appearance, path, start, end, options = {}) {
-    return this.#mountCanonicalLink(host, appearance, path, start, end, options);
+    return this.inspector.mountCanonicalLink(host, appearance, path, start, end, options);
   }
 
-  /** Resolved LinkSettings in the human-editable field shape used by the inspector. */
-  #canonicalValues(appearance) {
-    return {
-      materialId: appearance?.materialId ?? "journalinator:link-linen",
-      thickness: Number(appearance?.thickness) || 2.6,
-      hang: Number.isFinite(Number(appearance?.hang)) ? Number(appearance.hang) : 0.09,
-      color: this.#colorHex(appearance?.color),
-      secondaryColor: this.#colorHex(appearance?.secondaryColor),
-      pattern: appearance?.pattern ?? "continuous",
-      ends: appearance?.ends ?? "standard"
-    };
-  }
-
-  /** Accepts a resolved hex string or a ColorValue; the inspector always shows a hex. */
-  #colorHex(value, fallback = "#000000") {
-    if (typeof value === "string") return normalizeHex(value) ?? fallback;
-    if (value?.type === "literal") return normalizeHex(value.value) ?? fallback;
-    return fallback;
-  }
-
-  #canonicalColor(value) {
-    if (typeof value === "string") return literalColor(value);
-    if (value?.type === "literal") return literalColor(value.value);
-    if (value?.type === "swatch") return value;
-    if (value?.type === "palette") return value;
-    return null;
-  }
-
-  /** Only the writable LinkSettings fields cross the callback boundary. */
-  #canonicalFields(fields = {}) {
-    const output = {};
-    if (typeof fields.materialId === "string") output.materialId = fields.materialId;
-    if (Number.isFinite(Number(fields.thickness))) output.thickness = Number(fields.thickness);
-    if (Number.isFinite(Number(fields.hang))) output.hang = Number(fields.hang);
-    if (Object.hasOwn(fields, "color")) {
-      const color = this.#canonicalColor(fields.color);
-      if (color) output.color = color;
-    }
-    if (Object.hasOwn(fields, "secondaryColor")) {
-      const color = this.#canonicalColor(fields.secondaryColor);
-      if (color) output.secondaryColor = color;
-    }
-    if (["continuous", "interrupted", "alternating"].includes(fields.pattern)) {
-      output.pattern = fields.pattern;
-    }
-    if (["standard", "loose"].includes(fields.ends)) output.ends = fields.ends;
-    return output;
-  }
-
-  /** Canonical map for the legacy pen store: colors stay slots until a pen write callback exists. */
-  #penFieldsFromCanonical(fields = {}) {
-    const output = {};
-    if (typeof fields.materialId === "string") {
-      output.material = /link-double$/.test(fields.materialId) ? "double" : "linen";
-    }
-    if (Number.isFinite(Number(fields.thickness))) output.thickness = Number(fields.thickness);
-    if (Number.isFinite(Number(fields.hang))) output.slack = Number(fields.hang);
-    if (["continuous", "interrupted", "alternating"].includes(fields.pattern)) {
-      output.pattern = fields.pattern;
-    }
-    if (["standard", "loose"].includes(fields.ends)) output.ends = fields.ends;
-    // Literal colors cannot be represented by the legacy pen slot vocabulary. Keep the current
-    // slot rather than silently rewriting an arbitrary dye to a closest slot.
-    if (typeof fields.color === "string") output.color = fields.color;
-    if (typeof fields.secondaryColor === "string") output.secondaryColor = fields.secondaryColor;
-    return output;
-  }
-
-  /** Raw saved material ID, used only to keep an unavailable row visible. */
-  #storedMaterialId(link) {
-    const value = link?.appearance?.values?.link?.materialId;
-    return typeof value === "string" && value ? value : null;
-  }
-
-  #linkAppearanceContext(link) {
-    const boardPin = !!link?.boardPinLink;
-    return {
-      noteId: boardPin ? null : (link?.sourceId ?? null),
-      linkId: link?.id ?? null,
-      boardPin,
-      link
-    };
-  }
-
-  #updateCanonicalLink(link, values, fields = {}) {
-    const update = this.callbacks?.onUpdateLinkAppearance;
-    if (typeof update !== "function") return;
-    // A canonical write is a complete snapshot: writing one field alone would make the
-    // resolver ignore the link's remaining legacy cosmetics.
-    const next = { ...(values ?? {}), ...(fields ?? {}) };
-    const storedMaterial = this.#storedMaterialId(link);
-    if (storedMaterial && !Object.hasOwn(fields ?? {}, "materialId")) {
-      next.materialId = storedMaterial;
-    }
-    const canonical = this.#canonicalFields(next);
-    if (!Object.keys(canonical).length) return;
-    try {
-      const result = update(this.#linkAppearanceContext(link), canonical);
-      // A failed write is surfaced by the host; the inspector must not create a second UI.
-      if (result && typeof result.catch === "function") result.catch(() => {});
-    } catch {
-      // Keep the current look; no local fallback is written.
-    }
-  }
-
-  #builtInLinkPresets() {
-    const label = id => t(`JN.Link.Preset.${id[0].toUpperCase()}${id.slice(1)}`);
-    return ["fine", "standard", "double"].map((id, index) => {
-      const style = THREAD_PRESETS[id];
-      return {
-        id: BUILTIN_LINK_PRESET_IDS[index],
-        label: label(id),
-        builtIn: true,
-        values: {
-          link: {
-            materialId: style.material === "double"
-              ? "journalinator:link-double" : "journalinator:link-linen",
-            thickness: style.thickness,
-            hang: style.slack,
-            color: { ...BUILTIN_LINK_PRESET_DYES.color },
-            secondaryColor: { ...BUILTIN_LINK_PRESET_DYES.secondaryColor },
-            pattern: "continuous",
-            ends: "standard"
-          }
-        }
-      };
-    });
-  }
-
-  /** Runtime full-look presets plus the three sealed built-ins, without duplicate IDs. */
-  #linkPresets() {
-    const runtime = this.appearance?.presets?.list?.() ?? [];
-    const presets = [];
-    const seen = new Set();
-    const builtInLabels = new Set();
-    for (const preset of runtime) {
-      if (!preset?.values?.link || seen.has(preset.id)) continue;
-      seen.add(preset.id);
-      const builtIn = String(preset.id).startsWith("journalinator:");
-      if (builtIn) builtInLabels.add(String(preset.label ?? "").trim().toLowerCase());
-      presets.push({
-        id: preset.id,
-        label: preset.label ?? preset.id,
-        builtIn,
-        values: preset.values,
-        version: preset.version ?? 1,
-        unset: Array.isArray(preset.unset) ? preset.unset : []
-      });
-    }
-    for (const preset of this.#builtInLinkPresets()) {
-      if (seen.has(preset.id) || builtInLabels.has(preset.label.trim().toLowerCase())) continue;
-      seen.add(preset.id);
-      presets.unshift(preset);
-    }
-    return presets;
-  }
-
-  #personalLinkPresetId() {
-    const userId = String(globalThis.game?.user?.id ?? "local").toLowerCase();
-    const prefix = `user-${userId}:link-`;
-    let index = 1;
-    const used = new Set((this.appearance?.presets?.list?.() ?? []).map(preset => preset?.id));
-    while (used.has(`${prefix}${index}`)) index += 1;
-    return { id: `${prefix}${index}`, index };
-  }
-
-  /**
-   * The complete writable LinkSettings already stored on the link, or null when the link only
-   * has legacy cosmetics. A preset copies this snapshot; endpoints, geometry, owners and
-   * authority never live under `appearance.values.link`.
-   */
-  #storedLinkPresetValues(link) {
-    const stored = link?.appearance?.values?.link;
-    if (!stored || typeof stored !== "object") return null;
-    const fields = this.#canonicalFields(stored);
-    const required = ["materialId", "thickness", "hang", "color", "secondaryColor", "pattern", "ends"];
-    return required.every(key => fields[key] !== undefined) ? fields : null;
-  }
 
   /** Re-render one note's card (preview/lease changes) without touching the rest of the board. */
   refreshNote(noteId) {
@@ -818,7 +535,7 @@ export default class JournalCanvas {
     const width = this.root.clientWidth > 0 ? this.root.clientWidth : null;
     this.cards.renderCard(note, stamp ?? null, width);
     this.cardRenderKeys.set(noteId, this.cards.cardRenderKey(note, stamp ?? null, width));
-    this.#syncSelectionBar();
+    this.selection.syncSelectionBar();
     this._syncFloatingToolbar();
     this.pins.syncSelection();
     this.refreshGeometry();
@@ -1037,16 +754,16 @@ export default class JournalCanvas {
   }
 
   #repositionFloatingPopoverOnResize() {
-    this.#syncSelectionBar();
+    this.selection.syncSelectionBar();
     if (this.floatingPopover.hidden) return;
     const anchor = this.floatingPopoverAnchor;
     const rootRect = this.root.getBoundingClientRect();
     if (!anchor?.isConnected || !this.root.isConnected
         || rootRect.width <= 0 || rootRect.height <= 0) {
-      this.#closeFloatingPopover();
+      this.inspector.closePopover();
       return;
     }
-    this.#positionFloatingPopover(anchor, this.floatingPopover);
+    this.inspector.positionPopover(anchor, this.floatingPopover);
   }
 
   disconnectGeometry() {
@@ -1062,7 +779,7 @@ export default class JournalCanvas {
     this.groupPinOverrides.clear();
     if (this.linkDrawTimer !== null) this.linkDrawCancel?.(this.linkDrawTimer);
     this.linkDrawTimer = null;
-    this.#closeFloatingPopover();
+    this.inspector.closePopover();
     this.pinPopoverController.close();
     this.floatingToolbar.hidden = true;
     this.floatingToolbar.replaceChildren();
@@ -1194,7 +911,7 @@ export default class JournalCanvas {
 
   /** Host seam: replace the object selection for a Pins-only click (pin controller). */
   _setSelection(ids, primary = null, labelIds = [], pinRefs = []) {
-    return this.#setSelection(ids, primary, labelIds, pinRefs);
+    return this.selection.setSelection(ids, primary, labelIds, pinRefs);
   }
 
   /** Persisted anchor projected onto its card edge. Live pin drags use `pinOverride`. */
@@ -1278,7 +995,7 @@ export default class JournalCanvas {
     if (this.readOnly) return this._warnReadOnly();
     if (!id) return;
     if (this.#isLocked(id)) return this._warnLocked();
-    this.#setSelection([id], id);
+    this.selection.setSelection([id], id);
     this.callbacks.onEditNote?.(id, point, options ?? undefined);
   }
 
@@ -1295,7 +1012,7 @@ export default class JournalCanvas {
     }
     // The right-side note-control column stays available while editing (R4); only the
     // link inspector replaces it.
-    this.#syncSelectionBar();
+    this.selection.syncSelectionBar();
   }
 
   mount(slot) {
@@ -1326,27 +1043,22 @@ export default class JournalCanvas {
   }
 
 
-  /**
-   * Deselects the link (and with it the right-panel inspector). `restoreFocus` is for Escape:
-   * focus goes back to the link's source card or the canvas.
-   */
-  #closeLinkToolbar({ restoreFocus = false } = {}) {
-    const link = this.selectedLinkId ? this.linksById.get(this.selectedLinkId) : null;
-    this.selectedLinkId = null;
-    this.#syncLinkSelection();
-    this._syncFloatingToolbar();
-    if (!restoreFocus) return;
-    const card = link?.sourceId ? this.cardEls.get(link.sourceId) : null;
-    const target = card?.querySelector("[data-card-text]:not([hidden])") ?? this.root;
-    target.focus?.({ preventScroll: true });
+  /** Host seam: delete request from the selection/inspector controllers. */
+  _requestDeleteLink(link) {
+    return this.selection.requestDeleteLink(link);
+  }
+
+  /** Host seam: close the link inspector from the selection/inspector controllers. */
+  _closeLinkToolbar(options = {}) {
+    return this.selection.closeLinkToolbar(options);
   }
 
   deleteSelectedLink() {
     if (this.readOnly || !this.selectedLinkId) return false;
     const link = this.linksById.get(this.selectedLinkId);
     if (!link) return false;
-    this.#requestDeleteLink(link);
-    this.#closeLinkToolbar();
+    this.selection.requestDeleteLink(link);
+    this.selection.closeLinkToolbar();
     return true;
   }
 
@@ -1399,1043 +1111,18 @@ export default class JournalCanvas {
     return true;
   }
 
-  #requestDeleteLink(link) {
-    if (link.boardPinLink) this.callbacks.onBoardPinAction?.({ type: "deleteLink", linkId: link.id });
-    else this.callbacks.onDeleteLink?.(link.sourceId, link.id);
-  }
 
-  /** Selection is a class toggle, so clicking a thread never forces a full SVG rebuild. */
-  #syncLinkSelection() {
-    for (const group of this.root.querySelectorAll(".jn-links g[data-id], .jn-pin-links g[data-pin-link]")) {
-      group.classList.toggle("jn-link-selected", (group.dataset.id ?? group.dataset.pinLink) === this.selectedLinkId);
-    }
-    this._syncFloatingToolbar();
-  }
-
-  // --- Floating contextual toolbar ---------------------------------------------------------
-  // Screen-space overlay anchored to the canvas edge, never inside `.jn-world`. It only opens a
-  // popover on demand, so selection sync is O(selected) and never builds controls per render.
-
-  #floatingSelection() {
-    const link = this.selectedLinkId ? this.linksById.get(this.selectedLinkId) : null;
-    if (link) return { kind: "link", link, ids: [], notes: [] };
-    // With the Pin tool armed and nothing selected, the panel edits the pen: the look every
-    // newly drawn thread starts with.
-    if (this.pinTool && !this.readOnly) return { kind: "pen", ids: [], notes: [] };
-    return null;
-  }
-
+  /** Host seam: refresh the floating link/pen toolbar (inspector-owned). */
   _syncFloatingToolbar() {
-    const selection = this.#floatingSelection();
-    const signature = selection
-      ? (selection.kind === "link"
-        ? `link:${selection.link.id}:${this.readOnly ? 1 : 0}:${selection.link.boardPinLink ? 1 : 0}`
-        : "pen")
-      : "none";
-    if (signature === this.floatingToolbarSignature) {
-      this.#syncSelectionBar();
-      return;
-    }
-    this.floatingToolbarSignature = signature;
-    this.#closeFloatingPopover();
-    if (!selection) {
-      this.floatingToolbar.hidden = true;
-      this.floatingToolbar.replaceChildren();
-      this.#syncSelectionBar();
-      return;
-    }
-    this.floatingToolbar.replaceChildren(...this.#floatingButtons(selection));
-    this.floatingToolbar.hidden = false;
-    this.#syncSelectionBar();
+    return this.inspector.syncFloatingToolbar();
   }
 
-  /**
-   * The read-mode note toolbar is a screen-space overlay independent of canvas zoom. It is
-   * hidden while a link is selected or the in-place editor owns the card.
-   */
-  #syncSelectionBar() {
-    if (!this.selectionBar) return;
-    // R4/R7: the note-control column and the pin/pen style column share the right edge.
-    // While the pin tool is armed the pen column owns that space; the note column returns
-    // as soon as the pin tool is deactivated.
-    if (this.pinTool || this.selectedLinkId) {
-      this.selectionBar.hide();
-      return;
-    }
-    const ids = this.editingNoteId ? [this.editingNoteId] : this.getSelectedNoteIds();
-    if (!ids.length) {
-      this.selectionBar.hide();
-      return;
-    }
-    const notes = ids.map(id => this.notesById.get(id)).filter(Boolean);
-    if (!notes.length) {
-      this.selectionBar.hide();
-      return;
-    }
-    const lockedIds = ids.filter(id => this.#isLocked(id));
-    this.selectionBar.update({
-      notes,
-      lockedIds,
-      readOnly: this.readOnly,
-      editingNoteId: this.editingNoteId,
-      cards: this.layout.cards ?? {}
-    });
-    this.selectionBar.position(this.cardEls.get(ids[ids.length - 1]), this.root);
+  /** Host seam: refresh the right-edge selection bar (selection-owned). */
+  _syncSelectionBar() {
+    return this.selection.syncSelectionBar();
   }
 
-  #floatingButton(group, definition, disabled) {
-    const label = t(definition.label);
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = `jn-ft-btn jn-ft-btn-${group}`;
-    button.dataset.group = group;
-    const accessible = disabled
-      ? `${label} — ${t(this.readOnly ? "JN.Toolbar.ReadOnly" : "JN.Toolbar.Disabled")}`
-      : label;
-    button.setAttribute("aria-label", accessible);
-    button.setAttribute("title", accessible);
-    button.setAttribute("aria-haspopup", "dialog");
-    button.setAttribute("aria-controls", this.floatingPopoverId);
-    button.setAttribute("aria-expanded", "false");
-    button.disabled = !!disabled;
-    button.innerHTML = `<span class="jn-ft-label" aria-hidden="true">${foundry.utils.escapeHTML(label)}</span>`
-      + `<i class="fa-solid ${definition.icon}" aria-hidden="true"></i>`;
-    if (!disabled) {
-      button.addEventListener("click", event => {
-        event.preventDefault();
-        event.stopPropagation();
-        this.#openFloatingPopover(group, button);
-      });
-    }
-    return button;
-  }
 
-  #floatingButtons(selection) {
-    if (selection.kind === "link" || selection.kind === "pen") {
-      const groups = selection.kind === "pen" ? PEN_TOOL_GROUPS : LINK_TOOL_GROUPS;
-      return Object.entries(groups).map(([group, definition]) =>
-        this.#floatingButton(group, definition, this.readOnly));
-    }
-    return [];
-  }
-
-  #openFloatingPopover(group, button) {
-    const selection = this.#floatingSelection();
-    if (!selection) return;
-    if (selection.kind === "link" && !LINK_TOOL_GROUPS[group]) return;
-    if (selection.kind === "pen" && !PEN_TOOL_GROUPS[group]) return;
-    if (this.readOnly) return;
-
-    const payload = this.#linkPopover(group, this.#linkTarget(selection));
-    if (!payload) return;
-
-    this.#closeFloatingPopover();
-    const el = this.floatingPopover;
-    const closeLabel = t("JN.Toolbar.Close");
-    el.dataset.group = group;
-    el.innerHTML = `
-      <div class="jn-ft-pop-head">
-        <b>${foundry.utils.escapeHTML(payload.title)}</b>
-        <button type="button" class="jn-ft-close" aria-label="${foundry.utils.escapeHTML(closeLabel)}"
-          title="${foundry.utils.escapeHTML(closeLabel)}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
-      </div>
-      <div class="jn-ft-pop-body">${payload.html}</div>
-    `;
-    el.hidden = false;
-    this.floatingPopoverReturnFocus = button;
-    this.floatingPopoverAnchor = button;
-    button.setAttribute("aria-expanded", "true");
-    this.#positionFloatingPopover(button, el);
-
-    el.querySelector(".jn-ft-close").addEventListener("click", () => {
-      this.#closeFloatingPopover({ restoreFocus: true });
-    });
-    payload.bind(el);
-    this.#tagPopoverFocus(el);
-
-    const target = el.querySelector(".jn-ft-pop-body select, .jn-ft-pop-body input, .jn-ft-pop-body button")
-      ?? el.querySelector(".jn-ft-close");
-    target?.focus?.({ preventScroll: true });
-
-    const doc = this.root.ownerDocument;
-    this.floatingPopoverDismiss = event => {
-      if (this.floatingPopover.hidden) return;
-      if (this.floatingPopover.contains(event.target)
-          || event.target.closest?.(".jn-floating-toolbar")) return;
-      this.#closeFloatingPopover();
-    };
-    this.floatingPopoverKeydown = event => {
-      if (event.key !== "Escape" || this.floatingPopover.hidden) return;
-      event.preventDefault();
-      event.stopPropagation();
-      this.#closeFloatingPopover({ restoreFocus: true });
-    };
-    doc.addEventListener("pointerdown", this.floatingPopoverDismiss, true);
-    doc.addEventListener("keydown", this.floatingPopoverKeydown, true);
-  }
-
-  #closeFloatingPopover({ restoreFocus = false } = {}) {
-    const doc = this.root.ownerDocument;
-    if (this.floatingPopoverDismiss) {
-      doc.removeEventListener("pointerdown", this.floatingPopoverDismiss, true);
-      this.floatingPopoverDismiss = null;
-    }
-    if (this.floatingPopoverKeydown) {
-      doc.removeEventListener("keydown", this.floatingPopoverKeydown, true);
-      this.floatingPopoverKeydown = null;
-    }
-    const returnFocus = this.floatingPopoverReturnFocus;
-    returnFocus?.setAttribute("aria-expanded", "false");
-    this.floatingPopoverReturnFocus = null;
-    this.floatingPopoverAnchor = null;
-    if (!this.floatingPopover.hidden || this.floatingPopover.childElementCount) {
-      this.floatingPopover.hidden = true;
-      this.floatingPopover.replaceChildren();
-      this.floatingPopover.removeAttribute("style");
-      delete this.floatingPopover.dataset.group;
-    }
-    if (restoreFocus && returnFocus?.isConnected) {
-      returnFocus.focus({ preventScroll: true });
-    }
-  }
-
-  /** Gives each popover control a stable key so a rebuild can restore focus to the same field. */
-  #tagPopoverFocus(el) {
-    const controls = el.querySelectorAll("button, select, input, textarea, a[href]");
-    for (const [index, node] of [...controls].entries()) {
-      const classes = typeof node.className === "string" ? node.className.trim().split(/\s+/).filter(Boolean) : [];
-      const key = `pop-${index}-${classes.join("-") || node.tagName.toLowerCase()}`
-        .replace(/[^A-Za-z0-9_-]+/g, "-");
-      node.dataset.jnFocusKey = key;
-    }
-  }
-
-  #positionFloatingPopover(button, el) {
-    const rootRect = this.root.getBoundingClientRect();
-    const buttonRect = button.getBoundingClientRect();
-    const gap = 8;
-    const margin = 6;
-    // Re-measure from the CSS width every time: a previous narrow-canvas clamp must not stick
-    // after the app window grows again. `box-sizing: border-box` makes this the real outer width.
-    el.style.removeProperty("width");
-    el.style.removeProperty("max-width");
-    let popoverRect = el.getBoundingClientRect();
-    const maxWidth = Math.max(0, rootRect.width - margin * 2);
-    if (popoverRect.width > maxWidth) {
-      el.style.width = `${maxWidth}px`;
-      popoverRect = el.getBoundingClientRect();
-    }
-    // Prefer sitting to the left of the toolbar trigger; if that would overflow, place it to the
-    // right of the trigger and, finally, clamp both left and right edges inside the canvas.
-    const buttonLeft = buttonRect.left - rootRect.left;
-    const buttonRight = buttonRect.right - rootRect.left;
-    let left = buttonLeft - popoverRect.width - gap;
-    if (left < margin) left = buttonRight + gap;
-    const maxLeft = Math.max(margin, rootRect.width - popoverRect.width - margin);
-    left = Math.max(margin, Math.min(left, maxLeft));
-    const right = Math.max(margin, rootRect.width - left - popoverRect.width);
-    const maxTop = Math.max(margin, rootRect.height - popoverRect.height - margin);
-    const top = Math.max(margin, Math.min(buttonRect.top - rootRect.top, maxTop));
-    // Pin the measured border-box width too: left and right then describe the same box even in
-    // an RTL containing block, where an over-constrained absolute box prefers `right`.
-    if (popoverRect.width > 0) el.style.width = `${popoverRect.width}px`;
-    el.style.left = `${left}px`;
-    el.style.right = `${right}px`;
-    el.style.top = `${top}px`;
-    el.style.maxWidth = `${maxWidth}px`;
-  }
-
-  #selectField({ className, label, options, value, mixed }) {
-    const safeLabel = foundry.utils.escapeHTML(label);
-    const mixedOption = mixed
-      ? `<option value="" selected>${foundry.utils.escapeHTML(t("JN.Toolbar.Mixed"))}</option>` : "";
-    const choices = options.map(([option, text]) =>
-      `<option value="${foundry.utils.escapeHTML(option)}"${!mixed && option === value ? " selected" : ""}>`
-      + `${foundry.utils.escapeHTML(text)}</option>`).join("");
-    return `<label class="jn-ft-field"><span>${safeLabel}</span>
-      <select class="jn-ft-input ${className}" aria-label="${safeLabel}">${mixedOption}${choices}</select>
-    </label>`;
-  }
-
-  // --- Link pen -----------------------------------------------------------------------------
-  // The pen is the style new threads start with. It lives in a client setting shared by both
-  // canvases; when no callback is wired (tests, embedded use) the canvas keeps its own copy.
-
-  #getPen() {
-    const stored = this.callbacks.getLinkPen?.();
-    if (stored) return normalizePen(stored);
-    return normalizePen(this.pen);
-  }
-
-  #setPen(pen) {
-    this.pen = normalizePen(pen);
-    this.callbacks.onLinkPenChange?.(this.pen);
-    this.#refreshLinkPreviewStyle();
-  }
-
-  /** What a right-panel control edits: the selected thread, or the pen when none is selected. */
-  #linkTarget(selection) {
-    if (selection.kind === "pen") {
-      const pen = this.#getPen();
-      const canonical = this.#resolvePenAppearance(pen.current);
-      if (canonical) {
-        const values = this.#canonicalValues(canonical);
-        // Colors stay in the legacy slot vocabulary because Stage 3 has no pen write callback;
-        // the canonical pen value still drives the live preview.
-        values.color = pen.current.color;
-        values.secondaryColor = pen.current.secondaryColor;
-        return {
-          kind: "pen", link: null, canonical: true, legacyColors: true,
-          appearance: canonical, values,
-          update: fields => this.#setPen(updatePenStyle(
-            this.#getPen(), this.#penFieldsFromCanonical(fields)))
-        };
-      }
-      return {
-        kind: "pen", link: null, values: { ...pen.current },
-        update: fields => this.#setPen(updatePenStyle(this.#getPen(), fields))
-      };
-    }
-    const link = selection.link;
-    const canonical = this.#resolveLinkAppearance(this.#linkAppearanceContext(link));
-    if (canonical && typeof this.callbacks?.onUpdateLinkAppearance === "function") {
-      const values = this.#canonicalValues(canonical);
-      return {
-        kind: "link", link, canonical: true, appearance: canonical,
-        missingMaterialId: (() => {
-          const stored = this.#storedMaterialId(link);
-          if (!stored) return null;
-          const list = this.appearance?.definitions?.list;
-          if (typeof list !== "function") return stored;
-          return list({ kind: "link-material" })
-            .some(definition => definition.id === stored) ? null : stored;
-        })(),
-        values,
-        update: fields => this.#updateCanonicalLink(link, values, fields)
-      };
-    }
-    return {
-      kind: "link", link,
-      values: { ...resolveLinkCosmetics(link), color: normalizeLinkColor(link.color) },
-      update: fields => (link.boardPinLink
-        ? this.callbacks.onBoardPinAction?.({ type: "updateLink", linkId: link.id, fields })
-        : this.callbacks.onUpdateLink?.(link.sourceId, link.id, fields))
-    };
-  }
-
-  #linkPopover(group, target) {
-    const esc = text => foundry.utils.escapeHTML(String(text ?? ""));
-    const values = target.values;
-    // Keep the popover's own state truthful between writes: the document round-trip only
-    // refreshes the board, never an open popover.
-    const commit = fields => { Object.assign(values, fields); target.update(fields); };
-    // A pen is local, so it can follow a slider live; a real thread writes once on release.
-    const live = target.kind === "pen";
-    // One commit per distinct value, even when an input event is followed by a change event.
-    const range = (name, label, min, max, step, value, shown, toField) => ({
-      title: label,
-      html: `<label class="jn-ft-field"><span>${esc(label)}
-          <output class="jn-ft-${name}-out">${shown(value)}</output></span>
-          <input type="range" class="jn-ft-${name}" min="${min}" max="${max}" step="${step}" value="${value}"
-            aria-label="${esc(label)}"></label>`,
-      bind: el => {
-        const input = el.querySelector(`.jn-ft-${name}`);
-        const out = el.querySelector(`.jn-ft-${name}-out`);
-        let last = Number(value);
-        const update = () => {
-          const next = Number(input.value);
-          out.textContent = shown(next);
-          if (next === last) return;
-          last = next;
-          commit(toField(next));
-        };
-        input.oninput = () => {
-          const next = Number(input.value);
-          out.textContent = shown(next);
-          if (live && next !== last) {
-            last = next;
-            commit(toField(next));
-          }
-        };
-        input.onchange = update;
-      }
-    });
-
-    if (group === "material") {
-      if (target.canonical) return this.#materialPopover(target, commit);
-      return {
-        title: t("JN.Link.Material"),
-        html: this.#selectField({
-          className: "jn-ft-material", label: t("JN.Link.Material"), value: values.material, mixed: false,
-          options: ["linen", "double"].map(value => [value, t(`JN.Link.MaterialOption.${value}`)])
-        }),
-        bind: el => {
-          el.querySelector(".jn-ft-material").onchange = event => commit({ material: event.target.value });
-        }
-      };
-    }
-    if (group === "ends") {
-      return {
-        title: t("JN.Link.Ends"),
-        html: this.#selectField({
-          className: "jn-ft-ends", label: t("JN.Link.Ends"), value: values.ends, mixed: false,
-          options: ["standard", "loose"].map(value => [value, t(`JN.Link.EndOption.${value}`)])
-        }),
-        bind: el => {
-          el.querySelector(".jn-ft-ends").onchange = event => commit({ ends: event.target.value });
-        }
-      };
-    }
-    if (group === "thickness") {
-      return range("thickness", t("JN.Link.Thickness"), 0.8, 5, 0.1, values.thickness.toFixed(1),
-        value => `${Number(value).toFixed(1)} px`, value => ({ thickness: value }));
-    }
-    if (group === "slack") {
-      const canonical = !!target.canonical;
-      const current = canonical ? Number(values.hang) : Number(values.slack);
-      return range("slack", t("JN.Link.Slack"), 0, 25, 1, Math.round(current * 100),
-        value => `${Math.round(Number(value))}%`,
-        value => (canonical ? { hang: value / 100 } : { slack: value / 100 }));
-    }
-    if (group === "color") {
-      if (target.canonical && !target.legacyColors) return this.#linkColorPopover(target, commit);
-      const swatches = (field, prefix, labelKey, current) => LINK_COLOR_OPTIONS.map(slot => {
-        const label = t(slot ? `${labelKey}.${slot}` : `${labelKey}.default`);
-        return `<button type="button" class="jn-ft-swatch jn-ft-swatch-${slot || "default"}${slot === current ? " on" : ""}"
-          data-field="${field}" data-color="${esc(slot)}" title="${esc(label)}" aria-label="${esc(label)}"
-          aria-pressed="${slot === current}"></button>`;
-      }).join("");
-      return {
-        title: t("JN.Link.Color.default"),
-        html: `<span class="jn-ft-colors" role="group" aria-label="${esc(t("JN.Link.Color.default"))}">${
-          swatches("color", "color", "JN.Link.Color", values.color)}</span>`,
-        bind: el => {
-          el.querySelectorAll(".jn-ft-swatch").forEach(button => {
-            button.onclick = () => {
-              commit({ color: button.dataset.color });
-              el.querySelectorAll(".jn-ft-swatch").forEach(other => {
-                const on = other === button;
-                other.classList.toggle("on", on);
-                other.setAttribute("aria-pressed", String(on));
-              });
-            };
-          });
-        }
-      };
-    }
-    if (group === "pattern") {
-      if (target.canonical) {
-        return {
-          title: t("JN.Link.Pattern"),
-          html: this.#selectField({
-            className: "jn-ft-pattern", label: t("JN.Link.Pattern"), value: values.pattern, mixed: false,
-            options: ["continuous", "interrupted", "alternating"]
-              .map(value => [value, t(`JN.Link.PatternOption.${value}`)])
-          }),
-          bind: el => {
-            el.querySelector(".jn-ft-pattern").onchange = event => commit({ pattern: event.target.value });
-          }
-        };
-      }
-      const accent = LINK_COLOR_OPTIONS.map(slot => {
-        const label = t(slot ? `JN.Link.Secondary.${slot}` : "JN.Link.Secondary.default");
-        return `<button type="button" class="jn-ft-swatch jn-ft-swatch-${slot || "default"}${slot === values.secondaryColor ? " on" : ""}"
-          data-color="${esc(slot)}" title="${esc(label)}" aria-label="${esc(label)}"
-          aria-pressed="${slot === values.secondaryColor}"></button>`;
-      }).join("");
-      return {
-        title: t("JN.Link.Pattern"),
-        html: `${this.#selectField({
-          className: "jn-ft-pattern", label: t("JN.Link.Pattern"), value: values.pattern, mixed: false,
-          options: ["continuous", "interrupted", "alternating"]
-            .map(value => [value, t(`JN.Link.PatternOption.${value}`)])
-        })}
-          <div class="jn-ft-accent" ${values.pattern === "alternating" ? "" : "hidden"}>
-            <span class="jn-ft-sub">${esc(t("JN.Link.SecondaryColor"))}</span>
-            <span class="jn-ft-colors" role="group" aria-label="${esc(t("JN.Link.SecondaryColor"))}">${accent}</span>
-          </div>`,
-        bind: el => {
-          const accentBox = el.querySelector(".jn-ft-accent");
-          el.querySelector(".jn-ft-pattern").onchange = event => {
-            accentBox.hidden = event.target.value !== "alternating";
-            commit({ pattern: event.target.value });
-          };
-          el.querySelectorAll(".jn-ft-accent .jn-ft-swatch").forEach(button => {
-            button.onclick = () => {
-              commit({ secondaryColor: button.dataset.color });
-              el.querySelectorAll(".jn-ft-accent .jn-ft-swatch").forEach(other => {
-                const on = other === button;
-                other.classList.toggle("on", on);
-                other.setAttribute("aria-pressed", String(on));
-              });
-            };
-          });
-        }
-      };
-    }
-    if (group === "presets") {
-      return target.canonical
-        ? this.#canonicalPresetsPopover(target, commit)
-        : this.#presetsPopover(target, commit);
-    }
-    if (group === "actions" && target.kind === "link") return this.#linkActionsPopover(target.link);
-    return null;
-  }
-
-  /** Legacy built-in and saved presets when the canonical link writer is unavailable. */
-  #presetsPopover(target, commit) {
-    const esc = text => foundry.utils.escapeHTML(String(text ?? ""));
-    const builtInLabel = id => t(`JN.Link.Preset.${id.charAt(0).toUpperCase()}${id.slice(1)}`);
-    const saveReason = target.kind === "link"
-      ? t("JN.Link.PresetSaveUnavailable")
-      : t("JN.Link.PresetSaveSelectLink");
-    return {
-      title: t("JN.Link.Presets"),
-      html: `<div class="jn-ft-presets-body"></div>`,
-      bind: el => {
-        const host = el.querySelector(".jn-ft-presets-body");
-        let status = null;
-        const draw = () => {
-          const pen = this.#getPen();
-          host.innerHTML = renderPresetList({
-            pen, current: target.values, builtInLabel, t, esc,
-            canSave: false, saveReason, status
-          });
-          bindPresetList(host, {
-            apply: id => {
-              const next = applyPenPreset({ ...pen, current: target.values }, id).current;
-              commit(Object.fromEntries(PEN_STYLE_KEYS.map(key => [key, next[key]])));
-              draw();
-            },
-            rename: async id => {
-              const preset = this.#getPen().presets.find(item => item.id === id);
-              if (!preset) return;
-              const name = await this.#promptLinkPresetName(
-                t("JN.Link.PresetRenameTitle"), preset.name);
-              if (!name || !host.isConnected) return;
-              const next = normalizePen(this.#getPen());
-              next.presets = next.presets.map(item => item.id === id ? { ...item, name } : item);
-              this.#setPen(next);
-              status = { text: t("JN.Link.PresetRenamed"), error: false };
-              draw();
-            },
-            remove: async id => {
-              const preset = this.#getPen().presets.find(item => item.id === id);
-              if (!preset || !host.isConnected) return;
-              const confirmed = await this.#confirmLinkPresetDelete(preset.name);
-              if (!confirmed || !host.isConnected) return;
-              this.#setPen(removePenPreset(this.#getPen(), id));
-              status = { text: t("JN.Link.PresetDeleted"), error: false };
-              draw();
-            }
-          });
-        };
-        draw();
-      }
-    };
-  }
-
-  // --- Canonical link inspector -------------------------------------------------------------
-
-  #materialDefinitions() {
-    try {
-      return this.appearance?.definitions?.list?.({ kind: "link-material" }) ?? [];
-    } catch {
-      return [];
-    }
-  }
-
-  #swatchDefinitions() {
-    try {
-      return (this.appearance?.definitions?.list?.({ kind: "swatch" }) ?? [])
-        .filter(definition => !definition.provider || definition.provider === "journalinator");
-    } catch {
-      return [];
-    }
-  }
-
-  /** Sample appearance for a registered material, keeping the edited link's dye and structure. */
-  #sampleMaterialAppearance(definition, target) {
-    const resolved = target.appearance ?? {};
-    const values = target.values ?? {};
-    return {
-      ...resolved,
-      materialId: definition?.id ?? resolved.materialId ?? "journalinator:link-linen",
-      material: definition?.defaults ?? resolved.material ?? null,
-      thickness: Number(values.thickness) || Number(resolved.thickness) || 2.6,
-      color: this.#colorHex(values.color, this.#colorHex(resolved.color, "#b85d4d")),
-      secondaryColor: this.#colorHex(
-        values.secondaryColor, this.#colorHex(resolved.secondaryColor, "#c7a45e")),
-      pattern: values.pattern ?? resolved.pattern ?? "continuous",
-      ends: values.ends ?? resolved.ends ?? "standard"
-    };
-  }
-
-  /** Fill one already-sized SVG sample slot with the same renderer used by real links. */
-  #fillLinkSample(svg, appearance) {
-    if (!svg || !appearance) return;
-    const fragment = this.#renderCanonicalLink(
-      appearance, "M2 11 Q22 3 42 11",
-      { x: 2, y: 11, nx: 1, ny: 0 }, { x: 42, y: 11, nx: -1, ny: 0 });
-    if (fragment) svg.append(fragment);
-  }
-
-  #materialPopover(target, commit) {
-    const esc = text => foundry.utils.escapeHTML(String(text ?? ""));
-    // The legacy pen store only represents the two built-in structural recipes;
-    // do not offer an extension material that would be silently downgraded.
-    const definitions = target.kind === "pen"
-      ? this.#materialDefinitions().filter(definition =>
-          definition.id === "journalinator:link-linen" || definition.id === "journalinator:link-double")
-      : this.#materialDefinitions();
-    const current = target.values.materialId;
-    const labelFor = definition => {
-      if (definition.id === "journalinator:link-linen") return t("JN.Link.MaterialOption.linen");
-      if (definition.id === "journalinator:link-double") return t("JN.Link.MaterialOption.double");
-      return definition.label ?? definition.id;
-    };
-    const rows = definitions.map(definition => {
-      const label = labelFor(definition);
-      return `<label class="jn-ft-material-option">
-        <input type="radio" name="jn-ft-link-material" value="${esc(definition.id)}"
-          ${definition.id === current ? "checked" : ""}>
-        <svg class="jn-ft-material-sample" viewBox="0 0 44 14" width="44" height="14" aria-hidden="true"
-          data-material-sample="${esc(definition.id)}"></svg>
-        <span>${esc(label)}</span>
-      </label>`;
-    }).join("");
-    const missing = target.missingMaterialId
-      ? `<div class="jn-ft-diagnostic" data-material-missing="${esc(target.missingMaterialId)}">
-          ${esc(t("JN.Toolbar.Disabled"))} · ${esc(target.missingMaterialId)}</div>`
-      : "";
-    return {
-      title: t("JN.Link.Material"),
-      html: `<div class="jn-ft-material-list" role="radiogroup" aria-label="${esc(t("JN.Link.Material"))}">
-        ${rows}${missing}</div>`,
-      bind: el => {
-        for (const holder of el.querySelectorAll("[data-material-sample]")) {
-          const definition = definitions.find(entry => entry.id === holder.dataset.materialSample);
-          this.#fillLinkSample(holder, this.#sampleMaterialAppearance(definition, target));
-        }
-        el.querySelectorAll('input[name="jn-ft-link-material"]').forEach(input => {
-          input.onchange = () => {
-            if (input.checked) commit({ materialId: input.value });
-          };
-        });
-      }
-    };
-  }
-
-  #linkColorPopover(target, commit) {
-    const esc = text => foundry.utils.escapeHTML(String(text ?? ""));
-    const values = target.values;
-    const swatches = this.#swatchDefinitions().map(definition => {
-      const color = this.#colorHex(definition?.defaults?.color);
-      const label = definition.label ?? definition.id;
-      return `<button type="button" class="jn-ap-color-swatch" data-jn-link-color-swatch="${esc(definition.id)}"
-        title="${esc(label)}" aria-label="${esc(label)}"
-        style="--jn-ap-swatch-color:${esc(color)};background-color:${esc(color)}"></button>`;
-    }).join("");
-    const well = (field, labelKey) => `<button type="button" class="jn-ap-well jn-ft-color-well"
-      data-jn-link-color-well="${field}" aria-label="${esc(t(labelKey))}">
-      <span class="jn-ap-swatch" style="--jn-ap-well-color:${esc(this.#colorHex(values[field]))}"></span>
-      <span class="jn-ap-well-label">${esc(t(labelKey))}</span>
-    </button>`;
-    return {
-      title: t("JN.Link.Color.default"),
-      html: `<div class="jn-ap-wells">
-          ${well("color", "JN.Link.Color.default")}
-          ${well("secondaryColor", "JN.Link.SecondaryColor")}
-        </div>
-        <div class="jn-ap-color-popover jn-ft-link-color-popover" hidden>
-          <div class="jn-ap-popover-title"></div>
-          <label class="jn-ap-color-field">
-            <span>${esc(t("JN.Appearance.Color"))}</span>
-            <input type="color" data-jn-link-color-native value="${esc(this.#colorHex(values.color))}"
-              aria-label="${esc(t("JN.Appearance.Color"))}">
-          </label>
-          <label class="jn-ap-color-field">
-            <span>${esc(t("JN.Appearance.Hex"))}</span>
-            <input type="text" data-jn-link-color-hex maxlength="7"
-              value="${esc(this.#colorHex(values.color))}" aria-label="${esc(t("JN.Appearance.Hex"))}">
-          </label>
-          <div class="jn-ap-swatches-label">${esc(t("JN.Appearance.Swatches"))}</div>
-          <div class="jn-ap-color-swatches">${swatches}</div>
-          <button type="button" class="jn-ap-popover-done" data-jn-link-color-done>
-            ${esc(t("JN.Appearance.Done"))}</button>
-        </div>`,
-      bind: el => {
-        const popover = el.querySelector(".jn-ft-link-color-popover");
-        const title = popover?.querySelector(".jn-ap-popover-title");
-        const native = popover?.querySelector("[data-jn-link-color-native]");
-        const hex = popover?.querySelector("[data-jn-link-color-hex]");
-        const done = popover?.querySelector("[data-jn-link-color-done]");
-        let field = "color";
-        const previews = {};
-        const committed = {
-          color: this.#colorHex(values.color),
-          secondaryColor: this.#colorHex(values.secondaryColor)
-        };
-        const labels = {
-          color: "JN.Link.Color.default",
-          secondaryColor: "JN.Link.SecondaryColor"
-        };
-        const shownColor = key => previews[key] ?? committed[key];
-        const syncWells = () => {
-          for (const key of ["color", "secondaryColor"]) {
-            const swatch = el.querySelector(`[data-jn-link-color-well="${key}"] .jn-ap-swatch`);
-            if (swatch) swatch.style.setProperty("--jn-ap-well-color", shownColor(key));
-          }
-        };
-        const sync = () => {
-          const color = shownColor(field);
-          syncWells();
-          if (native && el.ownerDocument.activeElement !== native) native.value = color;
-          if (hex && el.ownerDocument.activeElement !== hex) hex.value = color;
-          for (const swatch of popover?.querySelectorAll("[data-jn-link-color-swatch]") ?? []) {
-            const definition = this.#swatchDefinitions()
-              .find(entry => entry.id === swatch.dataset.jnLinkColorSwatch);
-            swatch.classList.toggle("on", this.#colorHex(definition?.defaults?.color) === color);
-          }
-        };
-        const preview = next => {
-          const color = normalizeHex(next);
-          if (!color) return null;
-          // Preview only: an uncommitted picker frame must not ride along in the
-          // full snapshot committed by another well.
-          previews[field] = color;
-          sync();
-          return color;
-        };
-        const write = next => {
-          const color = normalizeHex(next);
-          if (!color || committed[field] === color) return;
-          delete previews[field];
-          committed[field] = color;
-          values[field] = literalColor(color);
-          sync();
-          // Commit once on change, not on every native-picker input frame: rapid
-          // applies would all capture the same expected revision and the later
-          // colours would be rejected as stale.
-          commit({ [field]: literalColor(color) });
-        };
-        const open = nextField => {
-          field = nextField;
-          if (!popover) return;
-          if (title) title.textContent = t(labels[field]);
-          popover.hidden = false;
-          for (const key of Object.keys(previews)) delete previews[key];
-          const color = shownColor(field);
-          if (native) native.value = color;
-          if (hex) hex.value = color;
-          sync();
-        };
-        for (const button of el.querySelectorAll("[data-jn-link-color-well]")) {
-          button.onclick = () => open(button.dataset.jnLinkColorWell);
-        }
-        if (native) {
-          native.oninput = () => preview(native.value);
-          native.onchange = () => write(native.value);
-        }
-        if (hex) {
-          hex.oninput = () => preview(hex.value);
-          hex.onchange = () => write(hex.value);
-          hex.onblur = () => write(hex.value);
-        }
-        for (const swatch of popover?.querySelectorAll("[data-jn-link-color-swatch]") ?? []) {
-          swatch.onclick = () => {
-            const definition = this.#swatchDefinitions()
-              .find(entry => entry.id === swatch.dataset.jnLinkColorSwatch);
-            write(this.#colorHex(definition?.defaults?.color));
-          };
-        }
-        if (done) done.onclick = () => { popover.hidden = true; };
-      }
-    };
-  }
-
-  async #promptLinkPresetName(title, initial = "") {
-    const DialogV2 = globalThis.foundry?.applications?.api?.DialogV2;
-    if (typeof DialogV2?.prompt !== "function") return null;
-    const escape = value => globalThis.foundry?.utils?.escapeHTML?.(String(value ?? ""))
-      ?? String(value ?? "");
-    const value = await DialogV2.prompt({
-      window: { title },
-      content: `<input type="text" name="value" autofocus maxlength="120" value="${escape(initial)}">`,
-      render: (_event, dialog) => {
-        const input = dialog.element.querySelector('input[name="value"]');
-        input?.focus();
-        input?.select();
-      },
-      ok: {
-        label: t("JN.Common.OK"),
-        callback: (_event, button) => button.form.elements.value.value.trim()
-      },
-      rejectClose: false
-    });
-    return typeof value === "string" && value.trim() ? value.trim().slice(0, 120) : null;
-  }
-
-  async #confirmLinkPresetDelete(name) {
-    const DialogV2 = globalThis.foundry?.applications?.api?.DialogV2;
-    if (typeof DialogV2?.confirm !== "function") return false;
-    const escape = value => globalThis.foundry?.utils?.escapeHTML?.(String(value ?? ""))
-      ?? String(value ?? "");
-    return Boolean(await DialogV2.confirm({
-      window: { title: t("JN.Link.PresetDeleteTitle") },
-      content: `<p>${escape(t("JN.Link.PresetDeleteConfirm", { name: String(name ?? "") }))}</p>`
-    }));
-  }
-
-  #canonicalPresetsPopover(target, commit) {
-    const esc = text => foundry.utils.escapeHTML(String(text ?? ""));
-    const label = text => esc(text);
-    const userPrefix = `user-${String(globalThis.game?.user?.id ?? "local").toLowerCase()}:`;
-    const row = preset => {
-      const personal = !preset.builtIn && String(preset.id).startsWith(userPrefix);
-      return `<div class="jn-link-preset-row${personal ? "" : " jn-link-preset-sealed"}"
-          data-preset-id="${esc(preset.id)}">
-        <button type="button" class="jn-ft-preset jn-ft-link-preset"
-          data-jn-link-preset="${esc(preset.id)}"${preset.builtIn ? ' data-sealed="true"' : ""}>
-          <svg class="jn-ft-material-sample" viewBox="0 0 44 14" width="44" height="14" aria-hidden="true"
-            data-preset-sample="${esc(preset.id)}"></svg>
-          <span>${label(preset.label)}</span>
-          ${preset.builtIn ? `<small>${esc(t("JN.Appearance.Sealed"))}</small>` : ""}
-        </button>
-        ${personal ? `<button type="button" class="jn-link-preset-more"
-            data-preset-more="${esc(preset.id)}" aria-haspopup="menu" aria-expanded="false"
-            aria-label="${esc(t("JN.Link.PresetMoreActions"))}"
-            title="${esc(t("JN.Link.PresetMoreActions"))}">\u22ef</button>
-          <div class="jn-link-preset-actions" role="menu" hidden>
-            <button type="button" role="menuitem" class="jn-link-preset-rename"
-              data-preset-rename="${esc(preset.id)}">${esc(t("JN.Link.PresetRename"))}</button>
-            <button type="button" role="menuitem" class="jn-link-preset-delete"
-              data-preset-delete="${esc(preset.id)}">${esc(t("JN.Link.PresetDelete"))}</button>
-          </div>` : ""}
-      </div>`;
-    };
-    return {
-      title: t("JN.Link.Presets"),
-      html: `<div class="jn-ft-presets-body"></div>`,
-      bind: el => {
-        const host = el.querySelector(".jn-ft-presets-body");
-        const service = this.appearance?.presets;
-        const register = service?.register;
-        const hasLink = target.kind === "link" && Boolean(target.link?.id);
-        const canSave = hasLink && typeof register === "function";
-        const saveReason = !hasLink
-          ? t("JN.Link.PresetSaveSelectLink")
-          : typeof register !== "function" ? t("JN.Link.PresetSaveUnavailable") : "";
-        let status = null;
-        const statusMarkup = () => status
-          ? `<div class="jn-link-preset-status${status.error ? " is-error" : ""}"
-              role="status" aria-live="polite" data-error="${status.error ? "true" : "false"}">${esc(status.text)}</div>`
-          : "";
-        const setStatus = (key, { error = false } = {}) => {
-          status = { text: t(key), error };
-          if (host.isConnected) draw();
-        };
-        const closeMenus = except => {
-          host.querySelectorAll(".jn-link-preset-actions").forEach(actions => {
-            if (actions === except) return;
-            actions.hidden = true;
-            actions.closest(".jn-link-preset-row")?.querySelector("[data-preset-more]")
-              ?.setAttribute("aria-expanded", "false");
-          });
-        };
-        const savePreset = async () => {
-          if (!hasLink || typeof register !== "function") {
-            setStatus("JN.Link.PresetSaveUnavailable", { error: true });
-            return;
-          }
-          const name = await this.#promptLinkPresetName(
-            t("JN.Link.PresetNameTitle"), t("JN.Link.PresetDefaultName"));
-          if (!name || !host.isConnected) return;
-          const stored = this.#storedLinkPresetValues(target.link);
-          if (!stored) {
-            setStatus("JN.Link.PresetSaveNoStored", { error: true });
-            return;
-          }
-          const { id } = this.#personalLinkPresetId();
-          const preset = {
-            version: 1,
-            id,
-            label: name,
-            values: { link: stored },
-            unset: []
-          };
-          try {
-            await register(preset, { persist: true });
-            if (!host.isConnected) return;
-            setStatus("JN.Link.PresetSaved");
-          } catch {
-            setStatus("JN.Link.PresetSaveFailed", { error: true });
-          }
-        };
-        const renamePreset = async preset => {
-          if (!preset || typeof register !== "function") return;
-          const name = await this.#promptLinkPresetName(
-            t("JN.Link.PresetRenameTitle"), String(preset.label ?? preset.id));
-          if (!name || !host.isConnected) return;
-          try {
-            await register({
-              version: preset.version ?? 1,
-              id: preset.id,
-              label: name,
-              values: preset.values,
-              unset: preset.unset ?? []
-            }, { persist: true });
-            if (!host.isConnected) return;
-            status = { text: t("JN.Link.PresetRenamed"), error: false };
-            draw();
-          } catch {
-            setStatus("JN.Link.PresetRenameFailed", { error: true });
-          }
-        };
-        const deletePreset = async preset => {
-          if (!preset || typeof service?.remove !== "function") {
-            setStatus("JN.Link.PresetDeleteFailed", { error: true });
-            return;
-          }
-          const confirmed = await this.#confirmLinkPresetDelete(preset.label ?? preset.id);
-          if (!confirmed || !host.isConnected) return;
-          try {
-            const removed = await service.remove(preset.id);
-            if (!host.isConnected) return;
-            status = {
-              text: t(removed === true ? "JN.Link.PresetDeleted" : "JN.Link.PresetDeleteFailed"),
-              error: removed !== true
-            };
-            draw();
-          } catch {
-            setStatus("JN.Link.PresetDeleteFailed", { error: true });
-          }
-        };
-        const draw = () => {
-          const presets = this.#linkPresets();
-          const builtIns = presets.filter(preset => preset.builtIn);
-          const personal = presets.filter(preset => !preset.builtIn);
-          host.innerHTML = `
-            <div class="jn-ft-presets-built-in">${builtIns.map(row).join("")}</div>
-            ${personal.length ? `<div class="jn-ft-sub">${esc(t("JN.Link.PresetsMine"))}</div>
-              <div class="jn-ft-presets-mine">${personal.map(row).join("")}</div>` : ""}
-            <div class="jn-ft-preset-save-row">
-              <button type="button" class="jn-ft-preset-save jn-link-preset-save"
-                data-jn-link-save-preset ${canSave ? "" : "disabled"}
-                ${!canSave && saveReason ? `title="${esc(saveReason)}"` : ""}>${esc(t("JN.Link.SaveAsPreset"))}</button>
-              ${!canSave && saveReason ? `<span class="jn-link-preset-reason">${esc(saveReason)}</span>` : ""}
-            </div>
-            ${statusMarkup()}`;
-          for (const holder of host.querySelectorAll("[data-preset-sample]")) {
-            const preset = presets.find(entry => entry.id === holder.dataset.presetSample);
-            if (!preset) continue;
-            const values = preset.values.link;
-            const definition = this.#materialDefinitions()
-              .find(entry => entry.id === values.materialId);
-            this.#fillLinkSample(holder, {
-              ...values,
-              material: definition?.defaults ?? null,
-              color: this.#colorHex(values.color, "#b85d4d"),
-              secondaryColor: this.#colorHex(values.secondaryColor, "#c7a45e")
-            });
-          }
-          for (const button of host.querySelectorAll("[data-jn-link-preset]")) {
-            button.onclick = () => {
-              const preset = presets.find(entry => entry.id === button.dataset.jnLinkPreset);
-              if (!preset) return;
-              commit(this.#canonicalFields(preset.values.link));
-            };
-          }
-          for (const button of host.querySelectorAll("[data-preset-more]")) {
-            button.onclick = event => {
-              event.preventDefault();
-              event.stopPropagation();
-              const actions = button.closest(".jn-link-preset-row")
-                ?.querySelector(".jn-link-preset-actions");
-              if (!actions) return;
-              const open = actions.hidden;
-              closeMenus(actions);
-              actions.hidden = !open;
-              button.setAttribute("aria-expanded", String(open));
-            };
-          }
-          for (const button of host.querySelectorAll("[data-preset-rename]")) {
-            const preset = presets.find(entry => entry.id === button.dataset.presetRename);
-            button.onclick = event => {
-              event.preventDefault();
-              event.stopPropagation();
-              renamePreset(preset);
-            };
-          }
-          for (const button of host.querySelectorAll("[data-preset-delete]")) {
-            const preset = presets.find(entry => entry.id === button.dataset.presetDelete);
-            button.onclick = event => {
-              event.preventDefault();
-              event.stopPropagation();
-              deletePreset(preset);
-            };
-          }
-          const saveButton = host.querySelector("[data-jn-link-save-preset]");
-          if (saveButton) saveButton.onclick = savePreset;
-        };
-        draw();
-      }
-    };
-  }
-
-  /** Per-link actions: route detach, free pins, GM controls and delete. */
-  #linkActionsPopover(initial) {
-    let link = initial;
-    const deleteButton = `<button type="button" class="jn-ft-action jn-link-delete danger" title="${t("JN.Link.Delete")}">
-      <i class="fa-solid fa-trash" aria-hidden="true"></i> ${t("JN.Link.Delete")}</button>`;
-    const extras = link.boardPinLink ? ""
-      : `${this.#clearBoardPinsButton(link)}${this.#routeDetachButtons(link)}`;
-    return {
-      title: t("JN.Link.Actions"),
-      html: `<div class="jn-ft-actions">${extras}${deleteButton}</div>`,
-      bind: el => {
-        const done = () => this.#closeFloatingPopover();
-        const click = (selector, fn) => {
-          const button = el.querySelector(selector);
-          if (button) button.onclick = () => { fn(); done(); };
-        };
-        click(".jn-link-clear-pins", () => this.callbacks.onClearThreadPins?.(link.sourceId, link.id));
-        el.querySelectorAll(".jn-link-detach").forEach(button => {
-          button.onclick = () => {
-            this.callbacks.onDetachRouteNote?.(link.sourceId, link.id, button.dataset.routeNoteId, foundry.utils.randomID());
-            done();
-          };
-        });
-        click(".jn-link-delete", () => { this.#requestDeleteLink(link); this.#closeLinkToolbar(); });
-      }
-    };
-  }
-
-  /** Clear the free board waypoints when a split is blocked by them; route data is untouched. */
-  #clearBoardPinsButton(link) {
-    if (typeof this.callbacks.onClearThreadPins !== "function") return "";
-    if (!Array.isArray(link.pins) || link.pins.length === 0) return "";
-    return `<button type="button" class="jn-ft-action jn-link-clear-pins" title="${t("JN.Route.ClearPins")}">${t("JN.Route.ClearPins")}</button>`;
-  }
-
-  /** Optional detach action for each note routed through this thread (Route A waypoint). */
-  #routeDetachButtons(link) {
-    // Hidden links live in a separate store with their own route policy; only expose the plain
-    // shared detach operation here rather than guessing at vault authority. Local/private
-    // canvases have no route callback and therefore offer no false affordance.
-    if (typeof this.callbacks.onDetachRouteNote !== "function") return "";
-    const routed = Array.isArray(link.routeAnchors) ? link.routeAnchors : [];
-    return routed.map(entry => {
-      const note = this.notes.find(item => item._id === entry?.noteId);
-      // The page name is an internal storage id in schema v2. Label the action with the same
-      // derived title/excerpt every other surface uses, never `note.name` or the removed
-      // `system.label`.
-      const name = note ? noteSearchLabel(note) : "";
-      const suffix = name ? ` · ${foundry.utils.escapeHTML(name)}` : "";
-      return `<button type="button" class="jn-ft-action jn-link-detach" data-route-note-id="${foundry.utils.escapeHTML(String(entry?.noteId ?? ""))}"
-        title="${t("JN.Route.Detach")}">${t("JN.Route.Detach")}${suffix}</button>`;
-    }).join("");
-  }
 
 
   /** Fits every card (or the given selection) into the viewport. Delegates to the viewport. */
@@ -2455,7 +1142,7 @@ export default class JournalCanvas {
   _afterViewTransform() {
     this.background.paint();
     this._syncZoomComp();
-    this.#syncSelectionBar();
+    this.selection.syncSelectionBar();
     if (this.viewUserInitiated) {
       this.viewUserInitiated = false;
       this.callbacks.onViewChange?.({ x: this.view.x, y: this.view.y, k: this.view.k });
@@ -2502,8 +1189,8 @@ export default class JournalCanvas {
   #restylePreview() {
     const group = this.previewPath;
     if (!group) return;
-    const style = this.#getPen().current;
-    const canonical = this.#resolvePenAppearance(style);
+    const style = this.inspector.getPen().current;
+    const canonical = this.inspector.resolvePenAppearance(style);
     if (canonical) {
       this.previewCanonical = canonical;
       group.setAttribute("class", "jn-link-preview");
@@ -2524,7 +1211,7 @@ export default class JournalCanvas {
   }
 
   /** Re-skins a live preview after the pen changed (wheel shortcut, right-panel edit). */
-  #refreshLinkPreviewStyle() {
+  _refreshLinkPreviewStyle() {
     if (this.previewPath) this.#restylePreview();
   }
 
@@ -2532,9 +1219,9 @@ export default class JournalCanvas {
   #paintPreview(start, end, pins = [], rebuild = false) {
     const group = this.previewPath;
     if (!group) return;
-    const style = this.#getPen().current;
+    const style = this.inspector.getPen().current;
     const cosmetics = resolveLinkCosmetics(style);
-    const canonical = this.previewCanonical ?? this.#resolvePenAppearance(style);
+    const canonical = this.previewCanonical ?? this.inspector.resolvePenAppearance(style);
     const slack = canonical && Number.isFinite(Number(canonical.hang))
       ? Number(canonical.hang) : cosmetics.slack;
     const { path: d, start: aimedStart, end: aimedEnd } = pinnedThreadPath(
@@ -2544,7 +1231,7 @@ export default class JournalCanvas {
     if (canonical) {
       this.previewCanonical = canonical;
       if (rebuild || !group.querySelector(".jn-ap-link")) {
-        const fragment = this.#renderCanonicalLink(canonical, d, aimedStart, aimedEnd);
+        const fragment = this.inspector.renderCanonicalLink(canonical, d, aimedStart, aimedEnd);
         if (fragment) {
           group.replaceChildren(fragment);
           return;
@@ -2572,105 +1259,9 @@ export default class JournalCanvas {
     this.previewPin = null;
   }
 
-  #setSelection(ids, primary = null, labelIds = [], pinRefs = []) {
-    this.#highlightLabels(labelIds);
-    this.selectedNoteIds = new Set(ids);
-    this.selectedNoteId = primary;
-    this.selectedPinRef = null;
-    this.selectedPinRefs = new Set(pinRefs);
-    this.selectedLinkId = null;
-    this.pins.syncSelection();
-    this.#syncLinkSelection();
-    for (const [id, el] of this.cardEls) el.classList.toggle("selected", this.selectedNoteIds.has(id));
-    this._syncFloatingToolbar();
-    this._syncFloatingToolbar();
-    this.callbacks.onSelectNote(primary);
-  }
-
-  #highlightLabels(ids) {
-    this.selectedLabelIds = new Set(ids);
-    for (const label of this.root.querySelectorAll(".jn-label, .jn-card-stamps .jn-stamp")) {
-      label.classList.toggle("jn-label-selected", this.selectedLabelIds.has(label.dataset.stampLabelId ?? label.dataset.id));
-    }
-  }
-
-  #selectLabel(id) {
-    this.#setSelection([], null, [id]);
-  }
-
-  #showSelectionBox(sx, sy, x, y) {
-    const rect = this.root.getBoundingClientRect();
-    const left = Math.min(sx, x) - rect.left;
-    const top = Math.min(sy, y) - rect.top;
-    this.selectionBox.style.left = `${left}px`;
-    this.selectionBox.style.top = `${top}px`;
-    this.selectionBox.style.width = `${Math.abs(x - sx)}px`;
-    this.selectionBox.style.height = `${Math.abs(y - sy)}px`;
-    this.selectionBox.style.display = "block";
-  }
-
-  #finishSelection(drag, clientX, clientY) {
-    this.selectionBox.style.display = "none";
-    if (drag.moved <= DRAG_THRESHOLD) {
-      this.#setSelection([], null, [], []);
-      return;
-    }
-    const left = Math.min(drag.sx, clientX);
-    const right = Math.max(drag.sx, clientX);
-    const top = Math.min(drag.sy, clientY);
-    const bottom = Math.max(drag.sy, clientY);
-    const intersects = el => {
-      const box = el.getBoundingClientRect();
-      return box.right >= left && box.left <= right && box.bottom >= top && box.top <= bottom;
-    };
-    const topLeft = this.viewport.toWorld(left, top);
-    const bottomRight = this.viewport.toWorld(right, bottom);
-    const x0 = Math.min(topLeft.x, bottomRight.x), x1 = Math.max(topLeft.x, bottomRight.x);
-    const y0 = Math.min(topLeft.y, bottomRight.y), y1 = Math.max(topLeft.y, bottomRight.y);
-    if (this.selectionMode === "pins") {
-      // Pins only: attached pins stay stable refs; owners/labels/links are never added.
-      const refs = new Set(drag.additive ? drag.initialPinRefs ?? [] : []);
-      for (const pin of this.pinLayer.querySelectorAll("[data-pin-ref]")) {
-        const ref = pin.dataset.pinRef;
-        if (this.excludeMainPins && this.pins.isMainRef(ref)) continue;
-        const point = this.pins.point(ref);
-        if (!point || point.x < x0 || point.x > x1 || point.y < y0 || point.y > y1) continue;
-        refs.add(ref);
-      }
-      this.#setSelection([], null, [], [...refs]);
-      return;
-    }
-    const notes = new Set(drag.additive ? drag.initialIds : []);
-    const labels = new Set(drag.additive ? drag.initialLabelIds : []);
-    for (const [id, el] of this.cardEls) {
-      if (intersects(el) && !this.#isLocked(id)) notes.add(id);
-    }
-    for (const [id, el] of this.labelEls) {
-      if (intersects(el)) labels.add(id);
-    }
-    // Pins use world positions because their DOM boxes are tiny and may be zero-sized in
-    // embedded/nonvisual environments. An attached pin selects its owning note; only free board
-    // pins join the selection as independent objects.
-    const pins = new Set(drag.additive ? drag.initialPinRefs ?? [] : []);
-    for (const pin of this.pinLayer.querySelectorAll("[data-pin-ref]")) {
-      const ref = pin.dataset.pinRef;
-      const point = this.pins.point(ref);
-      if (!point || point.x < x0 || point.x > x1 || point.y < y0 || point.y > y1) continue;
-      if (ref.startsWith("p:")) {
-        const data = this.layout.pins?.[ref.slice(2)];
-        if (data?.noteId && this.cardEls.has(data.noteId) && !this.#isLocked(data.noteId)) notes.add(data.noteId);
-        else if (data && !data.noteId) pins.add(ref);
-      } else if (ref.startsWith("n:") && pin.dataset.noteId && !this.#isLocked(pin.dataset.noteId)) {
-        notes.add(pin.dataset.noteId);
-      }
-    }
-    const ids = [...notes];
-    this.#setSelection(ids, ids.length === 1 && !labels.size ? ids[0] : null, labels, [...pins]);
-  }
 
   #closeContextMenu() {
-    this.contextMenu.style.display = "none";
-    this.contextMenu.innerHTML = "";
+    return this.contextMenuController.close();
   }
 
   // --- Wheel style shortcuts ------------------------------------------------------------------
@@ -2689,9 +1280,9 @@ export default class JournalCanvas {
     if (!steps) return;
     const options = { alt: ev.altKey, steps };
     if (scope === "pen") {
-      const pen = this.#getPen();
+      const pen = this.inspector.getPen();
       const fields = wheelAdjust(pen.current, options);
-      this.#setPen(updatePenStyle(pen, fields));
+      this.inspector.setPen(updatePenStyle(pen, fields));
       this.#showWheelHint(ev, fields);
       return;
     }
@@ -2699,14 +1290,14 @@ export default class JournalCanvas {
     if (!link) return;
     const now = Date.now();
     let edit = this.wheelEdit;
-    const canonical = this.#resolveLinkAppearance(this.#linkAppearanceContext(link));
+    const canonical = this.inspector.resolveLinkAppearance(this.inspector.linkAppearanceContext(link));
     const canonicalMode = Boolean(canonical && typeof this.callbacks?.onUpdateLinkAppearance === "function");
     // A burst of notches is one edit: it keeps a running value (the document round trip lags)
     // and is written at most every 120 ms, plus once more when the burst ends.
     if (!edit || edit.id !== link.id || now - edit.touched > 600) {
       edit = this.wheelEdit = canonicalMode
         ? {
-            id: link.id, canonical: true, values: this.#canonicalValues(canonical),
+            id: link.id, canonical: true, values: this.inspector.canonicalValues(canonical),
             pending: {}, last: 0, timer: null, touched: now
           }
         : {
@@ -2733,7 +1324,7 @@ export default class JournalCanvas {
       const current = this.linksById.get(edit.id);
       if (!current) return;
       if (edit.canonical) {
-        this.#updateCanonicalLink(current, edit.values, {});
+        this.inspector.updateCanonicalLink(current, edit.values, {});
       } else if (current.boardPinLink) {
         this.callbacks.onBoardPinAction?.({ type: "updateLink", linkId: current.id, fields: pending });
       } else {
@@ -2947,7 +1538,7 @@ export default class JournalCanvas {
         return;
       }
       this.callbacks.onBoardPinAction?.({
-        type: "connect", source: state.sourceRef, target, style: penCreateFields(this.#getPen())
+        type: "connect", source: state.sourceRef, target, style: penCreateFields(this.inspector.getPen())
       });
     }
     this.#cancelPinInteraction();
@@ -3246,438 +1837,23 @@ export default class JournalCanvas {
     this.pins.highlightSnapped(hit.id ?? null, hit.anchorId ?? null);
   }
 
+  /** Host seam: legacy stamp ink fallback (stamp-owned). */
   _stampColor(color) {
-    return Object.values(STAMP_COLORS).includes(color) ? color : STAMP_COLORS.red;
+    return this.stamps.stampColor(color);
   }
 
-  // --- Canonical note stamp ----------------------------------------------------------------
-  // The host resolves one StampSettings value per note. A projected legacy label arrives with
-  // `legacyLabelId`, so its existing image/corner stays authoritative until the host removes
-  // the label. The canonical slot is fixed bottom-right, decoration-only and pointer-inert.
-
-  #stampRenderer() {
-    const render = this.appearance?.renderers?.renderStamp;
-    return typeof render === "function" ? render : null;
-  }
-
-  #resolveStampAppearance(noteId) {
-    const resolve = this.callbacks?.resolveStampAppearance;
-    if (typeof resolve !== "function" || !this.appearance) return null;
-    try {
-      const value = resolve(noteId);
-      return value && typeof value === "object" ? value : null;
-    } catch {
-      return null;
-    }
-  }
-
-  #canonicalStampPickerAvailable() {
-    return !!this.appearance
-      && typeof this.callbacks?.resolveStampAppearance === "function"
-      && typeof this.callbacks?.onUpdateStampAppearance === "function";
-  }
-
-  #builtinStampDefinitionId(definitionId) {
-    const prefix = "journalinator:stamp-";
-    if (typeof definitionId !== "string" || !definitionId.startsWith(prefix)) return null;
-    const stamp = definitionId.slice(prefix.length);
-    return STAMP_IDS.includes(stamp) ? stamp : null;
-  }
-
-  #stampDefinitionAvailable(definitionId) {
-    if (!definitionId || this.#builtinStampDefinitionId(definitionId)) return true;
-    const definitions = this.appearance?.definitions;
-    if (!definitions) return true;
-    try {
-      if (typeof definitions.get === "function") return !!definitions.get("stamp", definitionId);
-      if (typeof definitions.list === "function") {
-        return (definitions.list({ kind: "stamp" }) ?? []).some(definition => definition?.id === definitionId);
-      }
-    } catch {
-      // A broken registry must not hide a paintable stamp; the renderer's asset result decides.
-    }
-    return true;
-  }
-
-  #stampDefinitionUnavailable(resolved) {
-    if (!resolved) return false;
-    if (resolved.missing === true) return true;
-    return !this.#stampDefinitionAvailable(resolved.definitionId);
-  }
-
-  #stampInkHex(value) {
-    const candidate = typeof value === "string"
-      ? value
-      : value?.type === "literal" ? value.value : null;
-    return normalizeHex(candidate) ?? STAMP_COLORS.red;
-  }
-
-  #stampSize(value) {
-    const number = Number(value);
-    if (!Number.isFinite(number)) return 108;
-    return Math.max(8, Math.min(512, Math.round(number)));
-  }
-
-  #legacyStampLabel(legacyLabelId) {
-    return legacyLabelId ? this.layout.labels?.[legacyLabelId] ?? null : null;
-  }
-
-  /** Keep a legacy label's artwork when the first canonical write converts it to settings. */
-  #stampDefault() {
-    try {
-      const value = this.callbacks?.resolveStampDefault?.();
-      return value && typeof value === "object" ? value : null;
-    } catch {
-      return null;
-    }
-  }
-
-  #currentStampDefinitionId(resolved, legacyLabelId) {
-    if (typeof resolved?.definitionId === "string" && resolved.definitionId) {
-      return resolved.definitionId;
-    }
-    const stamp = this.#legacyStampLabel(legacyLabelId)?.stamp;
-    if (STAMP_IDS.includes(stamp)) return `journalinator:stamp-${stamp}`;
-    return this.#stampDefault()?.definitionId ?? null;
-  }
-
-  #currentStampInk(resolved, legacyLabelId) {
-    if (resolved?.ink) return this.#stampInkHex(resolved.ink);
-    const legacy = this.#legacyStampLabel(legacyLabelId)?.color;
-    return this.#stampInkHex(legacy ?? this.#stampDefault()?.ink);
-  }
-
-  #currentStampSize(resolved) {
-    return this.#stampSize(resolved?.size ?? this.#stampDefault()?.size);
-  }
-
-  #selectedStampId(resolved, legacyLabelId) {
-    return this.#builtinStampDefinitionId(resolved?.definitionId)
-      ?? this.#legacyStampLabel(legacyLabelId)?.stamp
-      ?? null;
-  }
-
-  /** Complete StampSettings snapshot; every write preserves the fields it does not touch. */
-  #stampFields(resolved, patch = {}, legacyLabelId = null) {
-    const currentDefinitionId = this.#currentStampDefinitionId(resolved, legacyLabelId);
-    const has = key => Object.hasOwn(patch ?? {}, key);
-    return {
-      enabled: has("enabled") ? patch.enabled === true : resolved?.enabled === true || !!legacyLabelId,
-      definitionId: has("definitionId") ? patch.definitionId : currentDefinitionId,
-      ink: { type: "literal", value: has("ink")
-        ? this.#stampInkHex(patch.ink) : this.#currentStampInk(resolved, legacyLabelId) },
-      size: has("size") ? this.#stampSize(patch.size) : this.#currentStampSize(resolved)
-    };
-  }
-
-  #updateCanonicalStamp(noteId, patch = {}, legacyLabelId = null) {
-    const update = this.callbacks?.onUpdateStampAppearance;
-    if (typeof update !== "function") return null;
-    const fields = this.#stampFields(this.#resolveStampAppearance(noteId), patch, legacyLabelId);
-    const context = legacyLabelId ? { legacyLabelId } : {};
-    try {
-      const result = update(noteId, fields, context);
-      if (result && typeof result.catch === "function") result.catch(() => {});
-      return result;
-    } catch {
-      return null;
-    }
-  }
-
-  #canonicalStampSlot(el) {
-    if (!el) return null;
-    let svg = el.querySelector(".jn-card-canonical-stamp");
-    if (!svg) {
-      svg = this.root.ownerDocument.createElementNS(SVG_NS, "svg");
-      svg.setAttribute("class", "jn-card-canonical-stamp");
-      svg.setAttribute("aria-hidden", "true");
-      el.append(svg);
-    }
-    // Absolute and pointer-inert: the slot never participates in paper measurement, hit
-    // testing, selection or resize handles.
-    svg.setAttribute("overflow", "visible");
-    svg.style.position = "absolute";
-    svg.style.left = "0";
-    svg.style.top = "0";
-    svg.style.width = "100%";
-    svg.style.height = "100%";
-    svg.style.overflow = "visible";
-    svg.style.pointerEvents = "none";
-    svg.style.zIndex = "4";
-    return svg;
-  }
-
-  _paintCanonicalStamp(note, el, { legacyStamp = false } = {}) {
-    const svg = this.#canonicalStampSlot(el);
-    if (!svg) return;
-    svg.replaceChildren();
-    svg.removeAttribute("viewBox");
-    delete svg.dataset.stampMissing;
-    const resolved = this.#resolveStampAppearance(note?._id);
-    const definitionId = typeof resolved?.definitionId === "string" ? resolved.definitionId : "";
-    if (definitionId) svg.dataset.stampDefinition = definitionId;
-    else delete svg.dataset.stampDefinition;
-    if (!resolved) return;
-    // A projected legacy label keeps its current image and stored visual corner.
-    if (legacyStamp || resolved.legacyLabelId) return;
-    if (resolved.enabled !== true) return;
-    if (this.#stampDefinitionUnavailable(resolved)) {
-      svg.dataset.stampMissing = "true";
-      return;
-    }
-    if (!resolved.asset?.src || resolved.asset.status === "failed") {
-      svg.dataset.stampMissing = "true";
-      return;
-    }
-    const render = this.#stampRenderer();
-    if (typeof render !== "function") return;
-    const box = this._cardBox(note._id);
-    if (!(box.w > 0) || !(box.h > 0)) return;
-    // The viewBox is the card box, so the renderer's outward offsets stay visible instead of
-    // being clipped to the paper. Canonical stamps always use the fixed bottom-right slot.
-    svg.setAttribute("viewBox", `0 0 ${box.w} ${box.h}`);
-    let result = null;
-    try {
-      result = render({
-        appearance: resolved,
-        slot: { width: box.w, height: box.h, corner: "bottom-right" },
-        document: this.root.ownerDocument
-      });
-    } catch {
-      result = null;
-    }
-    if (!result?.fragment) {
-      svg.dataset.stampMissing = "true";
-      return;
-    }
-    svg.append(result.fragment);
-  }
-
-  #stampSwatchDefinitions() {
-    try {
-      return (this.appearance?.definitions?.list?.({ kind: "swatch" }) ?? [])
-        .map(definition => ({
-          definition,
-          color: normalizeHex(definition?.defaults?.color)
-        }))
-        .filter(entry => entry.color);
-    } catch {
-      return [];
-    }
-  }
-
-  #canonicalStampPickerMarkup(resolved, legacyLabelId) {
-    const escape = value => globalThis.foundry?.utils?.escapeHTML?.(String(value ?? ""))
-      ?? String(value ?? "");
-    const selected = this.#selectedStampId(resolved, legacyLabelId);
-    const ink = this.#currentStampInk(resolved, legacyLabelId);
-    const size = this.#currentStampSize(resolved);
-    const unavailable = this.#stampDefinitionUnavailable(resolved);
-    const stampId = resolved?.definitionId ?? "";
-    const warning = unavailable ? `
-      <div class="jn-stamp-unavailable" role="alert" data-stamp-unavailable="${escape(stampId)}">
-        <span>${escape(t("JN.Stamp.MissingDefinition", { id: stampId }))}</span>
-        <code>${escape(stampId)}</code>
-      </div>` : "";
-    const artworkStyle = stamp => `--jn-stamp-url:url(&quot;${escape(stampUrl(stamp))}&quot;);`
-      + ` --jn-stamp-ink:${escape(ink)}`;
-    const artwork = STAMP_IDS.map(stamp => {
-      const definitionId = `journalinator:stamp-${stamp}`;
-      return `<button type="button" data-stamp-definition="${definitionId}"
-        title="${escape(t(`JN.Stamp.${stamp}`))}" aria-label="${escape(t(`JN.Stamp.${stamp}`))}"
-        aria-pressed="${stamp === selected}"><span class="jn-stamp-art" aria-hidden="true"
-        style="${artworkStyle(stamp)}"></span></button>`;
-    }).join("");
-    const swatches = this.#stampSwatchDefinitions().map(({ definition, color }) => {
-      const label = definition.labelKey ? t(definition.labelKey) : definition.label ?? definition.id;
-      return `<button type="button" data-stamp-swatch="${escape(definition.id)}"
-        class="jn-stamp-swatch" title="${escape(label)}" aria-label="${escape(label)}"
-        aria-pressed="${color === ink}" style="--jn-swatch:${escape(color)}">
-        <span class="jn-stamp-swatch-check" aria-hidden="true">✓</span></button>`;
-    }).join("");
-    return `
-      <div class="jn-canonical-stamp-picker" data-stamp-picker="canonical">
-        ${warning}
-        <div class="jn-stamp-picker" role="group" aria-label="${escape(t("JN.Stamp.Add"))}">
-          ${artwork}
-        </div>
-        <div class="jn-stamp-colors" role="group" aria-label="${escape(t("JN.Appearance.Swatches"))}">
-          ${swatches}
-        </div>
-        <label class="jn-stamp-size-field">
-          <span>${escape(t("JN.Selection.Size"))}</span>
-          <input type="range" data-stamp-size min="8" max="512" step="1" value="${size}"
-            aria-label="${escape(t("JN.Selection.Size"))}">
-          <output data-stamp-size-value>${size}</output>
-        </label>
-        <div class="jn-stamp-picker-actions">
-          <button type="button" data-action="remove-stamp">${escape(t("JN.Stamp.Remove"))}</button>
-        </div>
-      </div>`;
+  /** Host seam: paint the canonical stamp slot for a card (stamp-owned). */
+  _paintCanonicalStamp(note, el, options = {}) {
+    return this.stamps.paintCanonicalStamp(note, el, options);
   }
 
   openStampPicker(noteId, trigger) {
-    if (!noteId || !trigger) return;
-    const rect = trigger.getBoundingClientRect();
-    this.#openContextMenu(rect.left, rect.bottom, { noteId, editStamp: true });
+    return this.stamps.openPicker(noteId, trigger);
   }
 
-  #openContextMenu(clientX, clientY, { noteId, labelId, editStamp = false } = {}) {
-    if (this.readOnly) return this._warnReadOnly();
-    const point = this.viewport.toWorld(clientX, clientY);
-    if (editStamp) labelId ??= this.cardEls.get(noteId)?.querySelector(".jn-card-stamps .jn-stamp")?.dataset.stampLabelId;
-    const label = this.layout.labels?.[labelId];
-    let corner = isStampCorner(label?.corner) ? label.corner : DEFAULT_STAMP_CORNER;
-    let color = this._stampColor(label?.color);
-    const stampColors = () => `<div class="jn-stamp-colors" role="group" aria-label="${t("JN.Stamp.Colors")}">
-      ${Object.entries(STAMP_COLORS).map(([name, value]) => `<button type="button" data-stamp-color="${value}"
-        aria-pressed="${value === color}" title="${t(`JN.Stamp.Color.${name}`)}" aria-label="${t(`JN.Stamp.Color.${name}`)}"
-        style="--jn-swatch:${value}"></button>`).join("")}</div>`;
-    const canonicalPicker = !!editStamp && !!noteId && this.#canonicalStampPickerAvailable();
-    let canonicalResolved = null;
-    let legacyStampLabelId = null;
-    let canonicalInk = null;
-    let canonicalSize = null;
-    if (canonicalPicker) {
-      canonicalResolved = this.#resolveStampAppearance(noteId);
-      legacyStampLabelId = typeof canonicalResolved?.legacyLabelId === "string"
-        ? canonicalResolved.legacyLabelId : null;
-      // A still-present attached stamp label remains the visual source until the host removes
-      // it; the picker may write through it so the first canonical edit keeps the artwork.
-      if (!legacyStampLabelId && labelId && label?.noteId === noteId && stampUrl(label?.stamp)) {
-        legacyStampLabelId = labelId;
-      }
-      canonicalInk = this.#currentStampInk(canonicalResolved, legacyStampLabelId);
-      canonicalSize = this.#currentStampSize(canonicalResolved);
-      this.contextMenu.innerHTML = this.#canonicalStampPickerMarkup(canonicalResolved, legacyStampLabelId);
-    } else if (editStamp && noteId) {
-      this.contextMenu.innerHTML = `
-        ${stampColors()}
-        <div class="jn-stamp-corners" role="group" aria-label="${t("JN.Stamp.CornerPicker")}">
-          <span>${t("JN.Stamp.CornerPicker")}</span>
-          ${STAMP_CORNERS.map((value, index) => `<button type="button" data-stamp-corner="${value}"
-            aria-pressed="${value === corner}" title="${t(`JN.Stamp.Corner.${value}`)}"
-            aria-label="${t(`JN.Stamp.Corner.${value}`)}">${["↖", "↗", "↙", "↘"][index]}</button>`).join("")}
-        </div>
-        <div class="jn-stamp-picker" role="group" aria-label="${t("JN.Stamp.Add")}">
-          ${STAMP_IDS.map(stamp => `<button type="button" data-stamp="${stamp}" title="${t(`JN.Stamp.${stamp}`)}"
-            aria-pressed="${stamp === label?.stamp}"><img src="${stampUrl(stamp)}" alt="${t(`JN.Stamp.${stamp}`)}" draggable="false"></button>`).join("")}
-        </div>
-        ${labelId ? `<button type="button" data-action="remove-label">${t("JN.Stamp.Remove")}</button>` : ""}`;
-    } else if (labelId) {
-      const isStamp = !!stampUrl(label?.stamp);
-      this.contextMenu.innerHTML = `
-        ${isStamp ? stampColors() : `<button type="button" data-action="edit-label">${t("JN.Prompt.EditLabel")}</button>`}
-        <button type="button" data-action="remove-label">${t(isStamp ? "JN.Stamp.Remove" : "JN.Common.Delete")}</button>`;
-    } else if (noteId) {
-      this.contextMenu.innerHTML = `
-        <button type="button" data-action="card-stamp">${t("JN.Stamp.Add")}</button>
-        `;
-    } else this.contextMenu.innerHTML = `
-      <button type="button" data-action="note">${t("JN.Context.NewNote")}</button>
-      <button type="button" data-action="label">${t("JN.Context.NewLabel")}</button>
-    `;
-    const rootRect = this.root.getBoundingClientRect();
-    this.contextMenu.style.left = `${clientX - rootRect.left}px`;
-    this.contextMenu.style.top = `${clientY - rootRect.top}px`;
-    this.contextMenu.style.display = "flex";
-    const menuRect = this.contextMenu.getBoundingClientRect();
-    const left = Math.min(clientX - rootRect.left, rootRect.width - menuRect.width - 6);
-    const top = Math.min(clientY - rootRect.top, rootRect.height - menuRect.height - 6);
-    this.contextMenu.style.left = `${Math.max(6, left)}px`;
-    this.contextMenu.style.top = `${Math.max(6, top)}px`;
-
-    this.contextMenu.querySelectorAll("button").forEach(button => {
-      button.addEventListener("click", ev => {
-        ev.stopPropagation();
-        const action = button.dataset.action;
-        if (action === "delete-private") {
-          this.#closeContextMenu();
-          this.callbacks.onDeleteNote?.(noteId);
-          return;
-        }
-        if (button.dataset.stampColor) {
-          color = button.dataset.stampColor;
-          if (labelId) this.callbacks.onStampColor?.(labelId, color);
-          this.contextMenu.querySelectorAll("[data-stamp-color]").forEach(choice => {
-            choice.setAttribute("aria-pressed", String(choice === button));
-          });
-          return;
-        }
-        if (button.dataset.stampDefinition) {
-          this.#updateCanonicalStamp(noteId, {
-            enabled: true,
-            definitionId: button.dataset.stampDefinition,
-            ...(canonicalInk ? { ink: canonicalInk } : {}),
-            ...(canonicalSize ? { size: canonicalSize } : {})
-          }, legacyStampLabelId);
-          this.#closeContextMenu();
-          return;
-        }
-        if (button.dataset.stampSwatch) {
-          const swatch = this.#stampSwatchDefinitions()
-            .find(entry => entry.definition.id === button.dataset.stampSwatch);
-          if (swatch) {
-            canonicalInk = swatch.color;
-            this.#updateCanonicalStamp(noteId, { ink: swatch.color }, legacyStampLabelId);
-            this.contextMenu.querySelectorAll("[data-stamp-swatch]").forEach(choice => {
-              choice.setAttribute("aria-pressed", String(choice === button));
-            });
-            // Every artwork preview uses the current ink; retint them together.
-            this.contextMenu.querySelectorAll(".jn-stamp-art").forEach(art => {
-              art.style.setProperty("--jn-stamp-ink", swatch.color);
-            });
-          }
-          return;
-        }
-        if (action === "remove-stamp") {
-          this.#updateCanonicalStamp(noteId, {
-            enabled: false,
-            definitionId: null,
-            ...(canonicalInk ? { ink: canonicalInk } : {}),
-            ...(canonicalSize ? { size: canonicalSize } : {})
-          }, legacyStampLabelId);
-          this.#closeContextMenu();
-          return;
-        }
-        if (action === "card-stamp") {
-          this.#openContextMenu(clientX, clientY, { noteId, editStamp: true });
-          return;
-        }
-        if (button.dataset.stampCorner) {
-          corner = button.dataset.stampCorner;
-          if (labelId) this.callbacks.onStampCorner?.(labelId, corner);
-          this.contextMenu.querySelectorAll("[data-stamp-corner]").forEach(choice => {
-            choice.setAttribute("aria-pressed", String(choice === button));
-          });
-          return;
-        }
-        if (button.dataset.stamp) this.callbacks.onAttachStamp?.(noteId, button.dataset.stamp, color, corner);
-        else if (action === "remove-label") this.callbacks.onRemoveLabel?.(labelId);
-        else if (action === "edit-label") this.callbacks.onEditLabel(labelId);
-        else if (action === "note") {
-          this.callbacks.onCreateNoteAt?.(point.x, point.y, {});
-        } else if (action === "label") this.callbacks.onAddLabelAt(point.x, point.y);
-        this.#closeContextMenu();
-      });
-    });
-
-    const sizeInput = this.contextMenu.querySelector("[data-stamp-size]");
-    const sizeOutput = this.contextMenu.querySelector("[data-stamp-size-value]");
-    if (canonicalPicker && sizeInput) {
-      sizeInput.addEventListener("input", () => {
-        const size = this.#stampSize(sizeInput.value);
-        canonicalSize = size;
-        if (sizeOutput) sizeOutput.textContent = String(size);
-      });
-      sizeInput.addEventListener("change", () => {
-        const size = this.#stampSize(sizeInput.value);
-        canonicalSize = size;
-        sizeInput.value = String(size);
-        if (sizeOutput) sizeOutput.textContent = String(size);
-        this.#updateCanonicalStamp(noteId, { size }, legacyStampLabelId);
-      });
-    }
+  /** Host seam: open the shared context menu (context-menu-owned). */
+  _openContextMenu(clientX, clientY, options = {}) {
+    return this.contextMenuController.open(clientX, clientY, options);
   }
 
   #bindPointerEvents() {
@@ -3768,8 +1944,8 @@ export default class JournalCanvas {
         ev.stopPropagation();
         if (!ev.repeat) {
           const link = this.linksById.get(this.selectedLinkId);
-          if (link) this.#requestDeleteLink(link);
-          this.#closeLinkToolbar();
+          if (link) this.selection.requestDeleteLink(link);
+          this.selection.closeLinkToolbar();
         }
         return;
       }
@@ -3782,7 +1958,7 @@ export default class JournalCanvas {
       if (ev.key === "Escape" && this.selectedLinkId) {
         ev.preventDefault();
         ev.stopPropagation();
-        this.#closeLinkToolbar({ restoreFocus: true });
+        this.selection.closeLinkToolbar({ restoreFocus: true });
         return;
       }
       if (ev.key === "Escape" && this.linkPlacement) {
@@ -4022,12 +2198,12 @@ export default class JournalCanvas {
         el?.classList.add("jn-sized");
       } else if (cardEl && cardLocked) {
         // A remotely locked note is readable but cannot be selected for any mutation.
-        this.#setSelection([], null);
+        this.selection.setSelection([], null);
         lastBoardClick = null;
         drag = { type: "locked", moved: 0 };
       } else if (cardEl) {
         const initialLabelIds = [...this.selectedLabelIds];
-        this.#highlightLabels([]);
+        this.selection.highlightLabels([]);
         const id = cardEl.dataset.id;
         const initialIds = [...this.selectedNoteIds];
         const selected = this.selectedNoteIds.has(id) ? [...this.selectedNoteIds] : [id];
@@ -4054,7 +2230,7 @@ export default class JournalCanvas {
           this.selectedPinRefs.clear();
           this.pins.syncSelection();
           for (const [noteId, el] of this.cardEls) el.classList.toggle("selected", noteId === id);
-          this.#syncSelectionBar();
+          this.selection.syncSelectionBar();
         }
         // Free pins selected with this note group move by the same world delta. Attached pins
         // already follow their card and are never tracked as independent pin selections.
@@ -4220,7 +2396,7 @@ export default class JournalCanvas {
         this.viewport.applyTransform();
         this._syncFloatingToolbar();
       } else if (drag.type === "selection") {
-        this.#showSelectionBox(drag.sx, drag.sy, ev.clientX, ev.clientY);
+        this.selection.showSelectionBox(drag.sx, drag.sy, ev.clientX, ev.clientY);
       }
     });
 
@@ -4287,9 +2463,9 @@ export default class JournalCanvas {
             const ids = new Set(drag.initialIds ?? this.selectedNoteIds);
             if (ids.has(drag.id)) ids.delete(drag.id); else ids.add(drag.id);
             const next = [...ids];
-            this.#setSelection(next, next.length === 1 && !drag.initialLabelIds.length ? next[0] : null, drag.initialLabelIds);
+            this.selection.setSelection(next, next.length === 1 && !drag.initialLabelIds.length ? next[0] : null, drag.initialLabelIds);
           } else {
-            this.#setSelection([drag.id], drag.id);
+            this.selection.setSelection([drag.id], drag.id);
           }
         } else {
           if (drag.readOnly) return;
@@ -4374,19 +2550,19 @@ export default class JournalCanvas {
       } else if (drag.type === "resize" && wasClick) {
         this.manualPreviewIds.delete(drag.id);
       } else if (drag.type === "attached-stamp" && wasClick) {
-        this.#selectLabel(drag.id);
+        this.selection.selectLabel(drag.id);
       } else if (drag.type === "label") {
         if (wasClick && drag.toggle) {
           const labels = new Set(this.selectedLabelIds);
           if (labels.has(drag.id)) labels.delete(drag.id);
           else labels.add(drag.id);
           const notes = this.getSelectedNoteIds();
-          this.#setSelection(notes, notes.length === 1 && !labels.size ? notes[0] : null, labels);
+          this.selection.setSelection(notes, notes.length === 1 && !labels.size ? notes[0] : null, labels);
           lastLabelClick = null;
           drag = null;
           return;
         }
-        this.#selectLabel(drag.id);
+        this.selection.selectLabel(drag.id);
         if (wasClick) {
           const { id } = drag;
           const now = Date.now();
@@ -4416,24 +2592,24 @@ export default class JournalCanvas {
         const now = Date.now();
         if (this.lastLinkClick?.id === drag.id && now - this.lastLinkClick.at < 420) {
           const link = this.linksById.get(drag.id);
-          if (link && !drag.readOnly) this.#requestDeleteLink(link);
+          if (link && !drag.readOnly) this.selection.requestDeleteLink(link);
           this.lastLinkClick = null;
           this.selectedLinkId = null;
-          this.#syncLinkSelection();
+          this.selection.syncLinkSelection();
           this._syncFloatingToolbar();
         } else {
-          this.#highlightLabels([]);
+          this.selection.highlightLabels([]);
           this.lastLinkClick = { id: drag.id, at: now };
           this.selectedLinkId = drag.id;
           this.selectedNoteId = null;
           this.selectedNoteIds.clear();
           for (const el of this.cardEls.values()) el.classList.remove("selected");
-          this.#syncLinkSelection();
+          this.selection.syncLinkSelection();
           this.callbacks.onSelectNote(null);
           this._syncFloatingToolbar();
         }
       } else if (drag.type === "selection") {
-        this.#finishSelection(drag, ev.clientX, ev.clientY);
+        this.selection.finishSelection(drag, ev.clientX, ev.clientY);
         // Pointer capture can retarget native dblclick. Count consecutive empty-board clicks
         // here, in the same place as the card and label double-click gestures.
         if (wasClick && !drag.additive && ev.type === "pointerup") {
@@ -4561,7 +2737,7 @@ export default class JournalCanvas {
 
   /** Clears both the multi-selection and the primary card selection. */
   clearSelection() {
-    this.#setSelection([], null);
+    this.selection.setSelection([], null);
   }
 
   /** Pans to and selects a note — used by backlink chips in the editor. */
@@ -4576,6 +2752,6 @@ export default class JournalCanvas {
     this.view.x = rect.width / 2 - (card.x + w / 2) * this.view.k;
     this.view.y = rect.height / 2 - (card.y + h / 2) * this.view.k;
     this.viewport.applyTransform();
-    this.#setSelection([noteId], noteId);
+    this.selection.setSelection([noteId], noteId);
   }
 }

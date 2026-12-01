@@ -1,0 +1,187 @@
+/**
+ * Canvas selection controller.
+ *
+ * Owns note/label/pin/link selection state, box selection, label/stamp highlight sync, the
+ * right-edge selection bar sync and link inspector close/delete helpers. It reads the host's
+ * public canvas state (`selectedNoteId`, `selectedNoteIds`, `selectedLabelIds`, `selectedLinkId`,
+ * `selectedPinRef`, `selectedPinRefs`, `selectionBox`, `selectionBar`, `root`, `cardEls`,
+ * `labelEls`, `linksById`, `layout`, `notesById`, `cardSizes`, `pinLayer`, `pinTool`,
+ * `editingNoteId`, `readOnly`, `callbacks`, `viewport`, `pins`) and calls documented host seams:
+ *
+ *   host._syncFloatingToolbar()          refresh the inspector toolbar (inspector-owned)
+ *   host.isNoteLocked(noteId)            lease lookup for box selection
+ *   host.getSelectedNoteIds()            current measured note selection
+ */
+const DRAG_THRESHOLD = 5;
+
+export function createSelectionController(host) {
+  /**
+   * Deselects the link (and with it the right-panel inspector). `restoreFocus` is for Escape:
+   * focus goes back to the link's source card or the canvas.
+   */
+  function closeLinkToolbar({ restoreFocus = false } = {}) {
+    const link = host.selectedLinkId ? host.linksById.get(host.selectedLinkId) : null;
+    host.selectedLinkId = null;
+    syncLinkSelection();
+    host._syncFloatingToolbar();
+    if (!restoreFocus) return;
+    const card = link?.sourceId ? host.cardEls.get(link.sourceId) : null;
+    const target = card?.querySelector("[data-card-text]:not([hidden])") ?? host.root;
+    target.focus?.({ preventScroll: true });
+  }
+
+  function requestDeleteLink(link) {
+    if (link.boardPinLink) host.callbacks.onBoardPinAction?.({ type: "deleteLink", linkId: link.id });
+    else host.callbacks.onDeleteLink?.(link.sourceId, link.id);
+  }
+
+  /** Selection is a class toggle, so clicking a thread never forces a full SVG rebuild. */
+  function syncLinkSelection() {
+    for (const group of host.root.querySelectorAll(".jn-links g[data-id], .jn-pin-links g[data-pin-link]")) {
+      group.classList.toggle("jn-link-selected", (group.dataset.id ?? group.dataset.pinLink) === host.selectedLinkId);
+    }
+    host._syncFloatingToolbar();
+  }
+
+  /**
+   * The read-mode note toolbar is a screen-space overlay independent of canvas zoom. It is
+   * hidden while a link is selected or the in-place editor owns the card.
+   */
+  function syncSelectionBar() {
+    if (!host.selectionBar) return;
+    // R4/R7: the note-control column and the pin/pen style column share the right edge.
+    // While the pin tool is armed the pen column owns that space; the note column returns
+    // as soon as the pin tool is deactivated.
+    if (host.pinTool || host.selectedLinkId) {
+      host.selectionBar.hide();
+      return;
+    }
+    const ids = host.editingNoteId ? [host.editingNoteId] : host.getSelectedNoteIds();
+    if (!ids.length) {
+      host.selectionBar.hide();
+      return;
+    }
+    const notes = ids.map(id => host.notesById.get(id)).filter(Boolean);
+    if (!notes.length) {
+      host.selectionBar.hide();
+      return;
+    }
+    const lockedIds = ids.filter(id => host.isNoteLocked(id));
+    host.selectionBar.update({
+      notes,
+      lockedIds,
+      readOnly: host.readOnly,
+      editingNoteId: host.editingNoteId,
+      cards: host.layout.cards ?? {}
+    });
+    host.selectionBar.position(host.cardEls.get(ids[ids.length - 1]), host.root);
+  }
+
+  function setSelection(ids, primary = null, labelIds = [], pinRefs = []) {
+    highlightLabels(labelIds);
+    host.selectedNoteIds = new Set(ids);
+    host.selectedNoteId = primary;
+    host.selectedPinRef = null;
+    host.selectedPinRefs = new Set(pinRefs);
+    host.selectedLinkId = null;
+    host.pins.syncSelection();
+    syncLinkSelection();
+    for (const [id, el] of host.cardEls) el.classList.toggle("selected", host.selectedNoteIds.has(id));
+    host._syncFloatingToolbar();
+    host._syncFloatingToolbar();
+    host.callbacks.onSelectNote(primary);
+  }
+
+  function highlightLabels(ids) {
+    host.selectedLabelIds = new Set(ids);
+    for (const label of host.root.querySelectorAll(".jn-label, .jn-card-stamps .jn-stamp")) {
+      label.classList.toggle("jn-label-selected", host.selectedLabelIds.has(label.dataset.stampLabelId ?? label.dataset.id));
+    }
+  }
+
+  function selectLabel(id) {
+    setSelection([], null, [id]);
+  }
+
+  function showSelectionBox(sx, sy, x, y) {
+    const rect = host.root.getBoundingClientRect();
+    const left = Math.min(sx, x) - rect.left;
+    const top = Math.min(sy, y) - rect.top;
+    host.selectionBox.style.left = `${left}px`;
+    host.selectionBox.style.top = `${top}px`;
+    host.selectionBox.style.width = `${Math.abs(x - sx)}px`;
+    host.selectionBox.style.height = `${Math.abs(y - sy)}px`;
+    host.selectionBox.style.display = "block";
+  }
+
+  function finishSelection(drag, clientX, clientY) {
+    host.selectionBox.style.display = "none";
+    if (drag.moved <= DRAG_THRESHOLD) {
+      setSelection([], null, [], []);
+      return;
+    }
+    const left = Math.min(drag.sx, clientX);
+    const right = Math.max(drag.sx, clientX);
+    const top = Math.min(drag.sy, clientY);
+    const bottom = Math.max(drag.sy, clientY);
+    const intersects = el => {
+      const box = el.getBoundingClientRect();
+      return box.right >= left && box.left <= right && box.bottom >= top && box.top <= bottom;
+    };
+    const topLeft = host.viewport.toWorld(left, top);
+    const bottomRight = host.viewport.toWorld(right, bottom);
+    const x0 = Math.min(topLeft.x, bottomRight.x), x1 = Math.max(topLeft.x, bottomRight.x);
+    const y0 = Math.min(topLeft.y, bottomRight.y), y1 = Math.max(topLeft.y, bottomRight.y);
+    if (host.selectionMode === "pins") {
+      // Pins only: attached pins stay stable refs; owners/labels/links are never added.
+      const refs = new Set(drag.additive ? drag.initialPinRefs ?? [] : []);
+      for (const pin of host.pinLayer.querySelectorAll("[data-pin-ref]")) {
+        const ref = pin.dataset.pinRef;
+        if (host.excludeMainPins && host.pins.isMainRef(ref)) continue;
+        const point = host.pins.point(ref);
+        if (!point || point.x < x0 || point.x > x1 || point.y < y0 || point.y > y1) continue;
+        refs.add(ref);
+      }
+      setSelection([], null, [], [...refs]);
+      return;
+    }
+    const notes = new Set(drag.additive ? drag.initialIds : []);
+    const labels = new Set(drag.additive ? drag.initialLabelIds : []);
+    for (const [id, el] of host.cardEls) {
+      if (intersects(el) && !host.isNoteLocked(id)) notes.add(id);
+    }
+    for (const [id, el] of host.labelEls) {
+      if (intersects(el)) labels.add(id);
+    }
+    // Pins use world positions because their DOM boxes are tiny and may be zero-sized in
+    // embedded/nonvisual environments. An attached pin selects its owning note; only free board
+    // pins join the selection as independent objects.
+    const pins = new Set(drag.additive ? drag.initialPinRefs ?? [] : []);
+    for (const pin of host.pinLayer.querySelectorAll("[data-pin-ref]")) {
+      const ref = pin.dataset.pinRef;
+      const point = host.pins.point(ref);
+      if (!point || point.x < x0 || point.x > x1 || point.y < y0 || point.y > y1) continue;
+      if (ref.startsWith("p:")) {
+        const data = host.layout.pins?.[ref.slice(2)];
+        if (data?.noteId && host.cardEls.has(data.noteId) && !host.isNoteLocked(data.noteId)) notes.add(data.noteId);
+        else if (data && !data.noteId) pins.add(ref);
+      } else if (ref.startsWith("n:") && pin.dataset.noteId && !host.isNoteLocked(pin.dataset.noteId)) {
+        notes.add(pin.dataset.noteId);
+      }
+    }
+    const ids = [...notes];
+    setSelection(ids, ids.length === 1 && !labels.size ? ids[0] : null, labels, [...pins]);
+  }
+
+  return {
+    setSelection,
+    highlightLabels,
+    selectLabel,
+    showSelectionBox,
+    finishSelection,
+    syncSelectionBar,
+    syncLinkSelection,
+    closeLinkToolbar,
+    requestDeleteLink
+  };
+}

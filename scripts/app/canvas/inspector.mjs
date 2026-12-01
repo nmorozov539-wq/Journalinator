@@ -1,0 +1,1319 @@
+/**
+ * Canvas inspector controller.
+ *
+ * Owns the screen-space link/pen toolbar and popovers, the link pen store adapter and the
+ * canonical LinkSettings resolution/field/renderer bridge they share. It reads the host's public
+ * canvas state (`floatingToolbar`, `floatingPopover`, `floatingToolbarSignature`,
+ * `floatingPopoverDismiss`, `floatingPopoverKeydown`, `floatingPopoverReturnFocus`,
+ * `floatingPopoverAnchor`, `floatingPopoverId`, `selectedLinkId`, `linksById`, `pinTool`,
+ * `readOnly`, `pen`, `previewPath`, `root`, `appearance`, `callbacks`, `notes`) and calls a
+ * small, documented set of host seams:
+ *
+ *   host._syncSelectionBar()             refresh the right-edge note selection bar
+ *   host._requestDeleteLink(link)        delete the inspected thread (selection-owned)
+ *   host._closeLinkToolbar(options)      deselect/close the link inspector (selection-owned)
+ *   host._refreshLinkPreviewStyle()      re-skin a live draw preview after a pen change
+ */
+import { literalColor, normalizeHex } from "../../appearance/schema.mjs";
+import { t } from "../../i18n.mjs";
+import { THREAD_PRESETS } from "../../link-thread.mjs";
+import {
+  applyPenPreset, normalizePen, PEN_STYLE_KEYS, removePenPreset, updatePenStyle
+} from "../../link-pen.mjs";
+import { LINK_COLOR_SLOTS, normalizeLinkColor } from "../../link-colors.mjs";
+import { resolveLinkCosmetics } from "../../presentation.mjs";
+import { bindPresetList, renderPresetList } from "../pen-presets-ui.mjs";
+import { noteSearchLabel } from "../note-search.mjs";
+
+const LINK_COLOR_OPTIONS = ["", ...LINK_COLOR_SLOTS];
+// The runtime may publish full-look link presets later. Until it does, the three approved
+// structural looks are synthesized here as sealed presets with theme-neutral literal dyes.
+const BUILTIN_LINK_PRESET_DYES = Object.freeze({
+  color: { type: "literal", value: "#b85d4d" },
+  secondaryColor: { type: "literal", value: "#c7a45e" }
+});
+const BUILTIN_LINK_PRESET_IDS = Object.freeze(["journalinator:link-fine", "journalinator:link-standard",
+  "journalinator:link-double"]);
+const LINK_TOOL_GROUPS = Object.freeze({
+  presets: { icon: "fa-wand-magic-sparkles", label: "JN.Link.Presets" },
+  color: { icon: "fa-palette", label: "JN.Link.Color.default" },
+  thickness: { icon: "fa-grip-lines", label: "JN.Link.Thickness" },
+  slack: { icon: "fa-wind", label: "JN.Link.Slack" },
+  material: { icon: "fa-layer-group", label: "JN.Link.Material" },
+  pattern: { icon: "fa-bars-staggered", label: "JN.Link.Pattern" },
+  ends: { icon: "fa-scissors", label: "JN.Link.Ends" },
+  actions: { icon: "fa-ellipsis", label: "JN.Link.Actions" }
+});
+// The pen (the style new threads start with) has every look control, but no per-link actions.
+const PEN_TOOL_GROUPS = Object.freeze(Object.fromEntries(
+  Object.entries(LINK_TOOL_GROUPS).filter(([group]) => group !== "actions")));
+
+export function createInspectorController(host) {
+  // --- Canonical link appearance ------------------------------------------------------------
+  // The host resolves one LinkSettings value per link. The canvas never resolves a target,
+  // reads a setting or substitutes a stored definition ID; when the callback or renderer is
+  // absent the legacy thread renderer stays authoritative.
+
+  function linkRenderer() {
+    const render = host.appearance?.renderers?.renderLink;
+    return typeof render === "function" ? render : null;
+  }
+
+  /** Resolve one link's canonical look, or null when the host has not cut this surface over. */
+  function resolveLinkAppearance({ noteId, linkId, boardPin = false, link = null }) {
+    const resolve = host.callbacks?.resolveLinkAppearance;
+    if (typeof resolve !== "function" || !linkRenderer()) return null;
+    try {
+      const value = resolve({ noteId, linkId, boardPin, link });
+      return value && typeof value === "object" ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Resolve the current pen style through its canonical look, if the host supplies one. */
+  function resolvePenAppearance(style = null) {
+    const resolve = host.callbacks?.resolvePenAppearance;
+    if (typeof resolve !== "function" || !linkRenderer()) return null;
+    try {
+      const value = resolve(style ?? getPen().current);
+      return value && typeof value === "object" ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Detached canonical strokes for one path; null means the legacy renderer must paint. */
+  function renderCanonicalLink(appearance, path, start = null, end = null) {
+    const render = linkRenderer();
+    if (!render || !appearance) return null;
+    try {
+      const result = render({
+        appearance, path, start, end, document: host.root.ownerDocument
+      });
+      return result?.fragment ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** The stroke placeholder is replaced by the rendered fragment inside the host group. */
+  function canonicalStrokeMount() {
+    return `<g class="jn-ap-link-mount"></g>`;
+  }
+
+  function canonicalHostMarkup(appearance, strokes) {
+    return appearance ? canonicalStrokeMount() : strokes;
+  }
+
+  /** Replace a string-built placeholder with the detached renderer output after innerHTML. */
+  function mountCanonicalLink(mountHost, appearance, path, start, end, { maskId = null, fallback = null } = {}) {
+    const mount = mountHost?.querySelector?.(".jn-ap-link-mount");
+    const fragment = renderCanonicalLink(appearance, path, start, end);
+    if (!mount) return null;
+    if (!fragment) {
+      // Optional adapters are trusted, but a thrown renderer must not make a link vanish.
+      if (fallback) {
+        mount.insertAdjacentHTML("beforebegin", fallback);
+        mount.remove();
+      }
+      return null;
+    }
+    const group = fragment.firstElementChild;
+    if (!group) return null;
+    // Host-only state stays on the renderer group: the shared mask and the CSS hooks used by
+    // selection/fade/drop-target. Endpoint pins remain siblings and are never masked.
+    group.classList.add("jn-link-strokes");
+    if (maskId) group.setAttribute("mask", `url(#${maskId})`);
+    mount.replaceWith(fragment);
+    return group;
+  }
+
+  /** Resolved LinkSettings in the human-editable field shape used by the inspector. */
+  function canonicalValues(appearance) {
+    return {
+      materialId: appearance?.materialId ?? "journalinator:link-linen",
+      thickness: Number(appearance?.thickness) || 2.6,
+      hang: Number.isFinite(Number(appearance?.hang)) ? Number(appearance.hang) : 0.09,
+      color: colorHex(appearance?.color),
+      secondaryColor: colorHex(appearance?.secondaryColor),
+      pattern: appearance?.pattern ?? "continuous",
+      ends: appearance?.ends ?? "standard"
+    };
+  }
+
+  /** Accepts a resolved hex string or a ColorValue; the inspector always shows a hex. */
+  function colorHex(value, fallback = "#000000") {
+    if (typeof value === "string") return normalizeHex(value) ?? fallback;
+    if (value?.type === "literal") return normalizeHex(value.value) ?? fallback;
+    return fallback;
+  }
+
+  function canonicalColor(value) {
+    if (typeof value === "string") return literalColor(value);
+    if (value?.type === "literal") return literalColor(value.value);
+    if (value?.type === "swatch") return value;
+    if (value?.type === "palette") return value;
+    return null;
+  }
+
+  /** Only the writable LinkSettings fields cross the callback boundary. */
+  function canonicalFields(fields = {}) {
+    const output = {};
+    if (typeof fields.materialId === "string") output.materialId = fields.materialId;
+    if (Number.isFinite(Number(fields.thickness))) output.thickness = Number(fields.thickness);
+    if (Number.isFinite(Number(fields.hang))) output.hang = Number(fields.hang);
+    if (Object.hasOwn(fields, "color")) {
+      const color = canonicalColor(fields.color);
+      if (color) output.color = color;
+    }
+    if (Object.hasOwn(fields, "secondaryColor")) {
+      const color = canonicalColor(fields.secondaryColor);
+      if (color) output.secondaryColor = color;
+    }
+    if (["continuous", "interrupted", "alternating"].includes(fields.pattern)) {
+      output.pattern = fields.pattern;
+    }
+    if (["standard", "loose"].includes(fields.ends)) output.ends = fields.ends;
+    return output;
+  }
+
+  /** Canonical map for the legacy pen store: colors stay slots until a pen write callback exists. */
+  function penFieldsFromCanonical(fields = {}) {
+    const output = {};
+    if (typeof fields.materialId === "string") {
+      output.material = /link-double$/.test(fields.materialId) ? "double" : "linen";
+    }
+    if (Number.isFinite(Number(fields.thickness))) output.thickness = Number(fields.thickness);
+    if (Number.isFinite(Number(fields.hang))) output.slack = Number(fields.hang);
+    if (["continuous", "interrupted", "alternating"].includes(fields.pattern)) {
+      output.pattern = fields.pattern;
+    }
+    if (["standard", "loose"].includes(fields.ends)) output.ends = fields.ends;
+    // Literal colors cannot be represented by the legacy pen slot vocabulary. Keep the current
+    // slot rather than silently rewriting an arbitrary dye to a closest slot.
+    if (typeof fields.color === "string") output.color = fields.color;
+    if (typeof fields.secondaryColor === "string") output.secondaryColor = fields.secondaryColor;
+    return output;
+  }
+
+  /** Raw saved material ID, used only to keep an unavailable row visible. */
+  function storedMaterialId(link) {
+    const value = link?.appearance?.values?.link?.materialId;
+    return typeof value === "string" && value ? value : null;
+  }
+
+  function linkAppearanceContext(link) {
+    const boardPin = !!link?.boardPinLink;
+    return {
+      noteId: boardPin ? null : (link?.sourceId ?? null),
+      linkId: link?.id ?? null,
+      boardPin,
+      link
+    };
+  }
+
+  function updateCanonicalLink(link, values, fields = {}) {
+    const update = host.callbacks?.onUpdateLinkAppearance;
+    if (typeof update !== "function") return;
+    // A canonical write is a complete snapshot: writing one field alone would make the
+    // resolver ignore the link's remaining legacy cosmetics.
+    const next = { ...(values ?? {}), ...(fields ?? {}) };
+    const storedMaterial = storedMaterialId(link);
+    if (storedMaterial && !Object.hasOwn(fields ?? {}, "materialId")) {
+      next.materialId = storedMaterial;
+    }
+    const canonical = canonicalFields(next);
+    if (!Object.keys(canonical).length) return;
+    try {
+      const result = update(linkAppearanceContext(link), canonical);
+      // A failed write is surfaced by the host; the inspector must not create a second UI.
+      if (result && typeof result.catch === "function") result.catch(() => {});
+    } catch {
+      // Keep the current look; no local fallback is written.
+    }
+  }
+
+  function builtInLinkPresets() {
+    const label = id => t(`JN.Link.Preset.${id[0].toUpperCase()}${id.slice(1)}`);
+    return ["fine", "standard", "double"].map((id, index) => {
+      const style = THREAD_PRESETS[id];
+      return {
+        id: BUILTIN_LINK_PRESET_IDS[index],
+        label: label(id),
+        builtIn: true,
+        values: {
+          link: {
+            materialId: style.material === "double"
+              ? "journalinator:link-double" : "journalinator:link-linen",
+            thickness: style.thickness,
+            hang: style.slack,
+            color: { ...BUILTIN_LINK_PRESET_DYES.color },
+            secondaryColor: { ...BUILTIN_LINK_PRESET_DYES.secondaryColor },
+            pattern: "continuous",
+            ends: "standard"
+          }
+        }
+      };
+    });
+  }
+
+  /** Runtime full-look presets plus the three sealed built-ins, without duplicate IDs. */
+  function linkPresets() {
+    const runtime = host.appearance?.presets?.list?.() ?? [];
+    const presets = [];
+    const seen = new Set();
+    const builtInLabels = new Set();
+    for (const preset of runtime) {
+      if (!preset?.values?.link || seen.has(preset.id)) continue;
+      seen.add(preset.id);
+      const builtIn = String(preset.id).startsWith("journalinator:");
+      if (builtIn) builtInLabels.add(String(preset.label ?? "").trim().toLowerCase());
+      presets.push({
+        id: preset.id,
+        label: preset.label ?? preset.id,
+        builtIn,
+        values: preset.values,
+        version: preset.version ?? 1,
+        unset: Array.isArray(preset.unset) ? preset.unset : []
+      });
+    }
+    for (const preset of builtInLinkPresets()) {
+      if (seen.has(preset.id) || builtInLabels.has(preset.label.trim().toLowerCase())) continue;
+      seen.add(preset.id);
+      presets.unshift(preset);
+    }
+    return presets;
+  }
+
+  function personalLinkPresetId() {
+    const userId = String(globalThis.game?.user?.id ?? "local").toLowerCase();
+    const prefix = `user-${userId}:link-`;
+    let index = 1;
+    const used = new Set((host.appearance?.presets?.list?.() ?? []).map(preset => preset?.id));
+    while (used.has(`${prefix}${index}`)) index += 1;
+    return { id: `${prefix}${index}`, index };
+  }
+
+  /**
+   * The complete writable LinkSettings already stored on the link, or null when the link only
+   * has legacy cosmetics. A preset copies this snapshot; endpoints, geometry, owners and
+   * authority never live under `appearance.values.link`.
+   */
+  function storedLinkPresetValues(link) {
+    const stored = link?.appearance?.values?.link;
+    if (!stored || typeof stored !== "object") return null;
+    const fields = canonicalFields(stored);
+    const required = ["materialId", "thickness", "hang", "color", "secondaryColor", "pattern", "ends"];
+    return required.every(key => fields[key] !== undefined) ? fields : null;
+  }
+
+  // --- Floating contextual toolbar ---------------------------------------------------------
+  // Screen-space overlay anchored to the canvas edge, never inside `.jn-world`. It only opens a
+  // popover on demand, so selection sync is O(selected) and never builds controls per render.
+
+  function floatingSelection() {
+    const link = host.selectedLinkId ? host.linksById.get(host.selectedLinkId) : null;
+    if (link) return { kind: "link", link, ids: [], notes: [] };
+    // With the Pin tool armed and nothing selected, the panel edits the pen: the look every
+    // newly drawn thread starts with.
+    if (host.pinTool && !host.readOnly) return { kind: "pen", ids: [], notes: [] };
+    return null;
+  }
+
+  function syncFloatingToolbar() {
+    const selection = floatingSelection();
+    const signature = selection
+      ? (selection.kind === "link"
+        ? `link:${selection.link.id}:${host.readOnly ? 1 : 0}:${selection.link.boardPinLink ? 1 : 0}`
+        : "pen")
+      : "none";
+    if (signature === host.floatingToolbarSignature) {
+      host._syncSelectionBar();
+      return;
+    }
+    host.floatingToolbarSignature = signature;
+    closeFloatingPopover();
+    if (!selection) {
+      host.floatingToolbar.hidden = true;
+      host.floatingToolbar.replaceChildren();
+      host._syncSelectionBar();
+      return;
+    }
+    host.floatingToolbar.replaceChildren(...floatingButtons(selection));
+    host.floatingToolbar.hidden = false;
+    host._syncSelectionBar();
+  }
+
+  function floatingButton(group, definition, disabled) {
+    const label = t(definition.label);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `jn-ft-btn jn-ft-btn-${group}`;
+    button.dataset.group = group;
+    const accessible = disabled
+      ? `${label} — ${t(host.readOnly ? "JN.Toolbar.ReadOnly" : "JN.Toolbar.Disabled")}`
+      : label;
+    button.setAttribute("aria-label", accessible);
+    button.setAttribute("title", accessible);
+    button.setAttribute("aria-haspopup", "dialog");
+    button.setAttribute("aria-controls", host.floatingPopoverId);
+    button.setAttribute("aria-expanded", "false");
+    button.disabled = !!disabled;
+    button.innerHTML = `<span class="jn-ft-label" aria-hidden="true">${foundry.utils.escapeHTML(label)}</span>`
+      + `<i class="fa-solid ${definition.icon}" aria-hidden="true"></i>`;
+    if (!disabled) {
+      button.addEventListener("click", event => {
+        event.preventDefault();
+        event.stopPropagation();
+        openFloatingPopover(group, button);
+      });
+    }
+    return button;
+  }
+
+  function floatingButtons(selection) {
+    if (selection.kind === "link" || selection.kind === "pen") {
+      const groups = selection.kind === "pen" ? PEN_TOOL_GROUPS : LINK_TOOL_GROUPS;
+      return Object.entries(groups).map(([group, definition]) =>
+        floatingButton(group, definition, host.readOnly));
+    }
+    return [];
+  }
+
+  function openFloatingPopover(group, button) {
+    const selection = floatingSelection();
+    if (!selection) return;
+    if (selection.kind === "link" && !LINK_TOOL_GROUPS[group]) return;
+    if (selection.kind === "pen" && !PEN_TOOL_GROUPS[group]) return;
+    if (host.readOnly) return;
+
+    const payload = linkPopover(group, linkTarget(selection));
+    if (!payload) return;
+
+    closeFloatingPopover();
+    const el = host.floatingPopover;
+    const closeLabel = t("JN.Toolbar.Close");
+    el.dataset.group = group;
+    el.innerHTML = `
+      <div class="jn-ft-pop-head">
+        <b>${foundry.utils.escapeHTML(payload.title)}</b>
+        <button type="button" class="jn-ft-close" aria-label="${foundry.utils.escapeHTML(closeLabel)}"
+          title="${foundry.utils.escapeHTML(closeLabel)}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+      </div>
+      <div class="jn-ft-pop-body">${payload.html}</div>
+    `;
+    el.hidden = false;
+    host.floatingPopoverReturnFocus = button;
+    host.floatingPopoverAnchor = button;
+    button.setAttribute("aria-expanded", "true");
+    positionFloatingPopover(button, el);
+
+    el.querySelector(".jn-ft-close").addEventListener("click", () => {
+      closeFloatingPopover({ restoreFocus: true });
+    });
+    payload.bind(el);
+    tagPopoverFocus(el);
+
+    const target = el.querySelector(".jn-ft-pop-body select, .jn-ft-pop-body input, .jn-ft-pop-body button")
+      ?? el.querySelector(".jn-ft-close");
+    target?.focus?.({ preventScroll: true });
+
+    const doc = host.root.ownerDocument;
+    host.floatingPopoverDismiss = event => {
+      if (host.floatingPopover.hidden) return;
+      if (host.floatingPopover.contains(event.target)
+          || event.target.closest?.(".jn-floating-toolbar")) return;
+      closeFloatingPopover();
+    };
+    host.floatingPopoverKeydown = event => {
+      if (event.key !== "Escape" || host.floatingPopover.hidden) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeFloatingPopover({ restoreFocus: true });
+    };
+    doc.addEventListener("pointerdown", host.floatingPopoverDismiss, true);
+    doc.addEventListener("keydown", host.floatingPopoverKeydown, true);
+  }
+
+  function closeFloatingPopover({ restoreFocus = false } = {}) {
+    const doc = host.root.ownerDocument;
+    if (host.floatingPopoverDismiss) {
+      doc.removeEventListener("pointerdown", host.floatingPopoverDismiss, true);
+      host.floatingPopoverDismiss = null;
+    }
+    if (host.floatingPopoverKeydown) {
+      doc.removeEventListener("keydown", host.floatingPopoverKeydown, true);
+      host.floatingPopoverKeydown = null;
+    }
+    const returnFocus = host.floatingPopoverReturnFocus;
+    returnFocus?.setAttribute("aria-expanded", "false");
+    host.floatingPopoverReturnFocus = null;
+    host.floatingPopoverAnchor = null;
+    if (!host.floatingPopover.hidden || host.floatingPopover.childElementCount) {
+      host.floatingPopover.hidden = true;
+      host.floatingPopover.replaceChildren();
+      host.floatingPopover.removeAttribute("style");
+      delete host.floatingPopover.dataset.group;
+    }
+    if (restoreFocus && returnFocus?.isConnected) {
+      returnFocus.focus({ preventScroll: true });
+    }
+  }
+
+  /** Gives each popover control a stable key so a rebuild can restore focus to the same field. */
+  function tagPopoverFocus(el) {
+    const controls = el.querySelectorAll("button, select, input, textarea, a[href]");
+    for (const [index, node] of [...controls].entries()) {
+      const classes = typeof node.className === "string" ? node.className.trim().split(/\s+/).filter(Boolean) : [];
+      const key = `pop-${index}-${classes.join("-") || node.tagName.toLowerCase()}`
+        .replace(/[^A-Za-z0-9_-]+/g, "-");
+      node.dataset.jnFocusKey = key;
+    }
+  }
+
+  function positionFloatingPopover(button, el) {
+    const rootRect = host.root.getBoundingClientRect();
+    const buttonRect = button.getBoundingClientRect();
+    const gap = 8;
+    const margin = 6;
+    // Re-measure from the CSS width every time: a previous narrow-canvas clamp must not stick
+    // after the app window grows again. `box-sizing: border-box` makes this the real outer width.
+    el.style.removeProperty("width");
+    el.style.removeProperty("max-width");
+    let popoverRect = el.getBoundingClientRect();
+    const maxWidth = Math.max(0, rootRect.width - margin * 2);
+    if (popoverRect.width > maxWidth) {
+      el.style.width = `${maxWidth}px`;
+      popoverRect = el.getBoundingClientRect();
+    }
+    // Prefer sitting to the left of the toolbar trigger; if that would overflow, place it to the
+    // right of the trigger and, finally, clamp both left and right edges inside the canvas.
+    const buttonLeft = buttonRect.left - rootRect.left;
+    const buttonRight = buttonRect.right - rootRect.left;
+    let left = buttonLeft - popoverRect.width - gap;
+    if (left < margin) left = buttonRight + gap;
+    const maxLeft = Math.max(margin, rootRect.width - popoverRect.width - margin);
+    left = Math.max(margin, Math.min(left, maxLeft));
+    const right = Math.max(margin, rootRect.width - left - popoverRect.width);
+    const maxTop = Math.max(margin, rootRect.height - popoverRect.height - margin);
+    const top = Math.max(margin, Math.min(buttonRect.top - rootRect.top, maxTop));
+    // Pin the measured border-box width too: left and right then describe the same box even in
+    // an RTL containing block, where an over-constrained absolute box prefers `right`.
+    if (popoverRect.width > 0) el.style.width = `${popoverRect.width}px`;
+    el.style.left = `${left}px`;
+    el.style.right = `${right}px`;
+    el.style.top = `${top}px`;
+    el.style.maxWidth = `${maxWidth}px`;
+  }
+
+  function selectField({ className, label, options, value, mixed }) {
+    const safeLabel = foundry.utils.escapeHTML(label);
+    const mixedOption = mixed
+      ? `<option value="" selected>${foundry.utils.escapeHTML(t("JN.Toolbar.Mixed"))}</option>` : "";
+    const choices = options.map(([option, text]) =>
+      `<option value="${foundry.utils.escapeHTML(option)}"${!mixed && option === value ? " selected" : ""}>`
+      + `${foundry.utils.escapeHTML(text)}</option>`).join("");
+    return `<label class="jn-ft-field"><span>${safeLabel}</span>
+      <select class="jn-ft-input ${className}" aria-label="${safeLabel}">${mixedOption}${choices}</select>
+    </label>`;
+  }
+
+  // --- Link pen -----------------------------------------------------------------------------
+  // The pen is the style new threads start with. It lives in a client setting shared by both
+  // canvases; when no callback is wired (tests, embedded use) the canvas keeps its own copy.
+
+  function getPen() {
+    const stored = host.callbacks.getLinkPen?.();
+    if (stored) return normalizePen(stored);
+    return normalizePen(host.pen);
+  }
+
+  function setPen(pen) {
+    host.pen = normalizePen(pen);
+    host.callbacks.onLinkPenChange?.(host.pen);
+    host._refreshLinkPreviewStyle();
+  }
+
+  /** What a right-panel control edits: the selected thread, or the pen when none is selected. */
+  function linkTarget(selection) {
+    if (selection.kind === "pen") {
+      const pen = getPen();
+      const canonical = resolvePenAppearance(pen.current);
+      if (canonical) {
+        const values = canonicalValues(canonical);
+        // Colors stay in the legacy slot vocabulary because Stage 3 has no pen write callback;
+        // the canonical pen value still drives the live preview.
+        values.color = pen.current.color;
+        values.secondaryColor = pen.current.secondaryColor;
+        return {
+          kind: "pen", link: null, canonical: true, legacyColors: true,
+          appearance: canonical, values,
+          update: fields => setPen(updatePenStyle(
+            getPen(), penFieldsFromCanonical(fields)))
+        };
+      }
+      return {
+        kind: "pen", link: null, values: { ...pen.current },
+        update: fields => setPen(updatePenStyle(getPen(), fields))
+      };
+    }
+    const link = selection.link;
+    const canonical = resolveLinkAppearance(linkAppearanceContext(link));
+    if (canonical && typeof host.callbacks?.onUpdateLinkAppearance === "function") {
+      const values = canonicalValues(canonical);
+      return {
+        kind: "link", link, canonical: true, appearance: canonical,
+        missingMaterialId: (() => {
+          const stored = storedMaterialId(link);
+          if (!stored) return null;
+          const list = host.appearance?.definitions?.list;
+          if (typeof list !== "function") return stored;
+          return list({ kind: "link-material" })
+            .some(definition => definition.id === stored) ? null : stored;
+        })(),
+        values,
+        update: fields => updateCanonicalLink(link, values, fields)
+      };
+    }
+    return {
+      kind: "link", link,
+      values: { ...resolveLinkCosmetics(link), color: normalizeLinkColor(link.color) },
+      update: fields => (link.boardPinLink
+        ? host.callbacks.onBoardPinAction?.({ type: "updateLink", linkId: link.id, fields })
+        : host.callbacks.onUpdateLink?.(link.sourceId, link.id, fields))
+    };
+  }
+
+  function linkPopover(group, target) {
+    const esc = text => foundry.utils.escapeHTML(String(text ?? ""));
+    const values = target.values;
+    // Keep the popover's own state truthful between writes: the document round-trip only
+    // refreshes the board, never an open popover.
+    const commit = fields => { Object.assign(values, fields); target.update(fields); };
+    // A pen is local, so it can follow a slider live; a real thread writes once on release.
+    const live = target.kind === "pen";
+    // One commit per distinct value, even when an input event is followed by a change event.
+    const range = (name, label, min, max, step, value, shown, toField) => ({
+      title: label,
+      html: `<label class="jn-ft-field"><span>${esc(label)}
+          <output class="jn-ft-${name}-out">${shown(value)}</output></span>
+          <input type="range" class="jn-ft-${name}" min="${min}" max="${max}" step="${step}" value="${value}"
+            aria-label="${esc(label)}"></label>`,
+      bind: el => {
+        const input = el.querySelector(`.jn-ft-${name}`);
+        const out = el.querySelector(`.jn-ft-${name}-out`);
+        let last = Number(value);
+        const update = () => {
+          const next = Number(input.value);
+          out.textContent = shown(next);
+          if (next === last) return;
+          last = next;
+          commit(toField(next));
+        };
+        input.oninput = () => {
+          const next = Number(input.value);
+          out.textContent = shown(next);
+          if (live && next !== last) {
+            last = next;
+            commit(toField(next));
+          }
+        };
+        input.onchange = update;
+      }
+    });
+
+    if (group === "material") {
+      if (target.canonical) return materialPopover(target, commit);
+      return {
+        title: t("JN.Link.Material"),
+        html: selectField({
+          className: "jn-ft-material", label: t("JN.Link.Material"), value: values.material, mixed: false,
+          options: ["linen", "double"].map(value => [value, t(`JN.Link.MaterialOption.${value}`)])
+        }),
+        bind: el => {
+          el.querySelector(".jn-ft-material").onchange = event => commit({ material: event.target.value });
+        }
+      };
+    }
+    if (group === "ends") {
+      return {
+        title: t("JN.Link.Ends"),
+        html: selectField({
+          className: "jn-ft-ends", label: t("JN.Link.Ends"), value: values.ends, mixed: false,
+          options: ["standard", "loose"].map(value => [value, t(`JN.Link.EndOption.${value}`)])
+        }),
+        bind: el => {
+          el.querySelector(".jn-ft-ends").onchange = event => commit({ ends: event.target.value });
+        }
+      };
+    }
+    if (group === "thickness") {
+      return range("thickness", t("JN.Link.Thickness"), 0.8, 5, 0.1, values.thickness.toFixed(1),
+        value => `${Number(value).toFixed(1)} px`, value => ({ thickness: value }));
+    }
+    if (group === "slack") {
+      const canonical = !!target.canonical;
+      const current = canonical ? Number(values.hang) : Number(values.slack);
+      return range("slack", t("JN.Link.Slack"), 0, 25, 1, Math.round(current * 100),
+        value => `${Math.round(Number(value))}%`,
+        value => (canonical ? { hang: value / 100 } : { slack: value / 100 }));
+    }
+    if (group === "color") {
+      if (target.canonical && !target.legacyColors) return linkColorPopover(target, commit);
+      const swatches = (field, prefix, labelKey, current) => LINK_COLOR_OPTIONS.map(slot => {
+        const label = t(slot ? `${labelKey}.${slot}` : `${labelKey}.default`);
+        return `<button type="button" class="jn-ft-swatch jn-ft-swatch-${slot || "default"}${slot === current ? " on" : ""}"
+          data-field="${field}" data-color="${esc(slot)}" title="${esc(label)}" aria-label="${esc(label)}"
+          aria-pressed="${slot === current}"></button>`;
+      }).join("");
+      return {
+        title: t("JN.Link.Color.default"),
+        html: `<span class="jn-ft-colors" role="group" aria-label="${esc(t("JN.Link.Color.default"))}">${
+          swatches("color", "color", "JN.Link.Color", values.color)}</span>`,
+        bind: el => {
+          el.querySelectorAll(".jn-ft-swatch").forEach(button => {
+            button.onclick = () => {
+              commit({ color: button.dataset.color });
+              el.querySelectorAll(".jn-ft-swatch").forEach(other => {
+                const on = other === button;
+                other.classList.toggle("on", on);
+                other.setAttribute("aria-pressed", String(on));
+              });
+            };
+          });
+        }
+      };
+    }
+    if (group === "pattern") {
+      if (target.canonical) {
+        return {
+          title: t("JN.Link.Pattern"),
+          html: selectField({
+            className: "jn-ft-pattern", label: t("JN.Link.Pattern"), value: values.pattern, mixed: false,
+            options: ["continuous", "interrupted", "alternating"]
+              .map(value => [value, t(`JN.Link.PatternOption.${value}`)])
+          }),
+          bind: el => {
+            el.querySelector(".jn-ft-pattern").onchange = event => commit({ pattern: event.target.value });
+          }
+        };
+      }
+      const accent = LINK_COLOR_OPTIONS.map(slot => {
+        const label = t(slot ? `JN.Link.Secondary.${slot}` : "JN.Link.Secondary.default");
+        return `<button type="button" class="jn-ft-swatch jn-ft-swatch-${slot || "default"}${slot === values.secondaryColor ? " on" : ""}"
+          data-color="${esc(slot)}" title="${esc(label)}" aria-label="${esc(label)}"
+          aria-pressed="${slot === values.secondaryColor}"></button>`;
+      }).join("");
+      return {
+        title: t("JN.Link.Pattern"),
+        html: `${selectField({
+          className: "jn-ft-pattern", label: t("JN.Link.Pattern"), value: values.pattern, mixed: false,
+          options: ["continuous", "interrupted", "alternating"]
+            .map(value => [value, t(`JN.Link.PatternOption.${value}`)])
+        })}
+          <div class="jn-ft-accent" ${values.pattern === "alternating" ? "" : "hidden"}>
+            <span class="jn-ft-sub">${esc(t("JN.Link.SecondaryColor"))}</span>
+            <span class="jn-ft-colors" role="group" aria-label="${esc(t("JN.Link.SecondaryColor"))}">${accent}</span>
+          </div>`,
+        bind: el => {
+          const accentBox = el.querySelector(".jn-ft-accent");
+          el.querySelector(".jn-ft-pattern").onchange = event => {
+            accentBox.hidden = event.target.value !== "alternating";
+            commit({ pattern: event.target.value });
+          };
+          el.querySelectorAll(".jn-ft-accent .jn-ft-swatch").forEach(button => {
+            button.onclick = () => {
+              commit({ secondaryColor: button.dataset.color });
+              el.querySelectorAll(".jn-ft-accent .jn-ft-swatch").forEach(other => {
+                const on = other === button;
+                other.classList.toggle("on", on);
+                other.setAttribute("aria-pressed", String(on));
+              });
+            };
+          });
+        }
+      };
+    }
+    if (group === "presets") {
+      return target.canonical
+        ? canonicalPresetsPopover(target, commit)
+        : presetsPopover(target, commit);
+    }
+    if (group === "actions" && target.kind === "link") return linkActionsPopover(target.link);
+    return null;
+  }
+
+  /** Legacy built-in and saved presets when the canonical link writer is unavailable. */
+  function presetsPopover(target, commit) {
+    const esc = text => foundry.utils.escapeHTML(String(text ?? ""));
+    const builtInLabel = id => t(`JN.Link.Preset.${id.charAt(0).toUpperCase()}${id.slice(1)}`);
+    const saveReason = target.kind === "link"
+      ? t("JN.Link.PresetSaveUnavailable")
+      : t("JN.Link.PresetSaveSelectLink");
+    return {
+      title: t("JN.Link.Presets"),
+      html: `<div class="jn-ft-presets-body"></div>`,
+      bind: el => {
+        const body = el.querySelector(".jn-ft-presets-body");
+        let status = null;
+        const draw = () => {
+          const pen = getPen();
+          body.innerHTML = renderPresetList({
+            pen, current: target.values, builtInLabel, t, esc,
+            canSave: false, saveReason, status
+          });
+          bindPresetList(body, {
+            apply: id => {
+              const next = applyPenPreset({ ...pen, current: target.values }, id).current;
+              commit(Object.fromEntries(PEN_STYLE_KEYS.map(key => [key, next[key]])));
+              draw();
+            },
+            rename: async id => {
+              const preset = getPen().presets.find(item => item.id === id);
+              if (!preset) return;
+              const name = await promptLinkPresetName(
+                t("JN.Link.PresetRenameTitle"), preset.name);
+              if (!name || !body.isConnected) return;
+              const next = normalizePen(getPen());
+              next.presets = next.presets.map(item => item.id === id ? { ...item, name } : item);
+              setPen(next);
+              status = { text: t("JN.Link.PresetRenamed"), error: false };
+              draw();
+            },
+            remove: async id => {
+              const preset = getPen().presets.find(item => item.id === id);
+              if (!preset || !body.isConnected) return;
+              const confirmed = await confirmLinkPresetDelete(preset.name);
+              if (!confirmed || !body.isConnected) return;
+              setPen(removePenPreset(getPen(), id));
+              status = { text: t("JN.Link.PresetDeleted"), error: false };
+              draw();
+            }
+          });
+        };
+        draw();
+      }
+    };
+  }
+
+  // --- Canonical link inspector -------------------------------------------------------------
+
+  function materialDefinitions() {
+    try {
+      return host.appearance?.definitions?.list?.({ kind: "link-material" }) ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  function swatchDefinitions() {
+    try {
+      return (host.appearance?.definitions?.list?.({ kind: "swatch" }) ?? [])
+        .filter(definition => !definition.provider || definition.provider === "journalinator");
+    } catch {
+      return [];
+    }
+  }
+
+  /** Sample appearance for a registered material, keeping the edited link's dye and structure. */
+  function sampleMaterialAppearance(definition, target) {
+    const resolved = target.appearance ?? {};
+    const values = target.values ?? {};
+    return {
+      ...resolved,
+      materialId: definition?.id ?? resolved.materialId ?? "journalinator:link-linen",
+      material: definition?.defaults ?? resolved.material ?? null,
+      thickness: Number(values.thickness) || Number(resolved.thickness) || 2.6,
+      color: colorHex(values.color, colorHex(resolved.color, "#b85d4d")),
+      secondaryColor: colorHex(
+        values.secondaryColor, colorHex(resolved.secondaryColor, "#c7a45e")),
+      pattern: values.pattern ?? resolved.pattern ?? "continuous",
+      ends: values.ends ?? resolved.ends ?? "standard"
+    };
+  }
+
+  /** Fill one already-sized SVG sample slot with the same renderer used by real links. */
+  function fillLinkSample(svg, appearance) {
+    if (!svg || !appearance) return;
+    const fragment = renderCanonicalLink(
+      appearance, "M2 11 Q22 3 42 11",
+      { x: 2, y: 11, nx: 1, ny: 0 }, { x: 42, y: 11, nx: -1, ny: 0 });
+    if (fragment) svg.append(fragment);
+  }
+
+  function materialPopover(target, commit) {
+    const esc = text => foundry.utils.escapeHTML(String(text ?? ""));
+    // The legacy pen store only represents the two built-in structural recipes;
+    // do not offer an extension material that would be silently downgraded.
+    const definitions = target.kind === "pen"
+      ? materialDefinitions().filter(definition =>
+          definition.id === "journalinator:link-linen" || definition.id === "journalinator:link-double")
+      : materialDefinitions();
+    const current = target.values.materialId;
+    const labelFor = definition => {
+      if (definition.id === "journalinator:link-linen") return t("JN.Link.MaterialOption.linen");
+      if (definition.id === "journalinator:link-double") return t("JN.Link.MaterialOption.double");
+      return definition.label ?? definition.id;
+    };
+    const rows = definitions.map(definition => {
+      const label = labelFor(definition);
+      return `<label class="jn-ft-material-option">
+        <input type="radio" name="jn-ft-link-material" value="${esc(definition.id)}"
+          ${definition.id === current ? "checked" : ""}>
+        <svg class="jn-ft-material-sample" viewBox="0 0 44 14" width="44" height="14" aria-hidden="true"
+          data-material-sample="${esc(definition.id)}"></svg>
+        <span>${esc(label)}</span>
+      </label>`;
+    }).join("");
+    const missing = target.missingMaterialId
+      ? `<div class="jn-ft-diagnostic" data-material-missing="${esc(target.missingMaterialId)}">
+          ${esc(t("JN.Toolbar.Disabled"))} · ${esc(target.missingMaterialId)}</div>`
+      : "";
+    return {
+      title: t("JN.Link.Material"),
+      html: `<div class="jn-ft-material-list" role="radiogroup" aria-label="${esc(t("JN.Link.Material"))}">
+        ${rows}${missing}</div>`,
+      bind: el => {
+        for (const holder of el.querySelectorAll("[data-material-sample]")) {
+          const definition = definitions.find(entry => entry.id === holder.dataset.materialSample);
+          fillLinkSample(holder, sampleMaterialAppearance(definition, target));
+        }
+        el.querySelectorAll('input[name="jn-ft-link-material"]').forEach(input => {
+          input.onchange = () => {
+            if (input.checked) commit({ materialId: input.value });
+          };
+        });
+      }
+    };
+  }
+
+  function linkColorPopover(target, commit) {
+    const esc = text => foundry.utils.escapeHTML(String(text ?? ""));
+    const values = target.values;
+    const swatches = swatchDefinitions().map(definition => {
+      const color = colorHex(definition?.defaults?.color);
+      const label = definition.label ?? definition.id;
+      return `<button type="button" class="jn-ap-color-swatch" data-jn-link-color-swatch="${esc(definition.id)}"
+        title="${esc(label)}" aria-label="${esc(label)}"
+        style="--jn-ap-swatch-color:${esc(color)};background-color:${esc(color)}"></button>`;
+    }).join("");
+    const well = (field, labelKey) => `<button type="button" class="jn-ap-well jn-ft-color-well"
+      data-jn-link-color-well="${field}" aria-label="${esc(t(labelKey))}">
+      <span class="jn-ap-swatch" style="--jn-ap-well-color:${esc(colorHex(values[field]))}"></span>
+      <span class="jn-ap-well-label">${esc(t(labelKey))}</span>
+    </button>`;
+    return {
+      title: t("JN.Link.Color.default"),
+      html: `<div class="jn-ap-wells">
+          ${well("color", "JN.Link.Color.default")}
+          ${well("secondaryColor", "JN.Link.SecondaryColor")}
+        </div>
+        <div class="jn-ap-color-popover jn-ft-link-color-popover" hidden>
+          <div class="jn-ap-popover-title"></div>
+          <label class="jn-ap-color-field">
+            <span>${esc(t("JN.Appearance.Color"))}</span>
+            <input type="color" data-jn-link-color-native value="${esc(colorHex(values.color))}"
+              aria-label="${esc(t("JN.Appearance.Color"))}">
+          </label>
+          <label class="jn-ap-color-field">
+            <span>${esc(t("JN.Appearance.Hex"))}</span>
+            <input type="text" data-jn-link-color-hex maxlength="7"
+              value="${esc(colorHex(values.color))}" aria-label="${esc(t("JN.Appearance.Hex"))}">
+          </label>
+          <div class="jn-ap-swatches-label">${esc(t("JN.Appearance.Swatches"))}</div>
+          <div class="jn-ap-color-swatches">${swatches}</div>
+          <button type="button" class="jn-ap-popover-done" data-jn-link-color-done>
+            ${esc(t("JN.Appearance.Done"))}</button>
+        </div>`,
+      bind: el => {
+        const popover = el.querySelector(".jn-ft-link-color-popover");
+        const title = popover?.querySelector(".jn-ap-popover-title");
+        const native = popover?.querySelector("[data-jn-link-color-native]");
+        const hex = popover?.querySelector("[data-jn-link-color-hex]");
+        const done = popover?.querySelector("[data-jn-link-color-done]");
+        let field = "color";
+        const previews = {};
+        const committed = {
+          color: colorHex(values.color),
+          secondaryColor: colorHex(values.secondaryColor)
+        };
+        const labels = {
+          color: "JN.Link.Color.default",
+          secondaryColor: "JN.Link.SecondaryColor"
+        };
+        const shownColor = key => previews[key] ?? committed[key];
+        const syncWells = () => {
+          for (const key of ["color", "secondaryColor"]) {
+            const swatch = el.querySelector(`[data-jn-link-color-well="${key}"] .jn-ap-swatch`);
+            if (swatch) swatch.style.setProperty("--jn-ap-well-color", shownColor(key));
+          }
+        };
+        const sync = () => {
+          const color = shownColor(field);
+          syncWells();
+          if (native && el.ownerDocument.activeElement !== native) native.value = color;
+          if (hex && el.ownerDocument.activeElement !== hex) hex.value = color;
+          for (const swatch of popover?.querySelectorAll("[data-jn-link-color-swatch]") ?? []) {
+            const definition = swatchDefinitions()
+              .find(entry => entry.id === swatch.dataset.jnLinkColorSwatch);
+            swatch.classList.toggle("on", colorHex(definition?.defaults?.color) === color);
+          }
+        };
+        const preview = next => {
+          const color = normalizeHex(next);
+          if (!color) return null;
+          // Preview only: an uncommitted picker frame must not ride along in the
+          // full snapshot committed by another well.
+          previews[field] = color;
+          sync();
+          return color;
+        };
+        const write = next => {
+          const color = normalizeHex(next);
+          if (!color || committed[field] === color) return;
+          delete previews[field];
+          committed[field] = color;
+          values[field] = literalColor(color);
+          sync();
+          // Commit once on change, not on every native-picker input frame: rapid
+          // applies would all capture the same expected revision and the later
+          // colours would be rejected as stale.
+          commit({ [field]: literalColor(color) });
+        };
+        const open = nextField => {
+          field = nextField;
+          if (!popover) return;
+          if (title) title.textContent = t(labels[field]);
+          popover.hidden = false;
+          for (const key of Object.keys(previews)) delete previews[key];
+          const color = shownColor(field);
+          if (native) native.value = color;
+          if (hex) hex.value = color;
+          sync();
+        };
+        for (const button of el.querySelectorAll("[data-jn-link-color-well]")) {
+          button.onclick = () => open(button.dataset.jnLinkColorWell);
+        }
+        if (native) {
+          native.oninput = () => preview(native.value);
+          native.onchange = () => write(native.value);
+        }
+        if (hex) {
+          hex.oninput = () => preview(hex.value);
+          hex.onchange = () => write(hex.value);
+          hex.onblur = () => write(hex.value);
+        }
+        for (const swatch of popover?.querySelectorAll("[data-jn-link-color-swatch]") ?? []) {
+          swatch.onclick = () => {
+            const definition = swatchDefinitions()
+              .find(entry => entry.id === swatch.dataset.jnLinkColorSwatch);
+            write(colorHex(definition?.defaults?.color));
+          };
+        }
+        if (done) done.onclick = () => { popover.hidden = true; };
+      }
+    };
+  }
+
+  async function promptLinkPresetName(title, initial = "") {
+    const DialogV2 = globalThis.foundry?.applications?.api?.DialogV2;
+    if (typeof DialogV2?.prompt !== "function") return null;
+    const escape = value => globalThis.foundry?.utils?.escapeHTML?.(String(value ?? ""))
+      ?? String(value ?? "");
+    const value = await DialogV2.prompt({
+      window: { title },
+      content: `<input type="text" name="value" autofocus maxlength="120" value="${escape(initial)}">`,
+      render: (_event, dialog) => {
+        const input = dialog.element.querySelector('input[name="value"]');
+        input?.focus();
+        input?.select();
+      },
+      ok: {
+        label: t("JN.Common.OK"),
+        callback: (_event, button) => button.form.elements.value.value.trim()
+      },
+      rejectClose: false
+    });
+    return typeof value === "string" && value.trim() ? value.trim().slice(0, 120) : null;
+  }
+
+  async function confirmLinkPresetDelete(name) {
+    const DialogV2 = globalThis.foundry?.applications?.api?.DialogV2;
+    if (typeof DialogV2?.confirm !== "function") return false;
+    const escape = value => globalThis.foundry?.utils?.escapeHTML?.(String(value ?? ""))
+      ?? String(value ?? "");
+    return Boolean(await DialogV2.confirm({
+      window: { title: t("JN.Link.PresetDeleteTitle") },
+      content: `<p>${escape(t("JN.Link.PresetDeleteConfirm", { name: String(name ?? "") }))}</p>`
+    }));
+  }
+
+  function canonicalPresetsPopover(target, commit) {
+    const esc = text => foundry.utils.escapeHTML(String(text ?? ""));
+    const label = text => esc(text);
+    const userPrefix = `user-${String(globalThis.game?.user?.id ?? "local").toLowerCase()}:`;
+    const row = preset => {
+      const personal = !preset.builtIn && String(preset.id).startsWith(userPrefix);
+      return `<div class="jn-link-preset-row${personal ? "" : " jn-link-preset-sealed"}"
+          data-preset-id="${esc(preset.id)}">
+        <button type="button" class="jn-ft-preset jn-ft-link-preset"
+          data-jn-link-preset="${esc(preset.id)}"${preset.builtIn ? ' data-sealed="true"' : ""}>
+          <svg class="jn-ft-material-sample" viewBox="0 0 44 14" width="44" height="14" aria-hidden="true"
+            data-preset-sample="${esc(preset.id)}"></svg>
+          <span>${label(preset.label)}</span>
+          ${preset.builtIn ? `<small>${esc(t("JN.Appearance.Sealed"))}</small>` : ""}
+        </button>
+        ${personal ? `<button type="button" class="jn-link-preset-more"
+            data-preset-more="${esc(preset.id)}" aria-haspopup="menu" aria-expanded="false"
+            aria-label="${esc(t("JN.Link.PresetMoreActions"))}"
+            title="${esc(t("JN.Link.PresetMoreActions"))}">\u22ef</button>
+          <div class="jn-link-preset-actions" role="menu" hidden>
+            <button type="button" role="menuitem" class="jn-link-preset-rename"
+              data-preset-rename="${esc(preset.id)}">${esc(t("JN.Link.PresetRename"))}</button>
+            <button type="button" role="menuitem" class="jn-link-preset-delete"
+              data-preset-delete="${esc(preset.id)}">${esc(t("JN.Link.PresetDelete"))}</button>
+          </div>` : ""}
+      </div>`;
+    };
+    return {
+      title: t("JN.Link.Presets"),
+      html: `<div class="jn-ft-presets-body"></div>`,
+      bind: el => {
+        const body = el.querySelector(".jn-ft-presets-body");
+        const service = host.appearance?.presets;
+        const register = service?.register;
+        const hasLink = target.kind === "link" && Boolean(target.link?.id);
+        const canSave = hasLink && typeof register === "function";
+        const saveReason = !hasLink
+          ? t("JN.Link.PresetSaveSelectLink")
+          : typeof register !== "function" ? t("JN.Link.PresetSaveUnavailable") : "";
+        let status = null;
+        const statusMarkup = () => status
+          ? `<div class="jn-link-preset-status${status.error ? " is-error" : ""}"
+              role="status" aria-live="polite" data-error="${status.error ? "true" : "false"}">${esc(status.text)}</div>`
+          : "";
+        const setStatus = (key, { error = false } = {}) => {
+          status = { text: t(key), error };
+          if (body.isConnected) draw();
+        };
+        const closeMenus = except => {
+          body.querySelectorAll(".jn-link-preset-actions").forEach(actions => {
+            if (actions === except) return;
+            actions.hidden = true;
+            actions.closest(".jn-link-preset-row")?.querySelector("[data-preset-more]")
+              ?.setAttribute("aria-expanded", "false");
+          });
+        };
+        const savePreset = async () => {
+          if (!hasLink || typeof register !== "function") {
+            setStatus("JN.Link.PresetSaveUnavailable", { error: true });
+            return;
+          }
+          const name = await promptLinkPresetName(
+            t("JN.Link.PresetNameTitle"), t("JN.Link.PresetDefaultName"));
+          if (!name || !body.isConnected) return;
+          const stored = storedLinkPresetValues(target.link);
+          if (!stored) {
+            setStatus("JN.Link.PresetSaveNoStored", { error: true });
+            return;
+          }
+          const { id } = personalLinkPresetId();
+          const preset = {
+            version: 1,
+            id,
+            label: name,
+            values: { link: stored },
+            unset: []
+          };
+          try {
+            await register(preset, { persist: true });
+            if (!body.isConnected) return;
+            setStatus("JN.Link.PresetSaved");
+          } catch {
+            setStatus("JN.Link.PresetSaveFailed", { error: true });
+          }
+        };
+        const renamePreset = async preset => {
+          if (!preset || typeof register !== "function") return;
+          const name = await promptLinkPresetName(
+            t("JN.Link.PresetRenameTitle"), String(preset.label ?? preset.id));
+          if (!name || !body.isConnected) return;
+          try {
+            await register({
+              version: preset.version ?? 1,
+              id: preset.id,
+              label: name,
+              values: preset.values,
+              unset: preset.unset ?? []
+            }, { persist: true });
+            if (!body.isConnected) return;
+            status = { text: t("JN.Link.PresetRenamed"), error: false };
+            draw();
+          } catch {
+            setStatus("JN.Link.PresetRenameFailed", { error: true });
+          }
+        };
+        const deletePreset = async preset => {
+          if (!preset || typeof service?.remove !== "function") {
+            setStatus("JN.Link.PresetDeleteFailed", { error: true });
+            return;
+          }
+          const confirmed = await confirmLinkPresetDelete(preset.label ?? preset.id);
+          if (!confirmed || !body.isConnected) return;
+          try {
+            const removed = await service.remove(preset.id);
+            if (!body.isConnected) return;
+            status = {
+              text: t(removed === true ? "JN.Link.PresetDeleted" : "JN.Link.PresetDeleteFailed"),
+              error: removed !== true
+            };
+            draw();
+          } catch {
+            setStatus("JN.Link.PresetDeleteFailed", { error: true });
+          }
+        };
+        const draw = () => {
+          const presets = linkPresets();
+          const builtIns = presets.filter(preset => preset.builtIn);
+          const personal = presets.filter(preset => !preset.builtIn);
+          body.innerHTML = `
+            <div class="jn-ft-presets-built-in">${builtIns.map(row).join("")}</div>
+            ${personal.length ? `<div class="jn-ft-sub">${esc(t("JN.Link.PresetsMine"))}</div>
+              <div class="jn-ft-presets-mine">${personal.map(row).join("")}</div>` : ""}
+            <div class="jn-ft-preset-save-row">
+              <button type="button" class="jn-ft-preset-save jn-link-preset-save"
+                data-jn-link-save-preset ${canSave ? "" : "disabled"}
+                ${!canSave && saveReason ? `title="${esc(saveReason)}"` : ""}>${esc(t("JN.Link.SaveAsPreset"))}</button>
+              ${!canSave && saveReason ? `<span class="jn-link-preset-reason">${esc(saveReason)}</span>` : ""}
+            </div>
+            ${statusMarkup()}`;
+          for (const holder of body.querySelectorAll("[data-preset-sample]")) {
+            const preset = presets.find(entry => entry.id === holder.dataset.presetSample);
+            if (!preset) continue;
+            const values = preset.values.link;
+            const definition = materialDefinitions()
+              .find(entry => entry.id === values.materialId);
+            fillLinkSample(holder, {
+              ...values,
+              material: definition?.defaults ?? null,
+              color: colorHex(values.color, "#b85d4d"),
+              secondaryColor: colorHex(values.secondaryColor, "#c7a45e")
+            });
+          }
+          for (const button of body.querySelectorAll("[data-jn-link-preset]")) {
+            button.onclick = () => {
+              const preset = presets.find(entry => entry.id === button.dataset.jnLinkPreset);
+              if (!preset) return;
+              commit(canonicalFields(preset.values.link));
+            };
+          }
+          for (const button of body.querySelectorAll("[data-preset-more]")) {
+            button.onclick = event => {
+              event.preventDefault();
+              event.stopPropagation();
+              const actions = button.closest(".jn-link-preset-row")
+                ?.querySelector(".jn-link-preset-actions");
+              if (!actions) return;
+              const open = actions.hidden;
+              closeMenus(actions);
+              actions.hidden = !open;
+              button.setAttribute("aria-expanded", String(open));
+            };
+          }
+          for (const button of body.querySelectorAll("[data-preset-rename]")) {
+            const preset = presets.find(entry => entry.id === button.dataset.presetRename);
+            button.onclick = event => {
+              event.preventDefault();
+              event.stopPropagation();
+              renamePreset(preset);
+            };
+          }
+          for (const button of body.querySelectorAll("[data-preset-delete]")) {
+            const preset = presets.find(entry => entry.id === button.dataset.presetDelete);
+            button.onclick = event => {
+              event.preventDefault();
+              event.stopPropagation();
+              deletePreset(preset);
+            };
+          }
+          const saveButton = body.querySelector("[data-jn-link-save-preset]");
+          if (saveButton) saveButton.onclick = savePreset;
+        };
+        draw();
+      }
+    };
+  }
+
+  /** Per-link actions: route detach, free pins, GM controls and delete. */
+  function linkActionsPopover(initial) {
+    let link = initial;
+    const deleteButton = `<button type="button" class="jn-ft-action jn-link-delete danger" title="${t("JN.Link.Delete")}">
+      <i class="fa-solid fa-trash" aria-hidden="true"></i> ${t("JN.Link.Delete")}</button>`;
+    const extras = link.boardPinLink ? ""
+      : `${clearBoardPinsButton(link)}${routeDetachButtons(link)}`;
+    return {
+      title: t("JN.Link.Actions"),
+      html: `<div class="jn-ft-actions">${extras}${deleteButton}</div>`,
+      bind: el => {
+        const done = () => closeFloatingPopover();
+        const click = (selector, fn) => {
+          const button = el.querySelector(selector);
+          if (button) button.onclick = () => { fn(); done(); };
+        };
+        click(".jn-link-clear-pins", () => host.callbacks.onClearThreadPins?.(link.sourceId, link.id));
+        el.querySelectorAll(".jn-link-detach").forEach(button => {
+          button.onclick = () => {
+            host.callbacks.onDetachRouteNote?.(link.sourceId, link.id, button.dataset.routeNoteId, foundry.utils.randomID());
+            done();
+          };
+        });
+        click(".jn-link-delete", () => { host._requestDeleteLink(link); host._closeLinkToolbar(); });
+      }
+    };
+  }
+
+  /** Clear the free board waypoints when a split is blocked by them; route data is untouched. */
+  function clearBoardPinsButton(link) {
+    if (typeof host.callbacks.onClearThreadPins !== "function") return "";
+    if (!Array.isArray(link.pins) || link.pins.length === 0) return "";
+    return `<button type="button" class="jn-ft-action jn-link-clear-pins" title="${t("JN.Route.ClearPins")}">${t("JN.Route.ClearPins")}</button>`;
+  }
+
+  /** Optional detach action for each note routed through this thread (Route A waypoint). */
+  function routeDetachButtons(link) {
+    // Hidden links live in a separate store with their own route policy; only expose the plain
+    // shared detach operation here rather than guessing at vault authority. Local/private
+    // canvases have no route callback and therefore offer no false affordance.
+    if (typeof host.callbacks.onDetachRouteNote !== "function") return "";
+    const routed = Array.isArray(link.routeAnchors) ? link.routeAnchors : [];
+    return routed.map(entry => {
+      const note = host.notes.find(item => item._id === entry?.noteId);
+      // The page name is an internal storage id in schema v2. Label the action with the same
+      // derived title/excerpt every other surface uses, never `note.name` or the removed
+      // `system.label`.
+      const name = note ? noteSearchLabel(note) : "";
+      const suffix = name ? ` · ${foundry.utils.escapeHTML(name)}` : "";
+      return `<button type="button" class="jn-ft-action jn-link-detach" data-route-note-id="${foundry.utils.escapeHTML(String(entry?.noteId ?? ""))}"
+        title="${t("JN.Route.Detach")}">${t("JN.Route.Detach")}${suffix}</button>`;
+    }).join("");
+  }
+
+  return {
+    syncFloatingToolbar,
+    closePopover: closeFloatingPopover,
+    positionPopover: positionFloatingPopover,
+    getPen,
+    setPen,
+    resolveLinkAppearance,
+    resolvePenAppearance,
+    canonicalHostMarkup,
+    mountCanonicalLink,
+    linkAppearanceContext,
+    canonicalValues,
+    renderCanonicalLink,
+    linkTarget,
+    linkPopover,
+    updateCanonicalLink
+  };
+}
