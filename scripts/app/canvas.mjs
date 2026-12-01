@@ -965,6 +965,20 @@ export default class JournalCanvas {
     return required.every(key => fields[key] !== undefined) ? fields : null;
   }
 
+  /** Re-render one note's card (preview/lease changes) without touching the rest of the board. */
+  refreshNote(noteId) {
+    const note = this.notesById.get(noteId);
+    if (!note || !this.cardEls.has(noteId)) return false;
+    const el = this.cardEls.get(noteId);
+    const stamp = el.querySelector(":scope > .jn-card-stamps > .jn-stamp");
+    this.#renderCard(note, stamp ?? null);
+    this.#syncSelectionBar();
+    this.#syncFloatingToolbar();
+    this.#syncPinSelection();
+    this.refreshGeometry();
+    return true;
+  }
+
   setView(view = {}) {
     const x = Number(view.x), y = Number(view.y), k = Number(view.k ?? view.zoom);
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(k) || k <= 0) {

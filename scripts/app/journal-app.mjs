@@ -51,6 +51,7 @@ import { threadLayerSpecs } from "../link-thread.mjs";
 import { bindLinkStyleList, renderLinkStyleList } from "./pen-presets-ui.mjs";
 import { cloneJson } from "../appearance/schema.mjs";
 import { personalPresetId } from "../appearance/presets.mjs";
+import { getContainerIds } from "../store/containers.mjs";
 
 /** The appearance facade, or null while it is not installed (legacy fallback). */
 function appearanceFacade() {
@@ -476,6 +477,9 @@ export default class JournalApp extends ApplicationV2 {
   #selectionMode = "all";
   #excludeMainPins = false;
   #viewMenuOpen = false;
+  #renderScheduled = false;
+  #shellRenderPending = false;
+  #closing = false;
 
   #linkAppearanceTarget({ noteId = null, linkId = null, boardPin = false } = {}) {
     if (!linkId) return null;
@@ -1068,6 +1072,7 @@ export default class JournalApp extends ApplicationV2 {
 
   #private = new PrivateWorkspace({
     onChange: () => {
+      if (this.#closing) return;
       // Autosave/appearance writes update only the retained private canvas while the shared
       // editor is open; a full app render would move the focused textarea.
       if (this.#view === "private" && this.#private?.editor?.isEditing) {
@@ -1640,6 +1645,7 @@ export default class JournalApp extends ApplicationV2 {
       this.#canvas.update(notesStore.getAllNotes(), notesStore.getLayout());
     }
     this.#syncSelectionControls();
+    if (this.#shellRenderPending) this.#scheduleShellRender();
   }
 
   /** One revisioned task-toggle write outside the editor, under a short whole-note lease. */
@@ -1913,6 +1919,93 @@ export default class JournalApp extends ApplicationV2 {
     return true;
   }
 
+  /** Coalesce document/user/appearance invalidations into at most one app-shell render. */
+  #scheduleShellRender() {
+    if (this.#closing) return;
+    const editing = this.#view === "private"
+      ? this.#private?.editor?.isEditing
+      : this.#editor?.isEditing?.();
+    if (editing) {
+      this.#shellRenderPending = true;
+      this.#refreshBoard();
+      return;
+    }
+    if (this.#renderScheduled) return;
+    this.#renderScheduled = true;
+    const run = () => {
+      this.#renderScheduled = false;
+      if (!this.#closing && this.rendered) this.render();
+    };
+    if (typeof queueMicrotask === "function") queueMicrotask(run);
+    else globalThis.setTimeout?.(run, 0);
+  }
+
+  /** Refresh one card (preview/lease) or fall back to the whole visible board. */
+  #refreshNoteState(noteId) {
+    if (this.#view === "private") {
+      const refreshed = noteId ? this.#private.canvas.refreshNote?.(noteId) : false;
+      if (!refreshed) this.#private.refreshCanvas();
+      this.#refreshAppearanceBackground();
+      this.#syncSelectionControls();
+      return;
+    }
+    if (!this.#canvas?.root?.isConnected) return;
+    const refreshed = noteId ? this.#canvas.refreshNote?.(noteId) : false;
+    if (!refreshed) this.#refreshBoard();
+    else {
+      this.#refreshAppearanceBackground();
+      this.#syncSelectionControls();
+    }
+  }
+
+  /** Refresh the live canvas and dependent controls without rebuilding the app shell. */
+  #refreshBoard() {
+    if (this.#closing) return;
+    if (this.#view === "private") {
+      this.#private.refreshCanvas();
+      this.#refreshAppearanceBackground();
+      this.#syncSelectionControls();
+      return;
+    }
+    if (!this.#canvas?.root?.isConnected) return;
+    this.#canvas.update(notesStore.getAllNotes(), notesStore.getLayout());
+    this.#refreshAppearanceBackground();
+    this.#syncSelectionControls();
+  }
+
+  /** Shared/private/history scope of a document, or null when it is another module's. */
+  #documentScope(document) {
+    const entryId = document?.parent?.id ?? document?.entry?.id ?? null;
+    const ids = getContainerIds();
+    if (document?.flags?.["fvtt-journalinator"]?.private) {
+      const owner = document.flags["fvtt-journalinator"].private.ownerUserId;
+      return owner && owner === game.user?.id ? "private" : null;
+    }
+    if (!entryId || !ids) return null;
+    if (entryId === ids.shared) return "shared";
+    if (entryId === ids.history) return "history";
+    if (entryId === ids.private) return "private";
+    return null;
+  }
+
+  #isOwnDocument(document) {
+    return !!this.#documentScope(document);
+  }
+
+  #handlePageChange(document, kind) {
+    const scope = this.#documentScope(document);
+    if (!scope) return;
+    if (this.#view === "private") {
+      if (scope !== "private") return;
+      this.#refreshBoard();
+      return;
+    }
+    if (scope !== "shared") return;
+    // Content updates only move one canvas; create/delete also change search/topbar data.
+    if (kind === "update") this.#refreshBoard();
+    else this.#scheduleShellRender();
+  }
+
   _onFirstRender() {
     this.#editor.activate();
     this.#normalizePinsOnce();
@@ -1926,30 +2019,31 @@ export default class JournalApp extends ApplicationV2 {
           ui.notifications?.warn(t("JN.Appearance.SaveFailed"));
         });
     });
-    const rerender = () => {
-      // While the in-place editor is open, refresh the retained canvas instead of moving the
-      // whole subtree through a full app render: moving it would blur the textarea and break
-      // selection, IME composition and native undo. The card body under the editor is skipped
-      // by the canvas itself.
-      if (this.#view === "shared" && this.#editor?.isEditing() && this.#canvas?.root?.isConnected) {
-        this.#canvas.update(notesStore.getAllNotes(), notesStore.getLayout());
-        this.#refreshAppearanceBackground();
-        this.#syncSelectionControls();
-        return;
-      }
-      this.render();
-    };
-    for (const hook of [
-      "createJournalEntryPage", "updateJournalEntryPage", "deleteJournalEntryPage",
-      "updateJournalEntry", "createUser", "updateUser", "deleteUser", "userConnected"
-    ]) {
+    const rerender = () => this.#scheduleShellRender();
+    for (const hook of ["createUser", "updateUser", "deleteUser", "userConnected"]) {
       this.#hookIds.push([hook, Hooks.on(hook, rerender)]);
     }
-    this.#hookIds.push(["journalinatorEditStateChanged", Hooks.on("journalinatorEditStateChanged", rerender)]);
+    this.#hookIds.push(["createJournalEntryPage", Hooks.on("createJournalEntryPage",
+      page => this.#handlePageChange(page, "create"))]);
+    this.#hookIds.push(["updateJournalEntryPage", Hooks.on("updateJournalEntryPage",
+      page => this.#handlePageChange(page, "update"))]);
+    this.#hookIds.push(["deleteJournalEntryPage", Hooks.on("deleteJournalEntryPage",
+      page => this.#handlePageChange(page, "delete"))]);
+    this.#hookIds.push(["updateJournalEntry", Hooks.on("updateJournalEntry",
+      entry => {
+        const scope = this.#documentScope(entry);
+        if (!scope) return;
+        if (this.#view === "private" && scope === "private") this.#scheduleShellRender();
+        else if (this.#view === "shared" && scope === "shared") this.#refreshBoard();
+      })]);
+    this.#hookIds.push(["journalinatorEditStateChanged", Hooks.on("journalinatorEditStateChanged",
+      noteId => this.#refreshNoteState(noteId))]);
     this.#hookIds.push(["journalinatorThemeRegistered", Hooks.on("journalinatorThemeRegistered", rerender)]);
     const appearance = appearanceFacade();
     if (typeof appearance?.subscribe === "function") {
-      this.#appearanceChangeUnsubscribe = appearance.subscribe({}, rerender);
+      this.#appearanceChangeUnsubscribe = appearance.subscribe({}, () => {
+        this.#refreshBoard();
+      });
     }
     const linkAppearanceCallbacks = {
       resolveLinkAppearance: context => this.#resolveLinkAppearance(context),
@@ -2141,6 +2235,7 @@ export default class JournalApp extends ApplicationV2 {
   }
 
   async _onClose() {
+    this.#closing = true;
     this.#historyDialog?.close?.();
     this.#historyDialog = null;
     this.#linkPenDefaultUnsubscribe?.();
@@ -3265,6 +3360,7 @@ export default class JournalApp extends ApplicationV2 {
   }
 
   _replaceHTML(result, content) {
+    this.#closeTransferPanels(content);
     const oldSearch = content.querySelector(".journalinator-search");
     const restoreSearch = oldSearch && oldSearch === document.activeElement;
     // The canvas subtree survives a re-render (it is moved into the new root), but moving it
