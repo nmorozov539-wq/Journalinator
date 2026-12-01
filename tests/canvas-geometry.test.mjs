@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 import showdown from "showdown";
+
+import { manifestCss } from "./style-files.mjs";
 
 const dom = new JSDOM("<!doctype html><body></body>", { pretendToBeVisual: true, url: "http://localhost/" });
 for (const key of [
@@ -419,29 +420,26 @@ test("thread endpoints refresh in the same update that finishes automatic geomet
 });
 
 test("card CSS has no width/height/pin/thread resize transitions", () => {
-  const journal = readFileSync(new URL("../styles/journal.css", import.meta.url), "utf8");
-  const stylized = readFileSync(new URL("../styles/stylized.css", import.meta.url), "utf8");
-  for (const [name, css] of [["journal", journal], ["stylized", stylized]]) {
-    const blocks = [...css.matchAll(/([^{}]*\.jn-card[^{}]*)\{([^}]*)\}/g)]
-      .filter(match => !match[1].includes(".jn-card-resize"));
-    for (const [, selector, body] of blocks) {
-      const transitions = [...body.matchAll(/transition\s*:\s*([^;]+);/g)].map(match => match[1]);
-      for (const value of transitions) {
-        if (/^none\b/.test(value.trim())) continue;
-        assert.doesNotMatch(value, /\b(width|height|left|top|transform)\b/,
-          `${name} ${selector.trim()} must not animate geometry`);
-      }
+  const css = manifestCss;
+  const blocks = [...css.matchAll(/([^{}]*\.jn-card[^{}]*)\{([^}]*)\}/g)]
+    .filter(match => !match[1].includes(".jn-card-resize"));
+  for (const [, selector, body] of blocks) {
+    const transitions = [...body.matchAll(/transition\s*:\s*([^;]+);/g)].map(match => match[1]);
+    for (const value of transitions) {
+      if (/^none\b/.test(value.trim())) continue;
+      assert.doesNotMatch(value, /\b(width|height|left|top|transform)\b/,
+        `manifest ${selector.trim()} must not animate geometry`);
     }
   }
-  assert.match(journal, /\.jn-card\s*\{[^}]*transition:\s*none/s);
-  assert.match(stylized, /\.jn-canvas \.jn-card\s*\{[^}]*transition:\s*none/s);
-  assert.match(journal, /\.jn-card-paper\s*\{[^}]*overflow-wrap:\s*anywhere/s);
-  const paper = journal.match(/\.jn-card-paper\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(css, /\.jn-card\s*\{[^}]*transition:\s*none/s);
+  assert.match(css, /\.jn-canvas \.jn-card\s*\{[^}]*transition:\s*none/s);
+  assert.match(css, /\.jn-card-paper\s*\{[^}]*overflow-wrap:\s*anywhere/s);
+  const paper = css.match(/\.jn-card-paper\s*\{([^}]*)\}/)?.[1] ?? "";
   assert.doesNotMatch(paper, /(?:max-height|overflow\s*:\s*hidden)/,
     "manual overflow grows vertically instead of clipping");
-  assert.match(journal,
+  assert.match(css,
     /\.jn-card-profile \.jn-note-body img\.jn-profile-portrait\s*\{[^}]*max-height:\s*220px[^}]*\}/s);
-  assert.match(journal, /\.jn-note-body img\s*\{[^}]*object-fit:\s*contain/s);
-  assert.match(journal, /\.jn-note-body pre\s*\{[^}]*overflow-x:\s*auto/s);
-  assert.match(journal, /\.jn-note-body table\s*\{[^}]*overflow-x:\s*auto/s);
+  assert.match(css, /\.jn-note-body img\s*\{[^}]*object-fit:\s*contain/s);
+  assert.match(css, /\.jn-note-body pre\s*\{[^}]*overflow-x:\s*auto/s);
+  assert.match(css, /\.jn-note-body table\s*\{[^}]*overflow-x:\s*auto/s);
 });

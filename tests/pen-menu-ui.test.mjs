@@ -5,7 +5,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { manifestCss } from "./style-files.mjs";
 import { JSDOM } from "jsdom";
 
 const dom = new JSDOM("<!doctype html><body></body>", { pretendToBeVisual: true, url: "http://localhost/" });
@@ -206,7 +206,7 @@ test("the private picker uses the same Link style component and applies to the s
 });
 
 test("the toolbar picker remains bounded and scrolls only its row list", () => {
-  const css = readFileSync(new URL("../styles/journal.css", import.meta.url), "utf8");
+  const css = manifestCss;
   assert.match(css, /\.jn-pen-panel\s*\{[^}]*max-height:\s*min\(70vh,\s*560px\)/s);
   assert.match(css, /\.jn-pen-panel\s*\{[^}]*overflow:\s*hidden/s);
   assert.match(css, /\.jn-link-style-list\s*\{[^}]*overflow-y:\s*auto/s);

@@ -8,12 +8,12 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { JSDOM } from "jsdom";
 
+import { manifestCss, styleFiles } from "./style-files.mjs";
+
 const root = new URL("../", import.meta.url);
-const journal = readFileSync(new URL("styles/journal.css", root), "utf8");
-const stylized = readFileSync(new URL("styles/stylized.css", root), "utf8");
 
 function flattenRules(rules) {
   return [...rules].flatMap(rule => rule.cssRules ? flattenRules(rule.cssRules) : [rule]);
@@ -26,7 +26,7 @@ function stylesheetRules(css) {
   return flattenRules(dom.window.document.styleSheets[0].cssRules);
 }
 
-const rules = stylesheetRules(`${journal}\n${stylized}`);
+const rules = stylesheetRules(manifestCss);
 const ruleFor = selectorPart => rules.find(rule => rule.selectorText?.includes(selectorPart));
 const rulesFor = selectorPart => rules.filter(rule => rule.selectorText?.includes(selectorPart));
 
@@ -41,8 +41,8 @@ test("built-in note skins contain no procedural grain or noise background layer"
     assert.doesNotMatch(declarations, /grain\.svg/, `${rule.selectorText} still paints grain.svg`);
   }
   // The token may stay in the theme schema for compatibility, but no shipped CSS consumes it.
-  assert.doesNotMatch(stylized, /--jn-sc-grain/);
-  assert.doesNotMatch(stylized, /grain\.svg/);
+  assert.doesNotMatch(manifestCss, /--jn-sc-grain/);
+  assert.doesNotMatch(manifestCss, /grain\.svg/);
 });
 
 test("paper colour, corners, shadows and non-grain ruling/margin layers are preserved", () => {
@@ -69,8 +69,8 @@ test("explicit user decorative images remain supported alongside smooth paper", 
   assert.ok(wash, "the decorative wash pseudo-element still exists");
   assert.match(wash.style.cssText, /background-image:\s*var\(--jn-skin-bg/,
     "user-selected backgroundImage still paints through --jn-skin-bg");
-  assert.ok(ruleFor(".jn-card > .jn-card-background"),
-    "the explicit image layer is still supported");
+  assert.equal(ruleFor(".jn-card > .jn-card-background"), undefined,
+    "the dead explicit image layer is not shipped");
 });
 
 test("rubber-stamp uses a single glyph mask, never a textured square fallback", () => {
@@ -83,7 +83,7 @@ test("rubber-stamp uses a single glyph mask, never a textured square fallback", 
     "no second mask layer is left to paint a square noise texture");
   assert.doesNotMatch(declarations, /mask-composite/,
     "no mask compositing is required");
-  assert.doesNotMatch(stylized, /--jn-ink-noise/);
+  assert.doesNotMatch(manifestCss, /--jn-ink-noise/);
 });
 
 test("cork board background and vignette are unchanged", () => {
@@ -106,12 +106,12 @@ test("cork board background and vignette are unchanged", () => {
 });
 
 test("style files are syntactically balanced after the paper edits", () => {
-  for (const [name, css] of [["journal.css", journal], ["stylized.css", stylized]]) {
+  for (const { path, css } of styleFiles) {
     const withoutComments = css.replace(/\/\*[\s\S]*?\*\//g, "");
     assert.equal(
       (withoutComments.match(/\{/g) ?? []).length,
       (withoutComments.match(/\}/g) ?? []).length,
-      `${name} has balanced braces`
+      `${path} has balanced braces`
     );
   }
 });

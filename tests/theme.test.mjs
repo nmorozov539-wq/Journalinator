@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 
 import {
   applyTheme, BOARD_BACKGROUND_IDS, BUILTIN_THEME_IDS, getTheme, listThemes, loadSavedThemes, MATERIAL_FONT_KEYS,
@@ -8,6 +8,7 @@ import {
   STYLIZED_MATERIALS, themeToVars
 } from "../scripts/styles/themes.mjs";
 import { CARD_STYLES } from "../scripts/styles/registry.mjs";
+import { manifestCss } from "./style-files.mjs";
 
 const varFor = (theme, name) => themeToVars(theme)[name];
 
@@ -119,7 +120,7 @@ test("thread fade emits a mask fill token that stylized.css consumes", () => {
   assert.equal(clamped.materials.threads.fade, 1);
   assert.equal(varFor(clamped, "--jn-sc-thread-fade-fill"), "rgb(255,255,255)");
 
-  const css = readFileSync(new URL("../styles/stylized.css", import.meta.url), "utf8");
+  const css = manifestCss;
   assert.match(css, /\.jn-thread-mask-shape\.jn-thread-mask-active\s*\{[^}]*fill:\s*var\(--jn-sc-thread-fade-fill/);
 });
 
@@ -525,7 +526,7 @@ test("applyTheme writes data attributes and custom properties for the stylized p
 });
 
 test("pin heads keep a fixed board size and hit targets keep a screen size through zoom", () => {
-  const css = readFileSync(new URL("../styles/stylized.css", import.meta.url), "utf8");
+  const css = manifestCss;
   assert.match(css,
     /\.jn-canvas \.jn-pin-layer \.jn-pin,[\s\S]*?\.jn-canvas \.jn-board-pin-control \{[^}]*width:\s*var\(--jn-main-pin-size, 14px\);[^}]*height:\s*var\(--jn-main-pin-size, 14px\);/);
   assert.doesNotMatch(css, /--jn-main-pin-size[^;]*(?:calc|--jn-zoom-comp)/,

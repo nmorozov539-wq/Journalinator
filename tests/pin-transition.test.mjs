@@ -5,7 +5,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { JSDOM } from "jsdom";
 
-const moduleCss = readFileSync(new URL("../styles/stylized.css", import.meta.url), "utf8");
+import { manifestCss } from "./style-files.mjs";
+
+const moduleCss = manifestCss;
 // Foundry v14 ships the global button rule that eases left/top. Load the real file when this
 // machine has a Foundry install; otherwise use the same rule so the cascade test stays portable.
 const foundryCssPath = [

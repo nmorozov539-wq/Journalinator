@@ -1,0 +1,24 @@
+
+/* --- Links --- */
+
+.jn-link-hit,
+.jn-pin-link-hit {
+  stroke: transparent;
+  stroke-width: 22;
+  fill: none;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+.jn-links path {
+  vector-effect: non-scaling-stroke;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* Endpoint, board, draft and preview pins share this size. */
+.jn-thread-pin {
+  display: inline;
+  r: calc(var(--jn-link-pin-radius) * var(--jn-zoom-comp, 1));
+  fill: var(--jn-link-pin-fill);
+  stroke: var(--jn-link-pin-stroke);
+  stroke-width: 1px;
+}

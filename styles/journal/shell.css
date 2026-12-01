@@ -1,0 +1,796 @@
+
+/* --- Joined split tools (New note / Pin) ------------------------------------------ */
+.jn-split-tool {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(32px, 1fr);
+  align-items: stretch;
+  gap: 0;
+  min-height: 32px;
+}
+.jn-split-tool.jn-split-single { grid-template-columns: minmax(0, 1fr); }
+.journalinator-topbar .jn-split-tool .jn-toolbar-icon {
+  width: auto;
+  height: 32px;
+  min-width: 32px;
+  flex: none;
+  border-radius: 0;
+}
+.jn-split-tool .jn-split-main {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 9px;
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+  border-start-start-radius: 6px;
+  border-end-start-radius: 6px;
+}
+.jn-split-tool .jn-split-more {
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+  border-start-end-radius: 6px;
+  border-end-end-radius: 6px;
+  border-inline-start: 0;
+  font-size: 11px;
+}
+.jn-split-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.jn-split-tool .jn-split-main.is-active,
+.jn-split-tool .jn-split-main[aria-pressed="true"] {
+  color: var(--jn-acc, var(--jn-accent, #b85d4d));
+  border-color: var(--jn-acc, var(--jn-accent, #b85d4d));
+}
+
+/* --- Selection mode shell --------------------------------------------------------- */
+.jn-selection-mode-panel { min-width: 190px; }
+.jn-selection-mode .jn-menu-option.is-selected {
+  border: 1px solid var(--jn-acc, var(--jn-accent, #b85d4d));
+  background: color-mix(in srgb, var(--jn-acc, var(--jn-accent, #b85d4d)) 14%, var(--jn-bg));
+}
+.jn-selection-exclude {
+  margin-inline-start: 12px;
+  padding-inline-start: 8px;
+  border-inline-start: 1px solid var(--jn-line);
+}
+.jn-selection-exclude[hidden] { display: none; }
+
+/* --- Toolbar Link style picker ---------------------------------------------------- */
+.jn-pen-panel {
+  display: flex;
+  flex-direction: column;
+  width: clamp(280px, 29vw, 360px);
+  max-width: calc(100vw - 16px);
+  max-height: min(70vh, 560px);
+  overflow: hidden;
+}
+.jn-pen-panel .jn-menu-heading { flex: none; }
+.jn-pen-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.jn-link-style-list {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.jn-link-style-row {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) 16px;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 40px;
+  box-sizing: border-box;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: 12px/1.25 var(--jn-ui-font, system-ui, sans-serif);
+  text-align: start;
+  cursor: pointer;
+}
+.jn-link-style-row:hover {
+  background: var(--jn-ap-control, var(--jn-bg, #2a2028));
+}
+.jn-link-style-row:focus-visible {
+  outline: 2px solid var(--jn-ap-accent, var(--jn-acc, #b85d4d));
+  outline-offset: -1px;
+}
+.jn-link-style-row[aria-pressed="true"] {
+  border-color: var(--jn-ap-accent, var(--jn-acc, #b85d4d));
+  background: color-mix(in srgb, var(--jn-ap-accent, var(--jn-acc, #b85d4d)) 14%,
+    var(--jn-ap-control, var(--jn-bg, #2a2028)));
+}
+.jn-link-style-preview {
+  display: block;
+  width: 64px;
+  height: 36px;
+  overflow: hidden;
+  border: 1px solid var(--jn-ap-border, var(--jn-line, #4a3a3a));
+  border-radius: 4px;
+  background:
+    linear-gradient(135deg,
+      color-mix(in srgb, var(--jn-ap-control, #2a2028) 72%, transparent) 0 50%,
+      transparent 50% 100%),
+    var(--jn-ap-panel, #241b22);
+}
+.jn-link-style-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.jn-link-style-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.jn-link-style-check {
+  color: var(--jn-ap-accent, var(--jn-acc, #b85d4d));
+  font-weight: 700;
+  text-align: center;
+}
+
+/* --- Pin context label inside the popover ----------------------------------------- */
+.jn-pin-context-label {
+  margin: 2px 0 0;
+  color: var(--jn-muted, #b9ad9a);
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+/* Pins-only feedback: visible count keeps additive selections legible. */
+.jn-pin-selection-status {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  z-index: 30;
+  transform: translateX(-50%);
+  max-width: min(80%, 320px);
+  padding: 4px 10px;
+  border: 1px solid var(--jn-ap-border, rgba(246, 223, 174, .45));
+  border-radius: 999px;
+  background: var(--jn-ap-panel, rgba(43, 42, 46, .92));
+  color: var(--jn-ap-text, #f3eddf);
+  font-size: 11px;
+  line-height: 1.4;
+  text-align: center;
+  pointer-events: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.jn-pin-selection-status[hidden] { display: none; }
+
+/* --- Pin appearance dropdown (0.11.1) ------------------------------------------- */
+.jn-pin-menu {
+  display: flex;
+  flex-direction: column;
+  max-height: inherit;
+  min-height: 0;
+}
+.jn-pin-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--jn-ap-border, rgba(246, 223, 174, .28));
+}
+.jn-pin-menu-heading { min-width: 0; }
+.jn-pin-popover-title {
+  display: block;
+  font-size: 13px;
+  line-height: 1.3;
+}
+.jn-pin-menu-context {
+  display: block;
+  margin-top: 2px;
+  color: var(--jn-ap-muted-text, #c8bda9);
+  font-size: 11px;
+  line-height: 1.3;
+}
+.jn-pin-popover-close {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 17px;
+  line-height: 1;
+  padding: 0;
+}
+.jn-pin-popover-close:hover,
+.jn-pin-popover-close:focus-visible {
+  background: var(--jn-ap-control, rgba(255, 255, 255, .1));
+}
+.jn-pin-menu-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 8px 10px 10px;
+}
+.jn-pin-menu-section-title {
+  margin: 2px 2px 6px;
+  color: var(--jn-ap-muted-text, #c8bda9);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .02em;
+}
+.jn-pin-style-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.jn-pin-style-option {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr) 18px;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 48px;
+  padding: 4px 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+  font-size: 12px;
+}
+.jn-pin-style-option:hover {
+  background: var(--jn-ap-control, rgba(255, 255, 255, .08));
+}
+.jn-pin-style-option:focus-visible {
+  outline: 2px solid var(--jn-ap-accent, #b85d4d);
+  outline-offset: 1px;
+}
+.jn-pin-style-option.jn-pin-style-selected {
+  border-color: var(--jn-sc-pin-ring, #f6dfae);
+  background: color-mix(in srgb, var(--jn-sc-pin-ring, #f6dfae) 14%, transparent);
+}
+.jn-pin-style-option.jn-pin-style-unavailable { color: var(--jn-ap-muted-text, #c8bda9); }
+.jn-pin-preview-tile {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  overflow: hidden;
+  border: 1px solid rgba(50, 40, 32, .25);
+  border-radius: 6px;
+  background: #f4ecdb;
+  color: #2b2420;
+}
+.jn-pin-style-preview {
+  display: block;
+  width: 36px;
+  height: 36px;
+  pointer-events: none;
+}
+.jn-pin-preview-missing {
+  color: #8a3b32;
+  font-weight: 700;
+  font-size: 16px;
+}
+.jn-pin-style-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+}
+.jn-pin-style-check {
+  color: var(--jn-ap-accent, #b85d4d);
+  font-weight: 700;
+  text-align: center;
+}
+.jn-pin-preset-section { margin-top: 10px; }
+.jn-pin-preset-list { display: flex; flex-direction: column; gap: 4px; }
+.jn-pin-preset-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 32px;
+  align-items: center;
+  gap: 2px;
+}
+.jn-pin-preset-more {
+  width: 30px;
+  height: 32px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 17px;
+  line-height: 1;
+}
+.jn-pin-preset-more:hover,
+.jn-pin-preset-more:focus-visible {
+  border-color: var(--jn-ap-border, rgba(246, 223, 174, .35));
+  background: var(--jn-ap-control, rgba(255, 255, 255, .08));
+}
+.jn-pin-preset-actions {
+  position: absolute;
+  top: calc(100% - 2px);
+  right: 0;
+  z-index: 3;
+  min-width: 148px;
+  padding: 4px;
+  border: 1px solid var(--jn-ap-border, rgba(246, 223, 174, .35));
+  border-radius: 6px;
+  background: var(--jn-ap-panel, #2b2a2e);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .4);
+}
+.jn-pin-preset-actions[hidden] { display: none; }
+.jn-pin-preset-actions button {
+  display: block;
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: start;
+  font-size: 12px;
+}
+.jn-pin-preset-actions button:hover,
+.jn-pin-preset-actions button:focus-visible {
+  background: var(--jn-ap-control, rgba(255, 255, 255, .09));
+}
+.jn-pin-color-section { margin-top: 10px; }
+.jn-pin-color-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+.jn-pin-player-swatch {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  cursor: pointer;
+}
+.jn-pin-player-swatch.jn-pin-player-selected,
+.jn-pin-creator-color.jn-pin-player-selected {
+  box-shadow: 0 0 0 2px var(--jn-sc-pin-ring, #f6dfae);
+}
+.jn-pin-player-swatch:focus-visible,
+.jn-pin-creator-color:focus-visible {
+  outline: 2px solid var(--jn-ap-accent, #b85d4d);
+  outline-offset: 2px;
+}
+.jn-pin-color-check {
+  display: block;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 20px;
+  text-align: center;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, .8);
+}
+.jn-pin-creator-color {
+  min-height: 28px;
+  padding: 4px 9px;
+  border: 1px solid var(--jn-ap-border, rgba(246, 223, 174, .35));
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 11px;
+}
+.jn-pin-menu-footer {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--jn-ap-border, rgba(246, 223, 174, .28));
+}
+.jn-pin-save-preset {
+  min-height: 32px;
+  padding: 5px 9px;
+  border: 1px solid var(--jn-ap-border, rgba(246, 223, 174, .35));
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 12px;
+}
+.jn-pin-save-preset:hover,
+.jn-pin-save-preset:focus-visible {
+  background: var(--jn-ap-control, rgba(255, 255, 255, .09));
+}
+.jn-pin-menu-status {
+  color: var(--jn-ap-muted-text, #c8bda9);
+  font-size: 11px;
+  line-height: 1.35;
+}
+.jn-pin-menu-status[data-state="error"] { color: var(--jn-danger, #c85d50); }
+.jn-pin-menu-status[hidden] { display: none; }
+
+@media (max-width: 720px) {
+  .jn-split-tool .jn-split-label { display: none; }
+  .jn-split-tool { grid-template-columns: minmax(0, 2fr) minmax(32px, 1fr); }
+  .jn-toolbar-tools { gap: 6px; }
+}
+
+/* Counts sit inside the existing icon button, so they are visible without reserving board space. */
+.jn-toolbar-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--jn-danger);
+  color: #fff;
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+  pointer-events: none;
+}
+
+/* Search/filter status beside the search box: dimmed cards are still present, just filtered. */
+.jn-filter-indicator {
+  flex: none;
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 4px 7px;
+  border: 1px solid var(--jn-line);
+  border-radius: 999px;
+  color: var(--jn-muted);
+  font-size: 11px;
+  cursor: default;
+}
+
+/* Private transfer inbox badge and screen-space panels. They float over the canvas/topbar
+   instead of consuming layout space, matching the existing toolbar popovers. */
+.jn-transfer-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--jn-acc);
+  color: var(--jn-on-accent);
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+  pointer-events: none;
+}
+.jn-transfer-banner {
+  position: absolute;
+  z-index: 28;
+  top: 54px;
+  right: 12px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  max-width: min(360px, calc(100% - 24px));
+  padding: 7px 11px;
+  border: 1px solid var(--jn-gm);
+  border-radius: 6px;
+  background: var(--jn-panel);
+  color: var(--jn-text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--jn-shadow) 50%, transparent);
+}
+.jn-transfer-banner:hover,
+.jn-transfer-banner:focus-visible {
+  border-color: var(--jn-acc);
+}
+.jn-transfer-popover {
+  position: absolute;
+  z-index: 40;
+  top: 54px;
+  right: 12px;
+  width: min(340px, calc(100% - 24px));
+  max-height: min(62vh, 430px);
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--jn-line);
+  border-radius: 8px;
+  background: var(--jn-panel);
+  color: var(--jn-text);
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--jn-shadow) 55%, transparent);
+}
+.jn-transfer-popover[hidden] { display: none; }
+.jn-transfer-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.jn-transfer-head h4 {
+  flex: 1;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.jn-transfer-close {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--jn-muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.jn-transfer-close:hover,
+.jn-transfer-close:focus-visible {
+  border-color: var(--jn-line);
+  color: var(--jn-text);
+}
+.jn-transfer-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--jn-muted);
+}
+.jn-transfer-field select {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 5px 7px;
+  border: 1px solid var(--jn-line);
+  border-radius: 5px;
+  background: var(--jn-bg);
+  color: var(--jn-text);
+  font: inherit;
+}
+.jn-transfer-count,
+.jn-transfer-titles,
+.jn-transfer-hint,
+.jn-transfer-warning {
+  margin: 6px 0;
+  font-size: 12px;
+}
+.jn-transfer-titles { color: var(--jn-muted); }
+.jn-transfer-hint { color: var(--jn-muted); }
+.jn-transfer-warning { color: var(--jn-hint); }
+.jn-transfer-actions,
+.jn-transfer-item-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 10px;
+}
+.jn-transfer-actions button,
+.jn-transfer-item-actions button {
+  padding: 4px 9px;
+  border: 1px solid var(--jn-line);
+  border-radius: 5px;
+  background: var(--jn-bg);
+  color: var(--jn-text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.jn-transfer-actions button:hover,
+.jn-transfer-actions button:focus-visible,
+.jn-transfer-item-actions button:hover,
+.jn-transfer-item-actions button:focus-visible {
+  border-color: var(--jn-acc);
+}
+.jn-transfer-actions button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.jn-transfer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.jn-transfer-item {
+  padding: 8px;
+  border: 1px solid var(--jn-line);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--jn-bg) 55%, transparent);
+}
+.jn-transfer-from { font-size: 12px; font-weight: 600; }
+.jn-transfer-meta { font-size: 11px; color: var(--jn-muted); }
+.jn-transfer-empty { margin: 4px 0; color: var(--jn-muted); font-size: 12px; }
+.jn-private-stats-excluded { color: var(--jn-muted); font-size: 12px; }
+.jn-stats-trash { color: var(--jn-muted); font-size: 12px; }
+/* Board background picker: the current choice reads like the active view option. */
+.jn-toolbar-panel .jn-theme-option.on { color: var(--jn-acc); }
+.jn-canvas[data-placing-link],
+.jn-canvas[data-placing-link] .jn-world * {
+  cursor: crosshair;
+}
+/* Pin tool: a gold pin with a dark rim reads on both light paper and dark cork. The hotspot is
+   the tip (14 27), so a placed pin lands exactly where the cursor points. The extra selectors
+   outrank the pin/card/label cursor rules in stylized.css and override their descendants too. */
+.jn-canvas.jn-placing-pin,
+.jn-canvas.jn-placing-pin .jn-world *,
+.jn-canvas.jn-placing-pin .jn-world .jn-card,
+.jn-canvas.jn-placing-pin .jn-world .jn-card *,
+.jn-canvas.jn-placing-pin .jn-world .jn-label,
+.jn-canvas.jn-placing-pin .jn-world .jn-label *,
+.jn-canvas.jn-placing-pin .jn-world .jn-pin-layer .jn-pin,
+.jn-canvas.jn-placing-pin .jn-world .jn-pin-layer .jn-pin *,
+.jn-canvas.jn-placing-pin .jn-world .jn-board-pin-control,
+.jn-canvas.jn-placing-pin .jn-world .jn-links *,
+.jn-canvas.jn-placing-pin .jn-world .jn-pin-links * {
+  cursor: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='28'%20height='28'%20viewBox='0%200%2028%2028'%3E%3Cpath%20d='M14%2026.5C11.4%2022.9%205.5%2016.8%205.5%2011.5a8.5%208.5%200%201%201%2017%200c0%205.3-5.9%2011.4-8.5%2015z'%20fill='%23f3d69a'%20stroke='%23241b22'%20stroke-width='2'%20stroke-linejoin='round'/%3E%3Ccircle%20cx='14'%20cy='11.5'%20r='3.1'%20fill='%23241b22'/%3E%3Cpath%20d='M9.5%208.3a5.9%205.9%200%200%201%203.6-2.5'%20fill='none'%20stroke='%23fff7e6'%20stroke-width='1.5'%20stroke-linecap='round'/%3E%3C/svg%3E") 14 27, crosshair;
+}
+.jn-link-placement-hint {
+  position: absolute;
+  z-index: 9;
+  left: 12px;
+  bottom: 12px;
+  padding: 5px 9px;
+  border: 1px solid var(--jn-line);
+  border-radius: 6px;
+  background: var(--jn-panel);
+  color: var(--jn-text);
+  font-size: 12px;
+  pointer-events: none;
+}
+.jn-link-placement-hint[hidden] { display: none; }
+
+.jn-stat-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 7px 0;
+  font-size: 13px;
+}
+.jn-stat-bar > span {
+  width: 90px;
+  flex: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.jn-stat-bar > div {
+  flex: 1;
+  height: 8px;
+  background: var(--jn-bg);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.jn-stat-bar i {
+  display: block;
+  height: 100%;
+  background: var(--jn-acc);
+  border-radius: 4px;
+}
+.jn-stat-bar em {
+  font-style: normal;
+  color: var(--jn-muted);
+  font-size: 12px;
+  width: 36px;
+  text-align: right;
+  flex: none;
+}
+.jn-session-group {
+  margin-bottom: 10px;
+}
+.jn-add-session {
+  margin-top: 8px;
+  background: var(--jn-bg);
+  color: var(--jn-text);
+  border: 1px solid var(--jn-line);
+  border-radius: 6px;
+  padding: 4px 9px;
+  cursor: pointer;
+}
+
+.jn-trash-search-wrap {
+  display: block;
+  margin: 0 0 8px;
+}
+.jn-trash-search {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--jn-bg);
+  color: var(--jn-text);
+  border: 1px solid var(--jn-line, #4a3a3a);
+  border-radius: 6px;
+  padding: 5px 9px;
+}
+.jn-trash-search:focus-visible {
+  outline: 2px solid var(--jn-acc, var(--jn-accent, #b85d4d));
+  outline-offset: 1px;
+}
+.jn-trash-no-match,
+.jn-trash-empty-message {
+  margin: 6px 0;
+  color: var(--jn-muted);
+  font-size: 12px;
+}
+.jn-trash-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 300px;
+  overflow: auto;
+}
+.jn-trash-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  background: var(--jn-bg);
+  border: 1px solid var(--jn-line);
+  border-radius: 6px;
+}
+.jn-trash-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.jn-trash-meta {
+  flex: none;
+  color: var(--jn-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.jn-trash-hint {
+  margin: 0 0 8px;
+  color: var(--jn-muted);
+  font-size: 12px;
+}
+.jn-trash-restore,
+.jn-trash-empty {
+  background: var(--jn-bg);
+  color: var(--jn-text);
+  border: 1px solid var(--jn-line);
+  border-radius: 6px;
+  padding: 4px 9px;
+  cursor: pointer;
+}
+.jn-trash-empty {
+  margin-top: 10px;
+  border-color: var(--jn-danger);
+  color: var(--jn-danger-text);
+}
+
+.journalinator-body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  position: relative;
+}
+
+.journalinator-canvas-slot {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+  overflow: hidden;
+}

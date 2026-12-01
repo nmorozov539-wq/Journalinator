@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { manifestCss } from "./style-files.mjs";
 import { JSDOM } from "jsdom";
 
 const dom = new JSDOM("<!doctype html><body></body>", { pretendToBeVisual: true });
@@ -42,7 +42,7 @@ test("selected-note controls are the right-edge direct column, not a card-anchor
   assert.equal(bar.element.querySelector('[data-action="appearance"]'), null);
   assert.equal(bar.element.querySelector('[data-action="more"]'), null);
 
-  const css = readFileSync(new URL("../styles/journal.css", import.meta.url), "utf8");
+  const css = manifestCss;
   const column = /\.jn-note-controls\s*\{([^}]*)\}/.exec(css);
   assert.ok(column, "the right-edge column rule exists");
   assert.match(column[1], /position:\s*absolute/);
@@ -68,7 +68,7 @@ test("selected-note controls are the right-edge direct column, not a card-anchor
 });
 
 test("the informational selection notice is click-through above a lock badge", () => {
-  const css = readFileSync(new URL("../styles/journal.css", import.meta.url), "utf8");
+  const css = manifestCss;
   const rule = /\.jn-selection-notice\s*\{([^}]*)\}/.exec(css);
   assert.ok(rule, "the selection notice rule exists");
   assert.match(rule[1], /pointer-events:\s*none/,

@@ -1,0 +1,14 @@
+
+
+/* --- GM tier (spec §14) ------------------------------------------------------------------- */
+
+.jn-label.jn-label-hidden {
+  color: var(--jn-gm) !important;
+  border-bottom: 1px dashed var(--jn-gm);
+}
+
+/* Note image dialog: paste an external URL or a Foundry path, or browse the data folder. */
+.jn-image-browse {
+  flex: none;
+  white-space: nowrap;
+}

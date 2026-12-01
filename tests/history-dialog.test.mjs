@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { manifestCss } from "./style-files.mjs";
 import { JSDOM } from "jsdom";
 import showdown from "showdown";
 
@@ -154,7 +154,7 @@ test("an empty or title-only version renders an explicit empty preview, never a 
 });
 
 test("history CSS keeps the list/preview stacked and overflow-safe", () => {
-  const css = readFileSync(new URL("../styles/journal.css", import.meta.url), "utf8");
+  const css = manifestCss;
   assert.match(css, /\.jn-history-overlay\s*\{[^}]*position:\s*fixed/s);
   assert.match(css, /\.jn-history-dialog\s*\{[^}]*max-height:\s*calc\(100vh - 32px\)/s);
   assert.match(css, /\.jn-history-body\s*\{[^}]*min-height:\s*0/s);

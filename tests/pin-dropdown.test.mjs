@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { manifestCss } from "./style-files.mjs";
 import { JSDOM } from "jsdom";
 import showdown from "showdown";
 
@@ -428,7 +428,7 @@ test("mixed selections show no false selected type or color and single pins refl
 });
 
 test("the dropdown styles define a bounded scrolling surface with readable preview tiles", () => {
-  const css = readFileSync(new URL("../styles/journal.css", import.meta.url), "utf8");
+  const css = manifestCss;
   assert.match(css, /\.jn-pin-menu\s*\{[^}]*flex-direction:\s*column/);
   assert.match(css, /\.jn-pin-menu-scroll\s*\{[^}]*overflow-y:\s*auto/);
   assert.match(css, /\.jn-pin-style-option\s*\{[^}]*min-height:\s*48px/);

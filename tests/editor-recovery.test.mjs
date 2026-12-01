@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { manifestCss } from "./style-files.mjs";
 import { JSDOM } from "jsdom";
 
 const dom = new JSDOM("<!doctype html><body></body>", { pretendToBeVisual: true });
@@ -482,7 +482,7 @@ test("recovery is a fixed modal overlay with a panel and screen-sized actions", 
     dialog.element.remove();
   }
 
-  const css = readFileSync(new URL("../styles/journal.css", import.meta.url), "utf8");
+  const css = manifestCss;
   assert.match(css, /\.jn-recovery[^{]*\{[^}]*position:\s*fixed/s);
   assert.match(css, /\.jn-recovery[^{]*\{[^}]*z-index:\s*10070/s);
   assert.match(css, /\.jn-recovery-panel[^{]*\{[^}]*max-height:\s*calc\(100vh - 32px\)/s);
@@ -490,19 +490,20 @@ test("recovery is a fixed modal overlay with a panel and screen-sized actions", 
   assert.match(css, /@media \(pointer: coarse\)[\s\S]*?\.jn-recovery-action/);
 });
 
-test("editor toolbar chrome has complete screen-sized CSS at the real editor root", () => {
-  const css = readFileSync(new URL("../styles/journal.css", import.meta.url), "utf8");
-  assert.match(css, /\.jn-note-editor \.jn-editor-toolbar\s*\{[^}]*display:\s*flex/s);
-  assert.match(css, /\.jn-note-editor \.jn-editor-toolbar\s*\{[^}]*flex-wrap:\s*wrap/s);
-  assert.match(css, /\.jn-note-editor \.jn-editor-tool[^{]*\{[^}]*min-height:\s*var\(--jn-editor-control-height\)/s);
+test("live editor chrome has complete screen-sized CSS at the real editor root", () => {
+  const css = manifestCss;
+  assert.match(css, /\.jn-note-editor\s*\{[^}]*pointer-events:\s*auto/s);
   assert.match(css, /\.jn-note-editor \.jn-editor-subrow\s*\{[^}]*display:\s*flex/s);
-  assert.match(css, /\.jn-note-editor \.jn-editor-profile-helper[^{]*\{[^}]*max-width:/s);
+  assert.match(css, /\.jn-note-editor \.jn-editor-writer\s*\{[^}]*white-space:\s*nowrap/s);
+  assert.match(css, /\.jn-note-editor \.jn-editor-status\s*\{[^}]*display:\s*inline-flex/s);
+  assert.match(css, /\.jn-note-editor \.jn-editor-status-actions\s*\{[^}]*display:\s*inline-flex/s);
+  assert.match(css, /\.jn-note-editor \.jn-editor-status-action\s*\{[^}]*min-height:\s*var\(--jn-editor-control-height\)/s);
   assert.match(css, /\.jn-note-editor \.jn-editor-hint[^{]*\{[^}]*max-width:/s);
-  assert.match(css, /\.jn-note-editor \.jn-editor-add-title[^{]*\{[^}]*min-height:/s);
-  assert.match(css, /\.jn-note-editor \.jn-editor-menu[^{]*\{[^}]*position:\s*absolute/s);
-  assert.match(css, /\.jn-note-editor \.jn-editor-appearance\s*\{[^}]*width:/s);
-  assert.match(css, /@media \(pointer: coarse\)[\s\S]*?--jn-editor-control-height:\s*44px/);
+  assert.match(css, /\.jn-note-editor \.jn-editor-surface-host\s*\{[^}]*min-height:\s*120px/s);
+  assert.match(css, /\.jn-note-editor \.jn-source-input\s*\{[^}]*overflow:\s*hidden/s);
   assert.match(css, /\.jn-note-editor \.jn-source-title\s*\{/);
+  assert.match(css, /\.jn-note-editor \.jn-source-fold\s*\{/);
+  assert.match(css, /@media \(pointer: coarse\)[\s\S]*?--jn-editor-control-height:\s*44px/);
 });
 
 test("classifyDraft labels the recovery states deterministically", () => {

@@ -24,7 +24,19 @@
     "scripts/init.mjs"
   ],
   "styles": [
-    "styles/journal.css",
+    "styles/journal/core.css",
+    "styles/journal/shell.css",
+    "styles/journal/private.css",
+    "styles/journal/canvas.css",
+    "styles/journal/paper.css",
+    "styles/journal/editor.css",
+    "styles/journal/dialogs.css",
+    "styles/journal/controls.css",
+    "styles/journal/creation.css",
+    "styles/journal/legacy-editor.css",
+    "styles/journal/links.css",
+    "styles/journal/patch-notes.css",
+    "styles/journal/gm.css",
     "styles/fonts.css",
     "styles/stylized.css",
     "styles/appearance-panel.css"

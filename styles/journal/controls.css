@@ -1,0 +1,366 @@
+
+/* --- Selected-note right-side control column --------------------------------------
+ * Mirrors the link inspector's right-edge column: small icon buttons, labels only on
+ * hover/focus, anchored popovers. It is screen space and never changes paper geometry. */
+.jn-note-controls {
+  position: absolute;
+  right: 13px;
+  top: 15px;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  width: 32px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--jn-text, #ece0cc);
+  font: 12px/1.25 var(--jn-ui-font, system-ui, sans-serif);
+}
+.jn-note-controls[hidden] { display: none; }
+.jn-note-control {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0;
+  box-sizing: border-box;
+  min-width: 32px;
+  width: 32px;
+  height: 32px;
+  padding: 0 7px;
+  overflow: visible;
+  border: 1px solid var(--jn-line, #4a3b2c);
+  border-radius: 7px;
+  background: var(--jn-panel, #1b1611);
+  box-shadow: 0 3px 10px color-mix(in srgb, #000 35%, transparent);
+  color: inherit;
+  cursor: pointer;
+  transition: background-color .14s ease, border-color .14s ease, gap .16s ease;
+}
+.jn-note-control:hover,
+.jn-note-control:focus-visible {
+  gap: 6px;
+  border-color: var(--jn-acc, #5a472f);
+  background: color-mix(in srgb, var(--jn-acc) 18%, var(--jn-panel, #2a231b));
+}
+.jn-note-control:focus-visible {
+  outline: 2px solid var(--jn-acc, #e4c07a);
+  outline-offset: 1px;
+}
+.jn-note-control.is-selected {
+  border-color: var(--jn-acc, #5a472f);
+  background: color-mix(in srgb, var(--jn-acc) 30%, var(--jn-panel, #1b1611));
+  color: var(--jn-on-accent, #17171a);
+}
+.jn-note-control.is-mixed {
+  border-style: dashed;
+}
+.jn-note-control:disabled {
+  opacity: .5;
+  cursor: not-allowed;
+}
+.jn-note-control:disabled:hover,
+.jn-note-control:disabled:focus-visible {
+  gap: 0;
+  border-color: var(--jn-line, #4a3b2c);
+  background: var(--jn-panel, #1b1611);
+  outline: none;
+}
+/* Disabled controls keep their label and reason visible instead of hiding the tooltip. */
+.jn-note-control:disabled:hover .jn-note-control-label,
+.jn-note-control:disabled:focus-visible .jn-note-control-label {
+  max-width: 260px;
+  padding: 0 9px;
+  border-width: 1px;
+  opacity: 1;
+}
+.jn-note-control-label {
+  position: absolute;
+  right: calc(100% + 5px);
+  top: -1px;
+  box-sizing: border-box;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  padding: 0;
+  border: 0 solid var(--jn-line, #5a472f);
+  border-radius: 7px;
+  background: var(--jn-panel, #1b1611);
+  max-width: 0;
+  overflow: hidden;
+  opacity: 0;
+  white-space: nowrap;
+  transition: max-width .16s ease, opacity .16s ease;
+}
+.jn-note-control:hover .jn-note-control-label,
+.jn-note-control:focus-visible .jn-note-control-label {
+  max-width: 220px;
+  padding: 0 9px;
+  border-width: 1px;
+  opacity: 1;
+}
+.jn-note-control > i {
+  flex: 0 0 16px;
+  width: 16px;
+  text-align: center;
+  font-size: 13px;
+}
+.jn-note-control-plus {
+  position: absolute;
+  right: 2px;
+  bottom: 1px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: none;
+}
+.jn-note-control-wrap {
+  position: relative;
+  display: flex;
+  justify-content: flex-end;
+  width: 32px;
+}
+.jn-note-popover {
+  position: absolute;
+  right: calc(100% + 7px);
+  top: 0;
+  z-index: 41;
+  display: flex;
+  flex-direction: column;
+  min-width: 210px;
+  max-width: calc(100vw - 16px);
+  max-height: min(560px, 70vh);
+  overflow: hidden;
+  padding: 6px;
+  box-sizing: border-box;
+  border: 1px solid var(--jn-line);
+  border-radius: 7px;
+  background: var(--jn-panel, #241b22);
+  color: var(--jn-text, #f2e8d8);
+  box-shadow: 0 10px 24px color-mix(in srgb, #000 48%, transparent);
+}
+.jn-note-popover[hidden] { display: none; }
+.jn-note-popover[data-side="right"] {
+  right: auto;
+  left: calc(100% + 7px);
+}
+.jn-note-popover-header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 4px 6px;
+  border-bottom: 1px solid var(--jn-line);
+}
+.jn-note-popover-title { font-weight: 600; font-size: 13px; }
+.jn-note-popover-mixed {
+  color: var(--jn-muted);
+  font-size: 11px;
+  font-style: italic;
+}
+.jn-note-popover-mixed[hidden] { display: none; }
+.jn-note-popover-empty {
+  padding: 8px 4px;
+  color: var(--jn-muted);
+  font-size: 12px;
+}
+.jn-note-material-panel,
+.jn-note-text-panel,
+.jn-note-effects-panel {
+  width: clamp(300px, 32vw, 380px);
+  max-width: calc(100vw - 16px);
+}
+
+/* Material: one full-width preview row per registered paper material. */
+.jn-note-material-list.jn-ap-note-materials {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  gap: 3px;
+  min-height: 0;
+  padding: 5px 0 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.jn-note-material-list .jn-ap-note-material-card.jn-note-material-row {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) 18px;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 48px;
+  box-sizing: border-box;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.jn-note-material-list .jn-note-material-row:hover {
+  border-color: var(--jn-line);
+  background: var(--jn-bg);
+}
+.jn-note-material-list .jn-note-material-row.is-selected {
+  border-color: var(--jn-acc);
+  background: color-mix(in srgb, var(--jn-acc) 14%, transparent);
+}
+.jn-note-material-list .jn-note-material-row:disabled {
+  opacity: .68;
+  cursor: not-allowed;
+}
+.jn-note-material-preview {
+  display: block;
+  width: 48px;
+  height: 34px;
+  box-sizing: border-box;
+  border: 1px solid var(--jn-line);
+  border-radius: 3px;
+  background-color: var(--jn-ap-base, #e0cba4);
+  background-size: cover;
+  background-position: center;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 18%);
+}
+.jn-note-material-name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.jn-note-material-row .jn-check { opacity: 0; }
+.jn-note-material-row.is-selected .jn-check { opacity: 1; }
+
+/* Text: full-width font samples in separate rows plus the ink well. */
+.jn-note-font-list.jn-ap-note-fonts {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  gap: 4px;
+  min-height: 0;
+  padding: 5px 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.jn-note-font-list .jn-ap-note-font-choice.jn-note-font-row {
+  display: grid;
+  grid-template-areas: "sample check" "name check";
+  grid-template-columns: minmax(0, 1fr) 18px;
+  flex: 0 0 auto;
+  gap: 1px 8px;
+  width: 100%;
+  min-height: 74px;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.jn-note-font-list .jn-note-font-row:hover {
+  border-color: var(--jn-line);
+  background: var(--jn-bg);
+}
+.jn-note-font-list .jn-note-font-row.is-selected {
+  border-color: var(--jn-acc);
+  background: color-mix(in srgb, var(--jn-acc) 14%, transparent);
+}
+.jn-note-font-row .jn-note-font-sample {
+  grid-area: sample;
+  display: block;
+  min-height: 2.7em;
+  overflow: hidden;
+  font-size: 15px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.jn-note-font-row .jn-note-font-name {
+  grid-area: name;
+  color: var(--jn-muted);
+  font: 11px/1.25 var(--jn-ui-font, system-ui, sans-serif);
+}
+.jn-note-font-row .jn-check {
+  grid-area: check;
+  align-self: center;
+  opacity: 0;
+}
+.jn-note-font-row.is-selected .jn-check { opacity: 1; }
+.jn-note-ink-row {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 4px 2px;
+  border-top: 1px solid var(--jn-line);
+}
+.jn-note-ink-label { color: var(--jn-muted); font-size: 12px; }
+.jn-note-ink-well.jn-ap-note-ink-well { flex-wrap: wrap; }
+.jn-note-text-panel .jn-ap-note-ink-hex { flex: 1 1 82px; min-width: 0; }
+
+/* Effects: fixed header/footer with a content-only scroll body. */
+.jn-note-popover.jn-note-effects-panel {
+  width: clamp(300px, 32vw, 380px);
+  min-height: 0;
+}
+.jn-note-effects-body.jn-ap-note-effects-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  padding: 6px 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.jn-note-effects-panel .jn-ap-note-effect {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+.jn-ap-note-slider {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 8px;
+}
+.jn-ap-note-slider-label { color: var(--jn-muted); font-size: 11px; }
+.jn-ap-note-value { color: var(--jn-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.jn-ap-note-slider input[type="range"] { grid-column: 1 / -1; width: 100%; }
+.jn-ap-note-effect-pick { display: flex; align-items: center; gap: 6px; }
+.jn-ap-note-effect-pick select { flex: 1 1 auto; min-width: 0; }
+.jn-ap-note-seed-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.jn-ap-note-effects-done { flex: 0 0 auto; align-self: flex-end; margin-top: 6px; }
+.jn-selection-feedback {
+  max-width: 240px;
+  padding: 3px 5px;
+  color: var(--jn-muted);
+  font-size: 11px;
+  line-height: 1.35;
+  text-align: right;
+}
+.jn-selection-feedback[hidden] { display: none; }
+.jn-selection-feedback[data-tone="success"] { color: var(--jn-gm, #6fb3c4); }
+.jn-selection-feedback[data-tone="error"] { color: var(--jn-danger-text, #e8b9b9); }
+.jn-selection-notice {
+  flex-basis: 100%;
+  max-width: 220px;
+  padding: 2px 4px;
+  color: var(--jn-muted);
+  font-size: 12px;
+  line-height: 1.35;
+  text-align: right;
+  /* Informational only. A locked card's Unlock badge can sit beneath the notice; let the
+     click reach it instead of forcing the GM to deselect the card first. */
+  pointer-events: none;
+}
+.jn-selection-notice[hidden] { display: none; }

@@ -1,0 +1,155 @@
+
+/* --- In-place editor chrome (screen-sized, wrapping, above the paper) ----------------- */
+.jn-note-editor {
+  --jn-editor-control-height: 32px;
+  --jn-editor-gap: 4px;
+  color: var(--jn-text, #dcdce0);
+  font-family: var(--jn-ui-font, system-ui, sans-serif);
+  font-size: 13px;
+  line-height: 1.35;
+  pointer-events: auto;
+  cursor: default;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.jn-note-editor .jn-editor-status-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-height: var(--jn-editor-control-height);
+  padding: 0 10px;
+  border: 1px solid var(--jn-line, #3a3a41);
+  border-radius: 5px;
+  background: var(--jn-bg, #1b1b1d);
+  color: var(--jn-text, #dcdce0);
+  font: inherit;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.jn-note-editor .jn-editor-status-action:hover {
+  border-color: var(--jn-acc, #a393f2);
+  background: color-mix(in srgb, var(--jn-acc, #a393f2) 18%, var(--jn-bg, #1b1b1d));
+}
+
+.jn-note-editor .jn-editor-status-action:focus-visible,
+.jn-note-editor .jn-source-input:focus-visible {
+  outline: 2px solid var(--jn-acc, #a393f2);
+  outline-offset: 2px;
+}
+
+.jn-note-editor .jn-editor-status-action:disabled {
+  opacity: .5;
+  cursor: default;
+}
+
+.jn-note-editor .jn-editor-hint[hidden] {
+  display: none;
+}
+
+.jn-note-editor .jn-editor-subrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(620px, calc(100vw - 24px));
+  padding: 6px 8px;
+  border: 1px solid var(--jn-line, #3a3a41);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--jn-panel, #252528) 96%, transparent);
+  color: var(--jn-text, #dcdce0);
+  font-size: 12px;
+}
+
+.jn-note-editor .jn-editor-writer {
+  color: var(--jn-text, #dcdce0);
+  white-space: nowrap;
+}
+
+.jn-note-editor .jn-editor-status {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--jn-muted, #8d8d97);
+}
+.jn-note-editor .jn-editor-status[data-state="saveFailed"],
+.jn-note-editor .jn-editor-status[data-state="storageUnavailable"],
+.jn-note-editor .jn-editor-status[data-state="forced"],
+.jn-note-editor .jn-editor-status[data-state="leaseLost"],
+.jn-note-editor .jn-editor-status[data-state="denied"] {
+  color: var(--jn-hint, #d6a45c);
+}
+
+.jn-note-editor .jn-editor-status-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.jn-note-editor .jn-editor-hint {
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(620px, calc(100vw - 24px));
+  padding: 6px 8px;
+  border: 1px solid var(--jn-line, #3a3a41);
+  border-left: 3px solid var(--jn-hint, #d6a45c);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--jn-panel, #252528) 96%, transparent);
+  color: var(--jn-text, #dcdce0);
+  font-size: 12px;
+}
+
+.jn-note-editor .jn-editor-surface-host {
+  min-width: 0;
+  min-height: 120px;
+}
+
+.jn-note-editor .jn-source {
+  color: var(--jn-paper-ink, #3c2b19);
+  font-family: var(--jn-note-font, inherit);
+}
+
+.jn-note-editor .jn-source-input {
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+  /* Notes never scroll internally; the card's automatic height matches the content. */
+  overflow: hidden;
+}
+
+.jn-note-editor .jn-source-title {
+  font-weight: 700;
+}
+
+.jn-note-editor .jn-source-title-marker {
+  opacity: .45;
+}
+
+/* A folded long image link: one line, ending in an ellipsis. Colour only; the glyph metrics
+   must stay identical to the textarea so the caret and selection line up. */
+.jn-note-editor .jn-source-fold {
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--jn-paper-ink, #3c2b19) 11%, transparent);
+  color: color-mix(in srgb, var(--jn-paper-ink, #3c2b19) 72%, transparent);
+}
+
+@media (pointer: coarse) {
+  .jn-note-editor {
+    --jn-editor-control-height: 44px;
+  }
+}
+
+@media (max-width: 480px) {
+  .jn-note-editor .jn-editor-subrow,
+  .jn-note-editor .jn-editor-hint {
+    max-width: calc(100vw - 16px);
+  }
+}

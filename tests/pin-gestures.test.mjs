@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { manifestCss } from "./style-files.mjs";
 import { JSDOM } from "jsdom";
 import showdown from "showdown";
 
@@ -156,7 +156,7 @@ test("pin tool and all four pin gestures use distinct pointer transactions", asy
 });
 
 test("pin tool paints a pin-tipped cursor on the canvas and its descendants", () => {
-  const css = readFileSync(new URL("../styles/journal.css", import.meta.url), "utf8");
+  const css = manifestCss;
   const block = css.match(/\.jn-canvas\.jn-placing-pin,[\s\S]*?\}/)?.[0];
   assert.ok(block, "the pin tool cursor rule exists");
   assert.match(block, /\.jn-canvas\.jn-placing-pin\s+\.jn-world\s+\*/,

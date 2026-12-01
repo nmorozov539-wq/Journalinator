@@ -1,0 +1,205 @@
+
+/* --- Canvas --- */
+
+.jn-canvas {
+  --jn-board-pattern-paint: color-mix(in srgb, var(--jn-board-pattern-color) calc(var(--jn-board-pattern-opacity) * 100%), transparent);
+  --jn-board-scrim: color-mix(in srgb, var(--jn-board-color) calc(var(--jn-board-image-fade) * 100%), transparent);
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  touch-action: none;
+  background-color: var(--jn-board-color);
+  background-image:
+    linear-gradient(var(--jn-board-scrim), var(--jn-board-scrim)),
+    var(--jn-board-image);
+  background-position: center;
+  background-size: 100% 100%, var(--jn-board-image-size);
+  background-repeat: no-repeat, var(--jn-board-image-repeat);
+  cursor: default;
+}
+/* The pattern is its own layer so it can pan/zoom without fighting the wallpaper layers. */
+.jn-canvas::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background-image: var(--jn-board-pattern, none);
+  background-size: var(--jn-board-pattern-size) var(--jn-board-pattern-size);
+  background-position: var(--jn-board-pattern-pos, 0 0);
+  pointer-events: none;
+}
+.jn-canvas[data-board-pattern="dots"] {
+  --jn-board-pattern: radial-gradient(var(--jn-board-pattern-paint) 1.2px, transparent 1.2px);
+}
+.jn-canvas[data-board-pattern="grid"] {
+  --jn-board-pattern:
+    linear-gradient(to right, var(--jn-board-pattern-paint) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--jn-board-pattern-paint) 1px, transparent 1px);
+}
+.jn-canvas[data-board-pattern="none"] { --jn-board-pattern: none; }
+/* A vignette sits above the board art but below the cards. */
+.jn-canvas::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background: radial-gradient(ellipse at center, transparent 55%,
+    color-mix(in srgb, var(--jn-shadow) calc(var(--jn-board-vignette) * 100%), transparent) 100%);
+  pointer-events: none;
+}
+.journalinator-root .jn-canvas:focus { outline: none; }
+.jn-canvas.jn-far-zoom::before { display: none; }
+
+.jn-world {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 1;
+  transform-origin: 0 0;
+}
+
+.jn-links, .jn-link-hits, .jn-pin-links {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+  pointer-events: none;
+}
+.jn-links { z-index: 3; }
+.jn-pin-links { z-index: 5; }
+.jn-link-hits { z-index: 5; }
+.jn-pin-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+}
+/* Mask luminance, not paint: white keeps the thread, the card silhouette cuts it out. */
+.jn-thread-mask-bg { fill: #fff; }
+
+.jn-selection-box {
+  display: none;
+  position: absolute;
+  z-index: 8;
+  pointer-events: none;
+  border: 1px solid var(--jn-acc);
+  background: color-mix(in srgb, var(--jn-acc) 14%, transparent);
+  border-radius: 2px;
+}
+
+.jn-context-menu {
+  display: none;
+  position: absolute;
+  z-index: 30;
+  min-width: 190px;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px;
+  background: var(--jn-panel);
+  border: 1px solid var(--jn-line);
+  border-radius: 9px;
+  box-shadow: 0 12px 30px color-mix(in srgb, var(--jn-shadow) 62%, transparent);
+}
+.jn-context-menu button {
+  border: 0;
+  border-radius: 6px;
+  padding: 7px 10px;
+  text-align: left;
+  color: var(--jn-text);
+  background: transparent;
+  cursor: pointer;
+}
+.jn-context-menu button:hover {
+  color: var(--jn-acc);
+  background: var(--jn-bg);
+}
+
+.jn-stamp {
+  display: block;
+  width: 48px;
+  height: 48px;
+  object-fit: contain;
+  border-radius: 5px;
+  background: var(--jn-stamp-bg);
+  user-select: none;
+}
+.jn-stamp.jn-stamp-colored { background: var(--jn-seal-color); }
+.jn-stamp-picker {
+  display: grid;
+  grid-template-columns: repeat(5, 36px);
+  gap: 4px;
+}
+.jn-context-menu .jn-stamp-picker button {
+  display: grid;
+  place-items: center;
+  padding: 2px;
+}
+.jn-stamp-picker img {
+  width: 30px;
+  height: 30px;
+  object-fit: contain;
+  border-radius: 4px;
+  background: var(--jn-stamp-bg);
+}
+.jn-stamp-picker button[aria-pressed="true"] img { outline: 2px solid var(--jn-acc); }
+.jn-stamp-colors {
+  display: flex;
+  justify-content: space-between;
+  gap: 5px;
+  padding: 6px;
+}
+.jn-context-menu .jn-stamp-colors button {
+  flex: 0 0 21px;
+  width: 21px;
+  height: 21px;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--jn-swatch);
+}
+.jn-context-menu .jn-stamp-colors button[aria-pressed="true"] {
+  outline: 2px solid var(--jn-text);
+  outline-offset: 2px;
+}
+.jn-card-stamps {
+  position: absolute;
+  bottom: -12px;
+  right: -12px;
+  z-index: 4;
+}
+.jn-card-stamps:empty { display: none; }
+.jn-card[data-seal-corner^="top-"] .jn-card-stamps { top: -12px; bottom: auto; }
+.jn-card[data-seal-corner$="-left"] .jn-card-stamps { left: -12px; right: auto; }
+.jn-stamp-corners {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+  padding: 3px 4px;
+  color: var(--jn-muted);
+  font-size: 12px;
+}
+.jn-stamp-corners button { padding: 3px 6px; font-size: 16px; line-height: 1.2; }
+.jn-stamp-corners button[aria-pressed="true"] { background: var(--jn-bg); color: var(--jn-acc); }
+.jn-card-stamps .jn-stamp {
+  box-sizing: border-box;
+  width: 40px;
+  height: 40px;
+  padding: 1px;
+  border: 1px solid color-mix(in srgb, var(--jn-seal-color), #fff 48%);
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 28%,
+    color-mix(in srgb, var(--jn-seal-color), #fff 32%), var(--jn-seal-color) 66%,
+    color-mix(in srgb, var(--jn-seal-color), #000 34%));
+  box-shadow: 0 2px 3px color-mix(in srgb, var(--jn-shadow) 50%, transparent), inset 0 0 2px #3b100e;
+  cursor: pointer;
+}
+.jn-card-stamps .jn-stamp-private { border-style: dashed; }
+
+.jn-label.jn-label-selected, .jn-card-stamps .jn-label-selected {
+  outline: 2px solid var(--jn-acc);
+  outline-offset: 3px;
+}

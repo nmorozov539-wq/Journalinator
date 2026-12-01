@@ -5,12 +5,11 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 
 import { STYLIZED_MATERIALS } from "../scripts/styles/themes.mjs";
+import { journalBaseCss, manifestCss, stylePaths } from "./style-files.mjs";
 
-const css = readFileSync(new URL("../styles/stylized.css", import.meta.url), "utf8");
-const manifest = JSON.parse(readFileSync(new URL("../module.json", import.meta.url), "utf8"));
+const css = manifestCss;
 const PAPER_TOKENS = ["compact", "memo", "document", "target"];
 
 function parseHex(hex) {
@@ -74,12 +73,15 @@ test("markdown links clear 4.5:1 and task controls clear 3:1 on every paper", ()
   }
 });
 
-test("the live link rule is loaded after the legacy journal stylesheet", () => {
-  const styles = manifest.styles ?? [];
-  assert.ok(styles.indexOf("styles/stylized.css") > styles.indexOf("styles/journal.css"),
-    "stylized.css must follow journal.css so the live link colour wins the cascade");
-  const legacy = readFileSync(new URL("../styles/journal.css", import.meta.url), "utf8")
-    .match(/\.jn-note-body a \{[^}]*\}/)?.[0] ?? "";
+test("the live link rule is loaded after every legacy journal fragment", () => {
+  const journalFragments = stylePaths.filter(path => path.startsWith("styles/journal/"));
+  assert.ok(journalFragments.length > 0, "the journal base cascade is manifest-listed");
+  const stylized = stylePaths.indexOf("styles/stylized.css");
+  for (const fragment of journalFragments) {
+    assert.ok(stylized > stylePaths.indexOf(fragment),
+      `${fragment} must precede stylized.css so the live link colour wins the cascade`);
+  }
+  const legacy = journalBaseCss.match(/\.jn-note-body a \{[^}]*\}/)?.[0] ?? "";
   assert.doesNotMatch(legacy, /!important/, "the legacy link colour must not override !important");
 });
 

@@ -1,0 +1,20 @@
+
+/* --- Per-block editor --- */
+
+.jn-block-input {
+  field-sizing: content;
+  width: 100%;
+  height: auto;
+  max-height: none;
+  box-sizing: border-box;
+  min-height: 64px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  resize: none;
+  font: 12.5px/1.5 ui-monospace, monospace;
+  background: transparent;
+  color: var(--jn-text);
+  border: 0;
+  outline: 0;
+  padding: 0;
+}

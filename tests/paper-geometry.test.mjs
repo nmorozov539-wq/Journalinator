@@ -13,12 +13,9 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 
-const root = new URL("../", import.meta.url);
-const journal = readFileSync(new URL("styles/journal.css", root), "utf8");
-const stylized = readFileSync(new URL("styles/stylized.css", root), "utf8");
+import { manifestCss } from "./style-files.mjs";
 
 function flattenRules(rules) {
   return [...rules].flatMap(rule => rule.cssRules ? flattenRules(rule.cssRules) : [rule]);
@@ -31,14 +28,14 @@ function stylesheetRules(css) {
   return flattenRules(dom.window.document.styleSheets[0].cssRules);
 }
 
-const rules = stylesheetRules(`${journal}\n${stylized}`);
+const rules = stylesheetRules(manifestCss);
 
 function ruleFor(selectorPart) {
   return rules.find(rule => rule.selectorText?.includes(selectorPart));
 }
 
 function fixture() {
-  const dom = new JSDOM(`<!doctype html><html><head><style>${journal}\n${stylized}</style></head>
+  const dom = new JSDOM(`<!doctype html><html><head><style>${manifestCss}</style></head>
     <body><div class="jn-canvas"><div class="jn-world">
       <div class="jn-card jn-card-plain selected" id="card"
            style="width:220px;min-height:190px">

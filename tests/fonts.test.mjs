@@ -5,11 +5,12 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+
+import { styleCss, stylePaths } from "./style-files.mjs";
 
 const root = new URL("../", import.meta.url);
-const fontsCss = readFileSync(new URL("styles/fonts.css", root), "utf8");
-const moduleJson = JSON.parse(readFileSync(new URL("module.json", root), "utf8"));
+const fontsCss = styleCss("styles/fonts.css");
 
 const faces = [...fontsCss.matchAll(/@font-face\s*\{([^}]*)\}/g)].map(match => match[1]);
 const familyOf = face => face.match(/font-family:\s*"([^"]+)"/)?.[1];
@@ -17,7 +18,7 @@ const weightOf = face => face.match(/font-weight:\s*([^;]+);/)?.[1].trim();
 const srcOf = face => face.match(/url\("([^"]+)"\)/)?.[1];
 
 test("fonts.css is registered with the module stylesheet list", () => {
-  assert.ok(moduleJson.styles.includes("styles/fonts.css"));
+  assert.ok(stylePaths.includes("styles/fonts.css"));
 });
 
 test("every font source is a local, existing woff2 file", () => {
