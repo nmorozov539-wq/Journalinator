@@ -1,16 +1,23 @@
 import { getContainerIds } from "./store/containers.mjs";
 import { MAX_TRANSFER_STORAGE, privateStore } from "./store/private-store.mjs";
 import {
-  CARD_SIDES, cardPointAnchor, cardPorts, linkAnchors, moveThreadPin, validCardPorts, validLinkPoint
+  CARD_SIDES, cardPointAnchor, cardPorts, linkAnchors, moveThreadPin, validCardPorts
 } from "./card-ports.mjs";
 import {
-  ANCHOR_MERGE_TOLERANCE, MAIN_ANCHOR_ID, anchorSide, anchorWorld, canonicalizeMainAnchors,
-  collectAnchorRefs, defaultMainAnchor, mergeNearbyMinorAnchors, minorOnEdge, nearestMinorAnchor,
+  MAIN_ANCHOR_ID, anchorSide, canonicalizeMainAnchors,
+  collectAnchorRefs, defaultMainAnchor, mergeNearbyMinorAnchors, minorOnEdge,
   promoteLegacyLinkAnchors, pruneAnchorRegistry, projectToEdge, redistributionAnchor, validAnchorId
 } from "./anchors.mjs";
 import { isLinkColor, normalizeLinkColor } from "./link-colors.mjs";
 import { boardPinRef, normalizePinLink, resolvePin, validPinPosition } from "./board-pins.mjs";
 import { layoutDependencies, layoutRemovalUpdates, pruneNoteLinks } from "./board/graph.mjs";
+import {
+  clampLabelCoordinate, clampLabelSize, MAX_LABEL_TEXT_LENGTH, planLabelPatch, sanitizeLabelColor
+} from "./board/labels.mjs";
+import {
+  applyAnchorEndpoint, applyEndpointFallback, cardAnchor, endpointWorld,
+  freshAnchorId as allocateAnchorId, planAnchorEndpoint
+} from "./board/link-endpoints.mjs";
 import { noteImagePath } from "./image-url.mjs";
 import { hasOwnEntry, isSafeLabelId, isSafeObjectKey, isSafeTargetId, own } from "./board/keys.mjs";
 import { getLayout, isLayout } from "./layouts/registry.mjs";
@@ -53,11 +60,8 @@ export { sanitizeCardAnchors };
 const MODULE_ID = "fvtt-journalinator";
 const CHANNEL = `module.${MODULE_ID}`;
 const MAX_LABEL_LENGTH = 200;
-const MAX_LABEL_TEXT_LENGTH = 500;
 const MAX_NOTE_BODY_LENGTH = 200000;
 const MAX_COORDINATE = 1000000;
-const MIN_LABEL_SIZE = 8;
-const MAX_LABEL_SIZE = 96;
 const LINK_DIRECTIONS = new Set(["none", "one", "two"]);
 const LINK_LINE_STYLES = new Set(["solid", "dashed"]);
 const LINK_MATERIAL_SET = new Set(LINK_MATERIALS);
@@ -298,17 +302,6 @@ export function sanitizeLinkFields(fields, anchorContext = null) {
   return Object.keys(clean).length ? clean : null;
 }
 
-/** True when `id` names an own anchor on the given card registry (main included). */
-function cardHasAnchor(card, id) {
-  return validAnchorId(id) && !!card?.anchors && Object.hasOwn(card.anchors, id)
-    && !!card.anchors[id];
-}
-
-/** Own, validated anchor lookup. Never follows `constructor`/`__proto__` or dotted paths. */
-function cardAnchor(card, id) {
-  return cardHasAnchor(card, id) ? card.anchors[id] : null;
-}
-
 /**
  * Attachment patches use the same reject-unknown rule; radii are clamped to their bounds.
  * `mainPinEnabled` is rejected here on purpose: it has a destructive, undoable operation of its
@@ -452,95 +445,7 @@ export function sanitizeProjectionBox(box) {
 }
 
 function freshAnchorId(anchors) {
-  for (let attempt = 0; attempt < 100; attempt++) {
-    const id = foundry.utils.randomID();
-    if (id !== MAIN_ANCHOR_ID && !Object.hasOwn(anchors ?? {}, id)) return id;
-  }
-  let id = foundry.utils.randomID();
-  while (Object.hasOwn(anchors ?? {}, id)) id += "x";
-  return id.slice(0, MAX_ANCHOR_ID_LENGTH);
-}
-
-/** A new minor pin request must be a strict normalized point. */
-function cleanMinorAnchorSpec(spec) {
-  if (!spec || typeof spec !== "object" || Array.isArray(spec)) return null;
-  if (spec.kind !== undefined && spec.kind !== "minor") return null;
-  if (!Number.isFinite(spec.x) || !Number.isFinite(spec.y)) return null;
-  if (spec.x < 0 || spec.x > 1 || spec.y < 0 || spec.y > 1) return null;
-  if (spec.x !== 0 && spec.x !== 1 && spec.y !== 0 && spec.y !== 1) return null;
-  return { kind: "minor", x: spec.x, y: spec.y };
-}
-
-/**
- * Resolves one link endpoint. Returns `undefined` when the message has no endpoint field,
- * `null` when the request is invalid, or `{ anchorId, anchor, created }`.
- */
-function planAnchorEndpoint({ card, note, anchorId, spec, senderUserId, allowCreate }) {
-  if (spec !== undefined && spec !== null) {
-    if (typeof anchorId === "string" && anchorId !== "") return null;
-    if (!allowCreate || !card) return null;
-    const clean = cleanMinorAnchorSpec(spec);
-    if (!clean) return null;
-    // Reuse an existing minor at the same physical point before allocating a new id. A client
-    // can legitimately send the normalized spec again when its canvas has not caught up with a
-    // previous anchor write, and repeated body clicks must share one pin.
-    const reuse = nearestMinorAnchor(cardBox(note, card), card.anchors ?? {}, clean,
-      ANCHOR_MERGE_TOLERANCE);
-    if (reuse) return { anchorId: reuse.id, anchor: reuse.anchor, created: false };
-    if (Object.keys(card.anchors ?? {}).length >= MAX_CARD_ANCHORS) return null;
-    return {
-      anchorId: freshAnchorId(card.anchors),
-      anchor: { ...clean, createdBy: senderUserId },
-      created: true
-    };
-  }
-  if (anchorId === undefined || anchorId === null) return undefined;
-  if (typeof anchorId !== "string") return null;
-  if (anchorId === "") return { anchorId: "", anchor: null, created: false };
-  if (!cardHasAnchor(card, anchorId)) return null;
-  // A hidden/disabled main pin is not an endpoint a client may newly choose. Existing links that
-  // already reference it keep rendering through the normal fallback/anchor path.
-  if (anchorId === MAIN_ANCHOR_ID && note && resolveAttachment(note).mainPinEnabled === false) return null;
-  return { anchorId, anchor: cardAnchor(card, anchorId), created: false };
-}
-
-function applyAnchorEndpoint(fields, prefix, plan, box) {
-  if (plan === undefined) return;
-  fields[`${prefix}AnchorId`] = plan.anchorId;
-  if (!plan.anchor) return;
-  fields[`${prefix}Point`] = { x: plan.anchor.x, y: plan.anchor.y };
-  const side = anchorSide(plan.anchor, box);
-  if (side) fields[`${prefix}Side`] = side;
-}
-
-/** Refreshes point/side fallback for an endpoint from its current anchor, when one exists. */
-function applyEndpointFallback(link, prefix, note, card) {
-  const anchor = link[`${prefix}AnchorId`] ? cardAnchor(card, link[`${prefix}AnchorId`]) : null;
-  if (anchor) {
-    link[`${prefix}Point`] = { x: anchor.x, y: anchor.y };
-    const side = anchorSide(anchor, cardBox(note, card));
-    if (side) link[`${prefix}Side`] = side;
-    return;
-  }
-  const point = link[`${prefix}Point`];
-  if (validLinkPoint(point)) link[`${prefix}Point`] = { x: point.x, y: point.y };
-}
-
-/** World point of an endpoint: its anchor, then its stored normalized point, then card centre. */
-function endpointWorld(note, card, link, prefix) {
-  const box = cardBox(note, card);
-  const id = prefix === "source" ? link.sourceAnchorId : link.targetAnchorId;
-  const anchor = id ? cardAnchor(card, id) : null;
-  if (anchor) {
-    const world = anchorWorld(box, anchor);
-    if (world) return world;
-  }
-  const point = prefix === "source" ? link.sourcePoint : link.targetPoint;
-  if (validLinkPoint(point)) {
-    const world = anchorWorld(box, point);
-    if (world) return world;
-  }
-  return { x: box.x + box.w / 2, y: box.y + box.h / 2 };
+  return allocateAnchorId(anchors, () => foundry.utils.randomID());
 }
 
 /**
@@ -889,22 +794,8 @@ function mainPinAffectedLinks(shared, noteId) {
   return affected;
 }
 
-/** Accepts empty, a hex color, or a simple CSS color name; rejects anything else. */
-function sanitizeLabelColor(value) {
-  if (value === undefined || value === null || value === "") return "";
-  if (typeof value !== "string") return null;
-  const color = value.trim().toLowerCase();
-  if (/^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/.test(color) ||
-      /^[a-z]{3,20}$/.test(color)) return color;
-  return null;
-}
-
 function clampCoordinate(value) {
   return Math.max(-MAX_COORDINATE, Math.min(MAX_COORDINATE, value));
-}
-
-function clampLabelSize(value) {
-  return Math.max(MIN_LABEL_SIZE, Math.min(MAX_LABEL_SIZE, value));
 }
 
 /**
@@ -1949,8 +1840,8 @@ async function handleMessage(message, senderUserId) {
         ...Object.fromEntries(duplicates.map(id => [`system.labels.-=${id}`, null])),
         [`system.labels.${labelId}`]: {
           text,
-          x: clampCoordinate(x),
-          y: clampCoordinate(y),
+          x: clampLabelCoordinate(x),
+          y: clampLabelCoordinate(y),
           size: clampLabelSize(size),
           color,
           stamp,
@@ -1973,38 +1864,13 @@ async function handleMessage(message, senderUserId) {
       if (!isSafeLabelId(message.labelId) || !hasOwnEntry(layout.system.labels, message.labelId)) return;
       const label = own(layout.system.labels, message.labelId);
       if (label.noteId && !unlockedOrReject(label.noteId, senderUserId)) return;
-      const updates = {};
-      let changed = false;
-
-      if ("text" in message) {
-        if (typeof message.text !== "string") return;
-        updates[`system.labels.${message.labelId}.text`] = message.text.slice(0, MAX_LABEL_TEXT_LENGTH);
-        changed = true;
-      }
-      for (const field of ["x", "y"]) {
-        if (!(field in message)) continue;
-        if (!Number.isFinite(message[field])) return;
-        updates[`system.labels.${message.labelId}.${field}`] = clampCoordinate(message[field]);
-        changed = true;
-      }
-      if ("size" in message) {
-        if (!Number.isFinite(message.size)) return;
-        updates[`system.labels.${message.labelId}.size`] = clampLabelSize(message.size);
-        changed = true;
-      }
-      if ("color" in message) {
-        const color = sanitizeLabelColor(message.color);
-        if (color === null) return;
-        updates[`system.labels.${message.labelId}.color`] = color;
-        changed = true;
-      }
-      if ("corner" in message) {
-        const current = own(layout.system.labels, message.labelId);
-        if (!current?.noteId || !stampUrl(current.stamp) || !isStampCorner(message.corner)) return;
-        updates[`system.labels.${message.labelId}.corner`] = message.corner;
-        changed = true;
-      }
-      if (!changed) return;
+      const patch = planLabelPatch(message, {
+        validateCorner: corner =>
+          !!label.noteId && !!stampUrl(label.stamp) && isStampCorner(corner)
+      });
+      if (!patch) return;
+      const updates = Object.fromEntries(Object.entries(patch)
+        .map(([field, value]) => [`system.labels.${message.labelId}.${field}`, value]));
       await layout.update(updates);
       return;
     }
@@ -3020,11 +2886,11 @@ async function handleMessage(message, senderUserId) {
       const allowCreate = pinsEnabled();
       const sourcePlan = planAnchorEndpoint({
         card: sourceCard, note: page, anchorId: message.sourceAnchorId, spec: message.sourceAnchor,
-        senderUserId, allowCreate
+        senderUserId, allowCreate, randomId: () => foundry.utils.randomID()
       });
       const targetPlan = planAnchorEndpoint({
         card: targetCard, note: target, anchorId: message.targetAnchorId, spec: message.targetAnchor,
-        senderUserId, allowCreate
+        senderUserId, allowCreate, randomId: () => foundry.utils.randomID()
       });
       if (pinAppearance) {
         if (sourcePlan?.created) sourcePlan.anchor.appearance = deepClone(pinAppearance);

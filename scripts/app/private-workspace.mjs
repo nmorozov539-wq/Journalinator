@@ -9,6 +9,10 @@ import {
 import { boardPinRef, normalizePinLink, resolvePin, validPinPosition } from "../board-pins.mjs";
 import { layoutDependencies, pruneNoteLinks } from "../board/graph.mjs";
 import { cardBox as sharedCardBox } from "../board/geometry.mjs";
+import {
+  clampLabelCoordinate, clampLabelSize, MAX_LABEL_TEXT, planLabelPatch
+} from "../board/labels.mjs";
+import { cardAnchor, planMinorAnchor } from "../board/link-endpoints.mjs";
 import { hasOwnEntry, isSafeLabelId, isSafeTargetId, own } from "../board/keys.mjs";
 import { isLinkColor, normalizeLinkColor } from "../link-colors.mjs";
 import {
@@ -43,29 +47,21 @@ import { validatedCreationAppearance } from "../appearance/creation-defaults.mjs
 
 const { DialogV2 } = foundry.applications.api;
 const esc = text => foundry.utils.escapeHTML(String(text ?? ""));
-const MAX_LABEL_TEXT = 500;
-const MIN_LABEL_SIZE = 8;
-const MAX_LABEL_SIZE = 96;
-const MAX_LABEL_COORDINATE = 1_000_000;
-
-function clampLabelCoordinate(value) {
-  const number = Number(value);
-  return Number.isFinite(number)
-    ? Math.max(-MAX_LABEL_COORDINATE, Math.min(MAX_LABEL_COORDINATE, number))
-    : null;
-}
-
-function clampLabelSize(value, fallback = 14) {
-  const number = Number(value);
-  return Number.isFinite(number)
-    ? Math.max(MIN_LABEL_SIZE, Math.min(MAX_LABEL_SIZE, number))
-    : fallback;
-}
 
 /** Private stamps store one of the six canonical ink colours; anything else is rejected. */
 function privateStampColor(value, fallback = STAMP_COLORS.red) {
   if (value === undefined || value === null || value === "") return fallback;
   return Object.values(STAMP_COLORS).includes(value) ? value : null;
+}
+
+/**
+ * Private label ink is deliberately stricter than the shared board: only the canonical stamp
+ * palette is stored, and an explicit empty value clears the colour. Shared labels additionally
+ * accept simple CSS colour names and hex colours, then trim/lowercase them.
+ */
+function privateLabelColor(value) {
+  if (value === undefined || value === null || typeof value !== "string") return null;
+  return privateStampColor(value, "");
 }
 
 function clamp(value, min, max, fallback) {
@@ -822,39 +818,18 @@ export default class PrivateWorkspace {
   async updateLabel(id, fields = {}) {
     if (!isSafeLabelId(id) || !hasOwnEntry(this.workspace?.layout?.labels, id)) return false;
     if (!fields || typeof fields !== "object") return false;
-    const updates = {};
-    if ("text" in fields) {
-      if (typeof fields.text !== "string") return false;
-      updates.text = fields.text.slice(0, MAX_LABEL_TEXT);
-    }
-    for (const field of ["x", "y"]) {
-      if (!(field in fields)) continue;
-      const value = clampLabelCoordinate(fields[field]);
-      if (value === null) return false;
-      updates[field] = value;
-    }
-    if ("size" in fields) {
-      if (!Number.isFinite(fields.size)) return false;
-      updates.size = clampLabelSize(fields.size);
-    }
-    if ("color" in fields) {
-      if (fields.color === undefined || fields.color === null || typeof fields.color !== "string") {
-        return false;
-      }
-      const color = privateStampColor(fields.color, "");
-      if (color === null) return false;
-      updates.color = color;
-    }
-    if ("corner" in fields) {
-      if (!isStampCorner(fields.corner)) return false;
-      updates.corner = fields.corner;
-    }
-    if (!Object.keys(updates).length) return false;
+    // Private coordinates keep their historical Number(...) coercion; colour stays canonical-only.
+    const patch = planLabelPatch(fields, {
+      normalizeCoordinate: clampLabelCoordinate,
+      normalizeColor: privateLabelColor,
+      validateCorner: isStampCorner
+    });
+    if (!patch) return false;
     let applied = false;
     const ok = await this.#save(data => {
       const target = own(data.layout.labels, id);
       if (!target) return;
-      Object.assign(target, updates);
+      Object.assign(target, patch);
       applied = true;
     });
     return ok && applied;
@@ -1568,8 +1543,7 @@ export default class PrivateWorkspace {
 
   /** Own/valid anchor on a private card, never a prototype or dotted-path lookup. */
   #cardAnchor(card, anchorId) {
-    return validAnchorId(anchorId) && card?.anchors && Object.hasOwn(card.anchors, anchorId)
-      ? card.anchors[anchorId] : null;
+    return cardAnchor(card, anchorId);
   }
 
   /** Note id named by a private pin ref (`p:pinId` or `n:noteId:anchorId`). */
@@ -1667,7 +1641,7 @@ export default class PrivateWorkspace {
   #linkAnchor(data, noteId, anchorId, spec, pinAppearance = null) {
     const card = data.layout.cards[noteId];
     if (!card) return "";
-    if (validAnchorId(anchorId) && this.#cardAnchor(card, anchorId)) {
+    if (this.#cardAnchor(card, anchorId)) {
       if (anchorId === "main" && resolveAttachment(data.notes[noteId]).mainPinEnabled === false) {
         return "";
       }
@@ -1676,23 +1650,36 @@ export default class PrivateWorkspace {
     // With pins disabled, existing anchors remain usable render data but a link gesture must not
     // silently materialize a new minor. The plain point/side fallback is used instead.
     if (!this.#pinsEnabled()) return "";
-    if (spec?.kind !== "minor" || !Number.isFinite(spec.x) || !Number.isFinite(spec.y)) return "";
     const box = this.#box(card, data.notes[noteId]);
-    const reuse = nearestMinorAnchor(box, card.anchors ?? {}, spec);
-    if (reuse) return reuse.id;
-    const anchors = { ...(card.anchors ?? {}) };
-    if (Object.keys(anchors).length >= MAX_CARD_ANCHORS) return "";
-    const id = `minor-${foundry.utils.randomID()}`;
-    const point = minorOnEdge(spec, box);
-    anchors[id] = {
-      kind: "minor",
-      x: point.x,
-      y: point.y,
-      createdBy: this.page ? privateStore.ownerId(this.page) || "" : "",
-      ...(pinAppearance ? { appearance: JSON.parse(JSON.stringify(pinAppearance)) } : {})
-    };
-    card.anchors = anchors;
-    return id;
+    const owner = this.page ? privateStore.ownerId(this.page) || "" : "";
+    // Private gestures accept any finite normalized point and clamp with minorOnEdge, unlike the
+    // shared socket's strict edge spec. Ids keep the historical `minor-` prefix. The private
+    // gesture contract also requires an explicit `kind: "minor"` spec.
+    if (spec?.kind !== "minor") return "";
+    const plan = planMinorAnchor({
+      box,
+      anchors: card.anchors,
+      spec,
+      requireEdge: false,
+      idPrefix: "minor-",
+      createdBy: owner,
+      randomId: () => foundry.utils.randomID()
+    });
+    if (!plan) return "";
+    if (plan.created) {
+      const point = minorOnEdge(plan.anchor, box);
+      card.anchors = {
+        ...(card.anchors ?? {}),
+        [plan.anchorId]: {
+          kind: "minor",
+          x: point.x,
+          y: point.y,
+          createdBy: owner,
+          ...(pinAppearance ? { appearance: JSON.parse(JSON.stringify(pinAppearance)) } : {})
+        }
+      };
+    }
+    return plan.anchorId;
   }
 
   async createLink(sourceId, targetId, ports) {
