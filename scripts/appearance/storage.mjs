@@ -65,7 +65,20 @@ function compact(value) {
  * by the adapter; stored values always win, and the old fields remain untouched.
  */
 export function readSettingsSnapshot({ target, rawEnvelope, legacy = null, diagnostics = [] }) {
-  const read = readTargetRaw(target, rawEnvelope);
+  // Reads are ingested from callers and are not guaranteed to have gone through `plan`, so
+  // validate the target before any keyed lookup. A bad key must not reach a stored map or a
+  // prototype; it degrades to an invalid-input diagnostic instead.
+  const targetResult = validateTarget(target);
+  if (!targetResult.ok) {
+    return {
+      stored: null,
+      effectiveInput: {},
+      revision: 0,
+      diagnostics: [...diagnostics, { code: "invalid-input", message: targetResult.error.message }]
+    };
+  }
+  const cleanTarget = targetResult.value;
+  const read = readTargetRaw(cleanTarget, rawEnvelope);
   if (!read.ok) {
     return {
       stored: null,
@@ -75,8 +88,8 @@ export function readSettingsSnapshot({ target, rawEnvelope, legacy = null, diagn
     };
   }
   const unknown = read.unknownVersion;
-  const stored = read.absent ? null : cloneJson(selectTargetValues(target, read.envelope.values));
-  const effective = cloneJson(selectTargetValues(target, read.envelope.values));
+  const stored = read.absent ? null : cloneJson(selectTargetValues(cleanTarget, read.envelope.values));
+  const effective = cloneJson(selectTargetValues(cleanTarget, read.envelope.values));
   if (legacy && isPlainObject(legacy)) {
     for (const [key, value] of Object.entries(legacy)) {
       if (effective[key] === undefined) effective[key] = cloneJson(value);

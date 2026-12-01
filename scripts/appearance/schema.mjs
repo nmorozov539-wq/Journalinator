@@ -11,6 +11,7 @@ import {
   LINK_PATTERN_KEYS, PICTURE_MODES, SCHEMA_VERSION, TARGET_CATEGORIES, TARGET_KINDS,
   BACKGROUND_SOURCES, DEFAULT_FONT_KEYS, CORNER_OWNERS, mutationError
 } from "./types.mjs";
+import { isSafeAnchorId, isSafeTargetId } from "../board/keys.mjs";
 
 const DANGEROUS_KEYS = new Set(["__proto__", "prototype", "constructor"]);
 const HEX_SHORT = /^#[0-9a-f]{3}$/i;
@@ -925,7 +926,7 @@ export function validateTarget(target, { currentUserId = null } = {}) {
   for (const key of Object.keys(target)) {
     if (!allowed.includes(key)) return invalid(`target.${key} is not allowed`, `target.${key}`);
   }
-  const idOk = value => typeof value === "string" && value.length > 0 && value.length <= 200;
+  const idOk = value => isSafeTargetId(value);
   if (target.kind === "viewer") {
     if (!idOk(target.userId)) return invalid("target.userId is required", "target.userId");
     if (currentUserId && target.userId !== currentUserId) {
@@ -951,7 +952,9 @@ export function validateTarget(target, { currentUserId = null } = {}) {
   }
   if (target.kind === "note-link" && !idOk(target.linkId)) return invalid("target.linkId is required", "target.linkId");
   if (target.kind === "pin-link" && !idOk(target.linkId)) return invalid("target.linkId is required", "target.linkId");
-  if (target.kind === "anchor-pin" && !idOk(target.anchorId)) return invalid("target.anchorId is required", "target.anchorId");
+  if (target.kind === "anchor-pin" && !isSafeAnchorId(target.anchorId)) {
+    return invalid("target.anchorId is required", "target.anchorId");
+  }
   if (target.kind === "board-pin" && !idOk(target.pinId)) return invalid("target.pinId is required", "target.pinId");
   return ok(cloneJson(target));
 }

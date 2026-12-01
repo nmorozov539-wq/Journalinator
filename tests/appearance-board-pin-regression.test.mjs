@@ -65,3 +65,35 @@ test("free board pins are valid appearance targets while attached pins still res
   assert.equal(missing.reason, "missing");
   void literal;
 });
+
+test("appearance targets cannot resolve inherited object names into stored maps", async () => {
+  const created = await createNote();
+  assert.equal(created.type, "noteCreated");
+  const beforePins = structuredClone(layoutPage.system.pins ?? {});
+  const beforeLinks = structuredClone(layoutPage.system.pinLinks ?? {});
+  const beforeCards = structuredClone(layoutPage.system.cards ?? {});
+  const patch = { set: { pin: { definitionId: "journalinator:pin-brass" } }, unset: [] };
+
+  const targets = [
+    { kind: "board-pin", board: "shared", pinId: "toString" },
+    { kind: "pin-link", board: "shared", linkId: "hasOwnProperty" },
+    { kind: "anchor-pin", board: "shared", noteId: created.noteId, anchorId: "valueOf" },
+    { kind: "note-link", board: "shared", noteId: created.noteId, linkId: "constructor" }
+  ];
+  for (const target of targets) {
+    const reply = await gmRequest({
+      type: "applyAppearance", target, expectedRevision: 0, patch
+    });
+    if (target.kind === "note-link" && target.linkId === "constructor") {
+      assert.equal(reply.type, "appearanceRejected", "prototype names are rejected as invalid");
+      continue;
+    }
+    assert.equal(reply.type, "appearanceRejected", `${target.kind} is missing`);
+    assert.equal(reply.reason, "missing");
+  }
+  assert.deepEqual(layoutPage.system.pins ?? {}, beforePins, "no inherited pin key was created");
+  assert.deepEqual(layoutPage.system.pinLinks ?? {}, beforeLinks, "no inherited pin-link key was created");
+  assert.deepEqual(layoutPage.system.cards ?? {}, beforeCards, "no inherited card or anchor key was created");
+  assert.equal(Object.hasOwn(layoutPage.system.pins ?? {}, "toString"), false);
+  assert.equal(Object.hasOwn(layoutPage.system.pinLinks ?? {}, "hasOwnProperty"), false);
+});

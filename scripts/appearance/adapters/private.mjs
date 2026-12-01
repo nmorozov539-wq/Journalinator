@@ -15,6 +15,7 @@
  */
 import { canonicalTarget, validateTarget } from "../schema.mjs";
 import { mutationError } from "../types.mjs";
+import { own } from "../../board/keys.mjs";
 import {
   nextEnvelopeFromPlan, planAppearancePatch, readSettingsSnapshot, recentRequestReplay
 } from "../storage.mjs";
@@ -130,7 +131,7 @@ export function createPrivateAdapter(deps = {}) {
       };
     }
     if (target.kind === "note") {
-      const note = workspace?.notes?.[target.noteId];
+      const note = own(workspace?.notes, target.noteId);
       if (!note) return { found: false };
       return {
         found: true,
@@ -140,7 +141,7 @@ export function createPrivateAdapter(deps = {}) {
       };
     }
     if (target.kind === "note-link") {
-      const note = workspace?.notes?.[target.noteId];
+      const note = own(workspace?.notes, target.noteId);
       const link = (Array.isArray(note?.links) ? note.links : [])
         .find(item => item?.id === target.linkId) ?? null;
       if (!link) return { found: false };
@@ -164,7 +165,7 @@ export function createPrivateAdapter(deps = {}) {
       };
     }
     if (target.kind === "anchor-pin") {
-      const card = workspace?.layout?.cards?.[target.noteId];
+      const card = own(workspace?.layout?.cards, target.noteId);
       const anchors = card?.anchors;
       const anchor = anchors && Object.hasOwn(anchors, target.anchorId)
         ? anchors[target.anchorId] : null;
@@ -173,7 +174,7 @@ export function createPrivateAdapter(deps = {}) {
         found: true,
         raw: anchor.appearance ?? null,
         anchor,
-        pinStyle: workspace?.notes?.[target.noteId]?.attachment?.pinStyle ?? null,
+        pinStyle: own(workspace?.notes, target.noteId)?.attachment?.pinStyle ?? null,
         set: envelope => { anchor.appearance = envelope; }
       };
     }
@@ -278,7 +279,7 @@ export function createPrivateAdapter(deps = {}) {
     if (!source.found) {
       return { ok: false, error: mutationError("missing-target", "target", "private appearance target not found") };
     }
-    if (target.kind === "note" && workspace.notes?.[target.noteId]?.deleted) {
+    if (target.kind === "note" && own(workspace?.notes, target.noteId)?.deleted) {
       return { ok: false, error: mutationError("missing-target", "target", "private note is in the trash") };
     }
     return { ok: true, target, page, status, workspace, source };

@@ -11,6 +11,7 @@ import {
 import { isLinkColor, normalizeLinkColor } from "./link-colors.mjs";
 import { boardPinRef, normalizePinLink, resolvePin, validPinPosition } from "./board-pins.mjs";
 import { noteImagePath } from "./image-url.mjs";
+import { hasOwnEntry, isSafeLabelId, isSafeTargetId, own } from "./board/keys.mjs";
 import { getLayout, isLayout } from "./layouts/registry.mjs";
 import { originFromBox } from "./sizing/geometry.mjs";
 import { isFont, isPaper, seededSkin, tiltForSkin } from "./skins/registry.mjs";
@@ -1593,6 +1594,7 @@ async function handlePublishPrivateMessage(message, senderUserId) {
   const layoutChanges = {};
   try {
     for (const noteId of imported.imported) {
+      if (!isSafeTargetId(noteId)) continue;
       const note = imported.workspace.notes[noteId];
       const creationTypeId = normalizeCreationTypeId(note.creationTypeId);
       const created = await JournalEntryPage.create({
@@ -1621,13 +1623,17 @@ async function handlePublishPrivateMessage(message, senderUserId) {
       layoutChanges[`system.cards.${noteId}`] = imported.workspace.layout.cards[noteId];
     }
     for (const [labelId, label] of Object.entries(imported.workspace.layout.labels)) {
-      if (!Object.hasOwn(baseLabels, labelId)) layoutChanges[`system.labels.${labelId}`] = label;
+      if (isSafeLabelId(labelId) && !Object.hasOwn(baseLabels, labelId)) {
+        layoutChanges[`system.labels.${labelId}`] = label;
+      }
     }
     for (const [pinId, pin] of Object.entries(imported.workspace.layout.pins)) {
-      if (!Object.hasOwn(basePins, pinId)) layoutChanges[`system.pins.${pinId}`] = pin;
+      if (isSafeTargetId(pinId) && !Object.hasOwn(basePins, pinId)) {
+        layoutChanges[`system.pins.${pinId}`] = pin;
+      }
     }
     for (const [linkId, link] of Object.entries(imported.workspace.layout.pinLinks)) {
-      if (!Object.hasOwn(basePinLinks, linkId)) {
+      if (isSafeTargetId(linkId) && !Object.hasOwn(basePinLinks, linkId)) {
         layoutChanges[`system.pinLinks.${linkId}`] = link;
       }
     }
@@ -1903,9 +1909,12 @@ async function handleMessage(message, senderUserId) {
       if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(size)) return;
       const color = sanitizeLabelColor(message.color);
       if (color === null) return;
-      const [existingId, ...duplicates] = attachedStampIds(layout.system.labels, noteId);
+      const [existingRaw, ...duplicateRaw] = attachedStampIds(layout.system.labels, noteId);
+      const existingId = isSafeLabelId(existingRaw) ? existingRaw : null;
+      const duplicates = duplicateRaw.filter(isSafeLabelId);
       if (message.corner !== undefined && (!noteId || !isStampCorner(message.corner))) return;
-      const corner = message.corner ?? layout.system.labels?.[existingId]?.corner ?? DEFAULT_STAMP_CORNER;
+      const corner = existingId ? (own(layout.system.labels, existingId)?.corner ?? DEFAULT_STAMP_CORNER)
+        : DEFAULT_STAMP_CORNER;
       const labelId = existingId ?? foundry.utils.randomID();
       await layout.update({
         ...Object.fromEntries(duplicates.map(id => [`system.labels.-=${id}`, null])),
@@ -1923,7 +1932,7 @@ async function handleMessage(message, senderUserId) {
         if (stamp) notifyUser(senderUserId, t("JN.Stamp.SaveFailed"));
         throw error;
       });
-      if (stamp && layout.system.labels?.[labelId]?.stamp !== stamp) {
+      if (stamp && own(layout.system.labels, labelId)?.stamp !== stamp) {
         notifyUser(senderUserId, t("JN.Stamp.SaveFailed"));
       }
       return;
@@ -1932,8 +1941,8 @@ async function handleMessage(message, senderUserId) {
     case "updateLabel": {
       const layout = layoutPage(shared);
       if (!layout) return;
-      if (typeof message.labelId !== "string" || !layout.system.labels?.[message.labelId]) return;
-      const label = layout.system.labels[message.labelId];
+      if (!isSafeLabelId(message.labelId) || !hasOwnEntry(layout.system.labels, message.labelId)) return;
+      const label = own(layout.system.labels, message.labelId);
       if (label.noteId && !unlockedOrReject(label.noteId, senderUserId)) return;
       const updates = {};
       let changed = false;
@@ -1961,8 +1970,8 @@ async function handleMessage(message, senderUserId) {
         changed = true;
       }
       if ("corner" in message) {
-        const label = layout.system.labels[message.labelId];
-        if (!label.noteId || !stampUrl(label.stamp) || !isStampCorner(message.corner)) return;
+        const current = own(layout.system.labels, message.labelId);
+        if (!current?.noteId || !stampUrl(current.stamp) || !isStampCorner(message.corner)) return;
         updates[`system.labels.${message.labelId}.corner`] = message.corner;
         changed = true;
       }
@@ -1974,11 +1983,12 @@ async function handleMessage(message, senderUserId) {
     case "removeLabel": {
       const layout = layoutPage(shared);
       if (!layout) return;
-      if (typeof message.labelId !== "string" || !layout.system.labels?.[message.labelId]) return;
-      const label = layout.system.labels[message.labelId];
+      if (!isSafeLabelId(message.labelId) || !hasOwnEntry(layout.system.labels, message.labelId)) return;
+      const label = own(layout.system.labels, message.labelId);
       if (label.noteId && !unlockedOrReject(label.noteId, senderUserId)) return;
       const ids = label.noteId && stampUrl(label.stamp)
-        ? attachedStampIds(layout.system.labels, label.noteId) : [message.labelId];
+        ? attachedStampIds(layout.system.labels, label.noteId).filter(isSafeLabelId)
+        : [message.labelId];
       await layout.update(Object.fromEntries(ids.map(id => [`system.labels.-=${id}`, null])));
       return;
     }
@@ -3690,11 +3700,11 @@ function appearanceTargetNoteIds(shared, target) {
       ].filter(Boolean))];
     }
     case "board-pin": {
-      const pin = layout?.system?.pins?.[target.pinId];
+      const pin = own(layout?.system?.pins, target.pinId);
       return pin?.noteId ? [pin.noteId] : [];
     }
     case "pin-link": {
-      const link = layout?.system?.pinLinks?.[target.linkId];
+      const link = own(layout?.system?.pinLinks, target.linkId);
       if (!link) return [];
       return [...new Set([
         ...pinRefNoteIds(link.source, layout?.system?.pins),
@@ -3723,17 +3733,17 @@ function appearanceSource(shared, target) {
   }
   if (target.kind === "pin-link") {
     const page = layoutPage(shared);
-    const link = page?.system?.pinLinks?.[target.linkId] ?? null;
+    const link = own(page?.system?.pinLinks, target.linkId);
     return { page, link, raw: link?.appearance ?? null, noteId: null };
   }
   if (target.kind === "anchor-pin") {
     const page = layoutPage(shared);
-    const anchor = page?.system?.cards?.[target.noteId]?.anchors?.[target.anchorId] ?? null;
+    const anchor = own(own(page?.system?.cards, target.noteId)?.anchors, target.anchorId);
     return { page, anchor, raw: anchor?.appearance ?? null, noteId: target.noteId };
   }
   if (target.kind === "board-pin") {
     const page = layoutPage(shared);
-    const pin = page?.system?.pins?.[target.pinId] ?? null;
+    const pin = own(page?.system?.pins, target.pinId);
     return { page, pin, raw: pin?.appearance ?? null, noteId: pin?.noteId ?? null };
   }
   return { page: null, raw: null, noteId: null };
@@ -3762,21 +3772,22 @@ async function persistAppearanceEnvelope(source, target, envelope) {
   }
   if (target.kind === "pin-link") {
     const pinLinks = deepClone(source.page.system.pinLinks ?? {});
+    if (!own(pinLinks, target.linkId)) throw new Error("appearance pin link missing");
     pinLinks[target.linkId] = { ...pinLinks[target.linkId], appearance: envelope };
     await source.page.update({ "system.pinLinks": pinLinks });
     return;
   }
   if (target.kind === "anchor-pin") {
     const cards = deepClone(source.page.system.cards ?? {});
-    const card = cards[target.noteId];
-    if (!card?.anchors?.[target.anchorId]) throw new Error("appearance anchor missing");
+    const card = own(cards, target.noteId);
+    if (!own(card?.anchors, target.anchorId)) throw new Error("appearance anchor missing");
     card.anchors[target.anchorId] = { ...card.anchors[target.anchorId], appearance: envelope };
     await source.page.update({ "system.cards": cards });
     return;
   }
   if (target.kind === "board-pin") {
     const pins = deepClone(source.page.system.pins ?? {});
-    if (!pins[target.pinId]) throw new Error("appearance pin missing");
+    if (!own(pins, target.pinId)) throw new Error("appearance pin missing");
     pins[target.pinId] = { ...pins[target.pinId], appearance: envelope };
     await source.page.update({ "system.pins": pins });
   }
@@ -3831,7 +3842,7 @@ async function handleApplyAppearance(shared, message, senderUserId) {
       return reject("missing");
     }
     if (target.kind === "board-pin"
-        && !layoutPage(shared)?.system?.pins?.[target.pinId]) {
+        && !own(layoutPage(shared)?.system?.pins, target.pinId)) {
       return reject("missing");
     }
     for (const id of affected) {

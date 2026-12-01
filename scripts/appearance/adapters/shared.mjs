@@ -8,6 +8,7 @@
  */
 import { planAppearancePatch, readSettingsSnapshot } from "../storage.mjs";
 import { cloneJson, readEnvelope } from "../schema.mjs";
+import { own } from "../../board/keys.mjs";
 import { projectLegacyBackground, projectLegacyLink, projectLegacyNote, projectLegacyPin, projectLegacyStamp } from "../legacy.mjs";
 
 function ok(value) { return { ok: true, ...value }; }
@@ -63,12 +64,12 @@ export function createSharedAdapter(deps) {
     }
     if (target.kind === "pin-link") {
       const layout = getLayoutPage();
-      const link = layout?.system?.pinLinks?.[target.linkId];
+      const link = own(layout?.system?.pinLinks, target.linkId);
       return { raw: link?.appearance ?? null, page: layout, link };
     }
     if (target.kind === "anchor-pin") {
       const layout = getLayoutPage();
-      const anchor = layout?.system?.cards?.[target.noteId]?.anchors?.[target.anchorId];
+      const anchor = own(own(layout?.system?.cards, target.noteId)?.anchors, target.anchorId);
       const note = getNotePage?.(target.noteId) ?? null;
       return {
         raw: anchor?.appearance ?? null, page: layout, anchor,
@@ -77,7 +78,7 @@ export function createSharedAdapter(deps) {
     }
     if (target.kind === "board-pin") {
       const layout = getLayoutPage();
-      const pin = layout?.system?.pins?.[target.pinId];
+      const pin = own(layout?.system?.pins, target.pinId);
       return { raw: pin?.appearance ?? null, page: layout, pin };
     }
     return { raw: null, page: null };
