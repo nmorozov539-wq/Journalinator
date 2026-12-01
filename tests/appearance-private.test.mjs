@@ -897,3 +897,30 @@ test("lease expiry is a loss for coordinator appearance writes", async () => {
   assert.equal(result.error.code, "leaseLost");
   assert.equal(store.saves.length, 0);
 });
+
+test("private coordinator applyAppearance treats a null expected revision as unconditional", async () => {
+  const store = makeStore();
+  const page = makePage();
+  const workspace = workspaceOf(page);
+  workspace.notes["note-1"].appearance = {
+    version: 1,
+    revision: 3,
+    values: { note: { rendererId: "journalinator:plain" } },
+    lastWrite: null
+  };
+  page.privateFlags.workspace = JSON.stringify(workspace);
+  const { coordinator } = makeCoordinator(page);
+  assert.equal(coordinator.acquire().ok, true);
+  const reply = await coordinator.applyAppearance({
+    target: { kind: "note", board: "private", workspaceId: page.id, noteId: "note-1" },
+    page,
+    privateStore: store,
+    patch: notePatch("display"),
+    expectedRevision: null,
+    expectedWorkspaceRevision: 0
+  });
+  assert.equal(reply.type, "appearanceApplied", reply.reason);
+  assert.equal(reply.revision, 4);
+  coordinator.release();
+  coordinator.dispose();
+});

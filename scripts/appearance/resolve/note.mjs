@@ -53,7 +53,7 @@ function resolveMaterial(values, context, diagnostics, dependencies, requestedId
     material.texture = { ...material.texture, asset: null };
   }
 
-  if (material.image?.asset) {
+  if (material.image?.enabled && material.image.asset) {
     material.image.asset = assetStatus(context.assets, material.image.asset, diagnostics, "/material/image/asset");
     collectAssetDependency(dependencies, material.image.asset);
   }
@@ -119,6 +119,7 @@ export function resolveNote(values = {}, context) {
     if (autoRenderers.includes(id)) continue;
     if (autoRenderers.length >= 32) break;
     autoRenderers.push(id);
+    collectDefinitionDependency(dependencies, "note-renderer", id);
     if (!context.registry?.get?.("note-renderer", id)) {
       diagnostics.push({
         code: "missing-definition", path: "/autoRenderers",

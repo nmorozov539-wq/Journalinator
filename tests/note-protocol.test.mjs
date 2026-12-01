@@ -1038,3 +1038,20 @@ test("shared empty trash removes pins, pin links, stamps and links into deleted 
   assert.equal(containers.shared.pages.get(survivor.noteId).system.links.length, 0,
     "surviving links into the permanently deleted note are removed");
 });
+
+test("shared appearance apply accepts an explicit null revision as unconditional", async () => {
+  const created = await createNote({ body: "appearance null" });
+  const { result: granted } = await playerRequest(player, {
+    type: "beginNoteEdit", noteId: created.noteId, clientSessionId: "null-revision-tab"
+  });
+  const applied = await playerRequest(player, {
+    type: "applyAppearance",
+    target: { kind: "note", board: "shared", noteId: created.noteId },
+    expectedRevision: null,
+    lease: granted.lease,
+    patch: { set: { note: { rendererId: "journalinator:plain" } }, unset: [] }
+  });
+  assert.equal(applied.result.type, "appearanceApplied", applied.result.reason);
+  assert.equal(applied.result.changed, true);
+  await playerRequest(player, { type: "endNoteEdit", noteId: created.noteId, lease: granted.lease });
+});

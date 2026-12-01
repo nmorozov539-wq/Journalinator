@@ -10,11 +10,11 @@ import {
   resolveColor
 } from "./shared.mjs";
 
-function resolveEdge(edge, context, path, diagnostics, dependencies) {
+function resolveEdge(edge, context, path, diagnostics, dependencies, active = true) {
   const copy = cloneJson(edge);
   copy.color = resolveColor(copy.color, context, `${path}/color`, diagnostics);
   collectDefinitionDependency(dependencies, "frame", copy.definitionId ?? "");
-  if (copy.asset) {
+  if (active && copy.asset) {
     copy.asset = assetStatus(context.assets, copy.asset, diagnostics, `${path}/asset`);
     collectAssetDependency(dependencies, copy.asset);
   }
@@ -74,7 +74,7 @@ export function resolveBackground(values = {}, context) {
     result.texture = { ...result.texture, asset: null };
   }
 
-  if (result.picture?.asset) {
+  if (result.picture?.enabled && result.picture?.asset) {
     result.picture.asset = assetStatus(context.assets, result.picture.asset, diagnostics, "/picture/asset");
     collectAssetDependency(dependencies, result.picture.asset);
   }
@@ -97,12 +97,13 @@ export function resolveBackground(values = {}, context) {
   result.frame.cornerOwner = result.frame.cornerOwner === "vertical" ? "vertical" : "horizontal";
   for (const side of ["top", "right", "bottom", "left"]) {
     result.frame.edges[side] = resolveEdge(
-      result.frame.edges[side], context, `/frame/edges/${side}`, diagnostics, dependencies
+      result.frame.edges[side], context, `/frame/edges/${side}`, diagnostics, dependencies,
+      result.frame.enabled
     );
   }
   for (const corner of ["tl", "tr", "bl", "br"]) {
     const asset = result.frame.corners[corner];
-    if (asset) {
+    if (result.frame.enabled && asset) {
       result.frame.corners[corner] = assetStatus(context.assets, asset, diagnostics, `/frame/corners/${corner}`);
       collectAssetDependency(dependencies, result.frame.corners[corner]);
     }

@@ -429,7 +429,7 @@ export class PrivateEditCoordinator {
       target,
       rawEnvelope: note.appearance,
       patch,
-      expectedRevision: expectedRevision ?? 0,
+      expectedRevision: expectedRevision === null ? null : (expectedRevision ?? 0),
       expectedWorkspaceRevision,
       leasePresent: true,
       actorId: this.userId,

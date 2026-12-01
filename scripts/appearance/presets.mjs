@@ -243,7 +243,12 @@ function fragmentFor(category, destination, preset) {
   const set = {};
   if (Object.hasOwn(preset.values, category)) {
     Object.assign(set, setAtPath(root, cloneJson(preset.values[category])));
-    if (viewer && category === "background") set.backgroundMode = "personal";
+    if (viewer && category === "background") {
+      set.backgroundMode = "personal";
+      set.followGM = false;
+    } else if (viewer && category === "interface") {
+      set.followGM = false;
+    }
   }
   const unset = [];
   for (const pointer of preset.unset) {

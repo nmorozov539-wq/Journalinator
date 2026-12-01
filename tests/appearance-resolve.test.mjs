@@ -476,3 +476,57 @@ test("a failed referenced asset produces a missing-asset diagnostic", () => {
     entry.code === "missing-asset" && entry.id === "assets/failed.webp"));
   assert.equal(result.value.picture.asset.status, "failed");
 });
+
+test("disabled picture and material images are not resolved or loaded", () => {
+  const { registry } = makeRegistry();
+  const requested = [];
+  const assets = {
+    revision: 1,
+    get(src) { requested.push(src); return null; }
+  };
+  const background = resolve(backgroundTarget, {
+    background: {
+      picture: { enabled: false, asset: { src: "assets/unused-picture.webp" } },
+      frame: { enabled: false, corners: { tl: { src: "assets/unused-corner.webp" } } }
+    }
+  }, { registry, assets });
+  assert.deepEqual(background.value.picture.asset, { src: "assets/unused-picture.webp" },
+    "the stored reference survives but is not resolved");
+  assert.deepEqual(background.value.frame.corners.tl, { src: "assets/unused-corner.webp" });
+  assert.equal(requested.includes("assets/unused-picture.webp"), false,
+    "disabled background art is never queried");
+  assert.equal(requested.includes("assets/unused-corner.webp"), false);
+
+  const note = resolve({ kind: "note", board: "shared", noteId: "note-1" }, {
+    note: {
+      material: {
+        image: { enabled: false, asset: { src: "assets/unused-note.webp" }, strength: 1 }
+      }
+    }
+  }, { registry, assets });
+  assert.deepEqual(note.value.note.material.image.asset, { src: "assets/unused-note.webp" });
+  assert.equal(requested.includes("assets/unused-note.webp"), false,
+    "disabled note art is never queried");
+});
+
+test("auto-renderer ids are definition dependencies even while missing", () => {
+  const { registry } = makeRegistry();
+  const target = { kind: "note", board: "shared", noteId: "note-1" };
+  const settings = { effectiveInput: { note: { autoRenderers: ["ext:later-renderer"] } } };
+  const first = resolve(target, settings, { registry });
+  assert.ok(first.dependencies.definitions.some(entry =>
+    entry.kind === "note-renderer" && entry.id === "ext:later-renderer"),
+  "a missing auto renderer stays in the cache dependencies");
+  assert.ok(first.diagnostics.some(entry => entry.code === "missing-definition"));
+
+  registry.register({
+    schemaVersion: 1, id: "ext:later-renderer", provider: "ext",
+    kind: "note-renderer", label: "Later", labelKey: null, preview: null,
+    defaults: { sizing: { widths: [220, 300], minHeight: 120, padding: 20 } },
+    renderer: { apiVersion: 1, supports: () => true, render: () => ({ html: "", measureKey: "later" }) }
+  });
+  const second = resolve(target, settings, { registry });
+  assert.equal(second.diagnostics.some(entry => entry.code === "missing-definition"), false);
+  assert.ok(second.dependencies.definitions.some(entry =>
+    entry.kind === "note-renderer" && entry.id === "ext:later-renderer"));
+});

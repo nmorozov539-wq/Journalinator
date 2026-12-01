@@ -61,3 +61,40 @@ test("shared missing or forbidden targets do not resolve to plausible defaults",
     assert.ok(result.diagnostics.some(item => item.code === code));
   }
 });
+
+test("disabled appearance assets are not preloaded or refreshed", async () => {
+  const preloaded = [];
+  const refreshed = [];
+  const api = createAppearanceApi({
+    registry: createRegistry(),
+    assets: {
+      revision: 1,
+      get: () => null,
+      preload: ref => { preloaded.push(ref.src); return Promise.resolve(); },
+      refresh: ref => { refreshed.push(ref.src); return Promise.resolve(); }
+    },
+    palettesService: { revision: 0, get: () => null },
+    presetsService: { list: () => [] },
+    events: { emit() {}, subscribe() { return () => {}; } },
+    adapters: {
+      shared: {
+        read: () => ({
+          stored: null,
+          effectiveInput: {
+            // `enabled` is omitted: the schema default disables the picture.
+            background: { picture: { asset: { src: "assets/unused.webp" } } }
+          },
+          revision: 0,
+          diagnostics: []
+        }),
+        plan() {},
+        apply() {}
+      }
+    },
+    currentUserId: () => "Player0000000001"
+  });
+  const target = { kind: "shared-background" };
+  await api.settings.refreshAssets(target);
+  assert.deepEqual(preloaded, []);
+  assert.deepEqual(refreshed, []);
+});

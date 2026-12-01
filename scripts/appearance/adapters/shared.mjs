@@ -309,7 +309,7 @@ export function createSharedAdapter(deps) {
       target,
       rawEnvelope: source.raw,
       patch: request?.patch,
-      expectedRevision: request?.expectedRevision ?? 0,
+      expectedRevision: request?.expectedRevision === null ? null : (request?.expectedRevision ?? 0),
       leasePresent: Boolean(request?.lease),
       actorId: currentUserId(),
       aggregateKey: target.kind
@@ -345,7 +345,7 @@ export function createSharedAdapter(deps) {
         requestId,
         target,
         patch: request?.patch ?? { set: {}, unset: [] },
-        expectedRevision: request?.expectedRevision ?? 0,
+        expectedRevision: request?.expectedRevision === null ? null : (request?.expectedRevision ?? 0),
         lease: request?.lease ?? null
       });
       if (reply?.type === "appearanceApplied") {

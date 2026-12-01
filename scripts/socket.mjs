@@ -4030,9 +4030,10 @@ async function handleApplyAppearance(shared, message, senderUserId) {
   }
   if (target.board === "private") return reject("forbidden");
   if (!sharedWorldWritable(shared)) return reject("incompatible");
-  if (!Number.isInteger(message.expectedRevision) || message.expectedRevision < 0) {
+  if (!Number.isInteger(message.expectedRevision) && message.expectedRevision !== null) {
     return reject("invalid");
   }
+  if (message.expectedRevision !== null && message.expectedRevision < 0) return reject("invalid");
 
   if (target.kind === "shared-background") {
     if (!senderIsGM(senderUserId)) return reject("forbidden");

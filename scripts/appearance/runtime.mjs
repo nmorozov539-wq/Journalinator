@@ -594,8 +594,10 @@ export function createAppearanceRuntime({
       values.playerColorFor = playerColorFor;
       Object.assign(values, targetPinPlayers(target));
       if (target?.noteId) {
-        const note = shared.getNotePage?.(target.noteId);
-        values.legacySelectedLayout = note?.system?.layout ?? "plain";
+        const note = target.board === "private"
+          ? privateWorkspaceSnapshot(target.workspaceId)?.notes?.[target.noteId] ?? null
+          : sharedNotePage(target.noteId);
+        values.legacySelectedLayout = note?.system?.layout ?? note?.layout ?? "plain";
       }
       return values;
     }

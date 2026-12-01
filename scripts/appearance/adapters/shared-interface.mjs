@@ -161,7 +161,7 @@ export function createSharedInterfaceAdapter(dependencies) {
       target: checked.target,
       rawEnvelope: stored.raw,
       patch: input.patch,
-      expectedRevision: input.expectedRevision ?? 0,
+      expectedRevision: input.expectedRevision === null ? null : (input.expectedRevision ?? 0),
       leasePresent: false,
       actorId: userIdFrom(deps),
       aggregateKey: "shared-interface"
@@ -220,7 +220,7 @@ export function createSharedInterfaceAdapter(dependencies) {
       target: checked.target,
       rawEnvelope: stored.raw,
       patch: input.patch,
-      expectedRevision: input.expectedRevision ?? 0,
+      expectedRevision: input.expectedRevision === null ? null : (input.expectedRevision ?? 0),
       leasePresent: false,
       actorId: userIdFrom(deps),
       aggregateKey: "shared-interface"

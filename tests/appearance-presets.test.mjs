@@ -143,6 +143,7 @@ test("applying background only preserves an existing interface override", async 
 
   const stored = harness.state.preferences.users.u1.values;
   assert.equal(stored.backgroundMode, "personal");
+  assert.equal(stored.followGM, false, "applying a viewer preset stops following the GM");
   assert.deepEqual(stored.personalBackground.color, literalColor("#314a46"));
   assert.deepEqual(stored.interface, clone(CATEGORY_DEFAULTS.interface));
 });
@@ -718,4 +719,42 @@ test("applying a preset ignores creationTypeId metadata", async () => {
   assert.deepEqual(record.values.note, { material: { font: "serif" } });
   assert.equal(Object.hasOwn(record.values, "creationTypeId"), false);
   assert.equal(Object.hasOwn(record.values.note, "creationTypeId"), false);
+});
+
+test("a preset with no expected revision applies again without a stale precondition", async () => {
+  const harness = createHarness();
+  const source = preset({ background: { color: literalColor("#334455") } });
+  const first = await harness.presets.apply({
+    preset: source, destinations: { background: { target: VIEWER } }
+  });
+  assert.equal(first.ok, true);
+  const second = await harness.presets.apply({
+    preset: preset({ background: { color: literalColor("#556677") } }),
+    destinations: { background: { target: VIEWER } }
+  });
+  assert.equal(second.ok, true, second.error?.message);
+  assert.equal(harness.state.preferences.users.u1.values.personalBackground.color.value,
+    "#556677");
+});
+
+test("an interface-only viewer preset also stops following the GM", async () => {
+  const harness = createHarness({
+    preferences: {
+      version: 1,
+      users: {
+        u1: {
+          version: 1, revision: 1,
+          values: { followGM: true },
+          lastWrite: null
+        }
+      }
+    }
+  });
+  const receipt = await harness.presets.apply({
+    preset: preset({ interface: { mode: "dark" } }),
+    destinations: { interface: { target: VIEWER } }
+  });
+  assert.equal(receipt.ok, true, receipt.error?.message);
+  assert.equal(harness.state.preferences.users.u1.values.followGM, false);
+  assert.equal(harness.state.preferences.users.u1.values.interface.mode, "dark");
 });

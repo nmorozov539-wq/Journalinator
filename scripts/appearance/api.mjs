@@ -47,6 +47,19 @@ function assetReferences(value, output = []) {
   return output;
 }
 
+/** Asset refs inside enabled features only; a disabled picture/frame/image must not preload. */
+function enabledAssetReferences(value, output = [], active = true) {
+  if (!value || typeof value !== "object") return output;
+  const enabled = Object.hasOwn(value, "enabled") ? value.enabled !== false : active;
+  if (active && typeof value.src === "string" && Object.keys(value).length <= 4) {
+    output.push({ src: value.src });
+  }
+  for (const child of Object.values(value)) {
+    if (child && typeof child === "object") enabledAssetReferences(child, output, enabled);
+  }
+  return output;
+}
+
 function uniqueAssets(list) {
   const seen = new Set();
   return list.filter(ref => {
@@ -227,14 +240,15 @@ export function createAppearanceApi(deps) {
   }
 
   function directAssetRefs(target) {
-    const snapshot = read(target);
-    const refs = assetReferences(snapshot?.effectiveInput ?? {});
+    const refs = [];
     try {
+      // Resolve first: only the resolver knows whether a stored asset belongs to an enabled
+      // feature. Raw input can contain an asset whose feature defaults to disabled.
       const resolved = resolve({ target });
       for (const entry of resolved?.dependencies?.assets ?? []) {
         if (entry?.src) refs.push({ src: entry.src });
       }
-      assetReferences(resolved?.value ?? {}, refs);
+      enabledAssetReferences(resolved?.value ?? {}, refs);
     } catch {
       // Unavailable targets have no assets to preload.
     }
