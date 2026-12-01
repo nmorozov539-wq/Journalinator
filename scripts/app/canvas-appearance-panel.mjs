@@ -9,6 +9,10 @@
  * preserved and continues to render.
  */
 
+import {
+  AppearancePanelCore, clone, hexFromLiteralColor as hexFromColor, literal, normalizeHex
+} from "./appearance-panel/shared.mjs";
+
 const DEFAULT_BACKGROUND_DEFINITION = "journalinator:background-stylized";
 const PICTURE_MODES = Object.freeze(["tile", "cover"]);
 
@@ -17,32 +21,6 @@ const EDGE_SIDES = Object.freeze(["top", "right", "bottom", "left"]);
 const EDGE_TYPES = Object.freeze(["empty", "solid", "image"]);
 const EDGE_FITS = Object.freeze(["stretch", "repeat", "fit"]);
 const CORNERS = Object.freeze(["tl", "tr", "bl", "br"]);
-
-function clone(value) {
-  return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-}
-
-function normalizeHex(value) {
-  if (typeof value !== "string") return null;
-  const text = value.trim();
-  const short = /^#([0-9a-f]{3})$/i.exec(text);
-  if (short) {
-    return `#${short[1][0]}${short[1][0]}${short[1][1]}${short[1][1]}${short[1][2]}${short[1][2]}`.toLowerCase();
-  }
-  const long = /^#([0-9a-f]{6})$/i.exec(text);
-  return long ? `#${long[1]}`.toLowerCase() : null;
-}
-
-function hexFromColor(value, fallback = "#000000") {
-  if (typeof value === "string") return normalizeHex(value) ?? fallback;
-  if (!value || typeof value !== "object") return fallback;
-  if (value.type === "literal") return normalizeHex(value.value) ?? fallback;
-  return normalizeHex(value.fallback) ?? fallback;
-}
-
-function literal(hex) {
-  return { type: "literal", value: hex };
-}
 
 function finite(value, fallback = 0) {
   const number = Number(value);
@@ -172,7 +150,7 @@ export function backgroundSettingsFromResolved(raw) {
 }
 
 /** Compact Canvas tab list and inline editor. */
-export class CanvasAppearancePanel {
+export class CanvasAppearancePanel extends AppearancePanelCore {
   constructor({
     appearance,
     user,
@@ -188,11 +166,21 @@ export class CanvasAppearancePanel {
   } = {}) {
     if (!appearance) throw new TypeError("CanvasAppearancePanel requires the appearance facade");
     if (!target) throw new TypeError("CanvasAppearancePanel requires a background target");
-    this.appearance = appearance;
-    this.user = user ?? {};
-    this.t = typeof t === "function" ? t : key => key;
-    this.escape = typeof escape === "function" ? escape : value => String(value);
-    this.target = target;
+    super({
+      appearance,
+      user,
+      t,
+      escape,
+      target,
+      presetValuesKey: "background",
+      sealedPrefixes: ["journalinator:"],
+      presetIdSegment: "canvas",
+      defaultPresetLabelKey: "JN.Canvas.NewLook",
+      actionAttribute: "data-ap-canvas-action",
+      presetIdAttribute: "data-ap-canvas-preset-id",
+      renameInputAttribute: "data-ap-canvas-rename-input"
+    });
+
     this.root = root === "personalBackground" ? "personalBackground" : "background";
     this.modePersonal = Boolean(modePersonal);
     this.pickImage = typeof pickImage === "function" ? pickImage : null;
@@ -200,40 +188,16 @@ export class CanvasAppearancePanel {
     this.onAfterSave = typeof onAfterSave === "function" ? onAfterSave : null;
     this.getSceneName = typeof getSceneName === "function" ? getSceneName : () => "";
 
-    this.baseRevision = 0;
-    this.baseValues = null;
-    this.draft = null;
-    this.lastResolved = null;
-    this.dirty = false;
-    this.saving = false;
-    this.saveQueued = false;
-    this.changeSeq = 0;
-    this.idleWaiters = [];
-    this.error = "";
-    this.failedRetry = null;
-
-    this.selectedPresetId = null;
-    this.basePresetId = null;
-    this.presetLabel = "";
-    this.presetSequence = 1;
     this.expandedPresetId = null;
-    this.presetMenuId = null;
-    this.renamePresetId = null;
-    this.renameDraft = "";
-    this.deletePresetId = null;
-    this.focusAfterRender = null;
 
     this.pictureBusy = false;
     this.textureDefinitions = [];
     this.backgroundDefinitions = [];
     this.builtins = [];
 
-    this.mounted = false;
-    this.destroyed = false;
     this.host = null;
     this.doc = null;
     this.editor = null;
-    this.listeners = [];
   }
 
   // --- public surface -----------------------------------------------------------------------
@@ -286,15 +250,7 @@ export class CanvasAppearancePanel {
 
   discard() {
     if (this.destroyed) return;
-    this.saveQueued = false;
-    this.dirty = false;
-    this.changeSeq += 1;
-    this.draft = { values: clone(this.baseValues) };
-    this.selectedPresetId = this.basePresetId;
-    this.presetLabel = this.labelForPreset(this.basePresetId);
-    this.expandedPresetId = null;
-    this.error = "";
-    this.failedRetry = null;
+    this.resetDraftAfterFailedWrite();
     this.lastResolved = this.resolveDraft();
     this.preview();
     this.render();
@@ -391,14 +347,6 @@ export class CanvasAppearancePanel {
     this.preview();
   }
 
-  retryFailed() {
-    const retry = this.failedRetry;
-    this.failedRetry = null;
-    this.error = "";
-    if (retry) retry();
-    this.render();
-  }
-
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
@@ -473,36 +421,6 @@ export class CanvasAppearancePanel {
     });
   }
 
-  personalPresets() {
-    let list = [];
-    try {
-      list = this.appearance.presets?.list?.() ?? [];
-    } catch {
-      list = [];
-    }
-    return list.filter(preset => preset && preset.values && preset.values.background
-      && String(preset.id ?? "").startsWith("user-"));
-  }
-
-  personalPreset(id) {
-    return this.personalPresets().find(entry => entry?.id === id) ?? null;
-  }
-
-  isSealedSelection() {
-    return String(this.selectedPresetId ?? "").startsWith("journalinator:");
-  }
-
-  matchPresetId(values) {
-    if (!values) return null;
-    for (const builtin of this.builtins) {
-      if (this.sameBackground(values, builtin.values)) return builtin.id;
-    }
-    for (const preset of this.personalPresets()) {
-      if (this.sameBackground(values, this.presetValues(preset))) return preset.id;
-    }
-    return null;
-  }
-
   presetValues(preset) {
     const resolved = this.resolveWithBackground(preset.values.background);
     return backgroundSettingsFromResolved(this.backgroundOf(resolved));
@@ -512,26 +430,16 @@ export class CanvasAppearancePanel {
     return Boolean(a) && Boolean(b) && JSON.stringify(a) === JSON.stringify(b);
   }
 
-  labelForPreset(id) {
-    if (!id) return "";
-    const builtin = this.builtins.find(entry => entry.id === id);
-    if (builtin) return String(builtin.label ?? id);
-    const preset = this.personalPreset(id);
-    return preset?.label ?? "";
+  presetComparableValues(preset) {
+    return this.presetValues(preset);
   }
 
-  nextPersonalId() {
-    const userId = String(this.user?.id ?? "").toLowerCase();
-    const existing = new Set(this.personalPresets().map(preset => preset?.id));
-    let sequence = this.presetSequence;
-    while (existing.has(`user-${userId}:canvas-${sequence}`)) sequence += 1;
-    this.presetSequence = sequence + 1;
-    return `user-${userId}:canvas-${sequence}`;
+  builtinLabel(builtin) {
+    return String(builtin.label ?? builtin.id);
   }
 
-  sanitizeLabel(value) {
-    const text = String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 120);
-    return text || this.text("JN.Canvas.NewLook");
+  sameValues(a, b) {
+    return this.sameBackground(a, b);
   }
 
   definitionsFor(kind) {
@@ -560,42 +468,6 @@ export class CanvasAppearancePanel {
   }
 
   // --- persistence --------------------------------------------------------------------------
-
-  markChanged({ structural = true } = {}) {
-    this.changeSeq += 1;
-    this.dirty = true;
-    this.error = "";
-    this.failedRetry = null;
-    this.lastResolved = this.resolveDraft();
-    this.preview();
-    if (structural) this.render();
-    else this.updateNumericReadouts();
-    this.queueSave();
-  }
-
-  queueSave() {
-    this.saveQueued = true;
-    if (this.saving) return;
-    this.saving = true;
-    void this.runSave();
-  }
-
-  async runSave() {
-    try {
-      while (this.saveQueued && !this.destroyed) {
-        this.saveQueued = false;
-        await this.persistSnapshot();
-      }
-    } finally {
-      this.saving = false;
-      if (!this.destroyed) {
-        this.dirty = false;
-        this.render();
-        this.preview();
-        this.resolveIdleWaiters();
-      }
-    }
-  }
 
   async persistSnapshot() {
     const seq = this.changeSeq;
@@ -635,20 +507,7 @@ export class CanvasAppearancePanel {
       : (Number.isInteger(after.revision) ? after.revision : expectedRevision + 1);
 
     if (personal) {
-      try {
-        await this.appearance.presets.register({
-          version: 1,
-          id: selected,
-          label,
-          values: { background: clone(values) },
-          unset: []
-        }, { persist: true });
-      } catch (error) {
-        this.error = this.writeErrorText(error);
-        this.failedRetry = () => this.retryPresetWrite(selected, label, values);
-        this.render();
-        return;
-      }
+      if (!(await this.persistPersonalPreset(selected, label, values))) return;
     }
 
     if (seq !== this.changeSeq) return;
@@ -660,145 +519,48 @@ export class CanvasAppearancePanel {
     this.render();
   }
 
-  failWrite(values, selected, label, error) {
-    const read = this.appearance.settings.read(this.target) ?? {};
-    if (Number.isInteger(read.revision)) this.baseRevision = read.revision;
-    this.saveQueued = false;
-    this.dirty = false;
-    this.changeSeq += 1;
+  // --- core hooks ---------------------------------------------------------------------------
+
+  retryWrite(values, selected, label) {
+    return this.retryDraftWrite(values, selected, label);
+  }
+
+  retryFailedWrite(values, selected, label) {
+    return this.retryWrite(values, selected, label);
+  }
+
+  resetDraftDomainState() {
     this.draft = { values: clone(this.baseValues) };
     this.selectedPresetId = this.basePresetId;
     this.presetLabel = this.labelForPreset(this.basePresetId);
     this.expandedPresetId = null;
-    this.error = this.writeErrorText(error);
-    this.failedRetry = () => this.retryWrite(values, selected, label);
-    this.lastResolved = this.resolveDraft();
-    this.preview();
-    this.render();
   }
 
-  retryWrite(values, selected, label) {
-    if (this.destroyed) return;
-    this.draft = { values: clone(values) };
-    this.selectedPresetId = selected;
-    this.presetLabel = label;
+  onDraftRetried(_values, selected) {
     this.expandedPresetId = String(selected ?? "").startsWith("user-") ? selected : null;
-    this.error = "";
-    this.failedRetry = null;
-    this.changeSeq += 1;
-    this.lastResolved = this.resolveDraft();
-    this.preview();
-    this.render();
-    this.queueSave();
   }
 
-  async retryPresetWrite(id, label, values) {
-    if (this.destroyed) return;
-    try {
-      await this.appearance.presets.register({
-        version: 1,
-        id,
-        label,
-        values: { background: clone(values) },
-        unset: []
-      }, { persist: true });
-      this.error = "";
-      this.failedRetry = null;
-    } catch (error) {
-      this.error = this.writeErrorText(error);
-      this.failedRetry = () => this.retryPresetWrite(id, label, values);
-    }
-    this.render();
+  onPresetDeleted(id, wasSelected) {
+    if (wasSelected || this.expandedPresetId === id) this.expandedPresetId = null;
   }
 
-  async waitForIdle() {
-    if (!this.saving && !this.saveQueued) return;
-    await new Promise(resolve => this.idleWaiters.push(resolve));
+  updateDraftVisuals() {
+    this.updateNumericReadouts();
   }
 
-  resolveIdleWaiters() {
-    if (this.saving || this.saveQueued) return;
-    this.resolveAllIdleWaiters();
+  focusScope() {
+    return this.host;
   }
 
-  resolveAllIdleWaiters() {
-    const waiters = this.idleWaiters;
-    this.idleWaiters = [];
-    for (const resolve of waiters) resolve();
+  focusRoot() {
+    return this.editor;
   }
 
-  writeErrorText(error) {
-    const code = error?.code ?? "invalid";
-    const message = error?.message;
-    return `${this.text("JN.Appearance.SaveFailed")}: ${code}${message ? ` — ${message}` : ""}`;
-  }
-
-  // --- preset management --------------------------------------------------------------------
-
-  async renamePreset(id, label) {
-    const preset = this.personalPreset(id);
-    if (!preset) return;
-    const clean = this.sanitizeLabel(label);
-    const values = id === this.selectedPresetId
-      ? clone(this.draft.values)
-      : clone(preset.values.background);
-    try {
-      await this.appearance.presets.register({
-        ...clone(preset),
-        label: clean,
-        values: { ...clone(preset.values), background: values },
-        unset: Array.isArray(preset.unset) ? clone(preset.unset) : []
-      }, { persist: true });
-      if (id === this.selectedPresetId) this.presetLabel = clean;
-      this.error = "";
-      this.failedRetry = null;
-    } catch (error) {
-      this.error = this.writeErrorText(error);
-      this.failedRetry = () => { void this.renamePreset(id, label); };
-    }
-    this.renamePresetId = null;
-    this.presetMenuId = null;
-    this.render();
-  }
-
-  async deletePreset(id) {
-    const preset = this.personalPreset(id);
-    if (!preset) return;
-    try {
-      if (typeof this.appearance.presets?.remove === "function") {
-        await this.appearance.presets.remove(id);
-      } else {
-        throw Object.assign(new Error("preset removal is unavailable"), { code: "unavailable" });
-      }
-      this.error = "";
-      this.failedRetry = null;
-    } catch (error) {
-      this.error = this.writeErrorText(error);
-      this.failedRetry = () => { void this.deletePreset(id); };
-    }
-    if (this.selectedPresetId === id) {
-      this.selectedPresetId = this.matchPresetId(this.draft.values);
-      this.basePresetId = this.selectedPresetId;
-      this.presetLabel = this.labelForPreset(this.basePresetId);
-      this.expandedPresetId = null;
-    }
-    if (this.expandedPresetId === id) this.expandedPresetId = null;
-    this.deletePresetId = null;
-    this.presetMenuId = null;
-    this.render();
+  focusScrollTarget() {
+    return this.editor;
   }
 
   // --- shell and rendering ------------------------------------------------------------------
-
-  text(key, data) {
-    const value = this.t(key, data);
-    return value === undefined || value === null ? key : String(value);
-  }
-
-  esc(value) {
-    return this.escape(value === undefined || value === null ? "" : String(value));
-  }
-
   buildShell() {
     this.host.classList.add("jn-ap-canvas-host");
     this.host.innerHTML = `<div class="jn-ap-canvas-editor"></div>`;
@@ -879,33 +641,6 @@ export class CanvasAppearancePanel {
       ? `;background-image:${this.esc(cssUrl(picture))};background-size:cover;background-position:center`
       : ""}`;
     return `<span class="jn-ap-canvas-tile" aria-hidden="true" style="${style}"></span>`;
-  }
-
-  presetActionsMarkup(id, label) {
-    if (this.deletePresetId === id) {
-      return `<div class="jn-ap-inline-confirm" role="alert">
-        <span>${this.esc(this.text("JN.Appearance.DeletePresetConfirm", { name: label }))}</span>
-        <button type="button" class="jn-ap-inline-action is-danger" data-ap-canvas-action="preset-delete-confirm"
-          data-ap-canvas-preset-id="${this.esc(id)}">${this.esc(this.text("JN.Appearance.Delete"))}</button>
-        <button type="button" class="jn-ap-inline-action" data-ap-canvas-action="preset-delete-cancel">${this.esc(this.text("JN.Appearance.Cancel"))}</button>
-      </div>`;
-    }
-    if (this.renamePresetId === id) {
-      return `<div class="jn-ap-inline-rename">
-        <input type="text" maxlength="120" data-ap-canvas-rename-input value="${this.esc(this.renameDraft)}"
-          aria-label="${this.esc(this.text("JN.Appearance.Rename"))}">
-        <button type="button" class="jn-ap-inline-action" data-ap-canvas-action="preset-rename-save">${this.esc(this.text("JN.Appearance.SaveName"))}</button>
-        <button type="button" class="jn-ap-inline-action" data-ap-canvas-action="preset-rename-cancel">${this.esc(this.text("JN.Appearance.Cancel"))}</button>
-      </div>`;
-    }
-    if (this.presetMenuId !== id) return "";
-    return `<div class="jn-ap-row-actions">
-      <button type="button" class="jn-ap-inline-action" data-ap-canvas-action="preset-rename"
-        data-ap-canvas-preset-id="${this.esc(id)}">${this.esc(this.text("JN.Appearance.Rename"))}</button>
-      <button type="button" class="jn-ap-inline-action is-danger" data-ap-canvas-action="preset-delete"
-        data-ap-canvas-preset-id="${this.esc(id)}">${this.esc(this.text("JN.Appearance.Delete"))}</button>
-      <button type="button" class="jn-ap-inline-action" data-ap-canvas-action="preset-menu-close">${this.esc(this.text("JN.Appearance.Cancel"))}</button>
-    </div>`;
   }
 
   expandedMarkup() {
@@ -1017,39 +752,6 @@ export class CanvasAppearancePanel {
       const number = range.closest(".jn-ap-canvas-slider-row")?.querySelector('input[type="number"]');
       if (number && this.doc?.activeElement !== number) number.value = range.value;
     }
-  }
-
-  captureFocus() {
-    const active = this.doc?.activeElement;
-    if (!active || !this.host?.contains(active)) return null;
-    return {
-      tag: String(active.tagName ?? "").toLowerCase(),
-      data: { ...active.dataset },
-      scrollTop: this.editor?.scrollTop ?? 0
-    };
-  }
-
-  restoreFocus(snapshot) {
-    if (!snapshot) return;
-    const candidates = this.editor?.querySelectorAll("button, input, select, textarea") ?? [];
-    for (const element of candidates) {
-      if (String(element.tagName ?? "").toLowerCase() !== snapshot.tag) continue;
-      let match = true;
-      for (const [key, value] of Object.entries(snapshot.data)) {
-        if (element.dataset[key] !== value) { match = false; break; }
-      }
-      if (match) {
-        element.focus?.({ preventScroll: true });
-        return;
-      }
-    }
-  }
-
-  restoreDeferredFocus() {
-    if (!this.focusAfterRender) return;
-    const selector = this.focusAfterRender;
-    this.focusAfterRender = null;
-    this.editor?.querySelector(selector)?.focus?.({ preventScroll: true });
   }
 
   // --- notices ------------------------------------------------------------------------------

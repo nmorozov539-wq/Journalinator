@@ -9,6 +9,9 @@
  */
 
 import { CanvasAppearancePanel } from "./canvas-appearance-panel.mjs";
+import {
+  AppearancePanelCore, clone, hexFromColorValue, literal, normalizeHex
+} from "./appearance-panel/shared.mjs";
 
 const INTERFACE_ROLES = Object.freeze([
   "base", "panel", "raised", "control", "text", "mutedText", "border", "accent"
@@ -45,31 +48,6 @@ const BUILTIN_LOOKS = Object.freeze([
 
 const DEFAULT_DEFINITION_ID = "journalinator:interface-stylized";
 const COLOR_HISTORY_LIMIT = 50;
-
-function clone(value) {
-  return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-}
-
-function normalizeHex(value) {
-  if (typeof value !== "string") return null;
-  const text = value.trim();
-  const short = /^#([0-9a-f]{3})$/i.exec(text);
-  if (short) {
-    return `#${short[1][0]}${short[1][0]}${short[1][1]}${short[1][1]}${short[1][2]}${short[1][2]}`.toLowerCase();
-  }
-  const long = /^#([0-9a-f]{6})$/i.exec(text);
-  return long ? `#${long[1]}`.toLowerCase() : null;
-}
-
-function hexFromColorValue(value, fallback = "#000000") {
-  if (typeof value === "string") return normalizeHex(value) ?? fallback;
-  if (!value || typeof value !== "object") return fallback;
-  return normalizeHex(value.value) ?? normalizeHex(value.fallback) ?? fallback;
-}
-
-function literal(hex) {
-  return { type: "literal", value: hex };
-}
 
 function isSemantic(role) {
   return INTERFACE_SEMANTIC.includes(role);
@@ -120,7 +98,7 @@ export function interfaceSettingsFromResolved(resolvedInterface) {
 }
 
 /** Compact Appearance menu and Interface editor. */
-export class AppearancePanel {
+export class AppearancePanel extends AppearancePanelCore {
   constructor({
     appearance,
     user,
@@ -141,10 +119,21 @@ export class AppearancePanel {
     onCanvasAfterSave = null
   } = {}) {
     if (!appearance) throw new TypeError("AppearancePanel requires the appearance facade");
-    this.appearance = appearance;
-    this.user = user ?? {};
-    this.t = typeof t === "function" ? t : key => key;
-    this.escape = typeof escape === "function" ? escape : value => String(value);
+    super({
+      appearance,
+      user,
+      t,
+      escape,
+      target: appearanceTargetFor(user),
+      presetValuesKey: "interface",
+      sealedPrefixes: ["builtin:"],
+      presetIdSegment: "look",
+      defaultPresetLabelKey: "JN.Appearance.NewLook",
+      actionAttribute: "data-ap-action",
+      presetIdAttribute: "data-ap-preset-id",
+      renameInputAttribute: "data-ap-rename-input"
+    });
+
     this.boardOptions = Array.isArray(boardOptions) ? boardOptions : [];
     this.onBoardSelect = typeof onBoardSelect === "function" ? onBoardSelect : null;
     this.onPreview = typeof onPreview === "function" ? onPreview : null;
@@ -158,51 +147,27 @@ export class AppearancePanel {
     this.onPreviewBackground = typeof onPreviewBackground === "function" ? onPreviewBackground : null;
     this.onCanvasAfterSave = typeof onCanvasAfterSave === "function" ? onCanvasAfterSave : null;
 
-    this.target = appearanceTargetFor(this.user);
     this.isGM = Boolean(this.user?.isGM);
     this.activeTab = "interface";
     this.following = false;
 
-    this.baseRevision = 0;
-    this.baseValues = null;
-    this.draft = null;
-    this.lastResolved = null;
     this.tokens = {};
     this.builtins = [];
 
     this.sceneOn = false;
     this.previousLive = null;
-    this.selectedPresetId = null;
-    this.basePresetId = null;
-    this.presetLabel = "";
-    this.presetSequence = 1;
 
-    this.dirty = false;
-    this.saving = false;
-    this.saveQueued = false;
-    this.changeSeq = 0;
-    this.idleWaiters = [];
     this.pendingClose = false;
     this.pendingTab = null;
 
-    this.error = "";
-    this.failedRetry = null;
     this.popoverRole = null;
     this.colorHistory = null;
     this.noticesOpen = false;
-    this.presetMenuId = null;
-    this.renamePresetId = null;
-    this.renameDraft = "";
-    this.deletePresetId = null;
-    this.focusAfterRender = null;
 
-    this.mounted = false;
-    this.destroyed = false;
     this.unsubscribe = null;
     this.unsubscribeBackground = null;
     this.canvasPanel = null;
     this.canvasHost = null;
-    this.listeners = [];
     this.selectedBoard = selectedBoard ?? this.boardOptions[0]?.id ?? null;
   }
 
@@ -503,49 +468,20 @@ export class AppearancePanel {
 
   // --- persistence --------------------------------------------------------------------------
 
-  markInterfaceChanged({ structural = true } = {}) {
-    this.changeSeq += 1;
-    this.dirty = true;
-    this.error = "";
-    this.failedRetry = null;
-    this.lastResolved = this.resolveDraft();
-    this.refreshTokens();
-    this.preview();
-    if (structural) this.render();
-    else this.updateInterfaceVisuals();
-    this.queueInterfaceSave();
+  markInterfaceChanged(options) {
+    return this.markChanged(options);
   }
 
   queueInterfaceSave() {
-    this.saveQueued = true;
-    if (this.saving) return;
-    this.saving = true;
-    void this.runInterfaceSave();
+    return this.queueSave();
   }
 
-  async runInterfaceSave() {
-    try {
-      while (this.saveQueued && !this.destroyed) {
-        this.saveQueued = false;
-        await this.persistInterfaceSnapshot();
-      }
-    } finally {
-      this.saving = false;
-      if (!this.destroyed) {
-        this.dirty = false;
-        this.render();
-        this.preview();
-        this.resolveIdleWaiters();
-        if (this.pendingClose && !this.error) {
-          this.pendingClose = false;
-          this.onRequestClose?.();
-        } else if (this.pendingTab && !this.error) {
-          const tab = this.pendingTab;
-          this.pendingTab = null;
-          this.requestTab(tab);
-        }
-      }
-    }
+  runInterfaceSave() {
+    return this.runSave();
+  }
+
+  persistSnapshot() {
+    return this.persistInterfaceSnapshot();
   }
 
   async persistInterfaceSnapshot() {
@@ -579,20 +515,7 @@ export class AppearancePanel {
       : (Number.isInteger(after.revision) ? after.revision : expectedRevision + 1);
 
     if (personal) {
-      try {
-        await this.appearance.presets.register({
-          version: 1,
-          id: selected,
-          label,
-          values: { interface: clone(values) },
-          unset: []
-        }, { persist: true });
-      } catch (error) {
-        this.error = this.writeErrorText(error);
-        this.failedRetry = () => this.retryPresetWrite(selected, label, values);
-        this.render();
-        return;
-      }
+      if (!(await this.persistPersonalPreset(selected, label, values))) return;
     }
 
     if (seq !== this.changeSeq) return;
@@ -605,61 +528,51 @@ export class AppearancePanel {
   }
 
   failInterfaceWrite(values, selected, label, error) {
-    const read = this.appearance.settings.read(this.target) ?? {};
-    if (Number.isInteger(read.revision)) this.baseRevision = read.revision;
-    this.recoverInterface();
-    this.error = this.writeErrorText(error);
-    this.failedRetry = () => this.retryInterfaceWrite(values, selected, label);
-    this.render();
+    return this.failWrite(values, selected, label, error);
   }
 
   retryInterfaceWrite(values, selected, label) {
-    if (this.destroyed) return;
-    this.draft = { values: clone(values) };
-    this.sceneOn = Boolean(this.draft.values.live);
-    this.selectedPresetId = selected;
-    this.presetLabel = label;
-    this.error = "";
-    this.failedRetry = null;
-    this.changeSeq += 1;
-    this.lastResolved = this.resolveDraft();
-    this.refreshTokens();
-    this.preview();
-    this.render();
-    this.queueInterfaceSave();
+    return this.retryDraftWrite(values, selected, label);
   }
 
-  async retryPresetWrite(id, label, values) {
-    if (this.destroyed) return;
-    try {
-      await this.appearance.presets.register({
-        version: 1,
-        id,
-        label,
-        values: { interface: clone(values) },
-        unset: []
-      }, { persist: true });
-      this.error = "";
-      this.failedRetry = null;
-    } catch (error) {
-      this.error = this.writeErrorText(error);
-      this.failedRetry = () => this.retryPresetWrite(id, label, values);
-    }
-    this.render();
+  retryFailedWrite(values, selected, label) {
+    return this.retryInterfaceWrite(values, selected, label);
   }
 
-  retryFailed() {
-    const retry = this.failedRetry;
-    this.failedRetry = null;
-    this.error = "";
-    if (retry) retry();
-    this.render();
+  previewBeforeFailureError() {
+    return true;
   }
 
   recoverInterface() {
-    this.saveQueued = false;
-    this.dirty = false;
-    this.changeSeq += 1;
+    this.resetDraftAfterFailedWrite();
+    this.lastResolved = this.resolveDraft();
+    this.refreshTokens();
+    this.preview();
+  }
+
+  // --- core hooks ---------------------------------------------------------------------------
+
+  presetComparableValues(preset) {
+    return this.presetDisplayValues(preset);
+  }
+
+  builtinLabel(builtin) {
+    return this.text(builtin.labelKey);
+  }
+
+  sameValues(a, b) {
+    return this.sameLook(a, b);
+  }
+
+  onDraftChanged() {
+    this.refreshTokens();
+  }
+
+  updateDraftVisuals() {
+    this.updateInterfaceVisuals();
+  }
+
+  resetDraftDomainState() {
     this.draft = { values: clone(this.baseValues) };
     this.sceneOn = Boolean(this.draft.values.live);
     this.previousLive = null;
@@ -668,33 +581,33 @@ export class AppearancePanel {
     this.popoverRole = null;
     this.colorHistory = null;
     this.noticesOpen = false;
-    this.error = "";
-    this.failedRetry = null;
-    this.lastResolved = this.resolveDraft();
-    this.refreshTokens();
-    this.preview();
   }
 
-  async waitForIdle() {
-    if (!this.saving && !this.saveQueued) return;
-    await new Promise(resolve => this.idleWaiters.push(resolve));
+  onDraftRetried() {
+    this.sceneOn = Boolean(this.draft.values.live);
   }
 
-  resolveIdleWaiters() {
-    if (this.saving || this.saveQueued) return;
-    this.resolveAllIdleWaiters();
+  afterSaveDrained() {
+    if (this.pendingClose && !this.error) {
+      this.pendingClose = false;
+      this.onRequestClose?.();
+    } else if (this.pendingTab && !this.error) {
+      const tab = this.pendingTab;
+      this.pendingTab = null;
+      this.requestTab(tab);
+    }
   }
 
-  resolveAllIdleWaiters() {
-    const waiters = this.idleWaiters;
-    this.idleWaiters = [];
-    for (const resolve of waiters) resolve();
+  focusScope() {
+    return this.panel;
   }
 
-  writeErrorText(error) {
-    const code = error?.code ?? "invalid";
-    const message = error?.message;
-    return `${this.text("JN.Appearance.SaveFailed")}: ${code}${message ? ` — ${message}` : ""}`;
+  focusRoot() {
+    return this.panel;
+  }
+
+  focusScrollTarget() {
+    return this.body;
   }
 
   // --- effective values ---------------------------------------------------------------------
@@ -722,49 +635,9 @@ export class AppearancePanel {
     };
   }
 
-  nextPersonalId() {
-    const userId = String(this.user?.id ?? "").toLowerCase();
-    const existing = new Set(this.personalPresets().map(preset => preset?.id));
-    let sequence = this.presetSequence;
-    while (existing.has(`user-${userId}:look-${sequence}`)) sequence += 1;
-    this.presetSequence = sequence + 1;
-    return `user-${userId}:look-${sequence}`;
-  }
-
-  personalPresets() {
-    let list = [];
-    try {
-      list = this.appearance.presets?.list?.() ?? [];
-    } catch {
-      list = [];
-    }
-    return list.filter(preset => preset && preset.values && preset.values.interface
-      && String(preset.id ?? "").startsWith("user-")
-      && preset.id !== "builtin:dark" && preset.id !== "builtin:light");
-  }
-
-  personalPreset(id) {
-    return this.personalPresets().find(entry => entry?.id === id) ?? null;
-  }
-
-  isSealedSelection() {
-    return String(this.selectedPresetId ?? "").startsWith("builtin:");
-  }
-
   canEditSelected() {
     return String(this.selectedPresetId ?? "").startsWith("user-")
       && Boolean(this.personalPreset(this.selectedPresetId));
-  }
-
-  matchPresetId(values) {
-    if (!values) return null;
-    for (const builtin of this.builtins) {
-      if (this.sameLook(values, builtin.values)) return builtin.id;
-    }
-    for (const preset of this.personalPresets()) {
-      if (this.sameLook(values, this.presetDisplayValues(preset))) return preset.id;
-    }
-    return null;
   }
 
   presetDisplayValues(preset) {
@@ -781,19 +654,6 @@ export class AppearancePanel {
       if (hexFromColorValue(a.semantic?.[role]) !== hexFromColorValue(b.semantic?.[role])) return false;
     }
     return true;
-  }
-
-  labelForPreset(id) {
-    if (!id) return "";
-    const builtin = this.builtins.find(entry => entry.id === id);
-    if (builtin) return this.text(builtin.labelKey);
-    const preset = this.personalPreset(id);
-    return preset?.label ?? "";
-  }
-
-  sanitizeLabel(value) {
-    const text = String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 120);
-    return text || this.text("JN.Appearance.NewLook");
   }
 
   draftRoleHex(role) {
@@ -938,68 +798,7 @@ export class AppearancePanel {
     this.render();
   }
 
-  async renamePreset(id, label) {
-    const preset = this.personalPreset(id);
-    if (!preset) return;
-    const clean = this.sanitizeLabel(label);
-    const values = id === this.selectedPresetId
-      ? clone(this.draft.values)
-      : clone(preset.values.interface);
-    try {
-      await this.appearance.presets.register({
-        ...clone(preset),
-        label: clean,
-        values: { ...clone(preset.values), interface: values },
-        unset: Array.isArray(preset.unset) ? clone(preset.unset) : []
-      }, { persist: true });
-      if (id === this.selectedPresetId) this.presetLabel = clean;
-      this.error = "";
-      this.failedRetry = null;
-    } catch (error) {
-      this.error = this.writeErrorText(error);
-      this.failedRetry = () => { void this.renamePreset(id, label); };
-    }
-    this.renamePresetId = null;
-    this.presetMenuId = null;
-    this.render();
-  }
-
-  async deletePreset(id) {
-    const preset = this.personalPreset(id);
-    if (!preset) return;
-    try {
-      if (typeof this.appearance.presets?.remove === "function") {
-        await this.appearance.presets.remove(id);
-      } else {
-        throw Object.assign(new Error("preset removal is unavailable"), { code: "unavailable" });
-      }
-      this.error = "";
-      this.failedRetry = null;
-    } catch (error) {
-      this.error = this.writeErrorText(error);
-      this.failedRetry = () => { void this.deletePreset(id); };
-    }
-    // Removing a preset never restyles existing surfaces.
-    if (this.selectedPresetId === id) {
-      this.selectedPresetId = this.matchPresetId(this.draft.values);
-      this.basePresetId = this.selectedPresetId;
-      this.presetLabel = this.labelForPreset(this.basePresetId);
-    }
-    this.deletePresetId = null;
-    this.presetMenuId = null;
-    this.render();
-  }
-
   // --- shell and rendering ------------------------------------------------------------------
-
-  text(key, data) {
-    const value = this.t(key, data);
-    return value === undefined || value === null ? key : String(value);
-  }
-
-  esc(value) {
-    return this.escape(value === undefined || value === null ? "" : String(value));
-  }
 
   buildShell() {
     const doc = this.doc;
@@ -1216,33 +1015,6 @@ export class AppearancePanel {
       .join(", ");
   }
 
-  presetActionsMarkup(id, label) {
-    if (this.deletePresetId === id) {
-      return `<div class="jn-ap-inline-confirm" role="alert">
-        <span>${this.esc(this.text("JN.Appearance.DeletePresetConfirm", { name: label }))}</span>
-        <button type="button" class="jn-ap-inline-action is-danger" data-ap-action="preset-delete-confirm"
-          data-ap-preset-id="${this.esc(id)}">${this.esc(this.text("JN.Appearance.Delete"))}</button>
-        <button type="button" class="jn-ap-inline-action" data-ap-action="preset-delete-cancel">${this.esc(this.text("JN.Appearance.Cancel"))}</button>
-      </div>`;
-    }
-    if (this.renamePresetId === id) {
-      return `<div class="jn-ap-inline-rename">
-        <input type="text" maxlength="120" data-ap-rename-input value="${this.esc(this.renameDraft)}"
-          aria-label="${this.esc(this.text("JN.Appearance.Rename"))}">
-        <button type="button" class="jn-ap-inline-action" data-ap-action="preset-rename-save">${this.esc(this.text("JN.Appearance.SaveName"))}</button>
-        <button type="button" class="jn-ap-inline-action" data-ap-action="preset-rename-cancel">${this.esc(this.text("JN.Appearance.Cancel"))}</button>
-      </div>`;
-    }
-    if (this.presetMenuId !== id) return "";
-    return `<div class="jn-ap-row-actions">
-      <button type="button" class="jn-ap-inline-action" data-ap-action="preset-rename"
-        data-ap-preset-id="${this.esc(id)}">${this.esc(this.text("JN.Appearance.Rename"))}</button>
-      <button type="button" class="jn-ap-inline-action is-danger" data-ap-action="preset-delete"
-        data-ap-preset-id="${this.esc(id)}">${this.esc(this.text("JN.Appearance.Delete"))}</button>
-      <button type="button" class="jn-ap-inline-action" data-ap-action="preset-menu-close">${this.esc(this.text("JN.Appearance.Cancel"))}</button>
-    </div>`;
-  }
-
   roleLabel(role) {
     const key = ROLE_LABEL_KEYS[role];
     return key ? this.text(key) : String(role ?? "");
@@ -1334,40 +1106,6 @@ export class AppearancePanel {
     const redo = this.colorEditorEl.querySelector('[data-ap-action="color-redo"]');
     if (undo && history) undo.disabled = history.index <= 0;
     if (redo && history) redo.disabled = history.index >= history.states.length - 1;
-  }
-
-  captureFocus() {
-    const active = this.doc?.activeElement;
-    if (!active || !this.panel?.contains(active)) return null;
-    return {
-      tag: String(active.tagName ?? "").toLowerCase(),
-      data: { ...active.dataset },
-      scrollTop: this.body?.scrollTop ?? 0
-    };
-  }
-
-  restoreFocus(snapshot) {
-    if (!snapshot) return;
-    const candidates = this.panel.querySelectorAll("button, input, select, textarea");
-    for (const element of candidates) {
-      if (String(element.tagName ?? "").toLowerCase() !== snapshot.tag) continue;
-      let match = true;
-      for (const [key, value] of Object.entries(snapshot.data)) {
-        if (element.dataset[key] !== value) { match = false; break; }
-      }
-      if (match) {
-        element.focus?.({ preventScroll: true });
-        return;
-      }
-    }
-  }
-
-  restoreDeferredFocus() {
-    if (!this.focusAfterRender) return;
-    const selector = this.focusAfterRender;
-    this.focusAfterRender = null;
-    const element = this.panel.querySelector(selector);
-    element?.focus?.({ preventScroll: true });
   }
 
   // --- Canvas integration -------------------------------------------------------------------
