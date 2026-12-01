@@ -695,3 +695,107 @@ test("private trash search filters rows without changing them and distinguishes 
     await discard(workspace, slot);
   }
 });
+
+test("private label and stamp controls persist without undefined callbacks", async () => {
+  const user = freshUser();
+  const page = await createPageFor(user);
+  const { workspace, slot } = await mountWorkspace(page);
+  try {
+    const { note } = addNote(workspace, "stamp target", { x: 40, y: 40 });
+    assert.equal(await workspace.addLabel({ x: 12, y: 18, text: "Secret" }), true);
+    const labelId = Object.keys(workspace.workspace.layout.labels)
+      .find(id => workspace.workspace.layout.labels[id].text === "Secret");
+    assert.ok(labelId, "addLabel created a stored label");
+    assert.deepEqual(
+      [workspace.workspace.layout.labels[labelId].x, workspace.workspace.layout.labels[labelId].y],
+      [12, 18]
+    );
+
+    assert.equal(await workspace.updateLabel(labelId, { x: 30, y: 40, size: 20 }), true);
+    assert.deepEqual(
+      [workspace.workspace.layout.labels[labelId].x, workspace.workspace.layout.labels[labelId].y,
+        workspace.workspace.layout.labels[labelId].size],
+      [30, 40, 20]
+    );
+
+    const prompt = foundry.applications.api.DialogV2.prompt;
+    foundry.applications.api.DialogV2.prompt = async () => "Renamed";
+    try {
+      assert.equal(await workspace.editLabel(labelId), true);
+    } finally {
+      foundry.applications.api.DialogV2.prompt = prompt;
+    }
+    assert.equal(workspace.workspace.layout.labels[labelId].text, "Renamed");
+
+    assert.equal(await workspace.attachStamp(note.id, "compass", "#53936b", "top-left"), true);
+    const stamps = Object.entries(workspace.workspace.layout.labels)
+      .filter(([, label]) => label.noteId === note.id && label.stamp === "compass");
+    assert.equal(stamps.length, 1, "one legacy stamp per note");
+    assert.equal(stamps[0][1].corner, "top-left");
+    assert.equal(stamps[0][1].color, "#53936b");
+
+    assert.equal(await workspace.attachStamp(note.id, "compass", "#b85347", "bottom-right"), true);
+    const restyled = Object.entries(workspace.workspace.layout.labels)
+      .filter(([, label]) => label.noteId === note.id && label.stamp === "compass");
+    assert.equal(restyled.length, 1);
+    assert.equal(restyled[0][1].corner, "bottom-right");
+    assert.equal(restyled[0][1].color, "#b85347");
+
+    workspace.reloadWorkspace();
+    assert.equal(workspace.workspace.layout.labels[labelId].text, "Renamed");
+    assert.equal(Object.values(workspace.workspace.layout.labels)
+      .find(label => label.noteId === note.id)?.color, "#b85347");
+
+    assert.equal(await workspace.updateLabel(restyled[0][0], { corner: "top-right", color: "#c79848" }), true);
+    assert.equal(workspace.workspace.layout.labels[restyled[0][0]].corner, "top-right");
+    assert.equal(await workspace.removeLabel(labelId), true);
+    assert.equal(Object.hasOwn(workspace.workspace.layout.labels, labelId), false);
+  } finally {
+    await discard(workspace, slot);
+  }
+});
+
+test("private label APIs reject unsafe ids and silent normalization loss", async () => {
+  const user = freshUser();
+  const page = await createPageFor(user);
+  const { workspace, slot } = await mountWorkspace(page);
+  try {
+    const { note } = addNote(workspace, "stamp target", { x: 40, y: 40 });
+    const before = JSON.stringify(workspace.workspace.layout.labels ?? {});
+    for (const dangerous of ["constructor", "__proto__", "toString", "label.1", "label/1"]) {
+      assert.equal(await workspace.updateLabel(dangerous, { text: "pwned" }), false);
+      assert.equal(await workspace.removeLabel(dangerous), false);
+      assert.equal(await workspace.editLabel(dangerous), false);
+      assert.equal(await workspace.attachStamp(dangerous, "compass"), false);
+    }
+    assert.equal(JSON.stringify(workspace.workspace.layout.labels ?? {}), before);
+    assert.equal(typeof Object.prototype.text, "undefined");
+
+    assert.equal(await workspace.addLabel({ x: 1, y: 2, color: "#123456" }), false,
+      "a colour that normalization would drop is rejected");
+    assert.equal(await workspace.addLabel({ x: 1, y: 2, size: "abc" }), false);
+
+    assert.equal(await workspace.attachStamp(note.id, "compass", "#53936b", "top-left"), true);
+    assert.equal(await workspace.attachStamp(note.id, "compass"), true);
+    const stamp = Object.values(workspace.workspace.layout.labels)
+      .find(label => label.noteId === note.id);
+    assert.equal(stamp.corner, "top-left", "restyling without a corner preserves it");
+    assert.equal(stamp.color, "#b85347", "restyling without an ink uses the canonical red");
+
+    assert.equal(await workspace.addLabel({ x: 4, y: 5, text: "Free label" }), true);
+    const labelId = Object.keys(workspace.workspace.layout.labels)
+      .find(id => workspace.workspace.layout.labels[id].text === "Free label");
+    assert.ok(labelId);
+    const prompt = foundry.applications.api.DialogV2.prompt;
+    foundry.applications.api.DialogV2.prompt = async () => "";
+    try {
+      assert.equal(await workspace.editLabel(labelId), true);
+    } finally {
+      foundry.applications.api.DialogV2.prompt = prompt;
+    }
+    assert.equal(Object.hasOwn(workspace.workspace.layout.labels, labelId), false,
+      "clearing the text removes the label");
+  } finally {
+    await discard(workspace, slot);
+  }
+});

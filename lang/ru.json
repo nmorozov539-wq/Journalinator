@@ -141,6 +141,7 @@
   "JN.Style.Document": "Документ",
   "JN.Style.Torn": "Рваная бумага",
   "JN.Label.Default": "Подпись",
+  "JN.Label.Edit": "Изменить подпись",
   "JN.Context.NewNote": "Новая заметка",
   "JN.Context.NewLabel": "Новая подпись",
   "JN.TopBar.Search": "Поиск или переход к заметке… (Ctrl/Cmd K)",

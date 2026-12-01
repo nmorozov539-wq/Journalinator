@@ -141,6 +141,7 @@
   "JN.Style.Document": "Document",
   "JN.Style.Torn": "Torn Paper",
   "JN.Label.Default": "Label",
+  "JN.Label.Edit": "Edit label",
   "JN.Context.NewNote": "New Note",
   "JN.Context.NewLabel": "New Label",
   "JN.TopBar.Search": "Search or jump to a note... (Ctrl/Cmd K)",

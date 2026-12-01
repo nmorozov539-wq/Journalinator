@@ -7,6 +7,7 @@ import {
   pruneAnchorRegistry, validAnchorId
 } from "../anchors.mjs";
 import { boardPinRef, normalizePinLink, resolvePin, validPinPosition } from "../board-pins.mjs";
+import { hasOwnEntry, isSafeLabelId, isSafeTargetId, own } from "../board/keys.mjs";
 import { isLinkColor, normalizeLinkColor } from "../link-colors.mjs";
 import {
   LINK_ENDS, LINK_MATERIALS, LINK_PATTERNS, LINK_SLACK, LINK_THICKNESS, MAX_CARD_ANCHORS,
@@ -40,6 +41,30 @@ import { validatedCreationAppearance } from "../appearance/creation-defaults.mjs
 
 const { DialogV2 } = foundry.applications.api;
 const esc = text => foundry.utils.escapeHTML(String(text ?? ""));
+const MAX_LABEL_TEXT = 500;
+const MIN_LABEL_SIZE = 8;
+const MAX_LABEL_SIZE = 96;
+const MAX_LABEL_COORDINATE = 1_000_000;
+
+function clampLabelCoordinate(value) {
+  const number = Number(value);
+  return Number.isFinite(number)
+    ? Math.max(-MAX_LABEL_COORDINATE, Math.min(MAX_LABEL_COORDINATE, number))
+    : null;
+}
+
+function clampLabelSize(value, fallback = 14) {
+  const number = Number(value);
+  return Number.isFinite(number)
+    ? Math.max(MIN_LABEL_SIZE, Math.min(MAX_LABEL_SIZE, number))
+    : fallback;
+}
+
+/** Private stamps store one of the six canonical ink colours; anything else is rejected. */
+function privateStampColor(value, fallback = STAMP_COLORS.red) {
+  if (value === undefined || value === null || value === "") return fallback;
+  return Object.values(STAMP_COLORS).includes(value) ? value : null;
+}
 
 function clamp(value, min, max, fallback) {
   const number = Number(value);
@@ -626,13 +651,145 @@ export default class PrivateWorkspace {
     return false;
   }
 
+  /** Create a free private label; the canvas opens the text editor on double-click. */
+  async addLabel({ x = 0, y = 0, text = null, size = 14, color = "" } = {}) {
+    if (!this.page || !this.workspace) return false;
+    const left = clampLabelCoordinate(x);
+    const top = clampLabelCoordinate(y);
+    if (left === null || top === null) return false;
+    if (text !== null && typeof text !== "string") return false;
+    if (!Number.isFinite(size)) return false;
+    if (color === undefined || color === null) color = "";
+    if (typeof color !== "string") return false;
+    const ink = color === "" ? "" : privateStampColor(color, "");
+    if (ink === null) return false;
+    let labelId = foundry.utils.randomID();
+    while (hasOwnEntry(this.workspace.layout?.labels, labelId)) labelId += "x";
+    if (!isSafeLabelId(labelId)) return false;
+    const ok = await this.#save(data => {
+      if (!data.layout.labels || typeof data.layout.labels !== "object") data.layout.labels = {};
+      data.layout.labels[labelId] = {
+        text: (text ?? t("JN.Label.Default")).slice(0, MAX_LABEL_TEXT),
+        x: left,
+        y: top,
+        size: clampLabelSize(size),
+        color: ink,
+        stamp: "",
+        noteId: "",
+        corner: DEFAULT_STAMP_CORNER
+      };
+    });
+    return ok;
+  }
+
+  /** Move, retitle, resize or recolour one private label with the same bounds as shared. */
+  async updateLabel(id, fields = {}) {
+    if (!isSafeLabelId(id) || !hasOwnEntry(this.workspace?.layout?.labels, id)) return false;
+    if (!fields || typeof fields !== "object") return false;
+    const updates = {};
+    if ("text" in fields) {
+      if (typeof fields.text !== "string") return false;
+      updates.text = fields.text.slice(0, MAX_LABEL_TEXT);
+    }
+    for (const field of ["x", "y"]) {
+      if (!(field in fields)) continue;
+      const value = clampLabelCoordinate(fields[field]);
+      if (value === null) return false;
+      updates[field] = value;
+    }
+    if ("size" in fields) {
+      if (!Number.isFinite(fields.size)) return false;
+      updates.size = clampLabelSize(fields.size);
+    }
+    if ("color" in fields) {
+      if (fields.color === undefined || fields.color === null || typeof fields.color !== "string") {
+        return false;
+      }
+      const color = privateStampColor(fields.color, "");
+      if (color === null) return false;
+      updates.color = color;
+    }
+    if ("corner" in fields) {
+      if (!isStampCorner(fields.corner)) return false;
+      updates.corner = fields.corner;
+    }
+    if (!Object.keys(updates).length) return false;
+    let applied = false;
+    const ok = await this.#save(data => {
+      const target = own(data.layout.labels, id);
+      if (!target) return;
+      Object.assign(target, updates);
+      applied = true;
+    });
+    return ok && applied;
+  }
+
+  /** Prompt for one label's text. An empty result removes the label, like the shared board. */
+  async editLabel(id) {
+    if (!isSafeLabelId(id) || !hasOwnEntry(this.workspace?.layout?.labels, id)) return false;
+    const label = own(this.workspace.layout.labels, id);
+    const value = await DialogV2.prompt({
+      window: { title: t("JN.Label.Edit") },
+      content: `<input type="text" name="value" autofocus maxlength="${MAX_LABEL_TEXT}" value="${esc(label.text ?? "")}">`,
+      render: (_event, dialog) => {
+        const input = dialog.element.querySelector('input[name="value"]');
+        input?.focus();
+        input?.select();
+      },
+      ok: {
+        label: t("JN.Common.OK"),
+        callback: (_event, button) => button.form.elements.value.value.trim()
+      },
+      rejectClose: false
+    }).catch(() => null);
+    if (value === null || value === undefined) return false;
+    if (value === "") return this.removeLabel(id);
+    return this.updateLabel(id, { text: value });
+  }
+
+  /** Attach (or restyle) the one legacy stamp for a private note. */
+  async attachStamp(noteId, stamp, color = null, corner = null) {
+    if (!this.page || !isSafeTargetId(noteId)
+        || !hasOwnEntry(this.workspace?.notes, noteId)) return false;
+    if (!stampUrl(stamp)) return false;
+    if (corner !== null && !isStampCorner(corner)) return false;
+    const ink = privateStampColor(color);
+    if (ink === null) return false;
+    const labels = this.workspace.layout?.labels ?? {};
+    const existing = attachedStampIds(labels, noteId)
+      .filter(id => isSafeLabelId(id) && hasOwnEntry(labels, id));
+    let applied = false;
+    const ok = await this.#save(data => {
+      if (!data.layout.labels || typeof data.layout.labels !== "object") data.layout.labels = {};
+      const target = data.layout.labels;
+      const keepId = existing[0] ?? foundry.utils.randomID();
+      if (!isSafeLabelId(keepId)) return;
+      for (const duplicate of existing.slice(1)) delete target[duplicate];
+      const previous = own(target, keepId);
+      target[keepId] = {
+        ...(previous ?? {}),
+        text: "",
+        x: Number.isFinite(previous?.x) ? previous.x : 0,
+        y: Number.isFinite(previous?.y) ? previous.y : 0,
+        size: clampLabelSize(previous?.size, 14),
+        color: ink,
+        stamp,
+        noteId,
+        corner: isStampCorner(corner) ? corner
+          : (isStampCorner(previous?.corner) ? previous.corner : DEFAULT_STAMP_CORNER)
+      };
+      applied = true;
+    });
+    return ok && applied;
+  }
+
   /** Remove a private layout label; attached legacy stamps clear with their note. */
   async removeLabel(id) {
-    const label = this.workspace?.layout?.labels?.[id];
-    if (!label) return false;
+    if (!isSafeLabelId(id) || !hasOwnEntry(this.workspace?.layout?.labels, id)) return false;
+    const label = own(this.workspace.layout.labels, id);
     return this.#save(data => {
       const ids = label.noteId && stampUrl(label.stamp)
-        ? attachedStampIds(data.layout.labels ?? {}, label.noteId) : [id];
+        ? attachedStampIds(data.layout.labels ?? {}, label.noteId).filter(isSafeLabelId) : [id];
       for (const removeId of ids) delete data.layout.labels[removeId];
     });
   }
