@@ -515,6 +515,7 @@
   "JN.Notices.NoGM": "A GM must be connected to edit shared notes.",
   "JN.Notices.IncompatibleData": "Incompatible note data.",
   "JN.Notices.InvalidNotePayload": "Invalid note payload.",
+  "JN.Notices.RollbackFailed": "The change failed and could not be fully rolled back. Reload before editing these notes again.",
   "JN.Private.IncompatibleFormat": "This private journal uses an older development format.",
   "JN.Search.EmptyNote": "Empty note",
   "JN.Search.ImageNote": "Image note",

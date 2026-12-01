@@ -693,3 +693,209 @@ test("incidental anchor cleanup skips a leased note and defers it until unlock",
     "the promoted endpoint anchor is created after unlock"
   );
 });
+
+test("moving an anchor checks every linked note and rolls back a failed multi-page write", async () => {
+  edit.initializeAuthority();
+  const a = await createNote({ body: "anchor A", x: 10, y: 10 });
+  const b = await createNote({ body: "anchor B", x: 400, y: 10 });
+  await seedCardFields(a.noteId, {
+    anchors: {
+      main: { kind: "main", x: 0.5, y: 0, createdBy: gm.id },
+      minor000000000001: { kind: "minor", x: 0.5, y: 1, createdBy: gm.id }
+    }
+  });
+  await seedCardFields(b.noteId, {
+    anchors: { main: { kind: "main", x: 0.5, y: 0, createdBy: gm.id } }
+  });
+  const link = {
+    id: "AnchorGuard000001", targetId: b.noteId, label: "", direction: "one",
+    color: "", lineStyle: "solid", origin: "drawn", edited: false, createdBy: gm.id,
+    sourceAnchorId: "minor000000000001", targetAnchorId: "main",
+    sourcePoint: { x: 0.5, y: 1 }, targetPoint: { x: 0.5, y: 0 }
+  };
+  const pageA = containers.shared.pages.get(a.noteId);
+  const pageB = containers.shared.pages.get(b.noteId);
+  await pageA.update({ "system.links": [link] });
+  await pageB.update({
+    "system.links": [{
+      ...link, id: "AnchorGuard000002", targetId: a.noteId,
+      sourceAnchorId: "main", targetAnchorId: "minor000000000001",
+      sourcePoint: { x: 0.5, y: 0 }, targetPoint: { x: 0.5, y: 1 }
+    }]
+  });
+  const anchorsBefore = structuredClone(layoutPage.system.cards[a.noteId].anchors);
+  const linksBefore = structuredClone(pageA.system.links);
+  const bLinksBefore = structuredClone(pageB.system.links ?? []);
+
+  const lease = grant(b.noteId, player);
+  assert.ok(lease.lease);
+  await gmWrite({
+    type: "moveCardAnchor", noteId: a.noteId, anchorId: "minor000000000001", x: 0.2, y: 1
+  });
+  assert.deepEqual(layoutPage.system.cards[a.noteId].anchors, anchorsBefore,
+    "a leased linked note blocks the anchor move");
+  assert.deepEqual(pageA.system.links, linksBefore);
+  release(b.noteId);
+
+  const originalUpdate = pageB.update;
+  pageB.update = async () => { throw new Error("forced page failure"); };
+  const originalError = console.error;
+  console.error = () => {};
+  try {
+    await gmWrite({
+      type: "moveCardAnchor", noteId: a.noteId, anchorId: "minor000000000001", x: 0.2, y: 1
+    });
+  } finally {
+    pageB.update = originalUpdate;
+    console.error = originalError;
+  }
+  assert.deepEqual(layoutPage.system.cards[a.noteId].anchors, anchorsBefore,
+    "the layout anchor is rolled back when a page write fails");
+  assert.deepEqual(pageA.system.links, linksBefore);
+  assert.deepEqual(pageB.system.links ?? [], bLinksBefore);
+});
+
+test("setNoteAttachment rolls back every page when a later write fails", async () => {
+  edit.initializeAuthority();
+  const a = await createNote({ body: "attachment A", x: 10, y: 10 });
+  const b = await createNote({ body: "attachment B", x: 400, y: 10 });
+  const pageA = containers.shared.pages.get(a.noteId);
+  const pageB = containers.shared.pages.get(b.noteId);
+  const beforeA = structuredClone(pageA.system.attachment);
+  const beforeB = structuredClone(pageB.system.attachment);
+  const originalUpdate = pageB.update;
+  pageB.update = async () => { throw new Error("forced attachment failure"); };
+  const originalError = console.error;
+  console.error = () => {};
+  try {
+    await gmWrite({
+      type: "setNoteAttachment", noteIds: [a.noteId, b.noteId], fields: { pinStyle: "brass" }
+    });
+  } finally {
+    pageB.update = originalUpdate;
+    console.error = originalError;
+  }
+  assert.deepEqual(pageA.system.attachment, beforeA, "the first page is restored");
+  assert.deepEqual(pageB.system.attachment, beforeB);
+});
+
+test("pin undo is requester-scoped and still works for its owner", async () => {
+  edit.initializeAuthority();
+  const hub = await createNote({ body: "undo hub", x: 100, y: 100 });
+  const source = await createNote({ body: "undo source", x: 400, y: 100 });
+  await gmWrite({
+    type: "createLink", sourceId: source.noteId, targetId: hub.noteId,
+    sourcePoint: { x: 1, y: 0.5 }, targetAnchorId: "main"
+  });
+  const undoId = "UndoPinScope0000001";
+  await gmWrite({ type: "setMainPinEnabled", noteId: hub.noteId, enabled: false, undoId });
+  const hubPage = containers.shared.pages.get(hub.noteId);
+  const sourcePage = containers.shared.pages.get(source.noteId);
+  assert.equal(hubPage.system.attachment.mainPinEnabled, false);
+  const redistributed = sourcePage.system.links.find(link => link.targetId === hub.noteId).targetAnchorId;
+  assert.notEqual(redistributed, "main");
+
+  // Another user cannot spend the GM's undo id.
+  await playerWrite(player, { type: "undoPinChange", undoId });
+  assert.equal(hubPage.system.attachment.mainPinEnabled, false);
+  assert.equal(sourcePage.system.links.find(link => link.targetId === hub.noteId).targetAnchorId,
+    redistributed);
+
+  const originalUpdate = sourcePage.update;
+  sourcePage.update = async () => { throw new Error("forced undo failure"); };
+  const originalError = console.error;
+  console.error = () => {};
+  try {
+    await gmWrite({ type: "undoPinChange", undoId });
+  } finally {
+    sourcePage.update = originalUpdate;
+    console.error = originalError;
+  }
+  assert.equal(hubPage.system.attachment.mainPinEnabled, false,
+    "a failed undo leaves the post-operation state intact");
+  assert.equal(sourcePage.system.links.find(link => link.targetId === hub.noteId).targetAnchorId,
+    redistributed);
+
+  await gmWrite({ type: "undoPinChange", undoId });
+  assert.equal(hubPage.system.attachment.mainPinEnabled, true);
+  assert.equal(sourcePage.system.links.find(link => link.targetId === hub.noteId).targetAnchorId,
+    "main", "the original main-pin reference is restored");
+});
+
+test("pin conversion rolls back the rewired pin link and new pin on failure", async () => {
+  edit.initializeAuthority();
+  const a = await createNote({ body: "convert A", x: 10, y: 10 });
+  const b = await createNote({ body: "convert B", x: 400, y: 10 });
+  await seedCardFields(a.noteId, {
+    anchors: {
+      main: { kind: "main", x: 0.5, y: 0, createdBy: gm.id },
+      minor000000000002: { kind: "minor", x: 0.5, y: 1, createdBy: gm.id }
+    }
+  });
+  const pageB = containers.shared.pages.get(b.noteId);
+  await pageB.update({
+    "system.links": [{
+      id: "ConvertLink000001", targetId: a.noteId, label: "", direction: "one",
+      color: "", lineStyle: "solid", origin: "drawn", edited: false, createdBy: gm.id,
+      sourceAnchorId: "main", targetAnchorId: "minor000000000002",
+      sourcePoint: { x: 0.5, y: 0 }, targetPoint: { x: 0.5, y: 1 }
+    }]
+  });
+  await layoutPage.update({
+    "system.pinLinks.convertLinkEdge": {
+      source: `n:${a.noteId}:minor000000000002`, target: "p:freeConvertPin",
+      color: "#6b5137", material: "thread", thickness: 1, slack: 1,
+      pattern: "solid", ends: "none"
+    },
+    "system.pins.freeConvertPin": { noteId: "", x: 700, y: 300, isDefault: false }
+  });
+  const anchorsBefore = structuredClone(layoutPage.system.cards[a.noteId].anchors);
+  const pinsBefore = structuredClone(layoutPage.system.pins ?? {});
+  const pinLinksBefore = structuredClone(layoutPage.system.pinLinks ?? {});
+  const linksBefore = structuredClone(pageB.system.links);
+
+  const originalUpdate = pageB.update;
+  pageB.update = async () => { throw new Error("forced conversion failure"); };
+  const originalError = console.error;
+  console.error = () => {};
+  try {
+    await gmWrite({
+      type: "boardPinAction",
+      action: { type: "move", ref: "n:" + a.noteId + ":minor000000000002", noteId: "", x: 800, y: 400 }
+    });
+  } finally {
+    pageB.update = originalUpdate;
+    console.error = originalError;
+  }
+  assert.deepEqual(layoutPage.system.cards[a.noteId].anchors, anchorsBefore,
+    "the converted anchor is restored");
+  assert.deepEqual(layoutPage.system.pins ?? {}, pinsBefore, "the new board pin is removed");
+  assert.deepEqual(layoutPage.system.pinLinks ?? {}, pinLinksBefore,
+    "the rewired pin link is restored");
+  assert.deepEqual(pageB.system.links, linksBefore, "the pin-link reference is restored");
+});
+
+test("attachment rollback removes keys that did not exist before the failed batch", async () => {
+  edit.initializeAuthority();
+  const a = await createNote({ body: "attachment add A", x: 10, y: 10 });
+  const b = await createNote({ body: "attachment add B", x: 400, y: 10 });
+  const pageA = containers.shared.pages.get(a.noteId);
+  const pageB = containers.shared.pages.get(b.noteId);
+  await pageA.update({ "system.attachment": { mainPinEnabled: true, pinStyle: "default" } });
+  delete pageA.system.attachment.minorSnapRadius;
+  assert.equal(Object.hasOwn(pageA.system.attachment, "minorSnapRadius"), false);
+  const originalUpdate = pageB.update;
+  pageB.update = async () => { throw new Error("forced attachment failure"); };
+  const originalError = console.error;
+  console.error = () => {};
+  try {
+    await gmWrite({
+      type: "setNoteAttachment", noteIds: [a.noteId, b.noteId], fields: { minorSnapRadius: 7 }
+    });
+  } finally {
+    pageB.update = originalUpdate;
+    console.error = originalError;
+  }
+  assert.equal(Object.hasOwn(pageA.system.attachment, "minorSnapRadius"), false,
+    "a key added by the failed write is deleted again");
+});

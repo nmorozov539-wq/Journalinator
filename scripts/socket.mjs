@@ -12,7 +12,7 @@ import { isLinkColor, normalizeLinkColor } from "./link-colors.mjs";
 import { boardPinRef, normalizePinLink, resolvePin, validPinPosition } from "./board-pins.mjs";
 import { layoutDependencies, layoutRemovalUpdates, pruneNoteLinks } from "./board/graph.mjs";
 import { noteImagePath } from "./image-url.mjs";
-import { hasOwnEntry, isSafeLabelId, isSafeTargetId, own } from "./board/keys.mjs";
+import { hasOwnEntry, isSafeLabelId, isSafeObjectKey, isSafeTargetId, own } from "./board/keys.mjs";
 import { getLayout, isLayout } from "./layouts/registry.mjs";
 import { originFromBox } from "./sizing/geometry.mjs";
 import { isFont, isPaper, seededSkin, tiltForSkin } from "./skins/registry.mjs";
@@ -234,7 +234,11 @@ function objectRestoreChanges(prefix, current, target) {
   const changes = {};
   const next = target && typeof target === "object" ? target : {};
   for (const key of Object.keys(current ?? {})) {
-    if (validAnchorId(key) && !Object.hasOwn(next, key)) changes[`${prefix}.-=${key}`] = null;
+    // Delete every own key absent from the target, not only anchor-shaped ids. Unsafe keys
+    // cannot be interpolated into a dotted path and are left to the whole-object restore.
+    if (isSafeObjectKey(key) && !Object.hasOwn(next, key)) {
+      changes[`${prefix}.-=${key}`] = null;
+    }
   }
   changes[prefix] = deepClone(target);
   return changes;
@@ -1796,13 +1800,15 @@ async function handleMessage(message, senderUserId) {
       const fields = sanitizeAttachmentFields(message.fields);
       if (!pages || !fields) return;
       if (!unlockedOrReject(pages.map(page => page.id), senderUserId)) return;
-      for (const page of pages) {
+      const pageWrites = pages.map(page => {
         const existing = page.system.attachment && typeof page.system.attachment === "object"
           ? page.system.attachment : {};
-        await page.update({
-          "system.attachment": { ...existing, ...fields }
-        });
-      }
+        return [page, { "system.attachment": { ...existing, ...fields } }];
+      });
+      const applied = await commitSharedGraph({
+        label: "attachment update", pageWrites, pages
+      });
+      if (!applied.ok) reportGraphFailure(senderUserId, applied);
       return;
     }
 
@@ -2002,7 +2008,7 @@ async function handleMessage(message, senderUserId) {
       if (!layout) return;
       const cards = layout.system.cards ?? {};
       const pins = { ...(layout.system.pins ?? {}) };
-      const pinLinks = { ...(layout.system.pinLinks ?? {}) };
+      const pinLinks = deepClone(layout.system.pinLinks ?? {});
       const live = new Map(allSharedNoteList(shared).filter(isLiveSharedNotePage)
         .map(page => [page.id, page]));
       const boxes = new Map([...live].filter(([id]) => cards[id])
@@ -2123,8 +2129,15 @@ async function handleMessage(message, senderUserId) {
           updates[`system.cards.${cardUpdate.ownerId}.anchors`] = cardUpdate.anchors;
           updates[`system.cards.${cardUpdate.ownerId}.anchors.-=${cardUpdate.anchorId}`] = null;
         }
-        await layout.update(updates);
-        for (const [owner, links] of pageUpdates) await owner.update({ "system.links": links });
+        const pageWrites = pageUpdates.map(([owner, links]) => [owner, { "system.links": links }]);
+        const applied = await commitSharedGraph({
+          label: "pin deletion",
+          layout,
+          layoutChanges: updates,
+          pageWrites,
+          pages: pageUpdates.map(([owner]) => owner)
+        });
+        if (!applied.ok) reportGraphFailure(senderUserId, applied);
         return;
       }
       const noteId = action.noteId || "";
@@ -2175,15 +2188,21 @@ async function handleMessage(message, senderUserId) {
           noteId, x: action.x, y: action.y, isDefault: false,
           ...(convertedAppearance ? { appearance: convertedAppearance } : {})
         };
-        await layout.update({
-          [`system.cards.${oldNoteId}.anchors`]: anchors,
-          // The converted minor is now a board pin; the old anchor key must be deleted too.
-          [`system.cards.${oldNoteId}.anchors.-=${anchorId}`]: null,
-          "system.pins": pins, "system.pinLinks": pinLinks
+        const pageWrites = [...pageUpdates].map(([ownerId, links]) => [
+          shared.pages.get(ownerId), { "system.links": links }
+        ]).filter(([owner]) => !!owner);
+        const applied = await commitSharedGraph({
+          label: "pin conversion",
+          layout,
+          layoutChanges: {
+            [`system.cards.${oldNoteId}.anchors`]: anchors,
+            [`system.cards.${oldNoteId}.anchors.-=${anchorId}`]: null,
+            "system.pins": pins, "system.pinLinks": pinLinks
+          },
+          pageWrites,
+          pages: pageWrites.map(([owner]) => owner)
         });
-        for (const [ownerId, links] of pageUpdates) {
-          await shared.pages.get(ownerId)?.update({ "system.links": links });
-        }
+        if (!applied.ok) reportGraphFailure(senderUserId, applied);
         return;
       }
       if (!validAnchorId(id) || !pins[id] || pins[id].isDefault) return;
@@ -2236,7 +2255,9 @@ async function handleMessage(message, senderUserId) {
         else updates[`system.cards.${rem.ownerId}.anchors.-=${rem.anchorId}`] = null;
       }
       for (const [id, link] of Object.entries(pinLinks)) {
-        if (seen.has(link.source) || seen.has(link.target)) updates[`system.pinLinks.-=${id}`] = null;
+        if (validAnchorId(id) && (seen.has(link.source) || seen.has(link.target))) {
+          updates[`system.pinLinks.-=${id}`] = null;
+        }
       }
       const pageUpdates = [];
       for (const owner of allSharedNoteList(shared)) {
@@ -2267,8 +2288,15 @@ async function handleMessage(message, senderUserId) {
       // Every affected owner (pin owners and page owners whose links change) is checked before
       // the first write, so a locked endpoint rejects the whole transaction.
       if (!unlockedOrReject([...new Set(owners)], senderUserId)) return;
-      await layout.update(updates);
-      for (const [owner, links] of pageUpdates) await owner.update({ "system.links": links });
+      const pageWrites = pageUpdates.map(([owner, links]) => [owner, { "system.links": links }]);
+      const applied = await commitSharedGraph({
+        label: "pin deletion",
+        layout,
+        layoutChanges: updates,
+        pageWrites,
+        pages: pageUpdates.map(([owner]) => owner)
+      });
+      if (!applied.ok) reportGraphFailure(senderUserId, applied);
       return;
     }
 
@@ -2346,10 +2374,20 @@ async function handleMessage(message, senderUserId) {
         });
         if (touched) pageUpdates.set(notePage.id, links);
       }
-      await layout.update({ [`system.cards.${page.id}.anchors`]: anchors });
-      for (const [noteId, links] of pageUpdates) {
-        await shared.pages.get(noteId)?.update({ "system.links": links });
-      }
+      if (!unlockedOrReject([
+        page.id, ...pageUpdates.keys()
+      ], senderUserId)) return;
+      const pageWrites = [...pageUpdates].map(([noteId, links]) => [
+        shared.pages.get(noteId), { "system.links": links }
+      ]).filter(([page]) => !!page);
+      const applied = await commitSharedGraph({
+        label: "anchor move",
+        layout,
+        layoutChanges: { [`system.cards.${page.id}.anchors`]: anchors },
+        pageWrites,
+        pages: [page, ...pageWrites.map(([target]) => target)]
+      });
+      if (!applied.ok) reportGraphFailure(senderUserId, applied);
       return;
     }
 
@@ -2548,6 +2586,7 @@ async function handleMessage(message, senderUserId) {
       });
       const afterAnchors = deepClone(layout.system.cards?.[page.id]?.anchors ?? {});
       rememberPinUndo(undoId, {
+        requesterId: senderUserId,
         noteId: page.id,
         notes: beforeNotes,
         layout: [{ noteId: page.id, anchors: beforeAnchors }],
@@ -2560,11 +2599,11 @@ async function handleMessage(message, senderUserId) {
     }
 
     case "undoPinChange": {
-      // Any client holding the undo id may restore it; the id is client-generated and never
-      // broadcast beyond the requesting client's own history stack.
+      // Only the requester that created the undo entry may spend it.
       if (typeof message.undoId !== "string" || !message.undoId) return;
       const entry = pinUndoEntries.get(message.undoId);
       if (!entry) return;
+      if (entry.requesterId !== senderUserId) return;
       const layout = layoutPage(shared);
       if (!layout) return;
       if (!unlockedOrReject(entry.notes.map(state => state.noteId), senderUserId)) return;
@@ -2597,23 +2636,29 @@ async function handleMessage(message, senderUserId) {
         return;
       }
 
-      try {
-        for (const state of entry.notes) {
-          const notePage = shared.pages.get(state.noteId);
-          await notePage.update({
-            "system.links": deepClone(state.links),
-            ...attachmentRestoreChanges(state, notePage.system.attachment)
-          });
-        }
-        for (const state of entry.layout) {
-          // Undo restores only the anchor registry it changed; geometry/labels stay untouched.
-          await layout.update(anchorRestoreChanges(
-            state.noteId, layout.system.cards?.[state.noteId]?.anchors, state.anchors ?? {}));
-        }
-        pinUndoEntries.delete(message.undoId);
-      } catch (err) {
-        console.error("Journalinator: pin undo failed", err);
+      const layoutChanges = {};
+      for (const state of entry.layout) {
+        Object.assign(layoutChanges, anchorRestoreChanges(
+          state.noteId, layout.system.cards?.[state.noteId]?.anchors, state.anchors ?? {}));
       }
+      const pageWrites = entry.notes.map(state => {
+        const notePage = shared.pages.get(state.noteId);
+        return [notePage, {
+          "system.links": deepClone(state.links),
+          ...attachmentRestoreChanges(state, notePage.system.attachment)
+        }];
+      });
+      const applied = await commitSharedGraph({
+        label: "pin undo",
+        layout,
+        layoutChanges,
+        pageWrites,
+        pages: entry.notes.map(state => shared.pages.get(state.noteId))
+      });
+      if (applied.ok) pinUndoEntries.delete(message.undoId);
+      else notifyUser(senderUserId, applied.rolledBack
+        ? t("JN.Pin.UndoStale")
+        : t("JN.Notices.RollbackFailed"));
       return;
     }
 
@@ -3387,6 +3432,82 @@ async function applyGeometryPatch(layout, noteId, geometry) {
     if (geometry[field] !== undefined) changes[`system.cards.${noteId}.${field}`] = geometry[field];
   }
   if (Object.keys(changes).length) await layout.update(changes);
+}
+
+/** Snapshot the graph documents a multi-write command may touch. */
+function snapshotSharedGraph(layout, pages = []) {
+  return {
+    layoutDoc: layout,
+    layout: layout ? deepClone(layout.system) : null,
+    pages: [...new Set(pages)].filter(Boolean).map(page => ({
+      page,
+      links: deepClone(page.system.links ?? []),
+      ...rawAttachmentState(page)
+    }))
+  };
+}
+
+async function restoreSharedGraph(snapshot) {
+  let rollbackFailed = false;
+  if (snapshot?.layoutDoc && snapshot.layout) {
+    const before = snapshot.layout;
+    const current = snapshot.layoutDoc.system;
+    try {
+      // objectRestoreChanges emits `-=` markers for path-safe keys added by the failed write, so
+      // recursive merge cannot leave a new pin/label/anchor behind.
+      await snapshot.layoutDoc.update({
+        ...objectRestoreChanges("system.cards", current?.cards, before.cards ?? {}),
+        ...objectRestoreChanges("system.labels", current?.labels, before.labels ?? {}),
+        ...objectRestoreChanges("system.pins", current?.pins, before.pins ?? {}),
+        ...objectRestoreChanges("system.pinLinks", current?.pinLinks, before.pinLinks ?? {})
+      });
+    } catch (err) {
+      rollbackFailed = true;
+      console.error("Journalinator: layout rollback failed", err);
+    }
+  }
+  for (const state of snapshot?.pages ?? []) {
+    try {
+      await state.page.update({
+        "system.links": deepClone(state.links),
+        ...attachmentRestoreChanges(state, state.page.system.attachment)
+      });
+    } catch (err) {
+      rollbackFailed = true;
+      console.error("Journalinator: page rollback failed", err);
+    }
+  }
+  return !rollbackFailed;
+}
+
+/**
+ * Apply one shared graph mutation with a complete pre-write snapshot. A failure restores every
+ * touched document and reports whether rollback itself succeeded.
+ */
+async function commitSharedGraph({
+  label, layout = null, layoutChanges = null, pageWrites = [], pages = []
+}) {
+  const snapshot = snapshotSharedGraph(layout, pages);
+  try {
+    if (layout && layoutChanges && Object.keys(layoutChanges).length) {
+      await layout.update(layoutChanges);
+    }
+    for (const [page, changes] of pageWrites) await page.update(changes);
+    return { ok: true };
+  } catch (err) {
+    const rolledBack = await restoreSharedGraph(snapshot);
+    console.error(
+      `Journalinator: ${label} failed${rolledBack ? "" : " and rollback did not fully complete"}`,
+      err
+    );
+    return { ok: false, rolledBack };
+  }
+}
+
+function reportGraphFailure(senderUserId, applied) {
+  notifyUser(senderUserId, applied?.rolledBack
+    ? t("JN.Notices.InvalidNotePayload")
+    : t("JN.Notices.RollbackFailed"));
 }
 
 async function handleCreateNote(shared, message, senderUserId) {
