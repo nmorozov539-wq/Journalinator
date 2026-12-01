@@ -1,0 +1,136 @@
+/**
+ * Canvas background controller.
+ *
+ * Owns the resolved background appearance, its renderer adapter, the static paint/geometry cache
+ * and the screen-space painter lifecycle. The renderer takes screen pixels, so the viewport is
+ * the canvas's own client box; panning changes only texture/picture phase and reuses the cached
+ * command geometry instead of re-rendering every frame.
+ *
+ * Integrates with the host's public canvas fields (`root`, `view`, `appearance`,
+ * `backgroundAppearance`, `backgroundPainter`, `backgroundPaint`, `backgroundPaintKey`,
+ * `backgroundPaintFor`, `backgroundRenderer`, `backgroundAppearanceSignature`) and with
+ * `selectionBar` so the selected-note toolbar receives the same facade.
+ */
+import { paintBackground } from "../background-painter.mjs";
+
+export function createBackgroundController(host) {
+  host.backgroundPainter = null;
+  host.backgroundPaint = null;
+  host.backgroundPaintKey = null;
+  host.backgroundPaintFor = null;
+  host.backgroundAppearance = null;
+  host.backgroundAppearanceSignature = null;
+  host.backgroundRenderer = null;
+
+  /**
+   * Connects or disconnects the canonical appearance paint path. The host supplies the
+   * appearance facade and the background value it already resolved; the canvas never resolves
+   * a target or reads a setting itself. Passing null/undefined restores the legacy CSS board.
+   */
+  function setAppearance(appearance = null, backgroundResolved = null) {
+    host.appearance = appearance ?? null;
+    host.backgroundAppearance = backgroundResolved ?? null;
+    host.backgroundAppearanceSignature = backgroundResolved
+      ? JSON.stringify(backgroundResolved) : null;
+    host.backgroundRenderer = appearance?.renderers?.renderBackground ?? null;
+    host.backgroundPaint = null;
+    host.backgroundPaintKey = null;
+    host.backgroundPaintFor = null;
+    host.selectionBar?.setAppearance?.(host.appearance);
+    if (host.appearance && host.backgroundAppearance) {
+      // CSS uses this attribute to hide the legacy ::before/::after board layers.
+      host.root.dataset.jnAppearance = "on";
+      paint();
+    } else {
+      delete host.root.dataset.jnAppearance;
+      dispose();
+    }
+    return host;
+  }
+
+  /**
+   * The renderer takes screen pixels, so the viewport is the canvas's own client box. Detached
+   * or zero-sized roots fall back to their border box and finally to 1px, never to a guess.
+   */
+  function backgroundViewport() {
+    let width = Number(host.root.clientWidth) || 0;
+    let height = Number(host.root.clientHeight) || 0;
+    if (!(width > 0) || !(height > 0)) {
+      const rect = host.root.getBoundingClientRect?.();
+      if (!(width > 0)) width = Number(rect?.width) || 0;
+      if (!(height > 0)) height = Number(rect?.height) || 0;
+    }
+    const zoom = host.view.k || 1;
+    return {
+      width: width > 0 ? width : 1,
+      height: height > 0 ? height : 1,
+      // The renderer multiplies pan by zoom; pass world pan so the texture phase
+      // matches the screen-space legacy pattern (view.x/y are screen pixels).
+      panX: host.view.x / zoom,
+      panY: host.view.y / zoom,
+      zoom
+    };
+  }
+
+  /** Paint the resolved commands into the dedicated screen-space layer. */
+  function paint() {
+    if (!host.appearance || !host.backgroundAppearance || !host.backgroundLayer) return;
+    const render = host.appearance.renderers?.renderBackground;
+    if (typeof render !== "function") return;
+    const viewport = backgroundViewport();
+    const key = `${viewport.width}|${viewport.height}|${viewport.zoom}`;
+    if (host.backgroundPaint && host.backgroundPaintKey === key
+        && host.backgroundPaintFor === host.backgroundAppearance
+        && host.backgroundRenderer === render) {
+      // Panning changes only texture/picture phase; reuse the static geometry instead of
+      // running the renderer (and its clone/freeze) every frame.
+      host.backgroundPainter?.update(panPaint(viewport));
+      return;
+    }
+    const paint = render({ appearance: host.backgroundAppearance, viewport });
+    if (!paint) return;
+    host.backgroundPaint = paint;
+    host.backgroundPaintKey = key;
+    host.backgroundPaintFor = host.backgroundAppearance;
+    if (!host.backgroundPainter) {
+      host.backgroundPainter = paintBackground(host.backgroundLayer, paint);
+    } else {
+      host.backgroundPainter.update(paint);
+    }
+  }
+
+  /** Rewrite only viewport-dependent offsets on a cached background description. */
+  function panPaint(viewport) {
+    const modulo = (value, size) => size ? ((value % size) + size) % size : 0;
+    const zoom = viewport.zoom || 1;
+    const commands = (Array.isArray(host.backgroundPaint.commands)
+      ? host.backgroundPaint.commands : []).map(command => {
+      if (command.type === "texture") {
+        return {
+          ...command,
+          offsetX: modulo(viewport.panX * zoom, command.tileWidth),
+          offsetY: modulo(viewport.panY * zoom, command.tileHeight)
+        };
+      }
+      if (command.type === "picture" && command.repeat) {
+        return {
+          ...command,
+          x: modulo(viewport.panX * zoom, command.width),
+          y: modulo(viewport.panY * zoom, command.height)
+        };
+      }
+      return command;
+    });
+    return { ...host.backgroundPaint, commands };
+  }
+
+  function dispose() {
+    host.backgroundPainter?.dispose?.();
+    host.backgroundPainter = null;
+    host.backgroundPaint = null;
+    host.backgroundPaintKey = null;
+    host.backgroundPaintFor = null;
+  }
+
+  return { setAppearance, backgroundViewport, paint, panPaint, dispose };
+}

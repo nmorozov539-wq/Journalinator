@@ -16,7 +16,6 @@ import {
   updatePenStyle, wheelAdjust, wheelSteps
 } from "../link-pen.mjs";
 import { bindPresetList, renderPresetList } from "./pen-presets-ui.mjs";
-import { edgePanVelocity } from "../edge-pan.mjs";
 import { LINK_COLOR_SLOTS, normalizeLinkColor } from "../link-colors.mjs";
 import PatchNotesPanel from "./patch-notes.mjs";
 import { t } from "../i18n.mjs";
@@ -32,7 +31,8 @@ import {
 } from "../sizing/measure.mjs";
 import { originFromBox, translateForAutoOrigin, validAutoOrigin } from "../sizing/geometry.mjs";
 import { createCardView } from "./card-view.mjs";
-import { paintBackground } from "./background-painter.mjs";
+import { createBackgroundController } from "./canvas/background.mjs";
+import { createViewportController } from "./canvas/viewport.mjs";
 import { noteSearchLabel } from "./note-search.mjs";
 import { createSelectionBar } from "./selection-bar.mjs";
 
@@ -308,13 +308,7 @@ export default class JournalCanvas {
     // Stage 2 appearance: the facade and its resolved background are supplied by the host.
     // Until both arrive the legacy CSS board (::before/::after) stays authoritative.
     this.appearance = null;
-    this.backgroundAppearance = null;
-    this.backgroundPainter = null;
-    this.backgroundPaint = null;
-    this.backgroundPaintKey = null;
-    this.backgroundPaintFor = null;
-    this.backgroundAppearanceSignature = null;
-    this.backgroundRenderer = null;
+    // Background paint/cache state is owned by the background controller (created below).
 
     this.root = document.createElement("div");
     this.root.className = "jn-canvas";
@@ -415,34 +409,19 @@ export default class JournalCanvas {
     });
     this.root.appendChild(this.selectionBar.element);
 
+    this.viewport = createViewportController(this);
+    this.background = createBackgroundController(this);
+
     this.#bindPointerEvents();
     this.#bindSizingEvents();
   }
 
   /**
-   * Connects or disconnects the canonical appearance paint path. The host supplies the
-   * appearance facade and the background value it already resolved; the canvas never resolves
-   * a target or reads a setting itself. Passing null/undefined restores the legacy CSS board.
+   * Connects or disconnects the canonical appearance paint path. Delegates to the background
+   * controller, which owns the facade-adjacent paint/cache lifecycle.
    */
   setAppearance(appearance = null, backgroundResolved = null) {
-    this.appearance = appearance ?? null;
-    this.backgroundAppearance = backgroundResolved ?? null;
-    this.backgroundAppearanceSignature = backgroundResolved
-      ? JSON.stringify(backgroundResolved) : null;
-    this.backgroundRenderer = appearance?.renderers?.renderBackground ?? null;
-    this.backgroundPaint = null;
-    this.backgroundPaintKey = null;
-    this.backgroundPaintFor = null;
-    this.selectionBar?.setAppearance?.(this.appearance);
-    if (this.appearance && this.backgroundAppearance) {
-      // CSS uses this attribute to hide the legacy ::before/::after board layers.
-      this.root.dataset.jnAppearance = "on";
-      this.#paintBackground();
-    } else {
-      delete this.root.dataset.jnAppearance;
-      this.#disposeBackgroundPainter();
-    }
-    return this;
+    return this.background.setAppearance(appearance, backgroundResolved);
   }
 
   /**
@@ -464,7 +443,7 @@ export default class JournalCanvas {
       this.#setPinSelection(refs, refs[0] ?? null);
     }
     this.#syncPinSelection();
-    this.#syncFloatingToolbar();
+    this._syncFloatingToolbar();
     return this;
   }
 
@@ -549,90 +528,6 @@ export default class JournalCanvas {
   /** Host cleanup: remove both listeners and the screen-space editor. */
   closePinPopover() {
     this.#closePinPopover();
-  }
-
-  /**
-   * The renderer takes screen pixels, so the viewport is the canvas's own client box. Detached
-   * or zero-sized roots fall back to their border box and finally to 1px, never to a guess.
-   */
-  #backgroundViewport() {
-    let width = Number(this.root.clientWidth) || 0;
-    let height = Number(this.root.clientHeight) || 0;
-    if (!(width > 0) || !(height > 0)) {
-      const rect = this.root.getBoundingClientRect?.();
-      if (!(width > 0)) width = Number(rect?.width) || 0;
-      if (!(height > 0)) height = Number(rect?.height) || 0;
-    }
-    const zoom = this.view.k || 1;
-    return {
-      width: width > 0 ? width : 1,
-      height: height > 0 ? height : 1,
-      // The renderer multiplies pan by zoom; pass world pan so the texture phase
-      // matches the screen-space legacy pattern (view.x/y are screen pixels).
-      panX: this.view.x / zoom,
-      panY: this.view.y / zoom,
-      zoom
-    };
-  }
-
-  /** Paint the resolved commands into the dedicated screen-space layer. */
-  #paintBackground() {
-    if (!this.appearance || !this.backgroundAppearance || !this.backgroundLayer) return;
-    const render = this.appearance.renderers?.renderBackground;
-    if (typeof render !== "function") return;
-    const viewport = this.#backgroundViewport();
-    const key = `${viewport.width}|${viewport.height}|${viewport.zoom}`;
-    if (this.backgroundPaint && this.backgroundPaintKey === key
-        && this.backgroundPaintFor === this.backgroundAppearance
-        && this.backgroundRenderer === render) {
-      // Panning changes only texture/picture phase; reuse the static geometry instead of
-      // running the renderer (and its clone/freeze) every frame.
-      this.backgroundPainter?.update(this.#panBackgroundPaint(viewport));
-      return;
-    }
-    const paint = render({ appearance: this.backgroundAppearance, viewport });
-    if (!paint) return;
-    this.backgroundPaint = paint;
-    this.backgroundPaintKey = key;
-    this.backgroundPaintFor = this.backgroundAppearance;
-    if (!this.backgroundPainter) {
-      this.backgroundPainter = paintBackground(this.backgroundLayer, paint);
-    } else {
-      this.backgroundPainter.update(paint);
-    }
-  }
-
-  /** Rewrite only viewport-dependent offsets on a cached background description. */
-  #panBackgroundPaint(viewport) {
-    const modulo = (value, size) => size ? ((value % size) + size) % size : 0;
-    const zoom = viewport.zoom || 1;
-    const commands = (Array.isArray(this.backgroundPaint.commands)
-      ? this.backgroundPaint.commands : []).map(command => {
-      if (command.type === "texture") {
-        return {
-          ...command,
-          offsetX: modulo(viewport.panX * zoom, command.tileWidth),
-          offsetY: modulo(viewport.panY * zoom, command.tileHeight)
-        };
-      }
-      if (command.type === "picture" && command.repeat) {
-        return {
-          ...command,
-          x: modulo(viewport.panX * zoom, command.width),
-          y: modulo(viewport.panY * zoom, command.height)
-        };
-      }
-      return command;
-    });
-    return { ...this.backgroundPaint, commands };
-  }
-
-  #disposeBackgroundPainter() {
-    this.backgroundPainter?.dispose?.();
-    this.backgroundPainter = null;
-    this.backgroundPaint = null;
-    this.backgroundPaintKey = null;
-    this.backgroundPaintFor = null;
   }
 
   // --- Canonical note appearance ------------------------------------------------------------
@@ -1035,22 +930,15 @@ export default class JournalCanvas {
     this.#renderCard(note, stamp ?? null, width);
     this.cardRenderKeys.set(noteId, this.#cardRenderKey(note, stamp ?? null, width));
     this.#syncSelectionBar();
-    this.#syncFloatingToolbar();
+    this._syncFloatingToolbar();
     this.#syncPinSelection();
     this.refreshGeometry();
     return true;
   }
 
+  /** Applies a clamped pan/zoom view and notifies the host. Delegates to the viewport controller. */
   setView(view = {}) {
-    const x = Number(view.x), y = Number(view.y), k = Number(view.k ?? view.zoom);
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(k) || k <= 0) {
-      return { ...this.view };
-    }
-    this.view = { x, y, k: Math.max(0.1, Math.min(4, k)) };
-    this.hasCentered = true;
-    this.viewUserInitiated = true;
-    this.#applyTransform();
-    return { ...this.view };
+    return this.viewport.setView(view);
   }
 
   update(notes, layout, { dimMatch, deferGeometry = false } = {}) {
@@ -1186,7 +1074,7 @@ export default class JournalCanvas {
 
     if (!deferGeometry) this.refreshGeometry();
     else for (const id of this.cardEls.keys()) this.unmeasuredCards.add(id);
-    this.#syncFloatingToolbar();
+    this._syncFloatingToolbar();
   }
 
   refreshGeometry() {
@@ -1198,13 +1086,13 @@ export default class JournalCanvas {
       for (const id of this.unmeasuredCards) this.cardSizes.delete(id);
     }
     if (!this.hasCentered && this.notes.length && this.root.clientWidth && this.root.clientHeight) {
-      this.#centerOnContent();
+      this.viewport.centerOnContent();
       this.hasCentered = true;
     }
     // Size/position every dirty card before pins and threads read the boxes, so the whole
     // board uses one coherent geometry pass.
     this.#applyAutoGeometry(this.root.clientWidth > 0 ? this.root.clientWidth : null);
-    this.#applyTransform();
+    this.viewport.applyTransform();
     this.#flushLinkDraw();
     // Bind the overlay resize observer before the card observer so UI tests that stub the
     // global ResizeObserver still receive card-size callbacks (the card observer is created last).
@@ -1237,14 +1125,14 @@ export default class JournalCanvas {
     if (view && !this.windowResize) {
       this.windowResize = () => {
         this.#repositionFloatingPopoverOnResize();
-        this.#paintBackground();
+        this.background.paint();
       };
       view.addEventListener("resize", this.windowResize);
     }
     if (!this.rootResizeObserver && typeof ResizeObserver === "function") {
       this.rootResizeObserver = new ResizeObserver(() => {
         this.#repositionFloatingPopoverOnResize();
-        this.#paintBackground();
+        this.background.paint();
       });
       this.rootResizeObserver.observe(this.root, { box: "border-box" });
     }
@@ -1294,7 +1182,7 @@ export default class JournalCanvas {
     if (this.zoomFrame !== null) this.root.ownerDocument.defaultView.cancelAnimationFrame(this.zoomFrame);
     this.threadFrame = this.threadTime = null;
     this.zoomFrame = null;
-    this.#stopEdgePan();
+    this.viewport.stopEdgePan();
     this.root.ownerDocument.defaultView?.clearTimeout(this.wheelHintTimer);
     if (this.wheelEdit?.timer) this.root.ownerDocument.defaultView?.clearTimeout(this.wheelEdit.timer);
     this.wheelEdit = null;
@@ -1316,7 +1204,7 @@ export default class JournalCanvas {
 
   /** Releases canvas-owned appearance paint nodes; safe to call more than once. */
   dispose() {
-    this.#disposeBackgroundPainter();
+    this.background.dispose();
     this.#closePinPopover();
   }
 
@@ -1326,7 +1214,7 @@ export default class JournalCanvas {
       this.cardEls.get(note._id)?.classList.toggle("jn-dimmed", !dimMatch(note));
     }
     this.#drawLinks();
-    this.#syncFloatingToolbar();
+    this._syncFloatingToolbar();
   }
 
   #warnReadOnly() {
@@ -1462,7 +1350,7 @@ export default class JournalCanvas {
     }
     // Capture the prior rendered box before replacing size/content. It is only used to
     // initialize a missing autoSizeOrigin once, never written back on each frame.
-    const previousBox = this.#cardBox(note._id);
+    const previousBox = this._cardBox(note._id);
 
     el.className = [
       ...view.classes,
@@ -2832,7 +2720,7 @@ export default class JournalCanvas {
     // Do not measure an anchor-less card here: tests and startup can bind late, and caching a
     // placeholder height before the card is laid out would place every later pin incorrectly.
     if (!Object.keys(anchors).length) return;
-    const box = this.#cardBox(note._id);
+    const box = this._cardBox(note._id);
     const candidates = [];
     for (const [anchorId, anchor] of Object.entries(anchors)) {
       if (!validAnchorId(anchorId)) continue;
@@ -2910,7 +2798,7 @@ export default class JournalCanvas {
       pin.dataset.noteId = data.noteId ?? "";
       pin.setAttribute("aria-label", t("JN.Pin.Minor"));
       this.pinLayer.append(pin);
-      const world = owner ? anchorWorld(this.#cardBox(data.noteId), { x: data.x, y: data.y }) : data;
+      const world = owner ? anchorWorld(this._cardBox(data.noteId), { x: data.x, y: data.y }) : data;
       pin.style.left = `${world.x}px`;
       pin.style.top = `${world.y}px`;
       const canonical = this.#resolvePinAppearance({ attached: false, pinId: id });
@@ -3016,7 +2904,7 @@ export default class JournalCanvas {
       else if (ref.startsWith("p:")) freeOrigins.set(ref, { x: point.x, y: point.y });
     }
     for (const noteId of ownerIds) {
-      const box = this.#cardBox(noteId);
+      const box = this._cardBox(noteId);
       const stored = this.layout.cards?.[noteId] ?? {};
       origins.set(noteId, {
         x: box.x,
@@ -3382,7 +3270,7 @@ export default class JournalCanvas {
     const anchors = this.layout.cards?.[noteId]?.anchors;
     const anchor = anchors && Object.hasOwn(anchors, anchorId) ? anchors[anchorId] : null;
     if (!anchor) return null;
-    return minorOnEdge(anchor, this.#cardBox(noteId));
+    return minorOnEdge(anchor, this._cardBox(noteId));
   }
 
   /** World attachment at an anchor's center with its outward normal, matching thread layout. */
@@ -3520,11 +3408,11 @@ export default class JournalCanvas {
   /** One card-box map per geometry pass; callers never rebuild it per link/pin. */
   #boxMap() {
     if (this.boxMapCache) return this.boxMapCache;
-    this.boxMapCache = new Map([...this.cardEls.keys()].map(id => [id, this.#cardBox(id)]));
+    this.boxMapCache = new Map([...this.cardEls.keys()].map(id => [id, this._cardBox(id)]));
     return this.boxMapCache;
   }
 
-  #cardBox(id) {
+  _cardBox(id) {
     const data = this.layout.cards?.[id] ?? { x: 0, y: 0 };
     const el = this.cardEls.get(id);
     const liveX = Number.parseFloat(el?.style.left);
@@ -3567,7 +3455,7 @@ export default class JournalCanvas {
 
   /** Public measured card box, e.g. for main-pin projection from the app/editor. */
   cardBox(id) {
-    return this.#cardBox(id);
+    return this._cardBox(id);
   }
 
   #drawLinks() {
@@ -3607,7 +3495,7 @@ export default class JournalCanvas {
     // geometry of the existing SVG nodes instead of re-parsing the whole innerHTML string.
     if (signature === this.linkSignature && this.#linkStructureReady(links)
         && this.#updateLinkGeometry(links, boxes, animate, dimmedIds)) {
-      this.#syncFloatingToolbar();
+      this._syncFloatingToolbar();
       return;
     }
 
@@ -3757,7 +3645,7 @@ export default class JournalCanvas {
   #mainRouteAttachment(noteId) {
     const anchor = this.#cardAnchor(noteId, MAIN_ANCHOR_ID);
     if (!isMainAnchor(anchor)) return null;
-    return this.#anchorWorldAttachment(this.#cardBox(noteId), anchor);
+    return this.#anchorWorldAttachment(this._cardBox(noteId), anchor);
   }
 
   /**
@@ -3875,7 +3763,7 @@ export default class JournalCanvas {
       this.#setRouteDropTarget(null);
       return;
     }
-    const box = this.#cardBox(noteId);
+    const box = this._cardBox(noteId);
     const center = { x: box.x + box.w / 2, y: box.y + box.h / 2 };
     const radius = ROUTE_DROP_RADIUS / this.view.k;
     let best = null;
@@ -4339,7 +4227,7 @@ export default class JournalCanvas {
         const targetHit = link.targetPinRef === ref
           || !!noteId && link.targetId === noteId && link.targetAnchorId === anchorId;
         if (!sourceHit && !targetHit) continue;
-        const a = this.#cardBox(note._id), b = this.#cardBox(link.targetId);
+        const a = this._cardBox(note._id), b = this._cardBox(link.targetId);
         entries.push({
           note, link,
           sourceSide: CARD_SIDES.includes(link.sourceSide) ? link.sourceSide : this.#facingSide(a, b),
@@ -4383,8 +4271,8 @@ export default class JournalCanvas {
     this.#syncPinPositions();
     this.#drawLinks();
     this.#drawPinLinks();
-    this.#syncFloatingToolbar();
-    this.#syncFloatingToolbar();
+    this._syncFloatingToolbar();
+    this._syncFloatingToolbar();
   }
 
   /**
@@ -4395,7 +4283,7 @@ export default class JournalCanvas {
     const link = this.selectedLinkId ? this.linksById.get(this.selectedLinkId) : null;
     this.selectedLinkId = null;
     this.#syncLinkSelection();
-    this.#syncFloatingToolbar();
+    this._syncFloatingToolbar();
     if (!restoreFocus) return;
     const card = link?.sourceId ? this.cardEls.get(link.sourceId) : null;
     const target = card?.querySelector("[data-card-text]:not([hidden])") ?? this.root;
@@ -4470,7 +4358,7 @@ export default class JournalCanvas {
     for (const group of this.root.querySelectorAll(".jn-links g[data-id], .jn-pin-links g[data-pin-link]")) {
       group.classList.toggle("jn-link-selected", (group.dataset.id ?? group.dataset.pinLink) === this.selectedLinkId);
     }
-    this.#syncFloatingToolbar();
+    this._syncFloatingToolbar();
   }
 
   // --- Floating contextual toolbar ---------------------------------------------------------
@@ -4486,7 +4374,7 @@ export default class JournalCanvas {
     return null;
   }
 
-  #syncFloatingToolbar() {
+  _syncFloatingToolbar() {
     const selection = this.#floatingSelection();
     const signature = selection
       ? (selection.kind === "link"
@@ -5499,81 +5387,23 @@ export default class JournalCanvas {
   }
 
 
-  #centerOnContent() {
-    const positions = Object.values(this.layout.cards ?? {});
-    if (!positions.length) return;
-    const xs = positions.map(p => p.x), ys = positions.map(p => p.y);
-    const x0 = Math.min(...xs), y0 = Math.min(...ys);
-    const x1 = Math.max(...xs) + 220, y1 = Math.max(...ys) + 150;
-    const rect = this.root.getBoundingClientRect();
-    const k = Math.max(0.3, Math.min(1, rect.width / (x1 - x0 + 100), rect.height / (y1 - y0 + 100)));
-    this.view.k = k || 1;
-    this.view.x = (rect.width - (x1 - x0) * this.view.k) / 2 - x0 * this.view.k;
-    this.view.y = (rect.height - (y1 - y0) * this.view.k) / 2 - y0 * this.view.k;
+  /** Fits every card (or the given selection) into the viewport. Delegates to the viewport. */
+  fitNotes(ids = null) {
+    return this.viewport.fitNotes(ids);
+  }
+
+  /** Applies board pattern/theme knobs. Delegates to the viewport controller. */
+  setTheme(theme) {
+    return this.viewport.setTheme(theme);
   }
 
   /**
-   * Fits card bounds into the viewport (the "Fit all notes"/"Fit selection" toolbar action).
-   *
-   * Cards only: links, labels, stamps and thread pins deliberately do not widen the bounds, so a
-   * long link cannot zoom the board out past the notes it connects. `ids` narrows the fit to a
-   * selection; an empty/omitted value means every live card in `cardEls`. Rotated cards are
-   * measured by their world-space AABB, with 60px of breathing room. Fit never magnifies past
-   * 1.0 and shares the same 0.3 lower clamp as wheel zoom, so a single card stays readable.
+   * Post-transform integration for the viewport controller: repaint the background, refresh
+   * zoom-compensated pin chrome, keep the selection toolbar aligned and notify the host.
    */
-  fitNotes(ids = null) {
-    const wanted = Array.isArray(ids) && ids.length ? ids : [...this.cardEls.keys()];
-    const boxes = [];
-    for (const id of wanted) {
-      if (!this.cardEls.has(id)) continue;
-      const box = this.#cardBox(id);
-      const w = Number.isFinite(box.w) && box.w > 0 ? box.w : 190;
-      const h = Number.isFinite(box.h) && box.h > 0 ? box.h : 70;
-      const rotation = Number.isFinite(box.rotation) ? box.rotation : 0;
-      const rad = rotation * Math.PI / 180;
-      const cos = Math.abs(Math.cos(rad));
-      const sin = Math.abs(Math.sin(rad));
-      const rw = w * cos + h * sin;
-      const rh = w * sin + h * cos;
-      const cx = box.x + w / 2;
-      const cy = box.y + h / 2;
-      boxes.push({ x: cx - rw / 2, y: cy - rh / 2, w: rw, h: rh });
-    }
-    if (!boxes.length) return false;
-    const rect = this.root.getBoundingClientRect();
-    if (!(rect.width > 0) || !(rect.height > 0)) return false;
-
-    const padding = 60;
-    const x0 = Math.min(...boxes.map(box => box.x)) - padding;
-    const y0 = Math.min(...boxes.map(box => box.y)) - padding;
-    const x1 = Math.max(...boxes.map(box => box.x + box.w)) + padding;
-    const y1 = Math.max(...boxes.map(box => box.y + box.h)) + padding;
-    const width = x1 - x0;
-    const height = y1 - y0;
-    const raw = Math.min(rect.width / width, rect.height / height);
-    // The fit action is for locating cards, not for enlarging a lone note to fill the screen.
-    this.viewUserInitiated = true;
-    this.view.k = Math.min(1, Math.max(0.3, raw));
-    this.view.x = (rect.width - width * this.view.k) / 2 - x0 * this.view.k;
-    this.view.y = (rect.height - height * this.view.k) / 2 - y0 * this.view.k;
-    this.hasCentered = true;
-    this.#applyTransform();
-    this.#syncFloatingToolbar();
-    return true;
-  }
-
-  #applyTransform() {
-    this.world.style.transform = `translate(${this.view.x}px, ${this.view.y}px) scale(${this.view.k})`;
-    // Cork tile size is world-anchored: the base size is set once, CSS scales it by zoom, and
-    // the tile origin follows pan. That keeps the texture locked to the board instead of
-    // drifting or shimmering behind the cards.
-    const cork = this.patternSize || 320;
-    this.root.style.setProperty("--jn-board-cork-size", `${cork}px`);
-    this.root.style.setProperty("--jn-board-zoom", String(this.view.k));
-    this.root.style.setProperty("--jn-board-pattern-pos", `${this.view.x}px ${this.view.y}px`);
-    this.root.classList.toggle("jn-far-zoom", this.view.k < 0.48);
-    this.#paintBackground();
-    this.#syncZoomComp();
+  _afterViewTransform() {
+    this.background.paint();
+    this._syncZoomComp();
     this.#syncSelectionBar();
     if (this.viewUserInitiated) {
       this.viewUserInitiated = false;
@@ -5586,7 +5416,7 @@ export default class JournalCanvas {
    * invisible hit target is zoom-compensated, so a tiny pin at low zoom is still easy to grab and
    * a link endpoint entering that target snaps to it.
    */
-  #syncZoomComp() {
+  _syncZoomComp() {
     const k = this.view.k || 1;
     const comp = 1 / k;
     this.root.style.setProperty("--jn-zoom-comp", String(comp));
@@ -5596,52 +5426,14 @@ export default class JournalCanvas {
     if (this.pinPopover) this.#positionPinPopover(this.pinPopover.anchor);
   }
 
-  #queueZoomComp() {
+  _queueZoomComp() {
     if (this.zoomFrame !== null) return;
     const win = this.root.ownerDocument.defaultView;
-    if (!win?.requestAnimationFrame) { this.#syncZoomComp(); return; }
+    if (!win?.requestAnimationFrame) { this._syncZoomComp(); return; }
     this.zoomFrame = win.requestAnimationFrame(() => {
       this.zoomFrame = null;
-      this.#syncZoomComp();
+      this._syncZoomComp();
     });
-  }
-
-  /**
-   * Board knobs the canvas itself owns: the pattern pans and zooms with the world, so its
-   * size/position cannot live purely in CSS. Everything else is on the app root.
-   */
-  setTheme(theme) {
-    // Cork size belongs to the material token, not the retired legacy board-pattern size.
-    const materialSize = Number(theme?.materials?.board?.size);
-    const boardSize = Number(theme?.board?.patternSize);
-    this.patternSize = Number.isFinite(materialSize) && materialSize > 0
-      ? materialSize
-      : (Number.isFinite(boardSize) && boardSize > 0 ? boardSize : 320);
-    // The visual canvas has no legacy dot/grid option. Keep the dataset limited to the two
-    // supported values: "stylized" for the cork material or "none" when a theme explicitly
-    // disables board patterning.
-    this.root.dataset.boardPattern = theme?.board?.pattern === "none" ? "none" : "stylized";
-    this.#applyTransform();
-  }
-
-  #zoomAt(clientX, clientY, k) {
-    k = Math.min(2.2, Math.max(0.3, k));
-    const rect = this.root.getBoundingClientRect();
-    const px = clientX - rect.left, py = clientY - rect.top;
-    this.viewUserInitiated = true;
-    this.view.x = px - (px - this.view.x) * k / this.view.k;
-    this.view.y = py - (py - this.view.y) * k / this.view.k;
-    this.view.k = k;
-    this.#applyTransform();
-    this.#syncFloatingToolbar();
-  }
-
-  #toWorld(clientX, clientY, rect = null) {
-    const bounds = rect ?? this.root.getBoundingClientRect();
-    return {
-      x: (clientX - bounds.left - this.view.x) / this.view.k,
-      y: (clientY - bounds.top - this.view.y) / this.view.k
-    };
   }
 
   /**
@@ -5739,8 +5531,8 @@ export default class JournalCanvas {
     this.#syncPinSelection();
     this.#syncLinkSelection();
     for (const [id, el] of this.cardEls) el.classList.toggle("selected", this.selectedNoteIds.has(id));
-    this.#syncFloatingToolbar();
-    this.#syncFloatingToolbar();
+    this._syncFloatingToolbar();
+    this._syncFloatingToolbar();
     this.callbacks.onSelectNote(primary);
   }
 
@@ -5780,8 +5572,8 @@ export default class JournalCanvas {
       const box = el.getBoundingClientRect();
       return box.right >= left && box.left <= right && box.bottom >= top && box.top <= bottom;
     };
-    const topLeft = this.#toWorld(left, top);
-    const bottomRight = this.#toWorld(right, bottom);
+    const topLeft = this.viewport.toWorld(left, top);
+    const bottomRight = this.viewport.toWorld(right, bottom);
     const x0 = Math.min(topLeft.x, bottomRight.x), x1 = Math.max(topLeft.x, bottomRight.x);
     const y0 = Math.min(topLeft.y, bottomRight.y), y1 = Math.max(topLeft.y, bottomRight.y);
     if (this.selectionMode === "pins") {
@@ -5925,47 +5717,8 @@ export default class JournalCanvas {
   }
 
   // --- Edge pan -------------------------------------------------------------------------------
-
-  /** True while a pin drag (new thread or moving a pin) may auto-scroll the camera. */
-  #edgePanWanted() {
-    return !!this.pinInteraction
-      && (this.pinInteraction.mode === "thread" || this.pinInteraction.mode === "move"
-        || this.pinInteraction.mode === "move-owner");
-  }
-
-  #startEdgePan() {
-    if (this.edgePanFrame !== null && this.edgePanFrame !== undefined) return;
-    const win = this.root.ownerDocument.defaultView;
-    if (!win?.requestAnimationFrame || !this.#edgePanWanted() || !this.lastPointer) return;
-    const rect = this.root.getBoundingClientRect();
-    const velocity = edgePanVelocity(this.lastPointer.x, this.lastPointer.y, rect);
-    if (!velocity.x && !velocity.y) return;
-    this.edgePanFrame = win.requestAnimationFrame(() => this.#edgePanTick());
-  }
-
-  #edgePanTick() {
-    this.edgePanFrame = null;
-    // A detached canvas must never keep scrolling a camera nobody can see.
-    if (!this.root.isConnected || !this.#edgePanWanted() || !this.lastPointer) return;
-    const rect = this.root.getBoundingClientRect();
-    const velocity = edgePanVelocity(this.lastPointer.x, this.lastPointer.y, rect);
-    if (!velocity.x && !velocity.y) return;
-    // Velocity already points the way the world should slide (opposite the pointer).
-    this.viewUserInitiated = true;
-    this.view.x += velocity.x;
-    this.view.y += velocity.y;
-    this.#applyTransform();
-    // The pointer has not moved but the world under it has: redraw the drag from the same
-    // screen point so the thread (or pin) follows the camera.
-    this.#updatePinInteraction({ clientX: this.lastPointer.x, clientY: this.lastPointer.y });
-    this.#startEdgePan();
-  }
-
-  #stopEdgePan() {
-    if (this.edgePanFrame === null || this.edgePanFrame === undefined) return;
-    this.root.ownerDocument.defaultView.cancelAnimationFrame(this.edgePanFrame);
-    this.edgePanFrame = null;
-  }
+  // The viewport controller owns the loop. Call sites below use this.viewport.startEdgePan()
+  // and this.viewport.stopEdgePan().
 
   togglePinTool() {
     if (this.readOnly) return this.#warnReadOnly();
@@ -5976,7 +5729,7 @@ export default class JournalCanvas {
     this.callbacks.onPinToolChange?.(this.pinTool);
     if (!this.pinTool) this.#cancelPinInteraction();
     // With the tool armed and nothing selected the right panel edits the pen.
-    this.#syncFloatingToolbar();
+    this._syncFloatingToolbar();
   }
 
   deactivatePinTool() {
@@ -6001,7 +5754,7 @@ export default class JournalCanvas {
     this.pinTool = false;
     this.root.classList.remove("jn-placing-pin");
     this.callbacks.onPinToolChange?.(false);
-    this.#syncFloatingToolbar();
+    this._syncFloatingToolbar();
     return true;
   }
 
@@ -6036,9 +5789,9 @@ export default class JournalCanvas {
     if (pin) return { ref: pin.dataset.pinRef, noteId: pin.dataset.noteId ?? "", directPin: true };
     const card = elements.find(element => element.closest?.(".jn-card"))?.closest(".jn-card");
     if (!card) {
-      const world = this.#toWorld(ev.clientX, ev.clientY);
+      const world = this.viewport.toWorld(ev.clientX, ev.clientY);
       for (const [id] of [...this.cardEls].reverse()) {
-        const box = this.#cardBox(id);
+        const box = this._cardBox(id);
         const angle = -(box.rotation ?? 0) * Math.PI / 180;
         const dx = world.x - box.x - box.w / 2, dy = world.y - box.y - box.h / 2;
         const x = dx * Math.cos(angle) - dy * Math.sin(angle);
@@ -6076,7 +5829,7 @@ export default class JournalCanvas {
   #openBoardMenu(ev, layers = null) {
     if (!this.#boardMenuAllowed(ev, layers)) return false;
     ev.preventDefault?.();
-    const point = this.#toWorld(ev.clientX, ev.clientY);
+    const point = this.viewport.toWorld(ev.clientX, ev.clientY);
     // Center the default Plain paper under the double click; the server still clamps and
     // applies the current free-placement rules.
     this.callbacks.onCreateNoteAt?.(point.x - 110, point.y - 60, {
@@ -6097,7 +5850,7 @@ export default class JournalCanvas {
   #cancelPinInteraction({ pending = false } = {}) {
     if (!this.pinInteraction) return;
     this.#cancelPinDragFrame();
-    this.#stopEdgePan();
+    this.viewport.stopEdgePan();
     const ghost = this.pinInteraction.ghost;
     this.pinInteraction = null;
     if (!pending) this.pinOverride = null;
@@ -6109,13 +5862,13 @@ export default class JournalCanvas {
     this.#flushLinkDraw();
   }
 
-  #updatePinInteraction(ev) {
+  _updatePinInteraction(ev) {
     const state = this.pinInteraction;
     if (!state) return;
     // A pin drag runs while the root transform is fixed. Cache its viewport rect once so a
     // pointermove never forces a fresh layout just to convert client to world coordinates.
     state.rect ??= this.root.getBoundingClientRect();
-    const point = this.#toWorld(ev.clientX, ev.clientY, state.rect);
+    const point = this.viewport.toWorld(ev.clientX, ev.clientY, state.rect);
     if (state.mode === "move-owner") {
       const drag = state.groupDrag;
       if (!drag) return;
@@ -6191,7 +5944,7 @@ export default class JournalCanvas {
       if (drag) void this.#commitPinGroupDrag(drag, ev);
       return;
     }
-    const point = this.#toWorld(ev.clientX, ev.clientY, state.rect ?? null);
+    const point = this.viewport.toWorld(ev.clientX, ev.clientY, state.rect ?? null);
     const noteId = this.#hitCanvas(ev).noteId;
     if (noteId && this.#isLocked(noteId)) {
       this.#warnLocked();
@@ -6199,7 +5952,7 @@ export default class JournalCanvas {
       return;
     }
     if (noteId) this.cardSizes.delete(noteId);
-    const box = noteId ? this.#cardBox(noteId) : null;
+    const box = noteId ? this._cardBox(noteId) : null;
     const local = box ? cardNormalizedPoint(box, point) : point;
     if (!local) return this.#cancelPinInteraction();
     // Pointerup can arrive at a new point without a final pointermove; keep the ghost and the
@@ -6285,7 +6038,7 @@ export default class JournalCanvas {
   #linkEdgeAt(card, world) {
     if (!card) return null;
     const id = card.dataset.id;
-    const box = this.#cardBox(id);
+    const box = this._cardBox(id);
     const edge = cardEdgeAt(box, world);
     if (edge.distance * this.view.k <= 16) return { id, box, point: edge.point };
     const local = cardNormalizedPoint(box, world);
@@ -6309,7 +6062,7 @@ export default class JournalCanvas {
     const note = this.notes.find(item => item._id === id);
     if (!note) return null;
     const attachment = resolveAttachment(note);
-    const box = this.#cardBox(id);
+    const box = this._cardBox(id);
     const anchors = {};
     for (const [anchorId, anchor] of Object.entries(this.layout.cards?.[id]?.anchors ?? {})) {
       if (!validAnchorId(anchorId)) continue;
@@ -6376,7 +6129,7 @@ export default class JournalCanvas {
   }
 
   #pickLinkPoint(ev) {
-    const world = this.#toWorld(ev.clientX, ev.clientY);
+    const world = this.viewport.toWorld(ev.clientX, ev.clientY);
     const card = this.#linkCardAt(ev);
     const anchorHit = this.#linkAnchorAt(card, world, ev.target.closest?.(".jn-pin"));
     const edge = anchorHit ? null : this.#linkEdgeAt(card, world);
@@ -6425,7 +6178,7 @@ export default class JournalCanvas {
   #sourceAttachment() {
     const source = this.linkPlacement?.source;
     if (!source) return null;
-    const box = this.#cardBox(source.id);
+    const box = this._cardBox(source.id);
     if (source.anchorId) return this.#anchorAttachment(source.id, box, source.anchorId);
     if (source.anchor) return this.#anchorWorldAttachment(box, source.anchor);
     return threadAttachment(box, source.point);
@@ -6696,7 +6449,7 @@ export default class JournalCanvas {
     }
     const render = this.#stampRenderer();
     if (typeof render !== "function") return;
-    const box = this.#cardBox(note._id);
+    const box = this._cardBox(note._id);
     if (!(box.w > 0) || !(box.h > 0)) return;
     // The viewBox is the card box, so the renderer's outward offsets stay visible instead of
     // being clipped to the paper. Canonical stamps always use the fixed bottom-right slot.
@@ -6789,7 +6542,7 @@ export default class JournalCanvas {
 
   #openContextMenu(clientX, clientY, { noteId, labelId, editStamp = false } = {}) {
     if (this.readOnly) return this.#warnReadOnly();
-    const point = this.#toWorld(clientX, clientY);
+    const point = this.viewport.toWorld(clientX, clientY);
     if (editStamp) labelId ??= this.cardEls.get(noteId)?.querySelector(".jn-card-stamps .jn-stamp")?.dataset.stampLabelId;
     const label = this.layout.labels?.[labelId];
     let corner = isStampCorner(label?.corner) ? label.corner : DEFAULT_STAMP_CORNER;
@@ -7095,7 +6848,7 @@ export default class JournalCanvas {
       }
       ev.preventDefault();
       this.#closeContextMenu();
-      this.#zoomAt(ev.clientX, ev.clientY, this.view.k * Math.exp(-ev.deltaY * 0.0015));
+      this.viewport.zoomAt(ev.clientX, ev.clientY, this.view.k * Math.exp(-ev.deltaY * 0.0015));
     }, { passive: false });
 
     this.root.addEventListener("pointerdown", ev => {
@@ -7195,7 +6948,7 @@ export default class JournalCanvas {
             movable: !!this.#pinPoint(hit.ref)?.movable, firstAt: Date.now(),
             press: { sx: ev.clientX, sy: ev.clientY, moved: 0 } };
           this.#startLinkPreview();
-          this.#updatePinInteraction(ev);
+          this._updatePinInteraction(ev);
           return;
         }
         if (this.pinTool && !this.readOnly
@@ -7278,7 +7031,7 @@ export default class JournalCanvas {
       } else if (resizeHandle) {
         const id = resizeHandle.closest(".jn-card").dataset.id;
         const el = this.cardEls.get(id);
-        const box = this.#cardBox(id);
+        const box = this._cardBox(id);
         drag = {
           type: "resize", id, sx: ev.clientX, sy: ev.clientY,
           ow: box.w, oh: box.h, moved: 0, width: box.w, minHeight: box.h
@@ -7304,7 +7057,7 @@ export default class JournalCanvas {
           return;
         }
         const origins = new Map(selected.map(noteId => {
-          const box = this.#cardBox(noteId);
+          const box = this._cardBox(noteId);
           const stored = this.layout.cards?.[noteId] ?? {};
           return [noteId, {
             x: box.x,
@@ -7361,7 +7114,7 @@ export default class JournalCanvas {
 
     this.root.addEventListener("pointermove", ev => {
       this.lastPointer = { x: ev.clientX, y: ev.clientY };
-      if (this.pinInteraction) this.#startEdgePan();
+      if (this.pinInteraction) this.viewport.startEdgePan();
       if (this.pinInteraction) {
         // Do not call elementFromPoint during a pin drag: it can force a synchronous layout
         // before the ghost's new transform is painted. The target under the captured pointer is
@@ -7380,14 +7133,14 @@ export default class JournalCanvas {
             press.captured = true;
           }
         }
-        this.#updatePinInteraction(ev);
+        this._updatePinInteraction(ev);
         return;
       }
       const pointedPin = this.root.ownerDocument.elementFromPoint?.(ev.clientX, ev.clientY)
         ?.closest?.("[data-pin-ref]") ?? ev.target.closest?.("[data-pin-ref]");
       this.hoverPinRef = pointedPin?.dataset.pinRef ?? null;
       if (this.linkPlacement) {
-        const world = this.#toWorld(ev.clientX, ev.clientY);
+        const world = this.viewport.toWorld(ev.clientX, ev.clientY);
         const card = this.#linkCardAt(ev);
         const edge = this.#linkEdgeAt(card, world);
         this.edgePin.style.display = edge ? "" : "none";
@@ -7484,8 +7237,8 @@ export default class JournalCanvas {
         this.viewUserInitiated = true;
         this.view.x = drag.vx + dx;
         this.view.y = drag.vy + dy;
-        this.#applyTransform();
-        this.#syncFloatingToolbar();
+        this.viewport.applyTransform();
+        this._syncFloatingToolbar();
       } else if (drag.type === "selection") {
         this.#showSelectionBox(drag.sx, drag.sy, ev.clientX, ev.clientY);
       }
@@ -7501,12 +7254,12 @@ export default class JournalCanvas {
         if (ev.type !== "pointerup") this.#cancelPinInteraction();
         else if (state.mode === "move" || state.mode === "move-owner") {
           if (press.moved > DRAG_THRESHOLD || press.finish) this.#finishPinMove(ev);
-          else this.#updatePinInteraction(ev);
+          else this._updatePinInteraction(ev);
         } else if (press.moved > DRAG_THRESHOLD || press.finish) this.#finishPinConnection(ev);
         else {
           // A plain first click arms the thread. Selection feedback already happened on press;
           // the on-pin appearance popover deliberately never opens from a tap.
-          this.#updatePinInteraction(ev);
+          this._updatePinInteraction(ev);
         }
         return;
       }
@@ -7516,14 +7269,14 @@ export default class JournalCanvas {
 
       if (drag.type === "place-pin") {
         if (wasClick && ev.type === "pointerup") {
-          const point = this.#toWorld(ev.clientX, ev.clientY);
+          const point = this.viewport.toWorld(ev.clientX, ev.clientY);
           // Prefer the note under the original press. Re-hit-testing on pointerup can land on a
           // neighbouring/overlapping card or a pin and make the same edge click materialize on a
           // different note's middle. Re-measure that note first: a stale size cache turns an edge
           // click into a normalized middle coordinate.
           const noteId = drag.noteId || this.#hitCanvas(ev).noteId;
           if (noteId) this.cardSizes.delete(noteId);
-          const box = noteId ? this.#cardBox(noteId) : null;
+          const box = noteId ? this._cardBox(noteId) : null;
           let local = box ? cardNormalizedPoint(box, point) : point;
           if (box && local) {
             const edge = cardEdgeAt(box, point);
@@ -7687,7 +7440,7 @@ export default class JournalCanvas {
           this.lastLinkClick = null;
           this.selectedLinkId = null;
           this.#syncLinkSelection();
-          this.#syncFloatingToolbar();
+          this._syncFloatingToolbar();
         } else {
           this.#highlightLabels([]);
           this.lastLinkClick = { id: drag.id, at: now };
@@ -7697,7 +7450,7 @@ export default class JournalCanvas {
           for (const el of this.cardEls.values()) el.classList.remove("selected");
           this.#syncLinkSelection();
           this.callbacks.onSelectNote(null);
-          this.#syncFloatingToolbar();
+          this._syncFloatingToolbar();
         }
       } else if (drag.type === "selection") {
         this.#finishSelection(drag, ev.clientX, ev.clientY);
@@ -7786,7 +7539,7 @@ export default class JournalCanvas {
   addLabelButton() {
     if (this.readOnly) return this.#warnReadOnly();
     const rect = this.root.getBoundingClientRect();
-    const { x, y } = this.#toWorld(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    const { x, y } = this.viewport.toWorld(rect.left + rect.width / 2, rect.top + rect.height / 2);
     this.callbacks.onAddLabelAt(x, y);
   }
 
@@ -7798,7 +7551,7 @@ export default class JournalCanvas {
   /** World-space top-left for a new card centered in the current viewport. */
   newCardPosition(width = 220, height = AUTO_MIN_HEIGHT) {
     const rect = this.root.getBoundingClientRect();
-    const center = this.#toWorld(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    const center = this.viewport.toWorld(rect.left + rect.width / 2, rect.top + rect.height / 2);
     return {
       x: Math.round(center.x - width / 2),
       y: Math.round(center.y - height / 2)
@@ -7836,13 +7589,13 @@ export default class JournalCanvas {
     const card = this.layout.cards?.[noteId];
     if (!card) return;
     const el = this.cardEls.get(noteId);
-    const box = el ? this.#cardBox(noteId) : null;
+    const box = el ? this._cardBox(noteId) : null;
     const w = box?.w || 220, h = box?.h || AUTO_MIN_HEIGHT;
     const rect = this.root.getBoundingClientRect();
     this.viewUserInitiated = true;
     this.view.x = rect.width / 2 - (card.x + w / 2) * this.view.k;
     this.view.y = rect.height / 2 - (card.y + h / 2) * this.view.k;
-    this.#applyTransform();
+    this.viewport.applyTransform();
     this.#setSelection([noteId], noteId);
   }
 }
