@@ -300,6 +300,11 @@ export default class JournalCanvas {
     this.appearance = null;
     this.backgroundAppearance = null;
     this.backgroundPainter = null;
+    this.backgroundPaint = null;
+    this.backgroundPaintKey = null;
+    this.backgroundPaintFor = null;
+    this.backgroundAppearanceSignature = null;
+    this.backgroundRenderer = null;
 
     this.root = document.createElement("div");
     this.root.className = "jn-canvas";
@@ -412,6 +417,12 @@ export default class JournalCanvas {
   setAppearance(appearance = null, backgroundResolved = null) {
     this.appearance = appearance ?? null;
     this.backgroundAppearance = backgroundResolved ?? null;
+    this.backgroundAppearanceSignature = backgroundResolved
+      ? JSON.stringify(backgroundResolved) : null;
+    this.backgroundRenderer = appearance?.renderers?.renderBackground ?? null;
+    this.backgroundPaint = null;
+    this.backgroundPaintKey = null;
+    this.backgroundPaintFor = null;
     this.selectionBar?.setAppearance?.(this.appearance);
     if (this.appearance && this.backgroundAppearance) {
       // CSS uses this attribute to hide the legacy ::before/::after board layers.
@@ -559,11 +570,21 @@ export default class JournalCanvas {
     if (!this.appearance || !this.backgroundAppearance || !this.backgroundLayer) return;
     const render = this.appearance.renderers?.renderBackground;
     if (typeof render !== "function") return;
-    const paint = render({
-      appearance: this.backgroundAppearance,
-      viewport: this.#backgroundViewport()
-    });
+    const viewport = this.#backgroundViewport();
+    const key = `${viewport.width}|${viewport.height}|${viewport.zoom}`;
+    if (this.backgroundPaint && this.backgroundPaintKey === key
+        && this.backgroundPaintFor === this.backgroundAppearance
+        && this.backgroundRenderer === render) {
+      // Panning changes only texture/picture phase; reuse the static geometry instead of
+      // running the renderer (and its clone/freeze) every frame.
+      this.backgroundPainter?.update(this.#panBackgroundPaint(viewport));
+      return;
+    }
+    const paint = render({ appearance: this.backgroundAppearance, viewport });
     if (!paint) return;
+    this.backgroundPaint = paint;
+    this.backgroundPaintKey = key;
+    this.backgroundPaintFor = this.backgroundAppearance;
     if (!this.backgroundPainter) {
       this.backgroundPainter = paintBackground(this.backgroundLayer, paint);
     } else {
@@ -571,9 +592,37 @@ export default class JournalCanvas {
     }
   }
 
+  /** Rewrite only viewport-dependent offsets on a cached background description. */
+  #panBackgroundPaint(viewport) {
+    const modulo = (value, size) => size ? ((value % size) + size) % size : 0;
+    const zoom = viewport.zoom || 1;
+    const commands = (Array.isArray(this.backgroundPaint.commands)
+      ? this.backgroundPaint.commands : []).map(command => {
+      if (command.type === "texture") {
+        return {
+          ...command,
+          offsetX: modulo(viewport.panX * zoom, command.tileWidth),
+          offsetY: modulo(viewport.panY * zoom, command.tileHeight)
+        };
+      }
+      if (command.type === "picture" && command.repeat) {
+        return {
+          ...command,
+          x: modulo(viewport.panX * zoom, command.width),
+          y: modulo(viewport.panY * zoom, command.height)
+        };
+      }
+      return command;
+    });
+    return { ...this.backgroundPaint, commands };
+  }
+
   #disposeBackgroundPainter() {
     this.backgroundPainter?.dispose?.();
     this.backgroundPainter = null;
+    this.backgroundPaint = null;
+    this.backgroundPaintKey = null;
+    this.backgroundPaintFor = null;
   }
 
   // --- Canonical note appearance ------------------------------------------------------------

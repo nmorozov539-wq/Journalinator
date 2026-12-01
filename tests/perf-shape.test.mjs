@@ -129,3 +129,45 @@ test("an unchanged selection-bar signature performs no option rebuild", () => {
     bar.element.remove();
   }
 });
+
+test("panning reuses cached background geometry instead of re-rendering", () => {
+  let renders = 0;
+  const facade = {
+    renderers: {
+      renderBackground: ({ viewport }) => {
+        renders += 1;
+        return {
+          commands: [{
+            type: "texture", layer: "texture", asset: { src: "cork", status: "ready" },
+            tileWidth: 100, tileHeight: 100, offsetX: viewport.panX, offsetY: viewport.panY,
+            opacity: 1, color: "#000000", tintable: false
+          }],
+          geometry: { viewport },
+          diagnostics: []
+        };
+      }
+    }
+  };
+  const canvas = mount();
+  try {
+    canvas.root.style.width = "1200px";
+    canvas.root.style.height = "800px";
+    canvas.setAppearance(facade, { color: "#111111" });
+    const afterPaint = renders;
+    assert.ok(afterPaint >= 1);
+    canvas.setView({ x: 40, y: 30, k: 1 });
+    canvas.setView({ x: 80, y: 60, k: 1 });
+    canvas.setView({ x: 120, y: 90, k: 1 });
+    assert.equal(renders, afterPaint, "pan-only frames reuse the static background geometry");
+    canvas.setView({ x: 0, y: 0, k: 1.5 });
+    const renderedPan = renders;
+    canvas.setView({ x: 500, y: 350, k: 1.5 });
+    const texture = canvas.backgroundLayer.querySelector('[data-jn-bg-layer="texture"]');
+    assert.equal(renders, renderedPan, "fractional-zoom pan still reuses geometry");
+    assert.equal(texture.style.backgroundPosition, "0px 50px",
+      "fractional zoom uses the screen-space tile period, not zoom squared");
+  } finally {
+    canvas.disconnectGeometry();
+    canvas.root.remove();
+  }
+});
