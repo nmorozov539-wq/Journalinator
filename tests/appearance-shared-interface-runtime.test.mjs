@@ -1207,3 +1207,34 @@ test("a shared-interface apply before the source refresh cannot publish a pre-re
     game.settings.set = originalSet;
   }
 });
+
+test("corrupt stored shared-interface values never replace the last good snapshot", async () => {
+  const gm = makeUser("GMCorruptValues00001", { isGM: true });
+  const env = installFoundry({ user: gm, users: [gm] });
+  const api = await startAppearanceRuntime();
+
+  await api.settings.apply({
+    target: sharedInterfaceTarget,
+    expectedRevision: 0,
+    patch: { set: { interface: { mode: "light", roles: { base: literal("#335577") } } }, unset: [] }
+  });
+  await flush();
+  const before = clone(setting(env, SETTINGS.interfaceSnapshot));
+  assert.equal(before.status, "ready");
+  assert.equal(before.interface.roles.base, "#335577");
+
+  setSetting(env, SETTINGS.sharedInterface, {
+    version: 1,
+    revision: 2,
+    values: { interface: { mode: "purple" } },
+    lastWrite: null
+  });
+  Hooks.callAll("updateSetting", { key: `${MODULE_ID}.${SETTINGS.sharedInterface}` });
+  await flush();
+
+  assert.deepEqual(setting(env, SETTINGS.interfaceSnapshot), before,
+    "invalid stored values must not be published as built-in defaults");
+  const resolved = api.resolve({ target: sharedInterfaceTarget });
+  assert.ok(resolved.diagnostics.some(item => item.code === "invalid-input"),
+    "the corrupt look is reported, not silently applied");
+});

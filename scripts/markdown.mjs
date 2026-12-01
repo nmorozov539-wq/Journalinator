@@ -5,6 +5,8 @@
  * module does not need to bundle or build a converter. The HTML is passed through Foundry's own
  * `cleanHTML` allowlist before it reaches the DOM.
  */
+import { failClosedSanitizer } from "./document/render.mjs";
+
 const OPTIONS = Object.freeze({
   tasklists: true,
   tables: true,
@@ -72,7 +74,7 @@ export function renderMarkdown(text, { interactiveTasks = false } = {}) {
   if (!active) return html;
 
   const clean = globalThis.foundry?.utils?.cleanHTML;
-  const safe = typeof clean === "function" ? clean(html) : html;
+  const safe = typeof clean === "function" ? clean(html) : failClosedSanitizer()(html);
   return polishHtml(safe, interactiveTasks);
 }
 

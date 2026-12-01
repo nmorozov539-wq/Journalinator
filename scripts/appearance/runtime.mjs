@@ -37,7 +37,6 @@ const MODULE_ID = "fvtt-journalinator";
 const ALWAYS_PUBLISH_BLOCKING = new Set([
   "invalid-input", "incompatible", "unsupported-version", "missing-asset"
 ]);
-
 /**
  * A missing swatch/palette ColorValue resolves to its stored per-reference
  * fallback and is still a valid look. Only a missing interface definition (the
@@ -743,6 +742,10 @@ export function createAppearanceRuntime({
         "Journalinator: shared interface publication skipped",
         blocking.map(diagnostic => diagnostic.code)
       );
+      return null;
+    }
+    if (resolved?.value === null || resolved?.value === undefined) {
+      console.warn("Journalinator: shared interface publication skipped: no resolved interface");
       return null;
     }
     const previous = interfacePublisher.readSnapshot();

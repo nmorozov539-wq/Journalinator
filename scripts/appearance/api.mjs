@@ -137,6 +137,18 @@ export function createAppearanceApi(deps) {
     });
   }
 
+  function unavailable(error) {
+    console.warn("Journalinator: appearance resolution failed", error);
+    return deepFreeze({
+      domain: null,
+      value: null,
+      diagnostics: [{ code: "invalid-input", message: "appearance is unavailable" }],
+      dependencies: { definitions: [], assets: [], palettes: [], players: [] },
+      requestedIds: {},
+      key: "invalid"
+    });
+  }
+
   function resolve({ target: rawTarget, context = {}, draft = null } = {}) {
     const checked = checkedTarget(rawTarget);
     if (!checked.ok) {
@@ -146,43 +158,47 @@ export function createAppearanceApi(deps) {
       });
     }
     const target = checked.target;
-    const snapshot = read(target);
-    const privateTarget = target.board === "private" || target.kind === "private-background";
-    const privateDenied = new Set(["invalid-input", "missing-target", "forbidden"]);
-    if (privateTarget
-        && snapshot.diagnostics?.some(entry => privateDenied.has(entry.code))
-        && !Object.keys(snapshot.effectiveInput ?? {}).length) {
-      return deepFreeze({
-        domain: null,
-        value: null,
-        diagnostics: snapshot.diagnostics,
-        dependencies: { definitions: [], assets: [], palettes: [], players: [] },
-        requestedIds: {},
-        key: "unavailable"
+    try {
+      const snapshot = read(target) ?? {};
+      const privateTarget = target.board === "private" || target.kind === "private-background";
+      const privateDenied = new Set(["invalid-input", "missing-target", "forbidden"]);
+      if (privateTarget
+          && snapshot.diagnostics?.some(entry => privateDenied.has(entry.code))
+          && !Object.keys(snapshot.effectiveInput ?? {}).length) {
+        return deepFreeze({
+          domain: null,
+          value: null,
+          diagnostics: snapshot.diagnostics ?? [],
+          dependencies: { definitions: [], assets: [], palettes: [], players: [] },
+          requestedIds: {},
+          key: "unavailable"
+        });
+      }
+      let effective = cloneJson(snapshot.effectiveInput ?? {});
+      if (draft) {
+        const patch = validatePatch(draft, { allowedRoots: rootsForTarget(target) });
+        if (patch.ok) effective = applyPatchToValues(effective, patch.value);
+      }
+      const baseContext = typeof getContext === "function" ? getContext(target) : {};
+      const result = resolveAppearance({
+        target,
+        settings: { effectiveInput: effective },
+        registry,
+        palettes: palettesService,
+        assets,
+        context: { ...baseContext, ...context }
       });
+      const cached = cache.get(result.key);
+      if (cached && !snapshot.diagnostics?.length) return cached;
+      if (snapshot.diagnostics?.length) {
+        // Do not cache a diagnostic-augmented copy under the clean result key.
+        return deepFreeze({ ...result, diagnostics: [...snapshot.diagnostics, ...result.diagnostics] });
+      }
+      cache.set(result.key, result);
+      return result;
+    } catch (error) {
+      return unavailable(error);
     }
-    let effective = cloneJson(snapshot.effectiveInput ?? {});
-    if (draft) {
-      const patch = validatePatch(draft, { allowedRoots: rootsForTarget(target) });
-      if (patch.ok) effective = applyPatchToValues(effective, patch.value);
-    }
-    const baseContext = typeof getContext === "function" ? getContext(target) : {};
-    const result = resolveAppearance({
-      target,
-      settings: { effectiveInput: effective },
-      registry,
-      palettes: palettesService,
-      assets,
-      context: { ...baseContext, ...context }
-    });
-    const cached = cache.get(result.key);
-    if (cached && !snapshot.diagnostics?.length) return cached;
-    if (snapshot.diagnostics?.length) {
-      // Do not cache a diagnostic-augmented copy under the clean result key.
-      return deepFreeze({ ...result, diagnostics: [...snapshot.diagnostics, ...result.diagnostics] });
-    }
-    cache.set(result.key, result);
-    return result;
   }
 
   function subscribe(options, listener) {

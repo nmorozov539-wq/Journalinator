@@ -541,7 +541,22 @@ function applyPlaceholders(html, parsed, options) {
 }
 
 function defaultSanitizer() {
-  return globalThis.foundry?.utils?.cleanHTML;
+  const clean = globalThis.foundry?.utils?.cleanHTML;
+  return typeof clean === "function" ? clean : failClosedSanitizer();
+}
+
+/**
+ * Last-resort sanitizer when Foundry's `cleanHTML` is unavailable. It escapes all markup so
+ * renderer output can never pass through as raw HTML; callers that need formatted output must
+ * provide a real sanitizer.
+ */
+export function failClosedSanitizer() {
+  return html => String(html ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 /**
@@ -571,15 +586,21 @@ export function renderDocument(parsed, {
   if (!parsed) return "";
   const converter = getConverter();
   let html;
+  let converted = false;
 
   if (!converter) {
     html = escapePlainText(parsed.body ?? "");
   } else {
+    converted = true;
     html = finaliseHeadings(resolveMarkers(converter.makeHtml(buildRenderSource(parsed))), parsed);
   }
 
-  const clean = typeof sanitizer === "function" ? sanitizer : defaultSanitizer();
-  html = typeof clean === "function" ? String(clean(html)) : String(html);
+  // When the converter is missing the string is already escaped plain text; running the
+  // fail-closed HTML escaper over it would turn entities into visible `&amp;...` text.
+  if (converted) {
+    const clean = typeof sanitizer === "function" ? sanitizer : defaultSanitizer();
+    html = typeof clean === "function" ? String(clean(html)) : String(html);
+  }
   html = polishTaskCheckboxes(html, interactiveTasks);
   html = polishLinks(html);
   html = applyPlaceholders(html, parsed, { placeholderLabels, labels, t });

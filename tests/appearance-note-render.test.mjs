@@ -23,6 +23,9 @@ const { installFoundry, makeContainers, makeUser } = await import("./fake-foundr
 const gm = makeUser("NoteRenderGM0001", { isGM: true, name: "GM" });
 const env = installFoundry({ user: gm, users: [gm] });
 await makeContainers(env);
+// Production Foundry always provides `cleanHTML`; the visual suite simulates it so these
+// tests exercise rendering, not the fail-closed fallback (covered in document-render tests).
+foundry.utils.cleanHTML = html => html;
 const { registerSocket } = await import("../scripts/socket.mjs");
 const { default: JournalCanvas } = await import("../scripts/app/canvas.mjs");
 const { renderNote } = await import("../scripts/appearance/render/note.mjs");
@@ -438,4 +441,30 @@ test("Auto follows structure without rewriting the body or showing the Profile n
     "Auto choosing the fitting plain renderer is not an incomplete-Profile failure");
   assert.match(bodyOf(card).textContent, /Only prose remains/);
   cleanup(canvas);
+});
+
+test("the note host does not double-escape plain text when Showdown and cleanHTML are both absent", () => {
+  const note = makeNote("RenderNoConverter", "first <line>\nsecond & more");
+  const appearance = rawAppearance();
+  const originalShowdown = globalThis.showdown;
+  const originalClean = foundry.utils.cleanHTML;
+  delete globalThis.showdown;
+  delete foundry.utils.cleanHTML;
+  try {
+    const rendered = renderNote({
+      appearance,
+      body: note.system.body,
+      noteId: note._id,
+      document: dom.window.document,
+      registry,
+      registryRevision: registry.revision
+    });
+    assert.doesNotMatch(rendered.html, /&amp;#/, "entities are escaped only once");
+    assert.doesNotMatch(rendered.html, /<script/i);
+    assert.match(rendered.html, /&lt;|&#60;/);
+    assert.match(rendered.html, /&amp;|&#38;/);
+  } finally {
+    globalThis.showdown = originalShowdown;
+    foundry.utils.cleanHTML = originalClean;
+  }
 });

@@ -121,6 +121,12 @@ test("AssetRef accepts safe relative and HTTPS sources and rejects unsafe forms"
   );
   assert.deepEqual(accepted(validateAssetRef({ src: "https://example.com/bundled.svg" })),
     { src: "https://example.com/bundled.svg" });
+  assert.deepEqual(accepted(validateAssetRef({ src: "modules/x/cork%2Esvg" })),
+    { src: "modules/x/cork%2Esvg" }, "an encoded dot inside a filename is not a dot segment");
+  assert.deepEqual(accepted(validateAssetRef({ src: "assets/50%20off.png" })),
+    { src: "assets/50%20off.png" });
+  assert.deepEqual(accepted(validateAssetRef({ src: "assets/caf%C3%A9.png" })),
+    { src: "assets/caf%C3%A9.png" });
 
   for (const src of [
     "/absolute/path.png",
@@ -130,6 +136,11 @@ test("AssetRef accepts safe relative and HTTPS sources and rejects unsafe forms"
     "assets/../secret.png",
     "assets/%2e%2e/secret.png",
     "assets/%2E%2E%2Fsecret.png",
+    "assets/%252e%252e/secret.png",
+    "assets/%252E%252E%252Fsecret.png",
+    "assets%252fsecret.png",
+    "assets%255csecret.png",
+    "assets/100%25.png",
     "javascript:alert(1)",
     "data:image/svg+xml;base64,PHN2Zz4=",
     "blob:https://example.com/id",

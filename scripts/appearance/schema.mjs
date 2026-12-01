@@ -140,11 +140,19 @@ export function hexToRgb(hex) {
 // --- assets ---------------------------------------------------------------------------------
 
 function decoded(value) {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return null;
+  let current = value;
+  for (let depth = 0; depth < 4; depth++) {
+    let next;
+    try {
+      next = decodeURIComponent(current);
+    } catch {
+      return null;
+    }
+    if (next === current) return current;
+    current = next;
   }
+  // Still changing after four passes: an over-encoded path can decode differently downstream.
+  return null;
 }
 
 /**
@@ -158,16 +166,23 @@ export function validateAssetRef(value, path = "asset") {
   const src = value.src.trim();
   if (!src || src.length > LIMITS.assetSrc) return invalid(`${path}.src is empty or too long`);
   if (CONTROL_CHARS.test(src)) return invalid(`${path}.src contains control characters`);
+  if (/%25/i.test(src)) return invalid(`${path}.src must not contain encoded percent signs`);
   if (src.startsWith("/") || src.startsWith("\\") || src.startsWith("//") || src.includes("\\")) {
     return invalid(`${path}.src must be relative or https`);
   }
   const decodedSrc = decoded(src);
-  if (decodedSrc === null) return invalid(`${path}.src has invalid percent encoding`);
+  if (decodedSrc === null) return invalid(`${path}.src has invalid or nested percent encoding`);
   if (CONTROL_CHARS.test(decodedSrc)) return invalid(`${path}.src contains control characters`);
   if (decodedSrc.startsWith("/") || decodedSrc.includes("\\") || decodedSrc.startsWith("//")) {
     return invalid(`${path}.src must be relative or https`);
   }
-  if (TRAVERSAL.test(decodedSrc.replace(/\\/g, "/"))) return invalid(`${path}.src contains traversal`);
+  if (TRAVERSAL.test(decodedSrc.replace(/\\/g, "/"))) {
+    return invalid(`${path}.src contains traversal`);
+  }
+  // Encoded separators are rejected even when another consumer might decode again. Encoded
+  // dots are safe when they are part of a filename; a `%2e%2e` dot segment is caught by the
+  // stable-decoded traversal check above.
+  if (/%2f|%5c/i.test(src)) return invalid(`${path}.src contains encoded path syntax`);
   if (decodedSrc.includes("#")) return invalid(`${path}.src must not contain a CSS fragment`);
   const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(decodedSrc);
   if (scheme) {

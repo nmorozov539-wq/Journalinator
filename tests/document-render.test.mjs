@@ -401,3 +401,46 @@ test("renderDocument returns a string and renderNoteBody returns parsed plus htm
   assert.ok(result.parsed);
   assert.equal(typeof result.html, "string");
 });
+
+test("rendering fails closed when Foundry's sanitizer is unavailable", () => {
+  const original = globalThis.foundry.utils.cleanHTML;
+  delete globalThis.foundry.utils.cleanHTML;
+  try {
+    const rendered = renderNoteBody("# Title\n\n<script>alert(1)</script>\n\n**bold**").html;
+    assert.doesNotMatch(rendered, /<script/i, "raw script markup never passes through");
+    assert.match(rendered, /&lt;script&gt;/, "unsafe markup is escaped as text");
+    assert.doesNotMatch(rendered, /<strong>bold<\/strong>/, "markup is escaped, not trusted");
+
+    const direct = renderDocument(parseDocument("plain <b>raw</b>", { selectedLayout: "plain" }));
+    assert.doesNotMatch(direct, /<b>raw<\/b>/);
+    assert.match(direct, /&lt;b&gt;raw&lt;\/b&gt;/);
+  } finally {
+    globalThis.foundry.utils.cleanHTML = original;
+  }
+});
+
+test("a provided sanitizer still permits its safe markup", () => {
+  const rendered = renderNoteBody("# Title\n\n<script>alert(1)</script>", {
+    sanitizer: html => String(html).replace(/<script[\s\S]*?<\/script>/gi, "")
+  }).html;
+  assert.doesNotMatch(rendered, /<script/i);
+  assert.match(rendered, /<h1 class="jn-note-title">Title<\/h1>/,
+    "the caller-supplied sanitizer keeps permitted formatting");
+});
+
+test("missing converter and sanitizer produce plain text exactly once, not double-escaped", () => {
+  const originalShowdown = globalThis.showdown;
+  const originalClean = globalThis.foundry.utils.cleanHTML;
+  delete globalThis.showdown;
+  delete globalThis.foundry.utils.cleanHTML;
+  try {
+    const rendered = renderNoteBody("a < b & c").html;
+    assert.match(rendered, /&lt;|&#60;/);
+    assert.match(rendered, /&amp;|&#38;/);
+    assert.doesNotMatch(rendered, /&amp;#/, "entities are not escaped a second time");
+    assert.doesNotMatch(rendered, /<script/i);
+  } finally {
+    globalThis.showdown = originalShowdown;
+    globalThis.foundry.utils.cleanHTML = originalClean;
+  }
+});

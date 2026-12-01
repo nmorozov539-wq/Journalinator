@@ -10,7 +10,8 @@ import {
 } from "./types.mjs";
 import {
   applyPatchToValues, cloneJson, deepEqual, isPlainObject, patchIsNoop, readEnvelope,
-  validateCategoryValues, validateEnvelopeForWrite, validatePatch, validateTarget
+  validateCategoryValues, validateEnvelopeForWrite, validatePatch, validateTarget,
+  validateViewerValues
 } from "./schema.mjs";
 
 export function rootsForTarget(target) {
@@ -61,6 +62,31 @@ function compact(value) {
 }
 
 /**
+ * Validates the values this target would actually consume. A future version or a corrupt
+ * category is ignored for rendering rather than thrown from a resolver; the stored document is
+ * never rewritten by a read.
+ */
+function storedValuesProblem(target, values) {
+  const selected = selectTargetValues(target, values ?? {});
+  if (target.kind === "viewer") {
+    const result = validateViewerValues(compact(selected));
+    return result.ok ? null : result.error;
+  }
+  for (const [category, value] of Object.entries(selected)) {
+    const result = validateCategoryValues(category, value);
+    if (!result.ok) return result.error;
+  }
+  return null;
+}
+
+function legacyInput(legacy) {
+  if (!legacy || !isPlainObject(legacy)) return {};
+  const effective = {};
+  for (const [key, value] of Object.entries(legacy)) effective[key] = cloneJson(value);
+  return compact(effective);
+}
+
+/**
  * Builds the synchronous read result. `legacy` is a partial projection supplied
  * by the adapter; stored values always win, and the old fields remain untouched.
  */
@@ -87,7 +113,28 @@ export function readSettingsSnapshot({ target, rawEnvelope, legacy = null, diagn
       diagnostics: [...diagnostics, { code: read.error.code === "unsupported-version" ? "unsupported-version" : "invalid-input", message: read.error.message }]
     };
   }
-  const unknown = read.unknownVersion;
+  if (read.unknownVersion) {
+    // Future envelopes are preserved in storage but never applied or rewritten by a read.
+    return {
+      stored: null,
+      effectiveInput: legacyInput(legacy),
+      revision: 0,
+      diagnostics: [...diagnostics, { code: "unsupported-version", message: "unknown appearance envelope version" }]
+    };
+  }
+  const problem = storedValuesProblem(cleanTarget, read.envelope.values);
+  if (problem) {
+    return {
+      stored: null,
+      effectiveInput: legacyInput(legacy),
+      revision: 0,
+      diagnostics: [...diagnostics, {
+        code: "invalid-input",
+        path: problem.path ?? null,
+        message: problem.message ?? "stored appearance values are invalid"
+      }]
+    };
+  }
   const stored = read.absent ? null : cloneJson(selectTargetValues(cleanTarget, read.envelope.values));
   const effective = cloneJson(selectTargetValues(cleanTarget, read.envelope.values));
   if (legacy && isPlainObject(legacy)) {
@@ -98,10 +145,8 @@ export function readSettingsSnapshot({ target, rawEnvelope, legacy = null, diagn
   return {
     stored,
     effectiveInput: compact(effective),
-    revision: unknown ? 0 : read.envelope.revision,
-    diagnostics: unknown
-      ? [...diagnostics, { code: "unsupported-version", message: "unknown appearance envelope version" }]
-      : [...diagnostics]
+    revision: read.absent ? 0 : read.envelope.revision,
+    diagnostics: [...diagnostics]
   };
 }
 

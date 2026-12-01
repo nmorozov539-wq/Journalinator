@@ -6,7 +6,7 @@
  * sanitised and a failure falls back to readable Markdown.
  */
 import { parseDocument } from "../../document/parse.mjs";
-import { renderDocument } from "../../document/render.mjs";
+import { failClosedSanitizer, renderDocument } from "../../document/render.mjs";
 import { cloneJson, deepFreeze, normalizeHex } from "../schema.mjs";
 import { measureNote } from "./measurement.mjs";
 import { resolveSilhouette, silhouetteCss } from "./silhouette.mjs";
@@ -198,7 +198,7 @@ function buildPaper(document, html, measurement, appearance) {
 
 function fallbackSanitizer() {
   const clean = globalThis.foundry?.utils?.cleanHTML;
-  return typeof clean === "function" ? clean : identity;
+  return typeof clean === "function" ? clean : failClosedSanitizer();
 }
 
 function sizingFor(effectiveId, parsed, registry) {
@@ -323,11 +323,18 @@ export function renderNote({
   const parsed = parseDocument(body ?? "", { selectedLayout: legacySelectedLayout, template });
   const registryRenderers = registry ?? null;
   const sanitize = typeof sanitizer === "function" ? sanitizer : fallbackSanitizer();
+  // Without Showdown the only safe output is escaped plain text. Do not route through a custom
+  // renderer that could return markup, and do not run the fail-closed sanitizer over text that
+  // `renderDocument` already escaped (that would turn entities into visible `&amp;...`).
+  const converterAvailable = Boolean(globalThis.showdown?.Converter);
 
   let effectiveRendererId = appearance.rendererId ?? "journalinator:auto";
   let measureKey = "";
   let html = "";
   let rendererParsed = parsed;
+  // True when the returned HTML is already-escaped plain text from `renderDocument`; the host
+  // must not run the fail-closed sanitizer over it again.
+  let plainFallback = false;
 
   const autoCandidates = effectiveRendererId === "journalinator:auto"
     ? (Array.isArray(appearance.autoRenderers) ? appearance.autoRenderers : [])
@@ -370,10 +377,12 @@ export function renderNote({
     if (!rendered.ok) {
       diagnostics.push(rendered.diagnostic);
       html = safeMarkdown(parsed, { sanitizer, readOnly, template });
+      plainFallback = !converterAvailable;
       effectiveRendererId = "journalinator:plain";
       measureKey = "fallback-markdown:v1";
     } else {
       html = rendered.html;
+      plainFallback = !converterAvailable;
       measureKey = rendered.measureKey;
       rendererParsed = rendered.parsed;
     }
@@ -383,6 +392,7 @@ export function renderNote({
     if (!callbacks || !definition) {
       diagnostics.push(diagnosticsFor("missing-definition", `note renderer ${effectiveRendererId} is unavailable`, { id: effectiveRendererId }));
       html = safeMarkdown(parsed, { sanitizer, readOnly, template });
+      plainFallback = !converterAvailable;
       effectiveRendererId = "journalinator:plain";
       measureKey = "fallback-markdown:v1";
     } else {
@@ -399,6 +409,7 @@ export function renderNote({
       if (!supported) {
         diagnostics.push(diagnosticsFor("renderer-error", `renderer ${effectiveRendererId} does not support this body`, { id: effectiveRendererId }));
         html = safeMarkdown(parsed, { sanitizer, readOnly, template });
+        plainFallback = !converterAvailable;
         effectiveRendererId = "journalinator:plain";
         measureKey = "fallback-markdown:v1";
       } else {
@@ -425,6 +436,7 @@ export function renderNote({
             id: effectiveRendererId, error: String(err)
           }));
           html = safeMarkdown(parsed, { sanitizer, readOnly, template });
+          plainFallback = !converterAvailable;
           effectiveRendererId = "journalinator:plain";
           measureKey = "fallback-markdown:v1";
         }
@@ -432,8 +444,9 @@ export function renderNote({
     }
   }
 
-  // The host sanitizes the final output once, even for trusted companion code.
-  html = String(sanitize(html));
+  // The host sanitizes the final output once, even for trusted companion code. Plain text with
+  // no markup needs no sanitizer and must not be escaped twice.
+  if (!plainFallback && /[<>]/.test(html)) html = String(sanitize(html));
   const measurement = measureNote({
     appearance: {
       ...appearance,
