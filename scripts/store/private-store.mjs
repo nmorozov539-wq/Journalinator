@@ -5,6 +5,7 @@ import {
 import { normalizeLinkColor } from "../link-colors.mjs";
 import { validAnchorId } from "../anchors.mjs";
 import { isSafeTargetId } from "../board/keys.mjs";
+import { placementSize as sharedPlacementSize } from "../board/geometry.mjs";
 import { normalizePinLink, resolvePin, validPinPosition } from "../board-pins.mjs";
 import { DEFAULT_STAMP_CORNER, STAMP_COLORS, isStampCorner, stampUrl } from "../stamps.mjs";
 import {
@@ -551,13 +552,11 @@ function positive(value) {
 /** Rendered size hint for placement from v2 `sizing`, never old width/height. */
 function cardPlacementSize(card, note) {
   const layout = getLayout(note?.layout ?? "plain");
-  if (card?.sizing?.mode === "manual"
-      && positive(card.sizing.width) && positive(card.sizing.minHeight)) {
-    return { width: card.sizing.width, height: card.sizing.minHeight };
-  }
   // Automatic cards have no stored rendered box. Reserve the layout's widest step so
   // placement can only err by leaving breathing room, never by overlapping measured text.
-  return { width: layout.widths[layout.widths.length - 1], height: layout.minHeight };
+  return sharedPlacementSize(card, {
+    width: layout.widths[layout.widths.length - 1], height: layout.minHeight
+  });
 }
 
 function rotatedCardBounds(card, note) {

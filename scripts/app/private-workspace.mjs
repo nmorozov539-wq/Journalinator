@@ -8,6 +8,7 @@ import {
 } from "../anchors.mjs";
 import { boardPinRef, normalizePinLink, resolvePin, validPinPosition } from "../board-pins.mjs";
 import { layoutDependencies, pruneNoteLinks } from "../board/graph.mjs";
+import { cardBox as sharedCardBox } from "../board/geometry.mjs";
 import { hasOwnEntry, isSafeLabelId, isSafeTargetId, own } from "../board/keys.mjs";
 import { isLinkColor, normalizeLinkColor } from "../link-colors.mjs";
 import {
@@ -357,18 +358,10 @@ export default class PrivateWorkspace {
 
   #box(card, note) {
     const definition = getLayout(note?.layout);
-    if (card?.sizing?.mode === "manual"
-        && Number.isFinite(card.sizing.width) && Number.isFinite(card.sizing.minHeight)) {
-      return { x: card.x, y: card.y, w: card.sizing.width, h: card.sizing.minHeight,
-        rotation: card.rotation ?? 0 };
-    }
-    return {
-      x: Number.isFinite(card?.x) ? card.x : 0,
-      y: Number.isFinite(card?.y) ? card.y : 0,
-      w: Number.isFinite(card?.width) && card.width > 0 ? card.width : definition.widths[definition.widths.length - 1],
-      h: Number.isFinite(card?.height) && card.height > 0 ? card.height : definition.minHeight,
-      rotation: Number.isFinite(card?.rotation) ? card.rotation : 0
-    };
+    return sharedCardBox(card, {
+      width: definition.widths[definition.widths.length - 1],
+      height: definition.minHeight
+    });
   }
 
   /**

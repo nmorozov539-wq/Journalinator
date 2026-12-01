@@ -15,6 +15,7 @@ import { noteImagePath } from "./image-url.mjs";
 import { hasOwnEntry, isSafeLabelId, isSafeObjectKey, isSafeTargetId, own } from "./board/keys.mjs";
 import { getLayout, isLayout } from "./layouts/registry.mjs";
 import { originFromBox } from "./sizing/geometry.mjs";
+import { cardBox as sharedCardBox } from "./board/geometry.mjs";
 import { isFont, isPaper, seededSkin, tiltForSkin } from "./skins/registry.mjs";
 import { noteSchemaProblem, worldSchemaStatus } from "./store/schema-guard.mjs";
 import {
@@ -439,21 +440,7 @@ function isLiveSharedNotePage(page) {
  * the legacy stored width/height when present, and otherwise the smallest Plain card.
  */
 function cardBox(note, card) {
-  const manualWidth = card?.sizing?.mode === "manual" ? card.sizing.width : null;
-  const manualHeight = card?.sizing?.mode === "manual" ? card.sizing.minHeight : null;
-  const width = Number.isFinite(manualWidth) && manualWidth > 0
-    ? manualWidth
-    : Number.isFinite(card?.width) && card.width > 0 ? card.width : 220;
-  const height = Number.isFinite(manualHeight) && manualHeight > 0
-    ? manualHeight
-    : Number.isFinite(card?.height) && card.height > 0 ? card.height : 120;
-  return {
-    x: Number.isFinite(card?.x) ? card.x : 0,
-    y: Number.isFinite(card?.y) ? card.y : 0,
-    w: width,
-    h: height,
-    rotation: Number.isFinite(card?.rotation) ? card.rotation : 0
-  };
+  return sharedCardBox(card, { width: 220, height: 120 });
 }
 
 /**
