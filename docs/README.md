@@ -1,10 +1,10 @@
 # Journalinator 0.11.2 documentation
 
-This directory is the active work order for the `appearance-api` branch at commit `03f2be1`. The source version is 0.11.2, but the implementation is **incomplete**: the release commits `d42cded` and `03f2be1` are premature metadata, not a finished release. Orders 27–31 (module decomposition) and 33 (CSS split) remain to be implemented; 26, 23, 24 and 32 are only partly fulfilled, and live gates L01–L10 are pending. Follow the [decomposition restart](0.11.2-DECOMPOSITION-RESTART.md) recovery order. The execution record lists every accepted, disproved or pending/blocked work order. Recheck HEAD and code before each work order because line numbers in the source review are snapshots.
+This directory is the active work order for the `appearance-api` branch. The source version is 0.11.2. The module decomposition, CSS split/cleanup and partial-order follow-ups are complete behind stable façades; offline gates pass. The dedicated Foundry v14 live gates L01–L10 remain **pending** because no safe test world with a GM, two players and a two-tab private owner is available. No tag, push, publish or deploy was performed, and 0.11.2 is not claimed as live-verified. The [execution record](0.11.2-EXECUTION.md) lists every accepted, disproved or pending work order and the recovery commit hashes; the [decomposition restart](0.11.2-DECOMPOSITION-RESTART.md) remains the historical recovery guide. Recheck HEAD and code before each change because line numbers in the source review are snapshots.
 
 Read in this order:
 
-0. [0.11.2 decomposition restart](0.11.2-DECOMPOSITION-RESTART.md): next-session handoff correcting the premature release claim and completing skipped architecture work.
+0. [0.11.2 decomposition restart](0.11.2-DECOMPOSITION-RESTART.md): historical recovery guide for the completed decomposition and CSS work.
 1. [0.11.2 plan](0.11.2-PLAN.md): exact sequence, dependencies, and final shape.
 2. [Decisions and contracts](0.11.2-DECISIONS.md): resolved product and technical choices.
 3. [Agent workflow](0.11.2-WORKFLOW.md): orchestrator, subagent assignments, review, and commits.

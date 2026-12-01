@@ -9,7 +9,8 @@ Patch notes for every published Journalinator version, plus the historical inves
 - Made delete/trash/undo/permanent delete preserve or clean the complete note/card/pin/pin-link/label/link graph on both boards; expanded shared lock/write sets and rollback, made pin undo requester-scoped, and bounded move coordinates.
 - Corrected live note-link contrast on all papers, preserved `expectedRevision:null`, made viewer presets stop following the GM, fixed private legacy layout and auto-renderer/asset dependencies, filtered runtime hooks and bounded asset status maps.
 - Fixed measurement layout/width/cache dependencies, added per-card render diffing, selection-bar signature gating, pre-resolver appearance caching, static background pan geometry, shared card-box geometry and interactive hit/write coalescing.
-- Known limitation: the planned socket/canvas/journal-app/private-workspace/appearance-panel/CSS decompositions are not complete in this build. Offline tests pass; the dedicated Foundry v14 multiplayer/visual gate remains pending.
+- Split the socket, canvas, journal app, private workspace, remaining large modules and base CSS into cohesive modules behind the existing façades. The base stylesheet is now 13 ordered fragments; only selectors with verified absent producers were removed, statistics CSS is preserved, and tests read the manifest cascade.
+- Known limitation: offline tests, checks and package inspection pass, but the dedicated Foundry v14 multiplayer/visual gate remains pending. No tag, push, publish or deploy is included.
 
 ## 0.11.1 — Interface polish and appearance presets
 

@@ -1,6 +1,6 @@
 /* Stylized canvas materials.
  *
- * Loaded after journal.css, this file replaces the legacy digital board and the old card
+ * Loaded after the ordered journal fragments, this file replaces the legacy digital board and the old card
  * chrome with the selected cork/paper presentation. It deliberately paints the *paper* on
  * `.jn-card-paper` (the legacy `.jn-card-main` rules remain for older DOM); the card root stays
  * an unclipped, transparent placement box so pins, stamps, the author signature, the resize

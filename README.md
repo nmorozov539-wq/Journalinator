@@ -8,7 +8,7 @@ Current source version: **0.11.2**. Implemented features can still have bugs; hi
 
 The [documentation index](docs/README.md) contains the 0.11.2 plan, decisions, workflow, verification gate, finding ledger and [execution record](docs/0.11.2-EXECUTION.md). The previous styling guide, system concept, and appearance API work orders are preserved under [the 0.11.1 documentation archive](docs/archive/0.11.1/).
 
-0.11.2 hardens lease/target authority and object-key ingress, restores private label/stamp controls and editor-coordinator reuse, keeps delete/undo/permanent-delete graphs intact on both boards, validates appearance storage and asset paths, fixes live link contrast, bounds measurement and interactive hot paths, and corrects card/selection/background render caching. The large-module and CSS splits listed in the plan are not complete in this build; the execution record states each remaining item explicitly.
+0.11.2 hardens lease/target authority and object-key ingress, restores private label/stamp controls and editor-coordinator reuse, keeps delete/undo/permanent-delete graphs intact on both boards, validates appearance storage and asset paths, fixes live link contrast, bounds measurement and interactive hot paths, and corrects card/selection/background render caching. The socket, canvas, app, private workspace, appearance panels, remaining large modules and base CSS are now split into cohesive modules behind stable import paths. Offline tests, syntax checks and package inspection pass; the dedicated live Foundry v14 multiplayer/visual gate remains pending, so this build is not claimed as live-verified.
 
 ## Implemented note system
 
@@ -64,15 +64,16 @@ npm run check
 | --- | --- |
 | Startup and settings | `scripts/init.mjs` |
 | Document parser, renderer and text derivation | `scripts/document/` |
-| In-place editor, status row, drafts and recovery | `scripts/editor/`, `scripts/app/editor.mjs` |
-| Autosave session and edit protocol | `scripts/edit-session.mjs`, `scripts/editor/session.mjs` |
+| In-place editor, status row, drafts and recovery | `scripts/editor/`, `scripts/app/editor.mjs` + `scripts/app/editor/` |
+| Autosave session and edit protocol | `scripts/edit-session.mjs`, `scripts/editor/session.mjs` + `scripts/editor/session/` |
 | Sizing, auto measurement and geometry | `scripts/sizing/` |
-| Private workspace, sessions and history | `scripts/private/`, `scripts/app/private-workspace.mjs`, `scripts/app/private-editor.mjs` |
-| Persistence, schema guard and transfers | `scripts/store/`, `scripts/socket.mjs`, `scripts/private-transfer.mjs` |
-| Board, selection and app surfaces | `scripts/app/canvas.mjs`, `scripts/app/journal-app.mjs`, `scripts/app/selection-bar.mjs`, `scripts/app/history-dialog.mjs` |
+| Private workspace, sessions and history | `scripts/private/` + `scripts/private/private-session/`, `scripts/app/private-workspace.mjs` + `scripts/app/private-workspace/`, `scripts/app/private-editor.mjs` |
+| Persistence, schema guard and transfers | `scripts/store/` + `scripts/store/private-store/`, `scripts/socket.mjs` + `scripts/socket/`, `scripts/private-transfer.mjs` |
+| Board façades and controllers | `scripts/app/canvas.mjs` + `scripts/app/canvas/`, `scripts/app/journal-app.mjs` + `scripts/app/journal-app/`, `scripts/app/selection-bar.mjs` + `scripts/app/selection-bar/`, `scripts/app/history-dialog.mjs` |
 | Pins, routes and threads | `scripts/board-pins.mjs`, `scripts/anchors.mjs`, `scripts/link-thread.mjs`, `scripts/route-notes.mjs` |
-| Shared pure board rules | `scripts/board/` (keys, graph, card geometry) |
-| Appearance API, storage, resolution and rendering | `scripts/appearance/` |
+| Shared pure board rules | `scripts/board/` (keys, graph, card geometry, labels, link endpoints) |
+| Appearance API, storage, resolution and rendering | `scripts/appearance/` + `scripts/appearance/schema/`, `scripts/appearance/runtime/`; shared panel core in `scripts/app/appearance-panel/` |
+| Styles (ordered manifest fragments) | `styles/journal/`, `styles/fonts.css`, `styles/stylized.css`, `styles/appearance-panel.css` |
 | Tests and localization | `tests/`, `lang/` |
 | Active 0.11.2 plan, workflow and execution record | [docs/](docs/README.md) |
 | Historical system concepts and styling guide | [docs/archive/0.11.1/](docs/archive/0.11.1/) |
