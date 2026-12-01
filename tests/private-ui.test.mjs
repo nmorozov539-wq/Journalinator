@@ -1287,3 +1287,31 @@ test("private pin actions enforce reference scans, appearance transfer and local
     await discard(workspace, slot);
   }
 });
+
+test("private viewport persists per workspace page and restores on switch", async () => {
+  const user = freshUser();
+  const page = await createPageFor(user);
+  const { workspace, slot } = await mountWorkspace(page);
+  try {
+    workspace.canvas.setView({ x: 140, y: -60, k: 1.4 });
+    await waitFor(() => {
+      const stored = workspace.workspace.layout?.viewport;
+      return stored && Math.abs(stored.x - 140) < 0.5 && Math.abs(stored.y + 60) < 0.5;
+    });
+    workspace.reloadWorkspace();
+    assert.ok(workspace.workspace.layout.viewport);
+    assert.equal(Math.round(workspace.workspace.layout.viewport.x), 140);
+    assert.equal(Math.round(workspace.workspace.layout.viewport.y), -60);
+
+    const otherPage = await createPageFor(freshUser());
+    workspace.setPage(otherPage);
+    assert.deepEqual(workspace.canvas.view, { x: 0, y: 0, k: 1 },
+      "a page without a stored viewport starts centered");
+    workspace.setPage(page);
+    assert.equal(Math.round(workspace.canvas.view.x), 140, "the stored viewport is restored");
+    assert.equal(Math.round(workspace.canvas.view.y), -60);
+    assert.ok(Math.abs(workspace.canvas.view.k - 1.4) < 0.001);
+  } finally {
+    await discard(workspace, slot);
+  }
+});

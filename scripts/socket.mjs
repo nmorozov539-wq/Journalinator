@@ -776,6 +776,33 @@ async function pruneSharedAnchors(shared, layout = layoutPage(shared), linkOverr
   // exact array we just wrote when pruning after a link edit or deletion.
   const notes = allSharedNoteList(shared).map(page => page.id === linkOverride?.noteId
     ? { _id: page.id, system: { links: linkOverride.links } } : page);
+  const lockedNotes = notes.filter(note => {
+    const noteId = note?._id ?? note?.id;
+    return noteId && !cleanupUnlocked(noteId);
+  });
+  if (lockedNotes.length) {
+    // With any card leased, run a reference-only minor-anchor prune. Main/legacy alias folding
+    // requires rewriting links and must wait until every affected card can be written.
+    const refs = collectAnchorRefs(notes);
+    const updates = {};
+    for (const [noteId, card] of Object.entries(layout.system.cards ?? {})) {
+      if (!cleanupUnlocked(noteId)) continue;
+      const anchors = card?.anchors ?? {};
+      let changed = false;
+      const next = { ...anchors };
+      for (const [anchorId, anchor] of Object.entries(anchors)) {
+        if (anchor?.kind === "main") continue;
+        if (validAnchorId(anchorId) && !refs.get(noteId)?.has(anchorId)) {
+          delete next[anchorId];
+          updates[`system.cards.${noteId}.anchors.-=${anchorId}`] = null;
+          changed = true;
+        }
+      }
+      if (changed) updates[`system.cards.${noteId}.anchors`] = next;
+    }
+    if (Object.keys(updates).length) await layout.update(updates);
+    return;
+  }
   // Promote legacy point-only endpoints first, so old links stop rendering as small SVG dots and
   // join the normal pin system. This may create anchors; the merge below then folds any that land
   // on the same physical point.
@@ -1135,7 +1162,7 @@ function cleanGeometry(value) {
     const origin = value.autoSizeOrigin;
     if (!isObject(origin) || Object.keys(origin).some(key => !ORIGIN_KEYS.has(key))) return null;
     if (!Number.isFinite(origin.x) || !Number.isFinite(origin.y)) return null;
-    clean.autoSizeOrigin = { x: origin.x, y: origin.y };
+    clean.autoSizeOrigin = { x: clampCoordinate(origin.x), y: clampCoordinate(origin.y) };
   }
   for (const field of ["x", "y"]) {
     if (value[field] === undefined) continue;
@@ -1817,16 +1844,22 @@ async function handleMessage(message, senderUserId) {
       const note = shared.pages.get(message.noteId);
       if (!note || note.type !== `${MODULE_ID}.note` || note.system.deleted) return false;
       if (!Number.isFinite(message.x) || !Number.isFinite(message.y)) return false;
+      const x = clampCoordinate(message.x), y = clampCoordinate(message.y);
       const layout = layoutPage(shared);
       if (!layout) return false;
       if (!unlockedOrReject(message.noteId, senderUserId)) return false;
       const card = layout.system.cards?.[message.noteId] ?? {};
       const changes = {
-        [`system.cards.${message.noteId}.x`]: message.x,
-        [`system.cards.${message.noteId}.y`]: message.y
+        [`system.cards.${message.noteId}.x`]: x,
+        [`system.cards.${message.noteId}.y`]: y
       };
-      const origin = movedAutoSizeOrigin(card, message.x, message.y);
-      if (origin) changes[`system.cards.${message.noteId}.autoSizeOrigin`] = origin;
+      const origin = movedAutoSizeOrigin(card, x, y);
+      if (origin && (!Number.isFinite(origin.x) || !Number.isFinite(origin.y))) return false;
+      if (origin) {
+        changes[`system.cards.${message.noteId}.autoSizeOrigin`] = {
+          x: clampCoordinate(origin.x), y: clampCoordinate(origin.y)
+        };
+      }
       await layout.update(changes);
       return true;
     }
@@ -1837,22 +1870,29 @@ async function handleMessage(message, senderUserId) {
       const layout = layoutPage(shared);
       if (!layout) return false;
       const seen = new Set();
+      const moves = [];
       for (const move of message.moves) {
         if (!move || typeof move !== "object" || Array.isArray(move)) return false;
         if (typeof move.noteId !== "string" || seen.has(move.noteId)) return false;
         const note = shared.pages.get(move.noteId);
         if (!note || note.type !== `${MODULE_ID}.note` || note.system.deleted) return false;
         if (!Number.isFinite(move.x) || !Number.isFinite(move.y)) return false;
+        const x = clampCoordinate(move.x), y = clampCoordinate(move.y);
+        const card = layout.system.cards?.[move.noteId] ?? {};
+        const origin = movedAutoSizeOrigin(card, x, y);
+        if (origin && (!Number.isFinite(origin.x) || !Number.isFinite(origin.y))) return false;
+        moves.push({
+          noteId: move.noteId, x, y,
+          origin: origin ? { x: clampCoordinate(origin.x), y: clampCoordinate(origin.y) } : null
+        });
         seen.add(move.noteId);
       }
       if (!unlockedOrReject([...seen], senderUserId)) return false;
       const changes = {};
-      for (const move of message.moves) {
-        const card = layout.system.cards?.[move.noteId] ?? {};
+      for (const move of moves) {
         changes[`system.cards.${move.noteId}.x`] = move.x;
         changes[`system.cards.${move.noteId}.y`] = move.y;
-        const origin = movedAutoSizeOrigin(card, move.x, move.y);
-        if (origin) changes[`system.cards.${move.noteId}.autoSizeOrigin`] = origin;
+        if (move.origin) changes[`system.cards.${move.noteId}.autoSizeOrigin`] = move.origin;
       }
       // One layout write for the whole group; no partial move is possible.
       await layout.update(changes);
@@ -2307,8 +2347,8 @@ async function handleMessage(message, senderUserId) {
       if (!pinsEnabled()) return;
       const layout = layoutPage(shared);
       if (!layout) return;
-      const noteIds = liveSharedNoteList(shared).map(page => page.id);
-      if (!unlockedOrReject(noteIds, senderUserId)) return;
+      // pruneSharedAnchors skips individually locked notes, so one open editor must not block
+      // normalization for everyone else.
       await pruneSharedAnchors(shared, layout);
       return;
     }
@@ -3098,10 +3138,8 @@ async function handleMessage(message, senderUserId) {
       if (!existing) return;
       const layout = layoutPage(shared);
       const targetPage = shared.pages.get(existing.targetId);
-      const waypointIds = [
-        ...(Array.isArray(existing.routeAnchors) ? existing.routeAnchors : []),
-        ...(Array.isArray(message.fields?.routeAnchors) ? message.fields.routeAnchors : [])
-      ].map(entry => entry?.noteId).filter(noteId => typeof noteId === "string" && noteId);
+      const waypointIds = (Array.isArray(existing.routeAnchors) ? existing.routeAnchors : [])
+        .map(entry => entry?.noteId).filter(noteId => typeof noteId === "string" && noteId);
       if (!unlockedOrReject([page.id, existing.targetId, ...waypointIds], senderUserId)) return;
       const anchorContext = {
         source: layout?.system.cards?.[page.id]?.anchors ?? {},

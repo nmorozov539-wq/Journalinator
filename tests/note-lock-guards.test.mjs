@@ -219,7 +219,6 @@ test("any live lease blocks every GM structural/pin/route mutation without write
     ["setMainPinEnabled", () => gmWrite({
       type: "setMainPinEnabled", noteId: a.noteId, enabled: false
     })],
-    ["normalizePins", () => gmWrite({ type: "normalizePins" })],
     ["createLink", () => gmWrite({
       type: "createLink", sourceId: a.noteId, targetId: c.noteId
     })],
@@ -898,4 +897,54 @@ test("attachment rollback removes keys that did not exist before the failed batc
   }
   assert.equal(Object.hasOwn(pageA.system.attachment, "minorSnapRadius"), false,
     "a key added by the failed write is deleted again");
+});
+
+test("extreme card coordinates are clamped and never produce a non-finite origin", async () => {
+  edit.initializeAuthority();
+  const a = await createNote({ body: "extreme", x: 10, y: 10 });
+  await gmWrite({ type: "moveCard", noteId: a.noteId, x: 1e308, y: -1e308 });
+  const card = layoutPage.system.cards[a.noteId];
+  assert.equal(card.x, 1000000);
+  assert.equal(card.y, -1000000);
+  assert.ok(Math.abs(card.autoSizeOrigin.x) <= 1000000);
+  assert.ok(Math.abs(card.autoSizeOrigin.y) <= 1000000);
+
+  const b = await createNote({ body: "extreme group", x: 400, y: 10 });
+  await gmWrite({
+    type: "moveCards",
+    moves: [{ noteId: a.noteId, x: 1e307, y: 1e307 }, { noteId: b.noteId, x: -1e307, y: -1e307 }]
+  });
+  for (const id of [a.noteId, b.noteId]) {
+    const moved = layoutPage.system.cards[id];
+    assert.ok(Math.abs(moved.x) <= 1000000);
+    assert.ok(Math.abs(moved.y) <= 1000000);
+    assert.ok(Math.abs(moved.autoSizeOrigin.x) <= 1000000);
+    assert.ok(Math.abs(moved.autoSizeOrigin.y) <= 1000000);
+  }
+});
+
+test("a cosmetic link edit ignores unbounded client route anchors", async () => {
+  edit.initializeAuthority();
+  const a = await createNote({ body: "route A", x: 10, y: 10 });
+  const b = await createNote({ body: "route B", x: 400, y: 10 });
+  const leased = await createNote({ body: "route leased", x: 800, y: 10 });
+  await gmWrite({
+    type: "createLink", sourceId: a.noteId, targetId: b.noteId,
+    sourcePoint: { x: 1, y: 0.5 }, targetAnchorId: "main"
+  });
+  const page = containers.shared.pages.get(a.noteId);
+  const link = page.system.links.find(item => item.targetId === b.noteId);
+  const lease = grant(leased.noteId);
+  assert.ok(lease.lease);
+  const huge = Array.from({ length: 500 }, (_, index) => ({ noteId: leased.noteId, anchorId: `a${index}` }));
+  const reply = await gmWrite({
+    type: "updateLink", noteId: a.noteId, linkId: link.id,
+    fields: { label: "cosmetic", routeAnchors: huge }
+  });
+  const updated = containers.shared.pages.get(a.noteId).system.links
+    .find(item => item.id === link.id);
+  assert.equal(updated.label, "cosmetic", "the cosmetic edit is not blocked by route input");
+  assert.equal((updated.routeAnchors ?? []).length, 0, "client route anchors are ignored");
+  release(leased.noteId);
+  void reply;
 });

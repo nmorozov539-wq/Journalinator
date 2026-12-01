@@ -101,6 +101,8 @@ export default class PrivateWorkspace {
     this.clipboard = [];
     this.writeTail = Promise.resolve();
     this.undoTail = Promise.resolve();
+    this.viewportTimer = null;
+    this.pendingViewport = null;
     this.deleteConfirmPending = false;
     this.dimMatch = () => true;
     this.creationContext = null;
@@ -116,6 +118,7 @@ export default class PrivateWorkspace {
       onSelectionModeChange: mode => this.onSelectionModeChange(mode),
       onDeletePins: plan => this.onDeletePins(plan),
       onDeletePinsBatch: refs => this.deletePins(refs),
+      onViewChange: view => this.#queueViewport(view),
       onMoveCard: (id, x, y) => this.moveCard(id, x, y),
       onMoveCards: moves => this.moveCards(moves),
       onResizeCard: (id, width, height) => this.resizeCard(id, width, height),
@@ -163,7 +166,36 @@ export default class PrivateWorkspace {
     });
   }
 
+  #viewFlushTimer() {
+    if (this.viewportTimer !== null) {
+      globalThis.clearTimeout?.(this.viewportTimer);
+      this.viewportTimer = null;
+    }
+  }
+
+  /** Save the pending user viewport before the page changes or the workspace is destroyed. */
+  #flushViewport() {
+    this.#viewFlushTimer();
+    const pending = this.pendingViewport;
+    this.pendingViewport = null;
+    if (!pending) return;
+    const page = privateStore.findById(pending.pageId);
+    if (!page) return;
+    const status = privateStore.inspectWorkspace(page);
+    if (!status?.ok) return;
+    // Target the captured page directly: the queued setPage may already have swapped this.page.
+    void persistPrivateWorkspace({
+      page,
+      workspace: status.workspace,
+      privateStore,
+      expectedRev: status.rev,
+      mutator: data => { data.layout.viewport = pending.value; },
+      pinsEnabled: this.#pinsEnabled()
+    }).catch(() => { /* a failed viewport save is cosmetic */ });
+  }
+
   setPage(page) {
+    this.#flushViewport();
     const nextPage = page ?? null;
     // Read first: an incompatible workspace must leave the previous page/workspace pair intact.
     const nextWorkspace = nextPage ? privateStore.read(nextPage) : null;
@@ -175,8 +207,47 @@ export default class PrivateWorkspace {
       this.history = [];
       this.canvas.hasCentered = false;
       this.canvas.view = { x: 0, y: 0, k: 1 };
+      const viewport = nextWorkspace?.layout?.viewport;
+      if (viewport && Number.isFinite(viewport.x) && Number.isFinite(viewport.y)
+          && Number.isFinite(viewport.zoom) && viewport.zoom > 0) {
+        this.canvas.setView({ x: viewport.x, y: viewport.y, k: viewport.zoom });
+      }
     }
     if (this.selectedNoteId && !this.workspace?.notes?.[this.selectedNoteId]) this.selectedNoteId = null;
+  }
+
+  /** Coalesced viewport persistence: one write per gesture, tied to its workspace page. */
+  #queueViewport(view) {
+    if (!this.page?.id || !view) return;
+    if (!Number.isFinite(view.x) || !Number.isFinite(view.y)
+        || !Number.isFinite(view.k) || view.k <= 0) return;
+    const stored = this.workspace?.layout?.viewport;
+    if (!stored && Math.abs(view.x) < 0.5 && Math.abs(view.y) < 0.5
+        && Math.abs(view.k - 1) < 0.001) {
+      return; // the initial centered view is not a user viewport change
+    }
+    if (stored && Math.abs(stored.x - view.x) < 0.5
+        && Math.abs(stored.y - view.y) < 0.5 && Math.abs(stored.zoom - view.k) < 0.001) {
+      return;
+    }
+    this.pendingViewport = {
+      pageId: this.page.id,
+      value: { x: view.x, y: view.y, zoom: view.k }
+    };
+    if (this.viewportTimer !== null) {
+      globalThis.clearTimeout?.(this.viewportTimer);
+      this.viewportTimer = null;
+    }
+    this.viewportTimer = globalThis.setTimeout?.(() => {
+      this.viewportTimer = null;
+      const pending = this.pendingViewport;
+      this.pendingViewport = null;
+      if (!pending || this.page?.id !== pending.pageId) return;
+      void this.persistWorkspace(data => {
+        data.layout.viewport = pending.value;
+      }, { silent: true, notify: false });
+    }, 150);
+    this.viewportTimer?.unref?.();
   }
 
   #page() {
@@ -1476,6 +1547,7 @@ export default class PrivateWorkspace {
   }
 
   async destroy() {
+    this.#flushViewport();
     try { this.historyDialog?.close?.(); } catch { /* best effort */ }
     this.historyDialog = null;
     try {

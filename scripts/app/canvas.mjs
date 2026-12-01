@@ -192,6 +192,7 @@ export default class JournalCanvas {
     this.threadMaskId = "jn-thread-mask-" + ++threadMaskSequence;
     this.view = { x: 0, y: 0, k: 1 };
     this.hasCentered = false;
+    this.viewUserInitiated = false;
     this.notes = [];
     this.notesById = new Map();
     this.layout = { cards: {}, labels: {}, viewport: null };
@@ -962,6 +963,18 @@ export default class JournalCanvas {
     const fields = this.#canonicalFields(stored);
     const required = ["materialId", "thickness", "hang", "color", "secondaryColor", "pattern", "ends"];
     return required.every(key => fields[key] !== undefined) ? fields : null;
+  }
+
+  setView(view = {}) {
+    const x = Number(view.x), y = Number(view.y), k = Number(view.k ?? view.zoom);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(k) || k <= 0) {
+      return { ...this.view };
+    }
+    this.view = { x, y, k: Math.max(0.1, Math.min(4, k)) };
+    this.hasCentered = true;
+    this.viewUserInitiated = true;
+    this.#applyTransform();
+    return { ...this.view };
   }
 
   update(notes, layout, { dimMatch, deferGeometry = false } = {}) {
@@ -5320,6 +5333,7 @@ export default class JournalCanvas {
     const height = y1 - y0;
     const raw = Math.min(rect.width / width, rect.height / height);
     // The fit action is for locating cards, not for enlarging a lone note to fill the screen.
+    this.viewUserInitiated = true;
     this.view.k = Math.min(1, Math.max(0.3, raw));
     this.view.x = (rect.width - width * this.view.k) / 2 - x0 * this.view.k;
     this.view.y = (rect.height - height * this.view.k) / 2 - y0 * this.view.k;
@@ -5342,6 +5356,10 @@ export default class JournalCanvas {
     this.#paintBackground();
     this.#syncZoomComp();
     this.#syncSelectionBar();
+    if (this.viewUserInitiated) {
+      this.viewUserInitiated = false;
+      this.callbacks.onViewChange?.({ x: this.view.x, y: this.view.y, k: this.view.k });
+    }
   }
 
   /**
@@ -5391,6 +5409,7 @@ export default class JournalCanvas {
     k = Math.min(2.2, Math.max(0.3, k));
     const rect = this.root.getBoundingClientRect();
     const px = clientX - rect.left, py = clientY - rect.top;
+    this.viewUserInitiated = true;
     this.view.x = px - (px - this.view.x) * k / this.view.k;
     this.view.y = py - (py - this.view.y) * k / this.view.k;
     this.view.k = k;
@@ -5713,6 +5732,7 @@ export default class JournalCanvas {
     const velocity = edgePanVelocity(this.lastPointer.x, this.lastPointer.y, rect);
     if (!velocity.x && !velocity.y) return;
     // Velocity already points the way the world should slide (opposite the pointer).
+    this.viewUserInitiated = true;
     this.view.x += velocity.x;
     this.view.y += velocity.y;
     this.#applyTransform();
@@ -7242,6 +7262,7 @@ export default class JournalCanvas {
           Math.hypot(thread.end.x - thread.start.x, thread.end.y - thread.start.y));
         this.#paintThread(drag.id, thread);
       } else if (drag.type === "pan" && drag.moved > DRAG_THRESHOLD) {
+        this.viewUserInitiated = true;
         this.view.x = drag.vx + dx;
         this.view.y = drag.vy + dy;
         this.#applyTransform();
@@ -7599,6 +7620,7 @@ export default class JournalCanvas {
     const box = el ? this.#cardBox(noteId) : null;
     const w = box?.w || 220, h = box?.h || AUTO_MIN_HEIGHT;
     const rect = this.root.getBoundingClientRect();
+    this.viewUserInitiated = true;
     this.view.x = rect.width / 2 - (card.x + w / 2) * this.view.k;
     this.view.y = rect.height / 2 - (card.y + h / 2) * this.view.k;
     this.#applyTransform();
