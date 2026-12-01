@@ -303,7 +303,7 @@ test("material popover lists full-width preview rows, unavailable diagnostics an
   mixed.bar.element.remove();
 });
 
-test("text popover uses full-width font samples and an ink well in the same panel", () => {
+test("text popover uses full-width font samples and an ink well in the same panel", async () => {
   const item = note("ControlsText");
   const { bar, calls } = makeBar({ notes: [item] });
   click(q(bar, '[data-action="text"]'));
@@ -330,6 +330,7 @@ test("text popover uses full-width font samples and an ink well in the same pane
 
   const native = q(bar, ".jn-ap-note-ink-native");
   input(native, "#123456");
+  await new Promise(resolve => setTimeout(resolve, 150));
   assert.deepEqual(calls.at(-1).patch.note.material.ink, literal("#123456"));
   assert.equal(q(bar, ".jn-note-ink-label").textContent, "Ink");
   const hex = q(bar, ".jn-ap-note-ink-hex");
@@ -355,7 +356,7 @@ test("text popover uses full-width font samples and an ink well in the same pane
   mixed.bar.element.remove();
 });
 
-test("effects popover keeps open, scroll, focus, slider identity and value across rerender", () => {
+test("effects popover keeps open, scroll, focus, slider identity and value across rerender", async () => {
   const item = note("ControlsEffects");
   const notes = [item];
   const { bar, calls } = makeBar({ notes });
@@ -371,6 +372,7 @@ test("effects popover keeps open, scroll, focus, slider identity and value acros
   const identity = scale;
 
   input(scale, "2");
+  await new Promise(resolve => setTimeout(resolve, 150));
   assert.deepEqual(calls.at(-1).patch.note.material.texture, { scale: 2 });
   bar.update({ notes });
 

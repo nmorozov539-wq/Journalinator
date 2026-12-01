@@ -472,6 +472,19 @@ export function createSelectionBar({
 
   const noteWriteQueue = [];
   let noteWriteBusy = false;
+  let pendingRangeWrite = null;
+  let rangeWriteTimer = null;
+  const updateNoteDeferred = (patch, extraContext = null) => {
+    pendingRangeWrite = { patch, extraContext };
+    if (rangeWriteTimer !== null) globalThis.clearTimeout?.(rangeWriteTimer);
+    rangeWriteTimer = globalThis.setTimeout?.(() => {
+      rangeWriteTimer = null;
+      const pending = pendingRangeWrite;
+      pendingRangeWrite = null;
+      if (pending) updateNote(pending.patch, pending.extraContext);
+    }, 120);
+    rangeWriteTimer?.unref?.();
+  };
   const updateNote = (patch, extraContext = null) => {
     if (!canonicalAvailable() || !current.ids.length) return;
     // A locked or read-only selection rejects the whole cosmetic batch.
@@ -1029,7 +1042,10 @@ export function createSelectionBar({
     if (!color) return;
     updateNote({ material: { ink: literal(color) } });
   };
-  inkNative.addEventListener("input", () => writeInk(inkNative.value));
+  inkNative.addEventListener("input", () => {
+    const color = normalizeHex(inkNative.value);
+    if (color) updateNoteDeferred({ material: { ink: literal(color) } });
+  });
   inkHex.addEventListener("change", () => writeInk(inkHex.value));
   inkHex.addEventListener("keydown", event => {
     if (event.key !== "Enter" || event.isComposing) return;
@@ -1056,11 +1072,11 @@ export function createSelectionBar({
   });
   textureScale.addEventListener("input", () => {
     textureScaleValue.textContent = textureScale.value;
-    writeTexture({ scale: Number(textureScale.value) });
+    updateNoteDeferred({ material: { texture: { scale: Number(textureScale.value) } } });
   });
   textureStrength.addEventListener("input", () => {
     textureStrengthValue.textContent = textureStrength.value;
-    writeTexture({ strength: Number(textureStrength.value) });
+    updateNoteDeferred({ material: { texture: { strength: Number(textureStrength.value) } } });
   });
 
   const writeEdge = (shape, amount) => updateNote({
@@ -1076,7 +1092,10 @@ export function createSelectionBar({
   });
   tornAmount.addEventListener("input", () => {
     tornAmountValue.textContent = tornAmount.value;
-    writeEdge("torn", Number(tornAmount.value));
+    updateNoteDeferred({ effects: { edge: {
+      definitionId: TORN_EDGE,
+      amount: Math.max(0, Math.min(0.2, Number(tornAmount.value) || 0.024))
+    } } });
   });
 
   const currentTilt = () => resolvedNotes().find(Boolean)?.effects?.tilt ?? {};
@@ -1095,7 +1114,12 @@ export function createSelectionBar({
   tiltEnable.addEventListener("change", () => writeTilt({ enabled: tiltEnable.checked }));
   tiltAmplitude.addEventListener("input", () => {
     tiltAmplitudeValue.textContent = tiltAmplitude.value;
-    writeTilt({ amplitude: Number(tiltAmplitude.value) });
+    const value = currentTilt();
+    updateNoteDeferred({ effects: { tilt: {
+      enabled: value.enabled !== false,
+      amplitude: Number(tiltAmplitude.value),
+      seed: value.seed ?? 0
+    } } });
   });
   tiltReroll.addEventListener("click", event => {
     event.preventDefault();

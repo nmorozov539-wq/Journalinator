@@ -97,9 +97,17 @@ const ROUTE_DROP_RADIUS = 18;
  * (`Q`, the current hanging curve) and cubic (`C`, older saved geometry) commands. This is only called while a card drag is live and once on drop; it never rebuilds
  * the SVG or writes to the DOM.
  */
+function threadPathTokens(d) {
+  if (typeof d !== "string" || !d) return [];
+  return d.match(/[MCQ]|-?\d*\.?\d+(?:[eE][-+]?\d+)?/g) ?? [];
+}
+
 function distanceToThreadPath(d, point) {
-  if (typeof d !== "string" || !d) return Infinity;
-  const tokens = d.match(/[MCQ]|-?\d*\.?\d+(?:[eE][-+]?\d+)?/g) ?? [];
+  return distanceToThreadTokens(threadPathTokens(d), point);
+}
+
+function distanceToThreadTokens(tokens, point) {
+  if (!tokens.length) return Infinity;
   const distanceSq = (x, y) => (x - point.x) ** 2 + (y - point.y) ** 2;
   let cursor = null;
   let minimum = Infinity;
@@ -214,6 +222,7 @@ export default class JournalCanvas {
     this.previewGeometry = null;
     this.threads = new Map();
     this.linkSignature = null;
+    this.linkCosmeticsCache = new WeakMap();
     this.linkGroupEls = new Map();
     this.linkHitEls = new Map();
     this.maskShapeEls = new Map();
@@ -2598,7 +2607,24 @@ export default class JournalCanvas {
 
   #refreshPinPopover() {
     if (!this.pinPopover) return;
+    const el = this.pinPopoverElement;
+    const scrollTop = el?.querySelector?.(".jn-pin-menu-scroll")?.scrollTop ?? 0;
+    const active = this.root.ownerDocument?.activeElement ?? null;
+    let focus = null;
+    if (el && active && el.contains(active)) {
+      const same = [...el.querySelectorAll(active.tagName)]
+        .filter(node => node.className === active.className);
+      const index = same.indexOf(active);
+      if (index >= 0) focus = { tag: active.tagName, className: active.className, index };
+    }
     this.#renderPinPopover();
+    const scroll = el?.querySelector?.(".jn-pin-menu-scroll");
+    if (scroll) scroll.scrollTop = scrollTop;
+    if (focus && el) {
+      const same = [...el.querySelectorAll(focus.tag)]
+        .filter(node => node.className === focus.className);
+      same[focus.index]?.focus?.({ preventScroll: true });
+    }
     this.#positionPinPopover(this.pinPopover?.anchor ?? null);
   }
 
@@ -3276,7 +3302,7 @@ export default class JournalCanvas {
       const start = this.#pinPoint(link.source, boxes), end = this.#pinPoint(link.target, boxes);
       if (!start || !end) continue;
       const canonical = this.#resolveLinkAppearance({ noteId: null, linkId: id, boardPin: true, link });
-      const cosmetics = resolveLinkCosmetics(link);
+      const cosmetics = this.#cosmeticsFor(link);
       const slack = canonical && Number.isFinite(Number(canonical.hang))
         ? Number(canonical.hang) : cosmetics.slack;
       const { path: d, center, start: aimedStart, end: aimedEnd } = pinnedThreadPath(
@@ -3333,7 +3359,7 @@ export default class JournalCanvas {
         this.#drawPinLinks();
         return;
       }
-      const cosmetics = resolveLinkCosmetics(link);
+      const cosmetics = this.#cosmeticsFor(link);
       const slack = Number.isFinite(entry.slack) ? entry.slack : cosmetics.slack;
       const { path: d, center, start: aimedStart, end: aimedEnd } = pinnedThreadPath(
         { ...start, nx: 0, ny: 0 }, { ...end, nx: 0, ny: 0 }, [], null, slack);
@@ -3686,7 +3712,7 @@ export default class JournalCanvas {
       || this.pinOverride?.ref === pinRef(link.targetId, link.targetAnchorId) && this.pinOverride.point;
     if (sourcePin) Object.assign(p, sourcePin, { nx: 0, ny: 0 });
     if (targetPin) Object.assign(r, targetPin, { nx: 0, ny: 0 });
-    const cosmetics = resolveLinkCosmetics(link);
+    const cosmetics = this.#cosmeticsFor(link);
     // Canonical hang drives the real curve when the link has been cut over; the legacy slack is
     // only the fallback. Thickness/material stay renderer-owned paint properties.
     const slack = canonical && Number.isFinite(Number(canonical.hang))
@@ -3858,7 +3884,12 @@ export default class JournalCanvas {
       if (!link || !thread.hit) continue;
       if (link.sourceId === noteId || link.targetId === noteId) continue;
       if ((link.routeAnchors ?? []).some(entry => entry?.noteId === noteId)) continue;
-      const distance = distanceToThreadPath(thread.hit.getAttribute("d"), center);
+      const hitPath = thread.hit.getAttribute("d");
+      if (thread.hitTokensPath !== hitPath) {
+        thread.hitTokensPath = hitPath;
+        thread.hitTokens = threadPathTokens(hitPath);
+      }
+      const distance = distanceToThreadTokens(thread.hitTokens, center);
       if (!Number.isFinite(distance) || distance > radius) continue;
       if (!best || distance < best.distance) best = { linkId, distance };
     }
@@ -3984,6 +4015,19 @@ export default class JournalCanvas {
    * Everything that changes the SVG node structure or its classes. Geometry (position, size,
    * rotation) and live pin/pull coordinates are deliberately excluded so drags reuse the DOM.
    */
+  /** Cached cosmetic resolution keyed by the link object and the only writable fields. */
+  #cosmeticsFor(link) {
+    const key = [
+      normalizeLinkColor(link?.color), link?.material ?? "", link?.thickness ?? "",
+      link?.pattern ?? "", link?.lineStyle ?? "", link?.ends ?? "", link?.secondaryColor ?? ""
+    ].join("\u0000");
+    const cached = this.linkCosmeticsCache.get(link);
+    if (cached && cached.key === key) return cached.value;
+    const value = resolveLinkCosmetics(link);
+    this.linkCosmeticsCache.set(link, { key, value });
+    return value;
+  }
+
   #linkSignature(links, boxes, dimmedIds) {
     const cards = [];
     for (const [id, box] of boxes) {
@@ -3996,7 +4040,7 @@ export default class JournalCanvas {
       cards.push(`${String(id)}:${this.cardEls.get(id)?.classList.contains("jn-torn") ? 1 : 0}:${anchorKey}`);
     }
     const parts = links.map(({ note, link, sourceSide, targetSide, canonical }) => {
-      const cosmetics = resolveLinkCosmetics(link);
+      const cosmetics = this.#cosmeticsFor(link);
       const savedPins = Array.isArray(link.pins) ? link.pins.slice(0, MAX_THREAD_PINS).filter(validThreadPin) : [];
       const dimmed = dimmedIds.has(note._id) || dimmedIds.has(link.targetId);
       return [
@@ -4220,7 +4264,14 @@ export default class JournalCanvas {
   }
 
   #paintThread(id, thread) {
-    const { path, center, start, end } = pinnedThreadPath(thread.start, thread.end, thread.waypoints ?? thread.pins, thread.motion);
+    const link = this.linksById.get(id);
+    if (!link) {
+      this.movingThreads.delete(id);
+      return;
+    }
+    const { path, center, start, end } = pinnedThreadPath(
+      thread.start, thread.end, thread.waypoints ?? thread.pins, thread.motion, thread.slack
+    );
     this.#applyCanonicalGeometry(thread, path, start, end);
     thread.endpointPins?.forEach((pin, index) => {
       const anchor = index === 0 ? start : end;
@@ -4236,7 +4287,6 @@ export default class JournalCanvas {
       marker.setAttribute("cx", pin.x);
       marker.setAttribute("cy", pin.y);
     });
-    const link = this.linksById.get(id);
     link.mx = center.x;
     link.my = center.y;
   }
