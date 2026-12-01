@@ -442,6 +442,15 @@
 .jn-canvas .jn-card .jn-card-block-body a:hover {
   color: #4c356e;
 }
+/* Live v2 note body: the same parchment-safe ink as the retired block body. */
+.jn-canvas .jn-card .jn-note-body a {
+  color: #5c437f;
+  text-decoration: underline;
+  text-underline-offset: 1px;
+}
+.jn-canvas .jn-card .jn-note-body a:hover {
+  color: #4c356e;
+}
 .jn-canvas .jn-card .jn-card-block-body hr {
   margin: 12px 0;
   border: 0;

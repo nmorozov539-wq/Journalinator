@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs";
 import { STYLIZED_MATERIALS } from "../scripts/styles/themes.mjs";
 
 const css = readFileSync(new URL("../styles/stylized.css", import.meta.url), "utf8");
+const manifest = JSON.parse(readFileSync(new URL("../module.json", import.meta.url), "utf8"));
 const PAPER_TOKENS = ["compact", "memo", "document", "target"];
 
 function parseHex(hex) {
@@ -57,7 +58,11 @@ test("table borders clear ~2.5:1 against every paper token", () => {
 });
 
 test("markdown links clear 4.5:1 and task controls clear 3:1 on every paper", () => {
-  const link = parseHex(css.match(/\.jn-card-block-body a \{\s*color:\s*(#[0-9a-f]{6})/i)[1]);
+  const liveLinkRule = css.match(
+    /\.jn-canvas \.jn-card \.jn-note-body a \{\s*color:\s*(#[0-9a-f]{6})/i
+  )?.[1];
+  assert.ok(liveLinkRule, "the live .jn-note-body link colour is declared in the stylized cascade");
+  const link = parseHex(liveLinkRule);
   const checkbox = parseHex(css.match(/accent-color:\s*(#[0-9a-f]{6})/i)[1]);
 
   for (const token of PAPER_TOKENS) {
@@ -66,5 +71,32 @@ test("markdown links clear 4.5:1 and task controls clear 3:1 on every paper", ()
     const checkboxRatio = contrast(checkbox, paper);
     assert.ok(linkRatio >= 4.5, `link on ${token} paper is ${linkRatio.toFixed(2)}:1, expected >= 4.5:1`);
     assert.ok(checkboxRatio >= 3, `task control on ${token} paper is ${checkboxRatio.toFixed(2)}:1, expected >= 3:1`);
+  }
+});
+
+test("the live link rule is loaded after the legacy journal stylesheet", () => {
+  const styles = manifest.styles ?? [];
+  assert.ok(styles.indexOf("styles/stylized.css") > styles.indexOf("styles/journal.css"),
+    "stylized.css must follow journal.css so the live link colour wins the cascade");
+  const legacy = readFileSync(new URL("../styles/journal.css", import.meta.url), "utf8")
+    .match(/\.jn-note-body a \{[^}]*\}/)?.[0] ?? "";
+  assert.doesNotMatch(legacy, /!important/, "the legacy link colour must not override !important");
+});
+
+test("the live link hover keeps the same readable range", () => {
+  const hoverRule = css.match(
+    /\.jn-canvas \.jn-card \.jn-note-body a:hover \{\s*color:\s*(#[0-9a-f]{6})/i
+  );
+  assert.ok(hoverRule, "the live hover colour is declared");
+  const hover = parseHex(hoverRule[1]);
+  const base = parseHex(css.match(
+    /\.jn-canvas \.jn-card \.jn-note-body a \{\s*color:\s*(#[0-9a-f]{6})/i
+  )?.[1] ?? "#000000");
+  assert.notEqual(hoverRule[1].toLowerCase(), `#${base.map(v => v.toString(16).padStart(2, "0")).join("")}`,
+    "hover remains visually distinct from the base link colour");
+  for (const token of PAPER_TOKENS) {
+    const paper = parseHex(STYLIZED_MATERIALS.paper[token]);
+    const ratio = contrast(hover, paper);
+    assert.ok(ratio >= 4.5, `hover on ${token} paper is ${ratio.toFixed(2)}:1, expected >= 4.5:1`);
   }
 });
