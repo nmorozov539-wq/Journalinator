@@ -1,5 +1,6 @@
 import {
-  CARD_SIDES, MAX_THREAD_PINS, THREAD_PIN_RADIUS, cardEdgeAt, cardPointAnchor, moveThreadPin, threadAttachment, validThreadPin
+  MAX_THREAD_PINS, THREAD_PIN_RADIUS, cardEdgeAt, cardPointAnchor, moveThreadPin,
+  threadAttachment, validThreadPin
 } from "../card-ports.mjs";
 import {
   ANCHOR_MERGE_TOLERANCE, MAIN_ANCHOR_ID, anchorWorld, cardNormalizedPoint, isMainAnchor,
@@ -7,7 +8,7 @@ import {
 } from "../anchors.mjs";
 import { boardPinRef, pinRef, resolvePin } from "../board-pins.mjs";
 import {
-  pinnedThreadPath, THREAD_PRESETS, threadLayerSpecs, ThreadMotion
+  pinnedThreadPath, THREAD_PRESETS, threadLayerSpecs
 } from "../link-thread.mjs";
 import { threadClasses, threadStrokes, threadStyle, updateThreadTails } from "../thread-render.mjs";
 import { literalColor, normalizeHex } from "../appearance/schema.mjs";
@@ -20,8 +21,6 @@ import { LINK_COLOR_SLOTS, normalizeLinkColor } from "../link-colors.mjs";
 import PatchNotesPanel from "./patch-notes.mjs";
 import { t } from "../i18n.mjs";
 import { resolveAttachment, resolveLinkCosmetics } from "../presentation.mjs";
-import { tearPoints } from "../tear.mjs";
-import { MAX_ROUTE_ANCHORS } from "../route-notes.mjs";
 import { DEFAULT_STAMP_CORNER, isStampCorner, STAMP_COLORS, STAMP_CORNERS, STAMP_IDS, stampUrl } from "../stamps.mjs";
 import { getNoteEditor, noteIsLocked } from "../edit-session.mjs";
 import { requestEditReply } from "../socket.mjs";
@@ -30,6 +29,8 @@ import {
 } from "../sizing/measure.mjs";
 import { createBackgroundController } from "./canvas/background.mjs";
 import { createCardController } from "./canvas/cards.mjs";
+import { createLinkController } from "./canvas/links.mjs";
+import { createRouteController } from "./canvas/routes.mjs";
 import { createSizingController } from "./canvas/sizing.mjs";
 import { createViewportController } from "./canvas/viewport.mjs";
 import { noteSearchLabel } from "./note-search.mjs";
@@ -63,7 +64,6 @@ const BUILTIN_LINK_PRESET_DYES = Object.freeze({
 });
 const BUILTIN_LINK_PRESET_IDS = Object.freeze(["journalinator:link-fine", "journalinator:link-standard",
   "journalinator:link-double"]);
-const CARD_CORNERS = Object.freeze([{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }]);
 const PATCH_NOTES_SELECTOR = ".jn-patch-notes, .jn-patch-notes-button";
 // Screen-level UI that must keep its own pointer/click/keyboard behaviour. `.jn-note-editor`
 // contains the whole in-place editor (toolbar, source, menus, hint), so one ancestor check
@@ -86,80 +86,6 @@ const PROTECTED_UI_SELECTOR = [
 
 function isProtectedUiTarget(target) {
   return !!target?.closest?.(PROTECTED_UI_SELECTOR);
-}
-// Screen-space radius for "dropped on a thread". Converted through zoom so it feels the same
-// near and far; no snapping happens before the explicit mode chooser is confirmed.
-const ROUTE_DROP_RADIUS = 18;
-
-/**
- * Distance from a world point to the existing thread geometry, using the hit path's quadratic
- * (`Q`, the current hanging curve) and cubic (`C`, older saved geometry) commands. This is only called while a card drag is live and once on drop; it never rebuilds
- * the SVG or writes to the DOM.
- */
-function threadPathTokens(d) {
-  if (typeof d !== "string" || !d) return [];
-  return d.match(/[MCQ]|-?\d*\.?\d+(?:[eE][-+]?\d+)?/g) ?? [];
-}
-
-function distanceToThreadPath(d, point) {
-  return distanceToThreadTokens(threadPathTokens(d), point);
-}
-
-function distanceToThreadTokens(tokens, point) {
-  if (!tokens.length) return Infinity;
-  const distanceSq = (x, y) => (x - point.x) ** 2 + (y - point.y) ** 2;
-  let cursor = null;
-  let minimum = Infinity;
-  let index = 0;
-  while (index < tokens.length) {
-    const command = tokens[index++];
-    if (command === "M") {
-      const x = Number(tokens[index++]);
-      const y = Number(tokens[index++]);
-      if (!Number.isFinite(x) || !Number.isFinite(y)) break;
-      cursor = { x, y };
-      minimum = Math.min(minimum, distanceSq(x, y));
-      continue;
-    }
-    if (command === "Q") {
-      const control = { x: Number(tokens[index++]), y: Number(tokens[index++]) };
-      const end = { x: Number(tokens[index++]), y: Number(tokens[index++]) };
-      if (!cursor || ![control.x, control.y, end.x, end.y].every(Number.isFinite)) {
-        cursor = cursor ?? end;
-        continue;
-      }
-      const start = cursor;
-      const steps = 14;
-      for (let step = 0; step <= steps; step++) {
-        const t = step / steps;
-        const u = 1 - t;
-        const x = u * u * start.x + 2 * u * t * control.x + t * t * end.x;
-        const y = u * u * start.y + 2 * u * t * control.y + t * t * end.y;
-        minimum = Math.min(minimum, distanceSq(x, y));
-      }
-      cursor = end;
-      continue;
-    }
-    if (command !== "C") break;
-    const c1 = { x: Number(tokens[index++]), y: Number(tokens[index++]) };
-    const c2 = { x: Number(tokens[index++]), y: Number(tokens[index++]) };
-    const end = { x: Number(tokens[index++]), y: Number(tokens[index++]) };
-    if (!cursor || !Number.isFinite(end.x) || !Number.isFinite(end.y)) {
-      cursor = cursor ?? end;
-      continue;
-    }
-    const start = cursor;
-    const steps = 14;
-    for (let step = 0; step <= steps; step++) {
-      const t = step / steps;
-      const u = 1 - t;
-      const x = u * u * u * start.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * end.x;
-      const y = u * u * u * start.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * end.y;
-      minimum = Math.min(minimum, distanceSq(x, y));
-    }
-    cursor = end;
-  }
-  return Math.sqrt(minimum);
 }
 
 // A26 multi-link bulk is intentionally out of scope for this canvas: selection is a single
@@ -412,6 +338,8 @@ export default class JournalCanvas {
     this.background = createBackgroundController(this);
     this.cards = createCardController(this);
     this.sizing = createSizingController(this);
+    this.routes = createRouteController(this);
+    this.links = createLinkController(this);
 
     this.#bindPointerEvents();
     this.sizing.bind();
@@ -452,7 +380,7 @@ export default class JournalCanvas {
   #enterPinsSelectionMode() {
     this.#cancelPinInteraction();
     this.cancelLinkTool();
-    this.#clearRouteDrop();
+    this.routes.clearRouteDrop();
     this.#closePinPopover();
     if (this.pinTool) this.deactivatePinTool();
     this.#setSelection([], null, [], []);
@@ -675,6 +603,11 @@ export default class JournalCanvas {
     }
   }
 
+  /** Host seam for the link controller's canonical link look. */
+  _resolveLinkAppearance(context) {
+    return this.#resolveLinkAppearance(context);
+  }
+
   /** Resolve the current pen style through its canonical look, if the host supplies one. */
   #resolvePenAppearance(style = null) {
     const resolve = this.callbacks?.resolvePenAppearance;
@@ -710,6 +643,11 @@ export default class JournalCanvas {
     return appearance ? this.#canonicalStrokeMount() : strokes;
   }
 
+  /** Host seam for the link controller's markup placeholder. */
+  _canonicalHostMarkup(appearance, strokes) {
+    return this.#canonicalHostMarkup(appearance, strokes);
+  }
+
   /** Replace a string-built placeholder with the detached renderer output after innerHTML. */
   #mountCanonicalLink(host, appearance, path, start, end, { maskId = null, fallback = null } = {}) {
     const mount = host?.querySelector?.(".jn-ap-link-mount");
@@ -733,13 +671,9 @@ export default class JournalCanvas {
     return group;
   }
 
-  /** Canonical links keep the legacy hit/tail update behaviour without rebuilding the group. */
-  #applyCanonicalGeometry(thread, path, start, end) {
-    if (!thread) return;
-    thread.canonicalLayers?.forEach(layer => layer.setAttribute("d", path));
-    updateThreadTails(thread.canonicalTails, start, end);
-    thread.lines?.forEach(line => line.setAttribute("d", path));
-    updateThreadTails(thread.tails, start, end);
+  /** Host seam for the link controller's canonical stroke mount. */
+  _mountCanonicalLink(host, appearance, path, start, end, options = {}) {
+    return this.#mountCanonicalLink(host, appearance, path, start, end, options);
   }
 
   /** Resolved LinkSettings in the human-editable field shape used by the inspector. */
@@ -1070,7 +1004,7 @@ export default class JournalCanvas {
     const chooserTarget = this.routeChooserTarget;
     if (chooserTarget && (!this.cardEls.has(chooserTarget.noteId)
         || !this.linksById.has(chooserTarget.linkId))) {
-      this.#closeRouteChooser();
+      this.routes.closeRouteChooser();
     }
 
     if (!deferGeometry) this.refreshGeometry();
@@ -1094,7 +1028,7 @@ export default class JournalCanvas {
     // board uses one coherent geometry pass.
     this.sizing.applyGeometry(this.root.clientWidth > 0 ? this.root.clientWidth : null);
     this.viewport.applyTransform();
-    this.#flushLinkDraw();
+    this.links.flushLinkDraw();
     // Bind the overlay resize observer before the card observer so UI tests that stub the
     // global ResizeObserver still receive card-size callbacks (the card observer is created last).
     this.#bindGeometryResize();
@@ -1111,7 +1045,7 @@ export default class JournalCanvas {
           this.autoSizes.delete(id);
           this.sizingDirty.add(id);
         }
-        this.#queueLinkDraw();
+        this.links.queueLinkDraw();
       });
       for (const card of this.cardEls.values()) this.cardResizeObserver.observe(card, { box: "border-box" });
     }
@@ -1195,8 +1129,8 @@ export default class JournalCanvas {
     this.pinTarget = null;
     this.snappedPinEl = null;
     this.movingThreads.clear();
-    this.#closeRouteChooser();
-    this.#clearRouteDrop();
+    this.routes.closeRouteChooser();
+    this.routes.clearRouteDrop();
     this.sizing.dispose();
     if (this.ownsMeasure) this.measure?.dispose?.();
   }
@@ -1223,13 +1157,6 @@ export default class JournalCanvas {
   /** True when another client (or another tab) currently owns the editing lease. */
   #isLocked(noteId) {
     return noteIsLocked(noteId);
-  }
-
-  #linkLocked(link) {
-    return !!link && (
-      (typeof link.sourceId === "string" && this.#isLocked(link.sourceId))
-      || (typeof link.targetId === "string" && this.#isLocked(link.targetId))
-    );
   }
 
   /** Public lock check used by JournalApp before mounting the editor. */
@@ -1259,6 +1186,11 @@ export default class JournalCanvas {
     } catch {
       return true;
     }
+  }
+
+  /** Host seam for the route controller's pin feature gate. */
+  _pinsOn() {
+    return this.#pinsOn();
   }
 
   // --- Canonical pin appearance ---------------------------------------------------------------
@@ -2455,7 +2387,7 @@ export default class JournalCanvas {
         ref, { x: origin.x + dx, y: origin.y + dy, nx: 0, ny: 0, movable: true }
       ]));
     }
-    this.#queueLinkDraw();
+    this.links.queueLinkDraw();
   }
 
   #restorePinGroupDrag(drag) {
@@ -2467,7 +2399,7 @@ export default class JournalCanvas {
       el.style.top = `${origin.y}px`;
     }
     for (const ref of drag.freeOrigins.keys()) this.groupPinOverrides.delete(ref);
-    this.#flushLinkDraw();
+    this.links.flushLinkDraw();
   }
 
   /**
@@ -2531,7 +2463,7 @@ export default class JournalCanvas {
         if (!this.pendingGroupPinMoves.size) return;
         this.pendingGroupPinMoves.clear();
         this.groupPinOverrides.clear();
-        this.#flushLinkDraw();
+        this.links.flushLinkDraw();
       }, 2000);
       const writes = [];
       for (const [ref, point] of freeTargets) {
@@ -2545,7 +2477,7 @@ export default class JournalCanvas {
           this.pendingGroupPinMoves.delete(ref);
           this.groupPinOverrides.delete(ref);
         }
-        this.#flushLinkDraw();
+        this.links.flushLinkDraw();
       });
     }
     return true;
@@ -2637,7 +2569,7 @@ export default class JournalCanvas {
       return false;
     }
     this.#cancelPinInteraction();
-    this.#clearRouteDrop();
+    this.routes.clearRouteDrop();
     const batch = this.callbacks.onDeletePinsBatch;
     let write = null;
     try {
@@ -2674,6 +2606,11 @@ export default class JournalCanvas {
       ?? this._boxMap());
   }
 
+  /** Host seam for a pin's live/attached world point (link and route controllers). */
+  _pinPoint(ref, boxes = null) {
+    return this.#pinPoint(ref, boxes);
+  }
+
   #syncPinPositions() {
     const boxes = this._boxMap();
     for (const pin of this.pinLayer.querySelectorAll("[data-pin-ref]")) {
@@ -2682,6 +2619,11 @@ export default class JournalCanvas {
       pin.style.left = `${point.x}px`;
       pin.style.top = `${point.y}px`;
     }
+  }
+
+  /** Link draw flush seam: keep pin heads aligned with the settled geometry. */
+  _syncPinPositions() {
+    this.#syncPinPositions();
   }
 
   #drawPinLinks() {
@@ -2693,7 +2635,7 @@ export default class JournalCanvas {
       const start = this.#pinPoint(link.source, boxes), end = this.#pinPoint(link.target, boxes);
       if (!start || !end) continue;
       const canonical = this.#resolveLinkAppearance({ noteId: null, linkId: id, boardPin: true, link });
-      const cosmetics = this.#cosmeticsFor(link);
+      const cosmetics = this.links.cosmeticsFor(link);
       const slack = canonical && Number.isFinite(Number(canonical.hang))
         ? Number(canonical.hang) : cosmetics.slack;
       const { path: d, center, start: aimedStart, end: aimedEnd } = pinnedThreadPath(
@@ -2734,6 +2676,11 @@ export default class JournalCanvas {
     ]));
   }
 
+  /** Link draw flush seam: repaint pin-link nodes after the note links. */
+  _drawPinLinks() {
+    this.#drawPinLinks();
+  }
+
   /**
    * Fast path for a live pin drag: only pin links touching `ref` change, so reuse their group,
    * stroke paths, hit path and label instead of rebuilding every pin-link node.
@@ -2750,7 +2697,7 @@ export default class JournalCanvas {
         this.#drawPinLinks();
         return;
       }
-      const cosmetics = this.#cosmeticsFor(link);
+      const cosmetics = this.links.cosmeticsFor(link);
       const slack = Number.isFinite(entry.slack) ? entry.slack : cosmetics.slack;
       const { path: d, center, start: aimedStart, end: aimedEnd } = pinnedThreadPath(
         { ...start, nx: 0, ny: 0 }, { ...end, nx: 0, ny: 0 }, [], null, slack);
@@ -2785,6 +2732,21 @@ export default class JournalCanvas {
 
   #anchorAttachment(noteId, box, anchorId) {
     return this.#anchorWorldAttachment(box, this.#cardAnchor(noteId, anchorId));
+  }
+
+  /** Host seam for a persisted anchor projection (link and route controllers). */
+  _cardAnchor(noteId, anchorId) {
+    return this.#cardAnchor(noteId, anchorId);
+  }
+
+  /** Host seam for a world anchor attachment (link and route controllers). */
+  _anchorWorldAttachment(box, anchor) {
+    return this.#anchorWorldAttachment(box, anchor);
+  }
+
+  /** Host seam for a link endpoint attachment (link controller). */
+  _anchorAttachment(noteId, box, anchorId) {
+    return this.#anchorAttachment(noteId, box, anchorId);
   }
 
   _warnLocked() {
@@ -2860,11 +2822,6 @@ export default class JournalCanvas {
   /** Kept for the app-close path; inline text editing no longer exists. */
   finishInlineText() {}
 
-  /** Older links have no pinned side. Route them through the side facing the other card. */
-  #facingSide(a, b) {
-    return cardEdgeAt(a, { x: b.x + b.w / 2, y: b.y + b.h / 2 }).side;
-  }
-
   /** One card-box map per geometry pass; callers never rebuild it per link/pin. */
   _boxMap() {
     return this.cards.boxMap();
@@ -2880,738 +2837,9 @@ export default class JournalCanvas {
     return this._cardBox(id);
   }
 
+  /** Full note-link rebuild/update; the link controller owns the SVG and its fast path. */
   _drawLinks() {
-    this.boxMapCache = null;
-    const boxes = this._boxMap();
-    const links = [];
-
-    for (const note of this.notes) {
-      for (const link of note.system.links ?? []) {
-        if (!this.cardEls.has(note._id) || !this.cardEls.has(link.targetId)) continue;
-        const a = boxes.get(note._id), b = boxes.get(link.targetId);
-        const sourceSide = CARD_SIDES.includes(link.sourceSide) ? link.sourceSide : this.#facingSide(a, b);
-        const targetSide = CARD_SIDES.includes(link.targetSide) ? link.targetSide : this.#facingSide(b, a);
-        links.push({ note, link, sourceSide, targetSide });
-      }
-    }
-    // Pin links are stored in `layout.pinLinks`, not in a note's `system.links`, so they are not
-    // part of `links`. Keep a selected one while it still exists: a style write re-renders the
-    // board and must not close the inspector between two edits. Only a removed link deselects.
-    const pinLinks = this.layout.pinLinks ?? {};
-    const selectedPinLinkExists = !!this.selectedLinkId
-      && Object.hasOwn(pinLinks, this.selectedLinkId) && !!pinLinks[this.selectedLinkId];
-    if (this.selectedLinkId && !selectedPinLinkExists
-        && !links.some(({ link }) => link.id === this.selectedLinkId)) this.selectedLinkId = null;
-
-    const animate = this.root.isConnected && !this.root.ownerDocument.defaultView.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    const dimmedIds = new Set(this.notes.filter(n => !this.dimMatch(n)).map(n => n._id));
-    // Resolve once per link: the same value drives the signature and the painted strokes.
-    for (const entry of links) {
-      entry.canonical = this.#resolveLinkAppearance({
-        noteId: entry.note._id, linkId: entry.link.id, boardPin: false, link: entry.link
-      });
-    }
-    const signature = this.#linkSignature(links, boxes, dimmedIds);
-
-    // A drag only moves cards: link topology, cosmetics and state are unchanged, so rebuild the
-    // geometry of the existing SVG nodes instead of re-parsing the whole innerHTML string.
-    if (signature === this.linkSignature && this.#linkStructureReady(links)
-        && this.#updateLinkGeometry(links, boxes, animate, dimmedIds)) {
-      this._syncFloatingToolbar();
-      return;
-    }
-
-    this.linksById = new Map();
-    let body = "";
-    let hits = "";
-    const threads = new Map();
-    const canonicalMounts = [];
-    for (const entry of links) {
-      const { note, link, canonical } = entry;
-      const { p, r, cosmetics, pins, routePoints, waypoints, motion, slack } = this.#resolveThread(entry, boxes, animate);
-      threads.set(link.id, { start: p, end: r, pins, routePoints, waypoints, motion, slack });
-      const { path: d, center: { x: mx, y: my }, start, end } = pinnedThreadPath(p, r, waypoints, motion, slack);
-      // No arrowheads and no direction UI: a thread is an undirected visual relationship.
-      const endpoint = (anchor, attached) => `<circle class="jn-thread-pin${attached ? " jn-thread-pin-attached" : ""}" cx="${anchor.x - anchor.nx * THREAD_PIN_RADIUS}"
-          cy="${anchor.y - anchor.ny * THREAD_PIN_RADIUS}"/>`;
-      const dimmed = dimmedIds.has(note._id) || dimmedIds.has(link.targetId);
-      const selected = link.id === this.selectedLinkId;
-      const linkId = foundry.utils.escapeHTML(String(link.id ?? ""));
-      const specs = threadLayerSpecs(cosmetics.material, cosmetics.thickness);
-
-      const linkClasses = threadClasses({
-        color: link.color, cosmetics, hidden: !!link.hidden,
-        extra: [
-          selected ? "jn-link-selected" : "",
-          this.routeDrop?.linkId === link.id ? "jn-link-drop-target" : "",
-          dimmed ? "jn-link-dimmed" : "",
-          link.hidden ? "jn-link-hidden" : "",
-          link.hint ? "jn-link-hint" : ""
-        ]
-      });
-      const strokes = threadStrokes({ d, cosmetics, start, end, hidden: !!link.hidden, maskId: this.threadMaskId });
-      // Threads carry no text. Notes placed next to a thread say what it means; a hinted
-      // thread keeps only its spark so GM hints stay findable.
-      body += `<g data-id="${linkId}" class="${linkClasses}" style="${threadStyle(specs)}">
-        ${this.#canonicalHostMarkup(canonical, strokes)}
-        ${endpoint(start, !!link.sourcePinRef || this.#visibleEndpointPin(note._id, link.sourceAnchorId))}
-        ${endpoint(end, !!link.targetPinRef || this.#visibleEndpointPin(link.targetId, link.targetAnchorId))}
-        ${pins.map((pin, index) => `<circle class="jn-thread-pin jn-board-pin" data-pin-index="${index}" cx="${pin.x}" cy="${pin.y}"/>`).join("")}
-        ${link.hint ? `<text class="jn-link-label" x="${mx}" y="${my + 4}">&#10022;</text>` : ""}
-      </g>`;
-      hits += `<path class="jn-link-hit" data-id="${linkId}" d="${d}"/>`;
-      if (canonical) {
-        canonicalMounts.push({
-          id: link.id,
-          appearance: link.hidden ? { ...canonical, pattern: "continuous" } : canonical,
-          d, start, end, fallback: strokes
-        });
-      }
-
-      this.linksById.set(link.id, { sourceId: note._id, targetId: link.targetId, mx, my, ...link });
-    }
-
-    this.svg.innerHTML = this.#threadMask(boxes, threads) + body;
-    this.linkHits.innerHTML = hits;
-    this.linkGroupEls = new Map([...this.svg.querySelectorAll("g[data-id]")].map(group => [group.dataset.id, group]));
-    this.linkHitEls = new Map([...this.linkHits.querySelectorAll(".jn-link-hit")].map(hit => [hit.dataset.id, hit]));
-    this.maskShapeEls = new Map([...this.svg.querySelectorAll(".jn-thread-mask-shape")].map(shape => [shape.dataset.noteId, shape]));
-    for (const mount of canonicalMounts) {
-      const group = this.linkGroupEls.get(String(mount.id));
-      this.#mountCanonicalLink(group, mount.appearance, mount.d, mount.start, mount.end,
-        { maskId: this.threadMaskId, fallback: mount.fallback });
-    }
-    for (const [id, thread] of threads) {
-      const key = String(id);
-      const group = this.linkGroupEls.get(key);
-      if (!group) continue;
-      thread.group = group;
-      thread.lines = [...group.querySelectorAll(".jn-thread-layer")];
-      thread.tails = [...group.querySelectorAll(".jn-thread-tail")];
-      thread.canonicalLayers = [...group.querySelectorAll(".jn-ap-link-layer, .jn-ap-link-accent-layer")];
-      thread.canonicalTails = [...group.querySelectorAll(".jn-ap-link-tail")];
-      thread.endpointPins = [...group.querySelectorAll(".jn-thread-pin:not(.jn-board-pin)")];
-      thread.label = group.querySelector(".jn-link-label");
-      thread.markers = [...group.querySelectorAll("[data-pin-index]")];
-      thread.hit = this.linkHitEls.get(key) ?? null;
-    }
-    this.threads = threads;
-    this.movingThreads = new Set([...threads].filter(([, thread]) => thread.motion.moving).map(([id]) => id));
-    this.linkSignature = signature;
-    if (this.previewPath) this.svg.appendChild(this.previewPath);
-    if (this.previewPin) this.svg.appendChild(this.previewPin);
-    if (this.edgePin) this.svg.appendChild(this.edgePin);
-    if (this.draftPins) this.svg.appendChild(this.draftPins);
-    if (this.routePreview) this.svg.appendChild(this.routePreview);
-    if (this.routePreviewPin) this.svg.appendChild(this.routePreviewPin);
-    this.#syncMaskState();
-    if (animate && this.movingThreads.size) this.#requestThreadFrame();
-  }
-
-  /** Resolves one link's endpoints, pins, cosmetics and reusable spring state. */
-  #resolveThread({ note, link, sourceSide, targetSide, canonical = null }, boxes, animate) {
-    const sourceBox = boxes.get(note._id);
-    const targetBox = boxes.get(link.targetId);
-    const p = this.#anchorAttachment(note._id, sourceBox, link.sourceAnchorId)
-      ?? threadAttachment(sourceBox, link.sourcePoint, sourceSide);
-    const r = this.#anchorAttachment(link.targetId, targetBox, link.targetAnchorId)
-      ?? threadAttachment(targetBox, link.targetPoint, targetSide);
-    const sourcePin = link.sourcePinRef && this.#pinPoint(link.sourcePinRef, boxes)
-      || this.pinOverride?.ref === pinRef(note._id, link.sourceAnchorId) && this.pinOverride.point;
-    const targetPin = link.targetPinRef && this.#pinPoint(link.targetPinRef, boxes)
-      || this.pinOverride?.ref === pinRef(link.targetId, link.targetAnchorId) && this.pinOverride.point;
-    if (sourcePin) Object.assign(p, sourcePin, { nx: 0, ny: 0 });
-    if (targetPin) Object.assign(r, targetPin, { nx: 0, ny: 0 });
-    const cosmetics = this.#cosmeticsFor(link);
-    // Canonical hang drives the real curve when the link has been cut over; the legacy slack is
-    // only the fallback. Thickness/material stay renderer-owned paint properties.
-    const slack = canonical && Number.isFinite(Number(canonical.hang))
-      ? Number(canonical.hang) : cosmetics.slack;
-    const motion = this.threads.get(link.id)?.motion ?? new ThreadMotion(p, r, slack);
-    motion.retarget(p, r, animate, slack);
-    const savedPins = Array.isArray(link.pins) ? link.pins.slice(0, MAX_THREAD_PINS).filter(validThreadPin) : [];
-    const pins = this.pinDrag?.id === link.id ? moveThreadPin(savedPins, this.pinDrag) ?? savedPins : savedPins;
-    // Stable route order: source endpoint -> free board pins (in stored order) -> routed note
-    // waypoints (in `routeAnchors` order) -> target endpoint. Route A only ever resolves the
-    // canonical `main` attachment anchor, so a stale/malicious entry can never route through a
-    // minor pin; missing anchors are ignored rather than synthesized.
-    const routePoints = this.#routeWorldPoints(link, boxes);
-    const waypoints = [...pins, ...routePoints];
-    return { p, r, cosmetics, slack, savedPins, pins, routePoints, waypoints, motion };
-  }
-
-  /** Resolve `link.routeAnchors` to world points, canonical main anchors only. */
-  #routeWorldPoints(link, boxes) {
-    const entries = Array.isArray(link.routeAnchors) ? link.routeAnchors : [];
-    const points = [];
-    // Defensive rendering: a disabled pin experiment or a note that re-enabled/removed its main
-    // pin must not draw a waypoint the server would no longer accept. Missing anchors and
-    // trashed notes are skipped here too; the active GM prunes them on the next route write.
-    if (!this.#pinsOn()) return points;
-    for (const entry of entries) {
-      if (!entry || entry.anchorId !== MAIN_ANCHOR_ID) continue;
-      const box = boxes.get(entry.noteId);
-      if (!box) continue;
-      const note = this.notes.find(item => item._id === entry.noteId);
-      if (!note) continue;
-      if (resolveAttachment(note).mainPinEnabled === false) continue;
-      const anchor = this.#cardAnchor(entry.noteId, entry.anchorId);
-      if (!isMainAnchor(anchor)) continue;
-      const point = this.#anchorWorldAttachment(box, anchor);
-      if (point) points.push(point);
-    }
-    return points;
-  }
-
-  /** World attachment for a note's canonical main pin, if the note has one. */
-  #mainRouteAttachment(noteId) {
-    const anchor = this.#cardAnchor(noteId, MAIN_ANCHOR_ID);
-    if (!isMainAnchor(anchor)) return null;
-    return this.#anchorWorldAttachment(this._cardBox(noteId), anchor);
-  }
-
-  /**
-   * Why each drop mode is unavailable for this note/link. The chooser always keeps both
-   * choices visible and explains a disabled mode instead of hiding or silently changing it.
-   */
-  #routeAvailability(note, link) {
-    const attachment = resolveAttachment(note);
-    const main = this.#cardAnchor(note._id, MAIN_ANCHOR_ID);
-    let routeReason = "";
-    if (!this.#pinsOn() || !attachment.mainPinEnabled || !isMainAnchor(main)) {
-      routeReason = "JN.Route.PinOff";
-    } else if ((link.routeAnchors?.length ?? 0) >= MAX_ROUTE_ANCHORS) {
-      // The server caps a routed thread; disable the action before the user can request it.
-      routeReason = "JN.Route.Limit";
-    }
-    let splitReason = "";
-    if (link.origin === "typed") splitReason = "JN.Route.TypedBlocked";
-    else if ((link.pins?.length ?? 0) > 0 || (link.routeAnchors?.length ?? 0) > 0) {
-      // The server's split policy refuses board pins and routed waypoints; the supplied hint
-      // doubles as the explicit explanation instead of hiding the choice.
-      splitReason = "JN.Route.SplitHint";
-    }
-    return {
-      routeDisabled: !!routeReason,
-      routeReason,
-      splitDisabled: !!splitReason,
-      splitReason
-    };
-  }
-
-  /** Class-only highlight + optional route preview while a card drag hovers a thread. */
-  #setRouteDropTarget(linkId) {
-    if (this.routeDrop?.linkId === linkId) {
-      // Keep the tentative Route A waypoint attached to the note while it moves.
-      if (linkId) this.#updateRoutePreview(linkId);
-      return;
-    }
-    for (const group of this.svg.querySelectorAll(".jn-link-drop-target")) {
-      group.classList.remove("jn-link-drop-target");
-    }
-    this.routeDrop = linkId ? { linkId } : null;
-    if (!linkId) {
-      this.#clearRoutePreview();
-      return;
-    }
-    const group = [...this.svg.querySelectorAll("g[data-id]")]
-      .find(item => item.dataset.id === String(linkId));
-    group?.classList.add("jn-link-drop-target");
-    this.#updateRoutePreview(linkId);
-  }
-
-  #clearRouteDrop() {
-    this.routeDrop = null;
-    this.routeDragNoteId = null;
-    for (const group of this.svg?.querySelectorAll(".jn-link-drop-target") ?? []) {
-      group.classList.remove("jn-link-drop-target");
-    }
-    this.#clearRoutePreview();
-  }
-
-  #clearRoutePreview() {
-    this.routePreview?.remove();
-    this.routePreview = null;
-    this.routePreviewPin?.remove();
-    this.routePreviewPin = null;
-  }
-
-  /**
-   * Route A preview: the existing path plus the dragged note's main pin appended as the last
-   * waypoint (the same insertion index the chooser sends). Only drawn when Route A is possible.
-   */
-  #updateRoutePreview(linkId) {
-    const thread = this.threads.get(linkId);
-    const link = this.linksById.get(linkId);
-    if (!thread || !link) return this.#clearRoutePreview();
-    const note = this.notes.find(item => item._id === this.routeDragNoteId);
-    const availability = note ? this.#routeAvailability(note, link) : null;
-    const main = this.routeDragNoteId ? this.#mainRouteAttachment(this.routeDragNoteId) : null;
-    if (!availability || availability.routeDisabled || !main) {
-      this.#clearRoutePreview();
-      return;
-    }
-    const waypoints = [...(thread.waypoints ?? thread.pins), main];
-    // Preview the same physics as the live thread: passing the real motion keeps the tentative
-    // path from jumping when a settled/pulled thread is already offset by its spring state.
-    const { path } = pinnedThreadPath(thread.start, thread.end, waypoints, thread.motion, thread.slack);
-    if (!this.routePreview) {
-      this.routePreview = document.createElementNS("http://www.w3.org/2000/svg", "path");
-      this.routePreview.setAttribute("class", "jn-route-preview");
-      this.svg.appendChild(this.routePreview);
-      this.routePreviewPin = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-      this.routePreviewPin.setAttribute("class", "jn-route-preview-pin");
-      this.svg.appendChild(this.routePreviewPin);
-    }
-    this.routePreview.setAttribute("d", path);
-    this.routePreviewPin.setAttribute("cx", main.x);
-    this.routePreviewPin.setAttribute("cy", main.y);
-    this.routePreviewPin.setAttribute("r", String(5 / this.view.k));
-  }
-
-  /** Find the closest eligible thread under the dragged note's center (screen-space radius). */
-  #updateRouteDropTarget(drag, ev) {
-    if (typeof this.callbacks.onRouteNoteOnLink !== "function"
-        || !drag || drag.type !== "card" || drag.readOnly || drag.ids.length !== 1
-        || drag.moved <= DRAG_THRESHOLD) {
-      this.#setRouteDropTarget(null);
-      return;
-    }
-    const noteId = drag.id;
-    const note = this.notes.find(item => item._id === noteId);
-    // Secret/vault notes and hidden links are outside the shared route transaction; never offer
-    // an operation the active GM would silently reject.
-    if (!note) {
-      this.#setRouteDropTarget(null);
-      return;
-    }
-    const box = this._cardBox(noteId);
-    const center = { x: box.x + box.w / 2, y: box.y + box.h / 2 };
-    const radius = ROUTE_DROP_RADIUS / this.view.k;
-    let best = null;
-    for (const [linkId, thread] of this.threads) {
-      const link = this.linksById.get(linkId);
-      if (!link || !thread.hit) continue;
-      if (link.sourceId === noteId || link.targetId === noteId) continue;
-      if ((link.routeAnchors ?? []).some(entry => entry?.noteId === noteId)) continue;
-      const hitPath = thread.hit.getAttribute("d");
-      if (thread.hitTokensPath !== hitPath) {
-        thread.hitTokensPath = hitPath;
-        thread.hitTokens = threadPathTokens(hitPath);
-      }
-      const distance = distanceToThreadTokens(thread.hitTokens, center);
-      if (!Number.isFinite(distance) || distance > radius) continue;
-      if (!best || distance < best.distance) best = { linkId, distance };
-    }
-    this.routeDragNoteId = noteId;
-    this.#setRouteDropTarget(best?.linkId ?? null);
-  }
-
-  /**
-   * Screen-space mode chooser, built only after a card drop. It overlays the canvas without
-   * changing layout; both choices stay visible and disabled modes carry their explanation.
-   */
-  #openRouteChooser({ linkId, noteId, clientX, clientY }) {
-    const link = this.linksById.get(linkId);
-    const note = this.notes.find(item => item._id === noteId);
-    if (!link || !note) {
-      this.#clearRouteDrop();
-      return;
-    }
-    if (this.routeChooser) this.#closeRouteChooser({ keepDrop: true });
-    const availability = this.#routeAvailability(note, link);
-    const index = Array.isArray(link.routeAnchors) ? link.routeAnchors.length : 0;
-    this.routeChooserTarget = { linkId, noteId };
-    const active = this.root.ownerDocument.activeElement;
-    this.routeChooserReturnFocus = active && active !== this.root.ownerDocument.body ? active : null;
-    const el = document.createElement("div");
-    el.className = "jn-route-chooser";
-    el.setAttribute("role", "dialog");
-    el.setAttribute("aria-modal", "true");
-    el.setAttribute("aria-label", t("JN.Route.Title"));
-    const reason = (key, id) => key
-      ? `<small class="jn-route-reason" id="${id}">${t(key)}</small>` : "";
-    el.innerHTML = `
-      <div class="jn-route-heading">${t("JN.Route.Title")}</div>
-      <button type="button" class="jn-route-choice jn-route-through${availability.routeDisabled ? " disabled" : ""}"
-        ${availability.routeDisabled ? "disabled" : ""}${availability.routeReason ? ` aria-describedby="jn-route-route-reason"` : ""}>
-        <i class="fa-solid fa-route" aria-hidden="true"></i>
-        <span><b>${t("JN.Route.RouteThrough")}</b>${reason(availability.routeReason, "jn-route-route-reason")}</span>
-      </button>
-      <button type="button" class="jn-route-choice jn-route-split${availability.splitDisabled ? " disabled" : ""}"
-        ${availability.splitDisabled ? "disabled" : ""}${availability.splitReason ? ` aria-describedby="jn-route-split-reason"` : ""}>
-        <i class="fa-solid fa-code-branch" aria-hidden="true"></i>
-        <span><b>${t("JN.Route.Split")}</b>${reason(availability.splitReason, "jn-route-split-reason")}</span>
-      </button>
-      <button type="button" class="jn-route-cancel">${t("JN.Route.Cancel")}</button>
-    `;
-    this.root.appendChild(el);
-    this.routeChooser = el;
-
-    // Position in screen space, clamped like the context menu so it never leaves the canvas.
-    const rootRect = this.root.getBoundingClientRect();
-    let left = clientX - rootRect.left;
-    let top = clientY - rootRect.top;
-    const crop = el.getBoundingClientRect();
-    left = Math.max(6, Math.min(left, rootRect.width - crop.width - 6));
-    top = Math.max(6, Math.min(top, rootRect.height - crop.height - 6));
-    el.style.left = `${left}px`;
-    el.style.top = `${top}px`;
-
-    const chooseRoute = () => {
-      if (this.routeChooser !== el || availability.routeDisabled) return;
-      // No optimistic toast: JournalApp shows JN.Route.Routed only after the GM acknowledges the
-      // write. A rejected route therefore never claims success.
-      this.callbacks.onRouteNoteOnLink?.(link.sourceId, link.id, noteId, "route", index, undefined);
-      this.#closeRouteChooser({ restoreFocus: true });
-    };
-    const chooseSplit = () => {
-      if (this.routeChooser !== el || availability.splitDisabled) return;
-      const undoId = foundry.utils.randomID();
-      this.callbacks.onRouteNoteOnLink?.(link.sourceId, link.id, noteId, "split", index, undoId);
-      this.#closeRouteChooser({ restoreFocus: true });
-    };
-    el.querySelector(".jn-route-through").addEventListener("click", chooseRoute);
-    el.querySelector(".jn-route-split").addEventListener("click", chooseSplit);
-    el.querySelector(".jn-route-cancel").addEventListener("click", () => {
-      this.#closeRouteChooser({ restoreFocus: true });
-    });
-    // A real focus trap: Tab and Shift+Tab cycle only through the enabled choices, never escaping
-    // to the rest of the Foundry UI while the modal chooser is open.
-    el.addEventListener("keydown", event => {
-      if (event.key !== "Tab") return;
-      event.preventDefault();
-      event.stopPropagation();
-      const items = [...el.querySelectorAll("button:not([disabled])")];
-      if (!items.length) return;
-      const current = items.indexOf(this.root.ownerDocument.activeElement);
-      const next = current < 0
-        ? (event.shiftKey ? items.length - 1 : 0)
-        : (current + (event.shiftKey ? -1 : 1) + items.length) % items.length;
-      items[next].focus({ preventScroll: true });
-    });
-    const focusables = [...el.querySelectorAll("button:not([disabled])")];
-    (focusables[0] ?? el.querySelector(".jn-route-cancel")).focus({ preventScroll: true });
-
-    this.routeChooserDismiss = ev => {
-      if (this.routeChooser !== el || el.contains(ev.target)) return;
-      this.#closeRouteChooser({ restoreFocus: true });
-    };
-    this.root.ownerDocument.addEventListener("pointerdown", this.routeChooserDismiss, true);
-  }
-
-  #closeRouteChooser({ restoreFocus = false, keepDrop = false } = {}) {
-    if (this.routeChooserDismiss) {
-      this.root.ownerDocument.removeEventListener("pointerdown", this.routeChooserDismiss, true);
-      this.routeChooserDismiss = null;
-    }
-    const chooser = this.routeChooser;
-    const returnFocus = this.routeChooserReturnFocus;
-    this.routeChooser = null;
-    this.routeChooserTarget = null;
-    this.routeChooserReturnFocus = null;
-    chooser?.remove();
-    if (!keepDrop) this.#clearRouteDrop();
-    if (restoreFocus) {
-      if (returnFocus?.isConnected && typeof returnFocus.focus === "function") {
-        returnFocus.focus({ preventScroll: true });
-      } else {
-        this.root.focus({ preventScroll: true });
-      }
-    }
-  }
-
-  /**
-   * Everything that changes the SVG node structure or its classes. Geometry (position, size,
-   * rotation) and live pin/pull coordinates are deliberately excluded so drags reuse the DOM.
-   */
-  /** Cached cosmetic resolution keyed by the link object and the only writable fields. */
-  #cosmeticsFor(link) {
-    const key = [
-      normalizeLinkColor(link?.color), link?.material ?? "", link?.thickness ?? "",
-      link?.pattern ?? "", link?.lineStyle ?? "", link?.ends ?? "", link?.secondaryColor ?? ""
-    ].join("\u0000");
-    const cached = this.linkCosmeticsCache.get(link);
-    if (cached && cached.key === key) return cached.value;
-    const value = resolveLinkCosmetics(link);
-    this.linkCosmeticsCache.set(link, { key, value });
-    return value;
-  }
-
-  #linkSignature(links, boxes, dimmedIds) {
-    const cards = [];
-    for (const [id, box] of boxes) {
-      const card = this.layout.cards?.[id];
-      const anchors = card?.anchors && typeof card.anchors === "object" ? card.anchors : {};
-      const anchorKey = Object.keys(anchors).sort().map(anchorId => {
-        const anchor = anchors[anchorId];
-        return `${anchorId}:${anchor?.kind ?? ""}:${anchor?.x ?? ""}:${anchor?.y ?? ""}`;
-      }).join("|");
-      cards.push(`${String(id)}:${this.cardEls.get(id)?.classList.contains("jn-torn") ? 1 : 0}:${anchorKey}`);
-    }
-    const parts = links.map(({ note, link, sourceSide, targetSide, canonical }) => {
-      const cosmetics = this.#cosmeticsFor(link);
-      const savedPins = Array.isArray(link.pins) ? link.pins.slice(0, MAX_THREAD_PINS).filter(validThreadPin) : [];
-      const dimmed = dimmedIds.has(note._id) || dimmedIds.has(link.targetId);
-      return [
-        String(link.id), note._id, link.targetId, normalizeLinkColor(link.color),
-        cosmetics.secondaryColor, cosmetics.material, cosmetics.thickness, cosmetics.pattern,
-        cosmetics.ends, link.hidden ? 1 : 0, link.hint ? 1 : 0,
-        savedPins.length, link.id === this.selectedLinkId ? 1 : 0, dimmed ? 1 : 0,
-        sourceSide, targetSide, link.sourceAnchorId ?? "", link.targetAnchorId ?? "",
-        link.sourcePinRef ?? "", link.targetPinRef ?? "",
-        (link.routeAnchors ?? []).map(entry => `${entry?.noteId ?? ""}:${entry?.anchorId ?? ""}`).join(","),
-        // The resolved look is structure-level: a settings change rebuilds, while a pure
-        // geometry drag leaves this key untouched and stays on the fast path.
-        canonical ? JSON.stringify(canonical) : ""
-      ].join("\u0001");
-    });
-    return `${cards.join("\u0002")}\u0003${parts.join("\u0002")}`;
-  }
-
-  /** True when the previous full rebuild left every node this fast path needs. */
-  #linkStructureReady(links) {
-    if (!this.svg.querySelector("mask")) return false;
-    if (this.maskShapeEls.size !== this.cardEls.size) return false;
-    for (const id of this.cardEls.keys()) {
-      if (!this.maskShapeEls.has(String(id))) return false;
-    }
-    for (const { link } of links) {
-      const key = String(link.id);
-      if (!this.linkGroupEls.has(key) || !this.linkHitEls.has(key)) return false;
-    }
-    return true;
-  }
-
-  /**
-   * Geometry-only refresh: recompute paths, pins, labels, hits and mask points in place.
-   * `partial` keeps every other thread untouched, which is what a live pin drag needs.
-   */
-  #updateLinkGeometry(links, boxes, animate, dimmedIds, { partial = false } = {}) {
-    const threads = partial ? new Map(this.threads) : new Map();
-    for (const entry of links) {
-      if (entry.canonical === undefined) {
-        entry.canonical = this.#resolveLinkAppearance({
-          noteId: entry.note._id, linkId: entry.link.id, boardPin: false, link: entry.link
-        });
-      }
-      const { note, link } = entry;
-      const { p, r, cosmetics, pins, routePoints, waypoints, motion, slack } = this.#resolveThread(entry, boxes, animate);
-      const { path: d, center: { x: mx, y: my }, start, end } = pinnedThreadPath(p, r, waypoints, motion, slack);
-      const key = String(link.id);
-      const group = this.linkGroupEls.get(key);
-      const hit = this.linkHitEls.get(key);
-      if (!group || !hit) {
-        if (partial) continue;
-        return false;
-      }
-      const previous = this.threads.get(link.id);
-      const thread = {
-        start: p, end: r, pins, routePoints, waypoints, motion, slack, group, hit,
-        lines: previous?.lines ?? [...group.querySelectorAll(".jn-thread-layer")],
-        tails: previous?.tails ?? [...group.querySelectorAll(".jn-thread-tail")],
-        canonicalLayers: previous?.canonicalLayers
-          ?? [...group.querySelectorAll(".jn-ap-link-layer, .jn-ap-link-accent-layer")],
-        canonicalTails: previous?.canonicalTails ?? [...group.querySelectorAll(".jn-ap-link-tail")],
-        endpointPins: previous?.endpointPins ?? [...group.querySelectorAll(".jn-thread-pin:not(.jn-board-pin)")],
-        label: previous?.label ?? group.querySelector(".jn-link-label"),
-        markers: previous?.markers ?? [...group.querySelectorAll("[data-pin-index]")]
-      };
-      this.#applyCanonicalGeometry(thread, d, start, end);
-      thread.endpointPins.forEach((pin, index) => {
-        const anchor = index === 0 ? start : end;
-        pin.setAttribute("cx", anchor.x - anchor.nx * THREAD_PIN_RADIUS);
-        pin.setAttribute("cy", anchor.y - anchor.ny * THREAD_PIN_RADIUS);
-        pin.classList.toggle("jn-thread-pin-attached", index === 0 ?
-          !!link.sourcePinRef || this.#visibleEndpointPin(note._id, link.sourceAnchorId) :
-          !!link.targetPinRef || this.#visibleEndpointPin(link.targetId, link.targetAnchorId));
-      });
-      thread.markers.forEach((marker, index) => {
-        const pin = pins[index];
-        if (!pin) return;
-        marker.setAttribute("cx", pin.x);
-        marker.setAttribute("cy", pin.y);
-      });
-      if (thread.label) {
-        thread.label.setAttribute("x", mx);
-        thread.label.setAttribute("y", my + 4);
-      }
-      hit.setAttribute("d", d);
-      threads.set(link.id, thread);
-      this.linksById.set(link.id, { sourceId: note._id, targetId: link.targetId, mx, my, ...link });
-    }
-    this.threads = threads;
-    if (partial) {
-      for (const { link } of links) {
-        const thread = threads.get(link.id);
-        if (!thread) continue;
-        if (thread.motion.moving) this.movingThreads.add(link.id);
-        else this.movingThreads.delete(link.id);
-      }
-    } else {
-      this.movingThreads = new Set([...threads].filter(([, thread]) => thread.motion.moving).map(([id]) => id));
-      if (!this.#updateThreadMask(boxes, threads)) return false;
-    }
-    this.#syncMaskState();
-    if (animate && this.movingThreads.size) this.#requestThreadFrame();
-    return true;
-  }
-
-  /** Updates mask bounds and polygon points without replacing the mask element. */
-  #updateThreadMask(boxes, threads) {
-    const mask = this.svg.querySelector("mask");
-    const rect = mask?.querySelector(".jn-thread-mask-bg");
-    if (!mask || !rect) return false;
-    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
-    const extend = (x, y) => {
-      left = Math.min(left, x);
-      right = Math.max(right, x);
-      top = Math.min(top, y);
-      bottom = Math.max(bottom, y);
-    };
-    for (const [id, box] of boxes) {
-      const corners = this.#cardSilhouette(id, box);
-      const shape = this.maskShapeEls.get(String(id));
-      if (!shape) return false;
-      for (const { x, y } of corners) extend(x, y);
-      shape.setAttribute("points", corners.map(({ x, y }) => `${x},${y}`).join(" "));
-    }
-    for (const { start, end, pins, waypoints } of threads.values()) {
-      extend(start.x, start.y);
-      extend(end.x, end.y);
-      for (const { x, y } of waypoints ?? pins) extend(x, y);
-    }
-    if (!Number.isFinite(left)) left = top = right = bottom = 0;
-    const pad = 320;
-    const width = Math.max(1, right - left + pad * 2);
-    const height = Math.max(1, bottom - top + pad * 2);
-    const bounds = [
-      ["x", left - pad], ["y", top - pad], ["width", width], ["height", height]
-    ];
-    for (const [name, value] of bounds) {
-      mask.setAttribute(name, value);
-      rect.setAttribute(name, value);
-    }
-    return true;
-  }
-
-  /** World-space silhouette for one card: rotated rectangle, or the exact seeded torn polygon. */
-  #cardSilhouette(id, box) {
-    const points = this.cardEls.get(id)?.classList.contains("jn-torn")
-      ? tearPoints(id)
-      : CARD_CORNERS.map(point => ({ x: point.x * 100, y: point.y * 100 }));
-    return points.map(point => cardPointAnchor(box, { x: point.x / 100, y: point.y / 100 }));
-  }
-
-  /**
-   * One stable fade mask per canvas instance. Every card silhouette is white (no fade) by
-   * default; hovering, locking or inline-editing a note flips only that polygon to the theme's
-   * fade luminance. The mask is applied to `.jn-link-strokes` only, so pins, labels and hit
-   * paths never fade.
-   */
-  #threadMask(boxes, threads) {
-    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
-    let silhouettes = "";
-    const extend = (x, y) => {
-      left = Math.min(left, x);
-      right = Math.max(right, x);
-      top = Math.min(top, y);
-      bottom = Math.max(bottom, y);
-    };
-    for (const [id, box] of boxes) {
-      const corners = this.#cardSilhouette(id, box);
-      for (const { x, y } of corners) extend(x, y);
-      silhouettes += `<polygon class="jn-thread-mask-shape" data-note-id="${foundry.utils.escapeHTML(String(id))}"
-        points="${corners.map(({ x, y }) => `${x},${y}`).join(" ")}"/>`;
-    }
-    for (const { start, end, pins, waypoints } of threads.values()) {
-      extend(start.x, start.y);
-      extend(end.x, end.y);
-      for (const { x, y } of waypoints ?? pins) extend(x, y);
-    }
-    if (!Number.isFinite(left)) left = top = right = bottom = 0;
-    // Include the maximum travel of a pulled thread and its control points.
-    const pad = 320;
-    const width = Math.max(1, right - left + pad * 2);
-    const height = Math.max(1, bottom - top + pad * 2);
-    const bounds = `x="${left - pad}" y="${top - pad}" width="${width}" height="${height}"`;
-    return `<defs><mask id="${this.threadMaskId}" maskUnits="userSpaceOnUse" ${bounds}>
-      <rect class="jn-thread-mask-bg" ${bounds}/>${silhouettes}
-    </mask></defs>`;
-  }
-
-  /** Class-only fade sync: hover/editing never rebuilds the SVG or thread paths. */
-  #syncMaskState() {
-    const active = new Set();
-    if (this.hoverNoteId) active.add(this.hoverNoteId);
-    if (this.focusedNoteId) active.add(this.focusedNoteId);
-    for (const [id, el] of this.cardEls) {
-      if (el.classList.contains("jn-being-edited") || el.classList.contains("jn-editing")) active.add(id);
-    }
-    for (const shape of this.svg.querySelectorAll(".jn-thread-mask-shape")) {
-      shape.classList.toggle("jn-thread-mask-active", active.has(shape.dataset.noteId));
-    }
-  }
-
-  #requestThreadFrame() {
-    if (this.threadFrame !== null) return;
-    const win = this.root.ownerDocument.defaultView;
-    this.threadFrame = win.requestAnimationFrame?.(now => this.#animateThreads(now)) ?? null;
-  }
-
-  #animateThreads(now) {
-    this.threadFrame = null;
-    const elapsed = this.threadTime === null ? 1 / 60 : Math.min(0.032, (now - this.threadTime) / 1000);
-    this.threadTime = now;
-    for (const id of this.movingThreads) {
-      const thread = this.threads.get(id);
-      thread.motion.step(elapsed);
-      this.#paintThread(id, thread);
-      if (!thread.motion.moving) this.movingThreads.delete(id);
-    }
-    if (this.movingThreads.size && this.root.isConnected) this.#requestThreadFrame();
-    else this.threadTime = null;
-  }
-
-  #paintThread(id, thread) {
-    const link = this.linksById.get(id);
-    if (!link) {
-      this.movingThreads.delete(id);
-      return;
-    }
-    const { path, center, start, end } = pinnedThreadPath(
-      thread.start, thread.end, thread.waypoints ?? thread.pins, thread.motion, thread.slack
-    );
-    this.#applyCanonicalGeometry(thread, path, start, end);
-    thread.endpointPins?.forEach((pin, index) => {
-      const anchor = index === 0 ? start : end;
-      pin.setAttribute("cx", anchor.x - anchor.nx * THREAD_PIN_RADIUS);
-      pin.setAttribute("cy", anchor.y - anchor.ny * THREAD_PIN_RADIUS);
-    });
-    thread.hit?.setAttribute("d", path);
-    thread.label?.setAttribute("x", center.x);
-    thread.label?.setAttribute("y", center.y + 4);
-    thread.pins.forEach((pin, index) => {
-      const marker = thread.markers[index];
-      if (!marker) return;
-      marker.setAttribute("cx", pin.x);
-      marker.setAttribute("cy", pin.y);
-    });
-    link.mx = center.x;
-    link.my = center.y;
-  }
-
-  /** Limits expensive SVG rebuilds to one per animation-sized interval while dragging. */
-  #queueLinkDraw() {
-    if (this.linkDrawTimer !== null) return;
-    const view = this.root.ownerDocument.defaultView;
-    const schedule = view?.requestAnimationFrame?.bind(view) ?? (callback => setTimeout(callback, 16));
-    this.linkDrawCancel = view?.requestAnimationFrame
-      ? view.cancelAnimationFrame.bind(view) : clearTimeout;
-    this.linkDrawTimer = schedule(() => {
-      this.linkDrawTimer = null;
-      this.refreshGeometry();
-    });
+    return this.links.drawLinks();
   }
 
   #cancelPinDragFrame() {
@@ -3635,31 +2863,6 @@ export default class JournalCanvas {
     });
   }
 
-  /** Normal links attached to `ref`, mirroring the endpoint precedence in `#resolveThread`. */
-  #linksTouchingPin(ref) {
-    const split = ref.startsWith("n:") ? ref.indexOf(":", 2) : -1;
-    const noteId = split >= 0 ? ref.slice(2, split) : "";
-    const anchorId = split >= 0 ? ref.slice(split + 1) : "";
-    const entries = [];
-    for (const note of this.notes) {
-      for (const link of note.system.links ?? []) {
-        if (!this.cardEls.has(note._id) || !this.cardEls.has(link.targetId)) continue;
-        const sourceHit = link.sourcePinRef === ref
-          || !!noteId && note._id === noteId && link.sourceAnchorId === anchorId;
-        const targetHit = link.targetPinRef === ref
-          || !!noteId && link.targetId === noteId && link.targetAnchorId === anchorId;
-        if (!sourceHit && !targetHit) continue;
-        const a = this._cardBox(note._id), b = this._cardBox(link.targetId);
-        entries.push({
-          note, link,
-          sourceSide: CARD_SIDES.includes(link.sourceSide) ? link.sourceSide : this.#facingSide(a, b),
-          targetSide: CARD_SIDES.includes(link.targetSide) ? link.targetSide : this.#facingSide(b, a)
-        });
-      }
-    }
-    return entries;
-  }
-
   /** Local repaint for a live pin drag: only threads/pin links touching the moving pin. */
   #paintPinDrag() {
     const override = this.pinOverride;
@@ -3667,34 +2870,10 @@ export default class JournalCanvas {
     // The override is the source of truth for the drag; the hidden source element does not need
     // its own layout update. Avoid touching it so the pointer path stays layout-free.
     const boxes = this._boxMap();
-    const links = this.#linksTouchingPin(override.ref);
-    if (links.length) this.#updateLinkGeometry(links, boxes, false, null, { partial: true });
+    const links = this.links.linksTouchingPin(override.ref);
+    if (links.length) this.links.updateLinkGeometry(links, boxes, false, null, { partial: true });
     this.#updatePinLinkGeometry(override.ref, boxes);
-    this.#ensureThreadMaskContains(override.point, boxes);
-  }
-
-  /** Grow the stable fade mask only when the dragged pin approaches its clipped bounds. */
-  #ensureThreadMaskContains(point, boxes) {
-    const mask = this.svg.querySelector("mask");
-    const rect = mask?.querySelector(".jn-thread-mask-bg");
-    if (!mask || !rect) return;
-    const x = Number(mask.getAttribute("x")), y = Number(mask.getAttribute("y"));
-    const width = Number(mask.getAttribute("width")), height = Number(mask.getAttribute("height"));
-    if (![x, y, width, height].every(Number.isFinite)) return;
-    const pad = 120;
-    if (point.x >= x + pad && point.x <= x + width - pad
-        && point.y >= y + pad && point.y <= y + height - pad) return;
-    this.#updateThreadMask(boxes, this.threads);
-  }
-
-  #flushLinkDraw() {
-    if (this.linkDrawTimer !== null) this.linkDrawCancel?.(this.linkDrawTimer);
-    this.linkDrawTimer = null;
-    this.#syncPinPositions();
-    this._drawLinks();
-    this.#drawPinLinks();
-    this._syncFloatingToolbar();
-    this._syncFloatingToolbar();
+    this.links.ensureThreadMaskContains(override.point, boxes);
   }
 
   /**
@@ -5281,7 +4460,7 @@ export default class JournalCanvas {
       ghost?.remove();
       for (const pin of this.root.querySelectorAll("[data-pin-ref]")) pin.style.visibility = "";
     }
-    this.#flushLinkDraw();
+    this.links.flushLinkDraw();
   }
 
   _updatePinInteraction(ev) {
@@ -5394,18 +4573,18 @@ export default class JournalCanvas {
     Promise.resolve(write).then(result => {
       if (result === false && this.pendingPinDrop === pending) {
         this.#clearPendingPinDrop();
-        this.#flushLinkDraw();
+        this.links.flushLinkDraw();
       }
     }).catch(() => {
       if (this.pendingPinDrop === pending) {
         this.#clearPendingPinDrop();
-        this.#flushLinkDraw();
+        this.links.flushLinkDraw();
       }
     });
     setTimeout(() => {
       if (this.pendingPinDrop === pending) {
         this.#clearPendingPinDrop();
-        this.#flushLinkDraw();
+        this.links.flushLinkDraw();
       }
     }, 2000);
   }
@@ -5635,6 +4814,11 @@ export default class JournalCanvas {
           && this.#pinElement(noteId, MAIN_ANCHOR_ID)) return true;
     }
     return true;
+  }
+
+  /** Host seam for legacy endpoint-dot visibility (link controller). */
+  _visibleEndpointPin(noteId, anchorId) {
+    return this.#visibleEndpointPin(noteId, anchorId);
   }
 
   #highlightSnappedPin(cardId, anchorId) {
@@ -6137,7 +5321,7 @@ export default class JournalCanvas {
       const id = card.dataset.id;
       if (id === this.hoverNoteId) return;
       this.hoverNoteId = id;
-      this.#syncMaskState();
+      this.links.syncMaskState();
     });
     this.root.addEventListener("pointerout", ev => {
       const card = ev.target.closest?.(".jn-card");
@@ -6145,14 +5329,14 @@ export default class JournalCanvas {
       if (ev.relatedTarget && card.contains(ev.relatedTarget)) return;
       if (this.hoverNoteId !== card.dataset.id) return;
       this.hoverNoteId = null;
-      this.#syncMaskState();
+      this.links.syncMaskState();
     });
     this.root.addEventListener("focusin", ev => {
       if (!ev.target.matches?.("input, textarea")) return;
       const card = ev.target.closest?.(".jn-card");
       if (!card) return;
       this.focusedNoteId = card.dataset.id;
-      this.#syncMaskState();
+      this.links.syncMaskState();
     });
     this.root.addEventListener("focusout", ev => {
       if (!ev.target.matches?.("input, textarea")) return;
@@ -6160,7 +5344,7 @@ export default class JournalCanvas {
       if (!card) return;
       if (ev.relatedTarget && card.contains(ev.relatedTarget)) return;
       if (this.focusedNoteId === card.dataset.id) this.focusedNoteId = null;
-      this.#syncMaskState();
+      this.links.syncMaskState();
     });
 
     this.root.addEventListener("click", ev => {
@@ -6216,7 +5400,7 @@ export default class JournalCanvas {
       if (ev.key === "Escape" && this.routeChooser) {
         ev.preventDefault();
         ev.stopPropagation();
-        this.#closeRouteChooser({ restoreFocus: true });
+        this.routes.closeRouteChooser({ restoreFocus: true });
         return;
       }
       if (ev.key === "Escape" && this.selectedLinkId) {
@@ -6395,7 +5579,7 @@ export default class JournalCanvas {
         // never select the card, label or link that happens to sit under the pointer.
         this.root.focus({ preventScroll: true });
         this.#closeContextMenu();
-        this.#clearRouteDrop();
+        this.routes.clearRouteDrop();
         lastBoardClick = null;
         drag = {
           type: "selection", sx: ev.clientX, sy: ev.clientY, moved: 0,
@@ -6418,7 +5602,7 @@ export default class JournalCanvas {
       // taken once pointermove proves an actual drag (see the pointermove handler).
       this.root.focus({ preventScroll: true });
       this.#closeContextMenu();
-      this.#clearRouteDrop();
+      this.routes.clearRouteDrop();
       const cardEl = ev.target.closest(".jn-card");
       const cardLocked = cardEl ? this.#isLocked(cardEl.dataset.id) : false;
       const resizeHandle = this.readOnly || cardLocked ? null : ev.target.closest(".jn-card-resize");
@@ -6436,7 +5620,7 @@ export default class JournalCanvas {
         return;
       } else if (pin) {
         const id = pin.closest("[data-id]").dataset.id;
-        if (this.#linkLocked(this.linksById.get(id))) {
+        if (this.links.linkLocked(this.linksById.get(id))) {
           this._warnLocked();
           return;
         }
@@ -6518,7 +5702,7 @@ export default class JournalCanvas {
           toggle: ev.ctrlKey || ev.metaKey, readOnly: this.readOnly };
       } else if (linkHit) {
         const id = linkHit.dataset.id;
-        if (this.#linkLocked(this.linksById.get(id))) {
+        if (this.links.linkLocked(this.linksById.get(id))) {
           this._warnLocked();
           return;
         }
@@ -6603,7 +5787,7 @@ export default class JournalCanvas {
         el.style.minHeight = `${sizing.minHeight}px`;
         el.classList.add("jn-sized");
         this.cardSizes.delete(drag.id);
-        this.#queueLinkDraw();
+        this.links.queueLinkDraw();
       } else if (drag.type === "pin-selection") {
         if (drag.moved > DRAG_THRESHOLD) this.#previewPinGroupDrag(drag, ev);
       } else if (drag.type === "card") {
@@ -6622,8 +5806,8 @@ export default class JournalCanvas {
         }
         // This redraw is deliberately local-only. The GM write is sent after pointerup, so
         // other clients see one final movement while the dragging client gets a fluid preview.
-        this.#queueLinkDraw();
-        this.#updateRouteDropTarget(drag, ev);
+        this.links.queueLinkDraw();
+        this.routes.updateRouteDropTarget(drag, ev, DRAG_THRESHOLD);
       } else if (drag.type === "label") {
         if (drag.readOnly) return;
         const el = this.labelEls.get(drag.id);
@@ -6643,18 +5827,16 @@ export default class JournalCanvas {
         if (move.x < x + 110 || move.x > x + Number(mask.getAttribute("width")) - 110
           || move.y < y + 110 || move.y > y + Number(mask.getAttribute("height")) - 110) {
           const boxes = this._boxMap();
-          this.svg.querySelector("defs").outerHTML = this.#threadMask(boxes, this.threads);
-          this.maskShapeEls = new Map([...this.svg.querySelectorAll(".jn-thread-mask-shape")].map(shape => [shape.dataset.noteId, shape]));
-          this.#syncMaskState();
+          this.links.rebuildThreadMask(boxes);
         }
-        this.#paintThread(drag.id, thread);
+        this.links.paintThread(drag.id, thread);
       } else if (drag.type === "link" && !drag.readOnly && drag.moved > DRAG_THRESHOLD) {
         const thread = this.threads.get(drag.id);
         if (!thread) return;
         this.movingThreads.delete(drag.id);
         thread.motion.pull(drag.x + dx / this.view.k, drag.y + dy / this.view.k,
           Math.hypot(thread.end.x - thread.start.x, thread.end.y - thread.start.y));
-        this.#paintThread(drag.id, thread);
+        this.links.paintThread(drag.id, thread);
       } else if (drag.type === "pan" && drag.moved > DRAG_THRESHOLD) {
         this.viewUserInitiated = true;
         this.view.x = drag.vx + dx;
@@ -6687,7 +5869,7 @@ export default class JournalCanvas {
       }
       if (!drag) return;
       const wasClick = drag.moved <= DRAG_THRESHOLD;
-      if ((drag.type === "card" || drag.type === "resize") && !wasClick) this.#flushLinkDraw();
+      if ((drag.type === "card" || drag.type === "resize") && !wasClick) this.links.flushLinkDraw();
 
       if (drag.type === "place-pin") {
         if (wasClick && ev.type === "pointerup") {
@@ -6718,7 +5900,7 @@ export default class JournalCanvas {
         if (move && link && !wasClick && ev.type === "pointerup") {
           this.callbacks.onUpdateLink?.(link.sourceId, link.id, { pinMove: { index: move.index, x: move.x, y: move.y } });
         } else if (!wasClick) {
-          this.#flushLinkDraw();
+          this.links.flushLinkDraw();
         }
       } else if (drag.type === "pin-selection") {
         if (wasClick) this.#applyPinClick(drag.ref, drag.additive);
@@ -6767,7 +5949,7 @@ export default class JournalCanvas {
               if (!this.pendingGroupPinMoves.size) return;
               this.pendingGroupPinMoves.clear();
               this.groupPinOverrides.clear();
-              this.#flushLinkDraw();
+              this.links.flushLinkDraw();
             }, 2000);
             const writes = [];
             for (const [ref, point] of targets) {
@@ -6784,7 +5966,7 @@ export default class JournalCanvas {
               if (this.pendingGroupPinMoves.size) return;
               if (this.groupPinDropTimer !== null) globalThis.clearTimeout(this.groupPinDropTimer);
               this.groupPinDropTimer = null;
-              this.#flushLinkDraw();
+              this.links.flushLinkDraw();
             });
           }
           // The note move is committed exactly as before. Only after that does an explicit
@@ -6792,16 +5974,16 @@ export default class JournalCanvas {
           // A cancelled pointer (pointercancel/lost capture) must drop the route highlight and
           // preview instead of leaving a stale target behind.
           if (ev.type === "pointerup") {
-            this.#updateRouteDropTarget(drag, ev);
+            this.routes.updateRouteDropTarget(drag, ev, DRAG_THRESHOLD);
             if (this.routeDrop && drag.ids.length === 1
                 && typeof this.callbacks.onRouteNoteOnLink === "function") {
-              this.#openRouteChooser({
+              this.routes.openRouteChooser({
                 linkId: this.routeDrop.linkId, noteId: drag.id,
                 clientX: ev.clientX, clientY: ev.clientY
               });
             }
           } else {
-            this.#clearRouteDrop();
+            this.routes.clearRouteDrop();
           }
         }
       } else if (drag.type === "resize" && !wasClick) {
@@ -6809,7 +5991,7 @@ export default class JournalCanvas {
           this.manualPreviewIds.delete(drag.id);
           this._warnLocked();
           this.cardSizes.delete(drag.id);
-          this.#flushLinkDraw();
+          this.links.flushLinkDraw();
         } else {
           this.callbacks.onResizeCard?.(drag.id, drag.width ?? drag.ow, drag.minHeight ?? drag.oh);
         }
@@ -6848,10 +6030,10 @@ export default class JournalCanvas {
         if (thread?.motion.moving) {
           if (this.root.ownerDocument.defaultView.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
             thread.motion.retarget(thread.start, thread.end, false);
-            this.#paintThread(drag.id, thread);
+            this.links.paintThread(drag.id, thread);
           } else {
             this.movingThreads.add(drag.id);
-            this.#requestThreadFrame();
+            this.links.requestThreadFrame();
           }
         }
       } else if (drag.type === "link" && ev.type === "pointerup") {
@@ -6887,7 +6069,7 @@ export default class JournalCanvas {
           } else lastBoardClick = { at: now, x: ev.clientX, y: ev.clientY };
         } else lastBoardClick = null;
       }
-      if (ev.type !== "pointerup") this.#clearRouteDrop();
+      if (ev.type !== "pointerup") this.routes.clearRouteDrop();
       drag = null;
     };
     this.root.addEventListener("pointerup", finishDrag);
@@ -6967,7 +6149,7 @@ export default class JournalCanvas {
 
   /** Coalesces any external sizing/geometry invalidation into one animation-frame pass. */
   scheduleGeometry() {
-    this.#queueLinkDraw();
+    this.links.queueLinkDraw();
   }
 
   /** World-space top-left for a new card centered in the current viewport. */
