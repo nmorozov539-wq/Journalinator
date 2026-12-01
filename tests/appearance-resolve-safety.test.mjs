@@ -44,3 +44,20 @@ test("a throwing resolver is isolated and reported as an unavailable appearance"
   assert.equal(result.key, "invalid");
   assert.ok(result.diagnostics.some(item => item.code === "invalid-input"));
 });
+
+test("shared missing or forbidden targets do not resolve to plausible defaults", () => {
+  for (const code of ["missing-target", "forbidden"]) {
+    const api = makeApi({
+      read: () => ({
+        stored: null, effectiveInput: {}, revision: 0,
+        diagnostics: [{ code, message: `${code} target` }]
+      }),
+      plan() {},
+      apply() {}
+    });
+    const result = api.resolve({ target: TARGET });
+    assert.equal(result.value, null, `${code} has no appearance value`);
+    assert.equal(result.key, "unavailable");
+    assert.ok(result.diagnostics.some(item => item.code === code));
+  }
+});

@@ -7,7 +7,7 @@
  * revisions inside the authoritative mutation boundary.
  */
 import { planAppearancePatch, readSettingsSnapshot } from "../storage.mjs";
-import { cloneJson, readEnvelope } from "../schema.mjs";
+import { cloneJson, readEnvelope, validateTarget } from "../schema.mjs";
 import { own } from "../../board/keys.mjs";
 import { projectLegacyBackground, projectLegacyLink, projectLegacyNote, projectLegacyPin, projectLegacyStamp } from "../legacy.mjs";
 
@@ -49,39 +49,76 @@ export function createSharedAdapter(deps) {
     return run;
   }
 
+  function liveNote(noteId) {
+    const page = getNotePage?.(noteId) ?? null;
+    if (!page || page.type !== "fvtt-journalinator.note") return null;
+    if (page.system?.deleted) return null;
+    return page;
+  }
+
+  function pinRefResolves(layout, ref) {
+    if (typeof ref !== "string") return false;
+    if (ref.startsWith("p:")) {
+      const pin = own(layout?.system?.pins, ref.slice(2));
+      if (!pin) return false;
+      return pin.noteId ? !!liveNote(pin.noteId) : true;
+    }
+    if (ref.startsWith("n:")) {
+      const split = ref.indexOf(":", 2);
+      if (split <= 0) return false;
+      const noteId = ref.slice(2, split);
+      const anchorId = ref.slice(split + 1);
+      const card = own(layout?.system?.cards, noteId);
+      return !!liveNote(noteId) && !!own(card?.anchors, anchorId);
+    }
+    return false;
+  }
+
   function sourceFor(target) {
     if (target.kind === "shared-background") {
-      return { raw: rawAppearance(getLayoutPage()?.system), page: getLayoutPage() };
+      const page = getLayoutPage();
+      return { found: !!page, raw: rawAppearance(page?.system), page };
     }
     if (target.kind === "note") {
-      const page = getNotePage(target.noteId);
-      return { raw: rawAppearance(page?.system), page };
+      const page = liveNote(target.noteId);
+      return { found: !!page, raw: rawAppearance(page?.system), page };
     }
     if (target.kind === "note-link") {
-      const page = getNotePage(target.noteId);
+      const page = liveNote(target.noteId);
       const link = noteLink(page, target.linkId);
-      return { raw: link?.appearance ?? null, page, link };
+      const targetPage = link ? liveNote(link.targetId) : null;
+      return {
+        found: !!(page && link && targetPage),
+        raw: link?.appearance ?? null, page, link, targetPage
+      };
     }
     if (target.kind === "pin-link") {
       const layout = getLayoutPage();
       const link = own(layout?.system?.pinLinks, target.linkId);
-      return { raw: link?.appearance ?? null, page: layout, link };
+      const endpointsResolve = !!link
+        && pinRefResolves(layout, link.source)
+        && pinRefResolves(layout, link.target);
+      return {
+        found: !!(layout && link && endpointsResolve),
+        raw: link?.appearance ?? null, page: layout, link
+      };
     }
     if (target.kind === "anchor-pin") {
       const layout = getLayoutPage();
       const anchor = own(own(layout?.system?.cards, target.noteId)?.anchors, target.anchorId);
-      const note = getNotePage?.(target.noteId) ?? null;
+      const note = liveNote(target.noteId);
       return {
-        raw: anchor?.appearance ?? null, page: layout, anchor,
+        found: !!(layout && anchor && note), raw: anchor?.appearance ?? null, page: layout, anchor,
         pinStyle: note?.system?.attachment?.pinStyle ?? null
       };
     }
     if (target.kind === "board-pin") {
       const layout = getLayoutPage();
       const pin = own(layout?.system?.pins, target.pinId);
-      return { raw: pin?.appearance ?? null, page: layout, pin };
+      const attached = !pin?.noteId || !!liveNote(pin.noteId);
+      return { found: !!(layout && pin && attached), raw: pin?.appearance ?? null, page: layout, pin };
     }
-    return { raw: null, page: null };
+    return { found: false, raw: null, page: null };
   }
 
   function legacyFor(target, source) {
@@ -113,8 +150,128 @@ export function createSharedAdapter(deps) {
     return null;
   }
 
-  function read(target) {
+  const OBSERVER = 2;
+
+  function pageLevel(page, userId) {
+    const pageOwn = page?.ownership;
+    const ownLevel = pageOwn && typeof pageOwn === "object" && Object.hasOwn(pageOwn, userId)
+      ? pageOwn[userId] : undefined;
+    const pageDefault = pageOwn && typeof pageOwn === "object" && Object.hasOwn(pageOwn, "default")
+      ? pageOwn.default : undefined;
+    // Foundry's INHERIT (-1) defers to the parent entry; it is not a denial level.
+    if (Number.isFinite(ownLevel) && ownLevel !== -1) return ownLevel;
+    if (Number.isFinite(pageDefault) && pageDefault !== -1) return pageDefault;
+    const entryOwn = page?.parent?.ownership;
+    const entryLevel = entryOwn && typeof entryOwn === "object" && Object.hasOwn(entryOwn, userId)
+      ? entryOwn[userId] : undefined;
+    const entryDefault = entryOwn && typeof entryOwn === "object" && Object.hasOwn(entryOwn, "default")
+      ? entryOwn.default : undefined;
+    if (Number.isFinite(entryLevel) && entryLevel !== -1) return entryLevel;
+    if (Number.isFinite(entryDefault) && entryDefault !== -1) return entryDefault;
+    // Foundry pages created in the shared container inherit OBSERVER; absence of any explicit
+    // ownership record means the normal shared visibility, not a GM-only document.
+    return OBSERVER;
+  }
+
+  function canObservePage(page, userId) {
+    if (!page) return false;
+    if (isGM?.()) return true;
+    const user = globalThis.game?.users?.get?.(userId) ?? { id: userId, isGM: false };
+    if (typeof page.testUserPermission === "function") {
+      try {
+        return page.testUserPermission(user, "OBSERVER") === true;
+      } catch {
+        // Fall back to the ownership record below.
+      }
+    }
+    if (typeof page.getUserLevel === "function") {
+      try {
+        return page.getUserLevel(user) >= OBSERVER;
+      } catch {
+        // Fall back to the ownership record below.
+      }
+    }
+    return Number.isFinite(pageLevel(page, userId)) && pageLevel(page, userId) >= OBSERVER;
+  }
+
+  function pinRefNoteIds(layout, ref) {
+    if (typeof ref !== "string") return [];
+    if (ref.startsWith("p:")) {
+      const pin = own(layout?.system?.pins, ref.slice(2));
+      return pin?.noteId ? [pin.noteId] : [];
+    }
+    if (ref.startsWith("n:")) {
+      const split = ref.indexOf(":", 2);
+      return split > 0 ? [ref.slice(2, split)] : [];
+    }
+    return [];
+  }
+
+  /** Documents whose visibility/permission governs one appearance target. */
+  function targetPages(target, source) {
+    const pages = [];
+    const add = page => {
+      if (page && !pages.includes(page)) pages.push(page);
+    };
+    const layout = getLayoutPage();
+    if (target.kind === "shared-background") add(layout);
+    if (["note", "note-link", "anchor-pin"].includes(target.kind)) {
+      add(liveNote(target.noteId));
+    }
+    if (target.kind === "note-link") add(source.targetPage ?? liveNote(source.link?.targetId));
+    if (["pin-link", "board-pin"].includes(target.kind)) add(layout);
+    if (target.kind === "board-pin" && source.pin?.noteId) {
+      add(liveNote(source.pin.noteId));
+    }
+    if (target.kind === "pin-link" && source.link) {
+      for (const ref of [source.link.source, source.link.target]) {
+        for (const noteId of pinRefNoteIds(layout, ref)) {
+          add(liveNote(noteId));
+        }
+      }
+    }
+    return pages;
+  }
+
+  function targetForbidden(target, source) {
+    const userId = currentUserId();
+    return targetPages(target, source).some(page => !canObservePage(page, userId));
+  }
+
+  function missingSnapshot() {
+    return {
+      stored: null,
+      effectiveInput: {},
+      revision: 0,
+      diagnostics: [{ code: "missing-target", message: "appearance target does not exist" }]
+    };
+  }
+
+  function forbiddenSnapshot() {
+    return {
+      stored: null,
+      effectiveInput: {},
+      revision: 0,
+      diagnostics: [{ code: "forbidden", message: "appearance target is not visible to this user" }]
+    };
+  }
+
+  function invalidSnapshot(error) {
+    return {
+      stored: null,
+      effectiveInput: {},
+      revision: 0,
+      diagnostics: [{ code: "invalid-input", message: error?.message ?? "appearance target is invalid" }]
+    };
+  }
+
+  function read(rawTarget) {
+    const checked = validateTarget(rawTarget);
+    if (!checked.ok) return invalidSnapshot(checked.error);
+    const target = checked.value;
     const source = sourceFor(target);
+    if (!source.found) return missingSnapshot();
+    if (targetForbidden(target, source)) return forbiddenSnapshot();
     return readSettingsSnapshot({
       target,
       rawEnvelope: source.raw,
@@ -122,26 +279,32 @@ export function createSharedAdapter(deps) {
     });
   }
 
-  function permissionError(target) {
+  function permissionError(target, source) {
     if (!hasActiveGM?.()) {
       return { code: "no-active-gm", message: "no active GM is available" };
     }
     if (target.kind === "shared-background" && !isGM?.()) {
       return { code: "forbidden", message: "shared background writes require a GM" };
     }
+    if (targetForbidden(target, source)) {
+      return { code: "forbidden", message: "appearance target is not visible to this user" };
+    }
     return null;
   }
 
-  function plan(target, request) {
-    const permission = permissionError(target);
-    if (permission) return fail(permission);
-    if (target.kind === "shared-background" && !isGM?.()) {
-      return fail({ code: "forbidden", message: "shared background writes require a GM" });
+  function plan(rawTarget, request) {
+    const checked = validateTarget(rawTarget);
+    if (!checked.ok) return fail(checked.error);
+    const target = checked.value;
+    const source = sourceFor(target);
+    if (!source.found) {
+      return fail({ code: "missing-target", message: "appearance target does not exist" });
     }
+    const permission = permissionError(target, source);
+    if (permission) return fail(permission);
     if (target.kind === "note" && !request?.lease) {
       return fail({ code: "leaseLost", message: "shared note appearance requires an existing edit lease" });
     }
-    const source = sourceFor(target);
     const result = planAppearancePatch({
       target,
       rawEnvelope: source.raw,
@@ -162,8 +325,15 @@ export function createSharedAdapter(deps) {
     });
   }
 
-  async function apply(target, request) {
-    const permission = permissionError(target);
+  async function apply(rawTarget, request) {
+    const checked = validateTarget(rawTarget);
+    if (!checked.ok) return { ok: false, changed: false, error: checked.error };
+    const target = checked.value;
+    const source = sourceFor(target);
+    if (!source.found) {
+      return { ok: false, changed: false, error: { code: "missing-target", message: "appearance target does not exist" } };
+    }
+    const permission = permissionError(target, source);
     if (permission) return { ok: false, changed: false, error: permission };
     if (target.kind === "note" && !request?.lease) {
       return { ok: false, changed: false, error: { code: "leaseLost", message: "existing edit lease required" } };

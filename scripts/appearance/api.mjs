@@ -174,6 +174,19 @@ export function createAppearanceApi(deps) {
           key: "unavailable"
         });
       }
+      // A missing or invisible shared target has no appearance to resolve. Returning a
+      // plausible default look for it would hide deletion/permission from every caller.
+      const sharedDenied = new Set(["missing-target", "forbidden"]);
+      if (!privateTarget && snapshot.diagnostics?.some(entry => sharedDenied.has(entry.code))) {
+        return deepFreeze({
+          domain: null,
+          value: null,
+          diagnostics: snapshot.diagnostics,
+          dependencies: { definitions: [], assets: [], palettes: [], players: [] },
+          requestedIds: {},
+          key: "unavailable"
+        });
+      }
       let effective = cloneJson(snapshot.effectiveInput ?? {});
       if (draft) {
         const patch = validatePatch(draft, { allowedRoots: rootsForTarget(target) });

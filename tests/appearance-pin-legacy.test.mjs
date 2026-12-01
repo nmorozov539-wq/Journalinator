@@ -9,13 +9,18 @@ import { createSharedAdapter } from "../scripts/appearance/adapters/shared.mjs";
 
 const target = { kind: "anchor-pin", board: "shared", noteId: "n1", anchorId: "main" };
 const layout = {
+  type: "fvtt-journalinator.layout",
   system: {
+    pins: { p1: { noteId: "", x: 10, y: 20, isDefault: false, appearance: null } },
     cards: {
       n1: { x: 10, y: 10, anchors: { main: { kind: "main", x: 0.5, y: 0 } } }
     }
   }
 };
-const note = { system: { attachment: { pinStyle: "brass" } } };
+const note = {
+  type: "fvtt-journalinator.note",
+  system: { attachment: { pinStyle: "brass" }, deleted: null }
+};
 
 function adapter() {
   return createSharedAdapter({
