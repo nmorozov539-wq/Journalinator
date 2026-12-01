@@ -3312,6 +3312,18 @@ function senderOwnsLease(lease, senderUserId) {
   return !!lease && typeof lease === "object" && lease.userId === senderUserId;
 }
 
+/**
+ * One authority check for every whole-note command. A lease is valid only for the note it was
+ * granted for, so a lease on A can never mutate, release or broadcast for B. Callers must derive
+ * the note id, release and broadcasts from the validated lease rather than from the payload.
+ */
+function leaseOwnsTarget(lease, noteId, senderUserId) {
+  return typeof noteId === "string"
+    && isLeaseValid(lease)
+    && senderOwnsLease(lease, senderUserId)
+    && lease.noteId === noteId;
+}
+
 async function applyGeometryPatch(layout, noteId, geometry) {
   const changes = {};
   if (geometry.sizing) changes[`system.cards.${noteId}.sizing`] = geometry.sizing;
@@ -3527,7 +3539,7 @@ async function performBodySave(shared, message, senderUserId) {
   if (page.system.deleted) return rejectedBody(requestId, senderUserId, noteId, "trashed", page.system.revision ?? 0);
 
   const lease = message.lease;
-  if (!isLeaseValid(lease) || !senderOwnsLease(lease, senderUserId)) {
+  if (!leaseOwnsTarget(lease, noteId, senderUserId)) {
     return rejectedBody(requestId, senderUserId, noteId, "leaseLost", page.system.revision ?? 0,
       page.system.lastSave ?? undefined);
   }
@@ -3928,7 +3940,7 @@ async function handleAppearanceSave(shared, message, senderUserId) {
   if (!page) return reject("missing");
   if (noteSchemaProblem(page)) return reject("incompatible");
   if (page.system.deleted) return reject("trashed");
-  if (!isLeaseValid(message.lease) || !senderOwnsLease(message.lease, senderUserId)) {
+  if (!leaseOwnsTarget(message.lease, noteId, senderUserId)) {
     return reject("leaseLost");
   }
   if (!isLayout(message.layout)) return reject("invalid");
@@ -3957,27 +3969,25 @@ async function handleAppearanceSave(shared, message, senderUserId) {
 
 async function handleEndNoteEdit(shared, message, senderUserId) {
   const requestId = requestIdOf(message.requestId) ?? foundry.utils.randomID();
-  const page = notePageIn(shared, message.noteId);
   const lease = message.lease;
-  const ended = (revision, saved, released) => ({
+  // A lease is scoped to its own note. A mismatched target ends nothing, releases nothing and
+  // broadcasts nothing; the reply reports the requested page's revision read-only.
+  const targetPage = notePageIn(shared, message.noteId);
+  const ended = (noteId, revision, saved, released) => ({
     type: "noteEditEnded",
-    ...replyBase(requestId, senderUserId, message.noteId),
+    ...replyBase(requestId, senderUserId, noteId),
     revision,
     saved,
     released
   });
-  if (!page) return ended(0, false, false);
-  if (noteSchemaProblem(page)) {
-    return {
-      type: "noteEditEnded",
-      ...replyBase(requestId, senderUserId, message.noteId),
-      revision: page.system.revision ?? 0,
-      saved: false,
-      released: false
-    };
+  if (!leaseOwnsTarget(lease, message.noteId, senderUserId)) {
+    return ended(message.noteId, targetPage?.system?.revision ?? 0, false, false);
   }
-  if (!isLeaseValid(lease) || !senderOwnsLease(lease, senderUserId)) {
-    return ended(page.system.revision ?? 0, false, false);
+  const noteId = lease.noteId;
+  const page = notePageIn(shared, noteId);
+  if (!page) return ended(noteId, 0, false, false);
+  if (noteSchemaProblem(page)) {
+    return ended(noteId, page.system.revision ?? 0, false, false);
   }
 
   const priorRevision = page.system.revision ?? 0;
@@ -3985,6 +3995,7 @@ async function handleEndNoteEdit(shared, message, senderUserId) {
   if (message.body !== undefined) {
     const flush = await performBodySave(shared, {
       ...message,
+      noteId,
       requestId,
       sequence: message.sequence ?? 0,
       baseRevision: message.baseRevision ?? priorRevision
@@ -3996,20 +4007,20 @@ async function handleEndNoteEdit(shared, message, senderUserId) {
   const revision = page.system.revision ?? priorRevision;
   const released = releaseLease(lease, "ended").ok;
   broadcastRevoked({
-    noteId: message.noteId,
+    noteId,
     leaseToken: lease.leaseToken,
     gmEpoch: authorityEpoch(),
     reason: "ended",
     revision
   });
-  broadcastLeaseChanged(message.noteId, null, null, authorityEpoch());
+  broadcastLeaseChanged(noteId, null, null, authorityEpoch());
   Hooks.callAll("journalinatorNoteEditEnded", {
-    noteId: message.noteId,
+    noteId,
     authorId: senderUserId,
     revision,
     saved
   });
-  return ended(revision, saved, released);
+  return ended(noteId, revision, saved, released);
 }
 
 function handleForceUnlock(shared, message, senderUserId) {

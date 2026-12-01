@@ -792,3 +792,89 @@ test("R2: shared create/save persist structure-aware template metadata and never
   assert.equal(plainPage.system.template, null);
   assert.equal(plainPage.system.body, PROFILE);
 });
+
+test("a lease cannot save another note's body, appearance or end its edit", async () => {
+  const a = await createNote({ body: "A original" });
+  const b = await createNote({ body: "B original" });
+  const { result: grantA } = await playerRequest(player, {
+    type: "beginNoteEdit", noteId: a.noteId, clientSessionId: "cross-note-a"
+  });
+  const { result: grantB } = await playerRequest(player2, {
+    type: "beginNoteEdit", noteId: b.noteId, clientSessionId: "cross-note-b"
+  });
+  const pageA = containers.shared.pages.get(a.noteId);
+  const pageB = containers.shared.pages.get(b.noteId);
+  const leaseA = grantA.lease;
+  const originalB = JSON.stringify(pageB.system);
+  const distinctSkin = {
+    paper: "cream", font: "serif", torn: true, backgroundImage: null, tiltSeed: 4
+  };
+  let savedHooks = 0;
+  let endedHooks = 0;
+  const savedHook = Hooks.on("journalinatorNoteSaved", () => { savedHooks++; });
+  const endedHook = Hooks.on("journalinatorNoteEditEnded", () => { endedHooks++; });
+
+  const bodyAttack = await playerRequest(player, {
+    type: "saveNoteBody", noteId: b.noteId, lease: leaseA,
+    sequence: 1, baseRevision: 0, body: "overwritten through A's lease"
+  });
+  assert.equal(bodyAttack.result.type, "noteSaveRejected");
+  assert.equal(bodyAttack.result.reason, "leaseLost");
+  assert.equal(JSON.stringify(pageB.system), originalB, "B's whole system is untouched");
+  assert.equal(edit.leaseFor(b.noteId).leaseToken, grantB.lease.leaseToken,
+    "B's authority lease is untouched");
+
+  const appearanceAttack = await playerRequest(player, {
+    type: "saveNoteAppearance", noteId: b.noteId, lease: leaseA,
+    layout: "profile", skin: distinctSkin
+  });
+  assert.equal(appearanceAttack.result.type, "noteAppearanceRejected");
+  assert.equal(appearanceAttack.result.reason, "leaseLost");
+  assert.equal(JSON.stringify(pageB.system), originalB, "B's layout and skin are untouched");
+  assert.equal(edit.leaseFor(b.noteId).leaseToken, grantB.lease.leaseToken);
+
+  const logStart = env.socketLog.length;
+  const endAttack = await playerRequest(player, {
+    type: "endNoteEdit", noteId: b.noteId, lease: leaseA
+  });
+  assert.equal(endAttack.result.type, "noteEditEnded");
+  assert.equal(endAttack.result.noteId, b.noteId);
+  assert.equal(endAttack.result.released, false);
+  assert.equal(edit.leaseFor(a.noteId).leaseToken, leaseA.leaseToken,
+    "the lease's own note is not released by a cross-note end");
+  assert.equal(edit.leaseFor(b.noteId).leaseToken, grantB.lease.leaseToken,
+    "B's lease survives a cross-note end");
+  const broadcasts = env.socketLog.slice(logStart).map(entry => entry.message);
+  assert.equal(broadcasts.some(message => message.noteId === b.noteId
+    && message.type === "noteEditRevoked"), false,
+  "a cross-note end emits no revoked broadcast for B");
+  assert.equal(broadcasts.some(message => message.noteId === b.noteId
+    && message.type === "noteEditLeaseChanged"), false,
+  "a cross-note end does not clear B's client lock mirror");
+  assert.equal(broadcasts.some(message => message.noteId === a.noteId), false,
+    "a rejected cross-note end broadcasts nothing for the lease's own note either");
+  assert.equal(savedHooks, 0, "no note-saved hook fired for the attacks");
+  assert.equal(endedHooks, 0, "no note-edit-ended hook fired for the attack");
+
+  // The same lease still saves and ends its own note normally.
+  const ownSave = await playerRequest(player, {
+    type: "saveNoteBody", noteId: a.noteId, lease: leaseA,
+    sequence: 1, baseRevision: 0, body: "A edited"
+  });
+  assert.equal(ownSave.result.type, "noteSaveAck");
+  assert.equal(pageA.system.body, "A edited");
+  const ownAppearance = await playerRequest(player, {
+    type: "saveNoteAppearance", noteId: a.noteId, lease: leaseA,
+    layout: "profile", skin: skin()
+  });
+  assert.equal(ownAppearance.result.type, "noteAppearanceAck");
+  const ownEnd = await playerRequest(player, {
+    type: "endNoteEdit", noteId: a.noteId, lease: leaseA
+  });
+  assert.equal(ownEnd.result.type, "noteEditEnded");
+  assert.equal(ownEnd.result.released, true);
+  assert.equal(edit.leaseFor(a.noteId), null);
+  await playerRequest(player2, { type: "endNoteEdit", noteId: b.noteId, lease: grantB.lease });
+  Hooks.off("journalinatorNoteSaved", savedHook);
+  Hooks.off("journalinatorNoteEditEnded", endedHook);
+});
