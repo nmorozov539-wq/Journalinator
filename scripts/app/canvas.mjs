@@ -254,6 +254,7 @@ export default class JournalCanvas {
     // dirty set coalesces all invalidations (input, fonts, images, resize) into one geometry
     // pass per animation frame. Automatic results are never persisted.
     this.cardViews = new Map();
+    this.cardRenderKeys = new Map();
     this.autoSizes = new Map();
     this.autoOrigins = new Map();
     this.sizingDirty = new Set();
@@ -971,7 +972,9 @@ export default class JournalCanvas {
     if (!note || !this.cardEls.has(noteId)) return false;
     const el = this.cardEls.get(noteId);
     const stamp = el.querySelector(":scope > .jn-card-stamps > .jn-stamp");
-    this.#renderCard(note, stamp ?? null);
+    const width = this.root.clientWidth > 0 ? this.root.clientWidth : null;
+    this.#renderCard(note, stamp ?? null, width);
+    this.cardRenderKeys.set(noteId, this.#cardRenderKey(note, stamp ?? null, width));
     this.#syncSelectionBar();
     this.#syncFloatingToolbar();
     this.#syncPinSelection();
@@ -994,6 +997,7 @@ export default class JournalCanvas {
   update(notes, layout, { dimMatch, deferGeometry = false } = {}) {
     // A document update is authoritative: drop local-only Auto/manual previews. If the write
     // landed, the layout card now says auto/manual; if it failed, the card's sizing is restored.
+    const previewReset = new Set([...this.autoPreviewIds, ...this.manualPreviewIds]);
     if (this.autoPreviewIds.size) this.autoPreviewIds.clear();
     if (this.manualPreviewIds.size) this.manualPreviewIds.clear();
     this.notes = notes;
@@ -1034,6 +1038,11 @@ export default class JournalCanvas {
     for (const id of this.selectedLabelIds) {
       if (!this.layout.labels?.[id]) this.selectedLabelIds.delete(id);
     }
+    // A deleted note must not remain selected; Enter-to-edit and the selection API read these.
+    for (const id of [...this.selectedNoteIds]) {
+      if (!this.notesById.has(id)) this.selectedNoteIds.delete(id);
+    }
+    if (this.selectedNoteId && !this.notesById.has(this.selectedNoteId)) this.selectedNoteId = null;
 
     const attached = new Map();
     const seenLabels = new Set();
@@ -1052,10 +1061,33 @@ export default class JournalCanvas {
       }
     }
     const seenCards = new Set();
-    this.pinAliases.clear();
+    const availableWidth = this.root.clientWidth > 0 ? this.root.clientWidth : null;
+    const pinsByNote = new Map();
+    const labelsByNote = new Map();
+    for (const [id, pin] of Object.entries(this.layout.pins ?? {})) {
+      if (!pin?.noteId) continue;
+      if (!pinsByNote.has(pin.noteId)) pinsByNote.set(pin.noteId, []);
+      pinsByNote.get(pin.noteId).push([id, pin]);
+    }
+    for (const [id, label] of Object.entries(this.layout.labels ?? {})) {
+      if (!label?.noteId) continue;
+      if (!labelsByNote.has(label.noteId)) labelsByNote.set(label.noteId, []);
+      labelsByNote.get(label.noteId).push([id, label]);
+    }
     for (const note of notes) {
       seenCards.add(note._id);
-      this.#renderCard(note, attached.get(note._id));
+      const stamp = attached.get(note._id) ?? null;
+      const renderKey = this.#cardRenderKey(note, stamp, availableWidth, pinsByNote, labelsByNote);
+      if (!deferGeometry && !previewReset.has(note._id) && this.cardEls.has(note._id)
+          && this.cardRenderKeys.get(note._id) === renderKey
+          && !this.unmeasuredCards.has(note._id)) {
+        continue;
+      }
+      for (const key of [...this.pinAliases.keys()]) {
+        if (key.startsWith(`${note._id}\u0000`)) this.pinAliases.delete(key);
+      }
+      this.#renderCard(note, stamp, availableWidth);
+      this.cardRenderKeys.set(note._id, renderKey);
     }
     for (const [id, el] of [...this.cardEls]) {
       if (!seenCards.has(id)) {
@@ -1065,6 +1097,7 @@ export default class JournalCanvas {
         this.cardSizes.delete(id);
         this.unmeasuredCards.delete(id);
         this.cardViews.delete(id);
+        this.cardRenderKeys.delete(id);
         this.autoSizes.delete(id);
         this.autoOrigins.delete(id);
         this.sizingDirty.delete(id);
@@ -1109,7 +1142,7 @@ export default class JournalCanvas {
     }
     // Size/position every dirty card before pins and threads read the boxes, so the whole
     // board uses one coherent geometry pass.
-    this.#applyAutoGeometry();
+    this.#applyAutoGeometry(this.root.clientWidth > 0 ? this.root.clientWidth : null);
     this.#applyTransform();
     this.#flushLinkDraw();
     // Bind the overlay resize observer before the card observer so UI tests that stub the
@@ -1256,14 +1289,61 @@ export default class JournalCanvas {
     return this.#isLocked(noteId);
   }
 
-  #renderCard(note, stamp) {
+  /** Structural identity for skipping unchanged card DOM during a document update. */
+  #cardRenderKey(note, stamp, availableWidth = null, pinsByNote = null, labelsByNote = null) {
+    const appearance = this.#resolveNoteAppearance(note._id);
+    const stampAppearance = typeof this.callbacks.resolveStampAppearance === "function"
+      ? this.callbacks.resolveStampAppearance(note._id) : null;
+    const preview = this.#isLocked(note._id) ? getNotePreview(note._id) : null;
+    const system = note.system ?? {};
+    const card = this.layout.cards?.[note._id] ?? null;
+    const attachedPins = pinsByNote ? (pinsByNote.get(note._id) ?? []) : [];
+    const attachedLabels = labelsByNote ? (labelsByNote.get(note._id) ?? []) : [];
+    const pinAppearances = Object.keys(card?.anchors ?? {}).map(anchorId =>
+      JSON.stringify(this.#resolvePinAppearance?.({ attached: true, noteId: note._id, anchorId }) ?? null));
+    const lock = this.#isLocked(note._id) ? getNoteEditor(note._id) : null;
+    const author = game.users?.get?.(system.authorId);
+    const stampKey = stamp
+      ? `${stamp.dataset?.stampLabelId ?? ""}:${stamp.dataset?.sealCorner ?? ""}:${stamp.getAttribute?.("style") ?? ""}`
+      : "";
+    return [
+      system.body ?? "",
+      system.revision ?? 0,
+      system.layout ?? "",
+      JSON.stringify(system.skin ?? {}),
+      JSON.stringify(system.template ?? null),
+      JSON.stringify(system.attachment ?? null),
+      appearance?.key ?? (appearance ? JSON.stringify(appearance) : ""),
+      JSON.stringify(stampAppearance),
+      JSON.stringify(pinAppearances),
+      preview?.sequence ?? "",
+      preview?.body ?? "",
+      JSON.stringify(card),
+      JSON.stringify(attachedPins),
+      JSON.stringify(attachedLabels),
+      Number.isFinite(availableWidth) ? String(availableWidth) : "full",
+      this.fontVersion,
+      this.imageVersion,
+      this.#isLocked(note._id) ? 1 : 0,
+      lock?.userName ?? "",
+      lock?.leaseToken ?? "",
+      this.editingNoteId === note._id ? 1 : 0,
+      this.readOnly ? 1 : 0,
+      this.dimMatch(note) ? 1 : 0,
+      this.selectedNoteIds.has(note._id) || this.selectedNoteId === note._id ? 1 : 0,
+      author?.color ?? "",
+      stampKey
+    ].join("|");
+  }
+
+  #renderCard(note, stamp, availableWidth = null) {
     const cardData = this.layout.cards?.[note._id] ?? { x: 0, y: 0, rotation: 0 };
     const locked = this.#isLocked(note._id);
     const editing = this.editingNoteId === note._id;
     const preview = locked ? getNotePreview(note._id) : null;
     const sanitizer = globalThis.foundry?.utils?.cleanHTML;
     const appearance = this.#resolveNoteAppearance(note._id);
-    const availableWidth = this.root.clientWidth > 0 ? this.root.clientWidth : null;
+    const width = availableWidth ?? (this.root.clientWidth > 0 ? this.root.clientWidth : null);
     const view = createCardView(note, {
       readOnly: this.readOnly || locked,
       preview,
@@ -1274,7 +1354,7 @@ export default class JournalCanvas {
       renderNote: appearance ? this.#noteRenderer() : null,
       document: this.root.ownerDocument,
       measure: this.measure,
-      availableWidth
+      availableWidth: width
     });
 
     let el = this.cardEls.get(note._id);
@@ -1360,13 +1440,13 @@ export default class JournalCanvas {
     // Never rebuild the rendered body under an open editor: a remote update must not reset the
     // caret, selection, IME composition or undo history. The read body is simply hidden by CSS.
     const content = el.querySelector(".jn-note-body");
-    if (!editing) content.innerHTML = view.html;
+    if (!editing && content.innerHTML !== view.html) content.innerHTML = view.html;
     if (view.effectiveLayout === "profile") {
       const portrait = content.querySelector("img");
       if (portrait) portrait.classList.add("jn-profile-portrait");
     }
     // Measure/apply size and origin-derived position before pins consume the box.
-    this.#applyCardSizing(note, cardData, view, el, { previousBox });
+    this.#applyCardSizing(note, cardData, view, el, { previousBox, availableWidth: width });
 
     const badge = el.querySelector(".jn-lock-badge");
     badge.hidden = !locked;
@@ -1445,7 +1525,7 @@ export default class JournalCanvas {
   }
 
   /** The editor's textarea is the freshest body while typing; readers use the preview view. */
-  #viewForAutoSize(note, view, el) {
+  #viewForAutoSize(note, view, el, availableWidth = null) {
     if (this.editingNoteId !== note?._id) return view;
     const input = el?.querySelector?.(".jn-source-input");
     if (!input || typeof input.value !== "string") return view;
@@ -1462,7 +1542,8 @@ export default class JournalCanvas {
       renderNote: appearance ? this.#noteRenderer() : null,
       document: this.root.ownerDocument,
       measure: this.measure,
-      availableWidth: this.root.clientWidth > 0 ? this.root.clientWidth : null
+      availableWidth: Number.isFinite(availableWidth) && availableWidth > 0
+        ? availableWidth : (this.root.clientWidth > 0 ? this.root.clientWidth : null)
     });
   }
 
@@ -1480,8 +1561,10 @@ export default class JournalCanvas {
     return Number.isFinite(height) && height > 0 ? Math.ceil(height) : 0;
   }
 
-  #computeAutoSize(note, view) {
-    const available = this.root.clientWidth > 0 ? this.root.clientWidth : undefined;
+  #computeAutoSize(note, view, availableWidth = null) {
+    const available = Number.isFinite(availableWidth) && availableWidth > 0
+      ? availableWidth
+      : (this.root.clientWidth > 0 ? this.root.clientWidth : undefined);
     // Canonical output supplies its own measured proposal (renderer policy, rendered height).
     // It is a proposal only: the existing auto/manual/origin seam still owns persistence.
     if (view?.canonical && view.measurement) {
@@ -1575,7 +1658,7 @@ export default class JournalCanvas {
    * final rendered box; manual mode keeps the normal top-left and only grows vertically.
    * The caller owns cache invalidation and the surrounding refresh of pins/threads.
    */
-  #applyCardSizing(note, cardData, view, el, { previousBox = null, mode = null } = {}) {
+  #applyCardSizing(note, cardData, view, el, { previousBox = null, mode = null, availableWidth = null } = {}) {
     if (!note || !el || !view) return false;
     // Only schema-v2 notes own measured sizing. Old test/import cards keep their measured box
     // and stored top-left; they are never rendered in a real v2 world and must not gain an
@@ -1618,8 +1701,7 @@ export default class JournalCanvas {
     const manual = requested?.mode === "manual"
       ? clampManualSizing(requested)
       : null;
-    const rotation = Number.isFinite(cardData?.rotation) ? Number(cardData.rotation) : view.rotation ?? 0;
-    const renderedView = this.#viewForAutoSize(note, view, el);
+    const rotation = Number.isFinite(cardData?.rotation) ? cardData.rotation : view.rotation ?? 0;
 
     let width;
     let minimumHeight;
@@ -1628,7 +1710,8 @@ export default class JournalCanvas {
       minimumHeight = manual.minHeight;
       el.classList.add("jn-sized");
     } else {
-      const auto = this.#computeAutoSize(note, renderedView);
+      const renderedView = this.#viewForAutoSize(note, view, el, availableWidth);
+      const auto = this.#computeAutoSize(note, renderedView, availableWidth);
       width = auto.width;
       minimumHeight = auto.height;
       el.classList.remove("jn-sized");
@@ -1671,7 +1754,7 @@ export default class JournalCanvas {
   }
 
   /** One dirty-card sizing pass; called at the start of refreshGeometry. */
-  #applyAutoGeometry() {
+  #applyAutoGeometry(availableWidth = null) {
     if (!this.sizingDirty.size) return;
     for (const id of [...this.sizingDirty]) {
       const note = this.notesById.get(id);
@@ -1681,7 +1764,7 @@ export default class JournalCanvas {
         this.sizingDirty.delete(id);
         continue;
       }
-      this.#applyCardSizing(note, this.layout.cards?.[id] ?? {}, view, el);
+      this.#applyCardSizing(note, this.layout.cards?.[id] ?? {}, view, el, { availableWidth });
       this.#paintCanonicalStamp(note, el);
     }
   }
