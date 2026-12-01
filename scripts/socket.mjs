@@ -351,12 +351,6 @@ export function sanitizeRouteAnchors(value) {
 }
 
 /** Returns `{ routeAnchors }` only when the field is present and valid. */
-export function sanitizeLinkRouteFields(fields) {
-  if (!fields || typeof fields !== "object" || !("routeAnchors" in fields)) return null;
-  const routeAnchors = sanitizeRouteAnchors(fields.routeAnchors);
-  return routeAnchors ? { routeAnchors } : null;
-}
-
 /**
  * Route waypoints are safe to publish only when they point at the note itself or another live
  * shared note. A waypoint that names a still-secret note is dropped: publishing its id would let
@@ -4428,12 +4422,4 @@ export function requestWrite(message) {
  * Whole-note lock helpers re-exported for callers/tests. Shared structural handlers use the
  * same `assertUnlocked` check internally, so these never bypass the active-GM enforcement.
  */
-export function assertNoteUnlocked(noteId) {
-  return assertUnlocked([noteId]);
-}
-
-export function assertNotesUnlocked(noteIds) {
-  return assertUnlocked(noteIds);
-}
-
 export { noteBodyHash };

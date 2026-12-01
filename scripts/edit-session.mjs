@@ -385,15 +385,6 @@ export function isNoteLocked(noteId, now = Date.now()) {
   return !!liveEntry(noteId, now);
 }
 
-export function leaseHolder(noteId, now = Date.now()) {
-  return liveEntry(noteId, now)?.userId ?? null;
-}
-
-/** True for any authority entry, including one awaiting the expiry sweep. */
-export function hasAnyLease(noteId) {
-  return leases.has(noteId);
-}
-
 /**
  * T4b guard helper. Accepts one note id or an array. Group operations must validate the
  * whole set before writing; this returns every locked id instead of the first one.
@@ -406,7 +397,6 @@ export function assertUnlocked(noteIds) {
     : { ok: true, reason: null, lockedIds: [] };
 }
 
-export const unlockedNoteIds = assertUnlocked;
 
 // --- Client mirror -----------------------------------------------------------------------
 

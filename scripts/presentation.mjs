@@ -226,21 +226,6 @@ export function resolveLinkCosmetics(link = {}) {
   };
 }
 
-/** Additive migration patch for one legacy note. Safe to call repeatedly; never rewrites content. */
-export function migrateNoteSystem(system = {}, name = "") {
-  const presentation = resolvePresentation({ name, system });
-  const label = typeof system.label === "string" && system.label.trim()
-    ? system.label
-    : (presentation.nameGenerated ? "" : String(name ?? "").trim());
-  const { label: _ignored, ...presentationFields } = presentation;
-  return {
-    schemaVersion: 1,
-    label,
-    presentation: presentationFields,
-    attachment: resolveAttachment({ system })
-  };
-}
-
 export function isCurrentNoteSchema(system = {}) {
   return system.schemaVersion === 1 && !!system.presentation && !!system.attachment;
 }

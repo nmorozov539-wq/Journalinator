@@ -653,8 +653,4 @@ export class SourceSurface {
   }
 }
 
-export function createSourceSurface(options) {
-  return new SourceSurface(options);
-}
-
 export const LARGE_PASTE_THRESHOLD = PASTE_LARGE_CODE_POINTS;
