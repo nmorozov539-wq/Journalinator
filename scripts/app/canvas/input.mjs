@@ -1,0 +1,1604 @@
+/**
+ * Canvas pointer/input controller.
+ *
+ * Owns the canvas input surface: pan, card/label/link drag, resize, box selection, pin
+ * placement/connection/move, pin-only selection and group drag, link-tool placement and hit
+ * testing, double-click/context-menu gestures, wheel style/zoom, the board menu, the draw
+ * preview, edge-pan/capture lifecycle and every cancel path. The public pin/link tool toggles
+ * stay on the JournalCanvas façade and delegate here; gesture bodies and helpers live here.
+ *
+ * It reads and writes the host's public canvas state (root, world, svg, view, layout, notes,
+ * cardEls, labelEls, linksById, threads, cardSizes, linkPlacement, pinTool, pinInteraction,
+ * pinDrag, previewPath/previewPin, wheelEdit/wheelHint, selection flags, callbacks, the
+ * controller instances, etc.) and calls documented host seams:
+ *
+ *   host.isNoteLocked(noteId)             lease lookup for gestures
+ *   host._cardBox(id) / host._boxMap()    measured card geometry
+ *   host._warnReadOnly() / _warnLocked()  read-only and lock prompts
+ *   host._requestEdit(id, point)          card double-click editor request
+ *   host._syncFloatingToolbar()           inspector/selection bar refresh
+ *   host._anchorAttachment(...)           persisted link endpoint attachment
+ *   host._anchorWorldAttachment(...)      world anchor point for link previews
+ *   host._cardAnchor(...)                 persisted anchor projection
+ */
+import {
+  MAX_THREAD_PINS, THREAD_PIN_RADIUS, cardEdgeAt, cardPointAnchor, moveThreadPin,
+  threadAttachment, validThreadPin
+} from "../../card-ports.mjs";
+import {
+  MAIN_ANCHOR_ID, anchorWorld, cardNormalizedPoint, isMainAnchor,
+  minorOnEdge, nearestAnchor, nearestMinorAnchor, validAnchorId
+} from "../../anchors.mjs";
+import { pinRef } from "../../board-pins.mjs";
+import { pinnedThreadPath, threadLayerSpecs } from "../../link-thread.mjs";
+import { threadClasses, threadStrokes, threadStyle, updateThreadTails } from "../../thread-render.mjs";
+import { penCreateFields, updatePenStyle, wheelAdjust, wheelSteps } from "../../link-pen.mjs";
+import { t } from "../../i18n.mjs";
+import { resolveAttachment, resolveLinkCosmetics } from "../../presentation.mjs";
+import { stampUrl } from "../../stamps.mjs";
+import { clampManualSizing } from "../../sizing/measure.mjs";
+import { PIN_SCREEN_HIT_RADIUS, PIN_WORLD_SIZE } from "./pins.mjs";
+
+const DRAG_THRESHOLD = 5;
+// A pin pick-up and move is a double press, so the browser also emits a native dblclick at the
+// release point. That point can look like empty canvas once the pin has moved or been hidden.
+// Board menus are ignored for a short window after any pin gesture.
+const BOARD_MENU_PIN_GRACE_MS = 500;
+const PATCH_NOTES_SELECTOR = ".jn-patch-notes, .jn-patch-notes-button";
+// Screen-level UI that must keep its own pointer/click/keyboard behaviour. `.jn-note-editor`
+// contains the whole in-place editor (toolbar, source, menus, hint), so one ancestor check
+// protects every editor control from card selection, dragging and pointer capture.
+const PROTECTED_UI_SELECTOR = [
+  ".jn-note-editor",
+  ".jn-note-controls",
+  ".jn-note-popover",
+  ".jn-source",
+  ".jn-recovery",
+  ".jn-history-overlay",
+  ".jn-history-dialog",
+  ".jn-image-dialog",
+  ".jn-floating-toolbar",
+  ".jn-floating-popover",
+  ".jn-pin-popover",
+  ".jn-selection-bar",
+  ".jn-lock-unlock"
+].join(", ");
+
+function isProtectedUiTarget(target) {
+  return !!target?.closest?.(PROTECTED_UI_SELECTOR);
+}
+
+export function createInputController(host) {
+  /**
+   * The draw preview is a real thread in the pen's look (material, thickness, dye, hang, ends),
+   * so what you see while dragging is what the link will be.
+   */
+  function startLinkPreview() {
+    host.previewPath = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    host.previewGeometry = null;
+    host.previewCanonical = null;
+    restylePreview();
+    host.svg.appendChild(host.previewPath);
+  }
+
+  function restylePreview() {
+    const group = host.previewPath;
+    if (!group) return;
+    const style = host.inspector.getPen().current;
+    const canonical = host.inspector.resolvePenAppearance(style);
+    if (canonical) {
+      host.previewCanonical = canonical;
+      group.setAttribute("class", "jn-link-preview");
+      group.removeAttribute("style");
+      const geometry = host.previewGeometry;
+      if (!geometry) { group.replaceChildren(); return; }
+      paintPreview(geometry.start, geometry.end, geometry.pins, true);
+      return;
+    }
+    host.previewCanonical = null;
+    const cosmetics = resolveLinkCosmetics(style);
+    const specs = threadLayerSpecs(cosmetics.material, cosmetics.thickness);
+    group.setAttribute("class", `jn-link-preview ${threadClasses({ color: style.color, cosmetics })}`);
+    group.setAttribute("style", threadStyle(specs));
+    const geometry = host.previewGeometry;
+    if (!geometry) { group.replaceChildren(); return; }
+    paintPreview(geometry.start, geometry.end, geometry.pins, true);
+  }
+
+  /** Re-skins a live preview after the pen changed (wheel shortcut, right-panel edit). */
+  function refreshLinkPreviewStyle() {
+    if (host.previewPath) restylePreview();
+  }
+
+  /** Moves the preview thread; markup is rebuilt only when the pen's look changed. */
+  function paintPreview(start, end, pins = [], rebuild = false) {
+    const group = host.previewPath;
+    if (!group) return;
+    const style = host.inspector.getPen().current;
+    const cosmetics = resolveLinkCosmetics(style);
+    const canonical = host.previewCanonical ?? host.inspector.resolvePenAppearance(style);
+    const slack = canonical && Number.isFinite(Number(canonical.hang))
+      ? Number(canonical.hang) : cosmetics.slack;
+    const { path: d, start: aimedStart, end: aimedEnd } = pinnedThreadPath(
+      { ...start, nx: start.nx ?? 0, ny: start.ny ?? 0 }, { ...end, nx: end.nx ?? 0, ny: end.ny ?? 0 },
+      pins, null, slack);
+    host.previewGeometry = { start, end, pins };
+    if (canonical) {
+      host.previewCanonical = canonical;
+      if (rebuild || !group.querySelector(".jn-ap-link")) {
+        const fragment = host.inspector.renderCanonicalLink(canonical, d, aimedStart, aimedEnd);
+        if (fragment) {
+          group.replaceChildren(fragment);
+          return;
+        }
+      } else {
+        group.querySelectorAll(".jn-ap-link-layer, .jn-ap-link-accent-layer")
+          .forEach(layer => layer.setAttribute("d", d));
+        updateThreadTails([...group.querySelectorAll(".jn-ap-link-tail")], aimedStart, aimedEnd);
+        return;
+      }
+    }
+    if (rebuild || !group.firstElementChild) {
+      group.innerHTML = threadStrokes({ d, cosmetics, start: aimedStart, end: aimedEnd });
+      return;
+    }
+    group.querySelectorAll(".jn-thread-layer").forEach(line => line.setAttribute("d", d));
+    updateThreadTails([...group.querySelectorAll(".jn-thread-tail")], aimedStart, aimedEnd);
+  }
+
+  function endLinkPreview() {
+    host.previewPath?.remove();
+    host.previewPath = null;
+    host.previewGeometry = null;
+    host.previewPin?.remove();
+    host.previewPin = null;
+  }
+
+
+  function closeContextMenu() {
+    return host.contextMenuController.close();
+  }
+
+  // --- Wheel style shortcuts ------------------------------------------------------------------
+
+  /** "pen" while a thread is being drawn, "link" over the selected thread, otherwise null. */
+  function wheelStyleTarget(ev) {
+    if (host.readOnly) return null;
+    if (host.pinInteraction?.mode === "thread") return "pen";
+    const hit = ev.target.closest?.(".jn-link-hit, .jn-pin-link-hit");
+    if (hit && host.selectedLinkId && hit.dataset.id === host.selectedLinkId) return "link";
+    return null;
+  }
+
+  function wheelStyle(ev, scope) {
+    const steps = wheelSteps(ev);
+    if (!steps) return;
+    const options = { alt: ev.altKey, steps };
+    if (scope === "pen") {
+      const pen = host.inspector.getPen();
+      const fields = wheelAdjust(pen.current, options);
+      host.inspector.setPen(updatePenStyle(pen, fields));
+      showWheelHint(ev, fields);
+      return;
+    }
+    const link = host.linksById.get(host.selectedLinkId);
+    if (!link) return;
+    const now = Date.now();
+    let edit = host.wheelEdit;
+    const canonical = host.inspector.resolveLinkAppearance(host.inspector.linkAppearanceContext(link));
+    const canonicalMode = Boolean(canonical && typeof host.callbacks?.onUpdateLinkAppearance === "function");
+    // A burst of notches is one edit: it keeps a running value (the document round trip lags)
+    // and is written at most every 120 ms, plus once more when the burst ends.
+    if (!edit || edit.id !== link.id || now - edit.touched > 600) {
+      edit = host.wheelEdit = canonicalMode
+        ? {
+            id: link.id, canonical: true, values: host.inspector.canonicalValues(canonical),
+            pending: {}, last: 0, timer: null, touched: now
+          }
+        : {
+            id: link.id, canonical: false, values: { ...resolveLinkCosmetics(link) },
+            pending: {}, last: 0, timer: null, touched: now
+          };
+    }
+    const fields = canonicalMode
+      ? wheelAdjust({ thickness: edit.values.thickness, slack: edit.values.hang }, options)
+      : wheelAdjust(edit.values, options);
+    const mapped = canonicalMode
+      ? (fields.slack !== undefined ? { hang: fields.slack } : { thickness: fields.thickness })
+      : fields;
+    Object.assign(edit.values, mapped);
+    Object.assign(edit.pending, mapped);
+    edit.touched = now;
+    showWheelHint(ev, fields);
+    const flush = () => {
+      edit.timer = null;
+      if (!Object.keys(edit.pending).length) return;
+      const pending = edit.pending;
+      edit.pending = {};
+      edit.last = Date.now();
+      const current = host.linksById.get(edit.id);
+      if (!current) return;
+      if (edit.canonical) {
+        host.inspector.updateCanonicalLink(current, edit.values, {});
+      } else if (current.boardPinLink) {
+        host.callbacks.onBoardPinAction?.({ type: "updateLink", linkId: current.id, fields: pending });
+      } else {
+        host.callbacks.onUpdateLink?.(current.sourceId, current.id, pending);
+      }
+    };
+    if (now - edit.last >= 120) flush();
+    else if (edit.timer === null) {
+      edit.timer = host.root.ownerDocument.defaultView.setTimeout(flush, 120 - (now - edit.last));
+    }
+  }
+
+  /** A small readout beside the cursor so a wheel adjustment is never blind. */
+  function showWheelHint(ev, fields) {
+    const win = host.root.ownerDocument.defaultView;
+    let hint = host.wheelHint;
+    if (!hint?.isConnected) {
+      hint = host.wheelHint = host.root.ownerDocument.createElement("div");
+      hint.className = "jn-wheel-hint";
+      hint.setAttribute("role", "status");
+      host.root.append(hint);
+    }
+    hint.textContent = "slack" in fields
+      ? `${t("JN.Link.Slack")} ${Math.round(fields.slack * 100)}%`
+      : `${t("JN.Link.Thickness")} ${fields.thickness.toFixed(1)} px`;
+    const bounds = host.root.getBoundingClientRect();
+    hint.style.left = `${ev.clientX - bounds.left + 16}px`;
+    hint.style.top = `${ev.clientY - bounds.top + 16}px`;
+    hint.hidden = false;
+    win.clearTimeout(host.wheelHintTimer);
+    host.wheelHintTimer = win.setTimeout(() => { hint.hidden = true; }, 800);
+  }
+
+  // --- Edge pan -------------------------------------------------------------------------------
+  // The viewport controller owns the loop. Call sites below use host.viewport.startEdgePan()
+  // and host.viewport.stopEdgePan().
+
+  function togglePinTool() {
+    if (host.readOnly) return host._warnReadOnly();
+    // Placement and Pins-only selection have explicit precedence: arming placement ends it.
+    leavePinsSelectionMode();
+    host.pinTool = !host.pinTool;
+    host.root.classList.toggle("jn-placing-pin", host.pinTool);
+    host.callbacks.onPinToolChange?.(host.pinTool);
+    if (!host.pinTool) cancelPinInteraction();
+    // With the tool armed and nothing selected the right panel edits the pen.
+    host._syncFloatingToolbar();
+  }
+
+  function deactivatePinTool() {
+    if (host.pinTool) togglePinTool();
+  }
+
+  /**
+   * R1: the secondary button is the single cancel path for an armed pin tool. It clears the
+   * preview thread, any in-progress gesture/pending pointer capture, the placement class and
+   * the external button state. It never emits a pin/link/board action or opens a menu.
+   */
+  function cancelPinToolFromSecondary(ev = null) {
+    if (!host.pinTool) return false;
+    cancelPinInteraction();
+    try {
+      if (ev && host.root.hasPointerCapture?.(ev.pointerId)) {
+        host.root.releasePointerCapture(ev.pointerId);
+      }
+    } catch {
+      // Synthetic/unsupported pointer ids are best-effort.
+    }
+    host.pinTool = false;
+    host.root.classList.remove("jn-placing-pin");
+    host.callbacks.onPinToolChange?.(false);
+    host._syncFloatingToolbar();
+    return true;
+  }
+
+
+  function hitCanvas(ev) {
+    const layers = host.root.ownerDocument.elementsFromPoint?.(ev.clientX, ev.clientY) ?? [ev.target];
+    const elements = [...layers, ev.target].filter(element => host.root.contains(element));
+    const pin = elements.find(element => element.closest?.("[data-pin-ref]"))?.closest("[data-pin-ref]");
+    if (pin) return { ref: pin.dataset.pinRef, noteId: pin.dataset.noteId ?? "", directPin: true };
+    const card = elements.find(element => element.closest?.(".jn-card"))?.closest(".jn-card");
+    if (!card) {
+      const world = host.viewport.toWorld(ev.clientX, ev.clientY);
+      for (const [id] of [...host.cardEls].reverse()) {
+        const box = host._cardBox(id);
+        const angle = -(box.rotation ?? 0) * Math.PI / 180;
+        const dx = world.x - box.x - box.w / 2, dy = world.y - box.y - box.h / 2;
+        const x = dx * Math.cos(angle) - dy * Math.sin(angle);
+        const y = dx * Math.sin(angle) + dy * Math.cos(angle);
+        if (Math.abs(x) <= box.w / 2 && Math.abs(y) <= box.h / 2)
+          return { ref: pinRef(id), noteId: id, directPin: false };
+      }
+    }
+    return { ref: card ? pinRef(card.dataset.id) : null, noteId: card?.dataset.id ?? "", directPin: false };
+  }
+
+  /** Records time of any pin press/move/release so the board menu cannot open at its release point. */
+  function markPinGesture() {
+    host.lastPinGestureAt = Date.now();
+  }
+
+  /**
+   * A board menu is only for a double click that starts and ends on empty canvas. The press
+   * sequence is filtered before this call; here the release point must contain no pin, card,
+   * label, or link, and no pin gesture may have just occurred.
+   */
+  function boardMenuAllowed(ev, layers = null) {
+    if (host.readOnly || host.pinTool) return false;
+    if (Date.now() - host.lastPinGestureAt < BOARD_MENU_PIN_GRACE_MS) return false;
+    const elements = layers
+      ?? host.root.ownerDocument.elementsFromPoint?.(ev.clientX, ev.clientY)
+      ?? [ev.target];
+    const blocked = selector => ev.target.closest?.(selector)
+      || elements.some(element => element.closest?.(selector));
+    if (blocked("[data-pin-ref], [data-stamp-label-id], .jn-label, .jn-link-hit, .jn-pin-link-hit")) return false;
+    return !hitCanvas(ev).noteId;
+  }
+
+  /** Empty-canvas double click opens the same anchored Blank/Document/Profile menu as + Note. */
+  function openBoardMenu(ev, layers = null) {
+    if (!boardMenuAllowed(ev, layers)) return false;
+    ev.preventDefault?.();
+    const point = host.viewport.toWorld(ev.clientX, ev.clientY);
+    // Center the default Plain paper under the double click; the server still clamps and
+    // applies the current free-placement rules.
+    host.callbacks.onCreateNoteAt?.(point.x - 110, point.y - 60, {
+      clientX: ev.clientX,
+      clientY: ev.clientY
+    });
+    return true;
+  }
+
+  function clearPendingPinDrop() {
+    if (!host.pendingPinDrop) return;
+    host.pendingPinDrop.ghost?.remove();
+    host.pendingPinDrop = null;
+    host.pinOverride = null;
+    for (const pin of host.root.querySelectorAll("[data-pin-ref]")) pin.style.visibility = "";
+  }
+
+  function cancelPinInteraction({ pending = false } = {}) {
+    if (!host.pinInteraction) return;
+    host.pins.cancelDragFrame();
+    host.viewport.stopEdgePan();
+    const ghost = host.pinInteraction.ghost;
+    host.pinInteraction = null;
+    if (!pending) host.pinOverride = null;
+    endLinkPreview();
+    if (!pending) {
+      ghost?.remove();
+      for (const pin of host.root.querySelectorAll("[data-pin-ref]")) pin.style.visibility = "";
+    }
+    host.links.flushLinkDraw();
+  }
+
+  function updatePinInteraction(ev) {
+    const state = host.pinInteraction;
+    if (!state) return;
+    // A pin drag runs while the root transform is fixed. Cache its viewport rect once so a
+    // pointermove never forces a fresh layout just to convert client to world coordinates.
+    state.rect ??= host.root.getBoundingClientRect();
+    const point = host.viewport.toWorld(ev.clientX, ev.clientY, state.rect);
+    if (state.mode === "move-owner") {
+      const drag = state.groupDrag;
+      if (!drag) return;
+      drag.moved = Math.max(drag.moved, Math.abs(ev.clientX - drag.sx) + Math.abs(ev.clientY - drag.sy));
+      for (const pin of host.root.querySelectorAll("[data-pin-ref]")) {
+        if (pin.dataset.pinRef === state.sourceRef) pin.style.visibility = "hidden";
+      }
+      host.pins.previewGroupDrag(drag, ev);
+      return;
+    }
+    if (state.mode === "thread") {
+      const start = host.pins.point(state.sourceRef);
+      if (start && host.previewPath) paintPreview({ ...start, nx: 0, ny: 0 }, { ...point, nx: 0, ny: 0 });
+    } else {
+      host.pinOverride = { ref: state.sourceRef, point: { ...point, nx: 0, ny: 0, movable: true } };
+      for (const pin of host.root.querySelectorAll("[data-pin-ref]")) {
+        if (pin.dataset.pinRef !== state.sourceRef) continue;
+        pin.style.visibility = "hidden";
+        state.pinEl = pin;
+      }
+      if (!state.ghost) {
+        const ghost = document.createElement("button");
+        ghost.type = "button";
+        ghost.className = "jn-pin jn-pin-main jn-pin-style-enamel jn-board-pin-control jn-moving-pin";
+        ghost.style.pointerEvents = "none";
+        host.pinLayer.append(ghost);
+        state.ghost = ghost;
+      }
+      // The ghost follows the pointer immediately. A composited transform avoids a layout pass
+      // on every pointermove; connected geometry catches up in the next animation frame without
+      // rebuilding the whole SVG or the floating toolbars.
+      state.ghost.style.left = "0px";
+      state.ghost.style.top = "0px";
+      state.ghost.style.transform = `translate3d(${point.x}px, ${point.y}px, 0) translate(-50%, -50%)`;
+      host.pins.scheduleDragPaint();
+    }
+  }
+
+  function finishPinConnection(ev) {
+    const state = host.pinInteraction;
+    if (!state || state.mode !== "thread") return;
+    const target = hitCanvas(ev).ref;
+    if (target && target !== state.sourceRef && host.pins.point(target)) {
+      const owner = host.pins.ownerNoteId(target);
+      if (owner && host.isNoteLocked(owner)) {
+        host._warnLocked();
+        cancelPinInteraction();
+        return;
+      }
+      host.callbacks.onBoardPinAction?.({
+        type: "connect", source: state.sourceRef, target, style: penCreateFields(host.inspector.getPen())
+      });
+    }
+    cancelPinInteraction();
+  }
+
+  function finishPinMove(ev) {
+    const state = host.pinInteraction;
+    if (!state || state.mode !== "move" && state.mode !== "move-owner") return;
+    if (state.mode === "move-owner") {
+      const drag = state.groupDrag;
+      cancelPinInteraction();
+      if (drag) void host.pins.commitGroupDrag(drag, ev);
+      return;
+    }
+    const point = host.viewport.toWorld(ev.clientX, ev.clientY, state.rect ?? null);
+    const noteId = hitCanvas(ev).noteId;
+    if (noteId && host.isNoteLocked(noteId)) {
+      host._warnLocked();
+      cancelPinInteraction();
+      return;
+    }
+    if (noteId) host.cardSizes.delete(noteId);
+    const box = noteId ? host._cardBox(noteId) : null;
+    const local = box ? cardNormalizedPoint(box, point) : point;
+    if (!local) return cancelPinInteraction();
+    // Pointerup can arrive at a new point without a final pointermove; keep the ghost and the
+    // local override on that exact world point while the single write is in flight.
+    host.pinOverride = { ref: state.sourceRef, point: { ...point, nx: 0, ny: 0, movable: true } };
+    if (state.ghost) {
+      state.ghost.style.left = "0px";
+      state.ghost.style.top = "0px";
+      state.ghost.style.transform = `translate3d(${point.x}px, ${point.y}px, 0) translate(-50%, -50%)`;
+    }
+    const write = host.callbacks.onBoardPinAction?.({ type: "move", ref: state.sourceRef,
+      noteId, x: local.x, y: local.y });
+    const pending = { ref: state.sourceRef, noteId, x: local.x, y: local.y,
+      ghost: state.ghost };
+    host.pendingPinDrop = pending;
+    cancelPinInteraction({ pending: true });
+    Promise.resolve(write).then(result => {
+      if (result === false && host.pendingPinDrop === pending) {
+        clearPendingPinDrop();
+        host.links.flushLinkDraw();
+      }
+    }).catch(() => {
+      if (host.pendingPinDrop === pending) {
+        clearPendingPinDrop();
+        host.links.flushLinkDraw();
+      }
+    });
+    setTimeout(() => {
+      if (host.pendingPinDrop === pending) {
+        clearPendingPinDrop();
+        host.links.flushLinkDraw();
+      }
+    }, 2000);
+  }
+
+  function toggleLinkTool() {
+    if (host.readOnly) return host._warnReadOnly();
+    if (host.linkPlacement) return cancelLinkTool();
+    leavePinsSelectionMode();
+    closeContextMenu();
+    host.linkPlacement = { source: null, pins: [] };
+    host.root.dataset.placingLink = "true";
+    host.linkPlacementHint.hidden = false;
+    host.linkPlacementHint.textContent = t("JN.Link.PickStart");
+    host.edgePin = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    host.edgePin.setAttribute("class", "jn-thread-pin jn-edge-preview");
+    host.edgePin.style.display = "none";
+    host.svg.appendChild(host.edgePin);
+    host.draftPins = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    host.svg.appendChild(host.draftPins);
+    host.pinTarget = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    host.pinTarget.setAttribute("class", "jn-pin-target");
+    host.pinTarget.style.display = "none";
+    host.svg.appendChild(host.pinTarget);
+    host.root.focus({ preventScroll: true });
+  }
+
+  function cancelLinkTool() {
+    if (!host.linkPlacement) return;
+    host.linkPlacement = null;
+    host.linkPlacementHint.hidden = true;
+    delete host.root.dataset.placingLink;
+    host.edgePin.remove();
+    host.edgePin = null;
+    host.draftPins.remove();
+    host.draftPins = null;
+    host.pinTarget?.remove();
+    host.pinTarget = null;
+    host.pins.highlightSnapped(null, null);
+    endLinkPreview();
+  }
+
+  function linkCardAt(ev) {
+    // An attachment pin lives in `.jn-pin-layer`, outside its card, so DOM ancestry can never
+    // find the owning card. Its dataset is the authoritative note identity.
+    const pin = ev.target.closest?.(".jn-pin[data-anchor-id]");
+    const pinCard = pin?.dataset.noteId ? host.cardEls.get(pin.dataset.noteId) : null;
+    if (pinCard && host.world.contains(pinCard)) return pinCard;
+    return ev.target.closest?.(".jn-card") ?? document.elementsFromPoint?.(ev.clientX, ev.clientY)
+      .map(element => element.closest(".jn-card")).find(element => element && host.world.contains(element)) ?? null;
+  }
+
+  function linkEdgeAt(card, world) {
+    if (!card) return null;
+    const id = card.dataset.id;
+    const box = host._cardBox(id);
+    const edge = cardEdgeAt(box, world);
+    if (edge.distance * host.view.k <= 16) return { id, box, point: edge.point };
+    const local = cardNormalizedPoint(box, world);
+    if (!local) return null;
+    // A hit anywhere on the paper is a proposed minor endpoint. Near the border, preserve the
+    // exact spot. In the interior, aim from the centre through the cursor: a click just right
+    // of centre chooses the right edge, even on a wide note.
+    const dx = local.x - 0.5, dy = local.y - 0.5;
+    const scale = Math.max(Math.abs(dx), Math.abs(dy));
+    const point = scale < 1e-9 ? { x: 1, y: 0.5 } : {
+      x: Math.min(1, Math.max(0, 0.5 + dx * 0.5 / scale)),
+      y: Math.min(1, Math.max(0, 0.5 + dy * 0.5 / scale))
+    };
+    return { id, box, point };
+  }
+
+  /** A rendered main/minor pin within its per-note screen-space magnet radius. */
+  function linkAnchorAt(card, world, directPin = null) {
+    if (!card || !host.pins.pinsOn()) return null;
+    const id = card.dataset.id;
+    const note = host.notes.find(item => item._id === id);
+    if (!note) return null;
+    const attachment = resolveAttachment(note);
+    const box = host._cardBox(id);
+    const anchors = {};
+    for (const [anchorId, anchor] of Object.entries(host.layout.cards?.[id]?.anchors ?? {})) {
+      if (!validAnchorId(anchorId)) continue;
+      if (!anchor || !Number.isFinite(anchor.x) || !Number.isFinite(anchor.y)) continue;
+      // A disabled main pin is not rendered, so it must not secretly magnetize the cursor.
+      if (isMainAnchor(anchor) && !attachment.mainPinEnabled) continue;
+      anchors[anchorId] = minorOnEdge(anchor, box);
+    }
+    if (!Object.keys(anchors).length) return null;
+    // A click on a rendered pin is an exact anchor choice. Proximity math is only for clicks
+    // beside a pin; it must never create a minor anchor through the visible main pin. Pins are
+    // outside the card element, so match the pin's owning note id rather than DOM ancestry.
+    const directId = directPin?.dataset?.anchorId
+      && (directPin.dataset.noteId === card.dataset.id || directPin.closest?.(".jn-card") === card)
+      ? directPin.dataset.anchorId : null;
+    if (directId && anchors[directId]) {
+      return { id, box, anchorId: directId, anchor: anchors[directId],
+        point: { x: anchors[directId].x, y: anchors[directId].y } };
+    }
+    const main = anchors[MAIN_ANCHOR_ID];
+    // A link endpoint entering the pin's visible hit target always snaps, even when the note's
+    // configured magnet radius is smaller. The target is measured in screen pixels and converted
+    // through zoom inside nearestAnchor. At high zoom the visible pin is larger than the 20px
+    // minimum target, so the magnet grows with its head instead of leaving a dead rim.
+    const pinHitRadius = Math.max(PIN_SCREEN_HIT_RADIUS, PIN_WORLD_SIZE * host.view.k / 2);
+    const mainHit = main && nearestAnchor(box, { [MAIN_ANCHOR_ID]: main }, world, {
+      zoom: host.view.k,
+      mainRadius: Math.max(attachment.mainSnapRadius, pinHitRadius)
+    });
+    const hit = mainHit ?? nearestAnchor(box, anchors, world, {
+      zoom: host.view.k,
+      mainRadius: Math.max(attachment.mainSnapRadius, pinHitRadius),
+      minorRadius: Math.max(attachment.minorSnapRadius, pinHitRadius)
+    });
+    if (!hit) return null;
+    return {
+      id, box, anchorId: hit.id, anchor: hit.anchor,
+      point: { x: hit.anchor.x, y: hit.anchor.y }
+    };
+  }
+
+  /**
+   * A previously placed minor sitting at the projected edge point. Link clicks in the card
+   * interior are projected to the boundary first, so proximity must be measured against that
+   * projected point. Reusing the id here is what stops repeated clicks on one body spot from
+   * stacking a fresh pin every time.
+   */
+  function reusableEdgeAnchor(edge) {
+    if (!edge || !host.pins.pinsOn()) return null;
+    const note = host.notes.find(item => item._id === edge.id);
+    const attachment = note ? resolveAttachment(note) : null;
+    const tolerance = Math.max(
+      attachment?.minorSnapRadius ?? 0,
+      PIN_SCREEN_HIT_RADIUS / Math.max(host.view.k, 1e-6),
+      PIN_WORLD_SIZE / 2
+    );
+    const hit = nearestMinorAnchor(edge.box, host.layout.cards?.[edge.id]?.anchors ?? {},
+      edge.point, tolerance);
+    if (!hit) return null;
+    return {
+      id: edge.id, box: edge.box, anchorId: hit.id, anchor: hit.anchor,
+      point: { x: hit.anchor.x, y: hit.anchor.y }
+    };
+  }
+
+  function pickLinkPoint(ev) {
+    const world = host.viewport.toWorld(ev.clientX, ev.clientY);
+    const card = linkCardAt(ev);
+    const anchorHit = linkAnchorAt(card, world, ev.target.closest?.(".jn-pin"));
+    const edge = anchorHit ? null : linkEdgeAt(card, world);
+    const reusable = edge ? reusableEdgeAnchor(edge) : null;
+    const target = anchorHit ?? reusable ?? (edge && host.pins.pinsOn()
+      ? { ...edge, anchor: { kind: "minor", ...edge.point } } : edge);
+    const { source, pins } = host.linkPlacement;
+    if (target?.id && host.isNoteLocked(target.id)) {
+      host._warnLocked();
+      cancelLinkTool();
+      return;
+    }
+    if (!target) {
+      if (card) return; // The card interior is not a board waypoint or a minor attachment.
+      if (!source || pins.length >= MAX_THREAD_PINS || !validThreadPin(world)) return;
+      pins.push(world);
+      const marker = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+      marker.setAttribute("class", "jn-thread-pin jn-board-pin");
+      marker.setAttribute("cx", world.x);
+      marker.setAttribute("cy", world.y);
+      host.draftPins.appendChild(marker);
+      updateFreeLinkPreview(world);
+      return;
+    }
+    const { id, point } = target;
+    if (source && source.id !== id) {
+      const anchors = { sourcePoint: source.point, targetPoint: point, pins: [...pins] };
+      anchors.sourceAnchorId = source.anchorId ?? "";
+      anchors.targetAnchorId = target.anchorId ?? "";
+      if (!source.anchorId && source.anchor) anchors.sourceAnchor = source.anchor;
+      if (!target.anchorId && target.anchor) anchors.targetAnchor = target.anchor;
+      cancelLinkTool();
+      host.callbacks.onCreateLink?.(source.id, id, anchors);
+      return;
+    }
+    host.linkPlacement.source = target;
+    host.linkPlacementHint.textContent = t("JN.Link.PickEnd");
+    endLinkPreview();
+    startLinkPreview();
+    host.previewPin = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    host.previewPin.setAttribute("class", "jn-thread-pin");
+    host.svg.appendChild(host.previewPin);
+    updateFreeLinkPreview(sourceAttachment() ?? { ...world, nx: 0, ny: 0 });
+  }
+
+  function sourceAttachment() {
+    const source = host.linkPlacement?.source;
+    if (!source) return null;
+    const box = host._cardBox(source.id);
+    if (source.anchorId) return host._anchorAttachment(source.id, box, source.anchorId);
+    if (source.anchor) return host._anchorWorldAttachment(box, source.anchor);
+    return threadAttachment(box, source.point);
+  }
+
+  function updateFreeLinkPreview(cursor) {
+    const start = sourceAttachment();
+    if (!start || !host.previewPin || !host.previewPath) return;
+    host.previewPin.setAttribute("cx", start.x - start.nx * THREAD_PIN_RADIUS);
+    host.previewPin.setAttribute("cy", start.y - start.ny * THREAD_PIN_RADIUS);
+    paintPreview(start, cursor, host.linkPlacement.pins);
+  }
+
+
+  /** Live link-tool magnet preview: an existing pin or the proposed new minor point. */
+  function updateLinkTargetPreview(ev, world) {
+    if (!host.linkPlacement || !host.pinTarget) return;
+    const card = linkCardAt(ev);
+    const anchorHit = linkAnchorAt(card, world, ev.target.closest?.(".jn-pin"));
+    const edge = anchorHit ? null : linkEdgeAt(card, world);
+    const reusable = edge ? reusableEdgeAnchor(edge) : null;
+    if (!anchorHit && !edge) {
+      host.pinTarget.style.display = "none";
+      host.pins.highlightSnapped(null, null);
+      return;
+    }
+    const hit = anchorHit ?? reusable ?? edge;
+    const worldPoint = anchorHit
+      ? anchorWorld(anchorHit.box, anchorHit.anchor)
+      : reusable ? anchorWorld(reusable.box, reusable.anchor) : cardPointAnchor(hit.box, hit.point);
+    if (!worldPoint) {
+      host.pinTarget.style.display = "none";
+      host.pins.highlightSnapped(null, null);
+      return;
+    }
+    const main = !!anchorHit && isMainAnchor(anchorHit.anchor);
+    const minor = !main && !!(anchorHit || reusable);
+    host.pinTarget.style.display = "";
+    host.pinTarget.classList.toggle("jn-pin-target-main", main);
+    host.pinTarget.classList.toggle("jn-pin-target-minor", minor);
+    host.pinTarget.classList.toggle("jn-pin-target-new", !anchorHit && !reusable);
+    host.pinTarget.setAttribute("cx", worldPoint.x);
+    host.pinTarget.setAttribute("cy", worldPoint.y);
+    host.pinTarget.setAttribute("r", String((main ? 12 : minor ? 7 : 6) / host.view.k));
+    if (hit.anchorId) host.pinTarget.dataset.anchorId = hit.anchorId;
+    else delete host.pinTarget.dataset.anchorId;
+    host.pins.highlightSnapped(hit.id ?? null, hit.anchorId ?? null);
+  }
+
+  /** Clears every incompatible object and any armed pin/link gesture when Pins only starts. */
+  function enterPinsSelectionMode() {
+    cancelPinInteraction();
+    cancelLinkTool();
+    host.routes.clearRouteDrop();
+    host.pinPopoverController.close();
+    if (host.pinTool) deactivatePinTool();
+    host.selection.setSelection([], null, [], []);
+  }
+
+  /** Placement wins over Pins only: arming a tool publishes the switch back to the host. */
+  function leavePinsSelectionMode() {
+    if (host.selectionMode !== "pins") return false;
+    host.selectionMode = "all";
+    host.pins.syncSelection();
+    host.callbacks.onSelectionModeChange?.("all");
+    return true;
+  }
+
+  function bind() {
+    let drag = null;
+    let lastLabelClick = null;
+    let lastCardClick = null;
+    let lastBoardClick = null;
+    const capturePointer = ev => {
+      try { host.root.setPointerCapture(ev.pointerId); } catch { /* synthetic pointer */ }
+    };
+
+    // Hover/editing fade is pure class toggling on the existing mask shapes. No path or DOM
+    // rebuild happens here, so a busy board stays responsive.
+    host.root.addEventListener("pointerover", ev => {
+      const card = ev.target.closest?.(".jn-card");
+      if (!card || !host.world.contains(card)) return;
+      const id = card.dataset.id;
+      if (id === host.hoverNoteId) return;
+      host.hoverNoteId = id;
+      host.links.syncMaskState();
+    });
+    host.root.addEventListener("pointerout", ev => {
+      const card = ev.target.closest?.(".jn-card");
+      if (!card) return;
+      if (ev.relatedTarget && card.contains(ev.relatedTarget)) return;
+      if (host.hoverNoteId !== card.dataset.id) return;
+      host.hoverNoteId = null;
+      host.links.syncMaskState();
+    });
+    host.root.addEventListener("focusin", ev => {
+      if (!ev.target.matches?.("input, textarea")) return;
+      const card = ev.target.closest?.(".jn-card");
+      if (!card) return;
+      host.focusedNoteId = card.dataset.id;
+      host.links.syncMaskState();
+    });
+    host.root.addEventListener("focusout", ev => {
+      if (!ev.target.matches?.("input, textarea")) return;
+      const card = ev.target.closest?.(".jn-card");
+      if (!card) return;
+      if (ev.relatedTarget && card.contains(ev.relatedTarget)) return;
+      if (host.focusedNoteId === card.dataset.id) host.focusedNoteId = null;
+      host.links.syncMaskState();
+    });
+
+    host.root.addEventListener("click", ev => {
+      if (isProtectedUiTarget(ev.target)) return;
+      if (ev.button !== 0 || ev.target.closest(`.jn-context-menu, .jn-floating-toolbar, .jn-floating-popover, .jn-note-controls, .jn-note-popover, .jn-selection-bar, .jn-route-chooser, ${PATCH_NOTES_SELECTOR}, input, textarea`)) return;
+      if (!host.linkPlacement) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      pickLinkPoint(ev);
+    }, { capture: true });
+
+    host.root.addEventListener("click", ev => {
+      if (isProtectedUiTarget(ev.target)) return;
+      const box = ev.target.closest(".jn-note-body input.jn-task-checkbox");
+      if (!box) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const noteId = box.closest(".jn-card")?.dataset.id;
+      if (!noteId) return;
+      if (host.readOnly) return host._warnReadOnly();
+      if (host.isNoteLocked(noteId)) return host._warnLocked();
+      const content = box.closest(".jn-note-body");
+      const index = [...content.querySelectorAll('input[type="checkbox"]')].indexOf(box);
+      if (index >= 0) host.callbacks.onToggleTask?.(noteId, index);
+    });
+
+    host.root.addEventListener("keydown", ev => {
+      if (isProtectedUiTarget(ev.target)) return;
+      if (ev.target.closest(PATCH_NOTES_SELECTOR)) return;
+      if ((ev.key === "Delete" || ev.key === "Backspace") && !ev.isComposing && !ev.ctrlKey && !ev.metaKey
+          && !ev.altKey && !ev.shiftKey
+          && !ev.target.closest("input, textarea, select, [contenteditable]")) {
+        // A selected or hovered pin owns this key even when the pin is permanent (main), so the
+        // event never falls through to link deletion. #deleteTargetPin itself refuses main pins.
+        if (host.deletePinForShortcut(ev)) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          return;
+        }
+      }
+      if ((ev.key === "Delete" || ev.key === "Backspace") && host.selectedLinkId
+          && !host.readOnly && !ev.isComposing && !ev.ctrlKey && !ev.metaKey
+          && !ev.altKey && !ev.shiftKey && !ev.target.closest("input, textarea, select, [contenteditable]")) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (!ev.repeat) {
+          const link = host.linksById.get(host.selectedLinkId);
+          if (link) host.selection.requestDeleteLink(link);
+          host.selection.closeLinkToolbar();
+        }
+        return;
+      }
+      if (ev.key === "Escape" && host.routeChooser) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.routes.closeRouteChooser({ restoreFocus: true });
+        return;
+      }
+      if (ev.key === "Escape" && host.selectedLinkId) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.selection.closeLinkToolbar({ restoreFocus: true });
+        return;
+      }
+      if (ev.key === "Escape" && host.linkPlacement) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        cancelLinkTool();
+        host.root.focus({ preventScroll: true });
+        return;
+      }
+      if (ev.key === "Escape" && host.pinInteraction) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        cancelPinInteraction();
+        host.pins.setSelected(null);
+        return;
+      }
+      if (ev.key === "Escape" && (host.selectedPinRef || host.selectedPinRefs.size)) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.pins.clearSelection();
+        return;
+      }
+      if (ev.key === "Enter" && host.selectedNoteId
+          && !ev.target.closest("input, textarea, select, [contenteditable]")) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host._requestEdit(host.selectedNoteId, null);
+        return;
+      }
+    });
+
+    host.root.addEventListener("wheel", ev => {
+      if (isProtectedUiTarget(ev.target)) return;
+      if (ev.target.closest(PATCH_NOTES_SELECTOR)) return;
+      if (ev.target.closest(".jn-route-chooser")) return;
+      if (ev.target.closest(".jn-floating-toolbar, .jn-floating-popover")) return;
+      if (ev.target.closest(".jn-card input, .jn-card textarea") && !ev.ctrlKey) return;
+      // Style shortcuts: while drawing a thread the wheel sets the pen's thickness (Alt: hang);
+      // over the selected thread it does the same to that thread. Everywhere else it zooms.
+      const wheelTarget = wheelStyleTarget(ev);
+      if (wheelTarget) {
+        ev.preventDefault();
+        wheelStyle(ev, wheelTarget);
+        return;
+      }
+      ev.preventDefault();
+      closeContextMenu();
+      host.viewport.zoomAt(ev.clientX, ev.clientY, host.view.k * Math.exp(-ev.deltaY * 0.0015));
+    }, { passive: false });
+
+    host.root.addEventListener("pointerdown", ev => {
+      // The in-place editor, dialogs and floating toolbars live inside this root. Returning
+      // before any gesture/capture keeps their real clicks, double-clicks, text selection and
+      // caret placement intact instead of retargeting them to `.jn-canvas`.
+      if (isProtectedUiTarget(ev.target)) return;
+      // Camera control owns the secondary button before card, pin, text and
+      // toolbar hit testing. The browser menu is suppressed on this surface.
+      if (ev.button === 2) {
+        ev.preventDefault();
+        closeContextMenu();
+        lastBoardClick = null;
+        // R1: while the pin tool is armed, the same click only cancels it. It must not pan,
+        // create a pin/link, move a pin or open any menu. The next ordinary right-click is
+        // unchanged because the tool is now off.
+        if (cancelPinToolFromSecondary(ev)) {
+          drag = null;
+          return;
+        }
+        cancelPinInteraction();
+        try { host.root.setPointerCapture(ev.pointerId); } catch { /* synthetic pointer */ }
+        drag = { type: "pan", sx: ev.clientX, sy: ev.clientY,
+          vx: host.view.x, vy: host.view.y, moved: 0 };
+        return;
+      }
+      if (ev.button === 0 && !ev.target.closest(".jn-floating-toolbar, .jn-floating-popover, .jn-route-chooser")) {
+        if (!ev.target.closest("[data-pin-ref]")) {
+          host.pins.setSelected(null);
+          // A press elsewhere ends hover ownership even when no pointermove follows it.
+          host.hoverPinRef = null;
+        }
+        const hit = hitCanvas(ev);
+        // The pressed pin is the current target immediately, without waiting for pointermove.
+        // This also holds while a click-armed thread is waiting for its second endpoint, so a
+        // click that completes a connection still leaves that clicked pin selected.
+        if (hit.directPin) {
+          host.hoverPinRef = hit.ref;
+          if (!host.readOnly && host.selectionMode !== "pins") host.pins.setSelected(hit.ref);
+        }
+        if (host.pinInteraction) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          markPinGesture();
+          lastBoardClick = null;
+          const state = host.pinInteraction;
+          const same = hit.directPin && hit.ref === state.sourceRef;
+          if (state.mode === "thread" && same && state.movable
+              && Date.now() - state.firstAt <= 450) {
+            state.mode = "move";
+            endLinkPreview();
+            // An attached pin moves its owning note; it never converts into a free board pin.
+            // Main pins are moved through a Pins-only selection drag so the click-armed link
+            // gesture in All mode keeps using them as a connection endpoint.
+            if (host.pins.ownerNoteId(state.sourceRef)) {
+              const selected = host.pins.selectionRefs();
+              const refs = selected.includes(state.sourceRef) ? selected : [state.sourceRef];
+              state.groupDrag = {
+                ref: state.sourceRef,
+                sx: ev.clientX,
+                sy: ev.clientY,
+                moved: 0,
+                ...host.pins.groupOrigins(refs)
+              };
+              state.mode = "move-owner";
+            }
+          }
+          state.press = { sx: ev.clientX, sy: ev.clientY, moved: 0,
+            finish: state.mode === "thread" || state.mode === "move" && !same
+              || state.mode === "move-owner" && !same };
+          // Capture is taken on the first real movement, not on a plain press.
+          return;
+        }
+        if (hit.directPin && host.selectionMode === "pins") {
+          // Pins only: a press selects/drags pins and never starts a link thread. A click that
+          // both selects and starts a connection is therefore impossible in this mode.
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (host.excludeMainPins && host.pins.isMainRef(hit.ref)) return;
+          host.root.focus({ preventScroll: true });
+          markPinGesture();
+          lastBoardClick = null;
+          drag = host.pins.selectionDrag(hit.ref, ev);
+          return;
+        }
+        if (hit.directPin && !host.readOnly) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (hit.noteId && host.isNoteLocked(hit.noteId)) {
+            host._warnLocked();
+            return;
+          }
+          host.root.focus({ preventScroll: true });
+          markPinGesture();
+          lastBoardClick = null;
+          host.pinInteraction = { mode: "thread", sourceRef: hit.ref,
+            movable: !!host.pins.point(hit.ref)?.movable, firstAt: Date.now(),
+            press: { sx: ev.clientX, sy: ev.clientY, moved: 0 } };
+          startLinkPreview();
+          updatePinInteraction(ev);
+          return;
+        }
+        if (host.pinTool && !host.readOnly
+            && !ev.target.closest(".jn-link-hit, .jn-pin-link-hit")) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (hit.noteId && host.isNoteLocked(hit.noteId)) {
+            host._warnLocked();
+            return;
+          }
+          drag = { type: "place-pin", sx: ev.clientX, sy: ev.clientY, moved: 0,
+            noteId: hit.noteId };
+          return;
+        }
+      }
+      if (ev.target.closest(PATCH_NOTES_SELECTOR)) return;
+      if (ev.target.closest(".jn-route-chooser")) return;
+      if (ev.target.closest(".jn-floating-toolbar, .jn-floating-popover, .jn-note-controls, .jn-note-popover, .jn-selection-bar")) return;
+      if (host.selectionMode === "pins" && ev.button === 0
+          && !ev.target.closest(".jn-card input, .jn-card textarea, .jn-context-menu")) {
+        // Empty canvas, a card, a label or a link all clear/box-select pins in this mode. They
+        // never select the card, label or link that happens to sit under the pointer.
+        host.root.focus({ preventScroll: true });
+        closeContextMenu();
+        host.routes.clearRouteDrop();
+        lastBoardClick = null;
+        drag = {
+          type: "selection", sx: ev.clientX, sy: ev.clientY, moved: 0,
+          additive: ev.ctrlKey || ev.metaKey, initialIds: [], initialLabelIds: [],
+          initialPinRefs: host.pins.selectionRefs()
+        };
+        return;
+      }
+      if (!host.linkPlacement && !ev.altKey
+          && ev.target.closest(".jn-note-body a[href], .jn-note-body input[type=\"checkbox\"]")) return;
+      if (host.linkPlacement && ev.button === 0 && !ev.target.closest(".jn-context-menu, input, textarea")) {
+        ev.preventDefault();
+        lastBoardClick = null;
+        return;
+      }
+      if (ev.target.closest(".jn-card input, .jn-card textarea")) return;
+      if (ev.target.closest(".jn-context-menu")) return;
+      // A plain press does not become a gesture yet: no pointer capture, no preventDefault,
+      // so the browser still delivers the native click/dblclick to the card text. Capture is
+      // taken once pointermove proves an actual drag (see the pointermove handler).
+      host.root.focus({ preventScroll: true });
+      closeContextMenu();
+      host.routes.clearRouteDrop();
+      const cardEl = ev.target.closest(".jn-card");
+      const cardLocked = cardEl ? host.isNoteLocked(cardEl.dataset.id) : false;
+      const resizeHandle = host.readOnly || cardLocked ? null : ev.target.closest(".jn-card-resize");
+      const labelEl = ev.target.closest(".jn-label");
+      const stampId = host.readOnly ? null : ev.target.closest("[data-stamp-label-id]")?.dataset.stampLabelId;
+      const linkHit = ev.target.closest(".jn-link-hit, .jn-pin-link-hit");
+      const pin = host.readOnly ? null : ev.target.closest("[data-pin-index]");
+      if (ev.button !== 0 || cardEl || labelEl || linkHit) lastBoardClick = null;
+
+      // Middle mouse always pans, even when the pointer starts over a card, handle, or link.
+      if (ev.button === 1) {
+        ev.preventDefault();
+        drag = { type: "pan", sx: ev.clientX, sy: ev.clientY, vx: host.view.x, vy: host.view.y, moved: 0 };
+      } else if (ev.button !== 0) {
+        return;
+      } else if (pin) {
+        const id = pin.closest("[data-id]").dataset.id;
+        if (host.links.linkLocked(host.linksById.get(id))) {
+          host._warnLocked();
+          return;
+        }
+        const index = Number(pin.dataset.pinIndex);
+        const point = host.threads.get(id)?.pins[index];
+        if (!point) return;
+        drag = { type: "pin", id, index, ox: point.x, oy: point.y,
+          sx: ev.clientX, sy: ev.clientY, moved: 0 };
+        host.pinDrag = { id, index, ...point };
+        markPinGesture();
+        lastBoardClick = null;
+      } else if (stampId && cardEl) {
+        drag = { type: "attached-stamp", id: stampId, sx: ev.clientX, sy: ev.clientY, moved: 0 };
+      } else if (resizeHandle) {
+        const id = resizeHandle.closest(".jn-card").dataset.id;
+        const el = host.cardEls.get(id);
+        const box = host._cardBox(id);
+        drag = {
+          type: "resize", id, sx: ev.clientX, sy: ev.clientY,
+          ow: box.w, oh: box.h, moved: 0, width: box.w, minHeight: box.h
+        };
+        host.manualPreviewIds.add(id);
+        el?.classList.add("jn-sized");
+      } else if (cardEl && cardLocked) {
+        // A remotely locked note is readable but cannot be selected for any mutation.
+        host.selection.setSelection([], null);
+        lastBoardClick = null;
+        drag = { type: "locked", moved: 0 };
+      } else if (cardEl) {
+        const initialLabelIds = [...host.selectedLabelIds];
+        host.selection.highlightLabels([]);
+        const id = cardEl.dataset.id;
+        const initialIds = [...host.selectedNoteIds];
+        const selected = host.selectedNoteIds.has(id) ? [...host.selectedNoteIds] : [id];
+        if (selected.some(noteId => host.isNoteLocked(noteId))) {
+          // A lock can arrive while a group is selected. Reject the whole gesture rather than
+          // moving an allowed subset of the selection.
+          host._warnLocked();
+          drag = { type: "locked", moved: 0 };
+          return;
+        }
+        const origins = new Map(selected.map(noteId => {
+          const box = host._cardBox(noteId);
+          const stored = host.layout.cards?.[noteId] ?? {};
+          return [noteId, {
+            x: box.x,
+            y: box.y,
+            storedX: Number.isFinite(stored.x) ? stored.x : box.x,
+            storedY: Number.isFinite(stored.y) ? stored.y : box.y,
+            auto: stored.sizing?.mode !== "manual" || !stored.sizing
+          }];
+        }));
+        if (!host.selectedNoteIds.has(id)) {
+          host.selectedNoteIds = new Set([id]);
+          host.selectedPinRefs.clear();
+          host.pins.syncSelection();
+          for (const [noteId, el] of host.cardEls) el.classList.toggle("selected", noteId === id);
+          host.selection.syncSelectionBar();
+        }
+        // Free pins selected with this note group move by the same world delta. Attached pins
+        // already follow their card and are never tracked as independent pin selections.
+        const pinOrigins = new Map();
+        for (const ref of host.selectedPinRefs) {
+          const pinId = ref.startsWith("p:") ? ref.slice(2) : "";
+          const data = pinId ? host.layout.pins?.[pinId] : null;
+          if (!data || data.noteId) continue;
+          const point = host.pins.point(ref);
+          if (point) pinOrigins.set(ref, { x: point.x, y: point.y });
+        }
+        drag = {
+          type: "card", id, ids: selected, origins, pinOrigins,
+          toggle: ev.ctrlKey || ev.metaKey, initialIds, initialLabelIds,
+          sx: ev.clientX, sy: ev.clientY, moved: 0, readOnly: host.readOnly
+        };
+      } else if (labelEl) {
+        const id = labelEl.dataset.id;
+        const data = host.layout.labels?.[id] ?? { x: 0, y: 0 };
+        drag = { type: "label", id, sx: ev.clientX, sy: ev.clientY, ox: data.x, oy: data.y, moved: 0,
+          toggle: ev.ctrlKey || ev.metaKey, readOnly: host.readOnly };
+      } else if (linkHit) {
+        const id = linkHit.dataset.id;
+        if (host.links.linkLocked(host.linksById.get(id))) {
+          host._warnLocked();
+          return;
+        }
+        const motion = host.threads.get(id)?.motion;
+        drag = { type: "link", id, sx: ev.clientX, sy: ev.clientY, moved: 0, x: motion?.x ?? 0, y: motion?.y ?? 0,
+          readOnly: host.readOnly };
+      } else {
+        drag = {
+          type: "selection", sx: ev.clientX, sy: ev.clientY, moved: 0,
+          additive: ev.ctrlKey || ev.metaKey, initialIds: [...host.selectedNoteIds],
+          initialLabelIds: [...host.selectedLabelIds], initialPinRefs: [...host.selectedPinRefs]
+        };
+      }
+    });
+
+    host.root.addEventListener("pointermove", ev => {
+      host.lastPointer = { x: ev.clientX, y: ev.clientY };
+      if (host.pinInteraction) host.viewport.startEdgePan();
+      if (host.pinInteraction) {
+        // Do not call elementFromPoint during a pin drag: it can force a synchronous layout
+        // before the ghost's new transform is painted. The target under the captured pointer is
+        // enough for hover state here.
+        host.hoverPinRef = ev.target.closest?.("[data-pin-ref]")?.dataset.pinRef ?? null;
+        // Only an active press is a gesture; the armed thread preview after a single click still
+        // follows the pointer and must not keep refreshing the board-menu suppression window.
+        if (host.pinInteraction.press) markPinGesture();
+        const press = host.pinInteraction.press;
+        if (press) {
+          press.moved = Math.max(press.moved,
+            Math.abs(ev.clientX - press.sx) + Math.abs(ev.clientY - press.sy));
+          // A real pin gesture owns the pointer now; a click on the pin did not.
+          if (press.moved > DRAG_THRESHOLD && !press.captured) {
+            capturePointer(ev);
+            press.captured = true;
+          }
+        }
+        updatePinInteraction(ev);
+        return;
+      }
+      const pointedPin = host.root.ownerDocument.elementFromPoint?.(ev.clientX, ev.clientY)
+        ?.closest?.("[data-pin-ref]") ?? ev.target.closest?.("[data-pin-ref]");
+      host.hoverPinRef = pointedPin?.dataset.pinRef ?? null;
+      if (host.linkPlacement) {
+        const world = host.viewport.toWorld(ev.clientX, ev.clientY);
+        const card = linkCardAt(ev);
+        const edge = linkEdgeAt(card, world);
+        host.edgePin.style.display = edge ? "" : "none";
+        if (edge) {
+          const { x, y } = cardPointAnchor(edge.box, edge.point);
+          host.edgePin.setAttribute("cx", x);
+          host.edgePin.setAttribute("cy", y);
+        }
+        if (host.linkPlacement.source) {
+          const anchorHit = linkAnchorAt(card, world, ev.target.closest?.(".jn-pin"));
+          let end = { ...world, nx: 0, ny: 0 };
+          if (anchorHit) end = host._anchorWorldAttachment(anchorHit.box, anchorHit.anchor) ?? end;
+          else if (edge) end = threadAttachment(edge.box, edge.point);
+          updateFreeLinkPreview(end);
+        }
+        updateLinkTargetPreview(ev, world);
+      }
+      if (!drag) return;
+      const dx = ev.clientX - (drag.sx ?? ev.clientX), dy = ev.clientY - (drag.sy ?? ev.clientY);
+      drag.moved = Math.max(drag.moved, Math.abs(dx) + Math.abs(dy));
+      // Only a real drag/resize/pin/pan gesture captures the pointer. Holding capture from
+      // pointerdown retargeted every later click and dblclick to the canvas root.
+      if (drag.moved > DRAG_THRESHOLD && !drag.captured) {
+        capturePointer(ev);
+        drag.captured = true;
+      }
+
+      if (drag.type === "resize") {
+        const el = host.cardEls.get(drag.id);
+        const sizing = clampManualSizing({
+          width: drag.ow + dx / host.view.k,
+          minHeight: drag.oh + dy / host.view.k
+        });
+        if (!sizing) return;
+        drag.width = sizing.width;
+        drag.minHeight = sizing.minHeight;
+        el.style.width = `${sizing.width}px`;
+        el.style.minHeight = `${sizing.minHeight}px`;
+        el.classList.add("jn-sized");
+        host.cardSizes.delete(drag.id);
+        host.links.queueLinkDraw();
+      } else if (drag.type === "pin-selection") {
+        if (drag.moved > DRAG_THRESHOLD) host.pins.previewGroupDrag(drag, ev);
+      } else if (drag.type === "card") {
+        if (drag.readOnly) return;
+        for (const id of drag.ids) {
+          const el = host.cardEls.get(id);
+          const origin = drag.origins.get(id);
+          el.style.left = `${origin.x + dx / host.view.k}px`;
+          el.style.top = `${origin.y + dy / host.view.k}px`;
+        }
+        if (drag.pinOrigins?.size) {
+          host.groupPinOverrides = new Map([...drag.pinOrigins].map(([ref, origin]) => [
+            ref, { x: origin.x + dx / host.view.k, y: origin.y + dy / host.view.k,
+              nx: 0, ny: 0, movable: true }
+          ]));
+        }
+        // This redraw is deliberately local-only. The GM write is sent after pointerup, so
+        // other clients see one final movement while the dragging client gets a fluid preview.
+        host.links.queueLinkDraw();
+        host.routes.updateRouteDropTarget(drag, ev, DRAG_THRESHOLD);
+      } else if (drag.type === "label") {
+        if (drag.readOnly) return;
+        const el = host.labelEls.get(drag.id);
+        const x = drag.ox + dx / host.view.k, y = drag.oy + dy / host.view.k;
+        el.style.left = `${x}px`;
+        el.style.top = `${y}px`;
+      } else if (drag.type === "pin" && drag.moved > DRAG_THRESHOLD) {
+        const thread = host.threads.get(drag.id);
+        if (!thread) return;
+        const move = { id: drag.id, index: drag.index, x: drag.ox + dx / host.view.k, y: drag.oy + dy / host.view.k };
+        const pins = moveThreadPin(thread.pins, move);
+        if (!pins) return;
+        host.pinDrag = move;
+        thread.pins = pins;
+        const mask = host.svg.querySelector("mask");
+        const x = Number(mask.getAttribute("x")), y = Number(mask.getAttribute("y"));
+        if (move.x < x + 110 || move.x > x + Number(mask.getAttribute("width")) - 110
+          || move.y < y + 110 || move.y > y + Number(mask.getAttribute("height")) - 110) {
+          const boxes = host._boxMap();
+          host.links.rebuildThreadMask(boxes);
+        }
+        host.links.paintThread(drag.id, thread);
+      } else if (drag.type === "link" && !drag.readOnly && drag.moved > DRAG_THRESHOLD) {
+        const thread = host.threads.get(drag.id);
+        if (!thread) return;
+        host.movingThreads.delete(drag.id);
+        thread.motion.pull(drag.x + dx / host.view.k, drag.y + dy / host.view.k,
+          Math.hypot(thread.end.x - thread.start.x, thread.end.y - thread.start.y));
+        host.links.paintThread(drag.id, thread);
+      } else if (drag.type === "pan" && drag.moved > DRAG_THRESHOLD) {
+        host.viewUserInitiated = true;
+        host.view.x = drag.vx + dx;
+        host.view.y = drag.vy + dy;
+        host.viewport.applyTransform();
+        host._syncFloatingToolbar();
+      } else if (drag.type === "selection") {
+        host.selection.showSelectionBox(drag.sx, drag.sy, ev.clientX, ev.clientY);
+      }
+    });
+
+    const finishDrag = ev => {
+      if (host.pinInteraction?.press) {
+        markPinGesture();
+        lastBoardClick = null;
+        const state = host.pinInteraction;
+        const press = state.press;
+        state.press = null;
+        if (ev.type !== "pointerup") cancelPinInteraction();
+        else if (state.mode === "move" || state.mode === "move-owner") {
+          if (press.moved > DRAG_THRESHOLD || press.finish) finishPinMove(ev);
+          else updatePinInteraction(ev);
+        } else if (press.moved > DRAG_THRESHOLD || press.finish) finishPinConnection(ev);
+        else {
+          // A plain first click arms the thread. Selection feedback already happened on press;
+          // the on-pin appearance popover deliberately never opens from a tap.
+          updatePinInteraction(ev);
+        }
+        return;
+      }
+      if (!drag) return;
+      const wasClick = drag.moved <= DRAG_THRESHOLD;
+      if ((drag.type === "card" || drag.type === "resize") && !wasClick) host.links.flushLinkDraw();
+
+      if (drag.type === "place-pin") {
+        if (wasClick && ev.type === "pointerup") {
+          const point = host.viewport.toWorld(ev.clientX, ev.clientY);
+          // Prefer the note under the original press. Re-hit-testing on pointerup can land on a
+          // neighbouring/overlapping card or a pin and make the same edge click materialize on a
+          // different note's middle. Re-measure that note first: a stale size cache turns an edge
+          // click into a normalized middle coordinate.
+          const noteId = drag.noteId || hitCanvas(ev).noteId;
+          if (noteId) host.cardSizes.delete(noteId);
+          const box = noteId ? host._cardBox(noteId) : null;
+          let local = box ? cardNormalizedPoint(box, point) : point;
+          if (box && local) {
+            const edge = cardEdgeAt(box, point);
+            if (edge.distance * host.view.k <= 10) {
+              local = { ...edge.point };
+            }
+          }
+          if (local) host.callbacks.onBoardPinAction?.({ type: "add", noteId,
+            x: local.x, y: local.y });
+        }
+      } else if (drag.type === "pin") {
+        markPinGesture();
+        lastBoardClick = null;
+        const move = host.pinDrag;
+        host.pinDrag = null;
+        const link = host.linksById.get(drag.id);
+        if (move && link && !wasClick && ev.type === "pointerup") {
+          host.callbacks.onUpdateLink?.(link.sourceId, link.id, { pinMove: { index: move.index, x: move.x, y: move.y } });
+        } else if (!wasClick) {
+          host.links.flushLinkDraw();
+        }
+      } else if (drag.type === "pin-selection") {
+        if (wasClick) host.pins.applyClick(drag.ref, drag.additive);
+        else void host.pins.commitGroupDrag(drag, ev);
+      } else if (drag.type === "card") {
+        if (wasClick) {
+          if (drag.toggle) {
+            const ids = new Set(drag.initialIds ?? host.selectedNoteIds);
+            if (ids.has(drag.id)) ids.delete(drag.id); else ids.add(drag.id);
+            const next = [...ids];
+            host.selection.setSelection(next, next.length === 1 && !drag.initialLabelIds.length ? next[0] : null, drag.initialLabelIds);
+          } else {
+            host.selection.setSelection([drag.id], drag.id);
+          }
+        } else {
+          if (drag.readOnly) return;
+          const moves = drag.ids.map(id => {
+            const el = host.cardEls.get(id);
+            const origin = drag.origins.get(id);
+            const liveX = Number.parseFloat(el.style.left);
+            const liveY = Number.parseFloat(el.style.top);
+            // For automatic cards the stored x/y may lag the origin-derived position. Send the
+            // stored point translated by the same world delta so the server's origin
+            // compensation (nextX - storedX) equals the actual drag, not a size jump.
+            const x = origin?.auto && Number.isFinite(liveX) && Number.isFinite(origin.x)
+              ? origin.storedX + (liveX - origin.x) : liveX;
+            const y = origin?.auto && Number.isFinite(liveY) && Number.isFinite(origin.y)
+              ? origin.storedY + (liveY - origin.y) : liveY;
+            return { noteId: id, x, y };
+          }).filter(move => Number.isFinite(move.x) && Number.isFinite(move.y));
+          if (moves.length > 1) host.callbacks.onMoveCards?.(moves);
+          else if (moves.length === 1) host.callbacks.onMoveCard?.(moves[0].noteId, moves[0].x, moves[0].y);
+          if (drag.pinOrigins?.size) {
+            const pinDx = (ev.clientX - drag.sx) / host.view.k;
+            const pinDy = (ev.clientY - drag.sy) / host.view.k;
+            const targets = new Map([...drag.pinOrigins].map(([ref, origin]) => [
+              ref, { x: origin.x + pinDx, y: origin.y + pinDy }
+            ]));
+            host.groupPinOverrides = new Map([...targets].map(([ref, point]) => [
+              ref, { ...point, nx: 0, ny: 0, movable: true }
+            ]));
+            host.pendingGroupPinMoves = targets;
+            if (host.groupPinDropTimer !== null) globalThis.clearTimeout(host.groupPinDropTimer);
+            host.groupPinDropTimer = globalThis.setTimeout(() => {
+              host.groupPinDropTimer = null;
+              if (!host.pendingGroupPinMoves.size) return;
+              host.pendingGroupPinMoves.clear();
+              host.groupPinOverrides.clear();
+              host.links.flushLinkDraw();
+            }, 2000);
+            const writes = [];
+            for (const [ref, point] of targets) {
+              writes.push(host.callbacks.onBoardPinAction?.({
+                type: "move", ref, noteId: "", x: point.x, y: point.y
+              }));
+            }
+            Promise.allSettled(writes).then(results => {
+              if (!results.some(result => result.status === "rejected" || result.value === false)) return;
+              for (const ref of targets.keys()) {
+                host.pendingGroupPinMoves.delete(ref);
+                host.groupPinOverrides.delete(ref);
+              }
+              if (host.pendingGroupPinMoves.size) return;
+              if (host.groupPinDropTimer !== null) globalThis.clearTimeout(host.groupPinDropTimer);
+              host.groupPinDropTimer = null;
+              host.links.flushLinkDraw();
+            });
+          }
+          // The note move is committed exactly as before. Only after that does an explicit
+          // drop chooser appear; without a confirmed choice, route topology is never touched.
+          // A cancelled pointer (pointercancel/lost capture) must drop the route highlight and
+          // preview instead of leaving a stale target behind.
+          if (ev.type === "pointerup") {
+            host.routes.updateRouteDropTarget(drag, ev, DRAG_THRESHOLD);
+            if (host.routeDrop && drag.ids.length === 1
+                && typeof host.callbacks.onRouteNoteOnLink === "function") {
+              host.routes.openRouteChooser({
+                linkId: host.routeDrop.linkId, noteId: drag.id,
+                clientX: ev.clientX, clientY: ev.clientY
+              });
+            }
+          } else {
+            host.routes.clearRouteDrop();
+          }
+        }
+      } else if (drag.type === "resize" && !wasClick) {
+        if (host.isNoteLocked(drag.id)) {
+          host.manualPreviewIds.delete(drag.id);
+          host._warnLocked();
+          host.cardSizes.delete(drag.id);
+          host.links.flushLinkDraw();
+        } else {
+          host.callbacks.onResizeCard?.(drag.id, drag.width ?? drag.ow, drag.minHeight ?? drag.oh);
+        }
+      } else if (drag.type === "resize" && wasClick) {
+        host.manualPreviewIds.delete(drag.id);
+      } else if (drag.type === "attached-stamp" && wasClick) {
+        host.selection.selectLabel(drag.id);
+      } else if (drag.type === "label") {
+        if (wasClick && drag.toggle) {
+          const labels = new Set(host.selectedLabelIds);
+          if (labels.has(drag.id)) labels.delete(drag.id);
+          else labels.add(drag.id);
+          const notes = host.getSelectedNoteIds();
+          host.selection.setSelection(notes, notes.length === 1 && !labels.size ? notes[0] : null, labels);
+          lastLabelClick = null;
+          drag = null;
+          return;
+        }
+        host.selection.selectLabel(drag.id);
+        if (wasClick) {
+          const { id } = drag;
+          const now = Date.now();
+          if (!drag.readOnly && !stampUrl(host.layout.labels?.[id]?.stamp)
+              && lastLabelClick?.id === id && now - lastLabelClick.at < 420) {
+            host.callbacks.onEditLabel(id);
+            lastLabelClick = null;
+          } else lastLabelClick = { id, at: now };
+        } else if (!drag.readOnly) {
+          const el = host.labelEls.get(drag.id);
+          host.callbacks.onMoveLabel(drag.id, parseFloat(el.style.left), parseFloat(el.style.top));
+        }
+      } else if (drag.type === "link" && !wasClick) {
+        host.lastLinkClick = null;
+        if (drag.readOnly) { drag = null; return; }
+        const thread = host.threads.get(drag.id);
+        if (thread?.motion.moving) {
+          if (host.root.ownerDocument.defaultView.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+            thread.motion.retarget(thread.start, thread.end, false);
+            host.links.paintThread(drag.id, thread);
+          } else {
+            host.movingThreads.add(drag.id);
+            host.links.requestThreadFrame();
+          }
+        }
+      } else if (drag.type === "link" && ev.type === "pointerup") {
+        const now = Date.now();
+        if (host.lastLinkClick?.id === drag.id && now - host.lastLinkClick.at < 420) {
+          const link = host.linksById.get(drag.id);
+          if (link && !drag.readOnly) host.selection.requestDeleteLink(link);
+          host.lastLinkClick = null;
+          host.selectedLinkId = null;
+          host.selection.syncLinkSelection();
+          host._syncFloatingToolbar();
+        } else {
+          host.selection.highlightLabels([]);
+          host.lastLinkClick = { id: drag.id, at: now };
+          host.selectedLinkId = drag.id;
+          host.selectedNoteId = null;
+          host.selectedNoteIds.clear();
+          for (const el of host.cardEls.values()) el.classList.remove("selected");
+          host.selection.syncLinkSelection();
+          host.callbacks.onSelectNote(null);
+          host._syncFloatingToolbar();
+        }
+      } else if (drag.type === "selection") {
+        host.selection.finishSelection(drag, ev.clientX, ev.clientY);
+        // Pointer capture can retarget native dblclick. Count consecutive empty-board clicks
+        // here, in the same place as the card and label double-click gestures.
+        if (wasClick && !drag.additive && ev.type === "pointerup") {
+          const now = Date.now();
+          if (lastBoardClick && now - lastBoardClick.at < 450
+              && Math.hypot(ev.clientX - lastBoardClick.x, ev.clientY - lastBoardClick.y) <= 8) {
+            openBoardMenu(ev);
+            lastBoardClick = null;
+          } else lastBoardClick = { at: now, x: ev.clientX, y: ev.clientY };
+        } else lastBoardClick = null;
+      }
+      if (ev.type !== "pointerup") host.routes.clearRouteDrop();
+      drag = null;
+    };
+    host.root.addEventListener("pointerup", finishDrag);
+    host.root.addEventListener("pointercancel", finishDrag);
+    host.root.addEventListener("contextmenu", ev => {
+      if (isProtectedUiTarget(ev.target)) return;
+      if (host.pinTool) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        cancelPinToolFromSecondary(ev);
+        drag = null;
+        lastBoardClick = null;
+        return;
+      }
+      if (ev.target.closest(PATCH_NOTES_SELECTOR)) {
+        ev.preventDefault();
+        return;
+      }
+      if (ev.target.closest(".jn-floating-toolbar, .jn-floating-popover")) {
+        ev.preventDefault();
+        return;
+      }
+      ev.preventDefault();
+      ev.stopPropagation();
+    });
+    host.root.addEventListener("auxclick", ev => {
+      if (ev.button === 1) ev.preventDefault();
+    });
+
+    host.root.addEventListener("dblclick", ev => {
+      if (isProtectedUiTarget(ev.target)) return;
+      if (ev.target.closest(PATCH_NOTES_SELECTOR)) return;
+      if (ev.target.closest(".jn-floating-toolbar, .jn-floating-popover")) return;
+      // Pointer capture used to retarget the native double click to `.jn-canvas`. Hit-test the
+      // screen point so the card text under the cursor still opens the editor, while editor,
+      // history, recovery and other modal surfaces never fall through to the board.
+      const layers = host.root.ownerDocument.elementsFromPoint?.(ev.clientX, ev.clientY) ?? [ev.target];
+      if (layers.some(element => isProtectedUiTarget(element))) return;
+      if (layers.some(element => element.closest?.("[data-pin-ref]"))
+          || ev.target.closest("[data-pin-ref]")) return;
+      if (layers.some(element => element.closest?.("[data-stamp-label-id], .jn-label"))
+          || ev.target.closest("[data-stamp-label-id], .jn-label")) return;
+      const layerCard = layers
+        .map(element => element.closest?.(".jn-card"))
+        .find(card => card && !isProtectedUiTarget(card));
+      const targetCard = ev.target.closest(".jn-card") ?? layerCard ?? null;
+      // A placeholder click already opened the editor and selected that slot; a following
+      // native double click must not reopen the note and discard that selection.
+      if (ev.target.closest?.("[data-jn-placeholder]")
+          || layers.some(element => element.closest?.("[data-jn-placeholder]"))) return;
+      if (ev.target.closest(".jn-card-resize") || layers.some(element => element.closest?.(".jn-card-resize"))) {
+        if (host.readOnly) return host._warnReadOnly();
+        const id = targetCard?.dataset.id;
+        if (!id) return;
+        if (host.isNoteLocked(id)) return host._warnLocked();
+        host.sizing.previewAutomatic([id]);
+        host.callbacks.onAutoSize?.([id]);
+        return;
+      }
+      if (targetCard) {
+        if (host.readOnly) return host._warnReadOnly();
+        if (host.isNoteLocked(targetCard.dataset.id)) return host._warnLocked();
+        ev.preventDefault();
+        host._requestEdit(targetCard.dataset.id, { clientX: ev.clientX, clientY: ev.clientY });
+        return;
+      }
+      openBoardMenu(ev, layers);
+    });
+  }
+
+  return {
+    bind,
+    togglePinTool,
+    deactivatePinTool,
+    toggleLinkTool,
+    cancelLinkTool,
+    cancelPinInteraction,
+    clearPendingPinDrop,
+    cancelPinToolFromSecondary,
+    updatePinInteraction,
+    refreshLinkPreviewStyle,
+    enterPinsSelectionMode,
+    leavePinsSelectionMode
+  };
+}

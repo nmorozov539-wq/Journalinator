@@ -3,7 +3,7 @@
  *
  * R3e moves the link/pen inspector, selection helpers, canonical/legacy stamp helpers and the
  * note/label/stamp context menu out of JournalCanvas. This keeps the public façade and the
- * documented controller seams pinned while the pointer/input controller stays on the canvas.
+ * documented controller seams pinned.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
