@@ -4,6 +4,7 @@ import {
 } from "../card-ports.mjs";
 import { normalizeLinkColor } from "../link-colors.mjs";
 import { validAnchorId } from "../anchors.mjs";
+import { isSafeTargetId } from "../board/keys.mjs";
 import { normalizePinLink, resolvePin, validPinPosition } from "../board-pins.mjs";
 import { DEFAULT_STAMP_CORNER, STAMP_COLORS, isStampCorner, stampUrl } from "../stamps.mjs";
 import {
@@ -443,6 +444,28 @@ function normalizeCurrentWorkspace(input) {
     if (clean) cards[id] = clean;
   }
 
+  // Trashed cards/notes still own their attached pins and pin-links until the trash is
+  // permanently emptied. Normalization must not drop that recoverable graph on delete.
+  const trashSource = Array.isArray(source.trash) ? source.trash : [];
+  const trash = trashSource.map(entry => {
+    const note = normalizeNoteV2(entry?.note);
+    return {
+      note,
+      card: normalizeCard(entry?.card, resolveAttachment(note).mainPinEnabled),
+      deletedAt: finite(entry?.deletedAt) ? entry.deletedAt : Date.now(),
+      undoId: typeof entry?.undoId === "string" ? entry.undoId : null
+    };
+  });
+  const trashNotes = {};
+  const trashCards = {};
+  for (const entry of trash) {
+    if (typeof entry.note.id !== "string" || !isSafeTargetId(entry.note.id)) continue;
+    trashNotes[entry.note.id] = entry.note;
+    if (entry.card) trashCards[entry.note.id] = entry.card;
+  }
+  const ownedCards = { ...cards, ...trashCards };
+  const ownedNotes = { ...notes, ...trashNotes };
+
   const labels = {};
   for (const [id, label] of Object.entries(source.layout?.labels ?? {})) {
     labels[id] = normalizeLabel(label);
@@ -452,16 +475,16 @@ function normalizeCurrentWorkspace(input) {
   for (const [id, pin] of Object.entries(source.layout?.pins ?? {})) {
     if (!validAnchorId(id) || typeof pin?.noteId !== "string"
         || !validPinPosition(pin.noteId, pin.x, pin.y)
-        || (pin.noteId && !cards[pin.noteId])) continue;
+        || (pin.noteId && !ownedCards[pin.noteId])) continue;
     pins[id] = copyOptionalAppearance(pin, {
       noteId: pin.noteId, x: pin.x, y: pin.y, isDefault: false
     });
   }
 
   const pinLinks = {};
-  const pinLayout = { cards, pins };
-  const boxes = new Map(Object.entries(cards).map(([id, card]) => {
-    const size = cardPlacementSize(card, notes[id]);
+  const pinLayout = { cards: ownedCards, pins };
+  const boxes = new Map(Object.entries(ownedCards).map(([id, card]) => {
+    const size = cardPlacementSize(card, ownedNotes[id]);
     return [id, { ...card, w: size.width, h: size.height }];
   }));
   for (const [id, link] of Object.entries(source.layout?.pinLinks ?? {})) {
@@ -472,22 +495,11 @@ function normalizeCurrentWorkspace(input) {
     }
   }
 
-  const trash = (Array.isArray(source.trash) ? source.trash : []).map(entry => {
-    const note = normalizeNoteV2(entry?.note);
-    return {
-      note,
-      card: normalizeCard(entry?.card, resolveAttachment(note).mainPinEnabled),
-      deletedAt: finite(entry?.deletedAt) ? entry.deletedAt : Date.now(),
-      undoId: typeof entry?.undoId === "string" ? entry.undoId : null
-    };
-  });
-
   const history = {};
   for (const [noteId, list] of Object.entries(source.history ?? {})) {
     const normalized = privateHistoryList({ history: { [noteId]: list } }, noteId);
     if (normalized.length) history[noteId] = normalized;
   }
-
   const layout = copyOptionalAppearance(source.layout, {
     cards,
     labels,

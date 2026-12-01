@@ -1122,3 +1122,83 @@ test("private keyboard copy/paste uses the private clipboard", async () => {
     host.remove();
   }
 });
+
+test("private trash/undo keeps the note graph and permanent delete removes every orphan", async () => {
+  const user = freshUser();
+  const page = await createPageFor(user);
+  const { workspace, slot } = await mountWorkspace(page);
+  try {
+    const target = addNote(workspace, "delete graph", { x: 20, y: 20 });
+    const survivor = addNote(workspace, "survivor", { x: 400, y: 20 });
+    const data = workspace.workspace;
+    data.layout.cards[target.note.id].anchors.main = { kind: "main", x: 0.5, y: 0 };
+    data.layout.pins.attachedPin = {
+      noteId: target.note.id, x: 0.5, y: 0.5, isDefault: false
+    };
+    data.layout.pins.freePin = { noteId: "", x: 800, y: 400, isDefault: false };
+    data.layout.pinLinks.pinEdge = {
+      source: `n:${target.note.id}:main`,
+      target: "p:freePin",
+      color: "#6b5137", material: "thread", thickness: 1, slack: 1,
+      pattern: "solid", ends: "none"
+    };
+    data.notes[survivor.note.id].links = [
+      {
+        id: "survivorlink00001", targetId: target.note.id,
+        sourceAnchorId: "main", targetAnchorId: "main", direction: "one",
+        routeAnchors: [{ noteId: target.note.id, anchorId: "main" }]
+      },
+      {
+        id: "routeonly0000001", targetId: survivor.note.id,
+        sourceAnchorId: "main", targetAnchorId: "main", direction: "one",
+        routeAnchors: [{ noteId: target.note.id, anchorId: "main" }]
+      },
+      {
+        id: "pinreflink000001", targetId: survivor.note.id,
+        sourceAnchorId: "main", targetAnchorId: "main", direction: "one",
+        sourcePinRef: "p:attachedPin", targetPinRef: ""
+      }
+    ];
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    assert.equal(await workspace.attachStamp(target.note.id, "compass", "#53936b", "top-left"), true);
+
+    await workspace.deleteNotes([target.note.id]);
+    workspace.reloadWorkspace();
+    assert.equal(workspace.workspace.trash.length, 1);
+    assert.ok(workspace.workspace.layout.pins.attachedPin, "attached pin survives soft delete");
+    assert.ok(workspace.workspace.layout.pins.freePin);
+    assert.ok(workspace.workspace.layout.pinLinks.pinEdge, "pin link survives soft delete");
+    assert.equal(Object.values(workspace.workspace.layout.labels)
+      .some(label => label.noteId === target.note.id), true, "stamp survives soft delete");
+
+    assert.equal(await workspace.undo(), true);
+    workspace.reloadWorkspace();
+    assert.ok(workspace.workspace.notes[target.note.id]);
+    assert.ok(workspace.workspace.layout.cards[target.note.id]);
+    assert.ok(workspace.workspace.layout.pins.attachedPin);
+    assert.ok(workspace.workspace.layout.pinLinks.pinEdge);
+    assert.equal(workspace.workspace.notes[survivor.note.id].links.length, 3);
+
+    await workspace.deleteNotes([target.note.id]);
+    await workspace.emptyTrash();
+    workspace.reloadWorkspace();
+    assert.equal(workspace.workspace.trash.length, 0);
+    assert.equal(workspace.workspace.layout.pins.attachedPin, undefined,
+      "permanent delete removes the attached pin");
+    assert.ok(workspace.workspace.layout.pins.freePin, "unrelated free pins remain");
+    assert.equal(workspace.workspace.layout.pinLinks.pinEdge, undefined,
+      "permanent delete removes the affected pin link");
+    assert.equal(Object.values(workspace.workspace.layout.labels)
+      .some(label => label.noteId === target.note.id), false,
+    "permanent delete removes attached stamps");
+    const survivorLinks = workspace.workspace.notes[survivor.note.id].links;
+    assert.equal(survivorLinks.length, 1,
+      "permanent delete removes links into the note and links to its removed pin");
+    assert.equal(survivorLinks[0].id, "routeonly0000001");
+    assert.deepEqual(survivorLinks[0].routeAnchors, [],
+      "route waypoints into the deleted note are removed but the live link stays");
+  } finally {
+    await discard(workspace, slot);
+  }
+});

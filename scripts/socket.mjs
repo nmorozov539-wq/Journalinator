@@ -10,6 +10,7 @@ import {
 } from "./anchors.mjs";
 import { isLinkColor, normalizeLinkColor } from "./link-colors.mjs";
 import { boardPinRef, normalizePinLink, resolvePin, validPinPosition } from "./board-pins.mjs";
+import { layoutDependencies, layoutRemovalUpdates, pruneNoteLinks } from "./board/graph.mjs";
 import { noteImagePath } from "./image-url.mjs";
 import { hasOwnEntry, isSafeLabelId, isSafeTargetId, own } from "./board/keys.mjs";
 import { getLayout, isLayout } from "./layouts/registry.mjs";
@@ -3270,17 +3271,60 @@ async function handleMessage(message, senderUserId) {
       const trashed = shared.pages.filter(p => p.type === `${MODULE_ID}.note` && p.system.deleted);
       const trashedIds = new Set(trashed.map(p => p.id));
       if (!trashedIds.size) return;
-      // A single locked trashed note rejects the whole permanent deletion.
-      if (!unlockedOrReject([...trashedIds], senderUserId)) return;
-      await JournalEntryPage.deleteDocuments([...trashedIds], { parent: shared });
       const layout = layoutPage(shared);
-      const labelUpdates = Object.fromEntries(Object.entries(layout?.system.labels ?? {})
-        .filter(([, label]) => trashedIds.has(label.noteId))
-        .map(([id]) => [`system.labels.-=${id}`, null]));
-      if (Object.keys(labelUpdates).length) await layout.update(labelUpdates);
+      const dependencies = layout
+        ? layoutDependencies(layout.system, trashedIds)
+        : { labels: [], pins: [], pinLinks: [] };
+      const removedPins = new Set(dependencies.pins.map(id => `p:${id}`));
+      // Compute survivors and their rewritten links before the irreversible delete, and include
+      // every rewritten page in the lock check.
+      const survivorUpdates = [];
+      for (const page of allSharedNoteList(shared)) {
+        if (trashedIds.has(page.id)) continue;
+        const pruned = pruneNoteLinks(page.system, trashedIds, removedPins);
+        if (pruned.changed) survivorUpdates.push({ page, links: pruned.links });
+      }
+      if (!unlockedOrReject([
+        ...trashedIds, ...survivorUpdates.map(update => update.page.id)
+      ], senderUserId)) return;
+
+      const layoutBefore = layout ? deepClone(layout.system) : null;
+      const survivorBefore = survivorUpdates.map(update => ({
+        page: update.page, links: deepClone(update.page.system.links ?? [])
+      }));
+      try {
+        if (layout) {
+          const updates = layoutRemovalUpdates(dependencies, trashedIds);
+          if (Object.keys(updates).length) await layout.update(updates);
+        }
+        for (const update of survivorUpdates) {
+          await update.page.update({ "system.links": update.links });
+        }
+        await JournalEntryPage.deleteDocuments([...trashedIds], { parent: shared });
+      } catch (err) {
+        console.error("Journalinator: permanent trash cleanup failed", err);
+        if (layout && layoutBefore) {
+          await layout.update({
+            "system.cards": deepClone(layoutBefore.cards ?? {}),
+            "system.labels": deepClone(layoutBefore.labels ?? {}),
+            "system.pins": deepClone(layoutBefore.pins ?? {}),
+            "system.pinLinks": deepClone(layoutBefore.pinLinks ?? {})
+          }).catch(() => {});
+        }
+        for (const state of survivorBefore) {
+          await state.page.update({ "system.links": state.links }).catch(() => {});
+        }
+        return;
+      }
       // Permanent deletion can leave a live shared link pointing at a card that no longer exists;
       // prune any minor anchors that lost their last reference. Soft delete keeps its stored card.
-      if (layout) await pruneSharedAnchors(shared, layout);
+      if (layout) {
+        try {
+          await pruneSharedAnchors(shared, layout);
+        } catch (err) {
+          console.error("Journalinator: anchor cleanup after permanent delete failed", err);
+        }
+      }
       // T5 owns history deletion. Fire the activity hook once after pages/cards/anchors are gone.
       Hooks.callAll("journalinatorNotesPermanentlyDeleted", {
         noteIds: [...trashedIds],

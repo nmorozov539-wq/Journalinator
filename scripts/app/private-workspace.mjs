@@ -7,6 +7,7 @@ import {
   pruneAnchorRegistry, validAnchorId
 } from "../anchors.mjs";
 import { boardPinRef, normalizePinLink, resolvePin, validPinPosition } from "../board-pins.mjs";
+import { layoutDependencies, pruneNoteLinks } from "../board/graph.mjs";
 import { hasOwnEntry, isSafeLabelId, isSafeTargetId, own } from "../board/keys.mjs";
 import { isLinkColor, normalizeLinkColor } from "../link-colors.mjs";
 import {
@@ -1307,15 +1308,26 @@ export default class PrivateWorkspace {
     this.onChange();
   }
 
-  /** Emptying the trash permanently deletes those notes and their private history. */
+  /** Emptying the trash permanently deletes those notes, their graph and private history. */
   async emptyTrash() {
-    const ids = (this.workspace?.trash ?? []).map(entry => entry?.note?.id).filter(Boolean);
     await this.#save(data => {
-      data.trash = [];
-      if (ids.length) {
-        const result = deletePrivateHistory(data, ids);
-        data.history = result.workspace.history;
+      const noteIds = new Set((data.trash ?? [])
+        .map(entry => entry?.note?.id)
+        .filter(id => typeof id === "string" && id));
+      if (!noteIds.size) { data.trash = []; return; }
+      const dependencies = layoutDependencies(data.layout, noteIds);
+      for (const id of dependencies.labels) delete data.layout.labels?.[id];
+      for (const id of dependencies.pins) delete data.layout.pins?.[id];
+      for (const id of dependencies.pinLinks) delete data.layout.pinLinks?.[id];
+      for (const id of noteIds) delete data.layout.cards?.[id];
+      const removedPins = new Set(dependencies.pins.map(id => `p:${id}`));
+      for (const note of Object.values(data.notes ?? {})) {
+        const pruned = pruneNoteLinks(note, noteIds, removedPins);
+        if (pruned.changed) note.links = pruned.links;
       }
+      data.trash = [];
+      const result = deletePrivateHistory(data, [...noteIds]);
+      data.history = result.workspace.history;
     });
     this.onChange();
   }

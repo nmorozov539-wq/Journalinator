@@ -996,3 +996,45 @@ test("a no-op end flush raises the grant high-water mark for the next short-leas
   assert.equal(containers.shared.pages.get(created.noteId).system.body, "- [x] after a no-op end");
   await playerRequest(player, { type: "endNoteEdit", noteId: created.noteId, lease: regrant.lease });
 });
+
+test("shared empty trash removes pins, pin links, stamps and links into deleted notes", async () => {
+  const target = await createNote({ body: "permanent target", x: 10, y: 10 });
+  const survivor = await createNote({ body: "survivor", x: 400, y: 10 });
+  const layoutPage = containers.shared.pages.get(containers.ids.layoutPage);
+  await layoutPage.update({
+    "system.pins.attachedPin": { noteId: target.noteId, x: 0.5, y: 0.5, isDefault: false },
+    "system.pins.freePin": { noteId: "", x: 800, y: 400, isDefault: false },
+    "system.pinLinks.pinEdge": {
+      source: `n:${target.noteId}:main`, target: "p:freePin",
+      color: "#6b5137", material: "thread", thickness: 1, slack: 1,
+      pattern: "solid", ends: "none"
+    },
+    [`system.labels.permanentStamp`]: {
+      text: "", x: 0, y: 0, size: 14, color: "#53936b", stamp: "compass",
+      noteId: target.noteId, corner: "top-left"
+    }
+  });
+  const survivorPage = containers.shared.pages.get(survivor.noteId);
+  await survivorPage.update({
+    "system.links": [{
+      id: "SurvivorLink0001", targetId: target.noteId,
+      sourceAnchorId: "main", targetAnchorId: "main", direction: "one",
+      routeAnchors: [{ noteId: target.noteId, anchorId: "main" }]
+    }]
+  });
+
+  setUser(gm);
+  await socket.requestWrite({ type: "deleteNote", noteId: target.noteId });
+  assert.ok(layoutPage.system.pins.attachedPin, "soft delete keeps the attached pin");
+  assert.ok(layoutPage.system.pinLinks.pinEdge, "soft delete keeps the pin link");
+
+  setUser(gm);
+  await socket.requestWrite({ type: "emptyTrash" });
+  assert.equal(containers.shared.pages.get(target.noteId), undefined);
+  assert.equal(layoutPage.system.pins.attachedPin, undefined);
+  assert.ok(layoutPage.system.pins.freePin, "unrelated free pins remain");
+  assert.equal(layoutPage.system.pinLinks.pinEdge, undefined);
+  assert.equal(layoutPage.system.labels.permanentStamp, undefined);
+  assert.equal(containers.shared.pages.get(survivor.noteId).system.links.length, 0,
+    "surviving links into the permanently deleted note are removed");
+});
