@@ -427,6 +427,21 @@ test("mixed selections show no false selected type or color and single pins refl
   }
 });
 
+test("the pin popover root uses canonical appearance interface tokens", () => {
+  const h = makeHarness();
+  const anchor = toolbarAnchor();
+  try {
+    assert.equal(h.canvas.openPinDefaults(anchor), true);
+    const el = popover(h.canvas);
+    assert.match(el.style.background, /--jn-ap-panel/);
+    assert.match(el.style.color, /--jn-ap-text/);
+    assert.doesNotMatch(el.style.background, /--jn-sc-panel/,
+      "the stale stylized-only token is not used for the menu surface");
+  } finally {
+    cleanup(h.canvas, anchor);
+  }
+});
+
 test("the dropdown styles define a bounded scrolling surface with readable preview tiles", () => {
   const css = manifestCss;
   assert.match(css, /\.jn-pin-menu\s*\{[^}]*flex-direction:\s*column/);

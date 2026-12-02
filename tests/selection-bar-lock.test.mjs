@@ -36,7 +36,7 @@ test("selected-note controls are the right-edge direct column, not a card-anchor
     [...bar.element.querySelectorAll(
       ":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control"
     )].map(button => button.dataset.action),
-    ["auto", "material", "text", "effects", "image", "stamp", "send", "history", "delete", "preset"]
+    ["auto", "preset", "text", "material", "effects", "stamp", "send", "history", "delete"]
   );
   assert.equal(bar.element.querySelector('[data-action="edit"]'), null);
   assert.equal(bar.element.querySelector('[data-action="appearance"]'), null);

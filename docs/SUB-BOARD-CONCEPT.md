@@ -16,7 +16,7 @@ The term *sub-board* is provisional but describes the physical object and its gr
 - Registration is **internal to Journalinator** for the first implementation. No third-party module API is required yet.
 - First-generation looks all use the same **rectangular nine-piece structure**: center, four edges, and four corners. A different silhouette requires an explicit renderer-contract change, not type-specific code in the canvas.
 - The creation tool likely belongs on the **top bar**.
-- The decorative canvas **Frame** idea is being retired. A sub-board is a world object with membership and movement; it must not be built by repurposing the existing background `frame` setting. Retirement of stored frame data needs its own compatibility decision.
+- The decorative canvas **Frame** idea is being retired. A sub-board is a world object with membership and movement; it must not be built by repurposing the existing background `frame` setting. As of 0.11.4 the Frame editor is removed and new backgrounds no longer write a `frame` value; stored frame values remain read-compatible and continue to render, but there is no new way to create or edit one.
 
 ## Suggested code boundary
 
@@ -54,6 +54,8 @@ The registry can follow the existing appearance registry's discipline—namespac
 
 Membership should be **explicit saved state**, not a fresh containment test on every render. A possible additive layout shape is `layout.subBoards[id]` plus optional `subBoardId` on cards, free pins, and possibly free labels. Existing objects without that field remain on the root board. Member positions are local to their sub-board; world position is derived from the sub-board position plus the member position. That makes a board move one board-position write instead of a write to every contained note and pin.
 
+**Persistence note:** `layout.subBoards` is reserved in the private workspace normalizer (`scripts/store/private-store/workspace.mjs`) as an opaque bucket, so a private CAS write no longer drops it. Its inner schema is still owned by the implementation and must be validated there. Optional `subBoardId` fields on cards, pins and labels still need their own normalizer fields. The shared layout guard only checks `layout.cards`, so an additive shared field passes today.
+
 Proposed interactions:
 
 - Dropping an item onto a highlighted sub-board assigns it; dragging it out detaches it while preserving its on-screen position.
@@ -74,6 +76,8 @@ Place **New sub-board** with the existing creation tools, near New note and Pin.
 ## Zoom and large-board constraint
 
 Current wheel zoom and Fit behavior bottom out at 0.3, which cannot show a campaign-sized sub-board in a normal window. This feature therefore needs a **Fit sub-board** action, a lower/dynamic zoom floor, and a readable overview. At small on-screen sizes, notes can become simplified cards and then selectable markers; sub-board name and member count should remain legible. Screen-space thresholds, culling, and the largest practical board size should be measured in a prototype, not inferred from the source image's pixel dimensions.
+
+**Current groundwork (post-0.11.3):** the wheel, fit and restored-view paths now share a `MIN_ZOOM` of 0.05, and `JournalCanvas.fitBounds({ x, y, w, h }, { padding, maxZoom })` frames an arbitrary world rectangle. `fitNotes()` already uses that seam, and `visibleWorldBounds({ margin })` exposes the current viewport for culling. The canvas root also gets `jn-compact-zoom` and `jn-marker-zoom` classes below screen-space thresholds for title-only and body-free overview rendering. A **Fit sub-board** action should call `fitBounds()` with the sub-board's world box instead of adding another zoom path.
 
 A useful prototype fixture would put a few hundred notes, pins, and links on one large sub-board, then exercise fit, pan, zoom, drag, resize, selection, and cross-board links. Keep the existing detailed note view at normal zoom.
 

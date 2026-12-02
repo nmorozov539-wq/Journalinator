@@ -290,13 +290,6 @@ export function createSelectionView({
   effectsDone.type = "button";
   effects.popover.append(effectsHeader, effectsBody, effectsDone);
 
-  const image = iconButton({
-    action: "image", label: textFor("JN.NoteControls.AddImage", "Add image"), icon: "fa-camera"
-  });
-  const plus = makeElement("span", "jn-note-control-plus", "+");
-  plus.setAttribute("aria-hidden", "true");
-  image.appendChild(plus);
-
   const stamp = iconButton({
     action: "stamp", label: textFor("JN.NoteControls.Stamp", "Stamp"), icon: "fa-stamp"
   });
@@ -317,15 +310,14 @@ export function createSelectionView({
 
   element.append(
     auto,
-    material.wrap,
+    preset,
     text.wrap,
+    material.wrap,
     effects.wrap,
-    image,
     stamp,
     send,
     history,
     remove,
-    preset,
     notice,
     feedback
   );
@@ -712,7 +704,6 @@ export function createSelectionView({
     setButtonState(material.button, blocked || !canonical, cosmeticReason);
     setButtonState(text.button, blocked || !canonical, cosmeticReason);
     setButtonState(effects.button, blocked || !canonical, cosmeticReason);
-    setButtonState(image, blocked || !single, blocked ? lockReason : singleReason);
     setButtonState(stamp, blocked || !single, blocked ? lockReason : singleReason);
     setButtonState(send, blocked || !ids.length || !globalThis.game?.users?.activeGM,
       blocked ? lockReason : "");
@@ -870,7 +861,7 @@ export function createSelectionView({
     feedback,
     buttons: {
       auto, material: material.button, text: text.button, effects: effects.button,
-      image, stamp, send, history, delete: remove, preset
+      stamp, send, history, delete: remove, preset
     },
     setOpen,
     isOpen: popover.isOpen,

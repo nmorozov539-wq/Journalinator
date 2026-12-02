@@ -3,7 +3,9 @@ import PrivateNoteEditor from "./private-editor.mjs";
 import { privateStore } from "../store/private-store.mjs";
 import { noteSearchLabel } from "./note-search.mjs";
 import { getLinkPen, setLinkPen } from "../pen-store.mjs";
-import { openCreationMenu, openCreationPicker } from "./creation-menu.mjs";
+import {
+  creationPlacementForEntry, openCreationMenu, openCreationPicker, resolveCreationSelection
+} from "./creation-menu.mjs";
 import { t } from "../i18n.mjs";
 import * as persistence from "./private-workspace/persistence.mjs";
 import * as notesActions from "./private-workspace/notes.mjs";
@@ -26,7 +28,8 @@ export default class PrivateWorkspace {
   constructor({
     onChange, onSelectionChange, onSend, onStamp, onPinToolChange, onCopy,
     onStampAppearance, resolveNoteAppearance, resolveNoteCreationAppearance,
-    resolveCreationAppearance, onUpdateNoteAppearance, onSelectionModeChange, onDeletePins
+    resolveCreationAppearance, onUpdateNoteAppearance, onSelectionModeChange, onDeletePins,
+    onPlaceNoteAt, onNotePlacementChange
   } = {}) {
     this.onChange = onChange ?? (() => {});
     this.onSelectionChange = onSelectionChange ?? (() => {});
@@ -35,6 +38,9 @@ export default class PrivateWorkspace {
     this.onPinToolChange = onPinToolChange ?? (() => {});
     this.onSelectionModeChange = onSelectionModeChange ?? (() => {});
     this.onDeletePins = onDeletePins ?? (() => {});
+    this.onPlaceNoteAt = typeof onPlaceNoteAt === "function" ? onPlaceNoteAt : null;
+    this.onNotePlacementChange = typeof onNotePlacementChange === "function"
+      ? onNotePlacementChange : (() => {});
     this.onCopy = onCopy ?? (() => {});
     this.onStampAppearance = typeof onStampAppearance === "function" ? onStampAppearance : null;
     this.onNoteAppearance = typeof onUpdateNoteAppearance === "function" ? onUpdateNoteAppearance : null;
@@ -63,6 +69,8 @@ export default class PrivateWorkspace {
       },
       onEditNote: (id, point, options) => this.beginEditing(id, point, null, null, options?.slot ?? null),
       onCreateNoteAt: (x, y) => this.openCreationMenuAt({ x, y }),
+      onPlaceNoteAt: (x, y) => this.onPlaceNoteAt?.(x, y),
+      onNotePlacementChange: active => this.onNotePlacementChange(active),
       onPinToolChange: active => this.onPinToolChange(active),
       onSelectionModeChange: mode => this.onSelectionModeChange(mode),
       onDeletePins: plan => this.onDeletePins(plan),
@@ -239,8 +247,13 @@ export default class PrivateWorkspace {
   }
 
   /** Viewer preference/context supplied by the app: entries, presets and chosen row. */
-  setCreationContext({ entries = [], presets = [], selection = null, onSelect = null } = {}) {
-    this.creationContext = { entries, presets, selection, onSelect };
+  setCreationContext({
+    entries = [], presets = [], selection = null, defaultEnabled = false,
+    onDefaultChange = null, onSelect = null
+  } = {}) {
+    this.creationContext = {
+      entries, presets, selection, defaultEnabled, onDefaultChange, onSelect
+    };
   }
 
   /** Opens the picker from a toolbar chevron; selecting only changes the future default. */
@@ -252,6 +265,10 @@ export default class PrivateWorkspace {
       entries: context.entries,
       presets: context.presets,
       selection: context.selection,
+      flatPresets: true,
+      showDefaultToggle: true,
+      defaultEnabled: context.defaultEnabled === true,
+      onDefaultChange: enabled => context.onDefaultChange?.(enabled),
       t,
       onSelect: selection => {
         context.onSelect?.(selection);
@@ -274,17 +291,47 @@ export default class PrivateWorkspace {
       ? clientY
       : rect.top + this.canvas.view.y + y * this.canvas.view.k;
     if (this.creationContext) {
+      const context = this.creationContext;
+      if (context.defaultEnabled === true) {
+        const resolved = resolveCreationSelection(context.selection, {
+          entries: context.entries, presets: context.presets
+        });
+        if (resolved.ok) {
+          const topLeft = creationPlacementForEntry(resolved.entry, { x, y });
+          void this.createFromEntry(resolved.entry, {
+            x: topLeft.x,
+            y: topLeft.y,
+            appearance: resolved.appearance ?? null,
+            bodyOverride: resolved.preset?.content ?? null
+          });
+          return null;
+        }
+      }
       return openCreationPicker({
         anchor,
         clientX: screenX,
         clientY: screenY,
-        entries: this.creationContext.entries,
-        presets: this.creationContext.presets,
-        selection: this.creationContext.selection,
+        entries: context.entries,
+        presets: context.presets,
+        selection: context.selection,
+        flatPresets: true,
+        showDefaultToggle: true,
+        defaultEnabled: context.defaultEnabled === true,
+        onDefaultChange: enabled => context.onDefaultChange?.(enabled),
         t,
         onSelect: selection => {
-          this.creationContext.onSelect?.(selection);
-          void this.createFromSelection(selection, { x, y });
+          context.onSelect?.(selection);
+          const resolvedChoice = resolveCreationSelection(selection, {
+            entries: context.entries, presets: context.presets
+          });
+          if (!resolvedChoice.ok) return;
+          const topLeft = creationPlacementForEntry(resolvedChoice.entry, { x, y });
+          void this.createFromEntry(resolvedChoice.entry, {
+            x: topLeft.x,
+            y: topLeft.y,
+            appearance: resolvedChoice.appearance ?? null,
+            bodyOverride: resolvedChoice.preset?.content ?? null
+          });
         }
       });
     }

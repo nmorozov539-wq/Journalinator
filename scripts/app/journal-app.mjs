@@ -123,6 +123,7 @@ export default class JournalApp extends ApplicationV2 {
   // Viewer preferences: chosen creation entry/preset and selection shell. These
   // survive app re-renders and shared/private switches for this app session.
   _creationSelection = Object.freeze({ type: "entry", id: "blank", label: "Blank" });
+  _creationDefaultEnabled = false;
   _selectionMode = "all";
   _excludeMainPins = false;
   _viewMenuOpen = false;
@@ -146,6 +147,12 @@ export default class JournalApp extends ApplicationV2 {
     onToggleTask: (id, index) => this._editorHost.toggleTask(id, index),
     onEditNote: (id, point, options) => this._beginEditing(id, point, null, null, options?.slot ?? null),
     onCreateNoteAt: (x, y, options) => this._creation.openMenuAt(x, y, options),
+    onPlaceNoteAt: (x, y, options) => this._creation.createToolbarNoteAt(x, y, options),
+    onNotePlacementChange: active => {
+      const button = this.element?.querySelector(".journalinator-new");
+      button?.classList.toggle("on", active);
+      button?.setAttribute("aria-pressed", String(active));
+    },
     onPinToolChange: active => {
       const button = this.element?.querySelector(".journalinator-add-pin");
       button?.classList.toggle("on", active);
@@ -259,6 +266,12 @@ export default class JournalApp extends ApplicationV2 {
     onSelectionChange: () => this._syncSelectionControls(),
     onSend: (noteId, trigger) => this._transfers.openSendPanel(this.element, trigger, noteId, "private"),
     onStamp: (noteId, trigger) => this.#private.canvas.openStampPicker(noteId, trigger),
+    onPlaceNoteAt: (x, y, options) => this._creation.createToolbarPrivateNoteAt(x, y, options),
+    onNotePlacementChange: active => {
+      const button = this.element?.querySelector(".journalinator-private-new");
+      button?.classList.toggle("on", active);
+      button?.setAttribute("aria-pressed", String(active));
+    },
     onPinToolChange: active => {
       const button = this.element?.querySelector(".journalinator-private-add-pin");
       button?.classList.toggle("on", active);

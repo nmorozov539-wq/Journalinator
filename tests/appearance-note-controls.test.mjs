@@ -1,9 +1,10 @@
 /**
  * Stage 5a selected-note controls.
  *
- * The right-edge column offers nine direct controls in a fixed order. Cosmetic controls
- * support multi-note selection with mixed state, Auto freezes per note, Effects keeps its
- * open popover and scroll/focus across writes, and Save as preset is single-note only.
+ * The right-edge column offers nine direct controls in a fixed order; Add image lives on the
+ * card itself. Cosmetic controls support multi-note selection with mixed state, Auto freezes
+ * per note, Effects keeps its open popover and scroll/focus across writes, and Save as preset
+ * is single-note only.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -161,14 +162,14 @@ const controls = bar => [...bar.element.querySelectorAll(
   ":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control"
 )].map(button => button.dataset.action);
 
-test("toolbar has the direct control order with Send on the note rail", () => {
+test("toolbar has the direct control order and Add image moved to the card", () => {
   const item = note("ControlsOrder");
   const { bar } = makeBar({ notes: [item] });
   assert.deepEqual(controls(bar), [
-    "auto", "material", "text", "effects", "image", "stamp", "send", "history", "delete", "preset"
+    "auto", "preset", "text", "material", "effects", "stamp", "send", "history", "delete"
   ]);
-  for (const gone of ["edit", "appearance", "more", "copy"]) {
-    assert.equal(bar.element.querySelector(`[data-action="${gone}"]`), null, `${gone} is removed`);
+  for (const gone of ["image", "edit", "appearance", "more", "copy"]) {
+    assert.equal(bar.element.querySelector(`[data-action="${gone}"]`), null, `${gone} is not in the column`);
   }
   assert.equal(bar.element.querySelector(".jn-selection-appearance"), null);
   assert.equal(bar.element.querySelector(".jn-selection-more"), null);
@@ -399,7 +400,7 @@ test("single-note actions disable on multi-selection while Delete keeps the batc
   const a = note("ControlsSingleA");
   const b = note("ControlsSingleB");
   const { bar, actions } = makeBar({ notes: [a, b] });
-  for (const action of ["image", "stamp", "history", "preset"]) {
+  for (const action of ["stamp", "history", "preset"]) {
     assert.equal(q(bar, `[data-action="${action}"]`).disabled, true, `${action} is single-note only`);
     assert.match(q(bar, `[data-action="${action}"]`).getAttribute("title"), /Select one note/);
   }
@@ -424,7 +425,7 @@ test("a locked note blocks the whole cosmetic batch and all direct actions", () 
   const before = calls.length;
 
   bar.update({ notes: [a, b], lockedIds: [b._id] });
-  for (const action of ["auto", "material", "text", "effects", "image", "stamp", "send", "history", "delete", "preset"]) {
+  for (const action of ["auto", "preset", "text", "material", "effects", "stamp", "send", "history", "delete"]) {
     assert.equal(q(bar, `[data-action="${action}"]`).disabled, true, `${action} is blocked`);
     assert.match(q(bar, `[data-action="${action}"]`).getAttribute("title"), /being edited/);
   }
@@ -496,7 +497,7 @@ test("without canonical callbacks the cosmetic controls stay disabled with a rea
   document.body.append(bar.element);
   bar.update({ notes: [item] });
   assert.deepEqual(controls(bar), [
-    "auto", "material", "text", "effects", "image", "stamp", "send", "history", "delete", "preset"
+    "auto", "preset", "text", "material", "effects", "stamp", "send", "history", "delete"
   ]);
   for (const action of ["auto", "material", "text", "effects"]) {
     assert.equal(q(bar, `[data-action="${action}"]`).disabled, true);

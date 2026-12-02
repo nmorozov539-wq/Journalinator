@@ -117,6 +117,11 @@ export function createCardController(host) {
         <div class="jn-card-paper">
           <div class="jn-note-body"></div>
         </div>
+        <button type="button" class="jn-card-image-add"
+          aria-label="${t("JN.NoteControls.AddImage")}" title="${t("JN.NoteControls.AddImage")}">
+          <i class="fa-solid fa-camera" aria-hidden="true"></i>
+          <span class="jn-note-control-plus" aria-hidden="true">+</span>
+        </button>
         <div class="jn-card-stamps"></div>
         <svg class="jn-card-canonical-stamp" aria-hidden="true"></svg>
         <b class="jn-card-resize"></b>
@@ -125,6 +130,18 @@ export function createCardController(host) {
         event.preventDefault();
         event.stopPropagation();
         void host._confirmUnlock(note._id);
+      });
+      const imageAdd = el.querySelector(".jn-card-image-add");
+      imageAdd.addEventListener("pointerdown", event => {
+        // The card root starts selection/drag on pointerdown; the quick action owns its click.
+        event.stopPropagation();
+      });
+      imageAdd.addEventListener("click", event => {
+        event.preventDefault();
+        event.stopPropagation();
+        const id = el.dataset.id;
+        if (host.readOnly || host.isNoteLocked(id)) return;
+        host.callbacks.onAddImage?.([id]);
       });
       // R2: a placeholder is an entry point into the editor. It must be handled before the
       // canvas double-click path so a single click selects that slot for replacement.

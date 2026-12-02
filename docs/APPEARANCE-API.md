@@ -186,6 +186,11 @@ character or CSS fragment. Bundled assets use a path such as
 A live binding replaces only the effective base color from the viewer or world scene palette; the
 stored manual color remains intact and is used if the live palette is unavailable.
 
+> **Retired in 0.11.4:** the Frame UI is gone and new backgrounds do not write a `frame` value.
+> The stored `frame` shape and the `frame` definition kind remain read-compatible so old presets
+> do not lose data and previously saved frames still render. Do not add a new Frame editor or use
+> this setting as the storage for another feature.
+
 ### Interface (`interface`)
 
 | Field | Shape |
@@ -271,7 +276,7 @@ the runtime registry. Register it on every load from the `journalinatorRegisterA
 | --- | --- | --- |
 | `texture` | backgrounds, notes | `{asset, tintable, tileSize: {width,height}, scale, strength}` |
 | `background` | backgrounds | background value without `definitionId` |
-| `frame` | backgrounds | frame value (edges/corners) |
+| `frame` | backgrounds | frame value (edges/corners); legacy read-compatible, no UI |
 | `interface` | interface | interface value without `definitionId` |
 | `note-renderer` | notes | `{sizing: {widths: 1..8 increasing, minHeight, padding}}`; optional runtime callbacks |
 | `note-material` | notes | note material value without `definitionId` |
@@ -350,7 +355,7 @@ apply the result.
 | `renderLink` | SVG `g.jn-ap-link` with `data-jn-appearance-link`, `--jn-ap-link-primary`, `--jn-ap-link-secondary`, `--jn-ap-link-k`, `--jn-ap-link-width`; layer classes `jn-ap-link-*`. |
 | `renderPin` | SVG `g.jn-ap-pin` with `data-jn-appearance-pin`; artwork classes and a screen-space hit box independent of art size. |
 | `renderStamp` | SVG `g.jn-ap-stamp` with `data-jn-appearance-stamp`; the asset is used as an alpha ink mask. Returns `null` when disabled or unavailable. |
-| `renderBackground` | Frozen `{commands, geometry, diagnostics}` in fixed order: fill, texture, picture, picture-texture overlay, lighting, frame edges/corners. |
+| `renderBackground` | Frozen `{commands, geometry, diagnostics}` in fixed order: fill, texture, picture, picture-texture overlay, lighting, legacy frame edges/corners. |
 
 The interface binder is separate from the legacy theme variables. `resolveTokens()` emits only
 fixed `--jn-ap-*` names; `bindRoot(root, resolved)` writes them to an explicitly supplied element

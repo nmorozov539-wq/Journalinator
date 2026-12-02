@@ -184,8 +184,23 @@ function fakeAppearance({ storedNote = STORED_NOTE, applyCalls = [] } = {}) {
 }
 
 function chooseCreation(host, entryId, { private: isPrivate = false } = {}) {
-  host.querySelector(isPrivate ? ".journalinator-private-new" : ".journalinator-new").click();
-  document.querySelector(`.jn-creation-picker [data-creation-entry="${entryId}"]`).click();
+  const menuSelector = isPrivate ? ".journalinator-private-new-menu" : ".journalinator-new-menu";
+  const mainSelector = isPrivate ? ".journalinator-private-new" : ".journalinator-new";
+  host.querySelector(menuSelector).click();
+  const menu = document.querySelector(".jn-creation-picker");
+  const toggle = menu?.querySelector(".jn-creation-default input");
+  if (toggle && !toggle.checked) {
+    toggle.checked = true;
+    toggle.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  menu.querySelector(`[data-creation-entry="${entryId}"]`).click();
+  host.querySelector(mainSelector).click();
+  const canvas = isPrivate
+    ? host.querySelector(".journalinator-canvas-slot .jn-canvas")
+    : host.querySelector(".jn-canvas");
+  canvas.dispatchEvent(new MouseEvent("pointerdown", {
+    bubbles: true, cancelable: true, button: 0, clientX: 420, clientY: 320
+  }));
 }
 
 async function attemptSharedFailure(host, path, leaseEvents) {

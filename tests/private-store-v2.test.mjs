@@ -47,6 +47,24 @@ test("createFor writes an empty format 3 workspace with history", async () => {
   assert.deepEqual(inspectWorkspace(page), status, "standalone inspector matches the store method");
 });
 
+test("reserved layout extension buckets survive private normalization", () => {
+  const workspace = emptyWorkspace();
+  workspace.layout.subBoards = {
+    "sub-board-1": {
+      x: 100, y: 200, width: 800, height: 600,
+      typeId: "journalinator:dark-wood", name: "Downtown"
+    }
+  };
+  const normalized = normalizeWorkspace(workspace);
+  assert.deepEqual(normalized.layout.subBoards, workspace.layout.subBoards,
+    "an additive feature bucket must not be dropped by a private CAS write");
+
+  const invalid = emptyWorkspace();
+  invalid.layout.subBoards = "not-an-object";
+  assert.throws(() => normalizeWorkspace(invalid), PrivateIncompatibleFormat,
+    "a malformed extension bucket is rejected rather than silently rewritten");
+});
+
 test("makeNote builds the v2 shape and a sizing card with seeded tilt", () => {
   const { note, card } = privateStore.makeNote({
     body: "# A title",

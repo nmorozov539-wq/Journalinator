@@ -565,8 +565,10 @@ export function createPinPopoverController(host) {
   function stylePinPopover(el) {
     Object.assign(el.style, {
       position: "absolute", zIndex: "40", boxSizing: "border-box",
-      width: "340px", maxWidth: "calc(100% - 12px)", padding: "0", borderRadius: "8px",
-      background: "var(--jn-sc-panel, #2b2a2e)", color: "var(--jn-sc-text, #f3eddf)",
+      width: "280px", maxWidth: "calc(100% - 12px)", padding: "0", borderRadius: "8px",
+      border: "1px solid var(--jn-ap-border, var(--jn-line, #4a3a3a))",
+      background: "var(--jn-ap-panel, var(--jn-panel, #2b2a2e))",
+      color: "var(--jn-ap-text, var(--jn-text, #f3eddf))",
       boxShadow: "0 8px 28px rgba(0, 0, 0, .48)", fontSize: "12px", lineHeight: "1.35",
       userSelect: "none", overflow: "hidden"
     });
@@ -591,7 +593,7 @@ export function createPinPopoverController(host) {
     }
     const width = Number(rootRect.width) || 0;
     return {
-      left: (Number(rootRect.left) || 0) + Math.max(0, width - 348),
+      left: (Number(rootRect.left) || 0) + Math.max(0, width - 288),
       top: (Number(rootRect.top) || 0) + 48, width: 0, height: 0, right: 0, bottom: 0
     };
   }
@@ -603,8 +605,8 @@ export function createPinPopoverController(host) {
     const rootRect = host.root.getBoundingClientRect();
     const anchorRect = pinAnchorRect(anchor);
     const measured = el.getBoundingClientRect();
-    const width = Number(measured?.width) || 340;
-    const height = Number(measured?.height) || 360;
+    const width = Number(measured?.width) || 280;
+    const height = Number(measured?.height) || 320;
     const margin = 6;
     const gap = 8;
     const rootWidth = Number(rootRect.width) || 0;
@@ -620,8 +622,8 @@ export function createPinPopoverController(host) {
     top = Math.max(margin, Math.min(top, maxTop));
     el.style.left = `${left}px`;
     el.style.top = `${top}px`;
-    el.style.maxWidth = `${Math.max(260, Math.min(360, rootWidth - margin * 2))}px`;
-    if (rootHeight > 0) el.style.maxHeight = `${Math.max(160, rootHeight - margin * 2)}px`;
+    el.style.maxWidth = `${Math.max(240, Math.min(300, rootWidth - margin * 2))}px`;
+    if (rootHeight > 0) el.style.maxHeight = `${Math.max(160, Math.min(340, rootHeight - margin * 2))}px`;
     el.style.overflow = "hidden";
   }
 
@@ -630,14 +632,18 @@ export function createPinPopoverController(host) {
     host.pinPopoverDismiss = event => {
       if (!host.pinPopover) return;
       if (host.pinPopoverElement?.contains?.(event.target)) return;
+      // The chevron is the menu's own trigger: its click handler is responsible for toggling
+      // the surface, so the capture-phase outside-press must not close it first.
+      if (host.pinPopover?.anchor?.contains?.(event.target)) return;
       // Foundry's DialogV2 and FilePicker are body-mounted. A pointer press inside them must
-      // not close the dropdown that launched the prompt.
-      if (event.target?.closest?.(".application, dialog, .dialog, .filepicker")) return;
+      // not close the dropdown that launched the prompt; an ordinary app click outside the
+      // popover must close it.
+      if (event.target?.closest?.("dialog, .dialog, .filepicker")) return;
       closePopover();
     };
     host.pinPopoverKeydown = event => {
       if (event.key !== "Escape" || !host.pinPopover) return;
-      if (event.target?.closest?.(".application, dialog, .dialog, .filepicker")) return;
+      if (event.target?.closest?.("dialog, .dialog, .filepicker")) return;
       event.preventDefault();
       event.stopPropagation();
       closePopover({ restoreFocus: true });
@@ -681,7 +687,6 @@ export function createPinPopoverController(host) {
     }
     const state = host.pinPopover;
     host.pinPopover = null;
-    const wasDefault = state?.mode === "default";
     const el = host.pinPopoverElement;
     if (el) {
       el.hidden = true;
@@ -689,7 +694,7 @@ export function createPinPopoverController(host) {
       el.removeAttribute("style");
       delete el.dataset.mode;
     }
-    if (wasDefault) host.callbacks?.onPinPopoverClosed?.();
+    host.callbacks?.onPinPopoverClosed?.();
     if (restoreFocus && state?.anchor?.isConnected) {
       state.anchor.focus?.({ preventScroll: true });
     }

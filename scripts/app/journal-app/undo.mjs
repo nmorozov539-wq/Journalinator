@@ -215,7 +215,7 @@ export function createUndoController(host) {
     return true;
   }
 
-  function deleteNotes(ids) {
+  function deleteNotes(ids, { clearSelection = true } = {}) {
     if (!notesStore.getSchemaStatus().current) {
       host._warnIncompatible();
       return false;
@@ -230,11 +230,10 @@ export function createUndoController(host) {
       return false;
     }
     const undoId = foundry.utils.randomID();
-    host._sharedCanvas().clearSelection();
+    if (clearSelection) host._sharedCanvas().clearSelection();
     pushHistory({ kind: "delete", noteIds: unique, undoId });
     expectDeleteAcks(undoId, unique.length);
-    requestWrite({ type: "deleteNotes", noteIds: unique, undoId });
-    return true;
+    return requestWrite({ type: "deleteNotes", noteIds: unique, undoId }) ?? true;
   }
 
   /**
@@ -381,6 +380,138 @@ export function createUndoController(host) {
     return promptTextDialog(title, initial);
   }
 
+  function selectedLinks(canvas) {
+    const ids = canvas.selectedLinkIds.size
+      ? canvas.selectedLinkIds : new Set([canvas.selectedLinkId].filter(Boolean));
+    return [...ids].map(id => canvas.linksById.get(id)).filter(Boolean);
+  }
+
+  function pinOwnerNoteId(canvas, ref) {
+    if (typeof ref !== "string") return "";
+    if (ref.startsWith("n:")) {
+      const split = ref.indexOf(":", 2);
+      return split < 0 ? "" : ref.slice(2, split);
+    }
+    if (ref.startsWith("p:")) return canvas.layout.pins?.[ref.slice(2)]?.noteId ?? "";
+    return "";
+  }
+
+  function removablePinsForNotes(canvas, noteIds) {
+    const deleted = new Set(noteIds);
+    return (canvas.getPinDeletionPlan()?.removable ?? [])
+      .filter(ref => !deleted.has(pinOwnerNoteId(canvas, ref)));
+  }
+
+  function settleOptimisticDelete(canvas, tasks) {
+    const minimum = new Promise(resolve => setTimeout(resolve, 600));
+    const maximum = new Promise(resolve => setTimeout(resolve, 3000));
+    const settled = Promise.allSettled(tasks.map(task => Promise.resolve(task)));
+    void Promise.race([Promise.all([settled, minimum]), maximum])
+      .finally(() => canvas.endOptimisticDeleteSelection());
+  }
+
+  /**
+   * One Delete press removes every selected category together. No confirmation: multi-note and
+   * pin batches are already recoverable through their normal undo/trash paths where available.
+   */
+  function deleteSharedSelection(canvas) {
+    if (!canvas || canvas.readOnly) {
+      host._warnReadOnly();
+      return false;
+    }
+    const noteIds = canvas.getSelectedNoteIds().filter(id => {
+      const page = notesStore.getSharedPage(id);
+      return page && !page.system.deleted;
+    });
+    const deletedNotes = new Set(noteIds);
+    const links = selectedLinks(canvas).filter(link => !deletedNotes.has(link.sourceId));
+    const pins = removablePinsForNotes(canvas, noteIds);
+    const labelIds = canvas.getSelectedLabelIds();
+    const plan = canvas.getPinDeletionPlan();
+    if (!noteIds.length && !links.length && !pins.length && !labelIds.length) {
+      if (plan?.main?.length) {
+        ui.notifications?.warn(t("JN.Pin.MainUndeletable"));
+        return true;
+      }
+      return canvas.deletePinForShortcut();
+    }
+
+    if (plan?.main?.length) ui.notifications?.warn(t("JN.Pin.MainUndeletable"));
+    const lockIds = new Set([
+      ...noteIds,
+      ...(plan?.affectedNoteIds ?? []),
+      ...links.flatMap(link => [link.sourceId, link.targetId]),
+      ...labelIds.map(id => canvas.layout.labels?.[id]?.noteId)
+    ]);
+    if ([...lockIds].some(id => id && canvas.isNoteLocked(id))) {
+      host._warnLocked();
+      return true;
+    }
+
+    canvas.beginOptimisticDeleteSelection({
+      noteIds,
+      linkIds: links.map(link => link.id),
+      pinRefs: pins,
+      labelIds
+    });
+    canvas.clearSelection();
+    const tasks = [];
+    // Remove links before their endpoint notes so an independent selected thread still exists
+    // when its delete write runs.
+    for (const link of links) {
+      tasks.push(link.boardPinLink
+        ? canvas.callbacks.onBoardPinAction?.({ type: "deleteLink", linkId: link.id })
+        : canvas.callbacks.onDeleteLink?.(link.sourceId, link.id));
+    }
+    for (const labelId of labelIds) tasks.push(canvas.callbacks.onRemoveLabel?.(labelId));
+    if (pins.length) tasks.push(canvas.deletePins(pins));
+    if (noteIds.length) tasks.push(deleteNotes(noteIds, { clearSelection: false }));
+    settleOptimisticDelete(canvas, tasks);
+    return true;
+  }
+
+  /** Private equivalent: each category uses its owner-scoped workspace CAS path. */
+  function deletePrivateSelection(workspace) {
+    const canvas = workspace?.canvas;
+    if (!canvas) return false;
+    if (canvas.readOnly) {
+      host._warnReadOnly();
+      return false;
+    }
+    const noteIds = canvas.getSelectedNoteIds().filter(id => workspace.workspace?.notes?.[id]);
+    const deletedNotes = new Set(noteIds);
+    const links = selectedLinks(canvas).filter(link => !deletedNotes.has(link.sourceId));
+    const pins = removablePinsForNotes(canvas, noteIds);
+    const labelIds = canvas.getSelectedLabelIds();
+    const plan = canvas.getPinDeletionPlan();
+    if (!noteIds.length && !links.length && !pins.length && !labelIds.length) {
+      if (plan?.main?.length) {
+        ui.notifications?.warn(t("JN.Pin.MainUndeletable"));
+        return true;
+      }
+      return canvas.deletePinForShortcut();
+    }
+    if (plan?.main?.length) ui.notifications?.warn(t("JN.Pin.MainUndeletable"));
+    canvas.beginOptimisticDeleteSelection({
+      noteIds,
+      linkIds: links.map(link => link.id),
+      pinRefs: pins,
+      labelIds
+    });
+    canvas.clearSelection();
+    const tasks = [];
+    for (const link of links) {
+      tasks.push(link.boardPinLink
+        ? workspace.boardPinAction({ type: "deleteLink", linkId: link.id })
+        : workspace.deleteLink(link.sourceId, link.id));
+    }
+    for (const labelId of labelIds) tasks.push(workspace.removeLabel(labelId));
+    if (pins.length) tasks.push(workspace.deletePins(pins));
+    if (noteIds.length) tasks.push(workspace.deleteNotes(noteIds));
+    settleOptimisticDelete(canvas, tasks);
+    return true;
+  }
+
   /** Install the single capture-phase global shortcut handler for the app session. */
   function bindGlobalKeydown() {
     onGlobalKeydown = ev => {
@@ -430,10 +561,7 @@ export function createUndoController(host) {
         if ((ev.key === "Backspace" || ev.key === "Delete")
             && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey) {
           consume();
-          if (!ev.repeat) {
-            if (workspace.canvas.deletePinForShortcut()) return;
-            if (!workspace.canvas.deleteSelectedLink()) workspace.deleteSelected();
-          }
+          if (!ev.repeat) deletePrivateSelection(workspace);
           return;
         }
         if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey
@@ -450,41 +578,7 @@ export function createUndoController(host) {
           && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey) {
         consume();
         if (ev.repeat) return;
-        const canvas = host._sharedCanvas();
-        if (canvas.deletePinForShortcut()) return;
-        if (canvas.deleteSelectedLink()) return;
-        const labelIds = canvas.getSelectedLabelIds();
-        const selected = canvas.getSelectedNoteIds();
-        const shared = selected.filter(id => {
-          const page = notesStore.getSharedPage(id);
-          return page && !page.system.deleted;
-        });
-        if (!shared.length && !labelIds.length) return;
-        const deleteSelection = () => {
-          for (const labelId of labelIds) requestWrite({ type: "removeLabel", labelId });
-          if (!shared.length) {
-            canvas.clearSelection();
-            return;
-          }
-          deleteNotes(shared);
-        };
-        // One note stays a single, immediate action; a multi-selection is destructive enough to
-        // require an explicit confirmation. Cancelling must also leave selected labels untouched.
-        if (shared.length <= 1) {
-          deleteSelection();
-          return;
-        }
-        // Ignore repeats (including key auto-repeat) while the confirmation is open, so holding
-        // or mashing Delete cannot stack several dialogs and delete the same selection twice.
-        if (deleteConfirmPending) return;
-        deleteConfirmPending = true;
-        void foundry.applications.api.DialogV2.confirm({
-          window: { title: t("JN.Delete.ConfirmTitle") },
-          content: `<p>${t("JN.Delete.ConfirmMultiple", { count: shared.length })}</p>`
-        }).then(confirmed => {
-          if (confirmed) deleteSelection();
-        }).catch(err => console.error("Journalinator: delete confirmation failed", err))
-          .finally(() => { deleteConfirmPending = false; });
+        deleteSharedSelection(host._sharedCanvas());
         return;
       }
 

@@ -39,38 +39,163 @@
 .journalinator-topbar .journalinator-search-wrap.is-open,
 .journalinator-topbar .journalinator-search-wrap:focus-within { display: block; }
 .journalinator-topbar .jn-toolbar-tools { order: 0; margin-left: auto; }
-.journalinator-topbar .jn-search-trigger { order: 1; }
 .journalinator-topbar.is-collapsed {
-  flex: 0 0 0;
-  height: 0;
-  min-height: 0;
-  padding: 0;
+  flex: 0 0 16px;
+  height: 16px;
+  min-height: 16px;
+  padding: 0 10px;
   border: 0;
+  border-bottom: 1px solid var(--jn-line);
   gap: 0;
-  overflow: visible;
+  overflow: hidden;
 }
 .journalinator-topbar.is-collapsed .jn-current-user,
 .journalinator-topbar.is-collapsed .jn-search-trigger,
 .journalinator-topbar.is-collapsed .jn-toolbar-tools,
 .journalinator-topbar.is-collapsed .journalinator-search-wrap,
 .journalinator-topbar.is-collapsed .jn-filter-indicator { display: none; }
-.journalinator-topbar.is-collapsed .jn-toolbar-fold { top: 0; bottom: auto; }
+.journalinator-topbar.is-collapsed .jn-toolbar-fold { top: 2px; bottom: auto; }
 .jn-toolbar-fold {
   position: absolute;
   z-index: 5;
   left: 50%;
-  bottom: -11px;
+  bottom: 0;
   transform: translateX(-50%);
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 20px;
+  width: 28px;
+  height: 12px;
+  padding: 0;
+  box-sizing: border-box;
   border: 1px solid var(--jn-line);
-  border-radius: 0 0 7px 7px;
+  border-radius: 4px;
   background: var(--jn-panel);
   color: var(--jn-text);
+  font-size: 9px;
+  line-height: 1;
   cursor: pointer;
 }
 .jn-toolbar-fold:hover,
 .jn-toolbar-fold:focus-visible { border-color: var(--jn-acc); color: var(--jn-acc); }
+
+/* Combined Delete hides the whole selection immediately while its writes are in flight. */
+.jn-optimistic-deleting { visibility: hidden !important; }
+
+/* Note tool: main action plus a small type-menu chevron. Right-click and the chevron open the
+   same menu; the main button creates the default or a Blank note. */
+.jn-note-split,
+.jn-pin-split { grid-template-columns: 32px 16px; min-height: 30px; }
+.journalinator-topbar .jn-pin-split .jn-toolbar-icon { height: 30px; min-width: 0; }
+.journalinator-topbar .jn-pin-split .jn-split-main {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+  border-start-start-radius: 6px;
+  border-end-start-radius: 6px;
+}
+.journalinator-topbar .jn-pin-split .jn-split-more {
+  width: 16px;
+  min-width: 16px;
+  padding: 0;
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+  border-start-end-radius: 6px;
+  border-end-end-radius: 6px;
+  font-size: 9px;
+}
+/* The pin dropdown is a compact picker, not a full-height panel. */
+.jn-pin-popover .jn-pin-popover-head { padding: 7px 9px; }
+.jn-pin-popover .jn-pin-menu-scroll { padding: 5px 7px 7px; }
+.jn-pin-popover .jn-pin-menu-footer { padding: 6px 8px; }
+.jn-pin-popover .jn-pin-style-option {
+  grid-template-columns: 34px minmax(0, 1fr) 16px;
+  min-height: 36px;
+  padding: 2px 5px;
+  gap: 6px;
+}
+.jn-pin-popover .jn-pin-preview-tile { width: 32px; height: 32px; }
+.jn-pin-popover .jn-pin-style-preview { width: 28px; height: 28px; }
+.jn-pin-popover .jn-pin-preset-more { width: 26px; height: 28px; font-size: 15px; }
+.journalinator-topbar .jn-note-split .jn-toolbar-icon { height: 30px; min-width: 0; }
+.journalinator-topbar .jn-note-split .jn-split-main {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+  border-start-start-radius: 6px;
+  border-end-start-radius: 6px;
+}
+.journalinator-topbar .jn-note-split .jn-split-more {
+  width: 16px;
+  min-width: 16px;
+  padding: 0;
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+  border-start-end-radius: 6px;
+  border-end-end-radius: 6px;
+  font-size: 9px;
+}
+/* One-shot note placement: the cursor is a small note with its hotspot at the main pin. */
+.jn-canvas[data-placing-note="true"],
+.jn-canvas[data-placing-note="true"] .jn-world * {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='24'%3E%3Cpath d='M6 4h16v14l-4 4H6z' fill='%23ead9b4' stroke='%233c2b19' stroke-width='1.5'/%3E%3Cpath d='M18 18v4l4-4z' fill='%23c9b58f' stroke='%233c2b19' stroke-width='1.5'/%3E%3Ccircle cx='14' cy='4' r='2.5' fill='%23a85a5a' stroke='%233c2b19'/%3E%3C/svg%3E") 14 4, copy;
+}
+.jn-creation-default {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--jn-ap-border, var(--jn-line, #4a3a3a));
+  color: var(--jn-ap-text, var(--jn-text, #f2e8d8));
+  font-size: 12px;
+  cursor: pointer;
+}
+.jn-creation-default input { margin: 0; }
+.jn-preview-row.is-flat { grid-template-columns: minmax(0, 1fr) 18px; min-height: 34px; }
+
+/* Camera+ lives on the note itself at the top-left corner. It is shown only for a single
+   selected note and never becomes part of the paper's flow or measured size. */
+.jn-card-image-add {
+  display: none;
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  z-index: 8;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--jn-line, #4a3b2c);
+  border-radius: 5px;
+  background: var(--jn-panel, #1b1611);
+  box-shadow: 0 3px 8px color-mix(in srgb, #000 35%, transparent);
+  color: var(--jn-text, #ece0cc);
+  font-size: 9px;
+  line-height: 1;
+  cursor: pointer;
+}
+.jn-canvas[data-single-note-selected="true"] .jn-card.selected .jn-card-image-add {
+  display: grid;
+}
+.jn-card-image-add:hover,
+.jn-card-image-add:focus-visible {
+  border-color: var(--jn-acc, #5a472f);
+  background: color-mix(in srgb, var(--jn-acc) 18%, var(--jn-panel, #2a231b));
+}
+.jn-card-image-add .jn-note-control-plus {
+  right: 1px;
+  bottom: 0;
+  font-size: 8px;
+}
+.jn-canvas.jn-marker-zoom .jn-card .jn-card-image-add { display: none; }
+
+/* Low-zoom overview tiers. `canvas/viewport.mjs` toggles these classes on the canvas root; the
+   stored note, its markup and its DOM stay unchanged. Compact keeps the title/caption readable;
+   marker drops the body entirely so a campaign-sized board can be navigated as a map. */
+.jn-canvas.jn-compact-zoom .jn-card .jn-note-body > :not(h1):not(h2):not(.jn-profile-portrait) {
+  display: none;
+}
+.jn-canvas.jn-compact-zoom .jn-card .jn-note-body { line-height: 1.15; }
+.jn-canvas.jn-marker-zoom .jn-card .jn-note-body { visibility: hidden; }
+.jn-canvas.jn-marker-zoom .jn-card .jn-card-paper { box-shadow: none; }
+.jn-canvas.jn-marker-zoom .jn-card .jn-card-resize { display: none; }
 

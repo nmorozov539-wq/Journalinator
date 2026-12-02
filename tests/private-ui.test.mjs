@@ -441,8 +441,8 @@ test("private selection uses the direct shared right-side controls and History o
       ":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control"
     )].map(button => button.querySelector(".jn-note-control-label").textContent);
     assert.deepEqual(order, [
-      "Auto", "Material", "Text", "Effects", "Add image", "Stamp",
-      "Send to…", "History", "Delete", "Save as preset"
+      "Auto", "Save as preset", "Text", "Material", "Effects", "Stamp",
+      "Send to…", "History", "Delete"
     ]);
     for (const removed of ["edit", "appearance", "more", "copy", "layout"]) {
       assert.equal(bar.querySelector(`[data-action="${removed}"]`), null, `${removed} is not in the column`);

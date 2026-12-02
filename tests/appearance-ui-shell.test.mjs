@@ -106,36 +106,53 @@ test("the Appearance button replaces the theme picker and binds --jn-ap-* to the
   }
 });
 
-test("New note is one icon that opens the picker and creates on selection", async () => {
+test("New note is a main create button with a small type-menu chevron", async () => {
   await startAppearanceRuntime();
   const { app, host, redraw } = await mountApp();
   try {
     const main = host.querySelector(".journalinator-new");
-    assert.equal(host.querySelector(".jn-note-split"), null);
+    const chevron = host.querySelector(".journalinator-new-menu");
+    assert.ok(host.querySelector(".jn-note-split"));
     assert.ok(main?.classList.contains("jn-toolbar-icon"));
-    assert.equal(host.querySelector(".journalinator-new-menu"), null);
+    assert.ok(chevron?.classList.contains("jn-split-more"));
     assert.equal(host.querySelector(".journalinator-new-defaults"), null,
       "the separate default-appearance toolbar button is gone");
 
     const before = notesStore.getAllNotes().length;
     main.click();
+    assert.equal(document.querySelector(".jn-creation-picker"), null,
+      "the main button arms placement without opening a menu");
+    assert.equal(main.getAttribute("aria-pressed"), "true");
+    const canvas = host.querySelector(".jn-canvas");
+    assert.equal(canvas.dataset.placingNote, "true");
+    canvas.dispatchEvent(new MouseEvent("pointerdown", {
+      bubbles: true, cancelable: true, button: 0, clientX: 420, clientY: 320
+    }));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(notesStore.getAllNotes().length, before + 1);
+    assert.equal(notesStore.getAllNotes().at(-1).system.creationTypeId, "blank");
+    assert.equal(host.querySelector(".journalinator-new").getAttribute("aria-pressed"), "false");
+
+    host.querySelector(".journalinator-new-menu").click();
     const menu = document.querySelector(".jn-creation-picker");
-    assert.ok(menu, "the icon opens the creation picker");
-    assert.equal(main.getAttribute("aria-expanded"), "true");
-    assert.equal(notesStore.getAllNotes().length, before);
+    assert.ok(menu, "the chevron opens the creation picker");
+    assert.equal(host.querySelector(".journalinator-new-menu").getAttribute("aria-expanded"), "true");
     assert.deepEqual(
       [...menu.querySelectorAll("[data-creation-entry]")].map(row => row.dataset.creationEntry),
       ["blank", "document", "profile"]
     );
     assert.ok(menu.querySelector('[data-creation-entry="document"] .jn-type-scheme'));
-    assert.equal(menu.querySelectorAll('[role="menuitemradio"]').length >= 3, true);
+    assert.ok(menu.querySelector(".jn-creation-default input"), "the default toggle is present");
 
+    const count = notesStore.getAllNotes().length;
     menu.querySelector('[data-creation-entry="document"]').click();
-    await new Promise(resolve => setTimeout(resolve, 30));
-    assert.equal(notesStore.getAllNotes().length, before + 1);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(notesStore.getAllNotes().length, count,
+      "choosing from the chevron menu only stores the type");
     assert.equal(document.querySelector(".jn-creation-picker"), null);
     await redraw();
-    assert.ok(host.querySelector(".journalinator-new"), "the single icon survives a rerender");
+    assert.ok(host.querySelector(".journalinator-new"), "the note tool survives a rerender");
+    assert.ok(host.querySelector(".journalinator-new-menu"));
     app._onClose();
   } finally {
     disposeAppearanceRuntime();

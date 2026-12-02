@@ -204,6 +204,9 @@ test("the schema guard is pure and bounded", () => {
 
   assert.equal(layoutSchemaProblem(null), null);
   assert.equal(layoutSchemaProblem({ system: { schemaVersion: 2, cards: {} } }), null);
+  assert.equal(layoutSchemaProblem({
+    system: { schemaVersion: 2, cards: {}, subBoards: { board1: { x: 0 } } }
+  }), null, "additive layout buckets do not invalidate a shared layout page");
   assert.equal(layoutSchemaProblem({ system: { cards: {} } }), "legacy-schema");
   assert.equal(layoutSchemaProblem({ system: { schemaVersion: 2, cards: [] } }), "invalid-layout");
 

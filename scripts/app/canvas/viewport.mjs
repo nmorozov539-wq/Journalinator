@@ -17,17 +17,45 @@
  */
 import { edgePanVelocity } from "../../edge-pan.mjs";
 
+/**
+ * Shared viewport limits.
+ *
+ * `MIN_ZOOM` is deliberately lower than the old 0.3 floor so a campaign-sized board can be
+ * framed in one view. The wheel maximum stays lower than the restored-view maximum: persisted
+ * views may be more magnified than a wheel gesture should reach in normal use.
+ *
+ * The zoom tiers are screen-space thresholds used to simplify note rendering as the board gets
+ * smaller. They are pure classes on the canvas root; the note markup and stored data never
+ * change. Sub-board fit can call `fitBounds` with its own rectangle without changing these
+ * limits.
+ */
+export const MIN_ZOOM = 0.05;
+export const MAX_ZOOM = 4;
+export const WHEEL_MAX_ZOOM = 2.2;
+export const FIT_MAX_ZOOM = 1;
+export const FIT_PADDING = 60;
+export const FAR_ZOOM = 0.48;
+export const COMPACT_ZOOM = 0.25;
+export const MARKER_ZOOM = 0.1;
+
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
 export function createViewportController(host) {
   function applyTransform() {
-    host.world.style.transform = `translate(${host.view.x}px, ${host.view.y}px) scale(${host.view.k})`;
+    const k = host.view.k;
+    host.world.style.transform = `translate(${host.view.x}px, ${host.view.y}px) scale(${k})`;
     // Cork tile size is world-anchored: the base size is set once, CSS scales it by zoom, and
     // the tile origin follows pan. That keeps the texture locked to the board instead of
     // drifting or shimmering behind the cards.
     const cork = host.patternSize || 320;
     host.root.style.setProperty("--jn-board-cork-size", `${cork}px`);
-    host.root.style.setProperty("--jn-board-zoom", String(host.view.k));
+    host.root.style.setProperty("--jn-board-zoom", String(k));
     host.root.style.setProperty("--jn-board-pattern-pos", `${host.view.x}px ${host.view.y}px`);
-    host.root.classList.toggle("jn-far-zoom", host.view.k < 0.48);
+    host.root.classList.toggle("jn-far-zoom", k < FAR_ZOOM);
+    host.root.classList.toggle("jn-compact-zoom", k < COMPACT_ZOOM);
+    host.root.classList.toggle("jn-marker-zoom", k < MARKER_ZOOM);
     host._afterViewTransform();
   }
 
@@ -38,22 +66,18 @@ export function createViewportController(host) {
     const x0 = Math.min(...xs), y0 = Math.min(...ys);
     const x1 = Math.max(...xs) + 220, y1 = Math.max(...ys) + 150;
     const rect = host.root.getBoundingClientRect();
-    const k = Math.max(0.3, Math.min(1, rect.width / (x1 - x0 + 100), rect.height / (y1 - y0 + 100)));
+    const k = Math.max(MIN_ZOOM, Math.min(FIT_MAX_ZOOM,
+      rect.width / (x1 - x0 + 100), rect.height / (y1 - y0 + 100)));
     host.view.k = k || 1;
     host.view.x = (rect.width - (x1 - x0) * host.view.k) / 2 - x0 * host.view.k;
     host.view.y = (rect.height - (y1 - y0) * host.view.k) / 2 - y0 * host.view.k;
   }
 
   /**
-   * Fits card bounds into the viewport (the "Fit all notes"/"Fit selection" toolbar action).
-   *
-   * Cards only: links, labels, stamps and thread pins deliberately do not widen the bounds, so a
-   * long link cannot zoom the board out past the notes it connects. `ids` narrows the fit to a
-   * selection; an empty/omitted value means every live card in `cardEls`. Rotated cards are
-   * measured by their world-space AABB, with 60px of breathing room. Fit never magnifies past
-   * 1.0 and shares the same 0.3 lower clamp as wheel zoom, so a single card stays readable.
+   * World-space AABB for one card, or for every live card when `ids` is omitted. Rotated cards
+   * use their rotated bounds so their corners stay inside the fitted area.
    */
-  function fitNotes(ids = null) {
+  function cardBounds(ids = null) {
     const wanted = Array.isArray(ids) && ids.length ? ids : [...host.cardEls.keys()];
     const boxes = [];
     for (const id of wanted) {
@@ -71,27 +95,59 @@ export function createViewportController(host) {
       const cy = box.y + h / 2;
       boxes.push({ x: cx - rw / 2, y: cy - rh / 2, w: rw, h: rh });
     }
-    if (!boxes.length) return false;
+    if (!boxes.length) return null;
+    const x0 = Math.min(...boxes.map(box => box.x));
+    const y0 = Math.min(...boxes.map(box => box.y));
+    const x1 = Math.max(...boxes.map(box => box.x + box.w));
+    const y1 = Math.max(...boxes.map(box => box.y + box.h));
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  }
+
+  /**
+   * Fits an arbitrary world-space rectangle into the viewport.
+   *
+   * This is the generic seam for "Fit sub-board" (and any future world object): pass the
+   * object's world bounds and it frames that area without knowing what produced it. `padding`
+   * is world-space breathing room around the rectangle; `maxZoom` defaults to 1 so fitting a
+   * single small object does not magnify it to fill the screen.
+   */
+  function fitBounds(bounds, { padding = FIT_PADDING, maxZoom = FIT_MAX_ZOOM } = {}) {
     const rect = host.root.getBoundingClientRect();
     if (!(rect.width > 0) || !(rect.height > 0)) return false;
-
-    const padding = 60;
-    const x0 = Math.min(...boxes.map(box => box.x)) - padding;
-    const y0 = Math.min(...boxes.map(box => box.y)) - padding;
-    const x1 = Math.max(...boxes.map(box => box.x + box.w)) + padding;
-    const y1 = Math.max(...boxes.map(box => box.y + box.h)) + padding;
-    const width = x1 - x0;
-    const height = y1 - y0;
-    const raw = Math.min(rect.width / width, rect.height / height);
-    // The fit action is for locating cards, not for enlarging a lone note to fill the screen.
+    const x = Number(bounds?.x);
+    const y = Number(bounds?.y);
+    const width = Number(bounds?.w ?? bounds?.width);
+    const height = Number(bounds?.h ?? bounds?.height);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !(width > 0) || !(height > 0)) return false;
+    const pad = Number.isFinite(Number(padding)) ? Math.max(0, Number(padding)) : FIT_PADDING;
+    const max = Number.isFinite(Number(maxZoom))
+      ? clamp(Number(maxZoom), MIN_ZOOM, MAX_ZOOM)
+      : FIT_MAX_ZOOM;
+    const x0 = x - pad;
+    const y0 = y - pad;
+    const framedWidth = width + pad * 2;
+    const framedHeight = height + pad * 2;
+    const raw = Math.min(rect.width / framedWidth, rect.height / framedHeight);
     host.viewUserInitiated = true;
-    host.view.k = Math.min(1, Math.max(0.3, raw));
-    host.view.x = (rect.width - width * host.view.k) / 2 - x0 * host.view.k;
-    host.view.y = (rect.height - height * host.view.k) / 2 - y0 * host.view.k;
+    host.view.k = clamp(raw, MIN_ZOOM, max);
+    host.view.x = (rect.width - framedWidth * host.view.k) / 2 - x0 * host.view.k;
+    host.view.y = (rect.height - framedHeight * host.view.k) / 2 - y0 * host.view.k;
     host.hasCentered = true;
     applyTransform();
     host._syncFloatingToolbar();
     return true;
+  }
+
+  /**
+   * Fits card bounds into the viewport (the "Fit all notes"/"Fit selection" toolbar action).
+   *
+   * Cards only: links, labels, stamps and thread pins deliberately do not widen the bounds, so a
+   * long link cannot zoom the board out past the notes it connects. `ids` narrows the fit to a
+   * selection; an empty/omitted value means every live card in `cardEls`.
+   */
+  function fitNotes(ids = null) {
+    const bounds = cardBounds(ids);
+    return bounds ? fitBounds(bounds, { padding: FIT_PADDING, maxZoom: FIT_MAX_ZOOM }) : false;
   }
 
   function setView(view = {}) {
@@ -99,7 +155,7 @@ export function createViewportController(host) {
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(k) || k <= 0) {
       return { ...host.view };
     }
-    host.view = { x, y, k: Math.max(0.1, Math.min(4, k)) };
+    host.view = { x, y, k: clamp(k, MIN_ZOOM, MAX_ZOOM) };
     host.hasCentered = true;
     host.viewUserInitiated = true;
     applyTransform();
@@ -125,7 +181,7 @@ export function createViewportController(host) {
   }
 
   function zoomAt(clientX, clientY, k) {
-    k = Math.min(2.2, Math.max(0.3, k));
+    k = clamp(k, MIN_ZOOM, WHEEL_MAX_ZOOM);
     const rect = host.root.getBoundingClientRect();
     const px = clientX - rect.left, py = clientY - rect.top;
     host.viewUserInitiated = true;
@@ -141,6 +197,23 @@ export function createViewportController(host) {
     return {
       x: (clientX - bounds.left - host.view.x) / host.view.k,
       y: (clientY - bounds.top - host.view.y) / host.view.k
+    };
+  }
+
+  /**
+   * Current visible world rectangle. `margin` expands the result in world units, which is what
+   * culling and overview code wants so objects do not pop at the exact viewport edge. The
+   * sub-board implementation can use this for membership culling without reading view math.
+   */
+  function visibleWorldBounds({ rect = null, margin = 0 } = {}) {
+    const bounds = rect ?? host.root.getBoundingClientRect();
+    const k = host.view.k || 1;
+    const pad = Number.isFinite(Number(margin)) ? Math.max(0, Number(margin)) : 0;
+    return {
+      x: -host.view.x / k - pad,
+      y: -host.view.y / k - pad,
+      w: bounds.width / k + pad * 2,
+      h: bounds.height / k + pad * 2
     };
   }
 
@@ -188,7 +261,7 @@ export function createViewportController(host) {
   }
 
   return {
-    applyTransform, centerOnContent, fitNotes, setView, setTheme, toWorld, zoomAt,
-    edgePanWanted, startEdgePan, edgePanTick, stopEdgePan
+    applyTransform, centerOnContent, cardBounds, fitBounds, fitNotes, setView, setTheme,
+    toWorld, visibleWorldBounds, zoomAt, edgePanWanted, startEdgePan, edgePanTick, stopEdgePan
   };
 }

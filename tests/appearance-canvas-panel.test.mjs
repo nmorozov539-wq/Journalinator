@@ -1,7 +1,7 @@
 /**
  * Focused offline coverage for the compact Canvas tab: list/preview tiles,
- * one expanded row, autosave, bounds, shared/private authority and Frame's
- * read-only placeholder.
+ * one expanded row, autosave, bounds, shared/private authority and the retired
+ * Frame data that still survives a look selection.
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -55,7 +55,6 @@ const STRINGS = {
   "JN.Canvas.Texture": "Texture",
   "JN.Canvas.Picture": "Picture",
   "JN.Canvas.Lighting": "Lighting",
-  "JN.Canvas.Frame": "Frame",
   "JN.Canvas.TextureNone": "None",
   "JN.Canvas.UnavailableDefinition": "Unavailable: {id}",
   "JN.Canvas.MissingTexture": "Texture {id} is missing",
@@ -73,7 +72,6 @@ const STRINGS = {
   "JN.Canvas.VignetteColor": "Vignette color",
   "JN.Canvas.InnerRadius": "Inner radius",
   "JN.Canvas.OuterRadius": "Outer radius",
-  "JN.Canvas.FrameComingSoon": "Coming soon",
   "JN.Canvas.NewLook": "Canvas look",
   "JN.Canvas.Presets": "Canvas looks",
   "JN.Canvas.Unavailable": "Canvas appearance is unavailable",
@@ -459,6 +457,12 @@ test("backgroundSettingsFromResolved keeps only writable fields", () => {
   assert.deepEqual(Object.keys(settings.frame.edges).sort(), ["bottom", "left", "right", "top"]);
   assert.equal(settings.picture.crop.x, 0.5);
   assert.equal(settings.lighting.vignette.color.value, "#080400");
+
+  const noFrame = backgroundValues();
+  delete noFrame.frame;
+  const current = backgroundSettingsFromResolved(noFrame);
+  assert.equal(Object.hasOwn(current, "frame"), false,
+    "a current look without legacy frame data must not gain a frame object");
 });
 
 test("Canvas lists built-ins then personal looks with 48x32 effective preview tiles", () => {
@@ -508,7 +512,7 @@ test("active row is highlighted and only one personal row expands", () => {
   assert.equal(host.querySelectorAll(".jn-ap-canvas-controls").length, 0, "built-ins stay sealed");
 });
 
-test("expanded controls are Picture, Texture, Lighting then a disabled Coming soon Frame", () => {
+test("expanded controls are Picture, Texture and Lighting; Frame is retired", () => {
   const facade = createFacade();
   const { host } = mountCanvas(facade);
   click(host.querySelector('[data-ap-canvas-preset="journalinator:background-stylized"]'));
@@ -521,12 +525,10 @@ test("expanded controls are Picture, Texture, Lighting then a disabled Coming so
   click(mounted.host.querySelector('[data-ap-canvas-preset="user-gm1:canvas-3"]'));
   assert.deepEqual(
     [...mounted.host.querySelectorAll("[data-ap-canvas-section]")].map(section => section.dataset.apCanvasSection),
-    ["picture", "texture", "lighting", "frame"]
+    ["picture", "texture", "lighting"]
   );
-  const frame = mounted.host.querySelector('[data-ap-canvas-section="frame"]');
-  assert.equal(frame.getAttribute("aria-disabled"), "true");
-  assert.match(frame.textContent, /Coming soon/);
-  assert.equal(frame.querySelectorAll("input, select, button").length, 0, "no frame editor or writes");
+  assert.equal(mounted.host.querySelector('[data-ap-canvas-section="frame"]'), null,
+    "the retired Frame placeholder is gone");
 });
 
 test("New copies the effective look, registers persist:true and selects it", async () => {

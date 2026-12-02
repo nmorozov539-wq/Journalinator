@@ -404,8 +404,9 @@ test("double-click type menu creates once at the original panned world point", (
   assert.equal(calls.filter(call => call[0] === "create").length, 1,
     "an empty-board double click opens one creation menu");
   const [, x, y, options] = calls.at(-1);
-  assert.ok(Math.abs(x + 110 - world.x) < 1e-6);
-  assert.ok(Math.abs(y + 60 - world.y) < 1e-6);
+  assert.ok(Math.abs(x - world.x) < 1e-6,
+    "the board point is the main-pin anchor");
+  assert.ok(Math.abs(y - world.y) < 1e-6);
   assert.equal(options.clientX, screen.x);
   assert.equal(options.clientY, screen.y);
   canvas.disconnectGeometry();
@@ -658,7 +659,7 @@ test("only a genuine empty-canvas double click opens the board menu after pin ge
   assert.equal(calls.filter(call => call[0] === "create").length, createsBefore + 1,
     "a genuine empty-canvas double click still opens one creation menu");
   const [, x, y] = calls.at(-1);
-  assert.deepEqual([x, y, calls.at(-1)[3].clientX, calls.at(-1)[3].clientY], [790, 440, 900, 500]);
+  assert.deepEqual([x, y, calls.at(-1)[3].clientX, calls.at(-1)[3].clientY], [900, 500, 900, 500]);
   fresh.disconnectGeometry();
   fresh.root.remove();
   canvas.disconnectGeometry();

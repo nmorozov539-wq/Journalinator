@@ -14,6 +14,7 @@ export {
   createNoteFromMenu,
   createNoteFromEntry,
   creationSeedForEntry,
+  creationPlacementForEntry,
   creationEntryLabel,
   creationEntryDescription,
   creationAppearanceFromPreset,

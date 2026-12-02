@@ -24,6 +24,9 @@ const socket = await import("../scripts/socket.mjs");
 socket.registerSocket();
 const { notesStore } = await import("../scripts/store/notes-store.mjs");
 const { default: JournalCanvas } = await import("../scripts/app/canvas.mjs");
+const {
+  MIN_ZOOM, MAX_ZOOM, WHEEL_MAX_ZOOM, FIT_MAX_ZOOM
+} = await import("../scripts/app/canvas/viewport.mjs");
 
 const BASE_SKIN = { paper: "amber", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 };
 
@@ -75,7 +78,7 @@ test("fitNotes delegates to the viewport and keeps the fitted transform contract
     const expected = {
       x: (1000 - width) / 2 - x0,
       y: (600 - height) / 2 - y0,
-      k: Math.min(1, Math.max(0.3, Math.min(1000 / width, 600 / height)))
+      k: Math.min(FIT_MAX_ZOOM, Math.max(MIN_ZOOM, Math.min(1000 / width, 600 / height)))
     };
 
     assert.equal(canvas.fitNotes(), true);
@@ -107,14 +110,112 @@ test("setView keeps its clamp, invalid-input and single-notification behavior", 
     assert.deepEqual(canvas.view, initial, "invalid input leaves the view untouched");
     assert.equal(changes.length, 0);
 
-    assert.deepEqual(canvas.setView({ x: 10, y: 20, k: 10 }), { x: 10, y: 20, k: 4 });
-    assert.deepEqual(canvas.view, { x: 10, y: 20, k: 4 });
-    assert.equal(canvas.world.style.transform, "translate(10px, 20px) scale(4)");
-    assert.deepEqual(changes, [{ x: 10, y: 20, k: 4 }], "one transform emits one host view change");
+    assert.deepEqual(canvas.setView({ x: 10, y: 20, k: 10 }), { x: 10, y: 20, k: MAX_ZOOM });
+    assert.deepEqual(canvas.view, { x: 10, y: 20, k: MAX_ZOOM });
+    assert.equal(canvas.world.style.transform, `translate(10px, 20px) scale(${MAX_ZOOM})`);
+    assert.deepEqual(changes, [{ x: 10, y: 20, k: MAX_ZOOM }], "one transform emits one host view change");
 
-    assert.deepEqual(canvas.setView({ x: 5, y: 6, zoom: 0.01 }), { x: 5, y: 6, k: 0.1 });
-    assert.equal(canvas.view.k, 0.1);
+    assert.deepEqual(canvas.setView({ x: 5, y: 6, zoom: 0.01 }), { x: 5, y: 6, k: MIN_ZOOM });
+    assert.equal(canvas.view.k, MIN_ZOOM);
     assert.equal(canvas.root.classList.contains("jn-far-zoom"), true);
+    assert.equal(canvas.root.classList.contains("jn-compact-zoom"), true);
+    assert.equal(canvas.root.classList.contains("jn-marker-zoom"), true);
+
+    assert.equal(canvas.setView({ x: 0, y: 0, k: 0.3 }).k, 0.3);
+    assert.equal(canvas.root.classList.contains("jn-compact-zoom"), false);
+    assert.equal(canvas.root.classList.contains("jn-marker-zoom"), false);
+  } finally {
+    canvas.disconnectGeometry();
+    canvas.root.remove();
+  }
+});
+
+test("fitBounds frames an arbitrary world rectangle without knowing what produced it", async () => {
+  const notes = [await createNote({ x: 0, y: 0 })];
+  const canvas = mountCanvas(notes, notesStore.getLayout());
+  try {
+    const before = { ...canvas.view };
+    assert.equal(canvas.fitBounds({ x: 5, y: 6, w: 0, h: 10 }), false);
+    assert.equal(canvas.fitBounds({ x: 0, y: 0, width: -1, height: 10 }), false);
+    assert.equal(canvas.fitBounds(null), false);
+    assert.deepEqual(canvas.view, before, "invalid bounds leave the view untouched");
+
+    assert.equal(canvas.fitBounds({ x: 0, y: 0, w: 2000, h: 1000 }, { padding: 0 }), true);
+    assert.deepEqual(canvas.view, { x: 0, y: 50, k: 0.5 });
+
+    assert.equal(canvas.fitBounds({ x: 0, y: 0, width: 100, height: 100 }, { padding: 0 }), true);
+    assert.equal(canvas.view.k, FIT_MAX_ZOOM, "fit never magnifies a lone object past 1");
+
+    assert.equal(canvas.fitBounds({ x: 0, y: 0, w: 100, h: 100 },
+      { padding: 0, maxZoom: 10 }), true);
+    assert.equal(canvas.view.k, MAX_ZOOM, "a caller cannot raise fit above the shared ceiling");
+
+    assert.equal(canvas.fitBounds({ x: 0, y: 0, w: 20000, h: 12000 }, { padding: 0 }), true);
+    assert.equal(canvas.view.k, MIN_ZOOM, "fit uses the shared low zoom floor");
+    assert.equal(canvas.root.classList.contains("jn-marker-zoom"), true);
+    assert.equal(canvas.view.x, 0);
+    assert.equal(canvas.view.y, 0);
+  } finally {
+    canvas.disconnectGeometry();
+    canvas.root.remove();
+  }
+});
+
+test("a newly arrived note waits for its layout card instead of flashing at the origin", async () => {
+  const note = await createNote({ x: 400, y: 300 });
+  const layout = notesStore.getLayout();
+  const emptyLayout = { ...structuredClone(layout), cards: {} };
+  const canvas = mountCanvas([], emptyLayout);
+  try {
+    canvas.update([note], emptyLayout);
+    assert.equal(canvas.cardEls.has(note._id), false,
+      "a page without a layout card is not rendered at 0,0");
+
+    const placed = structuredClone(emptyLayout);
+    placed.cards[note._id] = {
+      x: 400, y: 300, rotation: 0,
+      sizing: { mode: "auto", width: null, minHeight: null },
+      autoSizeOrigin: { x: 510, y: 300 },
+      anchors: { main: { kind: "main", x: 0.5, y: 0 } }
+    };
+    canvas.update([note], placed);
+    assert.equal(canvas.cardEls.has(note._id), true,
+      "the same note renders as soon as its card arrives");
+  } finally {
+    canvas.disconnectGeometry();
+    canvas.root.remove();
+  }
+});
+
+test("visibleWorldBounds reports the viewport in world space and honors a margin", async () => {
+  const notes = [await createNote({ x: 0, y: 0 })];
+  const canvas = mountCanvas(notes, notesStore.getLayout());
+  try {
+    canvas.setView({ x: -100, y: -50, k: 0.5 });
+    assert.deepEqual(canvas.visibleWorldBounds(), {
+      x: 200, y: 100, w: 2000, h: 1200
+    });
+    assert.deepEqual(canvas.visibleWorldBounds({ margin: 25 }), {
+      x: 175, y: 75, w: 2050, h: 1250
+    });
+  } finally {
+    canvas.disconnectGeometry();
+    canvas.root.remove();
+  }
+});
+
+test("wheel zoom uses the shared floor and the wheel ceiling", async () => {
+  const notes = [await createNote({ x: 0, y: 0 })];
+  const canvas = mountCanvas(notes, notesStore.getLayout());
+  try {
+    canvas.viewport.zoomAt(0, 0, 0.0001);
+    assert.equal(canvas.view.k, MIN_ZOOM);
+    assert.equal(canvas.root.classList.contains("jn-marker-zoom"), true);
+
+    canvas.viewport.zoomAt(0, 0, 100);
+    assert.equal(canvas.view.k, WHEEL_MAX_ZOOM);
+    assert.equal(canvas.root.classList.contains("jn-marker-zoom"), false);
+    assert.equal(canvas.root.classList.contains("jn-compact-zoom"), false);
   } finally {
     canvas.disconnectGeometry();
     canvas.root.remove();

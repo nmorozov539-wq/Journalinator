@@ -64,6 +64,10 @@ Hooks.once("init", () => {
   game.settings.register(MODULE_ID, "boardTheme", {
     scope: "client", config: false, type: String, default: "stylized"
   });
+  // The viewer's one note-creation default, shared by the shared and private canvases.
+  game.settings.register(MODULE_ID, "noteCreation", {
+    scope: "client", config: false, type: Object, default: {}
+  });
   // Experimental pin system. World-scoped so every client agrees about whether shared anchors may
   // be created; turning it off never removes stored pins, anchors or links.
   game.settings.register(MODULE_ID, "pinsEnabled", {

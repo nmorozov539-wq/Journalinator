@@ -50,6 +50,7 @@ export function createSelectionController(host) {
    * hidden while a link is selected or the in-place editor owns the card.
    */
   function syncSelectionBar() {
+    host.root.dataset.singleNoteSelected = "false";
     if (!host.selectionBar) return;
     // R4/R7: the note-control column and the pin/pen style column share the right edge.
     // While the pin tool is armed the pen column owns that space; the note column returns
@@ -69,6 +70,8 @@ export function createSelectionController(host) {
       return;
     }
     const lockedIds = ids.filter(id => host.isNoteLocked(id));
+    host.root.dataset.singleNoteSelected = ids.length === 1 && !host.readOnly
+      && lockedIds.length === 0 ? "true" : "false";
     host.selectionBar.update({
       notes,
       lockedIds,

@@ -6,6 +6,8 @@ Contributor documentation for the current source:
   interface tokens, writes and extension rules for `scripts/appearance/`.
 - [Sub-board concept](SUB-BOARD-CONCEPT.md) — exploratory proposal for movable, resizable
   grouping surfaces; not part of the current release.
+- [Sub-board implementation seams](SUB-BOARD-GROUNDWORK.md) — what the current canvas/storage
+  already provides and what the feature still owns.
 - [Patch notes](../CHANGELOG.md) — public release history.
 - [Project overview](../README.md) — install, feature summary and module layout.
 

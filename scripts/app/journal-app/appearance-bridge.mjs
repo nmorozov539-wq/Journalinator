@@ -880,6 +880,10 @@ export function createAppearanceBridge(host) {
           ".journalinator-pin-defaults, .journalinator-private-pin-defaults") ?? []) {
           if (details.open) details.open = false;
         }
+        for (const button of host.element?.querySelectorAll?.(
+          ".journalinator-add-pin-menu, .journalinator-private-add-pin-menu") ?? []) {
+          button.setAttribute("aria-expanded", "false");
+        }
       }
     };
     for (const callbacks of [

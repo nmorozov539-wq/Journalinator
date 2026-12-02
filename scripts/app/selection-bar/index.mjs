@@ -2,10 +2,10 @@
  * Selected-note control column.
  *
  * A compact right-edge toolbar with one direct control per note action:
- * Auto, Material, Text, Effects, Add image, Stamp, History, Delete and
- * Save as preset. Edit, the combined Appearance popup, More, Send and Copy are
- * deliberately absent: editing is the existing double-click route and
- * send/copy remain on the top bar and keyboard shortcuts.
+ * Auto, Save as preset, Text, Material, Effects, Stamp, Send, History and
+ * Delete. Add image lives on the note's own top-left button. Edit, the combined
+ * Appearance popup, More and Copy are deliberately absent: editing is the
+ * existing double-click route and copy remains on the keyboard shortcuts.
  *
  * This module composes the column from the model (signature/definitions), the
  * view (option DOM/labels/state), the popover controller and the bounded write
@@ -26,7 +26,6 @@ import { createWriteQueue } from "./write-queue.mjs";
 
 export function createSelectionBar({
   t = key => key,
-  onAddImage,
   onStamp,
   onSend,
   onHistory,
@@ -90,7 +89,7 @@ export function createSelectionBar({
   });
 
   const { element, notice, feedback, buttons } = view;
-  const { auto, image, stamp, send, history, delete: remove, preset } = buttons;
+  const { auto, stamp, send, history, delete: remove, preset } = buttons;
   const doc = () => element.ownerDocument ?? globalThis.document;
   const getIds = () => current.ids;
 
@@ -148,9 +147,6 @@ export function createSelectionBar({
     if (callback) callback(getIds());
   };
 
-  image.addEventListener("click", onAction(ids => {
-    if (!image.disabled) onAddImage?.(ids);
-  }));
   stamp.addEventListener("click", onAction(ids => {
     if (!stamp.disabled) onStamp?.(ids, stamp);
   }));
@@ -229,7 +225,7 @@ export function createSelectionBar({
     feedback,
     buttons: {
       auto, material: buttons.material, text: buttons.text, effects: buttons.effects,
-      image, stamp, send, history, delete: remove, preset
+      stamp, send, history, delete: remove, preset
     },
     update({ notes = [], lockedIds = [], readOnly = false, editingNoteId = null } = {}) {
       const definitionRev = String(definitionRevision(facade));

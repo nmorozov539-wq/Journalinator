@@ -58,6 +58,17 @@ export function clone(value) {
 const NOTE_APPEARANCE_CATEGORIES = Object.freeze(["note", "stamp"]);
 
 /**
+ * Additive layout buckets whose inner schema belongs to a later canvas feature. The normalizer
+ * only guarantees the bucket itself survives a private CAS write; the owning feature validates
+ * its entries. Keep this list explicit so arbitrary workspace keys never become persisted state.
+ *
+ * `subBoards` is reserved for the sub-board implementation described in
+ * `docs/SUB-BOARD-CONCEPT.md`. Membership ids on cards/pins/labels still need their own
+ * normalizer fields when that write path lands.
+ */
+const LAYOUT_EXTENSION_KEYS = Object.freeze(["subBoards"]);
+
+/**
  * Copies an optional appearance envelope verbatim. Absence stays absent, explicit
  * null stays null, and unknown future versions are neither validated nor rewritten.
  * Definition/provider IDs inside the envelope are opaque data here: no registry
@@ -348,6 +359,10 @@ function isCurrentWorkspace(value) {
       || !isObject(value.layout.pins) || !isObject(value.layout.pinLinks)) return false;
   if (value.layout.viewport !== null && value.layout.viewport !== undefined
       && !isObject(value.layout.viewport)) return false;
+  for (const key of LAYOUT_EXTENSION_KEYS) {
+    if (value.layout[key] !== null && value.layout[key] !== undefined
+        && !isObject(value.layout[key])) return false;
+  }
   if (!Array.isArray(value.trash)) return false;
   if (!isObject(value.history)) return false;
 
@@ -468,6 +483,9 @@ function normalizeCurrentWorkspace(input) {
     pinLinks,
     viewport: normalizeViewport(source.layout?.viewport)
   });
+  for (const key of LAYOUT_EXTENSION_KEYS) {
+    if (isObject(source.layout?.[key])) layout[key] = clone(source.layout[key]);
+  }
 
   return {
     format: WORKSPACE_FORMAT,

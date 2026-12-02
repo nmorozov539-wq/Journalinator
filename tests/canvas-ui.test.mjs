@@ -161,24 +161,27 @@ test("note controls are a right-edge direct column without Edit, Appearance or M
   });
   try {
     click(canvas.cardEls.get(note._id));
+    assert.equal(canvas.root.dataset.singleNoteSelected, "true",
+      "the card's camera+ is available for one selected note");
     const bar = canvas.root.querySelector(".jn-note-controls");
     assert.equal(bar.hidden, false);
     assert.equal(bar.dataset.noteId, note._id);
     const controls = [...bar.querySelectorAll(":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control")];
     assert.deepEqual(
       controls.map(button => button.dataset.action),
-      ["auto", "material", "text", "effects", "image", "stamp", "send", "history", "delete", "preset"]
+      ["auto", "preset", "text", "material", "effects", "stamp", "send", "history", "delete"]
     );
     assert.deepEqual(
       controls.map(button => button.querySelector(".jn-note-control-label").textContent),
-      ["Auto", "Material", "Text", "Effects", "Add image", "Stamp", "Send to…", "History", "Delete", "Save as preset"]
+      ["Auto", "Save as preset", "Text", "Material", "Effects", "Stamp", "Send to…", "History", "Delete"]
     );
-    for (const removed of ["edit", "appearance", "more", "copy", "size", "layout"]) {
+    for (const removed of ["image", "edit", "appearance", "more", "copy", "size", "layout"]) {
       assert.equal(bar.querySelector(`[data-action="${removed}"]`), null, `${removed} is not a note control`);
     }
 
-    bar.querySelector('[data-action="image"]').click();
-    assert.deepEqual(actions.at(-1), ["image", [note._id]]);
+    canvas.cardEls.get(note._id).querySelector(".jn-card-image-add").click();
+    assert.deepEqual(actions.at(-1), ["image", [note._id]],
+      "the card's top-left camera button runs the same add-image action");
 
     bar.querySelector('[data-action="stamp"]').click();
     assert.equal(canvas.contextMenu.style.display, "flex", "the stamp picker opens");
@@ -421,11 +424,13 @@ test("a mixed selection with a locked note disables every mutating group action"
     click(canvas.cardEls.get(a._id));
     click(canvas.cardEls.get(b._id), 320, 40, { ctrlKey: true });
     assert.deepEqual(new Set(canvas.getSelectedNoteIds()), new Set([a._id, b._id]));
+    assert.equal(canvas.root.dataset.singleNoteSelected, "false",
+      "the card camera+ is not offered for a multi-selection");
     lockNote(a._id);
     canvas.update([a, b], notesStore.getLayout());
     const bar = canvas.root.querySelector(".jn-note-controls");
     for (const action of [
-      "auto", "material", "text", "effects", "image", "stamp", "send", "history", "delete", "preset"
+      "auto", "preset", "text", "material", "effects", "stamp", "send", "history", "delete"
     ]) {
       assert.equal(bar.querySelector(`[data-action="${action}"]`).disabled, true, `${action} disabled`);
     }
@@ -578,7 +583,8 @@ test("A6: the note-control column stays available while editing and is not a pap
     canvas.setEditingNote(note._id);
     const bar = canvas.root.querySelector(".jn-note-controls");
     assert.equal(bar.hidden, false);
-    const image = bar.querySelector('[data-action="image"]');
+    const image = canvas.cardEls.get(note._id).querySelector(".jn-card-image-add");
+    assert.ok(image, "camera+ lives on the note while editing");
     assert.equal(image.disabled, false, "camera+ remains available inside editing");
     assert.equal(image.getAttribute("aria-label"), "Add image");
     assert.equal(bar.querySelector('[data-action="edit"]'), null);

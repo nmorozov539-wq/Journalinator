@@ -122,7 +122,8 @@ export function renderToolbar({
   selectionMode,
   excludeMainPins,
   sharedPinActive,
-  privatePinActive
+  privatePinActive,
+  searchButton = ""
 }) {
   const escape = foundry.utils.escapeHTML;
   const privatePage = context.privatePage;
@@ -155,14 +156,33 @@ export function renderToolbar({
     <div class="jn-toolbar-panel jn-ap-host"></div>
   </details>`;
   const themePicker = context.appearanceAvailable ? appearancePicker : legacyThemePicker;
-  const pinButton = ({ isPrivate, disabled, active }) => toolbarButton(
-    isPrivate ? "journalinator-private-add-pin" : "journalinator-add-pin",
-    "fa-thumbtack", `${t("JN.Pin.Tool")} · ${t("JN.Pin.OptionsHint")}`, disabled, null, active
-  );
-  const noteButton = ({ isPrivate, disabled }) => toolbarButton(
-    isPrivate ? "journalinator-private-new" : "journalinator-new",
-    "fa-note-sticky", t("JN.Creation.ChooseType"), disabled
-  );
+  const pinButton = ({ isPrivate, disabled, active }) => {
+    const mainClass = isPrivate ? "journalinator-private-add-pin" : "journalinator-add-pin";
+    const menuClass = isPrivate ? "journalinator-private-add-pin-menu" : "journalinator-add-pin-menu";
+    const mainLabel = `${t("JN.Pin.Tool")} · ${t("JN.Pin.OptionsHint")}`;
+    const menuLabel = t("JN.Pin.Appearance");
+    return `<span class="jn-split-tool jn-pin-split">
+      <button type="button" class="jn-toolbar-icon jn-split-main ${mainClass}"${disabled ? " disabled" : ""}
+        aria-pressed="${active ? "true" : "false"}" ${tooltipAttrs(mainLabel)}>
+        <i class="fa-solid fa-thumbtack" aria-hidden="true"></i></button>
+      <button type="button" class="jn-toolbar-icon jn-split-more ${menuClass}"${disabled ? " disabled" : ""}
+        aria-haspopup="dialog" aria-expanded="false" ${tooltipAttrs(menuLabel)}>
+        <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></button>
+    </span>`;
+  };
+  const noteButton = ({ isPrivate, disabled }) => {
+    const mainClass = isPrivate ? "journalinator-private-new" : "journalinator-new";
+    const menuClass = isPrivate ? "journalinator-private-new-menu" : "journalinator-new-menu";
+    const mainLabel = t("JN.Creation.NewNoteButton");
+    const menuLabel = t("JN.Creation.ChooseType");
+    return `<span class="jn-split-tool jn-note-split">
+      <button type="button" class="jn-toolbar-icon jn-split-main ${mainClass}"${disabled ? " disabled" : ""}
+        aria-pressed="false" ${tooltipAttrs(mainLabel)}><i class="fa-solid fa-note-sticky" aria-hidden="true"></i></button>
+      <button type="button" class="jn-toolbar-icon jn-split-more ${menuClass}"${disabled ? " disabled" : ""}
+        aria-haspopup="menu" aria-expanded="false" ${tooltipAttrs(menuLabel)}>
+        <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></button>
+    </span>`;
+  };
   const selectionModeMarkup = ({ isPrivate }) => {
     const pins = selectionMode === "pins";
     const group = t("JN.Selection.ModeGroup");
@@ -212,8 +232,9 @@ export function renderToolbar({
       ${themePicker}
     </div>
     <div class="jn-toolbar-group">
-      ${toolbarButton("journalinator-trash", "fa-trash", trashLabel)}
+      ${searchButton}
       ${toolbarButton("journalinator-fit", "fa-expand", t("JN.TopBar.FitAll"))}
+      ${toolbarButton("journalinator-trash", "fa-trash", trashLabel)}
     </div>`;
   const incomingLabel = incomingCount
     ? t("JN.Transfer.InboxCount", { count: incomingCount }) : t("JN.Transfer.Inbox");
@@ -242,8 +263,9 @@ export function renderToolbar({
       ${themePicker}
     </div>
     <div class="jn-toolbar-group">
-      ${privatePage ? toolbarButton("journalinator-trash", "fa-trash", trashLabel) : ""}
+      ${searchButton}
       ${privatePage ? toolbarButton("journalinator-private-fit", "fa-expand", t("JN.TopBar.FitAll")) : ""}
+      ${privatePage ? toolbarButton("journalinator-trash", "fa-trash", trashLabel) : ""}
       ${inboxButton}
       ${context.canManagePrivate ? `<button type="button" class="jn-toolbar-icon journalinator-private-admin"
         ${tooltipAttrs(t("JN.Private.AdminTitle"))}><i class="fa-solid fa-user-shield" aria-hidden="true"></i></button>` : ""}
@@ -286,37 +308,93 @@ export function createTopbarController(host) {
   }
 
   function bindCreation(root) {
-    root.querySelector(".journalinator-private-new")?.addEventListener("click", event => {
-      host._privateWorkspace().canvas.deactivatePinTool();
-      host._creation.applyPrivateContext();
-      host._privateWorkspace().openCreationPickerForToolbar?.(event.currentTarget, {
-        onChosen: () => { void host._creation.createSelectedPrivateNote(); }
+    const bindNoteTool = ({ mainSelector, menuSelector, canvas, ready, begin }) => {
+      const main = root.querySelector(mainSelector);
+      const menu = root.querySelector(menuSelector);
+      if (!main) return;
+      const blocked = () => main.disabled || menu?.disabled;
+      const syncPressed = () => {
+        const active = canvas?.notePlacement === true;
+        main.classList.toggle("on", active);
+        main.setAttribute("aria-pressed", String(active));
+      };
+      main.addEventListener("click", event => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (blocked()) return;
+        ready();
+        if (canvas?.notePlacement) canvas.cancelNotePlacement();
+        else begin();
+        syncPressed();
       });
+      const openMenu = event => {
+        if (event) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        if (blocked()) return;
+        ready();
+        canvas?.cancelNotePlacement();
+        syncPressed();
+        host._creation.openSelectionMenu(menu ?? main);
+      };
+      main.addEventListener("contextmenu", openMenu);
+      menu?.addEventListener("click", openMenu);
+      menu?.addEventListener("contextmenu", openMenu);
+      syncPressed();
+    };
+
+    bindNoteTool({
+      mainSelector: ".journalinator-private-new",
+      menuSelector: ".journalinator-private-new-menu",
+      canvas: host._privateWorkspace()?.canvas,
+      ready: () => {
+        host._privateWorkspace()?.canvas.deactivatePinTool();
+        host._privateWorkspace()?.canvas.cancelLinkTool();
+      },
+      begin: () => host._creation.beginToolbarPrivatePlacement()
     });
-    root.querySelector(".journalinator-new")?.addEventListener("click", event => {
-      host._sharedCanvas().deactivatePinTool();
-      host._creation.openPicker(event.currentTarget, { createOnSelect: true });
+    bindNoteTool({
+      mainSelector: ".journalinator-new",
+      menuSelector: ".journalinator-new-menu",
+      canvas: host._sharedCanvas(),
+      ready: () => {
+        host._sharedCanvas().deactivatePinTool();
+        host._sharedCanvas().cancelLinkTool();
+      },
+      begin: () => host._creation.beginToolbarPlacement()
     });
+    host._creation.updateLabels();
   }
 
   function bindLabelsAndPins(root) {
-    for (const [selector, canvas] of [
-      [".journalinator-private-add-pin", host._privateWorkspace().canvas],
-      [".journalinator-add-pin", host._sharedCanvas()]
+    for (const [mainSelector, menuSelector, canvas] of [
+      [".journalinator-private-add-pin", ".journalinator-private-add-pin-menu",
+        host._privateWorkspace().canvas],
+      [".journalinator-add-pin", ".journalinator-add-pin-menu", host._sharedCanvas()]
     ]) {
-      const button = root.querySelector(selector);
-      button?.addEventListener("click", event => {
-        if (event.shiftKey) canvas.openPinDefaults(button);
-        else canvas.togglePinTool();
-      });
-      button?.addEventListener("contextmenu", event => {
+      const main = root.querySelector(mainSelector);
+      const menu = root.querySelector(menuSelector);
+      if (!main) continue;
+      main.addEventListener("click", event => {
         event.preventDefault();
-        canvas.openPinDefaults(button);
+        event.stopPropagation();
+        if (main.disabled) return;
+        canvas.closePinPopover();
+        menu?.setAttribute("aria-expanded", "false");
+        canvas.togglePinTool();
       });
-      button?.addEventListener("keydown", event => {
-        if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return;
+      menu?.addEventListener("click", event => {
         event.preventDefault();
-        canvas.openPinDefaults(button);
+        event.stopPropagation();
+        if (menu.disabled) return;
+        if (canvas.pinPopover) {
+          canvas.closePinPopover();
+          menu.setAttribute("aria-expanded", "false");
+          return;
+        }
+        const opened = canvas.openPinDefaults(menu);
+        menu.setAttribute("aria-expanded", String(opened === true));
       });
     }
   }

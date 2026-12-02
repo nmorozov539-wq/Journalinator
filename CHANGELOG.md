@@ -2,6 +2,18 @@
 
 Patch notes for every published Journalinator version, plus the historical investigation-board/pre-alpha builds that were skipped at the time. Versions 0.4–0.7 were not published as separate Journalinator releases; 0.7.25 is the investigation-board build recorded here.
 
+## Unreleased — 0.11.4 groundwork
+
+- Lowered the shared canvas zoom floor from 0.3 to 0.05 and aligned wheel, fit and restored-view floors around shared constants. Added `fitBounds()` for arbitrary world rectangles, `visibleWorldBounds()` for culling, and compact/marker overview tiers for low zoom. These are groundwork for the sub-board implementation; live Foundry visual verification is still pending.
+- Retired the decorative Canvas Frame editor. New backgrounds no longer write a `frame` value; stored frame data remains read-compatible and continues to render. Removed the unused Frame placeholder, CSS and localization strings.
+- Reserved `layout.subBoards` in the private workspace normalizer so a sub-board bucket survives private CAS writes. The inner schema remains owned by the sub-board implementation.
+- Kept the topbar fold control inside the topbar: it is smaller, no longer hangs below the panel into the canvas, and the collapsed bar keeps a slim strip so the control still has a home.
+- Delete/Backspace now removes every selected category together: notes, links, removable pins and labels in one press, with no confirmation. The selected objects are hidden immediately while the writes run so they no longer disappear category by category. Note undo/trash recovery is unchanged; pin and link undo still need their own pass.
+- Ordered the rightmost shared toolbar group as Search, Fit, Trash so Search is no longer the last button.
+- Moved Pin options off right-click/Shift-click onto a split chevron beside the Pin placement button. The pin popover is now a compact 280px surface with smaller rows, toggles from its chevron, and closes on an outside app press or Escape.
+- Reordered the selected-note rail to Auto, Save as preset, Text, Material, Effects, Stamp, Send, History, Delete. Add image is now a small camera+ button on the selected note's top-left corner instead of a rail control.
+- Reworked the Note tool into a one-shot placement control with a small type-menu chevron. Left-click arms a note cursor; the next board click places a Blank note when no default is set, or the saved default type/preset when one is, with the main pin under the cursor. Right-click/chevron opens the type menu with one client-wide "Set as default" toggle, built-in types and flat preset names. Empty-board double-click uses the same placement and default rules, and a newly arrived note waits for its layout card so it cannot flash at the world origin.
+
 ## 0.11.3 — Interface pass
 
 - Moved the canvas switcher onto the board and added a fully collapsing, right-aligned toolbar, button-driven search, canvas Undo, and a visible disabled Redo control. Note and Pin use single icons; choosing a note type creates it, while Pin defaults open from its context menu or Shift-click.

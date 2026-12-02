@@ -48,6 +48,10 @@ export default class JournalCanvas {
     this.notes = [];
     this.notesById = new Map();
     this.layout = { cards: {}, labels: {}, viewport: null };
+    this.hasRenderedOnce = false;
+    // Notes that arrived a document-hook before their layout card. They stay unrendered until
+    // the card exists so a new note cannot flash at the world origin and then jump.
+    this.deferredCardNotes = new Set();
     this.cardEls = new Map();
     this.cardSizes = new Map();
     // Cards rendered before their DOM is connected cannot be measured. They stay here until a
@@ -72,6 +76,7 @@ export default class JournalCanvas {
     this.maskShapeEls = new Map();
     this.pinDrag = null;
     this.pinTool = false;
+    this.notePlacement = false;
     this.pinInteraction = null;
     this.lastPinGestureAt = 0;
     this.selectedPinRef = null;
@@ -229,7 +234,6 @@ export default class JournalCanvas {
     this.selectionBar = createSelectionBar({
       t,
       onEdit: id => this._requestEdit(id, null),
-      onAddImage: ids => this.callbacks.onAddImage?.(ids),
       onStamp: (ids, trigger) => this.openStampPicker(ids[0], trigger),
       onLayout: (ids, layout) => this.callbacks.onSetLayout?.(ids, layout),
       onAppearance: (ids, patch) => this.callbacks.onSetAppearance?.(ids, patch),
@@ -498,6 +502,8 @@ export default class JournalCanvas {
     const previewReset = new Set([...this.autoPreviewIds, ...this.manualPreviewIds]);
     if (this.autoPreviewIds.size) this.autoPreviewIds.clear();
     if (this.manualPreviewIds.size) this.manualPreviewIds.clear();
+    const previouslyKnown = new Set(this.notesById.keys());
+    const firstRender = !this.hasRenderedOnce;
     this.notes = notes;
     this.notesById = new Map(notes.map(note => [note._id, note]));
     this.layout = layout ?? { cards: {}, labels: {} };
@@ -570,6 +576,16 @@ export default class JournalCanvas {
       labelsByNote.get(label.noteId).push([id, label]);
     }
     for (const note of notes) {
+      // A newly created page can arrive one document-hook before its layout card. Rendering it
+      // with the fallback x/y would flash the note at the world origin and then jump; defer only
+      // notes that first appear after the canvas has rendered, and keep existing/legacy notes
+      // that have no card on their historical fallback path.
+      if (!this.layout.cards?.[note._id]) {
+        if (!firstRender && !previouslyKnown.has(note._id)) this.deferredCardNotes.add(note._id);
+        if (this.deferredCardNotes.has(note._id)) continue;
+      } else {
+        this.deferredCardNotes.delete(note._id);
+      }
       seenCards.add(note._id);
       const stamp = attached.get(note._id) ?? null;
       const renderKey = this.cards.cardRenderKey(note, stamp, availableWidth, pinsByNote, labelsByNote);
@@ -600,6 +616,9 @@ export default class JournalCanvas {
         this.manualPreviewIds.delete(id);
       }
     }
+    for (const id of [...this.deferredCardNotes]) {
+      if (!this.notesById.has(id)) this.deferredCardNotes.delete(id);
+    }
     for (const pin of this.pinLayer.querySelectorAll("[data-anchor-id]")) {
       if (!seenCards.has(pin.dataset.noteId)) pin.remove();
     }
@@ -621,6 +640,7 @@ export default class JournalCanvas {
 
     if (!deferGeometry) this.refreshGeometry();
     else for (const id of this.cardEls.keys()) this.unmeasuredCards.add(id);
+    this.hasRenderedOnce = true;
     this._syncFloatingToolbar();
   }
 
@@ -1081,6 +1101,20 @@ export default class JournalCanvas {
     return this.viewport.fitNotes(ids);
   }
 
+  /**
+   * Fits an arbitrary world-space rectangle. Groundwork for "Fit sub-board" and any future
+   * world object: the viewport only needs `{x, y, w, h}` (or `width`/`height`) and never has to
+   * know what produced it.
+   */
+  fitBounds(bounds, options = {}) {
+    return this.viewport.fitBounds(bounds, options);
+  }
+
+  /** Current visible world rectangle, optionally expanded by a world-unit margin. */
+  visibleWorldBounds(options = {}) {
+    return this.viewport.visibleWorldBounds(options);
+  }
+
   /** Applies board pattern/theme knobs. Delegates to the viewport controller. */
   setTheme(theme) {
     return this.viewport.setTheme(theme);
@@ -1133,6 +1167,27 @@ export default class JournalCanvas {
   /** Host seam: redraw an active pin/thread drag after edge pan (input-owned). */
   _updatePinInteraction(ev) {
     return this.input.updatePinInteraction(ev);
+  }
+
+  /**
+   * Note placement toggle. The next left click on the board creates the current toolbar choice
+   * under the pointer; right-click or Escape cancels.
+   */
+  beginNotePlacement() {
+    if (this.notePlacement) return false;
+    this.notePlacement = true;
+    this.root.dataset.placingNote = "true";
+    this.callbacks.onNotePlacementChange?.(true);
+    this.root.focus({ preventScroll: true });
+    return true;
+  }
+
+  cancelNotePlacement() {
+    if (!this.notePlacement) return false;
+    this.notePlacement = false;
+    delete this.root.dataset.placingNote;
+    this.callbacks.onNotePlacementChange?.(false);
+    return true;
   }
 
   /** Pin placement toggle; the gesture body lives in the input controller. */
@@ -1220,6 +1275,39 @@ export default class JournalCanvas {
   /** Clears both the multi-selection and the primary card selection. */
   clearSelection() {
     this.selection.setSelection([], null);
+  }
+
+  /**
+   * Hide every selected object immediately while a combined Delete is in flight. The hidden
+   * class is independent of selection, so clearing the selection does not reveal the items
+   * before the server writes land.
+   */
+  beginOptimisticDeleteSelection({ noteIds = [], linkIds = [], pinRefs = [], labelIds = [] } = {}) {
+    const hide = element => element?.classList.add("jn-optimistic-deleting");
+    for (const id of noteIds) hide(this.cardEls.get(id));
+    for (const id of labelIds) {
+      hide(this.labelEls.get(id));
+      for (const el of this.root.querySelectorAll(
+        `.jn-card-stamps .jn-stamp[data-stamp-label-id="${CSS.escape(id)}"]`
+      )) hide(el);
+    }
+    const links = new Set(linkIds);
+    const pins = new Set(pinRefs);
+    for (const group of this.root.querySelectorAll(
+      ".jn-links g[data-id], .jn-pin-links g[data-pin-link]"
+    )) {
+      if (links.has(group.dataset.id ?? group.dataset.pinLink)) hide(group);
+    }
+    for (const pin of this.pinLayer.querySelectorAll("[data-pin-ref]")) {
+      if (pins.has(pin.dataset.pinRef)) hide(pin);
+    }
+  }
+
+  /** Reveal anything an optimistic delete did not actually remove. */
+  endOptimisticDeleteSelection() {
+    for (const element of this.root.querySelectorAll(".jn-optimistic-deleting")) {
+      element.classList.remove("jn-optimistic-deleting");
+    }
   }
 
   /** Pans to and selects a note — used by backlink chips in the editor. */

@@ -4,9 +4,11 @@
  * The component owns the Canvas list and its current editing session. Every
  * personal change is applied immediately through the canonical facade using
  * the background target's expected revision. Built-in backgrounds are sealed;
- * personal looks can be selected, expanded, renamed and removed. Frame is
- * intentionally read-only ("Coming soon") so existing saved frame data is
- * preserved and continues to render.
+ * personal looks can be selected, expanded, renamed and removed.
+ *
+ * The decorative Frame idea is retired. Stored frame values are carried through
+ * look changes and remain readable by the renderer for compatibility, but there
+ * is no Frame editor and no new way to create one.
  */
 
 import {
@@ -70,23 +72,27 @@ export function backgroundSettingsFromResolved(raw) {
   const value = backgroundValueOf(raw);
   const texture = value.texture ?? {};
   const picture = value.picture ?? {};
-  const frame = value.frame ?? {};
+  const frame = value.frame && typeof value.frame === "object" ? value.frame : null;
   const lighting = value.lighting ?? {};
   const vignette = lighting.vignette ?? {};
 
-  const edges = {};
-  for (const side of EDGE_SIDES) {
-    const edge = frame.edges?.[side] ?? {};
-    edges[side] = {
-      type: EDGE_TYPES.includes(edge.type) ? edge.type : "empty",
-      thickness: clamp(edge.thickness, 0, 256, 0),
-      color: literal(hexFromColor(edge.color)),
-      asset: assetSettings(edge.asset),
-      fit: EDGE_FITS.includes(edge.fit) ? edge.fit : "stretch"
-    };
+  let edges = null;
+  let corners = null;
+  if (frame) {
+    edges = {};
+    for (const side of EDGE_SIDES) {
+      const edge = frame.edges?.[side] ?? {};
+      edges[side] = {
+        type: EDGE_TYPES.includes(edge.type) ? edge.type : "empty",
+        thickness: clamp(edge.thickness, 0, 256, 0),
+        color: literal(hexFromColor(edge.color)),
+        asset: assetSettings(edge.asset),
+        fit: EDGE_FITS.includes(edge.fit) ? edge.fit : "stretch"
+      };
+    }
+    corners = {};
+    for (const corner of CORNERS) corners[corner] = assetSettings(frame.corners?.[corner]);
   }
-  const corners = {};
-  for (const corner of CORNERS) corners[corner] = assetSettings(frame.corners?.[corner]);
 
   const live = value.live && typeof value.live === "object"
     && typeof value.live.role === "string"
@@ -100,7 +106,7 @@ export function backgroundSettingsFromResolved(raw) {
     if (start >= end) end = Math.min(1, start + 0.01);
   }
 
-  return {
+  const settings = {
     definitionId: typeof value.definitionId === "string" && value.definitionId
       ? value.definitionId
       : DEFAULT_BACKGROUND_DEFINITION,
@@ -127,15 +133,6 @@ export function backgroundSettingsFromResolved(raw) {
       brightness: clamp(picture.brightness, 0, 2, 1),
       textureOverlay: Boolean(picture.textureOverlay)
     },
-    frame: {
-      enabled: Boolean(frame.enabled),
-      definitionId: typeof frame.definitionId === "string" && frame.definitionId
-        ? frame.definitionId
-        : null,
-      edges,
-      cornerOwner: CORNER_OWNERS.includes(frame.cornerOwner) ? frame.cornerOwner : "horizontal",
-      corners
-    },
     lighting: {
       enabled: Boolean(lighting.enabled),
       vignette: {
@@ -147,6 +144,20 @@ export function backgroundSettingsFromResolved(raw) {
       highlight: Boolean(lighting.highlight)
     }
   };
+  // Frame is retired. Only a resolved legacy frame is carried back into the draft; a current
+  // background with no frame must not gain an empty frame object on save.
+  if (frame) {
+    settings.frame = {
+      enabled: Boolean(frame.enabled),
+      definitionId: typeof frame.definitionId === "string" && frame.definitionId
+        ? frame.definitionId
+        : null,
+      edges,
+      cornerOwner: CORNER_OWNERS.includes(frame.cornerOwner) ? frame.cornerOwner : "horizontal",
+      corners
+    };
+  }
+  return settings;
 }
 
 /** Compact Canvas tab list and inline editor. */
@@ -284,11 +295,12 @@ export class CanvasAppearancePanel extends AppearancePanelCore {
     if (this.destroyed) return;
     const builtin = this.builtins.find(entry => entry.id === id);
     if (builtin) {
-      const frame = clone(this.draft.values.frame);
+      const frame = this.draft.values.frame;
       this.draft = { values: clone(builtin.values) };
-      // Frame has no editor in this menu: keep the currently stored frame so a
-      // look selection never rewrites or clears existing saved frame data.
-      this.draft.values.frame = frame;
+      // Frame is retired: keep the currently stored values so selecting a look
+      // never rewrites or clears saved data from an older world. A look with no
+      // frame must not gain one.
+      if (frame !== undefined) this.draft.values.frame = clone(frame);
       this.selectedPresetId = builtin.id;
       this.presetLabel = String(builtin.label ?? builtin.id);
       this.expandedPresetId = null;
@@ -300,9 +312,10 @@ export class CanvasAppearancePanel extends AppearancePanelCore {
     }
     const preset = this.personalPreset(id);
     if (!preset) return;
-    const frame = clone(this.draft.values.frame);
+    const frame = this.draft.values.frame;
     this.draft = { values: this.presetValues(preset) };
-    this.draft.values.frame = frame;
+    // Retired frame data is preserved for compatibility, not exposed or edited.
+    if (frame !== undefined) this.draft.values.frame = clone(frame);
     this.selectedPresetId = preset.id;
     this.presetLabel = preset.label ?? this.text("JN.Canvas.NewLook");
     if (expand) this.expandedPresetId = preset.id;
@@ -648,7 +661,6 @@ export class CanvasAppearancePanel extends AppearancePanelCore {
       ${this.pictureSectionMarkup()}
       ${this.textureSectionMarkup()}
       ${this.lightingSectionMarkup()}
-      ${this.frameSectionMarkup()}
     </div>`;
   }
 
@@ -727,15 +739,6 @@ export class CanvasAppearancePanel extends AppearancePanelCore {
       ${this.rangeMarkup("light-strength", "JN.Canvas.Strength", vignette.strength, 0, 1, 0.01)}
       ${this.rangeMarkup("light-start", "JN.Canvas.InnerRadius", vignette.start, 0, 1, 0.01)}
       ${this.rangeMarkup("light-end", "JN.Canvas.OuterRadius", vignette.end, 0, 1, 0.01)}`);
-  }
-
-  frameSectionMarkup() {
-    return `<section class="jn-ap-canvas-section jn-ap-canvas-frame-soon" data-ap-canvas-section="frame"
-      aria-disabled="true">
-      <div class="jn-ap-canvas-section-title">${this.esc(this.text("JN.Canvas.Frame"))}
-        <span class="jn-ap-canvas-coming">${this.esc(this.text("JN.Canvas.FrameComingSoon"))}</span>
-      </div>
-    </section>`;
   }
 
   rangeMarkup(name, labelKey, value, min, max, step) {

@@ -82,30 +82,36 @@ export function resolveBackground(values = {}, context) {
     result.picture.tint = resolveColor(result.picture.tint, context, "/picture/tint", diagnostics);
   }
 
-  const frameId = result.frame?.definitionId ?? null;
-  if (result.frame?.enabled && frameId) {
-    const frameDefinition = findDefinition(
-      context.registry, "frame", frameId, diagnostics, "/frame/definitionId", requestedIds
-    );
-    if (frameDefinition) {
-      result.frame = deepMerge(frameDefinition.defaults, result.frame, diagnostics, "/frame", requestedIds);
-      result.frame.definitionId = frameId;
-      collectDefinitionDependency(dependencies, "frame", frameId);
+  // Frame is retired; only stored legacy values reach this branch. New backgrounds omit it
+  // entirely, so the resolver must not invent edges/corners for every canvas.
+  if (result.frame) {
+    const frameId = result.frame.definitionId ?? null;
+    if (result.frame.enabled && frameId) {
+      const frameDefinition = findDefinition(
+        context.registry, "frame", frameId, diagnostics, "/frame/definitionId", requestedIds
+      );
+      if (frameDefinition) {
+        result.frame = deepMerge(frameDefinition.defaults, result.frame, diagnostics, "/frame", requestedIds);
+        result.frame.definitionId = frameId;
+        collectDefinitionDependency(dependencies, "frame", frameId);
+      }
     }
-  }
-  result.frame.definitionId = frameId;
-  result.frame.cornerOwner = result.frame.cornerOwner === "vertical" ? "vertical" : "horizontal";
-  for (const side of ["top", "right", "bottom", "left"]) {
-    result.frame.edges[side] = resolveEdge(
-      result.frame.edges[side], context, `/frame/edges/${side}`, diagnostics, dependencies,
-      result.frame.enabled
-    );
-  }
-  for (const corner of ["tl", "tr", "bl", "br"]) {
-    const asset = result.frame.corners[corner];
-    if (result.frame.enabled && asset) {
-      result.frame.corners[corner] = assetStatus(context.assets, asset, diagnostics, `/frame/corners/${corner}`);
-      collectAssetDependency(dependencies, result.frame.corners[corner]);
+    result.frame.definitionId = frameId;
+    result.frame.cornerOwner = result.frame.cornerOwner === "vertical" ? "vertical" : "horizontal";
+    result.frame.edges ??= {};
+    for (const side of ["top", "right", "bottom", "left"]) {
+      result.frame.edges[side] = resolveEdge(
+        result.frame.edges[side] ?? { type: "empty", thickness: 0, color: null, asset: null, fit: "stretch" },
+        context, `/frame/edges/${side}`, diagnostics, dependencies, result.frame.enabled
+      );
+    }
+    result.frame.corners ??= {};
+    for (const corner of ["tl", "tr", "bl", "br"]) {
+      const asset = result.frame.corners[corner];
+      if (result.frame.enabled && asset) {
+        result.frame.corners[corner] = assetStatus(context.assets, asset, diagnostics, `/frame/corners/${corner}`);
+        collectAssetDependency(dependencies, result.frame.corners[corner]);
+      }
     }
   }
 

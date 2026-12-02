@@ -53,6 +53,32 @@ test("defaults order is built-in base -> definition defaults -> saved overrides"
     "unrelated definition defaults still apply beside a saved override");
 });
 
+test("stored legacy frame values still resolve when current backgrounds omit frame", () => {
+  const { registry } = makeRegistry();
+  const edge = { type: "empty", thickness: 0, color: literal("#3f2c20"), asset: null, fit: "stretch" };
+  const background = resolve(backgroundTarget, {
+    background: {
+      frame: {
+        enabled: true,
+        definitionId: "journalinator:frame-none",
+        edges: {
+          top: { ...edge, type: "solid", thickness: 4 },
+          right: edge, bottom: edge, left: edge
+        },
+        cornerOwner: "horizontal",
+        corners: { tl: null, tr: null, bl: null, br: null }
+      }
+    }
+  }, { registry });
+
+  assert.equal(background.value.frame.enabled, true,
+    "a world with stored frame data keeps rendering it");
+  assert.equal(background.value.frame.edges.top.type, "solid");
+  assert.equal(background.value.frame.edges.top.thickness, 4);
+  assert.equal(background.value.frame.edges.top.color, "#3f2c20");
+  assert.equal(background.value.frame.cornerOwner, "horizontal");
+});
+
 test("note material definition defaults apply before saved overrides", () => {
   const registry = createRegistry();
   registry.register({
@@ -96,10 +122,8 @@ test("built-in background, note, link and pin defaults resolve offline", () => {
   assert.equal(background.value.picture.enabled, false);
   assert.equal(background.value.picture.mode, "cover");
   assert.deepEqual(background.value.picture.crop, { x: 0.5, y: 0.5 });
-  assert.equal(background.value.frame.enabled, false);
-  assert.equal(background.value.frame.cornerOwner, "horizontal");
-  assert.deepEqual(background.value.frame.edges.top,
-    { type: "empty", thickness: 0, color: "#3f2c20", asset: null, fit: "stretch" });
+  assert.equal(Object.hasOwn(background.value, "frame"), false,
+    "retired frames are not invented for current backgrounds");
 
   const note = resolve(noteTarget, { note: {}, stamp: {} }, { registry });
   assert.equal(note.domain, "notes");

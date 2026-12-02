@@ -259,6 +259,7 @@ export function createInputController(host) {
 
   function togglePinTool() {
     if (host.readOnly) return host._warnReadOnly();
+    host.cancelNotePlacement?.();
     // Placement and Pins-only selection have explicit precedence: arming placement ends it.
     leavePinsSelectionMode();
     host.pinTool = !host.pinTool;
@@ -344,9 +345,9 @@ export function createInputController(host) {
     if (!boardMenuAllowed(ev, layers)) return false;
     ev.preventDefault?.();
     const point = host.viewport.toWorld(ev.clientX, ev.clientY);
-    // Center the default Plain paper under the double click; the server still clamps and
-    // applies the current free-placement rules.
-    host.callbacks.onCreateNoteAt?.(point.x - 110, point.y - 60, {
+    // The click point is the main-pin world point. The creation controller derives the card
+    // top-left from the chosen type's first layout size, so the pin lands under the cursor.
+    host.callbacks.onCreateNoteAt?.(point.x, point.y, {
       clientX: ev.clientX,
       clientY: ev.clientY
     });
@@ -494,6 +495,7 @@ export function createInputController(host) {
 
   function toggleLinkTool() {
     if (host.readOnly) return host._warnReadOnly();
+    host.cancelNotePlacement?.();
     if (host.linkPlacement) return cancelLinkTool();
     leavePinsSelectionMode();
     closeContextMenu();
@@ -846,6 +848,13 @@ export function createInputController(host) {
         }
         return;
       }
+      if (ev.key === "Escape" && host.notePlacement) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.cancelNotePlacement();
+        host.root.focus({ preventScroll: true });
+        return;
+      }
       if (ev.key === "Escape" && host.routeChooser) {
         ev.preventDefault();
         ev.stopPropagation();
@@ -911,6 +920,24 @@ export function createInputController(host) {
       // before any gesture/capture keeps their real clicks, double-clicks, text selection and
       // caret placement intact instead of retargeting them to `.jn-canvas`.
       if (isProtectedUiTarget(ev.target)) return;
+      // Note placement owns the surface until it places or cancels. It is a one-shot mode: the
+      // click creates the current toolbar choice with its main pin under the pointer.
+      if (host.notePlacement) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (ev.button === 2) {
+          host.cancelNotePlacement();
+          return;
+        }
+        if (ev.button !== 0) return;
+        const point = host.viewport.toWorld(ev.clientX, ev.clientY);
+        host.cancelNotePlacement();
+        host.callbacks.onPlaceNoteAt?.(point.x, point.y, {
+          clientX: ev.clientX,
+          clientY: ev.clientY
+        });
+        return;
+      }
       // Camera control owns the secondary button before card, pin, text and
       // toolbar hit testing. The browser menu is suppressed on this surface.
       if (ev.button === 2) {

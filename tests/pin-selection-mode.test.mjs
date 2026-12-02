@@ -70,6 +70,14 @@ const { default: PrivateWorkspace } = await import("../scripts/app/private-works
 const { privateStore } = await import("../scripts/store/private-store.mjs");
 registerSocket();
 const tick = () => new Promise(resolve => setTimeout(resolve, 50));
+const waitFor = async (check, timeout = 2000) => {
+  const started = Date.now();
+  while (Date.now() - started < timeout) {
+    if (check()) return true;
+    await tick();
+  }
+  return check();
+};
 const frame = () => new Promise(resolve => dom.window.requestAnimationFrame(() => resolve()));
 const event = (target, type, x = 0, y = 0, options = {}) => target.dispatchEvent(
   new MouseEvent(type, {
@@ -606,7 +614,7 @@ test("legacy mainPinEnabled:false keeps reading safely without rendering or dele
   }
 });
 
-test("JournalApp prompts with exact mixed counts, Cancel writes nothing, Confirm deletes once", async () => {
+test("JournalApp deletes a mixed pin selection once without a confirmation", async () => {
   const a = (await requestWrite({
     type: "createNote", body: "# Prompt Delete A", layout: "plain",
     skin: { paper: "amber", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 },
@@ -652,32 +660,74 @@ test("JournalApp prompts with exact mixed counts, Cancel writes nothing, Confirm
     click(freePin, 900, 400, { ctrlKey: true });
 
     const beforeDialogs = dialogs.length;
-    confirmAnswer = false;
     canvasRoot.dispatchEvent(new KeyboardEvent("keydown", {
       bubbles: true, cancelable: true, key: "Delete"
     }));
-    await tick();
-    assert.equal(dialogs.length, beforeDialogs + 1, "a mixed selection asks for one confirmation");
-    assert.match(dialogs.at(-1).content, /Delete 2 removable pins\?/);
-    assert.match(dialogs.at(-1).content, /1 main pins will stay/);
-    assert.match(dialogs.at(-1).content, /2 connected links will also be removed/);
-    assert.ok(notesStore.getLayout().cards[a].anchors[minor], "Cancel writes nothing");
-    assert.ok(notesStore.getLayout().pins[free], "Cancel leaves the free pin");
-
-    confirmAnswer = true;
-    canvasRoot.dispatchEvent(new KeyboardEvent("keydown", {
-      bubbles: true, cancelable: true, key: "Delete"
-    }));
-    await tick();
+    assert.equal(await waitFor(() => notesStore.getLayout().cards[a].anchors[minor] === undefined), true);
+    assert.equal(dialogs.length, beforeDialogs, "a mixed selection deletes without asking");
     const after = notesStore.getLayout();
-    assert.equal(after.cards[a].anchors[minor], undefined, "Confirm removes the attached minor");
-    assert.equal(after.pins[free], undefined, "Confirm removes the free pin");
+    assert.equal(after.pins[free], undefined, "the free pin is removed in the same action");
     assert.ok(after.cards[a].anchors.main, "the main pin stays");
     assert.ok(notesStore.getNote(a), "the owning note is never deleted");
     assert.equal(Object.values(after.pinLinks).some(link =>
       link.source === `n:${a}:${minor}` || link.target === `n:${a}:${minor}`), false);
   } finally {
     confirmAnswer = true;
+    app._onClose?.();
+    host.remove();
+  }
+});
+
+test("one Delete removes selected notes, pins and links together without confirmation", async () => {
+  const skin = { paper: "amber", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 };
+  const a = (await requestWrite({
+    type: "createNote", body: "# Mixed A", layout: "plain", skin, x: 30, y: 30
+  })).noteId;
+  const b = (await requestWrite({
+    type: "createNote", body: "# Mixed B", layout: "plain", skin, x: 500, y: 30
+  })).noteId;
+  const c = (await requestWrite({
+    type: "createNote", body: "# Mixed C", layout: "plain", skin, x: 900, y: 30
+  })).noteId;
+  await requestWrite({ type: "boardPinAction", action: { type: "add", noteId: "", x: 900, y: 500 } });
+  await requestWrite({ type: "createLink", sourceId: a, targetId: b, sourceAnchorId: "main", targetAnchorId: "main" });
+  await tick();
+  const layout = notesStore.getLayout();
+  const free = Object.entries(layout.pins).find(([, pin]) => !pin.noteId)[0];
+  const link = (notesStore.getSharedPage(a).system.links ?? [])[0];
+  assert.ok(free && link);
+
+  const app = new JournalApp();
+  const host = document.createElement("div");
+  document.body.append(host);
+  app.element = host;
+  app._onFirstRender?.();
+  const context = await app._prepareContext();
+  app._replaceHTML(await app._renderHTML(context), host);
+  app._onRender?.();
+  try {
+    const canvas = app._sharedCanvas();
+    canvas.selection.setSelection([c], c, [], [boardPinRef(free)], [link.id]);
+    assert.equal(new Set(canvas.getSelectedNoteIds()).has(c), true);
+    assert.equal(canvas.getSelectedPinRefs().includes(boardPinRef(free)), true);
+    assert.equal(canvas.selectedLinkIds.has(link.id), true);
+
+    const beforeDialogs = dialogs.length;
+    const canvasRoot = host.querySelector(".jn-canvas");
+    canvasRoot.dispatchEvent(new KeyboardEvent("keydown", {
+      bubbles: true, cancelable: true, key: "Delete"
+    }));
+
+    assert.equal(await waitFor(() => Boolean(notesStore.getSharedPage(c)?.system.deleted)), true);
+    assert.equal(await waitFor(() => notesStore.getLayout().pins[free] === undefined), true);
+    assert.equal(await waitFor(() =>
+      !(notesStore.getSharedPage(a).system.links ?? []).some(item => item.id === link.id)), true);
+    assert.equal(dialogs.length, beforeDialogs, "no confirmation is shown");
+    assert.equal(notesStore.getSharedPage(a).system.deleted ?? null, null,
+      "the unrelated link source note stays live");
+    assert.equal(notesStore.getSharedPage(b).system.deleted ?? null, null,
+      "the unrelated link target note stays live");
+  } finally {
     app._onClose?.();
     host.remove();
   }

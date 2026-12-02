@@ -8,15 +8,6 @@
 import { STYLIZED_MATERIALS, STYLIZED_THEME } from "../styles/themes.mjs";
 import { literalColor, deepFreeze } from "./schema.mjs";
 
-const edgeColor = () => literalColor(STYLIZED_MATERIALS.board.border);
-const emptyEdge = () => ({
-  type: "empty",
-  thickness: 0,
-  color: edgeColor(),
-  asset: null,
-  fit: "stretch"
-});
-
 export const BACKGROUND_DEFAULTS = deepFreeze({
   definitionId: "journalinator:background-stylized",
   color: literalColor(STYLIZED_MATERIALS.board.cork),
@@ -36,15 +27,6 @@ export const BACKGROUND_DEFAULTS = deepFreeze({
     tint: null,
     brightness: 1,
     textureOverlay: false
-  },
-  frame: {
-    enabled: false,
-    definitionId: null,
-    edges: {
-      top: emptyEdge(), right: emptyEdge(), bottom: emptyEdge(), left: emptyEdge()
-    },
-    cornerOwner: "horizontal",
-    corners: { tl: null, tr: null, bl: null, br: null }
   },
   lighting: {
     enabled: true,

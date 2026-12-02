@@ -64,7 +64,8 @@ test("latestPatchNoteId prefers Unreleased, then the highest version", () => {
 test("the module changelog covers every released version from 0.8.0", () => {
   const changelog = readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8");
   const sections = parsePatchNotes(changelog);
-  assert.equal(sections[0]?.id, "v0.11.3");
+  const firstReleased = sections.find(section => !section.unreleased);
+  assert.equal(firstReleased?.id, "v0.11.3");
   const released = sections.filter(section => section.id !== "unreleased");
   const versions = released.filter(section => section.version).map(section => section.version);
   assert.equal(latestPatchNoteId(released), "v0.11.3");

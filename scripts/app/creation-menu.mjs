@@ -12,6 +12,8 @@ import {
 import { bindOwnedAppearanceRoot } from "./appearance-roots.mjs";
 import { validatedCreationAppearance } from "../appearance/creation-defaults.mjs";
 import { normalizeCreationTypeId } from "../creation-provenance.mjs";
+import { getLayout } from "../layouts/registry.mjs";
+import { translateForAutoOrigin } from "../sizing/geometry.mjs";
 import { resolveSkin } from "../skins/registry.mjs";
 
 export const CREATION_CHOICES = Object.freeze(TEMPLATES.map(template => Object.freeze({
@@ -27,6 +29,21 @@ export const CREATION_CHOICES = Object.freeze(TEMPLATES.map(template => Object.f
 
 export function getCreationChoice(id) {
   return CREATION_CHOICES.find(choice => choice.id === id) ?? CREATION_CHOICES[0];
+}
+
+/**
+ * Card top-left that puts the unrotated top-centre main pin on `point`. Rotation is seeded
+ * server-side from the permanent note id, so creation uses the unrotated top-centre approximation.
+ */
+export function creationPlacementForEntry(entry, point) {
+  const seed = creationSeedForEntry(entry);
+  const layout = getLayout(seed.layout);
+  return translateForAutoOrigin({
+    origin: point,
+    w: layout.widths[0],
+    h: layout.minHeight ?? 120,
+    rotation: 0
+  });
 }
 
 /**
@@ -290,11 +307,11 @@ function previewNode(doc, preview) {
 }
 
 function pickerRow(doc, {
-  type, id, entry = null, preset = null, selected, unavailable = false, t
+  type, id, entry = null, preset = null, selected, unavailable = false, plain = false, t
 }) {
   const row = doc.createElement("button");
   row.type = "button";
-  row.className = "jn-preview-row";
+  row.className = plain ? "jn-preview-row is-flat" : "jn-preview-row";
   row.setAttribute("role", "menuitemradio");
   row.setAttribute("aria-checked", selected ? "true" : "false");
   row.tabIndex = selected ? 0 : -1;
@@ -305,10 +322,12 @@ function pickerRow(doc, {
     row.classList.add("is-unavailable");
     row.setAttribute("aria-disabled", "true");
   }
-  const preview = preset?.values?.note
-    ? { variant: "custom", heading: true, lines: 3, image: false }
-    : entry?.preview;
-  row.append(previewNode(doc, preview));
+  if (!plain) {
+    const preview = preset?.values?.note
+      ? { variant: "custom", heading: true, lines: 3, image: false }
+      : entry?.preview;
+    row.append(previewNode(doc, preview));
+  }
   const title = doc.createElement("span");
   title.className = "jn-preview-title";
   const label = preset ? preset.label : creationEntryLabel(entry, t);
@@ -317,7 +336,7 @@ function pickerRow(doc, {
   name.className = "jn-preview-name";
   name.textContent = unavailable ? t("JN.Creation.UnavailableSelected", { name: label }) : label;
   title.appendChild(name);
-  if (description) {
+  if (description && !plain) {
     const hint = doc.createElement("span");
     hint.className = "jn-preview-hint";
     hint.textContent = description;
@@ -343,6 +362,10 @@ export function openCreationPicker({
   entries = [],
   presets = [],
   selection = null,
+  flatPresets = false,
+  showDefaultToggle = false,
+  defaultEnabled = false,
+  onDefaultChange,
   onSelect,
   onClose,
   t = key => key
@@ -357,6 +380,21 @@ export function openCreationPicker({
     element,
     globalThis.game?.user
   );
+  if (showDefaultToggle) {
+    const toggle = doc.createElement("label");
+    toggle.className = "jn-creation-default";
+    const input = doc.createElement("input");
+    input.type = "checkbox";
+    input.checked = defaultEnabled === true;
+    input.className = "jn-creation-default-input";
+    input.addEventListener("change", () => onDefaultChange?.(input.checked === true));
+    const label = doc.createElement("span");
+    label.className = "jn-creation-default-label";
+    label.textContent = t("JN.Creation.SetAsDefault");
+    toggle.append(input, label);
+    element.appendChild(toggle);
+  }
+
   const list = doc.createElement("div");
   list.className = "jn-creation-picker-list";
   element.appendChild(list);
@@ -385,7 +423,7 @@ export function openCreationPicker({
 
   const heading = doc.createElement("div");
   heading.className = "jn-menu-heading";
-  heading.textContent = t("JN.Creation.RegisteredTypes");
+  heading.textContent = t("JN.Creation.NoteTypes");
   list.appendChild(heading);
   for (const entry of entries) {
     const candidate = { type: "entry", id: entry.id };
@@ -394,28 +432,45 @@ export function openCreationPicker({
     }));
   }
 
-  const groups = entries
-    .map(entry => ({
-      entry,
-      presets: presets.filter(preset => preset.creationTypeId === entry.id)
-    }))
-    .filter(group => group.presets.length);
-  if (groups.length) {
-    const presetHeading = doc.createElement("div");
-    presetHeading.className = "jn-menu-heading";
-    presetHeading.textContent = t("JN.Creation.MyPresets");
-    list.appendChild(presetHeading);
-    for (const group of groups) {
-      const subheading = doc.createElement("div");
-      subheading.className = "jn-menu-subheading";
-      subheading.textContent = creationEntryLabel(group.entry, t);
-      list.appendChild(subheading);
-      for (const preset of group.presets) {
+  if (flatPresets) {
+    if (presets.length) {
+      const presetHeading = doc.createElement("div");
+      presetHeading.className = "jn-menu-heading";
+      presetHeading.textContent = t("JN.Creation.Presets");
+      list.appendChild(presetHeading);
+      for (const preset of presets) {
+        const entry = entries.find(candidate => candidate.id === preset.creationTypeId) ?? null;
         const candidate = { type: "preset", id: preset.id };
         list.appendChild(pickerRow(doc, {
-          type: "preset", id: preset.id, preset, entry: group.entry,
-          selected: selectionMatches(candidate), t
+          type: "preset", id: preset.id, preset, entry,
+          selected: selectionMatches(candidate), plain: true, t
         }));
+      }
+    }
+  } else {
+    const groups = entries
+      .map(entry => ({
+        entry,
+        presets: presets.filter(preset => preset.creationTypeId === entry.id)
+      }))
+      .filter(group => group.presets.length);
+    if (groups.length) {
+      const presetHeading = doc.createElement("div");
+      presetHeading.className = "jn-menu-heading";
+      presetHeading.textContent = t("JN.Creation.MyPresets");
+      list.appendChild(presetHeading);
+      for (const group of groups) {
+        const subheading = doc.createElement("div");
+        subheading.className = "jn-menu-subheading";
+        subheading.textContent = creationEntryLabel(group.entry, t);
+        list.appendChild(subheading);
+        for (const preset of group.presets) {
+          const candidate = { type: "preset", id: preset.id };
+          list.appendChild(pickerRow(doc, {
+            type: "preset", id: preset.id, preset, entry: group.entry,
+            selected: selectionMatches(candidate), t
+          }));
+        }
       }
     }
   }
