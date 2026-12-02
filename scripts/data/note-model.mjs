@@ -79,7 +79,8 @@ export default class NoteModel extends foundry.abstract.TypeDataModel {
         targetPinRef: new fields.StringField({ required: false, blank: true, initial: "" }),
         routeAnchors: new fields.ArrayField(new fields.SchemaField({
           noteId: new fields.DocumentIdField(),
-          anchorId: new fields.StringField({ required: true })
+          anchorId: new fields.StringField({ required: true }),
+          pinRef: new fields.StringField({ required: false, blank: true, initial: "" })
         }), { required: false, maxLength: 24, initial: [] }),
         material: new fields.StringField({ required: false, choices: LINK_MATERIALS, initial: "linen" }),
         thickness: new fields.NumberField({

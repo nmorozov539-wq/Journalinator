@@ -1086,3 +1086,42 @@ test("R4/R7: arming the pin tool hides the note-control column and restores it o
     canvas.root.remove();
   }
 });
+
+test("dragging to connect pins preserves the main pin, even after arming a thread", async () => {
+  const noteId = await makeNote("# Connect without merging", 100, 100);
+  const actions = [];
+  const canvas = new JournalCanvas({ onBoardPinAction: action => actions.push(action) });
+  document.body.append(canvas.root);
+  canvas.pinsEnabled = true;
+  const layout = structuredClone(notesStore.getLayout());
+  layout.pins = { target: { noteId: "", x: 550, y: 280, isDefault: false } };
+  canvas.update(notesStore.getAllNotes(), layout);
+  try {
+    const sourceRef = `n:${noteId}:main`;
+    const source = canvas.pinLayer.querySelector(`[data-pin-ref="${sourceRef}"]`);
+    const target = canvas.pinLayer.querySelector('[data-pin-ref="p:target"]');
+    const startPoint = canvas.pins.point(sourceRef);
+    const start = screenPoint(canvas, startPoint.x, startPoint.y);
+    const end = screenPoint(canvas, 550, 280);
+
+    event(source, "pointerdown", ...start);
+    event(target, "pointermove", ...end);
+    assert.equal(target.classList.contains("jn-pin-merge-target"), false);
+    event(target, "pointerup", ...end);
+
+    event(source, "pointerdown", ...start);
+    event(source, "pointerup", ...start);
+    event(target, "pointerdown", end[0] - 8, end[1]);
+    event(target, "pointermove", ...end);
+    event(target, "pointerup", ...end);
+
+    assert.deepEqual(actions.map(action => [action.type, action.source, action.target]), [
+      ["connect", sourceRef, "p:target"], ["connect", sourceRef, "p:target"]
+    ]);
+    assert.ok(source.isConnected);
+    assert.equal(source.style.visibility, "");
+  } finally {
+    canvas.disconnectGeometry();
+    canvas.root.remove();
+  }
+});

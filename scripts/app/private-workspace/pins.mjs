@@ -5,6 +5,7 @@
  * `save` CAS seam for every batch. Pin conversion/deletion keeps link and pin-link
  * references in the same transaction.
  */
+import { endpointPinRef, planPinMerge, readBoardPin, removePinWaypoints, retargetLinkPin, routePinRef } from "../../board/pin-merge.mjs";
 import { validAnchorId } from "../../anchors.mjs";
 import { boardPinRef, normalizePinLink, resolvePin, validPinPosition } from "../../board-pins.mjs";
 import { validatedCreationAppearance } from "../../appearance/creation-defaults.mjs";
@@ -60,13 +61,10 @@ function mainPinReferenced(noteId, data) {
   ];
   for (const note of owners) {
     for (const link of note.links ?? []) {
-      if (note.id === noteId && link.sourceAnchorId === "main") return true;
-      if (link.targetId === noteId && link.targetAnchorId === "main") return true;
-      if ((link.routeAnchors ?? []).some(entry =>
-        entry?.noteId === noteId && entry?.anchorId === "main")) return true;
-      if (link.sourcePinRef === `n:${noteId}:main` || link.targetPinRef === `n:${noteId}:main`) {
-        return true;
-      }
+      const ref = `n:${noteId}:main`;
+      if (endpointPinRef(link, note.id, "source") === ref
+          || endpointPinRef(link, link.targetId, "target") === ref
+          || link.routeAnchors?.some(entry => routePinRef(entry) === ref)) return true;
     }
   }
   const mainRef = `n:${noteId}:main`;
@@ -108,15 +106,11 @@ export async function deletePins(ws, refs) {
   }
   const owners = new Set(removals.map(rem => rem.ownerId).filter(Boolean));
   // Any note whose links/pin-links change is part of the lock set, mirroring the shared path.
-  for (const note of Object.values(ws.workspace.notes ?? {})) {
-    for (const link of note.links ?? []) {
-      if (seen.has(link.sourcePinRef) || seen.has(link.targetPinRef)) owners.add(note.id);
-      for (const rem of removals) {
-        if (rem.kind !== "n") continue;
-        if (note.id === rem.ownerId && link.sourceAnchorId === rem.anchorId) owners.add(note.id);
-        if (link.targetId === rem.ownerId && link.targetAnchorId === rem.anchorId) owners.add(note.id);
-      }
-    }
+  for (const note of pinMergeNotes(ws.workspace).values()) {
+    if ((note.links ?? []).some(link =>
+      seen.has(endpointPinRef(link, note.id, "source"))
+      || seen.has(endpointPinRef(link, link.targetId, "target"))
+      || link.routeAnchors?.some(entry => seen.has(routePinRef(entry))))) owners.add(note.id);
   }
   for (const link of Object.values(ws.workspace.layout?.pinLinks ?? {})) {
     if (!seen.has(link.source) && !seen.has(link.target)) continue;
@@ -143,36 +137,95 @@ export async function deletePins(ws, refs) {
     for (const [id, link] of Object.entries(data.layout.pinLinks ?? {})) {
       if (seen.has(link.source) || seen.has(link.target)) delete data.layout.pinLinks[id];
     }
-    for (const note of Object.values(data.notes ?? {})) {
-      note.links = (note.links ?? []).filter(link => {
-        if (seen.has(link.sourcePinRef) || seen.has(link.targetPinRef)) return false;
-        for (const rem of removals) {
-          if (rem.kind !== "n") continue;
-          if (note.id === rem.ownerId && link.sourceAnchorId === rem.anchorId) return false;
-          if (link.targetId === rem.ownerId && link.targetAnchorId === rem.anchorId) return false;
-        }
-        return true;
-      });
-    }
-    for (const entry of data.trash ?? []) {
-      const note = entry?.note;
-      if (!note) continue;
-      note.links = (note.links ?? []).filter(link => {
-        if (seen.has(link.sourcePinRef) || seen.has(link.targetPinRef)) return false;
-        for (const rem of removals) {
-          if (rem.kind !== "n") continue;
-          if (note.id === rem.ownerId && link.sourceAnchorId === rem.anchorId) return false;
-          if (link.targetId === rem.ownerId && link.targetAnchorId === rem.anchorId) return false;
-        }
-        return true;
-      });
+    for (const note of pinMergeNotes(data).values()) {
+      note.links = (note.links ?? []).filter(link =>
+        !seen.has(endpointPinRef(link, note.id, "source"))
+        && !seen.has(endpointPinRef(link, link.targetId, "target"))
+      ).map(link => removePinWaypoints(link, seen));
     }
   });
 }
 
+function pinMergeNotes(data) {
+  return new Map([
+    ...(data.trash ?? []).filter(entry => entry?.note?.id).map(entry => [entry.note.id, entry.note]),
+    ...Object.entries(data.notes)
+  ]);
+}
+
+async function mergePins(ws, action) {
+  let undo;
+  const ok = await save(ws, data => {
+    const { layout } = data;
+    const owners = pinMergeNotes(data);
+    const live = new Map(Object.entries(data.notes));
+    const boxes = new Map(Object.entries(layout.cards).map(([id, card]) => [id, box(ws, card, live.get(id))]));
+    const { source, target } = action;
+    if (!resolvePin(source, layout, boxes) || !resolvePin(target, layout, boxes)) return false;
+    const plan = planPinMerge({
+      layout, live, source, target, notes: new Map([...owners].map(([id, note]) => [id, note.links ?? []]))
+    });
+    if (!plan || plan.owners.some(id => noteLockedByOther(ws, id))) return false;
+    const { from, links, pinLinks } = plan;
+    const attachment = from.main ? structuredClone(live.get(from.noteId).attachment) : undefined;
+    if (from.pinId) delete layout.pins[from.pinId];
+    else if (!from.main) delete layout.cards[from.noteId].anchors[from.anchorId];
+    else live.get(from.noteId).attachment = { ...attachment, mainPinEnabled: false };
+    for (const [id, { after }] of links) owners.get(id).links = after;
+    for (const [id, { after }] of pinLinks) {
+      if (after) layout.pinLinks[id] = after;
+      else delete layout.pinLinks[id];
+    }
+    undo = {
+      kind: "pinMerge", from: structuredClone(from), owners: plan.owners,
+      attachment, links: structuredClone(links), pinLinks: structuredClone(pinLinks)
+    };
+    ws.history.push(undo);
+  });
+  if (!ok) {
+    if (undo) ws.history = ws.history.filter(entry => entry !== undo);
+    return false;
+  }
+  while (ws.history.length > 20) ws.history.shift();
+  return true;
+}
+
+export async function undoPinMerge(ws, entry) {
+  const { from, attachment, links, pinLinks } = entry;
+  const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+  let stale = false;
+  const ok = await save(ws, data => {
+    if (entry.owners.some(id => noteLockedByOther(ws, id))) return false;
+    const { layout } = data;
+    const owners = pinMergeNotes(data);
+    const sourceCard = from.pinId ? null : layout.cards?.[from.noteId];
+    const sourceNote = from.main ? data.notes[from.noteId] : null;
+    if ((from.pinId && (layout.pins?.[from.pinId] || (from.noteId && !data.notes[from.noteId])))
+        || (!from.pinId && !sourceCard)
+        || (!from.main && sourceCard?.anchors?.[from.anchorId])
+        || (from.main && (!sourceNote || !same(sourceCard.anchors?.[from.anchorId], from.value)
+          || !same(sourceNote.attachment, { ...attachment, mainPinEnabled: false })))
+        || [...links].some(([id, state]) => !same(owners.get(id)?.links, state.after))
+        || [...pinLinks].some(([id, state]) => !same(layout.pinLinks?.[id] ?? null, state.after))) {
+      stale = true;
+      return false;
+    }
+    if (from.pinId) layout.pins[from.pinId] = from.value;
+    else if (!from.main) sourceCard.anchors[from.anchorId] = from.value;
+    else if (attachment === undefined) delete sourceNote.attachment;
+    else sourceNote.attachment = attachment;
+    for (const [id, { before }] of links) owners.get(id).links = before;
+    for (const [id, { before }] of pinLinks) layout.pinLinks[id] = before;
+  });
+  if (ok && ws.history.at(-1) === entry) ws.history.pop();
+  if (stale) ui.notifications?.warn(t("JN.Pin.UndoStale"));
+  return ok;
+}
+
 export async function boardPinAction(ws, action) {
-  if (!pinsEnabled()) return false;
-  if (!ws.workspace || !["add", "move", "connect", "delete", "updateLink", "deleteLink"].includes(action?.type)) return false;
+  if (!pinsEnabled() || !ws.workspace) return false;
+  if (action?.type === "merge") return mergePins(ws, action);
+  if (!["add", "move", "connect", "delete", "updateLink", "deleteLink"].includes(action?.type)) return false;
   let appearance = null;
   if (action.type === "add" || action.type === "connect") {
     const category = action.type === "add" ? "pin" : "link";
@@ -199,7 +252,10 @@ export async function boardPinAction(ws, action) {
       return;
     }
     if (action.type === "connect") {
-      if (action.source === action.target || !resolvePin(action.source, layout, boxes)
+      const live = new Map(Object.entries(data.notes));
+      if (action.source === action.target
+          || !readBoardPin(action.source, layout, live) || !readBoardPin(action.target, layout, live)
+          || !resolvePin(action.source, layout, boxes)
           || !resolvePin(action.target, layout, boxes)) return false;
       const connectOwners = [
         pinRefNoteId(ws, action.source, data), pinRefNoteId(ws, action.target, data)
@@ -247,18 +303,17 @@ export async function boardPinAction(ws, action) {
         if (anchors?.[anchorId]?.kind !== "minor") return false;
         delete anchors[anchorId];
       } else return false;
-      const cleanupOwners = [
-        ...Object.values(data.notes ?? {}),
-        ...(data.trash ?? []).map(entry => entry?.note).filter(Boolean)
-      ];
+      const cleanupOwners = pinMergeNotes(data);
       const affected = new Set(oldNoteId ? [oldNoteId] : []);
-      for (const note of cleanupOwners) {
-        for (const link of note.links ?? []) {
-          if (link.sourcePinRef === ref || link.targetPinRef === ref
-              || (oldNoteId && note.id === oldNoteId && link.sourceAnchorId === anchorId)
-              || (oldNoteId && link.targetId === oldNoteId && link.targetAnchorId === anchorId)) {
-            affected.add(note.id);
-          }
+      const removed = new Set([ref]);
+      for (const note of cleanupOwners.values()) {
+        const links = note.links ?? [];
+        const changed = links.filter(link => endpointPinRef(link, note.id, "source") !== ref
+          && endpointPinRef(link, link.targetId, "target") !== ref
+        ).map(link => removePinWaypoints(link, removed));
+        if (changed.length !== links.length || changed.some((link, index) => link !== links[index])) {
+          affected.add(note.id);
+          note.links = changed;
         }
       }
       for (const link of Object.values(layout.pinLinks)) {
@@ -271,12 +326,6 @@ export async function boardPinAction(ws, action) {
       if ([...affected].some(id => noteLockedByOther(ws, id))) return false;
       for (const [id, link] of Object.entries(layout.pinLinks)) {
         if (link.source === ref || link.target === ref) delete layout.pinLinks[id];
-      }
-      for (const note of cleanupOwners) {
-        note.links = (note.links ?? []).filter(link => link.sourcePinRef !== ref
-          && link.targetPinRef !== ref
-          && !(note.id === oldNoteId && link.sourceAnchorId === anchorId)
-          && !(link.targetId === oldNoteId && link.targetAnchorId === anchorId));
       }
       return;
     }
@@ -302,17 +351,13 @@ export async function boardPinAction(ws, action) {
       id = foundry.utils.randomID();
       delete card.anchors[anchorId];
       const newRef = boardPinRef(id);
-      const owners = [
-        ...Object.values(data.notes ?? {}),
-        ...(data.trash ?? []).map(entry => entry?.note).filter(Boolean)
-      ];
       const affected = new Set([oldNoteId]);
-      for (const note of owners) {
-        for (const link of note.links ?? []) {
-          if ((note.id === oldNoteId && link.sourceAnchorId === anchorId)
-              || (link.targetId === oldNoteId && link.targetAnchorId === anchorId)) {
-            affected.add(note.id);
-          }
+      for (const note of pinMergeNotes(data).values()) {
+        const links = note.links ?? [];
+        const changed = links.map(link => retargetLinkPin(link, note.id, ref, newRef));
+        if (changed.some((link, index) => link !== links[index])) {
+          affected.add(note.id);
+          note.links = changed;
         }
       }
       for (const link of Object.values(layout.pinLinks)) {
@@ -323,20 +368,6 @@ export async function boardPinAction(ws, action) {
         }
       }
       if ([...affected].some(owner => noteLockedByOther(ws, owner))) return false;
-      for (const note of owners) for (const link of note.links ?? []) {
-        if (note.id === oldNoteId && link.sourceAnchorId === anchorId) {
-          link.sourcePinRef = newRef;
-          link.sourceAnchorId = "";
-        }
-        if (link.targetId === oldNoteId && link.targetAnchorId === anchorId) {
-          link.targetPinRef = newRef;
-          link.targetAnchorId = "";
-        }
-        if (Array.isArray(link.routeAnchors)) {
-          link.routeAnchors = link.routeAnchors.filter(entry =>
-            !(entry?.noteId === oldNoteId && entry?.anchorId === anchorId));
-        }
-      }
       for (const link of Object.values(layout.pinLinks)) {
         if (link.source === ref) link.source = newRef;
         if (link.target === ref) link.target = newRef;

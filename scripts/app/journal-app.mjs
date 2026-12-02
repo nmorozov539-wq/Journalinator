@@ -20,6 +20,7 @@ import {
 import { createCreationController } from "./journal-app/creation.mjs";
 import { createEditorHost } from "./journal-app/editor-host.mjs";
 import { createSearchController } from "./journal-app/search.mjs";
+import { createLaserController } from "./journal-app/laser.mjs";
 import { createShellController, renderShellHTML } from "./journal-app/shell.mjs";
 import { createTopbarController } from "./journal-app/topbar.mjs";
 import { createTransferController } from "./journal-app/transfers.mjs";
@@ -307,6 +308,7 @@ export default class JournalApp extends ApplicationV2 {
   _creation = createCreationController(this);
   _search = createSearchController(this);
   _topbar = createTopbarController(this);
+  _laser = createLaserController(this);
   _shell = createShellController(this);
 
   /** Internal seam: the shared board canvas. */
@@ -572,6 +574,7 @@ export default class JournalApp extends ApplicationV2 {
 
   async _onClose() {
     this.#closing = true;
+    this._laser.dispose();
     this._undo.closeHistory();
     this._appearance.dispose();
     this.#canvas.finishInlineText();
@@ -851,6 +854,7 @@ export default class JournalApp extends ApplicationV2 {
 
   _onRender() {
     const root = this.element;
+    this._laser.bind(root);
     this.#normalizePinsOnce();
     this._appearance.bindPanel(root);
     // Board background picker: store the choice per client and re-render with the new theme.

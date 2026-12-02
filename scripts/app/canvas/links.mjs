@@ -25,6 +25,7 @@
  *   host.refreshGeometry()                   the coalesced geometry pass
  *   host.routes.routeWorldPoints(link, boxes) routed note waypoints (route-owned)
  */
+import { endpointPinRef, isCollapsedPinThread } from "../../board/pin-merge.mjs";
 import {
   CARD_SIDES, MAX_THREAD_PINS, THREAD_PIN_RADIUS, cardEdgeAt, cardPointAnchor, moveThreadPin,
   threadAttachment, validThreadPin
@@ -81,7 +82,9 @@ export function createLinkController(host) {
 
     for (const note of host.notes) {
       for (const link of note.system.links ?? []) {
-        if (!host.cardEls.has(note._id) || !host.cardEls.has(link.targetId)) continue;
+        if (!host.cardEls.has(note._id) || !host.cardEls.has(link.targetId)
+            || (isCollapsedPinThread(link, note._id)
+              && host._pinPoint(endpointPinRef(link, note._id, "source"), boxes))) continue;
         const a = boxes.get(note._id), b = boxes.get(link.targetId);
         const sourceSide = CARD_SIDES.includes(link.sourceSide) ? link.sourceSide : facingSide(a, b);
         const targetSide = CARD_SIDES.includes(link.targetSide) ? link.targetSide : facingSide(b, a);
@@ -226,9 +229,8 @@ export function createLinkController(host) {
     const savedPins = Array.isArray(link.pins) ? link.pins.slice(0, MAX_THREAD_PINS).filter(validThreadPin) : [];
     const pins = host.pinDrag?.id === link.id ? moveThreadPin(savedPins, host.pinDrag) ?? savedPins : savedPins;
     // Stable route order: source endpoint -> free board pins (in stored order) -> routed note
-    // waypoints (in `routeAnchors` order) -> target endpoint. Route A only ever resolves the
-    // canonical `main` attachment anchor, so a stale/malicious entry can never route through a
-    // minor pin; missing anchors are ignored rather than synthesized.
+    // waypoints (in `routeAnchors` order) -> target endpoint. A merged waypoint follows its
+    // physical pin reference. Missing anchors are skipped.
     const routePoints = host.routes.routeWorldPoints(link, boxes);
     const waypoints = [...pins, ...routePoints];
     return { p, r, cosmetics, slack, savedPins, pins, routePoints, waypoints, motion };
@@ -260,7 +262,7 @@ export function createLinkController(host) {
         savedPins.length, (link.id === host.selectedLinkId || host.selectedLinkIds.has(link.id)) ? 1 : 0, dimmed ? 1 : 0,
         sourceSide, targetSide, link.sourceAnchorId ?? "", link.targetAnchorId ?? "",
         link.sourcePinRef ?? "", link.targetPinRef ?? "",
-        (link.routeAnchors ?? []).map(entry => `${entry?.noteId ?? ""}:${entry?.anchorId ?? ""}`).join(","),
+        (link.routeAnchors ?? []).map(entry => `${entry?.noteId ?? ""}:${entry?.anchorId ?? ""}:${entry?.pinRef ?? ""}`).join(","),
         // The resolved look is structure-level: a settings change rebuilds, while a pure
         // geometry drag leaves this key untouched and stays on the fast path.
         canonical ? JSON.stringify(canonical) : ""

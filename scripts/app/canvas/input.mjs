@@ -68,6 +68,16 @@ function isProtectedUiTarget(target) {
   return !!target?.closest?.(PROTECTED_UI_SELECTOR);
 }
 
+export function cardAtPointer(host, ev) {
+  // An attachment pin lives in `.jn-pin-layer`, outside its card, so DOM ancestry can never
+  // find the owning card. Its dataset is the authoritative note identity.
+  const pin = ev.target.closest?.(".jn-pin[data-anchor-id]");
+  const pinCard = pin?.dataset.noteId ? host.cardEls.get(pin.dataset.noteId) : null;
+  if (pinCard && host.world.contains(pinCard)) return pinCard;
+  return ev.target.closest?.(".jn-card") ?? host.root.ownerDocument.elementsFromPoint?.(ev.clientX, ev.clientY)
+    .map(element => element.closest(".jn-card")).find(element => element && host.world.contains(element)) ?? null;
+}
+
 export function createInputController(host) {
   /**
    * The draw preview is a real thread in the pen's look (material, thickness, dye, hang, ends),
@@ -362,7 +372,72 @@ export function createInputController(host) {
     for (const pin of host.root.querySelectorAll("[data-pin-ref]")) pin.style.visibility = "";
   }
 
+  let mergeHighlight = null;
+  let mergeHint = null;
+
+  function showPinMerge(target) {
+    if (mergeHighlight !== target) {
+      mergeHighlight?.classList.remove("jn-pin-merge-target");
+      target?.classList.add("jn-pin-merge-target");
+      mergeHighlight = target;
+    }
+    if (!mergeHint && target) {
+      mergeHint = host.root.ownerDocument.createElement("div");
+      mergeHint.className = "jn-link-placement-hint jn-pin-merge-hint";
+      mergeHint.setAttribute("role", "status");
+      mergeHint.textContent = t("JN.Pin.MergeHint");
+      host.root.append(mergeHint);
+    }
+    if (mergeHint) mergeHint.hidden = !target;
+  }
+
+  function pinMergeTarget(gesture, source, ev) {
+    if (host.readOnly || gesture.locked || gesture.refs?.length > 1
+        || (source.startsWith("p:") && host.layout.pins?.[source.slice(2)]?.isDefault)
+        || !host.callbacks.onBoardPinAction || host.isNoteLocked(host.pins.ownerNoteId(source))) return null;
+    // Keep snap targets anchored to their pre-drag positions. Moving an attached pin previews
+    // moving its owner too, which would otherwise pull nearby pins away from the pointer.
+    gesture.mergePositions ??= new Map([...host.pinLayer.querySelectorAll("[data-pin-ref]")]
+      .map(pin => [pin.dataset.pinRef, host.pins.point(pin.dataset.pinRef)]));
+    const at = host.viewport.toWorld(ev.clientX, ev.clientY);
+    let radius = Math.max(PIN_SCREEN_HIT_RADIUS + 3, PIN_WORLD_SIZE * host.view.k / 2) / host.view.k;
+    let nearest = null;
+    for (const pin of host.pinLayer.querySelectorAll("[data-pin-ref]")) {
+      const ref = pin.dataset.pinRef;
+      const position = gesture.mergePositions.get(ref);
+      if (!position || ref === source) continue;
+      const distance = Math.hypot(at.x - position.x, at.y - position.y);
+      if (distance <= radius) {
+        nearest = pin;
+        radius = distance;
+      }
+    }
+    const target = nearest?.dataset.pinRef;
+    if (!target || (host.pins.isMainRef(source) && host.pins.isMainRef(target))
+        || host.isNoteLocked(host.pins.ownerNoteId(target))) return null;
+    return nearest;
+  }
+
+  function previewPinMerge(gesture, source, ev) {
+    const target = pinMergeTarget(gesture, source, ev);
+    gesture.mergeTargetRef = target?.dataset.pinRef ?? null;
+    return target;
+  }
+
+  function confirmedPinMerge(gesture, source, ev) {
+    if (ev.type !== "pointerup" || !gesture.mergeTargetRef) return null;
+    const target = pinMergeTarget(gesture, source, ev);
+    return target?.dataset.pinRef === gesture.mergeTargetRef ? target : null;
+  }
+
+  function mergePin(source, target) {
+    return host.callbacks.onBoardPinAction({
+      type: "merge", source, target: target.dataset.pinRef, undoId: foundry.utils.randomID()
+    });
+  }
+
   function cancelPinInteraction({ pending = false } = {}) {
+    showPinMerge(null);
     if (!host.pinInteraction) return;
     host.pins.cancelDragFrame();
     host.viewport.stopEdgePan();
@@ -384,13 +459,16 @@ export function createInputController(host) {
     // pointermove never forces a fresh layout just to convert client to world coordinates.
     state.rect ??= host.root.getBoundingClientRect();
     const point = host.viewport.toWorld(ev.clientX, ev.clientY, state.rect);
+    if (state.press?.canMerge && state.press.moved > DRAG_THRESHOLD) {
+      const merge = previewPinMerge(state.press, state.sourceRef, ev);
+      if (merge && state.groupDrag && !mergeHighlight) host.pins.restoreGroupDrag(state.groupDrag);
+      showPinMerge(merge);
+      if (merge && state.groupDrag) return;
+    }
     if (state.mode === "move-owner") {
       const drag = state.groupDrag;
       if (!drag) return;
       drag.moved = Math.max(drag.moved, Math.abs(ev.clientX - drag.sx) + Math.abs(ev.clientY - drag.sy));
-      for (const pin of host.root.querySelectorAll("[data-pin-ref]")) {
-        if (pin.dataset.pinRef === state.sourceRef) pin.style.visibility = "hidden";
-      }
       host.pins.previewGroupDrag(drag, ev);
       return;
     }
@@ -531,16 +609,6 @@ export function createInputController(host) {
     endLinkPreview();
   }
 
-  function linkCardAt(ev) {
-    // An attachment pin lives in `.jn-pin-layer`, outside its card, so DOM ancestry can never
-    // find the owning card. Its dataset is the authoritative note identity.
-    const pin = ev.target.closest?.(".jn-pin[data-anchor-id]");
-    const pinCard = pin?.dataset.noteId ? host.cardEls.get(pin.dataset.noteId) : null;
-    if (pinCard && host.world.contains(pinCard)) return pinCard;
-    return ev.target.closest?.(".jn-card") ?? document.elementsFromPoint?.(ev.clientX, ev.clientY)
-      .map(element => element.closest(".jn-card")).find(element => element && host.world.contains(element)) ?? null;
-  }
-
   function linkEdgeAt(card, world) {
     if (!card) return null;
     const id = card.dataset.id;
@@ -636,7 +704,7 @@ export function createInputController(host) {
 
   function pickLinkPoint(ev) {
     const world = host.viewport.toWorld(ev.clientX, ev.clientY);
-    const card = linkCardAt(ev);
+    const card = cardAtPointer(host, ev);
     const anchorHit = linkAnchorAt(card, world, ev.target.closest?.(".jn-pin"));
     const edge = anchorHit ? null : linkEdgeAt(card, world);
     const reusable = edge ? reusableEdgeAnchor(edge) : null;
@@ -702,7 +770,7 @@ export function createInputController(host) {
   /** Live link-tool magnet preview: an existing pin or the proposed new minor point. */
   function updateLinkTargetPreview(ev, world) {
     if (!host.linkPlacement || !host.pinTarget) return;
-    const card = linkCardAt(ev);
+    const card = cardAtPointer(host, ev);
     const anchorHit = linkAnchorAt(card, world, ev.target.closest?.(".jn-pin"));
     const edge = anchorHit ? null : linkEdgeAt(card, world);
     const reusable = edge ? reusableEdgeAnchor(edge) : null;
@@ -874,9 +942,18 @@ export function createInputController(host) {
         host.root.focus({ preventScroll: true });
         return;
       }
+      if (ev.key === "Escape" && drag?.type === "pin-selection") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        host.pins.restoreGroupDrag(drag);
+        drag = null;
+        showPinMerge(null);
+        return;
+      }
       if (ev.key === "Escape" && host.pinInteraction) {
         ev.preventDefault();
         ev.stopPropagation();
+        if (host.pinInteraction.groupDrag) host.pins.restoreGroupDrag(host.pinInteraction.groupDrag);
         cancelPinInteraction();
         host.pins.setSelected(null);
         return;
@@ -990,6 +1067,7 @@ export function createInputController(host) {
               const refs = selected.includes(state.sourceRef) ? selected : [state.sourceRef];
               state.groupDrag = {
                 ref: state.sourceRef,
+                refs,
                 sx: ev.clientX,
                 sy: ev.clientY,
                 moved: 0,
@@ -999,6 +1077,11 @@ export function createInputController(host) {
             }
           }
           state.press = { sx: ev.clientX, sy: ev.clientY, moved: 0,
+            // A press on a second endpoint finishes the armed thread. The armed source
+            // is never the object being moved by that press.
+            canMerge: same && state.mode !== "thread",
+            refs: state.groupDrag?.refs,
+            locked: state.groupDrag?.locked,
             finish: state.mode === "thread" || state.mode === "move" && !same
               || state.mode === "move-owner" && !same };
           // Capture is taken on the first real movement, not on a plain press.
@@ -1228,7 +1311,7 @@ export function createInputController(host) {
       host.hoverPinRef = pointedPin?.dataset.pinRef ?? null;
       if (host.linkPlacement) {
         const world = host.viewport.toWorld(ev.clientX, ev.clientY);
-        const card = linkCardAt(ev);
+        const card = cardAtPointer(host, ev);
         const edge = linkEdgeAt(card, world);
         host.edgePin.style.display = edge ? "" : "none";
         if (edge) {
@@ -1270,7 +1353,12 @@ export function createInputController(host) {
         host.cardSizes.delete(drag.id);
         host.links.queueLinkDraw();
       } else if (drag.type === "pin-selection") {
-        if (drag.moved > DRAG_THRESHOLD) host.pins.previewGroupDrag(drag, ev);
+        if (drag.moved > DRAG_THRESHOLD) {
+          const merge = previewPinMerge(drag, drag.ref, ev);
+          if (merge && !mergeHighlight) host.pins.restoreGroupDrag(drag);
+          if (!merge) host.pins.previewGroupDrag(drag, ev);
+          showPinMerge(merge);
+        }
       } else if (drag.type === "card") {
         if (drag.readOnly) return;
         for (const id of drag.ids) {
@@ -1336,8 +1424,15 @@ export function createInputController(host) {
         const state = host.pinInteraction;
         const press = state.press;
         state.press = null;
-        if (ev.type !== "pointerup") cancelPinInteraction();
-        else if (state.mode === "move" || state.mode === "move-owner") {
+        const merge = press.canMerge ? confirmedPinMerge(press, state.sourceRef, ev) : null;
+        if (merge) {
+          if (state.groupDrag) host.pins.restoreGroupDrag(state.groupDrag);
+          cancelPinInteraction();
+          void mergePin(state.sourceRef, merge);
+        } else if (ev.type !== "pointerup") {
+          if (state.groupDrag) host.pins.restoreGroupDrag(state.groupDrag);
+          cancelPinInteraction();
+        } else if (state.mode === "move" || state.mode === "move-owner") {
           if (press.moved > DRAG_THRESHOLD || press.finish) finishPinMove(ev);
           else updatePinInteraction(ev);
         } else if (press.moved > DRAG_THRESHOLD || press.finish) finishPinConnection(ev);
@@ -1384,7 +1479,13 @@ export function createInputController(host) {
           host.links.flushLinkDraw();
         }
       } else if (drag.type === "pin-selection") {
-        if (wasClick) host.pins.applyClick(drag.ref, drag.additive);
+        const merge = !wasClick ? confirmedPinMerge(drag, drag.ref, ev) : null;
+        showPinMerge(null);
+        if (merge) {
+          host.pins.restoreGroupDrag(drag);
+          void mergePin(drag.ref, merge);
+        } else if (ev.type !== "pointerup") host.pins.restoreGroupDrag(drag);
+        else if (wasClick) host.pins.applyClick(drag.ref, drag.additive);
         else void host.pins.commitGroupDrag(drag, ev);
       } else if (drag.type === "card") {
         if (wasClick) {
@@ -1554,6 +1655,11 @@ export function createInputController(host) {
     };
     host.root.addEventListener("pointerup", finishDrag);
     host.root.addEventListener("pointercancel", finishDrag);
+    host.root.addEventListener("lostpointercapture", ev => {
+      if (ev.target === host.root && (host.pinInteraction?.press?.captured || drag?.type === "pin-selection")) {
+        finishDrag(ev);
+      }
+    });
     host.root.addEventListener("contextmenu", ev => {
       if (isProtectedUiTarget(ev.target)) return;
       if (host.pinTool) {

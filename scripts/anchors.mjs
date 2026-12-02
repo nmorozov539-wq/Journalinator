@@ -131,6 +131,34 @@ export function projectToEdge(box, toward) {
   return { point, side, distance };
 }
 
+function anchorRefParts(ref) {
+  if (typeof ref !== "string" || !ref.startsWith("n:")) return [];
+  const separator = ref.indexOf(":", 2);
+  return separator < 0 ? [] : [ref.slice(2, separator), ref.slice(separator + 1)];
+}
+
+function canonicalPinRef(ref, aliasFor) {
+  const [noteId, anchorId] = anchorRefParts(ref);
+  const canonical = aliasFor(noteId, anchorId);
+  return canonical ? `n:${noteId}:${canonical}` : ref;
+}
+
+function rewritePinAliases(link, aliasFor) {
+  const changes = {};
+  for (const key of ["sourcePinRef", "targetPinRef"]) {
+    const ref = canonicalPinRef(link[key], aliasFor);
+    if (ref !== link[key]) changes[key] = ref;
+  }
+  if (link.routeAnchors?.length) {
+    const routes = link.routeAnchors.map(entry => {
+      const pinRef = canonicalPinRef(entry?.pinRef, aliasFor);
+      return pinRef === entry?.pinRef ? entry : { ...entry, pinRef };
+    });
+    if (routes.some((entry, index) => entry !== link.routeAnchors[index])) changes.routeAnchors = routes;
+  }
+  return Object.keys(changes).length ? { ...link, ...changes } : link;
+}
+
 /** All anchor ids referenced by links, keyed by the note that owns the anchor. */
 export function collectAnchorRefs(notes) {
   const refs = new Map();
@@ -144,7 +172,11 @@ export function collectAnchorRefs(notes) {
     for (const link of note?.system?.links ?? note?.links ?? []) {
       add(sourceId, link.sourceAnchorId);
       add(link.targetId, link.targetAnchorId);
-      for (const route of link.routeAnchors ?? []) add(route.noteId, route.anchorId);
+      for (const endpoint of [link.sourcePinRef, link.targetPinRef]) add(...anchorRefParts(endpoint));
+      for (const route of link.routeAnchors ?? []) {
+        add(route.noteId, route.anchorId);
+        add(...anchorRefParts(route.pinRef));
+      }
     }
   }
   return refs;
@@ -212,6 +244,8 @@ export function canonicalizeMainAnchors(cards, notes) {
             nextLink = { ...(nextLink === link ? link : nextLink), routeAnchors: routes };
           }
         }
+        nextLink = rewritePinAliases(nextLink, (owner, id) =>
+          aliasToMain.get(owner)?.has(id) ? MAIN_ANCHOR_ID : undefined);
         if (nextLink !== link) touched = true;
         return nextLink;
       });
@@ -320,6 +354,7 @@ export function mergeNearbyMinorAnchors(cards, notes, {
             nextLink = { ...nextLink, routeAnchors: routes };
           }
         }
+        nextLink = rewritePinAliases(nextLink, aliasFor);
         if (nextLink !== link) touched = true;
         return nextLink;
       });

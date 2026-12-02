@@ -71,7 +71,10 @@ function pruneStaleRouteAnchors(shared, value, selfId) {
       dropped = true;
       continue;
     }
-    routeAnchors.push({ noteId: entry.noteId, anchorId: entry.anchorId });
+    routeAnchors.push({
+      noteId: entry.noteId, anchorId: entry.anchorId,
+      ...(entry.pinRef ? { pinRef: entry.pinRef } : {})
+    });
   }
   return { routeAnchors, dropped };
 }
@@ -227,9 +230,16 @@ export async function handleRouteNoteOnLink(shared, message, senderUserId) {
           return;
         }
 
+        // The new waypoint is server generated. Carry forward only pin overrides already on
+        // this thread, after validating and scoping its logical route notes.
+        const existingPins = new Map(pruned.routeAnchors.map(entry => [entry.noteId, entry.pinRef]));
+        const routeAnchors = scoped.map(entry => {
+          const pinRef = existingPins.get(entry.noteId);
+          return pinRef ? { ...entry, pinRef } : entry;
+        });
         const beforeLinks = deepClone(sourcePage.system.links ?? []);
         const nextLinks = beforeLinks.map(item =>
-          item.id === link.id ? { ...item, routeAnchors: scoped } : item);
+          item.id === link.id ? { ...item, routeAnchors } : item);
         try {
           await sourcePage.update({ "system.links": nextLinks });
         } catch (err) {

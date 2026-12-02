@@ -689,8 +689,19 @@ async function restoreSharedGraph(snapshot) {
     try {
       // objectRestoreChanges emits `-=` markers for path-safe keys added by the failed write, so
       // recursive merge cannot leave a new pin/label/anchor behind.
+      const anchorDeletions = {};
+      for (const [noteId, card] of Object.entries(before.cards ?? {})) {
+        const anchors = current?.cards?.[noteId]?.anchors;
+        if (!isSafeObjectKey(noteId) || !anchors) continue;
+        for (const id of Object.keys(anchors)) {
+          if (isSafeObjectKey(id) && !Object.hasOwn(card?.anchors ?? {}, id)) {
+            anchorDeletions[`system.cards.${noteId}.anchors.-=${id}`] = null;
+          }
+        }
+      }
       await snapshot.layoutDoc.update({
         ...objectRestoreChanges("system.cards", current?.cards, before.cards ?? {}),
+        ...anchorDeletions,
         ...objectRestoreChanges("system.labels", current?.labels, before.labels ?? {}),
         ...objectRestoreChanges("system.pins", current?.pins, before.pins ?? {}),
         ...objectRestoreChanges("system.pinLinks", current?.pinLinks, before.pinLinks ?? {})

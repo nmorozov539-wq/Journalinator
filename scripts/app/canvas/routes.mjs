@@ -100,7 +100,7 @@ function distanceToThreadTokens(tokens, point) {
 }
 
 export function createRouteController(host) {
-  /** Resolve `link.routeAnchors` to world points, canonical main anchors only. */
+  /** Resolve note-local waypoints and physical pin overrides to world points. */
   function routeWorldPoints(link, boxes) {
     const entries = Array.isArray(link.routeAnchors) ? link.routeAnchors : [];
     const points = [];
@@ -109,6 +109,11 @@ export function createRouteController(host) {
     // trashed notes are skipped here too; the active GM prunes them on the next route write.
     if (!host._pinsOn()) return points;
     for (const entry of entries) {
+      if (entry?.pinRef) {
+        const point = host._pinPoint(entry.pinRef, boxes);
+        if (point) points.push(point);
+        continue;
+      }
       if (!entry || entry.anchorId !== MAIN_ANCHOR_ID) continue;
       const box = boxes.get(entry.noteId);
       if (!box) continue;

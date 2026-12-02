@@ -25,9 +25,16 @@ export function tooltipAttrs(label) {
 function toolbarButton(className, icon, label, disabled = false, badge = null, pressed = false) {
   const count = Number.isFinite(badge) && badge > 0
     ? `<span class="jn-toolbar-badge" aria-hidden="true">${badge}</span>` : "";
+  const glyph = icon === "laser-pointer"
+    ? `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+        stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 17.5 11.5 9l4 4L7 21.5zM9.5 11l4 4M15.5 9l3-3"/>
+        <path d="M18 2v1.5M21 5.5h1.5M20.5 3l1-1"/>
+      </svg>`
+    : `<i class="fa-solid ${icon}" aria-hidden="true"></i>`;
   return `<button type="button" class="jn-toolbar-icon ${className}${pressed ? " on" : ""}"${disabled ? " disabled" : ""}
     ${pressed ? 'aria-pressed="true"' : 'aria-pressed="false"'} ${tooltipAttrs(label)}>
-    <i class="fa-solid ${icon}" aria-hidden="true"></i>${count}</button>`;
+    ${glyph}${count}</button>`;
 }
 
 /** Stored-layout filters only: All is represented by `null`. */
@@ -216,7 +223,7 @@ export function renderToolbar({
       ${pinButton({ isPrivate: false, disabled: offline, active: sharedPinActive })}
       ${penMenuMarkup("journalinator-pen-menu", offline)}
       ${toolbarButton("journalinator-sub-board", "fa-vector-square", t("JN.TopBar.SubBoardSoon"), true)}
-      ${toolbarButton("journalinator-laser", "fa-wand-magic-sparkles", t("JN.TopBar.LaserSoon"), true)}
+      ${toolbarButton("journalinator-laser", "laser-pointer", t("JN.TopBar.Laser"))}
     </div>
     <div class="jn-toolbar-group">
       <details class="jn-toolbar-dropdown journalinator-filters${filterAuthors.size || layoutFilter ? " on" : ""}">
@@ -249,7 +256,7 @@ export function renderToolbar({
       ${privatePage ? pinButton({ isPrivate: true, disabled: false, active: privatePinActive }) : ""}
       ${privatePage ? penMenuMarkup("journalinator-private-pen-menu") : ""}
       ${toolbarButton("journalinator-sub-board", "fa-vector-square", t("JN.TopBar.SubBoardSoon"), true)}
-      ${toolbarButton("journalinator-laser", "fa-wand-magic-sparkles", t("JN.TopBar.LaserSoon"), true)}
+      ${toolbarButton("journalinator-laser", "laser-pointer", t("JN.TopBar.Laser"))}
     </div>
     <div class="jn-toolbar-group">
       <details class="jn-toolbar-dropdown journalinator-filters${layoutFilter ? " on" : ""}">

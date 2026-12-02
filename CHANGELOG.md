@@ -2,7 +2,11 @@
 
 Patch notes for every published Journalinator version, plus the historical investigation-board/pre-alpha builds that were skipped at the time. Versions 0.4–0.7 were not published as separate Journalinator releases; 0.7.25 is the investigation-board build recorded here.
 
-## Unreleased — 0.11.4 groundwork
+## 0.11.4 — Laser pointer and pin merging
+
+- Moving a single pin in Pins only mode can now snap and merge when dropped on the highlighted pin. Drawing a thread keeps both pins. The destination keeps its appearance, threads reroute, and one Undo restores the original pins and threads. Two main pins cannot merge.
+
+- Added the hold-to-point Laser tool. It uses each player's Foundry color for a fading board trail, whole-note outlines and visible control highlights. Shared board viewers can all point, while private board gestures stay local.
 
 - Lowered the shared canvas zoom floor from 0.3 to 0.05 and aligned wheel, fit and restored-view floors around shared constants. Added `fitBounds()` for arbitrary world rectangles, `visibleWorldBounds()` for culling, and compact/marker overview tiers for low zoom. These are groundwork for the sub-board implementation; live Foundry visual verification is still pending.
 - Retired the decorative Canvas Frame editor. New backgrounds no longer write a `frame` value; stored frame data remains read-compatible and continues to render. Removed the unused Frame placeholder, CSS and localization strings.

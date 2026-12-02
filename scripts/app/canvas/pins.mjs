@@ -19,6 +19,7 @@ import {
   ANCHOR_MERGE_TOLERANCE, MAIN_ANCHOR_ID, anchorWorld, isMainAnchor, minorOnEdge,
   validAnchorId
 } from "../../anchors.mjs";
+import { readBoardPin, routePinRef } from "../../board/pin-merge.mjs";
 import { boardPinRef, pinRef, resolvePin } from "../../board-pins.mjs";
 import { pinnedThreadPath, threadLayerSpecs } from "../../link-thread.mjs";
 import { t } from "../../i18n.mjs";
@@ -282,7 +283,11 @@ export function createPinController(host) {
 
   function isMainRef(ref) {
     if (typeof ref !== "string" || !ref.startsWith("n:")) return false;
-    return ref.slice(ref.indexOf(":", 2) + 1) === "main";
+    const split = ref.indexOf(":", 2);
+    if (split < 0) return false;
+    const anchorId = ref.slice(split + 1);
+    return anchorId === MAIN_ANCHOR_ID
+      || isMainAnchor(host.layout.cards?.[ref.slice(2, split)]?.anchors?.[anchorId]);
   }
 
   function setSelection(refs, primary = null) {
@@ -526,7 +531,8 @@ export function createPinController(host) {
     const anchorId = split > 2 ? ref.slice(split + 1) : "";
     for (const note of host.notes ?? []) {
       for (const link of note.system?.links ?? []) {
-        if (link?.sourcePinRef === ref || link?.targetPinRef === ref) {
+        if (link?.sourcePinRef === ref || link?.targetPinRef === ref
+            || link?.routeAnchors?.some(entry => routePinRef(entry) === ref)) {
           links.add(`note:${note._id}:${link.id}`);
           continue;
         }
@@ -632,6 +638,7 @@ export function createPinController(host) {
   }
 
   function point(ref, boxes = null) {
+    if (!readBoardPin(ref, host.layout, host.notesById)) return null;
     if (host.pinOverride?.ref === ref) return host.pinOverride.point;
     if (host.groupPinOverrides.has(ref)) return host.groupPinOverrides.get(ref);
     return resolvePin(ref, host.layout, boxes

@@ -5,6 +5,7 @@ import {
   applyEditState, applyLeaseChanged, applyPreview, applyRevoked, clientSessionId, noteBodyHash
 } from "../edit-session.mjs";
 import { t } from "../i18n.mjs";
+import { receiveLaser } from "./laser.mjs";
 
 /** In-flight targeted protocol requests; only the transport owns their lifecycle. */
 const pendingEditReplies = new Map();
@@ -81,6 +82,10 @@ export function acknowledgeWriteApplied(userId, payload) {
 }
 export function registerSocket() {
   game.socket.on(CHANNEL, (message, senderUserId) => {
+    if (message?.type === "laserPointer") {
+      receiveLaser(message, senderUserId);
+      return;
+    }
     const activeGM = game.users.activeGM?.id ?? null;
 
     // Targeted protocol replies are resolved before the GM-only gate: a player never

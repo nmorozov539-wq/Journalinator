@@ -199,3 +199,45 @@
 .jn-canvas.jn-marker-zoom .jn-card .jn-card-paper { box-shadow: none; }
 .jn-canvas.jn-marker-zoom .jn-card .jn-card-resize { display: none; }
 
+
+/* Laser pointer */
+.journalinator-root.jn-laser-armed,
+.journalinator-root.jn-laser-armed .jn-canvas,
+.journalinator-root.jn-laser-armed :is(button, summary, .jn-card):not(.journalinator-laser) {
+  cursor: crosshair;
+}
+
+.jn-canvas > .jn-laser-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 20;
+  pointer-events: none;
+}
+
+.journalinator-root .jn-laser-highlight:not(.jn-card) {
+  box-shadow: var(--jn-laser-rings);
+}
+
+.journalinator-root .jn-card.jn-laser-highlight {
+  opacity: 1;
+}
+
+.jn-card.jn-laser-highlight::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 9;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--jn-laser-color) 20%, transparent);
+  box-shadow: var(--jn-laser-rings),
+    0 0 calc(16px / var(--jn-board-zoom, 1)) calc(6px / var(--jn-board-zoom, 1))
+      color-mix(in srgb, var(--jn-laser-color) 75%, transparent);
+  pointer-events: none;
+}
+
+.jn-canvas .jn-pin-layer .jn-pin.jn-pin-merge-target::after {
+  outline: calc(3px / var(--jn-board-zoom, 1)) solid var(--jn-acc);
+  box-shadow: 0 0 0 calc(5px / var(--jn-board-zoom, 1)) var(--jn-bg);
+}

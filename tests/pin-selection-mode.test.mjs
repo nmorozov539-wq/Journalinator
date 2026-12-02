@@ -827,3 +827,75 @@ test("private deletePins uses one workspace save and removes the same refs and l
   assert.equal((after.notes[a.id].links ?? []).some(link => link.id === "privateWire"), false);
   assert.ok(before.layout.cards[a.id].anchors.minor1, "the previous revision is untouched");
 });
+
+test("dragging one pin snaps to a destination, with a reversible private merge", async () => {
+  const page = await privateStore.createFor(gm);
+  const workspace = new PrivateWorkspace();
+  workspace.setPage(page);
+  const { note, card } = privateStore.makeNote({
+    body: "# Pin merge", layout: "plain", x: 25, y: 25,
+    cards: workspace.layout().cards, notes: workspace.workspace.notes
+  });
+  const { note: second, card: secondCard } = privateStore.makeNote({
+    body: "# Pin destination", layout: "plain", x: 400, y: 25,
+    cards: workspace.layout().cards, notes: workspace.workspace.notes
+  });
+  workspace.workspace.notes[note.id] = note;
+  workspace.workspace.notes[second.id] = second;
+  workspace.workspace.layout.cards[note.id] = card;
+  workspace.workspace.layout.cards[second.id] = secondCard;
+  const source = pinRef(note.id);
+  const otherMain = pinRef(second.id);
+  const target = "p:destination";
+  const free = { noteId: "", x: 350, y: 240, isDefault: false };
+  workspace.workspace.layout.pins = { destination: free };
+  note.links = [{
+    id: "wire", targetId: second.id, sourceAnchorId: "main", targetAnchorId: "main",
+    routeAnchors: [], color: "", label: ""
+  }];
+  await privateStore.save(page, workspace.workspace, privateStore.flags(page).rev);
+  const before = privateStore.read(page);
+  const canvas = workspace.canvas;
+  document.body.append(canvas.root);
+  canvas.pinsEnabled = true;
+  try {
+    assert.equal(await workspace.boardPinAction({ type: "merge", source, target: otherMain }), false);
+    canvas.update(workspace.notes(), workspace.layout());
+    canvas.setSelectionMode({ mode: "pins", excludeMainPins: false });
+    canvas.view = { x: 0, y: 0, k: 1 };
+    const sourceEl = canvas.pinLayer.querySelector(`[data-pin-ref="${source}"]`);
+    const mainEl = canvas.pinLayer.querySelector(`[data-pin-ref="${otherMain}"]`);
+    const targetEl = canvas.pinLayer.querySelector(`[data-pin-ref="${target}"]`);
+    const start = canvas.pins.point(source);
+    const banned = canvas.pins.point(otherMain);
+    event(sourceEl, "pointerdown", start.x, start.y);
+    event(canvas.root, "pointermove", banned.x, banned.y);
+    assert.equal(mainEl.classList.contains("jn-pin-merge-target"), false);
+    event(canvas.root, "pointermove", free.x, free.y);
+    assert.ok(targetEl.classList.contains("jn-pin-merge-target"));
+    canvas.root.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    assert.equal(targetEl.classList.contains("jn-pin-merge-target"), false);
+    event(canvas.root, "pointerup", free.x, free.y);
+    await workspace.writeTail;
+    assert.deepEqual(privateStore.read(page), before, "cancelling the preview does not move or merge a pin");
+
+    event(sourceEl, "pointerdown", start.x, start.y);
+    event(canvas.root, "pointermove", free.x, free.y);
+    event(canvas.root, "pointerup", free.x, free.y);
+    await workspace.writeTail;
+    const merged = privateStore.read(page);
+    assert.deepEqual(merged.layout.cards[note.id], before.layout.cards[note.id]);
+    assert.deepEqual(merged.layout.pins.destination, before.layout.pins.destination);
+    assert.equal(merged.notes[note.id].attachment.mainPinEnabled, false);
+    assert.equal(merged.notes[note.id].links[0].sourcePinRef, target);
+    canvas.update(workspace.notes(), workspace.layout());
+    assert.equal(canvas.threads.get("wire")?.start.x, free.x);
+    assert.equal(canvas.threads.get("wire")?.start.y, free.y);
+    assert.equal(await workspace.undo(), true);
+    assert.deepEqual(privateStore.read(page), before);
+  } finally {
+    canvas.disconnectGeometry();
+    canvas.root.remove();
+    await workspace.destroy();
+  }
+});

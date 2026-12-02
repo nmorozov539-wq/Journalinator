@@ -46,7 +46,10 @@ export function insertRouteWaypoint(routeAnchors, noteId, anchorId = "main", ind
 export function removeRouteWaypointsFor(routeAnchors, noteId) {
   return (Array.isArray(routeAnchors) ? routeAnchors : [])
     .filter(entry => entry?.noteId !== noteId)
-    .map(entry => ({ noteId: entry.noteId, anchorId: entry.anchorId }));
+    .map(entry => ({
+      noteId: entry.noteId, anchorId: entry.anchorId,
+      ...(entry.pinRef ? { pinRef: entry.pinRef } : {})
+    }));
 }
 
 export function hasBoardPins(link) {
@@ -63,6 +66,8 @@ export function hasRouteWaypoints(link) {
  */
 export function endpointFields(link, prefix) {
   const fields = {};
+  const pin = link?.[`${prefix}PinRef`];
+  if (typeof pin === "string" && pin) fields[`${prefix}PinRef`] = pin;
   const anchorId = link?.[`${prefix}AnchorId`];
   if (typeof anchorId === "string" && anchorId) fields[`${prefix}AnchorId`] = anchorId;
   if (validLinkPoint(link?.[`${prefix}Point`])) {

@@ -78,6 +78,7 @@ export function createContextMenuController(host) {
     const rootRect = host.root.getBoundingClientRect();
     host.contextMenu.style.left = `${clientX - rootRect.left}px`;
     host.contextMenu.style.top = `${clientY - rootRect.top}px`;
+    host.contextMenu.dataset.laserContext = JSON.stringify([noteId ?? null, labelId ?? null]);
     host.contextMenu.style.display = "flex";
     const menuRect = host.contextMenu.getBoundingClientRect();
     const left = Math.min(clientX - rootRect.left, rootRect.width - menuRect.width - 6);

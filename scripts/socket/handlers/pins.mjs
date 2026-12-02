@@ -3,11 +3,12 @@ import {
   MAIN_ANCHOR_ID, anchorSide, collectAnchorRefs, minorOnEdge, projectToEdge,
   redistributionAnchor, validAnchorId
 } from "../../anchors.mjs";
-import { boardPinRef, normalizePinLink, resolvePin, validPinPosition } from "../../board-pins.mjs";
+import { boardPinRef, normalizePinLink, pinRef, resolvePin, validPinPosition } from "../../board-pins.mjs";
 import {
   applyEndpointFallback, cardAnchor, endpointWorld, freshAnchorId as allocateAnchorId
 } from "../../board/link-endpoints.mjs";
 import { MAX_CARD_ANCHORS, resolveAttachment } from "../../presentation.mjs";
+import { endpointPinRef, planPinMerge, readBoardPin, removePinWaypoints, retargetLinkPin, routePinRef } from "../../board/pin-merge.mjs";
 import { validatedCreationAppearance } from "../../appearance/creation-defaults.mjs";
 import {
   DOCUMENT_ID_RE, MAX_ANCHOR_ID_LENGTH, MODULE_ID, addMainAnchor, allSharedNoteList,
@@ -20,7 +21,7 @@ import { acknowledgeWriteApplied, notifyUser } from "../transport.mjs";
 import { t } from "../../i18n.mjs";
 
 /**
- * In-memory, per-active-GM undo register for one atomic main-pin redistribution.
+ * In-memory, per-active-GM undo register for pin merges and main-pin redistribution.
  *
  * Phase 5 limitation: undo is active-GM state only, in-memory, capped at PIN_UNDO_LIMIT and lost
  * on failover/reload. Each entry stores post-operation fingerprints; an undo whose affected
@@ -83,10 +84,10 @@ function mainPinAffectedLinks(shared, noteId) {
   const affected = [];
   for (const sourcePage of allSharedNoteList(shared)) {
     for (const link of sourcePage.system.links ?? []) {
-      const sourceOnThis = sourcePage.id === noteId && link.sourceAnchorId === MAIN_ANCHOR_ID;
-      const targetOnThis = link.targetId === noteId && link.targetAnchorId === MAIN_ANCHOR_ID;
-      const routeOnThis = (link.routeAnchors ?? [])
-        .some(entry => entry?.noteId === noteId && entry?.anchorId === MAIN_ANCHOR_ID);
+      const ref = pinRef(noteId);
+      const sourceOnThis = endpointPinRef(link, sourcePage.id, "source") === ref;
+      const targetOnThis = endpointPinRef(link, link.targetId, "target") === ref;
+      const routeOnThis = (link.routeAnchors ?? []).some(entry => routePinRef(entry) === ref);
       if (sourceOnThis || targetOnThis || routeOnThis) {
         affected.push({ sourcePage, link, sourceOnThis, targetOnThis, routeOnThis });
       }
@@ -95,9 +96,92 @@ function mainPinAffectedLinks(shared, noteId) {
   return affected;
 }
 
+async function mergePins(shared, layout, boxes, live, action, senderUserId) {
+  const { source, target, undoId } = action;
+  if (!validAnchorId(undoId) || pinUndoEntries.has(undoId)
+      || !resolvePin(source, layout.system, boxes) || !resolvePin(target, layout.system, boxes)) return;
+  const notes = new Map(allSharedNoteList(shared).map(page => [page.id, page.system.links ?? []]));
+  const plan = planPinMerge({ layout: layout.system, live, notes, source, target });
+  if (!plan || !unlockedOrReject(plan.owners, senderUserId)) return;
+  const { from, links, pinLinks } = plan;
+  const layoutChanges = {};
+  const pageChanges = new Map();
+  const attachment = from.main ? rawAttachmentState(live.get(from.noteId)) : null;
+  const before = {
+    source: deepClone(from.value),
+    attachment,
+    links: new Map([...links].map(([id, state]) => [id, deepClone(state.before)])),
+    pinLinks: new Map([...pinLinks].map(([id, state]) => [id, deepClone(state.before)]))
+  };
+  if (from.pinId) layoutChanges[`system.pins.-=${from.pinId}`] = null;
+  else if (!from.main) {
+    layoutChanges[`system.cards.${from.noteId}.anchors.-=${from.anchorId}`] = null;
+  } else {
+    pageChanges.set(from.noteId, { "system.attachment.mainPinEnabled": false });
+  }
+  for (const [id, state] of links) {
+    pageChanges.set(id, { ...pageChanges.get(id), "system.links": state.after });
+  }
+  for (const [id, { after }] of pinLinks) {
+    if (after) layoutChanges[`system.pinLinks.${id}`] = after;
+    else layoutChanges[`system.pinLinks.-=${id}`] = null;
+  }
+  const pageWrites = [...pageChanges].map(([id, changes]) => [shared.pages.get(id), changes]);
+  const applied = await commitSharedGraph({
+    label: "pin merge", layout, layoutChanges, pageWrites, pages: pageWrites.map(([page]) => page)
+  });
+  if (!applied.ok) return reportGraphFailure(senderUserId, applied);
+  rememberPinUndo(undoId, {
+    kind: "merge", requesterId: senderUserId, from, owners: plan.owners, before,
+    after: {
+      attachment: attachment ? rawAttachmentState(live.get(from.noteId)) : null,
+      links: new Map([...links].map(([id]) => [id, deepClone(shared.pages.get(id).system.links)])),
+      pinLinks: new Map([...pinLinks].map(([id]) => [id, deepClone(layout.system.pinLinks?.[id] ?? null)]))
+    }
+  });
+  acknowledgeWriteApplied(senderUserId, { kind: "pin", undoId });
+}
+
+async function undoPinMerge(shared, layout, entry, undoId, senderUserId) {
+  if (!unlockedOrReject(entry.owners, senderUserId)) return;
+  const { from, before, after } = entry;
+  const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+  const stale = () => notifyUser(senderUserId, t("JN.Pin.UndoStale"));
+  const sourceCard = from.pinId ? null : layout.system.cards?.[from.noteId];
+  const sourcePage = from.main ? shared.pages.get(from.noteId) : null;
+  if ((from.noteId && !isLiveSharedNotePage(shared.pages.get(from.noteId)))
+      || (from.pinId && layout.system.pins?.[from.pinId])
+      || (!from.pinId && !sourceCard)
+      || (!from.main && sourceCard?.anchors?.[from.anchorId])
+      || (from.main && (!isLiveSharedNotePage(sourcePage)
+        || !same(sourceCard.anchors?.[from.anchorId], before.source)
+        || !same(rawAttachmentState(sourcePage), after.attachment)))) return stale();
+  for (const [id, links] of after.links) {
+    if (!same(shared.pages.get(id)?.system?.links, links)) return stale();
+  }
+  for (const [id, link] of after.pinLinks) {
+    if (!same(layout.system.pinLinks?.[id] ?? null, link)) return stale();
+  }
+  const layoutChanges = {};
+  const pageChanges = new Map();
+  if (from.pinId) layoutChanges[`system.pins.${from.pinId}`] = before.source;
+  else if (!from.main) layoutChanges[`system.cards.${from.noteId}.anchors.${from.anchorId}`] = before.source;
+  else pageChanges.set(from.noteId, attachmentRestoreChanges(before.attachment, sourcePage.system.attachment));
+  for (const [id, links] of before.links) {
+    pageChanges.set(id, { ...pageChanges.get(id), "system.links": links });
+  }
+  for (const [id, link] of before.pinLinks) layoutChanges[`system.pinLinks.${id}`] = link;
+  const pageWrites = [...pageChanges].map(([id, changes]) => [shared.pages.get(id), changes]);
+  const applied = await commitSharedGraph({
+    label: "pin merge undo", layout, layoutChanges, pageWrites, pages: pageWrites.map(([page]) => page)
+  });
+  if (applied.ok) pinUndoEntries.delete(undoId);
+  else reportGraphFailure(senderUserId, applied);
+}
+
 export async function handleBoardPinAction(shared, message, senderUserId) {
       const action = message.action;
-      if (!["add", "move", "connect", "delete", "updateLink", "deleteLink"].includes(action?.type) || !pinsEnabled()) return;
+      if (!["add", "move", "connect", "delete", "updateLink", "deleteLink", "merge"].includes(action?.type) || !pinsEnabled()) return;
       const layout = layoutPage(shared);
       if (!layout) return;
       const cards = layout.system.cards ?? {};
@@ -108,6 +192,7 @@ export async function handleBoardPinAction(shared, message, senderUserId) {
       const boxes = new Map([...live].filter(([id]) => cards[id])
         .map(([id, page]) => [id, cardBox(page, cards[id])]));
       const current = { cards, pins, pinLinks };
+      if (action.type === "merge") return mergePins(shared, layout, boxes, live, action, senderUserId);
       if (action.type === "add") {
         let appearance;
         try {
@@ -130,6 +215,7 @@ export async function handleBoardPinAction(shared, message, senderUserId) {
         } catch { return; }
         if (typeof action.source !== "string" || typeof action.target !== "string"
             || action.source === action.target || Object.keys(pinLinks).length >= 4000
+            || !readBoardPin(action.source, current, live) || !readBoardPin(action.target, current, live)
             || !resolvePin(action.source, current, boxes)
             || !resolvePin(action.target, current, boxes)) return;
         if (Object.values(pinLinks).some(link => link.source === action.source
@@ -203,14 +289,16 @@ export async function handleBoardPinAction(shared, message, senderUserId) {
           }
         }
         const pageUpdates = [];
+        const removed = new Set([ref]);
         for (const owner of allSharedNoteList(shared)) {
-          const links = (owner.system.links ?? []).filter(link => {
-            if (link.sourcePinRef === ref || link.targetPinRef === ref) return false;
-            if (!cardUpdate) return true;
-            return !(owner.id === cardUpdate.ownerId && link.sourceAnchorId === cardUpdate.anchorId)
-              && !(link.targetId === cardUpdate.ownerId && link.targetAnchorId === cardUpdate.anchorId);
-          });
-          if (links.length !== (owner.system.links ?? []).length) pageUpdates.push([owner, links]);
+          const original = owner.system.links ?? [];
+          const links = original.filter(link =>
+            endpointPinRef(link, owner.id, "source") !== ref
+            && endpointPinRef(link, link.targetId, "target") !== ref
+          ).map(link => removePinWaypoints(link, removed));
+          if (links.length !== original.length || links.some((link, index) => link !== original[index])) {
+            pageUpdates.push([owner, links]);
+          }
         }
         const affected = [...new Set([
           ...refNotes, ...pageUpdates.map(([owner]) => owner.id)
@@ -259,13 +347,7 @@ export async function handleBoardPinAction(shared, message, senderUserId) {
         for (const owner of allSharedNoteList(shared)) {
           let touched = false;
           const links = (owner.system.links ?? []).map(link => {
-            let next = link;
-            if (owner.id === oldNoteId && link.sourceAnchorId === anchorId) {
-              next = { ...next, sourcePinRef: newRef, sourceAnchorId: "" };
-            }
-            if (link.targetId === oldNoteId && link.targetAnchorId === anchorId) {
-              next = { ...next, targetPinRef: newRef, targetAnchorId: "" };
-            }
+            const next = retargetLinkPin(link, owner.id, ref, newRef);
             if (next !== link) touched = true;
             return next;
           });
@@ -355,26 +437,12 @@ export async function handleDeletePins(shared, message, senderUserId) {
       }
       const pageUpdates = [];
       for (const owner of allSharedNoteList(shared)) {
-        let changed = false;
-        const links = (owner.system.links ?? []).filter(link => {
-          if (seen.has(link.sourcePinRef) || seen.has(link.targetPinRef)) {
-            changed = true;
-            return false;
-          }
-          for (const rem of removals) {
-            if (rem.kind !== "n") continue;
-            if (owner.id === rem.ownerId && link.sourceAnchorId === rem.anchorId) {
-              changed = true;
-              return false;
-            }
-            if (link.targetId === rem.ownerId && link.targetAnchorId === rem.anchorId) {
-              changed = true;
-              return false;
-            }
-          }
-          return true;
-        });
-        if (changed) {
+        const original = owner.system.links ?? [];
+        const links = original.filter(link =>
+          !seen.has(endpointPinRef(link, owner.id, "source"))
+          && !seen.has(endpointPinRef(link, link.targetId, "target"))
+        ).map(link => removePinWaypoints(link, seen));
+        if (links.length !== original.length || links.some((link, index) => link !== original[index])) {
           pageUpdates.push([owner, links]);
           owners.push(owner.id);
         }
@@ -586,7 +654,7 @@ export async function handleSetMainPinEnabled(shared, message, senderUserId) {
         if (item.routeOnThis) {
           // Route A pin-off policy: keep the original link, drop only the waypoint.
           next.routeAnchors = (next.routeAnchors ?? []).filter(entry =>
-            !(entry?.noteId === page.id && entry?.anchorId === MAIN_ANCHOR_ID));
+            routePinRef(entry) !== pinRef(page.id));
         }
         if (item.sourceOnThis) {
           const targetPage = shared.pages.get(next.targetId);
@@ -594,9 +662,14 @@ export async function handleSetMainPinEnabled(shared, message, senderUserId) {
           const toward = endpointWorld(targetPage, targetCard, next, "target");
           const replacement = chooseRedistributionAnchor(hubCard, hubBox, toward, page, senderUserId);
           if (!replacement) return;
-          next.sourceAnchorId = replacement.anchorId;
-          next.sourcePoint = { x: replacement.anchor.x, y: replacement.anchor.y };
-          next.sourceSide = anchorSide(replacement.anchor, hubBox);
+          if (item.sourcePage.id !== page.id && replacement.anchorId) {
+            next.sourcePinRef = pinRef(page.id, replacement.anchorId);
+          } else {
+            if (next.sourcePinRef) next.sourcePinRef = "";
+            next.sourceAnchorId = item.sourcePage.id === page.id ? replacement.anchorId : "";
+          }
+          if (item.sourcePage.id === page.id) next.sourcePoint = { x: replacement.anchor.x, y: replacement.anchor.y };
+          if (item.sourcePage.id === page.id) next.sourceSide = anchorSide(replacement.anchor, hubBox);
           applyEndpointFallback(next, "target", targetPage, targetCard);
         }
         if (item.targetOnThis) {
@@ -605,9 +678,14 @@ export async function handleSetMainPinEnabled(shared, message, senderUserId) {
           const toward = endpointWorld(item.sourcePage, sourceCard, next, "source");
           const replacement = chooseRedistributionAnchor(hubCard, hubBox, toward, page, senderUserId);
           if (!replacement) return;
-          next.targetAnchorId = replacement.anchorId;
-          next.targetPoint = { x: replacement.anchor.x, y: replacement.anchor.y };
-          next.targetSide = anchorSide(replacement.anchor, hubBox);
+          if (next.targetId !== page.id && replacement.anchorId) {
+            next.targetPinRef = pinRef(page.id, replacement.anchorId);
+          } else {
+            if (next.targetPinRef) next.targetPinRef = "";
+            next.targetAnchorId = next.targetId === page.id ? replacement.anchorId : "";
+          }
+          if (next.targetId === page.id) next.targetPoint = { x: replacement.anchor.x, y: replacement.anchor.y };
+          if (next.targetId === page.id) next.targetSide = anchorSide(replacement.anchor, hubBox);
           applyEndpointFallback(next, "source", item.sourcePage, sourceCard);
         }
         current[index] = next;
@@ -700,6 +778,7 @@ export async function handleUndoPinChange(shared, message, senderUserId) {
       if (entry.requesterId !== senderUserId) return;
       const layout = layoutPage(shared);
       if (!layout) return;
+      if (entry.kind === "merge") return undoPinMerge(shared, layout, entry, message.undoId, senderUserId);
       if (!unlockedOrReject(entry.notes.map(state => state.noteId), senderUserId)) return;
       for (const state of entry.notes) {
         const notePage = shared.pages.get(state.noteId);

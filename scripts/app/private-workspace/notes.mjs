@@ -5,6 +5,7 @@
  * All writes use the shared `save` CAS seam; trash undo keeps its entry until persistence
  * succeeds and permanent deletion removes the dependent private graph and history.
  */
+import { undoPinMerge } from "./pins.mjs";
 import { privateStore } from "../../store/private-store.mjs";
 import { layoutDependencies, pruneNoteLinks } from "../../board/graph.mjs";
 import { PIN_STYLES, resolveAttachment } from "../../presentation.mjs";
@@ -258,6 +259,7 @@ async function undoNow(ws) {
   await waitForWrites(ws);
   const deletion = ws.history.at(-1);
   if (!deletion) return false;
+  if (deletion.kind === "pinMerge") return undoPinMerge(ws, deletion);
   let restored = 0;
   const ok = await save(ws, data => {
     const keep = [];

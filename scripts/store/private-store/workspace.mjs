@@ -13,6 +13,7 @@ import {
 } from "../../card-ports.mjs";
 import { normalizeLinkColor } from "../../link-colors.mjs";
 import { validAnchorId } from "../../anchors.mjs";
+import { pinAddress } from "../../board/pin-merge.mjs";
 import { isSafeTargetId } from "../../board/keys.mjs";
 import { normalizePinLink, resolvePin, validPinPosition } from "../../board-pins.mjs";
 import { DEFAULT_STAMP_CORNER, STAMP_COLORS, isStampCorner, stampUrl } from "../../stamps.mjs";
@@ -181,7 +182,8 @@ function normalizeRouteAnchors(list) {
     seen.add(key);
     anchors.push({
       noteId: anchor.noteId.slice(0, MAX_ANCHOR_ID_LENGTH),
-      anchorId: anchor.anchorId
+      anchorId: anchor.anchorId,
+      ...(pinAddress(anchor.pinRef) ? { pinRef: anchor.pinRef } : {})
     });
     if (anchors.length >= MAX_ROUTE_ANCHORS) break;
   }
