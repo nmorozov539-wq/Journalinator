@@ -2,6 +2,14 @@
 
 Patch notes for every published Journalinator version, plus the historical investigation-board/pre-alpha builds that were skipped at the time. Versions 0.4–0.7 were not published as separate Journalinator releases; 0.7.25 is the investigation-board build recorded here.
 
+## 0.11.5 — Shared right inspector
+
+- Replaced the note and link icon rails with one bounded, scrollable right inspector that reserves canvas space. Explicit collapse survives selection changes; sections reset when selecting another object or reopening. Edge selections pan into view without changing zoom or stored object positions.
+- Added Rendering, Text, Material and Effects sections for notes, with Auto and manual Blank, Document, Profile and registered rendering types. Auto reports its resolved type, uses deterministic detection priority and falls back to Blank. Rendering changes preserve exact Markdown.
+- Fixed appearance writes during editing to reuse the active editor lease, preserving the draft, caret, focus and editing session. Added session-local appearance Undo, with one adjustment per slider drag.
+- Consolidated link controls into Presets, Color, Shape and Material, keeping existing actions accessible. Modified preset appearances show Custom without rewriting saved presets. Improved labels, font specimens, material previews, color explanations and compact disabled effects, with English and Russian strings.
+- Validated with offline behavioral tests and syntax checks. Live Foundry visual checks at 1440 × 900 and smaller application sizes remain pending. This source version has no GitHub release or version tag.
+
 ## 0.11.4 — Laser pointer and pin merging
 
 - Moving a single pin in Pins only mode can now snap and merge when dropped on the highlighted pin. Drawing a thread keeps both pins. The destination keeps its appearance, threads reroute, and one Undo restores the original pins and threads. Two main pins cannot merge.
