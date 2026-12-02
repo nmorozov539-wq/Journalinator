@@ -128,6 +128,7 @@ export default class JournalCanvas {
     this.selectedLabelIds = new Set();
     this.selectedNoteIds = new Set();
     this.selectedLinkId = null;
+    this.selectedLinkIds = new Set();
     this.lastLinkClick = null;
     this.linkDrawTimer = null;
     this.cardResizeObserver = null;
@@ -249,7 +250,7 @@ export default class JournalCanvas {
         return this.callbacks.onAutoSize?.(ids);
       },
       onHistory: id => this.callbacks.onHistory?.(id),
-      onSend: id => this.callbacks.onSendNote?.(id),
+      onSend: (id, trigger) => this.callbacks.onSendNote?.(id, trigger),
       onCopy: ids => this.callbacks.onCopyNotes?.(ids),
       onDelete: ids => this.callbacks.onDeleteNotes?.(ids),
       onLocked: () => ui.notifications?.warn(t("JN.Selection.LockedGroup"))
@@ -288,7 +289,7 @@ export default class JournalCanvas {
    * Entering Pins only ends placement gestures and clears incompatible object selections.
    */
   setSelectionMode({ mode, excludeMainPins } = {}) {
-    const next = mode === "pins" ? "pins" : "all";
+    const next = ["all", "notes", "pins", "links"].includes(mode) ? mode : "all";
     const changed = next !== this.selectionMode;
     this.selectionMode = next;
     this.excludeMainPins = next === "pins" ? !!excludeMainPins : false;
@@ -552,9 +553,6 @@ export default class JournalCanvas {
         const image = this.cards.stampImage(id, data, url);
         image.classList.toggle("jn-stamp-private", !!data.hidden);
         attached.set(data.noteId, image);
-      } else {
-        seenLabels.add(id);
-        this.cards.renderLabel(id, data);
       }
     }
     const seenCards = new Set();
@@ -1005,10 +1003,12 @@ export default class JournalCanvas {
   }
 
   deleteSelectedLink() {
-    if (this.readOnly || !this.selectedLinkId) return false;
-    const link = this.linksById.get(this.selectedLinkId);
-    if (!link) return false;
-    this.selection.requestDeleteLink(link);
+    const selected = this.selectedLinkIds.size ? this.selectedLinkIds : new Set([this.selectedLinkId].filter(Boolean));
+    if (this.readOnly || !selected.size) return false;
+    for (const id of selected) {
+      const link = this.linksById.get(id);
+      if (link) this.selection.requestDeleteLink(link);
+    }
     this.selection.closeLinkToolbar();
     return true;
   }

@@ -199,7 +199,7 @@ export function createCreationController(host) {
   function updateLabels() {
     const data = selectionData();
     const name = selectionName(data);
-    const label = t("JN.Creation.CreateEntry", { name });
+    const label = t("JN.Creation.ChooseType");
     for (const selector of [".journalinator-new", ".journalinator-private-new"]) {
       const button = host.element?.querySelector?.(selector);
       if (!button) continue;
@@ -213,7 +213,7 @@ export function createCreationController(host) {
     }
   }
 
-  function openPicker(anchor) {
+  function openPicker(anchor, { createOnSelect = false } = {}) {
     const data = selectionData();
     const menu = openCreationPicker({
       anchor,
@@ -221,7 +221,10 @@ export function createCreationController(host) {
       presets: data.presets,
       selection: host._creationSelection,
       t,
-      onSelect: selection => setSelection(selection),
+      onSelect: selection => {
+        setSelection(selection);
+        if (createOnSelect) void createSelectedNote();
+      },
       onClose: () => anchor?.setAttribute?.("aria-expanded", "false")
     });
     anchor?.setAttribute?.("aria-expanded", "true");
@@ -323,6 +326,7 @@ export function createCreationController(host) {
       y: position.y,
       clientSessionId,
       appearance: creationAppearance,
+      bodyOverride: data.resolved.preset?.content ?? null,
       creationTypeId: data.resolved.entry.id,
       requestEditReply,
       onCreated: created => onNoteCreated(created)
@@ -347,7 +351,8 @@ export function createCreationController(host) {
     return workspace.createFromEntry(data.resolved.entry, {
       x: position.x,
       y: position.y,
-      appearance: data.resolved.appearance ?? null
+      appearance: data.resolved.appearance ?? null,
+      bodyOverride: data.resolved.preset?.content ?? null
     });
   }
 

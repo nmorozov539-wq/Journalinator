@@ -3,10 +3,10 @@
  *
  * A preset is JSON data only:
  *
- *   {version:1, id, label, values:{background?,interface?,note?,link?,pin?,stamp?}, unset:[], creationTypeId?}
+ *   {version:1, id, label, values:{background?,interface?,note?,link?,pin?,stamp?}, unset:[], creationTypeId?, content?}
  *
- * It never carries content, geometry, owner IDs, endpoints, authority,
- * snapshots or executable code. Applying copies values; it never creates a
+ * Personal note creation presets may carry plain note text in `content`.
+ * Applying a preset to an existing target copies appearance values only; it never creates a
  * live link to the preset. `creationTypeId` is optional note provenance
  * metadata, permitted only with `values.note`; it is never copied into
  * appearance values or a target. Built-ins are protected, session
@@ -46,7 +46,7 @@ const TARGET_KINDS_FOR_CATEGORY = Object.freeze({
   stamp: Object.freeze(["viewer", "note"])
 });
 
-const PRESET_FIELDS = Object.freeze(["version", "id", "label", "values", "unset", "creationTypeId"]);
+const PRESET_FIELDS = Object.freeze(["version", "id", "label", "values", "unset", "creationTypeId", "content"]);
 const PARTIAL_SKIP_CODES = new Set([
   "invalid", "forbidden", "locked", "unavailable", "incompatible",
   "missing-target", "unsupported-version"
@@ -143,6 +143,14 @@ export function validatePreset(raw) {
     }
     creationTypeId = normalized;
   }
+  let content;
+  if (raw.content !== undefined) {
+    if (!raw.id.startsWith("user-") || !creationTypeId || typeof raw.content !== "string"
+        || new TextEncoder().encode(raw.content).length > 65536) {
+      return invalid("preset.content", "content requires a personal note creation preset and must be at most 64 KiB");
+    }
+    content = raw.content;
+  }
 
   const clean = {
     version: PRESET_VERSION,
@@ -150,7 +158,8 @@ export function validatePreset(raw) {
     label: raw.label,
     values,
     unset,
-    ...(creationTypeId ? { creationTypeId } : {})
+    ...(creationTypeId ? { creationTypeId } : {}),
+    ...(content !== undefined ? { content } : {})
   };
   if (jsonBytes(clean) > LIMITS.presetBytes) {
     return invalid("preset", "preset exceeds 128 KiB");

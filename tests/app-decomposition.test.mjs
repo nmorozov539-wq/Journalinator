@@ -177,7 +177,7 @@ test("the transfer popover keeps its trigger state and dismisses on Escape and o
   const { app, host } = await mountApp();
   try {
     select(host, page.id);
-    const button = host.querySelector(".journalinator-shared-send");
+    const button = host.querySelector('.jn-note-controls [data-action="send"]');
     assert.equal(button.disabled, false);
     button.click();
 

@@ -37,7 +37,7 @@ import { appearanceFacade } from "./access.mjs";
  * Exported for focused tests; production always enters through the selected-note column.
  */
 export async function persistNoteAppearancePreset({
-  appearance, target, note, label, userId, localId = notePresetLocalId()
+  appearance, target, note, label, userId, includeContent = false, localId = notePresetLocalId()
 } = {}) {
   const name = typeof label === "string" ? label.trim() : "";
   if (!appearance || !target || !note || !userId || !name) return { ok: false };
@@ -54,6 +54,7 @@ export async function persistNoteAppearancePreset({
     label: name,
     values: { note: cloneJson(stored) },
     creationTypeId: creationTypeForNote(note),
+    ...(includeContent ? { content: String(note.system?.body ?? note.body ?? "") } : {}),
     unset: []
   };
   try {
@@ -752,7 +753,7 @@ export function createAppearanceBridge(host) {
    * Persist the selected note's STORED appearance as a personal preset. Resolved fallback
    * colours, geometry and content are deliberately never copied. The note stays selected.
    */
-  async function saveNotePreset(ids, label) {
+  async function saveNotePreset(ids, label, includeContent = false) {
     const noteId = Array.isArray(ids) ? ids[0] : null;
     if (!noteId || ids.length !== 1) return { ok: false };
     const appearance = appearanceFacade();
@@ -767,7 +768,7 @@ export function createAppearanceBridge(host) {
     const creationTypeId = creationTypeForNote(note);
     if (!creationRegistry().has(creationTypeId)) return { ok: false, reason: "unregistered-creation-type" };
     return persistNoteAppearancePreset({
-      appearance, target, note, label, userId: user.id
+      appearance, target, note, label, userId: user.id, includeContent
     });
   }
 
@@ -775,7 +776,7 @@ export function createAppearanceBridge(host) {
     const callbacks = {
       resolveEffectiveRendererId: noteId => resolveEffectiveRendererId(noteId),
       onSetNoteRenderers: entries => setNoteRenderers(entries),
-      onSaveNotePreset: (ids, label) => saveNotePreset(ids, label),
+      onSaveNotePreset: (ids, label, includeContent) => saveNotePreset(ids, label, includeContent),
       hasStoredNoteAppearance: noteId => hasStoredNoteAppearance(noteId)
     };
     for (const canvas of [host._sharedCanvas(), host._privateWorkspace()?.canvas]) {

@@ -23,7 +23,7 @@ test("module and package versions agree with the manifest download URL", () => {
   );
 });
 
-test("the packaging script excludes the archived design documentation", () => {
+test("the packaging script excludes any docs/archive tree", () => {
   const path = "$MODULE_DIR/docs/archive";
   assert.match(
     script,

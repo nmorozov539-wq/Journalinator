@@ -668,7 +668,7 @@ export function createPinController(host) {
       // pattern) behaves identically on a link drawn between pins.
       const strokes = threadStrokes({ d, cosmetics, start: aimedStart, end: aimedEnd });
       pieces.push(`<g data-pin-link="${safeId}"
-        class="${threadClasses({ color: link.color, cosmetics, extra: [host.selectedLinkId === id ? "jn-link-selected" : ""] })}"
+        class="${threadClasses({ color: link.color, cosmetics, extra: [host.selectedLinkId === id || host.selectedLinkIds.has(id) ? "jn-link-selected" : ""] })}"
         style="${threadStyle(specs)}">
         ${host._canonicalHostMarkup(canonical, strokes)}
         <path class="jn-pin-link-hit" data-id="${safeId}" d="${d}"/>

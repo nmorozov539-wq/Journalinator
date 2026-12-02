@@ -1,0 +1,472 @@
+# Appearance API for code contributors
+
+This is the source map for Journalinator's appearance system as of **0.11.3**. It describes the
+shipped implementation in `scripts/appearance/`, the public `game.journalinator.appearance`
+facade, and the rules new appearance work must preserve. It is not a user guide.
+
+The appearance system has two layers:
+
+- **Pure data and resolution** — schema, registry, resolvers, presets and detached renderers.
+  These modules import in bare Node and never touch Foundry, the DOM or `game`.
+- **Runtime and adapters** — the composition root in `runtime.mjs` wires Foundry settings,
+  documents, permissions, the GM socket and the private workspace into that pure core.
+
+Do not replace this with module-local appearance state, bypass an adapter's permission/revision
+checks, or save resolved defaults back to storage. Storage holds sparse overrides; defaults and
+fallbacks are computed on read.
+
+## Data flow
+
+```text
+stored envelope
+      │  adapter.read()
+      ▼
+effectiveInput ──► resolveAppearance() ──► frozen resolved value
+(legacy fallback)      defaults → definition defaults → saved overrides → bindings
+      │                                        │
+      │                                        ├─► renderers.renderNote() → DOM
+      │                                        ├─► renderers.renderBackground() → paint commands
+      │                                        └─► interface.resolveTokens() → --jn-ap-* values
+      └─ revision / diagnostics / requestedIds
+```
+
+Resolution order is fixed:
+
+1. category defaults (`defaults.mjs`)
+2. defaults from the selected definition (`registry.mjs`)
+3. stored overrides / an optional draft patch
+4. derived values (contrast-corrected interface tokens, resolved asset descriptors, player colour,
+   geometry-dependent render data)
+
+A missing definition, asset, swatch or palette falls back locally and reports a diagnostic. The
+requested id remains in `requestedIds`; resolution never rewrites stored data.
+
+## Public facade
+
+The runtime installs the facade at `game.journalinator.appearance` and fires
+`journalinatorRegisterAppearance(api)` after built-ins, legacy themes and sources are ready. The
+facade reports `apiVersion: 1`.
+
+```js
+Hooks.on("journalinatorRegisterAppearance", api => {
+  // Register session definitions here, not in a top-level game access.
+  api.definitions.register({
+    schemaVersion: 1,
+    id: "mymod:swatch-teal",
+    provider: "mymod",
+    kind: "swatch",
+    label: "Teal",
+    defaults: { color: "#2f7f7a" }
+  });
+});
+```
+
+The facade is frozen. Its surface is:
+
+| Member | Purpose |
+| --- | --- |
+| `definitions.register(definition)` | Validate, freeze and register one session definition; preloads its asset defaults; emits a `definition` invalidation. |
+| `definitions.unregister(kind, id)` | Remove a non-built-in session definition. Built-ins cannot be removed. |
+| `definitions.get(kind, id)` / `list({kind, domain})` / `revision` | Read the immutable registry. |
+| `definitions.refreshAssets(kind, id)` | Re-attempt asset loading for one definition. |
+| `settings.read(target)` | Synchronous snapshot: `{stored, effectiveInput, revision, diagnostics}`. |
+| `settings.plan(request)` | Synchronous validation/permission/revision plan; never a write. |
+| `settings.apply(request)` | Asynchronous write through the target's adapter; emits a `settings` invalidation when changed. |
+| `settings.refreshAssets(target)` | Force asset retries for the target's resolved references. |
+| `resolve({target, context, draft})` | Pure resolution with caching, diagnostics and dependency metadata. |
+| `subscribe({target}, listener)` | Coalesced invalidation subscription; returns an unsubscribe function. |
+| `renderers.renderNote/Link/Pin/Stamp/Background(input)` | Detached render helpers. |
+| `interface.resolveTokens(resolvedInterface)` / `bindRoot(root, resolvedInterface)` | Emit and bind `--jn-ap-*` CSS custom properties. |
+| `presets` | Personal/session appearance presets (see below). |
+| `palettes` | Scene-palette extraction and personal palette library. |
+
+`settings.plan`/`apply` accept `{target, patch, expectedRevision, expectedWorkspaceRevision,
+lease, requestId}`. `expectedRevision: null` means "no precondition"; an integer is checked
+against the stored envelope. A stale revision returns `staleRevision`.
+
+## Targets, categories and storage
+
+Every read/write identifies an appearance **target**. A target has a `kind`, a strict allowed
+field set, and one or more categories. Unknown fields and unsafe ids are rejected before any
+lookup.
+
+| Target kind | Required fields | Categories | Stored in |
+| --- | --- | --- | --- |
+| `viewer` | `userId` (current user only) | background, interface, placement | Client setting `appearancePreferences`, per-user envelope |
+| `shared-background` | — | background | Shared layout page `system.appearance` |
+| `shared-interface` | — | interface | World setting `appearanceSharedInterface`; GM publishes `appearanceInterfaceSnapshot` |
+| `private-background` | `workspaceId` | background | Private workspace `layout.appearance` |
+| `note` | `board`, `noteId`, `workspaceId` when private | note, stamp | Shared note page `system.appearance`, or private note `appearance` |
+| `note-link` | `board`, `noteId`, `linkId`, `workspaceId` when private | link | Source note's `system.links[].appearance` |
+| `pin-link` | `board`, `linkId`, `workspaceId` when private | link | Layout `system.pinLinks[id].appearance` |
+| `anchor-pin` | `board`, `noteId`, `anchorId`, `workspaceId` when private | pin | Layout card `anchors[id].appearance` |
+| `board-pin` | `board`, `pinId`, `workspaceId` when private | pin | Layout `system.pins[id].appearance` |
+
+Shared targets must not carry `workspaceId`; private targets must carry it. The target is the
+permission and revision boundary: a lease on note A cannot update note B.
+
+The viewer target also carries placement defaults under
+`placement: {note, link, pin, stamp}`. A preset applied to a viewer with `placement: true`
+writes there; a preset applied to a viewer without it is rejected for placement categories.
+
+## Envelopes and patches
+
+Each stored target holds one versioned envelope:
+
+```json
+{
+  "version": 1,
+  "revision": 3,
+  "values": {
+    "note": { "material": { "definitionId": "journalinator:paper-cream" } },
+    "stamp": { "enabled": true, "definitionId": "journalinator:stamp-compass" }
+  },
+  "lastWrite": { "requestId": "abc123", "actorId": "user-id" }
+}
+```
+
+- `values` is keyed by singular category: `background`, `interface`, `note`, `link`, `pin`,
+  `stamp`.
+- An absent envelope means defaults. A read returns `stored: null` and empty overrides.
+- Unknown and future envelope versions are preserved on read, ignored for rendering with an
+  `unsupported-version` diagnostic, and rejected on write. A read never migrates or rewrites
+  storage.
+- Corrupt stored values for the target's own categories are ignored with `invalid-input`; other
+  unrelated categories are not allowed to crash the board.
+- Envelopes are size-limited (32 KiB) and validated against the target's categories.
+
+Writes use a JSON-patch-like object:
+
+```js
+{
+  patch: {
+    set: { note: { material: { color: { type: "literal", value: "#eee7d8" } } } },
+    unset: ["/note/effects/tilt/amplitude"]
+  },
+  expectedRevision: 3
+}
+```
+
+`set` paths and values are validated against the category shape. `unset` accepts JSON pointers
+only, cannot overlap a set path, cannot contain prototype/dangerous segments, and may only remove
+keys within the target's allowed roots. A no-op patch returns `changed: false` without bumping
+the revision.
+
+## Category value reference
+
+All colors use a **ColorValue**, never raw CSS strings:
+
+```js
+{ type: "literal", value: "#5c437f" }
+{ type: "swatch", id: "journalinator:swatch-ink", fallback: "#2f261c" }
+{ type: "palette", paletteId: "user-abc:palette-1", swatchId: "s2", fallback: "#8a7a62" }
+```
+
+Swatch/palette fallbacks are stored opaquely and only used when the referenced entry is missing.
+Colors are normalized to six-digit lowercase hex; arbitrary CSS is never accepted.
+
+Asset references are `{src}`. `src` must be a relative path or an `https:` URL, at most 2,048
+characters, with no leading slash, traversal segment, encoded separator, encoded `%25`, control
+character or CSS fragment. Bundled assets use a path such as
+`modules/fvtt-journalinator/assets/stylized/cork.svg`.
+
+### Background (`background`)
+
+| Field | Shape |
+| --- | --- |
+| `definitionId` | definition id |
+| `color` | ColorValue |
+| `live` | `null` or `{source: "viewer" \| "world", role: "canvas"}` |
+| `texture` | `{enabled, definitionId, scale: 0.05..20, strength: 0..1}` |
+| `picture` | `{enabled, asset, mode: "tile" \| "cover", scale: 0.05..20, crop: {x,y: 0..1}, tint: ColorValue \| null, brightness: 0..2, textureOverlay}` |
+| `frame` | `{enabled, definitionId, cornerOwner: "horizontal" \| "vertical", edges: {top,right,bottom,left}, corners: {tl,tr,bl,br}}` |
+| edge | `{type: "empty" \| "solid" \| "image", thickness: 0..256, color, asset, fit: "stretch" \| "repeat" \| "fit"}` |
+| `lighting` | `{enabled, highlight, vignette: {color, strength: 0..1, start, end}}` |
+
+A live binding replaces only the effective base color from the viewer or world scene palette; the
+stored manual color remains intact and is used if the live palette is unavailable.
+
+### Interface (`interface`)
+
+| Field | Shape |
+| --- | --- |
+| `definitionId` | definition id |
+| `mode` | `"light"` or `"dark"` |
+| `roles` | `base`, `panel`, `raised`, `control`, `text`, `mutedText`, `border`, `accent` — each a ColorValue |
+| `semantic` | `success`, `warning`, `danger`, `privateWorkspace` — each a ColorValue |
+| `live` | `null` or `{source: "viewer", surfaceRole: "surface", accentRole: "accent"}` |
+
+The resolver derives readable `on*` colors, hover/pressed/selected/focus/disabled states,
+per-surface text variants and semantic on-colors. Adjustments are reported with
+`contrast-adjusted` diagnostics; the requested role values remain visible in the resolved value.
+
+### Note (`note`) and stamp (`stamp`)
+
+| Field | Shape |
+| --- | --- |
+| `rendererId` | note-renderer definition id |
+| `autoRenderers` | array of up to 32 unique renderer ids |
+| `material.definitionId` | note-material definition id |
+| `material.color` / `material.ink` | ColorValue |
+| `material.texture` | `{enabled, definitionId, scale, strength}` |
+| `material.image` | `{enabled, asset, strength: 0..1}` |
+| `material.font` | `"default"`, `"serif"`, `"handwritten"` or `"display"` |
+| `effects.edge` | `{definitionId, amount: 0..0.2}` |
+| `effects.tilt` | `{enabled, seed: 0..0xffffffff, amplitude: 0..15}` |
+| `effects.shadow` | `{definitionId}` |
+| `stamp.enabled` | boolean |
+| `stamp.definitionId` | stamp definition id or `null` |
+| `stamp.ink` | ColorValue |
+| `stamp.size` | `8..512` |
+
+The renderer definition supplies sizing (`widths`, `minHeight`, `padding`). Renderer selection is
+data; content detection (Blank/Document/Profile) happens in the detached note host, not the
+resolver.
+
+### Link (`link`)
+
+| Field | Shape |
+| --- | --- |
+| `materialId` | link-material definition id |
+| `thickness` | `0.8..5` |
+| `hang` | `0..0.25` |
+| `color` / `secondaryColor` | ColorValue |
+| `pattern` | `"continuous"`, `"interrupted"` or `"alternating"` |
+| `ends` | `"standard"` or `"loose"` |
+
+Materials are declarative layer recipes (`base` plus `layers` with role, width factor, opacity,
+offset, dash and one of the color roles `primary`, `secondary`, `highlight`, `shadow`). Geometry,
+endpoint identity, hit paths and routes remain host-owned.
+
+### Pin (`pin`)
+
+| Field | Shape |
+| --- | --- |
+| `definitionId` | pin definition id |
+| `playerId` | user id or `null` |
+
+Pin definitions provide `size`, `attachment` and one of four artwork forms: `builtin`, `image`,
+`silhouette` (alpha mask tinted by player color) or `layered` (layer images plus an optional
+player mask). Appearance never rewrites pin coordinates or link endpoints.
+
+## Definitions
+
+A definition is validated session data, not a setting. It is cloned, deeply frozen and stored in
+the runtime registry. Register it on every load from the `journalinatorRegisterAppearance` hook.
+
+```js
+{
+  schemaVersion: 1,
+  id: "provider:local-id",          // ID_PATTERN, provider must equal the id prefix
+  provider: "provider",
+  kind: "note-material",            // see table below
+  label: "Muted paper",
+  labelKey: null,                   // optional localization key
+  preview: null,                    // optional {asset, alt}
+  defaults: { /* kind-specific, validated */ }
+}
+```
+
+| Kind | Domain(s) | Defaults contract |
+| --- | --- | --- |
+| `texture` | backgrounds, notes | `{asset, tintable, tileSize: {width,height}, scale, strength}` |
+| `background` | backgrounds | background value without `definitionId` |
+| `frame` | backgrounds | frame value (edges/corners) |
+| `interface` | interface | interface value without `definitionId` |
+| `note-renderer` | notes | `{sizing: {widths: 1..8 increasing, minHeight, padding}}`; optional runtime callbacks |
+| `note-material` | notes | note material value without `definitionId` |
+| `note-effect` | notes | edge, shadow or tilt recipe |
+| `link-material` | links | `{base, layers}` |
+| `pin` | pins | `{size, attachment, artwork}` |
+| `stamp` | stamps | `{asset, ink, size}` |
+| `swatch` | backgrounds, interface, notes, links, stamps | `{color}` |
+
+Built-ins use the `journalinator:` provider and cannot be unregistered or replaced. Names include
+`journalinator:background-stylized`, `journalinator:interface-stylized`,
+`journalinator:paper-cream|amber|parchment`, `journalinator:edge-rectangle|clipped|torn`,
+`journalinator:link-linen|double`, `journalinator:pin-*`, `journalinator:stamp-*` and
+`journalinator:auto|plain|document|profile` renderers. See `builtins.mjs` for the complete list.
+
+A `note-renderer` may carry runtime-only callbacks:
+
+```js
+{
+  apiVersion: 1,
+  supports(parsed) { return true; },
+  detect(parsed) { return false; },             // optional
+  render({ renderMarkdown, parsed }) {
+    return { html: renderMarkdown(parsed.body), measureKey: "custom-v1" };
+  }
+}
+```
+
+Callbacks are never serialized. The host still owns parsing, sanitization, measurement, fallback
+and the paper shell; a custom renderer owns only the body output. If it throws or returns
+unusable output, the host falls back to readable Markdown with a `renderer-error` diagnostic.
+
+Each registration bumps `registry.revision`; unregistration bumps it again. Consumers can use
+`revisionFor(kind, id)` internally or simply subscribe to invalidations.
+
+## Resolution results
+
+`api.resolve()` returns a frozen object:
+
+```js
+{
+  domain: "notes",
+  value: { note, stamp },
+  diagnostics: [{ code, path, message, ... }],
+  dependencies: { definitions: [], assets: [], palettes: [], players: [] },
+  requestedIds: { "/material/definitionId": "mymod:paper" },
+  key: "stable cache key"
+}
+```
+
+- The result is cached (up to 128 entries). The key covers the target, effective input, merged
+  context, stored revision, registry revision, palette revision and asset revision. Any
+  appearance/definition/palette/asset event clears the cache.
+- `context` is merged over the runtime context and participates in the key. Callbacks and other
+  non-JSON values are stripped from the key; key failures degrade to uncached resolution.
+- `draft` is an optional patch used for previews. It is validated against the target's roots and
+  never persisted.
+- A missing or forbidden **shared** target returns `value: null` and key `unavailable` rather than
+  a plausible default look. Private denied targets behave the same way.
+- A stored diagnostic makes that resolution uncached so a corrupt result cannot shadow a later
+  clean read.
+- `dependencies` drives asset preloading and precise invalidation. Add new dependencies when a
+  resolver starts reading definitions, assets, palettes or player colours.
+
+Diagnostic codes: `missing-definition`, `missing-asset`, `renderer-error`, `invalid-input`,
+`contrast-adjusted`, `live-fallback`, `unsupported-version`.
+
+## Rendering contracts
+
+Render helpers are detached: they build DOM or JSON but do not mutate the application. Hosts
+apply the result.
+
+| Helper | Output |
+| --- | --- |
+| `renderNote` | A `.jn-ap-note-paper` element with `data-jn-appearance-paper`, paint layers (`data-jn-appearance-texture` / `-image`), a `data-jn-appearance-body` child, `--jn-note-ink` and `--jn-note-font`. |
+| `renderLink` | SVG `g.jn-ap-link` with `data-jn-appearance-link`, `--jn-ap-link-primary`, `--jn-ap-link-secondary`, `--jn-ap-link-k`, `--jn-ap-link-width`; layer classes `jn-ap-link-*`. |
+| `renderPin` | SVG `g.jn-ap-pin` with `data-jn-appearance-pin`; artwork classes and a screen-space hit box independent of art size. |
+| `renderStamp` | SVG `g.jn-ap-stamp` with `data-jn-appearance-stamp`; the asset is used as an alpha ink mask. Returns `null` when disabled or unavailable. |
+| `renderBackground` | Frozen `{commands, geometry, diagnostics}` in fixed order: fill, texture, picture, picture-texture overlay, lighting, frame edges/corners. |
+
+The interface binder is separate from the legacy theme variables. `resolveTokens()` emits only
+fixed `--jn-ap-*` names; `bindRoot(root, resolved)` writes them to an explicitly supplied element
+or style declaration and restores only properties it still owns on dispose. `appearance-panel.css`
+maps `--jn-ap-*` onto the older `--jn-*` names used by the panel. Do not write arbitrary custom
+properties from data, and do not treat the legacy `--jn-*` variables as the canonical API.
+
+## Writes, permissions and authority
+
+- **Shared board:** writes go through the GM edit socket (`applyAppearance`). The note target
+  requires an existing edit lease. The adapter's `plan` is a local preflight only; the socket
+  handler revalidates sender identity, permissions, locks, lease/target binding and revision
+  inside the authoritative boundary. A missing GM means read-only.
+- **Private board:** writes use the owner-scoped private workspace/CAS path, never the shared GM
+  socket. A note target additionally uses the active `PrivateEditCoordinator` lock and preserves
+  body revision/history. Writes are serialized per workspace.
+- **Viewer preferences:** client-local, serialized per adapter instance, stored per user in
+  `appearancePreferences`. Reads expose only the current user's section.
+- **Shared interface:** only the active GM may write the world envelope. Followers read the last
+  durable published snapshot (`appearanceInterfaceSnapshot`), never an unpublished GM draft. A
+  failed or corrupt publication leaves the previous snapshot authoritative.
+- **Presets:** `presets.apply` plans first, preflights every group, then writes groups through the
+  adapters. A preflight failure writes nothing. Personal presets live in the client library and
+  use the user's `user-<lowercase-id>:` namespace; built-ins are protected.
+
+Never trust a local `plan` as authorization. Never write a resolved value back as stored data.
+Never use the shared socket for private content or the private CAS for shared content.
+
+## Presets
+
+A preset is JSON data:
+
+```js
+{
+  version: 1,
+  id: "user-abc:my-look",
+  label: "My look",
+  values: { background?, interface?, note?, link?, pin?, stamp? },
+  unset: ["/note/material/font"],
+  creationTypeId: "note",       // optional; requires values.note
+  content: "# Optional starting text" // optional; personal note presets only
+}
+```
+
+The facade exposes `presets.validate`, `presets.register(raw, {persist})`, `presets.get`,
+`presets.list`, `presets.remove`, `presets.plan({id|preset, destinations, allowPartial,
+allowNonAtomic})` and `presets.apply(...)`. `destinations` maps a category to a target (or
+`{target, placement: true}` for viewer placement). Applying copies values; it never links the
+target to the preset. `content` is carried only for personal note-creation presets and is not an
+appearance category.
+
+`presets.plan`/`apply` group writes by aggregate. Applying to multiple separate documents is not
+one atomic Foundry write; the receipt reports applied, failed and not-attempted groups.
+
+## Palettes
+
+`api.palettes` exposes `extract({source, signal})`, `save({id, label, palette})`, `get`, `list`,
+`remove`, `refresh` and `status`. Extraction is deterministic OKLab/OKLCH analysis of a 64×64
+sample with stable `s0..sN` swatch ids and suggested `canvas`, `surface`, `accent` roles. Personal
+palettes are stored in the same client library as presets and are referenced by
+`{type: "palette", paletteId, swatchId, fallback}` colors.
+
+## Subscriptions and hooks
+
+```js
+const unsubscribe = api.subscribe({ target }, event => {
+  // event: {type, types, targets, registryRevision, paletteRevision}
+});
+```
+
+Invalidations are coalesced per microtask. A target-scoped subscriber only receives events whose
+target list contains that target; a global subscriber receives everything. Listener errors are
+isolated and logged.
+
+Runtime hooks:
+
+- `journalinatorRegisterAppearance(api)` — once, after built-ins and legacy themes load.
+- `journalinatorAppearanceChanged(event)` — settings/palette/asset changes.
+- `journalinatorAppearanceDefinitionChanged(event)` — definition changes.
+- `journalinatorRegisterThemes(themes)` — the separate legacy theme API; not part of appearance v1.
+
+## Source map
+
+| Area | Files |
+| --- | --- |
+| Public facade and cache | `api.mjs` |
+| Vocabulary, limits, diagnostics | `types.mjs` |
+| Validation, envelopes, patches | `schema.mjs`, `schema/` |
+| Defaults and built-ins | `defaults.mjs`, `builtins.mjs` |
+| Registry | `registry.mjs` |
+| Resolution | `resolve.mjs`, `resolve/` |
+| Storage planning | `storage.mjs` |
+| Adapters | `adapters/shared.mjs`, `adapters/private.mjs`, `adapters/preferences.mjs`, `adapters/shared-interface.mjs` |
+| Runtime/hooks | `runtime.mjs`, `runtime/` |
+| Presets and palettes | `presets.mjs`, `palettes.mjs` |
+| Interface tokens | `interface.mjs`, `render/` |
+| Legacy projections | `legacy.mjs` |
+| CSS mapping | `styles/appearance-panel.css` |
+| Tests | `tests/appearance-*.test.mjs`, `tests/pen-menu-ui.test.mjs`, `tests/patch-notes.test.mjs` |
+
+## Extending appearance
+
+Before changing a field, trace it through: type constant → schema validator → patch shape →
+defaults → resolver → renderer/adapter → tests. A field that stops at one of those layers is not
+a working appearance option.
+
+- **New definition only:** add a validated `defaults` shape in `schema/definitions.mjs` if the
+  kind is new; register at runtime or install a built-in; add asset/fallback tests.
+- **New value field:** update the category validator (`schema/values.mjs`), the patch whitelist
+  (`schema/patches.mjs`), defaults, resolver, renderer and tests. Keep old envelopes readable.
+- **New target kind:** update `TARGET_KINDS`/`TARGET_CATEGORIES`, the target field whitelist, the
+  adapter's `sourceFor`/storage mapping, preset category compatibility and permission tests.
+- **New renderer output:** keep it detached, sanitize HTML, bound any input, and add the DOM/class
+  hooks and dependencies needed for invalidation/preload. Do not add raw CSS/HTML from data.
+- **New interface token:** add it to `CORE_TOKENS` or the relevant token group in `interface.mjs`,
+  emit it from `resolve/interface.mjs`, and map it in `appearance-panel.css` if the panel needs it.
+
+Run `npm test` and `npm run check`. The offline suite uses Node and jsdom with a fake Foundry
+harness; it is regression evidence, not live pixel or multiplayer verification.

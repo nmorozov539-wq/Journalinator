@@ -45,11 +45,11 @@ export async function createFromSelection(ws, selection, { x = 0, y = 0 } = {}) 
   });
 }
 
-export async function createFromEntry(ws, entry, { x = 0, y = 0, appearance = null } = {}) {
+export async function createFromEntry(ws, entry, { x = 0, y = 0, appearance = null, bodyOverride = null } = {}) {
   if (!ws.page) return null;
   const seed = creationSeedForEntry(entry);
   return createNote(ws, {
-    body: seed.body,
+    body: typeof bodyOverride === "string" ? bodyOverride : seed.body,
     layout: seed.layout,
     skin: seed.skin,
     template: seed.template,

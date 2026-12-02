@@ -54,7 +54,8 @@ export function createTransferController(host) {
         ? "JN.TopBar.FitSelection" : "JN.TopBar.FitAll"));
     }
     const offline = !game.users?.activeGM;
-    const privateSend = root.querySelector(".journalinator-private-send");
+    const noteSend = root.querySelector('.jn-note-controls [data-action="send"]');
+    const privateSend = host._currentView() === "private" ? noteSend : null;
     if (privateSend) {
       const page = host._privateWorkspace()?.page;
       const canSend = !offline && !!page && privateSelected > 0;
@@ -67,7 +68,7 @@ export function createTransferController(host) {
           : (privateSelected ? t("JN.Transfer.SendTo") : t("JN.Transfer.SelectNotes"))));
     }
 
-    const sharedSend = root.querySelector(".journalinator-shared-send");
+    const sharedSend = host._currentView() === "shared" ? noteSend : null;
     if (sharedSend) {
       const selection = host._sharedCanvas()?.getSelectedNoteIds?.() ?? [];
       const locked = selection.some(id => host._noteLocked(id));
@@ -164,7 +165,7 @@ export function createTransferController(host) {
     for (const panel of root?.querySelectorAll?.(".jn-transfer-popover") ?? []) panel.hidden = true;
     for (const button of root?.querySelectorAll?.(
       ".journalinator-private-send, .journalinator-shared-send, .jn-shared-send, "
-      + ".journalinator-private-inbox, .journalinator-transfer-banner"
+      + '.jn-note-controls [data-action="send"], .journalinator-private-inbox, .journalinator-transfer-banner'
     ) ?? []) button.setAttribute("aria-expanded", "false");
     transferDismiss?.();
     transferDismiss = null;

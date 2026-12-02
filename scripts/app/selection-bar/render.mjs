@@ -47,9 +47,9 @@ function iconButton({ action, label, icon, className = "jn-note-control" }) {
   return element;
 }
 
-function makePopover({ action, label, className }) {
+function makePopover({ action, label, className, icon = "fa-circle" }) {
   const wrap = makeElement("div", "jn-note-control-wrap");
-  const button = iconButton({ action, label, icon: "fa-circle" });
+  const button = iconButton({ action, label, icon });
   button.setAttribute("aria-haspopup", "dialog");
   button.setAttribute("aria-expanded", "false");
   const popover = makeElement("div", `jn-note-popover ${className}`);
@@ -106,7 +106,7 @@ export function createSelectionView({
   feedback.hidden = true;
 
   const auto = iconButton({
-    action: "auto", label: textFor("JN.NoteControls.Auto", "Auto"), icon: "fa-wand-magic-sparkles"
+    action: "auto", label: textFor("JN.NoteControls.Auto", "Auto"), icon: "fa-font"
   });
   auto.classList.add("jn-ap-note-auto-button");
   auto.setAttribute("aria-pressed", "false");
@@ -114,7 +114,7 @@ export function createSelectionView({
   const material = makePopover({
     action: "material",
     label: textFor("JN.NoteControls.Material", "Material"),
-    className: "jn-note-material-panel"
+    className: "jn-note-material-panel", icon: "fa-layer-group"
   });
   material.button.classList.add("jn-ap-note-material-button");
   const materialHeader = makeElement("div", "jn-note-popover-header");
@@ -132,7 +132,7 @@ export function createSelectionView({
   const text = makePopover({
     action: "text",
     label: textFor("JN.NoteControls.Text", "Text"),
-    className: "jn-note-text-panel"
+    className: "jn-note-text-panel", icon: "fa-font"
   });
   text.button.classList.add("jn-ap-note-text-button");
   const textHeader = makeElement("div", "jn-note-popover-header");
@@ -161,12 +161,12 @@ export function createSelectionView({
   const inkSwatches = makeElement("div", "jn-ap-note-ink-swatches jn-note-ink-swatches");
   inkWell.append(inkNative, inkHex, inkSwatches);
   inkRow.append(inkWell);
-  text.popover.append(textHeader, fontList, inkRow);
+  text.popover.append(textHeader, inkRow, fontList);
 
   const effects = makePopover({
     action: "effects",
     label: textFor("JN.NoteControls.Effects", "Effects"),
-    className: "jn-note-effects-panel jn-ap-note-effects-popover"
+    className: "jn-note-effects-panel jn-ap-note-effects-popover", icon: "fa-wand-magic-sparkles"
   });
   effects.button.classList.add("jn-ap-note-effects-button");
   const effectsHeader = makeElement("div", "jn-note-popover-header");
@@ -300,6 +300,9 @@ export function createSelectionView({
   const stamp = iconButton({
     action: "stamp", label: textFor("JN.NoteControls.Stamp", "Stamp"), icon: "fa-stamp"
   });
+  const send = iconButton({
+    action: "send", label: textFor("JN.Transfer.SendTo", "Send"), icon: "fa-paper-plane"
+  });
   const history = iconButton({
     action: "history", label: textFor("JN.NoteControls.History", "History"),
     icon: "fa-clock-rotate-left"
@@ -319,6 +322,7 @@ export function createSelectionView({
     effects.wrap,
     image,
     stamp,
+    send,
     history,
     remove,
     preset,
@@ -380,9 +384,11 @@ export function createSelectionView({
       ? textFor("JN.NoteControls.AutoMixed", `${label} (mixed)`)
       : (on ? textFor("JN.NoteControls.AutoOn", `${label} on`)
         : textFor("JN.NoteControls.AutoOff", `${label} off`));
-    auto.dataset.stateLabel = state;
-    auto.setAttribute("aria-label", state);
-    auto.setAttribute("title", state);
+    const help = textFor("JN.NoteControls.AutoHelp",
+      "Auto chooses the note renderer from its content. Click to switch it on or off.");
+    auto.dataset.stateLabel = `${state} — ${help}`;
+    auto.setAttribute("aria-label", `${state} — ${help}`);
+    auto.setAttribute("title", `${state} — ${help}`);
   };
 
   const bindMaterial = (card, definition, color, appearances) => {
@@ -708,6 +714,8 @@ export function createSelectionView({
     setButtonState(effects.button, blocked || !canonical, cosmeticReason);
     setButtonState(image, blocked || !single, blocked ? lockReason : singleReason);
     setButtonState(stamp, blocked || !single, blocked ? lockReason : singleReason);
+    setButtonState(send, blocked || !ids.length || !globalThis.game?.users?.activeGM,
+      blocked ? lockReason : "");
     setButtonState(history, blocked || !single, blocked ? lockReason : singleReason);
     setButtonState(remove, blocked || !ids.length, lockReason);
     let stored = true;
@@ -862,7 +870,7 @@ export function createSelectionView({
     feedback,
     buttons: {
       auto, material: material.button, text: text.button, effects: effects.button,
-      image, stamp, history, delete: remove, preset
+      image, stamp, send, history, delete: remove, preset
     },
     setOpen,
     isOpen: popover.isOpen,

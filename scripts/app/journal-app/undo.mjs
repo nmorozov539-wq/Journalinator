@@ -264,6 +264,23 @@ export function createUndoController(host) {
     if (history.length > 20) history.shift();
   }
 
+  /** The canvas edge and Ctrl+Z use the same scoped undo path. */
+  function undoLatest() {
+    if (host._currentView() === "private") {
+      const workspace = host._privateWorkspace();
+      return workspace?.page ? workspace.undo() : false;
+    }
+    if (!game.users?.activeGM) return false;
+    const entry = history.pop();
+    if (!entry) return false;
+    if (entry.kind === "route") requestWrite({ type: "undoRouteSplit", undoId: entry.undoId });
+    else if (entry.kind === "pin") requestWrite({ type: "undoPinChange", undoId: entry.undoId });
+    else if (entry.kind === "delete") {
+      for (const noteId of entry.noteIds) requestWrite({ type: "restoreNote", noteId, undoId: entry.undoId });
+    }
+    return true;
+  }
+
   /**
    * One confirmation for a pin selection. Mixed selections keep mains and remove only the
    * removable refs; Cancel writes nothing. The canvas performs the single grouped write.
@@ -422,7 +439,7 @@ export function createUndoController(host) {
         if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey
             && (ev.code === "KeyZ" || ev.key.toLowerCase() === "z")) {
           consume();
-          if (!ev.repeat) workspace.undo();
+          if (!ev.repeat) undoLatest();
         }
         return;
       }
@@ -475,18 +492,7 @@ export function createUndoController(host) {
           && (ev.code === "KeyZ" || ev.key.toLowerCase() === "z")) {
         consume();
         if (ev.repeat) return;
-        // One chronological stack: whatever the user did last is undone first, regardless of
-        // whether it was a delete, a pin change, a route insertion/split or a detach. A stale id
-        // is refused by the active GM (JN.Pin.UndoStale / JN.Route.UndoStale) after it is consumed.
-        const entry = history.pop();
-        if (!entry) return;
-        if (entry.kind === "route") {
-          requestWrite({ type: "undoRouteSplit", undoId: entry.undoId });
-        } else if (entry.kind === "pin") {
-          requestWrite({ type: "undoPinChange", undoId: entry.undoId });
-        } else if (entry.kind === "delete") {
-          for (const noteId of entry.noteIds) requestWrite({ type: "restoreNote", noteId, undoId: entry.undoId });
-        }
+        undoLatest();
       }
     };
     addEventListener("keydown", onGlobalKeydown, true);
@@ -508,6 +514,7 @@ export function createUndoController(host) {
     expectDeleteAcks,
     onDeleteApplied,
     pushHistory,
+    undoLatest,
     promptDeletePins,
     openTrash,
     promptText,

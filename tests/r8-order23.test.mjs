@@ -83,10 +83,10 @@ test("one changed card keeps every unaffected card, pin, label, stamp and link n
     const pinsC = pinMap(canvas, noteC);
     const stampsA = stampFor(canvas, noteA);
     const stampsB = stampFor(canvas, noteB);
-    const label = canvas.labelEls.get("R8Order23FreeLabel");
     const linkGroup = canvas.svg.querySelector(`g[data-id="${board.notes[0].system.links[0].id}"]`);
     assert.ok(stampsA && stampsB, "both attached legacy stamps rendered");
-    assert.ok(label && linkGroup, "the free label and first thread rendered");
+    assert.ok(linkGroup, "the first thread rendered");
+    assert.equal(canvas.labelEls.has("R8Order23FreeLabel"), false, "free labels are not displayed");
 
     let builds = 0;
     const original = canvas.cards.boxMap;
@@ -116,8 +116,7 @@ test("one changed card keeps every unaffected card, pin, label, stamp and link n
         `unchanged card C pin ${anchorId} keeps its node`);
     }
     assert.equal(stampFor(canvas, noteB), stampsB, "an unrelated stamp keeps its image node");
-    assert.equal(canvas.labelEls.get("R8Order23FreeLabel"), label,
-      "a free label keeps its element identity");
+    assert.equal(canvas.labelEls.has("R8Order23FreeLabel"), false);
     assert.equal(canvas.svg.querySelector(`g[data-id="${board.notes[0].system.links[0].id}"]`), linkGroup,
       "a body-only change reuses the existing thread group");
 
@@ -163,11 +162,10 @@ test("a changed card reconciles its attached label and link set by key without c
     const pinsC = pinMap(canvas, noteC);
     const stampB = stampFor(canvas, noteB);
     const stampOldA = stampFor(canvas, noteA);
-    const freeLabel = canvas.labelEls.get("R8Order23FreeLabel");
     const oldLink = board.notes[0].system.links[0];
     const oldLinkId = oldLink.id;
     const oldGroup = canvas.svg.querySelector(`g[data-id="${oldLinkId}"]`);
-    assert.ok(stampB && stampOldA && freeLabel && oldGroup, "initial attachments rendered");
+    assert.ok(stampB && stampOldA && oldGroup, "initial attachments rendered");
 
     const newLink = { ...oldLink, id: "R8Order23LinkA2", targetId: noteC };
     board.notes[0].system.links = [newLink];
@@ -190,8 +188,8 @@ test("a changed card reconciles its attached label and link set by key without c
         `unchanged card C pin ${anchorId} keeps its node`);
     }
     assert.equal(stampFor(canvas, noteB), stampB, "an unrelated attached label keeps its image node");
-    assert.equal(canvas.labelEls.get("R8Order23FreeLabel"), freeLabel,
-      "a free label keeps its element identity");
+    assert.equal(canvas.labelEls.has("R8Order23FreeLabel"), false,
+      "free labels remain hidden after a card update");
 
     // The changed card root survives; its attached label is keyed exactly once by the new id.
     const cardA = canvas.cardEls.get(noteA);

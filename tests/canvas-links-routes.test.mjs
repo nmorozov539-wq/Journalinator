@@ -50,6 +50,24 @@ function cleanup(canvas) {
   canvas.root.remove();
 }
 
+test("Links filter box-selects a thread without selecting its endpoint notes", () => {
+  const b = makeNote("SelectLinkNoteB0001", "# B");
+  const a = makeNote("SelectLinkNoteA0001", "# A", {
+    links: [{ id: "select-link", targetId: b._id }]
+  });
+  const canvas = mount([a, b], layoutFor([a, b]));
+  try {
+    canvas.setSelectionMode({ mode: "links" });
+    const hit = canvas.root.querySelector('.jn-link-hit[data-id="select-link"]');
+    assert.ok(hit);
+    hit.getBoundingClientRect = () => ({ left: 30, top: 30, right: 180, bottom: 60 });
+    canvas.selection.finishSelection({ sx: 0, sy: 0, moved: 200, additive: false }, 200, 100);
+    assert.deepEqual([...canvas.selectedLinkIds], ["select-link"]);
+    assert.deepEqual([...canvas.selectedNoteIds], []);
+    assert.equal(canvas.root.querySelector('g[data-id="select-link"]').classList.contains("jn-link-selected"), true);
+  } finally { cleanup(canvas); }
+});
+
 test("a geometry-only link update keeps the signature and reuses the thread nodes", () => {
   const b = makeNote("CharLinkNoteB0001", "# B");
   const a = makeNote("CharLinkNoteA0001", "# A", {

@@ -273,6 +273,15 @@ test("registered entries build one createNote payload with their seed and one ap
   assert.equal(builtin.skin.paper, "cream");
 });
 
+test("a creation preset may replace the seed with saved note text", () => {
+  const payload = buildCreationPayloadFromEntry(customEntry, {
+    bodyOverride: "# Saved content",
+    creationTypeId: "provider-doc"
+  });
+  assert.equal(payload.body, "# Saved content");
+  assert.equal(payload.creationTypeId, "provider-doc");
+});
+
 test("createNoteFromEntry sends one atomic message and never adds a post-create write", async () => {
   const requests = [];
   const result = await createNoteFromEntry({

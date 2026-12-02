@@ -348,7 +348,7 @@ test("publishing private notes to the Main Canvas sends one batch request, not c
     select(ids[0]);
     select(ids[1], true);
 
-    host.querySelector(".journalinator-private-send").click();
+    host.querySelector('.jn-note-controls [data-action="send"]').click();
     const panel = host.querySelector(".journalinator-transfer-send");
     panel.querySelector(".jn-transfer-recipient").value = "__main__";
     panel.querySelector(".jn-transfer-confirm").click();

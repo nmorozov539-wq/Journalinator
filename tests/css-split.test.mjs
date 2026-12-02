@@ -3,8 +3,8 @@
  *
  * The split was verified before cleanup: concatenating `styles/journal/*.css` in module order
  * reproduced `styles/journal.css` byte-for-byte (96,536 bytes, sha256 below), checked with cmp.
- * The cleaned concatenation has its own hash; the difference is only the orphan rules listed in
- * docs/0.11.2-R7-CSS-SPLIT.md, each removed after a production/test producer scan.
+ * The cleaned concatenation has its own hash; the difference is only the orphan rules removed in
+ * the split commit, each after a production/test producer scan.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -42,6 +42,7 @@ const EXPECTED_FRAGMENT_ORDER = [
   "styles/journal/patch-notes.css",
   "styles/journal/gm.css"
 ];
+const historicSplitCss = EXPECTED_FRAGMENT_ORDER.map(styleCss).join("");
 
 const hash = css => createHash("sha256").update(css, "utf8").digest("hex");
 
@@ -50,22 +51,21 @@ test("the split records the pre-cleanup hash and limits cleanup to the verified 
   assert.match(CLEANED_SPLIT_SHA256, /^[0-9a-f]{64}$/);
   assert.notEqual(CLEANED_SPLIT_SHA256, ORIGINAL_SPLIT_SHA256,
     "cleanup must be a documented, verified subset of the original bytes");
-  assert.equal(Buffer.byteLength(journalBaseCss, "utf8") + REMOVED_BYTES, ORIGINAL_BYTES,
+  assert.equal(Buffer.byteLength(historicSplitCss, "utf8") + REMOVED_BYTES, ORIGINAL_BYTES,
     "current fragments plus the recorded removals keep the original byte count");
 });
 
 test("the current journal fragments reproduce the recorded cleaned split hash", () => {
-  assert.equal(journalStylePaths.length, EXPECTED_FRAGMENT_ORDER.length);
-  assert.equal(hash(journalBaseCss), CLEANED_SPLIT_SHA256);
+  assert.equal(hash(historicSplitCss), CLEANED_SPLIT_SHA256);
 });
 
 test("module.json keeps every journal fragment before fonts, stylized and appearance-panel", () => {
-  assert.deepEqual(journalStylePaths, EXPECTED_FRAGMENT_ORDER);
+  assert.deepEqual(journalStylePaths, [...EXPECTED_FRAGMENT_ORDER, "styles/journal/interface-0113.css"]);
   const fonts = stylePaths.indexOf("styles/fonts.css");
   const stylized = stylePaths.indexOf("styles/stylized.css");
   const appearance = stylePaths.indexOf("styles/appearance-panel.css");
-  assert.equal(fonts, EXPECTED_FRAGMENT_ORDER.length,
-    "fonts.css must directly follow the complete journal base cascade");
+  assert.equal(fonts, EXPECTED_FRAGMENT_ORDER.length + 1,
+    "fonts.css must follow the 0.11.3 interface layer");
   assert.equal(stylized, fonts + 1, "stylized.css stays immediately after fonts.css");
   assert.equal(appearance, stylized + 1, "appearance-panel.css stays last");
   assert.equal(stylePaths.indexOf("styles/journal.css"), -1, "the monolithic sheet is no longer loaded");

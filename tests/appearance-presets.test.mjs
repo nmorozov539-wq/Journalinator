@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { createPresets, personalPresetId } from "../scripts/appearance/presets.mjs";
+import { createPresets, personalPresetId, validatePreset } from "../scripts/appearance/presets.mjs";
 import { createPreferencesAdapter } from "../scripts/appearance/adapters/preferences.mjs";
 import { SETTINGS, mutationError } from "../scripts/appearance/types.mjs";
 import {
@@ -20,6 +20,16 @@ function clone(value) {
 function preset(values, { id = "example-module:desk", label = "Desk", unset = [] } = {}) {
   return { version: 1, id, label, values, unset };
 }
+
+test("only a personal note creation preset may store bounded note text", () => {
+  const personal = {
+    ...preset({ note: { material: { font: "default" } } }, { id: "user-u1:session" }),
+    creationTypeId: "blank", content: "# Session"
+  };
+  assert.equal(validatePreset(personal).value.content, "# Session");
+  assert.equal(validatePreset({ ...personal, id: "example-module:session" }).ok, false);
+  assert.equal(validatePreset({ ...personal, content: "x".repeat(65537) }).ok, false);
+});
 
 function createHarness({
   userId = "u1", preferences, library, builtins = [], isCreationType, creationEntries

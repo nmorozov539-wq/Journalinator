@@ -161,13 +161,13 @@ const controls = bar => [...bar.element.querySelectorAll(
   ":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control"
 )].map(button => button.dataset.action);
 
-test("toolbar has the exact direct control order and no Edit/Appearance/More/Send/Copy", () => {
+test("toolbar has the direct control order with Send on the note rail", () => {
   const item = note("ControlsOrder");
   const { bar } = makeBar({ notes: [item] });
   assert.deepEqual(controls(bar), [
-    "auto", "material", "text", "effects", "image", "stamp", "history", "delete", "preset"
+    "auto", "material", "text", "effects", "image", "stamp", "send", "history", "delete", "preset"
   ]);
-  for (const gone of ["edit", "appearance", "more", "send", "copy"]) {
+  for (const gone of ["edit", "appearance", "more", "copy"]) {
     assert.equal(bar.element.querySelector(`[data-action="${gone}"]`), null, `${gone} is removed`);
   }
   assert.equal(bar.element.querySelector(".jn-selection-appearance"), null);
@@ -424,7 +424,7 @@ test("a locked note blocks the whole cosmetic batch and all direct actions", () 
   const before = calls.length;
 
   bar.update({ notes: [a, b], lockedIds: [b._id] });
-  for (const action of ["auto", "material", "text", "effects", "image", "stamp", "history", "delete", "preset"]) {
+  for (const action of ["auto", "material", "text", "effects", "image", "stamp", "send", "history", "delete", "preset"]) {
     assert.equal(q(bar, `[data-action="${action}"]`).disabled, true, `${action} is blocked`);
     assert.match(q(bar, `[data-action="${action}"]`).getAttribute("title"), /being edited/);
   }
@@ -496,7 +496,7 @@ test("without canonical callbacks the cosmetic controls stay disabled with a rea
   document.body.append(bar.element);
   bar.update({ notes: [item] });
   assert.deepEqual(controls(bar), [
-    "auto", "material", "text", "effects", "image", "stamp", "history", "delete", "preset"
+    "auto", "material", "text", "effects", "image", "stamp", "send", "history", "delete", "preset"
   ]);
   for (const action of ["auto", "material", "text", "effects"]) {
     assert.equal(q(bar, `[data-action="${action}"]`).disabled, true);

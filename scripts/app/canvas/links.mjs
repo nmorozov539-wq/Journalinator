@@ -129,7 +129,7 @@ export function createLinkController(host) {
       const endpoint = (anchor, attached) => `<circle class="jn-thread-pin${attached ? " jn-thread-pin-attached" : ""}" cx="${anchor.x - anchor.nx * THREAD_PIN_RADIUS}"
           cy="${anchor.y - anchor.ny * THREAD_PIN_RADIUS}"/>`;
       const dimmed = dimmedIds.has(note._id) || dimmedIds.has(link.targetId);
-      const selected = link.id === host.selectedLinkId;
+      const selected = link.id === host.selectedLinkId || host.selectedLinkIds.has(link.id);
       const linkId = foundry.utils.escapeHTML(String(link.id ?? ""));
       const specs = threadLayerSpecs(cosmetics.material, cosmetics.thickness);
 
@@ -257,7 +257,7 @@ export function createLinkController(host) {
         String(link.id), note._id, link.targetId, normalizeLinkColor(link.color),
         cosmetics.secondaryColor, cosmetics.material, cosmetics.thickness, cosmetics.pattern,
         cosmetics.ends, link.hidden ? 1 : 0, link.hint ? 1 : 0,
-        savedPins.length, link.id === host.selectedLinkId ? 1 : 0, dimmed ? 1 : 0,
+        savedPins.length, (link.id === host.selectedLinkId || host.selectedLinkIds.has(link.id)) ? 1 : 0, dimmed ? 1 : 0,
         sourceSide, targetSide, link.sourceAnchorId ?? "", link.targetAnchorId ?? "",
         link.sourcePinRef ?? "", link.targetPinRef ?? "",
         (link.routeAnchors ?? []).map(entry => `${entry?.noteId ?? ""}:${entry?.anchorId ?? ""}`).join(","),

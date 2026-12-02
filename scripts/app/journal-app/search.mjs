@@ -19,7 +19,7 @@ import { createSharedNoteFromQuery } from "./creation.mjs";
 
 export function renderSearchBox({ privateView, query }) {
   const label = t(privateView ? "JN.Private.Search" : "JN.TopBar.Search");
-  return `<div class="journalinator-search-wrap">
+  return `<div class="journalinator-search-wrap${query ? " is-open" : ""}">
     <input type="text" inputmode="search" autocomplete="off" class="journalinator-search"
       aria-label="${label}"
       placeholder="${label}" value="${foundry.utils.escapeHTML(query)}">
@@ -186,6 +186,7 @@ export function createSearchController(host) {
     const search = host.element.querySelector(".journalinator-search");
     search.value = "";
     search.blur();
+    search.closest(".journalinator-search-wrap")?.classList.remove("is-open");
     host.element.querySelector(".jn-switcher").style.display = "none";
     filterCanvasForSearch();
   }

@@ -236,7 +236,7 @@ export default class JournalApp extends ApplicationV2 {
     onChooseBackground: ids => this._appearance.chooseBackground(ids),
     onAutoSize: ids => this._editorHost.autoSizeNotes(ids),
     onHistory: id => this._undo.openHistory(id),
-    onSendNote: id => this._transfers.openSendPanel(this.element, null, id, "shared"),
+    onSendNote: (id, trigger) => this._transfers.openSendPanel(this.element, trigger, id, "shared"),
     onCopyNotes: ids => this._undo.copyNotes(ids),
     onDeleteNotes: ids => this._undo.deleteNotes(ids),
     resolveNoteAppearance: noteId => this._appearance.resolveNoteAppearance(noteId),
@@ -257,7 +257,7 @@ export default class JournalApp extends ApplicationV2 {
       this.render();
     },
     onSelectionChange: () => this._syncSelectionControls(),
-    onSend: noteId => this._transfers.openSendPanel(this.element, null, noteId, "private"),
+    onSend: (noteId, trigger) => this._transfers.openSendPanel(this.element, trigger, noteId, "private"),
     onStamp: (noteId, trigger) => this.#private.canvas.openStampPicker(noteId, trigger),
     onPinToolChange: active => {
       const button = this.element?.querySelector(".journalinator-private-add-pin");
@@ -734,7 +734,8 @@ export default class JournalApp extends ApplicationV2 {
       privatePinActive: this.#private.canvas.pinTool,
       creationName: this._creation.selectionName(),
       viewMenuOpen: this._viewMenuOpen,
-      incomingCount
+      incomingCount,
+      toolbarCollapsed: this._toolbarCollapsed
     });
     if (!privateView && context.incompatible) return root;
     if (privateView && context.privatePage && context.privateIncompatible) return root;
@@ -855,6 +856,7 @@ export default class JournalApp extends ApplicationV2 {
     this._transfers.bind(root);
 
     this._topbar.bindFit(root);
+    this._topbar.bindShellControls(root);
 
     root.querySelectorAll("[data-notice-close]").forEach(button => {
       button.addEventListener("click", () => this.close?.());

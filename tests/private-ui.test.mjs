@@ -442,9 +442,9 @@ test("private selection uses the direct shared right-side controls and History o
     )].map(button => button.querySelector(".jn-note-control-label").textContent);
     assert.deepEqual(order, [
       "Auto", "Material", "Text", "Effects", "Add image", "Stamp",
-      "History", "Delete", "Save as preset"
+      "Send to…", "History", "Delete", "Save as preset"
     ]);
-    for (const removed of ["edit", "appearance", "more", "send", "copy", "layout"]) {
+    for (const removed of ["edit", "appearance", "more", "copy", "layout"]) {
       assert.equal(bar.querySelector(`[data-action="${removed}"]`), null, `${removed} is not in the column`);
     }
     assert.equal(bar.querySelector(".jn-lock-badge"), null, "private selection has no shared lock badge");

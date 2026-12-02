@@ -4,11 +4,11 @@ A shared corkboard journal for Foundry VTT v14, with per-user private canvases, 
 
 ## Development status
 
-Current source version: **0.11.2**. Implemented features can still have bugs; historical verification is not a guarantee of current behavior. See [CHANGELOG.md](CHANGELOG.md) for release history.
+Current source version: **0.11.3**. Implemented features can still have bugs; historical verification is not a guarantee of current behavior. See [CHANGELOG.md](CHANGELOG.md) for release history and known limitations.
 
-The [documentation index](docs/README.md) contains the 0.11.2 plan, decisions, workflow, verification gate, finding ledger and [execution record](docs/0.11.2-EXECUTION.md). The previous styling guide, system concept, and appearance API work orders are preserved under [the 0.11.1 documentation archive](docs/archive/0.11.1/).
+Contributor documentation lives in [docs/](docs/README.md). The [Appearance API guide](docs/APPEARANCE-API.md) documents targets, storage, definitions, resolution, renderers and extension rules.
 
-0.11.2 hardens lease/target authority and object-key ingress, restores private label/stamp controls and editor-coordinator reuse, keeps delete/undo/permanent-delete graphs intact on both boards, validates appearance storage and asset paths, fixes live link contrast, bounds measurement and interactive hot paths, and corrects card/selection/background render caching. The socket, canvas, app, private workspace, appearance panels, remaining large modules and base CSS are now split into cohesive modules behind stable import paths. Offline tests, syntax checks and package inspection pass; the dedicated live Foundry v14 multiplayer/visual gate remains pending, so this build is not claimed as live-verified.
+0.11.3 is the interface pass: the canvas switcher moved onto the board, the toolbar collapses and aligns right, search is button-driven, canvas Undo/Redo is available, note and pin creation use single icons, Send moved to the selected-note rail, Notes/Links selection filters and link box selection were added, and personal note-creation presets can carry starting text. It builds on 0.11.2's lease/key hardening, graph-safe trash and undo, appearance validation, link contrast and render-pipeline work, plus the decomposition of the socket, canvas, app, private workspace and CSS into cohesive modules behind stable façades. Offline tests and syntax checks pass; the changelog records the latest live-verification limitation.
 
 ## Implemented note system
 
@@ -48,7 +48,7 @@ Use a separate checkout for development; the local canonical checkout may be lin
 
 ## Private canvases
 
-Private canvases are isolated through application UI and Foundry document ownership, not encryption. The shared canvas must never include private content, and private work is not a live shared document. [The archived private workspace reference](docs/archive/0.11.1/concepts/PRIVATE-WORKSPACES.md) records the implemented boundary.
+Private canvases are isolated through application UI and Foundry document ownership, not encryption. The shared canvas must never include private content, and private work is not a live shared document. Private writes use owner-scoped workspace revisions and a local note lock instead of the shared GM edit lease.
 
 ## Development
 
@@ -75,8 +75,7 @@ npm run check
 | Appearance API, storage, resolution and rendering | `scripts/appearance/` + `scripts/appearance/schema/`, `scripts/appearance/runtime/`; shared panel core in `scripts/app/appearance-panel/` |
 | Styles (ordered manifest fragments) | `styles/journal/`, `styles/fonts.css`, `styles/stylized.css`, `styles/appearance-panel.css` |
 | Tests and localization | `tests/`, `lang/` |
-| Active 0.11.2 plan, workflow and execution record | [docs/](docs/README.md) |
-| Historical system concepts and styling guide | [docs/archive/0.11.1/](docs/archive/0.11.1/) |
+| Appearance API and contributor docs | [docs/](docs/README.md), [docs/APPEARANCE-API.md](docs/APPEARANCE-API.md) |
 
 ## License
 

@@ -184,9 +184,8 @@ function fakeAppearance({ storedNote = STORED_NOTE, applyCalls = [] } = {}) {
 }
 
 function chooseCreation(host, entryId, { private: isPrivate = false } = {}) {
-  host.querySelector(isPrivate ? ".journalinator-private-new-menu" : ".journalinator-new-menu").click();
-  document.querySelector(`.jn-creation-picker [data-creation-entry="${entryId}"]`).click();
   host.querySelector(isPrivate ? ".journalinator-private-new" : ".journalinator-new").click();
+  document.querySelector(`.jn-creation-picker [data-creation-entry="${entryId}"]`).click();
 }
 
 async function attemptSharedFailure(host, path, leaseEvents) {

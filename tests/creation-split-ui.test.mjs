@@ -100,38 +100,29 @@ function preset(values = {}) {
   };
 }
 
-async function openPicker(host, selector = ".journalinator-new-menu") {
+async function openPicker(host, selector = ".journalinator-new") {
   host.querySelector(selector).click();
   return document.querySelector(".jn-creation-picker");
 }
 
-test("split main creates the chosen entry directly and chevron only changes the default", async () => {
+test("one Note icon opens the picker and choosing a row creates the note", async () => {
   const api = await startAppearanceRuntime();
   await api.presets.register(preset(), { persist: true });
   const { app, host } = await mountApp();
   try {
     const split = host.querySelector(".jn-note-split");
-    assert.ok(split);
-    assert.equal(split.querySelector(".journalinator-new-defaults"), null);
+    assert.equal(split, null);
     assert.equal(host.querySelector(".journalinator-new-defaults"), null,
       "no separate default-appearance toolbar button");
-    const main = split.querySelector(".journalinator-new");
-    const more = split.querySelector(".journalinator-new-menu");
-    assert.ok(main.classList.contains("jn-split-main"));
-    assert.ok(more.classList.contains("jn-split-more"));
-    assert.equal(more.getAttribute("aria-haspopup"), "menu");
-    assert.match(main.getAttribute("aria-label"), /Create Blank note/);
+    const main = host.querySelector(".journalinator-new");
+    assert.ok(main.classList.contains("jn-toolbar-icon"));
+    assert.equal(host.querySelector(".journalinator-new-menu"), null);
 
     const before = notesStore.getAllNotes().length;
-    main.click();
-    assert.equal(await waitFor(() => notesStore.getAllNotes().length === before + 1), true);
-    assert.equal(document.querySelector(".jn-creation-picker"), null,
-      "the main action never opens the picker");
-    assert.equal(notesStore.getAllNotes().at(-1).system.body, "");
-
     const menu = await openPicker(host);
     assert.ok(menu);
-    assert.equal(host.querySelector(".journalinator-new-menu").getAttribute("aria-expanded"), "true");
+    assert.equal(main.getAttribute("aria-expanded"), "true");
+    assert.equal(notesStore.getAllNotes().length, before);
     assert.match(menu.textContent, /Registered types/);
     assert.match(menu.textContent, /My appearance presets/);
     assert.deepEqual(
@@ -144,24 +135,17 @@ test("split main creates the chosen entry directly and chevron only changes the 
     assert.ok(presetRow.querySelector(".jn-type-scheme"), "each row has an owned structural preview");
     assert.equal(menu.querySelector('[data-creation-entry="blank"]').getAttribute("aria-checked"), "true");
 
-    const count = notesStore.getAllNotes().length;
     menu.querySelector('[data-creation-entry="document"]').click();
     assert.equal(document.querySelector(".jn-creation-picker"), null);
-    assert.equal(notesStore.getAllNotes().length, count, "choosing a row does not create a note");
-    assert.match(host.querySelector(".journalinator-new").getAttribute("aria-label"), /Create Document note/);
-
-    host.querySelector(".journalinator-new").click();
-    assert.equal(await waitFor(() => notesStore.getAllNotes().length === count + 1), true);
+    assert.equal(await waitFor(() => notesStore.getAllNotes().length === before + 1), true);
     let created = notesStore.getAllNotes().at(-1);
     assert.equal(created.system.body, DOCUMENT_SEED);
     assert.equal(created.system.creationTypeId, "document");
     assert.equal(created.system.revision, 0);
 
     const presetMenu = await openPicker(host);
-    presetMenu.querySelector(`[data-creation-preset="user-${gm.id.toLowerCase()}:note-blue"]`).click();
-    assert.match(host.querySelector(".journalinator-new").getAttribute("aria-label"), /Create Blue Document note/);
     const presetCount = notesStore.getAllNotes().length;
-    host.querySelector(".journalinator-new").click();
+    presetMenu.querySelector(`[data-creation-preset="user-${gm.id.toLowerCase()}:note-blue"]`).click();
     assert.equal(await waitFor(() => notesStore.getAllNotes().length === presetCount + 1), true);
     created = notesStore.getAllNotes().at(-1);
     assert.equal(created.system.body, DOCUMENT_SEED, "the preset never overwrites the seed content");
@@ -186,31 +170,30 @@ test("the chosen entry survives rerenders and shared/private switches", async ()
   try {
     let menu = await openPicker(host);
     menu.querySelector('[data-creation-entry="document"]').click();
-    assert.match(host.querySelector(".journalinator-new").getAttribute("aria-label"), /Document/);
+    assert.equal(await waitFor(() => notesStore.getAllNotes().some(note => note.system.creationTypeId === "document")), true);
 
     await redraw();
-    assert.match(host.querySelector(".journalinator-new").getAttribute("aria-label"), /Document/,
-      "selection survives an app rerender");
+    menu = await openPicker(host);
+    assert.equal(menu.querySelector('[data-creation-entry="document"]').getAttribute("aria-checked"), "true");
+    menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
 
     const count = notesStore.getAllNotes().length;
     host.querySelector('.jn-view-option[data-view="private"]').click();
     assert.equal(await waitFor(() => host.querySelector(".journalinator-private-new")), true);
-    assert.match(host.querySelector(".journalinator-private-new").getAttribute("aria-label"), /Document/,
-      "selection survives the shared/private switch");
     assert.equal(notesStore.getAllNotes().length, count, "switching views never creates a note");
 
-    menu = await openPicker(host, ".journalinator-private-new-menu");
+    menu = await openPicker(host, ".journalinator-private-new");
     assert.ok(menu);
     assert.equal(menu.querySelector('[data-creation-entry="document"]').getAttribute("aria-checked"), "true");
-    const privateSplit = host.querySelector(".jn-pin-split");
-    assert.ok(privateSplit.querySelector(".journalinator-private-pin-defaults"));
-    assert.equal(privateSplit.querySelector(".journalinator-pin-defaults"), null,
-      "the private chevron opens the private canvas popover");
+    assert.equal(host.querySelector(".jn-pin-split"), null);
+    assert.ok(host.querySelector(".journalinator-private-add-pin"));
     menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
 
     host.querySelector('.jn-view-option[data-view="shared"]').click();
     assert.equal(await waitFor(() => host.querySelector(".journalinator-new")), true);
-    assert.match(host.querySelector(".journalinator-new").getAttribute("aria-label"), /Document/);
+    menu = await openPicker(host);
+    assert.equal(menu.querySelector('[data-creation-entry="document"]').getAttribute("aria-checked"), "true");
+    menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     assert.equal(page.id, privateStore.findActive(gm.id).id);
   } finally {
     app._onClose();
@@ -234,45 +217,38 @@ test("a missing selected provider is shown as unavailable and blocks creation", 
       ["blank", "document", "profile", "provider-note"]);
     let menu = await openPicker(host);
     menu.querySelector('[data-creation-entry="provider-note"]').click();
-    assert.match(host.querySelector(".journalinator-new").getAttribute("aria-label"), /Provider note/);
+    assert.equal(await waitFor(() => notesStore.getAllNotes().some(note => note.system.creationTypeId === "provider-note")), true);
 
     assert.equal(unregisterCreationEntry("provider-note"), true);
     const before = notesStore.getAllNotes().length;
     env.notifications.length = 0;
-    host.querySelector(".journalinator-new").click();
-    await new Promise(resolve => setTimeout(resolve, 30));
-    assert.equal(notesStore.getAllNotes().length, before,
-      "a vanished provider never silently creates another type");
-    assert.equal(env.notifications.at(-1)?.[0], "warn");
-    assert.match(env.notifications.at(-1)?.[1] ?? "", /no longer available/);
-
     menu = await openPicker(host);
     const unavailable = menu.querySelector(".jn-preview-row.is-unavailable");
     assert.ok(unavailable, "the picker keeps an unavailable selected row");
     assert.equal(unavailable.getAttribute("aria-checked"), "true");
     assert.match(unavailable.textContent, /Provider note/);
+    unavailable.click();
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.equal(notesStore.getAllNotes().length, before,
+      "a vanished provider never silently creates another type");
     menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   } finally {
     app._onClose();
   }
 });
 
-test("Pin uses the joined split geometry and has no separate default appearance button", async () => {
+test("one Pin icon toggles placement and opens defaults from its context menu", async () => {
   await startAppearanceRuntime();
   const { app, host } = await mountApp();
   try {
-    const split = host.querySelector(".jn-pin-split");
-    assert.ok(split);
-    assert.ok(split.querySelector(".journalinator-add-pin"));
-    const defaults = split.querySelector(".journalinator-pin-defaults");
-    assert.ok(defaults, "the chevron is the only Pin appearance entry");
-    assert.equal(host.querySelectorAll(".journalinator-pin-defaults").length, 1);
-
-    defaults.open = true;
-    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(host.querySelector(".jn-pin-split"), null);
+    const pin = host.querySelector(".journalinator-add-pin");
+    assert.ok(pin.classList.contains("jn-toolbar-icon"));
+    assert.equal(host.querySelector(".journalinator-pin-defaults"), null);
+    pin.click();
+    assert.equal(pin.getAttribute("aria-pressed"), "true");
+    pin.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
     assert.equal(host.querySelector(".jn-pin-context-label")?.textContent, "For new pins");
-    defaults.open = false;
-    await new Promise(resolve => setTimeout(resolve, 10));
   } finally {
     app._onClose();
   }

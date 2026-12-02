@@ -165,28 +165,24 @@ test("empty-board creation opens the Blank/Document/Profile menu and mounts the 
   }
 });
 
-test("the New note split control uses the chevron for the picker and the main button for creation", async () => {
+test("the New note icon opens the picker and choosing a type creates the note", async () => {
   const before = notesStore.getAllNotes().length;
   const { app, host } = await mountApp();
   try {
-    const split = host.querySelector(".jn-note-split");
-    assert.ok(split, "the joined New note control is the toolbar creation surface");
+    assert.equal(host.querySelector(".jn-note-split"), null);
     assert.equal(host.querySelector(".journalinator-new-defaults"), null);
 
-    host.querySelector(".journalinator-new-menu").click();
+    host.querySelector(".journalinator-new").click();
     const menu = document.querySelector(".jn-creation-picker");
-    assert.ok(menu, "the chevron opens the creation picker");
+    assert.ok(menu, "the icon opens the creation picker");
     assert.deepEqual(
       [...menu.querySelectorAll("[data-creation-entry]")].map(row => row.dataset.creationEntry),
       ["blank", "document", "profile"]
     );
     menu.querySelector('[data-creation-entry="document"]').click();
     assert.equal(document.querySelector(".jn-creation-picker"), null);
-    assert.equal(notesStore.getAllNotes().length, before, "choosing a type does not create yet");
-
-    host.querySelector(".journalinator-new").click();
     const opened = await waitFor(() => host.querySelector(".jn-source-input"));
-    assert.equal(opened, true, "the main button creates the chosen Document directly");
+    assert.equal(opened, true, "choosing Document creates it directly");
     assert.equal(notesStore.getAllNotes().length, before + 1);
     const created = notesStore.getAllNotes().at(-1);
     assert.equal(created.system.body, "# Your cool title");
@@ -194,6 +190,21 @@ test("the New note split control uses the chevron for the picker and the main bu
   } finally {
     closeApp(app, host);
   }
+});
+
+test("fold control collapses the toolbar and restores it", async () => {
+  const { app, host } = await mountApp();
+  try {
+    const bar = host.querySelector(".journalinator-topbar");
+    const fold = bar.querySelector(".jn-toolbar-fold");
+    assert.ok(fold);
+    fold.click();
+    assert.equal(bar.classList.contains("is-collapsed"), true);
+    assert.equal(fold.getAttribute("aria-expanded"), "false");
+    fold.click();
+    assert.equal(bar.classList.contains("is-collapsed"), false);
+    assert.equal(fold.getAttribute("aria-expanded"), "true");
+  } finally { closeApp(app, host); }
 });
 
 test("a remote whole-note lease shows the lock badge and refuses to mount a second editor", async () => {
@@ -239,13 +250,13 @@ test("selecting a card exposes the direct right-edge controls and History opens 
     const actions = [...bar.querySelectorAll(":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control")]
       .map(button => button.dataset.action);
     assert.deepEqual(actions, [
-      "auto", "material", "text", "effects", "image", "stamp", "history", "delete", "preset"
+      "auto", "material", "text", "effects", "image", "stamp", "send", "history", "delete", "preset"
     ]);
     assert.equal(bar.querySelector('[data-action="layout"]'), null);
     assert.equal(bar.querySelector('[data-action="edit"]'), null);
     assert.equal(bar.querySelector('[data-action="appearance"]'), null);
     assert.equal(bar.querySelector('[data-action="more"]'), null);
-    assert.equal(bar.querySelector('[data-action="send"]'), null);
+    assert.ok(bar.querySelector('[data-action="send"]'));
     assert.equal(bar.querySelector('[data-action="copy"]'), null);
     bar.querySelector('[data-action="history"]').click();
     const dialog = document.querySelector(".jn-history-dialog");

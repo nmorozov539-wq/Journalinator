@@ -95,7 +95,7 @@ export default class PrivateWorkspace {
       onChooseBackground: ids => this.chooseBackground(ids),
       onAutoSize: ids => this.autoSizeNotes(ids),
       onHistory: id => this.openHistory(id),
-      onSendNote: id => this.onSend(id),
+      onSendNote: (id, trigger) => this.onSend(id, trigger),
       onCopyNotes: ids => this.copyNotes(ids),
       onDeleteNotes: ids => this.deleteNotes(ids),
       ...(typeof resolveNoteAppearance === "function" ? { resolveNoteAppearance } : {}),
@@ -244,7 +244,7 @@ export default class PrivateWorkspace {
   }
 
   /** Opens the picker from a toolbar chevron; selecting only changes the future default. */
-  openCreationPickerForToolbar(anchor) {
+  openCreationPickerForToolbar(anchor, { onChosen = null } = {}) {
     const context = this.creationContext;
     if (!context) return null;
     const menu = openCreationPicker({
@@ -253,7 +253,10 @@ export default class PrivateWorkspace {
       presets: context.presets,
       selection: context.selection,
       t,
-      onSelect: selection => context.onSelect?.(selection),
+      onSelect: selection => {
+        context.onSelect?.(selection);
+        onChosen?.();
+      },
       onClose: () => anchor?.setAttribute?.("aria-expanded", "false")
     });
     anchor?.setAttribute?.("aria-expanded", "true");

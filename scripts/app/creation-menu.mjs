@@ -129,7 +129,7 @@ export function creationSeedForEntry(entry) {
  * note provenance outside the appearance envelope. `appearance` is copied once.
  */
 export function buildCreationPayloadFromEntry(entry, {
-  x, y, clientSessionId, appearance = null, creationTypeId = null
+  x, y, clientSessionId, appearance = null, creationTypeId = null, bodyOverride = null
 } = {}) {
   const seed = creationSeedForEntry(entry);
   const creationAppearance = validatedCreationAppearance(appearance);
@@ -137,7 +137,7 @@ export function buildCreationPayloadFromEntry(entry, {
     ?? normalizeCreationTypeId(entry?.id);
   return {
     type: "createNote",
-    body: seed.body,
+    body: typeof bodyOverride === "string" ? bodyOverride : seed.body,
     layout: seed.layout,
     skin: seed.skin,
     template: seed.template,
@@ -160,6 +160,7 @@ export async function createNoteFromEntry({
   y,
   clientSessionId,
   appearance = null,
+  bodyOverride = null,
   creationTypeId = null,
   requestEditReply,
   onCreated
@@ -168,7 +169,7 @@ export async function createNoteFromEntry({
   const requestedCreationTypeId = normalizeCreationTypeId(creationTypeId)
     ?? normalizeCreationTypeId(entry?.id);
   const payload = buildCreationPayloadFromEntry(entry, {
-    x, y, clientSessionId, appearance, creationTypeId: requestedCreationTypeId
+    x, y, clientSessionId, appearance, creationTypeId: requestedCreationTypeId, bodyOverride
   });
   if (typeof requestEditReply !== "function") return { ok: false, reason: "transport" };
   let reply;

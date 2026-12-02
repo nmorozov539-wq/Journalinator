@@ -2,6 +2,12 @@
 
 Patch notes for every published Journalinator version, plus the historical investigation-board/pre-alpha builds that were skipped at the time. Versions 0.4–0.7 were not published as separate Journalinator releases; 0.7.25 is the investigation-board build recorded here.
 
+## 0.11.3 — Interface pass
+
+- Moved the canvas switcher onto the board and added a fully collapsing, right-aligned toolbar, button-driven search, canvas Undo, and a visible disabled Redo control. Note and Pin use single icons; choosing a note type creates it, while Pin defaults open from its context menu or Shift-click.
+- Moved Send to the selected-note rail; added sub-board and laser placeholders; removed free-label creation and display while retaining stored data and attached stamps.
+- Added Notes and Links selection filters and box selection for links. Personal note creation presets can optionally include note text without copying pins.
+
 ## 0.11.2 — Integrity, appearance and render hardening
 
 - Bound every whole-note command to its lease's own note, added ingress-safe object keys and own-property appearance lookups, and made renderer/asset/stored-envelope handling fail closed.

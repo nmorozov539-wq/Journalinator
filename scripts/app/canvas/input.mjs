@@ -832,14 +832,16 @@ export function createInputController(host) {
           return;
         }
       }
-      if ((ev.key === "Delete" || ev.key === "Backspace") && host.selectedLinkId
+      if ((ev.key === "Delete" || ev.key === "Backspace") && (host.selectedLinkIds.size || host.selectedLinkId)
           && !host.readOnly && !ev.isComposing && !ev.ctrlKey && !ev.metaKey
           && !ev.altKey && !ev.shiftKey && !ev.target.closest("input, textarea, select, [contenteditable]")) {
         ev.preventDefault();
         ev.stopPropagation();
         if (!ev.repeat) {
-          const link = host.linksById.get(host.selectedLinkId);
-          if (link) host.selection.requestDeleteLink(link);
+          for (const id of host.selectedLinkIds.size ? host.selectedLinkIds : [host.selectedLinkId]) {
+            const link = host.linksById.get(id);
+            if (link) host.selection.requestDeleteLink(link);
+          }
           host.selection.closeLinkToolbar();
         }
         return;
@@ -850,7 +852,7 @@ export function createInputController(host) {
         host.routes.closeRouteChooser({ restoreFocus: true });
         return;
       }
-      if (ev.key === "Escape" && host.selectedLinkId) {
+      if (ev.key === "Escape" && (host.selectedLinkIds.size || host.selectedLinkId)) {
         ev.preventDefault();
         ev.stopPropagation();
         host.selection.closeLinkToolbar({ restoreFocus: true });
@@ -1097,6 +1099,9 @@ export function createInputController(host) {
         lastBoardClick = null;
         drag = { type: "locked", moved: 0 };
       } else if (cardEl) {
+        host.selectedLinkId = null;
+        host.selectedLinkIds.clear();
+        host.selection.syncLinkSelection();
         const initialLabelIds = [...host.selectedLabelIds];
         host.selection.highlightLabels([]);
         const id = cardEl.dataset.id;
@@ -1155,12 +1160,14 @@ export function createInputController(host) {
         }
         const motion = host.threads.get(id)?.motion;
         drag = { type: "link", id, sx: ev.clientX, sy: ev.clientY, moved: 0, x: motion?.x ?? 0, y: motion?.y ?? 0,
+          toggle: ev.ctrlKey || ev.metaKey,
           readOnly: host.readOnly };
       } else {
         drag = {
           type: "selection", sx: ev.clientX, sy: ev.clientY, moved: 0,
           additive: ev.ctrlKey || ev.metaKey, initialIds: [...host.selectedNoteIds],
-          initialLabelIds: [...host.selectedLabelIds], initialPinRefs: [...host.selectedPinRefs]
+          initialLabelIds: [...host.selectedLabelIds], initialPinRefs: [...host.selectedPinRefs],
+          initialLinkIds: [...host.selectedLinkIds]
         };
       }
     });
@@ -1490,18 +1497,17 @@ export function createInputController(host) {
           if (link && !drag.readOnly) host.selection.requestDeleteLink(link);
           host.lastLinkClick = null;
           host.selectedLinkId = null;
+          host.selectedLinkIds.clear();
           host.selection.syncLinkSelection();
           host._syncFloatingToolbar();
         } else {
           host.selection.highlightLabels([]);
           host.lastLinkClick = { id: drag.id, at: now };
-          host.selectedLinkId = drag.id;
-          host.selectedNoteId = null;
-          host.selectedNoteIds.clear();
-          for (const el of host.cardEls.values()) el.classList.remove("selected");
-          host.selection.syncLinkSelection();
-          host.callbacks.onSelectNote(null);
-          host._syncFloatingToolbar();
+          const links = new Set(drag.toggle ? host.selectedLinkIds : []);
+          if (drag.toggle && links.has(drag.id)) links.delete(drag.id);
+          else links.add(drag.id);
+          host.selection.setSelection(drag.toggle ? [...host.selectedNoteIds] : [], null,
+            [], drag.toggle ? [...host.selectedPinRefs] : [], [...links]);
         }
       } else if (drag.type === "selection") {
         host.selection.finishSelection(drag, ev.clientX, ev.clientY);

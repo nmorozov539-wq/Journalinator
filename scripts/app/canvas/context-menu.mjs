@@ -74,7 +74,6 @@ export function createContextMenuController(host) {
         `;
     } else host.contextMenu.innerHTML = `
       <button type="button" data-action="note">${t("JN.Context.NewNote")}</button>
-      <button type="button" data-action="label">${t("JN.Context.NewLabel")}</button>
     `;
     const rootRect = host.root.getBoundingClientRect();
     host.contextMenu.style.left = `${clientX - rootRect.left}px`;

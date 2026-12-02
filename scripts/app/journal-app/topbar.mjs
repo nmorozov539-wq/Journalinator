@@ -82,7 +82,7 @@ function bindPenMenu(root, className, { resolveAppearance } = {}) {
 
 export function renderUserBadge() {
   const escape = foundry.utils.escapeHTML;
-  return `<b class="jn-current-user"><span class="jn-dot" style="background:${escape(String(game.user.color ?? "#8d8d97"))}"></span>${escape(game.user.name)}</b>`;
+  return `<b class="jn-current-user" title="${escape(game.user.name)}" aria-label="${escape(game.user.name)}"><span class="jn-dot" style="background:${escape(String(game.user.color ?? "#8d8d97"))}"></span></b>`;
 }
 
 export function renderViewSwitch({ privateView, viewMenuOpen }) {
@@ -155,40 +155,14 @@ export function renderToolbar({
     <div class="jn-toolbar-panel jn-ap-host"></div>
   </details>`;
   const themePicker = context.appearanceAvailable ? appearancePicker : legacyThemePicker;
-  const pinDefaultsLabel = t("JN.Pin.DefaultAppearance");
-  const pinDefaultsMenu = (isPrivate = false) => context.appearanceAvailable
-    ? `<details class="jn-toolbar-dropdown ${isPrivate
-        ? "journalinator-private-pin-defaults" : "journalinator-pin-defaults"}" aria-label="${escape(pinDefaultsLabel)}">
-        <summary class="jn-toolbar-icon jn-split-more" ${tooltipAttrs(pinDefaultsLabel)}>
-          <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></summary>
-      </details>`
-    : "";
-  const pinSplit = ({ isPrivate, disabled, active }) => {
-    const mainClass = `${isPrivate ? "journalinator-private-add-pin" : "journalinator-add-pin"} jn-split-main`;
-    const button = toolbarButton(mainClass, "fa-thumbtack", t("JN.Pin.Tool"),
-      disabled, null, active);
-    const menu = pinDefaultsMenu(isPrivate);
-    return `<div class="jn-split-tool jn-pin-split${menu ? "" : " jn-split-single"}"
-      role="group" aria-label="${escape(t("JN.Pin.Tool"))}">${button}${menu}</div>`;
-  };
-  const createLabel = t("JN.Creation.CreateEntry", { name: creationName });
-  const noteSplit = ({ isPrivate, disabled }) => {
-    const mainClass = `${isPrivate ? "journalinator-private-new" : "journalinator-new"} jn-split-main`;
-    const menuClass = `${isPrivate ? "journalinator-private-new-menu" : "journalinator-new-menu"} jn-split-more`;
-    const menuLabel = t("JN.Creation.ChooseType");
-    return `<div class="jn-split-tool jn-note-split" role="group"
-      aria-label="${escape(t("JN.Creation.NewNoteGroup"))}">
-      <button type="button" class="${mainClass}"${disabled ? " disabled" : ""}
-        ${tooltipAttrs(createLabel)}>
-        <i class="fa-solid fa-note-sticky" aria-hidden="true"></i>
-        <span class="jn-split-label">${escape(t("JN.Creation.NewNoteButton"))}</span>
-      </button>
-      <button type="button" class="${menuClass}" aria-haspopup="menu" aria-expanded="false"
-        ${tooltipAttrs(menuLabel)}>
-        <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
-      </button>
-    </div>`;
-  };
+  const pinButton = ({ isPrivate, disabled, active }) => toolbarButton(
+    isPrivate ? "journalinator-private-add-pin" : "journalinator-add-pin",
+    "fa-thumbtack", `${t("JN.Pin.Tool")} · ${t("JN.Pin.OptionsHint")}`, disabled, null, active
+  );
+  const noteButton = ({ isPrivate, disabled }) => toolbarButton(
+    isPrivate ? "journalinator-private-new" : "journalinator-new",
+    "fa-note-sticky", t("JN.Creation.ChooseType"), disabled
+  );
   const selectionModeMarkup = ({ isPrivate }) => {
     const pins = selectionMode === "pins";
     const group = t("JN.Selection.ModeGroup");
@@ -198,12 +172,18 @@ export function renderToolbar({
         <i class="fa-solid fa-arrow-pointer" aria-hidden="true"></i></summary>
       <div class="jn-toolbar-panel jn-selection-mode-panel" role="group" aria-label="${escape(group)}">
         <div class="jn-menu-heading">${escape(t("JN.Selection.Mode"))}</div>
-        <label class="jn-menu-option${pins ? "" : " is-selected"}"><input type="radio"
+        <label class="jn-menu-option${selectionMode === "all" ? " is-selected" : ""}"><input type="radio"
           name="jn-selection-mode-${isPrivate ? "private" : "shared"}" value="all"
-          data-selection-mode="all"${pins ? "" : " checked"}><span>${escape(t("JN.Selection.ModeAll"))}</span></label>
+          data-selection-mode="all"${selectionMode === "all" ? " checked" : ""}><span>${escape(t("JN.Selection.ModeAll"))}</span></label>
+        <label class="jn-menu-option${selectionMode === "notes" ? " is-selected" : ""}"><input type="radio"
+          name="jn-selection-mode-${isPrivate ? "private" : "shared"}" value="notes"
+          data-selection-mode="notes"${selectionMode === "notes" ? " checked" : ""}><span>${escape(t("JN.Selection.ModeNotes"))}</span></label>
         <label class="jn-menu-option${pins ? " is-selected" : ""}"><input type="radio"
           name="jn-selection-mode-${isPrivate ? "private" : "shared"}" value="pins"
           data-selection-mode="pins"${pins ? " checked" : ""}><span>${escape(t("JN.Selection.ModePins"))}</span></label>
+        <label class="jn-menu-option${selectionMode === "links" ? " is-selected" : ""}"><input type="radio"
+          name="jn-selection-mode-${isPrivate ? "private" : "shared"}" value="links"
+          data-selection-mode="links"${selectionMode === "links" ? " checked" : ""}><span>${escape(t("JN.Selection.ModeLinks"))}</span></label>
         <label class="jn-menu-option jn-selection-exclude"${pins ? "" : " hidden"}>
           <input type="checkbox" data-selection-exclude-main${excludeMainPins ? " checked" : ""}
             ${pins ? "" : " disabled"}><span>${escape(t("JN.Selection.ExcludeMainPins"))}</span></label>
@@ -212,10 +192,11 @@ export function renderToolbar({
   };
   const sharedToolbar = `
     <div class="jn-toolbar-group">
-      ${noteSplit({ isPrivate: false, disabled: offline })}
-      ${toolbarButton("journalinator-add-label", "fa-font", t("JN.TopBar.AddLabel"), offline)}
-      ${pinSplit({ isPrivate: false, disabled: offline, active: sharedPinActive })}
+      ${noteButton({ isPrivate: false, disabled: offline })}
+      ${pinButton({ isPrivate: false, disabled: offline, active: sharedPinActive })}
       ${penMenuMarkup("journalinator-pen-menu", offline)}
+      ${toolbarButton("journalinator-sub-board", "fa-vector-square", t("JN.TopBar.SubBoardSoon"), true)}
+      ${toolbarButton("journalinator-laser", "fa-wand-magic-sparkles", t("JN.TopBar.LaserSoon"), true)}
     </div>
     <div class="jn-toolbar-group">
       <details class="jn-toolbar-dropdown journalinator-filters${filterAuthors.size || layoutFilter ? " on" : ""}">
@@ -232,7 +213,6 @@ export function renderToolbar({
     </div>
     <div class="jn-toolbar-group">
       ${toolbarButton("journalinator-trash", "fa-trash", trashLabel)}
-      ${toolbarButton("journalinator-shared-send", "fa-paper-plane", t("JN.Transfer.SelectNotes"), true)}
       ${toolbarButton("journalinator-fit", "fa-expand", t("JN.TopBar.FitAll"))}
     </div>`;
   const incomingLabel = incomingCount
@@ -244,10 +224,11 @@ export function renderToolbar({
   </button>`;
   const privateToolbar = `
     <div class="jn-toolbar-group">
-      ${privatePage ? noteSplit({ isPrivate: true, disabled: false }) : ""}
-      ${privatePage ? toolbarButton("journalinator-private-add-label", "fa-font", t("JN.TopBar.AddLabel")) : ""}
-      ${privatePage ? pinSplit({ isPrivate: true, disabled: false, active: privatePinActive }) : ""}
+      ${privatePage ? noteButton({ isPrivate: true, disabled: false }) : ""}
+      ${privatePage ? pinButton({ isPrivate: true, disabled: false, active: privatePinActive }) : ""}
       ${privatePage ? penMenuMarkup("journalinator-private-pen-menu") : ""}
+      ${toolbarButton("journalinator-sub-board", "fa-vector-square", t("JN.TopBar.SubBoardSoon"), true)}
+      ${toolbarButton("journalinator-laser", "fa-wand-magic-sparkles", t("JN.TopBar.LaserSoon"), true)}
     </div>
     <div class="jn-toolbar-group">
       <details class="jn-toolbar-dropdown journalinator-filters${layoutFilter ? " on" : ""}">
@@ -262,7 +243,6 @@ export function renderToolbar({
     </div>
     <div class="jn-toolbar-group">
       ${privatePage ? toolbarButton("journalinator-trash", "fa-trash", trashLabel) : ""}
-      ${privatePage ? toolbarButton("journalinator-private-send", "fa-paper-plane", t("JN.Transfer.SelectNotes"), true) : ""}
       ${privatePage ? toolbarButton("journalinator-private-fit", "fa-expand", t("JN.TopBar.FitAll")) : ""}
       ${inboxButton}
       ${context.canManagePrivate ? `<button type="button" class="jn-toolbar-icon journalinator-private-admin"
@@ -272,6 +252,26 @@ export function renderToolbar({
 }
 
 export function createTopbarController(host) {
+  function bindShellControls(root) {
+    root.querySelector(".jn-toolbar-fold")?.addEventListener("click", () => {
+      host._toolbarCollapsed = !host._toolbarCollapsed;
+      const bar = root.querySelector(".journalinator-topbar");
+      bar?.classList.toggle("is-collapsed", host._toolbarCollapsed);
+      const button = root.querySelector(".jn-toolbar-fold");
+      button?.setAttribute("aria-expanded", String(!host._toolbarCollapsed));
+      button?.setAttribute("aria-label", t(host._toolbarCollapsed ? "JN.TopBar.Expand" : "JN.TopBar.Collapse"));
+      button?.setAttribute("title", t(host._toolbarCollapsed ? "JN.TopBar.Expand" : "JN.TopBar.Collapse"));
+      const icon = button?.querySelector("i");
+      if (icon) icon.className = `fa-solid fa-chevron-${host._toolbarCollapsed ? "down" : "up"}`;
+    });
+    root.querySelector(".jn-search-trigger")?.addEventListener("click", () => {
+      const wrap = root.querySelector(".journalinator-search-wrap");
+      if (!wrap) return;
+      wrap.classList.toggle("is-open");
+      if (wrap.classList.contains("is-open")) wrap.querySelector("input")?.focus();
+    });
+    root.querySelector(".jn-canvas-undo")?.addEventListener("click", () => host._undo.undoLatest());
+  }
   function bindThemePicker(root) {
     root.querySelectorAll(".journalinator-theme [data-theme-id]").forEach(option => {
       option.addEventListener("click", async () => {
@@ -286,54 +286,46 @@ export function createTopbarController(host) {
   }
 
   function bindCreation(root) {
-    root.querySelector(".journalinator-private-new")?.addEventListener("click", () => {
+    root.querySelector(".journalinator-private-new")?.addEventListener("click", event => {
       host._privateWorkspace().canvas.deactivatePinTool();
-      void host._creation.createSelectedPrivateNote();
-    });
-    root.querySelector(".journalinator-private-new-menu")?.addEventListener("click", event => {
       host._creation.applyPrivateContext();
-      host._privateWorkspace().openCreationPickerForToolbar?.(event.currentTarget);
+      host._privateWorkspace().openCreationPickerForToolbar?.(event.currentTarget, {
+        onChosen: () => { void host._creation.createSelectedPrivateNote(); }
+      });
     });
-    root.querySelector(".journalinator-new")?.addEventListener("click", () => {
+    root.querySelector(".journalinator-new")?.addEventListener("click", event => {
       host._sharedCanvas().deactivatePinTool();
-      void host._creation.createSelectedNote();
-    });
-    root.querySelector(".journalinator-new-menu")?.addEventListener("click", event => {
-      host._creation.openPicker(event.currentTarget);
+      host._creation.openPicker(event.currentTarget, { createOnSelect: true });
     });
   }
 
   function bindLabelsAndPins(root) {
-    root.querySelector(".journalinator-private-add-label")?.addEventListener("click", () => {
-      host._privateWorkspace().canvas.deactivatePinTool();
-      host._privateWorkspace().canvas.addLabelButton();
-    });
-    root.querySelector(".journalinator-private-add-pin")?.addEventListener("click", () => {
-      host._privateWorkspace().canvas.togglePinTool();
-    });
-    root.querySelector(".journalinator-add-label")?.addEventListener("click", () => {
-      host._sharedCanvas().deactivatePinTool();
-      host._sharedCanvas().addLabelButton();
-    });
-    root.querySelector(".journalinator-add-pin")?.addEventListener("click", () => host._sharedCanvas().togglePinTool());
-    root.querySelectorAll(".journalinator-pin-defaults, .journalinator-private-pin-defaults").forEach(details => {
-      details.addEventListener("toggle", () => {
-        const isPrivateMenu = details.classList.contains("journalinator-private-pin-defaults");
-        const canvas = isPrivateMenu ? host._privateWorkspace().canvas : host._sharedCanvas();
-        if (details.open) {
-          canvas.openPinDefaults(details.querySelector("summary"));
-        } else {
-          canvas.closePinPopover();
-        }
+    for (const [selector, canvas] of [
+      [".journalinator-private-add-pin", host._privateWorkspace().canvas],
+      [".journalinator-add-pin", host._sharedCanvas()]
+    ]) {
+      const button = root.querySelector(selector);
+      button?.addEventListener("click", event => {
+        if (event.shiftKey) canvas.openPinDefaults(button);
+        else canvas.togglePinTool();
       });
-    });
+      button?.addEventListener("contextmenu", event => {
+        event.preventDefault();
+        canvas.openPinDefaults(button);
+      });
+      button?.addEventListener("keydown", event => {
+        if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return;
+        event.preventDefault();
+        canvas.openPinDefaults(button);
+      });
+    }
   }
 
   function bindSelectionMode(root) {
     root.querySelectorAll(".journalinator-selection-mode input").forEach(input => {
       input.addEventListener("change", () => {
         if (input.dataset.selectionMode) {
-          host._selectionMode = input.value === "pins" ? "pins" : "all";
+          host._selectionMode = ["all", "notes", "pins", "links"].includes(input.value) ? input.value : "all";
         } else if (Object.hasOwn(input.dataset, "selectionExcludeMain")) {
           host._excludeMainPins = input.checked;
         }
@@ -399,7 +391,7 @@ export function createTopbarController(host) {
    * the canvas that just changed; the setter is idempotent for an unchanged mode.
    */
   function onCanvasSelectionModeChange(mode) {
-    const next = mode === "pins" ? "pins" : "all";
+    const next = ["all", "notes", "pins", "links"].includes(mode) ? mode : "all";
     if (host._selectionMode === next) return;
     host._selectionMode = next;
     applySelectionModeToCanvases();
@@ -426,6 +418,7 @@ export function createTopbarController(host) {
   }
 
   return {
+    bindShellControls,
     bindThemePicker,
     bindCreation,
     bindLabelsAndPins,

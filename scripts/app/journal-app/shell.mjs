@@ -17,21 +17,22 @@ import {
 import { renderSearchBox } from "./search.mjs";
 import { renderToolbar, renderUserBadge, renderViewSwitch, tooltipAttrs } from "./topbar.mjs";
 
-function privateBodyHTML(context) {
+function privateBodyHTML(context, overlay) {
   if (context.privateIncompatible) {
-    return `<div class="journalinator-body jn-format-notice-body">${
+    return `<div class="journalinator-body jn-format-notice-body">${overlay}${
       privateIncompatibleNoticeHTML(t)
     }</div>`;
   }
   if (context.privatePage) {
     return `<div class="journalinator-body jn-private-body">
-      <div class="journalinator-canvas-slot"></div>
+      <div class="journalinator-canvas-slot">${overlay}</div>
       <aside class="journalinator-editor"></aside>
     </div>`;
   }
   if (context.pendingPage) {
     const disabled = context.gmOnline ? "" : " disabled";
     return `<div class="journalinator-body jn-private-gate-wrap">
+      ${overlay}
       <div class="jn-private-gate">
         <h3>${t("JN.Private.PendingTitle")}</h3>
         <p>${t("JN.Private.PendingBody", { name: foundry.utils.escapeHTML(context.pendingPage.name) })}</p>
@@ -44,6 +45,7 @@ function privateBodyHTML(context) {
   }
   const disabled = context.gmOnline ? "" : " disabled";
   return `<div class="journalinator-body jn-private-gate-wrap">
+    ${overlay}
     <div class="jn-private-gate">
       <h3>${t("JN.Private.NoWorkspaceTitle")}</h3>
       <p>${context.gmOnline ? t("JN.Private.NoWorkspaceBody") : t("JN.Private.NeedGM")}</p>
@@ -70,11 +72,17 @@ export function renderShellHTML({
   privatePinActive,
   creationName,
   viewMenuOpen,
-  incomingCount
+  incomingCount,
+  toolbarCollapsed = false
 }) {
   const offline = !context.gmOnline;
   const userBadge = renderUserBadge();
   const viewSwitch = renderViewSwitch({ privateView, viewMenuOpen });
+  const canvasOverlay = `<div class="jn-canvas-view-switch">${viewSwitch}</div>
+    <div class="jn-canvas-history-actions" role="group" aria-label="${t("JN.TopBar.Undo")}">
+      <button type="button" class="jn-canvas-undo" title="${t("JN.TopBar.Undo")}" aria-label="${t("JN.TopBar.Undo")}"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i></button>
+      <button type="button" class="jn-canvas-redo" title="${t("JN.TopBar.RedoSoon")}" aria-label="${t("JN.TopBar.RedoSoon")}" disabled><i class="fa-solid fa-rotate-right" aria-hidden="true"></i></button>
+    </div>`;
 
   if (!privateView && context.incompatible) {
     return `
@@ -96,11 +104,12 @@ export function renderShellHTML({
   }
 
   return `
-    <header class="journalinator-topbar">
+    <header class="journalinator-topbar${toolbarCollapsed ? " is-collapsed" : ""}">
       ${userBadge}
-      ${viewSwitch}
       ${renderSearchBox({ privateView, query })}
       <span class="jn-filter-indicator" role="status" aria-live="polite" hidden></span>
+      <button type="button" class="jn-toolbar-icon jn-search-trigger" aria-label="${t("JN.TopBar.Search")}" title="${t("JN.TopBar.Search")}">
+        <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i></button>
       <div class="jn-toolbar-tools">
         ${renderToolbar({
           context,
@@ -116,6 +125,11 @@ export function renderShellHTML({
           privatePinActive
         })}
       </div>
+      <button type="button" class="jn-toolbar-fold" aria-expanded="${!toolbarCollapsed}"
+        aria-label="${t(toolbarCollapsed ? "JN.TopBar.Expand" : "JN.TopBar.Collapse")}"
+        title="${t(toolbarCollapsed ? "JN.TopBar.Expand" : "JN.TopBar.Collapse")}">
+        <i class="fa-solid fa-chevron-${toolbarCollapsed ? "down" : "up"}" aria-hidden="true"></i>
+      </button>
     </header>
     ${!privateView && !context.gmOnline ? noGmBannerHTML(t) : ""}
     ${privateView && incomingCount ? `<button type="button" class="jn-transfer-banner journalinator-transfer-banner${offline ? " disabled" : ""}"
@@ -123,8 +137,8 @@ export function renderShellHTML({
       <i class="fa-solid fa-inbox" aria-hidden="true"></i>
       ${t("JN.Transfer.InboxBanner", { count: incomingCount })}
     </button>` : ""}
-    ${privateView ? privateBodyHTML(context) : `<div class="journalinator-body">
-      <div class="journalinator-canvas-slot"></div>
+    ${privateView ? privateBodyHTML(context, canvasOverlay) : `<div class="journalinator-body">
+      <div class="journalinator-canvas-slot">${canvasOverlay}</div>
     </div>`}
     <div class="jn-transfer-popover journalinator-transfer-send" role="dialog"
       aria-labelledby="jn-transfer-send-title" hidden></div>

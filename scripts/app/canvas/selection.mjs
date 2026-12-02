@@ -22,6 +22,7 @@ export function createSelectionController(host) {
   function closeLinkToolbar({ restoreFocus = false } = {}) {
     const link = host.selectedLinkId ? host.linksById.get(host.selectedLinkId) : null;
     host.selectedLinkId = null;
+    host.selectedLinkIds.clear();
     syncLinkSelection();
     host._syncFloatingToolbar();
     if (!restoreFocus) return;
@@ -38,7 +39,8 @@ export function createSelectionController(host) {
   /** Selection is a class toggle, so clicking a thread never forces a full SVG rebuild. */
   function syncLinkSelection() {
     for (const group of host.root.querySelectorAll(".jn-links g[data-id], .jn-pin-links g[data-pin-link]")) {
-      group.classList.toggle("jn-link-selected", (group.dataset.id ?? group.dataset.pinLink) === host.selectedLinkId);
+      const id = group.dataset.id ?? group.dataset.pinLink;
+      group.classList.toggle("jn-link-selected", id === host.selectedLinkId || host.selectedLinkIds.has(id));
     }
     host._syncFloatingToolbar();
   }
@@ -52,7 +54,7 @@ export function createSelectionController(host) {
     // R4/R7: the note-control column and the pin/pen style column share the right edge.
     // While the pin tool is armed the pen column owns that space; the note column returns
     // as soon as the pin tool is deactivated.
-    if (host.pinTool || host.selectedLinkId) {
+    if (host.pinTool || host.selectedLinkId || host.selectedLinkIds.size) {
       host.selectionBar.hide();
       return;
     }
@@ -77,13 +79,17 @@ export function createSelectionController(host) {
     host.selectionBar.position(host.cardEls.get(ids[ids.length - 1]), host.root);
   }
 
-  function setSelection(ids, primary = null, labelIds = [], pinRefs = []) {
+  function setSelection(ids, primary = null, labelIds = [], pinRefs = [], linkIds = []) {
     highlightLabels(labelIds);
     host.selectedNoteIds = new Set(ids);
     host.selectedNoteId = primary;
     host.selectedPinRef = null;
     host.selectedPinRefs = new Set(pinRefs);
     host.selectedLinkId = null;
+    host.selectedLinkIds = new Set(linkIds);
+    if (host.selectedLinkIds.size === 1 && !ids.length && !pinRefs.length) {
+      host.selectedLinkId = [...host.selectedLinkIds][0];
+    }
     host.pins.syncSelection();
     syncLinkSelection();
     for (const [id, el] of host.cardEls) el.classList.toggle("selected", host.selectedNoteIds.has(id));
@@ -117,7 +123,7 @@ export function createSelectionController(host) {
   function finishSelection(drag, clientX, clientY) {
     host.selectionBox.style.display = "none";
     if (drag.moved <= DRAG_THRESHOLD) {
-      setSelection([], null, [], []);
+      setSelection([], null, [], [], []);
       return;
     }
     const left = Math.min(drag.sx, clientX);
@@ -142,22 +148,22 @@ export function createSelectionController(host) {
         if (!point || point.x < x0 || point.x > x1 || point.y < y0 || point.y > y1) continue;
         refs.add(ref);
       }
-      setSelection([], null, [], [...refs]);
+      setSelection([], null, [], [...refs], []);
       return;
     }
-    const notes = new Set(drag.additive ? drag.initialIds : []);
-    const labels = new Set(drag.additive ? drag.initialLabelIds : []);
-    for (const [id, el] of host.cardEls) {
-      if (intersects(el) && !host.isNoteLocked(id)) notes.add(id);
-    }
-    for (const [id, el] of host.labelEls) {
-      if (intersects(el)) labels.add(id);
+    const notes = new Set(drag.additive && ["all", "notes"].includes(host.selectionMode)
+      ? drag.initialIds : []);
+    if (host.selectionMode === "all" || host.selectionMode === "notes") {
+      for (const [id, el] of host.cardEls) {
+        if (intersects(el) && !host.isNoteLocked(id)) notes.add(id);
+      }
     }
     // Pins use world positions because their DOM boxes are tiny and may be zero-sized in
     // embedded/nonvisual environments. An attached pin selects its owning note; only free board
     // pins join the selection as independent objects.
-    const pins = new Set(drag.additive ? drag.initialPinRefs ?? [] : []);
-    for (const pin of host.pinLayer.querySelectorAll("[data-pin-ref]")) {
+    const pins = new Set(drag.additive && host.selectionMode === "all"
+      ? drag.initialPinRefs ?? [] : []);
+    if (host.selectionMode === "all") for (const pin of host.pinLayer.querySelectorAll("[data-pin-ref]")) {
       const ref = pin.dataset.pinRef;
       const point = host.pins.point(ref);
       if (!point || point.x < x0 || point.x > x1 || point.y < y0 || point.y > y1) continue;
@@ -169,8 +175,18 @@ export function createSelectionController(host) {
         notes.add(pin.dataset.noteId);
       }
     }
+    const links = new Set(drag.additive && ["all", "links"].includes(host.selectionMode)
+      ? drag.initialLinkIds ?? [] : []);
+    if (host.selectionMode === "all" || host.selectionMode === "links") {
+      for (const hit of host.root.querySelectorAll(".jn-link-hit, .jn-pin-link-hit")) {
+        const id = hit.dataset.id ?? hit.dataset.pinLink;
+        if (!id || !intersects(hit) || host.links.linkLocked(host.linksById.get(id))) continue;
+        links.add(id);
+      }
+    }
     const ids = [...notes];
-    setSelection(ids, ids.length === 1 && !labels.size ? ids[0] : null, labels, [...pins]);
+    setSelection(ids, ids.length === 1 && !pins.size && !links.size ? ids[0] : null,
+      [], [...pins], [...links]);
   }
 
   return {

@@ -28,6 +28,7 @@ export function createSelectionBar({
   t = key => key,
   onAddImage,
   onStamp,
+  onSend,
   onHistory,
   onDelete,
   resolveNoteAppearance = null,
@@ -89,7 +90,7 @@ export function createSelectionBar({
   });
 
   const { element, notice, feedback, buttons } = view;
-  const { auto, image, stamp, history, delete: remove, preset } = buttons;
+  const { auto, image, stamp, send, history, delete: remove, preset } = buttons;
   const doc = () => element.ownerDocument ?? globalThis.document;
   const getIds = () => current.ids;
 
@@ -153,6 +154,9 @@ export function createSelectionBar({
   stamp.addEventListener("click", onAction(ids => {
     if (!stamp.disabled) onStamp?.(ids, stamp);
   }));
+  send.addEventListener("click", onAction(ids => {
+    if (!send.disabled) onSend?.(ids.length === 1 ? ids[0] : null, send);
+  }));
   history.addEventListener("click", onAction(ids => {
     if (!history.disabled) onHistory?.(ids[0]);
   }));
@@ -166,16 +170,21 @@ export function createSelectionBar({
       try {
         const result = DialogV2.prompt({
           window: { title: textFor("JN.NoteControls.SavePresetTitle", "Save note appearance as preset") },
-          content: `<input type="text" name="value" autofocus maxlength="120" aria-label="${
-            textFor("JN.NoteControls.PresetName", "Preset name")}">`,
+          content: `<label>${textFor("JN.NoteControls.PresetName", "Preset name")}
+            <input type="text" name="value" autofocus maxlength="120"></label>
+            <label><input type="checkbox" name="includeContent"> ${textFor("JN.NoteControls.IncludeContent", "Include content (note text only)")}</label>`,
           ok: {
             label: textFor("JN.Common.Save", "Save"),
-            callback: (event, button) => button?.form?.elements?.value?.value ?? null
+            callback: (event, button) => ({
+              label: button?.form?.elements?.value?.value ?? "",
+              includeContent: !!button?.form?.elements?.includeContent?.checked
+            })
           },
           rejectClose: false
         });
         return Promise.resolve(result).then(value => (
-          typeof value === "string" ? value : null
+          typeof value === "string" ? { label: value, includeContent: false }
+            : (value && typeof value.label === "string" ? value : null)
         ), () => null);
       } catch {
         return Promise.resolve(null);
@@ -184,7 +193,8 @@ export function createSelectionBar({
     const win = doc().defaultView;
     if (typeof win?.prompt === "function") {
       try {
-        return Promise.resolve(win.prompt(textFor("JN.NoteControls.PresetName", "Preset name"), ""));
+        const label = win.prompt(textFor("JN.NoteControls.PresetName", "Preset name"), "");
+        return Promise.resolve(typeof label === "string" ? { label, includeContent: false } : null);
       } catch {
         return Promise.resolve(null);
       }
@@ -198,10 +208,11 @@ export function createSelectionBar({
     if (preset.disabled) return;
     const ids = [...current.ids];
     if (ids.length !== 1) return;
-    const label = await promptPresetLabel();
-    if (typeof label !== "string" || !label.trim()) return;
+    const choice = await promptPresetLabel();
+    if (!choice?.label?.trim()) return;
     try {
-      const result = typeof presetSaver === "function" ? await presetSaver(ids, label.trim()) : false;
+      const result = typeof presetSaver === "function"
+        ? await presetSaver(ids, choice.label.trim(), choice.includeContent) : false;
       if (result === true || result?.ok === true) {
         view.setFeedback(textFor("JN.NoteControls.PresetSaved", "Preset saved."), "success");
       } else {
@@ -218,7 +229,7 @@ export function createSelectionBar({
     feedback,
     buttons: {
       auto, material: buttons.material, text: buttons.text, effects: buttons.effects,
-      image, stamp, history, delete: remove, preset
+      image, stamp, send, history, delete: remove, preset
     },
     update({ notes = [], lockedIds = [], readOnly = false, editingNoteId = null } = {}) {
       const definitionRev = String(definitionRevision(facade));

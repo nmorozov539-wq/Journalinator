@@ -79,6 +79,22 @@ test("Save as preset persists only the stored note appearance under the personal
   assert.deepEqual(preset.unset, []);
 });
 
+test("include content copies only the note text into the creation preset", async () => {
+  const { api, registrations } = facade();
+  const result = await persistNoteAppearancePreset({
+    appearance: api,
+    target: TARGET,
+    note: { system: { creationTypeId: "document", body: "# Session notes" } },
+    label: "Session notes",
+    userId: "PresetGM0000000001",
+    localId: "session-notes",
+    includeContent: true
+  });
+  assert.equal(result.ok, true);
+  assert.equal(registrations[0].preset.content, "# Session notes");
+  assert.equal(Object.hasOwn(registrations[0].preset.values.note, "body"), false);
+});
+
 test("creation provenance falls back to the built-in template and then Blank", async () => {
   const fromTemplate = facade();
   await persistNoteAppearancePreset({
