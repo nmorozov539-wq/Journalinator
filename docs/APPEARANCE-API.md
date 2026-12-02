@@ -309,6 +309,56 @@ Callbacks are never serialized. The host still owns parsing, sanitization, measu
 and the paper shell; a custom renderer owns only the body output. If it throws or returns
 unusable output, the host falls back to readable Markdown with a `renderer-error` diagnostic.
 
+### Inspector rendering and Auto priority
+
+The shared right inspector edits the selected note's `rendererId`; Blank maps to
+`journalinator:plain`. Blank, Document and Profile remain switchable visual renderers.
+Choosing a manual renderer turns Auto off without changing a single Markdown character.
+The source editor remains plain Markdown; its rendered body returns after editing closes.
+
+Auto resolves deterministically in this order:
+
+1. `autoRenderers`, in their stored array order, using the existing synchronous
+   `supports` and optional `detect` contract. The first matching candidate wins.
+2. Other registered extension renderers, sorted by definition ID (ascending code-point
+   order), requiring both `supports(parsed) === true` and `detect(parsed) === true`.
+   Registration order does not affect the result. Built-in IDs are excluded here.
+3. Built-in Profile when its title/portrait Markdown pattern is complete; otherwise
+   Document when there is a nonempty title; otherwise Blank.
+
+Missing candidates and failed detectors are skipped with diagnostics. A selected renderer
+that fails to render retains the existing readable Markdown fallback. Auto reports its
+resolved ID, including Blank fallback; switching Auto off freezes that resolved type.
+Explicit manual types retain their stored selection even when incomplete content needs a
+readable fallback. The inspector uses the current editor draft when resolving Auto.
+
+### Right inspector interaction
+
+The inspector reserves a clipped canvas viewport and scrolls inside the application's
+height. Selection opens it, unless explicitly collapsed. Collapse lasts for the canvas
+instance, across selection changes and shared/private shell refreshes; reopening starts
+with all sections closed. Sections also reset on a new selection. Opening or resizing
+may pan just enough to expose the selected object; zoom and stored geometry stay intact.
+
+Note sections are Rendering, Text, Material and Effects, followed by existing actions.
+Link sections are Presets, Color, Shape (thickness, hang, pattern, ends), Material and
+existing actions. New-link pen defaults are labelled separately. Preset selection is
+computed from the complete appearance; deviations show Custom. Appearance writes copy
+preset values and never rewrite a saved preset. Saving and renaming remain explicit.
+
+Appearance changes are immediate and the inspector's **Undo appearance** button restores
+stored appearance, including inheritance (absent settings). This is a session-local
+appearance history, separate from the canvas's delete/route Undo and the editor's native
+text Undo. Slider input frames share one history group through the native change event;
+queued frames retain their original selection. Note frames are serialized with rendering
+changes; canonical link frames are serialized and coalesced while writes are pending.
+Undo refuses a stale snapshot rather than overwriting a later appearance change.
+
+An appearance write during shared editing borrows the active editor lease. It must not
+begin or end a short lease for the same note: releasing that lease can terminate editing.
+Private writes continue to borrow their existing editor coordinator. Draft recovery and
+forced/lost-lease handling remain owned by the editor session.
+
 Each registration bumps `registry.revision`; unregistration bumps it again. Consumers can use
 `revisionFor(kind, id)` internally or simply subscribe to invalidations.
 

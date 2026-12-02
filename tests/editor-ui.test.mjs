@@ -1084,3 +1084,66 @@ test("R5: an image dialog resolving after the editor was forced closed neither t
   assert.equal(await pending, false);
   assert.equal(editor.element.querySelector(".jn-source-input"), null);
 });
+
+test("inspector Auto/manual and appearance Undo borrow the active lease and preserve exact draft and caret", async () => {
+  const { createAppearanceBridge } = await import("../scripts/app/journal-app/appearance-bridge.mjs");
+  const { applyPatchToValues } = await import("../scripts/appearance/schema/patches.mjs");
+  const body = "# Stored\n\nOriginal body";
+  const raw = "# Draft  \n\n![portrait](image.png)\n\n- [ ] **raw** & <tags>\n\tindented\n";
+  const { editor, fake, result } = await openEditor({ body });
+  assert.equal(result.ok, true);
+  const textarea = textareaOf(editor);
+  textarea.value = raw;
+  textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  textarea.focus();
+  textarea.setSelectionRange(11, 18);
+  const lease = editor.appearanceLease;
+  let stored = { note: { rendererId: "journalinator:auto" } };
+  let revision = 0;
+  let shortLeases = 0;
+  const requests = [];
+  const previousGame = globalThis.game;
+  const canvas = { readOnly: false, callbacks: {}, root: document.createElement("div") };
+  globalThis.game = { journalinator: { appearance: {
+    apiVersion: 1,
+    settings: {
+      read: () => ({ stored: structuredClone(stored), revision }),
+      apply: async request => {
+        requests.push(request);
+        assert.equal(request.lease, lease, "appearance must use the live editor lease");
+        assert.equal(request.expectedRevision, revision);
+        stored = applyPatchToValues(stored, request.patch); revision += 1;
+        return { ok: true };
+      }
+    }
+  } } };
+  try {
+    const bridge = createAppearanceBridge({
+      _currentView: () => "shared", _sharedCanvas: () => canvas, _privateWorkspace: () => null,
+      _sharedEditor: () => editor, _sharedWritable: () => true, _selectionNoteLocked: () => false,
+      _noteRecord: () => ({ system: { body } }),
+      _withShortLease: async () => { shortLeases++; throw new Error("must not acquire or release editor lease"); }
+    });
+    bridge.wireNoteControls();
+    for (const rendererId of ["journalinator:plain", "journalinator:document", "journalinator:profile", "journalinator:auto"]) {
+      assert.equal(await bridge.setNoteRenderers([{ noteId: NOTE_ID, rendererId }]), true);
+      assert.equal(stored.note.rendererId, rendererId);
+    }
+    assert.equal(await bridge.updateNoteAppearance([NOTE_ID], { note: { material: { font: "serif" } } }), true);
+    assert.equal(await canvas.callbacks.onUndoAppearance(), true);
+    assert.equal(stored.note.material, undefined, "Undo restores inherited font rather than storing a fallback");
+    assert.equal(shortLeases, 0);
+    assert.equal(fake.calls.filter(call => call.name === "begin").length, 1);
+    assert.equal(fake.calls.filter(call => call.name === "end").length, 0);
+    assert.equal(editor.isEditing(), true);
+    assert.equal(editor.appearanceLease, lease);
+    assert.equal(textareaOf(editor), textarea);
+    assert.equal(editor.draftBody, raw);
+    assert.equal(textarea.value, raw);
+    assert.deepEqual([textarea.selectionStart, textarea.selectionEnd], [11, 18]);
+    assert.equal(document.activeElement, textarea);
+    assert.ok(requests.every(request => !JSON.stringify(request.patch).includes("body")));
+    await editor.close();
+    assert.equal(fake.note.body, raw, "finishing editing saves exactly the draft Markdown");
+  } finally { globalThis.game = previousGame; await editor.close(); }
+});

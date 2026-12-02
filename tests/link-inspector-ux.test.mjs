@@ -79,7 +79,7 @@ test("a selected pin link keeps its inspector across style writes and still dese
   assert.ok(pinGroup().classList.contains("jn-link-selected"));
 
   // First write: thickness. The callback re-renders the board exactly like a document update.
-  canvas.floatingToolbar.querySelector('.jn-ft-btn[data-group="thickness"]').click();
+  canvas.floatingToolbar.querySelector('.jn-ft-btn[data-group="shape"]').click();
   const thickness = canvas.floatingPopover.querySelector(".jn-ft-thickness");
   thickness.value = "4.2";
   thickness.dispatchEvent(new Event("change", { bubbles: true }));

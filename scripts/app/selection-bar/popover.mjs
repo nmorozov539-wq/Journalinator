@@ -1,7 +1,7 @@
 /**
  * Popover lifecycle for the selected-note column.
  *
- * Owns open/close, viewport placement, pointerdown/Escape dismissal and the
+ * Owns accordion open/close, Escape dismissal and the
  * best-effort focus/scroll preservation used across re-renders. The panel DOM
  * itself is built by the view module; this module only mutates it.
  */
@@ -9,35 +9,11 @@
 export function createPopoverController({ element, entries }) {
   const doc = () => element.ownerDocument ?? globalThis.document;
   let open = null;
-  let dismiss = null;
   let keydown = null;
 
   const removeDismiss = () => {
-    if (dismiss) doc().removeEventListener("pointerdown", dismiss, true);
     if (keydown) doc().removeEventListener("keydown", keydown, true);
-    dismiss = null;
     keydown = null;
-  };
-
-  const placePopover = entry => {
-    const view = doc().defaultView;
-    if (!view || !entry.popover || entry.popover.hidden) return;
-    const trigger = entry.button.getBoundingClientRect();
-    const panel = entry.popover.getBoundingClientRect();
-    const width = view.innerWidth ?? 0;
-    const height = view.innerHeight ?? 0;
-    if (!width || !height) return;
-    if (panel.width) {
-      const left = trigger.left - panel.width - 7;
-      const right = trigger.right + panel.width + 7;
-      entry.popover.dataset.side = left < 8 && right <= width - 8 ? "right" : "left";
-      const panelHeight = panel.height || Math.min(560, height - 16);
-      let top = trigger.top;
-      if (top + panelHeight > height - 8) top = height - 8 - panelHeight;
-      if (top < 8) top = 8;
-      entry.popover.style.top = `${Math.round(top - trigger.top)}px`;
-    }
-    entry.popover.style.maxHeight = `${Math.max(120, Math.min(560, height - 16))}px`;
   };
 
   const setOpen = next => {
@@ -48,14 +24,9 @@ export function createPopoverController({ element, entries }) {
       entry.popover.hidden = !visible;
       entry.button.setAttribute("aria-expanded", String(visible));
       entry.wrap.classList.toggle("is-open", visible);
-      if (visible) placePopover(entry);
     }
     if (!next) return;
     const entry = entries[next];
-    dismiss = event => {
-      if (entry.wrap.contains(event.target) || element.contains(event.target)) return;
-      setOpen(null);
-    };
     keydown = event => {
       if (event.key !== "Escape" || event.isComposing) return;
       event.preventDefault();
@@ -63,7 +34,7 @@ export function createPopoverController({ element, entries }) {
       setOpen(null);
       entry.button.focus({ preventScroll: true });
     };
-    doc().addEventListener("pointerdown", dismiss, true);
+
     doc().addEventListener("keydown", keydown, true);
   };
 

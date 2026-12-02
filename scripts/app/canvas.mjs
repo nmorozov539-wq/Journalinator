@@ -10,6 +10,7 @@ import { createBackgroundController } from "./canvas/background.mjs";
 import { createContextMenuController } from "./canvas/context-menu.mjs";
 import { createCardController } from "./canvas/cards.mjs";
 import { createLinkController } from "./canvas/links.mjs";
+import { createRightInspector } from "./canvas/right-inspector.mjs";
 import { createInspectorController } from "./canvas/inspector.mjs";
 import { createPinPopoverController } from "./canvas/pin-popover.mjs";
 import { createPinController, PIN_APPEARANCE_STYLE, PIN_SCREEN_HIT_SIZE, PIN_WORLD_SIZE } from "./canvas/pins.mjs";
@@ -253,6 +254,7 @@ export default class JournalCanvas {
         this.sizing.previewAutomatic(ids);
         return this.callbacks.onAutoSize?.(ids);
       },
+      onAddImage: ids => this.callbacks.onAddImage?.(ids),
       onHistory: id => this.callbacks.onHistory?.(id),
       onSend: (id, trigger) => this.callbacks.onSendNote?.(id, trigger),
       onCopy: ids => this.callbacks.onCopyNotes?.(ids),
@@ -271,6 +273,7 @@ export default class JournalCanvas {
     this.pinPopoverController = createPinPopoverController(this);
     this.selection = createSelectionController(this);
     this.inspector = createInspectorController(this);
+    this.rightInspector = createRightInspector(this);
     this.stamps = createStampController(this);
     this.contextMenuController = createContextMenuController(this);
     this.input = createInputController(this);
@@ -724,6 +727,7 @@ export default class JournalCanvas {
 
   #repositionFloatingPopoverOnResize() {
     this.selection.syncSelectionBar();
+    this.rightInspector?.ensureVisible();
     if (this.floatingPopover.hidden) return;
     const anchor = this.floatingPopoverAnchor;
     const rootRect = this.root.getBoundingClientRect();

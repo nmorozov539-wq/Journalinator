@@ -15,7 +15,7 @@ import {
 } from "./model.mjs";
 import { createPopoverController } from "./popover.mjs";
 
-const FONT_SAMPLE = "The quick brown fox jumps over the lazy dog.";
+const FONT_SAMPLE = "Field notes · Aa Bb 123";
 
 function cssUrl(value) {
   return `url("${String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/[\r\n\f]/g, " ")}")`;
@@ -80,7 +80,9 @@ export function createSelectionView({
   resolveNotes,
   definitions,
   updateNote,
-  updateNoteDeferred
+  updateNoteDeferred,
+  rendererDefinitions,
+  effectiveRenderer
 }) {
   const {
     materialDefinitions,
@@ -108,6 +110,16 @@ export function createSelectionView({
   const auto = iconButton({
     action: "auto", label: textFor("JN.NoteControls.Auto", "Auto"), icon: "fa-font"
   });
+  const rendering = makePopover({ action: "rendering", label: textFor("JN.NoteControls.Rendering", "Rendering"),
+    className: "jn-note-rendering-panel", icon: "fa-file-lines" });
+  const rendererSelect = document.createElement("select");
+  rendererSelect.className = "jn-note-renderer-select";
+  rendererSelect.setAttribute("aria-label", textFor("JN.NoteControls.RenderingType", "Rendering type for selected note"));
+  const rendererStatus = makeElement("p", "jn-renderer-status");
+  const renderingHelp = makeElement("p", "jn-inspector-help",
+    textFor("JN.NoteControls.RenderingHelp", "Auto detects registered Markdown patterns. A manual type turns Auto off. Markdown stays unchanged."));
+  rendering.popover.append(auto, rendererSelect, rendererStatus, renderingHelp);
+  rendererSelect.addEventListener("change", () => updateNote({ rendererId: rendererSelect.value }));
   auto.classList.add("jn-ap-note-auto-button");
   auto.setAttribute("aria-pressed", "false");
 
@@ -285,11 +297,9 @@ export function createSelectionView({
   shadowGroup.append(shadowEnableLabel, shadowSelect);
 
   effectsBody.append(textureGroup, tornGroup, tiltGroup, shadowGroup);
-  const effectsDone = makeElement("button", "jn-ap-note-effects-done",
-    textFor("JN.NoteAppearance.Done", "Done"));
-  effectsDone.type = "button";
-  effects.popover.append(effectsHeader, effectsBody, effectsDone);
+  effects.popover.append(effectsHeader, effectsBody);
 
+  const image = iconButton({ action: "image", label: textFor("JN.NoteControls.AddImage", "Add image"), icon: "fa-image" });
   const stamp = iconButton({
     action: "stamp", label: textFor("JN.NoteControls.Stamp", "Stamp"), icon: "fa-stamp"
   });
@@ -309,11 +319,12 @@ export function createSelectionView({
   });
 
   element.append(
-    auto,
-    preset,
+    rendering.wrap,
     text.wrap,
     material.wrap,
     effects.wrap,
+    preset,
+    image,
     stamp,
     send,
     history,
@@ -323,6 +334,7 @@ export function createSelectionView({
   );
 
   const popovers = {
+    rendering: { ...rendering, scroll: () => rendering.popover },
     material: { ...material, scroll: () => material.popover },
     text: { ...text, scroll: () => text.popover },
     effects: { ...effects, scroll: () => effectsBody }
@@ -362,6 +374,21 @@ export function createSelectionView({
   };
 
   const renderAuto = appearances => {
+    const names = { "journalinator:plain": textFor("JN.Template.Blank", "Blank"), "journalinator:document": textFor("JN.Template.Document", "Document"),
+      "journalinator:profile": textFor("JN.Template.Profile", "Profile"), "journalinator:auto": textFor("JN.NoteControls.Auto", "Auto") };
+    const definitions = rendererDefinitions();
+    const choices = new Map(Object.entries(names));
+    for (const definition of definitions) if (!choices.has(definition.id)) choices.set(definition.id, definition.label);
+    const selected = commonNoteValue(appearances, value => value?.rendererId);
+    if (typeof selected === "string" && !choices.has(selected)) choices.set(selected, `${selected} (unavailable)`);
+    rendererSelect.replaceChildren(...[...choices].map(([id, label]) => {
+      const option = document.createElement("option"); option.value = id; option.textContent = label; return option;
+    }));
+    rendererSelect.value = typeof selected === "string" ? selected : "";
+    const resolved = getState().ids.map(id => effectiveRenderer(id));
+    rendererStatus.textContent = selected === "journalinator:auto"
+      ? `Auto → ${[...new Set(resolved.map(id => choices.get(id) ?? id ?? "Blank"))].join(", ")}`
+      : `${textFor("JN.NoteControls.Manual", "Manual")}: ${choices.get(selected) ?? "Mixed"}`;
     const total = appearances.length;
     const autoCount = appearances
       .filter(value => value?.rendererId === "journalinator:auto").length;
@@ -378,6 +405,7 @@ export function createSelectionView({
         : textFor("JN.NoteControls.AutoOff", `${label} off`));
     const help = textFor("JN.NoteControls.AutoHelp",
       "Auto chooses the note renderer from its content. Click to switch it on or off.");
+    auto.querySelector(".jn-note-control-label").textContent = state;
     auto.dataset.stateLabel = `${state} — ${help}`;
     auto.setAttribute("aria-label", `${state} — ${help}`);
     auto.setAttribute("title", `${state} — ${help}`);
@@ -654,6 +682,10 @@ export function createSelectionView({
     setValue(shadowSelect, shadowId ?? NO_SHADOW);
 
     const mixed = texture === MIXED || edge === MIXED || tilt === MIXED || shadow === MIXED;
+    for (const [group, enabled] of [[textureGroup, textureEnable], [tornGroup, tornEnable],
+      [tiltGroup, tiltEnable], [shadowGroup, shadowEnable]]) {
+      group.classList.toggle("is-disabled", !enabled.checked && !enabled.indeterminate);
+    }
     effectsMixed.hidden = !mixed;
     effects.button.classList.toggle("is-mixed", mixed);
     const label = textFor("JN.NoteControls.Effects", "Effects");
@@ -700,10 +732,13 @@ export function createSelectionView({
       ? "" : textFor("JN.NoteControls.AppearanceUnavailable", "Appearance is unavailable.");
     const cosmeticReason = blocked ? lockReason : unavailableReason;
 
+    rendererSelect.disabled = blocked || !canonical;
+    setButtonState(rendering.button, blocked || !canonical, cosmeticReason);
     setButtonState(auto, blocked || !canonical, cosmeticReason);
     setButtonState(material.button, blocked || !canonical, cosmeticReason);
     setButtonState(text.button, blocked || !canonical, cosmeticReason);
     setButtonState(effects.button, blocked || !canonical, cosmeticReason);
+    setButtonState(image, blocked || !single, blocked ? lockReason : singleReason);
     setButtonState(stamp, blocked || !single, blocked ? lockReason : singleReason);
     setButtonState(send, blocked || !ids.length || !globalThis.game?.users?.activeGM,
       blocked ? lockReason : "");
@@ -738,12 +773,6 @@ export function createSelectionView({
       setOpen(popover.openName() === name ? null : name);
     });
   }
-  effectsDone.addEventListener("click", event => {
-    event.preventDefault();
-    event.stopPropagation();
-    setOpen(null);
-    effects.button.focus({ preventScroll: true });
-  });
 
   const writeInk = value => {
     const color = normalizeHex(value);
@@ -860,7 +889,7 @@ export function createSelectionView({
     notice,
     feedback,
     buttons: {
-      auto, material: material.button, text: text.button, effects: effects.button,
+      image, auto, material: material.button, text: text.button, effects: effects.button,
       stamp, send, history, delete: remove, preset
     },
     setOpen,

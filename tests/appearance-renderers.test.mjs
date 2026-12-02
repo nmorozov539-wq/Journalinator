@@ -81,7 +81,7 @@ test("Auto matches current parse and render output for plain and document bodies
       sanitizer: identity
     });
     assert.equal(result.html, renderCurrent(body, { selectedLayout }));
-    assert.equal(result.effectiveRendererId, "journalinator:auto");
+    assert.equal(result.effectiveRendererId, body === plainBody ? "journalinator:plain" : "journalinator:document");
     assert.equal(result.diagnostics.length, 0);
   }
 
@@ -110,7 +110,7 @@ test("Auto matches current Profile output and current malformed-profile fallback
   );
   assert.match(profile.html, /jn-profile-caption/);
   assert.match(profile.html, /jn-note-title/);
-  assert.equal(profile.effectiveRendererId, "journalinator:auto");
+  assert.equal(profile.effectiveRendererId, "journalinator:profile");
 
   const malformed = renderNote({
     appearance: { rendererId: "journalinator:auto" },
@@ -324,7 +324,7 @@ test("registering a provider alone cannot change the current Auto renderer", () 
     registry
   });
   assert.equal(result.html, renderCurrent(documentBody, { selectedLayout: "plain" }));
-  assert.equal(result.effectiveRendererId, "journalinator:auto");
+  assert.equal(result.effectiveRendererId, "journalinator:document");
   assert.doesNotMatch(result.html, /provider output/);
 });
 
@@ -556,4 +556,26 @@ test("measurement uses the effective layout, clamps narrow viewports and bounds 
   });
   assert.notEqual(base, withTemplate, "template metadata is part of the measurement key");
   assert.notEqual(base, withTitle, "title structure is part of the measurement key");
+});
+
+test("Auto discovers registered detectors in stable priority order, then Profile, Document and Blank", async () => {
+  const { createRegistry } = await import("../scripts/appearance/registry.mjs");
+  const { builtinDefinitions } = await import("../scripts/appearance/builtins.mjs");
+  const registry = createRegistry();
+  for (const definition of builtinDefinitions()) registry.register(definition, { builtin: true });
+  const render = (body, extra = {}) => renderNote({ body, appearance: { rendererId: "journalinator:auto", ...extra },
+    registry, document: document(), sanitizer: identity });
+  assert.equal(render("No matching pattern").effectiveRendererId, "journalinator:plain");
+  assert.equal(render(documentBody).effectiveRendererId, "journalinator:document");
+  assert.equal(render(profileBody).effectiveRendererId, "journalinator:profile");
+  for (const id of ["ext:z", "ext:a"]) registry.register({
+    schemaVersion: 1, id, provider: "ext", kind: "note-renderer", label: id, labelKey: null, preview: null,
+    defaults: { sizing: { widths: [240, 320], minHeight: 130, padding: 20 } },
+    renderer: { apiVersion: 1, supports: () => true, detect: parsed => parsed.body.includes("match-me"),
+      render: () => ({ html: "<p>Matched</p>", measureKey: id }) }
+  });
+  assert.equal(render("match-me").effectiveRendererId, "ext:a", "ID order wins when several registered patterns match");
+  assert.equal(render("match-me", { autoRenderers: ["ext:z"] }).effectiveRendererId, "ext:z",
+    "an explicitly configured priority takes precedence");
+  assert.equal(render("still no pattern").effectiveRendererId, "journalinator:plain");
 });

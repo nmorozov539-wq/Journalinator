@@ -902,3 +902,73 @@
 .jn-selection-row[hidden] { display: none !important; }
 /* Keep the in-place editor/control popover above the canonical note paper. */
 .jn-canvas .jn-card-paper[data-jn-appearance-paper] { isolation: isolate; }
+
+/* Shared right inspector: reserve a clipped canvas viewport, keep controls in normal flow. */
+.jn-canvas { --jn-inspector-width: 0px; }
+.jn-canvas-viewport { position: absolute; inset: 0 var(--jn-inspector-width) 0 0; overflow: hidden; }
+.jn-right-inspector {
+  position: absolute; inset: 0 0 0 auto; width: var(--jn-inspector-width); z-index: 45;
+  display: flex; flex-direction: column; min-height: 0; box-sizing: border-box;
+  border-left: 1px solid var(--jn-line, #796553); background: var(--jn-panel, #241e19);
+  color: var(--jn-text, #f3e8d7); font: 13px/1.4 var(--jn-ui-font, system-ui, sans-serif);
+  overflow: hidden;
+}
+.jn-right-inspector[hidden], .jn-right-inspector [hidden] { display: none !important; }
+.jn-right-inspector > header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px; border-bottom: 1px solid var(--jn-line); }
+.jn-right-inspector > header b { flex: 1 0 100%; font-size: 15px; }
+.jn-inspector-scroll { min-height: 0; overflow-y: scroll; overflow-x: hidden; scrollbar-gutter: stable; scrollbar-width: auto; padding: 10px; }
+.jn-right-inspector[data-collapsed="true"] header { padding: 4px; }
+.jn-right-inspector[data-collapsed="true"] :is(.jn-inspector-title, .jn-inspector-undo) { display: none; }
+.jn-right-inspector[data-collapsed="true"] .jn-inspector-toggle { writing-mode: vertical-rl; height: auto; padding: 10px 6px; }
+.jn-right-inspector :is(button, select, input) { font-family: var(--jn-ui-font, system-ui, sans-serif); }
+.jn-right-inspector :is(.jn-note-controls, .jn-floating-toolbar) {
+  position: static; inset: auto; width: 100%; display: flex; flex-direction: column;
+  align-items: stretch; gap: 8px; padding: 0; max-height: none; overflow: visible;
+}
+.jn-right-inspector :is(.jn-note-control-wrap, .jn-note-control, .jn-ft-btn) { width: 100%; min-width: 0; }
+.jn-right-inspector :is(.jn-note-control, .jn-ft-btn) {
+  display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  min-height: 36px; height: auto; padding: 8px 10px; box-sizing: border-box; text-align: left;
+  border: 1px solid var(--jn-line); border-radius: 5px; box-shadow: none;
+}
+.jn-right-inspector :is(.jn-note-control-label, .jn-ft-label) {
+  position: static; opacity: 1; visibility: visible; transform: none; width: auto;
+  max-width: none; height: auto; padding: 0; background: none; border: 0; box-shadow: none;
+  color: inherit; font-size: 13px; white-space: normal; pointer-events: none;
+}
+.jn-right-inspector :is(.jn-note-popover, .jn-floating-popover, .jn-ap-color-popover) {
+  position: static; inset: auto; transform: none; width: 100%; min-width: 0; max-width: 100%;
+  max-height: none; overflow: visible; box-sizing: border-box; box-shadow: none;
+  padding: 10px 4px; background: transparent; border: 0;
+}
+.jn-right-inspector .jn-ft-pop-body, .jn-right-inspector .jn-note-effects-body { max-height: none; overflow: visible; padding: 0; }
+.jn-right-inspector :is(.jn-note-popover-header, .jn-ft-pop-head) { display: none; }
+.jn-right-inspector :is(.jn-note-control[aria-expanded="true"], .jn-ft-btn[aria-expanded="true"], button.on, button.is-selected) {
+  border-color: var(--jn-acc, #bd9664); outline: 1px solid var(--jn-acc, #bd9664); outline-offset: -2px;
+}
+.jn-right-inspector .jn-note-font-row .jn-note-font-name { font-size: 14px; font-weight: 600; color: var(--jn-text); }
+.jn-right-inspector .jn-note-font-row .jn-note-font-sample { min-height: 1.4em; font-size: 17px; }
+.jn-right-inspector .jn-note-font-list .jn-note-font-row { min-height: 66px; padding: 10px; }
+.jn-right-inspector .jn-note-material-preview { width: 68px; height: 48px; border: 1px solid #8e7c62; }
+.jn-right-inspector .jn-ap-note-effect { border-top: 1px solid var(--jn-line); padding: 12px 0; }
+.jn-right-inspector .jn-ap-note-effect.is-disabled > :not(.jn-ap-note-effect-title):not(.jn-ap-note-effect-toggle) { display: none; }
+.jn-right-inspector .jn-ap-note-value { color: var(--jn-text); font-variant-numeric: tabular-nums; }
+.jn-right-inspector .jn-inspector-help, .jn-right-inspector .jn-renderer-status { margin: 8px 0; color: var(--jn-text); line-height: 1.5; }
+.jn-right-inspector .jn-ft-material-sample { width: 90px; height: 28px; flex-shrink: 0; }
+.jn-right-inspector :is(.jn-ft-preset, .jn-ap-link-material-choice) { width: 100%; min-height: 42px; }
+.jn-right-inspector .jn-ap-swatch, .jn-right-inspector .jn-ap-note-ink-swatch { border: 1px solid #a48f78; }
+.jn-right-inspector :is(select, input[type="text"]) { max-width: 100%; min-width: 0; }
+.jn-right-inspector .jn-ft-field { margin: 10px 0; }
+.jn-right-inspector :is(.jn-note-control:hover, .jn-note-control:focus-visible, .jn-note-control:disabled:hover, .jn-ft-btn:hover, .jn-ft-btn:focus-visible, .jn-ft-btn:disabled:hover) :is(.jn-note-control-label, .jn-ft-label) {
+  max-width: none; opacity: 1; visibility: visible; padding: 0; border: 0; background: none;
+}
+.jn-right-inspector .jn-ft-swatch { width: auto; height: auto; min-height: 34px; padding: 6px 10px; }
+.jn-right-inspector .jn-ft-material-option { border: 1px solid var(--jn-line); border-radius: 5px; padding: 8px; margin-bottom: 8px; }
+.jn-right-inspector .jn-ft-material-option:has(input:checked) { border-color: var(--jn-acc); outline: 1px solid var(--jn-acc); outline-offset: -2px; }
+.jn-right-inspector .jn-ft-swatch { display: inline-flex; gap: 6px; align-items: center; border-radius: 5px; background: var(--jn-panel); color: var(--jn-text); }
+.jn-right-inspector .jn-ft-swatch::before { content: ""; width: 20px; height: 20px; border: 1px solid #a48f78; border-radius: 50%; background: var(--jn-slot-color); }
+.jn-right-inspector .jn-ft-swatch-default { --jn-slot-color: var(--jn-link-1, #c9c07a); }
+.jn-right-inspector .jn-ft-accent .jn-ft-swatch-default { --jn-slot-color: var(--jn-link-2, #9fb59a); }
+.jn-right-inspector .jn-ft-swatch-link1 { --jn-slot-color: var(--jn-link-1, #c9c07a); }
+.jn-right-inspector .jn-ft-swatch-link2 { --jn-slot-color: var(--jn-link-2, #9fb59a); }
+.jn-right-inspector .jn-ft-swatch-link3 { --jn-slot-color: var(--jn-link-3, #b79bb5); }

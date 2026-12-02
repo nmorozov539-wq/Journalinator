@@ -417,9 +417,9 @@ test("canvas paints the supplied appearance and repaints pan/zoom in place", () 
   const background = canvas.root.querySelector(".jn-background");
   assert.ok(background);
   assert.equal(background.getAttribute("aria-hidden"), "true");
-  assert.equal(canvas.root.firstElementChild, background);
+  assert.equal(canvas.canvasViewport.firstElementChild, background);
   assert.equal(background.nextElementSibling, canvas.world);
-  assert.equal(background.parentElement, canvas.root);
+  assert.equal(background.parentElement, canvas.canvasViewport);
   assert.equal(canvas.world.contains(background), false);
 
   const calls = [];

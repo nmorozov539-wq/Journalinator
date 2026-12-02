@@ -121,6 +121,13 @@ export default class NoteEditor {
     this._closePromise = null;
   }
 
+  /** Borrowed by appearance writes; only the session may release this lease. */
+  get appearanceLease() {
+    return this.isEditing() && !this._closing ? this._session?.lease ?? null : null;
+  }
+
+  get draftBody() { return this._source?.getValue() ?? this._session?.body ?? null; }
+
   get element() {
     return this.root;
   }
@@ -500,6 +507,7 @@ export default class NoteEditor {
   _isOwnUi(target) {
     if (!target) return false;
     if (this.root.contains(target)) return true;
+    if (target.closest?.(".jn-right-inspector")) return true;
     const controls = target.closest?.(".jn-note-controls");
     if (controls) {
       return !controls.dataset.noteId || controls.dataset.noteId === this.noteId;

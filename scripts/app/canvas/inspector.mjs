@@ -37,11 +37,9 @@ const BUILTIN_LINK_PRESET_IDS = Object.freeze(["journalinator:link-fine", "journ
 const LINK_TOOL_GROUPS = Object.freeze({
   presets: { icon: "fa-wand-magic-sparkles", label: "JN.Link.Presets" },
   color: { icon: "fa-palette", label: "JN.Link.Color.default" },
-  thickness: { icon: "fa-grip-lines", label: "JN.Link.Thickness" },
-  slack: { icon: "fa-wind", label: "JN.Link.Slack" },
+  shape: { icon: "fa-grip-lines", label: "JN.Link.Shape" },
   material: { icon: "fa-layer-group", label: "JN.Link.Material" },
-  pattern: { icon: "fa-bars-staggered", label: "JN.Link.Pattern" },
-  ends: { icon: "fa-scissors", label: "JN.Link.Ends" },
+
   actions: { icon: "fa-ellipsis", label: "JN.Link.Actions" }
 });
 // The pen (the style new threads start with) has every look control, but no per-link actions.
@@ -49,6 +47,20 @@ const PEN_TOOL_GROUPS = Object.freeze(Object.fromEntries(
   Object.entries(LINK_TOOL_GROUPS).filter(([group]) => group !== "actions")));
 
 export function createInspectorController(host) {
+  const linkWrites = [];
+  let linkWriteBusy = false;
+  function drainLinkWrites() {
+    if (linkWriteBusy) return;
+    const job = linkWrites.shift();
+    if (!job) return;
+    linkWriteBusy = true;
+    let result;
+    try { result = host.callbacks.onUpdateLinkAppearance(job.context, job.fields); }
+    catch { result = null; }
+    if (!result?.then) { linkWriteBusy = false; drainLinkWrites(); return; }
+    Promise.resolve(result).catch(() => {}).finally(() => { linkWriteBusy = false; drainLinkWrites(); });
+  }
+
   // --- Canonical link appearance ------------------------------------------------------------
   // The host resolves one LinkSettings value per link. The canvas never resolves a target,
   // reads a setting or substitutes a stored definition ID; when the callback or renderer is
@@ -213,7 +225,7 @@ export function createInspectorController(host) {
     };
   }
 
-  function updateCanonicalLink(link, values, fields = {}) {
+  function updateCanonicalLink(link, values, fields = {}, context = {}) {
     const update = host.callbacks?.onUpdateLinkAppearance;
     if (typeof update !== "function") return;
     // A canonical write is a complete snapshot: writing one field alone would make the
@@ -225,13 +237,13 @@ export function createInspectorController(host) {
     }
     const canonical = canonicalFields(next);
     if (!Object.keys(canonical).length) return;
-    try {
-      const result = update(linkAppearanceContext(link), canonical);
-      // A failed write is surfaced by the host; the inspector must not create a second UI.
-      if (result && typeof result.catch === "function") result.catch(() => {});
-    } catch {
-      // Keep the current look; no local fallback is written.
-    }
+    const previous = linkWrites.at(-1);
+    const group = context.historyGroup;
+    const job = { context: { ...linkAppearanceContext(link), ...context }, fields: canonical };
+    if (group && previous?.context.historyGroup === group && previous.context.linkId === link.id) {
+      linkWrites[linkWrites.length - 1] = job;
+    } else linkWrites.push(job);
+    drainLinkWrites();
   }
 
   function builtInLinkPresets() {
@@ -388,7 +400,15 @@ export function createInspectorController(host) {
     if (selection.kind === "pen" && !PEN_TOOL_GROUPS[group]) return;
     if (host.readOnly) return;
 
-    const payload = linkPopover(group, linkTarget(selection));
+    if (!host.floatingPopover.hidden && host.floatingPopover.dataset.group === group) {
+      closeFloatingPopover(); return;
+    }
+    const targetValue = linkTarget(selection);
+    const payload = group === "shape" ? (() => {
+      const parts = ["thickness", "slack", "pattern", "ends"].map(name => linkPopover(name, targetValue));
+      return { title: t("JN.Link.Shape"), html: parts.map((part, i) => `<div data-shape-part="${i}">${part.html}</div>`).join(""),
+        bind: el => parts.forEach((part, i) => part.bind(el.querySelector(`[data-shape-part="${i}"]`))) };
+    })() : linkPopover(group, targetValue);
     if (!payload) return;
 
     closeFloatingPopover();
@@ -407,6 +427,7 @@ export function createInspectorController(host) {
     host.floatingPopoverReturnFocus = button;
     host.floatingPopoverAnchor = button;
     button.setAttribute("aria-expanded", "true");
+    button.after(el);
     positionFloatingPopover(button, el);
 
     el.querySelector(".jn-ft-close").addEventListener("click", () => {
@@ -432,7 +453,7 @@ export function createInspectorController(host) {
       event.stopPropagation();
       closeFloatingPopover({ restoreFocus: true });
     };
-    doc.addEventListener("pointerdown", host.floatingPopoverDismiss, true);
+    if (!host.rightInspector) doc.addEventListener("pointerdown", host.floatingPopoverDismiss, true);
     doc.addEventListener("keydown", host.floatingPopoverKeydown, true);
   }
 
@@ -473,6 +494,8 @@ export function createInspectorController(host) {
   }
 
   function positionFloatingPopover(button, el) {
+    // In-flow inspector section; bounded by the shared scroll container.
+    if (host.rightInspector) { el.removeAttribute("style"); return; }
     const rootRect = host.root.getBoundingClientRect();
     const buttonRect = button.getBoundingClientRect();
     const gap = 8;
@@ -573,7 +596,7 @@ export function createInspectorController(host) {
             .some(definition => definition.id === stored) ? null : stored;
         })(),
         values,
-        update: fields => updateCanonicalLink(link, values, fields)
+        update: (fields, context) => updateCanonicalLink(link, values, fields, context)
       };
     }
     return {
@@ -590,9 +613,9 @@ export function createInspectorController(host) {
     const values = target.values;
     // Keep the popover's own state truthful between writes: the document round-trip only
     // refreshes the board, never an open popover.
-    const commit = fields => { Object.assign(values, fields); target.update(fields); };
-    // A pen is local, so it can follow a slider live; a real thread writes once on release.
-    const live = target.kind === "pen";
+    const commit = (fields, context) => { Object.assign(values, fields); target.update(fields, context); };
+    // Sliders update live; all frames in a drag share one appearance Undo group.
+    const live = true;
     // One commit per distinct value, even when an input event is followed by a change event.
     const range = (name, label, min, max, step, value, shown, toField) => ({
       title: label,
@@ -604,22 +627,23 @@ export function createInspectorController(host) {
         const input = el.querySelector(`.jn-ft-${name}`);
         const out = el.querySelector(`.jn-ft-${name}-out`);
         let last = Number(value);
+        let historyGroup = {};
         const update = () => {
           const next = Number(input.value);
           out.textContent = shown(next);
           if (next === last) return;
           last = next;
-          commit(toField(next));
+          commit(toField(next), { historyGroup });
         };
         input.oninput = () => {
           const next = Number(input.value);
           out.textContent = shown(next);
           if (live && next !== last) {
             last = next;
-            commit(toField(next));
+            commit(toField(next), { historyGroup });
           }
         };
-        input.onchange = update;
+        input.onchange = () => { update(); historyGroup = {}; };
       }
     });
 
@@ -665,7 +689,7 @@ export function createInspectorController(host) {
         const label = t(slot ? `${labelKey}.${slot}` : `${labelKey}.default`);
         return `<button type="button" class="jn-ft-swatch jn-ft-swatch-${slot || "default"}${slot === current ? " on" : ""}"
           data-field="${field}" data-color="${esc(slot)}" title="${esc(label)}" aria-label="${esc(label)}"
-          aria-pressed="${slot === current}"></button>`;
+          aria-pressed="${slot === current}">${esc(label)}</button>`;
       }).join("");
       return {
         title: t("JN.Link.Color.default"),
@@ -905,7 +929,7 @@ export function createInspectorController(host) {
     </button>`;
     return {
       title: t("JN.Link.Color.default"),
-      html: `<div class="jn-ap-wells">
+      html: `<p class="jn-inspector-help">${esc(t("JN.Link.ColorHelp"))}</p><div class="jn-ap-wells">
           ${well("color", "JN.Link.Color.default")}
           ${well("secondaryColor", "JN.Link.SecondaryColor")}
         </div>
@@ -923,15 +947,12 @@ export function createInspectorController(host) {
           </label>
           <div class="jn-ap-swatches-label">${esc(t("JN.Appearance.Swatches"))}</div>
           <div class="jn-ap-color-swatches">${swatches}</div>
-          <button type="button" class="jn-ap-popover-done" data-jn-link-color-done>
-            ${esc(t("JN.Appearance.Done"))}</button>
         </div>`,
       bind: el => {
         const popover = el.querySelector(".jn-ft-link-color-popover");
         const title = popover?.querySelector(".jn-ap-popover-title");
         const native = popover?.querySelector("[data-jn-link-color-native]");
         const hex = popover?.querySelector("[data-jn-link-color-hex]");
-        const done = popover?.querySelector("[data-jn-link-color-done]");
         let field = "color";
         const previews = {};
         const committed = {
@@ -1011,7 +1032,6 @@ export function createInspectorController(host) {
             write(colorHex(definition?.defaults?.color));
           };
         }
-        if (done) done.onclick = () => { popover.hidden = true; };
       }
     };
   }
@@ -1113,7 +1133,7 @@ export function createInspectorController(host) {
           const name = await promptLinkPresetName(
             t("JN.Link.PresetNameTitle"), t("JN.Link.PresetDefaultName"));
           if (!name || !body.isConnected) return;
-          const stored = storedLinkPresetValues(target.link);
+          const stored = storedLinkPresetValues(host.linksById.get(target.link.id) ?? target.link);
           if (!stored) {
             setStatus("JN.Link.PresetSaveNoStored", { error: true });
             return;
@@ -1177,7 +1197,14 @@ export function createInspectorController(host) {
           const presets = linkPresets();
           const builtIns = presets.filter(preset => preset.builtIn);
           const personal = presets.filter(preset => !preset.builtIn);
+          const matches = preset => {
+            const fields = canonicalValues(preset.values.link);
+            const current = canonicalValues(target.values);
+            return Object.keys(fields).every(key => fields[key] === current[key]);
+          };
+          const selected = presets.find(matches);
           body.innerHTML = `
+            <p class="jn-link-preset-current">${esc(t("JN.Link.CurrentPreset"))}: ${esc(selected?.label ?? t("JN.Link.Custom"))}</p>
             <div class="jn-ft-presets-built-in">${builtIns.map(row).join("")}</div>
             ${personal.length ? `<div class="jn-ft-sub">${esc(t("JN.Link.PresetsMine"))}</div>
               <div class="jn-ft-presets-mine">${personal.map(row).join("")}</div>` : ""}
@@ -1202,10 +1229,14 @@ export function createInspectorController(host) {
             });
           }
           for (const button of body.querySelectorAll("[data-jn-link-preset]")) {
+            const on = button.dataset.jnLinkPreset === selected?.id;
+            button.classList.toggle("on", on);
+            button.setAttribute("aria-pressed", String(on));
             button.onclick = () => {
               const preset = presets.find(entry => entry.id === button.dataset.jnLinkPreset);
               if (!preset) return;
               commit(canonicalFields(preset.values.link));
+              draw();
             };
           }
           for (const button of body.querySelectorAll("[data-preset-more]")) {

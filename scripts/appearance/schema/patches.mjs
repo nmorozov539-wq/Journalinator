@@ -222,8 +222,10 @@ function collectPaths(value, current, output) {
   if (!isPlainObject(value)) return;
   for (const [key, child] of Object.entries(value)) {
     const next = [...current, key];
-    output.push(next);
-    collectPaths(child, next, output);
+    // Plain-object patches merge: only their leaves (or explicit empty objects)
+    // own a path. Sibling removals must remain legal for exact appearance Undo.
+    if (!isPlainObject(child) || Object.keys(child).length === 0) output.push(next);
+    else collectPaths(child, next, output);
   }
 }
 

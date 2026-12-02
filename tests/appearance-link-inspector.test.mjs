@@ -195,6 +195,10 @@ function selectPinLink(canvas, id = "p1") {
   assert.equal(canvas.selectedLinkId, id);
 }
 function open(canvas, group) {
+  if (["thickness", "slack", "pattern", "ends"].includes(group)) {
+    group = "shape";
+    if (!canvas.floatingPopover.hidden && canvas.floatingPopover.dataset.group === group) return canvas.floatingPopover;
+  }
   const button = canvas.floatingToolbar.querySelector(`.jn-ft-btn[data-group="${group}"]`);
   assert.ok(button, `group ${group}`);
   click(button);
@@ -784,4 +788,35 @@ test("the legacy inspector remains intact when canonical callbacks are absent", 
   change(slack);
   assert.deepEqual(writes.at(-1), { sourceId: a._id, linkId: "l1", fields: { slack: 0.2 } });
   cleanup(canvas);
+});
+
+test("changing a preset appearance shows Custom without rewriting the saved preset, including after reopening", () => {
+  const saved = { version: 1, id: `user-${user.id.toLowerCase()}:link-custom-test`, label: "Saved look",
+    values: { link: penSettings() }, unset: [] };
+  const original = structuredClone(saved);
+  const a = makeNote("CustomPresetA", "# A"), b = makeNote("CustomPresetB", "# B");
+  a.system.links = [noteLink(b._id)];
+  const notes = [a, b];
+  const board = layoutFor(notes);
+  const first = setup({ notes, layout: board, presets: [saved] });
+  try {
+    selectNoteLink(first.canvas);
+    let popover = open(first.canvas, "presets");
+    popover.querySelector(`[data-jn-link-preset="${saved.id}"]`).click();
+    assert.match(popover.querySelector(".jn-link-preset-current").textContent, /Saved look|Standard/);
+    popover = open(first.canvas, "shape");
+    const thickness = popover.querySelector(".jn-ft-thickness");
+    thickness.value = "4.9"; change(thickness);
+    popover = open(first.canvas, "presets");
+    assert.match(popover.querySelector(".jn-link-preset-current").textContent, /Custom/);
+    assert.equal(first.registered.length, 0);
+    assert.deepEqual(saved, original);
+  } finally { cleanup(first.canvas); }
+  const reopened = setup({ notes, layout: board, presets: [saved] });
+  try {
+    selectNoteLink(reopened.canvas);
+    assert.match(open(reopened.canvas, "presets").querySelector(".jn-link-preset-current").textContent, /Custom/);
+    assert.equal(open(reopened.canvas, "shape").querySelector(".jn-ft-thickness").value, "4.9");
+    assert.deepEqual(saved, original);
+  } finally { cleanup(reopened.canvas); }
 });

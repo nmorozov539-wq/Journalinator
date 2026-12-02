@@ -10,6 +10,7 @@
  * `_withShortLease`, `_refreshBoard`, `_creation`) and never touches another module's private
  * class fields.
  */
+import { createAppearanceHistory } from "../appearance-history.mjs";
 import { t } from "../../i18n.mjs";
 import { requestEditReply, requestWrite } from "../../socket.mjs";
 import { notesStore } from "../../store/notes-store.mjs";
@@ -100,6 +101,52 @@ export function themeApplicationChanged(previous, next) {
 }
 
 export function createAppearanceBridge(host) {
+  const history = createAppearanceHistory();
+  function withAppearanceLease(noteId, action) {
+    const editor = host._sharedEditor?.();
+    if (editor?.noteId === noteId && editor.appearanceLease) return action(editor.appearanceLease);
+    return host._withShortLease(noteId, action);
+  }
+  async function applyWithHistory(appearance, request, group = null) {
+    const before = cloneJson(appearance.settings.read(request.target)?.stored ?? {});
+    const result = await appearance.settings.apply(request);
+    if (result?.ok) history.record(request.target, before,
+      appearance.settings.read(request.target)?.stored ?? {}, group);
+    for (const canvas of [host._sharedCanvas(), host._privateWorkspace()?.canvas]) {
+      canvas?.rightInspector?.update();
+      canvas?.rightInspector?.ensureVisible();
+    }
+    return result;
+  }
+  async function undoAppearance() {
+    const appearance = appearanceFacade();
+    if (!appearance) return false;
+    const result = await history.undo({
+      read: target => appearance.settings.read(target)?.stored ?? {},
+      apply: async (target, patch) => {
+        if (target.board === "private") {
+          const workspace = host._privateWorkspace();
+          if (workspace?.page?.id !== target.workspaceId) return false;
+          if (target.kind === "note") return workspace.applyNoteAppearance(target.noteId, patch, { undo: true });
+          const status = privateStore.inspectWorkspace(workspace.page);
+          if (!status?.ok) return false;
+          return (await appearance.settings.apply({ target, patch,
+            expectedRevision: appearance.settings.read(target).revision,
+            expectedWorkspaceRevision: status.rev }))?.ok === true;
+        }
+        const apply = lease => appearance.settings.apply({ target, patch, lease,
+          expectedRevision: appearance.settings.read(target).revision }).then(reply => reply?.ok === true);
+        return target.kind === "note" ? withAppearanceLease(target.noteId, apply) : apply(null);
+      }
+    });
+    for (const canvas of [host._sharedCanvas(), host._privateWorkspace()?.canvas]) {
+      canvas?.rightInspector?.update();
+      canvas?.rightInspector?.ensureVisible();
+    }
+    if (!result) globalThis.ui?.notifications?.warn?.(t("JN.Inspector.UndoFailed"));
+    return result;
+  }
+
   let appearancePanel = null;
   let appearanceBinding = null;
   let appearanceOpen = false;
@@ -258,7 +305,7 @@ export function createAppearanceBridge(host) {
   }
 
   async function applyNoteCanonical(noteId, patch, {
-    private: isPrivate = false, lease = null, workspaceRevision = null
+    private: isPrivate = false, lease = null, workspaceRevision = null, historyGroup = null, undo = false
   } = {}) {
     const appearance = appearanceFacade();
     const target = noteTarget(noteId);
@@ -275,7 +322,7 @@ export function createAppearanceBridge(host) {
     };
     if (isPrivate) request.expectedWorkspaceRevision = workspaceRevision;
     try {
-      const result = await appearance.settings.apply(request);
+      const result = await (undo ? appearance.settings.apply(request) : applyWithHistory(appearance, request, historyGroup));
       return result?.ok === true;
     } catch {
       return false;
@@ -285,13 +332,14 @@ export function createAppearanceBridge(host) {
   async function updateNoteAppearance(ids, patch, context = {}) {
     const noteIds = Array.isArray(ids) ? ids : [];
     if (!noteIds.length) return false;
+    context = { ...context, historyGroup: context.historyGroup ?? {} };
     let ok = true;
     for (const noteId of noteIds) {
       if (host._currentView() === "private") {
         ok = await host._privateWorkspace().applyNoteAppearance(noteId, patch, context) && ok;
       } else {
-        const result = await host._withShortLease(noteId, lease =>
-          applyNoteCanonical(noteId, patch, { lease }));
+        const result = await withAppearanceLease(noteId, lease =>
+          applyNoteCanonical(noteId, patch, { ...context, lease }));
         ok = (result === true) && ok;
       }
     }
@@ -355,7 +403,7 @@ export function createAppearanceBridge(host) {
     };
     if (isPrivate) request.expectedWorkspaceRevision = workspaceRevision;
     try {
-      const result = await appearance.settings.apply(request);
+      const result = await applyWithHistory(appearance, request);
       return result?.ok === true;
     } catch {
       return false;
@@ -370,7 +418,7 @@ export function createAppearanceBridge(host) {
     if (isPrivate) {
       result = await host._privateWorkspace().applyStampAppearance(noteId, fields, context);
     } else {
-      result = await host._withShortLease(noteId, lease =>
+      result = await withAppearanceLease(noteId, lease =>
         applyStampCanonical(noteId, fields, { lease })) === true;
     }
     if (result && context?.legacyLabelId) {
@@ -576,7 +624,7 @@ export function createAppearanceBridge(host) {
       request.expectedWorkspaceRevision = status.rev;
     }
     try {
-      return await appearance.settings.apply(request);
+      return await applyWithHistory(appearance, request, context.historyGroup);
     } catch (error) {
       return { ok: false, error: { code: "storage-failed", message: error?.message ?? String(error) } };
     }
@@ -660,7 +708,10 @@ export function createAppearanceBridge(host) {
     const render = appearance?.renderers?.renderNote;
     if (typeof render !== "function") return null;
     const note = host._noteRecord(noteId);
-    const body = typeof note?.system?.body === "string" ? note.system.body : "";
+    const editor = host._currentView() === "private"
+      ? host._privateWorkspace()?.editor?.editor : host._sharedEditor?.();
+    const body = editor?.noteId === noteId && typeof editor.draftBody === "string"
+      ? editor.draftBody : (typeof note?.system?.body === "string" ? note.system.body : "");
     const template = normalizeTemplateMeta(note?.system?.template);
     const document = host._sharedCanvas()?.root?.ownerDocument ?? globalThis.document;
     let rendered = null;
@@ -677,11 +728,6 @@ export function createAppearanceBridge(host) {
       const effective = typeof rendered?.effectiveRendererId === "string"
         ? rendered.effectiveRendererId : null;
       if (!effective) return null;
-      // A broken/missing renderer falls back to readable plain Markdown. Keep the stored Auto
-      // selection instead of freezing that fallback as a new explicit renderer.
-      const failed = (rendered.diagnostics ?? []).some(diagnostic =>
-        diagnostic.code === "missing-definition" || diagnostic.code === "renderer-error");
-      if (effective === "journalinator:plain" && failed) return requested;
       return effective;
     } catch {
       return null;
@@ -722,13 +768,14 @@ export function createAppearanceBridge(host) {
       }
     }
     let ok = true;
+    const historyGroup = {};
     for (const entry of list) {
       const patch = { note: { rendererId: entry.rendererId } };
       if (host._currentView() === "private") {
-        ok = await host._privateWorkspace().applyNoteAppearance(entry.noteId, patch) && ok;
+        ok = await host._privateWorkspace().applyNoteAppearance(entry.noteId, patch, { historyGroup }) && ok;
       } else {
-        const result = await host._withShortLease(entry.noteId, lease =>
-          applyNoteCanonical(entry.noteId, patch, { lease }));
+        const result = await withAppearanceLease(entry.noteId, lease =>
+          applyNoteCanonical(entry.noteId, patch, { lease, historyGroup }));
         ok = (result === true) && ok;
       }
       if (!ok) break;
@@ -781,6 +828,10 @@ export function createAppearanceBridge(host) {
     };
     for (const canvas of [host._sharedCanvas(), host._privateWorkspace()?.canvas]) {
       canvas?.selectionBar?.configure?.(callbacks);
+      if (canvas?.callbacks) {
+        canvas.callbacks.onUndoAppearance = () => undoAppearance();
+        canvas.callbacks.canUndoAppearance = () => history.available;
+      }
     }
     return true;
   }

@@ -43,6 +43,10 @@ function clamp(value, min, max) {
 }
 
 export function createViewportController(host) {
+  const viewportRect = () => {
+    const area = host.canvasViewport?.getBoundingClientRect();
+    return area?.width > 0 && area?.height > 0 ? area : host.root.getBoundingClientRect();
+  };
   function applyTransform() {
     const k = host.view.k;
     host.world.style.transform = `translate(${host.view.x}px, ${host.view.y}px) scale(${k})`;
@@ -65,7 +69,7 @@ export function createViewportController(host) {
     const xs = positions.map(p => p.x), ys = positions.map(p => p.y);
     const x0 = Math.min(...xs), y0 = Math.min(...ys);
     const x1 = Math.max(...xs) + 220, y1 = Math.max(...ys) + 150;
-    const rect = host.root.getBoundingClientRect();
+    const rect = viewportRect();
     const k = Math.max(MIN_ZOOM, Math.min(FIT_MAX_ZOOM,
       rect.width / (x1 - x0 + 100), rect.height / (y1 - y0 + 100)));
     host.view.k = k || 1;
@@ -112,7 +116,7 @@ export function createViewportController(host) {
    * single small object does not magnify it to fill the screen.
    */
   function fitBounds(bounds, { padding = FIT_PADDING, maxZoom = FIT_MAX_ZOOM } = {}) {
-    const rect = host.root.getBoundingClientRect();
+    const rect = viewportRect();
     if (!(rect.width > 0) || !(rect.height > 0)) return false;
     const x = Number(bounds?.x);
     const y = Number(bounds?.y);
@@ -182,7 +186,7 @@ export function createViewportController(host) {
 
   function zoomAt(clientX, clientY, k) {
     k = clamp(k, MIN_ZOOM, WHEEL_MAX_ZOOM);
-    const rect = host.root.getBoundingClientRect();
+    const rect = viewportRect();
     const px = clientX - rect.left, py = clientY - rect.top;
     host.viewUserInitiated = true;
     host.view.x = px - (px - host.view.x) * k / host.view.k;
@@ -193,7 +197,7 @@ export function createViewportController(host) {
   }
 
   function toWorld(clientX, clientY, rect = null) {
-    const bounds = rect ?? host.root.getBoundingClientRect();
+    const bounds = rect ?? viewportRect();
     return {
       x: (clientX - bounds.left - host.view.x) / host.view.k,
       y: (clientY - bounds.top - host.view.y) / host.view.k
@@ -206,7 +210,7 @@ export function createViewportController(host) {
    * sub-board implementation can use this for membership culling without reading view math.
    */
   function visibleWorldBounds({ rect = null, margin = 0 } = {}) {
-    const bounds = rect ?? host.root.getBoundingClientRect();
+    const bounds = rect ?? viewportRect();
     const k = host.view.k || 1;
     const pad = Number.isFinite(Number(margin)) ? Math.max(0, Number(margin)) : 0;
     return {
@@ -230,7 +234,7 @@ export function createViewportController(host) {
     if (host.edgePanFrame !== null && host.edgePanFrame !== undefined) return;
     const win = host.root.ownerDocument.defaultView;
     if (!win?.requestAnimationFrame || !edgePanWanted() || !host.lastPointer) return;
-    const rect = host.root.getBoundingClientRect();
+    const rect = viewportRect();
     const velocity = edgePanVelocity(host.lastPointer.x, host.lastPointer.y, rect);
     if (!velocity.x && !velocity.y) return;
     host.edgePanFrame = win.requestAnimationFrame(() => edgePanTick());
@@ -240,7 +244,7 @@ export function createViewportController(host) {
     host.edgePanFrame = null;
     // A detached canvas must never keep scrolling a camera nobody can see.
     if (!host.root.isConnected || !edgePanWanted() || !host.lastPointer) return;
-    const rect = host.root.getBoundingClientRect();
+    const rect = viewportRect();
     const velocity = edgePanVelocity(host.lastPointer.x, host.lastPointer.y, rect);
     if (!velocity.x && !velocity.y) return;
     // Velocity already points the way the world should slide (opposite the pointer).

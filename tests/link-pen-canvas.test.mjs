@@ -71,9 +71,10 @@ test("with the Pin tool armed and nothing selected the right panel edits the pen
   canvas.togglePinTool();
   assert.equal(canvas.floatingToolbar.hidden, false, "the pen panel appears with the tool");
   const groups = [...canvas.floatingToolbar.querySelectorAll(".jn-ft-btn")].map(button => button.dataset.group);
-  assert.deepEqual(groups, ["presets", "color", "thickness", "slack", "material", "pattern", "ends"],
+  assert.deepEqual(groups, ["presets", "color", "shape", "material"],
     "the pen has every look control but no per-link actions");
   const open = group => {
+    if (["thickness", "slack", "pattern", "ends"].includes(group)) group = "shape";
     canvas.floatingToolbar.querySelector(`.jn-ft-btn[data-group="${group}"]`).click();
     return canvas.floatingPopover;
   };

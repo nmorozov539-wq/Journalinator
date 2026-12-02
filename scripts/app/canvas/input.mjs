@@ -49,6 +49,7 @@ const PATCH_NOTES_SELECTOR = ".jn-patch-notes, .jn-patch-notes-button";
 // contains the whole in-place editor (toolbar, source, menus, hint), so one ancestor check
 // protects every editor control from card selection, dragging and pointer capture.
 const PROTECTED_UI_SELECTOR = [
+  ".jn-right-inspector",
   ".jn-note-editor",
   ".jn-note-controls",
   ".jn-note-popover",

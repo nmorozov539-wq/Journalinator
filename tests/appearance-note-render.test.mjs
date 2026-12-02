@@ -428,17 +428,17 @@ test("Auto follows structure without rewriting the body or showing the Profile n
 
   canvas.update(notes, layout);
   const card = cardOf(canvas, note);
-  assert.equal(card.dataset.jnRenderer, "journalinator:auto");
+  assert.equal(card.dataset.jnRenderer, "journalinator:profile");
   assert.match(card.className, /jn-card-profile/);
   assert.equal(card.querySelector(".jn-card-appearance-diagnostic"), null);
 
   note.system.body = "# Auto title\n\nOnly prose remains.";
   canvas.update(notes, layout);
   assert.equal(note.system.body, "# Auto title\n\nOnly prose remains.");
-  assert.equal(card.dataset.jnRenderer, "journalinator:auto");
-  assert.match(card.className, /jn-card-plain/);
+  assert.equal(card.dataset.jnRenderer, "journalinator:document");
+  assert.match(card.className, /jn-card-document/);
   assert.equal(card.querySelector(".jn-card-appearance-diagnostic"), null,
-    "Auto choosing the fitting plain renderer is not an incomplete-Profile failure");
+    "Auto choosing the fitting document renderer is not an incomplete-Profile failure");
   assert.match(bodyOf(card).textContent, /Only prose remains/);
   cleanup(canvas);
 });

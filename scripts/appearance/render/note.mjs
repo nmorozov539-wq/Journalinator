@@ -318,7 +318,10 @@ export function renderNote({
 }) {
   if (!appearance) throw new TypeError("Journalinator: renderNote requires resolved appearance");
   const diagnostics = [];
-  const parsed = parseDocument(body ?? "", { selectedLayout: legacySelectedLayout, template });
+  const requested = appearance.rendererId ?? "journalinator:auto";
+  const parsed = parseDocument(body ?? "", {
+    selectedLayout: requested === "journalinator:profile" ? "profile" : legacySelectedLayout, template
+  });
   const registryRenderers = registry ?? null;
   const sanitize = typeof sanitizer === "function" ? sanitizer : fallbackSanitizer();
   // Without Showdown the only safe output is escaped plain text. Do not route through a custom
@@ -367,9 +370,34 @@ export function renderNote({
     break;
   }
 
+  // Configured candidates retain their explicit priority. Remaining registered detectors
+  // run in stable ID order, then built-in Profile > Document > Blank.
+  if (effectiveRendererId === "journalinator:auto") {
+    const configured = new Set(autoCandidates);
+    for (const definition of [...(registryRenderers?.list?.({ kind: "note-renderer" }) ?? [])].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) {
+      const id = definition.id;
+      if (id.startsWith("journalinator:") || configured.has(id)) continue;
+      const callbacks = registryRenderers.getRenderer?.(id);
+      try {
+        if (callbacks?.supports?.(parsed) === true && callbacks?.detect?.(parsed) === true) {
+          effectiveRendererId = id;
+          break;
+        }
+      } catch (error) {
+        diagnostics.push(diagnosticsFor("renderer-error", `Auto renderer ${id} detection failed`, { id }));
+      }
+    }
+    if (effectiveRendererId === "journalinator:auto") {
+      const profile = parseDocument(body ?? "", { selectedLayout: "profile", template });
+      effectiveRendererId = profile.effectiveLayout === "profile" ? "journalinator:profile"
+        : parsed.title?.present && !parsed.title.empty ? "journalinator:document" : "journalinator:plain";
+      if (effectiveRendererId === "journalinator:profile") rendererParsed = profile;
+    }
+  }
+
   const builtIn = effectiveRendererId.startsWith("journalinator:");
   if (builtIn) {
-    const rendered = builtinRender(effectiveRendererId, parsed, {
+    const rendered = builtinRender(effectiveRendererId, rendererParsed, {
       sanitizer, readOnly, legacySelectedLayout, template
     });
     if (!rendered.ok) {

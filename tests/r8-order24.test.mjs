@@ -156,7 +156,7 @@ test("deleting a moving link removes its spring from the moving set without thro
   }
 });
 
-test("slider/colour input collapses to one trailing write while change writes immediately", async () => {
+test("slider/colour input updates immediately then coalesces trailing frames in one Undo group", async () => {
   const calls = [];
   const queue = createWriteQueue({
     getState: () => ({ ids: ["R8Order24Note001"], readOnly: false, lockedIds: [] }),
@@ -170,14 +170,15 @@ test("slider/colour input collapses to one trailing write while change writes im
   for (let index = 0; index < 20; index += 1) {
     queue.updateNoteDeferred({ color: `#0000${String(index).padStart(2, "0")}` });
   }
-  assert.equal(calls.length, 0, "trailing input does not write on every event");
+  assert.equal(calls.length, 1, "the first frame updates immediately");
   await new Promise(resolve => setTimeout(resolve, 160));
-  assert.equal(calls.length, 1, "twenty input events collapse into one write");
-  assert.equal(calls[0].patch.note.color, "#000019", "the latest slider value wins");
+  assert.equal(calls.length, 2, "intermediate frames coalesce to the latest value");
+  assert.equal(calls[0].context.historyGroup, calls[1].context.historyGroup);
+  assert.equal(calls[1].patch.note.color, "#000019", "the latest slider value wins");
 
   queue.updateNote({ material: "double" });
-  assert.equal(calls.length, 2, "an explicit change commits immediately");
-  assert.equal(calls[1].patch.note.material, "double");
+  assert.equal(calls.length, 3, "an explicit change commits immediately");
+  assert.equal(calls[2].patch.note.material, "double");
 });
 
 test("overlapping appearance writes stay serialized instead of racing revisions", async () => {

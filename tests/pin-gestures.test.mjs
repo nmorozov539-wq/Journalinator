@@ -437,7 +437,7 @@ test("pin Backspace removes attached connections while preserving text editing a
   event(hit, "pointerup", 500, 300);
   // The right panel is the only link inspector, and it must edit a link drawn between pins.
   assert.ok(!canvas.floatingToolbar.hidden, "selecting a pin link opens the right panel");
-  canvas.floatingToolbar.querySelector('.jn-ft-btn[data-group="thickness"]').click();
+  canvas.floatingToolbar.querySelector('.jn-ft-btn[data-group="shape"]').click();
   const thickness = canvas.floatingPopover.querySelector(".jn-ft-thickness");
   thickness.value = "4.2";
   thickness.dispatchEvent(new Event("change", { bubbles: true }));
@@ -1075,7 +1075,7 @@ test("R4/R7: arming the pin tool hides the note-control column and restores it o
     assert.equal(canvas.pinTool, true);
     assert.equal(controls.hidden, true, "the pen column owns the right edge while armed");
     assert.equal(canvas.floatingToolbar.hidden, false, "the existing pen style toolbar stays visible");
-    assert.ok(canvas.floatingToolbar.querySelector('[data-group="thickness"]'));
+    assert.ok(canvas.floatingToolbar.querySelector('[data-group="shape"]'));
 
     canvas.togglePinTool();
     assert.equal(canvas.pinTool, false);

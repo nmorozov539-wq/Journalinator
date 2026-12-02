@@ -1,11 +1,9 @@
 /**
  * Selected-note control column.
  *
- * A compact right-edge toolbar with one direct control per note action:
- * Auto, Save as preset, Text, Material, Effects, Stamp, Send, History and
- * Delete. Add image lives on the note's own top-left button. Edit, the combined
- * Appearance popup, More and Copy are deliberately absent: editing is the
- * existing double-click route and copy remains on the keyboard shortcuts.
+ * Rendering, Text, Material and Effects form one accordion in the shared inspector.
+ * Secondary actions remain available below it. Editing keeps the same Markdown source
+ * and cosmetic writes borrow the active session lease through the host.
  *
  * This module composes the column from the model (signature/definitions), the
  * view (option DOM/labels/state), the popover controller and the bounded write
@@ -27,6 +25,7 @@ import { createWriteQueue } from "./write-queue.mjs";
 export function createSelectionBar({
   t = key => key,
   onStamp,
+  onAddImage,
   onSend,
   onHistory,
   onDelete,
@@ -69,7 +68,7 @@ export function createSelectionBar({
   });
   const resolveNotes = () => resolveNoteAppearances(current.ids, resolveNoteAppearance);
 
-  const { updateNote, updateNoteDeferred } = createWriteQueue({
+  const { updateNote, updateNoteDeferred, finishAdjustment, runAction } = createWriteQueue({
     getState,
     canWrite: canonicalAvailable,
     noteContext: () => noteContextFor(current.notes),
@@ -85,10 +84,13 @@ export function createSelectionBar({
     resolveNotes,
     definitions: createDefinitionLists(definitionsFor),
     updateNote,
-    updateNoteDeferred
+    updateNoteDeferred,
+    rendererDefinitions: () => definitionsFor("note-renderer"),
+    effectiveRenderer: id => effectiveRendererResolver?.(id) ?? "journalinator:plain"
   });
 
   const { element, notice, feedback, buttons } = view;
+  element.addEventListener("change", finishAdjustment);
   const { auto, stamp, send, history, delete: remove, preset } = buttons;
   const doc = () => element.ownerDocument ?? globalThis.document;
   const getIds = () => current.ids;
@@ -125,7 +127,8 @@ export function createSelectionBar({
     if (!entries.length) return;
     if (typeof rendererBatchWriter === "function") {
       try {
-        const result = await rendererBatchWriter(entries);
+        finishAdjustment();
+        const result = await runAction(() => rendererBatchWriter(entries));
         if (result === false) {
           view.setFeedback(textFor("JN.NoteControls.AutoFailed", "Auto could not be changed."), "error");
         } else {
@@ -139,6 +142,10 @@ export function createSelectionBar({
     // Compatibility fallback: one common renderer can still use the canonical bulk write.
     const renderers = [...new Set(entries.map(entry => entry.rendererId))];
     if (renderers.length === 1) updateNote({ rendererId: renderers[0] });
+  });
+
+  buttons.image.addEventListener("click", () => {
+    if (!buttons.image.disabled) onAddImage?.(getIds());
   });
 
   const onAction = callback => event => {
@@ -233,6 +240,7 @@ export function createSelectionBar({
         notes, lockedIds, readOnly, editingNoteId, definitionRev
       });
       const changed = signature !== current.signature;
+      if (ids.join("\0") !== current.ids.join("\0")) { finishAdjustment(); view.setOpen(null); }
       current = { ids, notes, lockedIds, readOnly, editingNoteId, signature };
       element.dataset.noteId = ids.length === 1 ? ids[0] : "";
       if (!ids.length) {
@@ -288,9 +296,11 @@ export function createSelectionBar({
     /** The column is anchored by CSS to the canvas right edge; kept for the canvas call seam. */
     position() {},
     hide() {
+      finishAdjustment();
       view.setOpen(null);
       element.hidden = true;
     },
+    collapseSections() { view.setOpen(null); },
     isOpen() {
       return view.isOpen();
     },
