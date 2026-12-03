@@ -13,7 +13,7 @@ test('cropped artwork keeps native pixel size while every frame edge follows its
   assert.equal(image.style.width,'1000px');
   const plan=boardDrawPlan(1000,700);
   const tiles=plan.filter(p=>p.file===TEXTURES.background.file);
-  assert.equal(tiles.length,1,'one native 2K backing is decoded');
+  assert.equal(tiles.length,1,'one seamless backing pattern is painted');
   const scale=boardFrameScale(1000,700);
   const inset=TEXTURES.backingInset*boardBeamScale(1000,700);
   assert.deepEqual(tiles[0].clip,[inset,inset,1000-2*inset,700-2*inset]);

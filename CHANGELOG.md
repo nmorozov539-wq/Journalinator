@@ -410,3 +410,10 @@ This pre-alpha build folded the investigation-board experiments into the Journal
 - Disable interpolation for exact native crops; retain high-quality filtering for reduced previews and corner artwork.
 - Cap all camera paths at one world/image pixel per physical display pixel, compensating for Windows/browser DPI. An 8192px board spans 8192/1920 = 4.267 FHD screen widths at maximum zoom.
 
+# 0.11.6 — reference-sized frame and seamless backing
+
+- Match the reference proportions: the visible wooden frame is approximately 2% of the board's shorter side, with matching corner plates.
+- Restore the original 400×8012 high-resolution rail losslessly from the supplied source archive; crop it along each edge, with only modest uniform decoration scaling.
+- Prepare a periodic backing from the original texture using smooth overlap blending at its edges. Draw it as one wrapping pattern, removing mirrored folds and separately filtered tile seams.
+- Preserve native backing texels outside the blended borders and avoid fractional-bound stretching. The physical 1:1 maximum camera zoom remains unchanged.
+

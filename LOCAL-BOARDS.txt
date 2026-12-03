@@ -292,13 +292,16 @@ Membership follows saved main-pin positions; overlap chooses the smallest contai
 Players modify their own boards; GMs may modify any board. A locked member rejects the whole move.
 
 Rendering:
-The backing is cropped at native pixel density; it is not resized to fill the board.
-Extreme rectangles use unscaled mirrored continuation. The supplied 102x2048 rail is
-cropped along its length (source rows 8..2040), with mirrored continuation for long edges.
-Rail scaling is uniform and bounded to 0.5..1, never enlarged. Corners use the same modest
-decoration scale with a 27/108 source-arm ratio to align their visible faces with the rail.
-Source bytes are preserved; the RGB corner's white matte is composited at decode time.
-Native 1:1 crops disable interpolation. Overview images may downsample in cached zoom buckets.
+The visible wooden frame follows the supplied reference: about 1.98% of the shorter side.
+The original high-resolution 400x8012 rail is reconstructed losslessly from the supplied
+archive's cropped parts. Rail and corner scale is 1.5*min(width,height)/8192, at most 1.5x;
+their 108px visible faces remain aligned. Rails are cropped along their length, never stretched.
+The original compact rail and corner/backing source files are also retained unchanged.
+The backing stays at native texel density. Its edge overlaps are blended into a periodic
+1536px tile at decode time, leaving the central source pixels exact. One wrapping backing fill
+uses exact copies at native scale and CanvasPattern for overview filtering, without mirrored
+folds or separately clipped tile boundaries. The source file is
+unchanged. Native texels and fractional board bounds avoid unnecessary interpolation.
 Movement reuses artwork. Resizing composes only after release. Offscreen boards release leases.
 The camera maximum is 1/devicePixelRatio CSS zoom, so one world/image pixel maps to one
 physical display pixel. This applies to wheel zoom, restored views, fit, initialization and DPI changes.
