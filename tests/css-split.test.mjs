@@ -1,14 +1,8 @@
-/**
- * Guard for the R7 split of `styles/journal.css` into ordered manifest fragments.
- *
- * The split was verified before cleanup: concatenating `styles/journal/*.css` in module order
- * reproduced `styles/journal.css` byte-for-byte (96,536 bytes, sha256 below), checked with cmp.
- * The cleaned concatenation has its own hash; the difference is only the orphan rules removed in
- * the split commit, each after a production/test producer scan.
- */
+/** Guards the live stylesheet cascade. Historical split hashes remain in Git history;
+ * intentional paper and interface edits must not be compared to that old byte snapshot. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { JSDOM, VirtualConsole } from "jsdom";
 import { existsSync } from "node:fs";
 
 import {
@@ -19,13 +13,6 @@ import {
   styleFiles,
   stylePaths
 } from "./style-files.mjs";
-
-// sha256 of the pre-cleanup split concatenation (and of styles/journal.css itself).
-export const ORIGINAL_SPLIT_SHA256 = "3b00b84b91754bda63807f48ea4113d4ef88c995f4b862b7233f022e08db234e";
-// sha256 after removing only producer-verified orphan rules.
-export const CLEANED_SPLIT_SHA256 = "9bde8721f36acada343a8718c29f6fe812b234b357c4bbabf28d760d8e86340c";
-const ORIGINAL_BYTES = 96536;
-const REMOVED_BYTES = 17571;
 
 const EXPECTED_FRAGMENT_ORDER = [
   "styles/journal/core.css",
@@ -42,21 +29,39 @@ const EXPECTED_FRAGMENT_ORDER = [
   "styles/journal/patch-notes.css",
   "styles/journal/gm.css"
 ];
-const historicSplitCss = EXPECTED_FRAGMENT_ORDER.map(styleCss).join("");
-
-const hash = css => createHash("sha256").update(css, "utf8").digest("hex");
-
-test("the split records the pre-cleanup hash and limits cleanup to the verified bytes", () => {
-  assert.match(ORIGINAL_SPLIT_SHA256, /^[0-9a-f]{64}$/);
-  assert.match(CLEANED_SPLIT_SHA256, /^[0-9a-f]{64}$/);
-  assert.notEqual(CLEANED_SPLIT_SHA256, ORIGINAL_SPLIT_SHA256,
-    "cleanup must be a documented, verified subset of the original bytes");
-  assert.equal(Buffer.byteLength(historicSplitCss, "utf8") + REMOVED_BYTES, ORIGINAL_BYTES,
-    "current fragments plus the recorded removals keep the original byte count");
+test("each journal fragment parses independently without dropped stylesheets", () => {
+  for (const path of journalStylePaths) {
+    const errors = [];
+    const virtualConsole = new VirtualConsole();
+    virtualConsole.on("jsdomError", error => errors.push(error.message));
+    const dom = new JSDOM("<!doctype html><head></head><body></body>", { virtualConsole });
+    try {
+      const style = dom.window.document.createElement("style");
+      style.textContent = styleCss(path);
+      dom.window.document.head.append(style);
+      assert.deepEqual(errors, [], path);
+      assert.ok(style.sheet?.cssRules.length > 0, `${path} has parsed rules`);
+    } finally { dom.window.close(); }
+  }
 });
 
-test("the current journal fragments reproduce the recorded cleaned split hash", () => {
-  assert.equal(hash(historicSplitCss), CLEANED_SPLIT_SHA256);
+test("journal fragments appear exactly once and keep the paper geometry rules", () => {
+  assert.equal(new Set(journalStylePaths).size, journalStylePaths.length);
+  const dom = new JSDOM("<!doctype html><head></head><body></body>");
+  try {
+    const style = dom.window.document.createElement("style");
+    style.textContent = journalBaseCss;
+    dom.window.document.head.append(style);
+    const rules = [...style.sheet.cssRules];
+    const card = rules.find(rule => rule.selectorText === ".jn-card");
+    const paper = rules.find(rule => rule.selectorText === ".jn-card-paper");
+    assert.ok(card && paper, "the split retains both card and painted paper rules");
+    assert.equal(card.style.getPropertyValue("position"), "absolute");
+    assert.equal(card.style.getPropertyValue("box-sizing"), "border-box");
+    assert.equal(card.style.getPropertyValue("transition"), "none");
+    assert.equal(paper.style.getPropertyValue("width"), "100%");
+    assert.equal(paper.style.getPropertyValue("flex"), "1 1 auto");
+  } finally { dom.window.close(); }
 });
 
 test("module.json keeps every journal fragment before fonts, stylized and appearance-panel", () => {

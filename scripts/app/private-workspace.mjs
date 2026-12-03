@@ -1,3 +1,4 @@
+import { visualBoardAction } from "./private-workspace/visual-boards.mjs";
 import JournalCanvas from "./canvas.mjs";
 import PrivateNoteEditor from "./private-editor.mjs";
 import { privateStore } from "../store/private-store.mjs";
@@ -26,7 +27,7 @@ import * as historyActions from "./private-workspace/history.mjs";
  */
 export default class PrivateWorkspace {
   constructor({
-    onChange, onSelectionChange, onSend, onStamp, onPinToolChange, onCopy,
+    onChange, onSelectionChange, onSend, onStamp, onPinToolChange, onBoardToolChange, onCopy,
     onStampAppearance, resolveNoteAppearance, resolveNoteCreationAppearance,
     resolveCreationAppearance, onUpdateNoteAppearance, onSelectionModeChange, onDeletePins,
     onPlaceNoteAt, onNotePlacementChange
@@ -71,6 +72,8 @@ export default class PrivateWorkspace {
       onCreateNoteAt: (x, y) => this.openCreationMenuAt({ x, y }),
       onPlaceNoteAt: (x, y) => this.onPlaceNoteAt?.(x, y),
       onNotePlacementChange: active => this.onNotePlacementChange(active),
+      onVisualBoard: action => visualBoardAction(this, action),
+      onBoardToolChange: active => onBoardToolChange?.(active),
       onPinToolChange: active => this.onPinToolChange(active),
       onSelectionModeChange: mode => this.onSelectionModeChange(mode),
       onDeletePins: plan => this.onDeletePins(plan),
@@ -132,6 +135,9 @@ export default class PrivateWorkspace {
     this.page = nextPage;
     this.workspace = nextWorkspace;
     if (changed) {
+      this.canvas.visualBoards.deactivate();
+      for (const id of [...this.canvas.visualBoards.pendingMoves.keys()]) this.canvas.visualBoards.clearPending(id);
+      this.canvas.visualBoards.selectedId = null;
       this.selectedNoteId = null;
       this.history = [];
       this.canvas.hasCentered = false;

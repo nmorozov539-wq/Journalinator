@@ -44,13 +44,13 @@ export function targetPinPlayers(target) {
     if (target.kind === "anchor-pin") {
       const anchor = workspace.layout?.cards?.[target.noteId]?.anchors?.[target.anchorId];
       return {
-        creatorPlayerId: anchor?.createdBy ?? null,
+        creatorPlayerId: anchor?.createdBy || null,
         noteAuthorId: workspace.notes?.[target.noteId]?.authorId ?? null
       };
     }
     const pin = workspace.layout?.pins?.[target.pinId];
     return {
-      creatorPlayerId: pin?.createdBy ?? null,
+      creatorPlayerId: pin?.createdBy || null,
       noteAuthorId: pin?.noteId ? workspace.notes?.[pin.noteId]?.authorId ?? null : null
     };
   }
@@ -58,18 +58,18 @@ export function targetPinPlayers(target) {
   if (target.kind === "anchor-pin") {
     const anchor = layout?.system?.cards?.[target.noteId]?.anchors?.[target.anchorId];
     return {
-      creatorPlayerId: anchor?.createdBy ?? null,
+      creatorPlayerId: anchor?.createdBy || null,
       noteAuthorId: sharedNotePage(target.noteId)?.system?.authorId ?? null
     };
   }
   const pin = layout?.system?.pins?.[target.pinId];
   return {
-    creatorPlayerId: pin?.createdBy ?? null,
+    creatorPlayerId: pin?.createdBy || null,
     noteAuthorId: pin?.noteId ? sharedNotePage(pin.noteId)?.system?.authorId ?? null : null
   };
 }
 
 export function playerColorFor(userId) {
   if (!userId) return null;
-  return normalizeHex(globalThis.game?.users?.get?.(userId)?.color) ?? null;
+  return normalizeHex(String(globalThis.game?.users?.get?.(userId)?.color ?? "")) ?? null;
 }

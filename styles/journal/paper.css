@@ -84,7 +84,7 @@
 /* Body typography: 16 board px / 1.5, H1 26/1.15, H2 20/1.25, 20 px paper padding. */
 .jn-note-body {
   font-family: var(--jn-note-font, var(--jn-font-serif));
-  font-size: 16px;
+  font-size: 32px;
   line-height: 1.5;
   color: inherit;
   overflow-wrap: anywhere;
@@ -106,7 +106,7 @@
 }
 .jn-note-body h1.jn-note-title {
   margin: 0 0 12px;
-  font-size: 26px;
+  font-size: 52px;
   line-height: 1.15;
   font-weight: 700;
 }
@@ -116,7 +116,7 @@
 }
 .jn-note-body h2 {
   margin: .75em 0 .35em;
-  font-size: 20px;
+  font-size: 40px;
   line-height: 1.25;
   font-weight: 700;
 }
@@ -128,7 +128,7 @@
 }
 .jn-card-profile .jn-note-body .jn-profile-caption {
   margin: .5em 0 .65em;
-  font-size: 20px;
+  font-size: 40px;
   line-height: 1.25;
   font-weight: 600;
 }
@@ -295,3 +295,8 @@ input.jn-task-checkbox:disabled { cursor: default; }
   transform-origin: top left;
 }
 .jn-card > .jn-note-editor .jn-editor-hint { margin-top: 52px; }
+
+/* Keep the in-place source and its measurement mirror at the paper's readable scale. */
+.jn-card > .jn-note-editor .jn-source,
+.jn-card > .jn-note-editor .jn-source-input,
+.jn-card > .jn-note-editor .jn-source-mirror { font-size:32px !important; line-height:1.5; }

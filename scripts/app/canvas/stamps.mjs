@@ -10,6 +10,7 @@
  *   host._openContextMenu(x, y, opts)    open the stamp picker (context-menu-owned)
  */
 import { normalizeHex } from "../../appearance/schema.mjs";
+import { amberInkFilter, isAmberStamp } from "../../appearance/render/amber-art.mjs";
 import { t } from "../../i18n.mjs";
 import {
   STAMP_COLORS, STAMP_IDS, stampUrl
@@ -222,6 +223,17 @@ export function createStampController(host) {
       svg.dataset.stampMissing = "true";
       return;
     }
+    if (result.box) {
+      // Anchor the viewport itself, not just artwork coordinates in a card-sized SVG.
+      // CSS right/bottom then follows the real card even during an in-place resize.
+      const stamp=result.box;
+      svg.style.left='auto';svg.style.top='auto';
+      svg.style.right=`${box.w-stamp.x-stamp.width}px`;
+      svg.style.bottom=`${box.h-stamp.y-stamp.height}px`;
+      svg.style.width=`${stamp.width}px`;svg.style.height=`${stamp.height}px`;
+      svg.setAttribute('viewBox',`${stamp.x} ${stamp.y} ${stamp.width} ${stamp.height}`);
+      svg.setAttribute('preserveAspectRatio','xMaxYMax meet');
+    }
     svg.append(result.fragment);
   }
 
@@ -252,12 +264,13 @@ export function createStampController(host) {
         <code>${escape(stampId)}</code>
       </div>` : "";
     const artworkStyle = stamp => `--jn-stamp-url:url(&quot;${escape(stampUrl(stamp))}&quot;);`
-      + ` --jn-stamp-ink:${escape(ink)}`;
+      + ` --jn-stamp-ink:${escape(ink)}`
+      + (isAmberStamp(`journalinator:stamp-${stamp}`) ? `;filter:${escape(amberInkFilter(ink))}` : '');
     const artwork = STAMP_IDS.map(stamp => {
       const definitionId = `journalinator:stamp-${stamp}`;
       return `<button type="button" data-stamp-definition="${definitionId}"
         title="${escape(t(`JN.Stamp.${stamp}`))}" aria-label="${escape(t(`JN.Stamp.${stamp}`))}"
-        aria-pressed="${stamp === selected}"><span class="jn-stamp-art" aria-hidden="true"
+        aria-pressed="${stamp === selected}"><span class="jn-stamp-art${isAmberStamp(definitionId) ? ' jn-stamp-art-wax' : ''}" aria-hidden="true"
         style="${artworkStyle(stamp)}"></span></button>`;
     }).join("");
     const swatches = stampSwatchDefinitions().map(({ definition, color }) => {

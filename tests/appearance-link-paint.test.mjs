@@ -354,5 +354,31 @@ test("a pure geometry drag updates canonical strokes and tails without rebuildin
     tails, "canonical loose tails are re-aimed");
   assert.notEqual(canvas.linkHits.querySelector('[data-id="l1"]').getAttribute("d"), hit);
   assert.notEqual(noteGroup(canvas).querySelector(".jn-thread-pin").getAttribute("cx"), endpoint);
+  assert.equal(canonical.querySelector('.jn-amber-rope').dataset.path,next[0],
+    'Amber paint follows the live note-link path during geometry-only drags');
   cleanup(canvas);
+});
+
+test('Amber texture follows pin-link movement and the live drawing preview',()=>{
+  const a=makeNote('AmberNoteA','# A'),b=makeNote('AmberNoteB','# B');
+  const canvas=makeCanvas();
+  const layout=layoutFor([a,b],{pinLinks:{p1:pinLink(a._id,b._id)}});
+  canvas.update([a,b],layout);
+  try {
+    const ref=`n:${a._id}:main`;
+    const rope=pinGroup(canvas).querySelector('.jn-amber-rope');
+    const initial=rope.dataset.path;
+    canvas.pinOverride={ref,point:{x:400,y:260}};
+    canvas.pins.updatePinLinkGeometry(ref);
+    assert.notEqual(rope.dataset.path,initial);
+    assert.equal(rope.dataset.path,pinGroup(canvas).querySelector('.jn-ap-link-layer').getAttribute('d'));
+    canvas.pinOverride=null;
+    const pin=canvas.root.querySelector(`[data-pin-ref="${ref}"]`);
+    event(pin,'pointerdown',200,100);
+    const preview=canvas.root.querySelector('.jn-link-preview');
+    event(canvas.root,'pointermove',550,420);
+    assert.equal(preview.querySelector('.jn-amber-rope').dataset.path,
+      preview.querySelector('.jn-ap-link-layer').getAttribute('d'));
+    event(canvas.root,'pointercancel',550,420);
+  } finally {cleanup(canvas);}
 });

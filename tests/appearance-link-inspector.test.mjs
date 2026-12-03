@@ -488,7 +488,7 @@ test("full-look presets are sealed, sampled, applied whole and saved from the se
   assert.deepEqual(Object.keys(writes[0].fields).sort(),
     ["color", "ends", "hang", "materialId", "pattern", "secondaryColor", "thickness"]);
   assert.equal(writes[0].fields.materialId, "journalinator:link-linen");
-  assert.equal(writes[0].fields.thickness, 2.6);
+  assert.equal(writes[0].fields.thickness, 3);
   assert.equal(writes[0].fields.hang, 0.09);
   assert.deepEqual(writes[0].fields.color, { type: "literal", value: "#b85d4d" });
   assert.deepEqual(writes[0].fields.secondaryColor, { type: "literal", value: "#c7a45e" });
@@ -505,7 +505,7 @@ test("full-look presets are sealed, sampled, applied whole and saved from the se
   assert.equal(registered[0].options.persist, true);
   assert.deepEqual(registered[0].preset.values.link, {
     materialId: "journalinator:link-linen",
-    thickness: 2.6,
+    thickness: 3,
     hang: 0.09,
     color: literal("#b85d4d"),
     secondaryColor: literal("#c7a45e"),

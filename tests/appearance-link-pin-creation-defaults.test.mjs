@@ -38,6 +38,62 @@ const link = envelope("link", {
 const pin = envelope("pin", { definitionId: "journalinator:pin-brass", playerId: gm.id });
 const layout = containers.shared.pages.get(containers.ids.layoutPage);
 
+test('new free pins persist the authenticated creator and render their color for other viewers',async()=>{
+  const { targetPinPlayers, playerColorFor } = await import('../scripts/appearance/runtime/context.mjs');
+  const { resolvePin } = await import('../scripts/appearance/resolve/pin.mjs');
+  const { renderPin } = await import('../scripts/appearance/render/pin.mjs');
+  const previous = gm.color;
+  gm.color = '#7b42a1';
+  game.user=gm;
+  const before = new Set(Object.keys(layout.system.pins));
+  await socket.requestWrite({type:'boardPinAction',action:{type:'add',x:120,y:240,createdBy:'spoofed'}});
+  const id = Object.keys(layout.system.pins).find(id=>!before.has(id));
+  try {
+    assert.ok(id);
+    assert.equal(layout.system.pins[id].createdBy,gm.id);
+    const target={kind:'board-pin',board:'shared',pinId:id};
+    const context=targetPinPlayers(target);
+    assert.equal(context.creatorPlayerId,gm.id);
+    const resolved=resolvePin({}, {...context,playerColorFor});
+    assert.equal(resolved.value.playerColor,'#7b42a1');
+    const art=renderPin({appearance:resolved.value,point:{x:120,y:240},zoom:1,document});
+    const wrapper=document.createElement('div');wrapper.append(art.fragment);
+    assert.ok(wrapper.innerHTML.includes('#7b42a1'),'the actual SVG uses the creator tint');
+    gm.color={toString:()=> '#112233'};
+    assert.equal(playerColorFor(gm.id),'#112233','Foundry Color objects are accepted');
+  } finally { gm.color=previous;delete layout.system.pins[id]; }
+});
+
+test('private free-pin creators survive save, reload, moving and anchor conversion',async()=>{
+  game.user=gm;
+  const page=await privateStore.createFor(gm);
+  const workspace=new PrivateWorkspace();workspace.setPage(page);
+  try {
+    assert.equal(await workspace.boardPinAction({type:'add',x:100,y:200}),true);
+    const id=Object.keys(privateStore.read(page).layout.pins)[0];
+    assert.equal(privateStore.read(page).layout.pins[id].createdBy,gm.id);
+    assert.equal(await workspace.boardPinAction({type:'move',ref:`p:${id}`,x:150,y:250}),true);
+    assert.equal(privateStore.read(page).layout.pins[id].createdBy,gm.id);
+    const next=privateStore.read(page);
+    const made=privateStore.makeNote({body:'A note',x:0,y:0,cards:next.layout.cards});
+    next.notes[made.note.id]=made.note;
+    next.layout.cards[made.note.id]={...made.card,anchors:{minor:{kind:'minor',x:.3,y:.4,createdBy:gm.id}}};
+    await privateStore.save(page,next,privateStore.flags(page).rev);
+    workspace.reloadWorkspace();
+    assert.equal(await workspace.boardPinAction({type:'move',ref:`n:${made.note.id}:minor`,x:300,y:400}),true);
+    const pins=Object.values(privateStore.read(page).layout.pins);
+    assert.equal(pins.length,2);
+    assert.ok(pins.every(pin=>pin.createdBy===gm.id));
+  } finally { await workspace.destroy();containers.private.pages.delete(page.id); }
+});
+
+test('future-pin previews use the placing player color without freezing the stored player override',async()=>{
+  const {resolveAppearance}=await import('../scripts/appearance/resolve.mjs');
+  const result=resolveAppearance({target:{kind:'viewer',userId:gm.id},settings:{},
+    context:{playerColorFor:id=>id===gm.id?'#3344aa':null}});
+  assert.equal(result.value.placement.pin.playerColor,'#3344aa');
+});
+
 async function sharedNote(body) {
   const reply = await socket.requestEditReply({ type: "createNote", body,
     layout: "plain", skin, x: 10, y: 20 });
@@ -176,7 +232,7 @@ test("pen projection is immediate while background placement writes serialize", 
   const colors = { link1: "#112233", link2: "#445566", link3: "#778899" };
   const pen = current => ({ current });
   await ensureLinkPenDefault(appearance, userId, pen({}), colors);
-  assert.equal(stored.color.value, "#112233");
+  assert.equal(stored.color.value, "#6e0d02");
   assert.equal(stored.secondaryColor.value, "#445566");
   const first = persistLinkPenDefault(appearance, userId,
     pen({ thickness: 3.1, material: "double", color: "link3" }), colors);
@@ -187,7 +243,7 @@ test("pen projection is immediate while background placement writes serialize", 
     .values.link.thickness, 4.2, "creation does not wait for the settings write");
   await waitForLinkPenDefault(userId);
   await Promise.all([first, second]);
-  assert.deepEqual(writes, [2.6, 3.1, 4.2]);
+  assert.deepEqual(writes, [3, 3.1, 4.2]);
   assert.equal(stored.materialId, "journalinator:link-double");
   assert.equal(stored.color.value, "#778899");
   assert.equal(stored.thickness, 4.2);

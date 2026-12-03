@@ -1,0 +1,23 @@
+// Native dimensions of the supplied optimized board assets.
+export const BOARD_TEXTURE_DATA = {
+  "size": 4096,
+  "backingInset": 44,
+  "woodInset": 0,
+  "base": "modules/fvtt-journalinator/assets/boards/compact/",
+  "background": { "file": "board-bg-2k.webp", "width": 2048, "height": 2048 },
+  "beam": {
+    "x": 0,
+    "y": 0,
+    "width": 204,
+    "height": 4096,
+    "hitWidth": 54,
+    "file": "board-frame-4k.webp"
+  },
+  "corner": {
+    "x": 0,
+    "y": 0,
+    "width": 400,
+    "height": 400,
+    "file": "board-corner-400.webp"
+  }
+};

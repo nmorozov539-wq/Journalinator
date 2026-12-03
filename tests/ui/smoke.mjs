@@ -205,18 +205,20 @@ test("the New note button creates directly and its chevron opens the type menu",
   }
 });
 
-test("fold control collapses the toolbar and restores it", async () => {
+test("the compact tool rail keeps canvas history beside the inspector", async () => {
   const { app, host } = await mountApp();
   try {
-    const bar = host.querySelector(".journalinator-topbar");
-    const fold = bar.querySelector(".jn-toolbar-fold");
-    assert.ok(fold);
-    fold.click();
-    assert.equal(bar.classList.contains("is-collapsed"), true);
-    assert.equal(fold.getAttribute("aria-expanded"), "false");
-    fold.click();
-    assert.equal(bar.classList.contains("is-collapsed"), false);
-    assert.equal(fold.getAttribute("aria-expanded"), "true");
+    const rail = host.querySelector(".journalinator-toolrail");
+    assert.ok(rail);
+    assert.equal(rail.getAttribute("role"), "toolbar");
+    assert.equal(rail.getAttribute("aria-orientation"), "vertical");
+    assert.equal(rail.querySelector(".jn-toolbar-fold"), null);
+    assert.ok(rail.querySelector(".journalinator-new"), "note creation remains reachable");
+    const history = host.querySelector(".jn-canvas-history-actions");
+    assert.ok(history, "canvas history remains reachable outside the rail");
+    assert.equal(rail.contains(history), false);
+    assert.ok(history.querySelector(".jn-canvas-undo"));
+    assert.equal(history.querySelector(".jn-canvas-redo").disabled, true);
   } finally { closeApp(app, host); }
 });
 

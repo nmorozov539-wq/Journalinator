@@ -209,7 +209,7 @@ function normalizeMaterials(raw) {
     cork: colorRef(rawBoard.cork, base.board.cork),
     corkTile: imagePath(rawBoard.corkTile) ?? base.board.corkTile,
     grainTile: imagePath(rawBoard.grainTile) ?? base.board.grainTile,
-    size: num(rawBoard.size, 64, 640, base.board.size),
+    size: num(rawBoard.size, 64, 16384, base.board.size),
     border: colorRef(rawBoard.border, base.board.border),
     radius: num(rawBoard.radius, 0, 24, base.board.radius),
     lightOpacity: num(rawBoard.lightOpacity, 0, 0.6, base.board.lightOpacity),
@@ -498,6 +498,16 @@ export const CORK_PHOTO_THEME = boardBackground("cork-photo", "JN.Theme.CorkPhot
   grainTile: PAPER_FINE_GRAIN_TILE,
   size: 480,
   border: "#4a3322"
+});
+
+export const DARK_WOOD_THEME = boardBackground("dark-wood", "JN.Theme.DarkWood", {
+  cork: "#1c1713",
+  corkTile: "modules/fvtt-journalinator/assets/boards/absolute-bg-4k.webp",
+  grainTile: PAPER_FINE_GRAIN_TILE,
+  size: 4096,
+  border: "#15100d",
+  lightOpacity: 0.035,
+  vignetteColor: "rgba(8, 4, 0, 0.4)"
 });
 
 export const GREY_PAPER_THEME = boardBackground("grey-paper", "JN.Theme.GreyPaper", {
@@ -841,7 +851,7 @@ const registry = new Map();
 const customSources = new Map();
 const REGISTERED_ORDER = [];
 export const BUILTIN_THEME_IDS = Object.freeze([
-  "stylized", "cork-photo", "grey-paper",
+  "stylized", "cork-photo", "grey-paper", "dark-wood",
   "slate-felt", "green-baize", "midnight", "umber", "linen",
   "classic", "fantasy", "parchment"
 ]);
@@ -850,7 +860,7 @@ export const BUILTIN_THEME_IDS = Object.freeze([
  * boards, then the smooth boards.
  */
 export const BOARD_BACKGROUND_IDS = Object.freeze([
-  "stylized", "cork-photo", "grey-paper",
+  "stylized", "cork-photo", "grey-paper", "dark-wood",
   "slate-felt", "green-baize", "midnight", "umber", "linen"
 ]);
 
@@ -898,6 +908,7 @@ export function savedThemes() {
 registerTheme("stylized", STYLIZED_THEME);
 registerTheme("cork-photo", CORK_PHOTO_THEME);
 registerTheme("grey-paper", GREY_PAPER_THEME);
+registerTheme("dark-wood", DARK_WOOD_THEME);
 registerTheme("slate-felt", SLATE_FELT_THEME);
 registerTheme("green-baize", GREEN_BAIZE_THEME);
 registerTheme("midnight", MIDNIGHT_THEME);

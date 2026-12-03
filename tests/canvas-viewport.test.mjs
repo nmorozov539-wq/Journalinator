@@ -221,3 +221,18 @@ test("wheel zoom uses the shared floor and the wheel ceiling", async () => {
     canvas.root.remove();
   }
 });
+
+test('maximum camera zoom is native 1:1 for wheel, restored views and explicit fitting',()=>{
+  const canvas=mountCanvas([],{cards:{},labels:{},pins:{},pinLinks:{}});
+  canvas.root.getBoundingClientRect=()=>({left:0,top:0,width:1920,height:1080,right:1920,bottom:1080});
+  try {
+    assert.equal(MAX_ZOOM,1);assert.equal(WHEEL_MAX_ZOOM,1);
+    canvas.setView({x:0,y:0,k:4});assert.equal(canvas.view.k,1);
+    const at=canvas.viewport.toWorld(960,540),next=canvas.viewport.toWorld(961,540);
+    assert.equal(next.x-at.x,1,'one screen pixel maps to one source/world pixel at maximum zoom');
+    canvas.viewport.zoomAt(960,540,20);assert.equal(canvas.view.k,1);
+    assert.equal(canvas.viewport.visibleWorldBounds().w,1920);
+    assert.ok(Math.abs(8192/canvas.viewport.visibleWorldBounds().w-4.2666666667)<1e-8);
+    canvas.fitBounds({x:0,y:0,w:10,h:10},{padding:0,maxZoom:10});assert.equal(canvas.view.k,1);
+  } finally {canvas.disconnectGeometry();canvas.root.remove();}
+});

@@ -173,7 +173,42 @@ const settlePinGesture = canvas => {
 };
 const selectedStyle = canvas => popover(canvas).querySelector(".jn-pin-style-option.jn-pin-style-selected");
 const previewFill = canvas => selectedStyle(canvas)
-  ?.querySelector(".jn-ap-pin circle")?.getAttribute("fill");
+    ?.querySelector('.jn-amber-pin-gem')?.dataset.playerColor
+    ?? selectedStyle(canvas)?.querySelector(".jn-ap-pin feFlood")?.getAttribute("flood-color");
+
+test('right-click opens appearance for a free pin, a note pin and the note body; right-drag still pans',async()=>{
+  const {canvas,writes,actions}=makeCanvas({attached:true});
+  const secondary=(target,type,x=700,y=300)=>target.dispatchEvent(new MouseEvent(type,
+    {button:2,clientX:x,clientY:y,bubbles:true,cancelable:true}));
+  try {
+    const targets=[
+      [pinEl(canvas,'p:free1'),'p:free1',false],
+      [pinEl(canvas,pinRef(note._id)),pinRef(note._id),true],
+      [canvas.cardEls.get(note._id).querySelector('.jn-note-body'),pinRef(note._id),true]
+    ];
+    for (const [target,ref,attached] of targets) {
+      secondary(target,'pointerdown');secondary(target,'pointerup');secondary(target,'contextmenu');
+      assert.equal(isOpen(canvas),true);
+      assert.equal(canvas.pinPopover.ref,ref);
+      assert.equal(canvas.getLastContext().attached,attached);
+      canvas.closePinPopover();
+    }
+    const free=pinEl(canvas,'p:free1');
+    secondary(free,'pointerdown');secondary(free,'pointerup');
+    popover(canvas).querySelector('[data-definition-id="journalinator:pin-iron"]').click();
+    // The existing picker write path is used; opening it never creates or reconnects anything.
+    await tick();
+    assert.equal(writes.length,1);
+    assert.deepEqual(writes[0].fields,{definitionId:'journalinator:pin-iron'});
+    assert.equal(writes[0].context.pinId,'free1');
+    assert.deepEqual(actions,[]);
+    canvas.closePinPopover();
+    const before={...canvas.view};
+    secondary(free,'pointerdown');secondary(canvas.root,'pointermove',750,330);secondary(canvas.root,'pointerup',750,330);
+    assert.equal(isOpen(canvas),false);
+    assert.equal(canvas.view.x-before.x,50);assert.equal(canvas.view.y-before.y,30);
+  } finally {cleanup(canvas);}
+});
 
 test("explicit appearance command opens an anchored popover; drag, link creation, outside, Escape and another pin close it", async () => {
   const { canvas, actions } = makeCanvas();
@@ -347,7 +382,7 @@ test("openPinDefaults edits the viewer placement default without requiring a sel
   popover(canvas).querySelector(`[data-player-id="${player.id}"]`).click();
   assert.deepEqual(defaultWrites.at(-1), { playerId: player.id });
   await tick();
-  assert.equal(previewFill(canvas), player.color);
+  assert.equal(previewFill(canvas), '#000000', 'decorative pins retain a black outline after a player change');
 
   canvas.closePinPopover();
   assert.equal(isOpen(canvas), false, "the public close method clears the default editor");

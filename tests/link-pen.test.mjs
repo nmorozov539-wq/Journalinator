@@ -19,7 +19,7 @@ test("a pen coerces corrupt data into a complete valid style and never throws", 
     color: "#ff00ff", secondaryColor: { evil: true }
   });
   assert.equal(style.material, "linen");
-  assert.equal(style.thickness, 5);
+  assert.equal(style.thickness, 15);
   assert.equal(style.slack, 0);
   assert.equal(style.pattern, "continuous");
   assert.equal(style.ends, "standard");
@@ -69,9 +69,9 @@ test("a built-in preset keeps the player's dyes; a saved preset restores its own
 
 test("wheel adjusts thickness by 0.2 px and hang by 1%, clamped and rounded", () => {
   const base = defaultPenStyle();
-  assert.deepEqual(wheelAdjust(base, { steps: 1 }), { thickness: 2.8 });
-  assert.deepEqual(wheelAdjust(base, { steps: -3 }), { thickness: 2 });
-  assert.deepEqual(wheelAdjust({ ...base, thickness: 4.9 }, { steps: 5 }), { thickness: 5 });
+  assert.deepEqual(wheelAdjust(base, { steps: 1 }), { thickness: 3.2 });
+  assert.deepEqual(wheelAdjust(base, { steps: -3 }), { thickness: 2.4 });
+  assert.deepEqual(wheelAdjust({ ...base, thickness: 14.9 }, { steps: 5 }), { thickness: 15 });
   assert.deepEqual(wheelAdjust({ ...base, thickness: 0.9 }, { steps: -5 }), { thickness: 0.8 });
   assert.deepEqual(wheelAdjust(base, { alt: true, steps: 2 }), { slack: 0.11 });
   assert.deepEqual(wheelAdjust({ ...base, slack: 0.24 }, { alt: true, steps: 9 }), { slack: 0.25 });

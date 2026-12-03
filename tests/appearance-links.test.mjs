@@ -349,8 +349,9 @@ test("pin fragments keep the built-in shape and fall back with a diagnostic", ()
   const art = group.firstElementChild;
   assert.ok(classes(art).includes("jn-ap-pin-art"));
   assert.ok(classes(art).includes("jn-ap-pin-enamel"));
-  assert.equal(art.querySelectorAll("ellipse").length, 1);
-  assert.equal(art.querySelectorAll("circle").length, 2);
+  assert.match(art.querySelector('image').getAttribute('href'), /amber-pins\/ruby\.png$/);
+  assert.equal(art.querySelector('feFlood').getAttribute('flood-color'), '#000000');
+  assert.equal(art.querySelector('.jn-amber-pin-gem').dataset.playerColor, appearance.playerColor);
   assert.deepEqual(result.diagnostics, []);
   assert.deepEqual(result.artBox, { x: 90, y: 40, width: 20, height: 20 });
   assert.deepEqual(result.hitBox, { x: 90, y: 40, width: 20, height: 20 });

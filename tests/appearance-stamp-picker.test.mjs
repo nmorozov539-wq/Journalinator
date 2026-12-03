@@ -192,7 +192,9 @@ test("ink swatches are checked circles and retint every artwork tile without clo
   for (const art of menu.querySelectorAll(".jn-stamp-art")) {
     assert.equal(art.style.getPropertyValue("--jn-stamp-ink"), "#0000ff",
       "all previews are retinted live");
+    if (art.classList.contains('jn-stamp-art-wax')) assert.match(art.style.filter,/hue-rotate/);
   }
+  assert.equal(menu.querySelectorAll('.jn-stamp-art-wax').length,4);
 
   click(menu.querySelector('[data-stamp-definition="journalinator:stamp-compass"]'));
   assert.deepEqual(updates.at(-1).fields, {

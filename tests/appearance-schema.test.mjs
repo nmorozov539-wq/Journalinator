@@ -474,9 +474,9 @@ test("interface, link, pin and stamp settings enforce their bounds", () => {
   }
 
   accepted(validateCategoryValues("link", { thickness: 0.8, hang: 0, pattern: "interrupted", ends: "loose" }));
-  accepted(validateCategoryValues("link", { thickness: 5, hang: 0.25, pattern: "alternating" }));
+  accepted(validateCategoryValues("link", { thickness: 15, hang: 0.25, pattern: "alternating" }));
   for (const value of [
-    { thickness: 0.79 }, { thickness: 5.01 }, { hang: -0.01 }, { hang: 0.2501 },
+    { thickness: 0.79 }, { thickness: 15.01 }, { hang: -0.01 }, { hang: 0.2501 },
     { pattern: "dotted" }, { ends: "frayed" }, { color: literal("red") }
   ]) {
     rejected(validateCategoryValues("link", value));
@@ -507,11 +507,11 @@ test("definition defaults enforce their kind-specific limits", () => {
 
   accepted(validateDefinition(def("texture", {
     asset: { src: "assets/tile.webp" }, tintable: true,
-    tileSize: { width: 4096, height: 1 }, scale: 20, strength: 1
+    tileSize: { width: 16384, height: 1 }, scale: 20, strength: 1
   })));
   rejected(validateDefinition(def("texture", {
     asset: { src: "assets/tile.webp" }, tintable: true,
-    tileSize: { width: 4097, height: 1 }, scale: 1, strength: 1
+    tileSize: { width: 16385, height: 1 }, scale: 1, strength: 1
   })));
   rejected(validateDefinition(def("texture", {
     asset: { src: "assets/tile.webp" }, tintable: true,

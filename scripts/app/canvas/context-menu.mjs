@@ -11,6 +11,7 @@
  *   host.stamps.*                        stamp resolution/markup/write helpers
  */
 import { t } from "../../i18n.mjs";
+import { amberInkFilter } from "../../appearance/render/amber-art.mjs";
 import {
   DEFAULT_STAMP_CORNER, isStampCorner, STAMP_COLORS, STAMP_CORNERS, STAMP_IDS, stampUrl
 } from "../../stamps.mjs";
@@ -125,6 +126,7 @@ export function createContextMenuController(host) {
             // Every artwork preview uses the current ink; retint them together.
             host.contextMenu.querySelectorAll(".jn-stamp-art").forEach(art => {
               art.style.setProperty("--jn-stamp-ink", swatch.color);
+              if (art.classList.contains('jn-stamp-art-wax')) art.style.filter = amberInkFilter(swatch.color);
             });
           }
           return;

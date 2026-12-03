@@ -19,6 +19,7 @@ const STYLIZED_ASSETS = "modules/fvtt-journalinator/assets/stylized";
 const BOARD_ASSETS = "modules/fvtt-journalinator/assets/boards";
 
 const BOARD_TEXTURES = Object.freeze({
+  "dark-wood": { tile: `${BOARD_ASSETS}/absolute-bg-4k.webp`, width: 4096, height: 4096 },
   "cork-photo": { tile: `${BOARD_ASSETS}/cork-photo.webp`, width: 480, height: 480 },
   "grey-paper": { tile: `${BOARD_ASSETS}/grey-paper.webp`, width: 400, height: 400 },
   "slate-felt": { tile: `${BOARD_ASSETS}/slate-felt.webp`, width: 512, height: 512 },
@@ -52,7 +53,9 @@ const STAMP_LABELS = Object.freeze({
   "sun-shield": "Sun shield", compass: "Compass", "crowned-helm": "Crowned helm",
   gauntlet: "Gauntlet", flag: "Flag", "round-shield": "Round shield", banner: "Banner",
   fortress: "Fortress", blades: "Blades", flame: "Flame", leaf: "Leaf", skull: "Skull",
-  paw: "Paw", alchemy: "Alchemy", "sword-shield": "Sword and shield"
+  paw: "Paw", alchemy: "Alchemy", "sword-shield": "Sword and shield",
+  "amber-fleur": "Amber: Лилия", "amber-griffin": "Amber: Грифон",
+  "amber-laurel": "Amber: Лавр", "amber-star": "Amber: Звезда"
 });
 
 const LINEN_MATERIAL = Object.freeze({
@@ -253,7 +256,7 @@ export function builtinDefinitions() {
   for (const style of PIN_STYLES) {
     definitions.push(baseDefinition(`pin-${style}`, "pin", PIN_STYLE_LABELS[style] ?? `${style} pin`, {
       artwork: { type: "builtin", style: style === "default" ? "enamel" : style },
-      size: { width: 20, height: 20 },
+      size: { width: 88, height: 88 },
       attachment: { x: 0.5, y: 0.5 }
     }));
   }
