@@ -3,7 +3,6 @@
  * output. Endpoint identity, hit paths, routes and undo remain host-owned.
  */
 import { looseTails } from "../../link-thread.mjs";
-import { appendAmberThread } from "./amber-art.mjs";
 import { mixHex } from "../color.mjs";
 import { cloneJson, deepFreeze } from "../schema.mjs";
 
@@ -41,7 +40,7 @@ export function renderLink({ appearance, path, start, end, document }) {
   if (!d) throw new Error("Journalinator: renderLink requires path data");
   const material = appearance?.material ?? { base: 3.4, layers: FALLBACK_LAYERS };
   const base = Number(material.base) || 3.4;
-  const k = (Number(appearance?.thickness) || 3) / base;
+  const k = (Number(appearance?.thickness) || 2.6) / base;
   const layers = Array.isArray(material.layers) && material.layers.length ? material.layers : FALLBACK_LAYERS;
   const group = document.createElementNS(SVG_NS, "g");
   group.setAttribute("class", "jn-ap-link");
@@ -49,7 +48,7 @@ export function renderLink({ appearance, path, start, end, document }) {
   group.style.setProperty("--jn-ap-link-primary", appearance?.color ?? "#b85d4d");
   group.style.setProperty("--jn-ap-link-secondary", appearance?.secondaryColor ?? "#c7a45e");
   group.style.setProperty("--jn-ap-link-k", String(Math.round(k * 10000) / 10000));
-  group.style.setProperty("--jn-ap-link-width", String(appearance?.thickness ?? 3));
+  group.style.setProperty("--jn-ap-link-width", String(appearance?.thickness ?? 2.6));
 
   const geometryLayers = [];
   for (const layer of layers) {
@@ -68,7 +67,7 @@ export function renderLink({ appearance, path, start, end, document }) {
     const dx = (Number(layer.dx) || 0) * k;
     const dy = (Number(layer.dy) || 0) * k;
     if (dx || dy) stroke.setAttribute("transform", `translate(${dx} ${dy})`);
-    const thickness = Number(appearance?.thickness) || 3;
+    const thickness = Number(appearance?.thickness) || 2.6;
     const interruptedDash = appearance?.pattern === "interrupted"
       ? [Math.max(10, thickness * 6), Math.max(5, thickness * 3)] : null;
     const dash = interruptedDash ?? (layer.dash ? layer.dash.map(value => value * k) : null);
@@ -88,7 +87,7 @@ export function renderLink({ appearance, path, start, end, document }) {
   }
 
   if (appearance?.pattern === "alternating") {
-    const thickness = Number(appearance?.thickness) || 3;
+    const thickness = Number(appearance?.thickness) || 2.6;
     const accentDash = [Math.max(12, thickness * 6), Math.max(12, thickness * 6)];
     const accentGroup = document.createElementNS(SVG_NS, "g");
     accentGroup.setAttribute("class", "jn-ap-link-accent");
@@ -135,14 +134,13 @@ export function renderLink({ appearance, path, start, end, document }) {
     }
   }
 
-  appendAmberThread(group, appearance, d, document);
   const fragment = document.createDocumentFragment();
   fragment.append(group);
   return {
     fragment,
     geometry: deepFreeze(cloneJson({
       d,
-      thickness: appearance?.thickness ?? 3,
+      thickness: appearance?.thickness ?? 2.6,
       base,
       k,
       layers: geometryLayers.map(({ stroke, ...rest }) => rest)

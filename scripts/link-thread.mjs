@@ -3,7 +3,7 @@ const interpolate = (a, b, t) => (1 - t) * a + t * b;
 const coordinates = point => `${point.x} ${point.y}`;
 
 /** Experimental thread bounds and the approved configurator presets. */
-export const THREAD_THICKNESS = Object.freeze({ min: 0.8, max: 15, initial: 3 });
+export const THREAD_THICKNESS = Object.freeze({ min: 0.8, max: 5, initial: 2.6 });
 export const THREAD_SLACK = Object.freeze({ min: 0, max: 0.25, initial: 0.09 });
 /** A thread's sag can never exceed this share of its span, whatever the slack. */
 export const THREAD_MAX_SAG_RATIO = 0.4;
@@ -11,7 +11,7 @@ export const THREAD_MAX_SAG_RATIO = 0.4;
 export const THREAD_PRESETS = (() => {
   const presets = {
     fine: Object.freeze({ material: "linen", thickness: 1.3, slack: 0.02 }),
-    standard: Object.freeze({ material: "linen", thickness: 3, slack: 0.09 }),
+    standard: Object.freeze({ material: "linen", thickness: 2.6, slack: 0.09 }),
     double: Object.freeze({ material: "double", thickness: 2.8, slack: 0.12 }),
     heavy: Object.freeze({ material: "double", thickness: 4, slack: 0.19 })
   };

@@ -145,7 +145,7 @@ export function createInspectorController(host) {
   function canonicalValues(appearance) {
     return {
       materialId: appearance?.materialId ?? "journalinator:link-linen",
-      thickness: Number(appearance?.thickness) || 3,
+      thickness: Number(appearance?.thickness) || 2.6,
       hang: Number.isFinite(Number(appearance?.hang)) ? Number(appearance.hang) : 0.09,
       color: colorHex(appearance?.color),
       secondaryColor: colorHex(appearance?.secondaryColor),
@@ -673,7 +673,7 @@ export function createInspectorController(host) {
       };
     }
     if (group === "thickness") {
-      return range("thickness", t("JN.Link.Thickness"), 0.8, 15, 0.1, values.thickness.toFixed(1),
+      return range("thickness", t("JN.Link.Thickness"), 0.8, 5, 0.1, values.thickness.toFixed(1),
         value => `${Number(value).toFixed(1)} px`, value => ({ thickness: value }));
     }
     if (group === "slack") {
@@ -848,7 +848,7 @@ export function createInspectorController(host) {
       ...resolved,
       materialId: definition?.id ?? resolved.materialId ?? "journalinator:link-linen",
       material: definition?.defaults ?? resolved.material ?? null,
-      thickness: Number(values.thickness) || Number(resolved.thickness) || 3,
+      thickness: Number(values.thickness) || Number(resolved.thickness) || 2.6,
       color: colorHex(values.color, colorHex(resolved.color, "#b85d4d")),
       secondaryColor: colorHex(
         values.secondaryColor, colorHex(resolved.secondaryColor, "#c7a45e")),

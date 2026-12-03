@@ -6,7 +6,6 @@
  * overrides and bindings apply. These objects never mutate on resolution.
  */
 import { STYLIZED_MATERIALS, STYLIZED_THEME } from "../styles/themes.mjs";
-import { DEFAULT_NEW_LINK_COLOR } from "../link-colors.mjs";
 import { literalColor, deepFreeze } from "./schema.mjs";
 
 export const BACKGROUND_DEFAULTS = deepFreeze({
@@ -94,9 +93,9 @@ export const NOTE_DEFAULTS = deepFreeze({
 
 export const LINK_DEFAULTS = deepFreeze({
   materialId: "journalinator:link-linen",
-  thickness: 3,
+  thickness: 2.6,
   hang: 0.09,
-  color: color(DEFAULT_NEW_LINK_COLOR),
+  color: color(STYLIZED_THEME.links.colors.link1),
   secondaryColor: color(STYLIZED_THEME.links.colors.link2),
   pattern: "continuous",
   ends: "standard"

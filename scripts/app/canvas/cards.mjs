@@ -26,7 +26,6 @@
  * the host; the card controller only calls the boundaries above.
  */
 import { getNoteEditor, getNotePreview } from "../../edit-session.mjs";
-import { amberInkFilter, isAmberStamp } from "../../appearance/render/amber-art.mjs";
 import { t } from "../../i18n.mjs";
 import { resolveAttachment } from "../../presentation.mjs";
 import { AUTO_MIN_HEIGHT } from "../../sizing/measure.mjs";
@@ -241,10 +240,6 @@ export function createCardController(host) {
   function stampImage(labelId, data, url) {
     const image = document.createElement("img");
     image.className = "jn-stamp";
-    if (isAmberStamp(`journalinator:stamp-${data.stamp}`)) {
-      image.classList.add('jn-stamp-wax');
-      image.style.filter = amberInkFilter(host._stampColor(data.color));
-    }
     image.classList.toggle("jn-label-selected", host.selectedLabelIds.has(labelId));
     image.dataset.stampLabelId = labelId;
     image.dataset.sealCorner = isStampCorner(data.corner) ? data.corner : DEFAULT_STAMP_CORNER;

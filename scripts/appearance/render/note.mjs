@@ -181,11 +181,6 @@ function buildPaper(document, html, measurement, appearance) {
 
   const shadow = shadowCss(effects.shadow?.layers);
   if (shadow) style.push(`box-shadow: ${shadow}`);
-  // The host paints this outside the clipped paper so the silhouette cannot cut its shadow off.
-  const shadowFilter = (effects.shadow?.layers ?? []).slice(0,4).map(layer =>
-    `drop-shadow(${clampNumber(layer?.x,-32,32,0)}px ${clampNumber(layer?.y,-32,32,0)}px `
-      + `${clampNumber(layer?.blur,0,64,0)/2}px ${rgba(layer?.color,layer?.opacity)})`).join(' ');
-  paper.dataset.jnAppearanceShadow = shadowFilter || 'none';
 
   paper.setAttribute("style", style.join("; "));
   appendPaintLayers(document, paper, material);

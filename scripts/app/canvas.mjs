@@ -1,4 +1,3 @@
-import VisualBoardLayer from "./visual-board-layer.mjs";
 import { anchorWorld, minorOnEdge, validAnchorId } from "../anchors.mjs";
 import { normalizePen } from "../link-pen.mjs";
 import PatchNotesPanel from "./patch-notes.mjs";
@@ -205,7 +204,6 @@ export default class JournalCanvas {
     this.backgroundLayer.style.overflow = "hidden";
     this.backgroundLayer.style.pointerEvents = "none";
     this.world = this.root.querySelector(".jn-world");
-    this.visualBoards = new VisualBoardLayer(this);
     this.svg = this.root.querySelector(".jn-links");
     this.pinLinksSvg = this.root.querySelector(".jn-pin-links");
     this.pinLayer = this.root.querySelector(".jn-pin-layer");
@@ -264,11 +262,6 @@ export default class JournalCanvas {
       onLocked: () => ui.notifications?.warn(t("JN.Selection.LockedGroup"))
     });
     this.root.appendChild(this.selectionBar.element);
-    // Reserve the history row even while a cached/host stylesheet still uses top: 12/15px.
-    // Both contextual columns stay in screen space below 12px + 32px + a 10px gap.
-    for (const toolbar of [this.selectionBar.element, this.floatingToolbar]) {
-      toolbar.style.setProperty("top", "54px", "important");
-    }
 
     this.viewport = createViewportController(this);
     this.background = createBackgroundController(this);
@@ -373,7 +366,6 @@ export default class JournalCanvas {
     if (!paper) return;
     const rendererPaper = view?.paper ?? null;
     if (!rendererPaper) {
-      paper.closest?.('.jn-card')?.style.removeProperty('filter');
       paper.classList.remove("jn-ap-note-paper");
       paper.removeAttribute("data-jn-appearance-paper");
       paper.removeAttribute("style");
@@ -405,10 +397,6 @@ export default class JournalCanvas {
     const cardRotation = Number(view?.rotation) || 0;
     const tilt = /rotate\(\s*(-?[\d.]+)deg\s*\)/i.exec(transform ?? "");
     const card = paper.closest?.(".jn-card");
-    if (card && rendererPaper.dataset.jnAppearanceShadow) {
-      card.style.filter = rendererPaper.dataset.jnAppearanceShadow;
-      paper.style.boxShadow = 'none';
-    }
     if (!cardRotation && tilt && card) {
       // Rotate the root, not the paper: selection outline, hit area and resize
       // handle must keep sharing the visible paper rectangle.
@@ -522,7 +510,6 @@ export default class JournalCanvas {
     this.notes = notes;
     this.notesById = new Map(notes.map(note => [note._id, note]));
     this.layout = layout ?? { cards: {}, labels: {} };
-    this.visualBoards.update();
     if (this.pendingGroupPinMoves.size) {
       for (const [ref, target] of [...this.pendingGroupPinMoves]) {
         const pin = ref.startsWith("p:") ? this.layout.pins?.[ref.slice(2)] : null;
@@ -675,7 +662,6 @@ export default class JournalCanvas {
     // Size/position every dirty card before pins and threads read the boxes, so the whole
     // board uses one coherent geometry pass.
     this.sizing.applyGeometry(this.root.clientWidth > 0 ? this.root.clientWidth : null);
-    this.visualBoards.paintMoves();
     this.viewport.applyTransform();
     try {
       // Freeze the settled boxes once. The link/pin controllers still invalidate boxMapCache
@@ -754,7 +740,6 @@ export default class JournalCanvas {
   }
 
   disconnectGeometry() {
-    this.visualBoards.disconnect();
     this.dispose();
     this.cardResizeObserver?.disconnect();
     this.cardResizeObserver = null;
@@ -1144,10 +1129,6 @@ export default class JournalCanvas {
    * zoom-compensated pin chrome, keep the selection toolbar aligned and notify the host.
    */
   _afterViewTransform() {
-    const compact=this.root.classList.contains('jn-compact-zoom');
-    if(this._compactArtwork && !compact) this.scheduleGeometry();
-    this._compactArtwork=compact;
-    this.visualBoards.refreshVisibility();
     this.background.paint();
     this._syncZoomComp();
     this.selection.syncSelectionBar();
@@ -1197,7 +1178,6 @@ export default class JournalCanvas {
    * under the pointer; right-click or Escape cancels.
    */
   beginNotePlacement() {
-    this.visualBoards.deactivate();
     if (this.notePlacement) return false;
     this.notePlacement = true;
     this.root.dataset.placingNote = "true";

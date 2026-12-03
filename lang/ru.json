@@ -644,6 +644,7 @@
   "JN.NoteControls.Material": "Материал",
   "JN.NoteControls.Text": "Текст",
   "JN.NoteControls.Effects": "Эффекты",
+  "JN.NoteControls.AddImage": "Добавить изображение",
   "JN.NoteControls.Stamp": "Печать",
   "JN.NoteControls.History": "История",
   "JN.NoteControls.Delete": "Удалить",
@@ -667,18 +668,5 @@
   "JN.NoteControls.Scale": "Масштаб",
   "JN.NoteControls.Strength": "Сила",
   "JN.NoteControls.Amount": "Величина",
-  "JN.NoteControls.Amplitude": "Амплитуда",
-  "JN.Board.Create": "Создать доску: выделите область",
-  "JN.Board.Hint": "Выделите область для доски · Escape / ПКМ — отмена",
-  "JN.Board.Move": "Тяните рамку, чтобы переместить доску вместе с заметками",
-  "JN.Board.Resize": "Тянуть за угол: рамка подстраивается под размер доски",
-  "JN.Board.Delete": "Удалить доску, сохранив заметки",
-  "JN.Board.Rejected": "Не удалось изменить доску. Обновите данные и повторите попытку.",
-  "JN.Board.Tool": "Доска",
-  "JN.Board.Reload": "Journalinator: после установки сборки с доской обновите страницу через Ctrl+F5.",
-  "JN.Stamp.amber-fleur": "Amber: Лилия",
-  "JN.Stamp.amber-griffin": "Amber: Грифон",
-  "JN.Stamp.amber-laurel": "Amber: Лавр",
-  "JN.Stamp.amber-star": "Amber: Звезда",
-  "JN.Theme.DarkWood": "Тёмное дерево"
+  "JN.NoteControls.Amplitude": "Амплитуда"
 }

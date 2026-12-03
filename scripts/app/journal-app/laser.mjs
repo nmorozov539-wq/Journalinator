@@ -141,14 +141,6 @@ export function createLaserController(host) {
   }
 
   function setArmed(active) {
-    if (active) {
-      host._topbar?.prepareTool?.(board, 'laser');
-      board?.visualBoards?.deactivate();
-      board?.cancelNotePlacement?.();
-      board?.deactivatePinTool?.();
-      board?.cancelLinkTool?.();
-      board?.input?.cancelPinInteraction();
-    }
     armed = active;
     if (!active) end();
     surface?.classList.toggle("jn-laser-armed", active);
@@ -295,11 +287,6 @@ export function createLaserController(host) {
     listen(win, "pointerdown", event => {
       if (event.button !== 0 || !event.isPrimary) return;
       suppressClick = false;
-      if (armed && surface?.contains(event.target)
-          && event.target.closest('.journalinator-toolrail') && !event.target.closest(LASER_BUTTON)) {
-        setArmed(false);
-        return;
-      }
       if (!armed || !surface?.contains(event.target) || event.target.closest(LASER_BUTTON)) return;
       if (event.target.closest(".jn-canvas") && (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)) {
         // Leave modifier-assisted canvas gestures available while the laser is armed.
@@ -328,11 +315,6 @@ export function createLaserController(host) {
     });
     listen(win, "blur", end);
     listen(win, "click", event => {
-      if (surface?.contains(event.target) && event.target.closest('.journalinator-toolrail')
-          && !event.target.closest(LASER_BUTTON)) {
-        suppressClick = false;
-        if (armed) setArmed(false);
-      }
       if (suppressClick && event.detail > 0) return block(event);
       if (surface?.contains(event.target) && event.target.closest(LASER_BUTTON)) {
         block(event);
@@ -363,5 +345,5 @@ export function createLaserController(host) {
     root = surface = board = win = null;
   }
 
-  return { bind, dispose, deactivate: () => setArmed(false) };
+  return { bind, dispose };
 }

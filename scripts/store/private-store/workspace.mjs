@@ -455,8 +455,7 @@ function normalizeCurrentWorkspace(input) {
         || !validPinPosition(pin.noteId, pin.x, pin.y)
         || (pin.noteId && !ownedCards[pin.noteId])) continue;
     pins[id] = copyOptionalAppearance(pin, {
-      noteId: pin.noteId, x: pin.x, y: pin.y, isDefault: false,
-      ...(isSafeTargetId(pin.createdBy) ? { createdBy: pin.createdBy } : {})
+      noteId: pin.noteId, x: pin.x, y: pin.y, isDefault: false
     });
   }
 

@@ -201,7 +201,7 @@ export function createPinPopoverController(host) {
       playerId,
       ...(resolvedPlayerColor ? { playerColor: resolvedPlayerColor } : {}),
       artwork: defaults.artwork ?? current?.artwork ?? { type: "builtin", style: "enamel" },
-      size: defaults.size ?? current?.size ?? { width: 88, height: 88 },
+      size: defaults.size ?? current?.size ?? { width: 20, height: 20 },
       attachment: defaults.attachment ?? current?.attachment ?? { x: 0.5, y: 0.5 }
     };
     let result;

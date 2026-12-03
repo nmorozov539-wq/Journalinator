@@ -1,6 +1,5 @@
 /** Keep the existing pen's visible style and the canonical future-link default in sync. */
 import { normalizePen } from "../link-pen.mjs";
-import { DEFAULT_NEW_LINK_COLOR } from "../link-colors.mjs";
 import { validatedCreationAppearance } from "./creation-defaults.mjs";
 
 const pending = new Map();
@@ -15,7 +14,7 @@ export function linkValuesFromPen(pen, palette = {}, dyeFallbacks = []) {
     materialId: style.material === "double" ? "journalinator:link-double" : "journalinator:link-linen",
     thickness: style.thickness,
     hang: style.slack,
-    color: literal(style.color ? palette[primarySlot] ?? dyeFallbacks[0] ?? DEFAULT_NEW_LINK_COLOR : DEFAULT_NEW_LINK_COLOR),
+    color: literal(palette[primarySlot] ?? dyeFallbacks[0] ?? "#b85d4d"),
     secondaryColor: literal(palette[secondarySlot] ?? dyeFallbacks[1] ?? "#c7a45e"),
     pattern: style.pattern,
     ends: style.ends
@@ -64,24 +63,7 @@ export async function ensureLinkPenDefault(appearance, userId, pen, palette = {}
     priorFailed = true;
   }
   const { value } = storedLink(appearance, userId);
-  const followsBase = !normalizePen(pen).current.color;
-  const oldBase = palette.link1 ?? dyeFallbacks[0] ?? '#b85d4d';
-  const outdatedBase = followsBase && value?.color?.type === 'literal'
-    && value.color.value?.toLowerCase() === oldBase.toLowerCase();
-  if (!priorFailed && outdatedBase) {
-    const task = Promise.resolve(pending.get(userId)).then(async () => {
-      const current = storedLink(appearance, userId);
-      const result = await appearance.settings.apply({
-        target: current.target, expectedRevision: current.snapshot.revision,
-        patch: { set: { placement: { link: { ...current.value, color: literal(DEFAULT_NEW_LINK_COLOR) } } }, unset: [] }
-      });
-      if (result?.ok !== true) throw new Error(`link default dye update failed: ${result?.reason ?? 'unknown'}`);
-      return result;
-    });
-    pending.set(userId, task);task.catch(() => {});
-    return task;
-  }
-  if (!priorFailed && value !== undefined && value !== null && !outdatedBase) return null;
+  if (!priorFailed && value !== undefined && value !== null) return null;
   return persistLinkPenDefault(appearance, userId, pen, palette, dyeFallbacks);
 }
 

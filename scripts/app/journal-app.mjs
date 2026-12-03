@@ -141,8 +141,6 @@ export default class JournalApp extends ApplicationV2 {
     imageDialog: createPickerImageDialog({ pick: pickAppearanceImage })
   });
   #canvas = new JournalCanvas({
-    onVisualBoard: action => requestWrite({ type: "visualBoard", ...action }),
-    onBoardToolChange: active => this._topbar?.syncBoardTool(active),
     onSelectNote: id => {
       this._selectedNoteId = id;
       this._syncSelectionControls();
@@ -255,12 +253,11 @@ export default class JournalApp extends ApplicationV2 {
   });
 
   #private = new PrivateWorkspace({
-    onBoardToolChange: active => this._topbar?.syncBoardTool(active),
     onChange: () => {
       if (this.#closing) return;
       // Autosave/appearance writes update only the retained private canvas while the shared
       // editor is open; a full app render would move the focused textarea.
-      if (this.#view === "private" && (this.#private?.editor?.isEditing || this.#private?.canvas.visualBoards.isInteracting)) {
+      if (this.#view === "private" && this.#private?.editor?.isEditing) {
         this.#private.refreshCanvas();
         this._syncSelectionControls();
         return;
@@ -425,8 +422,7 @@ export default class JournalApp extends ApplicationV2 {
     const editing = this.#view === "private"
       ? this.#private?.editor?.isEditing
       : this.#editor?.isEditing?.();
-    const movingBoard = (this.#view === "private" ? this.#private?.canvas : this.#canvas)?.visualBoards.isInteracting;
-    if (editing || movingBoard) {
+    if (editing) {
       this.#shellRenderPending = true;
       this.#refreshBoard();
       return;
@@ -435,11 +431,7 @@ export default class JournalApp extends ApplicationV2 {
     this.#renderScheduled = true;
     const run = () => {
       this.#renderScheduled = false;
-      if (!this.#closing && this.rendered) {
-        const canvas = this.#view === "private" ? this.#private?.canvas : this.#canvas;
-        if (canvas?.visualBoards.isInteracting) { this.#shellRenderPending = true; this.#refreshBoard(); }
-        else this.render();
-      }
+      if (!this.#closing && this.rendered) this.render();
     };
     if (typeof queueMicrotask === "function") queueMicrotask(run);
     else globalThis.setTimeout?.(run, 0);
@@ -582,7 +574,6 @@ export default class JournalApp extends ApplicationV2 {
 
   async _onClose() {
     this.#closing = true;
-    this._toolrailResizeObserver?.disconnect();
     this._laser.dispose();
     this._undo.closeHistory();
     this._appearance.dispose();
@@ -738,9 +729,6 @@ export default class JournalApp extends ApplicationV2 {
   }
 
   async _renderHTML(context) {
-    // ApplicationV2 calls _onFirstRender after the initial HTML is already painted.
-    // Install author-aware pin/link/stamp callbacks before either canvas draws that HTML.
-    this._appearance.applyCanvasCallbacks();
     const root = document.createElement("div");
     const privateView = context.view === "private";
     const appearanceAvailable = Boolean(context.appearanceAvailable);
