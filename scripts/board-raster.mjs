@@ -13,6 +13,48 @@ export function boardRasterSize(width,height,zoom=1,pixelRatio=1) {
 
 /** Corners and rail thickness follow the shorter board dimension, preserving proportions. */
 export const boardFrameScale = (width, height) => 1.5 * Math.min(width, height) / TEXTURES.size;
+/** The replacement rail has half the pixels; its displayed width stays the same. */
+export const boardBeamScale = (width, height) => boardFrameScale(width,height) * TEXTURES.size / TEXTURES.beam.height;
+
+/** Remove only the border-connected neutral matte while retaining its cast shadow.
+ * The supplied RGB source file remains unchanged on disk.
+ */
+export function removeWhiteCornerMatte(data,width,height) {
+  const visited=new Uint8Array(width*height),queue=new Int32Array(width*height);
+  let head=0,tail=0;
+  const visit=(x,y)=>{
+    if(x<0 || y<0 || x>=width || y>=height) return;
+    const index=y*width+x;
+    if(visited[index]) return;
+    visited[index]=1;
+    const i=index*4;
+    if(Math.max(data[i],data[i+1],data[i+2])-Math.min(data[i],data[i+1],data[i+2])<=24) queue[tail++]=index;
+  };
+  for(let x=0;x<width;x++){visit(x,0);visit(x,height-1);}
+  for(let y=0;y<height;y++){visit(0,y);visit(width-1,y);}
+  while(head<tail) {
+    const index=queue[head++],i=index*4;
+    const gray=Math.round((data[i]+data[i+1]+data[i+2])/3);
+    data[i+3]=Math.round(data[i+3]*(255-gray)/255);
+    data[i]=data[i+1]=data[i+2]=0;
+    const x=index%width,y=Math.floor(index/width);
+    visit(x-1,y);visit(x+1,y);visit(x,y-1);visit(x,y+1);
+  }
+  return data;
+}
+
+const createBoardCanvas=(w,h)=>typeof OffscreenCanvas==='function' ? new OffscreenCanvas(w,h)
+  : Object.assign(document.createElement('canvas'),{width:w,height:h});
+
+export function boardCornerCanvas(image,{createCanvas=createBoardCanvas}={}) {
+  const canvas=createCanvas(image.width,image.height),ctx=canvas.getContext('2d');
+  if(!ctx) throw new Error('Board corner canvas unavailable');
+  ctx.drawImage(image,0,0);
+  const pixels=ctx.getImageData(0,0,image.width,image.height);
+  removeWhiteCornerMatte(pixels.data,image.width,image.height);
+  ctx.putImageData(pixels,0,0);
+  return canvas;
+}
 
 /** Ref-counted, byte-bounded LRU. Pending consumers can release before decoding finishes. */
 export class BoardResourceCache {
@@ -81,9 +123,10 @@ export function boardDrawPlan(width, height) {
     }
   }
   const beam=TEXTURES.beam;
+  const beamScale=boardBeamScale(width,height);
   const vertical=height/beam.height, horizontal=width/beam.height;
-  const transforms=[[scale,0,0,vertical,0,0],[-scale,0,0,vertical,width,0],
-    [0,scale,horizontal,0,0,0],[0,-scale,horizontal,0,0,height]];
+  const transforms=[[beamScale,0,0,vertical,0,0],[-beamScale,0,0,vertical,width,0],
+    [0,beamScale,horizontal,0,0,0],[0,-beamScale,horizontal,0,0,height]];
   for(const transform of transforms) plan.push({file:beam.file,x:0,y:0,
     clip:[0,0,width,height],transform});
   const corners=[[scale,0,0,scale,0,0],[-scale,0,0,scale,width,0],
@@ -103,9 +146,15 @@ export const boardRasterSupported = () => typeof globalThis.createImageBitmap ==
   && (typeof globalThis.OffscreenCanvas === 'function' || typeof globalThis.document !== 'undefined');
 
 const sources = new BoardResourceCache({ limit:SOURCE_CACHE_BYTES, load:async (file) => {
-  const response = await fetch(TEXTURES.base + file);
+  const response = await fetch(TEXTURES.base + file + '?v=' + TEXTURES.revision);
   if (!response.ok) throw new Error(`Board texture: ${response.status} (${file})`);
-  const image = await createImageBitmap(await response.blob());
+  let image = await createImageBitmap(await response.blob());
+  if(file===TEXTURES.corner.file && TEXTURES.corner.whiteMatte) {
+    let canvas;
+    try { canvas=boardCornerCanvas(image); const prepared=await createImageBitmap(canvas); image.close(); image=prepared; }
+    catch(error) { image.close();throw error; }
+    finally { if(canvas) { canvas.width=0;canvas.height=0; } }
+  }
   return { value:image, cost:image.width*image.height*4, dispose:()=>image.close() };
 } });
 

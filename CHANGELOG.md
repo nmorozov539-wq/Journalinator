@@ -390,3 +390,10 @@ This pre-alpha build folded the investigation-board experiments into the Journal
 - Two GMs editing the secrets vault at the same time no longer silently overwrite each other’s work. Recent changes are kept and re-applied.
 - The board re-checks itself when players connect or disconnect, so the read-only state and controls update without a reload.
 - Long sessions are less likely to build up stale background work after repeated board redraws.
+# 0.11.6 — exact board source assets
+
+- Restore the supplied original 400px corner and use the exact 102×2048px rail and 2048px backing, without regenerated artwork.
+- Compensate for the rail's half-resolution source to preserve its displayed thickness and alignment with corners.
+- Composite the RGB corner's border-connected white matte transparently at render time; retain cast shadows and leave source files unchanged.
+- Refresh cached texture URLs for the replacement assets. Board interaction and saved layout data are unchanged.
+

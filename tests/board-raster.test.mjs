@@ -1,7 +1,33 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {BOARD_TEXTURE_DATA as TEXTURES} from '../scripts/board-texture-data.mjs';
-import {BoardResourceCache,composeBoard,boardDrawPlan,boardFrameScale,boardRasterSize} from '../scripts/board-raster.mjs';
+import {BoardResourceCache,composeBoard,boardDrawPlan,boardFrameScale,boardBeamScale,boardRasterSize,removeWhiteCornerMatte} from '../scripts/board-raster.mjs';
+
+test('half-resolution source rail retains its displayed thickness and full edge length',()=>{
+  assert.equal(TEXTURES.beam.width,102);
+  assert.equal(TEXTURES.beam.height,2048);
+  for(const [w,h] of [[480,480],[1000,700],[8192,1200]]) {
+    assert.equal(boardBeamScale(w,h)*102,boardFrameScale(w,h)*204);
+    const rail=boardDrawPlan(w,h).find(p=>p.file===TEXTURES.beam.file);
+    assert.equal(Math.abs(rail.transform[0]),boardBeamScale(w,h));
+    assert.equal(rail.transform[3]*2048,h);
+  }
+});
+
+test('border-connected white matte disappears, neutral cast shadows retain darkness and bronze stays intact',()=>{
+  const pixels=new Uint8ClampedArray([255,255,255,255,200,200,200,255,140,90,35,255]);
+  removeWhiteCornerMatte(pixels,3,1);
+  assert.deepEqual([...pixels],[0,0,0,0,0,0,0,55,140,90,35,255]);
+});
+
+test('white highlights enclosed in bronze are not removed as background',()=>{
+  const pixels=new Uint8ClampedArray(5*5*4);
+  for(let y=0;y<5;y++)for(let x=0;x<5;x++)pixels.set(
+    x===0||y===0||x===4||y===4||x===2&&y===2?[255,255,255,255]:[140,90,35,255],(y*5+x)*4);
+  removeWhiteCornerMatte(pixels,5,5);
+  assert.equal(pixels[3],0);
+  assert.deepEqual([...pixels.slice(48,52)],[255,255,255,255]);
+});
 
 test('overview raster uses screen resolution, stable zoom buckets and restores full detail nearby',()=>{
   const overview=boardRasterSize(8192,8192,.087,1);
