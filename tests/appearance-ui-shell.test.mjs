@@ -72,6 +72,40 @@ async function mountApp() {
   return { app, host, redraw };
 }
 
+test('first render after a reload paints saved pin creator colors before onFirstRender or any new pin',async()=>{
+  const layout=containers.shared.pages.get(containers.ids.layoutPage);
+  const savedCards=structuredClone(layout.system.cards),savedPins=structuredClone(layout.system.pins);
+  const savedColor=player.color;
+  const note=await JournalEntryPage.create({name:'jn-note-reload-paint',type:'fvtt-journalinator.note',
+    system:{body:'# Reload paint',authorId:player.id}},{parent:containers.shared});
+  player.color='#27ba65';
+  layout.system.cards={...savedCards,[note.id]:{x:100,y:100,rotation:0,
+    anchors:{main:{kind:'main',x:.5,y:0}}}};
+  layout.system.pins={...savedPins,reloadPaintPin:{noteId:'',x:600,y:300,createdBy:player.id}};
+  try {
+    for(let reload=0;reload<2;reload++) {
+      await startAppearanceRuntime();
+      const app=new JournalApp(),host=document.createElement('div');document.body.append(host);app.element=host;
+      try {
+        const writesBefore=env.socketLog.length;
+        // ApplicationV2 renders HTML first, then invokes its first-render lifecycle hook.
+        app._replaceHTML(await app._renderHTML(await app._prepareContext()),host);
+        for(const ref of [`n:${note.id}:main`,'p:reloadPaintPin']) {
+          const pin=[...host.querySelectorAll('[data-pin-ref]')].find(el=>el.dataset.pinRef===ref);
+          assert.ok(pin,ref);
+          assert.ok(pin.classList.contains('jn-pin-appearance'),`${ref} must be canonical on its very first paint`);
+          assert.equal(pin.querySelector('.jn-amber-pin-gem')?.dataset.playerColor,player.color);
+        }
+        assert.equal(env.socketLog.length,writesBefore,'first paint does not depend on creating or normalizing pins');
+        app._onFirstRender();app._onRender();
+      } finally {app._onClose();host.remove();disposeAppearanceRuntime();}
+    }
+  } finally {
+    layout.system.cards=savedCards;layout.system.pins=savedPins;player.color=savedColor;
+    containers.shared.pages.delete(note.id);
+  }
+});
+
 test("the Appearance button replaces the theme picker and binds --jn-ap-* to the app root", async () => {
   const api = await startAppearanceRuntime();
   const { app, host } = await mountApp();

@@ -503,3 +503,27 @@ test("createNoteFromEntry keeps the create-time lease and one appearance copy", 
   assert.equal(result.ok, true);
   assert.equal(result.note.revision, 0);
 });
+
+for (const view of ['shared','private']) test(`${view}: a real pointer/click/dblclick sequence saves exactly one note`,async()=>{
+  await startAppearanceRuntime();
+  const page=view==='private' ? await privateStore.createFor(gm) : null;
+  const {app,host,redraw}=await mountApp();
+  try {
+    app._creation.setSelection({type:'entry',id:'blank'});
+    app._creation.setDefaultEnabled(true);
+    if(view==='private'){
+      app._setView('private');
+      await redraw();
+    }
+    const count=()=>view==='shared' ? notesStore.getAllNotes().length : Object.keys(privateStore.read(page).notes).length;
+    const before=count(),canvas=host.querySelector('.jn-canvas');
+    for(let i=0;i<2;i++) for(const type of ['pointerdown','pointerup','click']) {
+      canvas.dispatchEvent(new MouseEvent(type,{bubbles:true,cancelable:true,button:0,clientX:2400,clientY:1800}));
+    }
+    canvas.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true,button:0,clientX:2400,clientY:1800,detail:2}));
+    assert.equal(await waitFor(()=>count()>=before+1),true);
+    // Let both write queues and the editor-opening continuation finish.
+    await new Promise(resolve=>setTimeout(resolve,80));
+    assert.equal(count(),before+1,'the event tail must never enqueue a duplicate create');
+  } finally {app._creation.setDefaultEnabled(false);await app._onClose();}
+});

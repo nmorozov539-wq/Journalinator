@@ -1,0 +1,120 @@
+/* Left tool column: same button geometry and appearance as the right note controls. */
+.journalinator-root { padding-left:0; box-sizing:border-box; }
+.journalinator-root .journalinator-toolrail {
+  position:absolute; inset:2px auto 2px 3px; z-index:60; width:52px; box-sizing:border-box;
+  display:flex; flex-direction:column; flex-wrap:nowrap; align-items:center; gap:3px;
+  padding:10px; border:0; background:transparent; box-shadow:none;
+  overflow-y:auto; scrollbar-width:none; pointer-events:none;
+}
+.journalinator-toolrail :is(button,summary,input,details,.journalinator-search-wrap,.jn-toolbar-panel,.jn-view-panel,.jn-current-user) { pointer-events:auto; }
+.journalinator-toolrail .jn-toolbar-tools { display:flex; flex-direction:column; flex-wrap:nowrap; flex:none; width:32px; gap:3px; margin:0; }
+.journalinator-toolrail .jn-toolbar-group,
+.journalinator-toolrail .jn-toolbar-group + .jn-toolbar-group { flex-direction:column; align-items:center; width:32px; gap:3px; padding:0; border:0; }
+.journalinator-root .journalinator-toolrail .jn-toolbar-icon,
+.journalinator-root .journalinator-toolrail .jn-view-switch { width:32px; height:32px; min-height:32px; flex:none; }
+.journalinator-root .journalinator-toolrail .jn-split-tool { display:block; position:relative; width:32px; height:32px; min-height:32px; flex:none; }
+.journalinator-root .journalinator-toolrail .jn-split-main { width:32px; height:32px; padding:0 7px; }
+.journalinator-toolrail .jn-current-user { flex:none; }
+.journalinator-toolrail .jn-view-switch { position:relative; padding:0 7px; }
+.journalinator-toolrail .jn-view-label { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+.journalinator-toolrail .jn-canvas-history-actions { position:static; z-index:auto; display:flex; flex-direction:column; gap:3px; flex:none; }
+.journalinator-toolrail .jn-canvas-history-actions button { width:32px; height:32px; }
+.journalinator-toolrail .jn-toolbar-dropdown { flex:none; }
+.journalinator-toolrail .jn-toolbar-panel,
+.journalinator-toolrail .jn-view-panel { position:fixed; z-index:100; right:auto; min-width:210px; }
+.journalinator-root .journalinator-toolrail .journalinator-search-wrap {
+  display:none; position:fixed; z-index:101; width:340px; min-width:180px; padding:8px;
+  margin:0; border:1px solid var(--jn-line); border-radius:6px; background:var(--jn-panel);
+  box-shadow:0 5px 18px #0006; box-sizing:border-box;
+}
+.journalinator-root .journalinator-toolrail .journalinator-search-wrap.is-open,
+.journalinator-root .journalinator-toolrail .journalinator-search-wrap:focus-within { display:block; }
+.journalinator-toolrail .jn-switcher { position:relative; top:auto; left:auto; right:auto; max-height:min(65vh,460px); margin-top:5px; }
+.journalinator-toolrail .jn-filter-indicator { flex:none; width:32px; text-align:center; font-size:10px; white-space:normal; }
+.journalinator-root .journalinator-toolrail .jn-toolbar-fold { display:none; }
+.jn-canvas .jn-note-controls,.jn-canvas .jn-floating-toolbar { top:54px; }
+
+/* Copied from .jn-note-control in controls.css to keep both columns visually identical. */
+.journalinator-root .journalinator-toolrail :is(.jn-toolbar-icon:not(.jn-split-more), .jn-view-switch, .jn-canvas-history-actions button, .jn-current-user) {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0;
+  box-sizing: border-box;
+  min-width: 32px;
+  width: 32px;
+  height: 32px;
+  padding: 0 7px;
+  overflow: visible;
+  border: 1px solid var(--jn-line, #4a3b2c);
+  border-radius: 7px;
+  background: var(--jn-panel, #1b1611);
+  box-shadow: 0 3px 10px color-mix(in srgb, #000 35%, transparent);
+  color: inherit;
+  cursor: pointer;
+  transition: background-color .14s ease, border-color .14s ease, gap .16s ease;
+}
+.journalinator-root .journalinator-toolrail :is(.jn-toolbar-icon:not(.jn-split-more), .jn-view-switch, .jn-canvas-history-actions button, .jn-current-user):hover,
+.journalinator-root .journalinator-toolrail :is(.jn-toolbar-icon:not(.jn-split-more), .jn-view-switch, .jn-canvas-history-actions button, .jn-current-user):focus-visible {
+  gap: 6px;
+  border-color: var(--jn-acc, #5a472f);
+  background: color-mix(in srgb, var(--jn-acc) 18%, var(--jn-panel, #2a231b));
+}
+.journalinator-root .journalinator-toolrail :is(.jn-toolbar-icon:not(.jn-split-more), .jn-view-switch, .jn-canvas-history-actions button, .jn-current-user):focus-visible {
+  outline: 2px solid var(--jn-acc, #e4c07a);
+  outline-offset: 1px;
+}
+.journalinator-root .journalinator-toolrail .jn-toolbar-icon:is(.on,[aria-pressed="true"]),
+.journalinator-root .journalinator-toolrail .jn-toolbar-dropdown:is([open],.on) > summary,
+.journalinator-root .journalinator-toolrail .jn-view-menu[open] > summary {
+  border-color: var(--jn-acc, #5a472f);
+  background: color-mix(in srgb, var(--jn-acc) 30%, var(--jn-panel, #1b1611));
+  color: var(--jn-on-accent, #17171a);
+}
+.journalinator-root .journalinator-toolrail :is(.jn-toolbar-icon:not(.jn-split-more), .jn-view-switch, .jn-canvas-history-actions button, .jn-current-user):disabled {
+  opacity: .5;
+  cursor: not-allowed;
+}
+.journalinator-root .journalinator-toolrail :is(.jn-toolbar-icon:not(.jn-split-more), .jn-view-switch, .jn-canvas-history-actions button, .jn-current-user):disabled:hover,
+.journalinator-root .journalinator-toolrail :is(.jn-toolbar-icon:not(.jn-split-more), .jn-view-switch, .jn-canvas-history-actions button, .jn-current-user):disabled:focus-visible {
+  gap: 0;
+  border-color: var(--jn-line, #4a3b2c);
+  background: var(--jn-panel, #1b1611);
+  outline: none;
+}
+.journalinator-root .journalinator-toolrail :is(.jn-toolbar-icon:not(.jn-split-more), .jn-view-switch, .jn-canvas-history-actions button, .jn-current-user) > i {
+  flex: 0 0 16px;
+  width: 16px;
+  text-align: center;
+  font-size: 13px;
+}
+
+/* Disclosure chevrons occupy the corner of the same square, without a second tile. */
+.journalinator-root .journalinator-toolrail .jn-split-more {
+  position:absolute; right:1px; bottom:1px; z-index:1; display:grid; place-items:center;
+  width:10px; min-width:0; height:11px; min-height:0; padding:0; font-size:7px;
+  background:transparent !important; border:0 !important; box-shadow:none !important; border-radius:0;
+}
+.journalinator-root .journalinator-toolrail .jn-split-more > i { flex:none; width:8px; font-size:7px; text-align:center; }
+.journalinator-root .journalinator-toolrail .jn-view-switch .jn-view-glyph { margin:0; color:inherit; }
+.journalinator-root .journalinator-toolrail .jn-view-switch .fa-chevron-down {
+  position:absolute; right:1px; bottom:1px; flex:none; width:8px; margin:0; font-size:7px; text-align:center;
+}
+.journalinator-root .journalinator-topbar.journalinator-toolrail .jn-current-user {
+  display:grid; place-items:center; justify-content:center; padding:0; overflow:hidden;
+  box-sizing:border-box; cursor:default;
+}
+.journalinator-root .journalinator-toolrail .jn-current-user .jn-dot {
+  display:block; width:26px; height:26px; min-width:0; margin:0; padding:0;
+  box-sizing:border-box; flex:none; border-radius:50%;
+}
+.journalinator-root .journalinator-toolrail::-webkit-scrollbar { display:none; }
+.journalinator-root > .jn-canvas-history-actions { z-index:65; top:12px; right:13px; }
+.journalinator-root > .jn-canvas-history-actions button { width:32px; height:32px; padding:0; border-radius:7px; }
+/* Subpixel details use a cheaper paint at overview zoom; logical geometry stays identical. */
+.jn-canvas.jn-compact-zoom .jn-card { filter:none!important; }
+.jn-canvas.jn-compact-zoom .jn-amber-rope { display:none; }
+.jn-canvas.jn-compact-zoom .jn-ap-link-highlight,
+.jn-canvas.jn-compact-zoom .jn-ap-link-fine,
+.jn-canvas.jn-compact-zoom .jn-ap-link-shadow { display:none; }

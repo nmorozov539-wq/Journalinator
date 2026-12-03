@@ -248,7 +248,7 @@ export async function boardPinAction(ws, action) {
       if (Object.keys(layout.pins).length >= 2000) return false;
       const id = foundry.utils.randomID();
       layout.pins[id] = { noteId: action.noteId ?? "", x: action.x, y: action.y,
-        isDefault: false, ...(appearance ? { appearance } : {}) };
+        isDefault: false, createdBy: game.user.id, ...(appearance ? { appearance } : {}) };
       return;
     }
     if (action.type === "connect") {
@@ -337,6 +337,7 @@ export async function boardPinAction(ws, action) {
     if (previousOwner && noteLockedByOther(ws, previousOwner)) return false;
     let id = ref?.startsWith("p:") ? ref.slice(2) : "";
     let convertedAppearance = null;
+    let convertedCreator = null;
     if (!id && ref?.startsWith("n:")) {
       const split = ref.indexOf(":", 2);
       if (split < 0) return false;
@@ -345,6 +346,7 @@ export async function boardPinAction(ws, action) {
           || noteLockedByOther(ws, oldNoteId)) return false;
       const card = layout.cards[oldNoteId], anchor = card?.anchors?.[anchorId];
       if (!anchor || anchor.kind !== "minor") return false;
+      convertedCreator = anchor.createdBy || data.notes[oldNoteId]?.authorId || game.user.id;
       convertedAppearance = anchor.appearance && typeof anchor.appearance === "object"
         ? JSON.parse(JSON.stringify(anchor.appearance)) : null;
       if (Object.keys(layout.pins).length >= 2000) return false;
@@ -376,6 +378,7 @@ export async function boardPinAction(ws, action) {
     layout.pins[id] = {
       ...(layout.pins[id] ?? {}), noteId: action.noteId ?? "", x: action.x, y: action.y,
       isDefault: false,
+      ...(convertedCreator ? { createdBy: convertedCreator } : {}),
       ...(layout.pins[id]?.appearance ? {} : (convertedAppearance ? { appearance: convertedAppearance } : {}))
     };
   });

@@ -21,8 +21,8 @@ import { edgePanVelocity } from "../../edge-pan.mjs";
  * Shared viewport limits.
  *
  * `MIN_ZOOM` is deliberately lower than the old 0.3 floor so a campaign-sized board can be
- * framed in one view. The wheel maximum stays lower than the restored-view maximum: persisted
- * views may be more magnified than a wheel gesture should reach in normal use.
+ * framed in one view. All camera paths cap at native scale: one world/image pixel per CSS pixel. Persisted
+ * views above native scale are clamped on restore as well.
  *
  * The zoom tiers are screen-space thresholds used to simplify note rendering as the board gets
  * smaller. They are pure classes on the canvas root; the note markup and stored data never
@@ -30,8 +30,8 @@ import { edgePanVelocity } from "../../edge-pan.mjs";
  * limits.
  */
 export const MIN_ZOOM = 0.05;
-export const MAX_ZOOM = 4;
-export const WHEEL_MAX_ZOOM = 2.2;
+export const MAX_ZOOM = 1;
+export const WHEEL_MAX_ZOOM = MAX_ZOOM;
 export const FIT_MAX_ZOOM = 1;
 export const FIT_PADDING = 60;
 export const FAR_ZOOM = 0.48;

@@ -18,7 +18,7 @@ test("private transfers copy note pins and remap connection identities", () => {
     cards: source.layout.cards });
   source.notes[second.note.id] = second.note;
   source.layout.cards[second.note.id] = second.card;
-  source.layout.pins.manual = { noteId: first.note.id, x: 0.25, y: 0.75, isDefault: false };
+  source.layout.pins.manual = { noteId: first.note.id, x: 0.25, y: 0.75, isDefault: false, createdBy: sender.id };
   source.layout.pins.orphan = { noteId: first.note.id, x: 0.5, y: 0.5, isDefault: false };
   source.layout.pins.freeOrphan = { noteId: "", x: 700, y: 300, isDefault: false };
   source.layout.pinLinks.connection = {
@@ -39,6 +39,7 @@ test("private transfers copy note pins and remap connection identities", () => {
   assert.equal(Object.keys(imported.workspace.layout.pins).length, 1,
     "orphaned pins are not recreated on the destination canvas");
   assert.notEqual(newPinId, "manual");
+  assert.equal(newPin.createdBy,sender.id,'transferring a note retains its pin creator/color identity');
   assert.deepEqual([newPin.noteId, newPin.x, newPin.y], [newFirst, 0.25, 0.75]);
   assert.deepEqual(Object.values(imported.workspace.layout.pinLinks)[0], {
     source: `p:${newPinId}`, target: `n:${newSecond}:main`,

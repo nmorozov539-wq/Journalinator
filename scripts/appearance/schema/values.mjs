@@ -614,7 +614,7 @@ function validateLinkValues(value) {
     if (key === "materialId") {
       if (!isDefinitionId(child)) return invalid(`${path} must be a definition id`, path);
     } else if (key === "thickness") {
-      const result = numberIn(child, 0.8, 5, path);
+      const result = numberIn(child, 0.8, 15, path);
       if (!result.ok) return result;
     } else if (key === "hang") {
       const result = numberIn(child, 0, 0.25, path);

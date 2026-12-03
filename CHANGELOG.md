@@ -2,6 +2,15 @@
 
 Patch notes for every published Journalinator version, plus the historical investigation-board/pre-alpha builds that were skipped at the time. Versions 0.4–0.7 were not published as separate Journalinator releases; 0.7.25 is the investigation-board build recorded here.
 
+## 0.11.6 — Visual boards and Amber Archive
+
+- Added framed, resizable visual boards with cropped artwork, four corner handles, Backspace deletion and grouped movement of contained notes and pins. Board artwork uses cropped tiles, bounded caches and zoom-dependent raster resolution; decoded image swaps retain the visible board and tile edges avoid dark seams.
+- Added the default dark wood tiled background, proportional frames and soft board shadows. Automatic note paper/text are larger; pin artwork is 88 world pixels. Notes and stamps retain their shadows and bottom-right stamp anchoring.
+- Added Amber Archive pins, creator-colored ruby gemstones, consistent drag previews, context appearance choices, thread textures and seal artwork. Pin artwork remains visible at overview zoom. Main-pin merges reroute connections and support Undo.
+- Moved shell tools into the compact left rail, removed the user-color badge, and placed canvas Undo/Redo above the shared 0.11.5 right inspector. Tools switch with one click. The new inspector and appearance Undo preserve earlier board features.
+- Maximum zoom is native 1:1 at 100% system/browser scaling. Thread defaults use dark red #6e0d02 at 3px; thickness controls and validated shared/private writes allow up to 15px.
+- Includes offline behavior tests and syntax/archive integrity checks. Live Foundry visual/GPU verification remains pending.
+
 ## 0.11.5 — Shared right inspector
 
 - Replaced the note and link icon rails with one bounded, scrollable right inspector that reserves canvas space. Explicit collapse survives selection changes; sections reset when selecting another object or reopening. Edge selections pan into view without changing zoom or stored object positions.

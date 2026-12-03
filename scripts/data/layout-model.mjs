@@ -22,6 +22,13 @@ export default class LayoutModel extends foundry.abstract.TypeDataModel {
        * stay absent; contents are validated only at appearance write boundaries.
        */
       appearance: new fields.ObjectField({ required: false, nullable: true, initial: null }),
+      subBoards: new fields.TypedObjectField(new fields.SchemaField({
+        x: new fields.NumberField({ required: true }),
+        y: new fields.NumberField({ required: true }),
+        width: new fields.NumberField({ required: true, min: 480, max: 8192 }),
+        height: new fields.NumberField({ required: true, min: 480, max: 8192 }),
+        createdBy: new fields.StringField({ required: true })
+      }), { required: false, initial: () => ({}) }),
       cards: new fields.TypedObjectField(new fields.SchemaField({
         x: new fields.NumberField({ required: true, initial: 0 }),
         y: new fields.NumberField({ required: true, initial: 0 }),
@@ -62,6 +69,7 @@ export default class LayoutModel extends foundry.abstract.TypeDataModel {
         corner: new fields.StringField({ required: false, choices: STAMP_CORNERS, initial: DEFAULT_STAMP_CORNER })
       })),
       pins: new fields.TypedObjectField(new fields.SchemaField({
+        createdBy: new fields.StringField({ required: false, blank: true, initial: "" }),
         noteId: new fields.StringField({ required: false, blank: true, initial: "" }),
         x: new fields.NumberField({ required: true }),
         y: new fields.NumberField({ required: true }),
@@ -76,7 +84,7 @@ export default class LayoutModel extends foundry.abstract.TypeDataModel {
         color: new fields.StringField({ required: false, initial: "" }),
         secondaryColor: new fields.StringField({ required: false, initial: "" }),
         material: new fields.StringField({ required: false, initial: "linen" }),
-        thickness: new fields.NumberField({ required: false, initial: 2.6 }),
+        thickness: new fields.NumberField({ required: false, initial: 3 }),
         slack: new fields.NumberField({ required: false, initial: 0 }),
         pattern: new fields.StringField({ required: false, initial: "continuous" }),
         ends: new fields.StringField({ required: false, initial: "standard" }),

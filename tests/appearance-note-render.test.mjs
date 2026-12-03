@@ -241,8 +241,9 @@ test("auto sizing consumes the rendered proposal, keeps manual sizes and a fixed
   const { canvas } = makeCanvas({ measure });
   canvas.update(notes, layout);
   const card = cardOf(canvas, note);
-  assert.equal(card.style.width, "220px", "the renderer's first fitting width drives the card");
-  assert.equal(card.style.minHeight, "260px", "rendered content height drives the card floor");
+  assert.equal(card.style.width, "440px", "automatic paper uses twice the renderer proposal width");
+  assert.equal(card.style.maxWidth, "440px", "the legacy CSS cap cannot shrink automatic paper");
+  assert.equal(card.style.minHeight, "520px", "automatic paper uses twice the measured height floor");
   assert.equal(measuredWidth, 220);
   const pinBefore = canvas.root.querySelector(`[data-pin-ref="${pinRef(note._id, "main")}"]`);
   const leftBefore = pinBefore?.style.left;
@@ -359,6 +360,26 @@ test("material, texture, ink, font, torn edge, tilt and shadow paint; stamps sta
   assert.equal(stamp.closest(".jn-card-paper"), null, "the stamp is outside paper measurement");
   assert.equal(card.querySelector(".jn-card-stamps")?.parentElement, card);
   cleanup(canvas);
+});
+
+test('paper shadows paint outside the clipped silhouette and clear without changing geometry',()=>{
+  const note=makeNote('ShadowClipA','A shadowed note'),notes=[note],layout=makeLayout(notes);
+  const effects={edge:{definitionId:'journalinator:edge-torn',amount:.024},
+    tilt:{enabled:false,seed:1,amplitude:0},shadow:{definitionId:'journalinator:shadow-paper'}};
+  const appearances=new Map([[note._id,rawAppearance({effects})]]);
+  const measure=payload=>payload.kind==='text'?180:(payload.kind==='height'?260:null);
+  const {canvas}=makeCanvas({appearances,measure});
+  try {
+    canvas.update(notes,layout);
+    const card=cardOf(canvas,note),paper=paperOf(card),box=structuredClone(canvas.cardBox(note._id));
+    assert.match(card.style.filter,/drop-shadow/,'shadow belongs to the unclipped host');
+    assert.equal(paper.style.boxShadow,'none','paper does not duplicate or clip the shadow');
+    assert.ok(paper.style.clipPath);
+    appearances.set(note._id,rawAppearance({effects:{...effects,shadow:{definitionId:'journalinator:shadow-none'}}}));
+    canvas.update(notes,layout);
+    assert.equal(card.style.filter,'none','disabling the effect clears the host shadow');
+    assert.deepEqual(canvas.cardBox(note._id),box,'shadows never affect layout/hit geometry');
+  } finally {cleanup(canvas);}
 });
 
 test("renderer changes only replace the rendered subtree, never the body source", () => {

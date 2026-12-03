@@ -8,6 +8,7 @@ import { registerHistoryHooks } from "./history.mjs";
 import { registerActivityHooks } from "./activity.mjs";
 import { startEditExpiry, startEditResync } from "./edit-session.mjs";
 import JournalApp, { isRestoringSceneControl } from "./app/journal-app.mjs";
+import { applyDefaultWood, WOOD_DEFAULT_SETTING } from './appearance/default-background.mjs';
 import { shouldOpenSceneControl } from "./app/scene-control.mjs";
 import { privateStore } from "./store/private-store.mjs";
 import { t } from "./i18n.mjs";
@@ -62,8 +63,9 @@ Hooks.once("init", () => {
   });
   registerContainerSettings();
   game.settings.register(MODULE_ID, "boardTheme", {
-    scope: "client", config: false, type: String, default: "stylized"
+    scope: "client", config: false, type: String, default: "dark-wood"
   });
+  game.settings.register(MODULE_ID,WOOD_DEFAULT_SETTING,{scope:'client',config:false,type:Boolean,default:false});
   // The viewer's one note-creation default, shared by the shared and private canvases.
   game.settings.register(MODULE_ID, "noteCreation", {
     scope: "client", config: false, type: Object, default: {}
@@ -141,6 +143,10 @@ Hooks.once("ready", async () => {
   startEditResync();
   Hooks.callAll("journalinatorRegisterThemes", game.journalinator?.themes);
   await startAppearanceRuntime();
+  try {
+    await applyDefaultWood({settings:game.settings,user:game.user,activeGM:game.users.activeGM,
+      appearance:game.journalinator?.appearance});
+  } catch(error) { console.warn('Journalinator: default background could not be applied',error); }
   Hooks.on("deleteUser", user => {
     if (!game.user.isGM) return;
     privateStore.orphanUser(user.id).catch(err => console.error("Journalinator: private workspace orphan failed", err));

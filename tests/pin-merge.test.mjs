@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
 import { pinRef } from "../scripts/board-pins.mjs";
 import { requestWrite } from "../scripts/socket.mjs";
-import { isCollapsedPinThread } from "../scripts/board/pin-merge.mjs";
+import { planPinMerge } from "../scripts/board/pin-merge.mjs";
 
 const gm = makeUser("GM00000000000001", { isGM: true });
 const env = installFoundry({ user: gm, users: [gm] });
@@ -19,7 +19,7 @@ async function note() {
   }, { parent: containers.shared });
 }
 
-test("shared pin merge rewires graph, rejects main-to-main, and is reversible", async () => {
+test("shared pin merge moves graph ownership, merges main pins and is reversible", async () => {
   const [a, b, c] = await Promise.all([note(), note(), note()]);
   const source = pinRef(a.id);
   const target = pinRef(b.id, "minor");
@@ -52,17 +52,21 @@ test("shared pin merge rewires graph, rejects main-to-main, and is reversible", 
     type: "boardPinAction", action: { type: "merge", source: from, target: into, undoId }
   });
   try {
-    await merge(source, pinRef(b.id), "rejectMain");
-    assert.equal(acks.length, 0);
-    assert.deepEqual(a.system.links, [aLink]);
+    await merge(source, pinRef(b.id), "mergeMains");
+    assert.equal(acks.at(-1)?.undoId,"mergeMains");
+    assert.equal(a.system.attachment.mainPinEnabled,false);
+    assert.deepEqual(a.system.links,[]);
+    assert.equal(b.system.links[0].sourcePinRef,pinRef(b.id));
+    await requestWrite({type:'undoPinChange',undoId:'mergeMains'});
+    assert.deepEqual(a.system.links,[aLink]);
+    assert.deepEqual(b.system.links,[]);
     await merge(source, target, "mergeMain");
     assert.equal(acks.at(-1)?.undoId, "mergeMain");
     assert.equal(a.system.attachment.mainPinEnabled, false);
     assert.equal(layout.system.cards[a.id].x, 0);
     assert.deepEqual(layout.system.cards[b.id].anchors.minor, destination);
-    assert.equal(a.system.links[0].targetId, b.id);
-    assert.equal(a.system.links[0].sourcePinRef, target);
-    assert.ok(isCollapsedPinThread(a.system.links[0], a.id));
+    assert.deepEqual(a.system.links,[]);
+    assert.deepEqual(b.system.links,[], 'the connection between the merged endpoints collapses');
     assert.deepEqual(c.system.links[0].routeAnchors[0], { noteId: a.id, anchorId: "main", pinRef: target });
     assert.equal(layout.system.pinLinks.direct, undefined);
     assert.deepEqual(layout.system.pinLinks.other, { ...threads.other, target });
@@ -78,8 +82,7 @@ test("shared pin merge rewires graph, rejects main-to-main, and is reversible", 
     // Repeated merges follow the physical pin, including a waypoint originally owned by A.
     await merge(source, target, "chainFirst");
     await merge(target, "p:free", "chainSecond");
-    assert.equal(a.system.links[0].sourcePinRef, "p:free");
-    assert.equal(a.system.links[0].targetPinRef, "p:free");
+    assert.deepEqual(a.system.links,[]);
     assert.equal(c.system.links[0].routeAnchors[0].pinRef, "p:free");
     assert.equal(layout.system.cards[b.id].anchors.minor, undefined);
 
@@ -93,7 +96,7 @@ test("shared pin merge rewires graph, rejects main-to-main, and is reversible", 
       console.error = () => {};
       await requestWrite({ type: "undoPinChange", undoId: "chainSecond" });
       assert.equal(layout.system.cards[b.id].anchors.minor, undefined, "failed undo rolls back the restored pin");
-      assert.equal(a.system.links[0].sourcePinRef, "p:free");
+      assert.deepEqual(a.system.links,[]);
       assert.equal(c.system.links[0].routeAnchors[0].pinRef, "p:free");
     } finally {
       console.error = logError;
@@ -105,4 +108,22 @@ test("shared pin merge rewires graph, rejects main-to-main, and is reversible", 
   } finally {
     Hooks.off("journalinatorWriteApplied", hook);
   }
+});
+
+test('merge planning moves outgoing/incoming ownership and preserves colliding link ids',()=>{
+  const layout={cards:{a:card(0),b:card(300),c:card(600)},pins:{},pinLinks:{}};
+  const live=new Map(['a','b','c'].map(id=>[id,{attachment:{mainPinEnabled:true}}]));
+  const outgoing={id:'same',targetId:'c',sourceAnchorId:'main',targetAnchorId:'main',label:'from A'};
+  const existing={...outgoing,label:'from B'};
+  const incoming={id:'incoming',targetId:'a',sourceAnchorId:'main',targetAnchorId:'main'};
+  const notes=new Map([['a',[outgoing]],['b',[existing]],['c',[incoming]]]);
+  const plan=planPinMerge({layout,live,notes,source:pinRef('a'),target:pinRef('b')});
+  assert.deepEqual(plan.links.get('a').after,[]);
+  const destination=plan.links.get('b').after;
+  assert.equal(destination.length,2);
+  assert.equal(new Set(destination.map(link=>link.id)).size,2);
+  assert.equal(destination.find(link=>link.label==='from A').sourcePinRef,pinRef('b'));
+  assert.equal(plan.links.get('c').after[0].targetId,'b');
+  assert.equal(plan.links.get('c').after[0].targetPinRef,pinRef('b'));
+  assert.deepEqual(notes.get('a'),[outgoing],'planning does not mutate the source snapshot');
 });

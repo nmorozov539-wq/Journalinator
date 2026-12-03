@@ -118,7 +118,9 @@ test("a canonical stamp paints through renderStamp in the fixed bottom-right slo
   assert.equal(slot.style.position, "absolute");
   assert.equal(slot.style.pointerEvents, "none");
   assert.equal(slot.style.overflow, "visible");
-  assert.equal(slot.getAttribute("viewBox"), "0 0 320 240", "the viewBox is the card box");
+  assert.equal(slot.getAttribute("viewBox"), "222 148 108 108", "the viewBox follows the stamp box");
+  assert.equal(slot.style.right,'-10px');assert.equal(slot.style.bottom,'-16px');
+  assert.equal(slot.style.width,'108px');assert.equal(slot.style.height,'108px');
 
   const group = stampGroup(canvas);
   assert.ok(group, "renderStamp output is mounted");
@@ -135,6 +137,8 @@ test("a canonical stamp paints through renderStamp in the fixed bottom-right slo
   assert.equal(resized.getAttribute("transform"), "translate(270 196)",
     "320 + 10 - 60 and 240 + 16 - 60");
   assert.equal(calls.at(-1).slot.corner, "bottom-right", "no corner control influences paint");
+  assert.equal(slot.style.right,'-10px');assert.equal(slot.style.bottom,'-16px');
+  assert.equal(slot.style.width,'60px');assert.equal(slot.style.height,'60px');
 
   cleanup(canvas);
 });

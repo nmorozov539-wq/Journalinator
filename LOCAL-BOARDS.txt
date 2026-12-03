@@ -1,0 +1,315 @@
+Integrated source version: 0.11.6
+The local build history below documents the included changes.
+
+Journalinator 0.11.4 + Boards local v26 (0.11.6, 2026-12-02)
+
+Base: official upstream d49122c212b75a48b1ae3e9f8941485321206e91.
+This is a local build. No GitHub branch or release was changed.
+
+Changes in v26:
+- Default pins are 88x88 world units, approximately 15 percent smaller than v25.
+  Fallbacks, drag previews and hit/merge geometry follow the same size.
+
+Carried from v25:
+- Imported the 0.11.5 right inspector from main commit 8354e76b6ee3538a9340b4aec693c9172e3b7446,
+  using the pristine 0.11.4 base for three-way merges. Includes shared note/link inspector,
+  manual rendering choices, editor-lease-safe appearance writes and session appearance Undo.
+- Existing local left tool rail, hidden user badge, canvas Undo/Redo placement, boards/assets,
+  board memberships/drag/Backspace/corner resizing, crop/LOD/zoom decode fixes, native zoom cap,
+  pin looks/author colors, thread default 3px and max 15px, paper sizes and wood repeat remain.
+- New right inspector sits below the local history buttons. Its blank space cannot start a
+  board creation gesture. Collapse/scroll and appearance Undo use upstream behavior.
+- Default pins are 104x104 world units, approximately v24 divided by 1.3, with matching
+  drag previews and hit/merge geometry. Pin artwork remains visible at overview zoom.
+- Upstream docs and related offline behavior tests accompany the panel integration.
+  No live Foundry GPU/visual validation was available. No GitHub writes were performed.
+
+Carried from v24:
+- Removed the player color badge from the top of the left tool rail, on both canvases.
+  Note/pin author coloring remains unchanged.
+
+Carried from v23:
+- Thread thickness now ranges from 0.8 to 15 world pixels. Default remains 3px.
+  Pen controls, selected-thread sliders, canonical validation, GM/private write clamps
+  and rendering share this upper limit. Saved preset thickness is supported through 15px.
+
+Carried from v22:
+- Default pins are 135x135 world units, 1.5 times v21, including preview and hit geometry.
+- Camera maximum zoom is native 1:1 (one world/image pixel per CSS screen pixel at 100%
+  display/browser scaling). Wheel, fit limits and restored/programmatic views share that cap.
+  An 8192px-wide board spans 4.2667 full 1920px screen widths, before window chrome/panels.
+- Offline tests cover native pixel mapping, FHD width, wheel/restore/fit clamping and pins.
+
+Carried from v21:
+- Default pins are 90x90 world units, 1.5 times v20. Fallbacks, drag previews and hit/merge
+  geometry follow the same size. Author coloring and overview artwork remain intact.
+
+Carried from v20:
+- Default pin artwork is 60x60 world units, half v19. Fallbacks, previews and
+  hit/merge geometry use the same size. Author coloring and overview detail are retained.
+- Other paper, thread and background sizes remain unchanged.
+
+Carried from v19:
+- Default pins are 120x120 world units, half v18. The detailed ruby/metal artwork stays
+  visible at overview zoom instead of being replaced by a flat player-colored circle.
+  Author coloring, drag previews and pin attachment points remain intact.
+- Automatic note paper and text are two thirds of v18: original sizing proposals x2,
+  body/source text 32px, main title 52px, secondary headings/profile captions 40px.
+  Explicit manual paper dimensions remain authoritative.
+- Dark wood tile repeat is 10032 world units, two thirds of v18, using the same source bitmap.
+- Standard new thread thickness is 3px in both legacy pen and canonical defaults. Removed
+  the x3 paint multiplier, so the control's pixel value matches the drawn dark thread width.
+  Explicit stored thickness choices remain editable and are not bulk rewritten.
+- Downsampled backing tile boundaries extrude only border texels by one output pixel.
+  This covers transparent interpolation seams without scaling the source texture interior,
+  allocating a native 8192px temporary bitmap or changing board crop/frame geometry.
+- Prior decode-before-swap zoom fix is retained. Offline tests cover raster edge coverage,
+  overview pin artwork, 3px thread paint, defaults, note sizing, pin gestures and board UI.
+  No live Foundry-world visual or GPU benchmark was available.
+
+Carried from v18:
+- Dark wood tile repeat is 15048 world units, twice v17. Same source bitmap; no large new image.
+- Built-in pin heads now measure 240x240 world units, four times v17. Drag previews and
+  hit/merge geometry follow the same size. Overlapping anchor magnets choose the nearest pin.
+- Note body font is 48px, title 78px, secondary headings and profile captions 60px: three
+  times original typography. Source editing and its measurement mirror use the same body size.
+- Canonical thread paint is three times the stored logical thickness, including preview,
+  texture, layered highlights, dash patterns and loose ends. Stored settings remain editable.
+- Board resolution swaps decode the next image offscreen before replacing visible artwork.
+  The previous image lease stays alive until decode completes. Culling keeps a 256-screen-pixel
+  margin at every zoom to avoid repeated eviction near the viewport boundary.
+- Offline regression tests include delayed decoding with the previous image retained.
+  Live Foundry zoom/GPU performance has not been measured.
+
+Carried from v17:
+- Automatic note paper now uses three times the original measured dimensions (1.5x v16).
+  Automatic widths override the legacy CSS cap; manually sized notes remain unchanged.
+- Default pins use 60x60 world units, proportional to the new paper scale. Canonical,
+  fallback, drag previews and hit/merge geometry agree. Authored custom image sizes remain.
+- Dark wood tile repeat is 7524 world units, twice v16, using the same source bitmap.
+  Theme and texture definition validation accept tile dimensions through 8192.
+- Boards have a soft two-layer outer shadow proportional to frame scale, including resize.
+  This uses CSS box shadows without filtering the board texture or changing hit geometry.
+- Offline regression tests and archive integrity checks pass; live Foundry was not tested.
+
+Carried from v16:
+- Automatic note paper width/height are twice their measured proposals. Saved main-pin
+  origins stay fixed and explicit manual sizes remain authoritative. Font size and source
+  editing semantics are unchanged. Existing automatic note placement documents are not rewritten.
+- Dark wood uses a 3762-world-pixel repeat (three times the original 1254 tile); its source
+  PNG is unchanged. The theme normalizer now accepts tile periods up to 4096 world pixels.
+- Dark wood becomes the application default on first startup of this build. A client flag
+  prevents later background choices being reset. The active GM sets the shared background
+  through the revision-checked appearance API; other clients never write it directly.
+- Board artwork resolution follows zoom/DPR in discrete cached buckets. For example,
+  an 8192px board at 0.087 zoom and DPR 1 paints a 1024px bitmap (4 MiB decoded vs 256 MiB).
+  DPR 2 uses 2048px. Near zoom restores native detail. World draw plans/crops, frame joins,
+  movement, resizing and hit geometry remain unchanged. Old art remains visible during a
+  quality swap, superseded requests are released, and completed image cost uses raster size.
+- At overview zoom, pin artwork uses a simple creator-colored mark, heavy paper shadows
+  and thread highlights/textures are hidden, and texture-segment updates are skipped.
+  Details and current thread geometry return on zoom-in through the existing frame scheduler.
+- Validation covers raster allocation/cancellation/LRU, resolution switching without blank
+  frames, note sizing/main-pin stability, board movement/resize, default-background writes
+  and texture periods. No live Foundry-world FPS or browser GPU benchmark is claimed.
+
+Carried from v15:
+- Added Dark wood / Тёмное дерево as an optional canvas background. Its 1254x1254 PNG tile
+  was generated from the supplied horizontal dark-wood reference and is repeated through
+  the existing background texture mechanism, rather than stretched into a full-canvas image.
+- Native tile dimensions are registered in the legacy theme and canonical appearance
+  texture inventory. Existing pan/zoom, viewer/shared/private background selection and
+  persistence paths are reused. Existing notes, pins, threads, stamps, boards, chrome and
+  the previous default background retain their behavior.
+- Select the new Dark wood background from the palette/background picker. English and
+  Russian labels are included. No live Foundry-world test is claimed.
+
+Carried from v14:
+- Pin contours are neutral black instead of player-colored. A small neutral shadow is added;
+  the ruby gemstone continues to follow the creator color. The legacy CSS path agrees.
+- Canonical paper shadows now paint on the unclipped card host, so rectangle/torn-paper
+  clip paths cannot erase them. Existing shadow recipes and the no-shadow choice are used;
+  the paper does not paint a duplicate shadow. Note geometry and hit boxes remain unchanged.
+- Free text labels/stamps and visual boards receive small neutral shadows. Note-attached
+  decorations share their card's shadow. Existing thread shadow layers are retained.
+- Stamp SVG viewports are positioned with right/bottom offsets, at their own artwork size,
+  instead of filling the card. They retain the same bottom-right anchor during size changes.
+- Four Amber seals render using measured visible alpha bounds in an inner SVG viewBox,
+  excluding their large transparent padding without modifying any original PNG. The visible
+  bottom/right edges no longer drift inward as the selected stamp size grows.
+- Focused pin, note, stamp, geometry and appearance regressions run locally. No live
+  Foundry-world or successful browser screenshot is claimed.
+
+Carried from v13:
+- The note and thread control columns now reserve the history row in their DOM layout,
+  setting their screen-space top to 54px. Older/overridden normal stylesheet rules at
+  12px or 15px cannot place them over Undo/Redo (including important theme rules).
+  Shared and private canvases use the same
+  layout; popovers keep following their buttons. No action behavior changed.
+- Regression checks mount both shared/private app views with an older conflicting top rule
+  and verify that both contextual columns clear the 12px + 32px history row by 10px.
+- Only the control-column layout initialization and build metadata changed.
+
+Carried from v12:
+- Fixed the first paint after F5/reopening. ApplicationV2 builds its initial HTML before
+  _onFirstRender, but the author-aware appearance callbacks were installed only in that
+  later hook. Saved pins therefore initially used legacy red artwork, until a new pin or
+  another document update repainted the canvas. Install callbacks before _renderHTML draws
+  either the shared or private canvas. No creator identities are rewritten or guessed.
+- A regression reproduces the real HTML-first lifecycle on two fresh app/runtime instances,
+  verifies saved attached/free pins use their creator color on the first paint, and checks
+  that no pin creation/normalization write is needed. It failed before the fix and passed after.
+- Only callback setup order and build metadata changed. No live Foundry-world test is claimed.
+
+Carried from v11:
+- Selected note and link control columns begin 54px below the canvas top, leaving a 10px
+  gap below the Undo/Redo row (12px top + 32px button height). This prevents their first
+  tool from overlapping the history buttons. Anchored panels follow their moved buttons.
+- Only the toolbar offset and build metadata changed. No interaction logic was changed.
+
+Carried from v10:
+- The base/default pin uses the round ruby-and-brass artwork. Its gemstone interior now
+  follows the already-resolved player/creator color. A clipped shader preserves dark facets
+  and white highlights; the metal rim and logical point/hit target retain their geometry.
+  Artwork is unchanged on disk. Pin previews and drag ghosts use this same renderer.
+- Newly drawn threads use the base dye #6e0d02. Preview, viewer placement seeding and base
+  resolver defaults agree. Explicit pen slot choices/custom defaults remain available.
+  An older automatic placement dye is refreshed without changing its other settings.
+  Existing saved thread documents are not repainted or rewritten by this change.
+- Fixed the player-color badge overflowing its button: the badge layout now overrides the
+  more-specific shared tool-button rule, centers its 26px circle and clips to the 32px tile.
+- Validated through focused author-color, default-dye, placement, drag/appearance and
+  toolbar regressions. No live Foundry-world or successful browser screenshot is claimed.
+
+Carried from v9:
+- Imported the three original repeating Amber Archive thread textures (red, gold, black).
+  Continuous single linen threads use the texture along their existing dynamic path;
+  double/interrupted/alternating thread recipes remain distinct, as in Amber Archive.
+  Custom colors, thickness, slack, routing, fade masks and hit paths remain host-owned.
+  Texture repeat size is independent of link length. Paint nodes are bounded and reused;
+  note links, pin links and drawing previews update their paint with their existing geometry.
+  No new MutationObserver or per-link animation loop is installed.
+- Added four original full-color wax seals: fleur, griffin, laurel and star. The existing
+  picker, size, color, placement, private/shared saving and removal paths are used. Red wax
+  preserves original pixels; other inks tint the artwork. Older ink stamps retain alpha masks.
+- Moved the existing Undo/Redo controls from the left rail to the top right. Existing action
+  behavior is unchanged (Redo is still the upstream disabled placeholder).
+- The player color fills a 26px circle inside the 32px badge instead of an 8px dot.
+- Validation: 48 focused artwork/canvas/picker/toolbar tests and 51 pin/stamp/persistence
+  regressions passed locally. No live Foundry-world check was available. Chrome preview
+  capture failed to start; no successful browser screenshot is claimed.
+
+Carried from v8:
+- Right-click a free pin, an attached pin or the note body to open the existing appearance
+  picker for that pin (the note body selects its enabled main pin). Existing player/color
+  settings and persistence are used. Locked notes retain their lock checks.
+- Right-drag still pans; an armed placement tool still cancels on right-click.
+- During movement the temporary pin uses the same resolved artwork, size, attachment point
+  and player tint as the source, with independent SVG filter IDs. It is rendered once and
+  reused for subsequent pointer moves, instead of falling back to the default red pin.
+- All 52 focused appearance, gesture, selection and merge tests passed. No live Foundry
+  world was available for verification.
+
+Carried from v7 - PIN APPEARANCE ONLY:
+- Imported the six original transparent Amber Archive PNGs (brass, iron, ruby, star, ornate,
+  fleur), byte-for-byte from the previous local Amber Archive project.
+- Built-in pin rendering uses these PNGs on attached/free pins and appearance previews.
+  Legacy CSS pin paint uses the same assets. Existing style IDs remain unchanged.
+- The already-resolved player color is shown as a narrow alpha-contour; the source PNG metal
+  and gem artwork is untouched. Pin size, attachment point and hit box are unchanged.
+- No interaction, merge, link-ownership, note, board, toolbar or persistence code was changed.
+  The package is byte-compared with v6: only the pin renderer, new pin stylesheet/assets,
+  manifest version/style list and this build note are allowed to differ.
+
+Carried from v6:
+- Pin merge accepts main-to-main as well as other pin combinations. The destination pin,
+  its look and creator identity survive; the source pin is removed (a main pin is disabled).
+  Both notes remain. Outgoing note links move to the destination note, incoming links update
+  their target note id, and endpoint/route pin refs follow the destination. Direct connections
+  that collapse onto the same pin disappear. Existing destination links are retained; colliding
+  per-note link ids receive unique suffixes. Trashed link owners are not made live by merging.
+- Shared changes use the existing atomic graph commit and lease checks; private changes use
+  the owner CAS workspace path. Undo restores pin state and all affected note/link ownership.
+- To move/merge a pin in the normal mode, click it to pick it, then drag it onto another pin
+  and release. A first drag from an unselected pin still draws a connection. Pins-only mode
+  also supports direct drag-to-merge. The target highlights; the final release point is checked
+  even when no pointermove event was delivered exactly at that last point.
+- Placement tools now switch in one click. Selecting Note, Pin, Board, Laser or Selection ends
+  the previous placement/draft, including click-armed pin threads. Laser capture no longer
+  consumes presses on the tool rail. Switching canvases cancels hidden placement modes too.
+- Shared/private full-app tests cover every pair of Note/Pin/Board/Laser switches with real
+  pointer/click events and Selection switching. Merge tests cover link ownership, main pins,
+  duplicate ids, cancellation, private save/reload, undo and shared rollback on write failure.
+  Latest focused runs: 38 merge/app integration checks and 43 app/gesture/laser checks passed.
+  No live Foundry-world test has been performed.
+
+Carried from v5:
+- The left buttons now match the right note controls: 32x32px, 7px rounding, the same theme panel
+  fill, border, shadow, hover/focus/selected/disabled states and 13px icon styling. Spacing is 3px.
+- The actual button column starts 13px from the left and 12px from the top, mirroring the right.
+  The overall rail remains transparent and does not reserve a blank strip in the canvas.
+- Note/Pin disclosure chevrons sit inside the bottom-right corner of the same square, instead
+  of producing a second tile. All tool actions and the previous duplicate-note fix are retained.
+- Button styling is copied directly from the existing right-control CSS definitions. The
+  stylesheet contract compares left and right geometry, border, fill, shadow and padding.
+  All 18 app-surface checks passed. This is a styling change; no live Foundry test was performed.
+
+Carried from v4 (its button styling is superseded by v5):
+- Fixed double note creation: pointer-up double-click recognition and the subsequent native
+  dblclick are one accepted gesture, not two create commands. A toolbar placement also consumes
+  its native double-click tail. Separate subsequent gestures continue to work normally.
+- Note-tool binding is idempotent when the same toolbar is bound more than once.
+- Tool icons are now 28x24px (previously 48x34); the left rail is 36px instead of 64px.
+  The rail and button backplates are transparent, with only an active outline/color for feedback.
+  The canvas uses the full width; empty rail areas pass pointer input through to the canvas.
+- Added complete pointerdown/up/click/dblclick sequence regressions. Both failed before the fix
+  and pass after it. Full-app shared and private tests verify exactly one saved note per gesture.
+  Gesture regressions: 21 passed; app/creation integration: 30 passed; the earlier combined
+  creation/gesture/UI run: 49 passed. No live Foundry-world test has been performed.
+
+Carried from v3:
+- Frame rails and corners are 1.5 times their v2 size, still proportional to the shorter side.
+- The upper application menu is replaced by a scrolling left tool rail. Note, pin, link look,
+  board, laser, filters, selection mode, appearance, search, fit, trash, inbox/admin, canvas
+  switch and undo/redo controls are all on the left. The native Foundry window controls remain.
+- Flyouts open to the right, stay inside the viewport and account for Foundry UI scaling.
+  Search remains available from its icon and Ctrl+K. Contextual note/pin controls retain their
+  existing behavior. The editor and document architecture remain the upstream implementation.
+- New free pins store createdBy from the authenticated requester (shared) or owner (private).
+  The shared DataModel and private normalizer retain it. Moving, detaching or transferring a
+  pin preserves that identity. Rendering follows the creator color unless an explicit player
+  override is selected. Future-pin previews also use the placing player color.
+- Blank legacy creator fields fall back to the note author. Old free pins without a recorded
+  creator cannot recover that missing identity automatically. Foundry Color objects are accepted.
+
+Board use:
+Click the chalkboard tool and drag a rectangle (480..8192 world pixels per dimension).
+Drag a straight frame section to move the board and its contained notes/free pins.
+Only the four corners resize. Resizing does not scale or move notes.
+Select the frame and press Backspace to dissolve the board while preserving its notes.
+Escape or right click cancels placement/drag. There is no delete cross.
+Membership follows saved main-pin positions; overlap chooses the smallest containing board.
+Players modify their own boards; GMs may modify any board. A locked member rejects the whole move.
+
+Rendering:
+The backing texture is cropped at native pixel scale, excluding transparent outer margins.
+Extreme rectangles use an unscaled mirrored continuation of the opaque interior. Frame scale
+is 1.5*min(width,height)/8192. Corners keep their proportions and rails fit each side, with joins
+covered by corners. Hit regions follow the rendered frame. Runtime uses cropped WebP tiles and
+one cached composite per size; original 8192px source image planes are not loaded or shipped.
+Movement reuses artwork. Resizing composes only after release. Offscreen boards release leases.
+
+Persistence:
+Additive layout.subBoards schema; one serialized shared socket write per move; existing private
+captured-page queue/CAS checks. Backspace dispatch precedes mixed note/pin/link deletion.
+
+Validation:
+Focused board geometry, cache, resizing, toolbar, search, keyboard, shared/private dragging,
+pin identity/color rendering, preview, move/conversion, transfer, deletion and merge tests passed.
+Latest logs are .board-tools/v3-*-tests.log. Package imports, manifest paths, asset count, ZIP CRC
+and packaged bytes are verified. No live Foundry-world test has been performed.
+The earlier complete upstream run was interrupted; it is not claimed as passed.
+
+Install:
+Close Foundry, replace fvtt-journalinator with the folder in this ZIP, restart Foundry and
+refresh the browser with Ctrl+F5. Local build version shown by the manifest: 0.11.5-boards.26.

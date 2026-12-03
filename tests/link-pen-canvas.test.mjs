@@ -109,15 +109,15 @@ test("while a thread is being drawn the wheel changes the pen, Alt changes hang,
   event(source, "pointerdown", 105, 20);
   assert.ok(canvas.root.querySelector(".jn-link-preview"), "a thread is being drawn");
   wheelEvent(canvas.root, -100);
-  assert.equal(getPen().current.thickness, 2.8);
+  assert.equal(getPen().current.thickness, 3.2);
   wheelEvent(canvas.root, 100, { altKey: true });
   assert.equal(getPen().current.slack, 0.08);
   assert.equal(canvas.view.k, k, "the wheel never zooms mid-drag");
   const preview = canvas.root.querySelector(".jn-link-preview");
   event(canvas.root, "pointermove", 300, 200);
-  assert.match(preview.getAttribute("style"), /--jn-thread-width:2.8/, "the preview wears the pen");
+  assert.match(preview.getAttribute("style"), /--jn-thread-width:3.2/, "the preview wears the pen");
   event(canvas.root, "pointerup", 300, 200);
-  wheelEvent(canvas.root, -100);
+  wheelEvent(canvas.root, 100);
   assert.notEqual(canvas.view.k, k, "with no drag the wheel zooms again");
   canvas.disconnectGeometry();
   canvas.root.remove();
@@ -135,7 +135,7 @@ test("the wheel over the selected thread edits it in throttled writes; other thr
   const writes = () => actions.filter(action => action.type === "updateLink");
 
   const k = canvas.view.k;
-  wheelEvent(hit("l2"), -100);
+  wheelEvent(hit("l2"), 100);
   assert.equal(writes().length, 0, "an unselected thread does not capture the wheel");
   assert.notEqual(canvas.view.k, k);
 
@@ -222,7 +222,7 @@ test("the GM keeps a sender's pen style only as validated cosmetics", async () =
   assert.equal(created.length, 1);
   const hostile = created[0][1];
   assert.deepEqual([hostile.material, hostile.thickness, hostile.slack, hostile.pattern, hostile.ends, hostile.color],
-    ["linen", 5, 0, "continuous", "standard", ""]);
+    ["linen", 15, 0, "continuous", "standard", ""]);
   assert.equal(hostile.label, "", "a client can no longer write a label");
   assert.equal(hostile.extra, undefined);
   assert.equal(hostile.source, `n:${notes[0].id}:main`, "style can never redirect the endpoints");

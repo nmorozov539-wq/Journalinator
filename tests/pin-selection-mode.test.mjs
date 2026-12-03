@@ -859,7 +859,10 @@ test("dragging one pin snaps to a destination, with a reversible private merge",
   document.body.append(canvas.root);
   canvas.pinsEnabled = true;
   try {
-    assert.equal(await workspace.boardPinAction({ type: "merge", source, target: otherMain }), false);
+    assert.equal(await workspace.boardPinAction({ type: "merge", source, target: otherMain }), true);
+    assert.equal(privateStore.read(page).notes[note.id].attachment.mainPinEnabled,false);
+    assert.equal(await workspace.undo(),true);
+    assert.deepEqual(privateStore.read(page),before);
     canvas.update(workspace.notes(), workspace.layout());
     canvas.setSelectionMode({ mode: "pins", excludeMainPins: false });
     canvas.view = { x: 0, y: 0, k: 1 };
@@ -870,7 +873,7 @@ test("dragging one pin snaps to a destination, with a reversible private merge",
     const banned = canvas.pins.point(otherMain);
     event(sourceEl, "pointerdown", start.x, start.y);
     event(canvas.root, "pointermove", banned.x, banned.y);
-    assert.equal(mainEl.classList.contains("jn-pin-merge-target"), false);
+    assert.equal(mainEl.classList.contains("jn-pin-merge-target"), true);
     event(canvas.root, "pointermove", free.x, free.y);
     assert.ok(targetEl.classList.contains("jn-pin-merge-target"));
     canvas.root.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -898,4 +901,33 @@ test("dragging one pin snaps to a destination, with a reversible private merge",
     canvas.root.remove();
     await workspace.destroy();
   }
+});
+
+test('private main-pin merge transfers incoming and outgoing links to the destination note and undoes exactly',async()=>{
+  const page=await privateStore.createFor(gm),workspace=new PrivateWorkspace();
+  workspace.setPage(page);
+  const data=privateStore.read(page),made=[];
+  for (let i=0;i<3;i++) {
+    const item=privateStore.makeNote({body:`# Transfer ${i}`,x:i*400,y:600,cards:data.layout.cards,notes:data.notes});
+    data.notes[item.note.id]=item.note;data.layout.cards[item.note.id]=item.card;made.push(item.note);
+  }
+  const [a,b,c]=made;
+  a.links=[{id:'outgoing',targetId:c.id,sourceAnchorId:'main',targetAnchorId:'main',label:'keep'}];
+  b.links=[];
+  c.links=[{id:'incoming',targetId:a.id,sourceAnchorId:'main',targetAnchorId:'main'}];
+  await privateStore.save(page,data,privateStore.flags(page).rev);workspace.reloadWorkspace();
+  const before=privateStore.read(page);
+  try {
+    assert.equal(await workspace.boardPinAction({type:'merge',source:pinRef(a.id),target:pinRef(b.id)}),true);
+    const after=privateStore.read(page);
+    assert.deepEqual(after.notes[a.id].links,[]);
+    assert.equal(after.notes[b.id].links[0].sourcePinRef,pinRef(b.id));
+    assert.equal(after.notes[b.id].links[0].targetId,c.id);
+    assert.equal(after.notes[c.id].links[0].targetId,b.id);
+    assert.equal(after.notes[c.id].links[0].targetPinRef,pinRef(b.id));
+    assert.equal(after.notes[a.id].attachment.mainPinEnabled,false);
+    assert.ok(after.notes[a.id] && after.notes[b.id]);
+    assert.equal(await workspace.undo(),true);
+    assert.deepEqual(privateStore.read(page),before);
+  } finally {await workspace.destroy();}
 });

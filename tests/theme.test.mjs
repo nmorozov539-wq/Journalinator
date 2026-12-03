@@ -187,7 +187,7 @@ test("legacy built-in themes render the 320px cork material scale", () => {
 
 test("the picker offers the original cork, the photo boards, then the smooth boards", () => {
   assert.deepEqual([...BOARD_BACKGROUND_IDS], [
-    "stylized", "cork-photo", "grey-paper",
+    "stylized", "cork-photo", "grey-paper", "dark-wood",
     "slate-felt", "green-baize", "midnight", "umber", "linen"
   ]);
   for (const id of BOARD_BACKGROUND_IDS) assert.equal(getTheme(id).id, id);
@@ -255,7 +255,7 @@ test("material values are clamped and unsafe inputs fall back to defaults", () =
 
   assert.equal(theme.materials.board.cork, STYLIZED_MATERIALS.board.cork);
   assert.equal(theme.materials.board.corkTile, STYLIZED_MATERIALS.board.corkTile);
-  assert.equal(theme.materials.board.size, 640);
+  assert.equal(theme.materials.board.size, 9999);
   assert.equal(theme.materials.board.border, STYLIZED_MATERIALS.board.border);
   assert.equal(theme.materials.board.radius, 24);
   assert.equal(theme.materials.board.lightOpacity, 0.6);

@@ -143,7 +143,7 @@ test("built-in background, note, link and pin defaults resolve offline", () => {
   assert.equal(link.value.material.base, 3.4);
   assert.equal(link.value.thickness, 2.6);
   assert.equal(link.value.hang, 0.09);
-  assert.equal(link.value.color, "#b85d4d");
+  assert.equal(link.value.color, "#6e0d02");
   assert.equal(link.value.secondaryColor, "#c7a45e");
 
   const pin = resolve(pinTarget, { pin: {} }, { registry });

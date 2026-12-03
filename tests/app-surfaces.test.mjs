@@ -407,3 +407,319 @@ test("keyboard paste selects the clipboard for the active view", () => {
   assert.deepEqual(activeClipboardEntries("shared", [], own), [],
     "a private-only clipboard does not paste into the shared view");
 });
+
+test("board creation lives in the shared and private top toolbars and switches cleanly to the pin tool", async () => {
+  const privatePage=await privateStore.createFor(gm);
+  const app=new JournalApp();
+  app._onFirstRender();
+  const {host}=await mount(app);
+  app._onRender();
+  const redraw=async()=>{app._replaceHTML(await app._renderHTML(await app._prepareContext()),host);app._onRender();};
+  try {
+    const button=host.querySelector('.journalinator-sub-board');
+    assert.ok(button?.closest('.jn-toolbar-group'));
+    assert.equal(host.querySelector('.jn-canvas .jn-board-create'),null);
+    button.click();
+    assert.equal(button.getAttribute('aria-pressed'),'true');
+    assert.ok(host.querySelector('.jn-canvas.jn-creating-board'));
+    host.querySelector('.journalinator-add-pin').click();
+    assert.equal(button.getAttribute('aria-pressed'),'false');
+    host.querySelector('.jn-view-option[data-view="private"]').click();
+    await redraw();
+    const privateButton=host.querySelector('.journalinator-sub-board');
+    assert.ok(privateButton?.closest('.jn-toolbar-group'));
+    privateButton.click();
+    assert.equal(privateButton.getAttribute('aria-pressed'),'true');
+    const canvas=host.querySelector('.jn-canvas');
+    canvas.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+    assert.equal(privateButton.getAttribute('aria-pressed'),'false');
+  } finally {
+    closeApp(app,host);
+    containers.private.pages.delete(privatePage.id);
+  }
+});
+
+test('rebinding the toolbar never toggles the board tool twice per click', async()=>{
+  const app=new JournalApp();
+  const {host}=await mount(app);
+  try {
+    app._topbar.bindCreation(host);
+    app._topbar.bindCreation(host);
+    const button=host.querySelector('.journalinator-sub-board');
+    button.click();
+    assert.equal(app._sharedCanvas().visualBoards.armed,true);
+    assert.equal(button.getAttribute('aria-pressed'),'true');
+    button.click();
+    assert.equal(app._sharedCanvas().visualBoards.armed,false);
+  } finally { closeApp(app,host); }
+});
+
+test("document hooks retain the canvas subtree while a board is being dragged", async () => {
+  const layout=containers.shared.pages.get(containers.ids.layoutPage);
+  const previous=layout.system.subBoards;
+  layout.system.subBoards={...previous,dragBoard:{x:0,y:0,width:1200,height:900,createdBy:gm.id}};
+  const app=new JournalApp();app._onFirstRender();
+  const {host}=await mount(app);app._onRender();
+  let renders=0;app.render=()=>{renders++;return app;};
+  try {
+    const root=host.querySelector('.jn-canvas');
+    const board=root.querySelector('[data-board-id="dragBoard"]');
+    const fire=(target,type,x,y)=>target.dispatchEvent(new MouseEvent(type,{bubbles:true,cancelable:true,button:0,clientX:x,clientY:y}));
+    fire(board.querySelector('[data-board-move]'),'pointerdown',100,100);
+    fire(root,'pointermove',150,125);
+    assert.equal(board.style.left,'50px');
+    Hooks.callAll('updateUser',gm);
+    assert.equal(renders,0,'an unrelated hook must not reparent the pointer-captured canvas');
+    assert.equal(host.querySelector('.jn-canvas'),root);
+    assert.equal(board.style.left,'50px');
+    fire(root,'pointercancel',150,125);
+  } finally { closeApp(app,host);layout.system.subBoards=previous; }
+});
+
+for (const view of ['shared','private']) test(`${view} board Backspace reaches deletion through the window capture handler`, async () => {
+  const layout=containers.shared.pages.get(containers.ids.layoutPage);
+  const savedBoards=layout.system.subBoards;
+  const rect={x:0,y:0,width:1200,height:900,createdBy:gm.id};
+  let page=null,note=null;
+  if (view==='shared') {
+    layout.system.subBoards={...savedBoards,keyboardBoard:rect};
+    note=await JournalEntryPage.create({name:'jn-note-keyboard',type:'fvtt-journalinator.note',
+      system:{body:'# Must survive board deletion'}},{parent:containers.shared});
+  } else {
+    page=await privateStore.createFor(gm);
+    const workspace=privateStore.read(page);
+    workspace.layout.subBoards={keyboardBoard:rect};
+    const made=privateStore.makeNote({body:'# Must survive board deletion',x:200,y:200,cards:workspace.layout.cards});
+    workspace.notes[made.note.id]=made.note;workspace.layout.cards[made.note.id]=made.card;note=made.note;
+    await privateStore.save(page,workspace,privateStore.flags(page).rev??0);
+  }
+  const app=new JournalApp();app._onFirstRender();
+  const {host}=await mount(app);app._onRender();
+  const hasBoard=()=>view==='shared' ? !!layout.system.subBoards?.keyboardBoard
+    : !!privateStore.read(page).layout.subBoards?.keyboardBoard;
+  try {
+    if(view==='private'){
+      host.querySelector('.jn-view-option[data-view="private"]').click();
+      app._replaceHTML(await app._renderHTML(await app._prepareContext()),host);app._onRender();
+    }
+    const root=host.querySelector('.jn-canvas');
+    const frame=root.querySelector('[data-board-id="keyboardBoard"] [data-board-move]');
+    assert.ok(frame);
+    frame.dispatchEvent(new MouseEvent('pointerdown',{bubbles:true,cancelable:true,button:0,clientX:100,clientY:100}));
+    root.dispatchEvent(new MouseEvent('pointerup',{bubbles:true,cancelable:true,button:0,clientX:100,clientY:100}));
+    assert.equal(document.activeElement,root,'a real frame selection gives the canvas keyboard focus');
+    const input=document.createElement('textarea');root.append(input);input.focus();
+    input.dispatchEvent(new KeyboardEvent('keydown',{key:'Backspace',code:'Backspace',bubbles:true,cancelable:true}));
+    assert.ok(hasBoard(),'editing text must not remove a selected board');
+    root.focus();
+    const repeat=new KeyboardEvent('keydown',{key:'Backspace',code:'Backspace',repeat:true,bubbles:true,cancelable:true});
+    root.dispatchEvent(repeat);assert.ok(hasBoard(),'held-key repeats do not issue deletion');
+    const event=new KeyboardEvent('keydown',{key:'Backspace',code:'Backspace',bubbles:true,cancelable:true});
+    document.activeElement.dispatchEvent(event);
+    await new Promise(resolve=>setTimeout(resolve,10));
+    assert.equal(event.defaultPrevented,true);
+    assert.equal(hasBoard(),false,'the full application must delete the selected board');
+    assert.ok(view==='shared' ? containers.shared.pages.get(note.id) && !note.system.deleted
+      : privateStore.read(page).notes[note.id],'deleting a board preserves its notes');
+  } finally {
+    closeApp(app,host);layout.system.subBoards=savedBoards;
+    if(view==='shared')containers.shared.pages.delete(note.id);
+    if(page)containers.private.pages.delete(page.id);
+  }
+});
+
+for (const view of ['shared','private']) test(`${view} board drag survives the new card diff and geometry controllers`, async () => {
+  const layoutPage = containers.shared.pages.get(containers.ids.layoutPage);
+  const previous = structuredClone(layoutPage.system);
+  const rect = {x:0,y:0,width:1400,height:1000,createdBy:gm.id};
+  let page, note, noteId;
+  if (view === 'shared') {
+    note = await JournalEntryPage.create({name:'drag-member',type:'fvtt-journalinator.note',
+      system:{body:'# Board member'}},{parent:containers.shared});
+    noteId = note.id;
+    layoutPage.system.subBoards = {dragMemberBoard:rect};
+    layoutPage.system.cards[noteId] = {x:300,y:300,autoSizeOrigin:{x:400,y:300},
+      sizing:{mode:'manual',width:200,minHeight:180},anchors:{},rotation:0};
+  } else {
+    page = await privateStore.createFor(gm);
+    const data = privateStore.read(page);
+    const made = privateStore.makeNote({body:'# Board member',x:300,y:300,cards:data.layout.cards});
+    noteId = made.note.id;
+    data.notes[noteId] = made.note;
+    data.layout.cards[noteId] = {...made.card,x:300,y:300,autoSizeOrigin:{x:400,y:300},
+      sizing:{mode:'manual',width:200,minHeight:180}};
+    data.layout.subBoards = {dragMemberBoard:rect};
+    await privateStore.save(page,data,privateStore.flags(page).rev??0);
+  }
+  const app = new JournalApp(); app._onFirstRender();
+  const {host} = await mount(app); app._onRender();
+  try {
+    if (view === 'private') {
+      host.querySelector('.jn-view-option[data-view="private"]').click();
+      app._replaceHTML(await app._renderHTML(await app._prepareContext()),host); app._onRender();
+    }
+    const canvas = view === 'private' ? app._privateWorkspace().canvas : app._sharedCanvas();
+    const card = canvas.cardEls.get(noteId);
+    const start = {x:parseFloat(card.style.left),y:parseFloat(card.style.top)};
+    const fire = (target,type,x,y) => target.dispatchEvent(new MouseEvent(type,
+      {bubbles:true,cancelable:true,button:0,clientX:x,clientY:y}));
+    const frame = canvas.root.querySelector('[data-board-id="dragMemberBoard"] [data-board-move]');
+    fire(frame,'pointerdown',100,100);
+    fire(canvas.root,'pointermove',150,130);
+    canvas.refreshGeometry();
+    assert.equal(parseFloat(card.style.left),start.x+50);
+    assert.equal(parseFloat(card.style.top),start.y+30);
+    // Both an incremental card refresh and a full data sync must retain the drag offset once.
+    canvas.refreshNote(noteId);
+    assert.equal(parseFloat(card.style.left),start.x+50);
+    app._refreshBoard();
+    assert.equal(parseFloat(card.style.left),start.x+50);
+    fire(canvas.root,'pointerup',150,130);
+    await new Promise(resolve=>setTimeout(resolve,30));
+    app._refreshBoard();
+    const saved = view === 'private' ? privateStore.read(page).layout : layoutPage.system;
+    assert.equal(saved.subBoards.dragMemberBoard.x,50);
+    assert.equal(saved.cards[noteId].autoSizeOrigin.x,450);
+    assert.equal(parseFloat(card.style.left),start.x+50,'acknowledgement never doubles or reverses the preview');
+    assert.equal(canvas.visualBoards.pendingMoves.size,0);
+  } finally {
+    closeApp(app,host);
+    Object.assign(layoutPage.system,previous);
+    if (note) containers.shared.pages.delete(note.id);
+    if (page) containers.private.pages.delete(page.id);
+  }
+});
+
+test('all shell tools are in a vertical left rail, with no top header or canvas menu', async()=>{
+  const app=new JournalApp();app._onFirstRender();
+  const {host}=await mount(app);app._onRender();
+  try {
+    const rail=host.querySelector('aside.journalinator-toolrail');
+    assert.ok(rail);
+    assert.equal(rail.getAttribute('aria-orientation'),'vertical');
+    assert.equal(host.querySelector('header.journalinator-topbar'),null);
+    assert.equal(host.querySelector('.jn-toolbar-fold'),null);
+    assert.equal(host.querySelector('.jn-canvas-view-switch'),null);
+    for (const selector of ['.journalinator-new','.journalinator-add-pin','.journalinator-sub-board',
+      '.journalinator-laser','.journalinator-filters','.journalinator-selection-mode',
+        '.jn-search-trigger','.journalinator-fit','.journalinator-trash','.jn-view-menu']) {
+      assert.ok(rail.querySelector(selector),selector);
+    }
+    assert.equal(host.querySelectorAll('.jn-canvas-history-actions').length,1);
+      assert.equal(rail.querySelector('.jn-canvas-history-actions'),null);
+      assert.ok(host.querySelector('.journalinator-root > .jn-canvas-history-actions .jn-canvas-undo'));
+      assert.ok(host.querySelector('.journalinator-root > .jn-canvas-history-actions .jn-canvas-redo'));
+    rail.getBoundingClientRect=()=>({left:0,right:64,top:0,bottom:750,width:64,height:750});
+    const filters=rail.querySelector('.journalinator-filters');
+    const panel=filters.querySelector('.jn-toolbar-panel');
+    filters.getBoundingClientRect=()=>({left:8,right:56,top:600,bottom:634,width:48,height:34});
+    panel.getBoundingClientRect=()=>({left:0,right:260,top:0,bottom:320,width:260,height:320});
+    filters.open=true;filters.dispatchEvent(new Event('toggle'));
+    assert.equal(panel.style.position,'fixed');assert.equal(panel.style.left,'72px');
+    assert.ok(parseFloat(panel.style.top)+320<=window.innerHeight-8);
+    // Foundry UI scaling creates a containing block for fixed elements.
+    rail.getBoundingClientRect=()=>({left:400,right:528,top:100,bottom:750,width:128,height:650});
+    panel.getBoundingClientRect=()=>({left:400,right:920,top:100,bottom:740,width:520,height:640});
+    Object.defineProperty(panel,'offsetWidth',{configurable:true,value:260});
+    Object.defineProperty(panel,'offsetHeight',{configurable:true,value:320});
+    filters.dispatchEvent(new Event('toggle'));
+    assert.equal(panel.style.left,'48px');
+    assert.equal(panel.style.top,'10px');
+    rail.querySelector('.jn-search-trigger').click();
+    assert.ok(rail.querySelector('.journalinator-search-wrap').classList.contains('is-open'));
+    assert.equal(rail.querySelector('.journalinator-search-wrap').style.position,'fixed');
+    rail.querySelector('.jn-search-trigger').click();
+    assert.equal(rail.querySelector('.journalinator-search-wrap').classList.contains('is-open'),false);
+    host.querySelector('.jn-canvas').dispatchEvent(new KeyboardEvent('keydown',{key:'k',ctrlKey:true,bubbles:true,cancelable:true}));
+    assert.ok(rail.querySelector('.journalinator-search-wrap').classList.contains('is-open'));
+    assert.equal(document.activeElement,rail.querySelector('.journalinator-search'));
+  } finally { closeApp(app,host); }
+});
+
+test('left controls match the right control geometry and styling without reserving a blank strip',async()=>{
+  const {readFileSync}=await import('node:fs');
+  const style=document.createElement('style');
+  style.textContent=readFileSync(new URL('../styles/journal/controls.css',import.meta.url),'utf8')
+    + '\n' + readFileSync(new URL('../styles/toolrail.css',import.meta.url),'utf8');
+  document.head.append(style);
+  const app=new JournalApp();const {host}=await mount(app);
+  try {
+    const root=host.querySelector('.journalinator-root');
+    const rail=host.querySelector('.journalinator-toolrail');
+    assert.equal(window.getComputedStyle(root).paddingLeft,'0px');
+    assert.equal(window.getComputedStyle(rail).flexDirection,'column');
+    assert.equal(window.getComputedStyle(rail).position,'absolute');
+    assert.equal(window.getComputedStyle(rail).width,'52px');
+    assert.equal(window.getComputedStyle(rail).backgroundColor,'rgba(0, 0, 0, 0)');
+    const button=host.querySelector('.journalinator-sub-board');
+    assert.equal(window.getComputedStyle(button).width,'32px');
+    assert.equal(window.getComputedStyle(button).height,'32px');
+    const rightColumn=document.createElement('div');rightColumn.className='jn-note-controls';
+    rightColumn.innerHTML='<button class="jn-note-control"><i class="fa-solid fa-font"></i></button>';
+    root.append(rightColumn);
+    const leftStyle=window.getComputedStyle(button),rightStyle=window.getComputedStyle(rightColumn.firstChild);
+    for (const property of ['width','height','borderRadius','borderTopWidth','borderTopStyle',
+      'backgroundColor','boxShadow','paddingLeft','paddingRight']) {
+      assert.equal(leftStyle[property],rightStyle[property],property);
+    }
+    assert.equal(leftStyle.borderRadius,'7px');
+    assert.equal(rail.querySelector('.jn-current-user'),null,'the player color badge is absent');
+    const history=host.querySelector('.jn-canvas-history-actions');
+    assert.equal(window.getComputedStyle(history).right,'13px');
+    assert.equal(window.getComputedStyle(history).top,'12px');
+  } finally { closeApp(app,host);style.remove(); }
+});
+
+for (const view of ['shared','private']) test(`${view}: contextual controls stay below history even with an older top rule`,async()=>{
+  if(view==='private') await privateStore.createFor(gm);
+  const app=new JournalApp();const {host}=await mount(app);
+  const oldStyle=document.createElement('style');
+  oldStyle.textContent='.jn-canvas .jn-note-controls,.jn-canvas .jn-floating-toolbar{top:12px!important}';
+  document.head.append(oldStyle);
+  try {
+    if(view==='private') {app._setView('private');app._replaceHTML(await app._renderHTML(await app._prepareContext()),host);}
+    const canvas=view==='private'?app._privateWorkspace().canvas:app._sharedCanvas();
+    for(const panel of [canvas.selectionBar.element,canvas.floatingToolbar]) {
+      assert.equal(panel.style.getPropertyPriority('top'),'important');
+      assert.equal(window.getComputedStyle(panel).top,'54px');
+      assert.ok(parseFloat(window.getComputedStyle(panel).top)>=12+32+10,
+        'contextual panel clears the complete history row and its gap');
+    }
+  } finally {oldStyle.remove();closeApp(app,host);}
+});
+
+for (const view of ['shared','private']) test(`${view}: every placement tool switches to every other tool in one real click`,async()=>{
+  if(view==='private') await privateStore.createFor(gm);
+  const app=new JournalApp();app._onFirstRender();const {host}=await mount(app);
+  if(view==='private') {app._setView('private');app._replaceHTML(await app._renderHTML(await app._prepareContext()),host);}
+  app._onRender();
+  const canvas=view==='private'?app._privateWorkspace().canvas:app._sharedCanvas();
+  const selectors={note:view==='private'?'.journalinator-private-new':'.journalinator-new',
+    pin:view==='private'?'.journalinator-private-add-pin':'.journalinator-add-pin',
+    board:'.journalinator-sub-board',laser:'.journalinator-laser'};
+  const click=key=>{
+    const button=host.querySelector(selectors[key]);
+    const down=new MouseEvent('pointerdown',{button:0,bubbles:true,cancelable:true,detail:1});
+    Object.defineProperties(down,{isPrimary:{value:true},pointerId:{value:1}});
+    button.dispatchEvent(down);
+    button.dispatchEvent(new MouseEvent('pointerup',{button:0,bubbles:true,cancelable:true,detail:1}));
+    button.dispatchEvent(new MouseEvent('click',{button:0,bubbles:true,cancelable:true,detail:1}));
+  };
+  const state=()=>({note:canvas.notePlacement,pin:canvas.pinTool,board:canvas.visualBoards.armed,
+    laser:host.querySelector('.journalinator-laser').getAttribute('aria-pressed')==='true'});
+  try {
+    for (const from of Object.keys(selectors)) for (const into of Object.keys(selectors)) {
+      if(from===into) continue;
+      app._topbar.prepareTool(canvas,'selection');
+      click(from);click(into);
+      assert.deepEqual(state(),Object.fromEntries(Object.keys(selectors).map(key=>[key,key===into])),`${from} -> ${into}`);
+    }
+    canvas.pinInteraction={mode:'thread',sourceRef:'stale'};
+    click('board');
+    assert.equal(canvas.pinInteraction,null,'a click-armed thread does not survive selecting another tool');
+    app._topbar.prepareTool(canvas,'selection');click('board');
+    host.querySelector('.journalinator-selection-mode > summary').click();
+    assert.ok(Object.values(state()).every(value=>!value),'the selection tool also switches off placement in one click');
+  } finally {await app._onClose();host.remove();}
+});
+

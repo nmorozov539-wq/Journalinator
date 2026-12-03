@@ -139,7 +139,35 @@ function cleanup(canvas) {
 
 const pinEl = (canvas, ref) => canvas.root.querySelector(`[data-pin-ref="${ref}"]`);
 const artOf = pin => pin?.querySelector(".jn-pin-appearance-art");
-const headFill = pin => pin?.querySelector(".jn-pin-appearance-art .jn-ap-pin circle")?.getAttribute("fill");
+const headFill = pin => pin?.querySelector('.jn-amber-pin-gem')?.dataset.playerColor
+  ?? pin?.querySelector(".jn-pin-appearance-art .jn-ap-pin feFlood")?.getAttribute("flood-color");
+
+test('drag ghosts keep every selected Amber artwork and player tint without duplicating SVG ids',()=>{
+  for (const style of ['default','enamel','brass','iron','wood','decorative','wax']) {
+    const note=makeNote('PaintDragPin','# Drag');
+    const layout=makeLayout([note],{pins:{dragPin:{noteId:'',x:700,y:400,
+      appearance:{definitionId:`journalinator:pin-${style}`,playerId:player.id}}}});
+    const {canvas}=makeCanvas();canvas.setLayout(layout);canvas.update([note],layout);
+    try {
+      const source=pinEl(canvas,'p:dragPin');
+      const href=artOf(source).querySelector('image').getAttribute('href');
+      const color=headFill(source),id=artOf(source).querySelector('filter').id;
+      event(source,'pointerdown',700,400);event(source,'pointerup',700,400);
+      event(source,'pointerdown',700,400);event(canvas.root,'pointermove',850,500);
+      const ghost=canvas.root.querySelector('.jn-moving-pin');
+      assert.ok(ghost,style);
+      assert.equal(artOf(ghost).querySelector('image').getAttribute('href'),href,style);
+      assert.equal(headFill(ghost),color,style);
+      assert.equal(ghost.dataset.pinDefinition,source.dataset.pinDefinition);
+      assert.notEqual(artOf(ghost).querySelector('filter').id,id,'SVG ids are unique per instance');
+      assert.equal(ghost.hasAttribute('data-pin-ref'),false,'a ghost is not another merge target');
+      assert.equal(ghost.style.visibility,'');
+      event(canvas.root,'pointermove',860,510);
+      assert.equal(canvas.root.querySelector('.jn-moving-pin'),ghost,'moving reuses the same artwork');
+      event(canvas.root,'pointercancel',860,510);
+    } finally {cleanup(canvas);}
+  }
+});
 
 test("attached and free pins use renderPin while legacy CSS pins stay unchanged", () => {
   const a = makeNote("PaintPinA", "# A");
@@ -344,16 +372,16 @@ test("selection, drag/link creation and delete keep working with canonical pins"
   event(free, "pointerdown", 700, 300);
   event(free, "pointerup", 700, 300);
   event(free, "pointerdown", 700, 300);
-  event(canvas.root, "pointermove", 760, 340);
+  event(canvas.root, "pointermove", 760, 700);
   assert.ok(canvas.root.querySelector(".jn-moving-pin"), "the drag ghost is still created");
-  event(canvas.root, "pointerdown", 760, 340);
-  event(canvas.root, "pointerup", 760, 340);
+  event(canvas.root, "pointerdown", 760, 700);
+  event(canvas.root, "pointerup", 760, 700);
   assert.deepEqual(actions.at(-1), {
-    type: "move", ref: boardPinRef("free1"), noteId: "", x: 760, y: 340
+    type: "move", ref: boardPinRef("free1"), noteId: "", x: 760, y: 700
   }, "canonical pins keep the existing move write");
 
-  event(free, "pointerdown", 760, 340);
-  event(free, "pointerup", 760, 340);
+  event(free, "pointerdown", 760, 700);
+  event(free, "pointerup", 760, 700);
   assert.equal(canvas.selectedPinRef, boardPinRef("free1"));
   key(canvas.root, "Delete");
   assert.deepEqual(actions.at(-1), { type: "delete", ref: boardPinRef("free1") },

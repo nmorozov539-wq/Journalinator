@@ -64,7 +64,7 @@ export function planPinMerge({ layout, live, notes, source, target }) {
   if (source === target) return null;
   const from = readBoardPin(source, layout, live);
   const to = readBoardPin(target, layout, live);
-  if (!from || !to || (from.pinId && from.value.isDefault) || (from.main && to.main)) return null;
+  if (!from || !to || (from.pinId && from.value.isDefault)) return null;
 
   const owners = new Set([from.noteId, to.noteId].filter(Boolean));
   const links = new Map();
@@ -79,15 +79,38 @@ export function planPinMerge({ layout, live, notes, source, target }) {
     }
     pinLinks.set(id, { before: link, after: start === end ? null : { ...link, source: start, target: end } });
   }
-  for (const [id, original] of notes) {
-    const after = original.map(link => {
-      const next = retargetLinkPin(link, id, source, target);
-      if (next !== link && link.targetId) owners.add(link.targetId);
-      return next;
-    });
-    if (after.some((link, index) => link !== original[index])) {
-      owners.add(id);
-      links.set(id, { before: original, after });
+  const afterByOwner = new Map([...notes.keys()].map(id => [id, []]));
+  const usedIds = new Map([...notes].map(([id,list]) => [id,new Set(list.map(link=>link.id))]));
+  for (const [id, original] of notes) for (const link of original) {
+    const sourceMoves = endpointPinRef(link,id,'source') === source;
+    const targetMoves = endpointPinRef(link,link.targetId,'target') === source;
+    let next = retargetLinkPin(link,id,source,target);
+    const owner = sourceMoves && to.noteId && live.has(id) ? to.noteId : id;
+    if (targetMoves && to.noteId) next = { ...next,targetId:to.noteId };
+    if (!afterByOwner.has(owner)) return null;
+    if (owner !== id) {
+      // Link ids are scoped to a note. Keep both links if the destination already uses this id.
+      const ids = usedIds.get(owner);
+      if (ids.has(next.id)) {
+        const base = validAnchorId(next.id) ? next.id.slice(0,70) : 'link';
+        let index = 1, fresh;
+        do { fresh = `${base}_merge${index++}`; } while (ids.has(fresh));
+        next = { ...next,id:fresh };
+      }
+      ids.add(next.id);
+    }
+    if (next !== link || owner !== id) {
+      owners.add(id); owners.add(owner);
+      if (link.targetId) owners.add(link.targetId);
+      if (next.targetId) owners.add(next.targetId);
+    }
+    if (next !== link && isCollapsedPinThread(next,owner)) continue;
+    afterByOwner.get(owner).push(next);
+  }
+  for (const [id,after] of afterByOwner) {
+    const before = notes.get(id);
+    if (after.length !== before.length || after.some((link,index)=>link!==before[index])) {
+      links.set(id,{before,after}); owners.add(id);
     }
   }
 

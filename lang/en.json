@@ -644,7 +644,6 @@
   "JN.NoteControls.Material": "Material",
   "JN.NoteControls.Text": "Text",
   "JN.NoteControls.Effects": "Effects",
-  "JN.NoteControls.AddImage": "Add image",
   "JN.NoteControls.Stamp": "Stamp",
   "JN.NoteControls.History": "History",
   "JN.NoteControls.Delete": "Delete",
@@ -668,5 +667,18 @@
   "JN.NoteControls.Scale": "Scale",
   "JN.NoteControls.Strength": "Strength",
   "JN.NoteControls.Amount": "Amount",
-  "JN.NoteControls.Amplitude": "Amplitude"
+  "JN.NoteControls.Amplitude": "Amplitude",
+  "JN.Board.Create": "Create a board: drag a rectangle",
+  "JN.Board.Hint": "Drag to create a board · Escape / right click to cancel",
+  "JN.Board.Move": "Drag the frame to move the board and its notes",
+  "JN.Board.Resize": "Resize from a corner; the frame follows the board size",
+  "JN.Board.Delete": "Delete board only; keep notes",
+  "JN.Board.Rejected": "The board could not be changed. Refresh and try again.",
+  "JN.Board.Tool": "Board",
+  "JN.Board.Reload": "Journalinator: reload the page with Ctrl+F5 after installing the Boards build.",
+  "JN.Stamp.amber-fleur": "Amber: Lily",
+  "JN.Stamp.amber-griffin": "Amber: Griffin",
+  "JN.Stamp.amber-laurel": "Amber: Laurel",
+  "JN.Stamp.amber-star": "Amber: Star",
+  "JN.Theme.DarkWood": "Dark wood"
 }

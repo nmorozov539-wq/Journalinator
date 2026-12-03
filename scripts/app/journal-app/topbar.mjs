@@ -19,7 +19,7 @@ import { openPrivateAdmin } from "../private-admin.mjs";
 /** Foundry's tooltip manager is instant and themed; fall back to the native title if it is missing. */
 export function tooltipAttrs(label) {
   const text = foundry.utils.escapeHTML(label.replace(/^\+\s*/, ""));
-  return `${game.tooltip ? `data-tooltip="${text}" data-tooltip-direction="DOWN"` : `title="${text}"`} aria-label="${text}"`;
+  return `${game.tooltip ? `data-tooltip="${text}" data-tooltip-direction="RIGHT"` : `title="${text}"`} aria-label="${text}"`;
 }
 
 function toolbarButton(className, icon, label, disabled = false, badge = null, pressed = false) {
@@ -88,8 +88,7 @@ function bindPenMenu(root, className, { resolveAppearance } = {}) {
 }
 
 export function renderUserBadge() {
-  const escape = foundry.utils.escapeHTML;
-  return `<b class="jn-current-user" title="${escape(game.user.name)}" aria-label="${escape(game.user.name)}"><span class="jn-dot" style="background:${escape(String(game.user.color ?? "#8d8d97"))}"></span></b>`;
+  return "";
 }
 
 export function renderViewSwitch({ privateView, viewMenuOpen }) {
@@ -103,7 +102,7 @@ export function renderViewSwitch({ privateView, viewMenuOpen }) {
     : `<button type="button" class="jn-view-create" title="${t("JN.Private.CreateShort")}"
         aria-label="${t("JN.Private.CreateShort")}"><i class="fa-solid fa-plus" aria-hidden="true"></i></button>`;
   return `<details class="jn-view-menu jn-toolbar-dropdown" aria-label="${t("JN.Private.ViewSwitch")}"${viewMenuOpen ? " open" : ""}>
-        <summary class="jn-view-switch" ${tooltipAttrs(t("JN.Private.ViewSwitch"))}>${viewLabel}<i class="fa-solid fa-chevron-down" aria-hidden="true"></i></summary>
+        <summary class="jn-view-switch" ${tooltipAttrs(t("JN.Private.ViewSwitch"))}><i class="fa-solid fa-layer-group jn-view-glyph" aria-hidden="true"></i><span class="jn-view-label">${viewLabel}</span><i class="fa-solid fa-chevron-down" aria-hidden="true"></i></summary>
         <div class="jn-view-panel">
           <button type="button" class="jn-view-option${privateView ? "" : " on"}" data-view="shared">${t("JN.Private.MainCanvas")}</button>
           <div class="jn-view-private-row">
@@ -222,7 +221,7 @@ export function renderToolbar({
       ${noteButton({ isPrivate: false, disabled: offline })}
       ${pinButton({ isPrivate: false, disabled: offline, active: sharedPinActive })}
       ${penMenuMarkup("journalinator-pen-menu", offline)}
-      ${toolbarButton("journalinator-sub-board", "fa-vector-square", t("JN.TopBar.SubBoardSoon"), true)}
+      ${toolbarButton("journalinator-sub-board", "fa-chalkboard", t("JN.Board.Tool"), offline)}
       ${toolbarButton("journalinator-laser", "laser-pointer", t("JN.TopBar.Laser"))}
     </div>
     <div class="jn-toolbar-group">
@@ -255,7 +254,7 @@ export function renderToolbar({
       ${privatePage ? noteButton({ isPrivate: true, disabled: false }) : ""}
       ${privatePage ? pinButton({ isPrivate: true, disabled: false, active: privatePinActive }) : ""}
       ${privatePage ? penMenuMarkup("journalinator-private-pen-menu") : ""}
-      ${toolbarButton("journalinator-sub-board", "fa-vector-square", t("JN.TopBar.SubBoardSoon"), true)}
+      ${toolbarButton("journalinator-sub-board", "fa-chalkboard", t("JN.Board.Tool"), !privatePage)}
       ${toolbarButton("journalinator-laser", "laser-pointer", t("JN.TopBar.Laser"))}
     </div>
     <div class="jn-toolbar-group">
@@ -281,7 +280,21 @@ export function renderToolbar({
 }
 
 export function createTopbarController(host) {
+  const boardToolBindings = new WeakSet();
+  const noteToolBindings = new WeakSet();
+  const pinToolBindings = new WeakSet();
+  function prepareTool(canvas, tool) {
+    if (!canvas) return;
+    if (tool !== 'laser') host._laser?.deactivate?.();
+    if (tool !== 'note') canvas.cancelNotePlacement?.();
+    if (tool !== 'pin') canvas.deactivatePinTool?.();
+    if (tool !== 'board') canvas.visualBoards?.deactivate();
+    canvas.cancelLinkTool?.();
+    canvas.input?.cancelPinInteraction();
+    canvas.closePinPopover?.();
+  }
   function bindShellControls(root) {
+    bindToolrailFlyouts(root);
     root.querySelector(".jn-toolbar-fold")?.addEventListener("click", () => {
       host._toolbarCollapsed = !host._toolbarCollapsed;
       const bar = root.querySelector(".journalinator-topbar");
@@ -301,6 +314,56 @@ export function createTopbarController(host) {
     });
     root.querySelector(".jn-canvas-undo")?.addEventListener("click", () => host._undo.undoLatest());
   }
+
+  // Flyouts use viewport coordinates so the scrolling rail never clips their contents.
+  function bindToolrailFlyouts(root) {
+    const rail = root.querySelector('.journalinator-toolrail');
+    if (!rail) return;
+    const view = rail.ownerDocument.defaultView;
+    const place = (panel, anchor) => {
+      if (!panel || !anchor) return;
+      const bounds = anchor.getBoundingClientRect();
+      const railBounds = rail.getBoundingClientRect();
+      const vw = view.innerWidth || 1200, vh = view.innerHeight || 750;
+      panel.style.position = 'fixed';
+      panel.style.right = 'auto';
+      panel.style.bottom = 'auto';
+      panel.style.maxWidth = `${Math.max(120,vw-railBounds.right-16)}px`;
+      panel.style.maxHeight = `${Math.max(100,vh-16)}px`;
+      panel.style.left = '0px';
+      panel.style.top = '0px';
+      const rect = panel.getBoundingClientRect();
+      // Foundry may scale its application window. Its transform then becomes the
+      // containing block for fixed flyouts, so convert viewport coordinates back to it.
+      const sx = panel.offsetWidth > 0 && rect.width > 0 ? rect.width/panel.offsetWidth : 1;
+      const sy = panel.offsetHeight > 0 && rect.height > 0 ? rect.height/panel.offsetHeight : 1;
+      const left = Math.max(8,Math.min(railBounds.right+8,vw-(rect.width||300)-8));
+      const top = Math.max(8,Math.min(bounds.top,vh-(rect.height||320)-8));
+      panel.style.left = `${(left-rect.left)/sx}px`;
+      panel.style.top = `${(top-rect.top)/sy}px`;
+    };
+    const sync = () => {
+      rail.querySelectorAll('details[open]').forEach(details => {
+        place(details.querySelector(':scope > .jn-toolbar-panel, :scope > .jn-view-panel'), details);
+      });
+      const search = rail.querySelector('.journalinator-search-wrap');
+      if (search?.classList.contains('is-open') || search?.contains(rail.ownerDocument.activeElement)) {
+        place(search,rail.querySelector('.jn-search-trigger'));
+      }
+    };
+    const schedule = () => { sync(); view.requestAnimationFrame?.(sync); };
+    rail.querySelectorAll('details').forEach(details=>details.addEventListener('toggle',schedule));
+    rail.addEventListener('scroll',sync);
+    rail.addEventListener('focusin',schedule);
+    rail.querySelector('.jn-search-trigger')?.addEventListener('click',schedule);
+    // Lifecycle-owned observers follow the retained app window and disconnect on replacement/close.
+    host._toolrailResizeObserver?.disconnect();
+    if (typeof ResizeObserver === 'function') {
+      host._toolrailResizeObserver = new ResizeObserver(sync);
+      host._toolrailResizeObserver.observe(root);
+    }
+    schedule();
+  }
   function bindThemePicker(root) {
     root.querySelectorAll(".journalinator-theme [data-theme-id]").forEach(option => {
       option.addEventListener("click", async () => {
@@ -314,7 +377,32 @@ export function createTopbarController(host) {
     });
   }
 
+  function syncBoardTool(active) {
+    const canvas = host._currentView() === "private" ? host._privateWorkspace()?.canvas : host._sharedCanvas();
+    active = canvas?.visualBoards?.armed === true;
+    const button = host.element?.querySelector(".journalinator-sub-board");
+    button?.classList.toggle("on", active);
+    button?.setAttribute("aria-pressed", String(active));
+  }
   function bindCreation(root) {
+    const boardButton = root.querySelector(".journalinator-sub-board");
+    if (boardButton && !boardToolBindings.has(boardButton)) {
+      boardToolBindings.add(boardButton);
+      boardButton.addEventListener("click", event => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (boardButton.disabled) return;
+        const canvas = host._currentView() === "private" ? host._privateWorkspace()?.canvas : host._sharedCanvas();
+        if (!canvas?.visualBoards) {
+          ui.notifications?.warn(t("JN.Board.Reload"));
+          return;
+        }
+        prepareTool(canvas, 'board');
+        canvas.visualBoards.toggle();
+        syncBoardTool();
+      });
+    }
+    syncBoardTool();
     const bindNoteTool = ({ mainSelector, menuSelector, canvas, ready, begin }) => {
       const main = root.querySelector(mainSelector);
       const menu = root.querySelector(menuSelector);
@@ -325,10 +413,13 @@ export function createTopbarController(host) {
         main.classList.toggle("on", active);
         main.setAttribute("aria-pressed", String(active));
       };
+      if (noteToolBindings.has(main)) { syncPressed(); return; }
+      noteToolBindings.add(main);
       main.addEventListener("click", event => {
         event.preventDefault();
         event.stopPropagation();
         if (blocked()) return;
+        prepareTool(canvas, 'note');
         ready();
         if (canvas?.notePlacement) canvas.cancelNotePlacement();
         else begin();
@@ -340,6 +431,7 @@ export function createTopbarController(host) {
           event.stopPropagation();
         }
         if (blocked()) return;
+        prepareTool(canvas, 'selection');
         ready();
         canvas?.cancelNotePlacement();
         syncPressed();
@@ -383,10 +475,13 @@ export function createTopbarController(host) {
       const main = root.querySelector(mainSelector);
       const menu = root.querySelector(menuSelector);
       if (!main) continue;
+      if (pinToolBindings.has(main)) continue;
+      pinToolBindings.add(main);
       main.addEventListener("click", event => {
         event.preventDefault();
         event.stopPropagation();
         if (main.disabled) return;
+        prepareTool(canvas, 'pin');
         canvas.closePinPopover();
         menu?.setAttribute("aria-expanded", "false");
         canvas.togglePinTool();
@@ -395,6 +490,7 @@ export function createTopbarController(host) {
         event.preventDefault();
         event.stopPropagation();
         if (menu.disabled) return;
+        host._laser?.deactivate?.();
         if (canvas.pinPopover) {
           canvas.closePinPopover();
           menu.setAttribute("aria-expanded", "false");
@@ -407,8 +503,14 @@ export function createTopbarController(host) {
   }
 
   function bindSelectionMode(root) {
+    root.querySelector('.journalinator-selection-mode > summary')?.addEventListener('click',()=>{
+      const canvas = host._currentView() === 'private' ? host._privateWorkspace()?.canvas : host._sharedCanvas();
+      prepareTool(canvas,'selection');
+    });
     root.querySelectorAll(".journalinator-selection-mode input").forEach(input => {
       input.addEventListener("change", () => {
+        const canvas = host._currentView() === 'private' ? host._privateWorkspace()?.canvas : host._sharedCanvas();
+        prepareTool(canvas, 'selection');
         if (input.dataset.selectionMode) {
           host._selectionMode = ["all", "notes", "pins", "links"].includes(input.value) ? input.value : "all";
         } else if (Object.hasOwn(input.dataset, "selectionExcludeMain")) {
@@ -503,6 +605,8 @@ export function createTopbarController(host) {
   }
 
   return {
+    prepareTool,
+    syncBoardTool,
     bindShellControls,
     bindThemePicker,
     bindCreation,

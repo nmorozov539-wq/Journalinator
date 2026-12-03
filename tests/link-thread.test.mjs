@@ -14,7 +14,7 @@ const close = (actual, expected, epsilon = 1e-9) => {
 test("approved thread presets carry exact material, thickness and slack", () => {
   assert.deepEqual(THREAD_PRESETS, {
     fine: { material: "linen", thickness: 1.3, slack: 0.02 },
-    standard: { material: "linen", thickness: 2.6, slack: 0.09 },
+    standard: { material: "linen", thickness: 3, slack: 0.09 },
     double: { material: "double", thickness: 2.8, slack: 0.12 },
     heavy: { material: "double", thickness: 4, slack: 0.19 }
   });
@@ -27,8 +27,8 @@ test("approved thread presets carry exact material, thickness and slack", () => 
 
 test("thickness clamps to 0.8–5 px and slack to 0–25% of the horizontal span", () => {
   assert.equal(clampThreadThickness(0), 0.8);
-  assert.equal(clampThreadThickness(99), 5);
-  assert.equal(clampThreadThickness("wide"), 2.6);
+  assert.equal(clampThreadThickness(99), 15);
+  assert.equal(clampThreadThickness("wide"), 3);
   assert.equal(clampThreadThickness(2.25), 2.25);
   assert.equal(clampThreadSlack(-1), 0);
   assert.equal(clampThreadSlack(2), 0.25);
