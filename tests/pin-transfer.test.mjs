@@ -43,7 +43,7 @@ test("private transfers copy note pins and remap connection identities", () => {
   assert.deepEqual([newPin.noteId, newPin.x, newPin.y], [newFirst, 0.25, 0.75]);
   assert.deepEqual(Object.values(imported.workspace.layout.pinLinks)[0], {
     source: `p:${newPinId}`, target: `n:${newSecond}:main`,
-    label: "", color: "", material: "linen", thickness: 2.6, slack: 0.09,
+    label: "", color: "", material: "linen", thickness: 3, slack: 0.09,
     pattern: "continuous", ends: "standard", secondaryColor: ""
   }, "v2 pin links carry normalized cosmetics");
   assert.equal(source.layout.pins.manual.noteId, first.note.id,

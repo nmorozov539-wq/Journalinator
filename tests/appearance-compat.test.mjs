@@ -127,7 +127,7 @@ test("link projection maps linen/double materials and slack to hang", () => {
 
   const defaults = projectLegacyLink({});
   assert.equal(defaults.materialId, "journalinator:link-linen");
-  assert.equal(defaults.thickness, 2.6);
+  assert.equal(defaults.thickness, 3);
   assert.equal(defaults.hang, 0.09);
 
   const themed = projectLegacyLink({ color: "link3" }, getTheme("stylized"));

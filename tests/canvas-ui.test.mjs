@@ -234,7 +234,7 @@ test("double-clicking the resize handle restores automatic sizing (no Size butto
     }));
     assert.deepEqual(actions, [[note._id]]);
     assert.doesNotMatch(card.className, /\bjn-sized\b/);
-    assert.equal(card.style.width, "300px", "immediate automatic preview");
+    assert.equal(card.style.width, "600px", "immediate automatic preview");
   } finally { cleanup(canvas); }
 });
 

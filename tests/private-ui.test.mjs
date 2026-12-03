@@ -272,8 +272,15 @@ test("+ Note and empty double-click open the shared Blank/Document/Profile menu"
     assert.equal(workspace.editor.editor.root.querySelector('[data-action="layout"]'), null);
 
     await workspace.editor.close();
+    // The old fixed click point is inside the enlarged Profile paper in 0.11.6.
+    // Place this gesture beyond its rotated bounds so it still tests empty canvas.
+    const box = workspace.canvas.cardBox(notes[0].id ?? notes[0]._id);
+    const rect = workspace.canvas.root.getBoundingClientRect();
+    const view = workspace.canvas.view;
     workspace.canvas.root.dispatchEvent(new MouseEvent("dblclick", {
-      bubbles: true, cancelable: true, clientX: 300, clientY: 240, button: 0
+      bubbles: true, cancelable: true, button: 0,
+      clientX: rect.left + view.x + (box.x + Math.hypot(box.w, box.h) + 100) * view.k,
+      clientY: rect.top + view.y + box.y * view.k
     }));
     const boardMenu = document.querySelector(".jn-creation-menu");
     assert.ok(boardMenu, "an empty-board double-click opens the same anchored menu");
@@ -1288,7 +1295,7 @@ test("private pin actions enforce reference scans, appearance transfer and local
   }
 });
 
-test("private viewport persists per workspace page and restores on switch", async () => {
+test("private viewport persists per workspace page and restores with the native zoom cap", async () => {
   const user = freshUser();
   const page = await createPageFor(user);
   const { workspace, slot } = await mountWorkspace(page);
@@ -1310,7 +1317,8 @@ test("private viewport persists per workspace page and restores on switch", asyn
     workspace.setPage(page);
     assert.equal(Math.round(workspace.canvas.view.x), 140, "the stored viewport is restored");
     assert.equal(Math.round(workspace.canvas.view.y), -60);
-    assert.ok(Math.abs(workspace.canvas.view.k - 1.4) < 0.001);
+    assert.equal(workspace.workspace.layout.viewport.zoom, 1, "persisted zoom respects the native cap");
+    assert.equal(workspace.canvas.view.k, 1, "restoring the workspace keeps the capped zoom");
   } finally {
     await discard(workspace, slot);
   }

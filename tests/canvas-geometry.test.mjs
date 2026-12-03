@@ -135,19 +135,19 @@ test("canvas derives auto width/height and keeps the main pin fixed across updat
   try {
     const card = canvas.cardEls.get(note._id);
     const origin = notesStore.getLayout().cards[note._id].autoSizeOrigin;
-    assert.equal(card.style.width, "300px");
-    assert.ok(Number.parseFloat(card.style.minHeight) >= 190);
+    assert.equal(card.style.width, "600px");
+    assert.ok(Number.parseFloat(card.style.minHeight) >= 380);
     assertNear(Number.parseFloat(pin(canvas, note._id).style.left), origin.x, "initial pin x");
     assertNear(Number.parseFloat(pin(canvas, note._id).style.top), origin.y, "initial pin y");
 
     const grown = { ...note, system: { ...note.system, body: "# Auto\n\n" + "x".repeat(40) } };
     canvas.update([grown], notesStore.getLayout());
-    assert.equal(card.style.width, "380px", "long unbroken run widens one step family");
+    assert.equal(card.style.width, "760px", "long unbroken run widens one step family");
     assertNear(Number.parseFloat(pin(canvas, note._id).style.left), origin.x, "grown pin x");
     assertNear(Number.parseFloat(pin(canvas, note._id).style.top), origin.y, "grown pin y");
 
     canvas.update([note], notesStore.getLayout());
-    assert.equal(card.style.width, "300px", "deletion shrinks without hysteresis");
+    assert.equal(card.style.width, "600px", "deletion shrinks without hysteresis");
     assertNear(Number.parseFloat(pin(canvas, note._id).style.left), origin.x, "shrunk pin x");
     assertNear(Number.parseFloat(pin(canvas, note._id).style.top), origin.y, "shrunk pin y");
   } finally { cleanup(canvas); }
@@ -174,11 +174,11 @@ test("a missing autoSizeOrigin initializes from the measured box without drift",
     });
     assertNear(initialLeft, expectedTopLeft.x, "initial left preserves the 220x120 origin", 1e-9);
     assertNear(initialPin, expectedOrigin.x, "virtual origin is the measured top-center");
-    assert.equal(initialBox.w, 300, "titled content grows the legacy box to Document width");
+    assert.equal(initialBox.w, 600, "titled content grows the legacy box to Document width");
 
     const grown = { ...note, system: { ...note.system, body: "# Legacy\n\n" + "x".repeat(40) } };
     canvas.update([grown], layout);
-    assert.equal(card.style.width, "380px");
+    assert.equal(card.style.width, "760px");
     assertNear(Number.parseFloat(pin(canvas, note._id).style.left), initialPin,
       "missing origin is remembered in memory, not re-derived from the changed width");
 
@@ -230,14 +230,14 @@ test("manual resize enters manual sizing and the resize handle double-click rest
     }));
     assert.deepEqual(automatic, [[note._id]]);
     assert.doesNotMatch(card.className, /\bjn-sized\b/);
-    assert.equal(card.style.width, "300px", "immediate automatic preview");
+    assert.equal(card.style.width, "600px", "immediate automatic preview");
     assert.equal(card.style.height, "", "automatic height is a minimum, never fixed");
 
     layout = structuredClone(manual);
     layout.cards[note._id].sizing = { mode: "auto", width: null, minHeight: null };
     canvas.update([note], layout);
-    assert.equal(card.style.width, "300px");
-    assert.ok(Number.parseFloat(card.style.minHeight) >= 190);
+    assert.equal(card.style.width, "600px");
+    assert.ok(Number.parseFloat(card.style.minHeight) >= 380);
   } finally { cleanup(canvas); }
 });
 
@@ -295,14 +295,14 @@ test("an observed size change during a resize gesture does not revert the drag",
     canvas.root.dispatchEvent(new MouseEvent("pointermove", {
       bubbles: true, cancelable: true, clientX: 220, clientY: 180, button: 0
     }));
-    assert.equal(card.style.width, "420px");
+    assert.equal(card.style.width, "720px");
     observerCallback?.([{ target: card }]);
     canvas.refreshGeometry();
-    assert.equal(card.style.width, "420px", "manual gesture survives an observer refresh");
+    assert.equal(card.style.width, "720px", "manual gesture survives an observer refresh");
     canvas.root.dispatchEvent(new MouseEvent("pointerup", {
       bubbles: true, cancelable: true, clientX: 220, clientY: 180, button: 0
     }));
-    assert.deepEqual(resized, [[note._id, 420, 270]]);
+    assert.deepEqual(resized, [[note._id, 720, 460]]);
   } finally {
     globalThis.ResizeObserver = originalObserver;
     cleanup(canvas);
@@ -362,7 +362,7 @@ test("attached pins follow the resized paper while free pins stay put", async ()
     const grown = { ...note, system: { ...note.system, body: "# Pins\n\n" + "x".repeat(40) } };
     canvas.update([grown], layout);
     const box = canvas.cardBox(note._id);
-    assert.equal(box.w, 380);
+    assert.equal(box.w, 760);
     assertNear(Number.parseFloat(pin(canvas, note._id).style.left), origin.x, "main pin fixed");
     assertNear(Number.parseFloat(pin(canvas, note._id).style.top), origin.y, "main pin fixed");
 
