@@ -1,6 +1,6 @@
 import { BOARD_TEXTURE_DATA as TEXTURES } from './board-texture-data.mjs';
 
-export const BOARD_BACKING_INSET = 144;
+export const BOARD_BACKING_INSET = TEXTURES.backingInset;
 export const SOURCE_CACHE_BYTES = 32 * 1024 * 1024;
 export const ARTWORK_CACHE_BYTES = 128 * 1024 * 1024;
 
@@ -61,55 +61,35 @@ export class BoardResourceCache {
   }
 }
 
-/** These source rectangles are actual files, not transparent 8192px SVG image planes. */
+/** Repeat the native backing; scale decorative rails/corners as before. */
 export function boardDrawPlan(width, height) {
   const scale = boardFrameScale(width,height);
   const inset = BOARD_BACKING_INSET * scale;
   const backing = [inset,inset,Math.max(0,width-2*inset),Math.max(0,height-2*inset)];
-  const woodInset = 56 * scale;
-  const wood = [woodInset,woodInset,Math.max(0,width-2*woodInset),Math.max(0,height-2*woodInset)];
   const plan = [];
-  const step = TEXTURES.tileSize;
-  // The original BG has a transparent outer margin. Crop from its opaque interior,
-  // otherwise shrinking only the frame exposes that margin as a gap. A mirrored
-  // continuation covers extreme rectangles wider than the usable source interior.
-  // Every background pixel remains 1:1; no resize of the backing texture occurs.
-  const sourceStart=144, sourceEnd=8000, span=sourceEnd-sourceStart;
-  for (let row=0; row*span<backing[3]; row++) {
-    for (let col=0; col*span<backing[2]; col++) {
-      const x0=backing[0]+col*span, y0=backing[1]+row*span;
-      const w=Math.min(span,backing[2]-col*span), h=Math.min(span,backing[3]-row*span);
+  const bg = TEXTURES.background;
+  // Mirrored continuation preserves the native pixel density for large boards.
+  for (let row=0; row*bg.height<backing[3]; row++) {
+    for (let col=0; col*bg.width<backing[2]; col++) {
+      const x=backing[0]+col*bg.width, y=backing[1]+row*bg.height;
+      const w=Math.min(bg.width,backing[2]-col*bg.width);
+      const h=Math.min(bg.height,backing[3]-row*bg.height);
       const flipX=col%2===1, flipY=row%2===1;
-      const sx=flipX ? sourceEnd-w : sourceStart, sy=flipY ? sourceEnd-h : sourceStart;
-      const transform=[flipX?-1:1,0,0,flipY?-1:1,
-        flipX?x0+sourceEnd:x0-sourceStart, flipY?y0+sourceEnd:y0-sourceStart];
-      for (let y=Math.floor(sy/step); y<Math.ceil((sy+h)/step); y++) {
-        for (let x=Math.floor(sx/step); x<Math.ceil((sx+w)/step); x++) {
-          plan.push({ file:`background-${x}-${y}.webp`,x:x*step,y:y*step,clip:[x0,y0,w,h],transform });
-        }
-      }
+      plan.push({file:bg.file,x:0,y:0,clip:[x,y,w,h],
+        transform:[flipX?-1:1,0,0,flipY?-1:1,
+          x+(flipX?w:0),y+(flipY?h:0)]});
     }
   }
-  const beam = TEXTURES.beam;
-  // Stretch only along each rail's length. Start/end overhangs scale with the corners,
-  // so wide or tall rectangles cannot open a gap at the corner joins.
-  const lengthScale = length => (length - (TEXTURES.size-beam.height)*scale) / beam.height;
-  const vertical = lengthScale(height), horizontal = lengthScale(width);
-  const vy = beam.y * (scale-vertical), hx = beam.y * (scale-horizontal);
-  const transforms = [[scale,0,0,vertical,0,vy],[-scale,0,0,vertical,width,vy],
-    [0,scale,horizontal,0,hx,0],[0,-scale,horizontal,0,hx,height]];
-  for (let side=0;side<transforms.length;side++) {
-    const beam=TEXTURES.beam, step=beam.tileSize;
-    const end=beam.y+beam.height;
-    for (let i=0;beam.y+i*step<end;i++) {
-      plan.push({ file:`${beam.prefix}${i}.webp`, x:beam.x, y:beam.y+i*step,
-        width:beam.width, height:Math.min(step,beam.height-i*step), clip:wood, transform:transforms[side] });
-    }
-  }
-  const corners = [[scale,0,0,scale,0,0],[-scale,0,0,scale,width,0],
+  const beam=TEXTURES.beam;
+  const vertical=height/beam.height, horizontal=width/beam.height;
+  const transforms=[[scale,0,0,vertical,0,0],[-scale,0,0,vertical,width,0],
+    [0,scale,horizontal,0,0,0],[0,-scale,horizontal,0,0,height]];
+  for(const transform of transforms) plan.push({file:beam.file,x:0,y:0,
+    clip:[0,0,width,height],transform});
+  const corners=[[scale,0,0,scale,0,0],[-scale,0,0,scale,width,0],
     [scale,0,0,-scale,0,height],[-scale,0,0,-scale,width,height]];
-  for (let i=0;i<4;i++) plan.push({ ...TEXTURES.corner, transform:corners[i],
-    clip:[i%2*width/2, Math.floor(i/2)*height/2, width/2, height/2] });
+  for(let i=0;i<4;i++) plan.push({...TEXTURES.corner,transform:corners[i],
+    clip:[i%2*width/2,Math.floor(i/2)*height/2,width/2,height/2]});
   return plan;
 }
 
@@ -155,7 +135,7 @@ export async function composeBoard(width, height, { acquireSource, createCanvas,
           ctx.drawImage(image,operation.x,operation.y);
           // Downsampling separate tiles samples transparent pixels beyond their edges.
           // Extend only their border texels by one output pixel to prevent dark grid seams.
-          if(operation.file.startsWith('background-') && (rasterWidth<width || rasterHeight<height)) {
+          if(operation.file === TEXTURES.background.file && (rasterWidth<width || rasterHeight<height)) {
             const w=image.width,h=image.height,px=width/rasterWidth,py=height/rasterHeight;
             ctx.drawImage(image,w-1,0,1,h,operation.x+w-1,operation.y,1+px,h);
             ctx.drawImage(image,0,h-1,w,1,operation.x,operation.y+h-1,w,1+py);

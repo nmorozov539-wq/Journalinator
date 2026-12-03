@@ -1,3 +1,4 @@
+import { BOARD_TEXTURE_DATA as TEXTURES } from '../board-texture-data.mjs';
 import { boardRect, boardMembers, resizeBoardEdge, normalizeBoards, validBoard } from '../visual-boards.mjs';
 import { t } from '../i18n.mjs';
 import { boardArtworkCache, boardImageMarkup, boardRasterSupported, boardFrameScale, boardRasterSize } from '../board-raster.mjs';
@@ -210,10 +211,10 @@ export default class VisualBoardLayer {
     Object.assign(el.style, { left: `${board.x}px`, top: `${board.y}px`, width: `${board.width}px`, height: `${board.height}px` });
     const scale=boardFrameScale(board.width,board.height);
     el.style.setProperty('--jn-board-shadow',`0 ${18*scale}px ${24*scale}px ${-8*scale}px #0009, ${12*scale}px ${44*scale}px ${72*scale}px ${-12*scale}px #0007`);
-    el.style.setProperty('--jn-frame-inset',`${56*scale}px`);
-    el.style.setProperty('--jn-frame-hit',`${456*scale}px`);
-    el.style.setProperty('--jn-corner-inset',`${49*scale}px`);
-    el.style.setProperty('--jn-corner-hit',`${454*scale}px`);
+    el.style.setProperty('--jn-frame-inset',`${TEXTURES.woodInset*scale}px`);
+    el.style.setProperty('--jn-frame-hit',`${TEXTURES.beam.hitWidth*scale}px`);
+    el.style.setProperty('--jn-corner-inset',`${TEXTURES.corner.x*scale}px`);
+    el.style.setProperty('--jn-corner-hit',`${TEXTURES.corner.width*scale}px`);
   }
   stop(event) { event?.preventDefault(); event?.stopImmediatePropagation(); }
   down(event) {

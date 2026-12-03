@@ -1,3 +1,4 @@
+import {BOARD_TEXTURE_DATA as TEXTURES} from '../scripts/board-texture-data.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
@@ -11,17 +12,17 @@ test('cropped artwork keeps native pixel size while every frame edge follows its
   assert.equal(image.getAttribute('height'),'700');
   assert.equal(image.style.width,'1000px');
   const plan=boardDrawPlan(1000,700);
-  const tiles=plan.filter(p=>p.file.startsWith('background-'));
-  assert.equal(tiles.length,6,'only the cropped opaque backing tiles are decoded');
+  const tiles=plan.filter(p=>p.file===TEXTURES.background.file);
+  assert.equal(tiles.length,1,'one native 2K backing is decoded');
   const scale=boardFrameScale(1000,700);
-  assert.deepEqual(tiles[0].clip,[144*scale,144*scale,1000-288*scale,700-288*scale]);
-  const beam=plan.find(p=>p.file.startsWith('beam-'));
-  assert.deepEqual(beam.clip,[56*scale,56*scale,1000-112*scale,700-112*scale]);
-  assert.ok(beam.width<8192 && beam.height<8192);
-  const smallCorners=boardDrawPlan(480,480).filter(p=>p.file==='corner.webp');
+  assert.deepEqual(tiles[0].clip,[44*scale,44*scale,1000-88*scale,700-88*scale]);
+  const beam=plan.find(p=>p.file===TEXTURES.beam.file);
+  assert.deepEqual(beam.clip,[0,0,1000,700]);
+  assert.equal(beam.file,TEXTURES.beam.file);
+  const smallCorners=boardDrawPlan(480,480).filter(p=>p.file===TEXTURES.corner.file);
   assert.equal(smallCorners.length,4);
   assert.ok(smallCorners.every(p=>p.clip[2]===240 && p.clip[3]===240));
-  const corners=plan.filter(p=>p.file==='corner.webp');
+  const corners=plan.filter(p=>p.file===TEXTURES.corner.file);
   assert.ok(corners.every(p=>Math.abs(p.transform[0])===scale && Math.abs(p.transform[3])===scale));
   assert.equal(tiles[0].transform[0],1,'backing pixels are translated, never scaled');
   assert.equal(tiles[0].transform[3],1);
@@ -214,3 +215,4 @@ test('board creation ignores blank space in the new right inspector',()=>{
  assert.equal(layer.gesture,null);assert.equal(actions.length,0);assert.equal(layer.armed,true);
  layer.disconnect();
 });
+

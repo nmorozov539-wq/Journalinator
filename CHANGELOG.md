@@ -387,3 +387,9 @@ This pre-alpha build folded the investigation-board experiments into the Journal
 - Two GMs editing the secrets vault at the same time no longer silently overwrite each other’s work. Recent changes are kept and re-applied.
 - The board re-checks itself when players connect or disconnect, so the read-only state and controls update without a reload.
 - Long sessions are less likely to build up stale background work after repeated board redraws.
+# 0.11.6 — optimized board assets
+
+- Use the supplied 2048px board surface, 204×4096px frame and 400px corner.
+- Replace the default wood texture with Absolute BG 4K at its native 4096px scale.
+- Remove retired board texture tiles; preserve board gestures, layout data, note membership and cache/zoom behavior.
+

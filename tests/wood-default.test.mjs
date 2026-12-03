@@ -4,10 +4,11 @@ import {applyDefaultWood,WOOD_DEFAULT_SETTING} from '../scripts/appearance/defau
 import {getTheme} from '../scripts/styles/themes.mjs';
 import {builtinDefinitions} from '../scripts/appearance/builtins.mjs';
 
-test('wood pattern is eight times the original tile size in both theme and canonical texture',()=>{
-  assert.equal(getTheme('dark-wood').materials.board.size,1254*8);
+test('Absolute BG uses its native 4K size in both theme and canonical texture',()=>{
+  assert.equal(getTheme('dark-wood').materials.board.size,4096);
   const tile=builtinDefinitions().find(d=>d.id==='journalinator:texture-board-dark-wood');
-  assert.deepEqual(tile.defaults.tileSize,{width:10032,height:10032});
+  assert.deepEqual(tile.defaults.tileSize,{width:4096,height:4096});
+  assert.ok(tile.defaults.asset.src.endsWith('/absolute-bg-4k.webp'));
 });
 test('main wood default applies once through the revision-checked background writer',async()=>{
   const state=new Map([['boardTheme','stylized']]),writes=[];
@@ -24,3 +25,4 @@ test('main wood default applies once through the revision-checked background wri
   assert.equal(await applyDefaultWood({settings,user,activeGM:user,appearance}),false);
   assert.equal(state.get('boardTheme'),'cork-photo','later chosen backgrounds persist');assert.equal(writes.length,1);
 });
+

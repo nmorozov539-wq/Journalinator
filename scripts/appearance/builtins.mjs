@@ -19,7 +19,7 @@ const STYLIZED_ASSETS = "modules/fvtt-journalinator/assets/stylized";
 const BOARD_ASSETS = "modules/fvtt-journalinator/assets/boards";
 
 const BOARD_TEXTURES = Object.freeze({
-  "dark-wood": { tile: `${BOARD_ASSETS}/dark-wood.png`, width: 10032, height: 10032 },
+  "dark-wood": { tile: `${BOARD_ASSETS}/absolute-bg-4k.webp`, width: 4096, height: 4096 },
   "cork-photo": { tile: `${BOARD_ASSETS}/cork-photo.webp`, width: 480, height: 480 },
   "grey-paper": { tile: `${BOARD_ASSETS}/grey-paper.webp`, width: 400, height: 400 },
   "slate-felt": { tile: `${BOARD_ASSETS}/slate-felt.webp`, width: 512, height: 512 },

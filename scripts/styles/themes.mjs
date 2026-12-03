@@ -502,9 +502,9 @@ export const CORK_PHOTO_THEME = boardBackground("cork-photo", "JN.Theme.CorkPhot
 
 export const DARK_WOOD_THEME = boardBackground("dark-wood", "JN.Theme.DarkWood", {
   cork: "#1c1713",
-  corkTile: "modules/fvtt-journalinator/assets/boards/dark-wood.png",
+  corkTile: "modules/fvtt-journalinator/assets/boards/absolute-bg-4k.webp",
   grainTile: PAPER_FINE_GRAIN_TILE,
-  size: 10032,
+  size: 4096,
   border: "#15100d",
   lightOpacity: 0.035,
   vignetteColor: "rgba(8, 4, 0, 0.4)"

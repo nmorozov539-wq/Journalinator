@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {BOARD_TEXTURE_DATA as TEXTURES} from '../scripts/board-texture-data.mjs';
 import {BoardResourceCache,composeBoard,boardDrawPlan,boardFrameScale,boardRasterSize} from '../scripts/board-raster.mjs';
 
 test('overview raster uses screen resolution, stable zoom buckets and restores full detail nearby',()=>{
@@ -14,26 +15,25 @@ test('overview raster uses screen resolution, stable zoom buckets and restores f
 test('proportional frames keep thin rails, square corners and covered joins on wide/tall boards',()=>{
   for (const [width,height] of [[480,480],[1000,700],[8192,1200],[1200,8192],[8192,8192]]) {
     const scale=boardFrameScale(width,height), plan=boardDrawPlan(width,height);
-    assert.equal(scale,1.5*Math.min(width,height)/8192);
-    const corners=plan.filter(p=>p.file==='corner.webp');
+    assert.equal(scale,1.5*Math.min(width,height)/TEXTURES.size);
+    const corners=plan.filter(p=>p.file===TEXTURES.corner.file);
     assert.equal(corners.length,4);
     for (const op of corners) {
       assert.equal(Math.abs(op.transform[0]),scale);
       assert.equal(Math.abs(op.transform[3]),scale);
     }
     const point=(matrix,x,y)=>({x:matrix[0]*x+matrix[2]*y+matrix[4],y:matrix[1]*x+matrix[3]*y+matrix[5]});
-    const beams=plan.filter(p=>p.file.startsWith('beam-'));
-    const left=beams[0].transform,top=beams[32].transform;
-    assert.ok(Math.abs(point(left,56,108).y-108*scale)<1e-8);
-    assert.ok(Math.abs(point(left,56,8120).y-(height-72*scale))<1e-8);
-    assert.ok(Math.abs(point(top,56,108).x-108*scale)<1e-8);
-    assert.ok(Math.abs(point(top,56,8120).x-(width-72*scale))<1e-8);
-    assert.ok(400*scale<=Math.min(width,height)*.075,'rail thickness follows the enlarged frame ratio');
-    const backgrounds=plan.filter(p=>p.file.startsWith('background-'));
+    const beams=plan.filter(p=>p.file===TEXTURES.beam.file);
+    assert.equal(beams.length,4,'one compact rail is reused for every edge');
+    const left=beams[0].transform,top=beams[2].transform;
+    assert.ok(Math.abs(point(left,0,TEXTURES.beam.height).y-height)<1e-8);
+    assert.ok(Math.abs(point(top,0,TEXTURES.beam.height).x-width)<1e-8);
+    assert.ok(TEXTURES.beam.hitWidth*scale<Math.min(width,height)*.025);
+    const backgrounds=plan.filter(p=>p.file===TEXTURES.background.file);
     assert.ok(backgrounds.every(p=>Math.abs(p.transform[0])===1 && Math.abs(p.transform[3])===1),'backing remains unscaled');
     // Clip rectangles cover the entire inner board, including extreme aspect ratios.
     const clips=[...new Map(backgrounds.map(p=>[p.clip.join(','),p.clip])).values()];
-    assert.ok(Math.abs(clips.reduce((area,c)=>area+c[2]*c[3],0)-(width-288*scale)*(height-288*scale))<1e-6);
+    assert.ok(Math.abs(clips.reduce((area,c)=>area+c[2]*c[3],0)-(width-2*TEXTURES.backingInset*scale)*(height-2*TEXTURES.backingInset*scale))<1e-6);
   }
 });
 
@@ -101,7 +101,7 @@ test('composition allocates only the chosen rectangle and paints source crops wi
   assert.deepEqual(h.allocated,{width:1000,height:700});
   assert.equal(h.calls.length,boardDrawPlan(1000,700).length);
   assert.ok(h.calls.every(args=>args.length===3),'drawImage uses native source dimensions');
-  assert.equal(new Set(h.calls.filter(c=>c[0].file.startsWith('background')).map(c=>c[0].file)).size,6);
+  assert.equal(new Set(h.calls.filter(c=>c[0].file===TEXTURES.background.file).map(c=>c[0].file)).size,1);
   assert.equal(h.released.length,h.calls.length);
   assert.equal(h.surface.width,0);assert.equal(h.surface.height,0,'temporary RGBA buffer is released');
 });
@@ -115,7 +115,7 @@ test('overview composition retains the same world draw plan while allocating a s
   const h=renderHarness();
   await composeBoard(8192,8192,{...h.options,rasterWidth:1024,rasterHeight:1024});
   assert.deepEqual(h.allocated,{width:1024,height:1024});
-  const plan=boardDrawPlan(8192,8192),backing=plan.filter(p=>p.file.startsWith('background-'));
+  const plan=boardDrawPlan(8192,8192),backing=plan.filter(p=>p.file===TEXTURES.background.file);
   assert.equal(h.calls.length,plan.length+backing.length*3);
   const bleed=h.calls.filter(args=>args.length===9);
   assert.equal(bleed.length,backing.length*3);
@@ -129,3 +129,4 @@ test('superseded compositions do not allocate a canvas or decode background tile
   await assert.rejects(composeBoard(8192,8192,h.options),e=>e.name==='AbortError');
   assert.equal(h.allocated,undefined);assert.equal(h.calls.length,0);
 });
+
