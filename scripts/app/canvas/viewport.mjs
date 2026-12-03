@@ -21,7 +21,7 @@ import { edgePanVelocity } from "../../edge-pan.mjs";
  * Shared viewport limits.
  *
  * `MIN_ZOOM` is deliberately lower than the old 0.3 floor so a campaign-sized board can be
- * framed in one view. All camera paths cap at native scale: one world/image pixel per CSS pixel. Persisted
+ * framed in one view. All camera paths cap at native scale: one world/image pixel per physical display pixel. Persisted
  * views above native scale are clamped on restore as well.
  *
  * The zoom tiers are screen-space thresholds used to simplify note rendering as the board gets
@@ -33,6 +33,11 @@ export const MIN_ZOOM = 0.05;
 export const MAX_ZOOM = 1;
 export const WHEEL_MAX_ZOOM = MAX_ZOOM;
 export const FIT_MAX_ZOOM = 1;
+/** CSS zoom compensates for OS/browser pixel density, including fractional scaling. */
+export function nativeZoomLimit(pixelRatio=1) {
+  const ratio=Number(pixelRatio);
+  return MAX_ZOOM/(Number.isFinite(ratio)&&ratio>0?ratio:1);
+}
 export const FIT_PADDING = 60;
 export const FAR_ZOOM = 0.48;
 export const COMPACT_ZOOM = 0.25;
@@ -43,11 +48,14 @@ function clamp(value, min, max) {
 }
 
 export function createViewportController(host) {
+  const nativeMax=()=>nativeZoomLimit(host.root.ownerDocument?.defaultView?.devicePixelRatio??1);
+  const nativeMin=()=>Math.min(MIN_ZOOM,nativeMax());
   const viewportRect = () => {
     const area = host.canvasViewport?.getBoundingClientRect();
     return area?.width > 0 && area?.height > 0 ? area : host.root.getBoundingClientRect();
   };
   function applyTransform() {
+    host.view.k=clamp(host.view.k,nativeMin(),nativeMax());
     const k = host.view.k;
     host.world.style.transform = `translate(${host.view.x}px, ${host.view.y}px) scale(${k})`;
     // Cork tile size is world-anchored: the base size is set once, CSS scales it by zoom, and
@@ -57,9 +65,10 @@ export function createViewportController(host) {
     host.root.style.setProperty("--jn-board-cork-size", `${cork}px`);
     host.root.style.setProperty("--jn-board-zoom", String(k));
     host.root.style.setProperty("--jn-board-pattern-pos", `${host.view.x}px ${host.view.y}px`);
-    host.root.classList.toggle("jn-far-zoom", k < FAR_ZOOM);
-    host.root.classList.toggle("jn-compact-zoom", k < COMPACT_ZOOM);
-    host.root.classList.toggle("jn-marker-zoom", k < MARKER_ZOOM);
+    const pixelZoom=k/nativeMax();
+    host.root.classList.toggle("jn-far-zoom", pixelZoom < FAR_ZOOM);
+    host.root.classList.toggle("jn-compact-zoom", pixelZoom < COMPACT_ZOOM);
+    host.root.classList.toggle("jn-marker-zoom", pixelZoom < MARKER_ZOOM);
     host._afterViewTransform();
   }
 
@@ -70,7 +79,7 @@ export function createViewportController(host) {
     const x0 = Math.min(...xs), y0 = Math.min(...ys);
     const x1 = Math.max(...xs) + 220, y1 = Math.max(...ys) + 150;
     const rect = viewportRect();
-    const k = Math.max(MIN_ZOOM, Math.min(FIT_MAX_ZOOM,
+    const k = Math.max(nativeMin(), Math.min(FIT_MAX_ZOOM,nativeMax(),
       rect.width / (x1 - x0 + 100), rect.height / (y1 - y0 + 100)));
     host.view.k = k || 1;
     host.view.x = (rect.width - (x1 - x0) * host.view.k) / 2 - x0 * host.view.k;
@@ -125,15 +134,15 @@ export function createViewportController(host) {
     if (!Number.isFinite(x) || !Number.isFinite(y) || !(width > 0) || !(height > 0)) return false;
     const pad = Number.isFinite(Number(padding)) ? Math.max(0, Number(padding)) : FIT_PADDING;
     const max = Number.isFinite(Number(maxZoom))
-      ? clamp(Number(maxZoom), MIN_ZOOM, MAX_ZOOM)
-      : FIT_MAX_ZOOM;
+      ? clamp(Number(maxZoom), nativeMin(), nativeMax())
+      : Math.min(FIT_MAX_ZOOM,nativeMax());
     const x0 = x - pad;
     const y0 = y - pad;
     const framedWidth = width + pad * 2;
     const framedHeight = height + pad * 2;
     const raw = Math.min(rect.width / framedWidth, rect.height / framedHeight);
     host.viewUserInitiated = true;
-    host.view.k = clamp(raw, MIN_ZOOM, max);
+    host.view.k = clamp(raw, nativeMin(), max);
     host.view.x = (rect.width - framedWidth * host.view.k) / 2 - x0 * host.view.k;
     host.view.y = (rect.height - framedHeight * host.view.k) / 2 - y0 * host.view.k;
     host.hasCentered = true;
@@ -159,7 +168,7 @@ export function createViewportController(host) {
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(k) || k <= 0) {
       return { ...host.view };
     }
-    host.view = { x, y, k: clamp(k, MIN_ZOOM, MAX_ZOOM) };
+    host.view = { x, y, k: clamp(k, nativeMin(), nativeMax()) };
     host.hasCentered = true;
     host.viewUserInitiated = true;
     applyTransform();
@@ -185,7 +194,7 @@ export function createViewportController(host) {
   }
 
   function zoomAt(clientX, clientY, k) {
-    k = clamp(k, MIN_ZOOM, WHEEL_MAX_ZOOM);
+    k = clamp(k, nativeMin(), nativeMax());
     const rect = viewportRect();
     const px = clientX - rect.left, py = clientY - rect.top;
     host.viewUserInitiated = true;

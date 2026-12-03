@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
 import {VisualBoardLayerDummy} from './visual-board-ui-fixture.mjs';
 import VisualBoardLayer from '../scripts/app/visual-board-layer.mjs';
-import {boardDrawPlan,boardImageMarkup,boardFrameScale} from '../scripts/board-raster.mjs';
+import {boardDrawPlan,boardImageMarkup,boardFrameScale,boardBeamScale} from '../scripts/board-raster.mjs';
 
 test('cropped artwork keeps native pixel size while every frame edge follows its viewport',()=>{
   const image=new JSDOM(boardImageMarkup(1000,700)).window.document.querySelector('img');
@@ -15,7 +15,8 @@ test('cropped artwork keeps native pixel size while every frame edge follows its
   const tiles=plan.filter(p=>p.file===TEXTURES.background.file);
   assert.equal(tiles.length,1,'one native 2K backing is decoded');
   const scale=boardFrameScale(1000,700);
-  assert.deepEqual(tiles[0].clip,[88*scale,88*scale,1000-176*scale,700-176*scale]);
+  const inset=TEXTURES.backingInset*boardBeamScale(1000,700);
+  assert.deepEqual(tiles[0].clip,[inset,inset,1000-2*inset,700-2*inset]);
   const beam=plan.find(p=>p.file===TEXTURES.beam.file);
   assert.deepEqual(beam.clip,[0,0,1000,700]);
   assert.equal(beam.file,TEXTURES.beam.file);

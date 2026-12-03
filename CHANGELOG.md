@@ -403,3 +403,10 @@ This pre-alpha build folded the investigation-board experiments into the Journal
 - Match the rail's 27px opaque face to the original 108px frame/corner junction. Transparent shadow padding is not treated as wooden frame thickness.
 - Keep the backing inset at the same world position and refresh the texture revision.
 
+# 0.11.6 — native crops and physical-pixel camera limit
+
+- Crop rail strips at native pixel density instead of stretching them along board edges or rebuilding an 8192px source plane. Use mirrored continuation only when an edge exceeds the available strip length.
+- Keep backing texels 1:1. Limit shared rail decoration scale to 0.5–1; align the original corner arm to the rail face with the fixed 27/108 source ratio.
+- Disable interpolation for exact native crops; retain high-quality filtering for reduced previews and corner artwork.
+- Cap all camera paths at one world/image pixel per physical display pixel, compensating for Windows/browser DPI. An 8192px board spans 8192/1920 = 4.267 FHD screen widths at maximum zoom.
+

@@ -11,10 +11,12 @@ export function boardRasterSize(width,height,zoom=1,pixelRatio=1) {
   return {rasterWidth:Math.max(1,Math.ceil(width*scale)),rasterHeight:Math.max(1,Math.ceil(height*scale))};
 }
 
-/** Corners and rail thickness follow the shorter board dimension, preserving proportions. */
-export const boardFrameScale = (width, height) => 1.5 * Math.min(width, height) / TEXTURES.size;
-/** Restore each rail to the original 8192px coordinate space before board scaling. */
-export const boardBeamScale = (width, height) => boardFrameScale(width,height) * TEXTURES.size / TEXTURES.beam.height;
+/** Decoration may shrink modestly; source pixels are never enlarged. */
+export const boardBeamScale = (width, height) => Math.max(TEXTURES.frame.minScale,
+  Math.min(TEXTURES.frame.maxScale,1.5*Math.min(width,height)/TEXTURES.frame.referenceSize));
+/** Match the visible corner arm to the wooden face, excluding transparent shadows. */
+export const boardFrameScale = (width, height) => boardBeamScale(width,height)
+  * TEXTURES.beam.hitWidth / TEXTURES.corner.armWidth;
 
 /** Remove only the border-connected neutral matte while retaining its cast shadow.
  * The supplied RGB source file remains unchanged on disk.
@@ -103,10 +105,10 @@ export class BoardResourceCache {
   }
 }
 
-/** Repeat the native backing; scale decorative rails/corners as before. */
+/** Crop native backing and rail images; never stretch a strip to fit an edge. */
 export function boardDrawPlan(width, height) {
   const scale = boardFrameScale(width,height);
-  const inset = BOARD_BACKING_INSET * scale;
+  const inset = BOARD_BACKING_INSET * boardBeamScale(width,height);
   const backing = [inset,inset,Math.max(0,width-2*inset),Math.max(0,height-2*inset)];
   const plan = [];
   const bg = TEXTURES.background;
@@ -124,11 +126,23 @@ export function boardDrawPlan(width, height) {
   }
   const beam=TEXTURES.beam;
   const beamScale=boardBeamScale(width,height);
-  const vertical=height/beam.height, horizontal=width/beam.height;
-  const transforms=[[beamScale,0,0,vertical,0,0],[-beamScale,0,0,vertical,width,0],
-    [0,beamScale,horizontal,0,0,0],[0,-beamScale,horizontal,0,0,height]];
-  for(const transform of transforms) plan.push({file:beam.file,x:0,y:0,
-    clip:[0,0,width,height],transform});
+  const span=beam.sourceLength*beamScale;
+  for(const side of ['left','right','top','bottom']) {
+    const vertical=side==='left'||side==='right',length=vertical?height:width;
+    for(let i=0;i*span<length;i++) {
+      const start=i*span,extent=Math.min(span,length-start),sourceHeight=extent/beamScale;
+      const flip=i%2===1,axisScale=flip?-beamScale:beamScale;
+      const offset=start+(flip?extent:0);
+      const transform=side==='left'?[beamScale,0,0,axisScale,0,offset]
+        :side==='right'?[-beamScale,0,0,axisScale,width,offset]
+        :side==='top'?[0,beamScale,axisScale,0,offset,0]
+        :[0,-beamScale,axisScale,0,offset,height];
+      // Source end caps are omitted; mirrored continuation joins identical texels.
+      const sourceY=beam.sourceStart+(flip?beam.sourceLength-sourceHeight:0);
+      plan.push({file:beam.file,side,x:0,y:0,source:[0,sourceY,beam.width,sourceHeight],
+        clip:vertical?[0,start,width,extent]:[start,0,extent,height],transform});
+    }
+  }
   const corners=[[scale,0,0,scale,0,0],[-scale,0,0,scale,width,0],
     [scale,0,0,-scale,0,height],[-scale,0,0,-scale,width,height]];
   for(let i=0;i<4;i++) plan.push({...TEXTURES.corner,transform:corners[i],
@@ -169,6 +183,7 @@ export async function composeBoard(width, height, { acquireSource, createCanvas,
   try {
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Board canvas unavailable');
+    ctx.imageSmoothingQuality='high';
     if (rasterWidth!==width || rasterHeight!==height) ctx.transform(rasterWidth/width,0,0,rasterHeight/height,0,0);
     for (const operation of boardDrawPlan(width,height)) {
       if (!wanted()) throw cancelled();
@@ -178,10 +193,18 @@ export async function composeBoard(width, height, { acquireSource, createCanvas,
         if (!wanted()) throw cancelled();
         ctx.save();
         try {
+          const matrix=operation.transform??[1,0,0,1,0,0];
+          const sx=rasterWidth/width,sy=rasterHeight/height;
+          const native=Math.abs(Math.hypot(matrix[0]*sx,matrix[1]*sy)-1)<1e-9
+            && Math.abs(Math.hypot(matrix[2]*sx,matrix[3]*sy)-1)<1e-9;
+          // Even a high-quality filter can soften a 1:1 crop. Keep native texels exact.
+          ctx.imageSmoothingEnabled=!native;
           ctx.beginPath(); ctx.rect(...operation.clip); ctx.clip();
           if (operation.transform) ctx.transform(...operation.transform);
-          // Backing tiles stay at native scale; only decorative rail/corner transforms scale.
-          ctx.drawImage(image,operation.x,operation.y);
+          // Crop a source rectangle without stretching it along the rail.
+          if(operation.source) ctx.drawImage(image,...operation.source,
+            operation.x,operation.y,operation.source[2],operation.source[3]);
+          else ctx.drawImage(image,operation.x,operation.y);
           // Downsampling separate tiles samples transparent pixels beyond their edges.
           // Extend only their border texels by one output pixel to prevent dark grid seams.
           if(operation.file === TEXTURES.background.file && (rasterWidth<width || rasterHeight<height)) {

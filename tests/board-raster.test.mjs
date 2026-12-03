@@ -3,17 +3,33 @@ import assert from 'node:assert/strict';
 import {BOARD_TEXTURE_DATA as TEXTURES} from '../scripts/board-texture-data.mjs';
 import {BoardResourceCache,composeBoard,boardDrawPlan,boardFrameScale,boardBeamScale,boardRasterSize,removeWhiteCornerMatte} from '../scripts/board-raster.mjs';
 
-test('quarter-resolution rail and original corner share the canonical 8192px scale',()=>{
-  assert.equal(TEXTURES.size,8192);
-  assert.equal(TEXTURES.beam.width,102);
-  assert.equal(TEXTURES.beam.height,2048);
-  for(const [w,h] of [[480,480],[1000,700],[8192,1200]]) {
-    assert.equal(boardFrameScale(w,h),1.5*Math.min(w,h)/8192);
-    assert.equal(boardBeamScale(w,h)*102,boardFrameScale(w,h)*408);
-    assert.equal(boardBeamScale(w,h)*27,boardFrameScale(w,h)*108,'opaque rail face matches the original corner arm');
-    const rail=boardDrawPlan(w,h).find(p=>p.file===TEXTURES.beam.file);
-    assert.equal(Math.abs(rail.transform[0]),boardBeamScale(w,h));
-    assert.equal(rail.transform[3]*2048,h);
+test('rails keep uniform native-or-smaller pixels on small, wide and maximum boards',()=>{
+  for(const [w,h] of [[480,480],[1000,700],[8192,1200],[1200,8192],[8192,8192]]) {
+    const scale=boardBeamScale(w,h),corner=boardFrameScale(w,h);
+    assert.ok(scale>=.5 && scale<=1,'source rails are never enlarged');
+    assert.equal(corner*108,scale*27,'visible faces share the same width');
+    for(const op of boardDrawPlan(w,h).filter(p=>p.file===TEXTURES.beam.file)) {
+      const [a,b,c,d]=op.transform;
+      assert.equal(Math.hypot(a,b),scale);
+      assert.equal(Math.hypot(c,d),scale,'longitudinal scale equals thickness scale');
+      assert.equal(Math.abs(a*c+b*d),0);
+      assert.ok(op.source[1]>=8 && op.source[1]+op.source[3]<=2040+1e-9);
+      assert.ok(op.source[3]>0 && op.source[3]<=2032+1e-9);
+    }
+  }
+});
+
+test('growing a board crops more of the strip without magnifying its grain',()=>{
+  function sourcePoint(w,h,side,x,y) {
+    const op=boardDrawPlan(w,h).find(p=>p.side===side && x>=p.clip[0] && y>=p.clip[1]
+      && x<p.clip[0]+p.clip[2] && y<p.clip[1]+p.clip[3]);
+    const [a,b,c,d,tx,ty]=op.transform,det=a*d-b*c;
+    return [op.source[0]+(d*(x-tx)-c*(y-ty))/det,
+      op.source[1]+(-b*(x-tx)+a*(y-ty))/det];
+  }
+  for(const [side,x,y] of [['top',350,10],['left',10,350]]) {
+    assert.deepEqual(sourcePoint(2000,1500,side,x,y),[10,358]);
+    assert.deepEqual(sourcePoint(8192,8192,side,x,y),[10,358]);
   }
 });
 
@@ -41,28 +57,33 @@ test('overview raster uses screen resolution, stable zoom buckets and restores f
   assert.deepEqual(boardRasterSize(8192,8192,1,1),{rasterWidth:8192,rasterHeight:8192});
 });
 
-test('proportional frames keep thin rails, square corners and covered joins on wide/tall boards',()=>{
-  for (const [width,height] of [[480,480],[1000,700],[8192,1200],[1200,8192],[8192,8192]]) {
-    const scale=boardFrameScale(width,height), plan=boardDrawPlan(width,height);
-    assert.equal(scale,1.5*Math.min(width,height)/TEXTURES.size);
+test('cropped strips cover every edge and four corners keep matching proportions',()=>{
+  for(const [width,height] of [[480,480],[1000,700],[8192,1200],[1200,8192],[8192,8192]]) {
+    const scale=boardFrameScale(width,height),railScale=boardBeamScale(width,height);
+    const plan=boardDrawPlan(width,height);
     const corners=plan.filter(p=>p.file===TEXTURES.corner.file);
     assert.equal(corners.length,4);
-    for (const op of corners) {
+    for(const op of corners) {
       assert.equal(Math.abs(op.transform[0]),scale);
       assert.equal(Math.abs(op.transform[3]),scale);
     }
-    const point=(matrix,x,y)=>({x:matrix[0]*x+matrix[2]*y+matrix[4],y:matrix[1]*x+matrix[3]*y+matrix[5]});
-    const beams=plan.filter(p=>p.file===TEXTURES.beam.file);
-    assert.equal(beams.length,4,'one compact rail is reused for every edge');
-    const left=beams[0].transform,top=beams[2].transform;
-    assert.ok(Math.abs(point(left,0,TEXTURES.beam.height).y-height)<1e-8);
-    assert.ok(Math.abs(point(top,0,TEXTURES.beam.height).x-width)<1e-8);
-    assert.ok(TEXTURES.beam.hitWidth*scale<Math.min(width,height)*.025);
+    for(const side of ['left','right','top','bottom']) {
+      const vertical=side==='left'||side==='right',axis=vertical?1:0;
+      const strips=plan.filter(p=>p.side===side);
+      let end=0;
+      for(const op of strips) {
+        assert.ok(Math.abs(op.clip[axis]-end)<1e-8);
+        const extent=op.clip[axis+2];
+        assert.ok(Math.abs(op.source[3]*railScale-extent)<1e-8);
+        end+=extent;
+      }
+      assert.ok(Math.abs(end-(vertical?height:width))<1e-8);
+    }
     const backgrounds=plan.filter(p=>p.file===TEXTURES.background.file);
-    assert.ok(backgrounds.every(p=>Math.abs(p.transform[0])===1 && Math.abs(p.transform[3])===1),'backing remains unscaled');
-    // Clip rectangles cover the entire inner board, including extreme aspect ratios.
-    const clips=[...new Map(backgrounds.map(p=>[p.clip.join(','),p.clip])).values()];
-    assert.ok(Math.abs(clips.reduce((area,c)=>area+c[2]*c[3],0)-(width-2*TEXTURES.backingInset*scale)*(height-2*TEXTURES.backingInset*scale))<1e-6);
+    assert.ok(backgrounds.every(p=>Math.abs(p.transform[0])===1 && Math.abs(p.transform[3])===1));
+    const inset=TEXTURES.backingInset*railScale;
+    assert.ok(Math.abs(backgrounds.reduce((sum,p)=>sum+p.clip[2]*p.clip[3],0)
+      -(width-2*inset)*(height-2*inset))<1e-6);
   }
 });
 
@@ -129,7 +150,7 @@ test('composition allocates only the chosen rectangle and paints source crops wi
   const h=renderHarness();await composeBoard(1000,700,h.options);
   assert.deepEqual(h.allocated,{width:1000,height:700});
   assert.equal(h.calls.length,boardDrawPlan(1000,700).length);
-  assert.ok(h.calls.every(args=>args.length===3),'drawImage uses native source dimensions');
+  assert.ok(h.calls.filter(args=>args[0].file===TEXTURES.beam.file).every(args=>args.length===9 && args[3]===args[7] && args[4]===args[8]),'source crops retain native dimensions');
   assert.equal(new Set(h.calls.filter(c=>c[0].file===TEXTURES.background.file).map(c=>c[0].file)).size,1);
   assert.equal(h.released.length,h.calls.length);
   assert.equal(h.surface.width,0);assert.equal(h.surface.height,0,'temporary RGBA buffer is released');
@@ -146,10 +167,10 @@ test('overview composition retains the same world draw plan while allocating a s
   assert.deepEqual(h.allocated,{width:1024,height:1024});
   const plan=boardDrawPlan(8192,8192),backing=plan.filter(p=>p.file===TEXTURES.background.file);
   assert.equal(h.calls.length,plan.length+backing.length*3);
-  const bleed=h.calls.filter(args=>args.length===9);
+  const bleed=h.calls.filter(args=>args[0].file===TEXTURES.background.file && args.length===9);
   assert.equal(bleed.length,backing.length*3);
   assert.ok(bleed.some(args=>args[7]===9 && args[8]===512),'one raster pixel extends the edge texels');
-  assert.ok(h.calls.filter(args=>args.length===3).length===plan.length,'main source draws retain native coordinates');
+  assert.ok(h.calls.filter(args=>args.length===3).length===plan.filter(op=>!op.source).length,'main source draws retain native coordinates');
   assert.equal(h.surface.width,0);
 });
 

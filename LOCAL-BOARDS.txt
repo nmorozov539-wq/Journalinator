@@ -292,12 +292,17 @@ Membership follows saved main-pin positions; overlap chooses the smallest contai
 Players modify their own boards; GMs may modify any board. A locked member rejects the whole move.
 
 Rendering:
-The backing texture is cropped at native pixel scale, excluding transparent outer margins.
-Extreme rectangles use an unscaled mirrored continuation of the opaque interior. Frame scale
-is 1.5*min(width,height)/8192. Corners keep their proportions and rails fit each side, with joins
-covered by corners. Hit regions follow the rendered frame. Runtime uses cropped WebP tiles and
-one cached composite per size; original 8192px source image planes are not loaded or shipped.
+The backing is cropped at native pixel density; it is not resized to fill the board.
+Extreme rectangles use unscaled mirrored continuation. The supplied 102x2048 rail is
+cropped along its length (source rows 8..2040), with mirrored continuation for long edges.
+Rail scaling is uniform and bounded to 0.5..1, never enlarged. Corners use the same modest
+decoration scale with a 27/108 source-arm ratio to align their visible faces with the rail.
+Source bytes are preserved; the RGB corner's white matte is composited at decode time.
+Native 1:1 crops disable interpolation. Overview images may downsample in cached zoom buckets.
 Movement reuses artwork. Resizing composes only after release. Offscreen boards release leases.
+The camera maximum is 1/devicePixelRatio CSS zoom, so one world/image pixel maps to one
+physical display pixel. This applies to wheel zoom, restored views, fit and direct transforms.
+At maximum zoom, an 8192px board spans 4.2667 full 1920px FHD screen widths.
 
 Persistence:
 Additive layout.subBoards schema; one serialized shared socket write per move; existing private
