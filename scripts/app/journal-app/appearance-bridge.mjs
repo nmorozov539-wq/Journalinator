@@ -18,6 +18,7 @@ import { privateStore } from "../../store/private-store.mjs";
 import { getTheme } from "../../styles/themes.mjs";
 import { resolveSkin } from "../../skins/registry.mjs";
 import { threadLayerSpecs } from "../../link-thread.mjs";
+import { DEFAULT_NEW_LINK_COLOR } from "../../link-colors.mjs";
 import { pickImagePath } from "../../image-picker.mjs";
 import { cloneJson } from "../../appearance/schema.mjs";
 import { personalPresetId } from "../../appearance/presets.mjs";
@@ -205,12 +206,12 @@ export function createAppearanceBridge(host) {
     // material dye/accent. A new link without an envelope must look like the preview.
     const primarySlot = style.color || "link1";
     const secondarySlot = style.secondaryColor || "link2";
-    const primary = palette[primarySlot] ?? theme?.materials?.threads?.dyes?.[0] ?? "#b85d4d";
+    const primary = style.color ? palette[primarySlot] ?? theme?.materials?.threads?.dyes?.[0] ?? DEFAULT_NEW_LINK_COLOR : DEFAULT_NEW_LINK_COLOR;
     const secondary = palette[secondarySlot] ?? theme?.materials?.threads?.dyes?.[1] ?? "#c7a45e";
     const values = {
       materialId: style.material === "double"
         ? "journalinator:link-double" : "journalinator:link-linen",
-      thickness: Number(style.thickness) || 2.6,
+      thickness: Number(style.thickness) || 3,
       hang: Number.isFinite(Number(style.slack)) ? Number(style.slack) : 0.09,
       color: { type: "literal", value: primary },
       secondaryColor: { type: "literal", value: secondary },
@@ -240,7 +241,7 @@ export function createAppearanceBridge(host) {
     const palette = theme?.links?.colors ?? {};
     const primarySlot = style.color || "link1";
     const secondarySlot = style.secondaryColor || "link2";
-    const primary = palette[primarySlot] ?? theme?.materials?.threads?.dyes?.[0] ?? "#b85d4d";
+    const primary = style.color ? palette[primarySlot] ?? theme?.materials?.threads?.dyes?.[0] ?? DEFAULT_NEW_LINK_COLOR : DEFAULT_NEW_LINK_COLOR;
     const secondary = palette[secondarySlot] ?? theme?.materials?.threads?.dyes?.[1] ?? "#c7a45e";
     const spec = threadLayerSpecs(style.material, style.thickness);
     return {

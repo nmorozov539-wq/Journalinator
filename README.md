@@ -4,7 +4,7 @@ A shared corkboard journal for Foundry VTT v14, with per-user private canvases, 
 
 ## Development status
 
-Current source version: **0.11.5**. The right-panel redesign is merged into main; no GitHub release or version tag has been created for this version. Implemented features can still have bugs; historical verification is not a guarantee of current behavior. See [CHANGELOG.md](CHANGELOG.md) for version history and known limitations.
+Current source version: **0.11.6**. Visual boards, Amber Archive artwork and the shared right inspector are integrated. The 0.11.6 visual boards and Amber Archive update was contributed by [Uber112](https://github.com/Uber112). Implemented features can still have bugs; historical verification is not a guarantee of current behavior. See [CHANGELOG.md](CHANGELOG.md) for version history and known limitations.
 
 Contributor documentation lives in [docs/](docs/README.md). The [Appearance API guide](docs/APPEARANCE-API.md) documents targets, storage, definitions, resolution, renderers and extension rules.
 

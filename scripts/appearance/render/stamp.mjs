@@ -3,6 +3,7 @@
  * canonical bottom-right uses the current {width+10,height+16} outward slot.
  */
 import { cloneJson, deepFreeze } from "../schema.mjs";
+import { amberStampImage } from "./amber-art.mjs";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const CORNERS = new Set(["top-left", "top-right", "bottom-left", "bottom-right"]);
@@ -102,7 +103,7 @@ export function renderStamp({ appearance, slot = {}, document }) {
   ink.setAttribute("mask", `url(#${maskId})`);
   if (appearance.legacyLabelId) ink.setAttribute("style", "mix-blend-mode:multiply");
   ink.setAttribute("class", "jn-ap-stamp-ink");
-  impression.append(ink);
+  impression.append(amberStampImage(document, appearance, size) ?? ink);
   group.append(impression);
 
   const fragment = document.createDocumentFragment();

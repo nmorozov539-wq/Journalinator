@@ -78,8 +78,8 @@ export function renderShellHTML({
   const offline = !context.gmOnline;
   const userBadge = renderUserBadge();
   const viewSwitch = renderViewSwitch({ privateView, viewMenuOpen });
-  const canvasOverlay = `<div class="jn-canvas-view-switch">${viewSwitch}</div>
-    <div class="jn-canvas-history-actions" role="group" aria-label="${t("JN.TopBar.Undo")}">
+  const canvasOverlay = "";
+  const historyTools = `<div class="jn-canvas-history-actions" role="group" aria-label="${t("JN.TopBar.Undo")}">
       <button type="button" class="jn-canvas-undo" title="${t("JN.TopBar.Undo")}" aria-label="${t("JN.TopBar.Undo")}"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i></button>
       <button type="button" class="jn-canvas-redo" title="${t("JN.TopBar.RedoSoon")}" aria-label="${t("JN.TopBar.RedoSoon")}" disabled><i class="fa-solid fa-rotate-right" aria-hidden="true"></i></button>
     </div>`;
@@ -88,26 +88,27 @@ export function renderShellHTML({
 
   if (!privateView && context.incompatible) {
     return `
-      <header class="journalinator-topbar">
+      <aside class="journalinator-topbar journalinator-toolrail" role="toolbar" aria-orientation="vertical">
         ${userBadge}
         ${viewSwitch}
-      </header>
+      </aside>
       <div class="journalinator-body jn-format-notice-body">${incompatibleNoticeHTML(t)}</div>`;
   }
   if (privateView && context.privatePage && context.privateIncompatible) {
     return `
-      <header class="journalinator-topbar">
+      <aside class="journalinator-topbar journalinator-toolrail" role="toolbar" aria-orientation="vertical">
         ${userBadge}
         ${viewSwitch}
         ${context.canManagePrivate ? `<button type="button" class="jn-toolbar-icon journalinator-private-admin"
           ${tooltipAttrs(t("JN.Private.AdminTitle"))}><i class="fa-solid fa-user-shield" aria-hidden="true"></i></button>` : ""}
-      </header>
+      </aside>
       <div class="journalinator-body jn-format-notice-body">${privateIncompatibleNoticeHTML(t)}</div>`;
   }
 
   return `
-    <header class="journalinator-topbar${toolbarCollapsed ? " is-collapsed" : ""}">
+    <aside class="journalinator-topbar journalinator-toolrail" role="toolbar" aria-orientation="vertical" aria-label="${t("JN.Toolbar.Title")}">
       ${userBadge}
+      ${viewSwitch}
       ${renderSearchBox({ privateView, query })}
       <span class="jn-filter-indicator" role="status" aria-live="polite" hidden></span>
       <div class="jn-toolbar-tools">
@@ -126,12 +127,8 @@ export function renderShellHTML({
           searchButton
         })}
       </div>
-      <button type="button" class="jn-toolbar-fold" aria-expanded="${!toolbarCollapsed}"
-        aria-label="${t(toolbarCollapsed ? "JN.TopBar.Expand" : "JN.TopBar.Collapse")}"
-        title="${t(toolbarCollapsed ? "JN.TopBar.Expand" : "JN.TopBar.Collapse")}">
-        <i class="fa-solid fa-chevron-${toolbarCollapsed ? "down" : "up"}" aria-hidden="true"></i>
-      </button>
-    </header>
+    </aside>
+    ${historyTools}
     ${!privateView && !context.gmOnline ? noGmBannerHTML(t) : ""}
     ${privateView && incomingCount ? `<button type="button" class="jn-transfer-banner journalinator-transfer-banner${offline ? " disabled" : ""}"
       ${offline ? "disabled" : ""}>
@@ -188,6 +185,11 @@ export function createShellController(host) {
         host._layoutFilter = null;
         host._sharedCanvas().cancelLinkTool();
         host._privateWorkspace().canvas.cancelLinkTool();
+        for (const canvas of [host._sharedCanvas(),host._privateWorkspace().canvas]) {
+          canvas.cancelNotePlacement();
+          canvas.visualBoards.deactivate();
+          canvas.input.cancelPinInteraction();
+        }
         host._sharedCanvas().deactivatePinTool();
         host._privateWorkspace().canvas.deactivatePinTool();
         host.render();

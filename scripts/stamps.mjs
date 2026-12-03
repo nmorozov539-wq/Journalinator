@@ -1,7 +1,8 @@
 export const STAMP_IDS = Object.freeze([
   "sun-shield", "compass", "crowned-helm", "gauntlet", "flag",
   "round-shield", "banner", "fortress", "blades", "flame",
-  "leaf", "skull", "paw", "alchemy", "sword-shield"
+  "leaf", "skull", "paw", "alchemy", "sword-shield",
+  "amber-fleur", "amber-griffin", "amber-laurel", "amber-star"
 ]);
 
 export const STAMP_COLORS = Object.freeze({
@@ -17,6 +18,9 @@ export function isStampCorner(corner) {
 }
 
 export function stampUrl(id) {
+  if (["amber-fleur", "amber-griffin", "amber-laurel", "amber-star"].includes(id)) {
+    return `modules/fvtt-journalinator/assets/amber/decor/seal-${id.slice(6)}.png`;
+  }
   return STAMP_IDS.includes(id) ? `modules/fvtt-journalinator/assets/stamps/${id}.webp` : null;
 }
 

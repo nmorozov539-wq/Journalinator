@@ -26,6 +26,7 @@
  *   host.routes.routeWorldPoints(link, boxes) routed note waypoints (route-owned)
  */
 import { endpointPinRef, isCollapsedPinThread } from "../../board/pin-merge.mjs";
+import { updateAmberThreads } from "../../appearance/render/amber-art.mjs";
 import {
   CARD_SIDES, MAX_THREAD_PINS, THREAD_PIN_RADIUS, cardEdgeAt, cardPointAnchor, moveThreadPin,
   threadAttachment, validThreadPin
@@ -44,6 +45,7 @@ export function createLinkController(host) {
   function applyCanonicalGeometry(thread, path, start, end) {
     if (!thread) return;
     thread.canonicalLayers?.forEach(layer => layer.setAttribute("d", path));
+    updateAmberThreads(thread.group, path);
     updateThreadTails(thread.canonicalTails, start, end);
     thread.lines?.forEach(line => line.setAttribute("d", path));
     updateThreadTails(thread.tails, start, end);

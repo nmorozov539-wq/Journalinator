@@ -21,6 +21,7 @@
  *   host._anchorWorldAttachment(...)      world anchor point for link previews
  *   host._cardAnchor(...)                 persisted anchor projection
  */
+import { updateAmberThreads } from "../../appearance/render/amber-art.mjs";
 import {
   MAX_THREAD_PINS, THREAD_PIN_RADIUS, cardEdgeAt, cardPointAnchor, moveThreadPin,
   threadAttachment, validThreadPin
@@ -80,6 +81,21 @@ export function cardAtPointer(host, ev) {
 }
 
 export function createInputController(host) {
+  // Pointer fallback and the browser's native dblclick describe one physical gesture.
+  // Keep the accepted gesture until its native tail arrives, including while a new
+  // note is still waiting for its document/layout acknowledgement.
+  let completedBoardGesture = null;
+  let pointerPressCount = 0;
+  function rememberBoardGesture(ev) {
+    completedBoardGesture = { at: Date.now(), x: ev.clientX, y: ev.clientY, press: pointerPressCount };
+  }
+  function consumesNativeTail(ev) {
+    const gesture = completedBoardGesture;
+    if (!gesture) return false;
+    completedBoardGesture = null;
+    return pointerPressCount <= gesture.press+1 && Date.now()-gesture.at < 750
+      && Math.hypot(ev.clientX-gesture.x,ev.clientY-gesture.y) <= 8;
+  }
   /**
    * The draw preview is a real thread in the pen's look (material, thickness, dye, hang, ends),
    * so what you see while dragging is what the link will be.
@@ -146,6 +162,7 @@ export function createInputController(host) {
         group.querySelectorAll(".jn-ap-link-layer, .jn-ap-link-accent-layer")
           .forEach(layer => layer.setAttribute("d", d));
         updateThreadTails([...group.querySelectorAll(".jn-ap-link-tail")], aimedStart, aimedEnd);
+        updateAmberThreads(group, d);
         return;
       }
     }
@@ -269,6 +286,7 @@ export function createInputController(host) {
   // and host.viewport.stopEdgePan().
 
   function togglePinTool() {
+    host.visualBoards?.deactivate();
     if (host.readOnly) return host._warnReadOnly();
     host.cancelNotePlacement?.();
     // Placement and Pins-only selection have explicit precedence: arming placement ends it.
@@ -354,6 +372,7 @@ export function createInputController(host) {
   /** Empty-canvas double click opens the same anchored Blank/Document/Profile menu as + Note. */
   function openBoardMenu(ev, layers = null) {
     if (!boardMenuAllowed(ev, layers)) return false;
+    if (ev.type === 'pointerup') rememberBoardGesture(ev);
     ev.preventDefault?.();
     const point = host.viewport.toWorld(ev.clientX, ev.clientY);
     // The click point is the main-pin world point. The creation controller derives the card
@@ -414,8 +433,7 @@ export function createInputController(host) {
       }
     }
     const target = nearest?.dataset.pinRef;
-    if (!target || (host.pins.isMainRef(source) && host.pins.isMainRef(target))
-        || host.isNoteLocked(host.pins.ownerNoteId(target))) return null;
+    if (!target || host.isNoteLocked(host.pins.ownerNoteId(target))) return null;
     return nearest;
   }
 
@@ -426,9 +444,9 @@ export function createInputController(host) {
   }
 
   function confirmedPinMerge(gesture, source, ev) {
-    if (ev.type !== "pointerup" || !gesture.mergeTargetRef) return null;
+    if (ev.type !== "pointerup" || gesture.moved <= DRAG_THRESHOLD) return null;
     const target = pinMergeTarget(gesture, source, ev);
-    return target?.dataset.pinRef === gesture.mergeTargetRef ? target : null;
+    return target ?? null;
   }
 
   function mergePin(source, target) {
@@ -484,10 +502,7 @@ export function createInputController(host) {
         state.pinEl = pin;
       }
       if (!state.ghost) {
-        const ghost = document.createElement("button");
-        ghost.type = "button";
-        ghost.className = "jn-pin jn-pin-main jn-pin-style-enamel jn-board-pin-control jn-moving-pin";
-        ghost.style.pointerEvents = "none";
+        const ghost = host.pins.createDragGhost(state.sourceRef);
         host.pinLayer.append(ghost);
         state.ghost = ghost;
       }
@@ -573,6 +588,7 @@ export function createInputController(host) {
   }
 
   function toggleLinkTool() {
+    host.visualBoards?.deactivate();
     if (host.readOnly) return host._warnReadOnly();
     host.cancelNotePlacement?.();
     if (host.linkPlacement) return cancelLinkTool();
@@ -663,11 +679,7 @@ export function createInputController(host) {
     // through zoom inside nearestAnchor. At high zoom the visible pin is larger than the 20px
     // minimum target, so the magnet grows with its head instead of leaving a dead rim.
     const pinHitRadius = Math.max(PIN_SCREEN_HIT_RADIUS, PIN_WORLD_SIZE * host.view.k / 2);
-    const mainHit = main && nearestAnchor(box, { [MAIN_ANCHOR_ID]: main }, world, {
-      zoom: host.view.k,
-      mainRadius: Math.max(attachment.mainSnapRadius, pinHitRadius)
-    });
-    const hit = mainHit ?? nearestAnchor(box, anchors, world, {
+    const hit = nearestAnchor(box, anchors, world, {
       zoom: host.view.k,
       mainRadius: Math.max(attachment.mainSnapRadius, pinHitRadius),
       minorRadius: Math.max(attachment.minorSnapRadius, pinHitRadius)
@@ -998,6 +1010,7 @@ export function createInputController(host) {
       // before any gesture/capture keeps their real clicks, double-clicks, text selection and
       // caret placement intact instead of retargeting them to `.jn-canvas`.
       if (isProtectedUiTarget(ev.target)) return;
+        pointerPressCount++;
       // Note placement owns the surface until it places or cancels. It is a one-shot mode: the
       // click creates the current toolbar choice with its main pin under the pointer.
       if (host.notePlacement) {
@@ -1009,6 +1022,9 @@ export function createInputController(host) {
         }
         if (ev.button !== 0) return;
         const point = host.viewport.toWorld(ev.clientX, ev.clientY);
+          lastBoardClick = null;
+          drag = null;
+          rememberBoardGesture(ev);
         host.cancelNotePlacement();
         host.callbacks.onPlaceNoteAt?.(point.x, point.y, {
           clientX: ev.clientX,
@@ -1016,8 +1032,7 @@ export function createInputController(host) {
         });
         return;
       }
-      // Camera control owns the secondary button before card, pin, text and
-      // toolbar hit testing. The browser menu is suppressed on this surface.
+      // Secondary drag pans. A plain secondary click on a pin/note opens its pin appearance.
       if (ev.button === 2) {
         ev.preventDefault();
         closeContextMenu();
@@ -1030,9 +1045,14 @@ export function createInputController(host) {
           return;
         }
         cancelPinInteraction();
+        const hit=hitCanvas(ev);
+        const card=ev.target.closest('.jn-card');
+        const main=card ? [...host.pinLayer.querySelectorAll('[data-anchor-kind="main"]')]
+          .find(pin=>pin.dataset.noteId===card.dataset.id) : null;
         try { host.root.setPointerCapture(ev.pointerId); } catch { /* synthetic pointer */ }
         drag = { type: "pan", sx: ev.clientX, sy: ev.clientY,
-          vx: host.view.x, vy: host.view.y, moved: 0 };
+          vx: host.view.x, vy: host.view.y, moved: 0,
+          appearanceRef: hit.directPin ? hit.ref : main?.dataset.pinRef ?? null };
         return;
       }
       if (ev.button === 0 && !ev.target.closest(".jn-floating-toolbar, .jn-floating-popover, .jn-route-chooser")) {
@@ -1056,8 +1076,8 @@ export function createInputController(host) {
           lastBoardClick = null;
           const state = host.pinInteraction;
           const same = hit.directPin && hit.ref === state.sourceRef;
-          if (state.mode === "thread" && same && state.movable
-              && Date.now() - state.firstAt <= 450) {
+          if (state.mode === "thread" && same
+              && (state.movable || host.pins.ownerNoteId(state.sourceRef))) {
             state.mode = "move";
             endLinkPreview();
             // An attached pin moves its owning note; it never converts into a free board pin.
@@ -1638,6 +1658,14 @@ export function createInputController(host) {
           host.selection.setSelection(drag.toggle ? [...host.selectedNoteIds] : [], null,
             [], drag.toggle ? [...host.selectedPinRefs] : [], [...links]);
         }
+      } else if (drag.type === 'pan' && wasClick && ev.type === 'pointerup' && drag.appearanceRef) {
+        const ref=drag.appearanceRef;
+        const owner=host.pins.ownerNoteId(ref);
+        if (owner && host.isNoteLocked(owner)) host._warnLocked();
+        else {
+          host.pins.setSelected(ref);
+          host.openPinAppearance(ref);
+        }
       } else if (drag.type === "selection") {
         host.selection.finishSelection(drag, ev.clientX, ev.clientY);
         // Pointer capture can retarget native dblclick. Count consecutive empty-board clicks
@@ -1688,6 +1716,12 @@ export function createInputController(host) {
 
     host.root.addEventListener("dblclick", ev => {
       if (isProtectedUiTarget(ev.target)) return;
+      if (consumesNativeTail(ev)) {
+        lastBoardClick = null;
+        ev.preventDefault();
+        ev.stopPropagation();
+        return;
+      }
       if (ev.target.closest(PATCH_NOTES_SELECTOR)) return;
       if (ev.target.closest(".jn-floating-toolbar, .jn-floating-popover")) return;
       // Pointer capture used to retarget the native double click to `.jn-canvas`. Hit-test the

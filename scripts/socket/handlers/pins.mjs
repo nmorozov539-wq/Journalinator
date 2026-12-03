@@ -204,7 +204,7 @@ export async function handleBoardPinAction(shared, message, senderUserId) {
             || Object.keys(pins).length >= 2000) return;
         if (noteId && !unlockedOrReject(noteId, senderUserId)) return;
         pins[foundry.utils.randomID()] = { noteId, x: action.x, y: action.y,
-          isDefault: false, ...(appearance ? { appearance } : {}) };
+          isDefault: false, createdBy: senderUserId, ...(appearance ? { appearance } : {}) };
         await layout.update({ "system.pins": pins });
         return;
       }
@@ -362,6 +362,7 @@ export async function handleBoardPinAction(shared, message, senderUserId) {
         }
         pins[id] = {
           noteId, x: action.x, y: action.y, isDefault: false,
+          createdBy: anchor.createdBy || live.get(oldNoteId)?.system?.authorId || senderUserId,
           ...(convertedAppearance ? { appearance: convertedAppearance } : {})
         };
         const pageWrites = [...pageUpdates].map(([ownerId, links]) => [

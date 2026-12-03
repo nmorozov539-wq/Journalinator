@@ -521,6 +521,7 @@ export function createUndoController(host) {
       if ((ev.ctrlKey || ev.metaKey) && ev.key === "k") {
         ev.preventDefault();
         const input = host.element.querySelector(".journalinator-search");
+        input?.closest('.journalinator-search-wrap')?.classList.add('is-open');
         input?.focus();
         input?.select();
         return;
@@ -535,6 +536,12 @@ export function createUndoController(host) {
       const activeCanvas = host._currentView() === "private"
         ? host._privateWorkspace().canvas : host._sharedCanvas();
       const inCanvas = activeCanvas.root.contains(ev.target);
+      if (inCanvas && ev.key === "Backspace"
+          && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey
+          && activeCanvas.visualBoards?.deleteSelectedForShortcut({ repeat: ev.repeat })) {
+        consume();
+        return;
+      }
       const inEditor = host.element.querySelector(".journalinator-editor")?.contains(ev.target);
       if (inCanvas || inEditor) {
         const plainCommand = (ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey;

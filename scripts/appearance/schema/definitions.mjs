@@ -22,7 +22,7 @@ const DEFAULT_VALIDATORS = Object.freeze({
     if (typeof value.tintable !== "boolean") return invalid("defaults.tintable must be boolean");
     if (!isPlainObject(value.tileSize)) return invalid("defaults.tileSize must be {width,height}");
     for (const axis of ["width", "height"]) {
-      const result = numberIn(value.tileSize[axis], 1, 4096, `defaults.tileSize.${axis}`);
+      const result = numberIn(value.tileSize[axis], 1, 16384, `defaults.tileSize.${axis}`);
       if (!result.ok) return result;
     }
     const scale = numberIn(value.scale, 0.05, 20, "defaults.scale");

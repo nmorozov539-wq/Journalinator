@@ -85,6 +85,16 @@
   -webkit-mask: var(--jn-stamp-url) center / contain no-repeat;
   mask: var(--jn-stamp-url) center / contain no-repeat;
 }
+.jn-stamp-art.jn-stamp-art-wax {
+  background: var(--jn-stamp-url) center / contain no-repeat;
+  -webkit-mask: none;
+  mask: none;
+}
+.jn-canvas .jn-stamp.jn-stamp-wax {
+  object-fit:contain; object-position:center;
+  background:none!important; -webkit-mask:none!important; mask:none!important;
+  mix-blend-mode:normal!important;
+}
 .jn-canonical-stamp-picker .jn-stamp-colors {
   justify-content: flex-start;
   flex-wrap: wrap;
@@ -972,3 +982,6 @@
 .jn-right-inspector .jn-ft-swatch-link1 { --jn-slot-color: var(--jn-link-1, #c9c07a); }
 .jn-right-inspector .jn-ft-swatch-link2 { --jn-slot-color: var(--jn-link-2, #9fb59a); }
 .jn-right-inspector .jn-ft-swatch-link3 { --jn-slot-color: var(--jn-link-3, #b79bb5); }
+
+/* Local history controls occupy the top-right row. */
+.jn-canvas .jn-right-inspector { top:54px; }

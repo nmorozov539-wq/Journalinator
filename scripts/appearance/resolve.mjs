@@ -118,7 +118,7 @@ export function resolveAppearance({ target, settings, registry, palettes, assets
       const note = resolveNote(values.placement?.note ?? {}, ctx);
       const stamp = resolveStamp(values.placement?.stamp ?? {}, ctx);
       const link = resolveLink(values.placement?.link ?? {}, ctx);
-      const pin = resolvePin(values.placement?.pin ?? {}, ctx);
+      const pin = resolvePin(values.placement?.pin ?? {}, { ...ctx, creatorPlayerId: target.userId });
       parts = {
         background,
         interface: interfaceResult,

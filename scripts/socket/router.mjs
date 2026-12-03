@@ -1,3 +1,4 @@
+import { handleVisualBoard } from "./handlers/visual-boards.mjs";
 import { getContainerIds } from "../store/containers.mjs";
 import { t } from "../i18n.mjs";
 import {
@@ -77,6 +78,7 @@ export async function handleMessage(message, senderUserId) {
     case "pasteNote": return handlePasteNote(shared, message, senderUserId);
     case "setNoteAttachment": return handleSetNoteAttachment(shared, message, senderUserId);
 
+    case "visualBoard": return handleVisualBoard(shared, message, senderUserId);
     case "moveCard": return handleMoveCard(shared, message, senderUserId);
     case "moveCards": return handleMoveCards(shared, message, senderUserId);
     case "setCardPorts": return handleSetCardPorts(shared, message, senderUserId);

@@ -4,6 +4,8 @@
  * stores a slot key (or "" for the theme's default thread color).
  */
 export const LINK_COLOR_SLOTS = Object.freeze(["link1", "link2", "link3"]);
+/** Base dye for newly drawn threads; existing saved link colors remain independent. */
+export const DEFAULT_NEW_LINK_COLOR = "#6e0d02";
 
 export const LEGACY_LINK_COLORS = Object.freeze({
   "#a393f2": "link1",

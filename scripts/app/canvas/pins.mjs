@@ -20,6 +20,7 @@ import {
   validAnchorId
 } from "../../anchors.mjs";
 import { readBoardPin, routePinRef } from "../../board/pin-merge.mjs";
+import { updateAmberThreads } from "../../appearance/render/amber-art.mjs";
 import { boardPinRef, pinRef, resolvePin } from "../../board-pins.mjs";
 import { pinnedThreadPath, threadLayerSpecs } from "../../link-thread.mjs";
 import { t } from "../../i18n.mjs";
@@ -30,7 +31,7 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 // Pin heads are board objects: their world size stays fixed so they shrink/grow naturally with
 // the cards as the board zooms. Only the interaction target is compensated to remain usable on
 // screen, and the link magnet follows that same screen-space radius.
-export const PIN_WORLD_SIZE = 14;
+export const PIN_WORLD_SIZE = 88;
 export const PIN_SCREEN_HIT_SIZE = 20;
 export const PIN_SCREEN_HIT_RADIUS = PIN_SCREEN_HIT_SIZE / 2;
 export const PIN_APPEARANCE_STYLE = `.jn-canvas .jn-pin.jn-pin-appearance::before {`
@@ -95,6 +96,26 @@ export function createPinController(host) {
     }
   }
 
+  /** Paint a fresh drag image from the source appearance; never reuse SVG definition ids. */
+  function createDragGhost(ref) {
+    const source=[...host.pinLayer.querySelectorAll('[data-pin-ref]')]
+      .find(pin=>pin.dataset.pinRef===ref);
+    const ghost=host.root.ownerDocument.createElement('button');
+    ghost.type='button';
+    ghost.className=source?.className ?? 'jn-pin jn-pin-main jn-pin-style-enamel';
+    ghost.classList.remove('jn-pin-selected','jn-pin-snap','jn-pin-merge-target','jn-pin-appearance');
+    ghost.classList.add('jn-board-pin-control','jn-moving-pin');
+    ghost.style.cssText=source?.style.cssText ?? '';
+    ghost.style.visibility='';
+    ghost.style.pointerEvents='none';
+    ghost.setAttribute('aria-hidden','true');
+    ghost.tabIndex=-1;
+    const context=contextForElement(source);
+    const appearance=context ? resolveAppearance(context) : null;
+    if (appearance) applyCanonicalPin(ghost,appearance,{x:0,y:0});
+    return ghost;
+  }
+
   /**
    * Replace the legacy CSS head with the renderer's detached SVG. The button remains centered
    * on the logical point and owns the hit target; the art is a pointer-transparent child placed
@@ -120,10 +141,12 @@ export function createPinController(host) {
     art.append(result.fragment);
 
     pin.classList.add("jn-pin-appearance");
+    if(appearance.playerColor) pin.style.setProperty('--jn-pin-color',appearance.playerColor);
     pin.dataset.pinDefinition = String(appearance.definitionId ?? "");
     pin.dataset.pinDefinitionId = String(appearance.definitionId ?? "");
     pin.dataset.pinPlayerId = appearance.playerId == null ? "" : String(appearance.playerId);
     pin.dataset.pinArtExtent = String(Math.min(artBox.width, artBox.height));
+    pin.style.setProperty('--jn-pin-overview-size',`${Math.min(artBox.width,artBox.height)}px`);
     pin.dataset.pinArtOffsetX = String(artBox.x - point.x);
     pin.dataset.pinArtOffsetY = String(artBox.y - point.y);
     pin.append(art);
@@ -233,8 +256,8 @@ export function createPinController(host) {
       pin.dataset.anchorKind = main ? "main" : "minor";
       pin.dataset.pinStyle = style;
       pin.dataset.pinStyleKey = styleKey;
-      if (main && anchor.createdBy) {
-        const creator = game.users?.get?.(anchor.createdBy);
+      if (anchor.createdBy || note.system.authorId) {
+        const creator = game.users?.get?.(anchor.createdBy || note.system.authorId);
         if (creator?.color) pin.style.setProperty("--jn-pin-color", creator.color);
       }
       pin.style.left = `${world.x}px`;
@@ -264,6 +287,8 @@ export function createPinController(host) {
         pin.style.visibility = "hidden";
       }
       pin.dataset.noteId = data.noteId ?? "";
+      const creator = game.users?.get?.(data.createdBy || host.notesById.get(data.noteId)?.system?.authorId);
+      if (creator?.color) pin.style.setProperty("--jn-pin-color", String(creator.color));
       pin.setAttribute("aria-label", t("JN.Pin.Minor"));
       host.pinLayer.append(pin);
       const world = owner ? anchorWorld(host._cardBox(data.noteId), { x: data.x, y: data.y }) : data;
@@ -727,6 +752,7 @@ export function createPinController(host) {
         { ...start, nx: 0, ny: 0 }, { ...end, nx: 0, ny: 0 }, [], null, slack);
       for (const line of entry.lines) line.setAttribute("d", d);
       for (const layer of entry.canonicalLayers ?? []) layer.setAttribute("d", d);
+      updateAmberThreads(entry.group, d);
       updateThreadTails(entry.tails, aimedStart, aimedEnd);
       updateThreadTails(entry.canonicalTails, aimedStart, aimedEnd);
       entry.hit?.setAttribute("d", d);
@@ -844,7 +870,7 @@ export function createPinController(host) {
   }
 
   return {
-    pinsOn, pinRenderer, resolveAppearance, resolveDefault, renderCanonicalPin,
+    pinsOn, pinRenderer, resolveAppearance, resolveDefault, renderCanonicalPin, createDragGhost,
     applyCanonicalPin, sizeCanonicalPin, syncCanonicalSizes, contextForElement,
     renderCardPins, renderBoardPins, selectionRefs, isMainRef, setSelection, syncSelection,
     setSelected, clearSelection, applyClick, groupOrigins, selectionDrag, previewGroupDrag,

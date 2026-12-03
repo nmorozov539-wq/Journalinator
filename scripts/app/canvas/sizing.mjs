@@ -272,11 +272,13 @@ export function createSizingController(host) {
     } else {
       const renderedView = viewForAutoSize(note, view, el, availableWidth);
       const auto = computeCardAutoSize(note, renderedView, availableWidth);
-      width = auto.width;
-      minimumHeight = auto.height;
+      // Larger default paper keeps its saved main-pin origin and existing text/edit semantics.
+      width = auto.width*2;
+      minimumHeight = auto.height*2;
       el.classList.remove("jn-sized");
     }
     el.style.width = `${width}px`;
+    el.style.maxWidth = manual ? '' : `${width}px`;
     // While editing, the source mirror owns the true content height. In automatic mode this
     // normally matches the measured preview; in manual mode it is the only thing that can grow
     // the card, so long edits never become an internal textarea scrollbar or get clipped.

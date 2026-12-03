@@ -19,6 +19,7 @@
  * Legacy title/kind/style/presentation/blocks/image/hint/hidden payloads are rejected.
  */
 import { DEFAULT_CARD_PORTS, linkAnchors, validCardPorts } from "./card-ports.mjs";
+import { isSafeTargetId } from "./board/keys.mjs";
 import { validAnchorId } from "./anchors.mjs";
 import { normalizePinLink, validPinPosition } from "./board-pins.mjs";
 import { DEFAULT_STAMP_CORNER, STAMP_COLORS, isStampCorner, stampUrl } from "./stamps.mjs";
@@ -357,7 +358,8 @@ function packPin(pin, noteId, pinId) {
   if (!owner || owner !== noteId) return null;
   if (!validPinPosition(owner, pin.x, pin.y)) return null;
   return {
-    noteId: owner, x: pin.x, y: pin.y, isDefault: false, ...appearanceField(pin)
+    noteId: owner, x: pin.x, y: pin.y, isDefault: false,
+    ...(isSafeTargetId(pin.createdBy) ? { createdBy: pin.createdBy } : {}), ...appearanceField(pin)
   };
 }
 
@@ -926,6 +928,7 @@ export function importPrivateTransfer(workspace, transfer, recipientId) {
       if (!newPinId || !isObject(pin) || !validPinPosition(newId, pin.x, pin.y)) continue;
       result.layout.pins[newPinId] = {
         noteId: newId, x: pin.x, y: pin.y, isDefault: false,
+        ...(isSafeTargetId(pin.createdBy) ? { createdBy: pin.createdBy } : {}),
         ...appearanceField(pin)
       };
     }
