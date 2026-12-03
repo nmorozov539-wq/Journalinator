@@ -397,3 +397,9 @@ This pre-alpha build folded the investigation-board experiments into the Journal
 - Composite the RGB corner's border-connected white matte transparently at render time; retain cast shadows and leave source files unchanged.
 - Refresh cached texture URLs for the replacement assets. Board interaction and saved layout data are unchanged.
 
+# 0.11.6 — restore the original frame/corner coordinate system
+
+- Keep the original 8192px assembly reference: the 400px corner retains its original artwork scale, while the 2048px rail is restored by 4× before applying the common board scale.
+- Match the rail's 27px opaque face to the original 108px frame/corner junction. Transparent shadow padding is not treated as wooden frame thickness.
+- Keep the backing inset at the same world position and refresh the texture revision.
+

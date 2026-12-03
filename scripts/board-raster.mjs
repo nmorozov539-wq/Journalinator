@@ -13,7 +13,7 @@ export function boardRasterSize(width,height,zoom=1,pixelRatio=1) {
 
 /** Corners and rail thickness follow the shorter board dimension, preserving proportions. */
 export const boardFrameScale = (width, height) => 1.5 * Math.min(width, height) / TEXTURES.size;
-/** The replacement rail has half the pixels; its displayed width stays the same. */
+/** Restore each rail to the original 8192px coordinate space before board scaling. */
 export const boardBeamScale = (width, height) => boardFrameScale(width,height) * TEXTURES.size / TEXTURES.beam.height;
 
 /** Remove only the border-connected neutral matte while retaining its cast shadow.

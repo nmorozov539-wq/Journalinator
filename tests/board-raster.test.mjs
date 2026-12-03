@@ -3,11 +3,14 @@ import assert from 'node:assert/strict';
 import {BOARD_TEXTURE_DATA as TEXTURES} from '../scripts/board-texture-data.mjs';
 import {BoardResourceCache,composeBoard,boardDrawPlan,boardFrameScale,boardBeamScale,boardRasterSize,removeWhiteCornerMatte} from '../scripts/board-raster.mjs';
 
-test('half-resolution source rail retains its displayed thickness and full edge length',()=>{
+test('quarter-resolution rail and original corner share the canonical 8192px scale',()=>{
+  assert.equal(TEXTURES.size,8192);
   assert.equal(TEXTURES.beam.width,102);
   assert.equal(TEXTURES.beam.height,2048);
   for(const [w,h] of [[480,480],[1000,700],[8192,1200]]) {
-    assert.equal(boardBeamScale(w,h)*102,boardFrameScale(w,h)*204);
+    assert.equal(boardFrameScale(w,h),1.5*Math.min(w,h)/8192);
+    assert.equal(boardBeamScale(w,h)*102,boardFrameScale(w,h)*408);
+    assert.equal(boardBeamScale(w,h)*27,boardFrameScale(w,h)*108,'opaque rail face matches the original corner arm');
     const rail=boardDrawPlan(w,h).find(p=>p.file===TEXTURES.beam.file);
     assert.equal(Math.abs(rail.transform[0]),boardBeamScale(w,h));
     assert.equal(rail.transform[3]*2048,h);

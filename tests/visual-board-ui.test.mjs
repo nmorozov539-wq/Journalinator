@@ -15,7 +15,7 @@ test('cropped artwork keeps native pixel size while every frame edge follows its
   const tiles=plan.filter(p=>p.file===TEXTURES.background.file);
   assert.equal(tiles.length,1,'one native 2K backing is decoded');
   const scale=boardFrameScale(1000,700);
-  assert.deepEqual(tiles[0].clip,[44*scale,44*scale,1000-88*scale,700-88*scale]);
+  assert.deepEqual(tiles[0].clip,[88*scale,88*scale,1000-176*scale,700-176*scale]);
   const beam=plan.find(p=>p.file===TEXTURES.beam.file);
   assert.deepEqual(beam.clip,[0,0,1000,700]);
   assert.equal(beam.file,TEXTURES.beam.file);
