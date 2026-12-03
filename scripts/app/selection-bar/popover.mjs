@@ -25,6 +25,7 @@ export function createPopoverController({ element, entries }) {
       entry.button.setAttribute("aria-expanded", String(visible));
       entry.wrap.classList.toggle("is-open", visible);
     }
+    element.dispatchEvent(new (doc().defaultView.Event)("jn-inspector-change", { bubbles: true }));
     if (!next) return;
     const entry = entries[next];
     keydown = event => {

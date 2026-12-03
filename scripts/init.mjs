@@ -1,3 +1,4 @@
+import { bindChatNoteLinks } from "./chat.mjs";
 import NoteModel from "./data/note-model.mjs";
 import LayoutModel from "./data/layout-model.mjs";
 import ActivityModel from "./data/activity-model.mjs";
@@ -53,6 +54,13 @@ function openJournalApp() {
   journalApp.render({ force: true });
   return journalApp;
 }
+
+Hooks.on("renderChatMessageHTML", (message, html) => {
+  bindChatNoteLinks(message, html, noteId => {
+    const app = renderedJournalApp() ?? (journalApp = new JournalApp());
+    return app.revealSharedNote(noteId);
+  });
+});
 
 Hooks.once("init", () => {
   Object.assign(CONFIG.JournalEntryPage.dataModels, {

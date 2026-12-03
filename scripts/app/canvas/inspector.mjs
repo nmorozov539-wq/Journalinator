@@ -415,6 +415,7 @@ export function createInspectorController(host) {
     const el = host.floatingPopover;
     const closeLabel = t("JN.Toolbar.Close");
     el.dataset.group = group;
+    el.setAttribute("aria-label", payload.title);
     el.innerHTML = `
       <div class="jn-ft-pop-head">
         <b>${foundry.utils.escapeHTML(payload.title)}</b>
@@ -495,7 +496,7 @@ export function createInspectorController(host) {
 
   function positionFloatingPopover(button, el) {
     // In-flow inspector section; bounded by the shared scroll container.
-    if (host.rightInspector) { el.removeAttribute("style"); return; }
+    if (host.rightInspector) { host.rightInspector.positionPanel(button, el); return; }
     const rootRect = host.root.getBoundingClientRect();
     const buttonRect = button.getBoundingClientRect();
     const gap = 8;
@@ -930,8 +931,8 @@ export function createInspectorController(host) {
     return {
       title: t("JN.Link.Color.default"),
       html: `<p class="jn-inspector-help">${esc(t("JN.Link.ColorHelp"))}</p><div class="jn-ap-wells">
-          ${well("color", "JN.Link.Color.default")}
-          ${well("secondaryColor", "JN.Link.SecondaryColor")}
+          <details class="jn-compact-group" data-color-group="color"><summary>${esc(t("JN.Link.Color.default"))}</summary>${well("color", "JN.Link.Color.default")}<div class="jn-color-slot"></div></details>
+          <details class="jn-compact-group" data-color-group="secondaryColor"><summary>${esc(t("JN.Link.SecondaryColor"))}</summary>${well("secondaryColor", "JN.Link.SecondaryColor")}<div class="jn-color-slot"></div></details>
         </div>
         <div class="jn-ap-color-popover jn-ft-link-color-popover" hidden>
           <div class="jn-ap-popover-title"></div>
@@ -1006,6 +1007,10 @@ export function createInspectorController(host) {
           field = nextField;
           if (!popover) return;
           if (title) title.textContent = t(labels[field]);
+          for (const group of el.querySelectorAll("[data-color-group]")) {
+            group.open = group.dataset.colorGroup === field;
+            if (group.open) group.querySelector(".jn-color-slot").append(popover);
+          }
           popover.hidden = false;
           for (const key of Object.keys(previews)) delete previews[key];
           const color = shownColor(field);
@@ -1013,6 +1018,11 @@ export function createInspectorController(host) {
           if (hex) hex.value = color;
           sync();
         };
+        for (const group of el.querySelectorAll("[data-color-group]")) {
+          group.addEventListener("toggle", () => {
+            if (group.open && (field !== group.dataset.colorGroup || popover.hidden)) open(group.dataset.colorGroup);
+          });
+        }
         for (const button of el.querySelectorAll("[data-jn-link-color-well]")) {
           button.onclick = () => open(button.dataset.jnLinkColorWell);
         }
@@ -1130,8 +1140,7 @@ export function createInspectorController(host) {
             setStatus("JN.Link.PresetSaveUnavailable", { error: true });
             return;
           }
-          const name = await promptLinkPresetName(
-            t("JN.Link.PresetNameTitle"), t("JN.Link.PresetDefaultName"));
+          const name = body.querySelector(".jn-link-preset-name")?.value.trim().slice(0, 120);
           if (!name || !body.isConnected) return;
           const stored = storedLinkPresetValues(host.linksById.get(target.link.id) ?? target.link);
           if (!stored) {
@@ -1208,12 +1217,13 @@ export function createInspectorController(host) {
             <div class="jn-ft-presets-built-in">${builtIns.map(row).join("")}</div>
             ${personal.length ? `<div class="jn-ft-sub">${esc(t("JN.Link.PresetsMine"))}</div>
               <div class="jn-ft-presets-mine">${personal.map(row).join("")}</div>` : ""}
-            <div class="jn-ft-preset-save-row">
+            <details class="jn-compact-group jn-ft-preset-save-row"><summary>${esc(t("JN.Link.SaveAsPreset"))}</summary>
+              <label class="jn-compact-field">${esc(t("JN.Link.PresetNameTitle"))}<input type="text" class="jn-link-preset-name" maxlength="120" aria-label="${esc(t("JN.Link.PresetNameTitle"))}" ${canSave ? "" : "disabled"}></label>
               <button type="button" class="jn-ft-preset-save jn-link-preset-save"
                 data-jn-link-save-preset ${canSave ? "" : "disabled"}
-                ${!canSave && saveReason ? `title="${esc(saveReason)}"` : ""}>${esc(t("JN.Link.SaveAsPreset"))}</button>
+                ${!canSave && saveReason ? `title="${esc(saveReason)}"` : ""}>${esc(t("JN.Common.Save"))}</button>
               ${!canSave && saveReason ? `<span class="jn-link-preset-reason">${esc(saveReason)}</span>` : ""}
-            </div>
+            </details>
             ${statusMarkup()}`;
           for (const holder of body.querySelectorAll("[data-preset-sample]")) {
             const preset = presets.find(entry => entry.id === holder.dataset.presetSample);

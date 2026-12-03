@@ -481,7 +481,7 @@ test("full-look presets are sealed, sampled, applied whole and saved from the se
   const save = popover.querySelector("[data-jn-link-save-preset]");
   assert.ok(save, "a separate Save as preset action is present");
   assert.equal(save.disabled, false, "exactly one selected link enables saving");
-  assert.equal(save.textContent.trim(), "Save as preset");
+  assert.equal(save.textContent.trim(), "Save");
 
   click(popover.querySelector('[data-jn-link-preset="journalinator:link-standard"]'));
   assert.equal(writes.length, 1);
@@ -494,9 +494,10 @@ test("full-look presets are sealed, sampled, applied whole and saved from the se
   assert.deepEqual(writes[0].fields.secondaryColor, { type: "literal", value: "#c7a45e" });
 
   promptValue = "Saved link look";
+  canvas.floatingPopover.querySelector(".jn-link-preset-name").value = "Saved link look";
   click(popover.querySelector("[data-jn-link-save-preset]"));
   await flush();
-  assert.equal(promptCalls.length, 1);
+  assert.equal(promptCalls.length, 0, "saving uses the inline name field");
   assert.equal(registered.length, 1);
   assert.equal(registered[0].preset.id, `user-${user.id.toLowerCase()}:link-1`);
   assert.equal(registered[0].preset.label, "Saved link look");
@@ -542,6 +543,7 @@ test("Save as preset also copies a pin link and applies back through its board-p
     const save = popover.querySelector("[data-jn-link-save-preset]");
     assert.equal(save.disabled, false, "a selected pin link can be saved");
     promptValue = "Pin link look";
+  canvas.floatingPopover.querySelector(".jn-link-preset-name").value = "Pin link look";
     click(save);
     await flush();
     assert.equal(registered.length, 1);
@@ -583,6 +585,7 @@ test("a failed register reports inline without closing the inspector", async () 
     selectNoteLink(canvas);
     const popover = open(canvas, "presets");
     promptValue = "Cannot save";
+  canvas.floatingPopover.querySelector(".jn-link-preset-name").value = "Cannot save";
     click(popover.querySelector("[data-jn-link-save-preset]"));
     await flush();
     assert.equal(registered.length, 0);

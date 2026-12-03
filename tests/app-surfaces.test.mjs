@@ -670,7 +670,7 @@ test('left controls match the right control geometry and styling without reservi
   } finally { closeApp(app,host);style.remove(); }
 });
 
-for (const view of ['shared','private']) test(`${view}: contextual controls stay below history even with an older top rule`,async()=>{
+for (const view of ['shared','private']) test(`${view}: contextual controls use the outer rail below history even with an older top rule`,async()=>{
   if(view==='private') await privateStore.createFor(gm);
   const app=new JournalApp();const {host}=await mount(app);
   const oldStyle=document.createElement('style');
@@ -681,9 +681,9 @@ for (const view of ['shared','private']) test(`${view}: contextual controls stay
     const canvas=view==='private'?app._privateWorkspace().canvas:app._sharedCanvas();
     for(const panel of [canvas.selectionBar.element,canvas.floatingToolbar]) {
       assert.equal(panel.style.getPropertyPriority('top'),'important');
-      assert.equal(window.getComputedStyle(panel).top,'54px');
-      assert.ok(parseFloat(window.getComputedStyle(panel).top)>=12+32+10,
-        'contextual panel clears the complete history row and its gap');
+      assert.equal(window.getComputedStyle(panel).top,'auto','inner toolbar does not duplicate the rail offset');
+      assert.ok(parseFloat(window.getComputedStyle(canvas.rightInspector.element).top)>=12+32+10,
+        'the outer rail clears the complete history row and its gap');
     }
   } finally {oldStyle.remove();closeApp(app,host);}
 });

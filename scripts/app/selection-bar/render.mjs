@@ -15,7 +15,7 @@ import {
 } from "./model.mjs";
 import { createPopoverController } from "./popover.mjs";
 
-const FONT_SAMPLE = "Field notes · Aa Bb 123";
+const FONT_SAMPLE = "Aa";
 
 function cssUrl(value) {
   return `url("${String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/[\r\n\f]/g, " ")}")`;
@@ -191,8 +191,8 @@ export function createSelectionView({
   const effectsBody = makeElement("div", "jn-note-effects-body jn-ap-note-effects-body");
 
   const effectGroup = (className, titleKey, fallback) => {
-    const group = makeElement("div", `jn-ap-note-effect ${className}`);
-    group.append(makeElement("div", "jn-ap-note-effect-title", textFor(titleKey, fallback)));
+    const group = makeElement("details", `jn-ap-note-effect ${className}`);
+    group.append(makeElement("summary", "jn-ap-note-effect-title", textFor(titleKey, fallback)));
     return group;
   };
   const sliderRow = (labelText, input, readout) => {
@@ -313,17 +313,30 @@ export function createSelectionView({
   const remove = iconButton({
     action: "delete", label: textFor("JN.NoteControls.Delete", "Delete"), icon: "fa-trash-can"
   });
-  const preset = iconButton({
+  const presetPanel = makePopover({
     action: "preset", label: textFor("JN.NoteControls.SavePreset", "Save as preset"),
-    icon: "fa-floppy-disk"
+    className: "jn-note-preset-panel", icon: "fa-floppy-disk"
   });
+  const preset = presetPanel.button;
+  const presetName = makeElement("input", "jn-note-preset-name");
+  presetName.type = "text"; presetName.maxLength = 120;
+  presetName.setAttribute("aria-label", textFor("JN.NoteControls.PresetName", "Preset name"));
+  const nameLabel = makeElement("label", "jn-compact-field", textFor("JN.NoteControls.PresetName", "Preset name"));
+  nameLabel.append(presetName);
+  const presetContent = makeElement("input", "jn-note-preset-content");
+  presetContent.type = "checkbox";
+  const contentLabel = makeElement("label", "jn-compact-field", textFor("JN.NoteControls.IncludeContent", "Include content (note text only)"));
+  contentLabel.append(presetContent);
+  const presetSave = makeElement("button", "jn-note-preset-save", textFor("JN.Common.Save", "Save"));
+  presetSave.type = "button";
+  presetPanel.popover.append(nameLabel, contentLabel, presetSave);
 
   element.append(
     rendering.wrap,
     text.wrap,
     material.wrap,
     effects.wrap,
-    preset,
+    presetPanel.wrap,
     image,
     stamp,
     send,
@@ -333,7 +346,16 @@ export function createSelectionView({
     feedback
   );
 
+  const groupControls = (title, node) => {
+    const group = makeElement("details", "jn-compact-group");
+    group.append(makeElement("summary", "", title), node);
+    return group;
+  };
+  text.popover.append(groupControls(textFor("JN.NoteAppearance.Ink", "Ink"), inkRow),
+    groupControls(textFor("JN.NoteAppearance.Font", "Font"), fontList));
+
   const popovers = {
+    preset: { ...presetPanel, scroll: () => presetPanel.popover },
     rendering: { ...rendering, scroll: () => rendering.popover },
     material: { ...material, scroll: () => material.popover },
     text: { ...text, scroll: () => text.popover },
@@ -757,6 +779,9 @@ export function createSelectionView({
           ? textFor("JN.NoteControls.NoStoredAppearance", "This note has no saved appearance to copy.")
           : ""));
     setButtonState(preset, blocked || !single || !stored, presetReason);
+    presetSave.disabled = preset.disabled;
+    presetName.disabled = preset.disabled;
+    presetContent.disabled = preset.disabled;
 
     notice.hidden = !blocked;
     if (blocked) notice.textContent = state.readOnly
@@ -888,9 +913,10 @@ export function createSelectionView({
     element,
     notice,
     feedback,
+    presetChoice: () => ({ label: presetName.value, includeContent: presetContent.checked }),
     buttons: {
       image, auto, material: material.button, text: text.button, effects: effects.button,
-      stamp, send, history, delete: remove, preset
+      stamp, send, history, delete: remove, preset, presetSave
     },
     setOpen,
     isOpen: popover.isOpen,

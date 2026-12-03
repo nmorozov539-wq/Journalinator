@@ -313,7 +313,7 @@ test("text popover uses full-width font samples and an ink well in the same pane
   const fonts = [...bar.element.querySelectorAll(".jn-ap-note-font-choice")];
   assert.equal(fonts.length, 4);
   for (const font of fonts) {
-    assert.ok(font.querySelector(".jn-note-font-sample")?.textContent.includes("Aa Bb 123"));
+    assert.ok(font.querySelector(".jn-note-font-sample")?.textContent === "Aa");
     assert.ok(font.querySelector(".jn-note-font-name")?.textContent);
     assert.ok(font.querySelector(".jn-check"));
   }
@@ -438,7 +438,7 @@ test("a locked note blocks the whole cosmetic batch and all direct actions", () 
   bar.element.remove();
 });
 
-test("Save as preset prompts, calls the JournalApp callback and keeps the note selected", async () => {
+test("Save as preset uses inline fields, calls the JournalApp callback and keeps the note selected", async () => {
   const item = note("ControlsPreset");
   const previous = globalThis.foundry;
   globalThis.foundry = {
@@ -449,6 +449,9 @@ test("Save as preset prompts, calls the JournalApp callback and keeps the note s
     const preset = q(bar, '[data-action="preset"]');
     assert.equal(preset.disabled, false);
     click(preset);
+    assert.equal(q(bar, ".jn-note-preset-panel").hidden, false);
+    q(bar, ".jn-note-preset-name").value = "  Tavern look  ";
+    click(q(bar, ".jn-note-preset-save"));
     await tick();
     assert.deepEqual(presets.at(-1), { ids: [item._id], label: "Tavern look" });
     assert.equal(q(bar, ".jn-selection-feedback").hidden, false);
@@ -464,6 +467,8 @@ test("Save as preset prompts, calls the JournalApp callback and keeps the note s
 
     const failed = makeBar({ notes: [item], onPreset: async () => ({ ok: false }) });
     click(q(failed.bar, '[data-action="preset"]'));
+    q(failed.bar, ".jn-note-preset-name").value = "Failed look";
+    click(q(failed.bar, ".jn-note-preset-save"));
     await tick();
     assert.match(q(failed.bar, ".jn-selection-feedback").textContent, /could not be saved/i);
     failed.bar.element.remove();

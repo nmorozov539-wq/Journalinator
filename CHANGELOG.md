@@ -2,6 +2,13 @@
 
 Patch notes for every published Journalinator version, plus the historical investigation-board/pre-alpha builds that were skipped at the time. Versions 0.4–0.7 were not published as separate Journalinator releases; 0.7.25 is the investigation-board build recorded here.
 
+## 0.11.7 — Chat references and compact inspectors
+
+- Added **To chat** to the existing Send menu when exactly one live shared note is selected. It immediately posts a public “See in journal” reference, labeled with the saved heading or opening words. Private and multiple-note selections have no chat option. Clicking a reference opens the shared board, clears filters, selects the referenced note and zooms to fit it; deleted or unavailable notes report a notice.
+- Replaced the wide persistent inspector with a compact icon rail and bounded panels opening to its left, following the supplied HTML demo. Text and effect settings use collapsible groups; note and link preset names are entered inline. Existing appearance leases, Markdown preservation, slider Undo and explicit inspector collapse remain in use.
+- Added readable captions and a two-column stamp picker while retaining Amber Archive artwork. Picker masks use absolute URLs so stylesheet-relative resolution cannot hide the stamp art.
+- Source work only: no tag, release, push or merge is included. Offline behavior, packaging and isolated browser-preview checks cover this work; live Foundry v14 multiplayer verification remains pending.
+
 ## 0.11.6 — Visual boards and Amber Archive
 
 Visual boards and Amber Archive update by [Uber112](https://github.com/Uber112).

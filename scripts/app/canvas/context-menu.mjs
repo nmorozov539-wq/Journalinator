@@ -18,12 +18,18 @@ import {
 
 export function createContextMenuController(host) {
   function closeContextMenu() {
+    if (host.contextMenu.classList.contains("jn-stamp-panel")) {
+      host.selectionBar.element.querySelector('[data-action="stamp"]')?.setAttribute("aria-expanded", "false");
+    }
     host.contextMenu.style.display = "none";
     host.contextMenu.innerHTML = "";
   }
 
   function openContextMenu(clientX, clientY, { noteId, labelId, editStamp = false } = {}) {
     if (host.readOnly) return host._warnReadOnly();
+    host.root.append(host.contextMenu);
+    host.contextMenu.classList.remove("jn-stamp-panel");
+    delete host.contextMenu.dataset.noteId;
     const point = host.viewport.toWorld(clientX, clientY);
     if (editStamp) labelId ??= host.cardEls.get(noteId)?.querySelector(".jn-card-stamps .jn-stamp")?.dataset.stampLabelId;
     const label = host.layout.labels?.[labelId];

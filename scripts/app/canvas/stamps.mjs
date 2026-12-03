@@ -263,7 +263,11 @@ export function createStampController(host) {
         <span>${escape(t("JN.Stamp.MissingDefinition", { id: stampId }))}</span>
         <code>${escape(stampId)}</code>
       </div>` : "";
-    const artworkStyle = stamp => `--jn-stamp-url:url(&quot;${escape(stampUrl(stamp))}&quot;);`
+    const artworkUrl = stamp => {
+      try { return new URL(stampUrl(stamp), host.root.ownerDocument.baseURI).href; }
+      catch { return stampUrl(stamp); }
+    };
+    const artworkStyle = stamp => `--jn-stamp-url:url(&quot;${escape(artworkUrl(stamp))}&quot;);`
       + ` --jn-stamp-ink:${escape(ink)}`
       + (isAmberStamp(`journalinator:stamp-${stamp}`) ? `;filter:${escape(amberInkFilter(ink))}` : '');
     const artwork = STAMP_IDS.map(stamp => {
@@ -271,7 +275,7 @@ export function createStampController(host) {
       return `<button type="button" data-stamp-definition="${definitionId}"
         title="${escape(t(`JN.Stamp.${stamp}`))}" aria-label="${escape(t(`JN.Stamp.${stamp}`))}"
         aria-pressed="${stamp === selected}"><span class="jn-stamp-art${isAmberStamp(definitionId) ? ' jn-stamp-art-wax' : ''}" aria-hidden="true"
-        style="${artworkStyle(stamp)}"></span></button>`;
+        style="${artworkStyle(stamp)}"></span><span class="jn-stamp-name">${escape(t(`JN.Stamp.${stamp}`))}</span></button>`;
     }).join("");
     const swatches = stampSwatchDefinitions().map(({ definition, color }) => {
       const label = definition.labelKey ? t(definition.labelKey) : definition.label ?? definition.id;
@@ -303,8 +307,25 @@ export function createStampController(host) {
 
   function openPicker(noteId, trigger) {
     if (!noteId || !trigger) return;
+    const menu = host.contextMenu;
+    if (menu.classList.contains("jn-stamp-panel") && menu.style.display !== "none"
+        && menu.dataset.noteId === noteId) {
+      host.contextMenu.style.display = "none";
+      trigger.setAttribute("aria-expanded", "false");
+      return;
+    }
+    host.selectionBar.collapseSections();
+    host.inspector.closePopover();
     const rect = trigger.getBoundingClientRect();
     host._openContextMenu(rect.left, rect.bottom, { noteId, editStamp: true });
+    if (host.rightInspector) {
+      trigger.setAttribute("aria-expanded", "true");
+      trigger.setAttribute("aria-haspopup", "dialog");
+      menu.classList.add("jn-stamp-panel");
+      menu.dataset.noteId = noteId;
+      host.rightInspector.element.append(menu);
+      host.rightInspector.positionPanel(trigger, menu);
+    }
   }
 
   return {

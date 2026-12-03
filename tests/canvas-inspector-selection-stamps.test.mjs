@@ -154,22 +154,62 @@ test("inspector reserves width and pans an edge selection only as needed without
     canvas.view = { x: 0, y: 0, k: .8 };
     let width = 1440;
     Object.defineProperty(canvas.root, "clientWidth", { configurable: true, get: () => width });
-    canvas.canvasViewport.getBoundingClientRect = () => fakeRect(width - 320, 900);
+    canvas.canvasViewport.getBoundingClientRect = () => fakeRect(width - 60, 900);
     const card = canvas.cardEls.get(note._id);
     card.getBoundingClientRect = () => ({ left: width - 260 + canvas.view.x, right: width - 40 + canvas.view.x,
       top: 100, bottom: 300, width: 220, height: 200 });
     canvas.selection.setSelection([note._id], note._id);
-    assert.equal(canvas.root.style.getPropertyValue("--jn-inspector-width"), "320px");
-    assert.equal(canvas.view.x, -292);
+    assert.equal(canvas.root.style.getPropertyValue("--jn-inspector-width"), "60px");
+    assert.equal(canvas.view.x, -32);
     assert.equal(canvas.view.k, .8);
     assert.deepEqual(canvas.layout, initial);
     canvas.rightInspector.ensureVisible();
-    assert.equal(canvas.view.x, -292, "a visible selection does not pan again");
+    assert.equal(canvas.view.x, -32, "a visible selection does not pan again");
     width = 800;
     canvas.view.x = 0;
     canvas.rightInspector.ensureVisible();
-    assert.equal(canvas.view.x, -292);
+    assert.equal(canvas.view.x, -32);
     assert.equal(canvas.view.k, .8);
     assert.deepEqual(canvas.layout, initial);
   } finally { cleanup(canvas); }
+});
+
+test('compact panels stay inside the app at bottom anchors and after narrowing', () => {
+  const canvas = makeCanvas();
+  const trigger = document.createElement('button');
+  const popup = document.createElement('div');
+  canvas.rightInspector.element.append(trigger, popup);
+  const rect = (left, top, width, height) => ({left,top,width,height,right:left+width,bottom:top+height});
+  canvas.root.getBoundingClientRect = () => rect(10,20,900,600);
+  canvas.rightInspector.element.getBoundingClientRect = () => rect(860,74,36,530);
+  trigger.getBoundingClientRect = () => rect(860,540,36,34);
+  popup.getBoundingClientRect = () => rect(0,0,200,500);
+  try {
+    canvas.rightInspector.positionPanel(trigger,popup);
+    assert.equal(popup.style.width,'200px');
+    assert.equal(popup.style.maxHeight,'584px');
+    assert.equal(Number.parseFloat(popup.style.top)+74,112,'bottom anchored panel shifts upward');
+    assert.equal(Number.parseFloat(popup.style.left)+860,654,'panel opens to the left of its trigger');
+    canvas.root.getBoundingClientRect = () => rect(10,20,240,600);
+    trigger.getBoundingClientRect = () => rect(200,540,36,34);
+    canvas.rightInspector.positionPanel(trigger,popup);
+    assert.equal(popup.style.width,'168px','narrow windows constrain the panel width');
+    assert.ok(Number.parseFloat(popup.style.left)+860>=18,'left edge remains inside the canvas');
+  } finally { cleanup(canvas); }
+});
+
+test('stamp panel belongs to the compact inspector and Escape restores its trigger', () => {
+  const canvas=makeCanvas();
+  try {
+    canvas.selection.setSelection([note._id],note._id);
+    const trigger=canvas.selectionBar.buttons.stamp;
+    canvas.stamps.openPicker(note._id,trigger);
+    assert.equal(canvas.contextMenu.parentElement,canvas.rightInspector.element);
+    assert.equal(trigger.getAttribute('aria-expanded'),'true');
+    assert.notEqual(canvas.contextMenu.style.display,'none');
+    trigger.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+    assert.equal(canvas.contextMenu.style.display,'none');
+    assert.equal(trigger.getAttribute('aria-expanded'),'false');
+    assert.equal(document.activeElement,trigger);
+  } finally {cleanup(canvas);}
 });

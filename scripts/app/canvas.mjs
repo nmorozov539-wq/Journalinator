@@ -264,10 +264,9 @@ export default class JournalCanvas {
       onLocked: () => ui.notifications?.warn(t("JN.Selection.LockedGroup"))
     });
     this.root.appendChild(this.selectionBar.element);
-    // Reserve the history row even while a cached/host stylesheet still uses top: 12/15px.
-    // Both contextual columns stay in screen space below 12px + 32px + a 10px gap.
+    // The outer inspector reserves the history row; inner toolbars must not add that offset again.
     for (const toolbar of [this.selectionBar.element, this.floatingToolbar]) {
-      toolbar.style.setProperty("top", "54px", "important");
+      toolbar.style.setProperty("top", "auto", "important");
     }
 
     this.viewport = createViewportController(this);
@@ -754,6 +753,7 @@ export default class JournalCanvas {
   }
 
   disconnectGeometry() {
+    this.rightInspector?.destroy();
     this.visualBoards.disconnect();
     this.dispose();
     this.cardResizeObserver?.disconnect();

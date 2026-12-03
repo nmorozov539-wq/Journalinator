@@ -14,7 +14,7 @@
   "JN.NoteControls.AddImage": "Add image",
   "JN.Link.Custom": "Custom",
   "JN.Link.CurrentPreset": "Preset",
-  "JN.Link.ColorHelp": "Default color is the main thread dye; Accent is the secondary dye used by alternating patterns. The wells show the actual resolved colors. A saved link color takes precedence; older links use the board theme’s Link 1 and Link 2 slots unless another slot was chosen.",
+  "JN.Link.ColorHelp": "Main dye colors the thread. Accent is used by alternating patterns. Saved colors override board defaults.",
   "JN.Style.Memo": "Memo",
   "JN.Style.Wanted": "Target",
   "JN.Toolbar.Title": "Selection tools",
@@ -680,5 +680,10 @@
   "JN.Stamp.amber-griffin": "Amber: Griffin",
   "JN.Stamp.amber-laurel": "Amber: Laurel",
   "JN.Stamp.amber-star": "Amber: Star",
-  "JN.Theme.DarkWood": "Dark wood"
+  "JN.Theme.DarkWood": "Dark wood",
+  "JN.Chat.ToChat": "To chat",
+  "JN.Chat.SeeInJournal": "See in journal:",
+  "JN.Chat.Unavailable": "This note is no longer available on the shared canvas.",
+  "JN.Chat.SendFailed": "The note link could not be sent to chat. Try again.",
+  "JN.Chat.OpenFailed": "The note could not be opened. Try again."
 }

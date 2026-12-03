@@ -8,6 +8,7 @@
  * `_privateWorkspace`, `_noteLocked`, `_sharedWritable`, `_warnIncompatible`, `_warnLocked`)
  * and never touches another module's private class fields.
  */
+import { sendNoteToChat, sharedChatNote } from "../../chat.mjs";
 import { t } from "../../i18n.mjs";
 import { requestWrite } from "../../socket.mjs";
 import { notesStore } from "../../store/notes-store.mjs";
@@ -76,10 +77,11 @@ export function createTransferController(host) {
       const hasOtherUser = [...(game.users ?? [])].some(user => user && user.id !== game.user.id);
       const hasDestination = hasOtherUser || !!privateStore.findActive(game.user.id);
       const writeBlocked = !offline && !notesStore.getSchemaStatus().current;
-      const canSend = !offline && !writeBlocked && sendable.length > 0 && hasDestination;
+      const canChat = selection.length === 1 && !!sharedChatNote(selection[0]);
+      const canSend = canChat || (!offline && !writeBlocked && sendable.length > 0 && hasDestination);
       sharedSend.disabled = !canSend;
       sharedSend.classList.toggle("disabled", !canSend);
-      setIconLabel(sharedSend, offline
+      setIconLabel(sharedSend, canChat ? t("JN.Transfer.SendTo") : offline
         ? t("JN.Private.NeedGM")
         : (writeBlocked
           ? t("JN.Notices.Incompatible")
@@ -208,7 +210,6 @@ export function createTransferController(host) {
   function openSendPanel(root, trigger = null, noteId = null, sourceView = host._currentView()) {
     const panel = root.querySelector(".journalinator-transfer-send");
     if (!panel) return;
-    if (!game.users?.activeGM) return ui.notifications?.warn(t("JN.Private.NeedGM"));
     if (!panel.hidden) return closePanels(root);
 
     const sharedSource = sourceView === "shared";
@@ -217,6 +218,16 @@ export function createTransferController(host) {
       : (sharedSource
         ? host._sharedCanvas().getSelectedNoteIds()
         : host._privateWorkspace().getSelectedNoteIds());
+    const canChat = sharedSource && requested.length === 1
+      && host._sharedCanvas().getSelectedNoteIds().length === 1
+      && !!sharedChatNote(requested[0]);
+    const copyBlocked = !game.users?.activeGM
+      || (sharedSource && requested.some(id => host._sharedCanvas()?.isNoteLocked?.(id)));
+    if (!game.users?.activeGM && !canChat) return ui.notifications?.warn(t("JN.Private.NeedGM"));
+    const sourceCanvas = sharedSource ? host._sharedCanvas() : host._privateWorkspace().canvas;
+    sourceCanvas?.selectionBar?.collapseSections();
+    sourceCanvas?.inspector?.closePopover();
+    sourceCanvas?.contextMenuController?.close();
     let selected;
     let titles;
     let drops;
@@ -226,7 +237,7 @@ export function createTransferController(host) {
       if (!notesStore.getSchemaStatus().current) {
         return ui.notifications?.warn(t("JN.Notices.Incompatible"));
       }
-      if (requested.some(id => host._sharedCanvas()?.isNoteLocked?.(id))) {
+      if (!canChat && requested.some(id => host._sharedCanvas()?.isNoteLocked?.(id))) {
         return ui.notifications?.warn(t("JN.Lock.LockedAction"));
       }
       selected = sharedSendableIds(requested);
@@ -251,7 +262,7 @@ export function createTransferController(host) {
         foundry.utils.escapeHTML(user.id)
       }">${foundry.utils.escapeHTML(user.name ?? user.id)}${
         details(user) ? ` (${foundry.utils.escapeHTML(details(user))})` : ""}</option>`).join("");
-      if (!options) return ui.notifications?.warn(t("JN.Transfer.NoRecipients"));
+      if (!options && !canChat) return ui.notifications?.warn(t("JN.Transfer.NoRecipients"));
       titles = selected
         .map(id => {
           const page = notesStore.getSharedPage(id);
@@ -307,8 +318,9 @@ export function createTransferController(host) {
         <h4 id="jn-transfer-send-title">${t("JN.Transfer.Title")}</h4>
         <button type="button" class="jn-transfer-close" aria-label="${t("JN.Common.Close")}">×</button>
       </div>
+      ${canChat ? `<button type="button" class="jn-transfer-chat"><i class="fa-solid fa-comment" aria-hidden="true"></i> ${t("JN.Chat.ToChat")}</button>` : ""}
       <label class="jn-transfer-field"><span>${t("JN.Transfer.Recipient")}</span>
-        <select class="jn-transfer-recipient">${options}</select>
+        <select class="jn-transfer-recipient" ${copyBlocked || !options ? "disabled" : ""}>${options}</select>
       </label>
       <p class="jn-transfer-count">${t("JN.Transfer.SelectedCount", { count: selected.length })}</p>
       ${titles.length ? `<p class="jn-transfer-titles">${titles.map(foundry.utils.escapeHTML).join(", ")}</p>` : ""}
@@ -318,8 +330,25 @@ export function createTransferController(host) {
       ${dropWarning}
       <div class="jn-transfer-actions">
         <button type="button" class="jn-transfer-cancel">${t("JN.Common.Cancel")}</button>
-        <button type="button" class="jn-transfer-confirm">${t("JN.Transfer.Send")}</button>
+        <button type="button" class="jn-transfer-confirm" ${copyBlocked || !options ? "disabled" : ""}>${t("JN.Transfer.Send")}</button>
       </div>`;
+    panel.querySelector(".jn-transfer-chat")?.addEventListener("click", async event => {
+      const ids = host._sharedCanvas().getSelectedNoteIds();
+      if (host._currentView() !== "shared" || ids.length !== 1 || ids[0] !== requested[0]) {
+        closePanels(root);
+        return;
+      }
+      event.currentTarget.disabled = true;
+      try {
+        await sendNoteToChat(ids[0]);
+        closePanels(root);
+      } catch (error) {
+        console.error("Journalinator: note could not be sent to chat", error);
+        ui.notifications?.warn(t("JN.Chat.SendFailed"));
+        const button = panel.querySelector(".jn-transfer-chat");
+        if (button) button.disabled = false;
+      }
+    });
     panel.querySelector(".jn-transfer-close")?.addEventListener("click", () => closePanels(root));
     panel.querySelector(".jn-transfer-cancel")?.addEventListener("click", () => closePanels(root));
     panel.querySelector(".jn-transfer-confirm")?.addEventListener("click", () => {

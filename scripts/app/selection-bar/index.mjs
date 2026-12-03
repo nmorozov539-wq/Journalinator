@@ -167,51 +167,13 @@ export function createSelectionBar({
     if (!remove.disabled) onDelete?.(ids);
   }));
 
-  const promptPresetLabel = () => {
-    const DialogV2 = globalThis.foundry?.applications?.api?.DialogV2;
-    if (typeof DialogV2?.prompt === "function") {
-      try {
-        const result = DialogV2.prompt({
-          window: { title: textFor("JN.NoteControls.SavePresetTitle", "Save note appearance as preset") },
-          content: `<label>${textFor("JN.NoteControls.PresetName", "Preset name")}
-            <input type="text" name="value" autofocus maxlength="120"></label>
-            <label><input type="checkbox" name="includeContent"> ${textFor("JN.NoteControls.IncludeContent", "Include content (note text only)")}</label>`,
-          ok: {
-            label: textFor("JN.Common.Save", "Save"),
-            callback: (event, button) => ({
-              label: button?.form?.elements?.value?.value ?? "",
-              includeContent: !!button?.form?.elements?.includeContent?.checked
-            })
-          },
-          rejectClose: false
-        });
-        return Promise.resolve(result).then(value => (
-          typeof value === "string" ? { label: value, includeContent: false }
-            : (value && typeof value.label === "string" ? value : null)
-        ), () => null);
-      } catch {
-        return Promise.resolve(null);
-      }
-    }
-    const win = doc().defaultView;
-    if (typeof win?.prompt === "function") {
-      try {
-        const label = win.prompt(textFor("JN.NoteControls.PresetName", "Preset name"), "");
-        return Promise.resolve(typeof label === "string" ? { label, includeContent: false } : null);
-      } catch {
-        return Promise.resolve(null);
-      }
-    }
-    return Promise.resolve(null);
-  };
-
-  preset.addEventListener("click", async event => {
+  buttons.presetSave.addEventListener("click", async event => {
     event.preventDefault();
     event.stopPropagation();
     if (preset.disabled) return;
     const ids = [...current.ids];
     if (ids.length !== 1) return;
-    const choice = await promptPresetLabel();
+    const choice = view.presetChoice();
     if (!choice?.label?.trim()) return;
     try {
       const result = typeof presetSaver === "function"
@@ -294,7 +256,7 @@ export function createSelectionBar({
       return api;
     },
     /** The column is anchored by CSS to the canvas right edge; kept for the canvas call seam. */
-    position() {},
+    position() { element.dispatchEvent(new (doc().defaultView.Event)("jn-inspector-change", { bubbles: true })); },
     hide() {
       finishAdjustment();
       view.setOpen(null);

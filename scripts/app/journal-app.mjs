@@ -324,6 +324,36 @@ export default class JournalApp extends ApplicationV2 {
     return this.#private;
   }
 
+  /** Open a chat reference without changing stored geometry or entering the note editor. */
+  async revealSharedNote(noteId) {
+    const note = notesStore.getNote(noteId);
+    if (!note || note.system.deleted != null) {
+      ui.notifications?.warn(t("JN.Chat.Unavailable"));
+      return false;
+    }
+    if (this.#view === "private" && this.#private.editor.isEditing) {
+      await this.#private.editor.close();
+      if (this.#private.editor.isEditing) return false;
+    }
+    if (this.#editor.isEditing()) {
+      await this.#editor.suspend();
+      if (this.#editor.isEditing()) return false;
+    }
+    this.#view = "shared";
+    this._query = "";
+    this._switcherOpen = false;
+    this._filterAuthors.clear();
+    this._layoutFilter = null;
+    this._resetAppearancePanel();
+    await this.render({ force: true });
+    this.bringToFront?.();
+    // Rendering completes after the card and inspector viewport have been mounted/measured.
+    if (!this.#canvas.cardEls.has(noteId)) return false;
+    this.#canvas.selection.setSelection([noteId], noteId);
+    this.#canvas.fitNotes([noteId]);
+    return true;
+  }
+
   /** Internal seam: the active board view. */
   _currentView() {
     return this.#view;
