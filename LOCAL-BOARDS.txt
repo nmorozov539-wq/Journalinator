@@ -301,7 +301,7 @@ Source bytes are preserved; the RGB corner's white matte is composited at decode
 Native 1:1 crops disable interpolation. Overview images may downsample in cached zoom buckets.
 Movement reuses artwork. Resizing composes only after release. Offscreen boards release leases.
 The camera maximum is 1/devicePixelRatio CSS zoom, so one world/image pixel maps to one
-physical display pixel. This applies to wheel zoom, restored views, fit and direct transforms.
+physical display pixel. This applies to wheel zoom, restored views, fit, initialization and DPI changes.
 At maximum zoom, an 8192px board spans 4.2667 full 1920px FHD screen widths.
 
 Persistence:

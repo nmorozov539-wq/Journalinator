@@ -1,5 +1,6 @@
 import { visualBoardAction } from "./private-workspace/visual-boards.mjs";
 import JournalCanvas from "./canvas.mjs";
+import { nativeZoomLimit } from "./canvas/viewport.mjs";
 import PrivateNoteEditor from "./private-editor.mjs";
 import { privateStore } from "../store/private-store.mjs";
 import { noteSearchLabel } from "./note-search.mjs";
@@ -141,7 +142,8 @@ export default class PrivateWorkspace {
       this.selectedNoteId = null;
       this.history = [];
       this.canvas.hasCentered = false;
-      this.canvas.view = { x: 0, y: 0, k: 1 };
+      this.canvas.view = { x: 0, y: 0,
+        k: Math.min(1,nativeZoomLimit(this.canvas.root?.ownerDocument?.defaultView?.devicePixelRatio??1)) };
       const viewport = nextWorkspace?.layout?.viewport;
       if (viewport && Number.isFinite(viewport.x) && Number.isFinite(viewport.y)
           && Number.isFinite(viewport.zoom) && viewport.zoom > 0) {

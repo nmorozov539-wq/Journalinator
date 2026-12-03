@@ -50,12 +50,17 @@ function clamp(value, min, max) {
 export function createViewportController(host) {
   const nativeMax=()=>nativeZoomLimit(host.root.ownerDocument?.defaultView?.devicePixelRatio??1);
   const nativeMin=()=>Math.min(MIN_ZOOM,nativeMax());
+  let displayLimit=nativeMax();
+  host.view.k=clamp(host.view.k,nativeMin(),displayLimit);
   const viewportRect = () => {
     const area = host.canvasViewport?.getBoundingClientRect();
     return area?.width > 0 && area?.height > 0 ? area : host.root.getBoundingClientRect();
   };
   function applyTransform() {
-    host.view.k=clamp(host.view.k,nativeMin(),nativeMax());
+    // Render adapters may supply view geometry directly. Apply camera policy at input
+    // boundaries; only a display-density change revalidates an already open camera here.
+    const limit=nativeMax();
+    if(limit!==displayLimit) { host.view.k=clamp(host.view.k,nativeMin(),limit);displayLimit=limit; }
     const k = host.view.k;
     host.world.style.transform = `translate(${host.view.x}px, ${host.view.y}px) scale(${k})`;
     // Cork tile size is world-anchored: the base size is set once, CSS scales it by zoom, and

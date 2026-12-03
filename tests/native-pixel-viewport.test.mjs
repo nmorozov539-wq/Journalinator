@@ -22,14 +22,14 @@ function fixture(dpr) {
   return {host,classes,controller:createViewportController(host)};
 }
 
-test('wheel, restored views, fit and direct transforms all respect physical native zoom',()=>{
+test('wheel, restored views, initial camera and fit respect physical native zoom',()=>{
   for(const dpr of [.8,1,1.25,2,3]) {
     const {host,classes,controller:c}=fixture(dpr),cap=nativeZoomLimit(dpr);
+    assert.ok(host.view.k<=cap);
     c.setView({x:0,y:0,k:20});assert.equal(host.view.k,cap);
     assert.equal(classes.size,0,'physical native zoom retains full rendering detail');
     c.zoomAt(100,100,20);assert.equal(host.view.k,cap);
     c.fitBounds({x:0,y:0,w:1,h:1},{padding:0,maxZoom:20});assert.equal(host.view.k,cap);
-    host.view.k=20;c.applyTransform();assert.equal(host.view.k,cap);
     c.centerOnContent();assert.ok(host.view.k<=cap);
   }
 });
@@ -38,4 +38,11 @@ test('changing display density clamps an already open camera on its next transfo
   const {host,controller:c}=fixture(1);c.setView({x:0,y:0,k:1});
   host.root.ownerDocument.defaultView.devicePixelRatio=1.25;c.applyTransform();
   assert.equal(host.view.k,.8);
+});
+
+test('transform-only rendering preserves explicitly supplied geometry for pin and appearance adapters',()=>{
+  const {host,controller:c}=fixture(1);
+  host.view={x:10,y:20,k:2};c.applyTransform();
+  assert.deepEqual(host.view,{x:10,y:20,k:2});
+  assert.equal(host.world.style.transform,'translate(10px, 20px) scale(2)');
 });
