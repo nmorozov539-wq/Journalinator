@@ -28,7 +28,7 @@ test('cropped artwork keeps native pixel size while every frame edge follows its
   assert.equal(tiles[0].transform[0],1,'backing pixels are translated, never scaled');
   assert.equal(tiles[0].transform[3],1);
 });
-test('only Backspace deletes the selected board, with no cross button or note deletion',()=>{
+test('Delete and Backspace both delete the selected board, with no cross button or note deletion',()=>{
   const {canvas,actions,event}=VisualBoardLayerDummy();
   canvas.layout.subBoards={a:{x:0,y:0,width:1200,height:900,createdBy:'u'}};
   canvas.layout.cards={note:{x:300,y:300}};
@@ -37,10 +37,10 @@ test('only Backspace deletes the selected board, with no cross button or note de
   const frame=layer.elements.get('a').querySelector('[data-board-move]');
   event(frame,'pointerdown',110,90);event(canvas.root,'pointerup',110,90);
   canvas.root.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Delete',bubbles:true,cancelable:true}));
-  assert.equal(actions.length,0);
+  assert.deepEqual(actions.at(-1),{action:'delete',id:'a'});
   canvas.root.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Backspace',bubbles:true,cancelable:true}));
   assert.deepEqual(actions.at(-1),{action:'delete',id:'a'});
-  assert.deepEqual(canvas.layout.cards,{note:{x:300,y:300}});
+  assert.deepEqual(canvas.layout.cards,{note:{x:300,y:300}},'a board frame deletion never deletes its contents');
   const count=actions.length;
   event(canvas.root,'pointerdown',1000,800);
   canvas.root.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Backspace',bubbles:true,cancelable:true}));

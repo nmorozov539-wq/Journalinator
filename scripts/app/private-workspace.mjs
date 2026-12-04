@@ -576,6 +576,18 @@ export default class PrivateWorkspace {
     return notesActions.pasteClipboard(this, position);
   }
 
+  importClipboardTransfer(transfer, placement = null, offset = { x: 0, y: 0 }) {
+    return notesActions.importClipboardTransfer(this, transfer, placement, offset);
+  }
+
+  moveClipboardSelection(options = {}) {
+    return notesActions.moveClipboardSelection(this, options);
+  }
+
+  removeClipboardSelection(options = {}) {
+    return notesActions.removeClipboardSelection(this, options);
+  }
+
   async destroy() {
     persistence.flushViewport(this);
     try { this.historyDialog?.close?.(); } catch { /* best effort */ }

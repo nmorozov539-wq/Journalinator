@@ -86,6 +86,8 @@ export function createInputController(host) {
   // note is still waiting for its document/layout acknowledgement.
   let completedBoardGesture = null;
   let pointerPressCount = 0;
+  let drag = null;
+  let lastPointerId = null;
   function rememberBoardGesture(ev) {
     completedBoardGesture = { at: Date.now(), x: ev.clientX, y: ev.clientY, press: pointerPressCount };
   }
@@ -834,8 +836,82 @@ export function createInputController(host) {
     return true;
   }
 
+  /** Cancel the ordinary pointer gesture and restore every uncommitted preview. */
+  function cancelActiveGesture() {
+    const state = drag;
+    if (!state) return false;
+    drag = null;
+    try {
+      if (lastPointerId != null && host.root.hasPointerCapture?.(lastPointerId)) {
+        host.root.releasePointerCapture(lastPointerId);
+      }
+    } catch {
+      // Synthetic/expired pointer ids are best-effort.
+    }
+    try { host.viewport.stopEdgePan?.(); } catch { /* already stopped */ }
+    if (state.type === "card") {
+      for (const id of state.ids ?? []) {
+        const el = host.cardEls.get(id);
+        const origin = state.origins?.get(id);
+        if (!el || !origin) continue;
+        el.style.left = `${origin.x}px`;
+        el.style.top = `${origin.y}px`;
+      }
+      host.groupPinOverrides = new Map();
+      host.pendingGroupPinMoves?.clear?.();
+      host.routes.clearRouteDrop?.();
+      host.links.queueLinkDraw();
+    } else if (state.type === "resize") {
+      const el = host.cardEls.get(state.id);
+      if (el) {
+        el.style.width = `${state.ow}px`;
+        el.style.minHeight = `${state.oh}px`;
+      }
+      host.manualPreviewIds.delete(state.id);
+      host.cardSizes.delete(state.id);
+      host.links.queueLinkDraw();
+    } else if (state.type === "label") {
+      const el = host.labelEls.get(state.id);
+      if (el) {
+        el.style.left = `${state.ox}px`;
+        el.style.top = `${state.oy}px`;
+      }
+      host.links.queueLinkDraw();
+    } else if (state.type === "pin") {
+      const thread = host.threads.get(state.id);
+      if (thread && Array.isArray(state.originalPins)) thread.pins = state.originalPins.map(pin => ({ ...pin }));
+      host.pinDrag = null;
+      if (thread) host.links.paintThread(state.id, thread);
+    } else if (state.type === "link") {
+      const thread = host.threads.get(state.id);
+      if (thread?.motion) {
+        thread.motion.x = state.x ?? 0;
+        thread.motion.y = state.y ?? 0;
+        thread.motion.vx = 0;
+        thread.motion.vy = 0;
+      }
+      host.movingThreads.delete(state.id);
+      if (thread) host.links.paintThread(state.id, thread);
+    } else if (state.type === "pan") {
+      host.view.x = state.vx;
+      host.view.y = state.vy;
+      host.viewport.applyTransform();
+      host._syncFloatingToolbar?.();
+    } else if (state.type === "selection") {
+      host.selectionBox.style.display = "none";
+    } else if (state.type === "pin-selection") {
+      host.pins.restoreGroupDrag(state);
+      showPinMerge(null);
+    }
+    host.links.flushLinkDraw?.();
+    return true;
+  }
+
+  function hasActiveGesture() {
+    return !!drag;
+  }
+
   function bind() {
-    let drag = null;
     let lastLabelClick = null;
     let lastCardClick = null;
     let lastBoardClick = null;
@@ -1006,6 +1082,7 @@ export function createInputController(host) {
     }, { passive: false });
 
     host.root.addEventListener("pointerdown", ev => {
+      lastPointerId = ev.pointerId;
       // The in-place editor, dialogs and floating toolbars live inside this root. Returning
       // before any gesture/capture keeps their real clicks, double-clicks, text selection and
       // caret placement intact instead of retargeting them to `.jn-canvas`.
@@ -1207,7 +1284,10 @@ export function createInputController(host) {
         const index = Number(pin.dataset.pinIndex);
         const point = host.threads.get(id)?.pins[index];
         if (!point) return;
+        const thread = host.threads.get(id);
         drag = { type: "pin", id, index, ox: point.x, oy: point.y,
+          originalPins: Array.isArray(thread?.pins)
+            ? thread.pins.map(pin => ({ ...pin })) : null,
           sx: ev.clientX, sy: ev.clientY, moved: 0 };
         host.pinDrag = { id, index, ...point };
         markPinGesture();
@@ -1773,6 +1853,8 @@ export function createInputController(host) {
     updatePinInteraction,
     refreshLinkPreviewStyle,
     enterPinsSelectionMode,
-    leavePinsSelectionMode
+    leavePinsSelectionMode,
+    cancelActiveGesture,
+    hasActiveGesture
   };
 }

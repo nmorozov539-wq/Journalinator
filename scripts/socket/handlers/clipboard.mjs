@@ -1,0 +1,485 @@
+/** Confirmed shared-canvas clipboard paste, same-canvas move and cut-source cleanup. */
+import {
+  MAX_TRANSFER_NOTES, MAX_TRANSFER_TEXT, importPrivateTransfer
+} from "../../private-transfer.mjs";
+import {
+  sharedSourceExpectation, sameExpectation, stableHash
+} from "../../clipboard-model.mjs";
+import { endpointPinRef, removePinWaypoints } from "../../board/pin-merge.mjs";
+import { validAnchorId } from "../../anchors.mjs";
+import { validPinPosition } from "../../board-pins.mjs";
+import {
+  DOCUMENT_ID_RE, MODULE_ID, allSharedNoteList, cleanIncomingAppearance, commitSharedGraph,
+  deepClone, fireThreadCreated, isLiveSharedNotePage, isObject, layoutPage, notePageName,
+  pinRefNoteIds, reportGraphFailure, sharedWorldWritable, unlockedOrReject
+} from "../core.mjs";
+import { normalizeTemplateMeta } from "../../templates.mjs";
+import { normalizeCreationTypeId } from "../../creation-provenance.mjs";
+import { notifyUser } from "../transport.mjs";
+import { t } from "../../i18n.mjs";
+
+const MAX_RECEIPTS = 200;
+const receipts = new Map();
+
+function operationKey(userId, operationId) {
+  return `${userId}\u0000${operationId}`;
+}
+
+function safeOperationId(value) {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{8,100}$/.test(value) ? value : "";
+}
+
+function remember(userId, operationId, payload) {
+  if (!operationId) return payload;
+  const key = operationKey(userId, operationId);
+  receipts.delete(key);
+  receipts.set(key, deepClone(payload));
+  while (receipts.size > MAX_RECEIPTS) receipts.delete(receipts.keys().next().value);
+  return payload;
+}
+
+function replay(userId, operationId) {
+  if (!operationId) return null;
+  const value = receipts.get(operationKey(userId, operationId));
+  return value ? deepClone(value) : null;
+}
+
+function reply(message, type, fields = {}) {
+  return { type, requestId: message.requestId, ...fields };
+}
+
+function normalizedIds(value, limit) {
+  if (!Array.isArray(value) || value.length > limit) return null;
+  const ids = [];
+  const seen = new Set();
+  for (const id of value) {
+    if (typeof id !== "string" || !DOCUMENT_ID_RE.test(id) || seen.has(id)) return null;
+    seen.add(id);
+    ids.push(id);
+  }
+  return ids;
+}
+
+function normalizedPinIds(value) {
+  if (!Array.isArray(value) || value.length > 2000) return null;
+  const ids = [];
+  const seen = new Set();
+  for (const id of value) {
+    if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(id) || seen.has(id)) return null;
+    seen.add(id);
+    ids.push(id);
+  }
+  return ids;
+}
+
+function sourceStillValid(shared, expectation, noteIds, freePinIds) {
+  const layout = layoutPage(shared)?.system ?? {};
+  const current = sharedSourceExpectation(shared.pages, layout, noteIds, freePinIds);
+  return sameExpectation(current, expectation);
+}
+
+function expectationFields(expectation) {
+  if (!isObject(expectation) || !Array.isArray(expectation.notes) || !Array.isArray(expectation.freePins)) {
+    return null;
+  }
+  const notes = [];
+  const freePins = [];
+  for (const note of expectation.notes) {
+    if (!isObject(note) || typeof note.id !== "string" || !DOCUMENT_ID_RE.test(note.id)
+        || !Number.isInteger(note.revision)
+        || typeof note.bodyHash !== "string" || typeof note.linksHash !== "string"
+        || typeof note.cardHash !== "string" || typeof note.pinsHash !== "string") return null;
+    notes.push({
+      id: note.id, revision: note.revision, bodyHash: note.bodyHash,
+      linksHash: note.linksHash,
+      appearanceHash: typeof note.appearanceHash === "string" ? note.appearanceHash : "",
+      attachmentHash: typeof note.attachmentHash === "string" ? note.attachmentHash : "",
+      cardHash: note.cardHash, pinsHash: note.pinsHash,
+      pinLinksHash: typeof note.pinLinksHash === "string" ? note.pinLinksHash : "",
+      labelsHash: typeof note.labelsHash === "string" ? note.labelsHash : ""
+    });
+  }
+  for (const pin of expectation.freePins) {
+    if (!isObject(pin) || typeof pin.id !== "string" || typeof pin.hash !== "string") return null;
+    freePins.push({
+      id: pin.id, hash: pin.hash,
+      pinLinksHash: typeof pin.pinLinksHash === "string" ? pin.pinLinksHash : ""
+    });
+  }
+  return { notes, freePins };
+}
+
+function receiptResult(userId, operationId, type, fields = {}) {
+  const payload = { type, operationId, forUserId: userId, ...fields };
+  return remember(userId, operationId, payload);
+}
+
+/** Validate a Cut's captured source before touching the destination. */
+export function handleClipboardValidateSource(shared, message, senderUserId) {
+  const expectation = expectationFields(message.expectation);
+  const noteIds = normalizedIds(message.noteIds, MAX_TRANSFER_NOTES);
+  const freePinIds = normalizedPinIds(message.freePinIds);
+  if (!expectation || !noteIds || !freePinIds) {
+    return reply(message, "clipboardSourceValid", { valid: false, reason: "invalid" });
+  }
+  const valid = sourceStillValid(shared, expectation, noteIds, freePinIds);
+  return reply(message, "clipboardSourceValid", {
+    valid, reason: valid ? "" : "stale", noteIds, freePinIds
+  });
+}
+
+/** Paste one clipboard graph onto the shared canvas. The whole bundle is one history step. */
+export async function handleClipboardPasteShared(shared, message, senderUserId) {
+  const operationId = safeOperationId(message.operationId);
+  const existing = replay(senderUserId, operationId);
+  if (existing) return { ...existing, requestId: message.requestId, replayed: true };
+
+  if (!sharedWorldWritable(shared)) {
+    notifyUser(senderUserId, t("JN.Notices.IncompatibleData"));
+    return reply(message, "clipboardRejected", { operationId, reason: "incompatible" });
+  }
+  const transfer = message.transfer;
+  const freePins = isObject(transfer?.freePins) ? transfer.freePins : {};
+  const freePinEntries = Object.entries(freePins);
+  const pinLinks = isObject(transfer?.pinLinks) ? transfer.pinLinks : {};
+  if (!isObject(transfer) || transfer.clipboardVersion !== 1
+      || !Array.isArray(transfer.notes) || transfer.notes.length > MAX_TRANSFER_NOTES
+      || (!transfer.notes.length && !freePinEntries.length)
+      || freePinEntries.length > 2000 || Object.keys(pinLinks).length > 2000) {
+    return reply(message, "clipboardRejected", { operationId, reason: "invalid" });
+  }
+  for (const [pinId, pin] of freePinEntries) {
+    if (!validAnchorId(pinId) || !isObject(pin) || pin.noteId
+        || !validPinPosition("", pin.x, pin.y)) {
+      return reply(message, "clipboardRejected", { operationId, reason: "invalid" });
+    }
+  }
+  for (const [linkId, link] of Object.entries(pinLinks)) {
+    if (!validAnchorId(linkId) || !isObject(link)
+        || typeof link.source !== "string" || typeof link.target !== "string") {
+      return reply(message, "clipboardRejected", { operationId, reason: "invalid" });
+    }
+  }
+  const placement = Number.isFinite(message.placement?.x) && Number.isFinite(message.placement?.y)
+    ? { x: message.placement.x, y: message.placement.y } : null;
+  const offset = Number.isFinite(message.offset?.x) && Number.isFinite(message.offset?.y)
+    ? { x: message.offset.x, y: message.offset.y } : { x: 0, y: 0 };
+  if (!placement) return reply(message, "clipboardRejected", { operationId, reason: "invalid" });
+
+  // A Cut validates its source before any destination write.
+  if (message.sourceExpectation) {
+    const expectation = expectationFields(message.sourceExpectation);
+    const sourceNoteIds = normalizedIds(message.sourceNoteIds, MAX_TRANSFER_NOTES);
+    const sourcePinIds = normalizedPinIds(message.sourceFreePinIds);
+    if (!expectation || !sourceNoteIds || !sourcePinIds
+        || !sourceStillValid(shared, expectation, sourceNoteIds, sourcePinIds)) {
+      return reply(message, "clipboardRejected", {
+        operationId, reason: "stale-source"
+      });
+    }
+    if (!unlockedOrReject(sourceNoteIds, senderUserId)) {
+      return reply(message, "clipboardRejected", { operationId, reason: "locked-source" });
+    }
+  }
+
+  const layout = layoutPage(shared);
+  if (!layout) return reply(message, "clipboardRejected", { operationId, reason: "invalid" });
+  const layoutSystem = layout.system ?? {};
+  const baseCards = isObject(layoutSystem.cards) ? layoutSystem.cards : {};
+  const baseLabels = isObject(layoutSystem.labels) ? layoutSystem.labels : {};
+  const basePins = isObject(layoutSystem.pins) ? layoutSystem.pins : {};
+  const basePinLinks = isObject(layoutSystem.pinLinks) ? layoutSystem.pinLinks : {};
+  const sharedNotes = {};
+  for (const page of allSharedNoteList(shared)) sharedNotes[page.id] = page.system;
+
+  let imported;
+  try {
+    imported = importPrivateTransfer({
+      notes: sharedNotes,
+      layout: {
+        cards: deepClone(baseCards), labels: deepClone(baseLabels),
+        pins: deepClone(basePins), pinLinks: deepClone(basePinLinks), viewport: null
+      },
+      trash: [], history: {}
+    }, transfer, senderUserId, { placement, offset, preserveRelative: true });
+  } catch (error) {
+    notifyUser(senderUserId, error.message);
+    return reply(message, "clipboardRejected", { operationId, reason: "invalid-transfer" });
+  }
+
+  let totalText = 0;
+  for (const noteId of imported.imported) {
+    totalText += String(imported.workspace.notes[noteId]?.body ?? "").length;
+  }
+  if (totalText > MAX_TRANSFER_TEXT) {
+    return reply(message, "clipboardRejected", { operationId, reason: "too-large" });
+  }
+
+  const now = Date.now();
+  const createdPages = [];
+  const layoutChanges = {};
+  try {
+    for (const noteId of imported.imported) {
+      if (!DOCUMENT_ID_RE.test(noteId)) continue;
+      const note = imported.workspace.notes[noteId];
+      const creationTypeId = normalizeCreationTypeId(note.creationTypeId);
+      const created = await JournalEntryPage.create({
+        _id: noteId,
+        name: notePageName(noteId),
+        type: `${MODULE_ID}.note`,
+        system: {
+          schemaVersion: 2,
+          body: note.body,
+          revision: 0,
+          layout: note.layout,
+          skin: note.skin,
+          template: normalizeTemplateMeta(note.template),
+          ...(creationTypeId ? { creationTypeId } : {}),
+          attachment: note.attachment,
+          links: note.links,
+          ...(cleanIncomingAppearance(note.appearance) ? { appearance: cleanIncomingAppearance(note.appearance) } : {}),
+          authorId: senderUserId,
+          createdAt: now,
+          updatedAt: now,
+          deleted: null,
+          lastSave: null
+        }
+      }, { parent: shared, keepId: true });
+      createdPages.push(created);
+      layoutChanges[`system.cards.${noteId}`] = imported.workspace.layout.cards[noteId];
+    }
+    for (const [labelId, label] of Object.entries(imported.workspace.layout.labels)) {
+      if (!Object.hasOwn(baseLabels, labelId)) layoutChanges[`system.labels.${labelId}`] = label;
+    }
+    for (const [pinId, pin] of Object.entries(imported.workspace.layout.pins)) {
+      if (!Object.hasOwn(basePins, pinId)) layoutChanges[`system.pins.${pinId}`] = pin;
+    }
+    for (const [linkId, link] of Object.entries(imported.workspace.layout.pinLinks)) {
+      if (!Object.hasOwn(basePinLinks, linkId)) layoutChanges[`system.pinLinks.${linkId}`] = link;
+    }
+    if (Object.keys(layoutChanges).length) await layout.update(layoutChanges);
+  } catch (error) {
+    console.error("Journalinator: clipboard paste failed", error);
+    for (const created of createdPages) await created.delete().catch(() => {});
+    return reply(message, "clipboardRejected", { operationId, reason: "write-failed" });
+  }
+
+  const freePinIds = imported.importedFreePins.slice();
+  const noteIds = imported.imported.slice();
+  const newPins = imported.workspace.layout.pins;
+  for (const created of createdPages) {
+    const note = imported.workspace.notes[created.id];
+    const creationTypeId = normalizeCreationTypeId(note.creationTypeId);
+    Hooks.callAll("journalinatorNoteCreated", {
+      noteId: created.id, authorId: senderUserId, body: note.body, previousBody: "",
+      layout: note.layout, skin: note.skin,
+      ...(creationTypeId ? { creationTypeId } : {}),
+      revision: 0, source: "paste", createdAt: now
+    });
+    for (const link of note.links ?? []) {
+      fireThreadCreated({
+        noteId: created.id, linkId: link.id, targetId: link.targetId,
+        authorId: senderUserId, kind: "note-link", board: false
+      });
+    }
+  }
+  for (const [linkId, link] of Object.entries(imported.workspace.layout.pinLinks)) {
+    if (Object.hasOwn(basePinLinks, linkId)) continue;
+    const sourceNotes = pinRefNoteIds(link.source, newPins);
+    const targetNotes = pinRefNoteIds(link.target, newPins);
+    fireThreadCreated({
+      noteId: sourceNotes[0] ?? "", linkId, targetId: targetNotes[0] ?? "",
+      authorId: senderUserId, kind: "pin-link", board: true
+    });
+  }
+
+  return receiptResult(senderUserId, operationId, "clipboardPasteApplied", {
+    requestId: message.requestId,
+    noteIds,
+    freePinIds,
+    freePinRefs: freePinIds.map(id => `p:${id}`),
+    count: noteIds.length,
+    freePinCount: freePinIds.length
+  });
+}
+
+/** Same-canvas Cut/move keeps stable ids and external edges; one shared history step. */
+export async function handleClipboardMoveShared(shared, message, senderUserId) {
+  const operationId = safeOperationId(message.operationId);
+  const existing = replay(senderUserId, operationId);
+  if (existing) return { ...existing, requestId: message.requestId, replayed: true };
+  const noteIds = normalizedIds(message.noteIds, MAX_TRANSFER_NOTES);
+  const freePinIds = normalizedPinIds(message.freePinIds);
+  const expectation = expectationFields(message.expectation);
+  const dx = message.dx, dy = message.dy;
+  if (!noteIds || !freePinIds || !expectation
+      || !Number.isFinite(dx) || !Number.isFinite(dy)) {
+    return reply(message, "clipboardRejected", { operationId, reason: "invalid" });
+  }
+  const layout = layoutPage(shared);
+  if (!layout) return reply(message, "clipboardRejected", { operationId, reason: "invalid" });
+  if (!sourceStillValid(shared, expectation, noteIds, freePinIds)) {
+    return reply(message, "clipboardRejected", { operationId, reason: "stale-source" });
+  }
+  if (!unlockedOrReject(noteIds, senderUserId)) {
+    return reply(message, "clipboardRejected", { operationId, reason: "locked-source" });
+  }
+  const changes = {};
+  for (const id of noteIds) {
+    const card = layout.system.cards?.[id];
+    if (!card || !Number.isFinite(card.x) || !Number.isFinite(card.y)) {
+      return reply(message, "clipboardRejected", { operationId, reason: "invalid" });
+    }
+    const x = card.x + dx, y = card.y + dy;
+    if (Math.abs(x) > 100000 || Math.abs(y) > 100000) {
+      return reply(message, "clipboardRejected", { operationId, reason: "invalid" });
+    }
+    changes[`system.cards.${id}.x`] = x;
+    changes[`system.cards.${id}.y`] = y;
+    if (Number.isFinite(card.autoSizeOrigin?.x) && Number.isFinite(card.autoSizeOrigin?.y)) {
+      changes[`system.cards.${id}.autoSizeOrigin`] = {
+        x: card.autoSizeOrigin.x + dx, y: card.autoSizeOrigin.y + dy
+      };
+    }
+  }
+  for (const id of freePinIds) {
+    const pin = layout.system.pins?.[id];
+    if (!pin || pin.noteId) {
+      return reply(message, "clipboardRejected", { operationId, reason: "invalid" });
+    }
+    const x = pin.x + dx, y = pin.y + dy;
+    if (Math.abs(x) > 1000000 || Math.abs(y) > 1000000) {
+      return reply(message, "clipboardRejected", { operationId, reason: "invalid" });
+    }
+    changes[`system.pins.${id}.x`] = x;
+    changes[`system.pins.${id}.y`] = y;
+  }
+  try {
+    if (Object.keys(changes).length) await layout.update(changes);
+  } catch (error) {
+    console.error("Journalinator: clipboard move failed", error);
+    return reply(message, "clipboardRejected", { operationId, reason: "write-failed" });
+  }
+  return receiptResult(senderUserId, operationId, "clipboardMoveApplied", {
+    requestId: message.requestId,
+    noteIds, freePinIds, freePinRefs: freePinIds.map(id => `p:${id}`)
+  });
+}
+
+/** Cross-canvas Cut cleanup: soft-trash notes, remove selected free pins, keep their graph. */
+export async function handleClipboardRemoveShared(shared, message, senderUserId) {
+  const operationId = safeOperationId(message.operationId);
+  const existing = replay(senderUserId, operationId);
+  if (existing) return { ...existing, requestId: message.requestId, replayed: true };
+  const noteIds = normalizedIds(message.noteIds, MAX_TRANSFER_NOTES);
+  const freePinIds = normalizedPinIds(message.freePinIds);
+  const expectation = expectationFields(message.expectation);
+  if (!noteIds || !freePinIds || !expectation
+      || !sourceStillValid(shared, expectation, noteIds, freePinIds)) {
+    return reply(message, "clipboardRejected", { operationId, reason: "stale-source" });
+  }
+  const pages = noteIds.map(id => shared.pages.get(id)).filter(isLiveSharedNotePage);
+  if (pages.length !== noteIds.length) {
+    return reply(message, "clipboardRejected", { operationId, reason: "stale-source" });
+  }
+  const layout = layoutPage(shared);
+  if (!layout) return reply(message, "clipboardRejected", { operationId, reason: "invalid" });
+  const pins = layout.system.pins ?? {};
+  for (const id of freePinIds) {
+    const pin = pins[id];
+    if (!pin || pin.noteId) {
+      return reply(message, "clipboardRejected", { operationId, reason: "stale-source" });
+    }
+  }
+
+  const removedRefs = new Set(freePinIds.map(id => `p:${id}`));
+  const deletedIds = new Set(noteIds);
+  const pageWrites = [];
+  const owners = new Set(noteIds);
+  for (const owner of allSharedNoteList(shared)) {
+    const original = owner.system.links ?? [];
+    let changed = false;
+    let links = original;
+    if (removedRefs.size) {
+      const kept = [];
+      for (const link of links) {
+        if (removedRefs.has(endpointPinRef(link, owner.id, "source"))
+            || removedRefs.has(endpointPinRef(link, link.targetId, "target"))) {
+          changed = true;
+          continue;
+        }
+        const next = removePinWaypoints(link, removedRefs);
+        if (next !== link) changed = true;
+        kept.push(next);
+      }
+      links = kept;
+    }
+    if (deletedIds.size) {
+      links = links.map(link => {
+        const routes = link?.routeAnchors;
+        if (!Array.isArray(routes) || !routes.some(route => deletedIds.has(route?.noteId))) {
+          return link;
+        }
+        changed = true;
+        return {
+          ...link,
+          routeAnchors: routes.filter(route => !deletedIds.has(route?.noteId))
+        };
+      });
+    }
+    if (changed) {
+      pageWrites.push([owner, { "system.links": links }]);
+      owners.add(owner.id);
+    }
+  }
+  if (!unlockedOrReject([...owners], senderUserId)) {
+    return reply(message, "clipboardRejected", { operationId, reason: "locked-source" });
+  }
+
+  const deletedAt = Date.now();
+  const undoId = foundry.utils.randomID();
+  const lastCards = new Map(pages.map(page => [page.id, deepClone(layout.system.cards?.[page.id] ?? null)]));
+  for (const page of pages) {
+    pageWrites.push([page, {
+      "system.deleted": { at: deletedAt, by: senderUserId, lastCard: lastCards.get(page.id), undoId }
+    }]);
+  }
+  const layoutChanges = {};
+  for (const id of noteIds) layoutChanges[`system.cards.-=${id}`] = null;
+  for (const id of freePinIds) layoutChanges[`system.pins.-=${id}`] = null;
+  for (const [id, link] of Object.entries(layout.system.pinLinks ?? {})) {
+    if (removedRefs.has(link?.source) || removedRefs.has(link?.target)) {
+      layoutChanges[`system.pinLinks.-=${id}`] = null;
+    }
+  }
+  const applied = await commitSharedGraph({
+    label: "clipboard cut cleanup", layout, layoutChanges, pageWrites,
+    pages: pageWrites.map(([page]) => page)
+  });
+  if (!applied.ok) {
+    reportGraphFailure(senderUserId, applied);
+    return reply(message, "clipboardRejected", { operationId, reason: "write-failed" });
+  }
+  return receiptResult(senderUserId, operationId, "clipboardSourceRemoved", {
+    requestId: message.requestId,
+    noteIds, freePinIds, count: noteIds.length + freePinIds.length,
+    sourceHash: stableHash({ noteIds, freePinIds })
+  });
+}
+
+/** Reconcile an uncertain mutation without re-running it. */
+export function handleClipboardStatus(_shared, message, senderUserId) {
+  const operationId = safeOperationId(message.operationId);
+  const value = replay(senderUserId, operationId);
+  return reply(message, "clipboardStatusResult", {
+    operationId,
+    found: !!value,
+    status: value ? "applied" : "unknown",
+    result: value ?? null
+  });
+}
+
+export const CLIPBOARD_REPLY_TYPES = new Set([
+  "clipboardPasteApplied", "clipboardMoveApplied", "clipboardSourceRemoved",
+  "clipboardSourceValid", "clipboardStatusResult", "clipboardRejected"
+]);

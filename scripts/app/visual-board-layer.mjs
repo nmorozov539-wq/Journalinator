@@ -32,7 +32,7 @@ export default class VisualBoardLayer {
     canvas.root.addEventListener('pointercancel', e => this.cancel(e), true);
     canvas.root.addEventListener('lostpointercapture', e => { if (this.gesture) this.cancel(e); }, true);
     canvas.root.addEventListener('keydown', e => {
-      if (e.key === 'Backspace' && this.selectedId
+      if ((e.key === 'Delete' || e.key === 'Backspace') && this.selectedId
           && !e.isComposing && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey
           && !e.target.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"])')
           && this.deleteSelectedForShortcut({repeat:e.repeat})) {
@@ -217,6 +217,10 @@ export default class VisualBoardLayer {
     el.style.setProperty('--jn-corner-hit',`${TEXTURES.corner.width*scale}px`);
   }
   stop(event) { event?.preventDefault(); event?.stopImmediatePropagation(); }
+  clearSelection() {
+    this.selectedId = null;
+    for (const el of this.elements.values()) el.classList.remove('jn-board-selected');
+  }
   down(event) {
     if (event.target.closest('.jn-right-inspector')) return;
     if (event.button !== 0 || this.canvas.readOnly || this.gesture) return;

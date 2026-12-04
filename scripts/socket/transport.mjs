@@ -1,7 +1,7 @@
 import { canvasWriteGroup } from "../canvas-history.mjs";
 import { withSharedCanvasHistory } from "./canvas-history.mjs";
 import {
-  CHANNEL, EDIT_COMMAND_TYPES, EDIT_REPLY_TYPES, requestIdOf, sessionIdOf
+  CHANNEL, EDIT_COMMAND_TYPES, EDIT_REPLY_TYPES, CLIPBOARD_COMMAND_TYPES, requestIdOf, sessionIdOf
 } from "./core.mjs";
 import {
   applyEditState, applyLeaseChanged, applyPreview, applyRevoked, clientSessionId, noteBodyHash
@@ -137,7 +137,8 @@ export function registerSocket() {
     if (!game.user.isGM) return;
     if (activeGM !== game.user.id) return;
     const task = enqueueWrite(message, senderUserId);
-    if (EDIT_COMMAND_TYPES.has(message.type) && message.type !== "previewNoteBody") {
+    if ((EDIT_COMMAND_TYPES.has(message.type) && message.type !== "previewNoteBody")
+        || CLIPBOARD_COMMAND_TYPES.has(message.type)) {
       task.then(reply => sendTargetedReply(reply, senderUserId));
     }
   });

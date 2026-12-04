@@ -1110,17 +1110,20 @@ test("private keyboard copy/paste uses the private clipboard", async () => {
     }));
 
     const canvas = app.element.querySelector(".jn-canvas");
-    const copy = new KeyboardEvent("keydown", {
-      key: "c", ctrlKey: true, bubbles: true, cancelable: true
-    });
+    const data = {
+      values: new Map(),
+      setData(type, value) { this.values.set(type, String(value)); },
+      getData(type) { return this.values.get(type) ?? ""; }
+    };
+    const copy = new Event("copy", { bubbles: true, cancelable: true });
+    Object.defineProperty(copy, "clipboardData", { value: data });
     canvas.dispatchEvent(copy);
-    assert.equal(copy.defaultPrevented, true, "private Ctrl+C is consumed");
+    assert.equal(copy.defaultPrevented, true, "private object Copy is consumed");
 
-    const paste = new KeyboardEvent("keydown", {
-      key: "v", ctrlKey: true, bubbles: true, cancelable: true
-    });
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", { value: data });
     canvas.dispatchEvent(paste);
-    assert.equal(paste.defaultPrevented, true, "private Ctrl+V is consumed");
+    assert.equal(paste.defaultPrevented, true, "private object Paste is consumed");
 
     const pasted = await waitFor(() =>
       Object.keys(privateStore.read(privateStore.findActive(user.id)).notes).length > before);

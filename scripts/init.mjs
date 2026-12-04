@@ -1,4 +1,5 @@
-import { bindChatNoteLinks } from "./chat.mjs";
+import { bindChatNoteLinks, enrichChatNoteTokens } from "./chat.mjs";
+import { installChatPasteAdapter } from "./chat-input.mjs";
 import NoteModel from "./data/note-model.mjs";
 import LayoutModel from "./data/layout-model.mjs";
 import ActivityModel from "./data/activity-model.mjs";
@@ -56,6 +57,7 @@ function openJournalApp() {
 }
 
 Hooks.on("renderChatMessageHTML", (message, html) => {
+  enrichChatNoteTokens(html);
   bindChatNoteLinks(message, html, noteId => {
     const app = renderedJournalApp() ?? (journalApp = new JournalApp());
     return app.revealSharedNote(noteId);
@@ -89,6 +91,10 @@ Hooks.once("init", () => {
   game.settings.register(MODULE_ID, "linkPen", {
     scope: "client", config: false, type: Object, default: {}
   });
+  // Versioned client-only keybinding overrides. No visible settings entry in 0.11.9.
+  game.settings.register(MODULE_ID, "actionBindings", {
+    scope: "client", config: false, type: Object, default: { version: 1, overrides: {} }
+  });
   game.settings.register(MODULE_ID, "customThemes", {
     scope: "client", config: false, type: Object, default: {}
   });
@@ -107,6 +113,7 @@ Hooks.once("init", () => {
     };
   }
   registerSidebarHiding();
+  installChatPasteAdapter({ document: globalThis.document });
 });
 
 /**

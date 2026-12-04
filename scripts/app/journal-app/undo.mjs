@@ -18,6 +18,7 @@ import { creationTypeIdForTemplate } from "../creation-registry.mjs";
 import { openHistoryDialog } from "../history-dialog.mjs";
 import { noteMatchesQuery, noteSearchLabel, noteSecondaryExcerpt } from "../note-search.mjs";
 import { resolveSkin } from "../../skins/registry.mjs";
+import { boardMembers, validBoard } from "../../visual-boards.mjs";
 import { normalizeTemplateMeta } from "../../templates.mjs";
 
 /** Keyboard shortcuts must never replace the browser/editor's native typing behaviour. */
@@ -410,6 +411,15 @@ export function createUndoController(host) {
       .filter(ref => !deleted.has(pinOwnerNoteId(canvas, ref)));
   }
 
+  /** Capture the selected visual-board frame before any render/selection clear mutates it. */
+  function selectedBoardIds(canvas) {
+    const id = canvas?.visualBoards?.selectedId;
+    if (!id) return [];
+    const board = canvas.layout?.subBoards?.[id];
+    if (!validBoard(board)) return [];
+    return [id];
+  }
+
   function settleOptimisticDelete(canvas, tasks) {
     const minimum = new Promise(resolve => setTimeout(resolve, 600));
     const maximum = new Promise(resolve => setTimeout(resolve, 3000));
@@ -427,6 +437,7 @@ export function createUndoController(host) {
       host._warnReadOnly();
       return false;
     }
+    const boardIds = selectedBoardIds(canvas);
     const noteIds = canvas.getSelectedNoteIds().filter(id => {
       const page = notesStore.getSharedPage(id);
       return page && !page.system.deleted;
@@ -440,7 +451,7 @@ export function createUndoController(host) {
     const labelIds = canvas.getSelectedLabelIds()
       .filter(id => !deletedNotes.has(canvas.layout.labels?.[id]?.noteId));
     const plan = canvas.getPinDeletionPlan();
-    if (!noteIds.length && !links.length && !pins.length && !labelIds.length) {
+    if (!noteIds.length && !links.length && !pins.length && !labelIds.length && !boardIds.length) {
       if (plan?.main?.length) {
         ui.notifications?.warn(t("JN.Pin.MainUndeletable"));
         return true;
@@ -453,10 +464,15 @@ export function createUndoController(host) {
       ...noteIds,
       ...(plan?.affectedNoteIds ?? []),
       ...links.flatMap(link => [link.sourceId, link.targetId]),
-      ...labelIds.map(id => canvas.layout.labels?.[id]?.noteId)
+      ...labelIds.map(id => canvas.layout.labels?.[id]?.noteId),
+      ...boardIds.flatMap(id => boardMembers(canvas.layout, id))
     ]);
     if ([...lockIds].some(id => id && canvas.isNoteLocked(id))) {
       host._warnLocked();
+      return true;
+    }
+    if (boardIds.some(id => !canvas.visualBoards?.permitted?.(canvas.layout.subBoards?.[id]))) {
+      ui.notifications?.warn(t("JN.Board.Rejected"));
       return true;
     }
 
@@ -464,13 +480,18 @@ export function createUndoController(host) {
       noteIds,
       linkIds: links.map(link => link.id),
       pinRefs: pins,
-      labelIds
+      labelIds,
+      boardIds
     });
+    canvas.visualBoards?.clearSelection?.();
     canvas.clearSelection();
     const tasks = [];
     withCanvasHistoryGroup(() => {
       // Remove links before their endpoint notes so an independent selected thread still exists
       // when its delete write runs.
+      for (const boardId of boardIds) {
+        tasks.push(canvas.callbacks.onVisualBoard?.({ action: "delete", id: boardId }));
+      }
       for (const link of links) {
         tasks.push(link.boardPinLink
           ? canvas.callbacks.onBoardPinAction?.({ type: "deleteLink", linkId: link.id })
@@ -492,6 +513,7 @@ export function createUndoController(host) {
       host._warnReadOnly();
       return false;
     }
+    const boardIds = selectedBoardIds(canvas);
     const noteIds = canvas.getSelectedNoteIds().filter(id => workspace.workspace?.notes?.[id]);
     const deletedNotes = new Set(noteIds);
     const links = selectedLinks(canvas).filter(link =>
@@ -502,7 +524,7 @@ export function createUndoController(host) {
     const labelIds = canvas.getSelectedLabelIds()
       .filter(id => !deletedNotes.has(canvas.layout.labels?.[id]?.noteId));
     const plan = canvas.getPinDeletionPlan();
-    if (!noteIds.length && !links.length && !pins.length && !labelIds.length) {
+    if (!noteIds.length && !links.length && !pins.length && !labelIds.length && !boardIds.length) {
       if (plan?.main?.length) {
         ui.notifications?.warn(t("JN.Pin.MainUndeletable"));
         return true;
@@ -510,15 +532,24 @@ export function createUndoController(host) {
       return canvas.deletePinForShortcut();
     }
     if (plan?.main?.length) ui.notifications?.warn(t("JN.Pin.MainUndeletable"));
+    if (boardIds.some(id => !canvas.visualBoards?.permitted?.(canvas.layout.subBoards?.[id]))) {
+      ui.notifications?.warn(t("JN.Board.Rejected"));
+      return true;
+    }
     canvas.beginOptimisticDeleteSelection({
       noteIds,
       linkIds: links.map(link => link.id),
       pinRefs: pins,
-      labelIds
+      labelIds,
+      boardIds
     });
+    canvas.visualBoards?.clearSelection?.();
     canvas.clearSelection();
     const tasks = [];
     withCanvasHistoryGroup(() => {
+      for (const boardId of boardIds) {
+        tasks.push(canvas.callbacks.onVisualBoard?.({ action: "delete", id: boardId }));
+      }
       for (const link of links) {
         tasks.push(link.boardPinLink
           ? workspace.boardPinAction({ type: "deleteLink", linkId: link.id })
@@ -532,21 +563,20 @@ export function createUndoController(host) {
     return true;
   }
 
+  /** Universal Delete/Backspace command for the active canvas. */
+  function deleteActiveSelection() {
+    if (host._currentView() === "private") {
+      return deletePrivateSelection(host._privateWorkspace());
+    }
+    return deleteSharedSelection(host._sharedCanvas());
+  }
+
   /** Install the single capture-phase global shortcut handler for the app session. */
   function bindGlobalKeydown() {
     onGlobalKeydown = ev => {
       // The patch-notes dialog is a read-only overlay: do not let canvas shortcuts (copy,
       // paste, Backspace, undo) fire while it has focus.
       if (ev.target.closest?.(".jn-patch-notes, .jn-patch-notes-button")) return;
-      if ((ev.ctrlKey || ev.metaKey) && ev.key === "k") {
-        ev.preventDefault();
-        const input = host.element.querySelector(".journalinator-search");
-        input?.closest('.journalinator-search-wrap')?.classList.add('is-open');
-        input?.focus();
-        input?.select();
-        return;
-      }
-
       if (ev.defaultPrevented || ev.isComposing || isTextEntryTarget(ev.target)) return;
       const consume = () => {
         ev.preventDefault();
@@ -556,12 +586,6 @@ export function createUndoController(host) {
       const activeCanvas = host._currentView() === "private"
         ? host._privateWorkspace().canvas : host._sharedCanvas();
       const inCanvas = activeCanvas.root.contains(ev.target);
-      if (inCanvas && ev.key === "Backspace"
-          && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey
-          && activeCanvas.visualBoards?.deleteSelectedForShortcut({ repeat: ev.repeat })) {
-        consume();
-        return;
-      }
       const inHistoryTools = !!ev.target.closest?.(".jn-canvas-history-actions");
       if ((inCanvas || inHistoryTools) && (ev.ctrlKey || ev.metaKey) && !ev.altKey) {
         const z = ev.code === "KeyZ" || ev.key.toLowerCase() === "z";
@@ -604,7 +628,7 @@ export function createUndoController(host) {
         return;
       }
 
-      if (!host._sharedCanvas().root.contains(ev.target) || !game.users.activeGM) return;
+      if (!host._sharedCanvas().root.contains(ev.target)) return;
 
       if ((ev.key === "Backspace" || ev.key === "Delete")
           && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey) {
@@ -631,6 +655,7 @@ export function createUndoController(host) {
     copySelectedNotes,
     pasteClipboard,
     deleteNotes,
+    deleteActiveSelection,
     expectDeleteAcks,
     onDeleteApplied,
     syncButtons,

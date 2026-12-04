@@ -26,6 +26,9 @@ import {
 } from "../note-search.mjs";
 import { save } from "./persistence.mjs";
 import { withLease } from "./appearance.mjs";
+import { importPrivateTransfer } from "../../private-transfer.mjs";
+import { privateSourceExpectation, sameExpectation } from "../../clipboard-model.mjs";
+import { noteLockedByOther } from "./pins.mjs";
 
 const { DialogV2 } = foundry.applications.api;
 const esc = text => foundry.utils.escapeHTML(String(text ?? ""));
@@ -408,6 +411,127 @@ export async function pasteNotes(ws, entries, { x = 0, y = 0 } = {}) {
 export async function pasteClipboard(ws, position = {}) {
   if (!ws.clipboard.length) return [];
   return ws.pasteNotes(ws.clipboard, position);
+}
+
+/** Import one self-contained clipboard transfer into this workspace with fresh ids. */
+export async function importClipboardTransfer(ws, transfer, placement = null, offset = { x: 0, y: 0 }) {
+  if (!ws.page || !transfer) return { ok: false, reason: "unavailable" };
+  let result = null;
+  const ok = await save(ws, data => {
+    result = importPrivateTransfer(data, transfer, game.user.id, {
+      placement, offset, preserveRelative: !!placement
+    });
+    Object.assign(data, result.workspace);
+  }, { silent: true });
+  if (!ok || !result) return { ok: false, reason: "rejected" };
+  const noteIds = result.imported.slice();
+  const freePinRefs = result.importedFreePins.map(id => `p:${id}`);
+  if (noteIds.length || freePinRefs.length) {
+    ws.selectedNoteId = noteIds.at(-1) ?? null;
+    ws.canvas.selectedNoteId = ws.selectedNoteId;
+    ws.canvas.selection.setSelection(noteIds, noteIds.length === 1 ? noteIds[0] : null, [], freePinRefs, []);
+  }
+  ws.onSelectionChange(ws.getSelectedNoteIds());
+  ws.onChange();
+  return { ok: true, noteIds, freePinRefs, pinIds: result.importedFreePins.slice() };
+}
+
+/** Same-canvas move: stable ids and external edges stay; one workspace CAS write. */
+export async function moveClipboardSelection(ws, {
+  noteIds = [], freePinIds = [], dx = 0, dy = 0, expectation = null
+} = {}) {
+  if (!ws.page || !ws.workspace) return { ok: false, reason: "unavailable" };
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return { ok: false, reason: "invalid" };
+  if (noteIds.some(id => noteLockedByOther(ws, id))) return { ok: false, reason: "locked" };
+  let moved = false;
+  let stale = false;
+  const ok = await save(ws, data => {
+    if (expectation && !sameExpectation(privateSourceExpectation(data, noteIds, freePinIds), expectation)) {
+      stale = true;
+      return;
+    }
+    let touched = false;
+    for (const id of noteIds) {
+      const card = data.layout.cards?.[id];
+      if (!card || !Number.isFinite(card.x) || !Number.isFinite(card.y)) { stale = true; return; }
+      card.x += dx;
+      card.y += dy;
+      if (Number.isFinite(card.autoSizeOrigin?.x) && Number.isFinite(card.autoSizeOrigin?.y)) {
+        card.autoSizeOrigin.x += dx;
+        card.autoSizeOrigin.y += dy;
+      }
+      touched = true;
+    }
+    for (const id of freePinIds) {
+      const pin = data.layout.pins?.[id];
+      if (!pin || pin.noteId) { stale = true; return; }
+      pin.x += dx;
+      pin.y += dy;
+      touched = true;
+    }
+    moved = touched;
+  });
+  if (!ok || stale || !moved) return { ok: false, reason: stale ? "stale" : "rejected" };
+  ws.reloadWorkspace();
+  ws.onChange();
+  return { ok: true, noteIds: [...noteIds], freePinRefs: freePinIds.map(id => `p:${id}`) };
+}
+
+/** Remove a completed cross-canvas Cut's private source as one revision-checked action. */
+export async function removeClipboardSelection(ws, {
+  noteIds = [], freePinIds = [], expectation = null
+} = {}) {
+  if (!ws.page || !ws.workspace) return { ok: false, reason: "unavailable" };
+  if (noteIds.some(id => noteLockedByOther(ws, id))) return { ok: false, reason: "locked" };
+  let stale = false;
+  let removedNotes = 0;
+  let removedPins = 0;
+  const undoId = foundry.utils.randomID();
+  const deletedAt = Date.now();
+  const ok = await save(ws, data => {
+    if (expectation && !sameExpectation(privateSourceExpectation(data, noteIds, freePinIds), expectation)) {
+      stale = true;
+      return;
+    }
+    for (const id of noteIds) {
+      const note = data.notes?.[id];
+      if (!note) { stale = true; return; }
+      data.trash.unshift({ note, card: data.layout.cards?.[id] ?? null, deletedAt, undoId });
+      delete data.notes[id];
+      delete data.layout.cards?.[id];
+      removedNotes += 1;
+    }
+    const removedRefs = new Set(freePinIds.map(id => `p:${id}`));
+    for (const id of freePinIds) {
+      const pin = data.layout.pins?.[id];
+      if (!pin || pin.noteId) { stale = true; return; }
+      delete data.layout.pins[id];
+      removedPins += 1;
+    }
+    if (removedRefs.size) {
+      for (const [id, link] of Object.entries(data.layout.pinLinks ?? {})) {
+        if (removedRefs.has(link?.source) || removedRefs.has(link?.target)) {
+          delete data.layout.pinLinks[id];
+        }
+      }
+      for (const note of Object.values(data.notes ?? {})) {
+        if (!Array.isArray(note.links)) continue;
+        note.links = note.links.filter(link =>
+          !removedRefs.has(link?.sourcePinRef) && !removedRefs.has(link?.targetPinRef))
+          .map(link => Array.isArray(link.routeAnchors)
+            ? { ...link, routeAnchors: link.routeAnchors.filter(route => !removedRefs.has(route?.pinRef)) }
+            : link);
+      }
+    }
+  });
+  if (!ok || stale || (!removedNotes && !removedPins)) {
+    return { ok: false, reason: stale ? "stale" : "rejected" };
+  }
+  if (noteIds.includes(ws.selectedNoteId)) ws.selectedNoteId = null;
+  ws.canvas.clearSelection();
+  ws.reloadWorkspace();
+  ws.onChange();
+  return { ok: true, removedNotes, removedPins };
 }
 
 /** Checkbox click outside editing: one short private lease and one revisioned body save. */

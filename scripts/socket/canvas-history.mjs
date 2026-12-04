@@ -14,7 +14,8 @@ const TYPES = new Set([
   "addLabel", "updateLabel", "removeLabel", "boardPinAction", "deletePins",
   "addCardAnchor", "moveCardAnchor", "removeCardAnchor", "setMainPinEnabled",
   "routeNoteOnLink", "detachRouteNote", "clearThreadPins", "createLink", "updateLink", "deleteLink",
-  "saveNoteAppearance", "applyAppearance"
+  "saveNoteAppearance", "applyAppearance",
+  "clipboardPasteShared", "clipboardMoveShared", "clipboardRemoveShared"
 ]);
 const histories = new Map();
 let epoch = null;

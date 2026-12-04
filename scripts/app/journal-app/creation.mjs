@@ -178,6 +178,8 @@ export function listCreationEntries() {
 
 export function createCreationController(host) {
   const storedState = readCreationState();
+  let shortcutChoice = null;
+  let activeMenu = null;
   host._creationSelection = Object.freeze(storedState.selection);
   host._creationDefaultEnabled = storedState.enabled;
 
@@ -275,6 +277,7 @@ export function createCreationController(host) {
     createSelection = null,
     createPosition = null,
     showDefaultToggle = false,
+    persistSelection = true,
     clientX = 0,
     clientY = 0
   } = {}) {
@@ -292,7 +295,7 @@ export function createCreationController(host) {
       onDefaultChange: enabled => setDefaultEnabled(enabled),
       t,
       onSelect: selection => {
-        setSelection(selection);
+        if (persistSelection) setSelection(selection);
         if (createOnSelect) {
           void (createSelection
             ? createSelection(selection)
@@ -302,7 +305,22 @@ export function createCreationController(host) {
       onClose: () => anchor?.setAttribute?.("aria-expanded", "false")
     });
     anchor?.setAttribute?.("aria-expanded", "true");
+    activeMenu = menu;
+    const close = menu?.close;
+    if (typeof close === "function") {
+      menu.close = (...args) => {
+        if (activeMenu === menu) activeMenu = null;
+        return close.apply(menu, args);
+      };
+    }
     return menu;
+  }
+
+  function closeActiveMenu() {
+    const menu = activeMenu;
+    activeMenu = null;
+    menu?.close?.();
+    return !!menu;
   }
 
   /** Opens the right-click/chevron type menu; choosing a row only changes the stored choice. */
@@ -340,6 +358,7 @@ export function createCreationController(host) {
 
   /** Default on: the stored choice. Default off: the built-in Blank note. */
   function toolbarChoice() {
+    if (shortcutChoice) return shortcutChoice;
     if (host._creationDefaultEnabled) {
       const data = selectionData();
       return data.resolved.ok ? choiceFromResolved(data.resolved) : null;
@@ -458,8 +477,70 @@ export function createCreationController(host) {
     return workspace.canvas.beginNotePlacement();
   }
 
+  function activeCanvas() {
+    return host._currentView() === "private"
+      ? host._privateWorkspace()?.canvas ?? null
+      : host._sharedCanvas();
+  }
+
+  function noteButton() {
+    return host.element?.querySelector?.(host._currentView() === "private"
+      ? ".journalinator-private-new" : ".journalinator-new") ?? null;
+  }
+
+  function cancelShortcutPlacement() {
+    shortcutChoice = null;
+  }
+
+  function armShortcutChoice(choice) {
+    if (!choice?.entry) return null;
+    shortcutChoice = choice;
+    const canvas = activeCanvas();
+    if (!canvas) return null;
+    canvas.beginNotePlacement();
+    return true;
+  }
+
+  /**
+   * Ctrl/Cmd+N begins creation with one-shot placement. A configured default arms directly;
+   * otherwise the existing type chooser opens anchored to the Note control. The stored default
+   * is never changed by this choice.
+   */
+  function beginShortcutPlacement() {
+    const current = activeCanvas();
+    if (current?.notePlacement) return true;
+    const privateView = host._currentView() === "private";
+    if (privateView) {
+      if (!host._privateWorkspace()?.page) return false;
+    } else if (!host._sharedWritable()) {
+      if (!game.users?.activeGM) ui.notifications?.warn(t("JN.Notices.NoGM"));
+      else host._warnIncompatible();
+      return false;
+    }
+    const data = selectionData();
+    if (host._creationDefaultEnabled && data.resolved.ok) {
+      return armShortcutChoice(choiceFromResolved(data.resolved));
+    }
+    shortcutChoice = null;
+    return openPicker(noteButton(), {
+      createOnSelect: true,
+      persistSelection: false,
+      createSelection: selection => {
+        const resolved = resolveCreationSelection(selection, {
+          entries: data.entries, presets: data.presets
+        });
+        if (!resolved.ok) {
+          ui.notifications?.warn(t("JN.Creation.UnavailableNotice"));
+          return null;
+        }
+        return armShortcutChoice(choiceFromResolved(resolved));
+      }
+    });
+  }
+
   async function createToolbarNoteAt(x, y) {
     const choice = toolbarChoice();
+    shortcutChoice = null;
     if (!choice) {
       ui.notifications?.warn(t("JN.Creation.UnavailableNotice"));
       return null;
@@ -471,6 +552,7 @@ export function createCreationController(host) {
     const workspace = host._privateWorkspace();
     if (!workspace?.page) return null;
     const choice = toolbarChoice();
+    shortcutChoice = null;
     if (!choice) {
       ui.notifications?.warn(t("JN.Creation.UnavailableNotice"));
       return null;
@@ -567,6 +649,7 @@ export function createCreationController(host) {
     updateLabels,
     openPicker,
     openSelectionMenu,
+    closeActiveMenu,
     noteCreationAppearance,
     appearance,
     canQuickCreate,
@@ -574,6 +657,8 @@ export function createCreationController(host) {
     createFromTemplate,
     beginToolbarPlacement,
     beginToolbarPrivatePlacement,
+    beginShortcutPlacement,
+    cancelShortcutPlacement,
     createToolbarNoteAt,
     createToolbarPrivateNoteAt,
     createSelectedNote,

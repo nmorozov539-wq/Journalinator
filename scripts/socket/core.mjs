@@ -65,7 +65,15 @@ export const EDIT_REPLY_TYPES = new Set([
   "noteCreated", "noteCreateRejected", "noteEditGranted", "noteEditDenied",
   "noteEditHeartbeatAck", "noteSaveAck", "noteSaveRejected", "noteAppearanceAck",
   "noteAppearanceRejected", "appearanceApplied", "appearanceRejected",
-  "noteEditEnded", "noteEditForced", "noteEditState"
+  "noteEditEnded", "noteEditForced", "noteEditState",
+  "clipboardPasteApplied", "clipboardMoveApplied", "clipboardSourceRemoved",
+  "clipboardSourceValid", "clipboardStatusResult", "clipboardRejected"
+]);
+
+/** Clipboard commands that use the same targeted request/reply lifecycle as edit commands. */
+export const CLIPBOARD_COMMAND_TYPES = new Set([
+  "clipboardPasteShared", "clipboardMoveShared", "clipboardRemoveShared",
+  "clipboardValidateSource", "clipboardStatus"
 ]);
 /** Notification hook wired to the transport at module entry; core never emits sockets itself. */
 let notifyHandler = null;
@@ -102,6 +110,21 @@ export function rawAttachmentState(notePage) {
     attachment: present ? deepClone(system.attachment) : undefined,
     attachmentPresent: present
   };
+}
+
+/** Exact deletion-field presence/value, including an explicitly absent key. */
+export function rawDeletedState(notePage) {
+  const system = notePage?._source?.system ?? notePage?.system ?? {};
+  const present = Object.hasOwn(system, "deleted");
+  return {
+    deleted: present ? deepClone(system.deleted) : undefined,
+    deletedPresent: present
+  };
+}
+
+export function deletedRestoreChanges(state, current) {
+  if (!state?.deletedPresent) return { "system.-=deleted": null };
+  return objectRestoreChanges("system.deleted", current, state.deleted);
 }
 
 /** Update payload that restores an attachment exactly, including removing an absent key. */
@@ -676,7 +699,8 @@ function snapshotSharedGraph(layout, pages = []) {
     pages: [...new Set(pages)].filter(Boolean).map(page => ({
       page,
       links: deepClone(page.system.links ?? []),
-      ...rawAttachmentState(page)
+      ...rawAttachmentState(page),
+      ...rawDeletedState(page)
     }))
   };
 }
@@ -715,7 +739,8 @@ async function restoreSharedGraph(snapshot) {
     try {
       await state.page.update({
         "system.links": deepClone(state.links),
-        ...attachmentRestoreChanges(state, state.page.system.attachment)
+        ...attachmentRestoreChanges(state, state.page.system.attachment),
+        ...deletedRestoreChanges(state, state.page.system.deleted)
       });
     } catch (err) {
       rollbackFailed = true;

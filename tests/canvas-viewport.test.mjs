@@ -81,17 +81,25 @@ test("fitNotes delegates to the viewport and keeps the fitted transform contract
       k: Math.min(FIT_MAX_ZOOM, Math.max(MIN_ZOOM, Math.min(1000 / width, 600 / height)))
     };
 
+    const rounded = view => Object.fromEntries(Object.entries(view)
+      .map(([key, value]) => [key, Math.round(value * 1e9) / 1e9]));
     assert.equal(canvas.fitNotes(), true);
-    assert.deepEqual(canvas.view, expected);
+    assert.deepEqual(rounded(canvas.view), rounded(expected));
     assert.equal(canvas.hasCentered, true);
-    assert.equal(canvas.world.style.transform,
-      `translate(${expected.x}px, ${expected.y}px) scale(${expected.k})`);
+    const transform = /^translate\(([-\d.e]+)px, ([-\d.e]+)px\) scale\(([-\d.e]+)\)$/
+      .exec(canvas.world.style.transform);
+    assert.ok(transform, "fit writes a translate/scale transform");
+    assert.deepEqual(rounded({ x: Number(transform[1]), y: Number(transform[2]), k: Number(transform[3]) }),
+      rounded(expected));
     assert.equal(canvas.root.style.getPropertyValue("--jn-board-zoom"), String(expected.k));
-    assert.equal(canvas.root.style.getPropertyValue("--jn-board-pattern-pos"),
-      `${expected.x}px ${expected.y}px`);
-    assert.deepEqual(changes, [expected]);
+    const pattern = canvas.root.style.getPropertyValue("--jn-board-pattern-pos")
+      .match(/^([-\d.e]+)px ([-\d.e]+)px$/);
+    assert.ok(pattern);
+    assert.deepEqual(rounded({ x: Number(pattern[1]), y: Number(pattern[2]) }),
+      rounded({ x: expected.x, y: expected.y }));
+    assert.deepEqual(changes.map(rounded), [rounded(expected)]);
     assert.equal(canvas.fitNotes(["missing"]), false, "a fit with no live cards reports failure");
-    assert.deepEqual(canvas.view, expected);
+    assert.deepEqual(rounded(canvas.view), rounded(expected));
   } finally {
     canvas.disconnectGeometry();
     canvas.root.remove();

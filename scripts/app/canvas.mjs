@@ -1306,8 +1306,9 @@ export default class JournalCanvas {
    * class is independent of selection, so clearing the selection does not reveal the items
    * before the server writes land.
    */
-  beginOptimisticDeleteSelection({ noteIds = [], linkIds = [], pinRefs = [], labelIds = [] } = {}) {
+  beginOptimisticDeleteSelection({ noteIds = [], linkIds = [], pinRefs = [], labelIds = [], boardIds = [] } = {}) {
     const hide = element => element?.classList.add("jn-optimistic-deleting");
+    for (const id of boardIds) hide(this.visualBoards?.elements?.get(id));
     for (const id of noteIds) hide(this.cardEls.get(id));
     for (const id of labelIds) {
       hide(this.labelEls.get(id));

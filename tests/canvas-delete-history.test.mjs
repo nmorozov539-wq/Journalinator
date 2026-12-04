@@ -141,6 +141,63 @@ for (const board of ["shared", "private"]) test(`${board}: bulk Delete restores 
   }
 });
 
+test("mixed board and note Delete is one Undo step and removes only the selected frame", async () => {
+  const note = await JournalEntryPage.create({
+    name: "board-mixed", type: "fvtt-journalinator.note",
+    system: { body: "# Mixed board", authorId: gm.id }
+  }, { parent: containers.shared });
+  const board = { x: 20, y: 20, width: 1200, height: 900, createdBy: gm.id };
+  const card = { x: 120, y: 120, rotation: 0,
+    sizing: { mode: "manual", width: 200, minHeight: 100 },
+    anchors: { main: { kind: "main", x: 0.5, y: 0, createdBy: gm.id } } };
+  await containers.shared.pages.get(containers.ids.layoutPage).update({
+    "system.subBoards": { boardA: board },
+    "system.cards": { [note.id]: card },
+    "system.pins": { inside: { noteId: "", x: 300, y: 300, isDefault: false } },
+    "system.labels": { attached: { noteId: note.id, stamp: "compass", text: "", x: 0, y: 0, size: 12, color: "" } },
+    "system.pinLinks": {}
+  });
+  const canvas = new JournalCanvas({
+    onSelectNote: () => {},
+    onVisualBoard: action => requestWrite({ type: "visualBoard", ...action })
+  });
+  const root = document.createElement("div");
+  document.body.append(root);
+  root.append(canvas.root);
+  canvas.update(notesStore.getAllNotes(), notesStore.getLayout());
+  const controller = createUndoController({
+    element: root, _currentView: () => "shared", _sharedCanvas: () => canvas,
+    _privateWorkspace: () => null, _noteLocked: () => false,
+    _warnReadOnly: () => assert.fail("unexpected read-only"),
+    _warnIncompatible: () => assert.fail("unexpected incompatible"),
+    _warnLocked: () => assert.fail("unexpected lock")
+  });
+  const hook = Hooks.on("journalinatorWriteApplied", message => {
+    if (message.kind === "canvasHistory") controller.onHistoryState(message);
+  });
+  try {
+    canvas.selection.setSelection([note.id], note.id);
+    canvas.visualBoards.selectedId = "boardA";
+    assert.equal(await controller.deleteActiveSelection(), true);
+    await waitFor(() => notesStore.getSharedPage(note.id).system.deleted
+      && !notesStore.getLayout().subBoards?.boardA);
+    const deleted = notesStore.getLayout();
+    assert.ok(deleted.cards[note.id] === undefined, "selected note card is removed");
+    assert.ok(deleted.labels.attached, "attached stamps stay stored with the soft-deleted note");
+    assert.ok(deleted.pins.inside, "unselected pin inside the board frame is preserved");
+    assert.equal(await controller.undoLatest(), true);
+    const restored = notesStore.getLayout();
+    assert.deepEqual(restored.subBoards.boardA, board, "Undo restores exact board geometry");
+    assert.equal(notesStore.getSharedPage(note.id).system.deleted ?? null, null);
+    assert.deepEqual(restored.cards[note.id].x, card.x);
+    assert.ok(restored.labels.attached, "attached stamp returns with the note");
+  } finally {
+    Hooks.off("journalinatorWriteApplied", hook);
+    canvas.disconnectGeometry();
+    root.remove();
+  }
+});
+
 test("history grouping is synchronous and restores its context after failure", () => {
   assert.equal(canvasWriteGroup(), null);
   let outer;

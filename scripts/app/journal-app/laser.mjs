@@ -363,5 +363,10 @@ export function createLaserController(host) {
     root = surface = board = win = null;
   }
 
-  return { bind, dispose, deactivate: () => setArmed(false) };
+  return {
+    bind, dispose,
+    deactivate: () => setArmed(false),
+    toggle: () => setArmed(!armed),
+    isArmed: () => armed
+  };
 }

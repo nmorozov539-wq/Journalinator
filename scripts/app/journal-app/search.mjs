@@ -191,6 +191,16 @@ export function createSearchController(host) {
     filterCanvasForSearch();
   }
 
+  /** Ctrl/Cmd+K opens the active canvas search without touching unrelated fields/windows. */
+  function openSearch() {
+    const input = host.element?.querySelector?.(".journalinator-search");
+    if (!input) return false;
+    input.closest(".journalinator-search-wrap")?.classList.add("is-open");
+    input.focus();
+    input.select();
+    return true;
+  }
+
   function onSearchKeydown(ev) {
     if (!host._switcherOpen || ev.isComposing) return;
     const allNotes = activeNotes();
@@ -266,6 +276,7 @@ export function createSearchController(host) {
     selectFromSwitcher,
     createFromSwitcher,
     clearSearch,
+    openSearch,
     onSearchKeydown,
     bind,
     bindFilters

@@ -399,7 +399,8 @@ export function createTopbarController(host) {
           return;
         }
         prepareTool(canvas, 'board');
-        canvas.visualBoards.toggle();
+        if (host._actions) host._actions.invoke("board.toggle", { source: "toolbar" });
+        else canvas.visualBoards.toggle();
         syncBoardTool();
       });
     }
@@ -422,7 +423,8 @@ export function createTopbarController(host) {
         if (blocked()) return;
         prepareTool(canvas, 'note');
         ready();
-        if (canvas?.notePlacement) canvas.cancelNotePlacement();
+        if (host._actions) host._actions.invoke("note.create", { source: "toolbar" });
+        else if (canvas?.notePlacement) canvas.cancelNotePlacement();
         else begin();
         syncPressed();
       });
@@ -485,7 +487,8 @@ export function createTopbarController(host) {
         prepareTool(canvas, 'pin');
         canvas.closePinPopover();
         menu?.setAttribute("aria-expanded", "false");
-        canvas.togglePinTool();
+        if (host._actions) host._actions.invoke("pin.toggle", { source: "toolbar" });
+        else canvas.togglePinTool();
       });
       menu?.addEventListener("click", event => {
         event.preventDefault();
@@ -530,21 +533,28 @@ export function createTopbarController(host) {
 
   function bindTrash(root) {
     root.querySelector(".journalinator-trash")?.addEventListener("click", () => {
-      if (host._currentView() === "private") host._privateWorkspace().openTrash();
+      if (host._actions) host._actions.invoke("trash.open", { source: "toolbar" });
+      else if (host._currentView() === "private") host._privateWorkspace().openTrash();
       else host._openTrash();
     });
   }
 
   function bindFit(root) {
     root.querySelector(".journalinator-private-fit")?.addEventListener("click", () => {
-      const ids = host._privateWorkspace().getSelectedNoteIds();
-      host._privateWorkspace().canvas.fitNotes(ids.length ? ids : null);
-      host._syncSelectionControls();
+      if (host._actions) host._actions.invoke("view.fit", { source: "toolbar" });
+      else {
+        const ids = host._privateWorkspace().getSelectedNoteIds();
+        host._privateWorkspace().canvas.fitNotes(ids.length ? ids : null);
+        host._syncSelectionControls();
+      }
     });
     root.querySelector(".journalinator-fit")?.addEventListener("click", () => {
-      const ids = host._sharedCanvas().getSelectedNoteIds();
-      host._sharedCanvas().fitNotes(ids.length ? ids : null);
-      host._syncSelectionControls();
+      if (host._actions) host._actions.invoke("view.fit", { source: "toolbar" });
+      else {
+        const ids = host._sharedCanvas().getSelectedNoteIds();
+        host._sharedCanvas().fitNotes(ids.length ? ids : null);
+        host._syncSelectionControls();
+      }
     });
   }
 

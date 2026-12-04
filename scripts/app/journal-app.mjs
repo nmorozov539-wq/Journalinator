@@ -25,6 +25,8 @@ import { createShellController, renderShellHTML } from "./journal-app/shell.mjs"
 import { createTopbarController } from "./journal-app/topbar.mjs";
 import { createTransferController } from "./journal-app/transfers.mjs";
 import { createUndoController } from "./journal-app/undo.mjs";
+import { createClipboardController } from "./journal-app/clipboard.mjs";
+import { createActions } from "./journal-app/actions.mjs";
 
 // Public creation helpers live in the creation module; keep the stable journal-app exports.
 export {
@@ -297,6 +299,8 @@ export default class JournalApp extends ApplicationV2 {
   _appearance = createAppearanceBridge(this);
   _transfers = createTransferController(this);
   _undo = createUndoController(this);
+  _clipboard = createClipboardController(this);
+  _actions = createActions(this);
 
   // Stage 5a adds effective-renderer freezing and stored-appearance preset saving to the
   // existing right-edge columns. The canvas owns construction; this seam keeps canvas.mjs
@@ -610,11 +614,17 @@ export default class JournalApp extends ApplicationV2 {
     })]);
 
     this.#hookIds.push(["journalinatorCanvasHistoryChanged", Hooks.on("journalinatorCanvasHistoryChanged", () => this._undo.syncButtons())]);
-    this._undo.bindGlobalKeydown();
+    this._actions.bind();
+    this._clipboard.bind();
   }
 
   async _onClose() {
     this.#closing = true;
+    // Actual shutdown must disarm Cut and stop clipboard input synchronously, before editor or
+    // private-workspace teardown can await. Otherwise a destination confirmation that lands
+    // during teardown could still pass the live-intent check and remove its source.
+    this._clipboard.onAppClose();
+    this._clipboard.dispose();
     this._toolrailResizeObserver?.disconnect();
     this._laser.dispose();
     this._undo.closeHistory();
@@ -637,6 +647,7 @@ export default class JournalApp extends ApplicationV2 {
     for (const [hook, id] of this.#hookIds) Hooks.off(hook, id);
     this.#hookIds = [];
     this._undo.disposeKeydown();
+    this._actions.dispose();
     this._appearance.disposeDropdownDismissal();
     // Leaving the Journalinator control active after the window closes is what made the next
     // SceneControls deactivation bounce the app open again. Return to tokens before announcing

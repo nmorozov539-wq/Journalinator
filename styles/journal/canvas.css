@@ -203,3 +203,13 @@
   outline: 2px solid var(--jn-acc);
   outline-offset: 3px;
 }
+
+/* A pending Cut is only marked until the destination write is confirmed. */
+.jn-card.jn-cut-pending,
+.jn-pin.jn-cut-pending,
+.jn-visual-board.jn-cut-pending {
+  opacity: 0.55;
+  filter: saturate(0.7);
+  outline: 2px dashed var(--jn-acc, #d8a34c);
+  outline-offset: 3px;
+}

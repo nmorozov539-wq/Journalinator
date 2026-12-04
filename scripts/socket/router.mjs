@@ -30,6 +30,10 @@ import {
 } from "./handlers/routes.mjs";
 import { handleCreateLink, handleDeleteLink, handleUpdateLink } from "./handlers/links.mjs";
 import { handlePrivateAccept, handlePrivateCreate, handlePrivateDecline } from "./handlers/private.mjs";
+import {
+  handleClipboardMoveShared, handleClipboardPasteShared, handleClipboardRemoveShared,
+  handleClipboardStatus, handleClipboardValidateSource
+} from "./handlers/clipboard.mjs";
 
 /**
  * The single serialized GM-side dispatcher. Transport owns the promise queue and calls this
@@ -56,6 +60,20 @@ export async function handleMessage(message, senderUserId) {
   if (message.type === "publishPrivateNote" || message.type === "publishPrivateNotes") {
     await handlePublishPrivateMessage(message, senderUserId);
     return;
+  }
+
+  if (message.type === "clipboardStatus") return handleClipboardStatus(shared, message, senderUserId);
+  if (message.type === "clipboardValidateSource") {
+    return handleClipboardValidateSource(shared, message, senderUserId);
+  }
+  if (message.type === "clipboardPasteShared") {
+    return handleClipboardPasteShared(shared, message, senderUserId);
+  }
+  if (message.type === "clipboardMoveShared") {
+    return handleClipboardMoveShared(shared, message, senderUserId);
+  }
+  if (message.type === "clipboardRemoveShared") {
+    return handleClipboardRemoveShared(shared, message, senderUserId);
   }
 
   if (EDIT_COMMAND_TYPES.has(message.type)) {
