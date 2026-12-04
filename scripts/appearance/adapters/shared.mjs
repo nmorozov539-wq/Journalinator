@@ -342,6 +342,7 @@ export function createSharedAdapter(deps) {
     return serialize(async () => {
       const reply = await requestEditReply({
         type: "applyAppearance",
+        canvasHistoryGroup: request?.canvasHistoryGroup ?? null,
         requestId,
         target,
         patch: request?.patch ?? { set: {}, unset: [] },

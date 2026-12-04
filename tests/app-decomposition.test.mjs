@@ -158,13 +158,9 @@ test("shared multi-delete keeps undo ordering and one acknowledgement notice", a
       key: "z", code: "KeyZ", ctrlKey: true, bubbles: true, cancelable: true
     }));
     const restored = await waitFor(() => env.socketLog.slice(beforeUndo)
-      .filter(entry => entry.message.type === "restoreNote").length === 2);
-    assert.equal(restored, true, "Ctrl+Z restores every note in the delete batch");
-    const restores = env.socketLog.slice(beforeUndo)
-      .map(entry => entry.message).filter(message => message.type === "restoreNote");
-    assert.deepEqual(restores.map(message => message.noteId).sort(), [a.id, b.id].sort());
-    assert.equal(restores.every(message => message.undoId === request.undoId), true,
-      "every restore reuses the delete batch undo id");
+      .some(entry => entry.message.type === "canvasHistory" && entry.message.direction === "undo"));
+    assert.equal(restored, true, "Ctrl+Z uses the unified canvas history protocol");
+
   } finally {
     app._onClose();
     game.user = previousUser;
@@ -201,4 +197,47 @@ test("the transfer popover keeps its trigger state and dismisses on Escape and o
     app._onClose();
     host.remove();
   }
+});
+
+test("Undo/Redo follows canvas focus and leaves note text, forms and the other canvas alone", async () => {
+  const previous = game.user;
+  game.user = player;
+  const root = document.createElement("div");
+  root.innerHTML = '<div class="jn-canvas" tabindex="0"><textarea></textarea><input></div><div class="jn-canvas-history-actions"><button class="jn-canvas-undo"></button><button class="jn-canvas-redo"></button></div>';
+  document.body.append(root);
+  let view = "shared", privateUndo = 0, privateRedo = 0;
+  const canvas = { root: root.querySelector(".jn-canvas") };
+  const workspace = { page: { id: "private" }, canvas,
+    undo: () => { privateUndo++; }, redo: () => { privateRedo++; },
+    canvasHistoryState: () => ({ canUndo: false, canRedo: true }) };
+  const controller = undo.createUndoController({ element: root, _currentView: () => view,
+    _sharedCanvas: () => canvas, _privateWorkspace: () => workspace });
+  controller.bindGlobalKeydown();
+  const press = (target, key, extra = {}) => {
+    const event = new KeyboardEvent("keydown", { key, ctrlKey: true, bubbles: true, cancelable: true, ...extra });
+    target.dispatchEvent(event); return event;
+  };
+  try {
+    controller.onHistoryState({ forUserId: player.id, canUndo: true, canRedo: true });
+    assert.equal(root.querySelector(".jn-canvas-undo").disabled, false);
+    assert.equal(root.querySelector(".jn-canvas-redo").disabled, false);
+    const start = env.socketLog.length;
+    press(canvas.root, "z"); press(canvas.root, "Z", { shiftKey: true }); press(canvas.root, "y");
+    assert.deepEqual(env.socketLog.slice(start).map(entry => entry.message.direction), ["undo", "redo", "redo"]);
+    const textStart = env.socketLog.length;
+    for (const field of root.querySelectorAll("textarea, input")) {
+      assert.equal(press(field, "z").defaultPrevented, false);
+      assert.equal(press(field, "Z", { shiftKey: true }).defaultPrevented, false);
+    }
+    assert.equal(press(document.body, "z").defaultPrevented, false);
+    assert.equal(env.socketLog.length, textStart);
+    view = "private"; controller.syncButtons();
+    assert.equal(root.querySelector(".jn-canvas-undo").disabled, true, "empty private history never falls through to shared");
+    assert.equal(root.querySelector(".jn-canvas-redo").disabled, false);
+    press(canvas.root, "z"); press(canvas.root, "Z", { shiftKey: true });
+    assert.equal(privateUndo, 1); assert.equal(privateRedo, 1);
+    assert.equal(env.socketLog.length, textStart, "private Undo/Redo sends no shared writes");
+    press(root.querySelector(".jn-canvas-redo"), "z", { shiftKey: true });
+    assert.equal(privateRedo, 2, "focused history buttons still target their canvas");
+  } finally { controller.disposeKeydown(); root.remove(); game.user = previous; }
 });

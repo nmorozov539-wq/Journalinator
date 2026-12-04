@@ -4,6 +4,8 @@ Contributor documentation for the current source:
 
 - [Appearance API](APPEARANCE-API.md) — targets, envelopes, definitions, resolution, renderers,
   interface tokens, writes and extension rules for `scripts/appearance/`.
+- [Undo and Redo](UNDO-REDO.md) — independent shared/private canvas histories, native text
+  editing, shortcuts, grouping and concurrency safeguards.
 - [Sub-board concept](SUB-BOARD-CONCEPT.md) — exploratory proposal for movable, resizable
   grouping surfaces; not part of the current release.
 - [Sub-board implementation seams](SUB-BOARD-GROUNDWORK.md) — what the current canvas/storage

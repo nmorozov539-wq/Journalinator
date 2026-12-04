@@ -39,8 +39,6 @@ const STRINGS = {
   "JN.Appearance.Delete": "Delete",
   "JN.Appearance.Cancel": "Cancel",
   "JN.Appearance.DeletePresetConfirm": "Delete “{name}”? Existing surfaces keep their look.",
-  "JN.Appearance.Undo": "Undo",
-  "JN.Appearance.Redo": "Redo",
   "JN.Appearance.Sealed": "Built-in",
   "JN.Appearance.NewLook": "New look",
   "JN.Appearance.Color": "Color",
@@ -577,7 +575,7 @@ test("personal colour edits paint live and autosave to settings and the personal
   assert.equal(panel.isDirty(), false);
 });
 
-test("colour editor undo/redo writes the restored value and resets on close", async () => {
+test("colour editor has no separate undo/redo controls", async () => {
   const player = { id: "alex", isGM: false };
   const facade = createFacade({ user: player });
   const { panel, host } = mountPanel(facade, player);
@@ -585,30 +583,14 @@ test("colour editor undo/redo writes the restored value and resets on close", as
   await panel.save();
   const id = panel.selectedPresetId;
   click(host.querySelector(`[data-ap-swatch-preset="${id}"][data-ap-swatch-role="accent"]`));
-
-  const first = host.querySelector("[data-ap-color-hex]");
-  first.value = "#111111";
-  input(first);
+  const inputField = host.querySelector("[data-ap-color-hex]");
+  inputField.value = "#111111";
+  input(inputField);
   await panel.save();
-  const second = host.querySelector("[data-ap-color-hex]");
-  second.value = "#222222";
-  input(second);
-  await panel.save();
-  const appliesBeforeUndo = facade.state.applies.length;
-
-  click(host.querySelector('[data-ap-action="color-undo"]'));
-  await panel.save();
-  assert.equal(facade.state.applies.length, appliesBeforeUndo + 1);
-  assert.equal(facade.state.applies.at(-1).patch.set.interface.roles.accent.value, "#111111");
-  assert.equal(panel.draft.values.roles.accent.value, "#111111", "undo writes the restored value");
-
-  click(host.querySelector('[data-ap-action="color-redo"]'));
-  await panel.save();
-  assert.equal(facade.state.applies.at(-1).patch.set.interface.roles.accent.value, "#222222");
-
+  assert.equal(panel.draft.values.roles.accent.value, "#111111");
+  assert.equal(host.querySelector('[data-ap-action="color-undo"], [data-ap-action="color-redo"]'), null);
   click(host.querySelector('[data-ap-action="color-done"]'));
   assert.equal(panel.hasOpenPopover(), false);
-  assert.equal(panel.colorHistory, null);
 });
 
 test("a rejected write recovers the last persisted value, shows Retry and stays open", async () => {

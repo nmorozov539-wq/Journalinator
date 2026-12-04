@@ -642,7 +642,6 @@
   border: 1px solid var(--jn-ap-border, #3a3a41);
   background: transparent;
 }
-.jn-ap-color-history { display: flex; gap: 4px; margin-bottom: 6px; }
 .jn-ap-color-done { width: 100%; }
 .jn-ap-field { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .jn-ap-field-label { font-weight: 600; }

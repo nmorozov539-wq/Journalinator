@@ -6,6 +6,7 @@
  * retarget a page switch, and the coalesced viewport write. Notes/layout/links/pins modules
  * call `save` instead of cloning or writing their own CAS.
  */
+import { canvasWriteGroup } from "../../canvas-history.mjs";
 import { privateStore } from "../../store/private-store.mjs";
 import { persistPrivateWorkspace } from "../../private/private-session.mjs";
 
@@ -32,18 +33,18 @@ export function pageOf(ws) {
  * failure. UI output is unchanged; `save`, the viewport queue/flush and the
  * public `PrivateWorkspace.persistWorkspace` seam all route through this function.
  */
-export function persistWorkspaceRun(ws, mutator, { silent = false, expectedRev = null, notify = true } = {}) {
+export function persistWorkspaceRun(ws, mutator, { silent = false, expectedRev = null, notify = true, historyGroup = null } = {}) {
   // Capture the target page at enqueue time so a later setPage cannot retarget this write.
   const pageId = ws.page?.id ?? null;
   const run = ws.writeTail.then(
-    () => persistWorkspaceNow(ws, mutator, { silent, expectedRev, notify, pageId }),
-    () => persistWorkspaceNow(ws, mutator, { silent, expectedRev, notify, pageId })
+    () => persistWorkspaceNow(ws, mutator, { silent, expectedRev, notify, pageId, historyGroup }),
+    () => persistWorkspaceNow(ws, mutator, { silent, expectedRev, notify, pageId, historyGroup })
   );
   ws.writeTail = run.then(() => undefined, () => undefined);
   return run;
 }
 
-async function persistWorkspaceNow(ws, mutator, { silent = false, expectedRev = null, notify = true, pageId = null } = {}) {
+async function persistWorkspaceNow(ws, mutator, { silent = false, expectedRev = null, notify = true, pageId = null, historyGroup = null } = {}) {
   if (!pageId || ws.page?.id !== pageId) return { ok: false, reason: "pageChanged" };
   const page = pageOf(ws);
   if (!page || page.id !== pageId) return { ok: false, reason: "pageChanged" };
@@ -72,6 +73,7 @@ async function persistWorkspaceNow(ws, mutator, { silent = false, expectedRev = 
       privateStore,
       expectedRev: rev,
       mutator,
+      historyGroup,
       pinsEnabled: pinsEnabled()
     });
     if (result?.aborted) return { ok: false, reason: "rejected" };
@@ -102,7 +104,7 @@ async function persistWorkspaceNow(ws, mutator, { silent = false, expectedRev = 
 
 /** Boolean `#save` compatibility: true only when the caller's change persisted. */
 export async function save(ws, mutator, { silent = false } = {}) {
-  return (await ws.persistWorkspace(mutator, { silent })).ok;
+  return (await ws.persistWorkspace(mutator, { silent, historyGroup: canvasWriteGroup() })).ok;
 }
 
 /** Resolve after every queued write so undo sees its delete's entry. */

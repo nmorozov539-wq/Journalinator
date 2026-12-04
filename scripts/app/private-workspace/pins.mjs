@@ -154,7 +154,6 @@ function pinMergeNotes(data) {
 }
 
 async function mergePins(ws, action) {
-  let undo;
   const ok = await save(ws, data => {
     const { layout } = data;
     const owners = pinMergeNotes(data);
@@ -176,50 +175,11 @@ async function mergePins(ws, action) {
       if (after) layout.pinLinks[id] = after;
       else delete layout.pinLinks[id];
     }
-    undo = {
-      kind: "pinMerge", from: structuredClone(from), owners: plan.owners,
-      attachment, links: structuredClone(links), pinLinks: structuredClone(pinLinks)
-    };
-    ws.history.push(undo);
   });
   if (!ok) {
-    if (undo) ws.history = ws.history.filter(entry => entry !== undo);
     return false;
   }
-  while (ws.history.length > 20) ws.history.shift();
   return true;
-}
-
-export async function undoPinMerge(ws, entry) {
-  const { from, attachment, links, pinLinks } = entry;
-  const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
-  let stale = false;
-  const ok = await save(ws, data => {
-    if (entry.owners.some(id => noteLockedByOther(ws, id))) return false;
-    const { layout } = data;
-    const owners = pinMergeNotes(data);
-    const sourceCard = from.pinId ? null : layout.cards?.[from.noteId];
-    const sourceNote = from.main ? data.notes[from.noteId] : null;
-    if ((from.pinId && (layout.pins?.[from.pinId] || (from.noteId && !data.notes[from.noteId])))
-        || (!from.pinId && !sourceCard)
-        || (!from.main && sourceCard?.anchors?.[from.anchorId])
-        || (from.main && (!sourceNote || !same(sourceCard.anchors?.[from.anchorId], from.value)
-          || !same(sourceNote.attachment, { ...attachment, mainPinEnabled: false })))
-        || [...links].some(([id, state]) => !same(owners.get(id)?.links, state.after))
-        || [...pinLinks].some(([id, state]) => !same(layout.pinLinks?.[id] ?? null, state.after))) {
-      stale = true;
-      return false;
-    }
-    if (from.pinId) layout.pins[from.pinId] = from.value;
-    else if (!from.main) sourceCard.anchors[from.anchorId] = from.value;
-    else if (attachment === undefined) delete sourceNote.attachment;
-    else sourceNote.attachment = attachment;
-    for (const [id, { before }] of links) owners.get(id).links = before;
-    for (const [id, { before }] of pinLinks) layout.pinLinks[id] = before;
-  });
-  if (ok && ws.history.at(-1) === entry) ws.history.pop();
-  if (stale) ui.notifications?.warn(t("JN.Pin.UndoStale"));
-  return ok;
 }
 
 export async function boardPinAction(ws, action) {

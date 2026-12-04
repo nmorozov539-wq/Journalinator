@@ -5,7 +5,6 @@
  * All writes use the shared `save` CAS seam; trash undo keeps its entry until persistence
  * succeeds and permanent deletion removes the dependent private graph and history.
  */
-import { undoPinMerge } from "./pins.mjs";
 import { privateStore } from "../../store/private-store.mjs";
 import { layoutDependencies, pruneNoteLinks } from "../../board/graph.mjs";
 import { PIN_STYLES, resolveAttachment } from "../../presentation.mjs";
@@ -25,7 +24,7 @@ import { imageInsertionForBody, pickImageAsset } from "../image-dialog.mjs";
 import {
   noteAuthorName, noteDateText, noteMatchesQuery, noteSearchExcerpt, noteSearchLabel
 } from "../note-search.mjs";
-import { save, waitForWrites } from "./persistence.mjs";
+import { save } from "./persistence.mjs";
 import { withLease } from "./appearance.mjs";
 
 const { DialogV2 } = foundry.applications.api;
@@ -161,7 +160,6 @@ export async function deleteNotes(ws, ids) {
   if (!noteIds.length) return false;
   const undoId = foundry.utils.randomID();
   const deletedAt = Date.now();
-  let pushed = null;
   let deleted = 0;
   const ok = await save(ws, data => {
     for (const id of noteIds) {
@@ -173,20 +171,11 @@ export async function deleteNotes(ws, ids) {
       delete data.layout.cards[id];
       deleted += 1;
     }
-    if (deleted > 0) {
-      pushed = { noteIds, undoId };
-      ws.history.push(pushed);
-    }
   });
   if (!ok) {
-    if (pushed) ws.history = ws.history.filter(entry => entry !== pushed);
     return false;
   }
-  if (pushed) {
-    while (ws.history.length > 20) ws.history.shift();
-  } else {
-    return false;
-  }
+  if (!deleted) return false;
   if (noteIds.includes(ws.selectedNoteId)) ws.selectedNoteId = null;
   ws.canvas.clearSelection();
   ui.notifications?.info(t("JN.Delete.Notice", { count: deleted }));
@@ -214,7 +203,6 @@ export async function deleteSelected(ws) {
   }
   const undoId = foundry.utils.randomID();
   const deletedAt = Date.now();
-  let pushed = null;
   let deleted = 0;
   const ok = await save(ws, data => {
     for (const id of labelIds) {
@@ -232,67 +220,27 @@ export async function deleteSelected(ws) {
       delete data.layout.cards[id];
       deleted += 1;
     }
-    if (deleted > 0) {
-      pushed = { noteIds, undoId };
-      ws.history.push(pushed);
-    }
   });
   if (!ok) {
-    if (pushed) ws.history = ws.history.filter(entry => entry !== pushed);
     return;
   }
-  if (pushed) while (ws.history.length > 20) ws.history.shift();
   if (noteIds.includes(ws.selectedNoteId)) ws.selectedNoteId = null;
   ws.canvas.clearSelection();
   if (deleted) ui.notifications?.info(t("JN.Delete.Notice", { count: deleted }));
   ws.onChange();
 }
 
-export function undo(ws) {
-  const run = ws.undoTail.then(() => undoNow(ws), () => undoNow(ws));
-  ws.undoTail = run.then(() => undefined, () => undefined);
-  return run;
-}
-
-async function undoNow(ws) {
-  // Wait for any in-flight delete/write so the delete's undo entry is already recorded.
-  await waitForWrites(ws);
-  const deletion = ws.history.at(-1);
-  if (!deletion) return false;
-  if (deletion.kind === "pinMerge") return undoPinMerge(ws, deletion);
-  let restored = 0;
-  const ok = await save(ws, data => {
-    const keep = [];
-    for (const entry of data.trash) {
-      if (entry.undoId !== deletion.undoId) { keep.push(entry); continue; }
-      data.notes[entry.note.id] = entry.note;
-      if (entry.card) data.layout.cards[entry.note.id] = entry.card;
-      restored += 1;
-    }
-    data.trash = keep;
-  });
-  // Consume the undo entry only after persistence succeeds and actually restored something.
-  if (ok && restored > 0 && ws.history.at(-1) === deletion) ws.history.pop();
-  ws.onChange();
-  return ok && restored > 0;
-}
-
 export async function restoreTrash(ws, key) {
-  const restoredUndoIds = new Set();
-  const ok = await save(ws, data => {
+  await save(ws, data => {
     const keep = [];
     for (const entry of data.trash) {
       const matches = entry.undoId === key || (!entry.undoId && entry.note?.id === key);
       if (key && !matches) { keep.push(entry); continue; }
       data.notes[entry.note.id] = entry.note;
       if (entry.card) data.layout.cards[entry.note.id] = entry.card;
-      if (entry.undoId) restoredUndoIds.add(entry.undoId);
     }
     data.trash = keep;
   });
-  if (ok && restoredUndoIds.size) {
-    ws.history = ws.history.filter(entry => !restoredUndoIds.has(entry.undoId));
-  }
   ws.onChange();
 }
 

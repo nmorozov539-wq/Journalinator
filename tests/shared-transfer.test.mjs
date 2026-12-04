@@ -427,7 +427,8 @@ test("private→shared publish attributes the copy to the publisher and records 
   const date = activity.todayUTC();
   const oneCounters = await waitFor(() => {
     const counters = activity.activityFor(date, gm.id, publishedOne.id);
-    return counters.notesCreated === 1 && counters.threadsCreated === 1;
+    return counters.notesCreated === 1 && counters.threadsCreated === 1
+      && activity.activityFor(date, gm.id, publishedTwo.id).notesCreated === 1;
   }) ? activity.activityFor(date, gm.id, publishedOne.id) : null;
   assert.ok(oneCounters, "the new shared note records one creation and thread");
   assert.equal(oneCounters.charsAdded, Array.from(first.note.body).length);

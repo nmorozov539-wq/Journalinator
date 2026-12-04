@@ -576,6 +576,10 @@ export default class JournalApp extends ApplicationV2 {
       // A rejected, rolled-back or stale operation sends no acknowledgement (or one without an
       // undo id), so it can never consume a later Ctrl+Z.
       if (message?.forUserId !== game.user.id) return;
+      if (message.kind === "canvasHistory") {
+        this._undo.onHistoryState(message);
+        return;
+      }
       if (message.kind === "privateTransfer") {
         // Private copies are cross-user and intentionally not undoable; show the notice only
         // after the active GM confirmed the operation actually landed.
@@ -588,13 +592,11 @@ export default class JournalApp extends ApplicationV2 {
       }
       if (typeof message.undoId !== "string" || !message.undoId) return;
       if (message.kind === "route") {
-        this._undo.pushHistory({ kind: "route", undoId: message.undoId });
         // The success notice is only shown here, after the server acknowledged the operation.
         const key = { route: "JN.Route.Routed", split: "JN.Route.SplitDone", detach: "JN.Route.Detached" }[message.action];
         if (key) ui.notifications?.info(t(key));
         return;
       }
-      if (message.kind === "pin") this._undo.pushHistory({ kind: "pin", undoId: message.undoId });
     })]);
     const rerenderForScene = () => {
       if ((game.settings.get("fvtt-journalinator", "boardTheme") ?? "stylized") !== SCENE_THEME_ID) return;
@@ -607,6 +609,7 @@ export default class JournalApp extends ApplicationV2 {
         || "levels" in changes || "initialLevel" in changes) rerenderForScene();
     })]);
 
+    this.#hookIds.push(["journalinatorCanvasHistoryChanged", Hooks.on("journalinatorCanvasHistoryChanged", () => this._undo.syncButtons())]);
     this._undo.bindGlobalKeydown();
   }
 
@@ -916,6 +919,7 @@ export default class JournalApp extends ApplicationV2 {
 
     this._topbar.bindFit(root);
     this._topbar.bindShellControls(root);
+    this._undo.syncButtons();
 
     root.querySelectorAll("[data-notice-close]").forEach(button => {
       button.addEventListener("click", () => this.close?.());

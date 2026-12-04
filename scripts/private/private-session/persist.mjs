@@ -19,7 +19,7 @@ function deepClone(value) {
  *
  * It mirrors the historical `PrivateWorkspace#save` seam: clone the confirmed
  * workspace, apply the caller's mutator, run the same anchor/link normalization,
- * then persist through `privateStore.save(page, data, expectedRev)`. Callers own
+ * then persist through `privateStore.save(page, data, expectedRev, { historyGroup })`. Callers own
  * UI notifications, selection refresh and rendered output; this helper never
  * touches the DOM.
  *
@@ -28,7 +28,7 @@ function deepClone(value) {
  * concurrent private save.
  */
 export async function persistPrivateWorkspace({
-  page, workspace, privateStore, expectedRev, mutator, pinsEnabled = true
+  page, workspace, privateStore, expectedRev, mutator, pinsEnabled = true, historyGroup = null
 } = {}) {
   if (!privateStore || typeof privateStore.save !== "function") {
     throw new TypeError("persistPrivateWorkspace requires privateStore.save");
@@ -72,6 +72,6 @@ export async function persistPrivateWorkspace({
     }
   }
 
-  const saved = await privateStore.save(page, data, expectedRev);
+  const saved = await privateStore.save(page, data, expectedRev, { historyGroup });
   return { workspace: saved.workspace, rev: saved.rev };
 }

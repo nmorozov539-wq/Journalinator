@@ -313,6 +313,7 @@ export function createTopbarController(host) {
       if (wrap.classList.contains("is-open")) wrap.querySelector("input")?.focus();
     });
     root.querySelector(".jn-canvas-undo")?.addEventListener("click", () => host._undo.undoLatest());
+    root.querySelector(".jn-canvas-redo")?.addEventListener("click", () => host._undo.redoLatest());
   }
 
   // Flyouts use viewport coordinates so the scrolling rail never clips their contents.

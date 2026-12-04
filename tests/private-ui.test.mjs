@@ -952,24 +952,26 @@ test("private writes use one fresh snapshot, serialize and never clobber a newer
 test("a failed undo keeps its entry, and an incompatible page leaves the old pair intact", async () => {
   const user = freshUser();
   const page = await createPageFor(user);
+  const previousUser = game.user;
+  game.user = user;
   const { workspace, slot } = await mountWorkspace(page);
   try {
     const { note } = addNote(workspace, "delete me", { x: 10, y: 10 });
     await persist(workspace, page);
     workspace.reloadWorkspace();
     await workspace.deleteNotes([note.id]);
-    assert.equal(workspace.history.length, 1);
+    assert.equal(workspace.canvasHistoryState().canUndo, true);
 
     const originalSave = privateStore.save;
     privateStore.save = async () => { throw new Error("simulated conflict"); };
     try {
       assert.equal(await workspace.undo(), false);
-      assert.equal(workspace.history.length, 1, "a failed undo keeps its entry");
+      assert.equal(workspace.canvasHistoryState().canUndo, true, "a failed undo keeps its entry");
     } finally {
       privateStore.save = originalSave;
     }
     assert.equal(await workspace.undo(), true);
-    assert.equal(workspace.history.length, 0, "a successful undo consumes the entry");
+    assert.equal(workspace.canvasHistoryState().canRedo, true, "a successful undo consumes the entry");
     assert.ok(workspace.workspace.notes[note.id]);
 
     const previousPage = workspace.page;
@@ -981,6 +983,7 @@ test("a failed undo keeps its entry, and an incompatible page leaves the old pai
     assert.equal(workspace.workspace, previousWorkspace, "page and workspace stay paired");
   } finally {
     await discard(workspace, slot);
+    game.user = previousUser;
   }
 });
 
@@ -1025,6 +1028,8 @@ test("an explicit stale revision fails without writing, and a queued write canno
 test("a double delete does not leave a phantom undo entry", async () => {
   const user = freshUser();
   const page = await createPageFor(user);
+  const previousUser = game.user;
+  game.user = user;
   const { workspace, slot } = await mountWorkspace(page);
   try {
     const { note } = addNote(workspace, "delete once", { x: 10, y: 10 });
@@ -1035,13 +1040,14 @@ test("a double delete does not leave a phantom undo entry", async () => {
       workspace.deleteNotes([note.id])
     ]);
     assert.deepEqual(results, [true, false]);
-    assert.equal(workspace.history.length, 1);
+    assert.equal(workspace.canvasHistoryState().canUndo, true);
     assert.equal(workspace.workspace.trash.length, 1);
     assert.equal(await workspace.undo(), true);
     assert.ok(workspace.workspace.notes[note.id]);
-    assert.equal(workspace.history.length, 0);
+    assert.equal(workspace.canvasHistoryState().canRedo, true);
   } finally {
     await discard(workspace, slot);
+    game.user = previousUser;
   }
 });
 
@@ -1134,6 +1140,8 @@ test("private keyboard copy/paste uses the private clipboard", async () => {
 test("private trash/undo keeps the note graph and permanent delete removes every orphan", async () => {
   const user = freshUser();
   const page = await createPageFor(user);
+  const previousUser = game.user;
+  game.user = user;
   const { workspace, slot } = await mountWorkspace(page);
   try {
     const target = addNote(workspace, "delete graph", { x: 20, y: 20 });
@@ -1208,6 +1216,7 @@ test("private trash/undo keeps the note graph and permanent delete removes every
       "route waypoints into the deleted note are removed but the live link stays");
   } finally {
     await discard(workspace, slot);
+    game.user = previousUser;
   }
 });
 

@@ -2,6 +2,14 @@
 
 Patch notes for every published Journalinator version, plus the historical investigation-board/pre-alpha builds that were skipped at the time. Versions 0.4–0.7 were not published as separate Journalinator releases; 0.7.25 is the investigation-board build recorded here.
 
+## 0.11.8 — Three Undo/Redo scopes
+
+- Fixed bulk selection deletion splitting notes, threads, pins and labels into separate Undo steps. One Delete now forms one canvas adjustment; connections and attached stamps/pins belonging to trashed notes remain recoverable, including large selections.
+- Unified each canvas's reversible actions into one chronological Undo/Redo history: creation, trash/restore, movement, sizing, visual boards, labels, pins, threads and stored appearance. General and private canvases retain independent histories; note text keeps native editing history.
+- Enabled canvas Redo and focus-scoped Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z and Ctrl/Cmd+Y. Removed separate appearance history and color-picker Undo/Redo controls. Slider gestures form one grouped canvas adjustment.
+- Record confirmed writes, retain failed/stale steps for retry, preserve later unrelated changes and text, respect edit locks and private workspace revisions, and attempt rollback if a shared multi-page replay fails. Permanent deletion invalidates affected history entries.
+- Kept the active text editor, draft, caret and native undo surface intact when using the canvas history controls. Validated with all 155 offline test files and syntax checks, including shared/private regression coverage for 16 notes, 120 connecting threads, free pins and mixed selections. Live Foundry multiplayer verification remains pending.
+
 ## 0.11.7 — Chat references and compact inspectors
 
 - Added **To chat** to the existing Send menu when exactly one live shared note is selected. It immediately posts a public “See in journal” reference, labeled with the saved heading or opening words. Private and multiple-note selections have no chat option. Clicking a reference opens the shared board, clears filters, selects the referenced note and zooms to fit it; deleted or unavailable notes report a notice.

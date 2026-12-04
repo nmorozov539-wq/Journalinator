@@ -1,3 +1,5 @@
+import { canvasWriteGroup } from "../canvas-history.mjs";
+import { withSharedCanvasHistory } from "./canvas-history.mjs";
 import {
   CHANNEL, EDIT_COMMAND_TYPES, EDIT_REPLY_TYPES, requestIdOf, sessionIdOf
 } from "./core.mjs";
@@ -34,7 +36,9 @@ export function enqueueWrite(message, senderUserId) {
       // safer than letting a former GM apply world writes after the new GM takes over.
       if (game.users.activeGM?.id !== game.user.id) return null;
       if (!messageHandler) throw new Error("Journalinator: socket router is not bound");
-      return messageHandler(message, senderUserId);
+      return withSharedCanvasHistory(message, senderUserId, command => messageHandler(command, senderUserId), {
+        acknowledge: acknowledgeWriteApplied, notify: notifyUser
+      });
     })
     .catch(err => {
       console.error("Journalinator: write failed", err);
@@ -232,6 +236,8 @@ export async function requestEditReply(message, { timeoutMs = 10000 } = {}) {
  * GM had accepted it.
  */
 export function requestWrite(message) {
+  const group = canvasWriteGroup();
+  if (group && message.canvasHistoryGroup === undefined) message = { ...message, canvasHistoryGroup: group };
   const activeGM = game.users.activeGM;
   if (!activeGM) {
     warnNoGM();

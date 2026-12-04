@@ -1,3 +1,4 @@
+import { privateCanvasHistory, replayPrivateCanvas } from "../store/private-store/canvas-history.mjs";
 import { visualBoardAction } from "./private-workspace/visual-boards.mjs";
 import JournalCanvas from "./canvas.mjs";
 import { nativeZoomLimit } from "./canvas/viewport.mjs";
@@ -23,7 +24,7 @@ import * as historyActions from "./private-workspace/history.mjs";
  * Owns page/workspace lifecycle, selection, canvas and editor mounting, and composition.
  * Persistence/CAS lives in `private-workspace/persistence.mjs`; note, layout, link, pin,
  * appearance/lease and history work live in their cohesive modules. Public methods,
- * fields (`page`, `workspace`, `canvas`, `editor`, `history`, `clipboard`) and callbacks
+ * fields (`page`, `workspace`, `canvas`, `editor`, `clipboard`) and callbacks
  * remain unchanged for JournalApp and tests.
  */
 export default class PrivateWorkspace {
@@ -54,10 +55,8 @@ export default class PrivateWorkspace {
     this.workspace = null;
     this.historyDialog = null;
     this.selectedNoteId = null;
-    this.history = [];
     this.clipboard = [];
     this.writeTail = Promise.resolve();
-    this.undoTail = Promise.resolve();
     this.viewportTimer = null;
     this.pendingViewport = null;
     this.deleteConfirmPending = false;
@@ -140,7 +139,6 @@ export default class PrivateWorkspace {
       for (const id of [...this.canvas.visualBoards.pendingMoves.keys()]) this.canvas.visualBoards.clearPending(id);
       this.canvas.visualBoards.selectedId = null;
       this.selectedNoteId = null;
-      this.history = [];
       this.canvas.hasCentered = false;
       this.canvas.view = { x: 0, y: 0,
         k: Math.min(1,nativeZoomLimit(this.canvas.root?.ownerDocument?.defaultView?.devicePixelRatio??1)) };
@@ -250,8 +248,8 @@ export default class PrivateWorkspace {
     return this.canvas.getSelectedLabelIds();
   }
 
-  async persistWorkspace(mutator, { silent = false, expectedRev = null, notify = true } = {}) {
-    return persistence.persistWorkspaceRun(this, mutator, { silent, expectedRev, notify });
+  async persistWorkspace(mutator, { silent = false, expectedRev = null, notify = true, historyGroup = null } = {}) {
+    return persistence.persistWorkspaceRun(this, mutator, { silent, expectedRev, notify, historyGroup });
   }
 
   /** Viewer preference/context supplied by the app: entries, presets and chosen row. */
@@ -528,7 +526,28 @@ export default class PrivateWorkspace {
   }
 
   undo() {
-    return notesActions.undo(this);
+    return this.replayCanvasHistory("undo");
+  }
+
+  redo() {
+    return this.replayCanvasHistory("redo");
+  }
+
+  canvasHistoryState() {
+    return this.page ? privateCanvasHistory(this.page).state() : { canUndo: false, canRedo: false };
+  }
+
+  async replayCanvasHistory(direction) {
+    const page = this.page;
+    await persistence.waitForWrites(this);
+    if (!page || this.page?.id !== page.id) return false;
+    const result = await replayPrivateCanvas(privateStore, page, direction);
+    if (this.page?.id === page.id) {
+      this.reloadWorkspace();
+      this.editor?.transport?.refreshWorkspaceRevision?.();
+      this.onChange();
+    }
+    return result;
   }
 
   restoreTrash(key) {

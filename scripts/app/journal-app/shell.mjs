@@ -80,8 +80,8 @@ export function renderShellHTML({
   const viewSwitch = renderViewSwitch({ privateView, viewMenuOpen });
   const canvasOverlay = "";
   const historyTools = `<div class="jn-canvas-history-actions" role="group" aria-label="${t("JN.TopBar.Undo")}">
-      <button type="button" class="jn-canvas-undo" title="${t("JN.TopBar.Undo")}" aria-label="${t("JN.TopBar.Undo")}"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i></button>
-      <button type="button" class="jn-canvas-redo" title="${t("JN.TopBar.RedoSoon")}" aria-label="${t("JN.TopBar.RedoSoon")}" disabled><i class="fa-solid fa-rotate-right" aria-hidden="true"></i></button>
+      <button type="button" class="jn-canvas-undo" disabled title="${t("JN.TopBar.Undo")}" aria-label="${t("JN.TopBar.Undo")}"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i></button>
+      <button type="button" class="jn-canvas-redo" title="${t("JN.TopBar.Redo")}" aria-label="${t("JN.TopBar.Redo")}" disabled><i class="fa-solid fa-rotate-right" aria-hidden="true"></i></button>
     </div>`;
   const searchButton = `<button type="button" class="jn-toolbar-icon jn-search-trigger" aria-label="${t("JN.TopBar.Search")}" title="${t("JN.TopBar.Search")}">
     <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i></button>`;

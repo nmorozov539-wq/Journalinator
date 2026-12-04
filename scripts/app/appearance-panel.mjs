@@ -47,7 +47,6 @@ const BUILTIN_LOOKS = Object.freeze([
 ]);
 
 const DEFAULT_DEFINITION_ID = "journalinator:interface-stylized";
-const COLOR_HISTORY_LIMIT = 50;
 
 function isSemantic(role) {
   return INTERFACE_SEMANTIC.includes(role);
@@ -161,7 +160,6 @@ export class AppearancePanel extends AppearancePanelCore {
     this.pendingTab = null;
 
     this.popoverRole = null;
-    this.colorHistory = null;
     this.noticesOpen = false;
 
     this.unsubscribe = null;
@@ -297,7 +295,6 @@ export class AppearancePanel extends AppearancePanelCore {
     this.previousLive = null;
     this.selectedPresetId = id;
     this.popoverRole = null;
-    this.colorHistory = null;
     this.noticesOpen = false;
     this.presetMenuId = null;
     this.renamePresetId = null;
@@ -351,7 +348,6 @@ export class AppearancePanel extends AppearancePanelCore {
     }
     this.listeners = [];
     this.popoverRole = null;
-    this.colorHistory = null;
     this.pendingClose = false;
     this.pendingTab = null;
     this.resolveAllIdleWaiters();
@@ -388,7 +384,6 @@ export class AppearancePanel extends AppearancePanelCore {
     this.error = "";
     this.failedRetry = null;
     this.popoverRole = null;
-    this.colorHistory = null;
     this.noticesOpen = false;
     this.presetMenuId = null;
     this.renamePresetId = null;
@@ -579,7 +574,6 @@ export class AppearancePanel extends AppearancePanelCore {
     this.selectedPresetId = this.basePresetId;
     this.presetLabel = this.labelForPreset(this.basePresetId);
     this.popoverRole = null;
-    this.colorHistory = null;
     this.noticesOpen = false;
   }
 
@@ -719,37 +713,14 @@ export class AppearancePanel extends AppearancePanelCore {
     this.markInterfaceChanged();
   }
 
-  applyColor(role, value, { record = true } = {}) {
+  applyColor(role, value) {
     if (!this.canEditSelected() || this.sceneOn) return;
     const hex = normalizeHex(value);
     if (!hex) return;
     const values = this.draft.values;
     if (isSemantic(role)) values.semantic[role] = literal(hex);
     else values.roles[role] = literal(hex);
-    if (record && this.colorHistory?.role === role) {
-      const history = this.colorHistory;
-      history.states = history.states.slice(0, history.index + 1);
-      if (history.states[history.index] !== hex) {
-        history.states.push(hex);
-        if (history.states.length > COLOR_HISTORY_LIMIT) history.states.shift();
-        history.index = history.states.length - 1;
-      }
-    }
     this.markInterfaceChanged({ structural: false });
-  }
-
-  undoColor() {
-    const history = this.colorHistory;
-    if (!history || history.index <= 0) return;
-    history.index -= 1;
-    this.applyColor(history.role, history.states[history.index], { record: false });
-  }
-
-  redoColor() {
-    const history = this.colorHistory;
-    if (!history || history.index >= history.states.length - 1) return;
-    history.index += 1;
-    this.applyColor(history.role, history.states[history.index], { record: false });
   }
 
   openColorEditor(presetId, role) {
@@ -758,7 +729,6 @@ export class AppearancePanel extends AppearancePanelCore {
     if (!this.canEditSelected()) return;
     const hex = this.roleColor(role);
     this.popoverRole = role;
-    this.colorHistory = { role, states: [hex], index: 0 };
     this.noticesOpen = false;
     this.presetMenuId = null;
     this.renamePresetId = null;
@@ -770,7 +740,6 @@ export class AppearancePanel extends AppearancePanelCore {
 
   closeColorEditor({ render = true } = {}) {
     this.popoverRole = null;
-    this.colorHistory = null;
     if (render) this.render();
   }
 
@@ -1030,7 +999,6 @@ export class AppearancePanel extends AppearancePanelCore {
     }
     const role = this.popoverRole;
     const hex = this.roleColor(role);
-    const history = this.colorHistory ?? { states: [hex], index: 0 };
     editor.hidden = false;
     editor.setAttribute("role", "dialog");
     editor.setAttribute("aria-label", `${this.roleLabel(role)} ${this.text("JN.Appearance.Color")}`);
@@ -1044,12 +1012,6 @@ export class AppearancePanel extends AppearancePanelCore {
         <span>${this.esc(this.text("JN.Appearance.Hex"))}</span>
         <input type="text" maxlength="7" data-ap-color-hex value="${this.esc(hex)}" aria-label="${this.esc(this.text("JN.Appearance.Hex"))}">
       </label>
-      <div class="jn-ap-color-history">
-        <button type="button" class="jn-ap-inline-action" data-ap-action="color-undo"
-          ${history.index <= 0 ? "disabled" : ""}>${this.esc(this.text("JN.Appearance.Undo"))}</button>
-        <button type="button" class="jn-ap-inline-action" data-ap-action="color-redo"
-          ${history.index >= history.states.length - 1 ? "disabled" : ""}>${this.esc(this.text("JN.Appearance.Redo"))}</button>
-      </div>
       <button type="button" class="jn-ap-inline-action jn-ap-color-done" data-ap-action="color-done">${this.esc(this.text("JN.Appearance.Done"))}</button>`;
     this.placeColorEditor();
   }
@@ -1101,11 +1063,7 @@ export class AppearancePanel extends AppearancePanelCore {
     const field = this.colorEditorEl.querySelector("[data-ap-color-hex]");
     if (native && this.doc?.activeElement !== native) native.value = hex;
     if (field && this.doc?.activeElement !== field) field.value = hex;
-    const history = this.colorHistory;
-    const undo = this.colorEditorEl.querySelector('[data-ap-action="color-undo"]');
-    const redo = this.colorEditorEl.querySelector('[data-ap-action="color-redo"]');
-    if (undo && history) undo.disabled = history.index <= 0;
-    if (redo && history) redo.disabled = history.index >= history.states.length - 1;
+
   }
 
   // --- Canvas integration -------------------------------------------------------------------
@@ -1348,8 +1306,6 @@ export class AppearancePanel extends AppearancePanelCore {
         break;
       }
       case "preset-delete-cancel": this.deletePresetId = null; this.render(); break;
-      case "color-undo": this.undoColor(); break;
-      case "color-redo": this.redoColor(); break;
       case "color-done": this.closeColorEditor(); break;
       default: break;
     }

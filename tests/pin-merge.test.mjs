@@ -47,7 +47,7 @@ test("shared pin merge moves graph ownership, merges main pins and is reversible
 
   const beforeAttachment = structuredClone(a.system.attachment);
   const acks = [];
-  const hook = Hooks.on("journalinatorWriteApplied", message => acks.push(message));
+  const hook = Hooks.on("journalinatorWriteApplied", message => { if (message.kind === "pin") acks.push(message); });
   const merge = (from, into, undoId) => requestWrite({
     type: "boardPinAction", action: { type: "merge", source: from, target: into, undoId }
   });

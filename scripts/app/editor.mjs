@@ -508,6 +508,9 @@ export default class NoteEditor {
     if (!target) return false;
     if (this.root.contains(target)) return true;
     if (target.closest?.(".jn-right-inspector")) return true;
+    const history = target.closest?.(".jn-canvas-history-actions");
+    const journal = this.root.closest?.(".journalinator-root");
+    if (history && journal?.contains(history)) return true;
     const controls = target.closest?.(".jn-note-controls");
     if (controls) {
       return !controls.dataset.noteId || controls.dataset.noteId === this.noteId;

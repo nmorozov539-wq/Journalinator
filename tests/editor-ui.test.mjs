@@ -1085,7 +1085,7 @@ test("R5: an image dialog resolving after the editor was forced closed neither t
   assert.equal(editor.element.querySelector(".jn-source-input"), null);
 });
 
-test("inspector Auto/manual and appearance Undo borrow the active lease and preserve exact draft and caret", async () => {
+test("inspector Auto/manual borrow the active lease and preserve exact draft and caret", async () => {
   const { createAppearanceBridge } = await import("../scripts/app/journal-app/appearance-bridge.mjs");
   const { applyPatchToValues } = await import("../scripts/appearance/schema/patches.mjs");
   const body = "# Stored\n\nOriginal body";
@@ -1130,8 +1130,8 @@ test("inspector Auto/manual and appearance Undo borrow the active lease and pres
       assert.equal(stored.note.rendererId, rendererId);
     }
     assert.equal(await bridge.updateNoteAppearance([NOTE_ID], { note: { material: { font: "serif" } } }), true);
-    assert.equal(await canvas.callbacks.onUndoAppearance(), true);
-    assert.equal(stored.note.material, undefined, "Undo restores inherited font rather than storing a fallback");
+    assert.equal(canvas.callbacks.onUndoAppearance, undefined, "appearance has no separate undo path");
+    assert.equal(stored.note.material.font, "serif");
     assert.equal(shortLeases, 0);
     assert.equal(fake.calls.filter(call => call.name === "begin").length, 1);
     assert.equal(fake.calls.filter(call => call.name === "end").length, 0);
@@ -1146,4 +1146,31 @@ test("inspector Auto/manual and appearance Undo borrow the active lease and pres
     await editor.close();
     assert.equal(fake.note.body, raw, "finishing editing saves exactly the draft Markdown");
   } finally { globalThis.game = previousGame; await editor.close(); }
+});
+
+test("canvas history controls retain the active text editor, draft, caret and native surface", async () => {
+  const { editor, fake, host } = await openEditor();
+  const journal = document.createElement("div");
+  journal.className = "journalinator-root";
+  host.replaceWith(journal); journal.append(host);
+  const history = document.createElement("div");
+  history.className = "jn-canvas-history-actions";
+  history.innerHTML = '<button class="jn-canvas-undo">Undo</button><button class="jn-canvas-redo">Redo</button>';
+  journal.append(history);
+  const textarea = textareaOf(editor);
+  textarea.value = "# Unsaved draft\n\nText history stays here.";
+  textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  textarea.setSelectionRange(3, 10);
+  const lease = editor.appearanceLease;
+  for (const button of history.querySelectorAll("button")) {
+    button.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+    await settle();
+    assert.equal(editor.isEditing(), true);
+    assert.equal(textareaOf(editor), textarea);
+    assert.equal(textarea.value, "# Unsaved draft\n\nText history stays here.");
+    assert.equal(textarea.selectionStart, 3); assert.equal(textarea.selectionEnd, 10);
+    assert.equal(editor.appearanceLease, lease);
+  }
+  assert.equal(fake.calls.some(call => call.name === "end"), false);
+  await editor.close();
 });

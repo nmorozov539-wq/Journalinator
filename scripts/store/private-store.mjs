@@ -10,6 +10,7 @@
  * CAS here.
  */
 
+import { recordPrivateCanvas } from "./private-store/canvas-history.mjs";
 import { getContainerIds } from "./containers.mjs";
 import { t } from "../i18n.mjs";
 import { importPrivateTransfer } from "../private-transfer.mjs";
@@ -414,21 +415,25 @@ class PrivateStore {
    * non-v2 note is rejected before the document update, so old data can never be silently
    * replaced by an empty v2 workspace.
    */
-  async save(page, workspace, expectedRev = null) {
-    return queuePageWrite(page.id, () => this.#saveNow(page, workspace, expectedRev));
+  async save(page, workspace, expectedRev = null, options = {}) {
+    return queuePageWrite(page.id, () => this.#saveNow(page, workspace, expectedRev, options));
   }
 
-  async #saveNow(page, workspace, expectedRev = null) {
+  async #saveNow(page, workspace, expectedRev = null, options = {}) {
     const current = this.flags(page);
     const rev = Number.isFinite(current.rev) ? current.rev : 0;
     if (expectedRev !== null && expectedRev !== rev) {
       throw new Error(t("JN.Private.SaveConflict"));
     }
+    const before = this.inspectWorkspace(page);
     const clean = requireCurrentWorkspace(workspace, { rev });
     await page.update({
       [`flags.${MODULE_ID}.${FLAG}.workspace`]: JSON.stringify(clean),
       [`flags.${MODULE_ID}.${FLAG}.rev`]: rev + 1
     });
+    if (before.ok && this.ownerId(page) === game.user?.id && this.state(page) === "active") {
+      recordPrivateCanvas(page, before.workspace, clean, options);
+    }
     return { workspace: clean, rev: rev + 1 };
   }
 

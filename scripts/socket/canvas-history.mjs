@@ -1,0 +1,140 @@
+/** Authoritative shared-canvas history, per requester and active-GM epoch. */
+import {
+  canvasLayout, canvasNote, cloneHistory, createCanvasHistory, historyDelta,
+  matchesHistory, patchHistory, restoreVisual, historyTouchesNotes, canvasAffectedNotes
+} from "../canvas-history.mjs";
+import { getContainerIds } from "../store/containers.mjs";
+import { authorityEpoch, leaseFor, isLeaseValid } from "../edit-session.mjs";
+import { sharedWorldWritable } from "./core.mjs";
+import { t } from "../i18n.mjs";
+
+const TYPES = new Set([
+  "createNote", "pasteNote", "publishPrivateNote", "publishPrivateNotes", "deleteNote", "deleteNotes", "restoreNote", "setNoteAttachment",
+  "visualBoard", "moveCard", "moveCards", "setCardPorts", "setCardSizing",
+  "addLabel", "updateLabel", "removeLabel", "boardPinAction", "deletePins",
+  "addCardAnchor", "moveCardAnchor", "removeCardAnchor", "setMainPinEnabled",
+  "routeNoteOnLink", "detachRouteNote", "clearThreadPins", "createLink", "updateLink", "deleteLink",
+  "saveNoteAppearance", "applyAppearance"
+]);
+const histories = new Map();
+let epoch = null;
+function historyFor(userId, acknowledge) {
+  const key = `${game.world?.id ?? ""}:${game.users.activeGM?.id}:${authorityEpoch()}`;
+  if (epoch !== key) { histories.clear(); epoch = key; }
+  if (!histories.has(userId)) histories.set(userId, createCanvasHistory({
+    changed: state => acknowledge(userId, { kind: "canvasHistory", ...state })
+  }));
+  return histories.get(userId);
+}
+function sharedEntry() {
+  const ids = getContainerIds();
+  return ids?.shared ? game.journal.get(ids.shared) : null;
+}
+export function sharedCanvasSnapshot(shared = sharedEntry()) {
+  const result = { notes: {}, layout: {} };
+  for (const page of shared?.pages?.values?.() ?? []) {
+    const system = page.system?.toObject?.() ?? page.system;
+    if (page.type === "fvtt-journalinator.note") result.notes[page.id] = canvasNote(system);
+    if (page.id === getContainerIds()?.layoutPage) result.layout = canvasLayout(system);
+  }
+  return result;
+}
+/** Produce exact Foundry updates, including explicit key removals instead of deep-merge ghosts. */
+export function documentHistoryPatch(before, after) {
+  return Object.fromEntries(historyDelta(before, after).map(change => {
+    const path = [...change.path];
+    if (change.after === undefined) path[path.length - 1] = `-=${path.at(-1)}`;
+    return [`system.${path.join(".")}`, change.after === undefined ? null : change.after];
+  }));
+}
+async function replayShared(history, message, userId, notify) {
+  const shared = sharedEntry();
+  if (!shared || !sharedWorldWritable(shared) || !game.users.get(userId)) return false;
+  return history.replay(message.direction, async (changes, forward) => {
+    const current = sharedCanvasSnapshot(shared);
+    if (!matchesHistory(current, changes, forward)) {
+      notify(userId, t("JN.History.Stale")); return false;
+    }
+    const next = patchHistory(current, changes, forward);
+    for (const id of canvasAffectedNotes(changes, current)) {
+      const page = shared.pages.get(id);
+      if (!page || page.type !== "fvtt-journalinator.note") { notify(userId, t("JN.History.Stale")); return false; }
+      const lease = leaseFor(id);
+      const removing = !next.notes[id] || (!current.notes[id]?.deleted && next.notes[id]?.deleted);
+      if (lease && isLeaseValid(lease) && (lease.userId !== userId || lease.clientSessionId !== message.clientSessionId || removing)) {
+        notify(userId, t("JN.Socket.LockedByOther")); return false;
+      }
+    }
+    const writes = [];
+    for (const [id, visual] of Object.entries(next.notes)) {
+      const page = shared.pages.get(id);
+      if (!page) return false;
+      const raw = cloneHistory(page.system.toObject?.() ?? page.system);
+      const restored = restoreVisual(raw, visual);
+      const target = { ...raw };
+      for (const key of ["layout", "skin", "attachment", "links", "appearance", "deleted"]) {
+        if (Object.hasOwn(restored, key)) target[key] = restored[key];
+        else delete target[key];
+      }
+      const patch = documentHistoryPatch(raw, target);
+      if (Object.keys(patch).length) writes.push({ page, raw, target, patch });
+    }
+    const layout = shared.pages.get(getContainerIds().layoutPage);
+    if (!layout) return false;
+    const raw = cloneHistory(layout.system.toObject?.() ?? layout.system);
+    const target = { ...restoreVisual(raw, next.layout), schemaVersion: raw.schemaVersion,
+      ...(Object.hasOwn(raw, "viewport") ? { viewport: raw.viewport } : {}) };
+    const patch = documentHistoryPatch(raw, target);
+    if (Object.keys(patch).length) writes.push({ page: layout, raw, target, patch });
+    const applied = [];
+    try {
+      for (const write of writes) { applied.push(write); await write.page.update(write.patch); }
+      return true;
+    } catch (error) {
+      for (const write of applied.reverse()) {
+        try {
+          const now = cloneHistory(write.page.system.toObject?.() ?? write.page.system);
+          const inverse = historyDelta(write.raw, write.target).filter(change => matchesHistory(now, [change], false));
+          const rollback = documentHistoryPatch(now, patchHistory(now, inverse, false));
+          if (Object.keys(rollback).length) await write.page.update(rollback);
+        } catch (rollbackError) { console.error("Journalinator: canvas history rollback failed", rollbackError); }
+      }
+      console.error("Journalinator: canvas history write failed", error);
+      notify(userId, t("JN.History.Failed")); return false;
+    }
+  });
+}
+
+/** Runs inside the existing GM write queue, so capture, mutation and record are one turn. */
+export async function withSharedCanvasHistory(message, userId, action, { acknowledge, notify }) {
+  const history = historyFor(userId, acknowledge);
+  if (message.type === "canvasHistory") {
+    if (!["undo", "redo", "status"].includes(message.direction)) return false;
+    const result = message.direction === "status" ? true : await replayShared(history, message, userId, notify);
+    acknowledge(userId, { kind: "canvasHistory", ...history.state() });
+    return result;
+  }
+  const track = TYPES.has(message.type) && !(message.type === "applyAppearance" && message.target?.board === "private");
+  if (!track) {
+    if (message.type !== "emptyTrash") return action(message);
+    const before = sharedCanvasSnapshot();
+    const result = await action(message);
+    const after = sharedCanvasSnapshot();
+    const removed = new Set(Object.keys(before.notes).filter(id => !after.notes[id]));
+    if (removed.size) for (const stack of histories.values()) stack.discardWhere(changes => historyTouchesNotes(changes, removed));
+    return result;
+  }
+  const before = sharedCanvasSnapshot();
+  const { canvasHistoryGroup: group, ...command } = message;
+  const result = await action(command);
+  const after = sharedCanvasSnapshot();
+  if (result === false || /Rejected$|Denied$/.test(result?.type ?? "")) return result;
+  // Creation is reversed by trashing the note, retaining its current text and stable id for Redo.
+  for (const [id, note] of Object.entries(after.notes)) {
+    if (!Object.hasOwn(before.notes, id)) before.notes[id] = {
+      ...cloneHistory(note), deleted: { at: Date.now(), by: userId, lastCard: cloneHistory(sharedEntry()?.pages.get(getContainerIds()?.layoutPage)?.system.cards?.[id] ?? {}), undoId: null }
+    };
+  }
+  history.record(before, after, typeof group === "string" && group.length <= 100 ? group : null);
+  return result;
+}

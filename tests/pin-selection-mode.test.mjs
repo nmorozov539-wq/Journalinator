@@ -727,6 +727,16 @@ test("one Delete removes selected notes, pins and links together without confirm
       "the unrelated link source note stays live");
     assert.equal(notesStore.getSharedPage(b).system.deleted ?? null, null,
       "the unrelated link target note stays live");
+    assert.equal(await app._undo.undoLatest(), true);
+    assert.equal(notesStore.getSharedPage(c).system.deleted, null, "one Undo restores the selected note");
+    assert.ok(notesStore.getLayout().pins[free], "the same Undo restores the free pin");
+    assert.ok(notesStore.getSharedPage(a).system.links.some(item => item.id === link.id),
+      "the same Undo restores the independently selected link");
+    assert.equal(await app._undo.redoLatest(), true);
+    assert.ok(notesStore.getSharedPage(c).system.deleted);
+    assert.equal(notesStore.getLayout().pins[free], undefined);
+    assert.equal(notesStore.getSharedPage(a).system.links.some(item => item.id === link.id), false);
+
   } finally {
     app._onClose?.();
     host.remove();

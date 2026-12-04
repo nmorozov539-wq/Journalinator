@@ -346,13 +346,13 @@ existing actions. New-link pen defaults are labelled separately. Preset selectio
 computed from the complete appearance; deviations show Custom. Appearance writes copy
 preset values and never rewrite a saved preset. Saving and renaming remain explicit.
 
-Appearance changes are immediate and the inspector's **Undo appearance** button restores
-stored appearance, including inheritance (absent settings). This is a session-local
-appearance history, separate from the canvas's delete/route Undo and the editor's native
-text Undo. Slider input frames share one history group through the native change event;
-queued frames retain their original selection. Note frames are serialized with rendering
-changes; canonical link frames are serialized and coalesced while writes are pending.
-Undo refuses a stale snapshot rather than overwriting a later appearance change.
+Appearance changes are immediate and join the relevant canvas's chronological Undo/Redo
+history, including restoration of inherited settings. There is no separate appearance Undo
+stack. Canvas history never changes Markdown or native text-editor history. Slider input
+frames share one history group through the native change event; queued frames retain their
+original selection. Note frames are serialized with rendering changes; canonical link frames
+are serialized and coalesced while writes are pending. A conflicting later change refuses the
+replay instead of overwriting it. See [Undo and Redo](UNDO-REDO.md) for scopes and limitations.
 
 An appearance write during shared editing borrows the active editor lease. It must not
 begin or end a short lease for the same note: releasing that lease can terminate editing.

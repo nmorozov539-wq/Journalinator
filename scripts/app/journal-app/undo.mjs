@@ -1,17 +1,18 @@
 /**
  * Journal app undo, clipboard, delete and history flows.
  *
- * Owns the single chronological undo stack, delete acknowledgements, shared copy/paste/delete
+ * Routes independent canvas histories, delete acknowledgements, shared copy/paste/delete
  * commands, pin delete confirmations, the global canvas shortcut handler (copy/paste/Delete/
- * Ctrl+Z), the trash dialog, the history dialog bridge and the small text prompt used by label
+ * Ctrl+Z/Redo), the trash dialog, the history dialog bridge and the small text prompt used by label
  * edits. The controller reads the host's documented seams (`_currentView`, `_sharedCanvas`, `_privateWorkspace`, `_noteFor`,
  * `_noteLocked`, `_sharedWritable`, `_warnIncompatible`, `_warnLocked`) and never touches
  * another module's private class fields.
  */
+import { withCanvasHistoryGroup } from "../../canvas-history.mjs";
 import { t } from "../../i18n.mjs";
 import { requestEditReply, requestWrite } from "../../socket.mjs";
 import { notesStore } from "../../store/notes-store.mjs";
-import { clientSessionId } from "../../edit-session.mjs";
+import { clientSessionId, gmEpoch } from "../../edit-session.mjs";
 import { normalizeCreationTypeId } from "../../creation-provenance.mjs";
 import { creationTypeIdForTemplate } from "../creation-registry.mjs";
 import { openHistoryDialog } from "../history-dialog.mjs";
@@ -123,14 +124,11 @@ async function promptTextDialog(title, initial) {
 }
 
 export function createUndoController(host) {
-  // One chronological undo stack for every client-visible operation. Delete entries are pushed
-  // when the request is sent; pin/route entries only after the active GM acknowledges the write,
-  // so a rejected or rolled-back operation can never consume a Ctrl+Z.
-  const history = [];
+  let sharedState = { canUndo: false, canRedo: false, busy: false };
+  let historyAuthority = null;
   const clipboard = [];
-  // Undo entries are pushed when a delete request is sent so Ctrl+Z still works if the GM write
-  // later fails. The success notice, however, is delayed until every note in the batch is
-  // acknowledged; a rejected/rolled-back write sends no ack, so no false "Deleted N" appears.
+  // Batch notices wait for every delete acknowledgement. The authority records canvas history
+  // after persistence, so rejected/rolled-back writes create neither a notice nor a history step.
   const pendingDeleteAcks = new Map();
   let historyDialog = null;
   let historyHandler = null;
@@ -231,7 +229,6 @@ export function createUndoController(host) {
     }
     const undoId = foundry.utils.randomID();
     if (clearSelection) host._sharedCanvas().clearSelection();
-    pushHistory({ kind: "delete", noteIds: unique, undoId });
     expectDeleteAcks(undoId, unique.length);
     return requestWrite({ type: "deleteNotes", noteIds: unique, undoId }) ?? true;
   }
@@ -257,28 +254,39 @@ export function createUndoController(host) {
     ui.notifications?.info(t("JN.Delete.Notice", { count: pending.acked }));
   }
 
-  /** Append to the single chronological undo stack, capped like the old per-kind arrays. */
-  function pushHistory(entry) {
-    history.push(entry);
-    if (history.length > 20) history.shift();
+  function syncButtons() {
+    const authority = game.users?.activeGM ? `${game.users.activeGM.id}:${gmEpoch() ?? ""}` : null;
+    if (authority !== historyAuthority) {
+      historyAuthority = authority;
+      sharedState = { canUndo: false, canRedo: false, busy: false };
+      if (authority) requestWrite({ type: "canvasHistory", direction: "status", clientSessionId });
+    }
+    const state = host._currentView() === "private"
+      ? host._privateWorkspace()?.canvasHistoryState?.() ?? { canUndo: false, canRedo: false }
+      : { ...sharedState, canUndo: sharedState.canUndo && !!game.users?.activeGM,
+          canRedo: sharedState.canRedo && !!game.users?.activeGM };
+    const root = host.element;
+    const undo = root?.querySelector?.(".jn-canvas-undo");
+    const redo = root?.querySelector?.(".jn-canvas-redo");
+    if (undo) undo.disabled = !state.canUndo;
+    if (redo) redo.disabled = !state.canRedo;
   }
-
-  /** The canvas edge and Ctrl+Z use the same scoped undo path. */
-  function undoLatest() {
+  function onHistoryState(message) {
+    if (message?.forUserId !== game.user.id) return;
+    historyAuthority = game.users?.activeGM ? `${game.users.activeGM.id}:${gmEpoch() ?? ""}` : null;
+    sharedState = { canUndo: !!message.canUndo, canRedo: !!message.canRedo, busy: !!message.busy };
+    syncButtons();
+  }
+  function replayLatest(direction) {
     if (host._currentView() === "private") {
       const workspace = host._privateWorkspace();
-      return workspace?.page ? workspace.undo() : false;
+      return workspace?.page ? workspace[direction]() : false;
     }
     if (!game.users?.activeGM) return false;
-    const entry = history.pop();
-    if (!entry) return false;
-    if (entry.kind === "route") requestWrite({ type: "undoRouteSplit", undoId: entry.undoId });
-    else if (entry.kind === "pin") requestWrite({ type: "undoPinChange", undoId: entry.undoId });
-    else if (entry.kind === "delete") {
-      for (const noteId of entry.noteIds) requestWrite({ type: "restoreNote", noteId, undoId: entry.undoId });
-    }
-    return true;
+    return requestWrite({ type: "canvasHistory", direction, clientSessionId });
   }
+  function undoLatest() { return replayLatest("undo"); }
+  function redoLatest() { return replayLatest("redo"); }
 
   /**
    * One confirmation for a pin selection. Mixed selections keep mains and remove only the
@@ -424,9 +432,13 @@ export function createUndoController(host) {
       return page && !page.system.deleted;
     });
     const deletedNotes = new Set(noteIds);
-    const links = selectedLinks(canvas).filter(link => !deletedNotes.has(link.sourceId));
+    const links = selectedLinks(canvas).filter(link =>
+      !deletedNotes.has(link.sourceId) && !deletedNotes.has(link.targetId)
+      && !deletedNotes.has(pinOwnerNoteId(canvas, link.source ?? link.sourcePinRef))
+      && !deletedNotes.has(pinOwnerNoteId(canvas, link.target ?? link.targetPinRef)));
     const pins = removablePinsForNotes(canvas, noteIds);
-    const labelIds = canvas.getSelectedLabelIds();
+    const labelIds = canvas.getSelectedLabelIds()
+      .filter(id => !deletedNotes.has(canvas.layout.labels?.[id]?.noteId));
     const plan = canvas.getPinDeletionPlan();
     if (!noteIds.length && !links.length && !pins.length && !labelIds.length) {
       if (plan?.main?.length) {
@@ -456,16 +468,18 @@ export function createUndoController(host) {
     });
     canvas.clearSelection();
     const tasks = [];
-    // Remove links before their endpoint notes so an independent selected thread still exists
-    // when its delete write runs.
-    for (const link of links) {
-      tasks.push(link.boardPinLink
-        ? canvas.callbacks.onBoardPinAction?.({ type: "deleteLink", linkId: link.id })
-        : canvas.callbacks.onDeleteLink?.(link.sourceId, link.id));
-    }
-    for (const labelId of labelIds) tasks.push(canvas.callbacks.onRemoveLabel?.(labelId));
-    if (pins.length) tasks.push(canvas.deletePins(pins));
-    if (noteIds.length) tasks.push(deleteNotes(noteIds, { clearSelection: false }));
+    withCanvasHistoryGroup(() => {
+      // Remove links before their endpoint notes so an independent selected thread still exists
+      // when its delete write runs.
+      for (const link of links) {
+        tasks.push(link.boardPinLink
+          ? canvas.callbacks.onBoardPinAction?.({ type: "deleteLink", linkId: link.id })
+          : canvas.callbacks.onDeleteLink?.(link.sourceId, link.id));
+      }
+      for (const labelId of labelIds) tasks.push(canvas.callbacks.onRemoveLabel?.(labelId));
+      if (pins.length) tasks.push(canvas.deletePins(pins));
+      if (noteIds.length) tasks.push(deleteNotes(noteIds, { clearSelection: false }));
+    });
     settleOptimisticDelete(canvas, tasks);
     return true;
   }
@@ -480,9 +494,13 @@ export function createUndoController(host) {
     }
     const noteIds = canvas.getSelectedNoteIds().filter(id => workspace.workspace?.notes?.[id]);
     const deletedNotes = new Set(noteIds);
-    const links = selectedLinks(canvas).filter(link => !deletedNotes.has(link.sourceId));
+    const links = selectedLinks(canvas).filter(link =>
+      !deletedNotes.has(link.sourceId) && !deletedNotes.has(link.targetId)
+      && !deletedNotes.has(pinOwnerNoteId(canvas, link.source ?? link.sourcePinRef))
+      && !deletedNotes.has(pinOwnerNoteId(canvas, link.target ?? link.targetPinRef)));
     const pins = removablePinsForNotes(canvas, noteIds);
-    const labelIds = canvas.getSelectedLabelIds();
+    const labelIds = canvas.getSelectedLabelIds()
+      .filter(id => !deletedNotes.has(canvas.layout.labels?.[id]?.noteId));
     const plan = canvas.getPinDeletionPlan();
     if (!noteIds.length && !links.length && !pins.length && !labelIds.length) {
       if (plan?.main?.length) {
@@ -500,14 +518,16 @@ export function createUndoController(host) {
     });
     canvas.clearSelection();
     const tasks = [];
-    for (const link of links) {
-      tasks.push(link.boardPinLink
-        ? workspace.boardPinAction({ type: "deleteLink", linkId: link.id })
-        : workspace.deleteLink(link.sourceId, link.id));
-    }
-    for (const labelId of labelIds) tasks.push(workspace.removeLabel(labelId));
-    if (pins.length) tasks.push(workspace.deletePins(pins));
-    if (noteIds.length) tasks.push(workspace.deleteNotes(noteIds));
+    withCanvasHistoryGroup(() => {
+      for (const link of links) {
+        tasks.push(link.boardPinLink
+          ? workspace.boardPinAction({ type: "deleteLink", linkId: link.id })
+          : workspace.deleteLink(link.sourceId, link.id));
+      }
+      for (const labelId of labelIds) tasks.push(workspace.removeLabel(labelId));
+      if (pins.length) tasks.push(workspace.deletePins(pins));
+      if (noteIds.length) tasks.push(workspace.deleteNotes(noteIds));
+    });
     settleOptimisticDelete(canvas, tasks);
     return true;
   }
@@ -542,6 +562,16 @@ export function createUndoController(host) {
         consume();
         return;
       }
+      const inHistoryTools = !!ev.target.closest?.(".jn-canvas-history-actions");
+      if ((inCanvas || inHistoryTools) && (ev.ctrlKey || ev.metaKey) && !ev.altKey) {
+        const z = ev.code === "KeyZ" || ev.key.toLowerCase() === "z";
+        const y = ev.code === "KeyY" || ev.key.toLowerCase() === "y";
+        if (z || (y && !ev.shiftKey)) {
+          consume();
+          if (!ev.repeat) (ev.shiftKey || y ? redoLatest : undoLatest)();
+          return;
+        }
+      }
       const inEditor = host.element.querySelector(".journalinator-editor")?.contains(ev.target);
       if (inCanvas || inEditor) {
         const plainCommand = (ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey;
@@ -571,11 +601,6 @@ export function createUndoController(host) {
           if (!ev.repeat) deletePrivateSelection(workspace);
           return;
         }
-        if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey
-            && (ev.code === "KeyZ" || ev.key.toLowerCase() === "z")) {
-          consume();
-          if (!ev.repeat) undoLatest();
-        }
         return;
       }
 
@@ -588,15 +613,9 @@ export function createUndoController(host) {
         deleteSharedSelection(host._sharedCanvas());
         return;
       }
-
-      if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey
-          && (ev.code === "KeyZ" || ev.key.toLowerCase() === "z")) {
-        consume();
-        if (ev.repeat) return;
-        undoLatest();
-      }
     };
     addEventListener("keydown", onGlobalKeydown, true);
+    syncButtons();
   }
 
   function disposeKeydown() {
@@ -614,7 +633,9 @@ export function createUndoController(host) {
     deleteNotes,
     expectDeleteAcks,
     onDeleteApplied,
-    pushHistory,
+    syncButtons,
+    onHistoryState,
+    redoLatest,
     undoLatest,
     promptDeletePins,
     openTrash,
