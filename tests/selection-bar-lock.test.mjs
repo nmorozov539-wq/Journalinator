@@ -36,8 +36,9 @@ test("selected-note controls are the right-edge direct column, not a card-anchor
     [...bar.element.querySelectorAll(
       ":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control"
     )].map(button => button.dataset.action),
-    ["rendering", "text", "material", "effects", "preset", "image", "stamp", "send", "history", "delete"]
+    ["rendering", "text", "material", "effects", "preset", "stamp", "send", "history", "delete"]
   );
+  assert.equal(bar.element.querySelector('[data-action="image"]'), null, "Add image belongs only to the note");
   assert.equal(bar.element.querySelector('[data-action="edit"]'), null);
   assert.equal(bar.element.querySelector('[data-action="appearance"]'), null);
   assert.equal(bar.element.querySelector('[data-action="more"]'), null);
@@ -73,4 +74,45 @@ test("the informational selection notice is click-through above a lock badge", (
   assert.ok(rule, "the selection notice rule exists");
   assert.match(rule[1], /pointer-events:\s*none/,
     "a badge beneath the notice still receives the Unlock click");
+});
+
+test("manifest cascade keeps note/link buttons at left action geometry and menus unboxed", () => {
+  // CSS regression check only: actual Foundry host acceptance is a separate visual check.
+  const fixture = new JSDOM(`<!doctype html><head><style>${manifestCss}</style></head><body>
+    <div class="journalinator-root">
+      <div class="journalinator-toolrail"><div class="jn-toolbar-tools"><button class="jn-toolbar-icon"><i></i></button></div></div>
+      <div class="jn-canvas"><div class="jn-canvas-viewport"></div><aside class="jn-right-inspector">
+        <div class="jn-note-controls"><button class="jn-note-control"><i></i></button></div>
+        <button class="jn-ft-btn"><i></i></button>
+        <div class="jn-note-popover"><div class="jn-note-font-list"><button class="jn-ap-note-font-choice jn-note-font-row">
+          <span class="jn-note-font-sample">Aa</span><span class="jn-note-font-name">Handwritten</span><span class="jn-check">✓</span>
+        </button></div></div><div class="jn-floating-popover"></div><div class="jn-stamp-panel"></div>
+        <div class="jn-note-effects-panel"><div class="jn-effects-warning">Caution, unfinished part</div></div>
+      </aside></div>
+    </div></body>`);
+  const style = selector => fixture.window.getComputedStyle(fixture.window.document.querySelector(selector));
+  const reference = style('.jn-toolbar-icon');
+  for (const selector of ['.jn-note-control', '.jn-ft-btn']) {
+    const control = style(selector);
+    for (const property of ['width', 'height', 'minWidth', 'padding', 'borderRadius', 'borderWidth', 'alignItems']) {
+      assert.equal(control[property], reference[property], `${selector} ${property} matches the left action`);
+    }
+    assert.equal(control.justifyContent, 'center');
+    const icon = style(`${selector} > i`);
+    assert.equal(icon.margin, '0px');
+    assert.equal(icon.width, '16px');
+    assert.equal(icon.lineHeight, '1');
+  }
+  assert.equal(style('.jn-note-controls').gap, style('.jn-toolbar-tools').gap);
+  assert.equal(style('.jn-canvas-viewport').inset, '0');
+  for (const selector of ['.jn-note-popover', '.jn-floating-popover', '.jn-stamp-panel']) {
+    assert.equal(style(selector).backgroundColor, 'rgba(0, 0, 0, 0)');
+    assert.equal(style(selector).borderWidth, '0px');
+    assert.equal(style(selector).overflowY, 'auto');
+  }
+  assert.equal(style('.jn-note-font-row').gridTemplateAreas, '"sample name check"');
+  assert.equal(style('.jn-note-font-sample').overflow, 'visible', 'specimens are not clipped to hide bad metrics');
+  assert.equal(style('.jn-effects-warning').pointerEvents, 'none');
+  assert.equal(style('.jn-effects-warning').transform, 'rotate(-18deg)');
+  fixture.window.close();
 });

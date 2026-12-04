@@ -327,9 +327,6 @@ export function createInspectorController(host) {
   function floatingSelection() {
     const link = host.selectedLinkId ? host.linksById.get(host.selectedLinkId) : null;
     if (link) return { kind: "link", link, ids: [], notes: [] };
-    // With the Pin tool armed and nothing selected, the panel edits the pen: the look every
-    // newly drawn thread starts with.
-    if (host.pinTool && !host.readOnly) return { kind: "pen", ids: [], notes: [] };
     return null;
   }
 

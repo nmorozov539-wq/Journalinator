@@ -144,10 +144,6 @@ export function createSelectionBar({
     if (renderers.length === 1) updateNote({ rendererId: renderers[0] });
   });
 
-  buttons.image.addEventListener("click", () => {
-    if (!buttons.image.disabled) onAddImage?.(getIds());
-  });
-
   const onAction = callback => event => {
     event.preventDefault();
     event.stopPropagation();

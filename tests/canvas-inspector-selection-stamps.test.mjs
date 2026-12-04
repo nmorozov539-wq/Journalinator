@@ -113,7 +113,7 @@ test("selection helpers keep note selection order and the legacy stamp context m
   }
 });
 
-test("shared inspector keeps explicit collapse across selections and resets sections on change and reopen", () => {
+test("contextual inspector has no header controls and resets sections across selections", () => {
   const canvas = makeCanvas();
   canvas.callbacks.resolveNoteAppearance = () => ({ rendererId: "journalinator:auto" });
   // Enable the existing controls without requiring a storage backend in this layout test.
@@ -121,7 +121,7 @@ test("shared inspector keeps explicit collapse across selections and resets sect
   const second = { ...note, _id: "secondInspectorNote" };
   canvas.update([note, second], { ...layout, cards: { ...layout.cards, [second._id]: { x: 400, y: 30 } } });
   const panel = canvas.rightInspector.element;
-  const toggle = panel.querySelector(".jn-inspector-toggle");
+  assert.equal(panel.querySelector("header, .jn-inspector-toggle, .jn-inspector-undo, .jn-inspector-title"), null);
   try {
     canvas.selection.setSelection([note._id], note._id);
     assert.equal(panel.hidden, false);
@@ -130,45 +130,41 @@ test("shared inspector keeps explicit collapse across selections and resets sect
     assert.equal(canvas.selectionBar.isOpen(), true);
     canvas.selection.setSelection([second._id], second._id);
     assert.equal(canvas.selectionBar.isOpen(), false);
-    toggle.click();
-    assert.equal(toggle.getAttribute("aria-expanded"), "false");
-    canvas.selection.setSelection([note._id], note._id);
-    assert.equal(toggle.getAttribute("aria-expanded"), "false", "selection cannot undo explicit collapse");
-    assert.equal(panel.querySelector(".jn-inspector-scroll").hidden, true);
     canvas.clearSelection();
     assert.equal(panel.hidden, true);
+    canvas.togglePinTool();
+    assert.equal(panel.hidden, true, "arming a creation tool cannot show an inspector");
+    canvas.togglePinTool();
     canvas.selection.setSelection([second._id], second._id);
-    assert.equal(panel.dataset.collapsed, "true");
-    toggle.click();
+    assert.equal(panel.hidden, false);
     assert.equal(canvas.selectionBar.isOpen(), false);
-    assert.equal(toggle.getAttribute("aria-expanded"), "true");
     assert.equal(canvas.selectionBar.element.closest("aside"), panel);
     assert.equal(canvas.floatingToolbar.closest("aside"), panel);
   } finally { cleanup(canvas); }
 });
 
-test("inspector reserves width and pans an edge selection only as needed without zooming or moving objects", () => {
+test("inspector overlays a full-width canvas without panning a visible selection or moving objects", () => {
   const canvas = makeCanvas();
   try {
     const initial = structuredClone(canvas.layout);
     canvas.view = { x: 0, y: 0, k: .8 };
     let width = 1440;
     Object.defineProperty(canvas.root, "clientWidth", { configurable: true, get: () => width });
-    canvas.canvasViewport.getBoundingClientRect = () => fakeRect(width - 60, 900);
+    canvas.canvasViewport.getBoundingClientRect = () => fakeRect(width, 900);
     const card = canvas.cardEls.get(note._id);
     card.getBoundingClientRect = () => ({ left: width - 260 + canvas.view.x, right: width - 40 + canvas.view.x,
       top: 100, bottom: 300, width: 220, height: 200 });
     canvas.selection.setSelection([note._id], note._id);
-    assert.equal(canvas.root.style.getPropertyValue("--jn-inspector-width"), "60px");
-    assert.equal(canvas.view.x, -32);
+    assert.equal(canvas.root.style.getPropertyValue("--jn-inspector-width"), "");
+    assert.equal(canvas.view.x, 0);
     assert.equal(canvas.view.k, .8);
     assert.deepEqual(canvas.layout, initial);
     canvas.rightInspector.ensureVisible();
-    assert.equal(canvas.view.x, -32, "a visible selection does not pan again");
+    assert.equal(canvas.view.x, 0, "a visible selection does not pan again");
     width = 800;
     canvas.view.x = 0;
     canvas.rightInspector.ensureVisible();
-    assert.equal(canvas.view.x, -32);
+    assert.equal(canvas.view.x, 0);
     assert.equal(canvas.view.k, .8);
     assert.deepEqual(canvas.layout, initial);
   } finally { cleanup(canvas); }

@@ -292,12 +292,20 @@ Membership follows saved main-pin positions; overlap chooses the smallest contai
 Players modify their own boards; GMs may modify any board. A locked member rejects the whole move.
 
 Rendering:
-The backing texture is cropped at native pixel scale, excluding transparent outer margins.
-Extreme rectangles use an unscaled mirrored continuation of the opaque interior. Frame scale
-is 1.5*min(width,height)/8192. Corners keep their proportions and rails fit each side, with joins
-covered by corners. Hit regions follow the rendered frame. Runtime uses cropped WebP tiles and
-one cached composite per size; original 8192px source image planes are not loaded or shipped.
+The visible wooden frame follows the supplied reference: about 1.98% of the shorter side.
+The original high-resolution 400x8012 rail is reconstructed losslessly from the supplied
+archive's cropped parts. Rail and corner scale is 1.5*min(width,height)/8192, at most 1.5x;
+their 108px visible faces remain aligned. Rails are cropped along their length, never stretched.
+The original compact rail and corner/backing source files are also retained unchanged.
+The backing stays at native texel density. Its edge overlaps are blended into a periodic
+1536px tile at decode time, leaving the central source pixels exact. One wrapping backing fill
+uses exact copies at native scale and CanvasPattern for overview filtering, without mirrored
+folds or separately clipped tile boundaries. The source file is
+unchanged. Native texels and fractional board bounds avoid unnecessary interpolation.
 Movement reuses artwork. Resizing composes only after release. Offscreen boards release leases.
+The camera maximum is 1/devicePixelRatio CSS zoom, so one world/image pixel maps to one
+physical display pixel. This applies to wheel zoom, restored views, fit, initialization and DPI changes.
+At maximum zoom, an 8192px board spans 4.2667 full 1920px FHD screen widths.
 
 Persistence:
 Additive layout.subBoards schema; one serialized shared socket write per move; existing private

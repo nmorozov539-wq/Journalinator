@@ -1111,9 +1111,9 @@ test("R4/R7: arming the pin tool hides the note-control column and restores it o
 
     canvas.togglePinTool();
     assert.equal(canvas.pinTool, true);
-    assert.equal(controls.hidden, true, "the pen column owns the right edge while armed");
-    assert.equal(canvas.floatingToolbar.hidden, false, "the existing pen style toolbar stays visible");
-    assert.ok(canvas.floatingToolbar.querySelector('[data-group="shape"]'));
+    assert.equal(controls.hidden, true, "note controls hide while drawing");
+    assert.equal(canvas.floatingToolbar.hidden, true, "arming a tool does not invent a defaults inspector");
+    assert.equal(canvas.rightInspector.element.hidden, true);
 
     canvas.togglePinTool();
     assert.equal(canvas.pinTool, false);

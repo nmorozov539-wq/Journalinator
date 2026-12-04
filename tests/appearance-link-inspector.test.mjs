@@ -678,23 +678,18 @@ test("personal link presets rename and delete only the preset after confirmation
   }
 });
 
-test("the pen target keeps editing but disables Save as preset with a reason", () => {
+test("an armed pin tool has no right inspector or preset controls without a link", () => {
   const a = makeNote("InspPenSaveA", "# A");
   const b = makeNote("InspPenSaveB", "# B");
   const { canvas, registered } = setup({ notes: [a, b], layout: layoutFor([a, b]) });
   try {
     canvas.togglePinTool();
-    const popover = open(canvas, "presets");
-    const save = popover.querySelector("[data-jn-link-save-preset]");
-    assert.ok(save, "the pen panel still owns the Link presets group");
-    assert.equal(save.disabled, true, "the pen has no selected link to save");
-    assert.match(popover.querySelector(".jn-link-preset-reason").textContent,
-      /Select one link/);
-    assert.equal(popover.querySelector("[data-jn-link-preset-new]"), null);
+    assert.equal(canvas.floatingToolbar.hidden, true);
+    assert.equal(canvas.rightInspector.element.hidden, true);
+    assert.equal(canvas.floatingToolbar.children.length, 0);
+    assert.equal(canvas.floatingPopover.hidden, true);
     assert.equal(registered.length, 0);
-  } finally {
-    cleanup(canvas);
-  }
+  } finally { cleanup(canvas); }
 });
 
 test("pin links share the canonical inspector and report boardPin true", () => {
@@ -716,40 +711,19 @@ test("pin links share the canonical inspector and report boardPin true", () => {
   cleanup(canvas);
 });
 
-test("the pen editor keeps working and its live preview uses the canonical renderer", () => {
+test("stored pen defaults still drive the canonical creation preview without opening an inspector", () => {
   const a = makeNote("InspPenA", "# A");
   const b = makeNote("InspPenB", "# B");
   const notes = [a, b];
   const layout = layoutFor(notes);
   const { canvas, getPen } = setup({ notes, layout });
+  canvas.inspector.setPen({ ...getPen(), current: { ...getPen().current,
+    material: "double", thickness: 3.4, slack: 0.14, color: "link2" } });
   canvas.togglePinTool();
-  assert.equal(canvas.floatingToolbar.hidden, false);
-
-  let popover = open(canvas, "material");
-  const radios = [...popover.querySelectorAll('input[name="jn-ft-link-material"]')];
-  assert.ok(radios.length >= 2, "the pen uses the registry material list too");
-  const double = radios.find(radio => radio.value === "journalinator:link-double");
-  double.checked = true;
-  change(double);
+  assert.equal(canvas.floatingToolbar.hidden, true);
   assert.equal(getPen().current.material, "double");
-
-  popover = open(canvas, "thickness");
-  const thickness = popover.querySelector(".jn-ft-thickness");
-  thickness.value = "3.4";
-  input(thickness);
-  assert.equal(getPen().current.thickness, 3.4, "the pen still follows the slider live");
-  change(thickness);
-  assert.equal(getPen().current.thickness, 3.4, "no duplicate pen change");
-
-  popover = open(canvas, "slack");
-  const hang = popover.querySelector(".jn-ft-slack");
-  hang.value = "14";
-  change(hang);
+  assert.equal(getPen().current.thickness, 3.4);
   assert.equal(getPen().current.slack, 0.14);
-
-  popover = open(canvas, "color");
-  assert.ok(popover.querySelector(".jn-ft-swatch-link2"), "the pen retains legacy color slots");
-  click(popover.querySelector(".jn-ft-swatch-link2"));
   assert.equal(getPen().current.color, "link2");
 
   // A drawn thread previews through the canonical renderer with the pen's current look.

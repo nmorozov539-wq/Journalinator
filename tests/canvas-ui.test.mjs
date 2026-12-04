@@ -169,11 +169,11 @@ test("note controls are a right-edge direct column without Edit, Appearance or M
     const controls = [...bar.querySelectorAll(":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control")];
     assert.deepEqual(
       controls.map(button => button.dataset.action),
-      ["rendering", "text", "material", "effects", "preset", "image", "stamp", "send", "history", "delete"]
+      ["rendering", "text", "material", "effects", "preset", "stamp", "send", "history", "delete"]
     );
     assert.deepEqual(
       controls.map(button => button.querySelector(".jn-note-control-label").textContent),
-      ["Rendering", "Text", "Material", "Effects", "Save as preset", "Add image", "Stamp", "Send to…", "History", "Delete"]
+      ["Rendering", "Text", "Material", "Effects", "Save as preset", "Stamp", "Send to…", "History", "Delete"]
     );
     for (const removed of ["edit", "appearance", "more", "copy", "size", "layout"]) {
       assert.equal(bar.querySelector(`[data-action="${removed}"]`), null, `${removed} is not a note control`);
@@ -430,7 +430,7 @@ test("a mixed selection with a locked note disables every mutating group action"
     canvas.update([a, b], notesStore.getLayout());
     const bar = canvas.root.querySelector(".jn-note-controls");
     for (const action of [
-      "rendering", "text", "material", "effects", "preset", "image", "stamp", "send", "history", "delete"
+      "rendering", "text", "material", "effects", "preset", "stamp", "send", "history", "delete"
     ]) {
       assert.equal(bar.querySelector(`[data-action="${action}"]`).disabled, true, `${action} disabled`);
     }

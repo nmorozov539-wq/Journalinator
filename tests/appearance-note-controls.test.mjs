@@ -166,9 +166,9 @@ test("toolbar has the direct control order and Add image moved to the card", () 
   const item = note("ControlsOrder");
   const { bar } = makeBar({ notes: [item] });
   assert.deepEqual(controls(bar), [
-    "rendering", "text", "material", "effects", "preset", "image", "stamp", "send", "history", "delete"
+    "rendering", "text", "material", "effects", "preset", "stamp", "send", "history", "delete"
   ]);
-  for (const gone of ["edit", "appearance", "more", "copy"]) {
+  for (const gone of ["edit", "appearance", "more", "copy", "image"]) {
     assert.equal(bar.element.querySelector(`[data-action="${gone}"]`), null, `${gone} is not in the column`);
   }
   assert.equal(bar.element.querySelector(".jn-selection-appearance"), null);
@@ -178,6 +178,8 @@ test("toolbar has the direct control order and Add image moved to the card", () 
 
   const auto = q(bar, '[data-action="auto"]');
   assert.equal(auto.getAttribute("aria-pressed"), "true", "Auto on is exposed to AT");
+  assert.match(auto.textContent, /Auto on/);
+  assert.equal(auto.querySelector("i"), null, "Auto is a labeled state control, not a second rail icon");
   for (const button of bar.element.querySelectorAll(".jn-note-control")) {
     assert.ok(button.getAttribute("aria-label"), "every control has an accessible name");
     assert.ok(button.getAttribute("title"), "every control has a visible tooltip");
@@ -425,7 +427,7 @@ test("a locked note blocks the whole cosmetic batch and all direct actions", () 
   const before = calls.length;
 
   bar.update({ notes: [a, b], lockedIds: [b._id] });
-  for (const action of ["rendering", "text", "material", "effects", "preset", "image", "stamp", "send", "history", "delete"]) {
+  for (const action of ["rendering", "text", "material", "effects", "preset", "stamp", "send", "history", "delete"]) {
     assert.equal(q(bar, `[data-action="${action}"]`).disabled, true, `${action} is blocked`);
     assert.match(q(bar, `[data-action="${action}"]`).getAttribute("title"), /being edited/);
   }
@@ -502,7 +504,7 @@ test("without canonical callbacks the cosmetic controls stay disabled with a rea
   document.body.append(bar.element);
   bar.update({ notes: [item] });
   assert.deepEqual(controls(bar), [
-    "rendering", "text", "material", "effects", "preset", "image", "stamp", "send", "history", "delete"
+    "rendering", "text", "material", "effects", "preset", "stamp", "send", "history", "delete"
   ]);
   for (const action of ["auto", "material", "text", "effects"]) {
     assert.equal(q(bar, `[data-action="${action}"]`).disabled, true);
@@ -520,6 +522,10 @@ test("manual types disable Auto, persist when controls reopen, and never write M
   try {
     assert.match(q(first.bar, ".jn-renderer-status").textContent, /Auto → Profile/);
     const select = q(first.bar, ".jn-note-renderer-select");
+    assert.equal(select.closest("label")?.querySelector(".jn-compact-field-label")?.textContent,
+      "Rendering type", "the type select keeps the demo's visible label");
+    assert.equal(q(first.bar, '[data-action="auto"]').querySelector("i"), null,
+      "Auto is labelled text, not a second rail icon");
     for (const id of ["journalinator:plain", "journalinator:document", "journalinator:profile"]) {
       change(select, id);
       first.bar.invalidateAppearance().update({ notes: [item] });
@@ -559,4 +565,30 @@ test("disabled Effects keep their names and toggles while long enabled Effects r
     assert.equal(bar.element.querySelectorAll('.jn-note-effects-body input[type="range"]').length, 4);
     assert.equal(bar.element.querySelector(".jn-ap-note-effects-done"), null);
   } finally { bar.element.remove(); }
+});
+
+
+test("Effects warning belongs only to its openable menu and opening changes no data", () => {
+  const item = note("EffectsCaution");
+  const { bar, calls } = makeBar({ notes: [item] });
+  const trigger = q(bar, '[data-action="effects"]');
+  assert.equal(trigger.disabled, false);
+  click(trigger);
+  const menu = q(bar, ".jn-note-effects-panel");
+  assert.equal(menu.hidden, false);
+  const warning = q(bar, ".jn-effects-warning");
+  assert.equal(warning.parentElement, menu);
+  assert.equal(warning.textContent, "Caution, unfinished part");
+  assert.equal(bar.element.querySelectorAll(".jn-effects-warning").length, 1);
+  assert.equal(calls.length, 0, "opening Effects is read-only");
+  const toggle = menu.querySelector('input[type="checkbox"]');
+  assert.ok(toggle);
+  assert.equal(toggle.disabled, false, "the warning leaves effect settings available");
+  toggle.checked = !toggle.checked;
+  toggle.dispatchEvent(new Event("change", { bubbles: true }));
+  assert.ok(calls.length > 0, "effect controls remain usable");
+  click(q(bar, '[data-action="text"]'));
+  assert.equal(menu.hidden, true);
+  assert.equal(q(bar, ".jn-note-text-panel .jn-effects-warning"), null);
+  bar.element.remove();
 });

@@ -1,4 +1,5 @@
 {
+  "JN.NoteControls.EffectsWarning": "Осторожно, незавершённая часть",
   "JN.Inspector.Title": "Инспектор",
   "JN.Inspector.Note": "Заметка",
   "JN.Inspector.Link": "Связь",
@@ -9,6 +10,7 @@
   "JN.Inspector.Open": "Открыть инспектор",
   "JN.NoteControls.Rendering": "Отображение",
   "JN.NoteControls.RenderingType": "Тип отображения выбранной заметки",
+  "JN.NoteControls.RenderingTypeLabel": "Тип отображения",
   "JN.NoteControls.RenderingHelp": "Авто распознаёт зарегистрированные шаблоны Markdown. Ручной выбор отключает Авто. Markdown не изменяется.",
   "JN.NoteControls.Manual": "Вручную",
   "JN.NoteControls.AddImage": "Добавить изображение",

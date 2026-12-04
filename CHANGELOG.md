@@ -5,9 +5,11 @@ Patch notes for every published Journalinator version, plus the historical inves
 ## 0.11.7 — Chat references and compact inspectors
 
 - Added **To chat** to the existing Send menu when exactly one live shared note is selected. It immediately posts a public “See in journal” reference, labeled with the saved heading or opening words. Private and multiple-note selections have no chat option. Clicking a reference opens the shared board, clears filters, selects the referenced note and zooms to fit it; deleted or unavailable notes report a notice.
-- Replaced the wide persistent inspector with a compact icon rail and bounded panels opening to its left, following the supplied HTML demo. Text and effect settings use collapsible groups; note and link preset names are entered inline. Existing appearance leases, Markdown preservation, slider Undo and explicit inspector collapse remain in use.
+- Replaced the wide persistent inspector with a compact icon rail and bounded panels opening to its left, following the supplied HTML demo. Text and effect settings use collapsible groups; note and link preset names are entered inline. The rail appears only for selected notes or links, overlays the canvas without a backing strip, and matches the left toolbar button size. Existing appearance leases, Markdown preservation and slider Undo remain in use.
 - Added readable captions and a two-column stamp picker while retaining Amber Archive artwork. Picker masks use absolute URLs so stylesheet-relative resolution cannot hide the stamp art.
-- Source work only: no tag, release, push or merge is included. Offline behavior, packaging and isolated browser-preview checks cover this work; live Foundry v14 multiplayer verification remains pending.
+- Corrected font-picker spacing and kept Add image on the note. Effects remain interactive beneath a diagonal “Caution, unfinished part” notice.
+- Integrated Uber112’s exact board assets, corrected frame/corner composition, seamless backing and physical-pixel camera zoom limits.
+- Validated with all 153 offline test files, syntax checks, package verification and live Foundry v14 inspector checks. Multiplayer verification remains pending.
 
 ## 0.11.6 — Visual boards and Amber Archive
 
@@ -397,3 +399,30 @@ This pre-alpha build folded the investigation-board experiments into the Journal
 - Two GMs editing the secrets vault at the same time no longer silently overwrite each other’s work. Recent changes are kept and re-applied.
 - The board re-checks itself when players connect or disconnect, so the read-only state and controls update without a reload.
 - Long sessions are less likely to build up stale background work after repeated board redraws.
+# 0.11.6 — exact board source assets
+
+- Restore the supplied original 400px corner and use the exact 102×2048px rail and 2048px backing, without regenerated artwork.
+- Compensate for the rail's half-resolution source to preserve its displayed thickness and alignment with corners.
+- Composite the RGB corner's border-connected white matte transparently at render time; retain cast shadows and leave source files unchanged.
+- Refresh cached texture URLs for the replacement assets. Board interaction and saved layout data are unchanged.
+
+# 0.11.6 — restore the original frame/corner coordinate system
+
+- Keep the original 8192px assembly reference: the 400px corner retains its original artwork scale, while the 2048px rail is restored by 4× before applying the common board scale.
+- Match the rail's 27px opaque face to the original 108px frame/corner junction. Transparent shadow padding is not treated as wooden frame thickness.
+- Keep the backing inset at the same world position and refresh the texture revision.
+
+# 0.11.6 — native crops and physical-pixel camera limit
+
+- Crop rail strips at native pixel density instead of stretching them along board edges or rebuilding an 8192px source plane. Use mirrored continuation only when an edge exceeds the available strip length.
+- Keep backing texels 1:1. Limit shared rail decoration scale to 0.5–1; align the original corner arm to the rail face with the fixed 27/108 source ratio.
+- Disable interpolation for exact native crops; retain high-quality filtering for reduced previews and corner artwork.
+- Cap all camera paths at one world/image pixel per physical display pixel, compensating for Windows/browser DPI. An 8192px board spans 8192/1920 = 4.267 FHD screen widths at maximum zoom.
+
+# 0.11.6 — reference-sized frame and seamless backing
+
+- Match the reference proportions: the visible wooden frame is approximately 2% of the board's shorter side, with matching corner plates.
+- Restore the original 400×8012 high-resolution rail losslessly from the supplied source archive; crop it along each edge, with only modest uniform decoration scaling.
+- Prepare a periodic backing from the original texture using smooth overlap blending at its edges. Draw it as one wrapping pattern, removing mirrored folds and separately filtered tile seams.
+- Preserve native backing texels outside the blended borders and avoid fractional-bound stretching. The physical 1:1 maximum camera zoom remains unchanged.
+

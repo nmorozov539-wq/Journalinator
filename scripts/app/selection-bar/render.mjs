@@ -107,9 +107,10 @@ export function createSelectionView({
   feedback.setAttribute("aria-live", "polite");
   feedback.hidden = true;
 
-  const auto = iconButton({
-    action: "auto", label: textFor("JN.NoteControls.Auto", "Auto"), icon: "fa-font"
-  });
+  const auto = makeElement("button", "jn-ap-note-auto-button");
+  auto.type = "button";
+  auto.dataset.action = "auto";
+  auto.append(makeElement("span", "jn-note-control-label", textFor("JN.NoteControls.Auto", "Auto")));
   const rendering = makePopover({ action: "rendering", label: textFor("JN.NoteControls.Rendering", "Rendering"),
     className: "jn-note-rendering-panel", icon: "fa-file-lines" });
   const rendererSelect = document.createElement("select");
@@ -118,7 +119,13 @@ export function createSelectionView({
   const rendererStatus = makeElement("p", "jn-renderer-status");
   const renderingHelp = makeElement("p", "jn-inspector-help",
     textFor("JN.NoteControls.RenderingHelp", "Auto detects registered Markdown patterns. A manual type turns Auto off. Markdown stays unchanged."));
-  rendering.popover.append(auto, rendererSelect, rendererStatus, renderingHelp);
+  const rendererField = makeElement("label", "jn-compact-field jn-stacked jn-renderer-field");
+  rendererField.append(
+    makeElement("span", "jn-compact-field-label",
+      textFor("JN.NoteControls.RenderingTypeLabel", "Rendering type")),
+    rendererSelect
+  );
+  rendering.popover.append(auto, rendererField, rendererStatus, renderingHelp);
   rendererSelect.addEventListener("change", () => updateNote({ rendererId: rendererSelect.value }));
   auto.classList.add("jn-ap-note-auto-button");
   auto.setAttribute("aria-pressed", "false");
@@ -297,9 +304,11 @@ export function createSelectionView({
   shadowGroup.append(shadowEnableLabel, shadowSelect);
 
   effectsBody.append(textureGroup, tornGroup, tiltGroup, shadowGroup);
-  effects.popover.append(effectsHeader, effectsBody);
+  const effectsWarning = makeElement("div", "jn-effects-warning",
+    textFor("JN.NoteControls.EffectsWarning", "Caution, unfinished part"));
+  effectsWarning.setAttribute("role", "note");
+  effects.popover.append(effectsHeader, effectsBody, effectsWarning);
 
-  const image = iconButton({ action: "image", label: textFor("JN.NoteControls.AddImage", "Add image"), icon: "fa-image" });
   const stamp = iconButton({
     action: "stamp", label: textFor("JN.NoteControls.Stamp", "Stamp"), icon: "fa-stamp"
   });
@@ -337,7 +346,6 @@ export function createSelectionView({
     material.wrap,
     effects.wrap,
     presetPanel.wrap,
-    image,
     stamp,
     send,
     history,
@@ -760,7 +768,6 @@ export function createSelectionView({
     setButtonState(material.button, blocked || !canonical, cosmeticReason);
     setButtonState(text.button, blocked || !canonical, cosmeticReason);
     setButtonState(effects.button, blocked || !canonical, cosmeticReason);
-    setButtonState(image, blocked || !single, blocked ? lockReason : singleReason);
     setButtonState(stamp, blocked || !single, blocked ? lockReason : singleReason);
     setButtonState(send, blocked || !ids.length || !globalThis.game?.users?.activeGM,
       blocked ? lockReason : "");
@@ -915,7 +922,7 @@ export function createSelectionView({
     feedback,
     presetChoice: () => ({ label: presetName.value, includeContent: presetContent.checked }),
     buttons: {
-      image, auto, material: material.button, text: text.button, effects: effects.button,
+      auto, material: material.button, text: text.button, effects: effects.button,
       stamp, send, history, delete: remove, preset, presetSave
     },
     setOpen,

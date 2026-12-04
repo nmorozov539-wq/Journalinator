@@ -448,7 +448,7 @@ test("private selection uses the direct shared right-side controls and History o
       ":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control"
     )].map(button => button.querySelector(".jn-note-control-label").textContent);
     assert.deepEqual(order, [
-      "Rendering", "Text", "Material", "Effects", "Save as preset", "Add image", "Stamp",
+      "Rendering", "Text", "Material", "Effects", "Save as preset", "Stamp",
       "Send to…", "History", "Delete"
     ]);
     for (const removed of ["edit", "appearance", "more", "copy", "layout"]) {

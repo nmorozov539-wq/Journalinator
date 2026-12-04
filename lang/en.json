@@ -1,4 +1,5 @@
 {
+  "JN.NoteControls.EffectsWarning": "Caution, unfinished part",
   "JN.Inspector.Title": "Inspector",
   "JN.Inspector.Note": "Note",
   "JN.Inspector.Link": "Link",
@@ -9,6 +10,7 @@
   "JN.Inspector.Open": "Open inspector",
   "JN.NoteControls.Rendering": "Rendering",
   "JN.NoteControls.RenderingType": "Rendering type for selected note",
+  "JN.NoteControls.RenderingTypeLabel": "Rendering type",
   "JN.NoteControls.RenderingHelp": "Auto detects registered Markdown patterns. A manual type turns Auto off. Markdown stays unchanged.",
   "JN.NoteControls.Manual": "Manual",
   "JN.NoteControls.AddImage": "Add image",

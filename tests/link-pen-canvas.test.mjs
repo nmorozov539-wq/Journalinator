@@ -64,39 +64,19 @@ const layoutWith = (notes, pinLinks = {}) => {
   return layout;
 };
 
-test("with the Pin tool armed and nothing selected the right panel edits the pen", async () => {
+test("arming the Pin tool leaves contextual controls hidden and preserves stored defaults", async () => {
   const { canvas, notes, getPen } = await setup();
   canvas.update(notes, layoutWith(notes));
+  const defaults = structuredClone(getPen());
   assert.equal(canvas.floatingToolbar.hidden, true);
   canvas.togglePinTool();
-  assert.equal(canvas.floatingToolbar.hidden, false, "the pen panel appears with the tool");
-  const groups = [...canvas.floatingToolbar.querySelectorAll(".jn-ft-btn")].map(button => button.dataset.group);
-  assert.deepEqual(groups, ["presets", "color", "shape", "material"],
-    "the pen has every look control but no per-link actions");
-  const open = group => {
-    if (["thickness", "slack", "pattern", "ends"].includes(group)) group = "shape";
-    canvas.floatingToolbar.querySelector(`.jn-ft-btn[data-group="${group}"]`).click();
-    return canvas.floatingPopover;
-  };
-  const thickness = open("thickness").querySelector(".jn-ft-thickness");
-  thickness.value = "3.4";
-  thickness.dispatchEvent(new Event("input", { bubbles: true }));
-  assert.equal(getPen().current.thickness, 3.4, "the pen follows the slider live");
-  open("color").querySelector(".jn-ft-swatch-link2").click();
-  assert.equal(getPen().current.color, "link2");
-
-  const pop = open("presets");
-  assert.equal(pop.querySelector(".jn-ft-preset-name"), null, "the in-list save form is gone");
-  const save = pop.querySelector(".jn-ft-preset-save");
-  assert.equal(save.disabled, true, "the pen has no selected link to save");
-  assert.match(pop.textContent, /Select one link/, "the disabled reason is visible");
-  pop.querySelector('[data-preset="fine"]').click();
-  assert.equal(getPen().current.thickness, 1.3);
-  assert.equal(getPen().current.color, "link2", "a built-in keeps the dye");
-  assert.equal(canvas.floatingPopover.hidden, false, "the panel stays open after choosing a style");
-
+  assert.equal(canvas.floatingToolbar.hidden, true, "only a selected link opens these controls");
+  assert.equal(canvas.rightInspector.element.hidden, true);
+  assert.equal(canvas.floatingToolbar.querySelector(".jn-ft-btn"), null);
+  assert.equal(canvas.floatingPopover.hidden, true);
+  assert.deepEqual(getPen(), defaults, "arming a tool does not change stored creation styles");
   canvas.togglePinTool();
-  assert.equal(canvas.floatingToolbar.hidden, true, "the panel leaves with the tool");
+  assert.equal(canvas.floatingToolbar.hidden, true);
   canvas.disconnectGeometry();
   canvas.root.remove();
 });
