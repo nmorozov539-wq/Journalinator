@@ -217,15 +217,51 @@ export default class PrivateWorkspace {
     }
   }
 
-  /** Re-reads confirmed workspace data after an editor/transport write. */
-  reloadWorkspace() {
-    const page = persistence.pageOf(this);
-    if (!page) return;
+  /**
+   * Re-reads confirmed workspace data after an editor/transport write or a document update.
+   * A `pageId` guard keeps a hook for another owner's/page's workspace from refreshing (or
+   * clearing) this board. The mounted source editor is never rebuilt.
+   */
+  reloadWorkspace({ pageId = null } = {}) {
+    const currentId = this.page?.id ?? null;
+    if (pageId && pageId !== currentId) return false;
+    const page = currentId ? privateStore.findById(currentId) : null;
+    if (!page) {
+      this.handlePageRemoved(currentId);
+      return false;
+    }
     const workspace = privateStore.read(page);
     this.page = page;
     this.workspace = workspace;
     if (this.selectedNoteId && !this.workspace.notes[this.selectedNoteId]) this.selectedNoteId = null;
     this.refreshCanvas();
+    return true;
+  }
+
+  /**
+   * The active private workspace page was deleted (or is no longer readable). Drop the
+   * stale confirmed snapshot and close selection/editing state without writing to the gone
+   * page or discarding a locally recovered draft.
+   */
+  handlePageRemoved(pageId = null) {
+    if (pageId && pageId !== this.page?.id) return false;
+    if (this.editor?.isEditing) {
+      // Preserve the local draft; do not attempt a save against the removed page.
+      try { this.editor.editor?._session?.dispose?.(); } catch { /* best effort */ }
+      try { this.editor.editor?._finishClose?.({ reason: "pageRemoved", result: null }); } catch { /* best effort */ }
+    }
+    this.page = null;
+    this.workspace = null;
+    this.selectedNoteId = null;
+    this.pendingViewport = null;
+    if (this.viewportTimer !== null) {
+      globalThis.clearTimeout?.(this.viewportTimer);
+      this.viewportTimer = null;
+    }
+    this.canvas.clearSelection?.();
+    this.canvas.setEditingNote?.(null);
+    this.onSelectionChange(this.getSelectedNoteIds());
+    return true;
   }
 
   setDimMatch(match) {
@@ -589,14 +625,20 @@ export default class PrivateWorkspace {
   }
 
   async destroy() {
-    persistence.flushViewport(this);
-    try { this.historyDialog?.close?.(); } catch { /* best effort */ }
-    this.historyDialog = null;
+    // Save the final editor state first, then persist any pending viewport with the resulting
+    // workspace revision; a flush captured before teardown could otherwise be stale.
     try {
       await this.editor.destroy();
     } catch (error) {
       console.error("Journalinator: private editor teardown failed", error);
     }
+    try {
+      await persistence.flushViewport(this);
+    } catch (error) {
+      console.error("Journalinator: private viewport flush failed", error);
+    }
+    try { this.historyDialog?.close?.(); } catch { /* best effort */ }
+    this.historyDialog = null;
     this.canvas.disconnectGeometry?.();
     this.canvas.root.remove();
     this.editor.root.remove();

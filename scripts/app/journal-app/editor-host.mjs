@@ -140,8 +140,17 @@ export function createEditorHost(host) {
     card.classList.add("jn-editing");
     const result = await editor.open(noteId, { host: card, note });
     if (!result?.ok) {
+      // A timeout/denial can leave a mounted nonterminal session whose lease was never
+      // acquired. Close it now (flushing any recovered/typed draft) so the host does not
+      // keep claiming a successful edit and the next attempt can acquire a real lease.
+      try {
+        await editor.close({ reason: "acquireFailed" });
+      } catch (error) {
+        console.error("Journalinator: failed edit acquisition cleanup failed", error);
+      }
       canvas.setEditingNote(null);
       card.classList.remove("jn-editing");
+      host._syncSelectionControls();
       return result;
     }
     if (slot && editor.selectPlaceholder(slot)) {

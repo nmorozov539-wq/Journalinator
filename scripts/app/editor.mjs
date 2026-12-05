@@ -350,6 +350,26 @@ export default class NoteEditor {
       }
       return result;
     }
+    if (result?.ok && !session.userEditedDuringAcquisition) {
+      // The source was populated before the lease resolved. A successful grant may carry a
+      // newer authoritative body/presentation; adopt it on the surface only when the author
+      // has not typed, composed or recovered a draft meanwhile. Selection/caret stays put
+      // (clamped) because the card may already have focus.
+      this._selectedLayout = session.layout ?? this._selectedLayout;
+      this._template = session.template ?? this._template;
+      this._skin = resolveSkin(session.skin ?? this._skin);
+      if (this._source && this._source.getValue() !== session.body) {
+        this._source.setValue(session.body, { preserveSelection: true });
+      }
+      this._updateDocumentState();
+      this._onNoteChanged?.({
+        noteId,
+        body: session.confirmedBody,
+        revision: session.confirmedRevision,
+        layout: session.layout,
+        skin: session.skin
+      });
+    }
     this._renderStatus(session.status());
     return result;
   }

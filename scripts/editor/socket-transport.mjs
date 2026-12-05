@@ -6,10 +6,10 @@
  * only place that knows the wire command names, so the editor session and UI stay
  * transport-agnostic and tests can inject a fake transport directly.
  *
- * State replies deliberately omit the note body (it can be a 200,000 character
- * document). The adapter reads the confirmed body from `notesStore` so recovery and
- * timeout reconciliation still compare real text. No Foundry globals are read here;
- * `notesStore` and both request functions are injected.
+ * State replies for one requested note carry that note's body and revision together, so
+ * reconciliation never mixes a newer socket revision with an older replicated body. Bulk
+ * lease broadcasts remain body-free. An uncertain/malformed state reply resolves as a timeout.
+ * No Foundry globals are read here; `notesStore` and both request functions are injected.
  */
 
 function isObject(value) {
@@ -67,30 +67,48 @@ export function createSocketTransport({
   const sessionId = String(clientSessionId ?? "default");
 
   const state = async ({ noteId } = {}) => {
-    const reply = await requestEditReply({
-      type: "requestNoteEditState",
-      noteId
-    });
-    const entry = readStateEntry(reply, noteId);
-    let page = null;
+    let reply;
     try {
-      page = notesStore.getNote(noteId);
+      reply = await requestEditReply({
+        type: "requestNoteEditState",
+        noteId
+      });
     } catch {
-      page = null;
+      return { type: "timeout", noteId };
     }
-    const system = page?.system ?? page ?? null;
-    const body = typeof system?.body === "string" ? system.body : null;
-    const revision = Number.isInteger(entry?.revision)
-      ? entry.revision
-      : (Number.isInteger(system?.revision) ? system.revision : 0);
+    if (!isObject(reply) || reply.type === "timeout") return { type: "timeout", noteId };
+    const entry = readStateEntry(reply, noteId);
+    if (!isObject(entry)) return { type: "timeout", noteId };
+    if (entry.noteId !== undefined && entry.noteId !== noteId) return { type: "timeout", noteId };
+    const revision = Number.isInteger(entry.revision) ? entry.revision : null;
+    if (revision === null) return { type: "timeout", noteId };
+
+    // A single-note authoritative response carries body and revision from the same
+    // snapshot. Only a legacy/bulk response without a body may use notesStore, and only
+    // when the replicated page revision proves it is that exact snapshot; otherwise the
+    // result stays uncertain instead of mixing a new revision with stale cached text.
+    let body;
+    if (Object.hasOwn(entry, "body")) {
+      body = typeof entry.body === "string" ? entry.body : null;
+    } else {
+      let page = null;
+      try {
+        page = notesStore.getNote(noteId);
+      } catch {
+        page = null;
+      }
+      const system = page?.system ?? page ?? null;
+      const pageRevision = Number.isInteger(system?.revision) ? system.revision : null;
+      if (pageRevision !== revision) return { type: "timeout", noteId };
+      body = typeof system?.body === "string" ? system.body : null;
+    }
     return {
+      type: "noteEditState",
       note: {
         noteId,
         revision,
-        // State replies omit the body; keep `null` when the note is gone rather than
-        // pretending an empty document is confirmed text.
         body,
-        deleted: entry?.deleted === true || !page
+        deleted: entry.deleted === true
       }
     };
   };

@@ -101,6 +101,7 @@ foundry.applications = {
 
 const { privateStore } = await import("../scripts/store/private-store.mjs");
 const { findPrivateCoordinator, PrivateEditCoordinator } = await import("../scripts/private/private-session.mjs");
+const persistence = await import("../scripts/app/private-workspace/persistence.mjs");
 const { originFromBox, mainPinWorld } = await import("../scripts/sizing/geometry.mjs");
 const { noteSearchLabel } = await import("../scripts/app/note-search.mjs");
 const { default: PrivateWorkspace } = await import("../scripts/app/private-workspace.mjs");
@@ -1333,5 +1334,212 @@ test("private viewport persists per workspace page and restores with the native 
     assert.equal(workspace.canvas.view.k, 1, "restoring the workspace keeps the capped zoom");
   } finally {
     await discard(workspace, slot);
+  }
+});
+
+test("a private document update reloads only its own confirmed page and keeps the editor", async () => {
+  const user = freshUser();
+  const previousUser = game.user;
+  game.user = user;
+  const page = await createPageFor(user);
+  const otherPage = await createPageFor(freshUser());
+  const { workspace, slot } = await mountWorkspace(page);
+  try {
+    const { note } = addNote(workspace, "# Editable\n\nBody", { x: 10, y: 10 });
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    const begin = await workspace.beginEditing(note.id);
+    assert.equal(begin.ok, true);
+    const textarea = workspace.editor.editor.element.querySelector(".jn-source-input");
+    assert.ok(textarea);
+    textarea.value = "# Unsaved local\n\nKeep me";
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+
+    // An unrelated page update must not refresh, clear or rebuild this board.
+    const otherBefore = privateStore.read(otherPage);
+    const unrelated = workspace.reloadWorkspace({ pageId: otherPage.id });
+    assert.equal(unrelated, false);
+    assert.equal(workspace.page.id, page.id);
+    assert.equal(workspace.editor.isEditing, true);
+
+    // A confirmed update to this page is picked up without replacing the source editor.
+    const confirmed = privateStore.read(page);
+    confirmed.layout.cards[note.id].x = 77;
+    await privateStore.save(page, confirmed, privateStore.flags(page).rev);
+    workspace.reloadWorkspace({ pageId: page.id });
+    assert.equal(workspace.workspace.layout.cards[note.id].x, 77);
+    assert.equal(workspace.editor.isEditing, true);
+    assert.equal(workspace.editor.editor.element.querySelector(".jn-source-input"), textarea,
+      "the mounted source surface is retained");
+    assert.equal(textarea.value, "# Unsaved local\n\nKeep me");
+    assert.deepEqual(privateStore.read(otherPage), otherBefore);
+  } finally {
+    await workspace.editor.close().catch(() => {});
+    workspace.handlePageRemoved(page.id);
+    await discard(workspace, slot);
+    game.user = previousUser;
+  }
+});
+
+test("removing the active private page clears stale board state without writing", async () => {
+  const user = freshUser();
+  const page = await createPageFor(user);
+  const { workspace, slot } = await mountWorkspace(page);
+  try {
+    const { note } = addNote(workspace, "gone with page", { x: 1, y: 2 });
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    const before = privateStore.read(page);
+    assert.equal(workspace.handlePageRemoved(page.id), true);
+    assert.equal(workspace.page, null);
+    assert.equal(workspace.workspace, null);
+    assert.equal(workspace.selectedNoteId, null);
+    assert.deepEqual(privateStore.read(page), before, "removal is not a write");
+    assert.equal(workspace.handlePageRemoved(page.id), false, "already cleared");
+    assert.ok(note);
+  } finally {
+    await discard(workspace, slot);
+  }
+});
+
+test("a viewport flush is serialized behind the captured page write queue", async () => {
+  const user = freshUser();
+  const page = await createPageFor(user);
+  const otherPage = await createPageFor(freshUser());
+  const { workspace, slot } = await mountWorkspace(page);
+  try {
+    addNote(workspace, "base", { x: 10, y: 10 });
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+
+    let releaseFirst;
+    const firstGate = new Promise(resolve => { releaseFirst = resolve; });
+    const originalSave = privateStore.save;
+    const savedRevs = [];
+    let first = true;
+    privateStore.save = async (...args) => {
+      savedRevs.push(args[2]);
+      if (first) {
+        first = false;
+        await firstGate;
+      }
+      return originalSave.apply(privateStore, args);
+    };
+    try {
+      const pendingWrite = workspace.addLabel({ x: 5, y: 6, text: "first" });
+      workspace.pendingViewport = {
+        pageId: page.id,
+        value: { x: 21, y: 22, zoom: 1 }
+      };
+      const viewportWrite = persistence.flushViewport(workspace);
+      releaseFirst();
+      await pendingWrite;
+      await viewportWrite;
+      await persistence.waitForWrites(workspace);
+
+      const stored = privateStore.read(page);
+      assert.deepEqual(stored.layout.viewport, { x: 21, y: 22, zoom: 1 });
+      assert.equal(Object.values(stored.layout.labels).some(label => label.text === "first"), true,
+        "the viewport write used the revision produced by the earlier label write");
+
+      // A page switch captures the viewport's page even before its queued write runs.
+      workspace.pendingViewport = {
+        pageId: page.id,
+        value: { x: 31, y: 32, zoom: 1 }
+      };
+      workspace.setPage(otherPage);
+      await persistence.waitForWrites(workspace);
+      assert.deepEqual(privateStore.read(page).layout.viewport, { x: 31, y: 32, zoom: 1 });
+      assert.equal(Object.values(privateStore.read(otherPage).layout.labels).length, 0);
+      assert.equal(savedRevs.length >= 3, true);
+    } finally {
+      privateStore.save = originalSave;
+    }
+  } finally {
+    await discard(workspace, slot);
+  }
+});
+
+test("private layout moves, resizes, auto-size and deletion respect another tab's lock", async () => {
+  const user = freshUser();
+  const previousUser = game.user;
+  game.user = user;
+  const page = await createPageFor(user);
+  const { workspace, slot } = await mountWorkspace(page);
+  const otherTab = new PrivateEditCoordinator({
+    worldId: game.world.id,
+    userId: user.id,
+    workspacePageId: page.id,
+    noteId: "placeholder"
+  });
+  try {
+    const { note } = addNote(workspace, "# Locked\n\nBody", { x: 10, y: 10 });
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    otherTab.noteId = note.id;
+    // The key was built from the placeholder id, so use a coordinator with the real key.
+    otherTab.dispose();
+    const lock = new PrivateEditCoordinator({
+      worldId: game.world.id,
+      userId: user.id,
+      workspacePageId: page.id,
+      noteId: note.id
+    });
+    try {
+      assert.equal(lock.acquire().ok, true);
+      const before = privateStore.read(page);
+      assert.equal(await workspace.moveCard(note.id, 200, 200), false);
+      assert.equal(await workspace.resizeCard(note.id, 400, 300), false);
+      assert.equal(await workspace.autoSizeNotes([note.id]), false);
+      assert.equal(await workspace.deleteNotes([note.id]), false);
+      assert.equal(privateStore.read(page).layout.cards[note.id].x, before.layout.cards[note.id].x);
+      assert.ok(privateStore.read(page).notes[note.id]);
+    } finally {
+      lock.release();
+      lock.dispose();
+    }
+  } finally {
+    await discard(workspace, slot);
+    game.user = previousUser;
+  }
+});
+
+test("private visual-board actions reject notes locked by another tab", async () => {
+  const user = freshUser();
+  const previousUser = game.user;
+  game.user = user;
+  const page = await createPageFor(user);
+  const { workspace, slot } = await mountWorkspace(page);
+  let lock = null;
+  try {
+    const { note } = addNote(workspace, "# Board\n\nBody", { x: 40, y: 40 });
+    workspace.workspace.layout.subBoards = {
+      LockedBoard0001: {
+        x: 0, y: 0, width: 600, height: 450, createdBy: user.id
+      }
+    };
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    lock = new PrivateEditCoordinator({
+      worldId: game.world.id,
+      userId: user.id,
+      workspacePageId: page.id,
+      noteId: note.id
+    });
+    assert.equal(lock.acquire().ok, true);
+    const before = privateStore.read(page);
+    const result = await workspace.canvas.callbacks.onVisualBoard?.({
+      action: "move",
+      id: "LockedBoard0001",
+      dx: 50,
+      dy: 60
+    });
+    assert.equal(result, false);
+    assert.deepEqual(privateStore.read(page), before, "no partial visual-board write");
+  } finally {
+    lock?.release?.();
+    lock?.dispose?.();
+    await discard(workspace, slot);
+    game.user = previousUser;
   }
 });

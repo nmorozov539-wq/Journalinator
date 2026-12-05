@@ -545,6 +545,9 @@ test("a state request returns revision, lease and the live preview", async () =>
   const entry = state.notes.find(note => note.noteId === created.noteId);
   assert.equal(entry.revision, 0);
   assert.equal(entry.deleted, false);
+  assert.equal(entry.body, "state",
+    "a single-note state request carries the authoritative body with its revision");
+  assert.equal(entry.layout, "plain");
   assert.equal(entry.lease.userId, player.id);
   assert.equal(entry.preview.body, "state preview");
   assert.equal(edit.hasEditor(created.noteId), true);

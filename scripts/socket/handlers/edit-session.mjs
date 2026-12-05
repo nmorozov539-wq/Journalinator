@@ -481,6 +481,7 @@ export function handleForceUnlock(shared, message, senderUserId) {
 export function handleEditState(shared, message, senderUserId) {
   const requestId = requestIdOf(message.requestId) ?? foundry.utils.randomID();
   if (!authorityEpoch()) initializeAuthority();
+  const singleNoteId = typeof message.noteId === "string" ? message.noteId : null;
   const pages = message.noteId === undefined
     ? allSharedNoteList(shared)
     : [notePageIn(shared, message.noteId)].filter(Boolean);
@@ -492,7 +493,14 @@ export function handleEditState(shared, message, senderUserId) {
       deleted: !!page.system.deleted,
       template: normalizeTemplateMeta(page.system.template),
       lease: snapshot?.lease ?? null,
-      preview: getAuthorityPreview(page.id)
+      preview: getAuthorityPreview(page.id),
+      // A single requested note includes its body so timeout/conflict reconciliation sees
+      // one authoritative snapshot. Bulk lease-state requests stay body-free.
+      ...(singleNoteId === page.id ? {
+        body: typeof page.system.body === "string" ? page.system.body : "",
+        layout: page.system.layout === "profile" ? "profile" : "plain",
+        skin: page.system.skin ?? null
+      } : {})
     };
   });
   return {

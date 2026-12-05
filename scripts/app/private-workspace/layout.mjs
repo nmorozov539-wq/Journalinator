@@ -12,7 +12,7 @@ import { getLayout } from "../../layouts/registry.mjs";
 import { originFromBox, validAutoOrigin } from "../../sizing/geometry.mjs";
 import { attachedStampIds, DEFAULT_STAMP_CORNER, isStampCorner, STAMP_COLORS, stampUrl } from "../../stamps.mjs";
 import { t } from "../../i18n.mjs";
-import { save } from "./persistence.mjs";
+import { save, anyNoteLockedByOther } from "./persistence.mjs";
 
 const { DialogV2 } = foundry.applications.api;
 const esc = text => foundry.utils.escapeHTML(String(text ?? ""));
@@ -50,6 +50,10 @@ export function box(ws, card, note) {
 export async function autoSizeNotes(ws, ids) {
   const targets = (Array.isArray(ids) ? ids : []).filter(id => ws.workspace?.layout?.cards?.[id]);
   if (!targets.length) return false;
+  if (anyNoteLockedByOther(ws, targets)) {
+    ui.notifications?.warn(t("JN.Lock.LockedAction"));
+    return false;
+  }
   return save(ws, data => {
     for (const noteId of targets) {
       const card = data.layout.cards[noteId];
@@ -68,6 +72,10 @@ export async function autoSizeNotes(ws, ids) {
 export function moveCard(ws, id, x, y) {
   const card = ws.workspace?.layout?.cards?.[id];
   if (!card || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+  if (anyNoteLockedByOther(ws, [id])) {
+    ui.notifications?.warn(t("JN.Lock.LockedAction"));
+    return false;
+  }
   return save(ws, data => {
     const target = data.layout.cards[id];
     if (!target) return;
@@ -86,6 +94,11 @@ export function moveCard(ws, id, x, y) {
 
 export function moveCards(ws, moves) {
   if (!Array.isArray(moves) || !moves.length) return false;
+  const targets = moves.map(move => move?.noteId).filter(Boolean);
+  if (anyNoteLockedByOther(ws, targets)) {
+    ui.notifications?.warn(t("JN.Lock.LockedAction"));
+    return false;
+  }
   return save(ws, data => {
     for (const move of moves) {
       const target = data.layout.cards[move?.noteId];
@@ -106,6 +119,10 @@ export function moveCards(ws, moves) {
 /** Resize enters manual sizing; automatic origin is retained for a later Auto toggle. */
 export function resizeCard(ws, id, width, height) {
   if (!ws.workspace?.layout?.cards?.[id]) return false;
+  if (anyNoteLockedByOther(ws, [id])) {
+    ui.notifications?.warn(t("JN.Lock.LockedAction"));
+    return false;
+  }
   return save(ws, data => {
     const card = data.layout.cards[id];
     if (!card) return;

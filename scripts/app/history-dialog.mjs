@@ -288,12 +288,37 @@ export function createHistoryDialog({
       const baseRevision = Number.isInteger(grant.revision)
         ? grant.revision
         : currentSnapshot.revision;
-      await recordPreRestore(
+      // The lease grant is authoritative and may be newer than the dialog's captured note.
+      // Pair its body and revision; fall back to the dialog snapshot only when the revisions
+      // prove they describe the same version. An intentionally empty body is valid.
+      const checkpointBody = typeof grant.body === "string"
+        ? grant.body
+        : (currentSnapshot.revision === baseRevision ? currentSnapshot.body : null);
+      if (checkpointBody === null) {
+        showError(t("JN.History.RestoreFailed"));
+        return;
+      }
+      const checkpoint = await recordPreRestore(
         noteId,
-        currentSnapshot.body,
+        checkpointBody,
         baseRevision,
         currentAuthorId || currentSnapshot.authorId
       );
+      const checkpointRecorded = checkpoint === true || checkpoint?.recorded === true;
+      if (!checkpointRecorded) {
+        // A duplicate of the already-newest snapshot is a safe no-op. Anything else means
+        // the mandatory checkpoint did not persist, so the replacement must not proceed.
+        let newest = null;
+        try {
+          newest = (list(noteId) ?? [])[0] ?? null;
+        } catch {
+          newest = null;
+        }
+        if (newest?.body !== checkpointBody) {
+          showError(t("JN.History.RestoreFailed"));
+          return;
+        }
+      }
       const saved = await requestEditReply({
         type: "saveNoteBody",
         noteId,
