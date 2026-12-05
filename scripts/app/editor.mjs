@@ -570,6 +570,7 @@ export default class NoteEditor {
     surfaceHost.style.position = "relative";
 
     const source = new SourceSurface({
+      deferInputRender: true,
       onInput: event => this._handleInput(event),
       onCompositionStart: () => {
         this._session?.setBody(this._source.getValue(), { composing: true });

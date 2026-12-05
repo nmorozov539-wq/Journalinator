@@ -1148,6 +1148,23 @@ test("inspector Auto/manual borrow the active lease and preserve exact draft and
   } finally { globalThis.game = previousGame; await editor.close(); }
 });
 
+test("one normal input renders the source mirror exactly once", async () => {
+  const { editor } = await openEditor({ body: "# Title\nBody" });
+  let renders = 0;
+  const original = editor._source._renderMirror.bind(editor._source);
+  editor._source._renderMirror = (...args) => { renders += 1; return original(...args); };
+  try {
+    type(editor, "# Title\nBody plus one line");
+    assert.equal(renders, 1, "input + document-state update coalesce into one mirror rebuild");
+    assert.equal(textareaOf(editor).value, "# Title\nBody plus one line");
+    assert.equal(editor._session.body, "# Title\nBody plus one line");
+    assert.ok(editor.parsed?.blocks?.length > 0, "the single render used the final parsed state");
+  } finally {
+    editor._source._renderMirror = original;
+    await editor.close();
+  }
+});
+
 test("appearance invalidations refresh only their target note unless the change is global", async () => {
   const { createAppearanceBridge } = await import("../scripts/app/journal-app/appearance-bridge.mjs");
   const previousGame = globalThis.game;

@@ -236,7 +236,11 @@ export default class JournalCanvas {
     this.ownsMeasure = typeof callbacks?.measure !== "function"
       && typeof callbacks?.measure?.textWidth !== "function"
       && typeof callbacks?.measure?.heightAtWidth !== "function";
-    this.measure = callbacks?.measure ?? createDomMeasure({ document: this.root.ownerDocument });
+    this.measure = callbacks?.measure ?? createDomMeasure({
+      document: this.root.ownerDocument,
+      fontRevision: () => this.fontVersion,
+      imageRevision: () => this.imageVersion
+    });
     this.patchNotes = new PatchNotesPanel();
     this.patchNotes.appendTo(this.root);
     this.editingNoteId = null;

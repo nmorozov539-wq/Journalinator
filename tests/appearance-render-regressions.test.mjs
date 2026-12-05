@@ -4,6 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
+import showdown from "showdown";
 
 import { renderNote } from "../scripts/appearance/render/note.mjs";
 import { renderPin } from "../scripts/appearance/render/pin.mjs";
@@ -12,6 +13,7 @@ import { resolveInterface } from "../scripts/appearance/resolve/interface.mjs";
 import { contrastRatio } from "../scripts/appearance/color.mjs";
 import { createRegistry } from "../scripts/appearance/registry.mjs";
 import { installGeneratedBuiltins } from "../scripts/appearance/builtins.mjs";
+import { parseDocument } from "../scripts/document/parse.mjs";
 
 const identity = value => String(value ?? "");
 const document = () => new JSDOM("<!doctype html><html><body></body></html>").window.document;
@@ -339,4 +341,42 @@ test("painted padding follows the registered renderer sizing policy", () => {
   assert.equal(result.measurement.policy.padding, 60);
   const paper = result.fragment.querySelector('[data-jn-appearance-paper]');
   assert.equal(paper.style.padding, "60px");
+});
+
+test("renderNote reuses only a parse that matches body, selected layout and template", () => {
+  const doc = document();
+  const previousShowdown = globalThis.showdown;
+  globalThis.showdown = showdown;
+  try {
+    const body = "# Title\n\nBody";
+    const parsed = parseDocument(body, { selectedLayout: "plain", template: null });
+    const supplied = {
+      ...parsed,
+      blocks: parsed.blocks.map(block => block.type === "title"
+        ? { ...block, text: "SUPPLIED TITLE" } : block)
+    };
+    const reused = renderNote({
+      appearance: noteAppearance(), body, parsed: supplied, document: doc, sanitizer: identity,
+      measure: () => 180
+    });
+    assert.match(reused.html, /SUPPLIED TITLE/,
+      "the validated caller parse is used rather than parsed a second time");
+
+    const stale = renderNote({
+      appearance: noteAppearance(), body, parsed: { ...supplied, body: "different" },
+      document: doc, sanitizer: identity, measure: () => 180
+    });
+    assert.match(stale.html, /Title/);
+    assert.doesNotMatch(stale.html, /SUPPLIED TITLE/,
+      "a stale body parse is discarded and reparsed");
+
+    const templateStale = renderNote({
+      appearance: noteAppearance(), body,
+      parsed: { ...supplied, template: { id: "profile", slots: { title: true } } },
+      document: doc, sanitizer: identity, measure: () => 180
+    });
+    assert.doesNotMatch(templateStale.html, /SUPPLIED TITLE/);
+  } finally {
+    globalThis.showdown = previousShowdown;
+  }
 });

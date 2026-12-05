@@ -14,6 +14,13 @@ import {
 } from "../document/index.mjs";
 import { t } from "../i18n.mjs";
 
+// Bounded derived-document cache. Foundry mutates documents in place, so identity alone is not
+// a key: body, stored layout and template are compared exactly on every read. Entries are LRU-
+// touched and capped; no parsed object is shared across a different note/source state.
+const MAX_SEARCH_ENTRIES = 500;
+const parseCache = new Map(); // key -> { id, body, layout, templateKey, parsed }
+const derivedCache = new WeakMap(); // parsed -> locale-specific title/excerpt/search text
+
 function noteBody(note) {
   if (typeof note?.system?.body === "string") return note.system.body;
   return typeof note?.body === "string" ? note.body : "";
@@ -24,16 +31,63 @@ function noteLayout(note) {
   return layout === "profile" ? "profile" : "plain";
 }
 
+function noteTemplate(note) {
+  return note?.system?.template ?? note?.template ?? null;
+}
+
+function touch(key, value) {
+  parseCache.delete(key);
+  parseCache.set(key, value);
+  while (parseCache.size > MAX_SEARCH_ENTRIES) parseCache.delete(parseCache.keys().next().value);
+}
+
 /** Parsed v2 document for a page or note-view object. Never throws on odd body values. */
 function parseNoteDocument(note) {
-  try {
-    return parseDocument(noteBody(note), {
-      selectedLayout: noteLayout(note),
-      template: note?.system?.template ?? note?.template ?? null
-    });
-  } catch {
-    return null;
+  const body = noteBody(note);
+  const layout = noteLayout(note);
+  const template = noteTemplate(note);
+  const templateKey = JSON.stringify(template ?? null);
+  const id = typeof note?._id === "string" ? note._id : (typeof note?.id === "string" ? note.id : "");
+  const key = `${id}\u0000${layout}\u0000${templateKey}`;
+  const cached = parseCache.get(key);
+  if (cached && cached.body === body && cached.templateKey === templateKey) {
+    touch(key, cached);
+    return cached.parsed;
   }
+  let parsed = null;
+  try {
+    parsed = parseDocument(body, { selectedLayout: layout, template });
+  } catch {
+    parsed = null;
+  }
+  touch(key, { body, layout, templateKey, parsed });
+  return parsed;
+}
+
+function derivedFor(parsed) {
+  if (!parsed) return null;
+  const locale = globalThis.game?.i18n?.lang ?? "";
+  const cached = derivedCache.get(parsed);
+  if (cached?.locale === locale) return cached;
+  const labels = noteFallbackLabels();
+  const entry = {
+    locale,
+    title: deriveTitle(parsed, labels),
+    visible: plainVisibleText(parsed),
+    excerpts: new Map(),
+    searchText: null
+  };
+  derivedCache.set(parsed, entry);
+  return entry;
+}
+
+function excerptFor(parsed, maxLength) {
+  const derived = derivedFor(parsed);
+  if (!derived) return "";
+  if (!derived.excerpts.has(maxLength)) {
+    derived.excerpts.set(maxLength, deriveExcerpt(parsed, maxLength));
+  }
+  return derived.excerpts.get(maxLength);
 }
 
 /** Localized fallback labels for notes without a derived title. */
@@ -46,12 +100,13 @@ function noteFallbackLabels() {
 
 /** Primary human label: derived title, visible text excerpt, then Image/Empty note. */
 export function noteSearchLabel(note) {
-  return deriveTitle(parseNoteDocument(note), noteFallbackLabels());
+  const derived = derivedFor(parseNoteDocument(note));
+  return derived ? derived.title : deriveTitle(null, noteFallbackLabels());
 }
 
 /** Visible body excerpt (title line excluded). */
 export function noteSearchExcerpt(note, maxLength = 70) {
-  return deriveExcerpt(parseNoteDocument(note), maxLength);
+  return excerptFor(parseNoteDocument(note), maxLength);
 }
 
 /** Secondary line only when it adds information beyond the primary label. */
@@ -65,12 +120,12 @@ export function noteSecondaryExcerpt(note, maxLength = 70) {
 export function noteMatchesQuery(note, query, authorName = "") {
   const q = String(query ?? "").trim().toLowerCase();
   if (!q) return true;
-  const parsed = parseNoteDocument(note);
-  const text = [
-    deriveTitle(parsed, noteFallbackLabels()),
-    plainVisibleText(parsed),
-    String(authorName ?? "")
-  ].join("\n").toLowerCase();
+  const derived = derivedFor(parseNoteDocument(note));
+  if (!derived) return String(authorName ?? "").toLowerCase().includes(q);
+  if (!derived.searchText) {
+    derived.searchText = [derived.title, derived.visible, ""].join("\n").toLowerCase();
+  }
+  const text = `${derived.searchText}\n${String(authorName ?? "").toLowerCase()}`;
   return text.includes(q);
 }
 

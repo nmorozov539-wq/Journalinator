@@ -614,11 +614,33 @@ function numericFont(style) {
  * canvas; this adapter is deliberately synchronous and stateless between calls except for one
  * reusable hidden node. Tests never need it and should inject their own `measure` function.
  */
-export function createDomMeasure({ document: doc = globalThis.document, className = "jn-card-measure" } = {}) {
+export function createDomMeasure({
+  document: doc = globalThis.document,
+  className = "jn-card-measure",
+  fontRevision = () => 0,
+  imageRevision = () => 0
+} = {}) {
   let surface = null;
   let paper = null;
   let body = null;
   let contextKey = "";
+  const textCache = new Map(); // bounded LRU: font/context/text -> width
+  const heightCache = new Map(); // bounded LRU: context/width/html -> height
+  const imageCache = new Map(); // src -> HTMLImageElement or decoded width
+  const MAX_TEXT_ENTRIES = 2000;
+  const MAX_HEIGHT_ENTRIES = 200;
+  const MAX_IMAGE_ENTRIES = 200;
+
+  const touch = (cache, key, value, limit) => {
+    cache.delete(key);
+    cache.set(key, value);
+    while (cache.size > limit) cache.delete(cache.keys().next().value);
+    return value;
+  };
+  const revision = value => {
+    try { return typeof value === "function" ? String(value() ?? 0) : String(value ?? 0); }
+    catch { return "0"; }
+  };
 
   const ensure = () => {
     if (surface?.isConnected) return surface;
@@ -665,6 +687,15 @@ export function createDomMeasure({ document: doc = globalThis.document, classNam
     textWidth(text, style = {}, context = {}) {
       const node = applyContext(context);
       if (!node || !doc?.createElement) return fallbackTextWidth(text, style);
+      const key = [
+        contextKey, numericFont(style), style.family || "", String(style.lineHeight ?? 1.5),
+        revision(fontRevision), String(text ?? "")
+      ].join("\u0000");
+      if (textCache.has(key)) {
+        const cached = textCache.get(key);
+        touch(textCache, key, cached, MAX_TEXT_ENTRIES);
+        return cached;
+      }
       const span = doc.createElement("span");
       span.style.position = "absolute";
       span.style.whiteSpace = "pre";
@@ -676,31 +707,55 @@ export function createDomMeasure({ document: doc = globalThis.document, classNam
       body.append(span);
       const width = span.getBoundingClientRect?.().width || span.offsetWidth || 0;
       span.remove();
-      return width > 0 ? width : fallbackTextWidth(text, style);
+      return touch(textCache, key, width > 0 ? width : fallbackTextWidth(text, style),
+        MAX_TEXT_ENTRIES);
     },
 
     /** Natural media width when the browser exposes it; null keeps the 300 px-step minimum. */
     imageWidth(src) {
       if (!src || typeof Image !== "function") return null;
-      const image = new Image();
-      image.src = src;
+      let image = imageCache.get(src);
+      if (typeof image === "number") return image;
+      if (!image) {
+        image = new Image();
+        image.src = src;
+        if (imageCache.size >= MAX_IMAGE_ENTRIES) imageCache.delete(imageCache.keys().next().value);
+        imageCache.set(src, image);
+      }
       const width = Number(image.naturalWidth);
-      return Number.isFinite(width) && width > 0 ? width : null;
+      if (Number.isFinite(width) && width > 0) {
+        touch(imageCache, src, width, MAX_IMAGE_ENTRIES);
+        return width;
+      }
+      // A later pass may see the decoded width; canvas image-load invalidation also bumps
+      // imageRevision, so this miss is never cached as a permanent negative.
+      return null;
     },
 
     /** Rendered content height at a fixed card width, including paper padding. */
     heightAtWidth({ html, width, layout, skin } = {}) {
       const node = applyContext({ skin, layout });
       if (!node) return null;
-      node.style.width = `${Math.max(1, Number(width) || 220)}px`;
+      const cardWidth = Math.max(1, Number(width) || 220);
+      const source = typeof html === "string" ? html : "";
+      const key = [
+        contextKey, String(cardWidth), String(layout ?? ""), sizingHash(source), String(source.length),
+        revision(fontRevision), revision(imageRevision)
+      ].join("\u0000");
+      if (heightCache.has(key)) {
+        const cached = heightCache.get(key);
+        touch(heightCache, key, cached, MAX_HEIGHT_ENTRIES);
+        return cached;
+      }
+      node.style.width = `${cardWidth}px`;
       node.style.minHeight = "0";
-      body.innerHTML = typeof html === "string" ? html : "";
+      body.innerHTML = source;
       if (layout === "profile") {
         body.querySelector("img")?.classList.add("jn-profile-portrait");
       }
       const height = node.getBoundingClientRect?.().height || node.offsetHeight || 0;
       body.replaceChildren();
-      return height > 0 ? height : null;
+      return touch(heightCache, key, height > 0 ? height : null, MAX_HEIGHT_ENTRIES);
     },
 
     /** Removes the hidden node; called when a canvas disconnects. */
@@ -708,6 +763,9 @@ export function createDomMeasure({ document: doc = globalThis.document, classNam
       surface?.remove();
       surface = paper = body = null;
       contextKey = "";
+      textCache.clear();
+      heightCache.clear();
+      imageCache.clear();
     }
   };
 }
