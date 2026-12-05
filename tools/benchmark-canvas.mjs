@@ -9,6 +9,7 @@
  */
 import { JSDOM } from "jsdom";
 import showdown from "showdown";
+import assert from "node:assert/strict";
 
 const dom = new JSDOM("<!doctype html><body></body>", {
   pretendToBeVisual: true, url: "http://localhost/"
@@ -103,6 +104,11 @@ const board = makePerfBoard({
   linkCount: option("links") ?? 150,
   pinCount: option("pins") ?? 40
 });
+const movingNote = board.notes[Math.min(10, board.notes.length - 1)];
+const movingId = movingNote._id;
+// Force a real movement path. Automatic cards keep a stable origin, so changing stored x alone
+// can leave the settled box where it was and silently measure no movement.
+board.layout.cards[movingId].sizing = { mode: "manual", width: 220, minHeight: 120 };
 const canvas = mount();
 const results = {};
 try {
@@ -119,8 +125,34 @@ try {
     return { setAttributes };
   })();
 
-  board.layout.cards[board.notes[Math.min(10, board.notes.length - 1)]._id].x += 137;
+  let dependentLink = null;
+  let unrelatedLink = null;
+  for (const note of board.notes) {
+    for (const link of note.system.links ?? []) {
+      if (note._id === movingId || link.targetId === movingId) dependentLink ??= link;
+      else unrelatedLink ??= link;
+    }
+  }
+  assert.ok(dependentLink && unrelatedLink, "fixture needs dependent and unrelated threads");
+  const dependentPath = () => canvas.linkGroupEls.get(String(dependentLink.id))
+    ?.querySelector(".jn-thread-layer")?.getAttribute("d");
+  const unrelatedPath = () => canvas.linkGroupEls.get(String(unrelatedLink.id))
+    ?.querySelector(".jn-thread-layer")?.getAttribute("d");
+  const beforeDependent = dependentPath();
+  const beforeUnrelated = unrelatedPath();
+  const beforeBox = { ...canvas.cardBox(movingId) };
+  const beforeMask = canvas.maskShapeEls.get(movingId)?.getAttribute("points");
+
+  board.layout.cards[movingId].x += 137;
+  board.layout.cards[movingId].y += 73;
   results.oneCardMoved = measure(canvas, board.notes, board.layout);
+  const afterBox = canvas.cardBox(movingId);
+  assert.equal(Math.round(afterBox.x - beforeBox.x), 137, "benchmark card actually moved horizontally");
+  assert.equal(Math.round(afterBox.y - beforeBox.y), 73, "benchmark card actually moved vertically");
+  assert.notEqual(dependentPath(), beforeDependent, "dependent path follows the moved card");
+  assert.equal(unrelatedPath(), beforeUnrelated, "unrelated path stays unchanged");
+  assert.notEqual(canvas.maskShapeEls.get(movingId)?.getAttribute("points"), beforeMask,
+    "mask silhouette follows the moved card");
 
   const target = board.notes[Math.min(25, board.notes.length - 1)];
   target.system.body = `${target.system.body}\n\nRemote edit`;

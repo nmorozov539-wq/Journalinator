@@ -22,12 +22,17 @@ const shortBody = "# Short\n\nOne short line.";
 const longBody = `# Long\n\n${Array.from({ length: 400 }, (_, index) =>
   `Line ${index + 1}: a reasonably long paragraph of campaign notes with **bold** and a [link](https://example.com/${index}).`).join("\n")}`;
 
-function time(fn, iterations) {
-  const start = process.hrtime.bigint();
+function time(fn, iterations, samples = 6) {
+  fn(); // warm-up
+  const values = [];
   let value = null;
-  for (let index = 0; index < iterations; index += 1) value = fn();
-  const ms = Number(process.hrtime.bigint() - start) / 1e6;
-  return { ms, value };
+  for (let sample = 0; sample < samples; sample += 1) {
+    const start = process.hrtime.bigint();
+    for (let index = 0; index < iterations; index += 1) value = fn();
+    values.push(Number(process.hrtime.bigint() - start) / 1e6);
+  }
+  values.sort((a, b) => a - b);
+  return { ms: values[Math.floor(values.length / 2)], values };
 }
 
 function measurementCounts(body) {
@@ -69,7 +74,8 @@ const longSearch = time(() => [
 
 console.log(`Node ${process.version} ${process.platform}; jsdom microbenchmarks (not browser timing)`);
 console.log(`short body: ${shortBody.length} chars; long body: ${longBody.length} chars / 401 lines`);
-console.log(`search+label 200-1000 repeats: short ${shortSearch.ms.toFixed(1)} ms, long ${longSearch.ms.toFixed(1)} ms`);
+console.log(`search+label median of 6 samples (1000 short / 200 long repeats): `
+  + `short ${shortSearch.ms.toFixed(1)} ms, long ${longSearch.ms.toFixed(1)} ms`);
 const shortMeasure = measurementCounts(shortBody);
 const longMeasure = measurementCounts(longBody);
 console.log("auto-size two consecutive passes (DOM metric calls):");
