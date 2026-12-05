@@ -102,6 +102,7 @@ export function createCardView(note, {
       const rendered = renderNote({
         appearance,
         body,
+        parsed,
         noteId: note?._id ?? "",
         readOnly,
         legacySelectedLayout: selectedLayout,

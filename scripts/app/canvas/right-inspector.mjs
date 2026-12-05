@@ -71,9 +71,15 @@ export function createRightInspector(host) {
       : host.selectionBar.getSelectedIds().length && !host.selectionBar.element.hidden ? 'note' : '';
     const next = kind ? `${kind}:${host.selectedLinkId ?? host.selectionBar.getSelectedIds().join(',')}` : '';
     const changed = next !== signature;
+    const wasHidden = panel.hidden;
     signature = next;
     panel.hidden = !kind;
-    if (changed) { reset(); ensureVisible(); }
+    // Hidden panels and an unchanged open selection must not force geometry reads. Container
+    // and panel resize/toggle handlers still re-layout when their own dimensions change.
+    if (!kind) return;
+    if (!changed && !wasHidden) return;
+    reset();
+    ensureVisible();
     layout();
   };
   for (const type of ['pointerdown', 'dblclick', 'wheel', 'contextmenu']) {

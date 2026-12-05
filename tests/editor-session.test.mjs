@@ -990,6 +990,54 @@ test("a timeout with unavailable state goes offline, keeps the draft and allows 
   await retry;
 });
 
+test("two consecutive state timeouts never clear the draft or claim a save", async () => {
+  const { session, transport, clock, drafts } = setup();
+  transport.saveImpl = () => Promise.resolve({ type: "timeout" });
+  transport.stateImpl = () => Promise.resolve({ type: "timeout" });
+  await session.open();
+  session.setBody("local text");
+  clock.advance(AUTOSAVE_MS);
+  await settle();
+  assert.equal(session.state, "offline");
+  assert.equal(session.dirty, true);
+  assert.ok(drafts.load(NOTE, "sess-a"));
+
+  clock.advance(AUTOSAVE_MS);
+  await settle();
+  assert.equal(session.state, "offline");
+  assert.equal(session.dirty, true);
+  assert.ok(drafts.load(NOTE, "sess-a"));
+  assert.equal(session.confirmedBody, "base");
+});
+
+test("a deleted authoritative state never reconciles a timeout as a successful save", async () => {
+  const { session, transport, clock, drafts } = setup();
+  transport.saveImpl = () => Promise.resolve({ type: "timeout" });
+  transport.stateImpl = () => Promise.resolve({
+    type: "noteEditState",
+    notes: [{ noteId: NOTE, revision: 5, body: null, deleted: true }]
+  });
+  await session.open();
+  session.setBody("local text");
+  clock.advance(AUTOSAVE_MS);
+  await settle();
+
+  assert.notEqual(session.state, "editing");
+  assert.equal(session.dirty, true);
+  assert.ok(drafts.load(NOTE, "sess-a"));
+  assert.equal(session.confirmedBody, "base");
+
+  transport.stateImpl = () => Promise.resolve({
+    type: "noteEditState",
+    notes: [{ noteId: NOTE, revision: 5, body: "local text", deleted: true }]
+  });
+  session._setState("conflict", "staleRevision");
+  const retry = await session.retryConflict();
+  assert.equal(retry.ok, false);
+  assert.equal(retry.reason, "conflictChanged");
+  assert.equal(session.body, "local text");
+});
+
 test("close flushes the pending save before end and releases after the ack", async () => {
   const { session, transport, drafts } = setup();
   await session.open();

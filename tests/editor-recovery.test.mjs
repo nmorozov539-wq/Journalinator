@@ -320,6 +320,34 @@ test("Recover draft restores the local text, acquires the lease and saves it", a
   assert.equal(env.fake.note.revision, 2);
 });
 
+test("an intentional recovered draft survives a newer authoritative grant", async () => {
+  const draftBody = "# Title\nRecovered local text";
+  const env = await withDraft({
+    note: { body: "# Title\nServer", revision: 1 },
+    draft: { body: draftBody, baseRevision: 1, at: 123456 }
+  });
+  await settle();
+  // The lease grant resolves after recovery and carries a still newer document than the
+  // state used for the recovery comparison.
+  env.fake.begin = () => Promise.resolve({
+    type: "noteEditGranted",
+    lease: env.fake.lease(),
+    revision: 2,
+    body: "# Title\nAuthoritative newer",
+    layout: "plain",
+    skin: SKIN,
+    deleted: false
+  });
+  document.body.querySelector(".jn-recovery [data-action='recover']").click();
+  const result = await env.pending;
+  assert.equal(result.ok, true);
+  assert.equal(env.editor.element.querySelector(".jn-source-input").value, draftBody,
+    "recovery is a deliberate local action; the grant must not replace it");
+  assert.equal(env.editor._session.body, draftBody);
+  assert.equal(env.editor._session.confirmedRevision, 2);
+  await env.editor.close();
+});
+
 test("Discard removes only the draft and opens the confirmed body", async () => {
   const env = await withDraft({
     note: { body: "# Title\nServer", revision: 1 },

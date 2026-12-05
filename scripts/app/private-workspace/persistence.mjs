@@ -8,7 +8,9 @@
  */
 import { canvasWriteGroup } from "../../canvas-history.mjs";
 import { privateStore } from "../../store/private-store.mjs";
-import { persistPrivateWorkspace } from "../../private/private-session.mjs";
+import {
+  PrivateEditCoordinator, findPrivateCoordinator, persistPrivateWorkspace
+} from "../../private/private-session.mjs";
 
 /** Pins are an optional world feature; an unset legacy setting still means enabled. */
 export function pinsEnabled() {
@@ -17,6 +19,37 @@ export function pinsEnabled() {
   } catch {
     return true;
   }
+}
+
+/**
+ * Another tab (or a stale local lock) owns this private note's editor lock. The active
+ * owner's own open editor returns false so its permitted layout/appearance work continues.
+ */
+export function noteLockedByOther(ws, noteId) {
+  const page = pageOf(ws);
+  if (!page || !noteId) return false;
+  const existing = findPrivateCoordinator(page.id, noteId);
+  const coordinator = existing ?? new PrivateEditCoordinator({
+    worldId: game.world?.id ?? "",
+    userId: game.user?.id ?? "",
+    workspacePageId: page.id,
+    noteId
+  });
+  let state;
+  try {
+    state = coordinator.state();
+  } finally {
+    if (!existing) {
+      try { coordinator.dispose(); } catch { /* listener cleanup is best effort */ }
+    }
+  }
+  return !!state?.held && !state?.byUs;
+}
+
+/** True when any of the supplied private notes is held by another tab. */
+export function anyNoteLockedByOther(ws, noteIds) {
+  return (Array.isArray(noteIds) ? noteIds : [noteIds])
+    .some(id => typeof id === "string" && id && noteLockedByOther(ws, id));
 }
 
 /** The fresh stored page for this workspace, or its last confirmed page object. */
@@ -70,6 +103,7 @@ async function persistWorkspaceNow(ws, mutator, { silent = false, expectedRev = 
     const result = await persistPrivateWorkspace({
       page,
       workspace: status.workspace,
+      inspected: status,
       privateStore,
       expectedRev: rev,
       mutator,
@@ -124,20 +158,63 @@ export function flushViewport(ws) {
   clearViewportTimer(ws);
   const pending = ws.pendingViewport;
   ws.pendingViewport = null;
-  if (!pending) return;
+  if (!pending) return Promise.resolve({ ok: true, skipped: true });
+  // Serialize with the same write queue as every other workspace mutation, and prepare the
+  // data/revision only when this write's turn runs. A captured page keeps a later page switch
+  // from retargeting the viewport, while an already-captured stale revision cannot race ahead
+  // of a pending editor save.
+  const run = ws.writeTail.then(
+    () => flushViewportNow(ws, pending),
+    () => flushViewportNow(ws, pending)
+  );
+  ws.writeTail = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+async function flushViewportNow(ws, pending) {
+  // With an editor open on this page, the viewport write must share the transport queue with
+  // autosave; otherwise a viewport revision can invalidate an in-flight text save.
+  if (ws.page?.id === pending.pageId && ws.editor?.isEditing) {
+    const transport = ws.editor.transport;
+    if (transport && typeof transport.saveViewport === "function") {
+      const result = await transport.saveViewport(pending.value);
+      if (result?.ok) return result;
+      // A cosmetic viewport failure must not fall through to an uncoordinated revision bump.
+      return result;
+    }
+  }
   const page = privateStore.findById(pending.pageId);
-  if (!page) return;
-  const status = privateStore.inspectWorkspace(page);
-  if (!status?.ok) return;
-  // Target the captured page directly: the queued setPage may already have swapped ws.page.
-  void persistPrivateWorkspace({
-    page,
-    workspace: status.workspace,
-    privateStore,
-    expectedRev: status.rev,
-    mutator: data => { data.layout.viewport = pending.value; },
-    pinsEnabled: pinsEnabled()
-  }).catch(() => { /* a failed viewport save is cosmetic */ });
+  if (!page) return { ok: false, reason: "pageChanged" };
+  let status;
+  try {
+    status = privateStore.inspectWorkspace(page);
+  } catch {
+    status = { ok: false };
+  }
+  if (!status?.ok) return { ok: false, reason: "incompatible" };
+  try {
+    const saved = await persistPrivateWorkspace({
+      page,
+      workspace: status.workspace,
+      inspected: status,
+      privateStore,
+      expectedRev: status.rev,
+      mutator: data => { data.layout.viewport = pending.value; },
+      pinsEnabled: pinsEnabled(),
+      history: false
+    });
+    // If an editor is still open on this page (for example a direct workspace call), adopt only
+    // this known successful revision so the next note save does not start from a stale CAS.
+    try {
+      if (ws.page?.id === pending.pageId && ws.editor?.isEditing) {
+        ws.editor.transport?.refreshWorkspaceRevision?.();
+      }
+    } catch { /* best effort */ }
+    return saved;
+  } catch {
+    // A failed viewport save is cosmetic; the next pan/zoom retries it.
+    return { ok: false, reason: "storage-failed" };
+  }
 }
 
 /** Coalesced viewport persistence: one write per gesture, tied to its workspace page. */
@@ -164,12 +241,8 @@ export function queueViewport(ws, view) {
   }
   ws.viewportTimer = globalThis.setTimeout?.(() => {
     ws.viewportTimer = null;
-    const pending = ws.pendingViewport;
-    ws.pendingViewport = null;
-    if (!pending || ws.page?.id !== pending.pageId) return;
-    void ws.persistWorkspace(data => {
-      data.layout.viewport = pending.value;
-    }, { silent: true, notify: false });
+    if (!ws.pendingViewport) return;
+    void flushViewport(ws);
   }, 150);
   ws.viewportTimer?.unref?.();
 }

@@ -319,13 +319,21 @@ export function renderNote({
   appearance, body, noteId, readOnly = false, template = null,
   legacySelectedLayout = "plain", document, sanitizer, measure = null,
   registry = null, registryRevision = 0, fontRevision = 0, imageRevision = 0,
-  availableWidth = null
+  availableWidth = null, parsed: suppliedParsed = null
 }) {
   if (!appearance) throw new TypeError("Journalinator: renderNote requires resolved appearance");
   const diagnostics = [];
   const requested = appearance.rendererId ?? "journalinator:auto";
-  const parsed = parseDocument(body ?? "", {
-    selectedLayout: requested === "journalinator:profile" ? "profile" : legacySelectedLayout, template
+  const selectedLayout = requested === "journalinator:profile" ? "profile" : legacySelectedLayout;
+  // Reuse a parse only when the caller proves it describes this exact body, selected layout
+  // and template. A caller-side cache must never make rendered content or title behavior stale.
+  const reusableParsed = suppliedParsed
+    && suppliedParsed.body === (body ?? "")
+    && suppliedParsed.selectedLayout === selectedLayout
+    && JSON.stringify(suppliedParsed.template ?? null) === JSON.stringify(template ?? null)
+    ? suppliedParsed : null;
+  const parsed = reusableParsed ?? parseDocument(body ?? "", {
+    selectedLayout, template
   });
   const registryRenderers = registry ?? null;
   const sanitize = typeof sanitizer === "function" ? sanitizer : fallbackSanitizer();
@@ -393,7 +401,8 @@ export function renderNote({
       }
     }
     if (effectiveRendererId === "journalinator:auto") {
-      const profile = parseDocument(body ?? "", { selectedLayout: "profile", template });
+      const profile = parsed.selectedLayout === "profile"
+        ? parsed : parseDocument(body ?? "", { selectedLayout: "profile", template });
       effectiveRendererId = profile.effectiveLayout === "profile" ? "journalinator:profile"
         : parsed.title?.present && !parsed.title.empty ? "journalinator:document" : "journalinator:plain";
       if (effectiveRendererId === "journalinator:profile") rendererParsed = profile;

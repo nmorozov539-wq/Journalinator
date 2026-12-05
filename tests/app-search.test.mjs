@@ -94,6 +94,23 @@ test("search matches derived title, visible body and author, never the page name
   assert.equal(noteMatchesQuery(hidden, "secret phrase"), false);
 });
 
+test("in-place body edits invalidate derived search labels, excerpts and matches", () => {
+  const page = note({ id: "cache", body: "# Harbor\n\nVisible lighthouse text" });
+  assert.equal(noteSearchLabel(page), "Harbor");
+  assert.equal(noteSearchExcerpt(page), "Visible lighthouse text");
+  assert.equal(noteMatchesQuery(page, "lighthouse"), true);
+  // Repeated reads hit the bounded cache and stay correct.
+  assert.equal(noteSearchLabel(page), "Harbor");
+  page.system.body = "# Beacon\n\nA different tower";
+  assert.equal(noteSearchLabel(page), "Beacon");
+  assert.equal(noteSearchExcerpt(page), "A different tower");
+  assert.equal(noteMatchesQuery(page, "lighthouse"), false);
+  assert.equal(noteMatchesQuery(page, "tower"), true);
+  page.system.body = "# Beacon\n\nA different tower<!-- hidden -->";
+  assert.equal(noteMatchesQuery(page, "hidden"), false,
+    "re-parsing the changed body still excludes comments");
+});
+
 test("layout filters use the stored layout, not the effective Profile fallback", () => {
   const plain = note({ id: "p", body: "# Not a profile", layout: "plain" });
   const profile = note({ id: "r", body: "# Profile title\n\n![portrait](x.png)", layout: "profile" });

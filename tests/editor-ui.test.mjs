@@ -1148,6 +1148,80 @@ test("inspector Auto/manual borrow the active lease and preserve exact draft and
   } finally { globalThis.game = previousGame; await editor.close(); }
 });
 
+test("one normal input renders the source mirror exactly once", async () => {
+  const { editor } = await openEditor({ body: "# Title\nBody" });
+  let renders = 0;
+  const original = editor._source._renderMirror.bind(editor._source);
+  editor._source._renderMirror = (...args) => { renders += 1; return original(...args); };
+  try {
+    type(editor, "# Title\nBody plus one line");
+    assert.equal(renders, 1, "input + document-state update coalesce into one mirror rebuild");
+    assert.equal(textareaOf(editor).value, "# Title\nBody plus one line");
+    assert.equal(editor._session.body, "# Title\nBody plus one line");
+    assert.ok(editor.parsed?.blocks?.length > 0, "the single render used the final parsed state");
+  } finally {
+    editor._source._renderMirror = original;
+    await editor.close();
+  }
+});
+
+test("appearance invalidations refresh only their target note unless the change is global", async () => {
+  const { createAppearanceBridge } = await import("../scripts/app/journal-app/appearance-bridge.mjs");
+  const previousGame = globalThis.game;
+  let listener = null;
+  const refreshed = [];
+  let boardRefreshes = 0;
+  let selectionSyncs = 0;
+  const sharedCanvas = {
+    callbacks: {},
+    root: document.createElement("div"),
+    refreshNote: noteId => { refreshed.push(noteId); return true; }
+  };
+  const privateCanvas = { callbacks: {}, root: document.createElement("div") };
+  globalThis.game = {
+    journalinator: {
+      appearance: {
+        apiVersion: 1,
+        subscribe: (options, callback) => { listener = callback; return () => { listener = null; }; }
+      }
+    }
+  };
+  try {
+    const bridge = createAppearanceBridge({
+      _currentView: () => "shared",
+      _sharedCanvas: () => sharedCanvas,
+      _privateWorkspace: () => ({ canvas: privateCanvas }),
+      _sharedEditor: () => ({ isEditing: () => false }),
+      _sharedWritable: () => true,
+      _selectionNoteLocked: () => false,
+      _noteRecord: () => null,
+      _withShortLease: async () => null,
+      _refreshBoard: () => { boardRefreshes += 1; },
+      _syncSelectionControls: () => { selectionSyncs += 1; }
+    });
+    bridge.subscribeChanges();
+    assert.equal(typeof listener, "function");
+    listener({
+      types: ["change"],
+      targets: [{ kind: "note", board: "shared", noteId: NOTE_ID }]
+    });
+    assert.deepEqual(refreshed, [NOTE_ID]);
+    assert.equal(boardRefreshes, 0, "a note-scoped appearance change does not repaint the board");
+    assert.ok(selectionSyncs > 0);
+
+    listener({
+      types: ["change"],
+      targets: [{ kind: "shared-background", board: "shared" }]
+    });
+    assert.equal(boardRefreshes, 1, "non-note/global targets still use the full board path");
+
+    listener({ types: ["palette"], targets: [{ kind: "note", board: "shared", noteId: NOTE_ID }] });
+    assert.equal(boardRefreshes, 2, "palette/definition changes invalidate globally");
+  } finally {
+    globalThis.game = previousGame;
+  }
+});
+
 test("canvas history controls retain the active text editor, draft, caret and native surface", async () => {
   const { editor, fake, host } = await openEditor();
   const journal = document.createElement("div");
@@ -1173,4 +1247,186 @@ test("canvas history controls retain the active text editor, draft, caret and na
   }
   assert.equal(fake.calls.some(call => call.name === "end"), false);
   await editor.close();
+});
+
+test("a newer authoritative grant replaces an untouched pre-lease surface", async () => {
+  clearBody();
+  installSessionStorage();
+  const clock = makeClock();
+  const fake = new FakeTransport(clock, { body: "STALE LOCAL TEXT", revision: 6 });
+  let releaseBegin;
+  fake.beginImpl = () => new Promise(resolve => { releaseBegin = resolve; });
+  const editor = new NoteEditor({ transport: fake, drafts: makeDrafts(clock), t, now: clock.now });
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const opening = editor.open(NOTE_ID, {
+    host,
+    note: { system: { body: "STALE LOCAL TEXT", revision: 6, layout: "plain", skin: SKIN } }
+  });
+  await settle();
+  assert.equal(textareaOf(editor).value, "STALE LOCAL TEXT");
+
+  releaseBegin(fake.grant({ body: "AUTHORITATIVE NEW TEXT", revision: 7 }));
+  const result = await opening;
+  assert.equal(result.ok, true);
+  assert.equal(textareaOf(editor).value, "AUTHORITATIVE NEW TEXT",
+    "the surface adopts the grant body, not the stale pre-open copy");
+  assert.equal(editor._session.body, "AUTHORITATIVE NEW TEXT");
+  assert.equal(editor._session.confirmedRevision, 7);
+  await editor.close();
+});
+
+test("typing during acquisition is preserved even when the grant has newer text", async () => {
+  clearBody();
+  installSessionStorage();
+  const clock = makeClock();
+  const fake = new FakeTransport(clock, { body: "STALE LOCAL TEXT", revision: 6 });
+  let releaseBegin;
+  fake.beginImpl = () => new Promise(resolve => { releaseBegin = resolve; });
+  const editor = new NoteEditor({ transport: fake, drafts: makeDrafts(clock), t, now: clock.now });
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const opening = editor.open(NOTE_ID, {
+    host,
+    note: { system: { body: "STALE LOCAL TEXT", revision: 6, layout: "plain", skin: SKIN } }
+  });
+  await settle();
+  type(editor, "STALE LOCAL TEXT!");
+  releaseBegin(fake.grant({ body: "AUTHORITATIVE NEW TEXT", revision: 7 }));
+  await opening;
+  assert.equal(textareaOf(editor).value, "STALE LOCAL TEXT!");
+  assert.equal(editor._session.body, "STALE LOCAL TEXT!");
+  assert.equal(editor._session.dirty, true, "local typing remains an unsaved draft");
+  await editor.close();
+});
+
+test("type-then-revert during acquisition is still a local action", async () => {
+  clearBody();
+  installSessionStorage();
+  const clock = makeClock();
+  const fake = new FakeTransport(clock, { body: "STALE LOCAL TEXT", revision: 6 });
+  let releaseBegin;
+  fake.beginImpl = () => new Promise(resolve => { releaseBegin = resolve; });
+  const editor = new NoteEditor({ transport: fake, drafts: makeDrafts(clock), t, now: clock.now });
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const opening = editor.open(NOTE_ID, {
+    host,
+    note: { system: { body: "STALE LOCAL TEXT", revision: 6, layout: "plain", skin: SKIN } }
+  });
+  await settle();
+  type(editor, "STALE LOCAL TEXT!");
+  assert.equal(editor._session.userEditedDuringAcquisition, true,
+    "the first input is recorded during acquisition");
+  type(editor, "STALE LOCAL TEXT");
+  assert.equal(editor._session.userEditedDuringAcquisition, true,
+    "reverting to the initial text does not erase the edit record");
+  releaseBegin(fake.grant({ body: "AUTHORITATIVE NEW TEXT", revision: 7 }));
+  await opening;
+  assert.equal(textareaOf(editor).value, "STALE LOCAL TEXT",
+    "body equality alone must not let the grant overwrite a deliberate edit");
+  assert.equal(editor._session.body, "STALE LOCAL TEXT");
+  await editor.close();
+});
+
+test("a late grant after close releases the lease instead of updating a discarded editor", async () => {
+  clearBody();
+  installSessionStorage();
+  const clock = makeClock();
+  const fake = new FakeTransport(clock, { body: "STALE LOCAL TEXT", revision: 6 });
+  let releaseBegin;
+  fake.beginImpl = () => new Promise(resolve => { releaseBegin = resolve; });
+  const editor = new NoteEditor({ transport: fake, drafts: makeDrafts(clock), t, now: clock.now });
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const opening = editor.open(NOTE_ID, {
+    host,
+    note: { system: { body: "STALE LOCAL TEXT", revision: 6, layout: "plain", skin: SKIN } }
+  });
+  await settle();
+  await editor.close({ reason: "switch" });
+  assert.equal(editor.isEditing(), false);
+  assert.equal(editor.element.querySelector(".jn-source-input"), null);
+
+  releaseBegin(fake.grant({ body: "AUTHORITATIVE NEW TEXT", revision: 7 }));
+  await opening;
+  await settle();
+  assert.equal(editor.isEditing(), false, "a late grant never revives the closed editor");
+  assert.equal(editor.element.querySelector(".jn-source-input"), null);
+  assert.equal(fake.calls.some(call => call.name === "end"), true,
+    "the discarded session releases its late lease");
+});
+
+test("socket transport state never fabricates confirmed text from cached replication", async () => {
+  const replies = [];
+  const notesStore = {
+    getNote: () => ({ system: { body: "CACHED OLD", revision: 3 } })
+  };
+  let nextReply = null;
+  const transport = createSocketTransport({
+    notesStore,
+    clientSessionId: "page-session-state",
+    requestEditReply: async message => {
+      replies.push(message);
+      return nextReply;
+    },
+    requestWrite: () => {},
+    now: () => 1
+  });
+
+  nextReply = { type: "timeout" };
+  let state = await transport.state({ noteId: NOTE_ID });
+  assert.equal(state.type, "timeout", "a timeout is never converted into cached success");
+
+  nextReply = {
+    type: "noteEditState",
+    notes: [{ noteId: "AnotherNote000001", revision: 9, body: "WRONG", deleted: false }]
+  };
+  state = await transport.state({ noteId: NOTE_ID });
+  assert.equal(state.type, "timeout", "a missing requested note entry stays uncertain");
+
+  nextReply = {
+    type: "noteEditState",
+    notes: [{ noteId: NOTE_ID, revision: 7, body: "AUTHORITATIVE", deleted: false }]
+  };
+  state = await transport.state({ noteId: NOTE_ID });
+  assert.deepEqual(state.note, {
+    noteId: NOTE_ID,
+    revision: 7,
+    body: "AUTHORITATIVE",
+    deleted: false
+  });
+
+  nextReply = {
+    type: "noteEditState",
+    notes: [{ noteId: NOTE_ID, revision: 7, deleted: false }]
+  };
+  state = await transport.state({ noteId: NOTE_ID });
+  assert.equal(state.type, "timeout",
+    "a new socket revision is not combined with an older replicated body");
+
+  notesStore.getNote = () => ({ system: { body: "SAME SNAPSHOT", revision: 7 } });
+  state = await transport.state({ noteId: NOTE_ID });
+  assert.equal(state.note.body, "SAME SNAPSHOT",
+    "a legacy body-free entry may reuse the page only at the exact same revision");
+
+  nextReply = {
+    type: "noteEditState",
+    notes: [{ noteId: NOTE_ID, revision: 8, body: null, deleted: true }]
+  };
+  state = await transport.state({ noteId: NOTE_ID });
+  assert.equal(state.note.deleted, true);
+  assert.equal(state.note.body, null);
+});
+
+test("a socket state request that throws is an uncertain timeout", async () => {
+  const transport = createSocketTransport({
+    notesStore: { getNote: () => ({ system: { body: "CACHED", revision: 3 } }) },
+    clientSessionId: "page-session-throw",
+    requestEditReply: async () => { throw new Error("offline"); },
+    requestWrite: () => {}
+  });
+  const state = await transport.state({ noteId: NOTE_ID });
+  assert.equal(state.type, "timeout");
+  assert.equal(state.note, undefined);
 });

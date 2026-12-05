@@ -51,6 +51,7 @@ export function createSizingController(host) {
         // Only the owning card's measurement changes; keep the rest of the board cached.
         host.cardSizes.delete(ownerId);
         host.autoSizes.delete(ownerId);
+        host.measure?.invalidateOwner?.(ownerId);
         host.sizingDirty.add(ownerId);
         host.scheduleGeometry();
         return;
@@ -154,7 +155,8 @@ export function createSizingController(host) {
           skin: view.skin,
           measure: fallbackMeasure,
           availableWidth: available,
-          html: view.html
+          html: view.html,
+          ownerId: note._id
         });
         height = Math.max(height, fallback.height);
       }
@@ -179,7 +181,8 @@ export function createSizingController(host) {
       skin: view.skin,
       measure: host.measure,
       availableWidth: available,
-      html: view.html
+      html: view.html,
+      ownerId: note._id
     });
     const bounded = {
       width: Math.min(AUTO_MAX_WIDTH, Math.max(1, size.width)),

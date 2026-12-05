@@ -241,3 +241,62 @@ test("Undo/Redo follows canvas focus and leaves note text, forms and the other c
     assert.equal(privateRedo, 2, "focused history buttons still target their canvas");
   } finally { controller.disposeKeydown(); root.remove(); game.user = previous; }
 });
+
+test("a failed shared acquisition closes the editor so the next attempt is not alreadyEditing", async () => {
+  const created = await note("# Acquire\n\nBody");
+  const card = document.createElement("div");
+  card.className = "jn-card";
+  const cards = new Map([[created.id, card]]);
+  let editing = false;
+  let openCalls = 0;
+  let closeCalls = 0;
+  let openResult = { ok: false, type: "timeout", reason: "timeout" };
+  const editor = {
+    noteId: null,
+    root: document.createElement("div"),
+    isEditing: () => editing,
+    async open(noteId) {
+      openCalls += 1;
+      this.noteId = noteId;
+      if (openResult.ok) editing = true;
+      return openResult;
+    },
+    async close() {
+      closeCalls += 1;
+      editing = false;
+      this.noteId = null;
+      return { ok: true, type: "closed", released: false };
+    }
+  };
+  const canvas = {
+    cardEls: cards,
+    setEditingNote(id) { this.editingNote = id; },
+    isNoteLocked: () => false
+  };
+  const host = {
+    _currentView: () => "shared",
+    _sharedEditor: () => editor,
+    _sharedCanvas: () => canvas,
+    _privateWorkspace: () => null,
+    _syncSelectionControls() {},
+    _resumeDeferredShellRender() {},
+    render() {}
+  };
+  const controller = createEditorHost(host);
+  try {
+    const first = await controller.beginEditing(created.id);
+    assert.equal(first.type, "timeout");
+    assert.equal(closeCalls, 1, "the mounted nonterminal session is closed");
+    assert.equal(editing, false);
+    assert.equal(canvas.editingNote, null);
+    assert.equal(card.classList.contains("jn-editing"), false);
+
+    openResult = { ok: true, type: "noteEditGranted" };
+    const second = await controller.beginEditing(created.id);
+    assert.equal(openCalls, 2, "the next attempt opens instead of returning alreadyEditing");
+    assert.equal(second.ok, true);
+    assert.equal(editing, true);
+  } finally {
+    await editor.close().catch(() => {});
+  }
+});

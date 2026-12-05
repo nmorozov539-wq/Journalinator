@@ -77,7 +77,7 @@ export function createLinkController(host) {
     return value;
   }
 
-  function drawLinks() {
+  function drawLinks({ dirtyCards = null, dirtyPins = null, syncToolbar = true } = {}) {
     host.boxMapCache = null;
     const boxes = host._boxMap();
     const links = [];
@@ -104,6 +104,16 @@ export function createLinkController(host) {
 
     const animate = host.root.isConnected && !host.root.ownerDocument.defaultView.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     const dimmedIds = new Set(host.notes.filter(n => !host.dimMatch(n)).map(n => n._id));
+    const geometryKeys = new Map();
+    for (const entry of links) {
+      geometryKeys.set(String(entry.link.id), linkGeometryKey(entry));
+    }
+    const changedGeometry = new Set();
+    if (host.linkGeometryKeys instanceof Map) {
+      for (const [id, key] of geometryKeys) {
+        if (host.linkGeometryKeys.get(id) !== key) changedGeometry.add(id);
+      }
+    }
     // Resolve once per link: the same value drives the signature and the painted strokes.
     for (const entry of links) {
       entry.canonical = host._resolveLinkAppearance({
@@ -113,11 +123,32 @@ export function createLinkController(host) {
     const signature = linkSignature(links, boxes, dimmedIds);
 
     // A drag only moves cards: link topology, cosmetics and state are unchanged, so rebuild the
-    // geometry of the existing SVG nodes instead of re-parsing the whole innerHTML string.
-    if (signature === host.linkSignature && linkStructureReady(links)
-        && updateLinkGeometry(links, boxes, animate, dimmedIds)) {
-      host._syncFloatingToolbar();
-      return;
+    // geometry of only the threads whose endpoints, routed notes or attached pins changed.
+    if (signature === host.linkSignature && linkStructureReady(links)) {
+      const affected = (dirtyCards || dirtyPins || changedGeometry.size)
+        ? links.filter(entry => changedGeometry.has(String(entry.link.id))
+          || linkAffected(entry, dirtyCards, dirtyPins))
+        : links;
+      if (affected.length
+          && !updateLinkGeometry(affected, boxes, animate, dimmedIds, {
+            partial: true, dirtyCards: dirtyCards ?? new Set()
+          })) {
+        // A missing node means the structure changed under us; fall through to a full rebuild.
+      } else if (!affected.length && dirtyCards?.size) {
+        // A moved isolated card has no dependent links but still owns a mask silhouette.
+        if (!updateThreadMask(boxes, host.threads, { dirtyIds: dirtyCards })) {
+          // fall through to a full rebuild
+        } else {
+          host.linkGeometryKeys = geometryKeys;
+          syncMaskState();
+          if (syncToolbar) host._syncFloatingToolbar();
+          return;
+        }
+      } else {
+        host.linkGeometryKeys = geometryKeys;
+        if (syncToolbar) host._syncFloatingToolbar();
+        return;
+      }
     }
 
     host.linksById = new Map();
@@ -175,6 +206,7 @@ export function createLinkController(host) {
     host.linkGroupEls = new Map([...host.svg.querySelectorAll("g[data-id]")].map(group => [group.dataset.id, group]));
     host.linkHitEls = new Map([...host.linkHits.querySelectorAll(".jn-link-hit")].map(hit => [hit.dataset.id, hit]));
     host.maskShapeEls = new Map([...host.svg.querySelectorAll(".jn-thread-mask-shape")].map(shape => [shape.dataset.noteId, shape]));
+    host.maskShapePoints = new Map([...boxes].map(([id, box]) => [id, cardSilhouette(id, box)]));
     for (const mount of canonicalMounts) {
       const group = host.linkGroupEls.get(String(mount.id));
       host._mountCanonicalLink(group, mount.appearance, mount.d, mount.start, mount.end,
@@ -197,6 +229,7 @@ export function createLinkController(host) {
     host.threads = threads;
     host.movingThreads = new Set([...threads].filter(([, thread]) => thread.motion.moving).map(([id]) => id));
     host.linkSignature = signature;
+    host.linkGeometryKeys = geometryKeys;
     if (host.previewPath) host.svg.appendChild(host.previewPath);
     if (host.previewPin) host.svg.appendChild(host.previewPin);
     if (host.edgePin) host.svg.appendChild(host.edgePin);
@@ -205,6 +238,43 @@ export function createLinkController(host) {
     if (host.routePreviewPin) host.svg.appendChild(host.routePreviewPin);
     syncMaskState();
     if (animate && host.movingThreads.size) requestThreadFrame();
+  }
+
+  /** Owner note id for a stored pin ref, or "" for a free board pin. */
+  function pinOwnerNote(ref) {
+    if (typeof ref !== "string") return "";
+    if (ref.startsWith("n:")) {
+      const split = ref.indexOf(":", 2);
+      return split > 2 ? ref.slice(2, split) : "";
+    }
+    if (ref.startsWith("p:")) return host.layout.pins?.[ref.slice(2)]?.noteId ?? "";
+    return "";
+  }
+
+  /**
+   * Connection dependency test for one link. A dirty card affects endpoints, explicitly
+   * referenced pins/anchors owned by it, and all routed-note waypoints it owns. Free-pin
+   * movement arrives through `dirtyPins`. This deliberately covers more than endpoint adjacency.
+   */
+  function linkAffected(entry, dirtyCards, dirtyPins) {
+    const { note, link } = entry;
+    if (dirtyCards?.size) {
+      if (dirtyCards.has(note._id) || dirtyCards.has(link.targetId)) return true;
+      if ((link.routeAnchors ?? []).some(anchor => anchor?.noteId && dirtyCards.has(anchor.noteId))) {
+        return true;
+      }
+      for (const ref of [link.sourcePinRef, link.targetPinRef]) {
+        const owner = pinOwnerNote(ref);
+        if (owner && dirtyCards.has(owner)) return true;
+      }
+    }
+    if (dirtyPins?.size) {
+      if (dirtyPins.has(link.sourcePinRef) || dirtyPins.has(link.targetPinRef)) return true;
+      if ((link.routeAnchors ?? []).some(anchor => anchor?.pinRef && dirtyPins.has(anchor.pinRef))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** Resolves one link's endpoints, pins, cosmetics and reusable spring state. */
@@ -239,6 +309,25 @@ export function createLinkController(host) {
   }
 
   /**
+   * Geometry-only identity. Structural signatures deliberately exclude live/persisted waypoint
+   * coordinates so drags can reuse nodes; this key notices when stored geometry actually changed.
+   */
+  function linkGeometryKey({ link }) {
+    return JSON.stringify({
+      pins: link.pins ?? null,
+      sourcePoint: link.sourcePoint ?? null,
+      targetPoint: link.targetPoint ?? null,
+      sourceSide: link.sourceSide ?? "",
+      targetSide: link.targetSide ?? "",
+      sourcePinRef: link.sourcePinRef ?? "",
+      targetPinRef: link.targetPinRef ?? "",
+      routeAnchors: (link.routeAnchors ?? []).map(entry => entry
+        ? { noteId: entry.noteId ?? "", anchorId: entry.anchorId ?? "", pinRef: entry.pinRef ?? "" }
+        : null)
+    });
+  }
+
+  /**
    * Everything that changes the SVG node structure or its classes. Geometry (position, size,
    * rotation) and live pin/pull coordinates are deliberately excluded so drags reuse the DOM.
    */
@@ -262,7 +351,7 @@ export function createLinkController(host) {
         cosmetics.secondaryColor, cosmetics.material, cosmetics.thickness, cosmetics.pattern,
         cosmetics.ends, link.hidden ? 1 : 0, link.hint ? 1 : 0,
         savedPins.length, (link.id === host.selectedLinkId || host.selectedLinkIds.has(link.id)) ? 1 : 0, dimmed ? 1 : 0,
-        sourceSide, targetSide, link.sourceAnchorId ?? "", link.targetAnchorId ?? "",
+        link.sourceAnchorId ?? "", link.targetAnchorId ?? "",
         link.sourcePinRef ?? "", link.targetPinRef ?? "",
         (link.routeAnchors ?? []).map(entry => `${entry?.noteId ?? ""}:${entry?.anchorId ?? ""}:${entry?.pinRef ?? ""}`).join(","),
         // The resolved look is structure-level: a settings change rebuilds, while a pure
@@ -291,7 +380,7 @@ export function createLinkController(host) {
    * Geometry-only refresh: recompute paths, pins, labels, hits and mask points in place.
    * `partial` keeps every other thread untouched, which is what a live pin drag needs.
    */
-  function updateLinkGeometry(links, boxes, animate, dimmedIds, { partial = false } = {}) {
+  function updateLinkGeometry(links, boxes, animate, dimmedIds, { partial = false, dirtyCards = null } = {}) {
     const threads = partial ? new Map(host.threads) : new Map();
     for (const entry of links) {
       if (entry.canonical === undefined) {
@@ -352,6 +441,9 @@ export function createLinkController(host) {
         if (thread.motion.moving) host.movingThreads.add(link.id);
         else host.movingThreads.delete(link.id);
       }
+      if (dirtyCards && !updateThreadMask(boxes, threads, { dirtyIds: dirtyCards })) {
+        return false;
+      }
     } else {
       host.movingThreads = new Set([...threads].filter(([, thread]) => thread.motion.moving).map(([id]) => id));
       if (!updateThreadMask(boxes, threads)) return false;
@@ -362,7 +454,7 @@ export function createLinkController(host) {
   }
 
   /** Updates mask bounds and polygon points without replacing the mask element. */
-  function updateThreadMask(boxes, threads) {
+  function updateThreadMask(boxes, threads, { dirtyIds = null } = {}) {
     const mask = host.svg.querySelector("mask");
     const rect = mask?.querySelector(".jn-thread-mask-bg");
     if (!mask || !rect) return false;
@@ -373,13 +465,20 @@ export function createLinkController(host) {
       top = Math.min(top, y);
       bottom = Math.max(bottom, y);
     };
+    const cache = host.maskShapePoints instanceof Map ? host.maskShapePoints : new Map();
     for (const [id, box] of boxes) {
-      const corners = cardSilhouette(id, box);
-      const shape = host.maskShapeEls.get(String(id));
-      if (!shape) return false;
+      const changed = !dirtyIds || dirtyIds.has(id) || !cache.has(id);
+      const corners = changed ? cardSilhouette(id, box) : cache.get(id);
+      if (!corners) return false;
+      if (changed) {
+        const shape = host.maskShapeEls.get(String(id));
+        if (!shape) return false;
+        shape.setAttribute("points", corners.map(({ x, y }) => `${x},${y}`).join(" "));
+        cache.set(id, corners);
+      }
       for (const { x, y } of corners) extend(x, y);
-      shape.setAttribute("points", corners.map(({ x, y }) => `${x},${y}`).join(" "));
     }
+    host.maskShapePoints = cache;
     for (const { start, end, pins, waypoints } of threads.values()) {
       extend(start.x, start.y);
       extend(end.x, end.y);
@@ -448,6 +547,7 @@ export function createLinkController(host) {
   function rebuildThreadMask(boxes) {
     host.svg.querySelector("defs").outerHTML = threadMask(boxes, host.threads);
     host.maskShapeEls = new Map([...host.svg.querySelectorAll(".jn-thread-mask-shape")].map(shape => [shape.dataset.noteId, shape]));
+    host.maskShapePoints = new Map([...boxes].map(([id, box]) => [id, cardSilhouette(id, box)]));
     syncMaskState();
   }
 
@@ -564,13 +664,12 @@ export function createLinkController(host) {
     updateThreadMask(boxes, host.threads);
   }
 
-  function flushLinkDraw() {
+  function flushLinkDraw({ dirtyCards = null, dirtyPins = null } = {}) {
     if (host.linkDrawTimer !== null) host.linkDrawCancel?.(host.linkDrawTimer);
     host.linkDrawTimer = null;
     host._syncPinPositions();
-    drawLinks();
+    drawLinks({ dirtyCards, dirtyPins, syncToolbar: false });
     host._drawPinLinks();
-    host._syncFloatingToolbar();
     host._syncFloatingToolbar();
   }
 

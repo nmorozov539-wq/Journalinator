@@ -10,9 +10,11 @@ import { validAnchorId } from "../../anchors.mjs";
 import { boardPinRef, normalizePinLink, resolvePin, validPinPosition } from "../../board-pins.mjs";
 import { validatedCreationAppearance } from "../../appearance/creation-defaults.mjs";
 import { t } from "../../i18n.mjs";
-import { PrivateEditCoordinator, findPrivateCoordinator } from "../../private/private-session.mjs";
 import { pageOf, pinsEnabled, save } from "./persistence.mjs";
+import { noteLockedByOther } from "./persistence.mjs";
 import { box } from "./layout.mjs";
+
+export { noteLockedByOther } from "./persistence.mjs";
 
 /** Note id named by a private pin ref (`p:pinId` or `n:noteId:anchorId`). */
 function pinRefNoteId(ws, ref, data = ws.workspace) {
@@ -25,28 +27,6 @@ function pinRefNoteId(ws, ref, data = ws.workspace) {
     return split > 0 ? ref.slice(2, split) : "";
   }
   return "";
-}
-
-/** Another tab (or stale local lock) owns this private note's editor lock. */
-export function noteLockedByOther(ws, noteId) {
-  const page = pageOf(ws);
-  if (!page || !noteId) return false;
-  const existing = findPrivateCoordinator(page.id, noteId);
-  const coordinator = existing ?? new PrivateEditCoordinator({
-    worldId: game.world?.id ?? "",
-    userId: game.user?.id ?? "",
-    workspacePageId: page.id,
-    noteId
-  });
-  let state;
-  try {
-    state = coordinator.state();
-  } finally {
-    if (!existing) {
-      try { coordinator.dispose(); } catch { /* listener cleanup is best effort */ }
-    }
-  }
-  return !!state?.held && !state?.byUs;
 }
 
 /**

@@ -72,6 +72,9 @@ export class SourceSurface {
     this._composing = false;
     this._destroyed = false;
     this._mirrorValue = "";
+    // A host that immediately reparses and calls updateParsed() can defer the input render so
+    // one keystroke produces exactly one mirror rebuild instead of two.
+    this._deferInputRender = options.deferInputRender === true;
     // Long image links are shown folded (`![](https://…)`) while every public method keeps
     // speaking real Markdown text and offsets. See link-fold.mjs.
     this._folds = new LinkFolds();
@@ -487,8 +490,12 @@ export class SourceSurface {
 
   _handleInput(event) {
     const real = this._syncFromTextarea();
-    this._renderMirror();
-    this._syncScroll();
+    // When the host will call updateParsed() synchronously from onInput, that path renders the
+    // mirror once with the final parse. Otherwise keep the historical standalone behavior.
+    if (!this._deferInputRender) {
+      this._renderMirror();
+      this._syncScroll();
+    }
     const detail = {
       value: real,
       composing: this._composing,
@@ -496,6 +503,7 @@ export class SourceSurface {
       data: typeof event?.data === "string" ? event.data : null
     };
     this._options.onInput?.(detail);
+    if (this._deferInputRender) this._syncScroll();
     this._emitSelection();
   }
 

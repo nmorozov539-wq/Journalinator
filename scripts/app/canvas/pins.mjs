@@ -39,6 +39,11 @@ export const PIN_APPEARANCE_STYLE = `.jn-canvas .jn-pin.jn-pin-appearance::befor
   + ` box-shadow: none !important; }`;
 
 export function createPinController(host) {
+  // Stable node caches: a document refresh reconciles by id and only rebuilds/updates what
+  // actually changed. Keeping identity also preserves hover/focus hit targets and drag state.
+  const boardPinEls = new Map(); // pinId -> { el, artKey }
+  const pinLinkNodes = new Map(); // pinLinkId -> { group, signature, entry }
+
   /** Pins are an experimental world feature; an unset legacy setting still means enabled. */
   function pinsOn() {
     if (typeof host.pinsEnabled === "boolean") return host.pinsEnabled;
@@ -274,28 +279,55 @@ export function createPinController(host) {
   }
 
   function renderBoardPins() {
-    for (const pin of host.pinLayer.querySelectorAll(".jn-board-pin-control:not(.jn-moving-pin)")) pin.remove();
+    const desired = new Set();
     for (const [id, data] of Object.entries(host.layout.pins ?? {})) {
       const owner = data.noteId ? host.cardEls.get(data.noteId) : null;
-      if (data.noteId && !owner) continue;
-      const pin = document.createElement("button");
-      pin.type = "button";
-      pin.className = "jn-pin jn-pin-main jn-pin-style-enamel jn-board-pin-control";
-      pin.dataset.pinRef = boardPinRef(id);
-      if (host.pinInteraction?.mode === "move" && host.pinInteraction.sourceRef === pin.dataset.pinRef
-          || host.pendingPinDrop?.ref === pin.dataset.pinRef) {
-        pin.style.visibility = "hidden";
+      if (data.noteId && !owner) {
+        const stale = boardPinEls.get(id);
+        if (stale) { stale.el.remove(); boardPinEls.delete(id); }
+        continue;
       }
-      pin.dataset.noteId = data.noteId ?? "";
-      const creator = game.users?.get?.(data.createdBy || host.notesById.get(data.noteId)?.system?.authorId);
-      if (creator?.color) pin.style.setProperty("--jn-pin-color", String(creator.color));
-      pin.setAttribute("aria-label", t("JN.Pin.Minor"));
-      host.pinLayer.append(pin);
+      desired.add(id);
       const world = owner ? anchorWorld(host._cardBox(data.noteId), { x: data.x, y: data.y }) : data;
-      pin.style.left = `${world.x}px`;
-      pin.style.top = `${world.y}px`;
+      const creator = game.users?.get?.(data.createdBy || host.notesById.get(data.noteId)?.system?.authorId);
       const canonical = resolveAppearance({ attached: false, pinId: id });
-      if (canonical) applyCanonicalPin(pin, canonical, world);
+      const hidden = (host.pinInteraction?.mode === "move"
+          && host.pinInteraction.sourceRef === boardPinRef(id))
+        || host.pendingPinDrop?.ref === boardPinRef(id);
+      const artKey = JSON.stringify({ color: creator?.color ?? "", canonical });
+      let record = boardPinEls.get(id);
+      if (!record) {
+        const pin = document.createElement("button");
+        pin.type = "button";
+        pin.className = "jn-pin jn-pin-main jn-pin-style-enamel jn-board-pin-control";
+        pin.dataset.pinRef = boardPinRef(id);
+        pin.setAttribute("aria-label", t("JN.Pin.Minor"));
+        host.pinLayer.append(pin);
+        record = { el: pin, artKey: null };
+        boardPinEls.set(id, record);
+      }
+      const pin = record.el;
+      const visibility = hidden ? "hidden" : "";
+      if (pin.style.visibility !== visibility) pin.style.visibility = visibility;
+      const noteId = data.noteId ?? "";
+      if (pin.dataset.noteId !== noteId) pin.dataset.noteId = noteId;
+      if (record.artKey === artKey) continue;
+      record.artKey = null;
+      pin.querySelector(".jn-pin-appearance-art")?.remove();
+      pin.classList.remove("jn-pin-appearance");
+      for (const key of ["pinDefinition", "pinDefinitionId", "pinPlayerId", "pinArtExtent",
+        "pinArtOffsetX", "pinArtOffsetY"]) delete pin.dataset[key];
+      for (const prop of ["width", "height", "min-width", "min-height", "--jn-pin-overview-size"]) {
+        pin.style.removeProperty(prop);
+      }
+      if (creator?.color) pin.style.setProperty("--jn-pin-color", String(creator.color));
+      else pin.style.removeProperty("--jn-pin-color");
+      if (!canonical || applyCanonicalPin(pin, canonical, world)) record.artKey = artKey;
+    }
+    for (const [id, record] of [...boardPinEls]) {
+      if (desired.has(id)) continue;
+      record.el.remove();
+      boardPinEls.delete(id);
     }
   }
 
@@ -680,88 +712,138 @@ export function createPinController(host) {
     }
   }
 
+  /** Point snapshot for board pins, including attached pins that move inside a stationary card. */
+  function pointSnapshot(boxes = null) {
+    const resolved = boxes ?? host._boxMap();
+    const snapshot = new Map();
+    for (const [id] of Object.entries(host.layout.pins ?? {})) {
+      const ref = boardPinRef(id);
+      const at = point(ref, resolved);
+      if (at) snapshot.set(ref, { x: at.x, y: at.y });
+    }
+    return snapshot;
+  }
+
+  /** Board pins whose world point changed since the previous geometry pass. */
+  function dirtyPinRefs(boxes, previous) {
+    const current = pointSnapshot(boxes);
+    const dirty = new Set();
+    for (const [ref, at] of current) {
+      const before = previous?.get(ref);
+      if (!before || before.x !== at.x || before.y !== at.y) dirty.add(ref);
+    }
+    for (const ref of previous?.keys?.() ?? []) if (!current.has(ref)) dirty.add(ref);
+    return dirty;
+  }
+
   function drawPinLinks() {
     for (const [id, link] of host.linksById) if (link.boardPinLink) host.linksById.delete(id);
-    const pieces = [];
-    const canonicalMounts = [];
     const boxes = host._boxMap();
+    const desired = new Set();
     for (const [id, link] of Object.entries(host.layout.pinLinks ?? {})) {
       const start = point(link.source, boxes), end = point(link.target, boxes);
       if (!start || !end) continue;
+      desired.add(id);
       const canonical = host._resolveLinkAppearance({ noteId: null, linkId: id, boardPin: true, link });
       const cosmetics = host.links.cosmeticsFor(link);
       const slack = canonical && Number.isFinite(Number(canonical.hang))
         ? Number(canonical.hang) : cosmetics.slack;
-      const { path: d, center, start: aimedStart, end: aimedEnd } = pinnedThreadPath(
-        { ...start, nx: 0, ny: 0 }, { ...end, nx: 0, ny: 0 }, [], null, slack);
-      const safeId = foundry.utils.escapeHTML(id);
-      const specs = threadLayerSpecs(cosmetics.material, cosmetics.thickness);
-      // Same renderer as note links, so every cosmetic (ends, alternating dye, material,
-      // pattern) behaves identically on a link drawn between pins.
-      const strokes = threadStrokes({ d, cosmetics, start: aimedStart, end: aimedEnd });
-      pieces.push(`<g data-pin-link="${safeId}"
-        class="${threadClasses({ color: link.color, cosmetics, extra: [host.selectedLinkId === id || host.selectedLinkIds.has(id) ? "jn-link-selected" : ""] })}"
-        style="${threadStyle(specs)}">
-        ${host._canonicalHostMarkup(canonical, strokes)}
-        <path class="jn-pin-link-hit" data-id="${safeId}" d="${d}"/>
-        </g>`);
-      if (canonical) canonicalMounts.push({ id, appearance: canonical, d, start: aimedStart, end: aimedEnd, fallback: strokes });
-      host.linksById.set(id, { ...link, id, sourceId: null, boardPinLink: true,
-        mx: center.x, my: center.y, canonicalSlack: slack });
-    }
-    host.pinLinksSvg.innerHTML = pieces.join("");
-    for (const mount of canonicalMounts) {
-      const group = [...host.pinLinksSvg.querySelectorAll("g[data-pin-link]")]
-        .find(candidate => candidate.dataset.pinLink === mount.id);
-      host._mountCanonicalLink(group, mount.appearance, mount.d, mount.start, mount.end,
-        { fallback: mount.fallback });
-    }
-    host.pinLinkEls = new Map([...host.pinLinksSvg.querySelectorAll("g[data-pin-link]")].map(group => [
-      group.dataset.pinLink,
-      {
-        group,
-        lines: [...group.querySelectorAll(".jn-thread-layer")],
-        tails: [...group.querySelectorAll(".jn-thread-tail")],
-        canonicalLayers: [...group.querySelectorAll(".jn-ap-link-layer, .jn-ap-link-accent-layer")],
-        canonicalTails: [...group.querySelectorAll(".jn-ap-link-tail")],
-        hit: group.querySelector(".jn-pin-link-hit"),
-        slack: host.linksById.get(group.dataset.pinLink)?.canonicalSlack
+      const selected = host.selectedLinkId === id || host.selectedLinkIds.has(id);
+      const signature = JSON.stringify({
+        color: link.color ?? "", material: cosmetics.material, thickness: cosmetics.thickness,
+        pattern: cosmetics.pattern, ends: cosmetics.ends, secondaryColor: cosmetics.secondaryColor,
+        canonical, selected
+      });
+      const geometryKey = [start.x, start.y, end.x, end.y, slack].join(",");
+      let record = pinLinkNodes.get(id);
+      if (!record || record.signature !== signature) {
+        const { path: d, center, start: aimedStart, end: aimedEnd } = pinnedThreadPath(
+          { ...start, nx: 0, ny: 0 }, { ...end, nx: 0, ny: 0 }, [], null, slack);
+        const safeId = foundry.utils.escapeHTML(id);
+        const specs = threadLayerSpecs(cosmetics.material, cosmetics.thickness);
+        const strokes = threadStrokes({ d, cosmetics, start: aimedStart, end: aimedEnd });
+        const markup = `<g data-pin-link="${safeId}"
+          class="${threadClasses({ color: link.color, cosmetics, extra: [selected ? "jn-link-selected" : ""] })}"
+          style="${threadStyle(specs)}">
+          ${host._canonicalHostMarkup(canonical, strokes)}
+          <path class="jn-pin-link-hit" data-id="${safeId}" d="${d}"/>
+          </g>`;
+        const wrapper = document.createElementNS(SVG_NS, "svg");
+        wrapper.innerHTML = markup;
+        const group = wrapper.firstElementChild;
+        if (!group) continue;
+        if (record?.group?.parentNode) record.group.replaceWith(group);
+        else host.pinLinksSvg.append(group);
+        if (canonical) {
+          host._mountCanonicalLink(group, canonical, d, aimedStart, aimedEnd, { fallback: strokes });
+        }
+        record = { group, signature, geometryKey, center, entry: pinLinkEntry(group, slack) };
+        host.pinLinkEls.set(id, record.entry);
+        pinLinkNodes.set(id, record);
+      } else if (record.geometryKey !== geometryKey) {
+        record.center = paintPinLink(record.entry, start, end, slack);
+        record.entry.slack = slack;
+        record.geometryKey = geometryKey;
       }
-    ]));
+      host.linksById.set(id, { ...link, id, sourceId: null, boardPinLink: true,
+        mx: record.center.x, my: record.center.y, canonicalSlack: slack });
+    }
+    for (const [id, record] of [...pinLinkNodes]) {
+      if (desired.has(id)) continue;
+      record.group.remove();
+      pinLinkNodes.delete(id);
+      host.pinLinkEls.delete(id);
+    }
+  }
+
+  function pinLinkEntry(group, slack) {
+    return {
+      group,
+      lines: [...group.querySelectorAll(".jn-thread-layer")],
+      tails: [...group.querySelectorAll(".jn-thread-tail")],
+      canonicalLayers: [...group.querySelectorAll(".jn-ap-link-layer, .jn-ap-link-accent-layer")],
+      canonicalTails: [...group.querySelectorAll(".jn-ap-link-tail")],
+      hit: group.querySelector(".jn-pin-link-hit"),
+      slack
+    };
   }
 
   /**
-   * Fast path for a live pin drag: only pin links touching `ref` change, so reuse their group,
+   * Fast path for a live pin drag: only the paths of one pin link change, so reuse its group,
    * stroke paths, hit path and label instead of rebuilding every pin-link node.
    */
   function updatePinLinkGeometry(ref, boxes = null) {
     const resolved = boxes ?? host._boxMap();
     for (const [id, link] of Object.entries(host.layout.pinLinks ?? {})) {
       if (!link || link.source !== ref && link.target !== ref) continue;
-      const start = point(link.source, resolved), end = point(link.target, resolved);
-      const entry = host.pinLinkEls.get(id);
+      const record = pinLinkNodes.get(id);
       // A missing endpoint or element means the structure changed under the drag (for example
       // the pin was deleted); fall back to the complete draw rather than leaving stale markup.
-      if (!start || !end || !entry) {
+      const start = point(link.source, resolved), end = point(link.target, resolved);
+      if (!record || !start || !end) {
         drawPinLinks();
         return;
       }
-      const cosmetics = host.links.cosmeticsFor(link);
-      const slack = Number.isFinite(entry.slack) ? entry.slack : cosmetics.slack;
-      const { path: d, center, start: aimedStart, end: aimedEnd } = pinnedThreadPath(
-        { ...start, nx: 0, ny: 0 }, { ...end, nx: 0, ny: 0 }, [], null, slack);
-      for (const line of entry.lines) line.setAttribute("d", d);
-      for (const layer of entry.canonicalLayers ?? []) layer.setAttribute("d", d);
-      updateAmberThreads(entry.group, d);
-      updateThreadTails(entry.tails, aimedStart, aimedEnd);
-      updateThreadTails(entry.canonicalTails, aimedStart, aimedEnd);
-      entry.hit?.setAttribute("d", d);
+      record.center = paintPinLink(record.entry, start, end, record.entry.slack);
+      record.geometryKey = null;
       const stored = host.linksById.get(id);
       if (stored) {
-        stored.mx = center.x;
-        stored.my = center.y;
+        stored.mx = record.center.x;
+        stored.my = record.center.y;
       }
     }
+  }
+
+  function paintPinLink(entry, start, end, slack) {
+    const { path: d, center, start: aimedStart, end: aimedEnd } = pinnedThreadPath(
+      { ...start, nx: 0, ny: 0 }, { ...end, nx: 0, ny: 0 }, [], null, slack);
+    for (const line of entry.lines) line.setAttribute("d", d);
+    for (const layer of entry.canonicalLayers ?? []) layer.setAttribute("d", d);
+    updateAmberThreads(entry.group, d);
+    updateThreadTails(entry.tails, aimedStart, aimedEnd);
+    updateThreadTails(entry.canonicalTails, aimedStart, aimedEnd);
+    entry.hit?.setAttribute("d", d);
+    return center;
   }
 
   /** The live selected pin first, then the live hovered pin. A stale ref never wins. */
@@ -875,7 +957,8 @@ export function createPinController(host) {
     renderCardPins, renderBoardPins, selectionRefs, isMainRef, setSelection, syncSelection,
     setSelected, clearSelection, applyClick, groupOrigins, selectionDrag, previewGroupDrag,
     restoreGroupDrag, commitGroupDrag, linkRefsFor, deletionPlan, requestDeleteSelected,
-    deletePins, point, syncPositions, drawPinLinks, updatePinLinkGeometry, deleteRef,
+    deletePins, point, syncPositions, pointSnapshot, dirtyPinRefs, drawPinLinks,
+    updatePinLinkGeometry, deleteRef,
     deleteTargetPin, ownerNoteId, elementFor, visibleEndpointPin, highlightSnapped,
     cancelDragFrame, scheduleDragPaint, paintDrag
   };

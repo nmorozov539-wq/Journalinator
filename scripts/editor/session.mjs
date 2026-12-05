@@ -165,6 +165,10 @@ export class NoteEditorSession {
     this._dirty = false;
     this._composing = false;
     this._sequence = 0;
+    // True once the author (or an intentional recovered draft) supplied text before the
+    // lease grant resolved. Body equality alone cannot prove the surface is untouched:
+    // type-then-revert is still a deliberate local action that the grant must not overwrite.
+    this._editedDuringAcquisition = false;
 
     this._previewTimer = null;
     this._previewAt = -Infinity;
@@ -203,6 +207,8 @@ export class NoteEditorSession {
   get state() { return this._state; }
   get dirty() { return this._dirty; }
   get sequence() { return this._sequence; }
+  /** True when text was set while idle/acquiring (typing, composition or a recovered draft). */
+  get userEditedDuringAcquisition() { return this._editedDuringAcquisition; }
 
   /** UI-facing status; deliberately a flat object with stable keys. */
   status() {
@@ -255,7 +261,8 @@ export class NoteEditorSession {
         if (reply.template !== undefined) this._template = normalizeTemplateMeta(reply.template);
 
         // A local edit made while acquiring is preserved; otherwise the grant body wins.
-        if (this._body === this._initialBody) this._body = this._confirmedBody;
+        // Body equality alone is not evidence: type-then-revert is still a deliberate edit.
+        if (!this._editedDuringAcquisition) this._body = this._confirmedBody;
         this._dirty = this._body !== this._confirmedBody;
         this._dirtySince = this._dirty ? this._now() : null;
         this._leaseUncertain = false;
@@ -493,6 +500,9 @@ export class NoteEditorSession {
    */
   setBody(body, { composing = false } = {}) {
     if (typeof body !== "string") return;
+    if (this._state === "idle" || this._state === "acquiring") {
+      this._editedDuringAcquisition = true;
+    }
     this._body = body;
     this._template = templateMetaForBody(body, this._template, { selectedLayout: this._layout });
     this._composing = !!composing;
@@ -605,6 +615,7 @@ export class NoteEditorSession {
     }
     const note = this._stateNote(reply);
     if (!note) return { ok: false, reason: "offline" };
+    if (note.deleted === true) return { ok: false, reason: "conflictChanged", note };
 
     const latestBody = typeof note.body === "string" ? note.body : null;
     if (latestBody === null) {
@@ -987,8 +998,9 @@ export class NoteEditorSession {
 
     const revision = isRevision(note.revision) ? note.revision : null;
     const remoteBody = typeof note.body === "string" ? note.body : null;
+    const deleted = note.deleted === true;
 
-    if (remoteBody !== null && remoteBody === snapshot.body) {
+    if (!deleted && revision !== null && remoteBody !== null && remoteBody === snapshot.body) {
       this._confirmedBody = remoteBody;
       if (revision !== null) this._confirmedRevision = Math.max(this._confirmedRevision, revision);
       this._remoteRevision = null;

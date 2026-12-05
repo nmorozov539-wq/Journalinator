@@ -256,6 +256,96 @@ test("restore confirmation, lease/pre-restore/save/end order and toast", async (
   assert.equal(dialog.element.isConnected, false, "a successful restore closes the dialog");
 });
 
+test("a restore checkpoint uses the authoritative grant body and revision together", async () => {
+  const note = makeNote();
+  const leases = [];
+  const calls = [];
+  const dialog = createHistoryDialog({
+    noteId: note._id,
+    note,
+    list: () => snapshots(),
+    clientSessionId: "tab-history-newer",
+    requestEditReply: async message => {
+      calls.push(message);
+      if (message.type === "beginNoteEdit") {
+        return {
+          type: "noteEditGranted",
+          lease: { noteId: note._id, leaseToken: "lease-newer" },
+          revision: 5,
+          body: "# Current\n\nA later authoritative edit.",
+          lastSave: { sequence: 5, revision: 5, bodyHash: "newer" }
+        };
+      }
+      if (message.type === "saveNoteBody") {
+        return { type: "noteSaveAck", revision: 6, sequence: message.sequence };
+      }
+      if (message.type === "endNoteEdit") {
+        return { type: "noteEditEnded", revision: 6, released: true, saved: true };
+      }
+      return { type: "timeout" };
+    },
+    recordPreRestore: async (...args) => { leases.push(args); return true; },
+    notify: () => {},
+    users: userLookup,
+    t
+  });
+  try {
+    dialog.open();
+    dialog.select(1);
+    dialog.dialog.querySelector(".jn-history-restore").click();
+    dialog.dialog.querySelector(".jn-history-confirm-restore").click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.deepEqual(leases, [[note._id, "# Current\n\nA later authoritative edit.", 5,
+      "Player0000000001"]]);
+    assert.equal(calls.find(message => message.type === "saveNoteBody").baseRevision, 5);
+  } finally {
+    cleanup(dialog);
+  }
+});
+
+test("a failed mandatory pre-restore checkpoint prevents replacement", async () => {
+  const note = makeNote();
+  const calls = [];
+  const dialog = createHistoryDialog({
+    noteId: note._id,
+    note,
+    list: () => snapshots(),
+    clientSessionId: "tab-history-fail",
+    requestEditReply: async message => {
+      calls.push(message);
+      if (message.type === "beginNoteEdit") {
+        return {
+          type: "noteEditGranted",
+          lease: { noteId: note._id, leaseToken: "lease-fail" },
+          revision: 4,
+          body: CURRENT_BODY,
+          lastSave: { sequence: 4, revision: 4, bodyHash: "old" }
+        };
+      }
+      if (message.type === "endNoteEdit") {
+        return { type: "noteEditEnded", revision: 4, released: true, saved: false };
+      }
+      return { type: "timeout" };
+    },
+    recordPreRestore: async () => false,
+    notify: () => {},
+    users: userLookup,
+    t
+  });
+  try {
+    dialog.open();
+    dialog.select(1);
+    dialog.dialog.querySelector(".jn-history-restore").click();
+    dialog.dialog.querySelector(".jn-history-confirm-restore").click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(calls.some(message => message.type === "saveNoteBody"), false,
+      "no replacement save runs without a durable checkpoint");
+    assert.equal(dialog.element.isConnected, true);
+  } finally {
+    cleanup(dialog);
+  }
+});
+
 test("empty history shows the exact empty state and Escape closes", () => {
   const note = makeNote();
   const dialog = createHistoryDialog({

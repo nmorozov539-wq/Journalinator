@@ -24,7 +24,7 @@ import { imageInsertionForBody, pickImageAsset } from "../image-dialog.mjs";
 import {
   noteAuthorName, noteDateText, noteMatchesQuery, noteSearchExcerpt, noteSearchLabel
 } from "../note-search.mjs";
-import { save } from "./persistence.mjs";
+import { save, anyNoteLockedByOther } from "./persistence.mjs";
 import { withLease } from "./appearance.mjs";
 import { importPrivateTransfer } from "../../private-transfer.mjs";
 import { privateSourceExpectation, sameExpectation } from "../../clipboard-model.mjs";
@@ -158,9 +158,27 @@ export function setNotesAttachment(ws, ids, fields = {}) {
   });
 }
 
+/**
+ * Every note whose stored state the deletion can touch: the deleted notes themselves plus
+ * source notes whose links target them (their link arrays are normalized together).
+ */
+function deletionLockIds(ws, noteIds) {
+  const ids = new Set(noteIds);
+  for (const note of Object.values(ws.workspace?.notes ?? {})) {
+    if (!note?.links?.length) continue;
+    if (note.links.some(link => ids.has(link?.targetId))) ids.add(note.id);
+  }
+  return [...ids];
+}
+
 export async function deleteNotes(ws, ids) {
   const noteIds = ids.filter(id => ws.workspace?.notes?.[id]);
   if (!noteIds.length) return false;
+  const lockIds = deletionLockIds(ws, noteIds);
+  if (anyNoteLockedByOther(ws, lockIds)) {
+    ui.notifications?.warn(t("JN.Lock.LockedAction"));
+    return false;
+  }
   const undoId = foundry.utils.randomID();
   const deletedAt = Date.now();
   let deleted = 0;
@@ -190,6 +208,12 @@ export async function deleteSelected(ws) {
   const labelIds = ws.getSelectedLabelIds();
   const noteIds = ws.getSelectedNoteIds();
   if (!labelIds.length && !noteIds.length) return;
+  const lockIds = deletionLockIds(ws, noteIds);
+  const labelOwners = labelIds.map(id => ws.workspace?.layout?.labels?.[id]?.noteId).filter(Boolean);
+  if (anyNoteLockedByOther(ws, [...lockIds, ...labelOwners])) {
+    ui.notifications?.warn(t("JN.Lock.LockedAction"));
+    return;
+  }
   if (noteIds.length > 1) {
     if (ws.deleteConfirmPending) return;
     ws.deleteConfirmPending = true;

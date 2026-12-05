@@ -86,6 +86,21 @@ test("schema status flags incompatible data and blocks shared writes", () => {
   assert.deepEqual(requireWritable(status), { ok: false, reason: "incompatible-data" });
 });
 
+test("schema status checks legacy fields in the raw stored note", () => {
+  const { _source: original } = live;
+  live._source = { system: { ...live.system }, text: { content: "" } };
+  try {
+    assert.equal(notesStore.getSchemaStatus().incompatible.some(entry => entry.id === live.id), false);
+    live._source.system.blocks = [];
+    assert.equal(notesStore.getSchemaStatus().incompatible.some(entry => entry.id === live.id), true);
+    delete live._source.system.blocks;
+    assert.equal(notesStore.getSchemaStatus().incompatible.some(entry => entry.id === live.id), false);
+  } finally {
+    if (original === undefined) delete live._source;
+    else live._source = original;
+  }
+});
+
 test("layout, activity and history getters read their hidden pages without secrets", async () => {
   const ids = containers.ids;
   const layoutPage = containers.shared.pages.get(ids.layoutPage);

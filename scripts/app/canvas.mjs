@@ -72,6 +72,7 @@ export default class JournalCanvas {
     this.previewGeometry = null;
     this.threads = new Map();
     this.linkSignature = null;
+    this.linkGeometryKeys = null;
     this.linkCosmeticsCache = new WeakMap();
     this.linkGroupEls = new Map();
     this.linkHitEls = new Map();
@@ -119,6 +120,12 @@ export default class JournalCanvas {
     // Frozen per-pass box snapshot while refreshGeometry runs. Link/pin code invalidates
     // boxMapCache mid-pass; this keeps the settled geometry from being rebuilt twice.
     this.geometryBoxes = null;
+    // Last settled geometry/pin points, used to turn a full-board refresh into work that is
+    // proportional to the cards and free pins that actually changed.
+    this.geometryBoxesSnapshot = new Map();
+    this.pinPointSnapshot = new Map();
+    this.lastAppliedView = null;
+    this.lastAppliedConnection = null;
     this.autoSizes = new Map();
     this.autoOrigins = new Map();
     this.sizingDirty = new Set();
@@ -230,7 +237,11 @@ export default class JournalCanvas {
     this.ownsMeasure = typeof callbacks?.measure !== "function"
       && typeof callbacks?.measure?.textWidth !== "function"
       && typeof callbacks?.measure?.heightAtWidth !== "function";
-    this.measure = callbacks?.measure ?? createDomMeasure({ document: this.root.ownerDocument });
+    this.measure = callbacks?.measure ?? createDomMeasure({
+      document: this.root.ownerDocument,
+      fontRevision: () => this.fontVersion,
+      imageRevision: () => this.imageVersion
+    });
     this.patchNotes = new PatchNotesPanel();
     this.patchNotes.appendTo(this.root);
     this.editingNoteId = null;
@@ -497,7 +508,6 @@ export default class JournalCanvas {
     this.cards.renderCard(note, stamp ?? null, width);
     this.cardRenderKeys.set(noteId, this.cards.cardRenderKey(note, stamp ?? null, width));
     this.selection.syncSelectionBar();
-    this._syncFloatingToolbar();
     this.pins.syncSelection();
     this.refreshGeometry();
     return true;
@@ -654,9 +664,11 @@ export default class JournalCanvas {
     }
 
     if (!deferGeometry) this.refreshGeometry();
-    else for (const id of this.cardEls.keys()) this.unmeasuredCards.add(id);
+    else {
+      for (const id of this.cardEls.keys()) this.unmeasuredCards.add(id);
+      this._syncFloatingToolbar();
+    }
     this.hasRenderedOnce = true;
-    this._syncFloatingToolbar();
   }
 
   refreshGeometry() {
@@ -675,13 +687,24 @@ export default class JournalCanvas {
     // board uses one coherent geometry pass.
     this.sizing.applyGeometry(this.root.clientWidth > 0 ? this.root.clientWidth : null);
     this.visualBoards.paintMoves();
-    this.viewport.applyTransform();
+    const applied = this.lastAppliedView;
+    const connectionChanged = this.lastAppliedConnection !== this.root.isConnected;
+    if (!applied || connectionChanged
+        || applied.x !== this.view.x || applied.y !== this.view.y || applied.k !== this.view.k) {
+      this.viewport.applyTransform();
+    }
     try {
       // Freeze the settled boxes once. The link/pin controllers still invalidate boxMapCache
       // between their sub-steps; within this pass they read the same snapshot instead of
       // rebuilding a second full card-box map.
       this.geometryBoxes = this.cards.boxMap();
-      this.links.flushLinkDraw();
+      const dirtyCards = this.#dirtyGeometryCards(this.geometryBoxes);
+      const dirtyPins = this.pins.dirtyPinRefs(this.geometryBoxes, this.pinPointSnapshot);
+      this.links.flushLinkDraw({ dirtyCards, dirtyPins });
+      this.geometryBoxesSnapshot = new Map(
+        [...this.geometryBoxes].map(([id, box]) => [id, { ...box }])
+      );
+      this.pinPointSnapshot = this.pins.pointSnapshot(this.geometryBoxes);
     } finally {
       this.geometryBoxes = null;
     }
@@ -705,6 +728,22 @@ export default class JournalCanvas {
       });
       for (const card of this.cardEls.values()) this.cardResizeObserver.observe(card, { box: "border-box" });
     }
+  }
+
+  /** Cards whose settled box changed since the previous geometry pass (or appeared/left). */
+  #dirtyGeometryCards(boxes) {
+    const dirty = new Set();
+    const previous = this.geometryBoxesSnapshot;
+    for (const [id, box] of boxes) {
+      const before = previous.get(id);
+      if (!before || before.x !== box.x || before.y !== box.y
+          || before.w !== box.w || before.h !== box.h
+          || (before.rotation ?? 0) !== (box.rotation ?? 0)) {
+        dirty.add(id);
+      }
+    }
+    for (const id of previous.keys()) if (!boxes.has(id)) dirty.add(id);
+    return dirty;
   }
 
   /**
@@ -1144,6 +1183,8 @@ export default class JournalCanvas {
    * zoom-compensated pin chrome, keep the selection toolbar aligned and notify the host.
    */
   _afterViewTransform() {
+    this.lastAppliedView = { x: this.view.x, y: this.view.y, k: this.view.k };
+    this.lastAppliedConnection = this.root.isConnected;
     const compact=this.root.classList.contains('jn-compact-zoom');
     if(this._compactArtwork && !compact) this.scheduleGeometry();
     this._compactArtwork=compact;

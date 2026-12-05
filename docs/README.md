@@ -2,6 +2,9 @@
 
 Contributor documentation for the current source:
 
+- [0.12.0 optimization report](0.12.0-implementation-report.md) — completed offline milestones,
+  validation and pending live checks; [plan](0.12.0-optimization-plan.md),
+  [review baseline](0.12.0-review-baseline.md) and [OpenCode prompt](0.12.0-opencode-prompt.md).
 - [Appearance API](APPEARANCE-API.md) — targets, envelopes, definitions, resolution, renderers,
   interface tokens, writes and extension rules for `scripts/appearance/`.
 - [Undo and Redo](UNDO-REDO.md) — independent shared/private canvas histories, native text
@@ -16,5 +19,5 @@ Contributor documentation for the current source:
 - [Patch notes](../CHANGELOG.md) — public release history.
 - [Project overview](../README.md) — install, feature summary and module layout.
 
-Release work orders, review ledgers and older design guides are not kept in the working tree.
-They remain available in the repository history.
+The active 0.12.0 work order is linked above. Older release work orders, review ledgers and
+design guides remain available in repository history.

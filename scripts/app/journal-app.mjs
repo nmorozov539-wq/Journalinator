@@ -483,18 +483,17 @@ export default class JournalApp extends ApplicationV2 {
   #refreshNoteState(noteId) {
     if (this.#view === "private") {
       const refreshed = noteId ? this.#private.canvas.refreshNote?.(noteId) : false;
-      if (!refreshed) this.#private.refreshCanvas();
-      this._appearance.refreshBackground();
+      if (!refreshed) {
+        this.#private.refreshCanvas();
+        this._appearance.refreshBackground();
+      }
       this._syncSelectionControls();
       return;
     }
     if (!this.#canvas?.root?.isConnected) return;
     const refreshed = noteId ? this.#canvas.refreshNote?.(noteId) : false;
     if (!refreshed) this.#refreshBoard();
-    else {
-      this._appearance.refreshBackground();
-      this._syncSelectionControls();
-    }
+    else this._syncSelectionControls();
   }
 
   /** Refresh the live canvas and dependent controls without rebuilding the app shell. */
@@ -532,7 +531,29 @@ export default class JournalApp extends ApplicationV2 {
     if (!scope) return;
     if (this.#view === "private") {
       if (scope !== "private") return;
-      this.#refreshBoard();
+      // Only this board's confirmed page may refresh it. Another owner's/page's update is
+      // unrelated and must never rebuild the active canvas (or drop its editor state).
+      if (!document?.id || document.id !== this.#private.page?.id) return;
+      if (kind === "delete") {
+        this.#private.handlePageRemoved(document.id);
+        this.#scheduleShellRender();
+        return;
+      }
+      if (kind === "update") {
+        try {
+          this.#private.reloadWorkspace({ pageId: document.id });
+        } catch (error) {
+          if (error?.name !== "JN.Private.IncompatibleFormat") {
+            console.error("Journalinator: private workspace reload failed", error);
+          }
+          this.#scheduleShellRender();
+          return;
+        }
+        this._appearance.refreshBackground();
+        this._syncSelectionControls();
+        return;
+      }
+      this.#scheduleShellRender();
       return;
     }
     if (scope !== "shared") return;

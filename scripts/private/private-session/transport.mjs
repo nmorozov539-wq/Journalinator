@@ -98,7 +98,17 @@ export function createPrivateTransport({
     return structuredClone(workspace);
   };
 
-  const saveBody = async ({ sequence, baseRevision, body, final = false } = {}) => {
+  // All workspace writes that can advance the page revision share one transport-local queue.
+  // External viewport panning and the editor's autosave therefore cannot interleave their read
+  // and CAS revision, even when the caller does not await the first write.
+  let operationTail = Promise.resolve();
+  const serialize = task => {
+    const run = operationTail.then(task, task);
+    operationTail = run.then(() => undefined, () => undefined);
+    return run;
+  };
+
+  const saveBodyNow = async ({ sequence, baseRevision, body, final = false } = {}) => {
     if (!lease || lockLost()) return rejected(noteId, "leaseLost", { revision: confirmedRevision });
     if (!Number.isInteger(sequence) || sequence < 0) return rejected(noteId, "invalid");
     if (!Number.isInteger(baseRevision) || baseRevision < 0) return rejected(noteId, "invalid");
@@ -191,7 +201,9 @@ export function createPrivateTransport({
     }
 
     try {
-      const saved = await privateStore.save(page, working, status.rev);
+      const saved = await privateStore.save(page, working, status.rev, {
+        inspected: status, history: false
+      });
       workspaceRev = saved.rev;
       confirmedBody = body;
       confirmedRevision = nextRevision;
@@ -243,7 +255,9 @@ export function createPrivateTransport({
       return { ok: true, revision: note.revision, saved: false, workspaceRev: status.rev };
     }
     try {
-      const saved = await privateStore.save(page, result.workspace, status.rev);
+      const saved = await privateStore.save(page, result.workspace, status.rev, {
+        inspected: status, history: false
+      });
       workspaceRev = saved.rev;
       confirmedBody = note.body;
       confirmedRevision = note.revision;
@@ -257,6 +271,71 @@ export function createPrivateTransport({
         workspaceRev: after.status?.ok ? after.status.rev : workspaceRev
       });
     }
+  };
+
+  const saveViewportNow = async value => {
+    if (!value || !Number.isFinite(value.x) || !Number.isFinite(value.y)
+        || !Number.isFinite(value.zoom) || value.zoom <= 0) {
+      return { ok: false, reason: "invalid" };
+    }
+    const { page, status } = inspect();
+    if (!page) return { ok: false, reason: "missing" };
+    if (!status?.ok) return { ok: false, reason: "incompatible" };
+    try {
+      const next = cloneWorkspace(status.workspace);
+      next.layout.viewport = { x: value.x, y: value.y, zoom: value.zoom };
+      const saved = await privateStore.save(page, next, status.rev, {
+        inspected: status, history: false
+      });
+      workspaceRev = saved.rev;
+      return { ok: true, rev: saved.rev };
+    } catch (error) {
+      // Viewport persistence is cosmetic; never let it rewrite note state or surface a conflict
+      // as an editor save failure. The next pan retries against the fresh revision.
+      return { ok: false, reason: error?.name === "JN.Private.IncompatibleFormat"
+        ? "incompatible" : "storage-failed" };
+    }
+  };
+
+  const endNow = async ({ noteId: requested, sequence, baseRevision, body } = {}) => {
+    if (requested !== undefined && requested !== noteId) {
+      return { type: "noteEditEnded", noteId, revision: confirmedRevision, saved: false, released: false };
+    }
+    if (!lease || lockLost()) {
+      return { type: "noteEditEnded", noteId, revision: confirmedRevision, saved: false, released: false };
+    }
+
+    let saved = false;
+    let revision = confirmedRevision;
+    if (typeof body === "string") {
+      const { status } = inspect();
+      const note = status?.ok ? currentNote(status) : null;
+      if (note && body !== note.body) {
+        const result = await saveBodyNow({
+          sequence: Number.isInteger(sequence) ? sequence : 0,
+          baseRevision: Number.isInteger(baseRevision) ? baseRevision : note.revision,
+          body,
+          final: true
+        });
+        if (result.type !== "noteSaveAck") return result;
+        saved = true;
+        revision = result.revision;
+      }
+    }
+
+    const final = await captureFinal();
+    if (final?.type === "noteSaveRejected") return final;
+    if (final?.type === "noteAppearanceRejected") return final;
+    revision = final?.revision ?? revision;
+    const released = coordinator.release();
+    lease = null;
+    return {
+      type: "noteEditEnded",
+      noteId,
+      revision,
+      saved,
+      released
+    };
   };
 
   return {
@@ -351,12 +430,26 @@ export function createPrivateTransport({
       return undefined;
     },
 
-    save({ noteId: requested, sequence, baseRevision, body } = {}) {
-      if (requested !== undefined && requested !== noteId) return rejected(noteId, "missing");
-      return saveBody({ sequence, baseRevision, body });
+    save(args = {}) {
+      const { noteId: requested } = args;
+      if (requested !== undefined && requested !== noteId) return Promise.resolve(rejected(noteId, "missing"));
+      return serialize(() => saveBodyNow(args));
     },
 
-    async appearance({ noteId: requested, layout, skin } = {}) {
+    /** Workspace-level viewport write serialized with editor autosave on this transport. */
+    saveViewport(value) {
+      return serialize(() => saveViewportNow(value));
+    },
+
+    end(args = {}) {
+      return serialize(() => endNow(args));
+    },
+
+    appearance(args = {}) {
+      return serialize(() => this.appearanceNow(args));
+    },
+
+    async appearanceNow({ noteId: requested, layout, skin } = {}) {
       if (requested !== undefined && requested !== noteId) return rejected(noteId, "missing");
       if (!lease || lockLost()) return rejected(noteId, "leaseLost", { revision: confirmedRevision });
       if (!isLayout(layout) || !validSkin(skin)) {
@@ -407,7 +500,7 @@ export function createPrivateTransport({
       savedNote.skin = cleanSkin;
       savedNote.updatedAt = updatedAt;
       try {
-        const saved = await privateStore.save(page, next, status.rev);
+        const saved = await privateStore.save(page, next, status.rev, { inspected: status });
         workspaceRev = saved.rev;
         return {
           type: "noteAppearanceAck",
@@ -431,47 +524,6 @@ export function createPrivateTransport({
           workspaceRev: after.status?.ok ? after.status.rev : workspaceRev
         };
       }
-    },
-
-    async end({ noteId: requested, sequence, baseRevision, body } = {}) {
-      if (requested !== undefined && requested !== noteId) {
-        return { type: "noteEditEnded", noteId, revision: confirmedRevision, saved: false, released: false };
-      }
-      if (!lease || lockLost()) {
-        return { type: "noteEditEnded", noteId, revision: confirmedRevision, saved: false, released: false };
-      }
-
-      let saved = false;
-      let revision = confirmedRevision;
-      if (typeof body === "string") {
-        const { status } = inspect();
-        const note = status?.ok ? currentNote(status) : null;
-        if (note && body !== note.body) {
-          const result = await saveBody({
-            sequence: Number.isInteger(sequence) ? sequence : 0,
-            baseRevision: Number.isInteger(baseRevision) ? baseRevision : note.revision,
-            body,
-            final: true
-          });
-          if (result.type !== "noteSaveAck") return result;
-          saved = true;
-          revision = result.revision;
-        }
-      }
-
-      const final = await captureFinal();
-      if (final?.type === "noteSaveRejected") return final;
-      if (final?.type === "noteAppearanceRejected") return final;
-      revision = final?.revision ?? revision;
-      const released = coordinator.release();
-      lease = null;
-      return {
-        type: "noteEditEnded",
-        noteId,
-        revision,
-        saved,
-        released
-      };
     },
 
     state() {
