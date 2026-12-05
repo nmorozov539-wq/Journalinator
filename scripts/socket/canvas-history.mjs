@@ -65,7 +65,6 @@ function historyCapturePlan(message) {
     case "updateLabel":
     case "removeLabel":
     case "addCardAnchor":
-    case "moveCardAnchor":
     case "removeCardAnchor":
     case "visualBoard":
       return { notes: noteIds, layout: true };
@@ -78,23 +77,6 @@ function historyCapturePlan(message) {
         return note();
       }
       return null;
-    case "updateLink":
-    case "deleteLink":
-      add(message.noteId);
-      return { notes: noteIds, layout: true };
-    case "createLink":
-      add(message.sourceId);
-      add(message.targetId);
-      return { notes: noteIds, layout: true };
-    case "routeNoteOnLink":
-    case "detachRouteNote":
-    case "clearThreadPins":
-      add(message.noteId);
-      add(message.sourceId);
-      return { notes: noteIds, layout: true };
-    case "setMainPinEnabled":
-      add(message.noteId);
-      return { notes: noteIds, layout: true };
     default:
       return null;
   }

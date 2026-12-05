@@ -1462,6 +1462,132 @@ test("a viewport flush is serialized behind the captured page write queue", asyn
   }
 });
 
+test("private viewport writes serialize with the active editor transport in both orders", async () => {
+  const user = freshUser();
+  const previousUser = game.user;
+  game.user = user;
+  const page = await createPageFor(user);
+  const { workspace, slot } = await mountWorkspace(page);
+  try {
+    const { note } = addNote(workspace, "# Original\n\nBody", { x: 10, y: 10 });
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    assert.equal((await workspace.beginEditing(note.id)).ok, true);
+    const session = workspace.editor.editor._session;
+
+    // Viewport first, then autosave while the viewport write is still deferred.
+    let releaseViewport;
+    const viewportGate = new Promise(resolve => { releaseViewport = resolve; });
+    const originalSave = privateStore.save;
+    let deferred = false;
+    privateStore.save = async (...args) => {
+      if (!deferred) { deferred = true; await viewportGate; }
+      return originalSave.apply(privateStore, args);
+    };
+    try {
+      workspace.pendingViewport = { pageId: page.id, value: { x: 12, y: 34, zoom: 1 } };
+      const viewportWrite = persistence.flushViewport(workspace);
+      await Promise.resolve();
+      session.setBody("# Viewport first\n\nSaved after viewport");
+      const bodyWrite = session.flush({ reason: "test-viewport-first" });
+      await Promise.resolve();
+      releaseViewport();
+      const [viewportResult, bodyResult] = await Promise.all([viewportWrite, bodyWrite]);
+      assert.equal(viewportResult.ok, true);
+      assert.equal(bodyResult.type, "noteSaveAck");
+      const stored = privateStore.read(page);
+      assert.deepEqual(stored.layout.viewport, { x: 12, y: 34, zoom: 1 });
+      assert.equal(stored.notes[note.id].body, "# Viewport first\n\nSaved after viewport");
+      assert.equal(session.state, "editing", "the editor remains healthy after the viewport write");
+    } finally {
+      privateStore.save = originalSave;
+    }
+
+    // Body first, then viewport while the autosave is deferred.
+    let releaseBody;
+    const bodyGate = new Promise(resolve => { releaseBody = resolve; });
+    deferred = false;
+    privateStore.save = async (...args) => {
+      if (!deferred) { deferred = true; await bodyGate; }
+      return originalSave.apply(privateStore, args);
+    };
+    try {
+      session.setBody("# Body first\n\nViewport queued behind");
+      const bodyWrite = session.flush({ reason: "test-body-first" });
+      await Promise.resolve();
+      workspace.pendingViewport = { pageId: page.id, value: { x: 44, y: 55, zoom: 1 } };
+      const viewportWrite = persistence.flushViewport(workspace);
+      await Promise.resolve();
+      releaseBody();
+      const [bodyResult, viewportResult] = await Promise.all([bodyWrite, viewportWrite]);
+      assert.equal(bodyResult.type, "noteSaveAck");
+      assert.equal(viewportResult.ok, true);
+      const stored = privateStore.read(page);
+      assert.equal(stored.notes[note.id].body, "# Body first\n\nViewport queued behind");
+      assert.deepEqual(stored.layout.viewport, { x: 44, y: 55, zoom: 1 });
+      assert.equal(session.state, "editing");
+    } finally {
+      privateStore.save = originalSave;
+    }
+  } finally {
+    await workspace.editor.close().catch(() => {});
+    await discard(workspace, slot);
+    game.user = previousUser;
+  }
+});
+
+test("ordinary pan while editing and close with a pending viewport keep text and viewport", async () => {
+  const user = freshUser();
+  const previousUser = game.user;
+  game.user = user;
+  const page = await createPageFor(user);
+  const { workspace, slot } = await mountWorkspace(page);
+  try {
+    const { note } = addNote(workspace, "# Pan\n\nOriginal", { x: 10, y: 10 });
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    assert.equal((await workspace.beginEditing(note.id)).ok, true);
+    const session = workspace.editor.editor._session;
+    session.setBody("# Pan\n\nEdited while panning");
+
+    // Real canvas pan queues a coalesced viewport write through the workspace seam.
+    workspace.canvas.setView({ x: 90, y: 70, k: 1 });
+    await waitFor(() => privateStore.read(page).layout.viewport?.x === 90);
+    assert.equal(session.state, "editing", "ordinary panning does not stale the editor transport");
+
+    let releaseViewport;
+    const gate = new Promise(resolve => { releaseViewport = resolve; });
+    const originalSave = privateStore.save;
+    let deferred = false;
+    privateStore.save = async (...args) => {
+      if (!deferred) { deferred = true; await gate; }
+      return originalSave.apply(privateStore, args);
+    };
+    try {
+      workspace.pendingViewport = { pageId: page.id, value: { x: 120, y: 80, zoom: 1 } };
+      const viewportWrite = persistence.flushViewport(workspace);
+      await Promise.resolve();
+      const closing = workspace.editor.close();
+      await Promise.resolve();
+      releaseViewport();
+      await viewportWrite;
+      const closed = await closing;
+      assert.equal(closed.ok, true);
+      const stored = privateStore.read(page);
+      assert.equal(stored.notes[note.id].body, "# Pan\n\nEdited while panning",
+        "close flushes the final text after the pending viewport write");
+      assert.deepEqual(stored.layout.viewport, { x: 120, y: 80, zoom: 1 });
+      assert.equal(workspace.editor.isEditing, false);
+    } finally {
+      privateStore.save = originalSave;
+    }
+  } finally {
+    await workspace.editor.close().catch(() => {});
+    await discard(workspace, slot);
+    game.user = previousUser;
+  }
+});
+
 test("private layout moves, resizes, auto-size and deletion respect another tab's lock", async () => {
   const user = freshUser();
   const previousUser = game.user;

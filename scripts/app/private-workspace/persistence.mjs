@@ -172,6 +172,17 @@ export function flushViewport(ws) {
 }
 
 async function flushViewportNow(ws, pending) {
+  // With an editor open on this page, the viewport write must share the transport queue with
+  // autosave; otherwise a viewport revision can invalidate an in-flight text save.
+  if (ws.page?.id === pending.pageId && ws.editor?.isEditing) {
+    const transport = ws.editor.transport;
+    if (transport && typeof transport.saveViewport === "function") {
+      const result = await transport.saveViewport(pending.value);
+      if (result?.ok) return result;
+      // A cosmetic viewport failure must not fall through to an uncoordinated revision bump.
+      return result;
+    }
+  }
   const page = privateStore.findById(pending.pageId);
   if (!page) return { ok: false, reason: "pageChanged" };
   let status;
@@ -182,7 +193,7 @@ async function flushViewportNow(ws, pending) {
   }
   if (!status?.ok) return { ok: false, reason: "incompatible" };
   try {
-    return await persistPrivateWorkspace({
+    const saved = await persistPrivateWorkspace({
       page,
       workspace: status.workspace,
       inspected: status,
@@ -192,6 +203,14 @@ async function flushViewportNow(ws, pending) {
       pinsEnabled: pinsEnabled(),
       history: false
     });
+    // If an editor is still open on this page (for example a direct workspace call), adopt only
+    // this known successful revision so the next note save does not start from a stale CAS.
+    try {
+      if (ws.page?.id === pending.pageId && ws.editor?.isEditing) {
+        ws.editor.transport?.refreshWorkspaceRevision?.();
+      }
+    } catch { /* best effort */ }
+    return saved;
   } catch {
     // A failed viewport save is cosmetic; the next pan/zoom retries it.
     return { ok: false, reason: "storage-failed" };
