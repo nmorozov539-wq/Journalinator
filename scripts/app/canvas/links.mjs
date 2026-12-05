@@ -77,7 +77,7 @@ export function createLinkController(host) {
     return value;
   }
 
-  function drawLinks({ dirtyCards = null, dirtyPins = null } = {}) {
+  function drawLinks({ dirtyCards = null, dirtyPins = null, syncToolbar = true } = {}) {
     host.boxMapCache = null;
     const boxes = host._boxMap();
     const links = [];
@@ -124,7 +124,7 @@ export function createLinkController(host) {
           })) {
         // A missing node means the structure changed under us; fall through to a full rebuild.
       } else {
-        host._syncFloatingToolbar();
+        if (syncToolbar) host._syncFloatingToolbar();
         return;
       }
     }
@@ -626,7 +626,7 @@ export function createLinkController(host) {
     if (host.linkDrawTimer !== null) host.linkDrawCancel?.(host.linkDrawTimer);
     host.linkDrawTimer = null;
     host._syncPinPositions();
-    drawLinks({ dirtyCards, dirtyPins });
+    drawLinks({ dirtyCards, dirtyPins, syncToolbar: false });
     host._drawPinLinks({ dirtyCards, dirtyPins });
     host._syncFloatingToolbar();
   }

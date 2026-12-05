@@ -866,8 +866,33 @@ export function createAppearanceBridge(host) {
   function subscribeChanges() {
     const appearance = appearanceFacade();
     if (typeof appearance?.subscribe === "function") {
-      appearanceChangeUnsubscribe = appearance.subscribe({}, () => {
-        host._refreshBoard();
+      appearanceChangeUnsubscribe = appearance.subscribe({}, event => {
+        const types = Array.isArray(event?.types) ? event.types : [];
+        const targets = Array.isArray(event?.targets) ? event.targets : [];
+        const global = !targets.length || types.some(type =>
+          type === "definition" || type === "palette" || type === "settings" || type === "asset");
+        if (global) {
+          host._refreshBoard();
+          return;
+        }
+        const view = host._currentView();
+        const canvas = view === "private" ? host._privateWorkspace()?.canvas : host._sharedCanvas();
+        const notes = new Set();
+        let needsBoard = false;
+        for (const target of targets) {
+          const board = target?.board === "private" ? "private" : "shared";
+          if (target?.kind === "note" && typeof target.noteId === "string" && board === view) {
+            notes.add(target.noteId);
+          } else {
+            needsBoard = true;
+          }
+        }
+        if (needsBoard || !canvas) {
+          host._refreshBoard();
+          return;
+        }
+        for (const noteId of notes) canvas.refreshNote?.(noteId);
+        host._syncSelectionControls();
       });
     }
   }

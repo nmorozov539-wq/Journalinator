@@ -86,6 +86,19 @@ test("schema status flags incompatible data and blocks shared writes", () => {
   assert.deepEqual(requireWritable(status), { ok: false, reason: "incompatible-data" });
 });
 
+test("schema status cache invalidates on direct document/schema mutation", () => {
+  const before = notesStore.getSchemaStatus();
+  assert.equal(notesStore.getSchemaStatus(), before, "an unchanged snapshot reuses the decision");
+  const body = live.system.body;
+  live.system.body = 42;
+  const changed = notesStore.getSchemaStatus();
+  assert.notEqual(changed, before, "a direct stored-field change invalidates the cache");
+  assert.equal(changed.incompatible.some(entry => entry.id === live.id), true);
+  live.system.body = body;
+  const restored = notesStore.getSchemaStatus();
+  assert.equal(restored.incompatible.some(entry => entry.id === live.id), false);
+});
+
 test("layout, activity and history getters read their hidden pages without secrets", async () => {
   const ids = containers.ids;
   const layoutPage = containers.shared.pages.get(ids.layoutPage);

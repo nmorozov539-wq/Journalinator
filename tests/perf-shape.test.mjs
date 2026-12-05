@@ -304,6 +304,43 @@ test("a note content refresh keeps unrelated pins and pin links stable", () => {
   }
 });
 
+test("settled geometry-only updates skip redundant viewport and toolbar work", () => {
+  const board = makePerfBoard();
+  const canvas = mount();
+  let transforms = 0;
+  let toolbars = 0;
+  const originalTransform = canvas.viewport.applyTransform.bind(canvas.viewport);
+  const originalToolbar = canvas.inspector.syncFloatingToolbar.bind(canvas.inspector);
+  canvas.viewport.applyTransform = (...args) => { transforms += 1; return originalTransform(...args); };
+  canvas.inspector.syncFloatingToolbar = (...args) => { toolbars += 1; return originalToolbar(...args); };
+  try {
+    canvas.update(board.notes, board.layout);
+    transforms = 0;
+    toolbars = 0;
+    canvas.update(board.notes, board.layout);
+    assert.equal(transforms, 0, "an unchanged camera is not re-applied");
+    assert.ok(toolbars <= 1, `one logical update synchronizes the toolbar once (${toolbars})`);
+
+    // Geometry-only live movement changes boxes without a camera change.
+    const moved = board.notes[10]._id;
+    const card = canvas.cardEls.get(moved);
+    card.style.left = `${(Number.parseFloat(card.style.left) || 0) + 90}px`;
+    transforms = 0;
+    canvas.refreshGeometry();
+    assert.equal(transforms, 0, "a geometry refresh keeps the already-applied camera");
+
+    transforms = 0;
+    canvas.setView({ x: 20, y: 30, k: 0.9 });
+    assert.match(canvas.world.style.transform, /translate\(20px, 30px\) scale\(0\.9\)/,
+      "an actual pan/zoom still applies the transform");
+  } finally {
+    canvas.viewport.applyTransform = originalTransform;
+    canvas.inspector.syncFloatingToolbar = originalToolbar;
+    canvas.disconnectGeometry();
+    canvas.root.remove();
+  }
+});
+
 test("card-move dependencies include routed notes and explicitly referenced pins", () => {
   const ids = ["DepNoteA00000001", "DepNoteB00000001", "DepNoteC00000001"];
   const skin = { paper: "cream", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 };

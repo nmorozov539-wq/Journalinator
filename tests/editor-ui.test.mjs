@@ -1148,6 +1148,63 @@ test("inspector Auto/manual borrow the active lease and preserve exact draft and
   } finally { globalThis.game = previousGame; await editor.close(); }
 });
 
+test("appearance invalidations refresh only their target note unless the change is global", async () => {
+  const { createAppearanceBridge } = await import("../scripts/app/journal-app/appearance-bridge.mjs");
+  const previousGame = globalThis.game;
+  let listener = null;
+  const refreshed = [];
+  let boardRefreshes = 0;
+  let selectionSyncs = 0;
+  const sharedCanvas = {
+    callbacks: {},
+    root: document.createElement("div"),
+    refreshNote: noteId => { refreshed.push(noteId); return true; }
+  };
+  const privateCanvas = { callbacks: {}, root: document.createElement("div") };
+  globalThis.game = {
+    journalinator: {
+      appearance: {
+        apiVersion: 1,
+        subscribe: (options, callback) => { listener = callback; return () => { listener = null; }; }
+      }
+    }
+  };
+  try {
+    const bridge = createAppearanceBridge({
+      _currentView: () => "shared",
+      _sharedCanvas: () => sharedCanvas,
+      _privateWorkspace: () => ({ canvas: privateCanvas }),
+      _sharedEditor: () => ({ isEditing: () => false }),
+      _sharedWritable: () => true,
+      _selectionNoteLocked: () => false,
+      _noteRecord: () => null,
+      _withShortLease: async () => null,
+      _refreshBoard: () => { boardRefreshes += 1; },
+      _syncSelectionControls: () => { selectionSyncs += 1; }
+    });
+    bridge.subscribeChanges();
+    assert.equal(typeof listener, "function");
+    listener({
+      types: ["change"],
+      targets: [{ kind: "note", board: "shared", noteId: NOTE_ID }]
+    });
+    assert.deepEqual(refreshed, [NOTE_ID]);
+    assert.equal(boardRefreshes, 0, "a note-scoped appearance change does not repaint the board");
+    assert.ok(selectionSyncs > 0);
+
+    listener({
+      types: ["change"],
+      targets: [{ kind: "shared-background", board: "shared" }]
+    });
+    assert.equal(boardRefreshes, 1, "non-note/global targets still use the full board path");
+
+    listener({ types: ["palette"], targets: [{ kind: "note", board: "shared", noteId: NOTE_ID }] });
+    assert.equal(boardRefreshes, 2, "palette/definition changes invalidate globally");
+  } finally {
+    globalThis.game = previousGame;
+  }
+});
+
 test("canvas history controls retain the active text editor, draft, caret and native surface", async () => {
   const { editor, fake, host } = await openEditor();
   const journal = document.createElement("div");

@@ -123,6 +123,8 @@ export default class JournalCanvas {
     // proportional to the cards and free pins that actually changed.
     this.geometryBoxesSnapshot = new Map();
     this.pinPointSnapshot = new Map();
+    this.lastAppliedView = null;
+    this.lastAppliedConnection = null;
     this.autoSizes = new Map();
     this.autoOrigins = new Map();
     this.sizingDirty = new Set();
@@ -501,7 +503,6 @@ export default class JournalCanvas {
     this.cards.renderCard(note, stamp ?? null, width);
     this.cardRenderKeys.set(noteId, this.cards.cardRenderKey(note, stamp ?? null, width));
     this.selection.syncSelectionBar();
-    this._syncFloatingToolbar();
     this.pins.syncSelection();
     this.refreshGeometry();
     return true;
@@ -658,9 +659,11 @@ export default class JournalCanvas {
     }
 
     if (!deferGeometry) this.refreshGeometry();
-    else for (const id of this.cardEls.keys()) this.unmeasuredCards.add(id);
+    else {
+      for (const id of this.cardEls.keys()) this.unmeasuredCards.add(id);
+      this._syncFloatingToolbar();
+    }
     this.hasRenderedOnce = true;
-    this._syncFloatingToolbar();
   }
 
   refreshGeometry() {
@@ -679,7 +682,12 @@ export default class JournalCanvas {
     // board uses one coherent geometry pass.
     this.sizing.applyGeometry(this.root.clientWidth > 0 ? this.root.clientWidth : null);
     this.visualBoards.paintMoves();
-    this.viewport.applyTransform();
+    const applied = this.lastAppliedView;
+    const connectionChanged = this.lastAppliedConnection !== this.root.isConnected;
+    if (!applied || connectionChanged
+        || applied.x !== this.view.x || applied.y !== this.view.y || applied.k !== this.view.k) {
+      this.viewport.applyTransform();
+    }
     try {
       // Freeze the settled boxes once. The link/pin controllers still invalidate boxMapCache
       // between their sub-steps; within this pass they read the same snapshot instead of
@@ -1170,6 +1178,8 @@ export default class JournalCanvas {
    * zoom-compensated pin chrome, keep the selection toolbar aligned and notify the host.
    */
   _afterViewTransform() {
+    this.lastAppliedView = { x: this.view.x, y: this.view.y, k: this.view.k };
+    this.lastAppliedConnection = this.root.isConnected;
     const compact=this.root.classList.contains('jn-compact-zoom');
     if(this._compactArtwork && !compact) this.scheduleGeometry();
     this._compactArtwork=compact;
