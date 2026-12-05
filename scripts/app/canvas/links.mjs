@@ -104,6 +104,16 @@ export function createLinkController(host) {
 
     const animate = host.root.isConnected && !host.root.ownerDocument.defaultView.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     const dimmedIds = new Set(host.notes.filter(n => !host.dimMatch(n)).map(n => n._id));
+    const geometryKeys = new Map();
+    for (const entry of links) {
+      geometryKeys.set(String(entry.link.id), linkGeometryKey(entry));
+    }
+    const changedGeometry = new Set();
+    if (host.linkGeometryKeys instanceof Map) {
+      for (const [id, key] of geometryKeys) {
+        if (host.linkGeometryKeys.get(id) !== key) changedGeometry.add(id);
+      }
+    }
     // Resolve once per link: the same value drives the signature and the painted strokes.
     for (const entry of links) {
       entry.canonical = host._resolveLinkAppearance({
@@ -115,15 +125,27 @@ export function createLinkController(host) {
     // A drag only moves cards: link topology, cosmetics and state are unchanged, so rebuild the
     // geometry of only the threads whose endpoints, routed notes or attached pins changed.
     if (signature === host.linkSignature && linkStructureReady(links)) {
-      const affected = (dirtyCards || dirtyPins)
-        ? links.filter(entry => linkAffected(entry, dirtyCards, dirtyPins))
+      const affected = (dirtyCards || dirtyPins || changedGeometry.size)
+        ? links.filter(entry => changedGeometry.has(String(entry.link.id))
+          || linkAffected(entry, dirtyCards, dirtyPins))
         : links;
       if (affected.length
           && !updateLinkGeometry(affected, boxes, animate, dimmedIds, {
             partial: true, dirtyCards
           })) {
         // A missing node means the structure changed under us; fall through to a full rebuild.
+      } else if (!affected.length && dirtyCards?.size) {
+        // A moved isolated card has no dependent links but still owns a mask silhouette.
+        if (!updateThreadMask(boxes, host.threads, { dirtyIds: dirtyCards })) {
+          // fall through to a full rebuild
+        } else {
+          host.linkGeometryKeys = geometryKeys;
+          syncMaskState();
+          if (syncToolbar) host._syncFloatingToolbar();
+          return;
+        }
       } else {
+        host.linkGeometryKeys = geometryKeys;
         if (syncToolbar) host._syncFloatingToolbar();
         return;
       }
@@ -207,6 +229,7 @@ export function createLinkController(host) {
     host.threads = threads;
     host.movingThreads = new Set([...threads].filter(([, thread]) => thread.motion.moving).map(([id]) => id));
     host.linkSignature = signature;
+    host.linkGeometryKeys = geometryKeys;
     if (host.previewPath) host.svg.appendChild(host.previewPath);
     if (host.previewPin) host.svg.appendChild(host.previewPin);
     if (host.edgePin) host.svg.appendChild(host.edgePin);
@@ -286,6 +309,25 @@ export function createLinkController(host) {
   }
 
   /**
+   * Geometry-only identity. Structural signatures deliberately exclude live/persisted waypoint
+   * coordinates so drags can reuse nodes; this key notices when stored geometry actually changed.
+   */
+  function linkGeometryKey({ link }) {
+    return JSON.stringify({
+      pins: link.pins ?? null,
+      sourcePoint: link.sourcePoint ?? null,
+      targetPoint: link.targetPoint ?? null,
+      sourceSide: link.sourceSide ?? "",
+      targetSide: link.targetSide ?? "",
+      sourcePinRef: link.sourcePinRef ?? "",
+      targetPinRef: link.targetPinRef ?? "",
+      routeAnchors: (link.routeAnchors ?? []).map(entry => entry
+        ? { noteId: entry.noteId ?? "", anchorId: entry.anchorId ?? "", pinRef: entry.pinRef ?? "" }
+        : null)
+    });
+  }
+
+  /**
    * Everything that changes the SVG node structure or its classes. Geometry (position, size,
    * rotation) and live pin/pull coordinates are deliberately excluded so drags reuse the DOM.
    */
@@ -309,7 +351,7 @@ export function createLinkController(host) {
         cosmetics.secondaryColor, cosmetics.material, cosmetics.thickness, cosmetics.pattern,
         cosmetics.ends, link.hidden ? 1 : 0, link.hint ? 1 : 0,
         savedPins.length, (link.id === host.selectedLinkId || host.selectedLinkIds.has(link.id)) ? 1 : 0, dimmed ? 1 : 0,
-        sourceSide, targetSide, link.sourceAnchorId ?? "", link.targetAnchorId ?? "",
+        link.sourceAnchorId ?? "", link.targetAnchorId ?? "",
         link.sourcePinRef ?? "", link.targetPinRef ?? "",
         (link.routeAnchors ?? []).map(entry => `${entry?.noteId ?? ""}:${entry?.anchorId ?? ""}:${entry?.pinRef ?? ""}`).join(","),
         // The resolved look is structure-level: a settings change rebuilds, while a pure

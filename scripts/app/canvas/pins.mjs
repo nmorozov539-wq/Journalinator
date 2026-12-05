@@ -708,12 +708,11 @@ export function createPinController(host) {
     }
   }
 
-  /** Point snapshot for independently moving free board pins (attached pins follow cards). */
+  /** Point snapshot for board pins, including attached pins that move inside a stationary card. */
   function pointSnapshot(boxes = null) {
     const resolved = boxes ?? host._boxMap();
     const snapshot = new Map();
-    for (const [id, data] of Object.entries(host.layout.pins ?? {})) {
-      if (data.noteId) continue;
+    for (const [id] of Object.entries(host.layout.pins ?? {})) {
       const ref = boardPinRef(id);
       const at = point(ref, resolved);
       if (at) snapshot.set(ref, { x: at.x, y: at.y });
@@ -721,7 +720,7 @@ export function createPinController(host) {
     return snapshot;
   }
 
-  /** Free pins whose world point changed since the previous geometry pass. */
+  /** Board pins whose world point changed since the previous geometry pass. */
   function dirtyPinRefs(boxes, previous) {
     const current = pointSnapshot(boxes);
     const dirty = new Set();

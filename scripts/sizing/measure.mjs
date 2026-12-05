@@ -521,7 +521,7 @@ function callHeightMeasure(measure, payload) {
  * content at that width (Blank floor 120, Document/Profile floor 190). No height cap and no
  * fixed-height body: content is never cropped.
  */
-export function computeAutoSize({ parsed, layout, skin, measure, availableWidth, html } = {}) {
+export function computeAutoSize({ parsed, layout, skin, measure, availableWidth, html, ownerId = "" } = {}) {
   const policy = sizingPolicy(parsed, layout);
   const definition = resolveLayout(policy.layout);
   const width = measureIntrinsic({ parsed, layout: definition, skin, measure, availableWidth });
@@ -529,6 +529,7 @@ export function computeAutoSize({ parsed, layout, skin, measure, availableWidth,
   const measured = callHeightMeasure(measure, {
     html: typeof html === "string" ? html : undefined,
     parsed,
+    ownerId,
     width,
     layout: definition.id,
     skin: resolvedSkin,
@@ -625,7 +626,8 @@ export function createDomMeasure({
   let body = null;
   let contextKey = "";
   const textCache = new Map(); // bounded LRU: font/context/text -> width
-  const heightCache = new Map(); // bounded LRU: context/width/html -> height
+  const heightCache = new Map(); // bounded LRU: context/owner/width/html -> height
+  const ownerHeightKeys = new Map(); // owner note id -> Set(heightCache keys)
   const imageCache = new Map(); // src -> HTMLImageElement or decoded width
   const MAX_TEXT_ENTRIES = 2000;
   const MAX_HEIGHT_ENTRIES = 200;
@@ -636,6 +638,11 @@ export function createDomMeasure({
     cache.set(key, value);
     while (cache.size > limit) cache.delete(cache.keys().next().value);
     return value;
+  };
+  const dateOwner = (ownerId, key) => {
+    if (!ownerId) return;
+    if (!ownerHeightKeys.has(ownerId)) ownerHeightKeys.set(ownerId, new Set());
+    ownerHeightKeys.get(ownerId).add(key);
   };
   const revision = value => {
     try { return typeof value === "function" ? String(value() ?? 0) : String(value ?? 0); }
@@ -733,13 +740,14 @@ export function createDomMeasure({
     },
 
     /** Rendered content height at a fixed card width, including paper padding. */
-    heightAtWidth({ html, width, layout, skin } = {}) {
+    heightAtWidth({ html, width, layout, skin, ownerId = "" } = {}) {
       const node = applyContext({ skin, layout });
       if (!node) return null;
       const cardWidth = Math.max(1, Number(width) || 220);
       const source = typeof html === "string" ? html : "";
       const key = [
-        contextKey, String(cardWidth), String(layout ?? ""), sizingHash(source), String(source.length),
+        contextKey, String(ownerId), String(cardWidth), String(layout ?? ""),
+        sizingHash(source), String(source.length),
         revision(fontRevision), revision(imageRevision)
       ].join("\u0000");
       if (heightCache.has(key)) {
@@ -755,7 +763,21 @@ export function createDomMeasure({
       }
       const height = node.getBoundingClientRect?.().height || node.offsetHeight || 0;
       body.replaceChildren();
+      dateOwner(ownerId, key);
       return touch(heightCache, key, height > 0 ? height : null, MAX_HEIGHT_ENTRIES);
+    },
+
+    /**
+     * Media decoded for one owning card changed (load/error/source replacement). Drop only that
+     * card's cached heights; unrelated notes keep their measurements.
+     */
+    invalidateOwner(ownerId) {
+      if (!ownerId) return false;
+      const keys = ownerHeightKeys.get(ownerId);
+      if (!keys) return false;
+      for (const key of keys) heightCache.delete(key);
+      ownerHeightKeys.delete(ownerId);
+      return true;
     },
 
     /** Removes the hidden node; called when a canvas disconnects. */
@@ -765,6 +787,7 @@ export function createDomMeasure({
       contextKey = "";
       textCache.clear();
       heightCache.clear();
+      ownerHeightKeys.clear();
       imageCache.clear();
     }
   };

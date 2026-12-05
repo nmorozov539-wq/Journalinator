@@ -72,6 +72,7 @@ export default class JournalCanvas {
     this.previewGeometry = null;
     this.threads = new Map();
     this.linkSignature = null;
+    this.linkGeometryKeys = null;
     this.linkCosmeticsCache = new WeakMap();
     this.linkGroupEls = new Map();
     this.linkHitEls = new Map();

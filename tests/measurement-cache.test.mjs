@@ -11,6 +11,33 @@ const { createDomMeasure } = await import("../scripts/sizing/measure.mjs");
 const SKIN = { paper: "cream", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 };
 const STYLE = { size: 16, weight: 400, lineHeight: 1.5 };
 
+test("owner media invalidation drops only that note's cached height", () => {
+  let height = 100;
+  const original = dom.window.Element.prototype.getBoundingClientRect;
+  dom.window.Element.prototype.getBoundingClientRect = function patched() {
+    return { width: 300, height, top: 0, left: 0, right: 300, bottom: height, x: 0, y: 0 };
+  };
+  const measure = createDomMeasure({ document: dom.window.document });
+  try {
+    const html = "<p>Image note</p>";
+    assert.equal(measure.heightAtWidth({ html, width: 300, layout: "plain", skin: SKIN,
+      ownerId: "NoteA" }), 100);
+    assert.equal(measure.heightAtWidth({ html, width: 300, layout: "plain", skin: SKIN,
+      ownerId: "NoteB" }), 100);
+    height = 240;
+    assert.equal(measure.heightAtWidth({ html, width: 300, layout: "plain", skin: SKIN,
+      ownerId: "NoteA" }), 100, "the cached owner height is still used before invalidation");
+    assert.equal(measure.invalidateOwner("NoteA"), true);
+    assert.equal(measure.heightAtWidth({ html, width: 300, layout: "plain", skin: SKIN,
+      ownerId: "NoteA" }), 240, "owner media invalidation forces a fresh height");
+    assert.equal(measure.heightAtWidth({ html, width: 300, layout: "plain", skin: SKIN,
+      ownerId: "NoteB" }), 100, "an unrelated note keeps its cached height");
+  } finally {
+    measure.dispose();
+    dom.window.Element.prototype.getBoundingClientRect = original;
+  }
+});
+
 test("DOM text measurement caches identical metrics and invalidates on typography/width changes", () => {
   let rectCalls = 0;
   const original = dom.window.Element.prototype.getBoundingClientRect;
