@@ -191,7 +191,9 @@ export function createPrivateTransport({
     }
 
     try {
-      const saved = await privateStore.save(page, working, status.rev);
+      const saved = await privateStore.save(page, working, status.rev, {
+        inspected: status, history: false
+      });
       workspaceRev = saved.rev;
       confirmedBody = body;
       confirmedRevision = nextRevision;
@@ -243,7 +245,9 @@ export function createPrivateTransport({
       return { ok: true, revision: note.revision, saved: false, workspaceRev: status.rev };
     }
     try {
-      const saved = await privateStore.save(page, result.workspace, status.rev);
+      const saved = await privateStore.save(page, result.workspace, status.rev, {
+        inspected: status, history: false
+      });
       workspaceRev = saved.rev;
       confirmedBody = note.body;
       confirmedRevision = note.revision;
@@ -407,7 +411,7 @@ export function createPrivateTransport({
       savedNote.skin = cleanSkin;
       savedNote.updatedAt = updatedAt;
       try {
-        const saved = await privateStore.save(page, next, status.rev);
+        const saved = await privateStore.save(page, next, status.rev, { inspected: status });
         workspaceRev = saved.rev;
         return {
           type: "noteAppearanceAck",

@@ -103,6 +103,7 @@ async function persistWorkspaceNow(ws, mutator, { silent = false, expectedRev = 
     const result = await persistPrivateWorkspace({
       page,
       workspace: status.workspace,
+      inspected: status,
       privateStore,
       expectedRev: rev,
       mutator,
@@ -184,10 +185,12 @@ async function flushViewportNow(ws, pending) {
     return await persistPrivateWorkspace({
       page,
       workspace: status.workspace,
+      inspected: status,
       privateStore,
       expectedRev: status.rev,
       mutator: data => { data.layout.viewport = pending.value; },
-      pinsEnabled: pinsEnabled()
+      pinsEnabled: pinsEnabled(),
+      history: false
     });
   } catch {
     // A failed viewport save is cosmetic; the next pan/zoom retries it.

@@ -425,14 +425,20 @@ class PrivateStore {
     if (expectedRev !== null && expectedRev !== rev) {
       throw new Error(t("JN.Private.SaveConflict"));
     }
-    const before = this.inspectWorkspace(page);
+    // A caller that just inspected this exact revision may lend the snapshot back, avoiding a
+    // second JSON parse/normalize pass. A different/missing revision is always re-inspected.
+    const inspected = options.inspected;
+    const before = inspected?.ok && Number(inspected.rev) === rev
+      ? inspected
+      : this.inspectWorkspace(page);
     const clean = requireCurrentWorkspace(workspace, { rev });
     await page.update({
       [`flags.${MODULE_ID}.${FLAG}.workspace`]: JSON.stringify(clean),
       [`flags.${MODULE_ID}.${FLAG}.rev`]: rev + 1
     });
     if (before.ok && this.ownerId(page) === game.user?.id && this.state(page) === "active") {
-      recordPrivateCanvas(page, before.workspace, clean, options);
+      const { inspected: _inspected, ...historyOptions } = options;
+      recordPrivateCanvas(page, before.workspace, clean, historyOptions);
     }
     return { workspace: clean, rev: rev + 1 };
   }

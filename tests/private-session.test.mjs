@@ -351,6 +351,30 @@ test("save acknowledgements, no-op saves, stale base revisions and appearance", 
   coordinator.dispose();
 });
 
+test("a private body save reuses the transport's validated workspace snapshot", async () => {
+  const { page, user, noteId } = await makePrivateNote({ body: "# Original" });
+  const clock = makeClock();
+  const { transport } = makeTransport({ page, user, noteId, clock });
+  assert.equal((await transport.begin({ noteId })).type, "noteEditGranted");
+  const original = store.inspectWorkspace;
+  let inspections = 0;
+  store.inspectWorkspace = function counted(...args) {
+    inspections += 1;
+    return original.apply(this, args);
+  };
+  try {
+    const saved = await transport.save({
+      noteId, sequence: 1, baseRevision: 0, body: "# Changed once"
+    });
+    assert.equal(saved.type, "noteSaveAck");
+    assert.equal(inspections, 1,
+      "the store reuses the snapshot already validated by the transport");
+  } finally {
+    store.inspectWorkspace = original;
+  }
+  await transport.end({ noteId, sequence: 2, baseRevision: 1 });
+});
+
 test("an externally changed workspace rev rejects the save without overwriting", async () => {
   const { page, user, noteId } = await makePrivateNote();
   const clock = makeClock();

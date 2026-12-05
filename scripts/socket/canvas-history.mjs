@@ -31,14 +31,73 @@ function sharedEntry() {
   const ids = getContainerIds();
   return ids?.shared ? game.journal.get(ids.shared) : null;
 }
-export function sharedCanvasSnapshot(shared = sharedEntry()) {
+export function sharedCanvasSnapshot(shared = sharedEntry(), projection = null) {
   const result = { notes: {}, layout: {} };
+  const wantsNote = id => !projection?.notes || projection.notes.has(id);
+  const wantsLayout = projection?.layout !== false;
   for (const page of shared?.pages?.values?.() ?? []) {
+    const noteWanted = page.type === "fvtt-journalinator.note" && wantsNote(page.id);
+    const layoutWanted = wantsLayout && page.id === getContainerIds()?.layoutPage;
+    if (!noteWanted && !layoutWanted) continue;
     const system = page.system?.toObject?.() ?? page.system;
-    if (page.type === "fvtt-journalinator.note") result.notes[page.id] = canvasNote(system);
-    if (page.id === getContainerIds()?.layoutPage) result.layout = canvasLayout(system);
+    if (noteWanted) result.notes[page.id] = canvasNote(system);
+    if (layoutWanted) result.layout = canvasLayout(system);
   }
   return result;
+}
+
+/**
+ * Explicit capture scope for a command. Single-object layout-only writes (the common card
+ * move/resize/port and label/anchor commands) never read every note model. Commands that can
+ * touch note links, many owners or created/deleted documents explicitly fall back to the safe
+ * full snapshot.
+ */
+function historyCapturePlan(message) {
+  const noteIds = new Set();
+  const add = value => { if (typeof value === "string" && value) noteIds.add(value); };
+  const note = () => ({ notes: noteIds, layout: false });
+  switch (message?.type) {
+    case "moveCard":
+    case "moveCards":
+    case "setCardPorts":
+    case "setCardSizing":
+    case "addLabel":
+    case "updateLabel":
+    case "removeLabel":
+    case "addCardAnchor":
+    case "moveCardAnchor":
+    case "removeCardAnchor":
+    case "visualBoard":
+      return { notes: noteIds, layout: true };
+    case "saveNoteAppearance":
+      add(message.noteId);
+      return note();
+    case "applyAppearance":
+      if (message.target?.kind === "note" && typeof message.target.noteId === "string") {
+        add(message.target.noteId);
+        return note();
+      }
+      return null;
+    case "updateLink":
+    case "deleteLink":
+      add(message.noteId);
+      return { notes: noteIds, layout: true };
+    case "createLink":
+      add(message.sourceId);
+      add(message.targetId);
+      return { notes: noteIds, layout: true };
+    case "routeNoteOnLink":
+    case "detachRouteNote":
+    case "clearThreadPins":
+      add(message.noteId);
+      add(message.sourceId);
+      return { notes: noteIds, layout: true };
+    case "setMainPinEnabled":
+      add(message.noteId);
+      return { notes: noteIds, layout: true };
+    default:
+      return null;
+  }
 }
 /** Produce exact Foundry updates, including explicit key removals instead of deep-merge ghosts. */
 export function documentHistoryPatch(before, after) {
@@ -125,17 +184,21 @@ export async function withSharedCanvasHistory(message, userId, action, { acknowl
     if (removed.size) for (const stack of histories.values()) stack.discardWhere(changes => historyTouchesNotes(changes, removed));
     return result;
   }
-  const before = sharedCanvasSnapshot();
   const { canvasHistoryGroup: group, ...command } = message;
+  const plan = historyCapturePlan(command);
+  const before = plan ? null : sharedCanvasSnapshot();
+  const beforeScoped = plan ? sharedCanvasSnapshot(undefined, plan) : before;
   const result = await action(command);
-  const after = sharedCanvasSnapshot();
+  const after = plan ? null : sharedCanvasSnapshot();
   if (result === false || /Rejected$|Denied$/.test(result?.type ?? "")) return result;
+  const afterScoped = plan ? sharedCanvasSnapshot(undefined, plan) : after;
   // Creation is reversed by trashing the note, retaining its current text and stable id for Redo.
-  for (const [id, note] of Object.entries(after.notes)) {
+  if (!plan) for (const [id, note] of Object.entries(after.notes)) {
     if (!Object.hasOwn(before.notes, id)) before.notes[id] = {
       ...cloneHistory(note), deleted: { at: Date.now(), by: userId, lastCard: cloneHistory(sharedEntry()?.pages.get(getContainerIds()?.layoutPage)?.system.cards?.[id] ?? {}), undoId: null }
     };
   }
-  history.record(before, after, typeof group === "string" && group.length <= 100 ? group : null);
+  history.record(plan ? beforeScoped : before, plan ? afterScoped : after,
+    typeof group === "string" && group.length <= 100 ? group : null);
   return result;
 }

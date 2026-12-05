@@ -28,7 +28,8 @@ function deepClone(value) {
  * concurrent private save.
  */
 export async function persistPrivateWorkspace({
-  page, workspace, privateStore, expectedRev, mutator, pinsEnabled = true, historyGroup = null
+  page, workspace, privateStore, expectedRev, mutator, pinsEnabled = true,
+  historyGroup = null, history = true, inspected = null
 } = {}) {
   if (!privateStore || typeof privateStore.save !== "function") {
     throw new TypeError("persistPrivateWorkspace requires privateStore.save");
@@ -72,6 +73,9 @@ export async function persistPrivateWorkspace({
     }
   }
 
-  const saved = await privateStore.save(page, data, expectedRev, { historyGroup });
+  const saved = await privateStore.save(page, data, expectedRev, {
+    historyGroup, history,
+    ...(inspected?.ok && Number(inspected.rev) === expectedRev ? { inspected } : {})
+  });
   return { workspace: saved.workspace, rev: saved.rev };
 }

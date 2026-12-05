@@ -1318,6 +1318,8 @@ test("private viewport persists per workspace page and restores with the native 
       const stored = workspace.workspace.layout?.viewport;
       return stored && Math.abs(stored.x - 140) < 0.5 && Math.abs(stored.y + 60) < 0.5;
     });
+    assert.equal(workspace.canvasHistoryState().canUndo, false,
+      "a viewport-only write never creates a canvas-history step");
     workspace.reloadWorkspace();
     assert.ok(workspace.workspace.layout.viewport);
     assert.equal(Math.round(workspace.workspace.layout.viewport.x), 140);

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createCanvasHistory, matchesHistory, patchHistory } from "../scripts/canvas-history.mjs";
-import { Hooks, installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
+import { Hooks, installFoundry, makeContainers, makeUser, JournalEntryPage } from "./fake-foundry.mjs";
 import { requestEditReply, requestWrite } from "../scripts/socket.mjs";
 import { clientSessionId } from "../scripts/edit-session.mjs";
 import { privateStore } from "../scripts/store/private-store.mjs";
@@ -281,4 +281,54 @@ test("thread creation and pin merge replay through the same shared history", asy
   assert.equal(await command("redo"), true);
   assert.equal(a.system.attachment.mainPinEnabled, false);
   assert.equal(b.system.links[0].id, link.id);
+});
+
+test("a single-card move captures only layout, not every note model", async () => {
+  const { withSharedCanvasHistory } = await import("../scripts/socket/canvas-history.mjs");
+  const makeMoveNote = async index => {
+    const page = await JournalEntryPage.create({
+      name: `move-${index}`,
+      type: "fvtt-journalinator.note",
+      system: {
+        schemaVersion: 2, body: `# Note ${index}\n\nBody`, revision: 0, layout: "plain",
+        skin: resolveSkin({}), authorId: gm.id, createdAt: 1, updatedAt: 1,
+        attachment: { mainPinEnabled: true, mainSnapRadius: 1, minorSnapRadius: 1, pinStyle: "default" },
+        links: []
+      }
+    }, { parent: containers.shared });
+    const system = page.system;
+    page.system = {
+      ...system,
+      toObject() {
+        noteReads += 1;
+        const { toObject: _ignored, ...data } = this;
+        return structuredClone(data);
+      }
+    };
+    await layout.update({ [`system.cards.${page.id}`]: {
+      x: 40 + index * 10, y: 40, rotation: 0, anchors: { main: { kind: "main", x: 0.5, y: 0 } }
+    } });
+    return page;
+  };
+  let noteReads = 0;
+  const notes = [];
+  for (let index = 0; index < 100; index += 1) notes.push(await makeMoveNote(index));
+  noteReads = 0;
+  const target = notes[0];
+  const initialX = layout.system.cards[target.id].x;
+  const result = await withSharedCanvasHistory(
+    { type: "moveCard", noteId: target.id },
+    gm.id,
+    async () => {
+      await layout.update({ [`system.cards.${target.id}.x`]: initialX + 100 });
+      return { type: "writeApplied" };
+    },
+    { acknowledge: () => {}, notify: () => {} }
+  );
+  assert.ok(result);
+  assert.equal(noteReads, 0,
+    "a layout-only move does not call toObject() for unrelated note models");
+  assert.equal(await command(), true);
+  assert.equal(layout.system.cards[target.id].x, initialX,
+    "the scoped delta still replays the moved card");
 });

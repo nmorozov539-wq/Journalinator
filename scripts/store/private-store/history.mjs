@@ -31,7 +31,9 @@ export async function recordHistory(store, page, noteId, entry, { expectedRev = 
   if (!result.recorded) {
     return { recorded: false, entry: null, workspace: status.workspace, rev: status.rev };
   }
-  const saved = await store.save(page, result.workspace, expectedRev ?? status.rev);
+  const saved = await store.save(page, result.workspace, expectedRev ?? status.rev, {
+    inspected: status, history: false
+  });
   return { recorded: true, entry: result.entry, workspace: saved.workspace, rev: saved.rev };
 }
 
@@ -42,7 +44,9 @@ export async function checkpointHistoryIfDue(store, page, noteId, entry, { expec
   if (!result.recorded) {
     return { recorded: false, entry: null, workspace: status.workspace, rev: status.rev };
   }
-  const saved = await store.save(page, result.workspace, expectedRev ?? status.rev);
+  const saved = await store.save(page, result.workspace, expectedRev ?? status.rev, {
+    inspected: status, history: false
+  });
   return { recorded: true, entry: result.entry, workspace: saved.workspace, rev: saved.rev };
 }
 
@@ -56,7 +60,9 @@ export async function recordPreRestore(store, page, noteId, entry, { expectedRev
   if (!result.recorded) {
     return { recorded: false, entry: null, workspace: status.workspace, rev: status.rev };
   }
-  const saved = await store.save(page, result.workspace, expectedRev ?? status.rev);
+  const saved = await store.save(page, result.workspace, expectedRev ?? status.rev, {
+    inspected: status, history: false
+  });
   return { recorded: true, entry: result.entry, workspace: saved.workspace, rev: saved.rev };
 }
 
@@ -67,6 +73,8 @@ export async function deleteHistory(store, page, noteIds, { expectedRev = null }
   if (!result.removed) {
     return { removed: 0, workspace: status.workspace, rev: status.rev };
   }
-  const saved = await store.save(page, result.workspace, expectedRev ?? status.rev);
+  const saved = await store.save(page, result.workspace, expectedRev ?? status.rev, {
+    inspected: status, history: false
+  });
   return { removed: result.removed, workspace: saved.workspace, rev: saved.rev };
 }
