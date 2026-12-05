@@ -5,7 +5,7 @@ import showdown from "showdown";
 
 const dom = new JSDOM("<!doctype html><body></body>", { pretendToBeVisual: true, url: "http://localhost/" });
 for (const key of [
-  "document", "window", "Node", "HTMLElement", "Event", "KeyboardEvent",
+  "document", "window", "Node", "HTMLElement", "Element", "Event", "KeyboardEvent",
   "MouseEvent", "InputEvent", "Range", "NodeFilter"
 ]) globalThis[key] = dom.window[key];
 globalThis.addEventListener = dom.window.addEventListener.bind(dom.window);
@@ -191,6 +191,179 @@ test("an image load invalidates only its owning card", () => {
       "an unrelated card keeps its measurement");
     assert.equal(canvas.imageVersion, version,
       "a card image does not bump the global image revision");
+  } finally {
+    canvas.disconnectGeometry();
+    canvas.root.remove();
+  }
+});
+
+function countSetAttributes() {
+  const original = Element.prototype.setAttribute;
+  let count = 0;
+  Element.prototype.setAttribute = function patched(name, value) {
+    count += 1;
+    return original.call(this, name, value);
+  };
+  return {
+    get count() { return count; },
+    restore() { Element.prototype.setAttribute = original; }
+  };
+}
+
+function boardPinNodes(canvas) {
+  return new Set(canvas.pinLayer.querySelectorAll(".jn-board-pin-control"));
+}
+
+function pinLinkNodes(canvas) {
+  return new Set(canvas.pinLinksSvg.querySelectorAll("g[data-pin-link]"));
+}
+
+test("identical and geometry-only updates preserve stable board pins and pin-link nodes", () => {
+  const board = makePerfBoard();
+  const canvas = mount();
+  try {
+    canvas.update(board.notes, board.layout);
+    const pinned = boardPinNodes(canvas);
+    const pinLinked = pinLinkNodes(canvas);
+    assert.equal(pinned.size, 40);
+    assert.equal(pinLinked.size, 39);
+
+    const counter = countSetAttributes();
+    try {
+      canvas.update(board.notes, board.layout);
+    } finally {
+      counter.restore();
+    }
+    assert.deepEqual(boardPinNodes(canvas), pinned,
+      "an identical update replaces zero board pins");
+    assert.deepEqual(pinLinkNodes(canvas), pinLinked,
+      "an identical update replaces zero pin-link groups");
+
+    // A single-card move updates dependent geometry but leaves unrelated threads and every
+    // stable pin/pin-link node in place.
+    const movingId = board.notes[10]._id;
+    let unrelatedLink = null;
+    let unrelatedGroup = null;
+    for (const note of board.notes) {
+      const link = (note.system.links ?? []).find(entry =>
+        note._id !== movingId && entry.targetId !== movingId);
+      if (!link) continue;
+      unrelatedLink = link;
+      unrelatedGroup = canvas.linkGroupEls.get(String(link.id));
+      break;
+    }
+    assert.ok(unrelatedLink && unrelatedGroup, "a thread unrelated to the moving card exists");
+    const beforePath = unrelatedGroup.querySelector(".jn-thread-layer")?.getAttribute("d");
+
+    board.layout.cards[movingId].x += 137;
+    const moveCounter = countSetAttributes();
+    try {
+      canvas.update(board.notes, board.layout);
+    } finally {
+      moveCounter.restore();
+    }
+    assert.deepEqual(boardPinNodes(canvas), pinned,
+      "a card move replaces zero board pins");
+    assert.deepEqual(pinLinkNodes(canvas), pinLinked,
+      "a card move replaces zero pin-link groups");
+    assert.equal(canvas.linkGroupEls.get(String(unrelatedLink.id)), unrelatedGroup,
+      "the unrelated thread keeps its node");
+    assert.equal(unrelatedGroup.querySelector(".jn-thread-layer")?.getAttribute("d"), beforePath,
+      "the unrelated thread keeps its path attributes");
+    assert.ok(moveCounter.count < 400,
+      `a single-card move should not rewrite the whole board (${moveCounter.count} setAttribute calls)`);
+  } finally {
+    canvas.disconnectGeometry();
+    canvas.root.remove();
+  }
+});
+
+test("a note content refresh keeps unrelated pins and pin links stable", () => {
+  const board = makePerfBoard();
+  const canvas = mount();
+  try {
+    canvas.update(board.notes, board.layout);
+    const pinned = boardPinNodes(canvas);
+    const pinLinked = pinLinkNodes(canvas);
+    const target = board.notes[25];
+    target.system.body = `${target.system.body}\n\nRemote edit`;
+    target.system.revision = 4;
+    const counter = countSetAttributes();
+    try {
+      canvas.update(board.notes, board.layout);
+    } finally {
+      counter.restore();
+    }
+    assert.deepEqual(boardPinNodes(canvas), pinned);
+    assert.deepEqual(pinLinkNodes(canvas), pinLinked);
+    assert.ok(counter.count < 900,
+      `one note refresh should not rewrite every link/pin (${counter.count} setAttribute calls)`);
+  } finally {
+    canvas.disconnectGeometry();
+    canvas.root.remove();
+  }
+});
+
+test("card-move dependencies include routed notes and explicitly referenced pins", () => {
+  const ids = ["DepNoteA00000001", "DepNoteB00000001", "DepNoteC00000001"];
+  const skin = { paper: "cream", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 };
+  const link = (id, extra = {}) => ({
+    id, targetId: ids[1], sourceAnchorId: "main", targetAnchorId: "main",
+    direction: "one", materialId: "thread", thickness: 1, color: "#6b5137",
+    secondaryColor: null, pattern: "solid", ends: "none", hang: false, slack: 1,
+    ...extra
+  });
+  const notes = ids.map((id, index) => ({
+    _id: id,
+    system: {
+      body: `# ${id}`, layout: "plain", skin, authorId: "GMuser0000000001",
+      links: index === 0 ? [
+        link("DepLinkPlain00001"),
+        link("DepLinkRouted0001", { routeAnchors: [{ noteId: ids[2], anchorId: "main" }] }),
+        link("DepLinkPin000001", { sourcePinRef: "p:DepOwnedPin00001" }),
+        link("DepLinkFree00001", { sourcePinRef: "p:DepFreePin000001" })
+      ] : [],
+      attachment: { mainPinEnabled: true, mainSnapRadius: 1, minorSnapRadius: 1, pinStyle: "enamel" }
+    }
+  }));
+  const cards = Object.fromEntries(ids.map((id, index) => [id, {
+    x: 40 + index * 320, y: 40, rotation: 0,
+    sizing: { mode: "manual", width: 220, minHeight: 120 },
+    anchors: { main: { kind: "main", x: 0.5, y: 0 } }
+  }]));
+  const pins = {
+    DepOwnedPin00001: { id: "DepOwnedPin00001", noteId: ids[2], x: 0.5, y: 0.5 },
+    DepFreePin000001: { id: "DepFreePin000001", noteId: null, x: 300, y: 500 }
+  };
+  const layout = { cards, labels: {}, pins, pinLinks: {}, viewport: null };
+  const canvas = mount();
+  try {
+    canvas.update(notes, layout);
+    const paths = () => Object.fromEntries([...canvas.linkGroupEls].map(([id, group]) => [
+      id, group.querySelector(".jn-thread-layer")?.getAttribute("d")
+    ]));
+    const before = paths();
+
+    // Moving C changes only the routed thread (and the owned pin's own point), not the
+    // plain thread or the path driven by the free pin.
+    cards[ids[2]].y += 140;
+    canvas.update(notes, layout);
+    const afterCardMove = paths();
+    assert.equal(afterCardMove.DepLinkPlain00001, before.DepLinkPlain00001);
+    assert.equal(afterCardMove.DepLinkFree00001, before.DepLinkFree00001);
+    assert.notEqual(afterCardMove.DepLinkRouted0001, before.DepLinkRouted0001,
+      "a moved routed-waypoint note updates its thread");
+    assert.notEqual(afterCardMove.DepLinkPin000001, before.DepLinkPin000001,
+      "a moved card owning an explicitly referenced pin updates that thread");
+
+    // Moving the free pin updates only the thread that explicitly names it.
+    const beforeFree = paths();
+    pins.DepFreePin000001.x += 90;
+    canvas.update(notes, layout);
+    const afterFree = paths();
+    assert.notEqual(afterFree.DepLinkFree00001, beforeFree.DepLinkFree00001);
+    assert.equal(afterFree.DepLinkPlain00001, beforeFree.DepLinkPlain00001);
+    assert.equal(afterFree.DepLinkRouted0001, beforeFree.DepLinkRouted0001);
   } finally {
     canvas.disconnectGeometry();
     canvas.root.remove();

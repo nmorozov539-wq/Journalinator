@@ -119,6 +119,10 @@ export default class JournalCanvas {
     // Frozen per-pass box snapshot while refreshGeometry runs. Link/pin code invalidates
     // boxMapCache mid-pass; this keeps the settled geometry from being rebuilt twice.
     this.geometryBoxes = null;
+    // Last settled geometry/pin points, used to turn a full-board refresh into work that is
+    // proportional to the cards and free pins that actually changed.
+    this.geometryBoxesSnapshot = new Map();
+    this.pinPointSnapshot = new Map();
     this.autoSizes = new Map();
     this.autoOrigins = new Map();
     this.sizingDirty = new Set();
@@ -681,7 +685,13 @@ export default class JournalCanvas {
       // between their sub-steps; within this pass they read the same snapshot instead of
       // rebuilding a second full card-box map.
       this.geometryBoxes = this.cards.boxMap();
-      this.links.flushLinkDraw();
+      const dirtyCards = this.#dirtyGeometryCards(this.geometryBoxes);
+      const dirtyPins = this.pins.dirtyPinRefs(this.geometryBoxes, this.pinPointSnapshot);
+      this.links.flushLinkDraw({ dirtyCards, dirtyPins });
+      this.geometryBoxesSnapshot = new Map(
+        [...this.geometryBoxes].map(([id, box]) => [id, { ...box }])
+      );
+      this.pinPointSnapshot = this.pins.pointSnapshot(this.geometryBoxes);
     } finally {
       this.geometryBoxes = null;
     }
@@ -705,6 +715,22 @@ export default class JournalCanvas {
       });
       for (const card of this.cardEls.values()) this.cardResizeObserver.observe(card, { box: "border-box" });
     }
+  }
+
+  /** Cards whose settled box changed since the previous geometry pass (or appeared/left). */
+  #dirtyGeometryCards(boxes) {
+    const dirty = new Set();
+    const previous = this.geometryBoxesSnapshot;
+    for (const [id, box] of boxes) {
+      const before = previous.get(id);
+      if (!before || before.x !== box.x || before.y !== box.y
+          || before.w !== box.w || before.h !== box.h
+          || (before.rotation ?? 0) !== (box.rotation ?? 0)) {
+        dirty.add(id);
+      }
+    }
+    for (const id of previous.keys()) if (!boxes.has(id)) dirty.add(id);
+    return dirty;
   }
 
   /**
@@ -868,8 +894,8 @@ export default class JournalCanvas {
   }
 
   /** Link draw flush seam: repaint pin-link nodes after the note links. */
-  _drawPinLinks() {
-    this.pins.drawPinLinks();
+  _drawPinLinks(options = {}) {
+    this.pins.drawPinLinks(options);
   }
 
   /** Host seam for legacy endpoint-dot visibility (link controller). */
