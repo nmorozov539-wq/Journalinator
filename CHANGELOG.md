@@ -2,6 +2,18 @@
 
 Patch notes for every published Journalinator version, plus the historical investigation-board/pre-alpha builds that were skipped at the time. Versions 0.4–0.7 were not published as separate Journalinator releases; 0.7.25 is the investigation-board build recorded here.
 
+## 0.12.0 — Authoritative state, incremental canvas work and caching
+
+- Fixed editor consistency: a successful edit grant now synchronizes an untouched source surface with the authoritative body and presentation metadata, while typing, IME composition and an intentionally recovered draft are preserved. Type-then-revert is still treated as a deliberate edit.
+- A failed edit acquisition now closes its mounted session (keeping the local draft) so the next attempt acquires a real lease instead of returning `alreadyEditing`; late grants after close/switch release their lease and never revive a discarded editor.
+- Single-note edit-state replies now carry authoritative body and revision together. Timeouts, malformed/missing responses, deleted notes and body/revision mismatches remain uncertain and never become fabricated successful saves. History restore checkpoints use the granted body+revision and refuse replacement when the mandatory checkpoint did not persist.
+- Private workspace document updates reload only the matching confirmed page, active-page deletion clears stale state without writing, viewport flushes are serialized with the page write queue and target their captured page, and private move/resize/auto-size/deletion/visual-board actions respect private coordinator locks.
+- Canvas geometry is proportional to changed objects: board pins and pin-link groups reconcile by stable id, dependent note links include routed notes and explicitly referenced pins, unchanged masks/threads keep their nodes and paths, and a geometry-only refresh no longer reapplies an unchanged camera transform or repeats toolbar synchronization.
+- Appearance invalidations refresh only their target note unless the change is global; hidden/unchanged inspectors skip measurements; shared schema status is cached with complete field-signature invalidation.
+- Typing now performs one mirror render per ordinary input. Card view reuses its parse in the canonical note renderer when body/layout/template match; search labels/excerpts/match text and DOM text/height/image measurements use bounded caches keyed by their real dependencies.
+- Shared history captures only the affected layout/notes for single-object commands, with explicit full-snapshot fallback for create/delete/trash/paste/publish/clipboard/pin-graph operations. Private body/history writes reuse the validated workspace snapshot, and viewport-only writes skip canvas history entirely.
+- Validated with the offline test suite, syntax/whitespace checks and isolated operation-count benchmarks. No live Foundry multiplayer, IME, GPU, image/font-load or layout checks were performed for this pass; those remain pending.
+
 ## 0.11.9 — Shortcuts, universal deletion and clipboard
 
 - Added one scoped action/keybinding foundation shared by the left toolbar and keyboard dispatch. The approved defaults are Ctrl/Cmd+N for one-shot note creation, Ctrl/Cmd+K for canvas search, object Copy/Cut/Paste on a focused canvas, the existing Undo/Redo chords, Delete/Backspace for selection deletion and Enter for editing the selected note. All other registered toolbar actions start unbound. A working versioned binding editor exists in code but is deliberately not mounted, exposed in Settings or reachable from the UI in this release.

@@ -2,9 +2,9 @@
 
 Contributor documentation for the current source:
 
-- [0.12.0 optimization plan](0.12.0-optimization-plan.md) — active implementation work order,
-  milestone commits and acceptance gates; [review baseline](0.12.0-review-baseline.md) and
-  [OpenCode prompt](0.12.0-opencode-prompt.md).
+- [0.12.0 optimization report](0.12.0-implementation-report.md) — completed offline milestones,
+  validation and pending live checks; [plan](0.12.0-optimization-plan.md),
+  [review baseline](0.12.0-review-baseline.md) and [OpenCode prompt](0.12.0-opencode-prompt.md).
 - [Appearance API](APPEARANCE-API.md) — targets, envelopes, definitions, resolution, renderers,
   interface tokens, writes and extension rules for `scripts/appearance/`.
 - [Undo and Redo](UNDO-REDO.md) — independent shared/private canvas histories, native text
