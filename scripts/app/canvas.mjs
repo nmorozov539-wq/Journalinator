@@ -907,8 +907,8 @@ export default class JournalCanvas {
   }
 
   /** Link draw flush seam: repaint pin-link nodes after the note links. */
-  _drawPinLinks(options = {}) {
-    this.pins.drawPinLinks(options);
+  _drawPinLinks() {
+    this.pins.drawPinLinks();
   }
 
   /** Host seam for legacy endpoint-dot visibility (link controller). */

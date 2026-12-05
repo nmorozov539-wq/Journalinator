@@ -70,3 +70,17 @@ test("DOM text measurement caches identical metrics and invalidates on typograph
     dom.window.Element.prototype.getBoundingClientRect = original;
   }
 });
+
+test("evicting a measurement removes its owner index entry", () => {
+  const measure = createDomMeasure({ document: dom.window.document });
+  try {
+    for (let i = 0; i < 205; i++) {
+      measure.heightAtWidth({ html: "<p>Body</p>", width: 300, layout: "plain",
+        skin: SKIN, ownerId: `note-${i}` });
+    }
+    assert.equal(measure.invalidateOwner("note-0"), false);
+    assert.equal(measure.invalidateOwner("note-204"), true);
+  } finally {
+    measure.dispose();
+  }
+});

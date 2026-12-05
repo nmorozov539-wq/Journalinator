@@ -639,7 +639,7 @@ export function createDomMeasure({
     while (cache.size > limit) cache.delete(cache.keys().next().value);
     return value;
   };
-  const dateOwner = (ownerId, key) => {
+  const trackOwner = (ownerId, key) => {
     if (!ownerId) return;
     if (!ownerHeightKeys.has(ownerId)) ownerHeightKeys.set(ownerId, new Set());
     ownerHeightKeys.get(ownerId).add(key);
@@ -753,7 +753,7 @@ export function createDomMeasure({
       if (heightCache.has(key)) {
         const cached = heightCache.get(key);
         touch(heightCache, key, cached, MAX_HEIGHT_ENTRIES);
-        return cached;
+        return cached.height;
       }
       node.style.width = `${cardWidth}px`;
       node.style.minHeight = "0";
@@ -763,8 +763,17 @@ export function createDomMeasure({
       }
       const height = node.getBoundingClientRect?.().height || node.offsetHeight || 0;
       body.replaceChildren();
-      dateOwner(ownerId, key);
-      return touch(heightCache, key, height > 0 ? height : null, MAX_HEIGHT_ENTRIES);
+      if (heightCache.size >= MAX_HEIGHT_ENTRIES) {
+        const oldest = heightCache.keys().next().value;
+        const { ownerId: owner } = heightCache.get(oldest);
+        const keys = ownerHeightKeys.get(owner);
+        keys?.delete(oldest);
+        if (keys?.size === 0) ownerHeightKeys.delete(owner);
+        heightCache.delete(oldest);
+      }
+      trackOwner(ownerId, key);
+      const entry = { ownerId, height: height > 0 ? height : null };
+      return touch(heightCache, key, entry, MAX_HEIGHT_ENTRIES).height;
     },
 
     /**

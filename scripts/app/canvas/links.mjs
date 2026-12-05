@@ -131,7 +131,7 @@ export function createLinkController(host) {
         : links;
       if (affected.length
           && !updateLinkGeometry(affected, boxes, animate, dimmedIds, {
-            partial: true, dirtyCards
+            partial: true, dirtyCards: dirtyCards ?? new Set()
           })) {
         // A missing node means the structure changed under us; fall through to a full rebuild.
       } else if (!affected.length && dirtyCards?.size) {
@@ -441,7 +441,7 @@ export function createLinkController(host) {
         if (thread.motion.moving) host.movingThreads.add(link.id);
         else host.movingThreads.delete(link.id);
       }
-      if (dirtyCards?.size && !updateThreadMask(boxes, threads, { dirtyIds: dirtyCards })) {
+      if (dirtyCards && !updateThreadMask(boxes, threads, { dirtyIds: dirtyCards })) {
         return false;
       }
     } else {
@@ -669,7 +669,7 @@ export function createLinkController(host) {
     host.linkDrawTimer = null;
     host._syncPinPositions();
     drawLinks({ dirtyCards, dirtyPins, syncToolbar: false });
-    host._drawPinLinks({ dirtyCards, dirtyPins });
+    host._drawPinLinks();
     host._syncFloatingToolbar();
   }
 

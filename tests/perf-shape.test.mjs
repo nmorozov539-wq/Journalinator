@@ -527,3 +527,93 @@ test("card-move dependencies include routed notes and explicitly referenced pins
     canvas.root.remove();
   }
 });
+
+test("merging a pin repaints the existing thread toward the surviving pin", () => {
+  const board = makePerfBoard({ noteCount: 6, linkCount: 4, pinCount: 4, stampCount: 0 });
+  const canvas = mount();
+  try {
+    canvas.update(board.notes, board.layout);
+    const [source, , survivor] = Object.keys(board.layout.pins);
+    const id = Object.keys(board.layout.pinLinks)[0];
+    const hit = canvas.pinLinkEls.get(id).hit;
+    const before = hit.getAttribute("d");
+    board.layout.pinLinks[id].source = `p:${survivor}`;
+    delete board.layout.pins[source];
+    canvas.update(board.notes, board.layout);
+    assert.equal(canvas.pinLinkEls.get(id).hit, hit);
+    assert.notEqual(hit.getAttribute("d"), before);
+    const { x, y } = board.layout.pins[survivor];
+    assert.ok(hit.getAttribute("d").startsWith(`M${x} ${y} `));
+  } finally {
+    canvas.disconnectGeometry();
+    canvas.root.remove();
+  }
+});
+
+test("moving an illustrated board pin reuses its art and changing the style replaces it", async () => {
+  const { renderPin } = await import("../scripts/appearance/render/pin.mjs");
+  const board = makePerfBoard({ noteCount: 4, linkCount: 2, pinCount: 3, stampCount: 0 });
+  const canvas = mount();
+  const id = Object.keys(board.layout.pins)[0];
+  const artSelector = ".jn-pin-appearance-art";
+  let color = "#ff0000";
+  canvas.appearance = { renderers: { renderPin } };
+  canvas.callbacks.resolvePinAppearance = ({ pinId }) => pinId === id && color ? {
+    definitionId: "test:pin",
+    playerColor: color,
+    size: { width: 40, height: 40 },
+    attachment: { x: 0.5, y: 0.5 },
+    artwork: {
+      type: "layered",
+      layers: [{ src: "base.svg", status: "ready" }],
+      playerMask: { src: "mask.svg", status: "ready" }
+    }
+  } : null;
+  try {
+    canvas.update(board.notes, board.layout);
+    const pin = canvas.pinLayer.querySelector(`[data-pin-ref="p:${id}"]`);
+    const originalArt = pin.querySelector(artSelector);
+    assert.ok(originalArt);
+    for (let i = 0; i < 5; i++) {
+      board.layout.pins[id].x += 20;
+      canvas.update(board.notes, board.layout);
+    }
+    assert.deepEqual([...pin.querySelectorAll(artSelector)], [originalArt]);
+    assert.equal(pin.style.left, `${board.layout.pins[id].x}px`);
+
+    color = "#0000ff";
+    canvas.update(board.notes, board.layout);
+    assert.equal(pin.querySelectorAll(artSelector).length, 1);
+    assert.notEqual(pin.querySelector(artSelector), originalArt);
+    color = null;
+    canvas.update(board.notes, board.layout);
+    assert.equal(pin.querySelector(artSelector), null);
+    assert.equal(pin.classList.contains("jn-pin-appearance"), false);
+  } finally {
+    canvas.disconnectGeometry();
+    canvas.root.remove();
+  }
+});
+
+test("a moved thread waypoint expands and shrinks the mask on a stationary board", () => {
+  const board = makePerfBoard({ noteCount: 6, linkCount: 4, pinCount: 0, stampCount: 0 });
+  const canvas = mount();
+  const link = board.notes[0].system.links[0];
+  link.pins = [{ x: 500, y: 400 }];
+  try {
+    canvas.update(board.notes, board.layout);
+    const mask = canvas.svg.querySelector("mask");
+    const rightEdge = () => Number(mask.getAttribute("x")) + Number(mask.getAttribute("width"));
+    const original = rightEdge();
+    link.pins[0] = { x: 10000, y: 400 };
+    canvas.update(board.notes, board.layout);
+    assert.equal(canvas.svg.querySelector("mask"), mask);
+    assert.ok(rightEdge() > 10000);
+    link.pins[0] = { x: 500, y: 400 };
+    canvas.update(board.notes, board.layout);
+    assert.equal(rightEdge(), original);
+  } finally {
+    canvas.disconnectGeometry();
+    canvas.root.remove();
+  }
+});

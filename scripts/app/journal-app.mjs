@@ -557,7 +557,6 @@ export default class JournalApp extends ApplicationV2 {
       return;
     }
     if (scope !== "shared") return;
-    notesStore.invalidateSchemaCache();
     // Content updates only move one canvas; create/delete also change search/topbar data.
     if (kind === "update") this.#refreshBoard();
     else this.#scheduleShellRender();
@@ -590,10 +589,7 @@ export default class JournalApp extends ApplicationV2 {
         const scope = this.#documentScope(entry);
         if (!scope) return;
         if (this.#view === "private" && scope === "private") this.#scheduleShellRender();
-        else if (this.#view === "shared" && scope === "shared") {
-          notesStore.invalidateSchemaCache();
-          this.#refreshBoard();
-        }
+        else if (this.#view === "shared" && scope === "shared") this.#refreshBoard();
       })]);
     this.#hookIds.push(["journalinatorEditStateChanged", Hooks.on("journalinatorEditStateChanged",
       noteId => this.#refreshNoteState(noteId))]);

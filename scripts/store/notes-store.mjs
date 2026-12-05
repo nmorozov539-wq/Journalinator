@@ -21,8 +21,6 @@ const NOTE_TYPE = `${MODULE_ID}.note`;
  * does not read from here; it addresses shared documents directly.
  */
 class NotesStore {
-  #schemaCache = null;
-
   #sharedEntry() {
     const ids = getContainerIds();
     if (!ids?.shared) return null;
@@ -108,35 +106,7 @@ class NotesStore {
     const layout = ids.layoutPage
       ? this.#sharedEntry()?.pages.get(ids.layoutPage) ?? null
       : null;
-    const notes = this.#sharedNotePages();
-    // Cache only the derived decision, keyed by a shallow signature of every relevant stored
-    // field. Any document/schema change (including a direct test mutation) changes the key, so
-    // a permission/incompatibility decision can never outlive the data it describes.
-    const signature = [
-      ids.shared ?? "", ids.layoutPage ?? "", notes.length,
-      layout?.system?.schemaVersion ?? "", typeof layout?.system?.cards
-    ];
-    for (const page of notes) {
-      const system = page.system ?? {};
-      signature.push(
-        page.id, page.type, system.schemaVersion, system.revision,
-        system.deleted == null ? 0 : 1, typeof system.body, system.body?.length ?? 0,
-        system.layout, system.skin?.paper, system.skin?.font,
-        system.attachment ? 1 : 0, system.authorId ? 1 : 0,
-        Number.isFinite(system.createdAt) ? 1 : 0,
-        page.text?.content?.length ?? 0
-      );
-    }
-    const key = signature.join("\u0000");
-    if (this.#schemaCache?.key === key) return this.#schemaCache.value;
-    const value = worldSchemaStatus({ notes, layout });
-    this.#schemaCache = { key, value };
-    return value;
-  }
-
-  /** Explicit invalidation for a document/schema event outside the shallow signature. */
-  invalidateSchemaCache() {
-    this.#schemaCache = null;
+    return worldSchemaStatus({ notes: this.#sharedNotePages(), layout });
   }
 
   /** Whether shared note writes are allowed for the currently stored data. */
