@@ -18,12 +18,13 @@ test('overview zoom retains the ruby pin artwork instead of replacing it with a 
   assert.notEqual(dom.window.getComputedStyle(svg).display,'none');
   assert.match(svg.querySelector('image').getAttribute('href'),/ruby.png$/);
   assert.equal(svg.querySelector('.jn-amber-pin-gem').dataset.playerColor,'#26bb66');
-  assert.deepEqual(appearance.size,{width:88,height:88});
+  assert.deepEqual(appearance.size,{width:56,height:56});
 });
-test('the standard pen paints a three-pixel thread without an extra display multiplier',()=>{
-  assert.equal(defaultPenStyle().thickness,3);assert.equal(LINK_DEFAULTS.thickness,3);
+test('the standard pen paints a seven-pixel thread without an extra display multiplier',()=>{
+  assert.equal(defaultPenStyle().thickness,7);assert.equal(LINK_DEFAULTS.thickness,7);
   const document=new JSDOM('<body></body>').window.document;
   const paint=renderLink({appearance:{...LINK_DEFAULTS,color:'#6e0d02'},path:'M 0 0 L 100 0',document});
-  assert.equal(paint.geometry.thickness,3);
-  assert.equal(Number(paint.fragment.querySelector('.jn-ap-link-dark').getAttribute('stroke-width')),3);
+  assert.equal(paint.geometry.thickness,7);
+  const width = Number(paint.fragment.querySelector('.jn-ap-link-dark').getAttribute('stroke-width'));
+  assert.ok(Math.abs(width - 7) < 1e-9);
 });

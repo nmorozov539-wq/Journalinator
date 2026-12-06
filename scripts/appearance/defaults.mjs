@@ -94,7 +94,7 @@ export const NOTE_DEFAULTS = deepFreeze({
 
 export const LINK_DEFAULTS = deepFreeze({
   materialId: "journalinator:link-linen",
-  thickness: 3,
+  thickness: 7,
   hang: 0.09,
   color: color(DEFAULT_NEW_LINK_COLOR),
   secondaryColor: color(STYLIZED_THEME.links.colors.link2),

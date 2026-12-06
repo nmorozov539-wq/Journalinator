@@ -84,7 +84,7 @@ export default class LayoutModel extends foundry.abstract.TypeDataModel {
         color: new fields.StringField({ required: false, initial: "" }),
         secondaryColor: new fields.StringField({ required: false, initial: "" }),
         material: new fields.StringField({ required: false, initial: "linen" }),
-        thickness: new fields.NumberField({ required: false, initial: 3 }),
+        thickness: new fields.NumberField({ required: false, initial: 7 }),
         slack: new fields.NumberField({ required: false, initial: 0 }),
         pattern: new fields.StringField({ required: false, initial: "continuous" }),
         ends: new fields.StringField({ required: false, initial: "standard" }),

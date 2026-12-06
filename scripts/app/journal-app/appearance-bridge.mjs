@@ -182,7 +182,7 @@ export function createAppearanceBridge(host) {
     const values = {
       materialId: style.material === "double"
         ? "journalinator:link-double" : "journalinator:link-linen",
-      thickness: Number(style.thickness) || 3,
+      thickness: Number(style.thickness) || 7,
       hang: Number.isFinite(Number(style.slack)) ? Number(style.slack) : 0.09,
       color: { type: "literal", value: primary },
       secondaryColor: { type: "literal", value: secondary },

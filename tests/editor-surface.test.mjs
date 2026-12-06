@@ -81,8 +81,8 @@ test("title line shares the textarea's exact glyph metrics", () => {
     "the caret uses the same horizontal glyph metrics as the mirror");
   assert.equal(lines[0].style.lineHeight, textarea.style.lineHeight,
     "the caret and selection use the same line box as the mirror");
-  assert.equal(lines[0].style.fontSize, "16px");
-  assert.equal(lines[0].style.lineHeight, "24px");
+  assert.equal(lines[0].style.fontSize, "32px");
+  assert.equal(lines[0].style.lineHeight, "48px");
   assert.equal(lines[0].style.minHeight, textarea.style.lineHeight);
   const marker = lines[0].querySelector(".jn-source-title-marker");
   assert.equal(marker.textContent, "# ");

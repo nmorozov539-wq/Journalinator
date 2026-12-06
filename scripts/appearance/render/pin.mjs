@@ -149,7 +149,7 @@ function imagePin(document, artwork, size, playerColor) {
 export function renderPin({ appearance, point, zoom = 1, document }) {
   if (!document?.createElementNS) throw new Error("Journalinator: renderPin requires a document");
   const diagnostics = [];
-  const size = appearance?.size ?? { width: 88, height: 88 };
+  const size = appearance?.size ?? { width: 56, height: 56 };
   const attachment = appearance?.attachment ?? { x: 0.5, y: 0.5 };
   const origin = {
     x: point.x - attachment.x * size.width,

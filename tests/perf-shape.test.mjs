@@ -23,6 +23,29 @@ foundry.utils.cleanHTML = html => html;
 const { default: JournalCanvas } = await import("../scripts/app/canvas.mjs");
 const { createSelectionBar } = await import("../scripts/app/selection-bar.mjs");
 
+test("hotfix preserves paper width while long text makes it taller", () => {
+  const board = makePerfBoard({ noteCount: 2, linkCount: 0, pinCount: 0, stampCount: 0 });
+  const canvas = mount();
+  canvas.measure = {
+    heightAtWidth: ({ html, width }) => html.length > 1000 ? 900 : 200
+  };
+  try {
+    canvas.update(board.notes, board.layout);
+    const sizes = board.notes.map(note => ({ ...canvas.cardBox(note._id) }));
+    assert.deepEqual(sizes.map(box => box.w), [440, 600]);
+    for (const note of board.notes) note.system.body += "\n\n" + "Long new text ".repeat(200);
+    canvas.update(board.notes, board.layout);
+    for (const [i, note] of board.notes.entries()) {
+      const box = canvas.cardBox(note._id);
+      assert.equal(box.w, sizes[i].w);
+      assert.ok(box.h > sizes[i].h);
+    }
+  } finally {
+    canvas.disconnectGeometry();
+    canvas.root.remove();
+  }
+});
+
 function mount() {
   const canvas = new JournalCanvas({ onSelectNote() {} });
   canvas.root.getBoundingClientRect = () => ({

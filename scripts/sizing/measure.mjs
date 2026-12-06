@@ -521,10 +521,13 @@ function callHeightMeasure(measure, payload) {
  * content at that width (Blank floor 120, Document/Profile floor 190). No height cap and no
  * fixed-height body: content is never cropped.
  */
-export function computeAutoSize({ parsed, layout, skin, measure, availableWidth, html, ownerId = "" } = {}) {
+export function computeAutoSize({
+  parsed, layout, skin, measure, availableWidth, html, ownerId = "", fixedWidth = null
+} = {}) {
   const policy = sizingPolicy(parsed, layout);
   const definition = resolveLayout(policy.layout);
-  const width = measureIntrinsic({ parsed, layout: definition, skin, measure, availableWidth });
+  const width = Number.isFinite(fixedWidth) && fixedWidth > 0 ? fixedWidth
+    : measureIntrinsic({ parsed, layout: definition, skin, measure, availableWidth });
   const resolvedSkin = resolveSkin(skin);
   const measured = callHeightMeasure(measure, {
     html: typeof html === "string" ? html : undefined,

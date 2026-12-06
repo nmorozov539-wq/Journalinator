@@ -274,10 +274,26 @@ export function createSizingController(host) {
       el.classList.add("jn-sized");
     } else {
       const renderedView = viewForAutoSize(note, view, el, availableWidth);
-      const auto = computeCardAutoSize(note, renderedView, availableWidth);
-      // Larger default paper keeps its saved main-pin origin and existing text/edit semantics.
-      width = auto.width*2;
-      minimumHeight = auto.height*2;
+      // Width belongs to the paper type, never to its current text or inferred presentation.
+      // Measure at the final width so wrapping and vertical growth use the visible box.
+      const largePaper = note.system?.layout === "profile"
+        || ["journalinator:document", "journalinator:profile"].includes(view.requestedRendererId);
+      width = largePaper ? 600 : 440;
+      const key = ["fixed-width", width, renderedView.measurement?.key ?? "",
+        autoSizeCacheKey({ parsed: renderedView.parsed, layout: renderedView.effectiveLayout,
+          skin: renderedView.skin, fontVersion: host.fontVersion, imageVersion: host.imageVersion })].join("|");
+      const cached = host.autoSizes.get(note._id);
+      const auto = cached?.key === key ? cached.size : computeAutoSize({
+        parsed: renderedView.parsed,
+        layout: renderedView.effectiveLayout ?? renderedView.parsed.effectiveLayout,
+        skin: renderedView.skin,
+        measure: host.measure,
+        html: renderedView.html,
+        ownerId: note._id,
+        fixedWidth: width
+      });
+      if (cached?.key !== key) host.autoSizes.set(note._id, { key, size: auto });
+      minimumHeight = Math.max(largePaper ? 380 : 240, auto.height);
       el.classList.remove("jn-sized");
     }
     el.style.width = `${width}px`;

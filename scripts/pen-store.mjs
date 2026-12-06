@@ -13,7 +13,15 @@ const listeners = new Set();
 
 function read() {
   try {
-    return normalizePen(game.settings.get(MODULE_ID, PEN_SETTING));
+    const stored = game.settings.get(MODULE_ID, PEN_SETTING);
+    const pen = normalizePen(stored);
+    // Upgrade the previous base once; later explicit 3 px choices remain valid.
+    if (stored?.defaultThicknessVersion !== 1) {
+      if (stored?.current?.thickness === 3) pen.current.thickness = 7;
+      void Promise.resolve(game.settings.set(MODULE_ID, PEN_SETTING,
+        { ...pen, defaultThicknessVersion: 1 })).catch(() => {});
+    }
+    return pen;
   } catch {
     // Setting not registered (tests, early load): behave as an unconfigured pen.
     return normalizePen(null);
@@ -30,7 +38,7 @@ export function setLinkPen(pen) {
   clearTimeout(timer);
   timer = setTimeout(() => {
     timer = null;
-    try { game.settings.set(MODULE_ID, PEN_SETTING, cache); } catch { /* keep the in-memory pen */ }
+    try { game.settings.set(MODULE_ID, PEN_SETTING, { ...cache, defaultThicknessVersion: 1 }); } catch { /* keep the in-memory pen */ }
   }, 300);
   for (const listener of listeners) {
     try { listener(cache); } catch { /* a bad listener must not block the others */ }

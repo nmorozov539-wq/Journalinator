@@ -69,8 +69,8 @@ test("a built-in preset keeps the player's dyes; a saved preset restores its own
 
 test("wheel adjusts thickness by 0.2 px and hang by 1%, clamped and rounded", () => {
   const base = defaultPenStyle();
-  assert.deepEqual(wheelAdjust(base, { steps: 1 }), { thickness: 3.2 });
-  assert.deepEqual(wheelAdjust(base, { steps: -3 }), { thickness: 2.4 });
+  assert.deepEqual(wheelAdjust(base, { steps: 1 }), { thickness: 7.2 });
+  assert.deepEqual(wheelAdjust(base, { steps: -3 }), { thickness: 6.4 });
   assert.deepEqual(wheelAdjust({ ...base, thickness: 14.9 }, { steps: 5 }), { thickness: 15 });
   assert.deepEqual(wheelAdjust({ ...base, thickness: 0.9 }, { steps: -5 }), { thickness: 0.8 });
   assert.deepEqual(wheelAdjust(base, { alt: true, steps: 2 }), { slack: 0.11 });

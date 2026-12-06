@@ -192,7 +192,7 @@ test("pin heads keep a fixed board size while their hit targets stay screen-size
   for (const k of [0.35, 0.8, 1.5, 2.8]) {
     canvas.view.k = k;
     canvas.refreshGeometry();
-    assert.equal(Number.parseFloat(canvas.root.style.getPropertyValue("--jn-main-pin-size")), 88,
+    assert.equal(Number.parseFloat(canvas.root.style.getPropertyValue("--jn-main-pin-size")), 56,
       "pin heads keep their world size instead of growing at low zoom");
     assert.equal(Number.parseFloat(canvas.root.style.getPropertyValue("--jn-pin-hit-size")) * k, 20,
       "the hit target stays 20px on screen");
@@ -201,7 +201,7 @@ test("pin heads keep a fixed board size while their hit targets stay screen-size
     pin.dispatchEvent(new dom.window.WheelEvent("wheel", {
       bubbles: true, cancelable: true, clientX: 20, clientY: 20, deltaY: 20
     }));
-    assert.equal(Number.parseFloat(canvas.root.style.getPropertyValue("--jn-main-pin-size")), 88,
+    assert.equal(Number.parseFloat(canvas.root.style.getPropertyValue("--jn-main-pin-size")), 56,
       "wheel zoom leaves the pin head at its fixed world size");
     assert.ok(Math.abs(Number.parseFloat(canvas.root.style.getPropertyValue("--jn-pin-hit-size")) * canvas.view.k - 20) < 1e-9,
       "zoom compensation updates the hit target in the same wheel event");

@@ -89,13 +89,13 @@ test("while a thread is being drawn the wheel changes the pen, Alt changes hang,
   event(source, "pointerdown", 105, 20);
   assert.ok(canvas.root.querySelector(".jn-link-preview"), "a thread is being drawn");
   wheelEvent(canvas.root, -100);
-  assert.equal(getPen().current.thickness, 3.2);
+  assert.equal(getPen().current.thickness, 7.2);
   wheelEvent(canvas.root, 100, { altKey: true });
   assert.equal(getPen().current.slack, 0.08);
   assert.equal(canvas.view.k, k, "the wheel never zooms mid-drag");
   const preview = canvas.root.querySelector(".jn-link-preview");
   event(canvas.root, "pointermove", 300, 200);
-  assert.match(preview.getAttribute("style"), /--jn-thread-width:3.2/, "the preview wears the pen");
+  assert.match(preview.getAttribute("style"), /--jn-thread-width:7.2/, "the preview wears the pen");
   event(canvas.root, "pointerup", 300, 200);
   wheelEvent(canvas.root, 100);
   assert.notEqual(canvas.view.k, k, "with no drag the wheel zooms again");

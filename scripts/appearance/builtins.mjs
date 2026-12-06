@@ -256,7 +256,7 @@ export function builtinDefinitions() {
   for (const style of PIN_STYLES) {
     definitions.push(baseDefinition(`pin-${style}`, "pin", PIN_STYLE_LABELS[style] ?? `${style} pin`, {
       artwork: { type: "builtin", style: style === "default" ? "enamel" : style },
-      size: { width: 88, height: 88 },
+      size: { width: 56, height: 56 },
       attachment: { x: 0.5, y: 0.5 }
     }));
   }
