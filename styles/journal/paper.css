@@ -81,7 +81,7 @@
 }
 .jn-card.jn-dimmed { opacity: .22; }
 
-/* Body typography: 16 board px / 1.5, H1 26/1.15, H2 20/1.25, 20 px paper padding. */
+/* Body typography: 32 board px / 1.5, H1 52/1.15, H2 40/1.25, 20 px paper padding. */
 .jn-note-body {
   font-family: var(--jn-note-font, var(--jn-font-serif));
   font-size: 32px;
@@ -296,7 +296,13 @@ input.jn-task-checkbox:disabled { cursor: default; }
 }
 .jn-card > .jn-note-editor .jn-editor-hint { margin-top: 52px; }
 
-/* Keep the in-place source and its measurement mirror at the paper's readable scale. */
-.jn-card > .jn-note-editor .jn-source,
-.jn-card > .jn-note-editor .jn-source-input,
-.jn-card > .jn-note-editor .jn-source-mirror { font-size:32px !important; line-height:1.5; }
+/* SourceSurface supplies the board font size; use identical metrics in every layer. */
+.jn-card > .jn-note-editor .jn-source { font-weight: 400; }
+.jn-card > .jn-note-editor .jn-source :is(.jn-source-input, .jn-source-mirror,
+  .jn-source-mirror-inner, .jn-source-line) {
+  font-size: inherit !important;
+  font-family: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+  tab-size: 4;
+}

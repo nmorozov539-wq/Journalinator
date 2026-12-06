@@ -28,7 +28,7 @@ test("attachment defaults and clamping are safe", () => {
 
 test("link cosmetics resolve legacy dashed lines and clamp experimental bounds", () => {
   assert.deepEqual(defaultLinkCosmetics(), {
-    material: "linen", thickness: 3, slack: 0.09, pattern: "continuous",
+    material: "linen", thickness: 7, slack: 0.09, pattern: "continuous",
     ends: "standard", secondaryColor: ""
   });
   assert.equal(resolveLinkCosmetics({ lineStyle: "dashed" }).pattern, "interrupted");

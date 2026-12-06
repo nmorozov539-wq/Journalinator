@@ -243,7 +243,7 @@ test("pen projection is immediate while background placement writes serialize", 
     .values.link.thickness, 4.2, "creation does not wait for the settings write");
   await waitForLinkPenDefault(userId);
   await Promise.all([first, second]);
-  assert.deepEqual(writes, [3, 3.1, 4.2]);
+  assert.deepEqual(writes, [7, 3.1, 4.2]);
   assert.equal(stored.materialId, "journalinator:link-double");
   assert.equal(stored.color.value, "#778899");
   assert.equal(stored.thickness, 4.2);

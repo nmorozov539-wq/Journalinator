@@ -145,7 +145,7 @@ export function createInspectorController(host) {
   function canonicalValues(appearance) {
     return {
       materialId: appearance?.materialId ?? "journalinator:link-linen",
-      thickness: Number(appearance?.thickness) || 3,
+      thickness: Number(appearance?.thickness) || 7,
       hang: Number.isFinite(Number(appearance?.hang)) ? Number(appearance.hang) : 0.09,
       color: colorHex(appearance?.color),
       secondaryColor: colorHex(appearance?.secondaryColor),
@@ -846,7 +846,7 @@ export function createInspectorController(host) {
       ...resolved,
       materialId: definition?.id ?? resolved.materialId ?? "journalinator:link-linen",
       material: definition?.defaults ?? resolved.material ?? null,
-      thickness: Number(values.thickness) || Number(resolved.thickness) || 3,
+      thickness: Number(values.thickness) || Number(resolved.thickness) || 7,
       color: colorHex(values.color, colorHex(resolved.color, "#b85d4d")),
       secondaryColor: colorHex(
         values.secondaryColor, colorHex(resolved.secondaryColor, "#c7a45e")),

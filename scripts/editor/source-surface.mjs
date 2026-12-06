@@ -19,8 +19,8 @@ const PASTE_LARGE_CODE_POINTS = 500;
 // The mirror and the transparent textarea must share exact glyph metrics. Any drift (most
 // visibly a larger title line) makes the native caret/selection follow different line boxes
 // than the visible text, which put the caret inside the H1 glyphs and made typing look broken.
-const SOURCE_FONT_SIZE = "16px";
-const SOURCE_LINE_HEIGHT = "24px";
+const SOURCE_FONT_SIZE = "32px";
+const SOURCE_LINE_HEIGHT = "48px";
 
 let sequence = 0;
 

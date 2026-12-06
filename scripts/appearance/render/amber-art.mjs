@@ -105,7 +105,7 @@ export function updateAmberThreads(root,d) {
 export function appendAmberThread(group,appearance,d,document) {
   // Match Amber Archive: continuous single linen. Double/interrupted recipes remain distinct.
   if(appearance?.materialId!=='journalinator:link-linen' || appearance.pattern!=='continuous') return;
-  const width=Number(appearance.thickness)||3;
+  const width=Number(appearance.thickness)||7;
   if(!spansForPath(d)) return;
   const color=appearance.color ?? '#b85347',tone=hsl(color);
   const variant=tone.l<0.23 && tone.s<0.2 ? 'black' : tone.h>25 && tone.h<75 ? 'gold' : 'red';

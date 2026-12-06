@@ -31,7 +31,7 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 // Pin heads are board objects: their world size stays fixed so they shrink/grow naturally with
 // the cards as the board zooms. Only the interaction target is compensated to remain usable on
 // screen, and the link magnet follows that same screen-space radius.
-export const PIN_WORLD_SIZE = 88;
+export const PIN_WORLD_SIZE = 56;
 export const PIN_SCREEN_HIT_SIZE = 20;
 export const PIN_SCREEN_HIT_RADIUS = PIN_SCREEN_HIT_SIZE / 2;
 export const PIN_APPEARANCE_STYLE = `.jn-canvas .jn-pin.jn-pin-appearance::before {`

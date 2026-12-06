@@ -1328,7 +1328,7 @@
 }
 .jn-canvas .jn-card .jn-note-body {
   font-family: var(--jn-note-font, var(--jn-paper-font-body, Georgia, serif));
-  font-size: 16px;
+  font-size: 32px;
   line-height: 1.5;
   color: var(--jn-paper-ink-soft, #45321f);
   text-align: left;
