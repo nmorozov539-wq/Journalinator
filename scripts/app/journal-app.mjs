@@ -1,5 +1,5 @@
 import { notesStore } from "../store/notes-store.mjs";
-import { requestWrite } from "../socket.mjs";
+import { requestWrite, requestEditReply } from "../socket.mjs";
 import JournalCanvas from "./canvas.mjs";
 import NoteEditor from "./editor.mjs";
 import PrivateWorkspace from "./private-workspace.mjs";
@@ -167,6 +167,7 @@ export default class JournalApp extends ApplicationV2 {
     onDeletePins: plan => this._undo.promptDeletePins(plan, this.#canvas),
     onDeletePinsBatch: refs => requestWrite({ type: "deletePins", refs }),
     onMoveCard: (noteId, x, y) => requestWrite({ type: "moveCard", noteId, x, y }),
+    onSetCardLayers: async entries => (await requestEditReply({type:'setCardLayers',entries}))?.type === 'cardLayersApplied',
     onMoveCards: moves => requestWrite({ type: "moveCards", moves }),
     onResizeCard: (noteId, width, height) => this._editorHost.resizeCard(noteId, width, height),
     onAutoSize: ids => this._editorHost.autoSizeNotes(ids),

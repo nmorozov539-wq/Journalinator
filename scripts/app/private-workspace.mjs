@@ -80,6 +80,7 @@ export default class PrivateWorkspace {
       onDeletePinsBatch: refs => this.deletePins(refs),
       onViewChange: view => persistence.queueViewport(this, view),
       onMoveCard: (id, x, y) => this.moveCard(id, x, y),
+      onSetCardLayers: entries => layoutActions.setCardLayers(this,entries),
       onMoveCards: moves => this.moveCards(moves),
       onResizeCard: (id, width, height) => this.resizeCard(id, width, height),
       onToggleTask: (id, index) => this.toggleTask(id, index),

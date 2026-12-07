@@ -48,7 +48,8 @@
     "styles/visual-boards.css",
     "styles/toolrail.css",
     "styles/amber-pins.css",
-    "styles/visual-style-backgrounds.css"
+    "styles/visual-style-backgrounds.css",
+    "styles/note-layers.css"
   ],
   "languages": [
     {

@@ -742,5 +742,6 @@
   "JN.CanvasColor.blue": "Тёмно-синий",
   "JN.CanvasColor.slate": "Графитовый",
   "JN.CanvasColor.violet": "Тёмно-фиолетовый",
-  "JN.CanvasColor.green": "Тёмно-зелёный"
+  "JN.CanvasColor.green": "Тёмно-зелёный",
+  "JN.Note.Layer": "Слой заметки"
 }

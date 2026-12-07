@@ -742,5 +742,6 @@
   "JN.CanvasColor.blue": "Dark blue",
   "JN.CanvasColor.slate": "Graphite",
   "JN.CanvasColor.violet": "Dark violet",
-  "JN.CanvasColor.green": "Dark green"
+  "JN.CanvasColor.green": "Dark green",
+  "JN.Note.Layer": "Note layer"
 }

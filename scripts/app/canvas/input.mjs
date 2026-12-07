@@ -39,6 +39,7 @@ import { resolveAttachment, resolveLinkCosmetics } from "../../presentation.mjs"
 import { stampUrl } from "../../stamps.mjs";
 import { clampManualSizing } from "../../sizing/measure.mjs";
 import { PIN_SCREEN_HIT_RADIUS, PIN_WORLD_SIZE } from "./pins.mjs";
+import {layerLabel} from '../../card-layers.mjs';
 
 const DRAG_THRESHOLD = 5;
 // A pin pick-up and move is a double press, so the browser also emits a native dblclick at the
@@ -191,12 +192,11 @@ export function createInputController(host) {
 
   // --- Wheel style shortcuts ------------------------------------------------------------------
 
-  /** "pen" while a thread is being drawn, "link" over the selected thread, otherwise null. */
+  /** Drawn pen, or the selected thread with Ctrl/Alt anywhere on the canvas. */
   function wheelStyleTarget(ev) {
     if (host.readOnly) return null;
     if (host.pinInteraction?.mode === "thread") return "pen";
-    const hit = ev.target.closest?.(".jn-link-hit, .jn-pin-link-hit");
-    if (hit && host.selectedLinkId && hit.dataset.id === host.selectedLinkId) return "link";
+    if ((ev.ctrlKey || ev.altKey) && host.selectedLinkId && host.linksById.has(host.selectedLinkId)) return "link";
     return null;
   }
 
@@ -272,7 +272,7 @@ export function createInputController(host) {
       hint.setAttribute("role", "status");
       host.root.append(hint);
     }
-    hint.textContent = "slack" in fields
+    hint.textContent = "layer" in fields ? `${t('JN.Note.Layer')} ${layerLabel(fields.layer)}` : "slack" in fields
       ? `${t("JN.Link.Slack")} ${Math.round(fields.slack * 100)}%`
       : `${t("JN.Link.Thickness")} ${fields.thickness.toFixed(1)} px`;
     const bounds = host.root.getBoundingClientRect();
@@ -399,8 +399,8 @@ export function createInputController(host) {
 
   function showPinMerge(target) {
     if (mergeHighlight !== target) {
-      mergeHighlight?.classList.remove("jn-pin-merge-target");
-      target?.classList.add("jn-pin-merge-target");
+      mergeHighlight?.classList.remove("jn-pin-merge-target", "jn-pin-snap");
+      target?.classList.add("jn-pin-merge-target", "jn-pin-snap");
       mergeHighlight = target;
     }
     if (!mergeHint && target) {
@@ -427,7 +427,7 @@ export function createInputController(host) {
     for (const pin of host.pinLayer.querySelectorAll("[data-pin-ref]")) {
       const ref = pin.dataset.pinRef;
       const position = gesture.mergePositions.get(ref);
-      if (!position || ref === source) continue;
+      if (!position || ref === source || pin.classList.contains('jn-pin-occluded') || pin.classList.contains('jn-moving-pin')) continue;
       const distance = Math.hypot(at.x - position.x, at.y - position.y);
       if (distance <= radius) {
         nearest = pin;
@@ -1068,13 +1068,25 @@ export function createInputController(host) {
       if (ev.target.closest(".jn-route-chooser")) return;
       if (ev.target.closest(".jn-floating-toolbar, .jn-floating-popover")) return;
       if (ev.target.closest(".jn-card input, .jn-card textarea") && !ev.ctrlKey) return;
-      // Style shortcuts: while drawing a thread the wheel sets the pen's thickness (Alt: hang);
-      // over the selected thread it does the same to that thread. Everywhere else it zooms.
+      // A selected thread owns Ctrl/Alt+wheel regardless of pointer position. A hovered
+      // note owns Ctrl+wheel only when no thread is selected; plain wheel zooms.
       const wheelTarget = wheelStyleTarget(ev);
       if (wheelTarget) {
         ev.preventDefault();
         wheelStyle(ev, wheelTarget);
         return;
+      }
+      if(ev.ctrlKey && !ev.altKey && !host.readOnly) {
+        const hovered=cardAtPointer(host,ev)?.dataset.id;
+        const selected=host.getSelectedNoteIds();
+        const ids=hovered&&!selected.includes(hovered)?[hovered]:selected;
+        if(ids.length) {
+          ev.preventDefault();
+          if(ids.some(id=>host.isNoteLocked(id)))return;
+          const entries=host.layers.adjust(ids,wheelSteps(ev));
+          if(entries.length)showWheelHint(ev,{layer:entries[0].layer});
+          return;
+        }
       }
       ev.preventDefault();
       closeContextMenu();

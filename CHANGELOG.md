@@ -1,5 +1,12 @@
 # Journalinator Patch Notes
 
+## Unreleased - Note layers and wheel controls
+
+- Add eleven saved note layers (-5 through +5); default to zero and keep newer notes above older notes on the same layer. Expose a side-panel selector and Ctrl+wheel with a cursor readout. Preserve layers through shared/private saves, transfers and canvas history.
+- Let Ctrl+wheel change selected-thread thickness and Alt+wheel change its slack anywhere on the canvas; ordinary wheel input still zooms.
+- Match pin-merge target highlighting to thread attachment highlighting and exclude covered pins from merge targets.
+- Restore a subtle tiled grid to the Standard canvas, independent of its background colour.
+
 ## Unreleased - Fantasy and Standard style switching
 
 - Restore the original cork/material background menu in Fantasy; show only five solid colours in Standard. Each style retains its own saved background.

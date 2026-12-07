@@ -1,0 +1,22 @@
+/* A repeated CSS tile stays sharp offline, follows pan/zoom and needs no image load. */
+.jn-canvas[data-jn-visual-style="standard"]::before,
+[data-jn-visual-style="standard"] .jn-canvas::before {
+  display:block !important;
+  background-color:transparent;
+  background-image:linear-gradient(to right,#ffffff09 1px,transparent 1px),linear-gradient(to bottom,#ffffff09 1px,transparent 1px);
+  background-size:max(12px,calc(48px * var(--jn-board-zoom,1))) max(12px,calc(48px * var(--jn-board-zoom,1)));
+  background-position:var(--jn-board-pattern-pos,0 0);
+  background-repeat:repeat;
+  opacity:1;
+  pointer-events:none;
+}
+.jn-canvas .jn-pin-layer { z-index:30; }
+.jn-canvas .jn-link-hits { z-index:29; }
+.jn-note-layer-control { position:relative; width:32px; margin-bottom:3px; color:var(--jn-text); font:600 13px system-ui; }
+.jn-note-layer-control summary { display:flex; align-items:center; justify-content:center; list-style:none; width:32px; height:32px; cursor:pointer; color:var(--jn-text); background:var(--jn-panel); border:1px solid var(--jn-line); border-radius:6px; }
+.jn-note-layer-control summary::-webkit-details-marker { display:none; }
+.jn-note-layer-control[open] summary { border-color:var(--jn-acc); }
+.jn-note-layer-panel { position:absolute; right:40px; top:0; display:flex; align-items:center; justify-content:space-between; gap:8px; width:190px; padding:8px; border:1px solid var(--jn-line); border-radius:6px; background:var(--jn-panel); box-shadow:0 4px 12px #0006; }
+.jn-note-layer-control select { width:68px; color:var(--jn-text); background:var(--jn-bg); border:1px solid var(--jn-line); border-radius:4px; padding:3px; }
+.jn-note-layer-control[hidden] { display:none; }
+.jn-canvas .jn-wheel-hint { color:var(--jn-text); background:var(--jn-panel); border:1px solid var(--jn-line); }

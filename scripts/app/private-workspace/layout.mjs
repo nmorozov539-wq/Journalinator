@@ -13,6 +13,16 @@ import { originFromBox, validAutoOrigin } from "../../sizing/geometry.mjs";
 import { attachedStampIds, DEFAULT_STAMP_CORNER, isStampCorner, STAMP_COLORS, stampUrl } from "../../stamps.mjs";
 import { t } from "../../i18n.mjs";
 import { save, anyNoteLockedByOther } from "./persistence.mjs";
+import {validLayerEntries} from '../../card-layers.mjs';
+
+export function setCardLayers(ws,entries) {
+  if(!validLayerEntries(entries)||entries.some(e=>!ws.workspace?.notes?.[e.noteId]||!ws.workspace?.layout?.cards?.[e.noteId])
+      ||anyNoteLockedByOther(ws,entries.map(e=>e.noteId)))return false;
+  return save(ws,data=>{
+    if(entries.some(e=>!data.notes[e.noteId]||!data.layout.cards[e.noteId]))return false;
+    for(const entry of entries)data.layout.cards[entry.noteId].layer=entry.layer;
+  });
+}
 
 const { DialogV2 } = foundry.applications.api;
 const esc = text => foundry.utils.escapeHTML(String(text ?? ""));

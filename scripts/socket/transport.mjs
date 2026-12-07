@@ -138,7 +138,7 @@ export function registerSocket() {
     if (activeGM !== game.user.id) return;
     const task = enqueueWrite(message, senderUserId);
     if ((EDIT_COMMAND_TYPES.has(message.type) && message.type !== "previewNoteBody")
-        || CLIPBOARD_COMMAND_TYPES.has(message.type)) {
+        || CLIPBOARD_COMMAND_TYPES.has(message.type) || message.type === 'setCardLayers') {
       task.then(reply => sendTargetedReply(reply, senderUserId));
     }
   });
