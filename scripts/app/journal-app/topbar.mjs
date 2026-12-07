@@ -15,6 +15,7 @@ import { bindLinkStyleList, renderLinkStyleList } from "../pen-presets-ui.mjs";
 import { privateStore } from "../../store/private-store.mjs";
 import { BOARD_BACKGROUND_IDS } from "../../styles/themes.mjs";
 import { openPrivateAdmin } from "../private-admin.mjs";
+import { visualStylePicker, canvasColorPicker, bindVisualStylePicker, readVisualStyle } from "../visual-style.mjs";
 
 /** Foundry's tooltip manager is instant and themed; fall back to the native title if it is missing. */
 export function tooltipAttrs(label) {
@@ -146,7 +147,7 @@ export function renderToolbar({
     ${(layoutFilter ?? "") === id ? "checked" : ""}><span>${escape(t(labelKey))}</span></label>`).join("");
   // Board background picker. A saved choice that is not offered (an old theme id) is shown as
   // the original cork, because that is what it renders with.
-  const backgroundLabel = t("JN.Theme.Picker");
+  const backgroundLabel = t("JN.CanvasColor.Title");
   const activeBackground = context.themeList.some(item => item.id === context.themeChoice)
     ? context.themeChoice : "stylized";
   const legacyThemePicker = `<details class="jn-toolbar-dropdown journalinator-theme" aria-label="${escape(backgroundLabel)}">
@@ -161,7 +162,9 @@ export function renderToolbar({
     <summary class="jn-toolbar-icon" ${tooltipAttrs(appearanceLabel)}><i class="fa-solid fa-palette" aria-hidden="true"></i></summary>
     <div class="jn-toolbar-panel jn-ap-host"></div>
   </details>`;
-  const themePicker = context.appearanceAvailable ? appearancePicker : legacyThemePicker;
+  const themePicker = readVisualStyle() === 'standard'
+    ? canvasColorPicker({t,escape,tooltipAttrs}) : legacyThemePicker;
+  const stylePicker = visualStylePicker({ t, escape, tooltipAttrs });
   const pinButton = ({ isPrivate, disabled, active }) => {
     const mainClass = isPrivate ? "journalinator-private-add-pin" : "journalinator-add-pin";
     const menuClass = isPrivate ? "journalinator-private-add-pin-menu" : "journalinator-add-pin-menu";
@@ -219,6 +222,7 @@ export function renderToolbar({
   const sharedToolbar = `
     <div class="jn-toolbar-group">
       ${noteButton({ isPrivate: false, disabled: offline })}
+      ${toolbarButton("journalinator-note-types", "fa-layer-group", t("JN.Creation.ChooseType"))}
       ${pinButton({ isPrivate: false, disabled: offline, active: sharedPinActive })}
       ${penMenuMarkup("journalinator-pen-menu", offline)}
       ${toolbarButton("journalinator-sub-board", "fa-chalkboard", t("JN.Board.Tool"), offline)}
@@ -236,6 +240,7 @@ export function renderToolbar({
       </details>
       ${selectionModeMarkup({ isPrivate: false })}
       ${themePicker}
+      ${stylePicker}
     </div>
     <div class="jn-toolbar-group">
       ${searchButton}
@@ -252,6 +257,7 @@ export function renderToolbar({
   const privateToolbar = `
     <div class="jn-toolbar-group">
       ${privatePage ? noteButton({ isPrivate: true, disabled: false }) : ""}
+      ${toolbarButton("journalinator-note-types", "fa-layer-group", t("JN.Creation.ChooseType"))}
       ${privatePage ? pinButton({ isPrivate: true, disabled: false, active: privatePinActive }) : ""}
       ${privatePage ? penMenuMarkup("journalinator-private-pen-menu") : ""}
       ${toolbarButton("journalinator-sub-board", "fa-chalkboard", t("JN.Board.Tool"), !privatePage)}
@@ -267,6 +273,7 @@ export function renderToolbar({
       </details>
       ${selectionModeMarkup({ isPrivate: true })}
       ${themePicker}
+      ${stylePicker}
     </div>
     <div class="jn-toolbar-group">
       ${searchButton}
@@ -294,6 +301,14 @@ export function createTopbarController(host) {
     canvas.closePinPopover?.();
   }
   function bindShellControls(root) {
+    bindVisualStylePicker(root,{onStyleChange:()=>host.render()});
+    root.querySelector('.journalinator-note-types')?.addEventListener('click', event => {
+      event.preventDefault(); event.stopPropagation();
+      const canvas = host._currentView() === 'private' ? host._privateWorkspace()?.canvas : host._sharedCanvas();
+      prepareTool(canvas, 'selection');
+      host._creation.closeActiveMenu();
+      host._creation.openSelectionMenu(event.currentTarget);
+    });
     bindToolrailFlyouts(root);
     root.querySelector(".jn-toolbar-fold")?.addEventListener("click", () => {
       host._toolbarCollapsed = !host._toolbarCollapsed;

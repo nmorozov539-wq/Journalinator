@@ -1,0 +1,96 @@
+.jn-visual-style-panel { display:flex; flex-direction:column; gap:5px; }
+.jn-visual-style-choice { min-height:36px; width:100%; text-align:left; padding:7px 10px; border:1px solid var(--jn-line); border-radius:6px; background:var(--jn-bg); color:var(--jn-text); }
+.jn-visual-style-choice[aria-pressed="true"] { border-color:var(--jn-acc); color:var(--jn-acc); }
+.jn-visual-style-choice { display:grid; grid-template-columns:42px minmax(0,1fr); align-items:center; gap:10px; }
+.jn-style-sample { position:relative; width:42px; height:32px; border:1px solid #0008; border-radius:4px; box-shadow:inset 0 1px 1px #fff2; }
+.jn-style-sample i { position:absolute; left:10px; top:7px; width:23px; height:19px; border-radius:2px; box-shadow:1px 3px 4px #0009; transform:rotate(-5deg); }
+.jn-style-sample-fantasy { background:var(--jn-canvas-color,#1b1b1d); }
+.jn-style-sample-fantasy i { background:#ead9b4; border:1px solid #c5af82; }
+.jn-style-sample-standard { background:var(--jn-canvas-color,#1b1b1d); }
+.jn-style-sample-standard i { background:linear-gradient(145deg,#444753,#2b2d35); border:1px solid #666979; }
+.jn-pin-layer .jn-pin.jn-pin-occluded { visibility:hidden !important; pointer-events:none !important; }
+.jn-canvas-color-panel { display:flex; flex-direction:column; gap:4px; }
+.jn-canvas-color-choice { display:flex; align-items:center; gap:10px; min-height:36px; width:100%; padding:6px 9px; text-align:left; color:var(--jn-text); background:var(--jn-bg); border:1px solid var(--jn-line); border-radius:6px; }
+.jn-canvas-color-choice[aria-pressed="true"] { border-color:var(--jn-acc); color:var(--jn-acc); }
+.jn-canvas-color-swatch { display:block; flex:0 0 26px; width:26px; height:22px; border:1px solid #ffffff38; border-radius:4px; }
+
+/* Standard has a solid canvas. Fantasy retains the original cork/material menu. */
+.jn-canvas[data-jn-visual-style="fantasy"] {
+  background-color:var(--jn-sc-cork,#7b5233) !important;
+  background-image:none !important;
+}
+/* The old material picker drives the legacy theme tokens. The saved canonical
+   picture must not obscure those tokens after selecting another cork variant. */
+.jn-canvas[data-jn-visual-style="fantasy"] .jn-background { display:none !important; }
+.jn-canvas[data-jn-visual-style="fantasy"]::before,
+.jn-canvas[data-jn-visual-style="fantasy"]::after { display:block !important; }
+.jn-canvas[data-jn-visual-style="standard"],
+[data-jn-visual-style="standard"] .jn-canvas { background:var(--jn-canvas-color,#1b1b1d) !important; background-image:none !important; }
+.jn-canvas[data-jn-visual-style="standard"] .jn-background,
+[data-jn-visual-style="standard"] .jn-canvas .jn-background,
+.jn-canvas[data-jn-visual-style="standard"]::before,.jn-canvas[data-jn-visual-style="standard"]::after,
+[data-jn-visual-style="standard"] .jn-canvas::before,[data-jn-visual-style="standard"] .jn-canvas::after { display:none !important; }
+
+/* Palette and surfaces from Journalinator v0.2.0. Geometry and stored data stay host-owned. */
+[data-jn-visual-style="standard"],
+[data-jn-visual-style="standard"] :is(.journalinator-root,.jn-note-controls,.jn-floating-popover,.jn-note-popover,.jn-pin-popover,.jn-right-inspector) {
+  --jn-ap-base:#1b1b1d !important; --jn-ap-panel:#252528 !important;
+  --jn-ap-raised:#2b2b31 !important; --jn-ap-control:#1b1b1d !important;
+  --jn-ap-text:#dcdce0 !important; --jn-ap-muted-text:#8d8d97 !important;
+  --jn-ap-border:#3a3a41 !important; --jn-ap-accent:#a393f2 !important;
+  --jn-bg:#1b1b1d !important; --jn-panel:#252528 !important; --jn-text:#dcdce0 !important;
+  --jn-muted:#8d8d97 !important; --jn-line:#3a3a41 !important; --jn-acc:#a393f2 !important;
+  --jn-on-accent:#17171a !important; --jn-ui-font:system-ui,sans-serif !important;
+}
+[data-jn-visual-style="standard"] .jn-canvas > .jn-background,
+[data-jn-visual-style="standard"] .jn-canvas::before,
+[data-jn-visual-style="standard"] .jn-canvas::after { display:none !important; }
+[data-jn-visual-style="standard"] .jn-visual-board { background:#202024; border:2px solid #3a3a41; border-radius:8px; box-shadow:0 6px 12px #0005; }
+[data-jn-visual-style="standard"] .jn-visual-board::before,
+[data-jn-visual-style="standard"] .jn-board-art { visibility:hidden !important; }
+[data-jn-visual-style="standard"] .jn-board-selected { outline-color:#a393f2; }
+[data-jn-visual-style="standard"] .jn-card {
+  --jn-paper-ink:#dcdce0 !important; --jn-paper-ink-soft:#dcdce0 !important;
+  --jn-note-ink:#dcdce0 !important; --jn-note-font:system-ui,sans-serif !important;
+  --jn-paper-font-body:system-ui,sans-serif !important; filter:none !important;
+}
+[data-jn-visual-style="standard"] .jn-card-paper {
+  background:linear-gradient(145deg,#34363f 0%,#2b2d35 48%,#25262e 100%) !important;
+  color:#dcdce0 !important; border:1px solid #454752 !important;
+  border-radius:6px !important; box-shadow:inset 0 1px 0 #ffffff12,inset 0 -1px 0 #0005,0 4px 10px #0006,0 18px 28px #0004 !important;
+  clip-path:none !important; filter:none !important;
+}
+[data-jn-visual-style="standard"] .jn-card-paper::before,
+[data-jn-visual-style="standard"] .jn-card-paper::after,
+[data-jn-visual-style="standard"] .jn-card-paper > :is([data-jn-appearance-texture],[data-jn-appearance-image]) { display:none !important; }
+[data-jn-visual-style="standard"] :is(.jn-note-body,.jn-source,.jn-source-input,.jn-source-mirror,.jn-source-line) {
+  --jn-paper-ink:#dcdce0 !important; --jn-paper-ink-soft:#dcdce0 !important;
+  --jn-note-ink:#dcdce0 !important; --jn-note-font:system-ui,sans-serif !important;
+  font-family:system-ui,sans-serif !important;
+}
+[data-jn-visual-style="standard"] .jn-note-body { color:#dcdce0 !important; }
+[data-jn-visual-style="standard"] .jn-note-body :is(h1,h2,h3,h4,h5,h6) { font-family:system-ui,sans-serif !important; }
+[data-jn-visual-style="standard"] .jn-note-body a { color:#a393f2 !important; }
+[data-jn-visual-style="standard"] .jn-source-input { caret-color:#dcdce0 !important; }
+[data-jn-visual-style="standard"] :is(.jn-amber-rope,.jn-ap-link-layer:not(.jn-ap-link-dark),.jn-ap-link-accent) { display:none !important; }
+[data-jn-visual-style="standard"] .jn-ap-link-dark { stroke:#a393f2; stroke-opacity:.75; }
+
+/* Standard refines the original simple pin: a compact painted head, subtle rim,
+   directional highlight and soft shadow. Fantasy retains its original pin artwork. */
+[data-jn-visual-style="standard"] .jn-pin-appearance-art { display:none !important; }
+[data-jn-visual-style="standard"] .jn-canvas .jn-pin-layer .jn-pin::before {
+  content:""; position:absolute; inset:auto !important;
+  left:50% !important; top:50% !important; width:28px !important; height:28px !important;
+  transform:translate(-50%,-50%) !important; border-radius:50% !important;
+  background:
+    radial-gradient(ellipse at 30% 23%,#ffffffa8 0%,#ffffff36 12%,transparent 42%),
+    radial-gradient(ellipse at 72% 86%,#0007 0%,transparent 60%),
+    var(--jn-pin-color,#a393f2) !important;
+  border:1px solid #ffffff52 !important;
+  box-shadow:inset 0 1px 1px #ffffff5c,inset 0 -2px 3px #0009,0 0 0 2px #15171c,0 3px 6px #0008 !important;
+  filter:none !important;
+}
+[data-jn-visual-style="standard"] .jn-visual-board {
+  background:linear-gradient(145deg,#262831,#202127); border-color:#454853;
+  box-shadow:inset 0 1px 0 #ffffff0a,0 8px 26px #0007;
+}

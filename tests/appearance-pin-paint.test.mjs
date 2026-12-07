@@ -139,6 +139,58 @@ function cleanup(canvas) {
 
 const pinEl = (canvas, ref) => canvas.root.querySelector(`[data-pin-ref="${ref}"]`);
 const artOf = pin => pin?.querySelector(".jn-pin-appearance-art");
+
+test('dragging a board frame moves attached and free pins before the server acknowledgement',()=>{
+  const note=makeNote('BoardMovingNote','# Moving');
+  const layout=makeLayout([note],{
+    subBoards:{moving:{x:0,y:0,width:1200,height:900,createdBy:gm.id}},
+    pins:{inside:{noteId:'',x:600,y:300},outside:{noteId:'',x:1600,y:300}},
+    pinLinks:{movingLink:{source:'n:BoardMovingNote:main',target:'p:inside'}}
+  });
+  layout.cards[note._id]={x:300,y:200,rotation:0,anchors:{main:anchor('main',.5,0)}};
+  const {canvas}=makeCanvas({canonical:false});canvas.setLayout(layout);canvas.update([note],layout);
+  canvas.view={x:0,y:0,k:1};canvas.viewport.applyTransform();canvas.refreshGeometry();
+  const position=ref=>{const el=pinEl(canvas,ref);return {x:parseFloat(el.style.left),y:parseFloat(el.style.top)};};
+  const mainBefore=position('n:BoardMovingNote:main'),freeBefore=position('p:inside');
+  const path=()=>canvas.pinLinksSvg.querySelector('[data-pin-link="movingLink"] .jn-thread-layer')?.getAttribute('d');
+  const beforePath=path();
+  try {
+    const frame=canvas.visualBoards.elements.get('moving').querySelector('[data-board-move]');
+    event(frame,'pointerdown',10,10);event(canvas.root,'pointermove',210,110);canvas.refreshGeometry();
+    assert.deepEqual(position('n:BoardMovingNote:main'),{x:mainBefore.x+200,y:mainBefore.y+100});
+    assert.deepEqual(position('p:inside'),{x:freeBefore.x+200,y:freeBefore.y+100});
+    assert.deepEqual(position('p:outside'),{x:1600,y:300});
+    assert.notEqual(path(),beforePath,'thread endpoints move in the same frame');
+    event(canvas.root,'pointerup',210,110);canvas.refreshGeometry();
+    assert.deepEqual(position('p:inside'),{x:freeBefore.x+200,y:freeBefore.y+100},'preview remains during pending save');
+    canvas.visualBoards.clearPending('moving');canvas.refreshGeometry();
+    assert.deepEqual(position('p:inside'),freeBefore,'a rejected move restores pins');
+    assert.deepEqual(position('n:BoardMovingNote:main'),mainBefore);
+    assert.equal(canvas.groupPinOverrides.has('p:inside'),false);
+  } finally {cleanup(canvas);}
+});
+
+test('a rear card pin is hidden under a front card and reappears after separation',()=>{
+  for (const canonical of [false,true]) {
+    const back=makeNote('CoverRear','# Rear'),front=makeNote('CoverFront','# Front');
+    const layout=makeLayout([back,front]);
+    for (const note of [back,front]) layout.cards[note._id].anchors={main:anchor('main',.5,0,{definitionId:'journalinator:pin-enamel'})};
+    const {canvas}=makeCanvas({canonical});canvas.setLayout(layout);canvas.update([back,front],layout);
+    const boxes=new Map([[back._id,{x:0,y:0,w:200,h:200,rotation:0}],[front._id,{x:50,y:-30,w:200,h:160,rotation:0}]]);
+    canvas._boxMap=()=>boxes;
+    try {
+      canvas.pins.syncPositions();
+      assert.equal(pinEl(canvas,'n:CoverRear:main').classList.contains('jn-pin-occluded'),true);
+      assert.equal(pinEl(canvas,'n:CoverFront:main').classList.contains('jn-pin-occluded'),false);
+      boxes.get(front._id).x=400;canvas.pins.syncPositions();
+      assert.equal(pinEl(canvas,'n:CoverRear:main').classList.contains('jn-pin-occluded'),false);
+      boxes.set(front._id,{x:0,y:-100,w:200,h:200,rotation:45});canvas.pins.syncPositions();
+      assert.equal(pinEl(canvas,'n:CoverRear:main').classList.contains('jn-pin-occluded'),true,'rotated foreground paper also covers pins');
+      canvas.world.insertBefore(canvas.cardEls.get(front._id),canvas.cardEls.get(back._id));canvas.pins.syncPositions();
+      assert.equal(pinEl(canvas,'n:CoverRear:main').classList.contains('jn-pin-occluded'),false,'DOM stacking order decides which paper is in front');
+    } finally {cleanup(canvas);}
+  }
+});
 const headFill = pin => pin?.querySelector('.jn-amber-pin-gem')?.dataset.playerColor
   ?? pin?.querySelector(".jn-pin-appearance-art .jn-ap-pin feFlood")?.getAttribute("flood-color");
 

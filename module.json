@@ -1,6 +1,6 @@
 {
   "id": "fvtt-journalinator",
-  "title": "Journalinator",
+  "title": "Journalinator (Fantasy + Standard)",
   "description": "A shared, Obsidian-style corkboard journal for narrative campaigns, with a private canvas for every player.",
   "version": "0.12.0",
   "url": "https://github.com/nmorozov539-wq/Journalinator",
@@ -47,7 +47,8 @@
     "styles/appearance-panel.css",
     "styles/visual-boards.css",
     "styles/toolrail.css",
-    "styles/amber-pins.css"
+    "styles/amber-pins.css",
+    "styles/visual-style-backgrounds.css"
   ],
   "languages": [
     {

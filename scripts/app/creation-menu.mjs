@@ -15,6 +15,7 @@ import { normalizeCreationTypeId } from "../creation-provenance.mjs";
 import { getLayout } from "../layouts/registry.mjs";
 import { translateForAutoOrigin } from "../sizing/geometry.mjs";
 import { resolveSkin } from "../skins/registry.mjs";
+import { mountOwnedPopup, removeOwnedPopup } from "./owned-popup.mjs";
 
 export const CREATION_CHOICES = Object.freeze(TEMPLATES.map(template => Object.freeze({
   id: template.id,
@@ -484,7 +485,7 @@ export function openCreationPicker({
     closed = true;
     removeOutside?.();
     appearanceBinding.dispose();
-    element.remove();
+    removeOwnedPopup(element);
     onClose?.();
     if (restoreFocus) anchor?.focus?.({ preventScroll: true });
   };
@@ -549,7 +550,7 @@ export function openCreationPicker({
   }
   element.addEventListener("keydown", onKeydown);
 
-  (doc.body ?? anchor?.parentElement).appendChild(element);
+  mountOwnedPopup(element, doc.body ?? anchor?.parentElement);
   const rect = anchor?.getBoundingClientRect?.();
   const left = Number.isFinite(clientX) && clientX ? clientX : (rect?.left ?? 0);
   const top = Number.isFinite(clientY) && clientY ? clientY : (rect?.bottom ?? 0);
@@ -689,7 +690,7 @@ export function openCreationMenu({
     closed = true;
     removeOutside?.();
     appearanceBinding.dispose();
-    element.remove();
+    removeOwnedPopup(element);
     doc.removeEventListener("keydown", onKeydown, true);
     if (restoreFocus) anchor?.focus?.({ preventScroll: true });
   };
@@ -740,7 +741,7 @@ export function openCreationMenu({
   element.addEventListener("keydown", onKeydown);
   doc.addEventListener("keydown", onKeydown, true);
 
-  (doc.body ?? anchor?.parentElement).appendChild(element);
+  mountOwnedPopup(element, doc.body ?? anchor?.parentElement);
   const rect = anchor?.getBoundingClientRect?.();
   const left = Number.isFinite(clientX) && clientX ? clientX : (rect?.left ?? 0);
   const top = Number.isFinite(clientY) && clientY ? clientY : (rect?.bottom ?? 0);

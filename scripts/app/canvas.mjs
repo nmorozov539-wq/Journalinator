@@ -1,4 +1,5 @@
 import VisualBoardLayer from "./visual-board-layer.mjs";
+import { applyVisualStyle } from "./visual-style.mjs";
 import { anchorWorld, minorOnEdge, validAnchorId } from "../anchors.mjs";
 import { normalizePen } from "../link-pen.mjs";
 import PatchNotesPanel from "./patch-notes.mjs";
@@ -304,6 +305,7 @@ export default class JournalCanvas {
    * controller, which owns the facade-adjacent paint/cache lifecycle.
    */
   setAppearance(appearance = null, backgroundResolved = null) {
+    applyVisualStyle(this.root);
     return this.background.setAppearance(appearance, backgroundResolved);
   }
 
@@ -1044,6 +1046,7 @@ export default class JournalCanvas {
 
   mount(slot) {
     slot.appendChild(this.root);
+    applyVisualStyle(this.root);
   }
 
   /** Kept for the app-close path; inline text editing no longer exists. */

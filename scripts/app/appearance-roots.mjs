@@ -7,6 +7,7 @@
  * or another module's DOM.
  */
 import { appearanceTargetFor } from "./appearance-panel.mjs";
+import { applyVisualStyle } from "./visual-style.mjs";
 
 const NOOP = Object.freeze({ update() {}, dispose() {} });
 
@@ -28,6 +29,7 @@ function resolveInterfaceFor(appearance, target) {
  * the facade is unavailable so legacy callers keep working during cutover.
  */
 export function bindAppearanceRoot(appearance, root, resolvedInterface) {
+  applyVisualStyle(root);
   if (!appearance?.interface?.bindRoot || !root || !resolvedInterface) return NOOP;
   try {
     return appearance.interface.bindRoot(root, resolvedInterface);
