@@ -14,7 +14,8 @@ import { validatedCreationAppearance } from "../appearance/creation-defaults.mjs
 import { normalizeCreationTypeId } from "../creation-provenance.mjs";
 import { getLayout } from "../layouts/registry.mjs";
 import { translateForAutoOrigin } from "../sizing/geometry.mjs";
-import { resolveSkin } from "../skins/registry.mjs";
+import { FONTS, PAPERS, resolveSkin, seededSkin, tiltForSkin } from "../skins/registry.mjs";
+import { STYLIZED_MATERIALS } from "../styles/themes.mjs";
 
 export const CREATION_CHOICES = Object.freeze(TEMPLATES.map(template => Object.freeze({
   id: template.id,
@@ -288,30 +289,127 @@ export function resolveCreationSelection(selection, { entries = [], presets = []
   return { ok: true, kind: "entry", entry, preset: null, appearance: null, creationTypeId: entry.id };
 }
 
-function previewNode(doc, preview) {
-  const scheme = doc.createElement("span");
-  scheme.className = "jn-type-scheme";
-  scheme.setAttribute("aria-hidden", "true");
-  const add = className => {
-    const node = doc.createElement("span");
-    node.className = `jn-type-scheme-${className}`;
-    scheme.appendChild(node);
-  };
-  if (preview?.heading) add("heading");
-  if (preview?.image) add("image");
-  const lines = Number.isInteger(preview?.lines) ? Math.max(0, Math.min(8, preview.lines)) : 0;
-  for (let index = 0; index < Math.max(preview?.variant === "blank" ? 3 : lines, 1); index += 1) {
-    add("line");
+function colorHex(value, fallback) {
+  if (typeof value === "string" && /^#[0-9a-f]{3,6}$/i.test(value)) {
+    const text = value.length === 4
+      ? `#${value[1]}${value[1]}${value[2]}${value[2]}${value[3]}${value[3]}` : value;
+    return text.toLowerCase();
   }
-  return scheme;
+  if (!value || typeof value !== "object") return fallback;
+  const candidate = value.value ?? value.fallback;
+  return typeof candidate === "string" && /^#[0-9a-f]{6}$/i.test(candidate)
+    ? candidate.toLowerCase() : fallback;
 }
 
-function pickerRow(doc, {
+function previewSkinFor(entry, preset) {
+  const material = preset?.values?.note?.material;
+  if (material) {
+    return {
+      paper: "cream",
+      font: material.font,
+      torn: false,
+      backgroundImage: null,
+      paperColor: colorHex(material.color, STYLIZED_MATERIALS.paper.document),
+      ink: colorHex(material.ink, STYLIZED_MATERIALS.paper.ink)
+    };
+  }
+  const builtinSkin = resolveSkin({
+    paper: entry?.id === "profile" ? "parchment" : entry?.id === "document" ? "cream" : "amber",
+    font: entry?.id === "profile" ? "serif" : entry?.id === "document" ? "default" : "handwritten",
+    torn: false,
+    backgroundImage: null,
+    tiltSeed: 0
+  });
+  return {
+    ...builtinSkin,
+    paperColor: null,
+    ink: STYLIZED_MATERIALS.paper.ink
+  };
+}
+
+function previewGeometry(entry) {
+  const layout = getLayout(entry?.seed?.layout ?? entry?.layout ?? "plain");
+  return {
+    layout: layout.id,
+    width: layout.widths[0],
+    height: layout.minHeight,
+    ratio: layout.widths[0] / layout.minHeight
+  };
+}
+
+function notePreviewNode(doc, { entry, preset = null }) {
+  const variant = preset ? entry?.id ?? "document"
+    : entry?.preview?.variant ?? entry?.id ?? "blank";
+  const layout = previewGeometry(entry);
+  const skin = previewSkinFor(entry, preset);
+  const tilted = seededSkin(skin, `preview-${preset?.id ?? entry?.id ?? variant}`);
+  const rotation = tiltForSkin(tilted);
+  const paperToken = PAPERS[skin.paper]?.paperToken ?? PAPERS.amber.paperToken;
+  const fontToken = FONTS[skin.font]?.stackToken ?? FONTS.default.stackToken;
+  const paperColor = skin.paperColor ?? `var(${paperToken})`;
+  const root = doc.createElement("span");
+  root.className = `jn-note-preview jn-note-preview-${layout.layout}`;
+  root.setAttribute("aria-hidden", "true");
+  root.dataset.variant = variant;
+  root.style.setProperty("--jn-preview-paper", paperColor);
+  root.style.setProperty("--jn-preview-ink", skin.ink);
+  root.style.setProperty("--jn-preview-font", `var(${fontToken})`);
+  root.style.setProperty("--jn-preview-ratio", String(layout.ratio));
+  root.style.setProperty("--jn-preview-rotate", `${rotation}deg`);
+
+  const pin = doc.createElement("span");
+  pin.className = "jn-note-preview-pin";
+  const paper = doc.createElement("span");
+  paper.className = "jn-note-preview-paper";
+  if (variant === "blank") paper.classList.add("is-blank");
+  else {
+    const title = doc.createElement("span");
+    title.className = "jn-note-preview-title";
+    paper.append(title);
+    if (variant === "profile") {
+      const image = doc.createElement("span");
+      image.className = "jn-note-preview-image";
+      paper.append(image);
+    }
+    const lineCount = variant === "profile" ? 2 : 3;
+    for (let index = 0; index < lineCount; index += 1) {
+      const line = doc.createElement("span");
+      line.className = "jn-note-preview-line";
+      if (index === lineCount - 1 && variant !== "profile") line.classList.add("is-short");
+      paper.append(line);
+    }
+  }
+  root.append(pin, paper);
+  return root;
+}
+
+function previewHint(entry, preset, defaulted, t) {
+  const base = preset
+    ? creationEntryLabel(entry, t)
+    : creationEntryDescription(entry, t);
+  return defaulted ? `${base} · ${t("JN.Creation.DefaultType")}` : base;
+}
+
+function starButton(doc, { pressed, label }) {
+  const star = doc.createElement("button");
+  star.type = "button";
+  star.className = "jn-default-star";
+  star.setAttribute("aria-pressed", String(pressed));
+  star.setAttribute("aria-label", label);
+  star.setAttribute("title", label);
+  const icon = doc.createElement("i");
+  icon.className = `${pressed ? "fa-solid" : "fa-regular"} fa-star`;
+  icon.setAttribute("aria-hidden", "true");
+  star.append(icon);
+  return star;
+}
+
+function previewRow(doc, {
   type, id, entry = null, preset = null, selected, unavailable = false, plain = false, t
 }) {
   const row = doc.createElement("button");
   row.type = "button";
-  row.className = plain ? "jn-preview-row is-flat" : "jn-preview-row";
+  row.className = `jn-preview-row${plain ? " jn-preset-chip-main" : " jn-note-tile-main"}`;
   row.setAttribute("role", "menuitemradio");
   row.setAttribute("aria-checked", selected ? "true" : "false");
   row.tabIndex = selected ? 0 : -1;
@@ -322,11 +420,14 @@ function pickerRow(doc, {
     row.classList.add("is-unavailable");
     row.setAttribute("aria-disabled", "true");
   }
-  if (!plain) {
-    const preview = preset?.values?.note
-      ? { variant: "custom", heading: true, lines: 3, image: false }
-      : entry?.preview;
-    row.append(previewNode(doc, preview));
+  if (plain) {
+    const swatch = doc.createElement("span");
+    swatch.className = "jn-preset-chip-swatch";
+    const material = preset?.values?.note?.material;
+    swatch.style.background = colorHex(material?.color, `var(${PAPERS.cream.paperToken})`);
+    row.append(swatch);
+  } else {
+    row.append(notePreviewNode(doc, { entry, preset }));
   }
   const title = doc.createElement("span");
   title.className = "jn-preview-title";
@@ -336,19 +437,16 @@ function pickerRow(doc, {
   name.className = "jn-preview-name";
   name.textContent = unavailable ? t("JN.Creation.UnavailableSelected", { name: label }) : label;
   title.appendChild(name);
-  if (description && !plain) {
-    const hint = doc.createElement("span");
+  if (plain && description) {
+    const hint = doc.createElement("small");
     hint.className = "jn-preview-hint";
     hint.textContent = description;
     title.appendChild(hint);
   }
-  const check = doc.createElement("span");
-  check.className = "jn-check";
-  check.setAttribute("aria-hidden", "true");
-  check.textContent = selected ? "\u2713" : "";
-  row.append(title, check);
+  row.append(title);
   return row;
 }
+
 
 /**
  * Opens the New note picker: registered types first, then personal note presets
@@ -373,109 +471,168 @@ export function openCreationPicker({
   const doc = anchor?.ownerDocument ?? globalThis.document;
   const element = doc.createElement("div");
   element.className = "jn-creation-picker";
-  element.setAttribute("role", "menu");
+  element.setAttribute("role", "dialog");
   element.setAttribute("aria-label", t("JN.Creation.ChooseType"));
   const appearanceBinding = bindOwnedAppearanceRoot(
     globalThis.game?.journalinator?.appearance,
     element,
     globalThis.game?.user
   );
-  if (showDefaultToggle) {
-    const toggle = doc.createElement("label");
-    toggle.className = "jn-creation-default";
-    const input = doc.createElement("input");
-    input.type = "checkbox";
-    input.checked = defaultEnabled === true;
-    input.className = "jn-creation-default-input";
-    input.addEventListener("change", () => onDefaultChange?.(input.checked === true));
-    const label = doc.createElement("span");
-    label.className = "jn-creation-default-label";
-    label.textContent = t("JN.Creation.SetAsDefault");
-    toggle.append(input, label);
-    element.appendChild(toggle);
-  }
-
-  const list = doc.createElement("div");
-  list.className = "jn-creation-picker-list";
-  element.appendChild(list);
+  const baseHint = t("JN.Creation.PickHint");
+  const head = doc.createElement("div");
+  head.className = "jn-creation-picker-head";
+  const headTitle = doc.createElement("b");
+  headTitle.textContent = t("JN.Creation.NewNoteButton");
+  const hint = doc.createElement("small");
+  hint.className = "jn-creation-hint";
+  hint.textContent = baseHint;
+  head.append(headTitle, hint);
+  element.append(head);
 
   const selectionMatches = candidate => {
     if (!selection || !candidate) return false;
-    if (selection.type === "preset") return candidate.type === "preset" && candidate.id === selection.id;
-    return candidate.type === "entry" && candidate.id === selection.id;
+    return candidate.type === selection.type && candidate.id === selection.id;
   };
+  let defaultSelection = showDefaultToggle && defaultEnabled ? selection : null;
+  const defaultMatches = candidate => {
+    if (!defaultSelection || !candidate) return false;
+    return candidate.type === defaultSelection.type && candidate.id === defaultSelection.id;
+  };
+
   const resolved = resolveCreationSelection(selection, { entries, presets });
+
+  const tiles = doc.createElement("div");
+  tiles.className = "jn-creation-tiles";
+  tiles.setAttribute("role", "group");
+  tiles.setAttribute("aria-label", t("JN.Creation.NoteTypes"));
+  element.appendChild(tiles);
+
   if (!resolved.ok && selection) {
-    const heading = doc.createElement("div");
-    heading.className = "jn-menu-heading";
-    heading.textContent = t("JN.Creation.Unavailable");
-    list.appendChild(heading);
-    const label = selection.label ?? selection.id ?? "";
-    list.appendChild(pickerRow(doc, {
-      type: "unavailable",
-      id: null,
-      selected: true,
-      unavailable: true,
-      entry: { id: "", label, preview: { variant: "custom", heading: false, lines: 2, image: false } },
+    const unavailable = doc.createElement("div");
+    unavailable.className = "jn-creation-unavailable";
+    unavailable.setAttribute("role", "status");
+    unavailable.textContent = t("JN.Creation.Unavailable");
+    element.appendChild(unavailable);
+    const holder = doc.createElement("div");
+    holder.className = "jn-note-tile";
+    const row = previewRow(doc, {
+      type: "unavailable", id: null, selected: true, unavailable: true,
+      entry: {
+        id: "", label: selection.label ?? selection.id ?? "",
+        seed: { layout: "plain" }, preview: { variant: "custom" }
+      },
       t
-    }));
+    });
+    row.dataset.creationEntry = "";
+    row.tabIndex = 0;
+    holder.append(row);
+    tiles.appendChild(holder);
   }
 
-  const heading = doc.createElement("div");
-  heading.className = "jn-menu-heading";
-  heading.textContent = t("JN.Creation.NoteTypes");
-  list.appendChild(heading);
+  const items = [];
+  const decorateStar = (star, candidate) => {
+    const pressed = defaultMatches(candidate);
+    star.setAttribute("aria-pressed", String(pressed));
+    const label = pressed ? t("JN.Creation.DefaultType") : t("JN.Creation.MakeDefault");
+    star.setAttribute("aria-label", label);
+    star.setAttribute("title", label);
+    const icon = star.querySelector("i");
+    if (icon) icon.className = `${pressed ? "fa-solid" : "fa-regular"} fa-star`;
+  };
+  const wire = (holder, row, star, candidate, entry) => {
+    const setHint = (text = null) => {
+      hint.textContent = text ?? previewHint(entry, candidate.type === "preset" ? presets.find(p => p.id === candidate.id) : null,
+        defaultMatches(candidate), t);
+    };
+    if (showDefaultToggle) {
+      const starElement = starButton(doc, {
+        pressed: defaultMatches(candidate),
+        label: defaultMatches(candidate) ? t("JN.Creation.DefaultType") : t("JN.Creation.MakeDefault")
+      });
+      star.replaceWith(starElement);
+      star = starElement;
+      star.addEventListener("click", event => {
+        event.preventDefault();
+        event.stopPropagation();
+        const nextDefault = defaultMatches(candidate) ? null : {
+          ...candidate,
+          label: row.querySelector(".jn-preview-name")?.textContent ?? candidate.id
+        };
+        defaultSelection = nextDefault;
+        onDefaultChange?.(Boolean(nextDefault), nextDefault);
+        for (const item of items) decorateStar(item.star, item.candidate);
+        hint.textContent = previewHint(entry,
+          candidate.type === "preset" ? presets.find(p => p.id === candidate.id) : null,
+          Boolean(defaultSelection), t);
+      });
+      const starHint = () => {
+        hint.textContent = defaultMatches(candidate)
+          ? t("JN.Creation.DefaultType") : t("JN.Creation.MakeDefault");
+      };
+      const starLeave = () => { hint.textContent = baseHint; };
+      star.addEventListener("mouseenter", starHint);
+      star.addEventListener("focus", starHint);
+      star.addEventListener("mouseleave", starLeave);
+      star.addEventListener("blur", starLeave);
+    } else {
+      star.remove();
+      star = null;
+    }
+    row.addEventListener("mouseenter", () => setHint());
+    row.addEventListener("focus", () => setHint());
+    row.addEventListener("mouseleave", () => { hint.textContent = baseHint; });
+    row.addEventListener("blur", () => { hint.textContent = baseHint; });
+    items.push({ holder, row, star, candidate });
+    return star;
+  };
+
   for (const entry of entries) {
     const candidate = { type: "entry", id: entry.id };
-    list.appendChild(pickerRow(doc, {
+    const tile = doc.createElement("div");
+    tile.className = "jn-note-tile";
+    if (defaultMatches(candidate)) tile.classList.add("is-default");
+    const row = previewRow(doc, {
       type: "entry", id: entry.id, entry, selected: selectionMatches(candidate), t
-    }));
+    });
+    const star = starButton(doc, { pressed: false, label: "" });
+    tile.append(row, star);
+    tiles.appendChild(tile);
+    wire(tile, row, star, candidate, entry);
   }
 
-  if (flatPresets) {
-    if (presets.length) {
-      const presetHeading = doc.createElement("div");
-      presetHeading.className = "jn-menu-heading";
-      presetHeading.textContent = t("JN.Creation.Presets");
-      list.appendChild(presetHeading);
-      for (const preset of presets) {
-        const entry = entries.find(candidate => candidate.id === preset.creationTypeId) ?? null;
-        const candidate = { type: "preset", id: preset.id };
-        list.appendChild(pickerRow(doc, {
-          type: "preset", id: preset.id, preset, entry,
-          selected: selectionMatches(candidate), plain: true, t
-        }));
-      }
+  const presetList = presets.filter(Boolean);
+  if (presetList.length) {
+    const label = doc.createElement("div");
+    label.className = "jn-creation-section-label";
+    label.textContent = t("JN.Creation.MyPresets");
+    const chips = doc.createElement("div");
+    chips.className = "jn-creation-preset-chips";
+    chips.setAttribute("role", "group");
+    chips.setAttribute("aria-label", t("JN.Creation.MyPresets"));
+    element.append(label, chips);
+    for (const preset of presetList) {
+      const entry = entries.find(candidate => candidate.id === preset.creationTypeId) ?? null;
+      const candidate = { type: "preset", id: preset.id };
+      const holder = doc.createElement("div");
+      holder.className = "jn-note-preset-chip";
+      if (defaultMatches(candidate)) holder.classList.add("is-default");
+      const row = previewRow(doc, {
+        type: "preset", id: preset.id, preset, entry,
+        selected: selectionMatches(candidate), plain: true, t
+      });
+      const star = starButton(doc, { pressed: false, label: "" });
+      holder.append(row, star);
+      chips.appendChild(holder);
+      wire(holder, row, star, candidate, entry);
     }
-  } else {
-    const groups = entries
-      .map(entry => ({
-        entry,
-        presets: presets.filter(preset => preset.creationTypeId === entry.id)
-      }))
-      .filter(group => group.presets.length);
-    if (groups.length) {
-      const presetHeading = doc.createElement("div");
-      presetHeading.className = "jn-menu-heading";
-      presetHeading.textContent = t("JN.Creation.MyPresets");
-      list.appendChild(presetHeading);
-      for (const group of groups) {
-        const subheading = doc.createElement("div");
-        subheading.className = "jn-menu-subheading";
-        subheading.textContent = creationEntryLabel(group.entry, t);
-        list.appendChild(subheading);
-        for (const preset of group.presets) {
-          const candidate = { type: "preset", id: preset.id };
-          list.appendChild(pickerRow(doc, {
-            type: "preset", id: preset.id, preset, entry: group.entry,
-            selected: selectionMatches(candidate), t
-          }));
-        }
-      }
-    }
+  } else if (flatPresets) {
+    const empty = doc.createElement("div");
+    empty.className = "jn-creation-preset-empty";
+    empty.textContent = t("JN.Creation.NoPresets");
+    element.appendChild(empty);
   }
 
-  const rows = [...list.querySelectorAll(".jn-preview-row")];
+  const rows = [...element.querySelectorAll(".jn-preview-row")];
   const allRows = rows;
   let closed = false;
   let removeOutside = null;
@@ -514,12 +671,12 @@ export function openCreationPicker({
       close();
       return;
     }
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "ArrowLeft" || event.key === "ArrowRight") {
       event.preventDefault();
       const current = allRows.indexOf(doc.activeElement?.closest?.(".jn-preview-row"));
       const visible = allRows.filter(row => !row.hidden);
       const currentIndex = visible.indexOf(allRows[current] ?? null);
-      const delta = event.key === "ArrowDown" ? 1 : -1;
+      const delta = event.key === "ArrowDown" || event.key === "ArrowRight" ? 1 : -1;
       const nextIndex = currentIndex < 0
         ? (delta > 0 ? 0 : visible.length - 1)
         : (currentIndex + delta + visible.length) % visible.length;
@@ -551,26 +708,38 @@ export function openCreationPicker({
 
   (doc.body ?? anchor?.parentElement).appendChild(element);
   const rect = anchor?.getBoundingClientRect?.();
-  const left = Number.isFinite(clientX) && clientX ? clientX : (rect?.left ?? 0);
-  const top = Number.isFinite(clientY) && clientY ? clientY : (rect?.bottom ?? 0);
+  const left = Number.isFinite(clientX) && clientX
+    ? clientX
+    : (rect ? rect.right + 8 : 0);
+  const top = Number.isFinite(clientY) && clientY
+    ? clientY
+    : (rect ? rect.top - 4 : 0);
   element.style.left = `${Math.max(8, left)}px`;
   element.style.top = `${Math.max(8, top)}px`;
-  removeOutside = closeOnOutside(element, () => close());
+  removeOutside = closeOnOutside(element, () => close(), anchor);
 
   const view = doc.defaultView;
   const box = element.getBoundingClientRect?.();
   if (view && box) {
-    const maxLeft = Math.max(8, (view.innerWidth ?? 0) - (box.width ?? 0) - 8);
-    const maxTop = Math.max(8, (view.innerHeight ?? 0) - (box.height ?? 0) - 8);
-    const clampedTop = Math.max(8, Math.min(top, maxTop));
-    element.style.left = `${Math.max(8, Math.min(left, maxLeft))}px`;
+    const scope = anchor?.closest?.(".journalinator-root")
+      ?? doc.querySelector?.(".journalinator-root");
+    const scopeRect = scope?.getBoundingClientRect?.() ?? null;
+    const scoped = Number(scopeRect?.width) > 0 && Number(scopeRect?.height) > 0;
+    const leftEdge = scoped ? Number(scopeRect.left) || 0 : 0;
+    const topEdge = scoped ? Number(scopeRect.top) || 0 : 0;
+    const width = scoped ? Number(scopeRect.width) : (view.innerWidth ?? 0);
+    const height = scoped ? Number(scopeRect.height) : (view.innerHeight ?? 0);
+    const maxLeft = Math.max(leftEdge + 8, leftEdge + width - (box.width ?? 0) - 8);
+    const maxTop = Math.max(topEdge + 8, topEdge + height - (box.height ?? 0) - 8);
+    const clampedTop = Math.max(topEdge + 8, Math.min(top, maxTop));
+    element.style.left = `${Math.max(leftEdge + 8, Math.min(left, maxLeft))}px`;
     element.style.top = `${clampedTop}px`;
-    element.style.maxHeight = `${Math.max(120, (view.innerHeight ?? 0) - clampedTop - 8)}px`;
+    element.style.maxHeight = `${Math.max(120, topEdge + height - clampedTop - 8)}px`;
   }
 
   const selectedRow = rows.find(row => row.getAttribute("aria-checked") === "true");
   focusRow(Math.max(0, rows.indexOf(selectedRow)));
-  return { element, rows: allRows, close, choose };
+  return { element, rows: allRows, items, close, choose };
 }
 
 /**
@@ -628,9 +797,10 @@ export async function createNoteFromMenu({
   return result;
 }
 
-function closeOnOutside(element, close) {
+function closeOnOutside(element, close, anchor = null) {
   const handler = event => {
     if (element.contains(event.target)) return;
+    if (anchor?.contains?.(event.target)) return;
     close();
   };
   element.ownerDocument.addEventListener("pointerdown", handler, true);
@@ -746,7 +916,7 @@ export function openCreationMenu({
   const top = Number.isFinite(clientY) && clientY ? clientY : (rect?.bottom ?? 0);
   element.style.left = `${Math.max(8, left)}px`;
   element.style.top = `${Math.max(8, top)}px`;
-  removeOutside = closeOnOutside(element, () => close());
+  removeOutside = closeOnOutside(element, () => close(), anchor);
 
   // Keep the menu inside the viewport (8 px inset) after its intrinsic size is known.
   const view = doc.defaultView;

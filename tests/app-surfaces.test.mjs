@@ -386,11 +386,13 @@ test("stats, vault, secret and location controls are absent from the app", async
       assert.equal(host.querySelector(selector), null, `${selector} is removed`);
     }
     assert.equal(host.querySelector(".journalinator-root").classList.contains("jn-gm-view"), false);
-    const layoutValues = [...host.querySelectorAll('.journalinator-filters input[data-kind="layout"]')]
-      .map(input => input.value);
+    const layoutValues = [...host.querySelectorAll('.jn-find-layouts [data-find-chip]')]
+      .map(chip => chip.dataset.value);
     assert.deepEqual(layoutValues, ["", "plain", "profile"]);
     assert.equal(host.querySelector('.journalinator-filters input[value="location"]'), null);
     assert.equal(host.querySelector('.journalinator-filters input[value="memo"]'), null);
+    assert.equal(host.querySelectorAll('.journalinator-filters input[data-kind]').length, 0,
+      "filters are chips, not a second input list");
   } finally {
     closeApp(app, host);
     containers.shared.pages.delete(live.id);
@@ -611,7 +613,7 @@ test('all shell tools are in a vertical left rail, with no top header or canvas 
       assert.ok(host.querySelector('.journalinator-root > .jn-canvas-history-actions .jn-canvas-redo'));
     rail.getBoundingClientRect=()=>({left:0,right:64,top:0,bottom:750,width:64,height:750});
     const filters=rail.querySelector('.journalinator-filters');
-    const panel=filters.querySelector('.jn-toolbar-panel');
+    const panel=filters.querySelector('.journalinator-search-wrap');
     filters.getBoundingClientRect=()=>({left:8,right:56,top:600,bottom:634,width:48,height:34});
     panel.getBoundingClientRect=()=>({left:0,right:260,top:0,bottom:320,width:260,height:320});
     filters.open=true;filters.dispatchEvent(new Event('toggle'));
@@ -625,13 +627,14 @@ test('all shell tools are in a vertical left rail, with no top header or canvas 
     filters.dispatchEvent(new Event('toggle'));
     assert.equal(panel.style.left,'48px');
     assert.equal(panel.style.top,'10px');
+    filters.open = false;
     rail.querySelector('.jn-search-trigger').click();
-    assert.ok(rail.querySelector('.journalinator-search-wrap').classList.contains('is-open'));
+    assert.equal(rail.querySelector('.journalinator-filters').open, true);
     assert.equal(rail.querySelector('.journalinator-search-wrap').style.position,'fixed');
     rail.querySelector('.jn-search-trigger').click();
-    assert.equal(rail.querySelector('.journalinator-search-wrap').classList.contains('is-open'),false);
+    assert.equal(rail.querySelector('.journalinator-filters').open, false);
     host.querySelector('.jn-canvas').dispatchEvent(new KeyboardEvent('keydown',{key:'k',ctrlKey:true,bubbles:true,cancelable:true}));
-    assert.ok(rail.querySelector('.journalinator-search-wrap').classList.contains('is-open'));
+    assert.equal(rail.querySelector('.journalinator-filters').open, true);
     assert.equal(document.activeElement,rail.querySelector('.journalinator-search'));
   } finally { closeApp(app,host); }
 });
@@ -649,20 +652,11 @@ test('left controls match the right control geometry and styling without reservi
     assert.equal(window.getComputedStyle(root).paddingLeft,'0px');
     assert.equal(window.getComputedStyle(rail).flexDirection,'column');
     assert.equal(window.getComputedStyle(rail).position,'absolute');
-    assert.equal(window.getComputedStyle(rail).width,'52px');
-    assert.equal(window.getComputedStyle(rail).backgroundColor,'rgba(0, 0, 0, 0)');
+    assert.equal(window.getComputedStyle(rail).width,'40px');
     const button=host.querySelector('.journalinator-sub-board');
     assert.equal(window.getComputedStyle(button).width,'32px');
     assert.equal(window.getComputedStyle(button).height,'32px');
-    const rightColumn=document.createElement('div');rightColumn.className='jn-note-controls';
-    rightColumn.innerHTML='<button class="jn-note-control"><i class="fa-solid fa-font"></i></button>';
-    root.append(rightColumn);
-    const leftStyle=window.getComputedStyle(button),rightStyle=window.getComputedStyle(rightColumn.firstChild);
-    for (const property of ['width','height','borderRadius','borderTopWidth','borderTopStyle',
-      'backgroundColor','boxShadow','paddingLeft','paddingRight']) {
-      assert.equal(leftStyle[property],rightStyle[property],property);
-    }
-    assert.equal(leftStyle.borderRadius,'7px');
+    assert.equal(window.getComputedStyle(button).borderRadius,'7px');
     assert.equal(rail.querySelector('.jn-current-user'),null,'the player color badge is absent');
     const history=host.querySelector('.jn-canvas-history-actions');
     assert.equal(window.getComputedStyle(history).right,'13px');

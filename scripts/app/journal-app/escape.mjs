@@ -42,6 +42,7 @@ export function createEscapeController(host) {
 
   function anyPopupOpen(root) {
     const selectors = [
+      ".journalinator-toolrail details[open]",
       ".jn-history-overlay",
       ".jn-transfer-popover",
       ".jn-creation-picker",
@@ -56,6 +57,14 @@ export function createEscapeController(host) {
   }
 
   function dismissPopup(root, canvas) {
+    const railDetails = root.querySelector(".journalinator-toolrail details[open]");
+    if (railDetails) {
+      railDetails.open = false;
+      railDetails.querySelector(":scope > summary")?.setAttribute("aria-expanded", "false");
+      railDetails.querySelector(":scope > summary")?.focus?.({ preventScroll: true });
+      host._topbar?.syncRailState?.();
+      return true;
+    }
     if (root.querySelector(".jn-history-overlay")) {
       host._undo.closeHistory();
       return true;

@@ -104,6 +104,16 @@ export function removePenPreset(pen, id) {
   return next;
 }
 
+/** Renames one personal preset in place, keeping its stable id and style. */
+export function renamePenPreset(pen, id, name) {
+  const next = normalizePen(pen);
+  const label = cleanName(name);
+  if (!label) return next;
+  const preset = next.presets.find(candidate => candidate.id === id);
+  if (preset) preset.name = label;
+  return next;
+}
+
 /** Looks a preset up by id among the built-ins and the user's own. */
 export function findPenPreset(pen, id) {
   return [...builtInPresets(), ...normalizePen(pen).presets].find(preset => preset.id === id) ?? null;

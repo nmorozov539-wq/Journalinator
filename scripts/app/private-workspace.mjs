@@ -359,7 +359,7 @@ export default class PrivateWorkspace {
         flatPresets: true,
         showDefaultToggle: true,
         defaultEnabled: context.defaultEnabled === true,
-        onDefaultChange: enabled => context.onDefaultChange?.(enabled),
+        onDefaultChange: (enabled, selection) => context.onDefaultChange?.(enabled, selection),
         t,
         onSelect: selection => {
           context.onSelect?.(selection);

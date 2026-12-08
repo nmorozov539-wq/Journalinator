@@ -8,6 +8,7 @@
  * `_selectedNoteId` state.
  */
 import { t } from "../../i18n.mjs";
+import { primaryLabel } from "../actions/keybindings.mjs";
 import { requestEditReply } from "../../socket.mjs";
 import { clientSessionId } from "../../edit-session.mjs";
 import {
@@ -222,7 +223,10 @@ export function createCreationController(host) {
       presets: presets(),
       selection: host._creationSelection,
       defaultEnabled: host._creationDefaultEnabled,
-      onDefaultChange: enabled => setDefaultEnabled(enabled),
+      onDefaultChange: (enabled, selection) => {
+        if (selection) setSelection(selection);
+        setDefaultEnabled(enabled);
+      },
       onSelect: next => setSelection(next)
     });
   }
@@ -263,11 +267,12 @@ export function createCreationController(host) {
       const button = host.element?.querySelector?.(selector);
       if (!button) continue;
       button.setAttribute("aria-label", label);
+      const tooltip = `${label} · ${primaryLabel()}+N`;
       if (game.tooltip) {
-        button.dataset.tooltip = label;
+        button.dataset.tooltip = tooltip;
         button.removeAttribute("title");
       } else {
-        button.setAttribute("title", label);
+        button.setAttribute("title", tooltip);
       }
     }
   }
@@ -292,7 +297,10 @@ export function createCreationController(host) {
       flatPresets: true,
       showDefaultToggle,
       defaultEnabled: host._creationDefaultEnabled,
-      onDefaultChange: enabled => setDefaultEnabled(enabled),
+      onDefaultChange: (enabled, choice) => {
+        if (choice) setSelection(choice);
+        setDefaultEnabled(enabled);
+      },
       t,
       onSelect: selection => {
         if (persistSelection) setSelection(selection);
@@ -302,7 +310,10 @@ export function createCreationController(host) {
             : createSelectedNote(createPosition ?? undefined));
         }
       },
-      onClose: () => anchor?.setAttribute?.("aria-expanded", "false")
+      onClose: () => {
+        if (activeMenu === menu) activeMenu = null;
+        anchor?.setAttribute?.("aria-expanded", "false");
+      }
     });
     anchor?.setAttribute?.("aria-expanded", "true");
     activeMenu = menu;

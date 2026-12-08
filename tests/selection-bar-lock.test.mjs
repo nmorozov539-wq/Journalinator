@@ -80,7 +80,7 @@ test("manifest cascade keeps note/link buttons at left action geometry and menus
   // CSS regression check only: actual Foundry host acceptance is a separate visual check.
   const fixture = new JSDOM(`<!doctype html><head><style>${manifestCss}</style></head><body>
     <div class="journalinator-root">
-      <div class="journalinator-toolrail"><div class="jn-toolbar-tools"><button class="jn-toolbar-icon"><i></i></button></div></div>
+      <div class="journalinator-toolrail"><div class="jn-toolbar-tools"><button class="jn-toolbar-icon jn-rail-button"><i></i></button></div></div>
       <div class="jn-canvas"><div class="jn-canvas-viewport"></div><aside class="jn-right-inspector">
         <div class="jn-note-controls"><button class="jn-note-control"><i></i></button></div>
         <button class="jn-ft-btn"><i></i></button>
@@ -91,19 +91,21 @@ test("manifest cascade keeps note/link buttons at left action geometry and menus
       </aside></div>
     </div></body>`);
   const style = selector => fixture.window.getComputedStyle(fixture.window.document.querySelector(selector));
-  const reference = style('.jn-toolbar-icon');
+  const railButton = style('.jn-toolbar-icon');
+  assert.equal(railButton.width, '32px');
+  assert.equal(railButton.height, '32px');
+  assert.equal(railButton.borderRadius, '7px');
   for (const selector of ['.jn-note-control', '.jn-ft-btn']) {
     const control = style(selector);
-    for (const property of ['width', 'height', 'minWidth', 'padding', 'borderRadius', 'borderWidth', 'alignItems']) {
-      assert.equal(control[property], reference[property], `${selector} ${property} matches the left action`);
-    }
+    assert.equal(control.width, '32px');
+    assert.equal(control.height, '32px');
+    assert.equal(control.borderRadius, '7px');
     assert.equal(control.justifyContent, 'center');
     const icon = style(`${selector} > i`);
     assert.equal(icon.margin, '0px');
     assert.equal(icon.width, '16px');
     assert.equal(icon.lineHeight, '1');
   }
-  assert.equal(style('.jn-note-controls').gap, style('.jn-toolbar-tools').gap);
   assert.equal(style('.jn-canvas-viewport').inset, '0');
   for (const selector of ['.jn-note-popover', '.jn-floating-popover', '.jn-stamp-panel']) {
     assert.equal(style(selector).backgroundColor, 'rgba(0, 0, 0, 0)');

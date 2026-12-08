@@ -92,89 +92,81 @@ test.afterEach(async () => {
   document.body.replaceChildren();
 });
 
-test("toolbar Link style rows render canonical SVG previews and contain no editor controls", async () => {
+test("the Link pen flyout renders one canonical preview, built-ins and Mine chips", async () => {
   const api = await startAppearanceRuntime();
   setLinkPen(savePenPreset(getLinkPen(), "Blue voyage", personalStyle()));
   const { app, host } = await mountApp();
   try {
     const details = openPenMenu(host);
     await new Promise(resolve => setTimeout(resolve, 20));
-    const list = details.querySelector(".jn-link-style-list");
-    assert.ok(list, "the picker renders a bounded row list");
-    const rows = [...list.querySelectorAll(".jn-link-style-row")];
-    assert.deepEqual(rows.map(row => row.textContent.replace("✓", "").trim()),
-      ["Fine", "Standard", "Double", "Heavy", "Blue voyage"]);
-    assert.equal(list.querySelectorAll(".jn-link-style-preview svg").length, rows.length);
-    for (const row of rows) {
-      assert.ok(row.querySelector("svg g[data-jn-appearance-link]"),
-        `${row.textContent} paints through renderLink`);
-    }
+    assert.ok(details.querySelector(".jn-link-pen-preview svg g[data-jn-appearance-link]"),
+      "the large preview paints through the real thread renderer");
+    const builtins = [...details.querySelectorAll(".jn-pen-builtin")];
+    assert.deepEqual(builtins.map(row => row.textContent.trim()),
+      ["Fine", "Standard", "Double", "Heavy"]);
+    assert.equal(builtins.find(row => row.dataset.penBuiltin === "standard")?.getAttribute("aria-pressed"), "true");
+    assert.equal(builtins.find(row => row.dataset.penBuiltin === "fine")?.getAttribute("aria-pressed"), "false");
 
-    assert.equal(details.querySelector("input, .jn-ft-preset-name, .jn-ft-preset-save, .jn-ft-preset-delete, .jn-ft-note"), null,
-      "the toolbar picker has no save form, delete cross or usage tip");
-    assert.equal(rows.find(row => row.dataset.preset === "standard")?.getAttribute("aria-pressed"), "true");
-    assert.equal(rows.find(row => row.dataset.preset === "fine")?.getAttribute("aria-pressed"), "false");
+    const personal = details.querySelector('[data-pen-personal="' + getLinkPen().presets[0].id + '"]');
+    assert.ok(personal, "personal presets are slim Mine chips");
+    assert.match(personal.textContent, /Blue voyage/);
+    assert.ok(details.querySelector(".jn-link-pen-preview-label"));
+    assert.equal(details.querySelector(".jn-link-style-list"), null);
 
-    const mine = rows.find(row => row.dataset.preset !== "fine"
-      && row.dataset.preset !== "standard"
-      && row.dataset.preset !== "double"
-      && row.dataset.preset !== "heavy");
-    const group = mine.querySelector("g[data-jn-appearance-link]");
-    assert.equal(group.getAttribute("data-jn-appearance-link"), "journalinator:link-double");
-    assert.match(group.style.getPropertyValue("--jn-ap-link-primary"), /^#[0-9a-f]{6}$/i);
-    assert.ok([...mine.querySelectorAll(".jn-ap-link-layer")]
-      .some(path => path.getAttribute("stroke-dasharray")),
-      "the preview carries the preset's pattern");
-    assert.ok(mine.querySelector(".jn-ap-link-tail"),
-      "the preview carries the preset's end treatment");
-    assert.ok(Number(group.style.getPropertyValue("--jn-ap-link-width")) > 3);
+    personal.focus();
+    assert.match(details.querySelector(".jn-link-pen-preview-label").textContent, /Blue voyage/);
+    const activePreview = details.querySelector(".jn-link-pen-preview svg").innerHTML;
+    assert.match(activePreview, /journalinator:link-double|--jn-ap-link-primary/);
+    personal.blur();
+    assert.match(details.querySelector(".jn-link-pen-preview-label").textContent, /Standard/,
+      "focus preview is temporary and restores the active style");
 
+    assert.equal(details.querySelector(".jn-ft-preset-name, .jn-ft-note"), null);
     app._onClose();
   } finally {
     disposeAppearanceRuntime();
   }
 });
 
-test("selecting a row applies the style once, persists the viewer placement and closes on Escape", async () => {
+test("selecting a built-in resets structure, keeps colour slots and persists once", async () => {
   const api = await startAppearanceRuntime();
+  setLinkPen({ ...getLinkPen(), current: {
+    ...getLinkPen().current, color: "link3", secondaryColor: "link2", pattern: "alternating", ends: "loose"
+  } });
   const changes = [];
   const off = onLinkPenChange(pen => changes.push(pen));
   const { app, host } = await mountApp();
   try {
     const details = openPenMenu(host);
     await new Promise(resolve => setTimeout(resolve, 20));
-    const list = details.querySelector(".jn-link-style-list");
-    const heavy = list.querySelector('[data-preset="heavy"]');
+    const heavy = details.querySelector('[data-pen-builtin="heavy"]');
     heavy.click();
 
     assert.equal(await waitFor(() => getLinkPen().current.thickness === 4), true);
     assert.equal(getLinkPen().current.material, "double");
+    assert.equal(getLinkPen().current.pattern, "continuous");
+    assert.equal(getLinkPen().current.ends, "standard");
+    assert.equal(getLinkPen().current.color, "link3", "built-ins preserve the primary colour slot");
+    assert.equal(getLinkPen().current.secondaryColor, "link2", "built-ins preserve the accent slot");
     assert.equal(changes.length, 1, "one setLinkPen call drives the existing default persistence");
     assert.equal(await waitFor(() => {
       const stored = api.settings.read({ kind: "viewer", userId: gm.id })?.stored?.placement?.link;
       return stored?.thickness === 4 && stored?.materialId === "journalinator:link-double";
     }), true, "the existing onLinkPenChange path persists the canonical placement once");
 
-    // The existing appearance subscription may rebuild the app after the viewer
-    // placement write, so re-open the current picker before testing Escape.
     const current = openPenMenu(host);
     await new Promise(resolve => setTimeout(resolve, 20));
-    const drawn = current.querySelector('[data-preset="heavy"]');
-    assert.equal(drawn.getAttribute("aria-pressed"), "true");
-    assert.equal(current.querySelector('[data-preset="standard"]').getAttribute("aria-pressed"), "false");
-    assert.equal(drawn.querySelector(".jn-link-style-check").textContent, "✓");
+    assert.equal(current.querySelector('[data-pen-builtin="heavy"]').getAttribute("aria-pressed"), "true");
+    assert.equal(current.querySelector('[data-pen-builtin="standard"]').getAttribute("aria-pressed"), "false");
 
     const summary = current.querySelector("summary");
-    // jsdom does not implement native <summary> focusability; make the focus
-    // assertion meaningful without changing production markup.
     summary.tabIndex = -1;
-    drawn.focus();
-    drawn.dispatchEvent(new KeyboardEvent("keydown", {
+    current.querySelector('[data-pen-builtin="heavy"]').focus();
+    current.querySelector('[data-pen-builtin="heavy"]').dispatchEvent(new KeyboardEvent("keydown", {
       key: "Escape", bubbles: true, cancelable: true
     }));
     assert.equal(current.open, false, "Escape closes the picker");
-    assert.equal(document.activeElement, summary,
-      "Escape restores focus to the toolbar trigger");
+    assert.equal(document.activeElement, summary, "Escape restores focus to the toolbar trigger");
   } finally {
     off();
     app._onClose();
@@ -182,7 +174,7 @@ test("selecting a row applies the style once, persists the viewer placement and 
   }
 });
 
-test("the private picker uses the same Link style component and applies to the shared pen", async () => {
+test("the private picker uses the same Link pen component and applies to the shared pen", async () => {
   await startAppearanceRuntime();
   await privateStore.createFor(gm);
   const { app, host } = await mountApp();
@@ -191,13 +183,10 @@ test("the private picker uses the same Link style component and applies to the s
     assert.equal(await waitFor(() => host.querySelector(".journalinator-private-pen-menu")), true);
     const details = openPenMenu(host, ".journalinator-private-pen-menu");
     await new Promise(resolve => setTimeout(resolve, 20));
-    const list = details.querySelector(".jn-link-style-list");
-    assert.ok(list, "the private picker uses the same component");
-    assert.equal(list.querySelectorAll(".jn-link-style-row").length, 4);
-    assert.ok(list.querySelector(".jn-link-style-preview svg g[data-jn-appearance-link]"));
-    assert.equal(details.querySelector(".jn-ft-preset-save, .jn-ft-preset-delete, .jn-ft-note"), null);
+    assert.ok(details.querySelector(".jn-link-pen-preview svg g[data-jn-appearance-link]"));
+    assert.equal(details.querySelectorAll(".jn-pen-builtin").length, 4);
 
-    list.querySelector('[data-preset="fine"]').click();
+    details.querySelector('[data-pen-builtin="fine"]').click();
     assert.equal(await waitFor(() => getLinkPen().current.thickness === 1.3), true);
   } finally {
     app._onClose();
@@ -205,12 +194,12 @@ test("the private picker uses the same Link style component and applies to the s
   }
 });
 
-test("the toolbar picker remains bounded and scrolls only its row list", () => {
+test("the Link pen flyout stays bounded and scrolls its own content", () => {
   const css = manifestCss;
   assert.match(css, /\.jn-pen-panel\s*\{[^}]*max-height:\s*min\(70vh,\s*560px\)/s);
   assert.match(css, /\.jn-pen-panel\s*\{[^}]*overflow:\s*hidden/s);
-  assert.match(css, /\.jn-link-style-list\s*\{[^}]*overflow-y:\s*auto/s);
-  assert.match(css, /\.jn-link-style-preview\s*\{[^}]*background:/s);
+  assert.match(css, /\.jn-pen-body\s*\{[^}]*overflow:\s*hidden/s);
+  assert.match(css, /\.jn-link-pen-preview\s*\{[^}]*min-height:\s*64px/s);
 });
 
 test("the right-panel preset list has no in-list form and keeps a disabled Save as preset", () => {
@@ -238,4 +227,59 @@ test("the right-panel preset list has no in-list form and keeps a disabled Save 
   assert.ok(row.querySelector(".jn-link-preset-actions").hidden);
   assert.ok(row.querySelector(".jn-link-preset-rename"));
   assert.ok(row.querySelector(".jn-link-preset-delete"));
+});
+
+test("built-in identity ignores colours but requires continuous pattern and standard ends", async () => {
+  await startAppearanceRuntime();
+  setLinkPen({
+    ...getLinkPen(),
+    current: normalizePenStyle({
+      material: "linen", thickness: 3, slack: 0.09,
+      pattern: "interrupted", ends: "standard", color: "link2", secondaryColor: "link3"
+    })
+  });
+  const { app, host } = await mountApp();
+  try {
+    const details = openPenMenu(host);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(details.querySelector(".jn-pen-style-state").textContent, "Custom");
+    assert.equal([...details.querySelectorAll(".jn-pen-builtin")]
+      .some(button => button.getAttribute("aria-pressed") === "true"), false,
+      "a changed pattern is not the Standard built-in");
+
+    setLinkPen({
+      ...getLinkPen(),
+      current: normalizePenStyle({
+        material: "linen", thickness: 3, slack: 0.09,
+        pattern: "continuous", ends: "standard", color: "link2", secondaryColor: "link3"
+      })
+    });
+    details.dispatchEvent(new Event("toggle"));
+    assert.equal(details.querySelector('[data-pen-builtin="standard"]').getAttribute("aria-pressed"), "true",
+      "colours are theme slots and do not affect built-in identity");
+  } finally {
+    app._onClose();
+    disposeAppearanceRuntime();
+  }
+});
+
+test("a personal preset wins over an identical built-in structure", async () => {
+  await startAppearanceRuntime();
+  const style = normalizePenStyle({
+    material: "linen", thickness: 3, slack: 0.09,
+    pattern: "continuous", ends: "standard", color: "link1", secondaryColor: "link2"
+  });
+  setLinkPen(savePenPreset({ ...getLinkPen(), current: style }, "Exact standard", style));
+  const { app, host } = await mountApp();
+  try {
+    const details = openPenMenu(host);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const personal = details.querySelector("[data-pen-personal]");
+    assert.equal(personal.getAttribute("aria-pressed"), "true",
+      "the personal preset is preferred over a matching built-in");
+    assert.equal(details.querySelector('[data-pen-builtin="standard"]').getAttribute("aria-pressed"), "false");
+  } finally {
+    app._onClose();
+    disposeAppearanceRuntime();
+  }
 });

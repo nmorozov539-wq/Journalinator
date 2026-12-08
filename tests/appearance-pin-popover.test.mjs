@@ -322,38 +322,30 @@ test("an attached pin with a creator keeps Use creator selected and writes null"
   }
 });
 
-test("player swatches and Use creator write playerId without a literal creator color", async () => {
+test("creator and saved colours write explicit values without player references", async () => {
+  const { addSavedPinColor, resetSavedPinColors } = await import("../scripts/app/pin-colors.mjs");
+  resetSavedPinColors();
+  const entry = addSavedPinColor("#9b2335");
   const { canvas, writes, getPinState } = makeCanvas();
   canvas.setPinState({ definitionId: "journalinator:pin-enamel", playerId: gm.id });
   openFromPin(canvas, "p:free1");
-  const swatches = [...popover(canvas).querySelectorAll(".jn-pin-player-swatch")];
-  assert.equal(swatches.length, 2, "one swatch per Foundry user with a color");
-  const gmSwatch = popover(canvas).querySelector(`[data-player-id="${gm.id}"]`);
-  assert.ok(gmSwatch.classList.contains("jn-pin-player-selected"));
-  assert.equal(gmSwatch.getAttribute("aria-pressed"), "true");
-
-  const playerSwatch = popover(canvas).querySelector(`[data-player-id="${player.id}"]`);
-  playerSwatch.click();
-  assert.deepEqual(writes.at(-1).fields, { playerId: player.id });
-  assert.equal(Object.hasOwn(writes.at(-1).fields, "playerColor"), false);
-  assert.equal(Object.hasOwn(writes.at(-1).fields, "color"), false);
-  await tick();
-  assert.equal(getPinState().playerId, player.id);
-  assert.equal(previewFill(canvas), player.color, "the live preview uses the chosen player color");
-  assert.ok(popover(canvas).querySelector(`[data-player-id="${player.id}"]`)
-    .classList.contains("jn-pin-player-selected"));
-
   const creator = popover(canvas).querySelector(".jn-pin-creator-color");
+  assert.equal(creator.getAttribute("aria-pressed"), "false");
+  const saved = popover(canvas).querySelector(`[data-saved-color-id="${entry.id}"]`);
+  assert.ok(saved);
+  saved.click();
+  assert.deepEqual(writes.at(-1).fields, { playerId: null, color: "#9b2335" });
+  await tick();
+  assert.equal(getPinState().color, "#9b2335");
+  assert.equal(previewFill(canvas), "#9b2335");
+
   creator.click();
-  assert.deepEqual(writes.at(-1).fields, { playerId: null });
-  assert.equal(Object.hasOwn(writes.at(-1).fields, "playerColor"), false);
+  assert.deepEqual(writes.at(-1).fields, { playerId: null, color: null });
   await tick();
   assert.equal(getPinState().playerId, null);
   assert.equal(popover(canvas).querySelector(".jn-pin-creator-color").getAttribute("aria-pressed"),
-    "true", "Use creator color marks the null player selection");
-  assert.equal(previewFill(canvas), NEUTRAL,
-    "no user color is synthesized from the creator choice");
-
+    "true");
+  resetSavedPinColors();
   cleanup(canvas);
 });
 
@@ -379,10 +371,13 @@ test("openPinDefaults edits the viewer placement default without requiring a sel
   await tick();
   assert.equal(selectedStyle(canvas)?.dataset.definitionId, "journalinator:pin-wood");
 
-  popover(canvas).querySelector(`[data-player-id="${player.id}"]`).click();
-  assert.deepEqual(defaultWrites.at(-1), { playerId: player.id });
+  popover(canvas).querySelector('[data-definition-id="journalinator:pin-enamel"]').click();
   await tick();
-  assert.equal(previewFill(canvas), '#000000', 'decorative pins retain a black outline after a player change');
+  popover(canvas).querySelector(".jn-pin-creator-color").click();
+  assert.deepEqual(defaultWrites.at(-1), { playerId: null, color: null });
+  await tick();
+  assert.equal(popover(canvas).querySelector(".jn-pin-creator-color").getAttribute("aria-pressed"),
+    "true");
 
   canvas.closePinPopover();
   assert.equal(isOpen(canvas), false, "the public close method clears the default editor");

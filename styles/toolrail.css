@@ -1,120 +1,846 @@
-/* Left tool column: same button geometry and appearance as the right note controls. */
-.journalinator-root { padding-left:0; box-sizing:border-box; }
-.journalinator-root .journalinator-toolrail {
-  position:absolute; inset:2px auto 2px 3px; z-index:60; width:52px; box-sizing:border-box;
-  display:flex; flex-direction:column; flex-wrap:nowrap; align-items:center; gap:3px;
-  padding:10px; border:0; background:transparent; box-shadow:none;
-  overflow-y:auto; scrollbar-width:none; pointer-events:none;
-}
-.journalinator-toolrail :is(button,summary,input,details,.journalinator-search-wrap,.jn-toolbar-panel,.jn-view-panel,.jn-current-user) { pointer-events:auto; }
-.journalinator-toolrail .jn-toolbar-tools { display:flex; flex-direction:column; flex-wrap:nowrap; flex:none; width:32px; gap:3px; margin:0; }
-.journalinator-toolrail .jn-toolbar-group,
-.journalinator-toolrail .jn-toolbar-group + .jn-toolbar-group { flex-direction:column; align-items:center; width:32px; gap:3px; padding:0; border:0; }
-.journalinator-root .journalinator-toolrail .jn-toolbar-icon,
-.journalinator-root .journalinator-toolrail .jn-view-switch { width:32px; height:32px; min-height:32px; flex:none; }
-.journalinator-root .journalinator-toolrail .jn-split-tool { display:block; position:relative; width:32px; height:32px; min-height:32px; flex:none; }
-.journalinator-root .journalinator-toolrail .jn-split-main { width:32px; height:32px; padding:0 7px; }
-.journalinator-toolrail .jn-current-user { flex:none; }
-.journalinator-toolrail .jn-view-switch { position:relative; padding:0 7px; }
-.journalinator-toolrail .jn-view-label { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
-.journalinator-toolrail .jn-canvas-history-actions { position:static; z-index:auto; display:flex; flex-direction:column; gap:3px; flex:none; }
-.journalinator-toolrail .jn-canvas-history-actions button { width:32px; height:32px; }
-.journalinator-toolrail .jn-toolbar-dropdown { flex:none; }
-.journalinator-toolrail .jn-toolbar-panel,
-.journalinator-toolrail .jn-view-panel { position:fixed; z-index:100; right:auto; min-width:210px; }
-.journalinator-root .journalinator-toolrail .journalinator-search-wrap {
-  display:none; position:fixed; z-index:101; width:340px; min-width:180px; padding:8px;
-  margin:0; border:1px solid var(--jn-line); border-radius:6px; background:var(--jn-panel);
-  box-shadow:0 5px 18px #0006; box-sizing:border-box;
-}
-.journalinator-root .journalinator-toolrail .journalinator-search-wrap.is-open,
-.journalinator-root .journalinator-toolrail .journalinator-search-wrap:focus-within { display:block; }
-.journalinator-toolrail .jn-switcher { position:relative; top:auto; left:auto; right:auto; max-height:min(65vh,460px); margin-top:5px; }
-.journalinator-toolrail .jn-filter-indicator { flex:none; width:32px; text-align:center; font-size:10px; white-space:normal; }
-.journalinator-root .journalinator-toolrail .jn-toolbar-fold { display:none; }
-.jn-canvas .jn-note-controls,.jn-canvas .jn-floating-toolbar { top:54px; }
+/* Plate-backed left tool rail and the shared popover/control kit.
+ *
+ * All colours come from the resolved interface tokens (--jn-ap-*), with the
+ * legacy --jn-* names as the same-value fallback used by the rest of the sheet.
+ */
 
-/* Copied from .jn-note-control in controls.css to keep both columns visually identical. */
-.journalinator-root .journalinator-toolrail :is(.jn-toolbar-icon:not(.jn-split-more), .jn-view-switch, .jn-canvas-history-actions button, .jn-current-user) {
+.journalinator-root { padding-left: 0; box-sizing: border-box; }
+
+.journalinator-root .journalinator-toolrail {
+  position: absolute;
+  inset: 14px auto auto 14px;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 2px;
+  width: 40px;
+  max-height: calc(100% - 28px);
+  box-sizing: border-box;
+  padding: 4px 0;
+  border: 1px solid var(--jn-ap-border, var(--jn-line, #4a3b2c));
+  border-bottom: 1px solid var(--jn-ap-border, var(--jn-line, #4a3b2c));
+  border-radius: 10px;
+  background: var(--jn-ap-panel, var(--jn-panel, #241b15));
+  box-shadow: 0 4px 16px color-mix(in srgb, #000 30%, transparent);
+  color: var(--jn-ap-text, var(--jn-text, #efe4cc));
+  overflow: hidden;
+  pointer-events: auto;
+  scrollbar-width: thin;
+}
+.journalinator-root.jn-private-view .journalinator-toolrail {
+  border-color: var(--jn-ap-semantic-private-workspace, #7f77dd);
+}
+
+.journalinator-toolrail .jn-rail-canvas-wrap {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  padding: 0 0 4px;
+}
+.journalinator-toolrail .jn-toolbar-tools {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+}
+.journalinator-toolrail .jn-rail-top {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  gap: 2px;
+}
+.journalinator-toolrail .jn-rail-groups {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.journalinator-toolrail .jn-rail-bottom {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  padding-top: 4px;
+  border-top: 1px solid var(--jn-ap-border, var(--jn-line, #4a3b2c));
+}
+.journalinator-toolrail .jn-toolbar-group {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+}
+.journalinator-toolrail .jn-rail-separator {
+  width: 24px;
+  height: 0;
+  background: none;
+  margin: 4px auto;
+  border: 0;
+  border-top: 1px solid var(--jn-ap-border, var(--jn-line, #4a3b2c));
+  flex: none;
+}
+.journalinator-toolrail .jn-toolbar-tools [hidden] { display: none !important; }
+
+/* Match the right inspector: 32 px controls with 13 px glyphs. */
+.journalinator-root .journalinator-toolrail .jn-rail-button,
+.journalinator-root .journalinator-toolrail .jn-view-switch,
+.journalinator-root .journalinator-toolrail .jn-split-main,
+.journalinator-root .journalinator-toolrail .jn-split-more,
+.journalinator-root .journalinator-toolrail .jn-canvas-history-actions button {
   position: relative;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 0;
+  justify-content: center;
   box-sizing: border-box;
-  min-width: 32px;
   width: 32px;
+  min-width: 32px;
   height: 32px;
-  padding: 0 7px;
-  overflow: visible;
-  border: 1px solid var(--jn-line, #4a3b2c);
+  min-height: 32px;
+  padding: 0;
+  border: 1px solid transparent;
   border-radius: 7px;
-  background: var(--jn-panel, #1b1611);
-  box-shadow: 0 3px 10px color-mix(in srgb, #000 35%, transparent);
+  background: transparent;
   color: inherit;
+  font-size: 13px;
+  line-height: 1;
   cursor: pointer;
-  transition: background-color .14s ease, border-color .14s ease, gap .16s ease;
+  transition: background-color .14s ease, border-color .14s ease, color .14s ease;
 }
-.journalinator-root .journalinator-toolrail :is(.jn-toolbar-icon:not(.jn-split-more), .jn-view-switch, .jn-canvas-history-actions button, .jn-current-user):hover,
-.journalinator-root .journalinator-toolrail :is(.jn-toolbar-icon:not(.jn-split-more), .jn-view-switch, .jn-canvas-history-actions button, .jn-current-user):focus-visible {
-  gap: 6px;
-  border-color: var(--jn-acc, #5a472f);
-  background: color-mix(in srgb, var(--jn-acc) 18%, var(--jn-panel, #2a231b));
+.journalinator-root .journalinator-toolrail .jn-rail-button:hover,
+.journalinator-root .journalinator-toolrail .jn-view-switch:hover,
+.journalinator-root .journalinator-toolrail .jn-split-main:hover,
+.journalinator-root .journalinator-toolrail .jn-split-more:hover {
+  background: var(--jn-ap-control, var(--jn-control, #382b21));
+  color: var(--jn-ap-text, var(--jn-text, #efe4cc));
 }
-.journalinator-root .journalinator-toolrail :is(.jn-toolbar-icon:not(.jn-split-more), .jn-view-switch, .jn-canvas-history-actions button, .jn-current-user):focus-visible {
-  outline: 2px solid var(--jn-acc, #e4c07a);
-  outline-offset: 1px;
+.journalinator-root .journalinator-toolrail .jn-rail-button.on,
+.journalinator-root .journalinator-toolrail .jn-rail-button[aria-pressed="true"],
+.journalinator-root .journalinator-toolrail .jn-split-main.on,
+.journalinator-root .journalinator-toolrail .jn-split-main[aria-pressed="true"],
+.journalinator-root .journalinator-toolrail .journalinator-selection-mode.on > summary,
+.journalinator-root .journalinator-toolrail details[open] > summary {
+  background: var(--jn-ap-accent, var(--jn-acc, #c9a45c));
+  border-color: var(--jn-ap-accent, var(--jn-acc, #c9a45c));
+  color: var(--jn-ap-on-accent, var(--jn-on-accent, #1a1410));
 }
-.journalinator-root .journalinator-toolrail .jn-toolbar-icon:is(.on,[aria-pressed="true"]),
-.journalinator-root .journalinator-toolrail .jn-toolbar-dropdown:is([open],.on) > summary,
-.journalinator-root .journalinator-toolrail .jn-view-menu[open] > summary {
-  border-color: var(--jn-acc, #5a472f);
-  background: color-mix(in srgb, var(--jn-acc) 30%, var(--jn-panel, #1b1611));
-  color: var(--jn-on-accent, #17171a);
+.journalinator-root .journalinator-toolrail :is(button, summary):focus-visible {
+  outline: 2px solid var(--jn-ap-accent, var(--jn-acc, #c9a45c));
+  outline-offset: 2px;
 }
-.journalinator-root .journalinator-toolrail :is(.jn-toolbar-icon:not(.jn-split-more), .jn-view-switch, .jn-canvas-history-actions button, .jn-current-user):disabled {
-  opacity: .5;
+.journalinator-root .journalinator-toolrail .jn-rail-button:disabled,
+.journalinator-root .journalinator-toolrail .jn-split-main:disabled,
+.journalinator-root .journalinator-toolrail .jn-split-more:disabled {
+  opacity: .45;
   cursor: not-allowed;
 }
-.journalinator-root .journalinator-toolrail :is(.jn-toolbar-icon:not(.jn-split-more), .jn-view-switch, .jn-canvas-history-actions button, .jn-current-user):disabled:hover,
-.journalinator-root .journalinator-toolrail :is(.jn-toolbar-icon:not(.jn-split-more), .jn-view-switch, .jn-canvas-history-actions button, .jn-current-user):disabled:focus-visible {
-  gap: 0;
-  border-color: var(--jn-line, #4a3b2c);
-  background: var(--jn-panel, #1b1611);
-  outline: none;
-}
-.journalinator-root .journalinator-toolrail :is(.jn-toolbar-icon:not(.jn-split-more), .jn-view-switch, .jn-canvas-history-actions button, .jn-current-user) > i {
-  flex: 0 0 16px;
-  width: 16px;
-  text-align: center;
+.journalinator-root .journalinator-toolrail details { width: 32px; }
+.journalinator-root .journalinator-toolrail summary { list-style: none; }
+.journalinator-root .journalinator-toolrail summary::-webkit-details-marker { display: none; }
+.journalinator-root .journalinator-toolrail summary::marker { content: ""; }
+
+/* Canvas pill. Private uses the private-workspace role everywhere. */
+.journalinator-root .journalinator-toolrail .jn-view-menu { width: 36px; }
+.journalinator-root .journalinator-toolrail .jn-view-switch {
+  flex-direction: column;
+  gap: 2px;
+  width: 36px;
+  min-width: 36px;
+  height: 38px;
+  border: 1px solid var(--jn-ap-border, var(--jn-line, #4a3b2c));
+  border-radius: 7px;
+  background: var(--jn-ap-control, var(--jn-control, #382b21));
   font-size: 13px;
 }
-
-/* Disclosure chevrons occupy the corner of the same square, without a second tile. */
-.journalinator-root .journalinator-toolrail .jn-split-more {
-  position:absolute; right:1px; bottom:1px; z-index:1; display:grid; place-items:center;
-  width:10px; min-width:0; height:11px; min-height:0; padding:0; font-size:7px;
-  background:transparent !important; border:0 !important; box-shadow:none !important; border-radius:0;
+.journalinator-root .journalinator-toolrail .jn-view-switch .jn-view-label {
+  position: static;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  clip-path: none;
+  max-width: 34px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 1;
 }
-.journalinator-root .journalinator-toolrail .jn-split-more > i { flex:none; width:8px; font-size:7px; text-align:center; }
-.journalinator-root .journalinator-toolrail .jn-view-switch .jn-view-glyph { margin:0; color:inherit; }
+.journalinator-root .journalinator-toolrail .jn-view-switch .jn-view-glyph {
+  flex: none;
+  width: 18px;
+  height: 16px;
+  margin: 0;
+  color: inherit;
+  font-size: 13px;
+  line-height: 16px;
+  text-align: center;
+}
 .journalinator-root .journalinator-toolrail .jn-view-switch .fa-chevron-down {
-  position:absolute; right:1px; bottom:1px; flex:none; width:8px; margin:0; font-size:7px; text-align:center;
+  position: absolute;
+  right: 2px;
+  bottom: 1px;
+  width: auto;
+  margin: 0;
+  font-size: 8px;
 }
-.journalinator-root .journalinator-topbar.journalinator-toolrail .jn-current-user {
-  display:grid; place-items:center; justify-content:center; padding:0; overflow:hidden;
-  box-sizing:border-box; cursor:default;
+.journalinator-root .journalinator-toolrail .jn-view-menu.priv .jn-view-switch {
+  background: var(--jn-ap-semantic-private-workspace, #7f77dd);
+  border-color: var(--jn-ap-semantic-private-workspace, #7f77dd);
+  color: var(--jn-ap-on-private-workspace, #fff);
 }
-.journalinator-root .journalinator-toolrail .jn-current-user .jn-dot {
-  display:block; width:26px; height:26px; min-width:0; margin:0; padding:0;
-  box-sizing:border-box; flex:none; border-radius:50%;
+.journalinator-root .journalinator-toolrail .jn-view-panel {
+  width: 220px;
 }
-.journalinator-root .journalinator-toolrail::-webkit-scrollbar { display:none; }
-.journalinator-root > .jn-canvas-history-actions { z-index:65; top:12px; right:13px; }
-.journalinator-root > .jn-canvas-history-actions button { width:32px; height:32px; padding:0; border-radius:7px; }
+
+/* Corner notch: a split tool without a second tile. */
+.journalinator-root .journalinator-toolrail .jn-split-tool {
+  position: relative;
+  display: block;
+  width: 32px;
+  height: 32px;
+  flex: none;
+}
+.journalinator-root .journalinator-toolrail .jn-split-tool .jn-split-main {
+  width: 32px;
+  height: 32px;
+}
+.journalinator-root .journalinator-toolrail .jn-split-more {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 13px;
+  min-width: 0;
+  height: 13px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0 0 7px 0;
+  background: transparent;
+  font-size: 8px;
+  opacity: .65;
+}
+.journalinator-root .journalinator-toolrail .jn-split-more:hover {
+  background: color-mix(in srgb, var(--jn-ap-base, #1a1410) 35%, transparent);
+  opacity: 1;
+}
+.journalinator-root .journalinator-toolrail .jn-rail-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--jn-ap-semantic-success, #4caf6a);
+  border: 2px solid var(--jn-ap-panel, #241b15);
+  pointer-events: none;
+}
+.journalinator-root .journalinator-toolrail .jn-rail-dot[hidden] { display: none; }
+.journalinator-root .journalinator-toolrail .jn-current-user {
+  display: none;
+}
+
+/* Popover plate. All pickers open to the right of the rail and clamp themselves. */
+.journalinator-root .journalinator-toolrail .jn-toolbar-panel,
+.journalinator-root .journalinator-toolrail .jn-rail-popover-panel {
+  position: fixed;
+  z-index: 100;
+  display: block;
+  box-sizing: border-box;
+  width: 280px;
+  min-width: 0;
+  max-width: min(300px, calc(100vw - 16px));
+  max-height: min(760px, calc(100vh - 16px));
+  padding: 8px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--jn-ap-border, var(--jn-line, #4a3b2c));
+  border-radius: 10px;
+  background: var(--jn-ap-panel, var(--jn-panel, #241b15));
+  color: var(--jn-ap-text, var(--jn-text, #efe4cc));
+  box-shadow: 0 12px 30px color-mix(in srgb, #000 55%, transparent);
+  font: 12px/1.35 var(--jn-ui-font, system-ui, sans-serif);
+  scrollbar-width: thin;
+}
+.journalinator-root .journalinator-toolrail .jn-view-panel {
+  padding: 6px;
+}
+.journalinator-toolrail .jn-toolbar-dropdown { flex: none; }
+
+/* Shared find surface. */
+.journalinator-root .journalinator-toolrail .journalinator-search-wrap {
+  display: block;
+  position: fixed;
+  z-index: 101;
+  box-sizing: border-box;
+  width: 280px;
+  min-width: 0;
+  max-width: min(300px, calc(100vw - 16px));
+  max-height: min(760px, calc(100vh - 16px));
+  padding: 8px;
+  margin: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--jn-ap-border, var(--jn-line, #4a3b2c));
+  border-radius: 10px;
+  background: var(--jn-ap-panel, var(--jn-panel, #241b15));
+  color: var(--jn-ap-text, var(--jn-text, #efe4cc));
+  box-shadow: 0 12px 30px color-mix(in srgb, #000 55%, transparent);
+  font: 12px/1.35 var(--jn-ui-font, system-ui, sans-serif);
+}
+.journalinator-root .journalinator-toolrail .journalinator-search {
+  width: 100%;
+  height: 34px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: 1px solid var(--jn-ap-border, var(--jn-line, #4a3b2c));
+  border-radius: 6px;
+  background: var(--jn-ap-control, var(--jn-control, #382b21));
+  color: var(--jn-ap-text, var(--jn-text, #efe4cc));
+  font: inherit;
+}
+.journalinator-root .journalinator-toolrail .journalinator-search::placeholder {
+  color: var(--jn-ap-muted-text, var(--jn-muted, #b9a98a));
+}
+.journalinator-root .journalinator-toolrail .journalinator-search:focus-visible {
+  outline: 2px solid var(--jn-ap-accent, var(--jn-acc, #c9a45c));
+  outline-offset: 1px;
+}
+.jn-find-section { margin-top: 10px; }
+.jn-find-section[hidden] { display: none !important; }
+.jn-find-label {
+  margin-bottom: 5px;
+  color: var(--jn-ap-muted-text, var(--jn-muted, #b9a98a));
+  font-size: 11px;
+}
+.jn-find-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.jn-find-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  min-width: 0;
+  padding: 0 10px;
+  border: 1px solid var(--jn-ap-border, var(--jn-line, #4a3b2c));
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: 12px/1 var(--jn-ui-font, system-ui, sans-serif);
+  cursor: pointer;
+}
+.jn-find-chip:hover { background: var(--jn-ap-control, var(--jn-control, #382b21)); }
+.jn-find-chip[aria-pressed="true"] {
+  border-color: var(--jn-ap-accent, var(--jn-acc, #c9a45c));
+  background: var(--jn-ap-accent, var(--jn-acc, #c9a45c));
+  color: var(--jn-ap-on-accent, var(--jn-on-accent, #1a1410));
+}
+.jn-find-chip:focus-visible {
+  outline: 2px solid var(--jn-ap-accent, var(--jn-acc, #c9a45c));
+  outline-offset: 2px;
+}
+.jn-find-author-dot {
+  width: 10px;
+  height: 10px;
+  flex: none;
+  border: 1px solid color-mix(in srgb, #000 35%, transparent);
+  border-radius: 50%;
+}
+.journalinator-root .journalinator-toolrail .jn-switcher {
+  display: block;
+  position: static;
+  max-height: 258px;
+  margin: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.jn-switcher-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.jn-switcher-item:hover,
+.jn-switcher-item.hi { background: var(--jn-ap-control, var(--jn-control, #382b21)); }
+.jn-switcher-item:focus-visible {
+  outline: 2px solid var(--jn-ap-accent, var(--jn-acc, #c9a45c));
+  outline-offset: -1px;
+}
+.jn-switcher-item .jn-dot { margin-top: 5px; }
+.jn-switcher-copy { display: block; min-width: 0; }
+.jn-switcher-item b { display: block; font-size: 13px; font-weight: 500; }
+.jn-switcher-item small {
+  display: block;
+  margin-top: 1px;
+  overflow: hidden;
+  color: var(--jn-ap-muted-text, var(--jn-muted, #b9a98a));
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.jn-switcher-more,
+.jn-find-empty {
+  padding: 4px 6px;
+  color: var(--jn-ap-muted-text, var(--jn-muted, #b9a98a));
+  font-size: 11px;
+}
+.jn-switcher-create { align-items: center; font-size: 13px; }
+.jn-switcher-create i { width: 12px; font-size: 11px; text-align: center; }
+.jn-find-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--jn-ap-border, var(--jn-line, #4a3b2c));
+  color: var(--jn-ap-muted-text, var(--jn-muted, #b9a98a));
+  font-size: 12px;
+}
+.jn-find-clear {
+  border: 0;
+  background: transparent;
+  color: var(--jn-ap-accent, var(--jn-acc, #c9a45c));
+  font: inherit;
+  cursor: pointer;
+}
+.jn-find-clear[hidden] { display: none; }
+.jn-find-clear:focus-visible {
+  outline: 2px solid var(--jn-ap-accent, var(--jn-acc, #c9a45c));
+  outline-offset: 2px;
+}
+
+/* Board overlays: hidden-note pill and the active placement status. */
+.jn-filter-pill,
+.jn-placement-chip,
+.jn-private-chip {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  z-index: 55;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  max-width: calc(100% - 120px);
+  min-height: 28px;
+  padding: 4px 6px 4px 12px;
+  transform: translateX(-50%);
+  border: 1px solid var(--jn-ap-border, var(--jn-line, #4a3b2c));
+  border-radius: 999px;
+  background: var(--jn-ap-panel, var(--jn-panel, #241b15));
+  color: var(--jn-ap-text, var(--jn-text, #efe4cc));
+  box-shadow: 0 4px 16px color-mix(in srgb, #000 28%, transparent);
+  font: 12px/1.2 var(--jn-ui-font, system-ui, sans-serif);
+  white-space: nowrap;
+}
+.jn-filter-pill[hidden],
+.jn-placement-chip[hidden] { display: none; }
+.jn-filter-pill-clear,
+.jn-placement-chip-cancel {
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--jn-ap-accent, var(--jn-acc, #c9a45c));
+  font: inherit;
+  cursor: pointer;
+}
+.jn-filter-pill-clear:hover,
+.jn-placement-chip-cancel:hover {
+  background: var(--jn-ap-control, var(--jn-control, #382b21));
+}
+.jn-placement-chip { top: 48px; }
+.jn-private-chip {
+  justify-content: center;
+  border-color: var(--jn-ap-semantic-private-workspace, #7f77dd);
+  background: var(--jn-ap-semantic-private-workspace, #7f77dd);
+  color: var(--jn-ap-on-private-workspace, #fff);
+  padding: 4px 12px;
+}
+.journalinator-root.jn-private-view .jn-filter-pill { top: 52px; }
+.journalinator-root.jn-private-view .jn-placement-chip { top: 88px; }
+.journalinator-root.jn-private-view .jn-canvas {
+  box-shadow: inset 0 0 0 2px var(--jn-ap-semantic-private-workspace, #7f77dd);
+}
+
+/* Shared controls inside popovers. */
+.jn-popover-title {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-bottom: 2px;
+}
+.jn-popover-title b { font-size: 12px; font-weight: 500; }
+.jn-popover-title small,
+.jn-hint,
+.jn-caption {
+  color: var(--jn-ap-muted-text, var(--jn-muted, #b9a98a));
+  font-size: 11px;
+}
+.jn-pen-body > .jn-hint { margin: 4px 0 0; }
+.jn-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--jn-ap-border, var(--jn-line, #4a3b2c));
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font: 12px/1 var(--jn-ui-font, system-ui, sans-serif);
+  cursor: pointer;
+}
+.jn-chip:hover { background: var(--jn-ap-control, var(--jn-control, #382b21)); }
+.jn-chip[aria-pressed="true"] {
+  border-color: var(--jn-ap-accent, var(--jn-acc, #c9a45c));
+  background: var(--jn-ap-accent, var(--jn-acc, #c9a45c));
+  color: var(--jn-ap-on-accent, var(--jn-on-accent, #1a1410));
+}
+.jn-chip:focus-visible {
+  outline: 2px solid var(--jn-ap-accent, var(--jn-acc, #c9a45c));
+  outline-offset: 2px;
+}
+.jn-chip:disabled { opacity: .4; cursor: default; }
+.jn-switch {
+  position: relative;
+  width: 34px;
+  height: 18px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: var(--jn-ap-border, var(--jn-line, #4a3b2c));
+  cursor: pointer;
+}
+.jn-switch i {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--jn-ap-text, var(--jn-text, #efe4cc));
+}
+.jn-switch[aria-checked="true"] { background: var(--jn-ap-accent, var(--jn-acc, #c9a45c)); }
+.jn-switch[aria-checked="true"] i {
+  left: 18px;
+  background: var(--jn-ap-on-accent, var(--jn-on-accent, #1a1410));
+}
+.jn-switch:focus-visible {
+  outline: 2px solid var(--jn-ap-accent, var(--jn-acc, #c9a45c));
+  outline-offset: 2px;
+}
+.jn-inline-action {
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--jn-ap-accent, var(--jn-acc, #c9a45c));
+  font: 11px/1.4 var(--jn-ui-font, system-ui, sans-serif);
+  cursor: pointer;
+}
+.jn-inline-action.is-danger { color: var(--jn-ap-semantic-danger, var(--jn-danger, #e5705f)); }
+.jn-inline-action:focus-visible {
+  outline: 2px solid var(--jn-ap-accent, var(--jn-acc, #c9a45c));
+  outline-offset: 1px;
+}
+
+/* The rail must fit short windows: middle groups scroll, bottom pair stays pinned. */
+@media (max-height: 560px) {
+  .journalinator-root .journalinator-toolrail { top: 8px; bottom: 8px; max-height: calc(100% - 16px); }
+}
+
 /* Subpixel details use a cheaper paint at overview zoom; logical geometry stays identical. */
-.jn-canvas.jn-compact-zoom .jn-card { filter:none!important; }
-.jn-canvas.jn-compact-zoom .jn-amber-rope { display:none; }
+.jn-canvas.jn-compact-zoom .jn-card { filter: none !important; }
+.jn-canvas.jn-compact-zoom .jn-amber-rope { display: none; }
 .jn-canvas.jn-compact-zoom .jn-ap-link-highlight,
 .jn-canvas.jn-compact-zoom .jn-ap-link-fine,
-.jn-canvas.jn-compact-zoom .jn-ap-link-shadow { display:none; }
+.jn-canvas.jn-compact-zoom .jn-ap-link-shadow { display: none; }
+
+/* Link pen flyout: one live preview, built-ins, Mine chips and shared fine-tune. */
+.journalinator-root .journalinator-toolrail .jn-pen-panel {
+  width: 280px;
+  padding: 8px;
+}
+.jn-link-pen-preview-wrap {
+  position: relative;
+  margin: 8px 0 4px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--jn-board-color, var(--jn-ap-base, #1a1410));
+}
+.jn-link-pen-preview { height: 64px; min-height: 64px; }
+.jn-link-pen-preview > svg { display: block; width: 100%; height: 64px; }
+.jn-link-pen-preview-label {
+  position: absolute;
+  left: 6px;
+  bottom: 5px;
+  max-width: calc(100% - 12px);
+  padding: 2px 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, #14100d 75%, transparent);
+  color: #efe4cc;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.jn-pen-label { display: flex; justify-content: space-between; gap: 8px; margin-top: 10px; }
+.jn-pen-style-state { color: var(--jn-ap-accent, var(--jn-acc, #c9a45c)); }
+.jn-pen-builtins {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.jn-pen-builtin {
+  height: 24px;
+  min-width: 0;
+  padding: 0 4px;
+  border: 1px solid var(--jn-ap-border, var(--jn-line, #4a3b2c));
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font: 12px/1 var(--jn-ui-font, system-ui, sans-serif);
+  cursor: pointer;
+}
+.jn-pen-builtin:hover { background: var(--jn-ap-control, var(--jn-control, #382b21)); }
+.jn-pen-builtin[aria-pressed="true"] {
+  border-color: var(--jn-ap-accent, var(--jn-acc, #c9a45c));
+  background: var(--jn-ap-accent, var(--jn-acc, #c9a45c));
+  color: var(--jn-ap-on-accent, var(--jn-on-accent, #1a1410));
+}
+.jn-pen-builtin:focus-visible,
+.jn-pen-chip:focus-visible,
+.jn-pen-swatch:focus-visible,
+.jn-pen-fine-toggle:focus-visible,
+.jn-pen-segment button:focus-visible {
+  outline: 2px solid var(--jn-ap-accent, var(--jn-acc, #c9a45c));
+  outline-offset: 2px;
+}
+.jn-pen-mine { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.jn-pen-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--jn-ap-border, var(--jn-line, #4a3b2c));
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: 12px/1 var(--jn-ui-font, system-ui, sans-serif);
+  cursor: pointer;
+}
+.jn-pen-chip:hover { background: var(--jn-ap-control, var(--jn-control, #382b21)); }
+.jn-pen-chip[aria-pressed="true"] {
+  border-color: var(--jn-ap-accent, var(--jn-acc, #c9a45c));
+  background: var(--jn-ap-accent, var(--jn-acc, #c9a45c));
+  color: var(--jn-ap-on-accent, var(--jn-on-accent, #1a1410));
+}
+.jn-pen-chip.jn-pen-save { border-style: dashed; }
+.jn-pen-chip:disabled { opacity: .4; cursor: default; }
+.jn-pen-mine-actions { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; font-size: 11px; }
+.jn-pen-rename-input {
+  width: 110px;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 5px;
+  border: 1px solid var(--jn-ap-border, var(--jn-line, #4a3b2c));
+  border-radius: 5px;
+  background: var(--jn-ap-control, var(--jn-control, #382b21));
+  color: inherit;
+  font: 11px/1 var(--jn-ui-font, system-ui, sans-serif);
+}
+.jn-pen-colors { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.jn-pen-swatch {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px color-mix(in srgb, #000 35%, transparent) inset;
+  cursor: pointer;
+}
+.jn-pen-swatch:hover { border-color: var(--jn-ap-muted-text, var(--jn-muted, #b9a98a)); }
+.jn-pen-swatch[aria-pressed="true"] { border-color: var(--jn-ap-text, var(--jn-text, #efe4cc)); }
+.jn-pen-fine-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  margin-top: 10px;
+  padding: 8px 0 2px;
+  border: 0;
+  border-top: 1px solid var(--jn-ap-border, var(--jn-line, #4a3b2c));
+  background: transparent;
+  color: inherit;
+  font: 12px/1 var(--jn-ui-font, system-ui, sans-serif);
+  cursor: pointer;
+}
+.jn-pen-fine { margin-top: 4px; }
+.jn-pen-range {
+  width: 100%;
+  height: 4px;
+  margin: 6px 0 4px;
+  border-radius: 2px;
+  background: var(--jn-ap-border, var(--jn-line, #4a3b2c));
+  accent-color: var(--jn-ap-accent, var(--jn-acc, #c9a45c));
+}
+.jn-pen-segment {
+  display: flex;
+  overflow: hidden;
+  border: 1px solid var(--jn-ap-border, var(--jn-line, #4a3b2c));
+  border-radius: 7px;
+}
+.jn-pen-segment button {
+  flex: 1;
+  height: auto;
+  min-height: 24px;
+  padding: 2px 4px;
+  white-space: normal;
+  min-width: 0;
+  border: 0;
+  border-left: 1px solid var(--jn-ap-border, var(--jn-line, #4a3b2c));
+  background: transparent;
+  color: inherit;
+  font: 11px/1.2 var(--jn-ui-font, system-ui, sans-serif);
+  cursor: pointer;
+}
+.jn-pen-segment button:first-child { border-left: 0; }
+.jn-pen-segment button:hover { background: var(--jn-ap-control, var(--jn-control, #382b21)); }
+.jn-pen-segment button[aria-pressed="true"] {
+  background: var(--jn-ap-accent, var(--jn-acc, #c9a45c));
+  color: var(--jn-ap-on-accent, var(--jn-on-accent, #1a1410));
+}
+.jn-pen-status {
+  margin-top: 6px;
+  color: var(--jn-ap-muted-text, var(--jn-muted, #b9a98a));
+  font-size: 11px;
+}
+.jn-pen-status[data-error="true"] { color: var(--jn-ap-semantic-danger, var(--jn-danger, #e5705f)); }
+
+.journalinator-root > .jn-canvas-history-actions { z-index: 65; top: 12px; right: 13px; }
+
+/* Normalize icon advance widths; Font Awesome otherwise reserves 1.25em. */
+.journalinator-root .journalinator-toolrail :is(.jn-rail-button, .jn-split-main) > i {
+  flex: none;
+  width: 16px;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1;
+  text-align: center;
+}
+.journalinator-root .journalinator-toolrail .jn-split-more > i { display: none; }
+
+/* Corner notch: only controls that open a flyout carry one. */
+.journalinator-root .journalinator-toolrail details > summary.jn-rail-button::after,
+.journalinator-root .journalinator-toolrail .jn-split-more::after {
+  content: "";
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  border-left: 4px solid transparent;
+  border-bottom: 4px solid currentColor;
+  opacity: .55;
+  pointer-events: none;
+}
+
+.journalinator-root .journalinator-toolrail details:not([open]) > :not(summary) {
+  display: none !important;
+}
+
+/* Link pen controls must win over the generic toolbar-panel button width rule. */
+.journalinator-root .journalinator-toolrail .jn-pen-panel .jn-pen-builtin {
+  display: inline-flex;
+  width: 100%;
+  min-width: 0;
+  justify-content: center;
+  padding: 0 4px;
+}
+.journalinator-root .journalinator-toolrail .jn-pen-panel .jn-pen-chip {
+  display: inline-flex;
+  width: auto;
+  min-width: 0;
+}
+.journalinator-root .journalinator-toolrail .jn-pen-panel .jn-pen-swatch {
+  display: inline-block;
+  width: 22px;
+  min-width: 22px;
+  height: 22px;
+  flex: none;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  background-clip: padding-box;
+}
+.journalinator-root .journalinator-toolrail .jn-pen-panel .jn-pen-fine-toggle {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+}
+.journalinator-root .journalinator-toolrail .jn-pen-panel .jn-pen-segment button {
+  width: auto;
+  flex: 1 1 0;
+  min-width: 0;
+}
+.journalinator-root .journalinator-toolrail .jn-pen-panel .jn-pen-rename-input {
+  width: 110px;
+}
+
+.journalinator-root .journalinator-toolrail .jn-pen-panel .jn-pen-builtin[aria-pressed="true"],
+.journalinator-root .journalinator-toolrail .jn-pen-panel .jn-pen-chip[aria-pressed="true"] {
+  border-color: var(--jn-ap-accent, var(--jn-acc, #c9a45c));
+  background: var(--jn-ap-accent, var(--jn-acc, #c9a45c));
+  color: var(--jn-ap-on-accent, var(--jn-on-accent, #1a1410));
+}
+
+.journalinator-root .journalinator-toolrail .jn-pen-panel .jn-pen-body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+/* Reference SVGs use the same visible glyph size as the inspector icons. */
+.journalinator-root .journalinator-toolrail .jn-rail-glyph {
+  display: block;
+  flex: none;
+  width: 18px;
+  height: 18px;
+}

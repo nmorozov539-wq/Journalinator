@@ -336,6 +336,7 @@ export class AppearancePanelCore {
   async renamePreset(id, label) {
     const preset = this.personalPreset(id);
     if (!preset) return;
+    await this.waitForIdle();
     const clean = this.sanitizeLabel(label);
     const values = id === this.selectedPresetId
       ? clone(this.draft.values)
@@ -362,6 +363,7 @@ export class AppearancePanelCore {
   async deletePreset(id) {
     const preset = this.personalPreset(id);
     if (!preset) return;
+    await this.waitForIdle();
     try {
       if (typeof this.appearance.presets?.remove === "function") {
         await this.appearance.presets.remove(id);
@@ -401,7 +403,7 @@ export class AppearancePanelCore {
   presetActionsMarkup(id, label) {
     if (this.deletePresetId === id) {
       return `<div class="jn-ap-inline-confirm" role="alert">
-        <span>${this.esc(this.text("JN.Appearance.DeletePresetConfirm", { name: label }))}</span>
+        <span>${this.esc(this.text("JN.Appearance.DeletePresetFallback", { name: label }))}</span>
         <button type="button" class="jn-ap-inline-action is-danger" ${this.actionAttribute}="preset-delete-confirm"
           ${this.presetIdAttribute}="${this.esc(id)}">${this.esc(this.text("JN.Appearance.Delete"))}</button>
         <button type="button" class="jn-ap-inline-action" ${this.actionAttribute}="preset-delete-cancel">${this.esc(this.text("JN.Appearance.Cancel"))}</button>

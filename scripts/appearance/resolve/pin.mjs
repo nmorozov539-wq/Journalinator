@@ -53,14 +53,22 @@ export function resolvePin(values = {}, context = {}) {
   const lookedUp = playerId && typeof context.playerColorFor === "function"
     ? context.playerColorFor(playerId)
     : null;
-  const explicitColor = normalizeHex(context.playerColor);
-  const playerColor = normalizeHex(lookedUp) ?? explicitColor ?? NEUTRAL_PLAYER;
+  // Explicit pin colours are stored as hex. Legacy pins keep their `playerId`
+  // reference readable until their next authorised edit converts it in the bridge.
+  const explicitColor = normalizeHex(result.color);
+  const playerColor = explicitColor
+    ?? normalizeHex(lookedUp)
+    ?? normalizeHex(context.playerColor)
+    ?? NEUTRAL_PLAYER;
   collectDefinitionDependency(dependencies, "pin", effectiveDefinitionId);
-  dependencies.players = [{ id: playerId, color: playerColor }];
+  dependencies.players = explicitColor
+    ? [{ id: null, color: explicitColor }]
+    : [{ id: playerId, color: playerColor }];
 
   const value = {
     definitionId: effectiveDefinitionId,
-    playerId,
+    playerId: explicitColor ? null : playerId,
+    color: explicitColor,
     playerColor,
     artwork: cloneJson(recipe.artwork),
     size: cloneJson(recipe.size),

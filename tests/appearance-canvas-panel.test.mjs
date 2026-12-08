@@ -789,7 +789,7 @@ test("Canvas rename and delete use labelled actions and confirmation", async () 
 
   click(host.querySelector('[data-ap-canvas-look="user-gm1:canvas-4"] .jn-ap-look-more'));
   click(host.querySelector('[data-ap-canvas-action="preset-delete"]'));
-  assert.match(host.querySelector(".jn-ap-inline-confirm").textContent, /Double board/);
+  assert.match(host.querySelector(".jn-ap-inline-confirm").textContent, /JN\.Appearance\.DeletePresetFallback/);
   click(host.querySelector('[data-ap-canvas-action="preset-delete-confirm"]'));
   await child.save();
   assert.deepEqual(facade.state.removed, ["user-gm1:canvas-4"]);
@@ -846,7 +846,8 @@ test("parent keeps the Canvas content below fixed tabs and utilities", async () 
   assert.ok(host.querySelector(".jn-ap-tabs"));
   assert.ok(host.querySelector(".jn-ap-utilities"));
   assert.ok(host.querySelector(".jn-ap-content .jn-ap-canvas-editor"));
-  assert.ok(host.querySelector('[data-ap-action="new"]'));
+  assert.equal(host.querySelector('[data-ap-action="new"]'), null,
+    "the Canvas tab has no New background workflow");
   assert.ok(host.querySelector('[data-ap-action="scene"]'));
 
   panel.render();
@@ -880,7 +881,8 @@ test("Canvas without a background target renders the compact unavailable state",
   assert.ok(host.querySelector(".jn-ap-canvas-disabled"));
   assert.match(host.querySelector(".jn-ap-canvas-disabled").textContent, /unavailable/);
   assert.equal(panel.isDirty(), false);
-  assert.ok(host.querySelector('[data-ap-action="notices"]'), "the unavailable state stays reachable");
+  assert.equal(host.querySelector('[data-ap-action="notices"]'), null,
+    "the unavailable state is plain text, not a notice popover");
 });
 
 test("the shared utility row drives the Canvas scene toggle", async () => {
@@ -891,12 +893,13 @@ test("the shared utility row drives the Canvas scene toggle", async () => {
   panel.requestTab("canvas");
 
   const toggle = host.querySelector('[data-ap-action="scene"]');
-  assert.equal(toggle.getAttribute("aria-pressed"), "false");
+  assert.equal(toggle.getAttribute("role"), "switch");
+  assert.equal(toggle.getAttribute("aria-checked"), "false");
   click(toggle);
   await panel.save();
 
   assert.equal(panel.canvasPanel.sceneOn, true);
-  assert.equal(host.querySelector('[data-ap-action="scene"]').getAttribute("aria-pressed"), "true");
+  assert.equal(host.querySelector('[data-ap-action="scene"]').getAttribute("aria-checked"), "true");
   assert.deepEqual(facade.state.applies.at(-1).patch.set.background.live, { source: "world", role: "canvas" });
   assert.equal(backgroundPreviews.at(-1).color, "#336699");
 
@@ -906,16 +909,18 @@ test("the shared utility row drives the Canvas scene toggle", async () => {
   assert.equal(facade.state.applies.at(-1).patch.set.background.live, null);
 });
 
-test("parent notices expose Canvas diagnostics behind the utility button", () => {
+test("parent notices show Canvas diagnostics inline with Dismiss", () => {
   const facade = createFacade({ shared: backgroundValues({
     texture: { enabled: true, definitionId: "test:texture-missing" }
   }) });
   const { panel, host } = mountParent(facade);
   panel.requestTab("canvas");
 
-  const button = host.querySelector('[data-ap-action="notices"]');
-  assert.ok(button, "the notices button appears only for the missing texture");
-  assert.match(button.textContent, /1/);
-  click(button);
-  assert.match(host.querySelector(".jn-ap-notices").textContent, /test:texture-missing/);
+  const banner = host.querySelector(".jn-ap-notices");
+  assert.ok(banner && !banner.hidden, "the notice is an inline banner");
+  assert.match(banner.textContent, /test:texture-missing/);
+  const dismiss = banner.querySelector('[data-ap-action="notices-close"]');
+  assert.ok(dismiss);
+  click(dismiss);
+  assert.equal(host.querySelector(".jn-ap-notices").hidden, true);
 });

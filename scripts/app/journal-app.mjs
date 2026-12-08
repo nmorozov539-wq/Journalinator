@@ -118,6 +118,10 @@ export default class JournalApp extends ApplicationV2 {
   _query = "";
   _filterAuthors = new Set();
   _layoutFilter = null;
+  _findStates = {
+    shared: { query: "", authors: new Set(), layout: null },
+    private: { query: "", authors: new Set(), layout: null }
+  };
   _switcherOpen = false;
   _switcherHighlight = 0;
   #hookIds = [];
@@ -157,11 +161,13 @@ export default class JournalApp extends ApplicationV2 {
       const button = this.element?.querySelector(".journalinator-new");
       button?.classList.toggle("on", active);
       button?.setAttribute("aria-pressed", String(active));
+      this._topbar?.syncRailState?.();
     },
     onPinToolChange: active => {
       const button = this.element?.querySelector(".journalinator-add-pin");
       button?.classList.toggle("on", active);
       button?.setAttribute("aria-pressed", String(active));
+      this._topbar?.syncRailState?.();
     },
     onSelectionModeChange: mode => this._topbar.onCanvasSelectionModeChange(mode),
     onDeletePins: plan => this._undo.promptDeletePins(plan, this.#canvas),
@@ -277,11 +283,13 @@ export default class JournalApp extends ApplicationV2 {
       const button = this.element?.querySelector(".journalinator-private-new");
       button?.classList.toggle("on", active);
       button?.setAttribute("aria-pressed", String(active));
+      this._topbar?.syncRailState?.();
     },
     onPinToolChange: active => {
       const button = this.element?.querySelector(".journalinator-private-add-pin");
       button?.classList.toggle("on", active);
       button?.setAttribute("aria-pressed", String(active));
+      this._topbar?.syncRailState?.();
     },
     onSelectionModeChange: mode => this._topbar.onCanvasSelectionModeChange(mode),
     onDeletePins: plan => this._undo.promptDeletePins(plan, this.#private.canvas),
@@ -366,6 +374,28 @@ export default class JournalApp extends ApplicationV2 {
   /** Internal seam: switch the active board view (the shell controller owns the transition). */
   _setView(view) {
     this.#view = view;
+  }
+
+  /** Internal seam: save the active Find query/filter state for its canvas. */
+  _saveFindState(view = this.#view) {
+    const key = view === "private" ? "private" : "shared";
+    const state = this._findStates?.[key];
+    if (!state) return;
+    state.query = String(this._query ?? "");
+    state.authors = new Set(this._filterAuthors ?? []);
+    state.layout = this._layoutFilter ?? null;
+  }
+
+  /** Internal seam: restore one canvas's in-session Find state without durable persistence. */
+  _applyFindState(view = this.#view) {
+    const key = view === "private" ? "private" : "shared";
+    const state = this._findStates?.[key];
+    if (!state) return;
+    this._query = state.query;
+    this._filterAuthors = new Set(state.authors);
+    this._layoutFilter = state.layout;
+    this._switcherOpen = false;
+    this._switcherHighlight = 0;
   }
 
   /** Internal seam: the shared editor host. */
@@ -651,6 +681,8 @@ export default class JournalApp extends ApplicationV2 {
     this._clipboard.onAppClose();
     this._clipboard.dispose();
     this._toolrailResizeObserver?.disconnect();
+    this._toolrailDocCleanup?.();
+    this._toolrailDocCleanup = null;
     this._laser.dispose();
     this._undo.closeHistory();
     this._appearance.dispose();
@@ -829,7 +861,8 @@ export default class JournalApp extends ApplicationV2 {
       excludeMainPins: this._excludeMainPins,
       sharedPinActive: this.#canvas.pinTool,
       privatePinActive: this.#private.canvas.pinTool,
-      creationName: this._creation.selectionName(),
+      creationName: this._creationDefaultEnabled ? this._creation.selectionName() : t("JN.Template.Blank"),
+      creationSelectionId: this._creationDefaultEnabled ? (this._creationSelection?.id ?? "") : "blank",
       viewMenuOpen: this._viewMenuOpen,
       incomingCount,
       toolbarCollapsed: this._toolbarCollapsed

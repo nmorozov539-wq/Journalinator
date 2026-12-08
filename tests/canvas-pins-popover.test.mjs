@@ -175,10 +175,10 @@ test("popover refresh keeps scroll and control focus, and close restores trigger
     focusTarget.focus({ preventScroll: true });
     assert.equal(document.activeElement, focusTarget);
 
-    el.querySelector(`[data-player-id="${gm.id}"]`).click();
+    el.querySelector(".jn-pin-creator-color").click();
     await tick();
     assert.equal(writes.length, 1, "one click writes one pin target");
-    assert.deepEqual(writes[0].fields, { playerId: gm.id });
+    assert.deepEqual(writes[0].fields, { playerId: null, color: null });
     assert.equal(el.querySelector(".jn-pin-menu-scroll").scrollTop, 137,
       "a rerender keeps the dropdown's scroll position");
     const rerendered = [...el.querySelectorAll(`.${focusClass.split(" ")[0]}`)]

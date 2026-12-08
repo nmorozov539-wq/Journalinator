@@ -14,6 +14,7 @@
 import {
   AppearancePanelCore, clone, hexFromLiteralColor as hexFromColor, literal, normalizeHex
 } from "./appearance-panel/shared.mjs";
+import { getTheme } from "../styles/themes.mjs";
 
 const DEFAULT_BACKGROUND_DEFINITION = "journalinator:background-stylized";
 const PICTURE_MODES = Object.freeze(["tile", "cover"]);
@@ -465,6 +466,14 @@ export class CanvasAppearancePanel extends AppearancePanelCore {
 
   definitionLabel(definition, fallback = "") {
     if (definition?.labelKey) return this.text(definition.labelKey);
+    if (definition?.id?.startsWith("journalinator:background-")) {
+      const themeId = definition.id.slice("journalinator:background-".length);
+      const key = getTheme(themeId)?.nameKey;
+      if (key) {
+        const localized = this.text(key);
+        if (localized !== key) return localized;
+      }
+    }
     return String(definition?.label ?? fallback ?? definition?.id ?? "");
   }
 

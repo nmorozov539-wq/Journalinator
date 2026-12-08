@@ -73,6 +73,7 @@ function definitions(host) {
       if (!canvas) return false;
       host._topbar.prepareTool(canvas, "link");
       canvas.toggleLinkTool();
+      host._topbar.syncRailState?.();
       return true;
     }, { available: () => canWrite(host, currentCanvas(host)) }),
     def("board.toggle", "JN.Actions.BoardToggle", creationCategory, () => {

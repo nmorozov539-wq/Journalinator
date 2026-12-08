@@ -161,6 +161,8 @@ export class AppearancePanel extends AppearancePanelCore {
 
     this.popoverRole = null;
     this.noticesOpen = false;
+    this.noticesDismissed = false;
+    this.colorsOpen = false;
 
     this.unsubscribe = null;
     this.unsubscribeBackground = null;
@@ -258,6 +260,12 @@ export class AppearancePanel extends AppearancePanelCore {
 
   async save() {
     await this.waitForIdle();
+    if (this.pendingAction) {
+      const pending = this.pendingAction;
+      this.pendingAction = null;
+      await pending;
+      await this.waitForIdle();
+    }
     if (this.canvasPanel) await this.canvasPanel.save();
   }
 
@@ -304,6 +312,7 @@ export class AppearancePanel extends AppearancePanelCore {
     this.lastResolved = this.resolveDraft();
     this.refreshTokens();
     this.preview();
+    this.colorsOpen = true;
     this.markInterfaceChanged({ structural: true });
     return this;
   }
@@ -385,6 +394,8 @@ export class AppearancePanel extends AppearancePanelCore {
     this.failedRetry = null;
     this.popoverRole = null;
     this.noticesOpen = false;
+    this.noticesDismissed = false;
+    this.colorsOpen = false;
     this.presetMenuId = null;
     this.renamePresetId = null;
     this.deletePresetId = null;
@@ -668,11 +679,17 @@ export class AppearancePanel extends AppearancePanelCore {
 
   selectPreset(id) {
     if (id === this.selectedPresetId && !this.sceneOn) return;
+    const keptLive = this.sceneOn ? clone(this.draft.values.live) : null;
     const builtin = this.builtins.find(entry => entry.id === id);
     if (builtin) {
       this.draft = { values: clone(builtin.values) };
-      this.sceneOn = false;
-      this.previousLive = null;
+      if (keptLive) {
+        this.draft.values.live = keptLive;
+        this.sceneOn = true;
+      } else {
+        this.sceneOn = false;
+        this.previousLive = null;
+      }
       this.selectedPresetId = builtin.id;
       this.presetLabel = this.text(builtin.labelKey);
       this.closeColorEditor({ render: false });
@@ -686,7 +703,12 @@ export class AppearancePanel extends AppearancePanelCore {
     const preset = this.personalPreset(id);
     if (!preset) return;
     this.draft = { values: this.presetDisplayValues(preset) };
-    this.sceneOn = Boolean(this.draft.values.live);
+    if (keptLive && !this.draft.values.live) {
+      this.draft.values.live = keptLive;
+      this.sceneOn = true;
+    } else {
+      this.sceneOn = Boolean(this.draft.values.live);
+    }
     this.previousLive = null;
     this.selectedPresetId = preset.id;
     this.presetLabel = preset.label ?? this.text("JN.Appearance.NewLook");
@@ -782,10 +804,11 @@ export class AppearancePanel extends AppearancePanelCore {
     panel.setAttribute("aria-label", this.text("JN.Appearance.Title"));
     panel.innerHTML = `
       <div class="jn-ap-follow" hidden>
-        <label class="jn-ap-follow-label">
-          <input type="checkbox" data-ap-action="follow">
+        <div class="jn-ap-follow-label">
           <span>${this.esc(this.text("JN.Appearance.Follow"))}</span>
-        </label>
+          <button type="button" class="jn-ap-switch" data-ap-action="follow" role="switch"
+            aria-checked="false" aria-label="${this.esc(this.text("JN.Appearance.Follow"))}"><i></i></button>
+        </div>
         <span class="jn-ap-follow-hint">${this.esc(this.text("JN.Appearance.FollowHint"))}</span>
       </div>
       <div class="jn-ap-tabs" role="tablist" aria-label="${this.esc(this.text("JN.Appearance.Title"))}">
@@ -814,15 +837,19 @@ export class AppearancePanel extends AppearancePanelCore {
     const scrollTop = this.body?.scrollTop ?? 0;
     const following = !this.isGM && this.following;
     this.followRow.hidden = this.isGM;
-    if (this.followCheckbox) this.followCheckbox.checked = this.following;
+    if (this.followCheckbox) {
+      this.followCheckbox.setAttribute("aria-checked", String(this.following));
+      this.followCheckbox.classList.toggle("is-on", this.following);
+    }
     this.tabsEl.hidden = following;
     this.utilitiesEl.hidden = following;
     this.errorEl.hidden = following || !this.error;
-    this.noticesEl.hidden = following || !this.noticesOpen;
+    this.noticesEl.hidden = following;
     this.body.hidden = following;
     if (following) {
       this.body.replaceChildren();
       this.colorEditorEl.hidden = true;
+      this.noticesEl.hidden = true;
       return;
     }
 
@@ -863,21 +890,13 @@ export class AppearancePanel extends AppearancePanelCore {
     const sceneStatus = canvas
       ? (this.canvasPanel?.sceneStatusText?.() ?? "")
       : this.sceneStatusText();
-    const toggleTitle = sceneStatus ? `${sceneLabel} — ${sceneStatus}` : sceneLabel;
-    const noticeCount = noticeLines.length;
-    const noticesLabel = noticeCount
-      ? `${this.text("JN.Appearance.Notices")} (${noticeCount})`
-      : this.text("JN.Appearance.Notices");
     this.utilitiesEl.innerHTML = `
-      <button type="button" class="jn-ap-utility jn-ap-scene-toggle${sceneOn ? " is-on" : ""}"
-        data-ap-action="scene" aria-pressed="${sceneOn}" title="${this.esc(toggleTitle)}"
-        aria-label="${this.esc(toggleTitle)}"><i class="fa-solid fa-eye-dropper" aria-hidden="true"></i></button>
-      <button type="button" class="jn-ap-utility jn-ap-new-preset" data-ap-action="new">${this.esc(this.text("JN.Appearance.NewPreset"))}</button>
-      ${noticeCount ? `<button type="button" class="jn-ap-utility jn-ap-notice-toggle"
-        data-ap-action="notices" aria-expanded="${this.noticesOpen}"
-        title="${this.esc(noticesLabel)}" aria-label="${this.esc(noticesLabel)}">
-        <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i><span class="jn-ap-notice-count">${noticeCount}</span>
-      </button>` : ""}`;
+      <div class="jn-ap-rowsp">
+        <span>${this.esc(sceneLabel)}${sceneStatus ? `<small>${this.esc(sceneStatus)}</small>` : ""}</span>
+        <button type="button" class="jn-ap-switch${sceneOn ? " is-on" : ""}" data-ap-action="scene"
+          role="switch" aria-checked="${sceneOn}" aria-label="${this.esc(sceneLabel)}"><i></i></button>
+      </div>`;
+    void noticeLines;
   }
 
   renderError() {
@@ -894,39 +913,104 @@ export class AppearancePanel extends AppearancePanelCore {
 
   renderNotices(lines) {
     if (!this.noticesEl) return;
-    this.noticesEl.hidden = !this.noticesOpen || lines.length === 0;
-    if (this.noticesEl.hidden) {
+    const show = !this.noticesDismissed && lines.length > 0;
+    this.noticesEl.hidden = !show;
+    if (!show) {
       this.noticesEl.innerHTML = "";
       return;
     }
     this.noticesEl.innerHTML = `
-      <div class="jn-ap-notices-head">
-        <span>${this.esc(this.text("JN.Appearance.Notices"))}</span>
-        <button type="button" class="jn-ap-icon-button" data-ap-action="notices-close"
-          aria-label="${this.esc(this.text("JN.Appearance.CloseNotices"))}"
-          title="${this.esc(this.text("JN.Appearance.CloseNotices"))}">×</button>
-      </div>
-      ${lines.map(line => `<div class="jn-ap-notice-line">${this.esc(line)}</div>`).join("")}`;
+      <div class="jn-ap-notice-banner" role="status">
+        <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
+        <div class="jn-ap-notice-copy">
+          ${lines.map(line => `<div class="jn-ap-notice-line">${this.esc(line)}</div>`).join("")}
+        </div>
+        <button type="button" class="jn-ap-inline-action" data-ap-action="notices-close">${this.esc(this.text("JN.Appearance.DismissNotice"))}</button>
+      </div>`;
   }
 
   interfaceMarkup() {
-    const entries = [
-      ...this.builtins.map(builtin => this.lookRowMarkup({
-        id: builtin.id,
-        label: this.text(builtin.labelKey),
-        values: builtin.values,
-        sealed: true
-      })),
-      ...this.personalPresets().map(preset => this.lookRowMarkup({
-        id: preset.id,
-        label: preset.label ?? preset.id,
-        values: this.presetDisplayValues(preset),
-        sealed: false
-      }))
-    ];
-    return `<div class="jn-ap-list" role="group" aria-label="${this.esc(this.text("JN.Appearance.Presets"))}">
-      ${entries.join("")}
+    const builtins = this.builtins.map(builtin => this.lookChipMarkup({
+      id: builtin.id, label: this.text(builtin.labelKey), sealed: true
+    })).join("");
+    const personal = this.personalPresets().map(preset => this.lookChipMarkup({
+      id: preset.id, label: preset.label ?? preset.id, sealed: false
+    })).join("");
+    const selected = this.selectedPresetId;
+    const active = [...this.builtins.map(item => item.id), ...this.personalPresets().map(item => item.id)]
+      .includes(selected) ? selected : null;
+    const match = active ? { id: active, label: this.labelForPreset(active) } : null;
+    const personalSelected = active && String(active).startsWith("user-");
+    const actions = personalSelected && match ? this.mineActionsMarkup(match.id, match.label) : "";
+    return `<div class="jn-ap-interface">
+      <div class="jn-ap-section-label"><span>${this.esc(this.text("JN.Appearance.BuiltinGroup"))}</span></div>
+      <div class="jn-ap-grid jn-ap-grid-2">${builtins}</div>
+      <div class="jn-ap-section-label">
+        <span>${this.esc(this.text("JN.Appearance.Mine"))}</span>
+        <span class="jn-ap-mine-actions">${actions}</span>
+      </div>
+      <div class="jn-ap-chips">
+        ${personal}
+        <button type="button" class="jn-chip jn-ap-add-chip" data-ap-action="new">
+          <i class="fa-solid fa-plus" aria-hidden="true"></i>${this.esc(this.text("JN.Appearance.NewLook"))}
+        </button>
+      </div>
+      ${this.colorsMarkup()}
     </div>`;
+  }
+
+  mineActionsMarkup(id, label) {
+    if (this.renamePresetId === id || this.deletePresetId === id) {
+      return this.presetActionsMarkup(id, label);
+    }
+    return `<button type="button" class="jn-inline-action" data-ap-action="preset-rename"
+        data-ap-preset-id="${this.esc(id)}">${this.esc(this.text("JN.Appearance.Rename"))}</button>
+      <button type="button" class="jn-inline-action is-danger" data-ap-action="preset-delete"
+        data-ap-preset-id="${this.esc(id)}">${this.esc(this.text("JN.Appearance.Delete"))}</button>`;
+  }
+
+  lookChipMarkup({ id, label, sealed }) {    const selected = this.selectedPresetId === id;
+    const dimmed = this.sceneOn && !selected;
+    return `<button type="button" class="jn-chip jn-ap-look-chip${selected ? " is-selected" : ""}${dimmed ? " is-dimmed" : ""}"
+      data-ap-preset="${this.esc(id)}" data-ap-look-chip="${this.esc(id)}" data-ap-look-row="${this.esc(id)}"
+      aria-pressed="${selected}" aria-label="${this.esc(label)}">
+      ${sealed ? `<i class="fa-solid fa-lock jn-ap-lock jn-ap-chip-lock" aria-hidden="true"></i>` : ""}
+      <span>${this.esc(label)}</span>
+    </button>`;
+  }
+
+  colorsMarkup() {
+    const personal = String(this.selectedPresetId ?? "").startsWith("user-");
+    const editable = personal && !this.sceneOn;
+    const groups = [
+      ["JN.Appearance.Surfaces", INTERFACE_ROLES.filter(role => ["base", "panel", "raised", "control"].includes(role))],
+      ["JN.Appearance.TextEdges", INTERFACE_ROLES.filter(role => ["text", "mutedText", "border", "accent"].includes(role))],
+      ["JN.Appearance.Semantic", INTERFACE_SEMANTIC]
+    ];
+    return `<button type="button" class="jn-ap-disclosure" data-ap-action="colors"
+        aria-expanded="${this.colorsOpen}">
+      <span>${this.esc(this.text("JN.Appearance.Colors"))}</span>
+      <i class="fa-solid fa-chevron-${this.colorsOpen ? "up" : "down"}" aria-hidden="true"></i>
+    </button>
+    ${this.colorsOpen ? `
+      <p class="jn-ap-caption">${this.esc(this.text(editable
+        ? "JN.Appearance.ClickSwatch" : "JN.Appearance.ReadOnlyColors"))}</p>
+      ${groups.map(([labelKey, roles]) => `
+        <div class="jn-ap-color-group-label">${this.esc(this.text(labelKey))}</div>
+        <div class="jn-ap-color-grid">
+          ${roles.map(role => {
+            const hex = this.roleColor(role);
+            const title = `${this.roleLabel(role)} ${hex}`;
+            const tag = editable ? "button" : "span";
+            const attrs = editable
+              ? `data-ap-swatch-role="${this.esc(role)}" data-ap-swatch-preset="${this.esc(this.selectedPresetId)}"` : "";
+            return `<${tag} class="jn-ap-color-cell${editable && this.popoverRole === role ? " is-editing" : ""}"
+              ${attrs} aria-label="${this.esc(title)}" title="${this.esc(title)}" ${editable ? "" : "aria-hidden=\"true\""}>
+              <span class="jn-ap-color-cell-swatch" style="background:${this.esc(hex)}"></span>
+              <span>${this.esc(this.roleLabel(role))}</span>
+            </${tag}>`;
+          }).join("")}
+        </div>`).join("")}` : ""}`;
   }
 
   lookDisplayValues(id, storedValues, sealed) {
@@ -1048,7 +1132,8 @@ export class AppearancePanel extends AppearancePanelCore {
       if (!element) continue;
       const hex = this.roleColor(role);
       element.style.setProperty("--jn-ap-swatch-color", hex);
-      element.style.backgroundColor = hex;
+      const swatch = element.querySelector?.(".jn-ap-color-cell-swatch");
+      if (swatch) swatch.style.background = hex;
       const title = `${this.roleLabel(role)} ${hex}`;
       element.setAttribute("title", title);
       element.setAttribute("aria-label", title);
@@ -1260,11 +1345,22 @@ export class AppearancePanel extends AppearancePanelCore {
     }
 
     switch (element.getAttribute("data-ap-action")) {
-      case "follow": break;
+      case "follow": void this.setFollow(!this.following); break;
       case "scene": this.toggleSceneForActiveTab(); break;
-      case "new": this.newPresetForActiveTab(); break;
+      case "new":
+        if (this.activeTab === "interface") this.newLook();
+        break;
       case "notices": this.noticesOpen = !this.noticesOpen; this.render(); break;
-      case "notices-close": this.noticesOpen = false; this.render(); break;
+      case "notices-close":
+        this.noticesDismissed = true;
+        this.noticesOpen = false;
+        this.render();
+        break;
+      case "colors":
+        this.colorsOpen = !this.colorsOpen;
+        if (!this.colorsOpen) this.closeColorEditor({ render: false });
+        this.render();
+        break;
       case "retry": this.retryFailed(); break;
       case "preset-menu": {
         const id = element.getAttribute("data-ap-preset-id");
@@ -1289,7 +1385,7 @@ export class AppearancePanel extends AppearancePanelCore {
       }
       case "preset-rename-save": {
         const id = this.renamePresetId;
-        if (id) void this.renamePreset(id, this.renameDraft);
+        if (id) this.pendingAction = this.renamePreset(id, this.renameDraft);
         break;
       }
       case "preset-rename-cancel": this.renamePresetId = null; this.render(); break;
@@ -1302,7 +1398,7 @@ export class AppearancePanel extends AppearancePanelCore {
       }
       case "preset-delete-confirm": {
         const id = element.getAttribute("data-ap-preset-id");
-        if (id) void this.deletePreset(id);
+        if (id) this.pendingAction = this.deletePreset(id);
         break;
       }
       case "preset-delete-cancel": this.deletePresetId = null; this.render(); break;
@@ -1319,6 +1415,7 @@ export class AppearancePanel extends AppearancePanelCore {
     const preset = this.personalPreset(id);
     if (!preset) return;
     event.preventDefault?.();
+    if (this.selectedPresetId !== id || this.sceneOn) this.selectPreset(id);
     this.renamePresetId = id;
     this.renameDraft = preset.label ?? id;
     this.presetMenuId = null;
@@ -1361,7 +1458,7 @@ export class AppearancePanel extends AppearancePanelCore {
       if (event.key === "Enter") {
         event.preventDefault();
         const id = this.renamePresetId;
-        if (id) void this.renamePreset(id, target.value);
+        if (id) this.pendingAction = this.renamePreset(id, target.value);
       } else if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();

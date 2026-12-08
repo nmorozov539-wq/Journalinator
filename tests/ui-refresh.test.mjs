@@ -1,0 +1,296 @@
+/**
+ * UI refresh integration: one Find surface with per-canvas state, rail
+ * popover dismissal/focus rules and persistence isolation.
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { JSDOM } from "jsdom";
+
+const dom = new JSDOM("<!doctype html><body></body>", { pretendToBeVisual: true, url: "http://localhost/" });
+for (const key of [
+  "document", "window", "Node", "HTMLElement", "Event", "KeyboardEvent",
+  "MouseEvent", "InputEvent", "Range", "NodeFilter", "getSelection"
+]) {
+  if (dom.window[key]) globalThis[key] = dom.window[key];
+}
+globalThis.addEventListener = dom.window.addEventListener.bind(dom.window);
+globalThis.removeEventListener = dom.window.removeEventListener.bind(dom.window);
+globalThis.sessionStorage = dom.window.sessionStorage;
+
+const { installFoundry, makeContainers, makeUser } = await import("./fake-foundry.mjs");
+const gm = makeUser("RefreshGM000000001", { isGM: true, name: "GM" });
+const player = makeUser("RefreshPlayer00001", { name: "Player" });
+const env = installFoundry({ user: gm, users: [gm, player] });
+const containers = await makeContainers(env);
+foundry.utils.cleanHTML = html => html;
+foundry.applications = {
+  api: {
+    ApplicationV2: class {
+      constructor() { this.element = null; }
+      render() { return this; }
+      close() { this.closed = true; return this; }
+    },
+    DialogV2: { confirm: async () => true, prompt: async () => null, wait: async () => null }
+  },
+  apps: { FilePicker: class { render() {} } }
+};
+
+const socket = await import("../scripts/socket.mjs");
+const { startAppearanceRuntime, disposeAppearanceRuntime } = await import("../scripts/appearance/runtime.mjs");
+socket.registerSocket();
+const { default: JournalApp } = await import("../scripts/app/journal-app.mjs");
+const { privateStore } = await import("../scripts/store/private-store.mjs");
+const { notesStore } = await import("../scripts/store/notes-store.mjs");
+
+const NOTE_TYPE = "fvtt-journalinator.note";
+let sequence = 0;
+
+async function makeNote(title, authorId = gm.id, layout = "plain") {
+  sequence += 1;
+  return JournalEntryPage.create({
+    name: `refresh-note-${sequence}`,
+    type: NOTE_TYPE,
+    system: {
+      schemaVersion: 2,
+      body: `# ${title}\n\nBody for ${title}`,
+      layout,
+      authorId,
+      createdAt: 1000 + sequence,
+      updatedAt: 1000 + sequence
+    }
+  }, { parent: containers.shared });
+}
+
+async function mountApp() {
+  const app = new JournalApp();
+  const host = document.createElement("div");
+  document.body.append(host);
+  app.element = host;
+  app._onFirstRender();
+  const redraw = async () => {
+    app._replaceHTML(await app._renderHTML(await app._prepareContext()), host);
+    app._onRender();
+  };
+  app.render = redraw;
+  await redraw();
+  return { app, host, redraw };
+}
+
+async function waitFor(check, timeout = 3000) {
+  const started = Date.now();
+  while (Date.now() - started < timeout) {
+    if (check()) return true;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  return false;
+}
+
+function input(element, value) {
+  element.value = value;
+  element.dispatchEvent(new InputEvent("input", { bubbles: true }));
+}
+
+function keydown(target, key, options = {}) {
+  target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...options }));
+}
+
+test.afterEach(() => {
+  disposeAppearanceRuntime();
+  document.body.replaceChildren();
+});
+
+test("Find keeps independent query and filters per canvas and hides Authors on Private", async () => {
+  await startAppearanceRuntime();
+  await makeNote("Harbor ledger", gm.id, "plain");
+  await makeNote("Captain Voss", player.id, "profile");
+  await privateStore.createFor(gm);
+  const { app, host } = await mountApp();
+  try {
+    const search = host.querySelector(".journalinator-search");
+    input(search, "harbor");
+    const authorChip = host.querySelector(".jn-find-authors [data-find-chip]");
+    assert.ok(authorChip, "shared notes expose author chips");
+    authorChip.click();
+    const profileChip = [...host.querySelectorAll(".jn-find-layouts [data-find-chip]")]
+      .find(chip => chip.dataset.value === "profile");
+    profileChip.click();
+    assert.equal(app._query, "harbor");
+    assert.equal(app._layoutFilter, "profile");
+    assert.equal(app._filterAuthors.size, 1);
+    assert.equal(host.querySelector(".jn-filter-indicator").hidden, false);
+    assert.ok(host.querySelector(".jn-rail-dot"));
+
+    host.querySelector('.jn-view-option[data-view="private"]').click();
+    assert.equal(await waitFor(() => app._currentView() === "private"), true);
+    assert.equal(await waitFor(() => host.querySelector(".journalinator-search")?.value === ""), true);
+    assert.equal(host.querySelector(".journalinator-search").value, "",
+      "Private starts with its own empty query");
+    assert.equal(host.querySelector(".jn-find-authors-section").hidden, true,
+      "Authors are hidden on Private");
+    assert.equal(host.querySelector(".jn-filter-indicator").hidden, true);
+
+    host.querySelector('.jn-view-option[data-view="shared"]').click();
+    assert.equal(await waitFor(() => app._currentView() === "shared"), true);
+    assert.equal(await waitFor(() => host.querySelector(".journalinator-search")?.value === "harbor"), true);
+    assert.equal(host.querySelector(".journalinator-search").value, "harbor",
+      "switching back restores the shared query");
+    assert.equal(app._layoutFilter, "profile");
+    assert.equal(app._filterAuthors.size, 1);
+    assert.equal(host.querySelector(`.jn-find-layouts [data-value="profile"]`).getAttribute("aria-pressed"), "true");
+    assert.equal(host.querySelector(`.jn-find-authors [data-value="${authorChip.dataset.value}"]`)
+      .getAttribute("aria-pressed"), "true");
+
+    host.querySelector(".jn-find-clear").click();
+    assert.equal(app._query, "");
+    assert.equal(app._layoutFilter, null);
+    assert.equal(app._filterAuthors.size, 0);
+    assert.equal(host.querySelector(".journalinator-search").value, "");
+    assert.equal(host.querySelector(".jn-filter-indicator").hidden, true);
+  } finally {
+    app._onClose();
+  }
+});
+
+test("Find lists at most eight results, reports more, and jumps to a result", async () => {
+  await startAppearanceRuntime();
+  for (let index = 1; index <= 10; index += 1) await makeNote(`Result ${index}`);
+  const { app, host } = await mountApp();
+  try {
+    host.querySelector(".jn-search-trigger").click();
+    input(host.querySelector(".journalinator-search"), "Result");
+    const items = [...host.querySelectorAll(".jn-switcher [data-id]")];
+    assert.equal(items.length, 8, "the results area shows at most eight notes");
+    assert.match(host.querySelector(".jn-switcher-more").textContent, /\+2 more/);
+    assert.match(host.querySelector(".jn-find-count").textContent, /10 of \d+ notes shown/);
+    assert.ok(Number(host.querySelector(".jn-filter-indicator").dataset.hiddenCount) >= 0);
+
+    items[0].click();
+    assert.equal(host.querySelector(".journalinator-find").open, false);
+    assert.equal(app._query, "", "jumping clears the active query");
+  } finally {
+    app._onClose();
+  }
+});
+
+test("rail popovers dismiss before the armed tool and restore trigger focus on Escape", async () => {
+  await startAppearanceRuntime();
+  await makeNote("First");
+  const { app, host } = await mountApp();
+  try {
+    const note = host.querySelector(".journalinator-new");
+    note.click();
+    const canvas = host.querySelector(".jn-canvas");
+    assert.equal(canvas.dataset.placingNote, "true");
+
+    host.querySelector(".jn-search-trigger").click();
+    const find = host.querySelector(".journalinator-find");
+    assert.equal(find.open, true);
+    assert.equal(document.activeElement, host.querySelector(".journalinator-search"));
+
+    keydown(host.querySelector(".journalinator-search"), "Escape");
+    assert.equal(find.open, false, "the first Escape closes the popover");
+    assert.equal(document.activeElement, find.querySelector("summary"),
+      "Escape restores focus to the rail trigger");
+    assert.equal(canvas.dataset.placingNote, "true",
+      "closing the popover leaves the note tool armed");
+
+    keydown(host.querySelector(".jn-canvas"), "Escape");
+    assert.equal(canvas.dataset.placingNote, undefined,
+      "a subsequent Escape returns to Select");
+
+    note.click();
+    host.querySelector(".jn-search-trigger").click();
+    host.querySelector(".journalinator-root").dispatchEvent(new MouseEvent("pointerdown", {
+      bubbles: true, cancelable: true, button: 0
+    }));
+    assert.equal(find.open, false, "an outside pointer-down dismisses the popover");
+    assert.equal(canvas.dataset.placingNote, "true",
+      "outside dismissal does not change the armed tool");
+
+    const summary = host.querySelector(".jn-search-trigger");
+    summary.click();
+    assert.equal(host.querySelector(".journalinator-find").open, true);
+    summary.click();
+    assert.equal(host.querySelector(".journalinator-find").open, false,
+      "clicking the owning tool again closes the popover");
+    assert.equal(canvas.dataset.placingNote, "true");
+  } finally {
+    app._onClose();
+  }
+});
+
+test("note default stars never arm placement or create a note", async () => {
+  await startAppearanceRuntime();
+  const { app, host } = await mountApp();
+  try {
+    const before = notesStore.getAllNotes().length;
+    host.querySelector(".journalinator-new-menu").click();
+    const menu = document.querySelector(".jn-creation-picker");
+    assert.ok(menu, "the chevron opens the note picker");
+    host.querySelector(".journalinator-new-menu").click();
+    assert.equal(document.querySelector(".jn-creation-picker"), null,
+      "clicking the owning note chevron again dismisses the picker");
+    host.querySelector(".journalinator-new-menu").click();
+    const reopened = document.querySelector(".jn-creation-picker");
+    const star = reopened.querySelector('[data-creation-entry="document"]')
+      .closest(".jn-note-tile").querySelector(".jn-default-star");
+    assert.equal(star.getAttribute("aria-pressed"), "false");
+    star.click();
+    assert.equal(star.getAttribute("aria-pressed"), "true");
+    assert.equal(host.querySelector(".jn-canvas").dataset.placingNote, undefined,
+      "changing a default does not arm placement");
+    assert.equal(notesStore.getAllNotes().length, before,
+      "changing a default creates nothing");
+    star.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  } finally {
+    app._onClose();
+  }
+});
+
+test("open rail panels re-clamp after content grows inside a scaled application", async () => {
+  const previous = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    constructor(notify) { this.notify = notify; this.targets = new Set(); }
+    observe(target) { this.targets.add(target); }
+    unobserve(target) { this.targets.delete(target); }
+    disconnect() { this.targets.clear(); }
+  };
+  let app;
+  try {
+    await startAppearanceRuntime();
+    const mounted = await mountApp();
+    app = mounted.app;
+    const host = mounted.host;
+    const rail = host.querySelector('.journalinator-toolrail');
+    const details = host.querySelector('.journalinator-appearance');
+    const panel = details.querySelector('.jn-ap-host');
+    const rect = (left, top, width, height) => ({
+      left, top, width, height, right: left + width, bottom: top + height
+    });
+    host.querySelector('.journalinator-root').getBoundingClientRect = () => rect(100, 50, 1200, 750);
+    rail.getBoundingClientRect = () => rect(120, 70, 69, 600);
+    details.getBoundingClientRect = () => rect(128, 600, 54, 54);
+    let panelHeight = 300;
+    panel.getBoundingClientRect = () => rect(100, 50, 480, panelHeight);
+    Object.defineProperty(panel, 'offsetWidth', { get: () => 320 });
+    Object.defineProperty(panel, 'offsetHeight', { get: () => panelHeight / 1.5 });
+
+    details.querySelector('summary').click();
+    const screenBottom = () => 50 + Number.parseFloat(panel.style.top) * 1.5 + panelHeight;
+    assert.ok(Math.abs(screenBottom() - 792) < 0.01, 'initial panel fits above the bottom margin');
+    assert.ok(Math.abs(Number.parseFloat(panel.style.maxHeight) - 734 / 1.5) < 0.01,
+      'height limit accounts for the application transform');
+    assert.ok(app._toolrailResizeObserver.targets.has(panel), 'panel content resizing is observed');
+
+    panelHeight = 600;
+    app._toolrailResizeObserver.notify();
+    assert.ok(Math.abs(screenBottom() - 792) < 0.01,
+      'a growing notice or disclosure moves the open panel upward instead of clipping');
+    assert.ok(100 + Number.parseFloat(panel.style.left) * 1.5 >= 197,
+      'the panel stays to the right of the rail with its gap');
+  } finally {
+    app?._onClose();
+    if (previous === undefined) delete globalThis.ResizeObserver;
+    else globalThis.ResizeObserver = previous;
+  }
+});

@@ -637,9 +637,13 @@ function validatePinValues(value) {
   if (!isPlainObject(value)) return invalid("pin must be an object", "pin");
   for (const [key, child] of Object.entries(value)) {
     const path = `pin.${key}`;
-    if (!["definitionId", "playerId"].includes(key)) return invalid(`${path} is not allowed`, path);
+    if (!["definitionId", "playerId", "color"].includes(key)) return invalid(`${path} is not allowed`, path);
     if (key === "definitionId") {
       if (!isDefinitionId(child)) return invalid(`${path} must be a definition id`, path);
+    } else if (key === "color") {
+      if (child === null) continue;
+      const hex = normalizeHex(child);
+      if (!hex) return invalid(`${path} must be null or a hex colour`, path);
     } else if (child !== null && (typeof child !== "string" || child.length > 100)) {
       return invalid(`${path} must be null or a user id`, path);
     }

@@ -64,7 +64,7 @@ const LINK_SHAPE = Object.freeze({
   materialId: 1, thickness: 1, hang: 1, color: COLOR_SHAPE, secondaryColor: COLOR_SHAPE,
   pattern: 1, ends: 1
 });
-const PIN_SHAPE = Object.freeze({ definitionId: 1, playerId: 1 });
+const PIN_SHAPE = Object.freeze({ definitionId: 1, playerId: 1, color: 1 });
 const STAMP_SHAPE = Object.freeze({ enabled: 1, definitionId: 1, ink: COLOR_SHAPE, size: 1 });
 const VIEWER_SHAPE = Object.freeze({
   backgroundMode: 1,

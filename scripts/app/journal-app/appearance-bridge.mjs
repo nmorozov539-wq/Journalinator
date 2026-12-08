@@ -20,7 +20,7 @@ import { resolveSkin } from "../../skins/registry.mjs";
 import { threadLayerSpecs } from "../../link-thread.mjs";
 import { DEFAULT_NEW_LINK_COLOR } from "../../link-colors.mjs";
 import { pickImagePath } from "../../image-picker.mjs";
-import { cloneJson } from "../../appearance/schema.mjs";
+import { cloneJson, normalizeHex } from "../../appearance/schema.mjs";
 import { personalPresetId } from "../../appearance/presets.mjs";
 import { normalizeTemplateMeta } from "../../templates.mjs";
 import { creationTypeForNote } from "../creation-registry.mjs";
@@ -426,11 +426,12 @@ export function createAppearanceBridge(host) {
       // A saved-but-missing definition keeps its stored ID for diagnostics and
       // subsequent complete writes; the renderer already falls back to enamel.
       const definitionId = stored?.definitionId ?? value.definitionId;
-      // `playerId:null` means "follow creator". Preserve the explicit/stored
-      // selection (including absence) so the creator swatch stays selected and a
-      // style write cannot freeze the effective creator ID.
+      // `playerId:null` means "follow creator". `color` is an explicit hex
+      // (new pins); a legacy non-null `playerId` still resolves to that player's
+      // live colour until the next authorised edit converts it.
       const playerId = Object.hasOwn(stored ?? {}, "playerId") ? stored.playerId : null;
-      return { ...value, definitionId, playerId };
+      const color = Object.hasOwn(stored ?? {}, "color") ? stored.color : null;
+      return { ...value, definitionId, playerId, color };
     } catch {
       return null;
     }
@@ -461,6 +462,25 @@ export function createAppearanceBridge(host) {
     }
   }
 
+  /**
+   * Convert a legacy explicit-player colour into the hex it currently resolves to
+   * when that pin is written through an authorised edit. Creator mode (an explicit
+   * null player) and explicit colours pass through untouched. Reads never write.
+   */
+  function pinWriteFields(storedPin, fields) {
+    const next = { ...(fields && typeof fields === "object" ? fields : {}) };
+    const legacyId = typeof storedPin?.playerId === "string" && storedPin.playerId
+      ? storedPin.playerId : null;
+    const alreadyColour = Object.hasOwn(next, "color");
+    const creator = Object.hasOwn(next, "playerId") && next.playerId === null;
+    if (!legacyId || alreadyColour || creator) return next;
+    const color = normalizeHex(globalThis.game?.users?.get?.(legacyId)?.color);
+    if (!color) return next;
+    next.color = color;
+    next.playerId = null;
+    return next;
+  }
+
   /** Batch pin appearance: preflight every target, then apply with each expected revision. */
   async function updatePinAppearanceBatch(contexts = [], fields = {}) {
     const appearance = appearanceFacade();
@@ -485,7 +505,7 @@ export function createAppearanceBridge(host) {
       const write = {
         target,
         expectedRevision: Number.isInteger(read.revision) ? read.revision : 0,
-        patch: { set: { pin: fields }, unset: [] }
+        patch: { set: { pin: pinWriteFields(read.stored?.pin, fields) }, unset: [] }
       };
       if (target.board === "private") {
         const page = host._privateWorkspace().page;
@@ -527,7 +547,7 @@ export function createAppearanceBridge(host) {
     const request = {
       target,
       expectedRevision: Number.isInteger(read?.revision) ? read.revision : 0,
-      patch: { set: { pin: fields }, unset: [] }
+      patch: { set: { pin: pinWriteFields(read?.stored?.pin, fields) }, unset: [] }
     };
     if (target.board === "private") {
       const page = host._privateWorkspace().page;
@@ -555,7 +575,8 @@ export function createAppearanceBridge(host) {
       return {
         ...value,
         definitionId: stored?.definitionId ?? value.definitionId,
-        playerId: Object.hasOwn(stored ?? {}, "playerId") ? stored.playerId : null
+        playerId: Object.hasOwn(stored ?? {}, "playerId") ? stored.playerId : null,
+        color: Object.hasOwn(stored ?? {}, "color") ? stored.color : null
       };
     } catch {
       return null;

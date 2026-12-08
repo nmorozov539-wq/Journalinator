@@ -52,9 +52,11 @@ const { privateStore } = await import("../scripts/store/private-store.mjs");
 const { NOTE_DEFAULTS } = await import("../scripts/appearance/defaults.mjs");
 const { DOCUMENT_SEED } = await import("../scripts/templates.mjs");
 
-test.afterEach(() => {
+test.afterEach(async () => {
   disposeAppearanceRuntime();
   document.body.replaceChildren();
+  await game.settings.set("fvtt-journalinator", "noteCreation",
+    { enabled: false, selection: { type: "entry", id: "blank", label: "Blank" } });
 });
 
 async function mountApp() {
@@ -150,19 +152,21 @@ test("the Note button creates directly and its chevron opens the type menu", asy
     const menu = await openMenu(host);
     assert.ok(menu);
     assert.equal(host.querySelector(".journalinator-new-menu").getAttribute("aria-expanded"), "true");
-    assert.match(menu.textContent, /Note types/);
-    assert.match(menu.textContent, /Presets/);
-    assert.ok(menu.querySelector(".jn-creation-default input"),
-      "the menu carries the Set as default toggle");
+    assert.match(menu.textContent, /New note/);
+    assert.match(menu.textContent, /My appearance presets/);
+    assert.ok(menu.querySelector(".jn-note-tile .jn-default-star"),
+      "every note type tile carries an always-visible default star");
     assert.deepEqual(
       [...menu.querySelectorAll("[data-creation-entry]")].map(row => row.dataset.creationEntry),
       ["blank", "document", "profile"]
     );
     const presetRow = menu.querySelector(`[data-creation-preset="user-${gm.id.toLowerCase()}:note-blue"]`);
     assert.ok(presetRow, "a personal note preset is listed");
-    assert.equal(presetRow.classList.contains("is-flat"), true, "presets are names only");
-    assert.equal(presetRow.querySelector(".jn-type-scheme"), null);
+    assert.equal(presetRow.classList.contains("jn-preset-chip-main"), true, "presets are slim chips");
+    assert.ok(presetRow.querySelector(".jn-preset-chip-swatch"));
+    assert.equal(presetRow.querySelector(".jn-note-preview"), null);
     assert.equal(presetRow.querySelector(".jn-preview-name").textContent, "Blue Document");
+    assert.ok(presetRow.closest(".jn-note-preset-chip").querySelector(".jn-default-star"));
     assert.equal(menu.querySelector('[data-creation-entry="blank"]').getAttribute("aria-checked"), "true");
 
     const count = notesStore.getAllNotes().length;
@@ -175,10 +179,11 @@ test("the Note button creates directly and its chevron opens the type menu", asy
 
     const next = await openMenu(host);
     assert.equal(next.querySelector('[data-creation-entry="document"]').getAttribute("aria-checked"), "true");
-    const toggle = next.querySelector(".jn-creation-default input");
-    assert.equal(toggle.checked, false);
-    toggle.checked = true;
-    toggle.dispatchEvent(new Event("change", { bubbles: true }));
+    const star = next.querySelector('[data-creation-entry="document"]').closest(".jn-note-tile")
+      .querySelector(".jn-default-star");
+    assert.equal(star.getAttribute("aria-pressed"), "false");
+    star.click();
+    assert.equal(star.getAttribute("aria-pressed"), "true");
     next.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
 
     const documentBefore = notesStore.getAllNotes().length;
@@ -201,9 +206,8 @@ test("a default preset keeps its type seed and copies its appearance once", asyn
     const menu = await openMenu(host);
     menu.querySelector(`[data-creation-preset="user-${gm.id.toLowerCase()}:note-blue"]`).click();
     const next = await openMenu(host);
-    const toggle = next.querySelector(".jn-creation-default input");
-    toggle.checked = true;
-    toggle.dispatchEvent(new Event("change", { bubbles: true }));
+    next.querySelector(`[data-creation-preset="user-${gm.id.toLowerCase()}:note-blue"]`)
+      .closest(".jn-note-preset-chip").querySelector(".jn-default-star").click();
     next.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
 
     const before = notesStore.getAllNotes().length;
@@ -255,9 +259,8 @@ test("one default drives board double-click and survives an app remount", async 
     let menu = await openMenu(host);
     menu.querySelector('[data-creation-entry="document"]').click();
     menu = await openMenu(host);
-    const toggle = menu.querySelector(".jn-creation-default input");
-    toggle.checked = true;
-    toggle.dispatchEvent(new Event("change", { bubbles: true }));
+    menu.querySelector('[data-creation-entry="document"]').closest(".jn-note-tile")
+      .querySelector(".jn-default-star").click();
     menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     assert.equal(host.querySelector(".journalinator-new").getAttribute("aria-label"), "Create Document note");
 
@@ -274,9 +277,8 @@ test("one default drives board double-click and survives an app remount", async 
       "the one client default survives a new app instance");
 
     menu = await openMenu(host);
-    const off = menu.querySelector(".jn-creation-default input");
-    off.checked = false;
-    off.dispatchEvent(new Event("change", { bubbles: true }));
+    menu.querySelector('[data-creation-entry="document"]').closest(".jn-note-tile")
+      .querySelector(".jn-default-star").click();
     menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     assert.equal(host.querySelector(".journalinator-new").getAttribute("aria-label"), "New note");
 
@@ -348,9 +350,8 @@ test("a vanished default provider opens the type menu instead of creating anothe
     let menu = await openMenu(host);
     menu.querySelector('[data-creation-entry="provider-note"]').click();
     menu = await openMenu(host);
-    const toggle = menu.querySelector(".jn-creation-default input");
-    toggle.checked = true;
-    toggle.dispatchEvent(new Event("change", { bubbles: true }));
+    menu.querySelector('[data-creation-entry="provider-note"]').closest(".jn-note-tile")
+      .querySelector(".jn-default-star").click();
     menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
 
     const before = notesStore.getAllNotes().length;
