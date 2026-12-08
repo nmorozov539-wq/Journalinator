@@ -630,7 +630,7 @@ export class CanvasAppearancePanel extends AppearancePanelCore {
           <button type="button" class="jn-ap-inline-action" data-ap-canvas-action="retry">${this.esc(this.text("JN.Appearance.Retry"))}</button>
         </div>`
       : "";
-    return `${error}<label class="jn-ap-grid-option">
+    return `${error}<label class="jn-ap-grid-option" ${readVisualStyle() === 'standard' ? "" : "hidden"}>
       <span>${this.esc(this.text("JN.Canvas.Grid"))}</span>
       <input type="checkbox" data-ap-canvas-grid ${readCanvasGrid() ? "checked" : ""}
         ${readVisualStyle() === 'standard' ? "" : "disabled"}>

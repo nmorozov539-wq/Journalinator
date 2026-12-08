@@ -126,6 +126,7 @@ export default class JournalApp extends ApplicationV2 {
   _switcherHighlight = 0;
   #hookIds = [];
   #focusedCanvasRenders = new WeakSet();
+  #pendingCanvasMounts = new WeakMap();
   #pinsNormalized = false;
   // Viewer preferences: chosen creation entry/preset and selection shell. These
   // survive app re-renders and shared/private switches for this app session.
@@ -625,6 +626,8 @@ export default class JournalApp extends ApplicationV2 {
     this.#hookIds.push(["journalinatorEditStateChanged", Hooks.on("journalinatorEditStateChanged",
       noteId => this.#refreshNoteState(noteId))]);
     this.#hookIds.push(["journalinatorThemeRegistered", Hooks.on("journalinatorThemeRegistered", rerender)]);
+    this.#hookIds.push(["journalinatorVisualThemeChanged", Hooks.on("journalinatorVisualThemeChanged",
+      () => this.#refreshBoard())]);
     this._appearance.subscribeChanges();
     this._appearance.applyCanvasCallbacks();
     this.#hookIds.push(["journalinatorWriteApplied", Hooks.on("journalinatorWriteApplied", message => {
@@ -870,45 +873,51 @@ export default class JournalApp extends ApplicationV2 {
 
     if (privateView) {
       if (privatePage && context.privateData && !context.privateIncompatible) {
-        try {
-          this.#private.setPage(privatePage);
-          this._creation.applyPrivateContext();
-          this.#private.canvas.setTheme(context.themeObj);
-          this.#private.canvas.setAppearance(appearanceFacade(), context.appearanceBackground);
-          this.#private.canvas.pinsEnabled = this.#pinsEnabled();
-          this.#private.renderInto(
-            root.querySelector(".journalinator-canvas-slot"),
-            root.querySelector(".journalinator-editor")
-          );
-          this.#private.setDimMatch(note => this._search.matchesQuery(note, context.query)
-            && this._search.matchesFilters(note));
-          if (document.activeElement === this.#private.canvas.root) this.#focusedCanvasRenders.add(root);
-        } catch (error) {
-          if (error?.name !== "JN.Private.IncompatibleFormat") {
-            console.error("Journalinator: private workspace render failed", error);
+        this.#pendingCanvasMounts.set(root, () => {
+          try {
+            this.#private.setPage(privatePage);
+            this._creation.applyPrivateContext();
+            this.#private.canvas.setTheme(context.themeObj);
+            this.#private.canvas.setAppearance(appearanceFacade(), context.appearanceBackground);
+            this.#private.canvas.pinsEnabled = this.#pinsEnabled();
+            if (document.activeElement === this.#private.canvas.root) this.#focusedCanvasRenders.add(root);
+            this.#private.renderInto(
+              root.querySelector(".journalinator-canvas-slot"),
+              root.querySelector(".journalinator-editor")
+            );
+            this.#private.setDimMatch(note => this._search.matchesQuery(note, context.query)
+              && this._search.matchesFilters(note));
+          } catch (error) {
+            if (error?.name !== "JN.Private.IncompatibleFormat") {
+              console.error("Journalinator: private workspace render failed", error);
+            }
           }
-        }
+        });
       }
       if (this._switcherOpen) this._search.renderSwitcher(root, context.allNotes);
       this._topbar.applySelectionModeToCanvases();
       return root;
     }
 
-    // Moving the canvas into the detached render result blurs it, even though we reuse the node.
-    if (document.activeElement === this.#canvas.root) this.#focusedCanvasRenders.add(root);
-    this.#canvas.readOnly = offline;
-    this.#canvas.pinsEnabled = this.#pinsEnabled();
-    this.#canvas.setTheme(context.themeObj);
-    this.#canvas.setAppearance(appearanceFacade(), context.appearanceBackground);
-    this.#canvas.mount(root.querySelector(".journalinator-canvas-slot"));
-    this.#canvas.selectedNoteId = this._selectedNoteId;
-    this.#canvas.gmMode = false;
-    this.#canvas.update(context.allNotes, context.layout, {
-      deferGeometry: true,
-      dimMatch: note => this._search.matchesQuery(note, context.query)
-        && this._search.matchesFilters(note)
+    // Keep the live canvas connected throughout Foundry's asynchronous render preparation.
+    // Move/update it only in the synchronous replacement step, immediately before insertion.
+    this.#pendingCanvasMounts.set(root, () => {
+      // Moving the canvas into the detached render result blurs it, even though we reuse the node.
+      if (document.activeElement === this.#canvas.root) this.#focusedCanvasRenders.add(root);
+      this.#canvas.readOnly = offline;
+      this.#canvas.pinsEnabled = this.#pinsEnabled();
+      this.#canvas.setTheme(context.themeObj);
+      this.#canvas.setAppearance(appearanceFacade(), context.appearanceBackground);
+      this.#canvas.mount(root.querySelector(".journalinator-canvas-slot"));
+      this.#canvas.selectedNoteId = this._selectedNoteId;
+      this.#canvas.gmMode = false;
+      this.#canvas.update(context.allNotes, context.layout, {
+        deferGeometry: true,
+        dimMatch: note => this._search.matchesQuery(note, context.query)
+          && this._search.matchesFilters(note)
+      });
+      this._topbar.applySelectionModeToCanvases();
     });
-    this._topbar.applySelectionModeToCanvases();
 
     if (this._switcherOpen) this._search.renderSwitcher(root, context.allNotes);
 
@@ -929,6 +938,9 @@ export default class JournalApp extends ApplicationV2 {
       ? active.dataset.group : null;
     this._replacingHTML = true;
     try {
+      const mountCanvas = this.#pendingCanvasMounts.get(result);
+      this.#pendingCanvasMounts.delete(result);
+      mountCanvas?.();
       content.replaceChildren(result);
     } finally {
       this._replacingHTML = false;

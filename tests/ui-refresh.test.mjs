@@ -294,3 +294,27 @@ test("open rail panels re-clamp after content grows inside a scaled application"
     else globalThis.ResizeObserver = previous;
   }
 });
+
+for (const view of ['shared', 'private']) test(`${view}: async shell preparation never disconnects the live canvas`, async () => {
+  await startAppearanceRuntime();
+  const page = view === 'private' ? await privateStore.createFor(gm) : null;
+  const {app,host,redraw}=await mountApp();
+  try {
+    if(page) {app._setView('private');await redraw();}
+    const canvas=host.querySelector('.jn-canvas');
+    const viewport=canvas.querySelector('.jn-canvas-viewport');
+    const mutations=[];
+    const observer=new dom.window.MutationObserver(records=>mutations.push(...records));
+    observer.observe(host,{childList:true,subtree:true});
+    const result=await app._renderHTML(await app._prepareContext());
+    await new Promise(resolve=>setTimeout(resolve,25));
+    assert.equal(canvas.isConnected,true,'canvas stays connected during the asynchronous render gap');
+    assert.equal(host.querySelector('.jn-canvas'),canvas);
+    assert.equal(canvas.querySelector('.jn-canvas-viewport'),viewport);
+    assert.equal(mutations.some(record=>[...record.removedNodes].some(node=>node===canvas||node.contains?.(canvas))),false);
+    app._replaceHTML(result,host);app._onRender();
+    assert.equal(host.querySelector('.jn-canvas'),canvas,'replacement retains the canvas instance');
+    assert.equal(canvas.isConnected,true);
+    observer.disconnect();
+  } finally {await app._onClose();}
+});

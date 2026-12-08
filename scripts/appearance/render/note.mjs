@@ -153,6 +153,10 @@ function buildPaper(document, html, measurement, appearance) {
   if (color) style.push(`background-color: ${color}`);
   if (ink) {
     style.push(`--jn-note-ink: ${ink}`);
+    if (appearance.presentationTheme === 'standard') {
+      style.push(`--jn-paper-ink: ${ink}`);
+      style.push(`--jn-paper-ink-soft: ${ink}`);
+    }
     style.push(`color: ${ink}`);
   }
   if (font) {
@@ -170,8 +174,11 @@ function buildPaper(document, html, measurement, appearance) {
     style.push(`min-height: ${height}px`);
   }
   style.push(`padding: ${padding}px`);
-  style.push("border: 1px solid rgba(60, 43, 25, 0.16)");
-  style.push("border-radius: 2px 2px 6px 2px");
+  style.push(appearance.presentationTheme === "standard"
+    ? "border: 1px solid rgba(180, 185, 210, 0.24)"
+    : "border: 1px solid rgba(60, 43, 25, 0.16)");
+  style.push(appearance.presentationTheme === "standard"
+    ? "border-radius: 6px" : "border-radius: 2px 2px 6px 2px");
   style.push("box-sizing: border-box");
   style.push("position: relative");
   style.push("overflow: visible");

@@ -1,2 +1,10 @@
 /* Theme presets use canonical appearance settings. Never hide their paint layers. */
 .jn-pin-layer .jn-pin.jn-pin-occluded { visibility:hidden !important; pointer-events:none !important; }
+
+/* Sub-boards have no per-board material editor; Standard uses a flat board surface. */
+[data-jn-visual-style="standard"] .jn-visual-board {
+  background:#202127; border:1px solid #454853; border-radius:8px;
+  box-shadow:0 6px 18px #0005;
+}
+[data-jn-visual-style="standard"] .jn-board-art,
+[data-jn-visual-style="standard"] .jn-visual-board::before { visibility:hidden; }

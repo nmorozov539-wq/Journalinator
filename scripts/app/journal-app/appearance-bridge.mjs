@@ -1,3 +1,4 @@
+import { themeNoteAppearance } from "../visual-style.mjs";
 /**
  * Journal app appearance bridge.
  *
@@ -261,7 +262,7 @@ export function createAppearanceBridge(host) {
       const requestedRenderer = requested["/note/rendererId"] ?? requested["/rendererId"] ?? null;
       const requestedMaterial = requested["/note/material/definitionId"]
         ?? requested["/material/definitionId"] ?? null;
-      return {
+      return themeNoteAppearance({
         ...note,
         ...(requestedRenderer ? { rendererId: requestedRenderer } : {}),
         ...(requestedMaterial
@@ -270,7 +271,7 @@ export function createAppearanceBridge(host) {
         key: resolved.key ?? null,
         requestedIds: requested,
         diagnostics: resolved.diagnostics ?? []
-      };
+      }, host._noteRecord(noteId)?.system);
     } catch {
       return null;
     }

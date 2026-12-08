@@ -1,3 +1,4 @@
+import { projectLegacyNote } from "../appearance/legacy.mjs";
 /** Local presentation only. Switching styles never rewrites notes or appearance settings. */
 export const VISUAL_STYLE_SETTING = 'visualStyle';
 export const CANVAS_COLOR_SETTING = 'canvasColor';
@@ -33,6 +34,7 @@ export async function setVisualTheme(id, doc) {
   const selected = normalizeVisualStyle(id);
   await game.settings.set('fvtt-journalinator', VISUAL_STYLE_SETTING, selected);
   for (const root of doc.querySelectorAll('[data-jn-visual-style]')) applyVisualStyle(root, selected);
+  globalThis.Hooks?.callAll?.('journalinatorVisualThemeChanged', selected);
 }
 export async function setCanvasGrid(enabled, doc) {
   await game.settings.set('fvtt-journalinator', 'canvasGrid', Boolean(enabled));
@@ -61,4 +63,19 @@ export function applyVisualStyle(root, id = readVisualStyle()) {
     button.setAttribute('aria-pressed', String(active));
     button.classList.toggle('on', active);
   }
+}
+
+/** Theme the inherited paper colours, preserving per-note material choices and stored data. */
+export function themeNoteAppearance(note, system, style = readVisualStyle()) {
+  if (!note || style !== 'standard') return note;
+  const legacy = projectLegacyNote(system ?? {}).material;
+  const material = { ...note.material };
+  const hex = value => String(typeof value === 'string' ? value : value?.value ?? '').toLowerCase();
+  const same = (a, b) => hex(a) === hex(b);
+  const inheritedPaper = same(material.color, legacy.color) && !material.image?.enabled && !material.texture?.enabled;
+  if (inheritedPaper) {
+    material.color = '#2b2d35';
+    if (same(material.ink, legacy.ink)) material.ink = '#dcdce0';
+  }
+  return { ...note, material, presentationTheme:'standard', key:`${note.key ?? ''}:standard:${JSON.stringify(material)}` };
 }

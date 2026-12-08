@@ -1570,3 +1570,7 @@
 .jn-ap-theme, .jn-ap-grid-option { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 14px; border-bottom:1px solid var(--jn-ap-border); }
 .jn-ap-theme select { width:160px; color:var(--jn-ap-text); background:var(--jn-ap-control); border:1px solid var(--jn-ap-border); border-radius:6px; padding:5px 8px; }
 .jn-ap-theme[hidden] { display:none; }
+
+.jn-ap-theme { padding:5px 14px; min-height:0; }
+.jn-ap-theme select { height:30px; min-height:0; padding:2px 8px; line-height:1.2; }
+.jn-ap-grid-option[hidden] { display:none; }
