@@ -1,4 +1,6 @@
 import VisualBoardLayer from "./visual-board-layer.mjs";
+import { applyVisualStyle } from "./visual-style.mjs";
+import {createLayerController} from './canvas/layers.mjs';
 import { anchorWorld, minorOnEdge, validAnchorId } from "../anchors.mjs";
 import { normalizePen } from "../link-pen.mjs";
 import PatchNotesPanel from "./patch-notes.mjs";
@@ -290,6 +292,7 @@ export default class JournalCanvas {
     this.pinPopoverController = createPinPopoverController(this);
     this.selection = createSelectionController(this);
     this.inspector = createInspectorController(this);
+    this.layers = createLayerController(this);
     this.rightInspector = createRightInspector(this);
     this.stamps = createStampController(this);
     this.contextMenuController = createContextMenuController(this);
@@ -304,6 +307,7 @@ export default class JournalCanvas {
    * controller, which owns the facade-adjacent paint/cache lifecycle.
    */
   setAppearance(appearance = null, backgroundResolved = null) {
+    applyVisualStyle(this.root);
     return this.background.setAppearance(appearance, backgroundResolved);
   }
 
@@ -506,6 +510,7 @@ export default class JournalCanvas {
     const stamp = el.querySelector(":scope > .jn-card-stamps > .jn-stamp");
     const width = this.root.clientWidth > 0 ? this.root.clientWidth : null;
     this.cards.renderCard(note, stamp ?? null, width);
+    this.layers.sync();
     this.cardRenderKeys.set(noteId, this.cards.cardRenderKey(note, stamp ?? null, width));
     this.selection.syncSelectionBar();
     this.pins.syncSelection();
@@ -647,6 +652,7 @@ export default class JournalCanvas {
     for (const pin of this.pinLayer.querySelectorAll("[data-anchor-id]")) {
       if (!seenCards.has(pin.dataset.noteId)) pin.remove();
     }
+    this.layers.sync();
     this.pins.renderBoardPins();
     this.pins.syncSelection();
     this.pinPopoverController.sync();
@@ -1044,6 +1050,7 @@ export default class JournalCanvas {
 
   mount(slot) {
     slot.appendChild(this.root);
+    applyVisualStyle(this.root);
   }
 
   /** Kept for the app-close path; inline text editing no longer exists. */

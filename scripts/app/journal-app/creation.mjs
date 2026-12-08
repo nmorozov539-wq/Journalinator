@@ -419,16 +419,11 @@ export function createCreationController(host) {
     return placeChoiceAt(choiceFromResolved(resolved), point);
   }
 
-  /** Board double-click / board context-menu entry. Default on creates directly; off asks. */
+  /** Board double-click always exposes the chooser; the toolbar uses the saved default. */
   function openMenuAt(x, y, { clientX, clientY } = {}) {
     if (!host._sharedWritable()) {
       if (!game.users?.activeGM) ui.notifications?.warn(t("JN.Notices.NoGM"));
       else host._warnIncompatible();
-      return null;
-    }
-    const data = selectionData();
-    if (host._creationDefaultEnabled && data.resolved.ok) {
-      void placeChoiceAt(choiceFromResolved(data.resolved), { x, y });
       return null;
     }
     const canvas = host._sharedCanvas();

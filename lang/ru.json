@@ -731,5 +731,17 @@
   "JN.Clipboard.NoPrivateWorkspace": "Личное пространство недоступно. Страница не создана, буфер не изменён.",
   "JN.Clipboard.ChatPrivateRejected": "Личные заметки и кнопки нельзя вставлять в чат. Опубликуйте или скопируйте общие заметки.",
   "JN.Clipboard.PasteUncertain": "Копия назначения могла быть создана, но это не подтверждено. Оригиналы сохранены, вырезание отключено.",
-  "JN.Clipboard.MoveCancelled": "Перемещение отменено. Копия назначения сохранена, оригиналы не удалены."
+  "JN.Clipboard.MoveCancelled": "Перемещение отменено. Копия назначения сохранена, оригиналы не удалены.",
+  "JN.VisualStyle.Title": "Стиль оформления",
+  "JN.VisualStyle.Obsidian": "Классический · Obsidian",
+  "JN.VisualStyle.Amber": "Архив · Amber",
+  "JN.VisualStyle.Standard": "Стандартный",
+  "JN.VisualStyle.Fantasy": "Фэнтезийный",
+  "JN.CanvasColor.Title": "Фон холста",
+  "JN.CanvasColor.dark": "Тёмный",
+  "JN.CanvasColor.blue": "Тёмно-синий",
+  "JN.CanvasColor.slate": "Графитовый",
+  "JN.CanvasColor.violet": "Тёмно-фиолетовый",
+  "JN.CanvasColor.green": "Тёмно-зелёный",
+  "JN.Note.Layer": "Слой заметки"
 }

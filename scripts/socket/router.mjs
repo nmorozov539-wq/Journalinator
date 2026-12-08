@@ -19,7 +19,7 @@ import {
 } from "./handlers/notes.mjs";
 import { handleAddLabel, handleRemoveLabel, handleUpdateLabel } from "./handlers/labels.mjs";
 import {
-  handleMoveCard, handleMoveCards, handleResizeCard, handleSetCardPorts, handleSetCardSizing
+  handleMoveCard, handleMoveCards, handleResizeCard, handleSetCardPorts, handleSetCardSizing, handleSetCardLayers
 } from "./handlers/cards.mjs";
 import {
   handleAddCardAnchor, handleBoardPinAction, handleDeletePins, handleMoveCardAnchor,
@@ -85,6 +85,7 @@ export async function handleMessage(message, senderUserId) {
   // close an existing session.
   if (!PRIVATE_WORKSPACE_TYPES.has(message.type) && !sharedWorldWritable(shared)) {
     notifyUser(senderUserId, t("JN.Notices.IncompatibleData"));
+    if(message.type==='setCardLayers')return {type:'cardLayersRejected',requestId:message.requestId,forUserId:senderUserId};
     return;
   }
 
@@ -98,6 +99,7 @@ export async function handleMessage(message, senderUserId) {
 
     case "visualBoard": return handleVisualBoard(shared, message, senderUserId);
     case "moveCard": return handleMoveCard(shared, message, senderUserId);
+    case "setCardLayers": return handleSetCardLayers(shared, message, senderUserId);
     case "moveCards": return handleMoveCards(shared, message, senderUserId);
     case "setCardPorts": return handleSetCardPorts(shared, message, senderUserId);
     case "setCardSizing": return handleSetCardSizing(shared, message, senderUserId);

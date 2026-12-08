@@ -1,10 +1,24 @@
 import { validCardPorts } from "../../card-ports.mjs";
+import {validLayerEntries} from '../../card-layers.mjs';
 import {
   MAX_NOTE_BATCH, MODULE_ID, applyGeometryPatch, clampCoordinate, cleanGeometry,
   layoutPage, unlockedOrReject
 } from "../core.mjs";
 
 /** Translates a card's stored auto-size origin by the same delta as a drag. */
+export async function handleSetCardLayers(shared,message,senderUserId) {
+  const reply=ok=>({type:ok?'cardLayersApplied':'cardLayersRejected',requestId:message.requestId,forUserId:senderUserId});
+  const layout=layoutPage(shared);
+  if(!layout||!validLayerEntries(message.entries))return reply(false);
+  for(const entry of message.entries){
+    const note=shared.pages.get(entry.noteId);
+    if(!note||note.type!==`${MODULE_ID}.note`||note.system.deleted||!layout.system.cards?.[entry.noteId])return reply(false);
+  }
+  if(!unlockedOrReject(message.entries.map(e=>e.noteId),senderUserId))return reply(false);
+  await layout.update(Object.fromEntries(message.entries.map(e=>[`system.cards.${e.noteId}.layer`,e.layer])));
+  return reply(true);
+}
+
 function movedAutoSizeOrigin(card, nextX, nextY) {
   const origin = card?.autoSizeOrigin;
   if (!origin || !Number.isFinite(origin.x) || !Number.isFinite(origin.y)) return null;

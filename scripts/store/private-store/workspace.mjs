@@ -13,6 +13,7 @@ import {
 } from "../../card-ports.mjs";
 import { normalizeLinkColor } from "../../link-colors.mjs";
 import { validAnchorId } from "../../anchors.mjs";
+import {cardLayer} from '../../card-layers.mjs';
 import { pinAddress } from "../../board/pin-merge.mjs";
 import { isSafeTargetId } from "../../board/keys.mjs";
 import { normalizePinLink, resolvePin, validPinPosition } from "../../board-pins.mjs";
@@ -257,6 +258,7 @@ function normalizeCard(card, mainPinEnabled = true) {
     autoSizeOrigin: finite(origin?.x) && finite(origin?.y)
       ? { x: origin.x, y: origin.y } : null,
     rotation: finite(card.rotation) ? card.rotation : 0,
+    ...(card.layer!==undefined?{layer:cardLayer(card)}:{}),
     ports: validCardPorts(card.ports) ? [...card.ports] : [...DEFAULT_CARD_PORTS],
     anchors: normalizeAnchors(card.anchors, mainPinEnabled)
   });

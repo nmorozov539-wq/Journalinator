@@ -704,11 +704,29 @@ export function createPinController(host) {
 
   function syncPositions() {
     const boxes = host._boxMap();
+    const stack = [...host.world.querySelectorAll('.jn-card')]
+      .map((el, order) => ({ id: el.dataset.id, order, z: Number(el.style.zIndex) || 0 }))
+      .sort((a, b) => a.z - b.z || a.order - b.order);
+    const ranks = new Map(stack.map((card, index) => [card.id, index]));
     for (const pin of host.pinLayer.querySelectorAll("[data-pin-ref]")) {
       const point_ = point(pin.dataset.pinRef, boxes);
       if (!point_) continue;
       pin.style.left = `${point_.x}px`;
       pin.style.top = `${point_.y}px`;
+      const ownerRank = ranks.get(pin.dataset.noteId);
+      let covered = false;
+      if (ownerRank !== undefined && !pin.classList.contains('jn-moving-pin')) {
+        for (let index = stack.length - 1; index > ownerRank; index--) {
+          const box = boxes.get(stack[index].id);
+          if (!box || !(box.w > 0) || !(box.h > 0)) continue;
+          const angle = -(box.rotation ?? 0) * Math.PI / 180;
+          const dx = point_.x - box.x - box.w / 2, dy = point_.y - box.y - box.h / 2;
+          const x = dx * Math.cos(angle) - dy * Math.sin(angle);
+          const y = dx * Math.sin(angle) + dy * Math.cos(angle);
+          if (Math.abs(x) < box.w / 2 && Math.abs(y) < box.h / 2) { covered = true; break; }
+        }
+      }
+      pin.classList.toggle('jn-pin-occluded', covered);
     }
   }
 

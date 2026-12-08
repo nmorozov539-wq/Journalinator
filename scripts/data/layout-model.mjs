@@ -30,6 +30,7 @@ export default class LayoutModel extends foundry.abstract.TypeDataModel {
         createdBy: new fields.StringField({ required: true })
       }), { required: false, initial: () => ({}) }),
       cards: new fields.TypedObjectField(new fields.SchemaField({
+        layer: new fields.NumberField({ required: true, integer: true, min: -5, max: 5, initial: 0 }),
         x: new fields.NumberField({ required: true, initial: 0 }),
         y: new fields.NumberField({ required: true, initial: 0 }),
         sizing: new fields.SchemaField({

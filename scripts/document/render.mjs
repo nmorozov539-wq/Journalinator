@@ -48,6 +48,8 @@ const UNDERLINE_HEADING_MARKER = "<!--JN_UNDERLINE_HEADING-->";
 const CAPTION_MARKER = "<!--JN_CAPTION-->";
 const TITLE_TOKEN = "\u0000JN_TITLE\u0000";
 const REFERENCE_IMAGE_RE = /!\[((?:\\.|[^\]\\])*)\]\[((?:\\.|[^\]\\])*)\]/g;
+// Match the parser's inline-image destinations, including whitespace before the closing ')'.
+const INLINE_IMAGE_RE = /!\[((?:\\.|[^\]\\])*)\]\(\s*(<(?:\\.|[^>\\])*>|(?:[^\s()\\]|\\.|\([^\s()\\]*\))*)?(?:\s+(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|\(((?:\\.|[^)\\])*)\)))?\s*\)/g;
 
 /**
  * Plain-text tokens survive Showdown and Foundry's sanitizer. They are replaced
@@ -164,11 +166,26 @@ function prepareRenderLines(parsed, lineStarts) {
   const definitions = new Map(
     (parsed.definitions ?? []).map(definition => [definition.label, definition])
   );
+  const wrappedImages = [];
+  for (const match of body.matchAll(INLINE_IMAGE_RE)) {
+    const start = match.index, end = start + match[0].length;
+    if (!match[0].includes('\n') || !match[2] || overlapsAny(start, end, protectedRanges)) continue;
+    let destination = match[2];
+    if (destination.startsWith('<') && destination.endsWith('>')) destination = destination.slice(1, -1);
+    wrappedImages.push({ start, end, replacement: inlineImageSyntax(match[1], {
+      destination, title: match[3] ?? match[4] ?? match[5] ?? null
+    }) });
+  }
 
   return originalLines.map((line, index) => {
     const lineStart = lineStarts[index];
     const lineEnd = lineStart + line.length;
     const operations = [];
+    for (const image of wrappedImages) {
+      if (image.end <= lineStart || image.start > lineEnd) continue;
+      operations.push([Math.max(0, image.start - lineStart), Math.min(line.length, image.end - lineStart),
+        image.start >= lineStart ? image.replacement : '']);
+    }
 
     REFERENCE_IMAGE_RE.lastIndex = 0;
     let match;

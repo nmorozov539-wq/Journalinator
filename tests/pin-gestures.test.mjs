@@ -1180,7 +1180,7 @@ test('picking up a selected main pin merges on another main pin, including a rel
       event(source,'pointerdown',...startScreen);event(source,'pointerup',...startScreen);
       event(source,'pointerdown',...startScreen);
       event(canvas.root,'pointermove',...(late?[startScreen[0]+30,startScreen[1]+30]:endScreen));
-      if (!late) assert.ok(target.classList.contains('jn-pin-merge-target'));
+      if (!late) {assert.ok(target.classList.contains('jn-pin-merge-target'));assert.ok(target.classList.contains('jn-pin-snap'),'merge target shares the thread attachment highlight');}
       event(canvas.root,'pointerup',...endScreen);
       assert.equal(actions.length,1);
       assert.equal(actions[0].type,'merge');
