@@ -239,6 +239,7 @@ export function renderToolbar({
         </div>
       </details>
       ${selectionModeMarkup({ isPrivate: false })}
+      ${context.appearanceAvailable ? appearancePicker : ""}
       ${themePicker}
       ${stylePicker}
     </div>
@@ -272,6 +273,7 @@ export function renderToolbar({
         </div>
       </details>
       ${selectionModeMarkup({ isPrivate: true })}
+      ${context.appearanceAvailable ? appearancePicker : ""}
       ${themePicker}
       ${stylePicker}
     </div>

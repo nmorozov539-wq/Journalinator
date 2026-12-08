@@ -383,7 +383,7 @@ test("the wheel shortcut writes canonical thickness/hang instead of ignored lega
     selectNoteLink(canvas);
     const hit = canvas.linkHits.querySelector('.jn-link-hit[data-id="l1"]');
     hit.dispatchEvent(new dom.window.WheelEvent("wheel", {
-      bubbles: true, cancelable: true, deltaY: -100, clientX: 200, clientY: 100
+      bubbles: true, cancelable: true, ctrlKey: true, deltaY: -100, clientX: 200, clientY: 100
     }));
     await new Promise(resolve => setTimeout(resolve, 150));
 

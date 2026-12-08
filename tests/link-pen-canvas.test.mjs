@@ -120,10 +120,10 @@ test("the wheel over the selected thread edits it in throttled writes; other thr
   assert.notEqual(canvas.view.k, k);
 
   const zoomed = canvas.view.k;
-  wheelEvent(hit("l1"), -100);
+  wheelEvent(hit("l1"), -100, { ctrlKey: true });
   assert.deepEqual(writes().at(-1), { type: "updateLink", linkId: "l1", fields: { thickness: 2.8 } });
-  wheelEvent(hit("l1"), -100);
-  wheelEvent(hit("l1"), -100);
+  wheelEvent(hit("l1"), -100, { ctrlKey: true });
+  wheelEvent(hit("l1"), -100, { ctrlKey: true });
   assert.equal(writes().length, 1, "a burst is throttled, not one write per notch");
   await new Promise(resolve => setTimeout(resolve, 220));
   assert.equal(writes().length, 2);

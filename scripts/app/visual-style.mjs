@@ -64,7 +64,7 @@ export function canvasColorPicker({t,escape,tooltipAttrs}) {
   return `<details class="jn-toolbar-dropdown journalinator-canvas-color journalinator-theme" aria-label="${escape(label)}">
     <summary class="jn-toolbar-icon" ${tooltipAttrs(label)}><i class="fa-solid fa-palette" aria-hidden="true"></i></summary>
     <div class="jn-toolbar-panel jn-canvas-color-panel" role="group" aria-label="${escape(label)}">
-      ${Object.entries(CANVAS_COLORS).map(([id,color])=>`<button type="button" class="jn-canvas-color-choice" data-jn-canvas-color-choice="${id}" aria-pressed="${readCanvasColor()===id}"><span class="jn-canvas-color-swatch" style="background-color:${color}" aria-hidden="true"></span><span>${escape(t('JN.CanvasColor.'+id))}</span></button>`).join('')}
+      ${Object.entries(CANVAS_COLORS).map(([id,color])=>`<button type="button" class="jn-canvas-color-choice" data-jn-canvas-color-choice="${id}" aria-pressed="${readCanvasColor()===id}"><span class="jn-canvas-color-swatch" style="background-color:${color}" aria-hidden="true"></span><span>${escape(t(`JN.CanvasColor.${id}`))}</span></button>`).join('')}
     </div></details>`;
 }
 export function visualStylePicker({ t, escape, tooltipAttrs }) {
