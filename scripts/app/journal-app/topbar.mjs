@@ -14,6 +14,7 @@ import { privateStore } from "../../store/private-store.mjs";
 import { BOARD_BACKGROUND_IDS } from "../../styles/themes.mjs";
 import { openPrivateAdmin } from "../private-admin.mjs";
 import { mountLinkPenPanel } from "../link-pen-panel.mjs";
+import { visualStylePicker, canvasColorPicker, bindVisualStylePicker, readVisualStyle } from "../visual-style.mjs";
 
 /** Foundry's tooltip manager is instant and themed; fall back to the native title if it is missing. */
 export function tooltipAttrs(label) {
@@ -37,7 +38,7 @@ function railIcon(icon) {
     "fa-bezier-curve": '<circle cx="5" cy="18" r="2"/><circle cx="19" cy="6" r="2"/><path d="M7 18c7 0 3-12 10-12"/>',
     "fa-circle-half-stroke": '<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/>'
   };
-  if (paths[icon]) return `<svg class="jn-rail-glyph" viewBox="0 0 24 24" fill="none"
+  if (paths[icon]) return `<svg class="jn-rail-glyph ${icon}" viewBox="0 0 24 24" fill="none"
     stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"
     aria-hidden="true">${paths[icon]}</svg>`;
   return `<i class="fa-regular ${icon}" aria-hidden="true"></i>`;
@@ -144,7 +145,7 @@ export function renderToolbar({
   const trashLabel = t("JN.TopBar.Trash");
   // Board background picker. A saved choice that is not offered (an old theme id) is shown as
   // the original cork, because that is what it renders with.
-  const backgroundLabel = t("JN.Theme.Picker");
+  const backgroundLabel = t("JN.CanvasColor.Title");
   const activeBackground = context.themeList.some(item => item.id === context.themeChoice)
     ? context.themeChoice : "stylized";
   const legacyThemePicker = `<details class="jn-toolbar-dropdown jn-rail-popover journalinator-theme" aria-label="${escape(backgroundLabel)}">
@@ -161,7 +162,14 @@ export function renderToolbar({
       ${railIcon("fa-circle-half-stroke")}</summary>
     <div class="jn-toolbar-panel jn-ap-host jn-rail-popover-panel"></div>
   </details>`;
-  const themePicker = context.appearanceAvailable ? appearancePicker : legacyThemePicker;
+  const railPicker = markup => markup
+    .replace('class="jn-toolbar-dropdown ', 'class="jn-toolbar-dropdown jn-rail-popover ')
+    .replace('class="jn-toolbar-icon"', 'class="jn-toolbar-icon jn-rail-button"')
+    .replace('class="jn-toolbar-panel ', 'class="jn-toolbar-panel jn-rail-popover-panel ');
+  const themePicker = readVisualStyle() === 'standard'
+    ? railPicker(canvasColorPicker({t,escape,tooltipAttrs}))
+    : legacyThemePicker;
+  const stylePicker = railPicker(visualStylePicker({ t, escape, tooltipAttrs }));
   const pinButton = ({ isPrivate, disabled, active }) => {
     const mainClass = isPrivate ? "journalinator-private-add-pin" : "journalinator-add-pin";
     const menuClass = isPrivate ? "journalinator-private-add-pin-menu" : "journalinator-add-pin-menu";
@@ -238,6 +246,7 @@ export function renderToolbar({
     ? ""
     : `<div class="jn-toolbar-group jn-rail-group">
         ${noteButton({ isPrivate: privateView, disabled: privateView ? false : offline })}
+        ${toolbarButton("journalinator-note-types", "fa-layer-group", t("JN.Creation.ChooseType"), privateView ? false : offline)}
         ${pinButton({ isPrivate: privateView, disabled: privateView ? false : offline, active: privateView ? privatePinActive : sharedPinActive })}
         ${penMenuMarkup(privateView ? "journalinator-private-pen-menu" : "journalinator-pen-menu", privateView ? false : offline)}
         ${toolbarButton("journalinator-sub-board", "fa-object-group", t("JN.Board.Tool"), privateView ? !privatePage : offline, null, false, "sub")}
@@ -251,7 +260,9 @@ export function renderToolbar({
   const bottomGroup = `<div class="jn-rail-bottom">
       ${privateView && privatePage ? inboxButton : ""}
       ${adminButton}
+      ${context.appearanceAvailable ? appearancePicker : ""}
       ${themePicker}
+      ${stylePicker}
       ${privateView
         ? (privatePage ? toolbarButton("journalinator-trash", "fa-trash", trashLabel) : "")
         : toolbarButton("journalinator-trash", "fa-trash", trashLabel)}
@@ -288,6 +299,14 @@ export function createTopbarController(host) {
     syncRailState();
   }
   function bindShellControls(root) {
+    bindVisualStylePicker(root,{onStyleChange:()=>host.render()});
+    root.querySelector('.journalinator-note-types')?.addEventListener('click', event => {
+      event.preventDefault(); event.stopPropagation();
+      const canvas = host._currentView() === 'private' ? host._privateWorkspace()?.canvas : host._sharedCanvas();
+      prepareTool(canvas, 'selection');
+      host._creation.closeActiveMenu();
+      host._creation.openSelectionMenu(event.currentTarget);
+    });
     bindToolrailFlyouts(root);
     bindFindClear(root);
     bindPlacementChip(root);

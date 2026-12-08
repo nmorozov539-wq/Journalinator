@@ -80,6 +80,7 @@ export default class PrivateWorkspace {
       onDeletePinsBatch: refs => this.deletePins(refs),
       onViewChange: view => persistence.queueViewport(this, view),
       onMoveCard: (id, x, y) => this.moveCard(id, x, y),
+      onSetCardLayers: entries => layoutActions.setCardLayers(this,entries),
       onMoveCards: moves => this.moveCards(moves),
       onResizeCard: (id, width, height) => this.resizeCard(id, width, height),
       onToggleTask: (id, index) => this.toggleTask(id, index),
@@ -334,21 +335,6 @@ export default class PrivateWorkspace {
       : rect.top + this.canvas.view.y + y * this.canvas.view.k;
     if (this.creationContext) {
       const context = this.creationContext;
-      if (context.defaultEnabled === true) {
-        const resolved = resolveCreationSelection(context.selection, {
-          entries: context.entries, presets: context.presets
-        });
-        if (resolved.ok) {
-          const topLeft = creationPlacementForEntry(resolved.entry, { x, y });
-          void this.createFromEntry(resolved.entry, {
-            x: topLeft.x,
-            y: topLeft.y,
-            appearance: resolved.appearance ?? null,
-            bodyOverride: resolved.preset?.content ?? null
-          });
-          return null;
-        }
-      }
       return openCreationPicker({
         anchor,
         clientX: screenX,

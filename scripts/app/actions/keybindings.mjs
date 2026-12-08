@@ -127,8 +127,9 @@ function bindingKeyLabel(binding) {
   return binding.key || code || "";
 }
 
-/** Defaults for 0.11.9. Every other registered action deliberately starts unbound. */
+/** Default shortcuts. Every other registered action deliberately starts unbound. */
 export const DEFAULT_BINDING_ACTIONS = Object.freeze({
+  "selection.all": [{ primary: false, shift: false, alt: false, code: "KeyV", key: "v" }],
   "note.create": [{ primary: true, shift: false, alt: false, code: "KeyN", key: "n" }],
   "search.open": [{ primary: true, shift: false, alt: false, code: "KeyK", key: "k" }],
   "clipboard.copy": [{ primary: true, shift: false, alt: false, code: "KeyC", key: "c" }],

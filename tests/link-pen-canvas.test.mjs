@@ -89,13 +89,13 @@ test("while a thread is being drawn the wheel changes the pen, Alt changes hang,
   event(source, "pointerdown", 105, 20);
   assert.ok(canvas.root.querySelector(".jn-link-preview"), "a thread is being drawn");
   wheelEvent(canvas.root, -100);
-  assert.equal(getPen().current.thickness, 3.2);
+  assert.equal(getPen().current.thickness, 7.2);
   wheelEvent(canvas.root, 100, { altKey: true });
   assert.equal(getPen().current.slack, 0.08);
   assert.equal(canvas.view.k, k, "the wheel never zooms mid-drag");
   const preview = canvas.root.querySelector(".jn-link-preview");
   event(canvas.root, "pointermove", 300, 200);
-  assert.match(preview.getAttribute("style"), /--jn-thread-width:3.2/, "the preview wears the pen");
+  assert.match(preview.getAttribute("style"), /--jn-thread-width:7.2/, "the preview wears the pen");
   event(canvas.root, "pointerup", 300, 200);
   wheelEvent(canvas.root, 100);
   assert.notEqual(canvas.view.k, k, "with no drag the wheel zooms again");
@@ -120,10 +120,10 @@ test("the wheel over the selected thread edits it in throttled writes; other thr
   assert.notEqual(canvas.view.k, k);
 
   const zoomed = canvas.view.k;
-  wheelEvent(hit("l1"), -100);
+  wheelEvent(hit("l1"), -100, { ctrlKey: true });
   assert.deepEqual(writes().at(-1), { type: "updateLink", linkId: "l1", fields: { thickness: 2.8 } });
-  wheelEvent(hit("l1"), -100);
-  wheelEvent(hit("l1"), -100);
+  wheelEvent(hit("l1"), -100, { ctrlKey: true });
+  wheelEvent(hit("l1"), -100, { ctrlKey: true });
   assert.equal(writes().length, 1, "a burst is throttled, not one write per notch");
   await new Promise(resolve => setTimeout(resolve, 220));
   assert.equal(writes().length, 2);

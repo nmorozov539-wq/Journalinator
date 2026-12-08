@@ -1,5 +1,29 @@
 # Journalinator Patch Notes
 
+## Unreleased - Note layers and wheel controls
+
+- Add eleven saved note layers (-5 through +5); default to zero and keep newer notes above older notes on the same layer. Expose a side-panel selector and Ctrl+wheel with a cursor readout. Preserve layers through shared/private saves, transfers and canvas history.
+- Let Ctrl+wheel change selected-thread thickness and Alt+wheel change its slack anywhere on the canvas; ordinary wheel input still zooms.
+- Match pin-merge target highlighting to thread attachment highlighting and exclude covered pins from merge targets.
+- Restore a subtle tiled grid to the Standard canvas, independent of its background colour.
+
+## Unreleased - Fantasy and Standard style switching
+
+- Restore the original cork/material background menu in Fantasy; show only five solid colours in Standard. Each style retains its own saved background.
+- Apply Standard background colour directly to persistent canvas roots and hide the independent canonical picture layer; use a new stylesheet asset URL to avoid stale cached wood.
+
+- Keep two complete styles: Fantasy with its original paper and pin artwork; Standard with raised dark cards and refined simple coloured pin heads.
+- Switch all nested and detached UI roots together so returning to Fantasy restores its original note and pin materials.
+- Move free pins and their thread endpoints in the live board-frame preview, including while its save is pending; restore them when a move is rejected.
+- Keep all note text visible at compact and marker zoom levels.
+
+## Unreleased - Classic Obsidian and interaction fixes
+
+- Add a saved local style selector: Classic Obsidian (the original v0.2.0 palette) and Amber Archive.
+- Render linked images when their Markdown destination has a newline before the closing parenthesis; keep stored text unchanged.
+- Hide rear-note pins when foreground paper covers their attachment point, and reveal them again after moving the paper.
+- Always open the note-type chooser on board double-click, add a dedicated type button, and show detached pickers above Foundry windows.
+
 Patch notes for every published Journalinator version, plus the historical investigation-board/pre-alpha builds that were skipped at the time. Versions 0.4–0.7 were not published as separate Journalinator releases; 0.7.25 is the investigation-board build recorded here.
 
 ## 0.12.0 — Authoritative state, incremental canvas work and caching

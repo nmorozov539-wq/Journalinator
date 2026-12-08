@@ -68,12 +68,17 @@ export async function ensureLinkPenDefault(appearance, userId, pen, palette = {}
   const oldBase = palette.link1 ?? dyeFallbacks[0] ?? '#b85d4d';
   const outdatedBase = followsBase && value?.color?.type === 'literal'
     && value.color.value?.toLowerCase() === oldBase.toLowerCase();
-  if (!priorFailed && outdatedBase) {
+  const outdatedThickness = value?.thickness === 3 && normalizePen(pen).current.thickness === 7;
+  if (!priorFailed && (outdatedBase || outdatedThickness)) {
     const task = Promise.resolve(pending.get(userId)).then(async () => {
       const current = storedLink(appearance, userId);
       const result = await appearance.settings.apply({
         target: current.target, expectedRevision: current.snapshot.revision,
-        patch: { set: { placement: { link: { ...current.value, color: literal(DEFAULT_NEW_LINK_COLOR) } } }, unset: [] }
+        patch: { set: { placement: { link: {
+          ...current.value,
+          ...(outdatedBase ? { color: literal(DEFAULT_NEW_LINK_COLOR) } : {}),
+          ...(outdatedThickness ? { thickness: 7 } : {})
+        } } }, unset: [] }
       });
       if (result?.ok !== true) throw new Error(`link default dye update failed: ${result?.reason ?? 'unknown'}`);
       return result;
@@ -81,7 +86,7 @@ export async function ensureLinkPenDefault(appearance, userId, pen, palette = {}
     pending.set(userId, task);task.catch(() => {});
     return task;
   }
-  if (!priorFailed && value !== undefined && value !== null && !outdatedBase) return null;
+  if (!priorFailed && value !== undefined && value !== null && !outdatedBase && !outdatedThickness) return null;
   return persistLinkPenDefault(appearance, userId, pen, palette, dyeFallbacks);
 }
 

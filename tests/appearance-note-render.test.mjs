@@ -217,7 +217,7 @@ test("missing custom renderer falls back to the full body and keeps its stored I
   cleanup(canvas);
 });
 
-test("auto sizing consumes the rendered proposal, keeps manual sizes and a fixed main pin", () => {
+test("auto sizing measures at the fixed paper width, keeps manual sizes and a fixed main pin", () => {
   const note = makeNote("RenderSizeA", "# Sized\n\nBody that measures tall.");
   const notes = [note];
   const layout = makeLayout(notes, {
@@ -241,10 +241,10 @@ test("auto sizing consumes the rendered proposal, keeps manual sizes and a fixed
   const { canvas } = makeCanvas({ measure });
   canvas.update(notes, layout);
   const card = cardOf(canvas, note);
-  assert.equal(card.style.width, "440px", "automatic paper uses twice the renderer proposal width");
+  assert.equal(card.style.width, "440px", "automatic paper uses the fixed width for its type");
   assert.equal(card.style.maxWidth, "440px", "the legacy CSS cap cannot shrink automatic paper");
-  assert.equal(card.style.minHeight, "520px", "automatic paper uses twice the measured height floor");
-  assert.equal(measuredWidth, 220);
+  assert.equal(card.style.minHeight, "260px", "automatic paper uses the measured height at the fixed width");
+  assert.equal(measuredWidth, 440);
   const pinBefore = canvas.root.querySelector(`[data-pin-ref="${pinRef(note._id, "main")}"]`);
   const leftBefore = pinBefore?.style.left;
   const topBefore = pinBefore?.style.top;

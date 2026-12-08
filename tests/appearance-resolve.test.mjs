@@ -141,7 +141,7 @@ test("built-in background, note, link and pin defaults resolve offline", () => {
   assert.equal(link.value.materialId, "journalinator:link-linen");
   assert.equal(link.value.material.definitionId, "journalinator:link-linen");
   assert.equal(link.value.material.base, 3.4);
-  assert.equal(link.value.thickness, 3);
+  assert.equal(link.value.thickness, 7);
   assert.equal(link.value.hang, 0.09);
   assert.equal(link.value.color, "#6e0d02");
   assert.equal(link.value.secondaryColor, "#c7a45e");
@@ -152,7 +152,7 @@ test("built-in background, note, link and pin defaults resolve offline", () => {
   assert.equal(pin.value.playerId, null);
   assert.equal(pin.value.playerColor, "#8d8d97");
   assert.deepEqual(pin.value.artwork, { type: "builtin", style: "enamel" });
-  assert.deepEqual(pin.value.size, { width: 88, height: 88 });
+  assert.deepEqual(pin.value.size, { width: 56, height: 56 });
   assert.deepEqual(pin.value.attachment, { x: 0.5, y: 0.5 });
 });
 

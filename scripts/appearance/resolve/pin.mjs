@@ -12,7 +12,7 @@ import {
 const NEUTRAL_PLAYER = "#8d8d97";
 const FALLBACK_PIN = Object.freeze({
   artwork: { type: "builtin", style: "enamel" },
-  size: { width: 88, height: 88 },
+  size: { width: 56, height: 56 },
   attachment: { x: 0.5, y: 0.5 }
 });
 

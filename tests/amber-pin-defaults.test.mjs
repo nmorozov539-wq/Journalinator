@@ -29,7 +29,7 @@ test('default/enamel ruby gemstone follows the note author, including a player-c
     assert.ok(metal,'the original full-color metal rim remains painted');
     assert.equal(art.querySelectorAll('feComponentTransfer > *').length,3);
     assert.deepEqual(result.logicalPoint,{x:100,y:200});
-    assert.deepEqual(result.hitBox,{x:56,y:156,width:88,height:88});
+    assert.deepEqual(result.hitBox,{x:72,y:172,width:56,height:56});
     colors.author='#1166ff';result=render();art=result.fragment.firstChild;
     assert.equal(art.querySelector('.jn-amber-pin-gem').dataset.playerColor,'#1166ff');
     assert.equal(art.querySelector('feFuncB').getAttribute('tableValues'),'0 1 1');

@@ -793,5 +793,17 @@
   "JN.Private.MainPill": "Main",
   "JN.Private.PrivatePill": "Private",
   "JN.Pin.MixedStyles": "Mixed styles",
-  "JN.Link.AlreadySaved": "This style is already saved"
+  "JN.Link.AlreadySaved": "This style is already saved",
+  "JN.VisualStyle.Title": "Visual style",
+  "JN.VisualStyle.Obsidian": "Classic · Obsidian",
+  "JN.VisualStyle.Amber": "Archive · Amber",
+  "JN.VisualStyle.Standard": "Standard",
+  "JN.VisualStyle.Fantasy": "Fantasy",
+  "JN.CanvasColor.Title": "Canvas background",
+  "JN.CanvasColor.dark": "Dark",
+  "JN.CanvasColor.blue": "Dark blue",
+  "JN.CanvasColor.slate": "Graphite",
+  "JN.CanvasColor.violet": "Dark violet",
+  "JN.CanvasColor.green": "Dark green",
+  "JN.Note.Layer": "Note layer"
 }

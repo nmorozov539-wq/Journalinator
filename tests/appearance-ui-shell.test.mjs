@@ -106,13 +106,13 @@ test('first render after a reload paints saved pin creator colors before onFirst
   }
 });
 
-test("the Appearance button replaces the theme picker and binds --jn-ap-* to the app root", async () => {
+test("the Appearance button coexists with the material picker and binds --jn-ap-* to the app root", async () => {
   const api = await startAppearanceRuntime();
   const { app, host } = await mountApp();
   try {
     const details = host.querySelector(".journalinator-appearance");
     assert.ok(details, `the Appearance dropdown replaces the legacy theme picker: ${host.innerHTML.slice(0, 800)}`);
-    assert.equal(host.querySelector(".journalinator-theme"), null);
+    assert.ok(host.querySelector(".journalinator-theme"));
     assert.ok(details.querySelector("summary .fa-circle-half-stroke"));
     const base = host.querySelector(".journalinator-root").style.getPropertyValue("--jn-ap-base");
     assert.match(base, /^#[0-9a-f]{6}$/i, "the resolved interface tokens are bound to the app root");

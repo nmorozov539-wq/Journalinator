@@ -66,7 +66,7 @@ test("the module changelog covers every released version from 0.8.0", () => {
   const sections = parsePatchNotes(changelog);
   const firstReleased = sections.find(section => !section.unreleased);
   assert.equal(firstReleased?.id, "v0.12.0");
-  const released = sections.filter(section => section.id !== "unreleased");
+  const released = sections.filter(section => !section.unreleased);
   const versions = released.filter(section => section.version).map(section => section.version);
   assert.equal(latestPatchNoteId(released), "v0.12.0");
   for (const expected of ["0.8.0", "0.8.1", "0.8.2", "0.8.3", "0.8.4",

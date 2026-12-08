@@ -188,14 +188,7 @@
 }
 .jn-canvas.jn-marker-zoom .jn-card .jn-card-image-add { display: none; }
 
-/* Low-zoom overview tiers. `canvas/viewport.mjs` toggles these classes on the canvas root; the
-   stored note, its markup and its DOM stay unchanged. Compact keeps the title/caption readable;
-   marker drops the body entirely so a campaign-sized board can be navigated as a map. */
-.jn-canvas.jn-compact-zoom .jn-card .jn-note-body > :not(h1):not(h2):not(.jn-profile-portrait) {
-  display: none;
-}
-.jn-canvas.jn-compact-zoom .jn-card .jn-note-body { line-height: 1.15; }
-.jn-canvas.jn-marker-zoom .jn-card .jn-note-body { visibility: hidden; }
+/* Overview tiers simplify decoration only. Keep all note text and its line metrics at any zoom. */
 .jn-canvas.jn-marker-zoom .jn-card .jn-card-paper { box-shadow: none; }
 .jn-canvas.jn-marker-zoom .jn-card .jn-card-resize { display: none; }
 

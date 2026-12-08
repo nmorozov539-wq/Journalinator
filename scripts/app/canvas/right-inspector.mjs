@@ -9,7 +9,7 @@ export function createRightInspector(host) {
   panel.setAttribute('aria-label', t('JN.Inspector.Title'));
   panel.innerHTML = '<div class="jn-inspector-scroll"></div>';
   const body = panel.querySelector('.jn-inspector-scroll');
-  body.append(host.selectionBar.element, host.floatingToolbar, host.floatingPopover);
+  body.append(host.layers.element, host.selectionBar.element, host.floatingToolbar, host.floatingPopover);
   host.root.append(panel);
   const surface = doc.createElement('div');
   surface.className = 'jn-canvas-viewport';
@@ -67,6 +67,7 @@ export function createRightInspector(host) {
     if (dx || dy) { host.view.x += dx; host.view.y += dy; host.viewport.applyTransform(); }
   };
   const update = () => {
+    host.layers.updateControl();
     const kind = host.selectedLinkId && !host.floatingToolbar.hidden ? 'link'
       : host.selectionBar.getSelectedIds().length && !host.selectionBar.element.hidden ? 'note' : '';
     const next = kind ? `${kind}:${host.selectedLinkId ?? host.selectionBar.getSelectedIds().join(',')}` : '';

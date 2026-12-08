@@ -793,5 +793,17 @@
   "JN.Private.MainPill": "Основной",
   "JN.Private.PrivatePill": "Приватный",
   "JN.Pin.MixedStyles": "Смешанные стили",
-  "JN.Link.AlreadySaved": "Этот стиль уже сохранён"
+  "JN.Link.AlreadySaved": "Этот стиль уже сохранён",
+  "JN.VisualStyle.Title": "Стиль оформления",
+  "JN.VisualStyle.Obsidian": "Классический · Obsidian",
+  "JN.VisualStyle.Amber": "Архив · Amber",
+  "JN.VisualStyle.Standard": "Стандартный",
+  "JN.VisualStyle.Fantasy": "Фэнтезийный",
+  "JN.CanvasColor.Title": "Фон холста",
+  "JN.CanvasColor.dark": "Тёмный",
+  "JN.CanvasColor.blue": "Тёмно-синий",
+  "JN.CanvasColor.slate": "Графитовый",
+  "JN.CanvasColor.violet": "Тёмно-фиолетовый",
+  "JN.CanvasColor.green": "Тёмно-зелёный",
+  "JN.Note.Layer": "Слой заметки"
 }

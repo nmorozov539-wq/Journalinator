@@ -261,7 +261,7 @@ test("LayoutModel cards store sizing intent, not derived width/height", () => {
 
   const card = layoutSchema.cards.element;
   assert.deepEqual(keysOf(card.schema), [
-    "anchors", "autoSizeOrigin", "ports", "rotation", "sizing", "x", "y"
+    "anchors", "autoSizeOrigin", "layer", "ports", "rotation", "sizing", "x", "y"
   ]);
   assert.equal(Object.hasOwn(card.schema, "width"), false);
   assert.equal(Object.hasOwn(card.schema, "height"), false);

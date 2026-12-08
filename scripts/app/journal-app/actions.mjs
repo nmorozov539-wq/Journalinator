@@ -163,6 +163,10 @@ function definitions(host) {
 }
 
 function setSelectionMode(host, mode) {
+  const canvas = currentCanvas(host);
+  if (!canvas) return false;
+  host._topbar.prepareTool(canvas, "selection");
+  host._creation?.cancelShortcutPlacement?.();
   host._selectionMode = mode;
   host._topbar.applySelectionModeToCanvases();
   host._topbar.syncSelectionModeControls();

@@ -86,17 +86,19 @@ test("schema status flags incompatible data and blocks shared writes", () => {
   assert.deepEqual(requireWritable(status), { ok: false, reason: "incompatible-data" });
 });
 
-test("schema status cache invalidates on direct document/schema mutation", () => {
-  const before = notesStore.getSchemaStatus();
-  assert.equal(notesStore.getSchemaStatus(), before, "an unchanged snapshot reuses the decision");
-  const body = live.system.body;
-  live.system.body = 42;
-  const changed = notesStore.getSchemaStatus();
-  assert.notEqual(changed, before, "a direct stored-field change invalidates the cache");
-  assert.equal(changed.incompatible.some(entry => entry.id === live.id), true);
-  live.system.body = body;
-  const restored = notesStore.getSchemaStatus();
-  assert.equal(restored.incompatible.some(entry => entry.id === live.id), false);
+test("schema status checks legacy fields in the raw stored note", () => {
+  const { _source: original } = live;
+  live._source = { system: { ...live.system }, text: { content: "" } };
+  try {
+    assert.equal(notesStore.getSchemaStatus().incompatible.some(entry => entry.id === live.id), false);
+    live._source.system.blocks = [];
+    assert.equal(notesStore.getSchemaStatus().incompatible.some(entry => entry.id === live.id), true);
+    delete live._source.system.blocks;
+    assert.equal(notesStore.getSchemaStatus().incompatible.some(entry => entry.id === live.id), false);
+  } finally {
+    if (original === undefined) delete live._source;
+    else live._source = original;
+  }
 });
 
 test("layout, activity and history getters read their hidden pages without secrets", async () => {

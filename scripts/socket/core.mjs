@@ -62,6 +62,7 @@ export const PRIVATE_WORKSPACE_TYPES = new Set(["privateCreate", "privateAccept"
 
 /** Targeted reply types resolved by `requestEditReply` before the GM-only gate. */
 export const EDIT_REPLY_TYPES = new Set([
+  "cardLayersApplied", "cardLayersRejected",
   "noteCreated", "noteCreateRejected", "noteEditGranted", "noteEditDenied",
   "noteEditHeartbeatAck", "noteSaveAck", "noteSaveRejected", "noteAppearanceAck",
   "noteAppearanceRejected", "appearanceApplied", "appearanceRejected",

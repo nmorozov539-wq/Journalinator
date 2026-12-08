@@ -1,5 +1,5 @@
 import { BOARD_TEXTURE_DATA as TEXTURES } from '../board-texture-data.mjs';
-import { boardRect, boardMembers, resizeBoardEdge, normalizeBoards, validBoard } from '../visual-boards.mjs';
+import { boardRect, boardMembers, boardForPoint, resizeBoardEdge, normalizeBoards, validBoard } from '../visual-boards.mjs';
 import { t } from '../i18n.mjs';
 import { boardArtworkCache, boardImageMarkup, boardRasterSupported, boardFrameScale, boardBeamScale, boardRasterSize } from '../board-raster.mjs';
 const sameRect=(a,b)=>a && b && ['x','y','width','height'].every(key=>Math.abs(a[key]-b[key])<1e-6);
@@ -123,6 +123,13 @@ export default class VisualBoardLayer {
       const el=this.canvas.cardEls.get(p.id) ?? p.el;
       if (el) { el.style.left=p.left; el.style.top=p.top; }
     }
+    this.restorePins(state);
+  }
+  restorePins(state) {
+    for (const pin of state.pins ?? []) {
+      if (pin.previous === undefined) this.canvas.groupPinOverrides?.delete(pin.ref);
+      else this.canvas.groupPinOverrides?.set(pin.ref,pin.previous);
+    }
   }
   paintMoves() {
     const states=[...this.pendingMoves.values(), ...(this.gesture?.kind==='move' ? [this.gesture] : [])];
@@ -136,13 +143,19 @@ export default class VisualBoardLayer {
         if (this.refreshBases) { p.left=note.style.left; p.top=note.style.top; }
         note.style.left=`${parseFloat(p.left)+dx}px`; note.style.top=`${parseFloat(p.top)+dy}px`;
       }
+      for (const pin of state.pins ?? []) {
+        this.canvas.groupPinOverrides?.set(pin.ref,{x:pin.x+dx,y:pin.y+dy});
+      }
     }
+    // Both the pins and their thread endpoints consume the same live geometry next frame.
+    this.canvas.boxMapCache=null;
     this.refreshBases=false;
   }
   clearPending(id,restore=true) {
     const state=this.pendingMoves.get(id);
     if (!state) return;
     this.pendingMoves.delete(id); globalThis.clearTimeout(state.timer);
+    this.restorePins(state);
     if (restore) {
       const board=this.canvas.layout.subBoards?.[id];
       if (!sameRect(board,state.target)) this.restoreMove(state);
@@ -252,6 +265,10 @@ export default class VisualBoardLayer {
         const el=this.canvas.cardEls.get(noteId);
         return el ? {id:noteId,el,left:el.style.left,top:el.style.top} : null;
       }).filter(Boolean);
+      this.gesture.pins=Object.entries(this.canvas.layout.pins ?? {})
+        .filter(([,pin])=>!pin.noteId && boardForPoint(this.canvas.layout.subBoards,pin)===id)
+        .map(([pinId,pin])=>({ref:`p:${pinId}`,x:pin.x,y:pin.y,
+          previous:this.canvas.groupPinOverrides?.get(`p:${pinId}`)}));
     }
     try { this.canvas.root.setPointerCapture?.(event.pointerId); } catch { /* synthetic/expired pointer */ }
   }

@@ -234,7 +234,7 @@ test("built-in identity ignores colours but requires continuous pattern and stan
   setLinkPen({
     ...getLinkPen(),
     current: normalizePenStyle({
-      material: "linen", thickness: 3, slack: 0.09,
+      material: "linen", thickness: 7, slack: 0.09,
       pattern: "interrupted", ends: "standard", color: "link2", secondaryColor: "link3"
     })
   });
@@ -250,7 +250,7 @@ test("built-in identity ignores colours but requires continuous pattern and stan
     setLinkPen({
       ...getLinkPen(),
       current: normalizePenStyle({
-        material: "linen", thickness: 3, slack: 0.09,
+        material: "linen", thickness: 7, slack: 0.09,
         pattern: "continuous", ends: "standard", color: "link2", secondaryColor: "link3"
       })
     });

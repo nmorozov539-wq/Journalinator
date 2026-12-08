@@ -14,6 +14,21 @@ globalThis.foundry = {
 
 const count = (html, fragment) => html.split(fragment).length - 1;
 
+test('external image URLs render with a newline before the closing parenthesis', () => {
+  const url='https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSe3fk29JfPCP5TW9U3vcy_93UceBlGme50Hm8_Aw&s=10';
+  for (const token of [`![](${url}\n)`,`![](\n${url}\n)`,`![Portrait](<${url}>\n)`]) {
+    const body=`# Title\n\n${token}\n\n## Annotation\nFollowing paragraph`;
+    const parsed=parseDocument(body), html=renderDocument(parsed);
+    assert.match(html,/<img\b/);
+    assert.equal(count(html,'<img '),1);
+    assert.ok(html.includes('encrypted-tbn0.gstatic.com/images?q=tbn:'));
+    assert.match(html,/Following paragraph/);
+    assert.equal(parsed.body,body,'rendering does not rewrite saved source');
+  }
+  const code=renderNoteBody('```md\n![]('+url+'\n)\n```').html;
+  assert.doesNotMatch(code,/<img\b/,'code samples remain literal');
+});
+
 test("title renders as the note h1 and later/raw H1s become h2", () => {
   const html = renderNoteBody("# Ada\n\n# Later\n\n> # Quoted\n\n<h1>Raw</h1>").html;
   assert.match(html, /<h1 class="jn-note-title">Ada<\/h1>/);

@@ -330,6 +330,7 @@ function packCard(card, note) {
       ? { x: origin.x, y: origin.y }
       : { x: card.x + size.width / 2, y: card.y },
     rotation: finite(card.rotation) ? card.rotation : 0,
+    ...(Number.isInteger(card.layer)&&card.layer>=-5&&card.layer<=5?{layer:card.layer}:{}),
     ports: validCardPorts(card.ports) ? [...card.ports] : [...DEFAULT_CARD_PORTS],
     anchors,
     ...appearanceField(card)

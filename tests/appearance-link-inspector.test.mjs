@@ -383,7 +383,7 @@ test("the wheel shortcut writes canonical thickness/hang instead of ignored lega
     selectNoteLink(canvas);
     const hit = canvas.linkHits.querySelector('.jn-link-hit[data-id="l1"]');
     hit.dispatchEvent(new dom.window.WheelEvent("wheel", {
-      bubbles: true, cancelable: true, deltaY: -100, clientX: 200, clientY: 100
+      bubbles: true, cancelable: true, ctrlKey: true, deltaY: -100, clientX: 200, clientY: 100
     }));
     await new Promise(resolve => setTimeout(resolve, 150));
 
@@ -488,7 +488,7 @@ test("full-look presets are sealed, sampled, applied whole and saved from the se
   assert.deepEqual(Object.keys(writes[0].fields).sort(),
     ["color", "ends", "hang", "materialId", "pattern", "secondaryColor", "thickness"]);
   assert.equal(writes[0].fields.materialId, "journalinator:link-linen");
-  assert.equal(writes[0].fields.thickness, 3);
+  assert.equal(writes[0].fields.thickness, 7);
   assert.equal(writes[0].fields.hang, 0.09);
   assert.deepEqual(writes[0].fields.color, { type: "literal", value: "#b85d4d" });
   assert.deepEqual(writes[0].fields.secondaryColor, { type: "literal", value: "#c7a45e" });
@@ -506,7 +506,7 @@ test("full-look presets are sealed, sampled, applied whole and saved from the se
   assert.equal(registered[0].options.persist, true);
   assert.deepEqual(registered[0].preset.values.link, {
     materialId: "journalinator:link-linen",
-    thickness: 3,
+    thickness: 7,
     hang: 0.09,
     color: literal("#b85d4d"),
     secondaryColor: literal("#c7a45e"),

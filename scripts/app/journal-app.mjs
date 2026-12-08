@@ -1,5 +1,5 @@
 import { notesStore } from "../store/notes-store.mjs";
-import { requestWrite } from "../socket.mjs";
+import { requestWrite, requestEditReply } from "../socket.mjs";
 import JournalCanvas from "./canvas.mjs";
 import NoteEditor from "./editor.mjs";
 import PrivateWorkspace from "./private-workspace.mjs";
@@ -173,6 +173,7 @@ export default class JournalApp extends ApplicationV2 {
     onDeletePins: plan => this._undo.promptDeletePins(plan, this.#canvas),
     onDeletePinsBatch: refs => requestWrite({ type: "deletePins", refs }),
     onMoveCard: (noteId, x, y) => requestWrite({ type: "moveCard", noteId, x, y }),
+    onSetCardLayers: async entries => (await requestEditReply({type:'setCardLayers',entries}))?.type === 'cardLayersApplied',
     onMoveCards: moves => requestWrite({ type: "moveCards", moves }),
     onResizeCard: (noteId, width, height) => this._editorHost.resizeCard(noteId, width, height),
     onAutoSize: ids => this._editorHost.autoSizeNotes(ids),
@@ -587,7 +588,6 @@ export default class JournalApp extends ApplicationV2 {
       return;
     }
     if (scope !== "shared") return;
-    notesStore.invalidateSchemaCache();
     // Content updates only move one canvas; create/delete also change search/topbar data.
     if (kind === "update") this.#refreshBoard();
     else this.#scheduleShellRender();
@@ -620,10 +620,7 @@ export default class JournalApp extends ApplicationV2 {
         const scope = this.#documentScope(entry);
         if (!scope) return;
         if (this.#view === "private" && scope === "private") this.#scheduleShellRender();
-        else if (this.#view === "shared" && scope === "shared") {
-          notesStore.invalidateSchemaCache();
-          this.#refreshBoard();
-        }
+        else if (this.#view === "shared" && scope === "shared") this.#refreshBoard();
       })]);
     this.#hookIds.push(["journalinatorEditStateChanged", Hooks.on("journalinatorEditStateChanged",
       noteId => this.#refreshNoteState(noteId))]);

@@ -76,7 +76,7 @@ test("the informational selection notice is click-through above a lock badge", (
     "a badge beneath the notice still receives the Unlock click");
 });
 
-test("manifest cascade keeps note/link buttons at left action geometry and menus unboxed", () => {
+test("manifest cascade keeps note/link buttons at left action geometry and flyout panels framed", () => {
   // CSS regression check only: actual Foundry host acceptance is a separate visual check.
   const fixture = new JSDOM(`<!doctype html><head><style>${manifestCss}</style></head><body>
     <div class="journalinator-root">
@@ -107,11 +107,13 @@ test("manifest cascade keeps note/link buttons at left action geometry and menus
     assert.equal(icon.lineHeight, '1');
   }
   assert.equal(style('.jn-canvas-viewport').inset, '0');
-  for (const selector of ['.jn-note-popover', '.jn-floating-popover', '.jn-stamp-panel']) {
+  for (const selector of ['.jn-note-popover', '.jn-floating-popover']) {
     assert.equal(style(selector).backgroundColor, 'rgba(0, 0, 0, 0)');
     assert.equal(style(selector).borderWidth, '0px');
     assert.equal(style(selector).overflowY, 'auto');
   }
+  assert.equal(style('.jn-stamp-panel').borderRadius, '6px');
+  assert.equal(style('.jn-stamp-panel').padding, '5px');
   assert.equal(style('.jn-note-font-row').gridTemplateAreas, '"sample name check"');
   assert.equal(style('.jn-note-font-sample').overflow, 'visible', 'specimens are not clipped to hide bad metrics');
   assert.equal(style('.jn-effects-warning').pointerEvents, 'none');
