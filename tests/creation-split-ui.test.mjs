@@ -83,38 +83,27 @@ async function waitFor(check, timeout = 5000) {
   return false;
 }
 
-test('switching styles rebuilds the background menu and removes wood from the real persistent canvas',async()=>{
-  await game.settings.set('fvtt-journalinator','visualStyle','fantasy');
-  await game.settings.set('fvtt-journalinator','boardTheme','cork-photo');
+test('one Appearance menu owns themes and all canvas backgrounds', async () => {
   await startAppearanceRuntime();
   const {app,host}=await mountApp();
   try {
-    assert.ok(host.querySelector('[data-theme-id="stylized"]'));
-    assert.ok(host.querySelector('[data-theme-id="cork-photo"]'));
-    assert.ok(host.querySelector('[data-theme-id="slate-felt"]'));
-    assert.equal(host.querySelector('[data-jn-canvas-color-choice]'),null);
+    for (const selector of ['.journalinator-note-types','.journalinator-theme','.journalinator-visual-style'])
+      assert.equal(host.querySelector(selector),null);
+    const details=host.querySelector('.journalinator-appearance');
+    details.open=true;details.dispatchEvent(new Event('toggle'));
+    const theme=details.querySelector('[data-ap-theme]');assert.ok(theme);
+    theme.value='standard';theme.dispatchEvent(new Event('change',{bubbles:true}));
+    assert.ok(await waitFor(()=>game.settings.get('fvtt-journalinator','visualStyle')==='standard'));
+    details.querySelector('[data-ap-tab="canvas"]').click();
+    assert.ok(await waitFor(()=>details.querySelector('[data-ap-canvas-preset="builtin:canvas-blue"]')));
+    details.querySelector('[data-ap-canvas-preset="builtin:canvas-blue"]').click();
+    assert.ok(await waitFor(()=>notesStore.getLayout().appearance?.values?.background?.color?.value==='#151e2f'));
     const canvas=host.querySelector('.jn-canvas');
-    assert.ok(canvas.querySelector('.jn-canvas-viewport .jn-background'),'regress the real nested painter layer');
-    host.querySelector('[data-jn-visual-style-choice="standard"]').click();
-    assert.ok(await waitFor(()=>host.querySelector('[data-jn-canvas-color-choice="blue"]')));
-    assert.equal(host.querySelector('[data-theme-id]'),null);
-    host.querySelector('[data-jn-canvas-color-choice="blue"]').click();
-    assert.ok(await waitFor(()=>canvas.style.backgroundColor==='rgb(21, 30, 47)'));
-    assert.equal(canvas.querySelector('.jn-background').style.display,'none');
-    assert.equal(canvas.style.backgroundImage,'none');
-    host.querySelector('[data-jn-visual-style-choice="fantasy"]').click();
-    assert.ok(await waitFor(()=>host.querySelector('[data-theme-id="cork-photo"]')));
-    assert.equal(host.querySelector('.jn-canvas'),canvas,'switching preserves the canvas instance');
-    assert.equal(canvas.querySelector('.jn-background').style.display,'');
-    host.querySelector('[data-theme-id="green-baize"]').click();
-    assert.ok(await waitFor(()=>game.settings.get('fvtt-journalinator','boardTheme')==='green-baize'));
-    assert.ok(await waitFor(()=>canvas.closest('.journalinator-root')?.style.getPropertyValue('--jn-sc-cork-tile').includes('green-baize')),
-      'the selected material reaches the actual canvas, not just its menu');
-    host.querySelector('[data-jn-visual-style-choice="standard"]').click();
-    assert.ok(await waitFor(()=>host.querySelector('[data-jn-canvas-color-choice="blue"]')?.getAttribute('aria-pressed')==='true'));
-    assert.equal(game.settings.get('fvtt-journalinator','boardTheme'),'green-baize');
-    assert.equal(canvas.style.backgroundColor,'rgb(21, 30, 47)');
-  }finally{await app.close();await game.settings.set('fvtt-journalinator','visualStyle','fantasy');}
+    assert.notEqual(canvas.querySelector('.jn-background').style.display,'none');
+    const grid=details.querySelector('[data-ap-canvas-grid]');assert.ok(grid);
+    grid.checked=false;grid.dispatchEvent(new Event('change',{bubbles:true}));
+    assert.ok(await waitFor(()=>canvas.dataset.jnCanvasGrid==='false'));
+  } finally {await app._onClose();await game.settings.set('fvtt-journalinator','visualStyle','fantasy');}
 });
 
 function preset(values = {}) {
@@ -142,30 +131,6 @@ async function openMenu(host, selector = ".journalinator-new-menu") {
   return document.querySelector(".jn-creation-picker");
 }
 
-test('dedicated type and visual-style buttons remain reachable and save the selected defaults',async()=>{
-  await startAppearanceRuntime();
-  const {app,host}=await mountApp();
-  try {
-    host.querySelector('.journalinator-note-types').click();
-    let menu=document.querySelector('.jn-creation-picker');assert.ok(menu);
-    assert.equal(menu.style.zIndex,'2147483000');
-    menu.querySelector('[data-creation-entry="profile"]').closest('.jn-note-tile')
-      .querySelector('.jn-default-star').click();
-    menu.querySelector('[data-creation-entry="profile"]').click();
-    assert.equal(game.settings.get('fvtt-journalinator','noteCreation').selection.id,'profile');
-    assert.equal(game.settings.get('fvtt-journalinator','noteCreation').enabled,true);
-    host.querySelector('.journalinator-note-types').click();menu=document.querySelector('.jn-creation-picker');
-    assert.equal(menu.querySelector('[data-creation-entry="profile"]').getAttribute('aria-checked'),'true');
-    menu.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
-    host.querySelector('[data-jn-visual-style-choice="fantasy"]').click();
-    await new Promise(resolve=>setTimeout(resolve,0));
-    assert.equal(game.settings.get('fvtt-journalinator','visualStyle'),'fantasy');
-    assert.equal(host.dataset.jnVisualStyle,'fantasy');
-    host.querySelector('[data-jn-visual-style-choice="standard"]').click();
-    await new Promise(resolve=>setTimeout(resolve,0));
-    assert.equal(host.dataset.jnVisualStyle,'standard');
-  } finally {app._creation.setDefaultEnabled(false);app._creation.setSelection({type:'entry',id:'blank'});await app._onClose();}
-});
 
 function placeNote(host, mainSelector = ".journalinator-new") {
   host.querySelector(mainSelector).click();
@@ -311,7 +276,7 @@ test("note placement cancels from Escape and the secondary button without creati
   }
 });
 
-test("the saved default survives remount while double-click always offers every note type", async () => {
+test("the starred default drives double-click and survives remount", async () => {
   await startAppearanceRuntime();
   let { app, host } = await mountApp();
   try {
@@ -325,10 +290,7 @@ test("the saved default survives remount while double-click always offers every 
 
     const before = notesStore.getAllNotes().length;
     app._creation.openMenuAt(100, 100, { clientX: 100, clientY: 100 });
-    const chooser=document.querySelector(".jn-creation-picker");
-    assert.ok(chooser,"a saved default never bypasses the double-click chooser");
-    assert.equal(notesStore.getAllNotes().length,before,"opening the chooser creates nothing");
-    chooser.querySelector('[data-creation-entry="document"]').click();
+    assert.equal(document.querySelector(".jn-creation-picker"),null,"the starred default creates directly");
     assert.equal(await waitFor(() => notesStore.getAllNotes().length === before + 1), true);
     assert.equal(notesStore.getAllNotes().at(-1).system.creationTypeId, "document");
 
@@ -566,7 +528,7 @@ test("createNoteFromEntry keeps the create-time lease and one appearance copy", 
   assert.equal(result.note.revision, 0);
 });
 
-for (const view of ['shared','private']) test(`${view}: a real double-click opens one chooser and selecting saves one note`,async()=>{
+for (const view of ['shared','private']) test(`${view}: a real double-click saves exactly one starred-default note`,async()=>{
   await startAppearanceRuntime();
   const page=view==='private' ? await privateStore.createFor(gm) : null;
   const {app,host,redraw}=await mountApp();
@@ -583,9 +545,7 @@ for (const view of ['shared','private']) test(`${view}: a real double-click open
       canvas.dispatchEvent(new MouseEvent(type,{bubbles:true,cancelable:true,button:0,clientX:2400,clientY:1800}));
     }
     canvas.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true,button:0,clientX:2400,clientY:1800,detail:2}));
-    assert.equal(count(),before,'double-click waits for the selected type');
-    assert.equal(document.querySelectorAll('.jn-creation-picker').length,1,'event tail opens only one popup');
-    document.querySelector('.jn-creation-picker [data-creation-entry="blank"]').click();
+    assert.equal(document.querySelectorAll('.jn-creation-picker').length,0,'the starred default bypasses the chooser');
     assert.equal(await waitFor(()=>count()>=before+1),true);
     // Let both write queues and the editor-opening continuation finish.
     await new Promise(resolve=>setTimeout(resolve,80));

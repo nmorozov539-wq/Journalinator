@@ -805,5 +805,7 @@
   "JN.CanvasColor.slate": "Graphite",
   "JN.CanvasColor.violet": "Dark violet",
   "JN.CanvasColor.green": "Dark green",
-  "JN.Note.Layer": "Note layer"
+  "JN.Note.Layer": "Note layer",
+  "JN.Appearance.Theme": "Theme",
+  "JN.Canvas.Grid": "Grid (Standard theme)"
 }

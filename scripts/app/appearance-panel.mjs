@@ -1,3 +1,4 @@
+import { readVisualStyle, setVisualTheme } from "./visual-style.mjs";
 /**
  * Compact Appearance menu shell and Interface tab.
  *
@@ -43,8 +44,17 @@ const BUILTIN_LOOKS = Object.freeze([
   Object.freeze({
     id: "builtin:light", mode: "light", definitionId: "journalinator:interface-parchment",
     labelKey: "JN.Appearance.Light"
+  }),
+  Object.freeze({
+    id: "builtin:standard", mode: "dark", definitionId: "journalinator:interface-stylized",
+    labelKey: "JN.VisualStyle.Standard"
   })
 ]);
+
+const STANDARD_ROLES = Object.freeze({
+  base:'#1b1b1d', panel:'#252528', raised:'#2b2b31', control:'#1b1b1d',
+  text:'#dcdce0', mutedText:'#8d8d97', border:'#3a3a41', accent:'#a393f2'
+});
 
 const DEFAULT_DEFINITION_ID = "journalinator:interface-stylized";
 
@@ -415,6 +425,8 @@ export class AppearancePanel extends AppearancePanelCore {
       const draft = definition?.defaults
         ? { ...clone(definition.defaults), definitionId: look.definitionId, mode: look.mode }
         : { definitionId: look.definitionId, mode: look.mode };
+      if (look.id === 'builtin:standard') draft.roles = Object.fromEntries(
+        Object.entries(STANDARD_ROLES).map(([role, hex]) => [role, literal(hex)]));
       const values = interfaceSettingsFromResolved(this.interfaceOf(this.resolveWithInterface(draft)));
       return { ...look, values };
     });
@@ -811,6 +823,12 @@ export class AppearancePanel extends AppearancePanelCore {
         </div>
         <span class="jn-ap-follow-hint">${this.esc(this.text("JN.Appearance.FollowHint"))}</span>
       </div>
+      <label class="jn-ap-theme"><span>${this.esc(this.text("JN.Appearance.Theme"))}</span>
+        <select data-ap-theme aria-label="${this.esc(this.text("JN.Appearance.Theme"))}">
+          <option value="fantasy">${this.esc(this.text("JN.VisualStyle.Fantasy"))}</option>
+          <option value="standard">${this.esc(this.text("JN.VisualStyle.Standard"))}</option>
+        </select>
+      </label>
       <div class="jn-ap-tabs" role="tablist" aria-label="${this.esc(this.text("JN.Appearance.Title"))}">
         <button type="button" role="tab" data-ap-tab="interface">${this.esc(this.text("JN.Appearance.Interface"))}</button>
         <button type="button" role="tab" data-ap-tab="canvas">${this.esc(this.text("JN.Appearance.Canvas"))}</button>
@@ -841,6 +859,9 @@ export class AppearancePanel extends AppearancePanelCore {
       this.followCheckbox.setAttribute("aria-checked", String(this.following));
       this.followCheckbox.classList.toggle("is-on", this.following);
     }
+    this.panel.querySelector('.jn-ap-theme').hidden = following;
+    this.panel.querySelector('[data-ap-theme]').value = readVisualStyle();
+    this.panel.querySelector('[data-ap-theme]').disabled = Boolean(this.themeChanging);
     this.tabsEl.hidden = following;
     this.utilitiesEl.hidden = following;
     this.errorEl.hidden = following || !this.error;
@@ -1424,9 +1445,36 @@ export class AppearancePanel extends AppearancePanelCore {
     this.render();
   }
 
+  async selectTheme(id) {
+    if (this.themeChanging || !['fantasy', 'standard'].includes(id) || (!this.isGM && this.following)) return;
+    this.themeChanging = true;
+    this.render();
+    try {
+      await this.canvasPanel?.waitForIdle();
+      await this.waitForIdle();
+      this.selectPreset(id === 'standard' ? 'builtin:standard' : 'builtin:dark');
+      await this.waitForIdle();
+      if (this.error || this.destroyed) return;
+      const child = this.ensureCanvasPanel();
+      child?.loadState();
+      child?.selectPreset(id === 'standard' ? 'builtin:canvas-dark' : 'journalinator:background-stylized');
+      await child?.waitForIdle();
+      if (child?.error || this.destroyed) return;
+      await setVisualTheme(id, this.doc);
+      this.render();
+    } catch (error) {
+      this.error = String(error.message ?? error);
+      this.render();
+    } finally { this.themeChanging = false; this.render(); }
+  }
+
   handleChange(event) {
     const target = event.target;
     if (!target?.matches) return;
+    if (target.matches('[data-ap-theme]')) {
+      this.pendingAction = this.selectTheme(target.value);
+      return;
+    }
     if (target.matches('[data-ap-action="follow"]')) {
       void this.setFollow(target.checked);
       return;

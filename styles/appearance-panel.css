@@ -1566,3 +1566,7 @@
 
 /* Do not leave an empty footer plate below the compact picker. */
 .jn-pin-menu-footer:has(.jn-pin-menu-status[hidden]) { display: none; }
+
+.jn-ap-theme, .jn-ap-grid-option { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 14px; border-bottom:1px solid var(--jn-ap-border); }
+.jn-ap-theme select { width:160px; color:var(--jn-ap-text); background:var(--jn-ap-control); border:1px solid var(--jn-ap-border); border-radius:6px; padding:5px 8px; }
+.jn-ap-theme[hidden] { display:none; }

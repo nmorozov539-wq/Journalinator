@@ -106,13 +106,13 @@ test('first render after a reload paints saved pin creator colors before onFirst
   }
 });
 
-test("the Appearance button coexists with the material picker and binds --jn-ap-* to the app root", async () => {
+test("the Appearance button owns theme and background controls and binds --jn-ap-* to the app root", async () => {
   const api = await startAppearanceRuntime();
   const { app, host } = await mountApp();
   try {
     const details = host.querySelector(".journalinator-appearance");
     assert.ok(details, `the Appearance dropdown replaces the legacy theme picker: ${host.innerHTML.slice(0, 800)}`);
-    assert.ok(host.querySelector(".journalinator-theme"));
+    assert.equal(host.querySelector(".journalinator-theme"), null);
     assert.ok(details.querySelector("summary .fa-circle-half-stroke"));
     const base = host.querySelector(".journalinator-root").style.getPropertyValue("--jn-ap-base");
     assert.match(base, /^#[0-9a-f]{6}$/i, "the resolved interface tokens are bound to the app root");
@@ -226,6 +226,31 @@ test("a player gets the Follow switch and a following player sees no tabs", asyn
   } finally {
     game.user = gm;
   }
+});
+
+test("a personal theme saves interface and canvas without competing viewer revisions", async () => {
+  game.user = player;
+  const api = await startAppearanceRuntime();
+  const target = {kind:"viewer", userId:player.id};
+  const read = api.settings.read(target);
+  await api.settings.apply({target, expectedRevision:read.revision,
+    patch:{set:{followGM:false,backgroundMode:"personal"},unset:[]}});
+  const {app,host} = await mountApp();
+  try {
+    const details=host.querySelector('.journalinator-appearance');
+    details.open=true;details.dispatchEvent(new dom.window.Event('toggle'));
+    const theme=details.querySelector('[data-ap-theme]');
+    theme.value='standard';theme.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+    for(let i=0;i<200 && (theme.disabled || game.settings.get('fvtt-journalinator','visualStyle')!=='standard');i++)
+      await new Promise(resolve=>setTimeout(resolve,10));
+    assert.equal(theme.disabled,false);
+    assert.equal(game.settings.get('fvtt-journalinator','visualStyle'),'standard');
+    const saved=api.settings.read(target).effectiveInput;
+    assert.equal(saved.interface.roles.accent.value,'#a393f2');
+    assert.equal(saved.personalBackground.color.value,'#1b1b1d');
+    assert.equal(saved.personalBackground.picture.enabled,false);
+    assert.equal(details.querySelector('.jn-ap-error').hidden,true);
+  } finally {await app._onClose();game.user=gm;await game.settings.set('fvtt-journalinator','visualStyle','fantasy');}
 });
 
 test("applyTheme can leave interface colours to the resolver while keeping structural tokens", () => {

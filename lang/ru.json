@@ -805,5 +805,7 @@
   "JN.CanvasColor.slate": "Графитовый",
   "JN.CanvasColor.violet": "Тёмно-фиолетовый",
   "JN.CanvasColor.green": "Тёмно-зелёный",
-  "JN.Note.Layer": "Слой заметки"
+  "JN.Note.Layer": "Слой заметки",
+  "JN.Appearance.Theme": "Тема",
+  "JN.Canvas.Grid": "Сетка (стандартная тема)"
 }

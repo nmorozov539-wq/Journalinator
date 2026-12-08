@@ -1,14 +1,10 @@
-/* A repeated CSS tile stays sharp offline, follows pan/zoom and needs no image load. */
-.jn-canvas[data-jn-visual-style="standard"]::before,
-[data-jn-visual-style="standard"] .jn-canvas::before {
-  display:block !important;
-  background-color:transparent;
+/* Optional Standard grid above canonical background paint, below board content. */
+.jn-canvas[data-jn-visual-style="standard"][data-jn-canvas-grid="true"] .jn-background::after {
+  content:""; position:absolute; inset:0; display:block; z-index:1;
+  background:transparent;
   background-image:linear-gradient(to right,#ffffff09 1px,transparent 1px),linear-gradient(to bottom,#ffffff09 1px,transparent 1px);
   background-size:max(12px,calc(48px * var(--jn-board-zoom,1))) max(12px,calc(48px * var(--jn-board-zoom,1)));
-  background-position:var(--jn-board-pattern-pos,0 0);
-  background-repeat:repeat;
-  opacity:1;
-  pointer-events:none;
+  background-position:var(--jn-board-pattern-pos,0 0); pointer-events:none;
 }
 .jn-canvas .jn-pin-layer { z-index:30; }
 .jn-canvas .jn-link-hits { z-index:29; }

@@ -335,6 +335,21 @@ export default class PrivateWorkspace {
       : rect.top + this.canvas.view.y + y * this.canvas.view.k;
     if (this.creationContext) {
       const context = this.creationContext;
+      if (context.defaultEnabled === true) {
+        const resolved = resolveCreationSelection(context.selection, {
+          entries: context.entries, presets: context.presets
+        });
+        if (resolved.ok) {
+          const topLeft = creationPlacementForEntry(resolved.entry, { x, y });
+          void this.createFromEntry(resolved.entry, {
+            x: topLeft.x,
+            y: topLeft.y,
+            appearance: resolved.appearance ?? null,
+            bodyOverride: resolved.preset?.content ?? null
+          });
+          return null;
+        }
+      }
       return openCreationPicker({
         anchor,
         clientX: screenX,

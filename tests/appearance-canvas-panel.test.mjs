@@ -478,6 +478,8 @@ test("Canvas lists built-ins then personal looks with 48x32 effective preview ti
   assert.deepEqual(rows, [
     "journalinator:background-stylized",
     "journalinator:background-parchment",
+    "builtin:canvas-dark", "builtin:canvas-blue", "builtin:canvas-slate",
+    "builtin:canvas-violet", "builtin:canvas-green",
     "user-gm1:canvas-7"
   ]);
   for (const row of host.querySelectorAll("[data-ap-canvas-look]")) {
