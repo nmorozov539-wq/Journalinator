@@ -180,19 +180,69 @@ export function createStampController(host) {
     return svg;
   }
 
+  const stampPreviews = new Map();
+
+  function notePaperColor(noteId) {
+    const resolve = host.callbacks?.resolveNoteAppearance;
+    if (typeof resolve !== "function") return null;
+    try {
+      const color = resolve(noteId)?.material?.color;
+      const value = typeof color === "string" ? color : color?.value;
+      return normalizeHex(value) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  function repaintStamp(noteId) {
+    const note = host.notesById?.get(noteId);
+    const el = host.cardEls?.get(noteId);
+    if (note && el) paintCanonicalStamp(note, el);
+  }
+
+  /** Local-only size preview; the acknowledged write happens on change/end. */
+  function previewStampSize(noteId, size) {
+    const resolved = resolveStampAppearance(noteId);
+    if (!resolved?.definitionId || resolved.enabled !== true) return false;
+    stampPreviews.set(noteId, { ...resolved, size: stampSize(size) });
+    repaintStamp(noteId);
+    return true;
+  }
+
+  function cancelStampPreview(noteId) {
+    if (!stampPreviews.delete(noteId)) return false;
+    repaintStamp(noteId);
+    return true;
+  }
+
+  function clearStampPreview(noteId) {
+    if (!stampPreviews.delete(noteId)) return false;
+    repaintStamp(noteId);
+    return true;
+  }
+
   function paintCanonicalStamp(note, el, { legacyStamp = false } = {}) {
     const svg = canonicalStampSlot(el);
     if (!svg) return;
     svg.replaceChildren();
     svg.removeAttribute("viewBox");
     delete svg.dataset.stampMissing;
-    const resolved = resolveStampAppearance(note?._id);
+    const actual = resolveStampAppearance(note?._id);
+    let preview = stampPreviews.get(note?._id) ?? null;
+    if (preview && actual && preview.definitionId === actual.definitionId
+        && Number(preview.size) === Number(actual.size)) {
+      // The document caught up with the local size preview.
+      stampPreviews.delete(note._id);
+      preview = null;
+    }
+    const resolved = preview ?? actual;
     const definitionId = typeof resolved?.definitionId === "string" ? resolved.definitionId : "";
     if (definitionId) svg.dataset.stampDefinition = definitionId;
     else delete svg.dataset.stampDefinition;
     if (!resolved) return;
-    // A projected legacy label keeps its current image and stored visual corner.
-    if (legacyStamp || resolved.legacyLabelId) return;
+    // A projected legacy label keeps its current image and stored visual corner unless an
+    // explicit local preview (size drag) is being painted.
+    if (!preview && (legacyStamp || resolved.legacyLabelId)) return;
     if (resolved.enabled !== true) return;
     if (stampDefinitionUnavailable(resolved)) {
       svg.dataset.stampMissing = "true";
@@ -250,7 +300,7 @@ export function createStampController(host) {
     }
   }
 
-  function canonicalStampPickerMarkup(resolved, legacyLabelId) {
+  function canonicalStampPickerMarkup(resolved, legacyLabelId, options = {}) {
     const escape = value => globalThis.foundry?.utils?.escapeHTML?.(String(value ?? ""))
       ?? String(value ?? "");
     const selected = selectedStampId(resolved, legacyLabelId);
@@ -258,10 +308,16 @@ export function createStampController(host) {
     const size = currentStampSize(resolved);
     const unavailable = stampDefinitionUnavailable(resolved);
     const stampId = resolved?.definitionId ?? "";
+    const hasStamp = !!(selected || (resolved?.enabled === true && stampId) || legacyLabelId);
+    const selectedLabel = selected ? t(`JN.Stamp.${selected}`) : "";
+    const baseHint = selectedLabel || t("JN.Stamp.Hint");
+    const paper = typeof options.paper === "string" && normalizeHex(options.paper)
+      ? normalizeHex(options.paper) : "";
     const warning = unavailable ? `
-      <div class="jn-stamp-unavailable" role="alert" data-stamp-unavailable="${escape(stampId)}">
+      <div class="jn-stamp-unavailable" role="alert" data-stamp-unavailable="${escape(stampId)}"
+        title="${escape(t("JN.Stamp.MissingDefinition", { id: stampId }))}">
+        <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
         <span>${escape(t("JN.Stamp.MissingDefinition", { id: stampId }))}</span>
-        <code>${escape(stampId)}</code>
       </div>` : "";
     const artworkUrl = stamp => {
       try { return new URL(stampUrl(stamp), host.root.ownerDocument.baseURI).href; }
@@ -275,7 +331,7 @@ export function createStampController(host) {
       return `<button type="button" data-stamp-definition="${definitionId}"
         title="${escape(t(`JN.Stamp.${stamp}`))}" aria-label="${escape(t(`JN.Stamp.${stamp}`))}"
         aria-pressed="${stamp === selected}"><span class="jn-stamp-art${isAmberStamp(definitionId) ? ' jn-stamp-art-wax' : ''}" aria-hidden="true"
-        style="${artworkStyle(stamp)}"></span><span class="jn-stamp-name">${escape(t(`JN.Stamp.${stamp}`))}</span></button>`;
+        style="${artworkStyle(stamp)}"></span></button>`;
     }).join("");
     const swatches = stampSwatchDefinitions().map(({ definition, color }) => {
       const label = definition.labelKey ? t(definition.labelKey) : definition.label ?? definition.id;
@@ -285,7 +341,16 @@ export function createStampController(host) {
         <span class="jn-stamp-swatch-check" aria-hidden="true">✓</span></button>`;
     }).join("");
     return `
-      <div class="jn-canonical-stamp-picker" data-stamp-picker="canonical">
+      <div class="jn-canonical-stamp-picker" data-stamp-picker="canonical"
+        ${paper ? `style="--jn-stamp-tile-paper:${escape(paper)}"` : ""}>
+        <div class="jn-stamp-picker-head">
+          <div class="jn-stamp-picker-heading">
+            <b>${escape(t("JN.NoteControls.Stamp"))}</b>
+            <span class="jn-stamp-hint" data-stamp-hint>${escape(baseHint)}</span>
+          </div>
+          <button type="button" class="jn-stamp-remove" data-action="remove-stamp"
+            ${hasStamp ? "" : "hidden"}>${escape(t("JN.Stamp.Remove"))}</button>
+        </div>
         ${warning}
         <div class="jn-stamp-picker" role="group" aria-label="${escape(t("JN.Stamp.Add"))}">
           ${artwork}
@@ -299,9 +364,6 @@ export function createStampController(host) {
             aria-label="${escape(t("JN.Selection.Size"))}">
           <output data-stamp-size-value>${size}</output>
         </label>
-        <div class="jn-stamp-picker-actions">
-          <button type="button" data-action="remove-stamp">${escape(t("JN.Stamp.Remove"))}</button>
-        </div>
       </div>`;
   }
 
@@ -310,7 +372,7 @@ export function createStampController(host) {
     const menu = host.contextMenu;
     if (menu.classList.contains("jn-stamp-panel") && menu.style.display !== "none"
         && menu.dataset.noteId === noteId) {
-      host.contextMenu.style.display = "none";
+      host.contextMenuController?.close?.();
       trigger.setAttribute("aria-expanded", "false");
       return;
     }
@@ -324,7 +386,9 @@ export function createStampController(host) {
       menu.classList.add("jn-stamp-panel");
       menu.dataset.noteId = noteId;
       host.rightInspector.element.append(menu);
-      host.rightInspector.positionPanel(trigger, menu);
+      host.rightInspector.activate("stamp", {
+        panel: menu, trigger, close: () => host.contextMenuController?.close?.()
+      });
     }
   }
 
@@ -339,6 +403,10 @@ export function createStampController(host) {
     currentStampSize,
     canonicalStampPickerMarkup,
     updateCanonicalStamp,
+    previewStampSize,
+    cancelStampPreview,
+    clearStampPreview,
+    notePaperColor,
     stampSize
   };
 }

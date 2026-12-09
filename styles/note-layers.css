@@ -8,11 +8,5 @@
 }
 .jn-canvas .jn-pin-layer { z-index:30; }
 .jn-canvas .jn-link-hits { z-index:29; }
-.jn-note-layer-control { position:relative; width:32px; margin-bottom:3px; color:var(--jn-text); font:600 13px system-ui; }
-.jn-note-layer-control summary { display:flex; align-items:center; justify-content:center; list-style:none; width:32px; height:32px; cursor:pointer; color:var(--jn-text); background:var(--jn-panel); border:1px solid var(--jn-line); border-radius:6px; }
-.jn-note-layer-control summary::-webkit-details-marker { display:none; }
-.jn-note-layer-control[open] summary { border-color:var(--jn-acc); }
-.jn-note-layer-panel { position:absolute; right:40px; top:0; display:flex; align-items:center; justify-content:space-between; gap:8px; width:190px; padding:8px; border:1px solid var(--jn-line); border-radius:6px; background:var(--jn-panel); box-shadow:0 4px 12px #0006; }
-.jn-note-layer-control select { width:68px; color:var(--jn-text); background:var(--jn-bg); border:1px solid var(--jn-line); border-radius:4px; padding:3px; }
 .jn-note-layer-control[hidden] { display:none; }
 .jn-canvas .jn-wheel-hint { color:var(--jn-text); background:var(--jn-panel); border:1px solid var(--jn-line); }

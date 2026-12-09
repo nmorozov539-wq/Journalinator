@@ -318,3 +318,40 @@ for (const view of ['shared', 'private']) test(`${view}: async shell preparation
     observer.disconnect();
   } finally {await app._onClose();}
 });
+
+test("inspector Send shares exclusivity, Escape focus and outside dismissal with note panels", async () => {
+  await startAppearanceRuntime();
+  const note = await makeNote("Send menu selection");
+  const { app, host } = await mountApp();
+  try {
+    const canvas = app._sharedCanvas();
+    canvas.selectedNoteIds.add(note._id);
+    canvas._syncSelectionBar();
+    const trigger = host.querySelector('.jn-note-controls [data-action="send"]');
+    assert.equal(trigger.disabled, false);
+    trigger.click();
+    const panel = host.querySelector('.journalinator-transfer-send');
+    assert.equal(panel.hidden, false);
+    assert.equal(panel.classList.contains('jn-inspector-send-panel'), true);
+    assert.equal(canvas.rightInspector.activeOwner, 'send');
+
+    keydown(panel.querySelector('select') ?? panel, 'Escape');
+    assert.equal(panel.hidden, true);
+    assert.equal(document.activeElement, trigger);
+    assert.equal(canvas.rightInspector.activeOwner, null);
+
+    trigger.click();
+    host.querySelector('.jn-ap-note-text-button').click();
+    assert.equal(panel.hidden, true, 'opening Text closes Send');
+    assert.equal(canvas.rightInspector.activeOwner, 'note');
+    assert.equal(host.querySelector('.jn-note-text-panel').hidden, false);
+
+    trigger.click();
+    assert.equal(host.querySelector('.jn-note-text-panel').hidden, true, 'opening Send closes Text');
+    canvas.root.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+    assert.equal(panel.hidden, true);
+    assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+  } finally {
+    app._onClose();
+  }
+});

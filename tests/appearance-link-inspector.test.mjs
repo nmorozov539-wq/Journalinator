@@ -195,9 +195,11 @@ function selectPinLink(canvas, id = "p1") {
   assert.equal(canvas.selectedLinkId, id);
 }
 function open(canvas, group) {
-  if (["thickness", "slack", "pattern", "ends"].includes(group)) {
-    group = "shape";
-    if (!canvas.floatingPopover.hidden && canvas.floatingPopover.dataset.group === group) return canvas.floatingPopover;
+  if (["thickness", "slack", "color", "thread"].includes(group)) group = "thread";
+  else if (["pattern", "ends", "shape"].includes(group)) group = "shape";
+  else if (["actions", "more"].includes(group)) group = "more";
+  if (!canvas.floatingPopover.hidden && canvas.floatingPopover.dataset.group === group) {
+    return canvas.floatingPopover;
   }
   const button = canvas.floatingToolbar.querySelector(`.jn-ft-btn[data-group="${group}"]`);
   assert.ok(button, `group ${group}`);
@@ -263,45 +265,57 @@ test("a missing saved material keeps its ID and shows an unavailable row", () =>
   cleanup(canvas);
 });
 
-test("primary and secondary shared color wells write literal colors", () => {
+test("thread main color and shape accent write literal colors through their own controls", () => {
   const a = makeNote("InspColorA", "# A");
   const b = makeNote("InspColorB", "# B");
   a.system.links = [noteLink(b._id)];
   const notes = [a, b];
   const { canvas, writes } = setup({ notes, layout: layoutFor(notes) });
   selectNoteLink(canvas);
-  const popover = open(canvas, "color");
+  const popover = open(canvas, "thread");
   assert.equal(writes.length, 0);
-  assert.equal(popover.querySelectorAll("[data-jn-link-color-well]").length, 2);
   assert.equal(popover.querySelector(".jn-ft-swatch-link1"), null,
-    "fixed link slots are replaced by the shared wells");
+    "fixed link slots are replaced by the shared literal color control");
+  assert.ok(popover.querySelector('[data-jn-link-color-field="color"]'));
+  assert.equal(popover.querySelectorAll('[data-jn-link-color-field="color"] [data-jn-link-color-swatch]').length,
+    swatchDefinitions.length, "only built-in registry swatches are offered");
 
-  click(popover.querySelector('[data-jn-link-color-well="color"]'));
-  assert.equal(popover.querySelector(".jn-ft-link-color-popover").hidden, false);
+  click(popover.querySelector("[data-jn-link-color-open]"));
   const native = popover.querySelector("[data-jn-link-color-native]");
   const hex = popover.querySelector("[data-jn-link-color-hex]");
   assert.ok(native);
   assert.ok(hex);
-  assert.equal(popover.querySelectorAll("[data-jn-link-color-swatch]").length,
-    swatchDefinitions.length, "only built-in registry swatches are offered");
 
   native.value = "#123456";
   input(native);
   change(native);
   assert.equal(writes.length, 1, "input and change commit one literal write");
   assert.deepEqual(writes[0].fields.color, { type: "literal", value: "#123456" });
-  assert.equal(popover.querySelector('[data-jn-link-color-well="color"] .jn-ap-swatch')
-    .style.getPropertyValue("--jn-ap-well-color"), "#123456");
 
   hex.value = "#654321";
   change(hex);
   assert.deepEqual(writes.at(-1).fields.color, { type: "literal", value: "#654321" });
   assert.equal(writes.length, 2, "a distinct hex commits once");
 
-  click(popover.querySelector('[data-jn-link-color-well="secondaryColor"]'));
-  const swatch = popover.querySelector('[data-jn-link-color-swatch="journalinator:swatch-accent"]');
-  assert.ok(swatch);
-  click(swatch);
+  hex.value = "#zzzzzz";
+  input(hex);
+  assert.match(popover.querySelector("[data-jn-link-color-error]").textContent, /hex/i);
+  const count = writes.length;
+  change(hex);
+  assert.equal(writes.length, count, "an invalid hex never saves");
+  assert.equal(hex.value, "#zzzzzz", "the focused invalid input is not rewritten");
+
+  const shape = open(canvas, "shape");
+  const accent = shape.querySelector('[data-jn-link-color-field="secondaryColor"]');
+  assert.ok(accent, "accent lives in Shape");
+  assert.equal(accent.closest(".jn-ft-accent").hidden, true);
+  const pattern = shape.querySelector(".jn-ft-pattern");
+  pattern.value = "alternating";
+  change(pattern);
+  assert.equal(shape.querySelector(".jn-ft-accent").hidden, false);
+  const accentSwatch = accent.querySelector('[data-jn-link-color-swatch="journalinator:swatch-accent"]');
+  assert.ok(accentSwatch);
+  click(accentSwatch);
   const swatchDefinition = definitions.find(definition => definition.id === "journalinator:swatch-accent");
   const expected = typeof swatchDefinition.defaults.color === "string"
     ? swatchDefinition.defaults.color : swatchDefinition.defaults.color.value;
@@ -331,7 +345,8 @@ test("a first canonical write carries every resolved legacy field", () => {
   });
   try {
     selectNoteLink(canvas);
-    const popover = open(canvas, "color");
+    const popover = open(canvas, "thread");
+    click(popover.querySelector("[data-jn-link-color-open]"));
     const native = popover.querySelector("[data-jn-link-color-native]");
     native.value = "#ff0000";
     change(native);
@@ -358,7 +373,8 @@ test("rapid colour inputs commit only the final value on change", async () => {
   const { canvas, writes } = setup({ notes: [a, b], layout: layoutFor([a, b]) });
   try {
     selectNoteLink(canvas);
-    const popover = open(canvas, "color");
+    const popover = open(canvas, "thread");
+    click(popover.querySelector("[data-jn-link-color-open]"));
     const native = popover.querySelector("[data-jn-link-color-native]");
     native.value = "#111111";
     input(native);
@@ -781,7 +797,7 @@ test("changing a preset appearance shows Custom without rewriting the saved pres
     let popover = open(first.canvas, "presets");
     popover.querySelector(`[data-jn-link-preset="${saved.id}"]`).click();
     assert.match(popover.querySelector(".jn-link-preset-current").textContent, /Saved look|Standard/);
-    popover = open(first.canvas, "shape");
+    popover = open(first.canvas, "thread");
     const thickness = popover.querySelector(".jn-ft-thickness");
     thickness.value = "4.9"; change(thickness);
     popover = open(first.canvas, "presets");
@@ -793,7 +809,49 @@ test("changing a preset appearance shows Custom without rewriting the saved pres
   try {
     selectNoteLink(reopened.canvas);
     assert.match(open(reopened.canvas, "presets").querySelector(".jn-link-preset-current").textContent, /Custom/);
-    assert.equal(open(reopened.canvas, "shape").querySelector(".jn-ft-thickness").value, "4.9");
+    assert.equal(open(reopened.canvas, "thread").querySelector(".jn-ft-thickness").value, "4.9");
     assert.deepEqual(saved, original);
   } finally { cleanup(reopened.canvas); }
+});
+
+test("Thread owns thickness, hang and main dye; Shape keeps pattern, ends and accent", () => {
+  const a = makeNote("ThreadOwnerA", "# A");
+  const b = makeNote("ThreadOwnerB", "# B");
+  a.system.links = [noteLink(b._id, { pattern: "alternating" })];
+  const notes = [a, b];
+  const { canvas, writes } = setup({ notes, layout: layoutFor(notes) });
+  try {
+    selectNoteLink(canvas);
+    const thread = open(canvas, "thread");
+    assert.ok(thread.querySelector(".jn-ft-thickness"), "Thickness lives in Thread");
+    assert.ok(thread.querySelector(".jn-ft-slack"), "Hang lives in Thread");
+    assert.ok(thread.querySelector('[data-jn-link-color-field="color"]'), "Main dye lives in Thread");
+
+    click(thread.querySelector("[data-jn-link-color-open]"));
+    const native = thread.querySelector("[data-jn-link-color-native]");
+    native.value = "#112233";
+    change(native);
+    const fields = writes.at(-1).fields;
+    assert.deepEqual(fields.color, { type: "literal", value: "#112233" });
+    assert.deepEqual(fields.secondaryColor, { type: "literal", value: "#c7a45e" },
+      "changing the main dye does not reset the accent");
+    assert.equal(fields.pattern, "alternating");
+
+    const shape = open(canvas, "shape");
+    assert.equal(shape.querySelector(".jn-ft-thickness"), null,
+      "Shape no longer duplicates thickness");
+    assert.equal(shape.querySelector(".jn-ft-slack"), null,
+      "Shape no longer duplicates hang");
+    assert.ok(shape.querySelector(".jn-ft-pattern"));
+    assert.ok(shape.querySelector(".jn-ft-ends"));
+    assert.ok(shape.querySelector('[data-jn-link-color-field="secondaryColor"]'));
+    const pattern = shape.querySelector(".jn-ft-pattern");
+    pattern.value = "interrupted";
+    change(pattern);
+    assert.equal(writes.at(-1).fields.pattern, "interrupted");
+    assert.deepEqual(writes.at(-1).fields.color, { type: "literal", value: "#112233" },
+      "changing Shape keeps the Thread dye");
+  } finally {
+    cleanup(canvas);
+  }
 });

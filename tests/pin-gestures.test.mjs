@@ -475,7 +475,7 @@ test("pin Backspace removes attached connections while preserving text editing a
   event(hit, "pointerup", 500, 300);
   // The right panel is the only link inspector, and it must edit a link drawn between pins.
   assert.ok(!canvas.floatingToolbar.hidden, "selecting a pin link opens the right panel");
-  canvas.floatingToolbar.querySelector('.jn-ft-btn[data-group="shape"]').click();
+  canvas.floatingToolbar.querySelector('.jn-ft-btn[data-group="thread"]').click();
   const thickness = canvas.floatingPopover.querySelector(".jn-ft-thickness");
   thickness.value = "4.2";
   thickness.dispatchEvent(new Event("change", { bubbles: true }));

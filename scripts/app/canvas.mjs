@@ -247,6 +247,7 @@ export default class JournalCanvas {
     this.patchNotes = new PatchNotesPanel();
     this.patchNotes.appendTo(this.root);
     this.editingNoteId = null;
+    this.layers = createLayerController(this);
     this.selectionBar = createSelectionBar({
       t,
       onEdit: id => this._requestEdit(id, null),
@@ -274,7 +275,9 @@ export default class JournalCanvas {
       onSend: (id, trigger) => this.callbacks.onSendNote?.(id, trigger),
       onCopy: ids => this.callbacks.onCopyNotes?.(ids),
       onDelete: ids => this.callbacks.onDeleteNotes?.(ids),
-      onLocked: () => ui.notifications?.warn(t("JN.Selection.LockedGroup"))
+      onLocked: () => ui.notifications?.warn(t("JN.Selection.LockedGroup")),
+      layerController: this.layers,
+      onPopoverChange: state => this._selectionBarPopoverChange(state)
     });
     this.root.appendChild(this.selectionBar.element);
     // The outer inspector reserves the history row; inner toolbars must not add that offset again.
@@ -292,7 +295,6 @@ export default class JournalCanvas {
     this.pinPopoverController = createPinPopoverController(this);
     this.selection = createSelectionController(this);
     this.inspector = createInspectorController(this);
-    this.layers = createLayerController(this);
     this.rightInspector = createRightInspector(this);
     this.stamps = createStampController(this);
     this.contextMenuController = createContextMenuController(this);
@@ -785,7 +787,6 @@ export default class JournalCanvas {
 
   #repositionFloatingPopoverOnResize() {
     this.selection.syncSelectionBar();
-    this.rightInspector?.ensureVisible();
     if (this.floatingPopover.hidden) return;
     const anchor = this.floatingPopoverAnchor;
     const rootRect = this.root.getBoundingClientRect();
@@ -1156,6 +1157,18 @@ export default class JournalCanvas {
   /** Host seam: refresh the right-edge selection bar (selection-owned). */
   _syncSelectionBar() {
     return this.selection.syncSelectionBar();
+  }
+
+  /** One shared owner for all right-edge popovers: note column, Layer, stamp and link. */
+  _selectionBarPopoverChange(state) {
+    if (!this.rightInspector) return;
+    if (state?.open) {
+      this.rightInspector.activate("note", {
+        panel: state.panel, trigger: state.trigger, close: state.close
+      });
+    } else {
+      this.rightInspector.release("note");
+    }
   }
 
 

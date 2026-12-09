@@ -253,6 +253,36 @@ test("a personal theme saves interface and canvas without competing viewer revis
   } finally {await app._onClose();game.user=gm;await game.settings.set('fvtt-journalinator','visualStyle','fantasy');}
 });
 
+test("theme round-trips repaint the interface while the Canvas tab stays open", async () => {
+  game.user=gm;
+  await game.settings.set('fvtt-journalinator','visualStyle','fantasy');
+  const api=await startAppearanceRuntime();
+  const {app,host}=await mountApp();
+  try {
+    const details=host.querySelector('.journalinator-appearance');
+    details.open=true;details.dispatchEvent(new dom.window.Event('toggle'));
+    const root=host.querySelector('.journalinator-root');
+    const choose=async id=>{
+      const select=details.querySelector('[data-ap-theme]');
+      select.value=id;select.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+      for(let i=0;i<200 && select.disabled;i++)await new Promise(resolve=>setTimeout(resolve,10));
+      assert.equal(select.disabled,false);
+      assert.equal(game.settings.get('fvtt-journalinator','visualStyle'),id);
+      const value=api.resolve({target:{kind:'shared-interface'}}).value;
+      const resolved=value.interface ?? value;
+      assert.equal(root.style.getPropertyValue('--jn-ap-accent'),resolved.tokens.accent,
+        `${id}: live chrome must match persisted interface even from the Canvas tab`);
+      return root.style.getPropertyValue('--jn-ap-accent');
+    };
+    const fantasy=await choose('fantasy');
+    details.querySelector('[data-ap-tab="canvas"]').click();
+    for(let i=0;i<2;i++){
+      assert.notEqual(await choose('standard'),fantasy);
+      assert.equal(await choose('fantasy'),fantasy);
+    }
+  } finally {await app._onClose();}
+});
+
 test("applyTheme can leave interface colours to the resolver while keeping structural tokens", () => {
   const theme = getTheme("parchment");
   const root = {

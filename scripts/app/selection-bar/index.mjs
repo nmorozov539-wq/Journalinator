@@ -36,7 +36,9 @@ export function createSelectionBar({
   onSaveNotePreset = null,
   hasStoredNoteAppearance = null,
   definitions: definitionsSource = null,
-  appearance: appearanceFacade = null
+  appearance: appearanceFacade = null,
+  layerController = null,
+  onPopoverChange = null
 } = {}) {
   let definitionsProvider = definitionsSource;
   let facade = appearanceFacade;
@@ -44,6 +46,8 @@ export function createSelectionBar({
   let rendererBatchWriter = onSetNoteRenderers;
   let presetSaver = onSaveNotePreset;
   let storedAppearanceCheck = hasStoredNoteAppearance;
+  let layers = layerController;
+  let popoverObserver = onPopoverChange;
 
   const textFor = (key, fallback) => {
     let value = null;
@@ -86,7 +90,10 @@ export function createSelectionBar({
     updateNote,
     updateNoteDeferred,
     rendererDefinitions: () => definitionsFor("note-renderer"),
-    effectiveRenderer: id => effectiveRendererResolver?.(id) ?? "journalinator:plain"
+    effectiveRenderer: id => (typeof effectiveRendererResolver === "function"
+      ? (effectiveRendererResolver(id) ?? null) : "journalinator:plain"),
+    layerController: layers,
+    onPopoverChange: state => popoverObserver?.(state)
   });
 
   const { element, notice, feedback, buttons } = view;
@@ -142,6 +149,7 @@ export function createSelectionBar({
     // Compatibility fallback: one common renderer can still use the canonical bulk write.
     const renderers = [...new Set(entries.map(entry => entry.rendererId))];
     if (renderers.length === 1) updateNote({ rendererId: renderers[0] });
+    else view.setFeedback(textFor("JN.NoteControls.AutoFailed", "Auto could not be changed."), "error");
   });
 
   const onAction = callback => event => {
@@ -189,7 +197,8 @@ export function createSelectionBar({
     notice,
     feedback,
     buttons: {
-      auto, material: buttons.material, text: buttons.text, effects: buttons.effects,
+      auto, type: buttons.type, material: buttons.material, text: buttons.text, effects: buttons.effects,
+      ...(buttons.layer ? { layer: buttons.layer } : {}),
       stamp, send, history, delete: remove, preset
     },
     update({ notes = [], lockedIds = [], readOnly = false, editingNoteId = null } = {}) {
@@ -248,6 +257,8 @@ export function createSelectionBar({
       if (Object.hasOwn(callbacks, "hasStoredNoteAppearance")) {
         storedAppearanceCheck = callbacks.hasStoredNoteAppearance;
       }
+      if (Object.hasOwn(callbacks, "layerController")) layers = callbacks.layerController;
+      if (Object.hasOwn(callbacks, "onPopoverChange")) popoverObserver = callbacks.onPopoverChange;
       view.renderDisabled();
       return api;
     },

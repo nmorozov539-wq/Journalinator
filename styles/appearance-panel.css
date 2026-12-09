@@ -71,7 +71,7 @@
   padding: 5px;
   border: 1px solid var(--jn-line);
   border-radius: 6px;
-  background: #f1e6cf;
+  background: var(--jn-stamp-tile-paper, var(--jn-paper-memo, #e0cba4));
 }
 .jn-canonical-stamp-picker .jn-stamp-picker button[aria-pressed="true"] {
   border-color: var(--jn-acc);
@@ -127,14 +127,19 @@
 .jn-stamp-size-field input[type="range"] { flex: 1 1 auto; min-width: 80px; }
 .jn-stamp-unavailable {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 5px 6px;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 6px;
   border: 1px solid var(--jn-hint);
   border-radius: 4px;
   color: var(--jn-hint);
   font-size: 11px;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
+.jn-stamp-unavailable span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .jn-stamp-unavailable code { font-size: 10px; word-break: break-all; }
 
 /* Canonical thread paint. The renderer owns the layer stack/colors; canvas keeps
@@ -913,10 +918,11 @@
 /* Compact right rail; panels open leftward and are bounded by the canvas controller. */
 .jn-canvas-viewport { position:absolute; inset:0; overflow:hidden; }
 .jn-right-inspector {
-  position:absolute; inset:54px 13px auto auto; width:32px; z-index:45;
-  display:flex; flex-direction:column; gap:3px; min-height:0;
-  color:var(--jn-text,#eee2c9); font:13px/1.4 var(--jn-ui-font,system-ui,sans-serif);
-  overflow:visible; background:transparent; border:0;
+  position:absolute; inset:54px 13px auto auto; width:40px; z-index:45;
+  display:flex; flex-direction:column; gap:2px; min-height:0; padding:4px 3px;
+  color:var(--jn-text,#eee2c9); font:12px/1.35 var(--jn-ui-font,system-ui,sans-serif);
+  overflow:visible; background:var(--jn-panel); border:1px solid var(--jn-line);
+  border-radius:10px; box-shadow:0 4px 16px color-mix(in srgb,var(--jn-shadow,#000) 30%,transparent);
 }
 .jn-right-inspector[hidden],.jn-right-inspector [hidden] { display:none!important; }
 .jn-inspector-scroll { min-height:0; overflow:visible; padding:0; }
@@ -930,8 +936,8 @@
   display:flex; align-items:center; justify-content:center; flex:none;
   width:32px; min-width:32px; height:32px; min-height:32px; gap:0; margin:0;
   padding:0 7px; border:1px solid var(--jn-line,#4a3b2c); border-radius:7px;
-  box-shadow:0 3px 10px color-mix(in srgb,#000 35%,transparent);
-  background:var(--jn-panel,#1b1611); color:inherit;
+  box-shadow:none;
+  background:transparent; border-color:transparent; color:inherit;
   cursor:pointer; transition:background-color .14s ease,border-color .14s ease;
 }
 .jn-canvas .jn-right-inspector :is(.jn-note-control,.jn-ft-btn) > i {
@@ -939,38 +945,36 @@
   font-size:13px; line-height:1; text-align:center;
 }
 .jn-canvas .jn-right-inspector :is(.jn-note-control,.jn-ft-btn):is(:hover,:focus-visible) {
-  border-color:var(--jn-acc,#5a472f);
-  background:color-mix(in srgb,var(--jn-acc) 18%,var(--jn-panel,#2a231b));
+  border-color:transparent;
+  background:var(--jn-ap-control,var(--jn-panel));
 }
 .jn-canvas .jn-right-inspector :is(.jn-note-control,.jn-ft-btn):focus-visible {
   outline:2px solid var(--jn-acc,#e4c07a); outline-offset:1px;
 }
 .jn-canvas .jn-right-inspector :is(.jn-note-control,.jn-ft-btn):disabled {
-  opacity:.5; cursor:not-allowed; border-color:var(--jn-line,#4a3b2c);
-  background:var(--jn-panel,#1b1611); outline:none;
+  opacity:.4; cursor:not-allowed; border-color:transparent;
+  background:transparent; outline:none;
 }
 .jn-right-inspector :is(.jn-note-control-label,.jn-ft-label) { display:none; }
-.jn-right-inspector :is(.jn-note-popover,.jn-floating-popover,.jn-stamp-panel) {
-  position:absolute; inset:auto; transform:none; width:200px; min-width:0; max-width:none;
+.jn-right-inspector :is(.jn-note-popover,.jn-floating-popover,.jn-stamp-panel),
+.journalinator-root .jn-inspector-send-panel {
+  position:absolute; inset:auto; transform:none; width:230px; min-width:0; max-width:230px;
   box-sizing:border-box; overflow-y:auto; overflow-x:hidden; overscroll-behavior:contain;
   scrollbar-width:thin; scrollbar-color:var(--jn-line) transparent;
-  display:flex; flex-direction:column; gap:4px; padding:2px;
-  background:transparent; color:var(--jn-text); border:0; border-radius:0;
-  box-shadow:none;
+  display:flex; flex-direction:column; gap:6px; padding:8px;
+  background:var(--jn-panel); color:var(--jn-text); border:1px solid var(--jn-line); border-radius:10px;
+  box-shadow:0 8px 24px color-mix(in srgb,var(--jn-shadow,#000) 35%,transparent);
+  font:12px/1.35 var(--jn-ui-font,system-ui,sans-serif);
 }
-/* Match the ordinary toolbar surface for text, paper and stamp flyouts. */
-.jn-right-inspector :is(.jn-note-text-panel,.jn-note-material-panel,.jn-stamp-panel) {
-  padding:5px;
-  background:var(--jn-panel,#1b1611);
-  border:1px solid var(--jn-line,#4a3b2c);
-  border-radius:6px;
-  box-shadow:0 4px 14px color-mix(in srgb,var(--jn-shadow,#000) 50%,transparent);
+.jn-right-inspector :is(.jn-note-popover-header,.jn-ft-pop-head) {
+  display:flex; flex:none; align-items:center; justify-content:space-between;
+  gap:6px; padding:0 0 6px; margin:0; border-bottom:1px solid var(--jn-line);
 }
-.jn-right-inspector :is(.jn-note-popover-header,.jn-ft-pop-head) { display:none; }
+.jn-right-inspector :is(.jn-note-popover-title,.jn-ft-pop-head b) { font-size:12px; font-weight:500; }
 .jn-right-inspector :is(.jn-ft-pop-body,.jn-note-effects-body) { max-height:none; overflow:visible; padding:0; display:flex; flex-direction:column; gap:4px; }
 .jn-canvas .jn-right-inspector :is(.jn-note-control,.jn-ft-btn):is([aria-expanded="true"],.on,.is-selected) {
   border-color:var(--jn-acc,#5a472f);
-  background:color-mix(in srgb,var(--jn-acc) 30%,var(--jn-panel,#1b1611));
+  background:var(--jn-acc);
   color:var(--jn-on-accent,#17171a);
 }
 .jn-right-inspector :is(button.on,button.is-selected) {
@@ -1001,8 +1005,7 @@
 .jn-right-inspector .jn-note-font-row .jn-note-font-name { min-width:0; font-size:13px; line-height:1.35; font-weight:500; color:var(--jn-text); white-space:normal; overflow-wrap:normal; }
 .jn-right-inspector .jn-note-font-row .jn-note-font-sample { min-height:0; font-size:20px; line-height:1.4; white-space:nowrap; overflow:visible; overflow-wrap:normal; }
 .jn-right-inspector .jn-note-font-row .jn-check { position:static; width:16px; line-height:1; text-align:center; }
-.jn-right-inspector .jn-note-material-list .jn-note-material-row { grid-template-columns:24px minmax(0,1fr) 14px; min-height:34px; gap:5px; padding:4px; }
-.jn-right-inspector .jn-note-material-preview { width:24px; height:24px; border:1px solid var(--jn-line); }
+.jn-right-inspector .jn-note-material-list .jn-note-material-row { grid-template-columns:minmax(0,1fr) 14px; min-height:28px; gap:5px; padding:5px 6px; }
 .jn-right-inspector .jn-note-material-name { font-size:12px; }
 .jn-right-inspector :is(.jn-inspector-help,.jn-renderer-status) { font-size:12px; line-height:1.4; margin:4px 0; color:var(--jn-text); }
 .jn-right-inspector :is(.jn-ap-note-value,.jn-ft-value,output) { color:var(--jn-text); font-variant-numeric:tabular-nums; }
@@ -1014,11 +1017,20 @@
 .jn-right-inspector .jn-ft-material-option:has(input:checked) { border-color:var(--jn-acc); }
 .jn-right-inspector :is(.jn-ft-preset,.jn-ap-link-material-choice) { width:100%; min-height:32px; }
 .jn-right-inspector .jn-canonical-stamp-picker { width:100%; max-width:none; }
-.jn-right-inspector .jn-stamp-picker { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px; max-height:310px; overflow-y:auto; }
-.jn-right-inspector .jn-stamp-picker button { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; min-width:0; width:100%; height:auto; min-height:62px; padding:5px 2px; }
-.jn-right-inspector .jn-stamp-picker .jn-stamp-art { width:32px; height:32px; }
-.jn-right-inspector .jn-stamp-name { color:#3c2b19; white-space:normal; font-size:11px; line-height:1.2; text-align:center; }
+.jn-right-inspector .jn-stamp-picker { display:grid; grid-template-columns:repeat(4,46px); gap:6px; justify-content:center; max-height:none; overflow:visible; }
+.jn-right-inspector .jn-stamp-picker button { display:grid; place-items:center; min-width:0; width:46px; height:46px; min-height:46px; padding:4px; }
+.jn-right-inspector .jn-stamp-picker .jn-stamp-art { width:36px; height:36px; }
 .jn-right-inspector .jn-stamp-panel .jn-stamp-colors { flex-wrap:wrap; }
+.jn-stamp-picker-head { display:flex; align-items:flex-start; justify-content:space-between; gap:6px; padding:2px 2px 4px; }
+.jn-stamp-picker-heading { display:flex; flex-direction:column; min-width:0; gap:1px; }
+.jn-stamp-picker-heading b { font-size:13px; font-weight:600; }
+.jn-stamp-hint { min-height:1.3em; color:var(--jn-muted); font-size:11px; line-height:1.3; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.jn-stamp-remove {
+  flex:none; min-height:24px; padding:2px 7px; border:1px solid var(--jn-line);
+  border-radius:4px; background:var(--jn-panel); color:var(--jn-text); font-size:11px; cursor:pointer;
+}
+.jn-stamp-remove:hover { border-color:var(--jn-danger); color:var(--jn-danger); }
+.jn-stamp-remove[hidden] { display:none; }
 .jn-right-inspector .jn-selection-feedback,.jn-right-inspector .jn-selection-notice { position:absolute; right:42px; bottom:0; width:200px; padding:6px; background:var(--jn-panel); }
 
 .jn-right-inspector [data-color-group] .jn-ft-color-well { display:none; }
@@ -1034,9 +1046,9 @@
 .jn-right-inspector .jn-ap-color-swatches { display:flex; flex-wrap:wrap; gap:4px; max-width:100%; }
 .jn-right-inspector .jn-ap-color-swatch { flex:0 0 24px; width:24px; height:24px; min-height:24px; padding:2px; border:1px solid var(--jn-line); border-radius:3px; }
 
-/* Each field/group is its own surface; the expansion itself leaves the board visible. */
+/* Fields share one framed menu instead of separate floating surface tiles. */
 .jn-right-inspector :is(.jn-compact-field,.jn-ap-note-effect-toggle,.jn-ft-field,.jn-inspector-help,.jn-renderer-status,.jn-note-ink-row) {
-  padding:5px 7px; border-radius:4px; background:var(--jn-panel);
+  padding:0; border:0; background:transparent;
 }
 .jn-right-inspector :is(.jn-note-material-row,.jn-ft-preset,.jn-ap-link-material-choice) { background:var(--jn-panel); }
 .jn-right-inspector .jn-stamp-panel :is(.jn-stamp-colors,.jn-stamp-size-field,.jn-stamp-picker-actions) {
@@ -1045,15 +1057,6 @@
 .jn-right-inspector .jn-stamp-picker-actions button {
   width:100%; min-height:30px; padding:4px 7px; border:1px solid var(--jn-line);
   border-radius:4px; background:var(--jn-panel); color:var(--jn-text); font-size:13px;
-}
-.jn-right-inspector .jn-ap-note-auto-button {
-  display:flex; align-items:center; justify-content:space-between; width:100%; min-height:30px;
-  padding:4px 7px; background:var(--jn-panel); border:1px solid var(--jn-line); border-radius:4px;
-  color:var(--jn-text); font-size:13px; line-height:1.4;
-}
-.jn-right-inspector .jn-ap-note-auto-button .jn-note-control-label {
-  height:auto; display:block; position:static; max-width:none; opacity:1; padding:0;
-  overflow:visible; background:transparent; border:0; color:inherit;
 }
 .jn-right-inspector .jn-note-effects-panel { isolation:isolate; }
 .jn-effects-warning {
@@ -1574,3 +1577,30 @@
 .jn-ap-theme { padding:5px 14px; min-height:0; }
 .jn-ap-theme select { height:30px; min-height:0; padding:2px 8px; line-height:1.2; }
 .jn-ap-grid-option[hidden] { display:none; }
+
+/* Text is a dedicated menu: both sections are available immediately. */
+.jn-right-inspector .jn-text-section { display:flex; flex-direction:column; gap:5px; }
+.jn-right-inspector .jn-text-section-label { margin:2px 0 0; color:var(--jn-muted); font-size:11px; font-weight:400; }
+.jn-right-inspector .jn-note-ink-label { display:none; }
+.jn-right-inspector .jn-note-ink-row { margin:0; }
+.jn-right-inspector .jn-note-font-row .jn-note-font-name { font-size:12px; }
+.jn-right-inspector .jn-ft-thread { display:flex; flex-direction:column; gap:8px; }
+.jn-right-inspector .jn-ft-pop-body { flex:none; }
+.jn-right-inspector .jn-ft-field { margin:0; }
+.jn-right-inspector .jn-ft-field > span { font-size:11px; color:var(--jn-muted); }
+.jn-right-inspector .jn-note-material-list .jn-check { justify-self:end; }
+/* Send uses the same geometry owner even though its element belongs to the app shell. */
+.jn-inspector-send-panel > * { flex:none; min-width:0; max-width:100%; }
+.jn-inspector-send-panel .jn-transfer-close { display:none; }
+.jn-inspector-send-panel .jn-transfer-head { padding:0 0 6px; border-bottom:1px solid var(--jn-line); }
+.jn-inspector-send-panel .jn-transfer-head h4 { margin:0; font-size:12px; font-weight:500; }
+.jn-inspector-send-panel :is(p,.jn-transfer-field) { margin:0; font-size:11px; overflow-wrap:anywhere; }
+.jn-inspector-send-panel .jn-transfer-field { display:flex; flex-direction:column; align-items:stretch; gap:4px; }
+.jn-inspector-send-panel select { width:100%; min-width:0; font-size:12px; }
+.jn-inspector-send-panel button { min-height:26px; font:12px/1.35 var(--jn-ui-font,system-ui,sans-serif); }
+.jn-inspector-send-panel .jn-transfer-actions { gap:6px; }
+
+.journalinator-root .jn-inspector-send-panel[hidden] { display:none; }
+.jn-right-inspector .jn-note-material-list .jn-note-material-row.is-selected {
+  outline:none; border-color:transparent; background:var(--jn-ap-control,var(--jn-panel));
+}

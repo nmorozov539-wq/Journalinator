@@ -19,7 +19,20 @@ test("selected-note controls are the right-edge direct column, not a card-anchor
   root.appendChild(card);
   document.body.appendChild(root);
 
-  const bar = createSelectionBar({ t });
+  const bar = createSelectionBar({
+    t,
+    layerController: (() => {
+      const button = document.createElement("button");
+      button.className = "jn-note-control";
+      button.dataset.action = "layer";
+      return {
+        button,
+        element: document.createElement("div"),
+        updateControl() {},
+        close() {}
+      };
+    })()
+  });
   root.appendChild(bar.element);
   bar.update({
     notes: [{ _id: "note-1", system: { layout: "plain" } }],
@@ -36,7 +49,7 @@ test("selected-note controls are the right-edge direct column, not a card-anchor
     [...bar.element.querySelectorAll(
       ":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control"
     )].map(button => button.dataset.action),
-    ["rendering", "text", "material", "effects", "preset", "stamp", "send", "history", "delete"]
+    ["auto", "type", "material", "text", "effects", "layer", "preset", "stamp", "send", "history", "delete"]
   );
   assert.equal(bar.element.querySelector('[data-action="image"]'), null, "Add image belongs only to the note");
   assert.equal(bar.element.querySelector('[data-action="edit"]'), null);
@@ -108,12 +121,12 @@ test("manifest cascade keeps note/link buttons at left action geometry and flyou
   }
   assert.equal(style('.jn-canvas-viewport').inset, '0');
   for (const selector of ['.jn-note-popover', '.jn-floating-popover']) {
-    assert.equal(style(selector).backgroundColor, 'rgba(0, 0, 0, 0)');
-    assert.equal(style(selector).borderWidth, '0px');
+    assert.equal(style(selector).borderRadius, '10px');
+    assert.equal(style(selector).padding, '8px');
     assert.equal(style(selector).overflowY, 'auto');
   }
-  assert.equal(style('.jn-stamp-panel').borderRadius, '6px');
-  assert.equal(style('.jn-stamp-panel').padding, '5px');
+  assert.equal(style('.jn-stamp-panel').borderRadius, '10px');
+  assert.equal(style('.jn-stamp-panel').padding, '8px');
   assert.equal(style('.jn-note-font-row').gridTemplateAreas, '"sample name check"');
   assert.equal(style('.jn-note-font-sample').overflow, 'visible', 'specimens are not clipped to hide bad metrics');
   assert.equal(style('.jn-effects-warning').pointerEvents, 'none');

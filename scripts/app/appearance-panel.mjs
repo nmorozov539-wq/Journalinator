@@ -476,12 +476,10 @@ export class AppearancePanel extends AppearancePanelCore {
 
   preview() {
     if (this.destroyed) return;
-    if (this.activeTab === "canvas") {
-      this.canvasPanel?.preview();
-      return;
-    }
-    if (!this.onPreview) return;
-    this.onPreview(this.interfaceOf(this.lastResolved));
+    // Theme changes update both domains even while the Canvas tab is selected.
+    // Keeping the interface binding current prevents stale Standard tokens in Fantasy.
+    this.onPreview?.(this.interfaceOf(this.lastResolved));
+    if (this.activeTab === "canvas") this.canvasPanel?.preview();
   }
 
   // --- persistence --------------------------------------------------------------------------

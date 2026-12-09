@@ -113,9 +113,31 @@ function makeBar({
   const rendererBatches = [];
   const presets = [];
   const actions = { delete: [], history: [], image: [], stamp: [] };
+  const layerButton = document.createElement("button");
+  layerButton.type = "button";
+  layerButton.className = "jn-note-control";
+  layerButton.dataset.action = "layer";
+  layerButton.dataset.label = "Layer";
+  layerButton.setAttribute("aria-haspopup", "dialog");
+  const layerPopover = document.createElement("div");
+  layerPopover.className = "jn-note-popover jn-note-layer-panel";
+  layerPopover.hidden = true;
+  const layerController = {
+    button: layerButton,
+    element: layerPopover,
+    updateControl() {
+      layerButton.disabled = readOnly || lockedIds.length > 0;
+      const reason = readOnly ? "Read-only: controls are disabled."
+        : lockedIds.length ? "A note in this selection is being edited." : "";
+      layerButton.title = reason ? `Layer — ${reason}` : "Layer";
+      layerButton.setAttribute("aria-label", layerButton.title);
+    },
+    close() {}
+  };
   const appearances = values ?? new Map(notes.map(item => [item._id, appearance()]));
   const bar = createSelectionBar({
     t,
+    layerController,
     ...(canonical ? {
       appearance: facade,
       resolveNoteAppearance: id => appearances.get(id) ?? null,
@@ -166,7 +188,7 @@ test("toolbar has the direct control order and Add image moved to the card", () 
   const item = note("ControlsOrder");
   const { bar } = makeBar({ notes: [item] });
   assert.deepEqual(controls(bar), [
-    "rendering", "text", "material", "effects", "preset", "stamp", "send", "history", "delete"
+    "auto", "type", "material", "text", "effects", "layer", "preset", "stamp", "send", "history", "delete"
   ]);
   for (const gone of ["edit", "appearance", "more", "copy", "image"]) {
     assert.equal(bar.element.querySelector(`[data-action="${gone}"]`), null, `${gone} is not in the column`);
@@ -178,8 +200,10 @@ test("toolbar has the direct control order and Add image moved to the card", () 
 
   const auto = q(bar, '[data-action="auto"]');
   assert.equal(auto.getAttribute("aria-pressed"), "true", "Auto on is exposed to AT");
-  assert.match(auto.textContent, /Auto on/);
-  assert.equal(auto.querySelector("i"), null, "Auto is a labeled state control, not a second rail icon");
+  assert.match(auto.getAttribute("aria-label"), /Auto on/);
+  assert.ok(auto.querySelector("i.fa-bolt"), "Auto is a bolt button in the column");
+  assert.equal(q(bar, '[data-action="type"]').getAttribute("aria-haspopup"), "dialog");
+  assert.equal(q(bar, '[data-action="layer"]').getAttribute("aria-haspopup"), "dialog");
   for (const button of bar.element.querySelectorAll(".jn-note-control")) {
     assert.ok(button.getAttribute("aria-label"), "every control has an accessible name");
     assert.ok(button.getAttribute("title"), "every control has a visible tooltip");
@@ -253,7 +277,7 @@ test("mixed Auto is explicit and a mixed selection turns Auto on for all notes",
   bar.element.remove();
 });
 
-test("material popover lists full-width preview rows, unavailable diagnostics and mixed state", () => {
+test("material popover lists named choices, unavailable diagnostics and mixed state", () => {
   const a = note("ControlsMaterialA");
   const b = note("ControlsMaterialB");
   const missing = appearance({
@@ -268,7 +292,7 @@ test("material popover lists full-width preview rows, unavailable diagnostics an
   const cards = [...bar.element.querySelectorAll(".jn-ap-note-material-card")];
   assert.ok(cards.length >= 4, "registered materials plus the unavailable saved row");
   for (const card of cards.slice(0, 3)) {
-    assert.ok(card.querySelector(".jn-note-material-preview"), "each row has a paper preview");
+    assert.equal(card.querySelector(".jn-note-material-preview"), null, "the note itself is the material preview");
     assert.ok(card.querySelector(".jn-note-material-name")?.textContent);
     assert.ok(card.querySelector(".jn-check"), "each row has a check marker");
   }
@@ -310,6 +334,8 @@ test("text popover uses full-width font samples and an ink well in the same pane
   const item = note("ControlsText");
   const { bar, calls } = makeBar({ notes: [item] });
   click(q(bar, '[data-action="text"]'));
+  assert.equal(q(bar, ".jn-note-text-panel").querySelector("details"), null,
+    "dedicated Text controls are available without expanding an accordion");
   const panel = q(bar, ".jn-note-text-panel");
   assert.equal(panel.hidden, false);
   const fonts = [...bar.element.querySelectorAll(".jn-ap-note-font-choice")];
@@ -427,7 +453,7 @@ test("a locked note blocks the whole cosmetic batch and all direct actions", () 
   const before = calls.length;
 
   bar.update({ notes: [a, b], lockedIds: [b._id] });
-  for (const action of ["rendering", "text", "material", "effects", "preset", "stamp", "send", "history", "delete"]) {
+  for (const action of ["auto", "type", "text", "material", "effects", "preset", "stamp", "send", "history", "delete"]) {
     assert.equal(q(bar, `[data-action="${action}"]`).disabled, true, `${action} is blocked`);
     assert.match(q(bar, `[data-action="${action}"]`).getAttribute("title"), /being edited/);
   }
@@ -504,9 +530,9 @@ test("without canonical callbacks the cosmetic controls stay disabled with a rea
   document.body.append(bar.element);
   bar.update({ notes: [item] });
   assert.deepEqual(controls(bar), [
-    "rendering", "text", "material", "effects", "preset", "stamp", "send", "history", "delete"
+    "auto", "type", "material", "text", "effects", "preset", "stamp", "send", "history", "delete"
   ]);
-  for (const action of ["auto", "material", "text", "effects"]) {
+  for (const action of ["auto", "type", "material", "text", "effects"]) {
     assert.equal(q(bar, `[data-action="${action}"]`).disabled, true);
     assert.match(q(bar, `[data-action="${action}"]`).getAttribute("title"), /Appearance is unavailable/);
   }
@@ -520,24 +546,25 @@ test("manual types disable Auto, persist when controls reopen, and never write M
   const values = new Map([[item._id, appearance()]]);
   const first = makeBar({ notes: [item], values, effective: () => "journalinator:profile" });
   try {
-    assert.match(q(first.bar, ".jn-renderer-status").textContent, /Auto → Profile/);
-    const select = q(first.bar, ".jn-note-renderer-select");
-    assert.equal(select.closest("label")?.querySelector(".jn-compact-field-label")?.textContent,
-      "Rendering type", "the type select keeps the demo's visible label");
-    assert.equal(q(first.bar, '[data-action="auto"]').querySelector("i"), null,
-      "Auto is labelled text, not a second rail icon");
+    assert.match(q(first.bar, ".jn-renderer-status").textContent, /Profile/);
+    click(q(first.bar, '[data-action="type"]'));
+    assert.ok(q(first.bar, ".jn-note-type-panel").hidden === false);
+    assert.equal(q(first.bar, '[data-action="auto"]').querySelector("i.fa-bolt") !== null, true,
+      "Auto stays a separate bolt toggle");
     for (const id of ["journalinator:plain", "journalinator:document", "journalinator:profile"]) {
-      change(select, id);
+      click(q(first.bar, `[data-renderer-id="${id}"]`));
       first.bar.invalidateAppearance().update({ notes: [item] });
       assert.equal(q(first.bar, '[data-action="auto"]').getAttribute("aria-pressed"), "false");
       assert.equal(values.get(item._id).rendererId, id);
       assert.equal(item.system.body, original);
+      assert.equal(q(first.bar, `[data-renderer-id="${id}"]`).getAttribute("aria-checked"), "true");
     }
     assert.ok(first.calls.every(call => Object.keys(call.patch.note).join() === "rendererId"));
   } finally { first.bar.element.remove(); }
   const reopened = makeBar({ notes: [item], values });
   try {
-    assert.equal(q(reopened.bar, ".jn-note-renderer-select").value, "journalinator:profile");
+    click(q(reopened.bar, '[data-action="type"]'));
+    assert.equal(q(reopened.bar, '[data-renderer-id="journalinator:profile"]').getAttribute("aria-checked"), "true");
     assert.equal(q(reopened.bar, '[data-action="auto"]').getAttribute("aria-pressed"), "false");
     assert.equal(item.system.body, original);
   } finally { reopened.bar.element.remove(); }
@@ -591,4 +618,59 @@ test("Effects warning belongs only to its openable menu and opening changes no d
   assert.equal(menu.hidden, true);
   assert.equal(q(bar, ".jn-note-text-panel .jn-effects-warning"), null);
   bar.element.remove();
+});
+
+test("Type shows the common effective renderer, keeps Mixed truthful, and never duplicates Auto", () => {
+  const a = note("TypeEffectiveA");
+  const b = note("TypeEffectiveB");
+  const values = new Map([
+    [a._id, appearance({ rendererId: "journalinator:auto" })],
+    [b._id, appearance({ rendererId: "journalinator:auto" })]
+  ]);
+  const effective = new Map([[a._id, "journalinator:profile"], [b._id, "journalinator:profile"]]);
+  const { bar } = makeBar({ notes: [a, b], values, effective: id => effective.get(id) });
+  const type = q(bar, '[data-action="type"]');
+  const auto = q(bar, '[data-action="auto"]');
+  try {
+    assert.equal(auto.getAttribute("aria-pressed"), "true");
+    assert.match(type.getAttribute("aria-label"), /Profile/);
+    assert.equal(q(bar, ".jn-note-type-choice[data-renderer-id='journalinator:profile']")
+      .getAttribute("aria-checked"), "true");
+    assert.ok(q(bar, ".jn-note-type-choice[data-renderer-id='journalinator:profile'] .jn-note-type-auto"),
+      "the effective row is tagged as Auto, not duplicated as an Auto option");
+    assert.equal(q(bar, '.jn-note-type-choice[data-renderer-id="journalinator:auto"]'), null,
+      "Auto is controlled only by its direct toggle");
+
+    effective.set(b._id, "journalinator:document");
+    bar.setAppearance(facade);
+    assert.match(type.getAttribute("aria-label"), /Mixed/);
+    assert.equal(type.classList.contains("is-mixed"), true);
+    assert.equal(bar.element.querySelectorAll(".jn-note-type-choice.is-selected").length, 0,
+      "differing effective types have no asserted selection");
+    assert.equal(auto.getAttribute("aria-pressed"), "true",
+      "Auto keeps its own independent all-on state");
+  } finally { bar.element.remove(); }
+});
+
+test("freezing Auto fails atomically when any effective renderer is unresolved", async () => {
+  const a = note("AutoUnresolvedA");
+  const b = note("AutoUnresolvedB");
+  const values = new Map([
+    [a._id, appearance({ rendererId: "journalinator:auto" })],
+    [b._id, appearance({ rendererId: "journalinator:auto" })]
+  ]);
+  const effective = new Map([[a._id, "journalinator:profile"], [b._id, null]]);
+  const { bar, rendererBatches, calls } = makeBar({
+    notes: [a, b], values, effective: id => effective.get(id)
+  });
+  try {
+    click(q(bar, '[data-action="auto"]'));
+    await tick();
+    assert.equal(rendererBatches.length, 0, "no partial renderer batch is written");
+    assert.equal(calls.length, 0);
+    assert.equal(q(bar, ".jn-selection-feedback").hidden, false);
+    assert.match(q(bar, ".jn-selection-feedback").textContent, /could not be changed/i);
+    assert.equal(q(bar, '[data-action="auto"]').getAttribute("aria-pressed"), "true",
+      "the failed freeze leaves every note on Auto");
+  } finally { bar.element.remove(); }
 });

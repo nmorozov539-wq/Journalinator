@@ -16,6 +16,12 @@ import {
 import { createPopoverController } from "./popover.mjs";
 
 const FONT_SAMPLE = "Aa";
+const TYPE_ICONS = Object.freeze({
+  "journalinator:plain": "fa-note-sticky",
+  "journalinator:document": "fa-file-lines",
+  "journalinator:profile": "fa-id-card"
+});
+const typeIcon = id => TYPE_ICONS[id] ?? "fa-file";
 
 function cssUrl(value) {
   return `url("${String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/[\r\n\f]/g, " ")}")`;
@@ -41,7 +47,7 @@ function iconButton({ action, label, icon, className = "jn-note-control" }) {
   text.setAttribute("aria-hidden", "true");
   text.textContent = label;
   const glyph = document.createElement("i");
-  glyph.className = `fa-solid ${icon}`;
+  glyph.className = `fa-regular ${icon}`;
   glyph.setAttribute("aria-hidden", "true");
   element.append(text, glyph);
   return element;
@@ -82,7 +88,9 @@ export function createSelectionView({
   updateNote,
   updateNoteDeferred,
   rendererDefinitions,
-  effectiveRenderer
+  effectiveRenderer,
+  layerController = null,
+  onPopoverChange = null
 }) {
   const {
     materialDefinitions,
@@ -107,33 +115,38 @@ export function createSelectionView({
   feedback.setAttribute("aria-live", "polite");
   feedback.hidden = true;
 
-  const auto = makeElement("button", "jn-ap-note-auto-button");
-  auto.type = "button";
-  auto.dataset.action = "auto";
-  auto.append(makeElement("span", "jn-note-control-label", textFor("JN.NoteControls.Auto", "Auto")));
-  const rendering = makePopover({ action: "rendering", label: textFor("JN.NoteControls.Rendering", "Rendering"),
-    className: "jn-note-rendering-panel", icon: "fa-file-lines" });
-  const rendererSelect = document.createElement("select");
-  rendererSelect.className = "jn-note-renderer-select";
-  rendererSelect.setAttribute("aria-label", textFor("JN.NoteControls.RenderingType", "Rendering type for selected note"));
-  const rendererStatus = makeElement("p", "jn-renderer-status");
-  const renderingHelp = makeElement("p", "jn-inspector-help",
-    textFor("JN.NoteControls.RenderingHelp", "Auto detects registered Markdown patterns. A manual type turns Auto off. Markdown stays unchanged."));
-  const rendererField = makeElement("label", "jn-compact-field jn-stacked jn-renderer-field");
-  rendererField.append(
-    makeElement("span", "jn-compact-field-label",
-      textFor("JN.NoteControls.RenderingTypeLabel", "Rendering type")),
-    rendererSelect
-  );
-  rendering.popover.append(auto, rendererField, rendererStatus, renderingHelp);
-  rendererSelect.addEventListener("change", () => updateNote({ rendererId: rendererSelect.value }));
+  const auto = iconButton({
+    action: "auto", label: textFor("JN.NoteControls.Auto", "Auto"), icon: "fa-bolt"
+  });
   auto.classList.add("jn-ap-note-auto-button");
   auto.setAttribute("aria-pressed", "false");
+
+  // Type is the compact renderer chooser. Auto is a separate direct toggle and is never
+  // duplicated in this list.
+  const type = makePopover({
+    action: "type", label: textFor("JN.NoteControls.Type", "Type"),
+    className: "jn-note-type-panel", icon: "fa-file"
+  });
+  type.button.classList.add("jn-ap-note-type-button");
+  const typeHeader = makeElement("div", "jn-note-popover-header");
+  const typeTitle = makeElement("span", "jn-note-popover-title",
+    textFor("JN.NoteControls.Type", "Type"));
+  const typeMixed = makeElement("span", "jn-note-popover-mixed",
+    textFor("JN.NoteAppearance.Mixed", "Mixed"));
+  typeMixed.hidden = true;
+  typeHeader.append(typeTitle, typeMixed);
+  const typeList = makeElement("div", "jn-note-type-list");
+  typeList.setAttribute("role", "radiogroup");
+  typeList.setAttribute("aria-label", textFor("JN.NoteControls.Type", "Type"));
+  const typeStatus = makeElement("p", "jn-renderer-status");
+  const typeHelp = makeElement("p", "jn-inspector-help",
+    textFor("JN.NoteControls.RenderingHelp", "Auto detects registered Markdown patterns. A manual type turns Auto off. Markdown stays unchanged."));
+  type.popover.append(typeHeader, typeList, typeStatus, typeHelp);
 
   const material = makePopover({
     action: "material",
     label: textFor("JN.NoteControls.Material", "Material"),
-    className: "jn-note-material-panel", icon: "fa-layer-group"
+    className: "jn-note-material-panel", icon: "fa-scroll"
   });
   material.button.classList.add("jn-ap-note-material-button");
   const materialHeader = makeElement("div", "jn-note-popover-header");
@@ -151,7 +164,7 @@ export function createSelectionView({
   const text = makePopover({
     action: "text",
     label: textFor("JN.NoteControls.Text", "Text"),
-    className: "jn-note-text-panel", icon: "fa-font"
+    className: "jn-note-text-panel", icon: "fa-t"
   });
   text.button.classList.add("jn-ap-note-text-button");
   const textHeader = makeElement("div", "jn-note-popover-header");
@@ -324,7 +337,7 @@ export function createSelectionView({
   });
   const presetPanel = makePopover({
     action: "preset", label: textFor("JN.NoteControls.SavePreset", "Save as preset"),
-    className: "jn-note-preset-panel", icon: "fa-floppy-disk"
+    className: "jn-note-preset-panel", icon: "fa-bookmark"
   });
   const preset = presetPanel.button;
   const presetName = makeElement("input", "jn-note-preset-name");
@@ -340,23 +353,40 @@ export function createSelectionView({
   presetSave.type = "button";
   presetPanel.popover.append(nameLabel, contentLabel, presetSave);
 
+  const divider = () => makeElement("div", "jn-note-control-divider");
+  let layer = null;
+  if (layerController?.button && layerController?.element) {
+    const wrap = makeElement("div", "jn-note-control-wrap");
+    wrap.append(layerController.button, layerController.element);
+    layer = {
+      wrap, button: layerController.button, popover: layerController.element,
+      scroll: () => layerController.element,
+      onClose: () => layerController.close?.()
+    };
+  }
+
   element.append(
-    rendering.wrap,
-    text.wrap,
+    auto,
+    type.wrap,
+    divider(),
     material.wrap,
+    text.wrap,
     effects.wrap,
+    ...(layer ? [layer.wrap] : []),
+    divider(),
     presetPanel.wrap,
     stamp,
     send,
     history,
+    divider(),
     remove,
     notice,
     feedback
   );
 
   const groupControls = (title, node) => {
-    const group = makeElement("details", "jn-compact-group");
-    group.append(makeElement("summary", "", title), node);
+    const group = makeElement("section", "jn-text-section");
+    group.append(makeElement("h4", "jn-text-section-label", title), node);
     return group;
   };
   text.popover.append(groupControls(textFor("JN.NoteAppearance.Ink", "Ink"), inkRow),
@@ -364,13 +394,14 @@ export function createSelectionView({
 
   const popovers = {
     preset: { ...presetPanel, scroll: () => presetPanel.popover },
-    rendering: { ...rendering, scroll: () => rendering.popover },
+    type: { ...type, scroll: () => type.popover },
     material: { ...material, scroll: () => material.popover },
     text: { ...text, scroll: () => text.popover },
     effects: { ...effects, scroll: () => effectsBody }
   };
+  if (layer) popovers.layer = layer;
 
-  const popover = createPopoverController({ element, entries: popovers });
+  const popover = createPopoverController({ element, entries: popovers, onOpenChange: onPopoverChange });
   const { setOpen } = popover;
 
   const markMixed = (node, mixed) => {
@@ -403,39 +434,113 @@ export function createSelectionView({
     button.setAttribute("title", title);
   };
 
-  const renderAuto = appearances => {
-    const names = { "journalinator:plain": textFor("JN.Template.Blank", "Blank"), "journalinator:document": textFor("JN.Template.Document", "Document"),
-      "journalinator:profile": textFor("JN.Template.Profile", "Profile"), "journalinator:auto": textFor("JN.NoteControls.Auto", "Auto") };
-    const definitions = rendererDefinitions();
-    const choices = new Map(Object.entries(names));
-    for (const definition of definitions) if (!choices.has(definition.id)) choices.set(definition.id, definition.label);
-    const selected = commonNoteValue(appearances, value => value?.rendererId);
-    if (typeof selected === "string" && !choices.has(selected)) choices.set(selected, `${selected} (unavailable)`);
-    rendererSelect.replaceChildren(...[...choices].map(([id, label]) => {
-      const option = document.createElement("option"); option.value = id; option.textContent = label; return option;
+  const rendererChoices = () => {
+    const stock = [
+      ["journalinator:plain", "JN.Template.Blank", "Blank"],
+      ["journalinator:document", "JN.Template.Document", "Document"],
+      ["journalinator:profile", "JN.Template.Profile", "Profile"]
+    ];
+    const choices = new Map(stock.map(([id, key, fallback]) => [id, {
+      label: textFor(key, fallback), icon: typeIcon(id), unavailable: false
+    }]));
+    for (const definition of rendererDefinitions()) {
+      if (!definition?.id || definition.id === "journalinator:auto" || choices.has(definition.id)) continue;
+      const label = definition.labelKey ? t(definition.labelKey) : definition.label;
+      choices.set(definition.id, {
+        label: label && label !== definition.labelKey ? label : (definition.label ?? definition.id),
+        icon: typeIcon(definition.id), unavailable: false
+      });
+    }
+    return choices;
+  };
+
+  const renderType = appearances => {
+    const choices = rendererChoices();
+    const rendererValues = appearances.map(value => value?.rendererId ?? null);
+    const total = rendererValues.length;
+    const autoCount = rendererValues.filter(value => value === "journalinator:auto").length;
+    const allAuto = total > 0 && autoCount === total;
+    const allManual = total > 0 && autoCount === 0;
+    const manual = commonNoteValue(appearances, value => value?.rendererId);
+    const effective = getState().ids.map(id => {
+      try { return effectiveRenderer(id) ?? null; } catch { return null; }
+    });
+    const effectiveCommon = effective.length && effective.every(id => id === effective[0])
+      ? effective[0] : MIXED;
+    const displayed = allManual ? manual : effectiveCommon;
+    if (typeof displayed === "string" && !choices.has(displayed)) {
+      const reason = textFor("JN.NoteAppearance.Unavailable", "Unavailable");
+      choices.set(displayed, {
+        label: `${displayed} (${reason})`, icon: typeIcon(displayed), unavailable: true
+      });
+    }
+    const mixed = displayed === MIXED || displayed == null;
+    typeList.replaceChildren(...[...choices].map(([id, choice]) => {
+      const row = makeElement("button", "jn-note-type-choice");
+      row.type = "button";
+      row.dataset.rendererId = id;
+      row.setAttribute("role", "radio");
+      const selected = !mixed && id === displayed;
+      row.classList.toggle("is-selected", selected);
+      row.setAttribute("aria-checked", String(selected));
+      row.setAttribute("aria-pressed", String(selected));
+      if (choice.unavailable) {
+        row.disabled = true;
+        row.classList.add("is-unavailable");
+        row.setAttribute("aria-disabled", "true");
+        row.setAttribute("title", choice.label);
+      }
+      const glyph = document.createElement("i");
+      glyph.className = `fa-solid ${choice.icon}`;
+      glyph.setAttribute("aria-hidden", "true");
+      row.append(glyph, makeElement("span", "jn-note-type-label", choice.label));
+      if (selected && allAuto) {
+        row.append(makeElement("span", "jn-note-type-auto",
+          textFor("JN.NoteControls.AutoTag", "auto")));
+      }
+      if (!choice.unavailable) {
+        row.addEventListener("click", event => {
+          event.preventDefault();
+          event.stopPropagation();
+          if (row.disabled) return;
+          updateNote({ rendererId: id });
+        });
+      }
+      return row;
     }));
-    rendererSelect.value = typeof selected === "string" ? selected : "";
-    const resolved = getState().ids.map(id => effectiveRenderer(id));
-    rendererStatus.textContent = selected === "journalinator:auto"
-      ? `Auto → ${[...new Set(resolved.map(id => choices.get(id) ?? id ?? "Blank"))].join(", ")}`
-      : `${textFor("JN.NoteControls.Manual", "Manual")}: ${choices.get(selected) ?? "Mixed"}`;
-    const total = appearances.length;
-    const autoCount = appearances
-      .filter(value => value?.rendererId === "journalinator:auto").length;
-    const on = total > 0 && autoCount === total;
-    const mixed = autoCount > 0 && autoCount < total;
-    auto.classList.toggle("is-selected", on);
-    auto.classList.toggle("is-mixed", mixed);
-    auto.dataset.mixed = mixed ? "true" : "false";
-    auto.setAttribute("aria-pressed", String(on));
-    const label = textFor("JN.NoteControls.Auto", "Auto");
-    const state = mixed
-      ? textFor("JN.NoteControls.AutoMixed", `${label} (mixed)`)
-      : (on ? textFor("JN.NoteControls.AutoOn", `${label} on`)
-        : textFor("JN.NoteControls.AutoOff", `${label} off`));
+    typeList.dataset.mixed = mixed ? "true" : "false";
+    typeMixed.hidden = !mixed;
+    type.button.classList.toggle("is-mixed", mixed);
+    const shownLabel = mixed ? textFor("JN.NoteAppearance.Mixed", "Mixed")
+      : (choices.get(displayed)?.label ?? displayed);
+    const typeName = textFor("JN.NoteControls.Type", "Type");
+    const title = mixed ? `${typeName} — ${shownLabel}` : `${typeName}: ${shownLabel}`;
+    type.button.dataset.stateLabel = title;
+    type.button.setAttribute("aria-label", title);
+    type.button.setAttribute("title", title);
+    const glyph = type.button.querySelector("i");
+    if (glyph) glyph.className = `fa-solid ${mixed ? "fa-file" : typeIcon(displayed)}`;
+    typeStatus.textContent = allAuto
+      ? `${textFor("JN.NoteControls.AutoOn", "Auto rendering on")} → ${mixed ? shownLabel : choices.get(displayed)?.label ?? displayed}`
+      : allManual
+        ? `${textFor("JN.NoteControls.Manual", "Manual")}: ${mixed ? shownLabel : choices.get(displayed)?.label ?? displayed}`
+        : `${textFor("JN.NoteControls.AutoMixed", "Auto (mixed)")} → ${mixed ? shownLabel : choices.get(displayed)?.label ?? displayed}`;
+
+    const autoLabel = textFor("JN.NoteControls.Auto", "Auto");
+    const autoMixed = autoCount > 0 && autoCount < total;
+    const autoOn = total > 0 && autoCount === total;
+    auto.classList.toggle("is-selected", autoOn);
+    auto.classList.toggle("is-mixed", autoMixed);
+    auto.dataset.mixed = autoMixed ? "true" : "false";
+    auto.setAttribute("aria-pressed", String(autoOn));
+    const state = autoMixed
+      ? textFor("JN.NoteControls.AutoMixed", `${autoLabel} (mixed)`)
+      : (autoOn ? textFor("JN.NoteControls.AutoOn", `${autoLabel} on`)
+        : textFor("JN.NoteControls.AutoOff", `${autoLabel} off`));
     const help = textFor("JN.NoteControls.AutoHelp",
       "Auto chooses the note renderer from its content. Click to switch it on or off.");
-    auto.querySelector(".jn-note-control-label").textContent = state;
+    const autoText = auto.querySelector(".jn-note-control-label");
+    if (autoText) autoText.textContent = state;
     auto.dataset.stateLabel = `${state} — ${help}`;
     auto.setAttribute("aria-label", `${state} — ${help}`);
     auto.setAttribute("title", `${state} — ${help}`);
@@ -457,18 +562,6 @@ export function createSelectionView({
     });
   };
 
-  const materialPreview = definition => {
-    const preview = makeElement("span", "jn-ap-note-material-swatch jn-note-material-preview");
-    const color = definitionColor(definition);
-    if (color) preview.style.backgroundColor = color;
-    const textureId = definition?.defaults?.texture?.definitionId;
-    const texture = textureId
-      ? textureDefinitions().find(candidate => candidate.id === textureId) : null;
-    const src = texture?.defaults?.asset?.src;
-    if (src) preview.style.backgroundImage = cssUrl(src);
-    return preview;
-  };
-
   const renderMaterial = appearances => {
     materialList.replaceChildren();
     const materials = materialDefinitions();
@@ -481,7 +574,6 @@ export function createSelectionView({
       card.setAttribute("role", "radio");
       const color = definitionColor(definition);
       card.append(
-        materialPreview(definition),
         makeElement("span", "jn-ap-note-material-name jn-note-material-name", definition.label),
         makeElement("span", "jn-check", "\u2713")
       );
@@ -506,7 +598,6 @@ export function createSelectionView({
       card.setAttribute("aria-label", `${id} (${reason})`);
       card.setAttribute("title", `${id} (${reason})`);
       card.append(
-        makeElement("span", "jn-ap-note-material-swatch jn-note-material-preview"),
         makeElement("span", "jn-ap-note-material-name jn-note-material-name", `${id} (${reason})`),
         makeElement("span", "jn-check", "\u2713")
       );
@@ -727,7 +818,8 @@ export function createSelectionView({
 
   const renderCanonical = () => {
     const appearances = resolveNotes();
-    renderAuto(appearances);
+    renderType(appearances);
+    layerController?.updateControl?.();
     if (!canonicalAvailable()) {
       materialList.replaceChildren(makeElement("div", "jn-note-popover-empty",
         textFor("JN.NoteControls.AppearanceUnavailable", "Appearance is unavailable.")));
@@ -762,12 +854,15 @@ export function createSelectionView({
       ? "" : textFor("JN.NoteControls.AppearanceUnavailable", "Appearance is unavailable.");
     const cosmeticReason = blocked ? lockReason : unavailableReason;
 
-    rendererSelect.disabled = blocked || !canonical;
-    setButtonState(rendering.button, blocked || !canonical, cosmeticReason);
+    for (const row of typeList.querySelectorAll(".jn-note-type-choice")) {
+      row.disabled = blocked || !canonical || row.classList.contains("is-unavailable");
+    }
+    setButtonState(type.button, blocked || !canonical, cosmeticReason);
     setButtonState(auto, blocked || !canonical, cosmeticReason);
     setButtonState(material.button, blocked || !canonical, cosmeticReason);
     setButtonState(text.button, blocked || !canonical, cosmeticReason);
     setButtonState(effects.button, blocked || !canonical, cosmeticReason);
+    layerController?.updateControl?.();
     setButtonState(stamp, blocked || !single, blocked ? lockReason : singleReason);
     setButtonState(send, blocked || !ids.length || !globalThis.game?.users?.activeGM,
       blocked ? lockReason : "");
@@ -922,10 +1017,12 @@ export function createSelectionView({
     feedback,
     presetChoice: () => ({ label: presetName.value, includeContent: presetContent.checked }),
     buttons: {
-      auto, material: material.button, text: text.button, effects: effects.button,
+      auto, type: type.button, material: material.button, text: text.button, effects: effects.button,
+      ...(layer ? { layer: layer.button } : {}),
       stamp, send, history, delete: remove, preset, presetSave
     },
     setOpen,
+    openName: popover.openName,
     isOpen: popover.isOpen,
     captureFocus: popover.captureFocus,
     restoreFocus: popover.restoreFocus,

@@ -158,8 +158,11 @@ test("artwork grid writes a complete enabled snapshot and closes", () => {
     },
     context: {}
   });
-  assert.equal(menu.style.display, "none", "choosing artwork closes the picker");
-  assert.equal(menu.innerHTML, "");
+  assert.equal(menu.style.display, "flex", "choosing artwork keeps the picker open");
+  assert.equal(menu.querySelector('[data-stamp-definition="journalinator:stamp-compass"]')
+    .getAttribute("aria-pressed"), "true");
+  assert.equal(menu.querySelector('[data-action="remove-stamp"]').hidden, false,
+    "the header Remove action appears once a stamp exists");
 
   cleanup(canvas);
 });
@@ -203,7 +206,9 @@ test("ink swatches are checked circles and retint every artwork tile without clo
     ink: { type: "literal", value: "#0000ff" },
     size: 160
   }, "choosing artwork writes the current ink in one complete snapshot");
-  assert.equal(menu.style.display, "none");
+  assert.equal(menu.style.display, "flex");
+  assert.equal(menu.querySelector('[data-stamp-definition="journalinator:stamp-compass"]')
+    .getAttribute("aria-pressed"), "true");
 
   cleanup(canvas);
 });
@@ -264,7 +269,9 @@ test("remove disables the stamp and passes the projected legacy label to the hos
     },
     context: { legacyLabelId: labelId }
   });
-  assert.equal(menu.style.display, "none");
+  assert.equal(menu.style.display, "flex", "Remove keeps the picker open in its no-stamp state");
+  assert.equal(menu.querySelector('[data-action="remove-stamp"]').hidden, true);
+  assert.equal(menu.querySelectorAll('[data-stamp-definition][aria-pressed="true"]').length, 0);
 
   cleanup(canvas);
 });
@@ -323,5 +330,49 @@ test("without callbacks the legacy color/corner picker still renders", () => {
   assert.equal(menu.querySelector("[data-stamp-size]"), null);
   assert.equal(updates.length, 0);
 
+  cleanup(canvas);
+});
+
+test("the header hint follows hover and keyboard focus, then restores the selected name", () => {
+  const note = makeNote("StampPickerHint");
+  const { canvas } = makeCanvas({ resolver: () => stampValue() });
+  canvas.update([note], layoutFor(note));
+  const menu = openPicker(canvas, note._id);
+  const hint = menu.querySelector("[data-stamp-hint]");
+  const skull = menu.querySelector('[data-stamp-definition="journalinator:stamp-skull"]');
+  const compass = menu.querySelector('[data-stamp-definition="journalinator:stamp-compass"]');
+  const skullName = skull.getAttribute("aria-label");
+  const compassName = compass.getAttribute("aria-label");
+  assert.equal(hint.textContent, skullName, "the selected stamp name is the resting hint");
+  for (const [enter, leave] of [["mouseenter", "mouseleave"], ["focus", "blur"]]) {
+    compass.dispatchEvent(new Event(enter, { bubbles: false }));
+    assert.equal(hint.textContent, compassName, `${enter} previews the tile name`);
+    compass.dispatchEvent(new Event(leave, { bubbles: false }));
+    assert.equal(hint.textContent, skullName, `${leave} restores the selected name`);
+  }
+  assert.equal(menu.querySelector('[data-action="remove-stamp"]').hidden, false,
+    "Remove is a stable header action while a stamp exists");
+  cleanup(canvas);
+});
+
+test("a size drag asks for a local preview but writes only on change/end", () => {
+  const note = makeNote("StampPickerSizePreview");
+  const { canvas, updates } = makeCanvas({ resolver: () => stampValue({ size: 160 }) });
+  canvas.update([note], layoutFor(note));
+  const previews = [];
+  const original = canvas.stamps.previewStampSize;
+  canvas.stamps.previewStampSize = (noteId, size) => {
+    previews.push([noteId, size]);
+    return original(noteId, size);
+  };
+  const menu = openPicker(canvas, note._id);
+  const slider = menu.querySelector("[data-stamp-size]");
+  slider.value = "250";
+  slider.dispatchEvent(new Event("input", { bubbles: true }));
+  assert.deepEqual(previews.at(-1), [note._id, 250]);
+  assert.equal(updates.length, 0);
+  slider.dispatchEvent(new Event("change", { bubbles: true }));
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].fields.size, 250);
   cleanup(canvas);
 });
