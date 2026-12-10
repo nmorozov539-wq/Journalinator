@@ -160,10 +160,12 @@ test("composition suppresses the composing flag until compositionend", () => {
   assert.equal(ended, "に");
 });
 
-test("caret stays opaque ink while the textarea's own glyphs are transparent", () => {
+test("plain notes paint wrapped text and its caret in the same textarea", () => {
   clearBody();
-  const { textarea } = makeSurface();
-  assert.equal(textarea.style.color, "transparent");
+  const { surface, textarea } = makeSurface();
+  surface.setValue("п".repeat(240));
+  assert.equal(surface.mirror.style.opacity, "0");
+  assert.match(textarea.style.color, /--jn-paper-ink/);
   assert.notEqual(textarea.style.caretColor, "currentColor");
   assert.match(textarea.style.caretColor, /--jn-paper-ink/);
 });
@@ -184,8 +186,8 @@ test("IME composition hides the mirror and shows ink text until compositionend",
 
   textarea.dispatchEvent(new Event("compositionend"));
   assert.equal(surface.isComposing(), false);
-  assert.equal(surface.mirror.style.opacity, "1");
-  assert.equal(textarea.style.color, "transparent");
+  assert.equal(surface.mirror.style.opacity, "0");
+  assert.match(textarea.style.color, /--jn-paper-ink/);
   assert.equal(textarea.value, "baseに");
   assert.deepEqual(surface.getSelection(), { start: 2, end: 4, direction: "backward" });
 });

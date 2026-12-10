@@ -28,10 +28,12 @@ export function createBackgroundController(host) {
    * a target or reads a setting itself. Passing null/undefined restores the legacy CSS board.
    */
   function setAppearance(appearance = null, backgroundResolved = null) {
+    const signature = backgroundResolved ? JSON.stringify(backgroundResolved) : null;
+    if (host.appearance === appearance && host.backgroundAppearanceSignature === signature
+        && host.backgroundRenderer === appearance?.renderers?.renderBackground && host.backgroundPaint) return host;
     host.appearance = appearance ?? null;
     host.backgroundAppearance = backgroundResolved ?? null;
-    host.backgroundAppearanceSignature = backgroundResolved
-      ? JSON.stringify(backgroundResolved) : null;
+    host.backgroundAppearanceSignature = signature;
     host.backgroundRenderer = appearance?.renderers?.renderBackground ?? null;
     host.backgroundPaint = null;
     host.backgroundPaintKey = null;

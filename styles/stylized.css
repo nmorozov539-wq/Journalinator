@@ -570,25 +570,10 @@
 
 /* --- Local overlap fade -------------------------------------------------------------------- */
 
-/* Every card silhouette is in one stable mask. White means "draw the thread"; an active
-   hovered/locked/editing note flips only its own polygon to the theme's fade luminance. */
-.jn-canvas .jn-thread-mask-shape {
-  fill: #fff;
-  transition:
-    fill var(--jn-sc-thread-fade-time, 160ms) linear,
-    opacity var(--jn-sc-thread-fade-time, 160ms) linear;
-}
-.jn-canvas .jn-thread-mask-shape.jn-thread-mask-active {
-  fill: var(--jn-sc-thread-fade-fill, #262626);
-}/* --- Link toolbar: screen-space, independent appearance controls --------------------------- */
+/* --- Link toolbar: screen-space, independent appearance controls --------------------------- */
 
 
 
-@media (prefers-reduced-motion: reduce) {
-  .jn-canvas .jn-thread-mask-shape {
-    transition: none;
-  }
-}
 
 /* --- Attachment pins (one shared pin type) ------------------------------------------------- */
 

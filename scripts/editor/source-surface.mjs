@@ -600,6 +600,10 @@ export class SourceSurface {
     const limited = lines.length > MAX_MIRROR_LINES ? lines.slice(0, MAX_MIRROR_LINES) : lines;
     const titleLine = this._parsed?.title?.present === true;
 
+    // Plain text and its caret use one native layout, including soft wraps at fractional zoom.
+    const nativeText = this._composing || (!titleLine && !folds.length);
+    this.mirror.style.opacity = nativeText ? "0" : "1";
+    this.textarea.style.color = nativeText ? "var(--jn-paper-ink, #3c2b19)" : "transparent";
     const fragment = document.createDocumentFragment();
     let offset = 0;
     for (let index = 0; index < limited.length; index += 1) {

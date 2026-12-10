@@ -40,14 +40,15 @@ export function createCardController(host) {
     const appearance = host._resolveNoteAppearance(note._id);
     const stampAppearance = typeof host.callbacks.resolveStampAppearance === "function"
       ? host.callbacks.resolveStampAppearance(note._id) : null;
-    const preview = host.isNoteLocked(note._id) ? getNotePreview(note._id) : null;
+    const locked = host.isNoteLocked(note._id);
+    const preview = locked ? getNotePreview(note._id) : null;
     const system = note.system ?? {};
     const card = host.layout.cards?.[note._id] ?? null;
     const attachedPins = pinsByNote ? (pinsByNote.get(note._id) ?? []) : [];
     const attachedLabels = labelsByNote ? (labelsByNote.get(note._id) ?? []) : [];
     const pinAppearances = Object.keys(card?.anchors ?? {}).map(anchorId =>
       JSON.stringify(host._resolvePinAppearance?.({ attached: true, noteId: note._id, anchorId }) ?? null));
-    const lock = host.isNoteLocked(note._id) ? getNoteEditor(note._id) : null;
+    const lock = locked ? getNoteEditor(note._id) : null;
     const author = game.users?.get?.(system.authorId);
     const stampKey = stamp
       ? `${stamp.dataset?.stampLabelId ?? ""}:${stamp.dataset?.sealCorner ?? ""}:${stamp.getAttribute?.("style") ?? ""}`
@@ -70,7 +71,7 @@ export function createCardController(host) {
       Number.isFinite(availableWidth) ? String(availableWidth) : "full",
       host.fontVersion,
       host.imageVersion,
-      host.isNoteLocked(note._id) ? 1 : 0,
+      locked ? 1 : 0,
       lock?.userName ?? "",
       lock?.leaseToken ?? "",
       host.editingNoteId === note._id ? 1 : 0,

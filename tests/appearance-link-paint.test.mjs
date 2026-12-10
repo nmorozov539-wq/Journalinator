@@ -259,7 +259,7 @@ test("patterns, loose ends, material fallback and thickness stay canonical", () 
   cleanup(canvas);
 });
 
-test("hit paths, pins, masks, classes and routes are unchanged by the canonical renderer", () => {
+test("hit paths, pins, classes and routes are unchanged by the canonical renderer", () => {
   const a = makeNote("HostNoteA", "# A");
   const b = makeNote("HostNoteB", "# B");
   const c = makeNote("HostNoteC", "# C");
@@ -293,19 +293,9 @@ test("hit paths, pins, masks, classes and routes are unchanged by the canonical 
     .map(pin => [pin.getAttribute("cx"), pin.getAttribute("cy")]);
   assert.deepEqual(markers(canonicalHost), markers(legacyHost), "board-pin markers are unchanged");
 
-  const masked = host => [...host.querySelectorAll("[mask]")]
-    .map(node => node.getAttribute("mask").replace(/\d+\)$/, ")"));
-  assert.deepEqual(masked(canonicalHost), masked(legacyHost), "the same shared mask wraps strokes");
-  assert.equal(canonicalHost.querySelectorAll(".jn-thread-pin[data-pin-index]")[0]
-    .closest("[mask]"), null, "board-pin markers stay outside the mask");
-
-  const canonicalMask = canonical.svg.querySelector("mask");
-  const legacyMask = legacy.svg.querySelector("mask");
-  assert.equal(canonicalMask.getAttribute("id").replace(/\d+$/, ""),
-    legacyMask.getAttribute("id").replace(/\d+$/, ""));
-  assert.deepEqual(
-    [...canonicalMask.querySelectorAll(".jn-thread-mask-shape")].map(shape => shape.getAttribute("points")),
-    [...legacyMask.querySelectorAll(".jn-thread-mask-shape")].map(shape => shape.getAttribute("points")));
+  for (const canvas of [canonical, legacy]) {
+    assert.equal(canvas.svg.querySelector("mask, [mask]"), null);
+  }
 
   assert.equal(canonicalHost.getAttribute("data-id"), "l1");
   assert.equal(pinGroup(canonical).getAttribute("data-pin-link"), "p1");
