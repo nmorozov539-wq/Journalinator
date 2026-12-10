@@ -47,7 +47,13 @@ export async function handlePrivateTransferMessage(message, senderUserId) {
       return;
     }
     if (!game.users.get(senderUserId)) return;
-    const page = privateStore.findActive(senderUserId);
+    let page;
+    try {
+      page = privateStore.activeFor(senderUserId);
+    } catch (err) {
+      notifyUser(senderUserId, err.message);
+      return;
+    }
     if (!page) {
       notifyUser(senderUserId, t("JN.Transfer.NoPrivateSpace"));
       return;
@@ -188,7 +194,13 @@ export async function handleSharedTransferMessage(message, senderUserId) {
   };
 
   if (toUserId === senderUserId) {
-    const page = privateStore.findActive(senderUserId);
+    let page;
+    try {
+      page = privateStore.activeFor(senderUserId);
+    } catch (err) {
+      notifyUser(senderUserId, err.message);
+      return;
+    }
     if (!page) {
       notifyUser(senderUserId, t("JN.Transfer.NoPrivateSpace"));
       return;
@@ -206,7 +218,9 @@ export async function handleSharedTransferMessage(message, senderUserId) {
     }
     try {
       const result = importPrivateTransfer(privateStore.read(page), transfer, senderUserId);
-      await privateStore.save(page, result.workspace, privateStore.flags(page).rev ?? 0);
+      await privateStore.save(page, result.workspace, privateStore.flags(page).rev ?? 0, {
+        local: true, senderUserId
+      });
       acknowledgeWriteApplied(senderUserId, { ...payload, action: "imported", count: result.imported.length });
     } catch (err) {
       notifyUser(senderUserId, err.message);
@@ -258,7 +272,13 @@ export async function handlePublishPrivateMessage(message, senderUserId) {
     notifyUser(senderUserId, t("JN.Transfer.TooMany", { max: MAX_TRANSFER_NOTES }));
     return;
   }
-  const page = privateStore.findActive(senderUserId);
+  let page;
+  try {
+    page = privateStore.activeFor(senderUserId);
+  } catch (err) {
+    notifyUser(senderUserId, err.message);
+    return;
+  }
   if (!page) {
     notifyUser(senderUserId, t("JN.Transfer.NoPrivateSpace"));
     return;

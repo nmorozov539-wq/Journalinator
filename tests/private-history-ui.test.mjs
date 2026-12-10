@@ -70,6 +70,7 @@ function freshUser() {
 
 async function seedWorkspace({ body = "# Current\n\nNow", snapshots = [] } = {}) {
   const user = freshUser();
+  game.user = user;
   const page = await privateStore.createFor(user);
   const workspace = privateStore.read(page);
   const { note, card } = privateStore.makeNote({ body, x: 20, y: 20, cards: {} });

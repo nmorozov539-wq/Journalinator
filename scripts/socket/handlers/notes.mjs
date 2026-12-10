@@ -13,7 +13,7 @@ import {
   DOCUMENT_ID_RE, MAX_NOTE_BATCH, MAX_NOTE_BODY_LENGTH, MODULE_ID, addMainAnchor,
   allSharedNoteList, clampCoordinate, cleanIncomingAppearance, cleanNoteSkin,
   commitSharedGraph, deepClone, isObject, layoutPage, liveSharedNotePages,
-  notePageName, pruneSharedAnchors, reportGraphFailure, routeWaypointCleanup,
+  notePageName, pruneSharedAnchors, reportGraphFailure, requestIdOf, routeWaypointCleanup,
   sanitizeAttachmentFields, sharedWorldWritable, unlockedOrReject
 } from "../core.mjs";
 import { acknowledgeWriteApplied, notifyUser } from "../transport.mjs";
@@ -24,7 +24,9 @@ import { t } from "../../i18n.mjs";
  * happens before any document write. If the card cannot be created, the just-created
  * page is deleted again so no orphan note survives.
  */
-export async function createV2NotePage(shared, fields, senderUserId, { noteId, source = "create" } = {}) {
+export async function createV2NotePage(shared, fields, senderUserId, {
+  noteId, source = "create", requestId = null
+} = {}) {
   const id = typeof noteId === "string" && DOCUMENT_ID_RE.test(noteId)
     ? noteId : foundry.utils.randomID();
   const body = typeof fields?.body === "string" ? fields.body : null;
@@ -55,6 +57,23 @@ export async function createV2NotePage(shared, fields, senderUserId, { noteId, s
   const layout = layoutPage(shared);
   if (!layout) return { error: "invalid" };
 
+  // The page and layout card together mark a completed request. A new GM tab can
+  // acknowledge a retry after the first GM committed it without its in-memory cache.
+  if (requestId) {
+    const previous = allSharedNoteList(shared).find(page => {
+      const receipt = page.flags?.[MODULE_ID]?.creationRequest;
+      return receipt?.id === requestId && receipt.source === source && receipt.userId === senderUserId;
+    });
+    if (previous) {
+      const card = layout.system.cards?.[previous.id];
+      if (!card && !previous.system.deleted) return { error: "invalid" };
+      return {
+        page: previous, card: card ?? null, skin: previous.system.skin, replayed: true,
+        creationTypeId: normalizeCreationTypeId(previous.system.creationTypeId)
+      };
+    }
+  }
+
   const seeded = seededSkin(skin, id);
   const now = Date.now();
   let page;
@@ -63,6 +82,9 @@ export async function createV2NotePage(shared, fields, senderUserId, { noteId, s
       _id: id,
       name: notePageName(id),
       type: `${MODULE_ID}.note`,
+      ...(requestId ? { flags: {
+        [MODULE_ID]: { creationRequest: { id: requestId, source, userId: senderUserId } }
+      } } : {}),
       system: {
         schemaVersion: 2,
         body,
@@ -169,7 +191,7 @@ export async function handlePasteNote(shared, message, senderUserId) {
       // revision 0; no legacy block arrays and no source identity are accepted.
       if (!sharedWorldWritable(shared)) {
         notifyUser(senderUserId, t("JN.Notices.IncompatibleData"));
-        return;
+        return false;
       }
       const created = await createV2NotePage(shared, {
         body: message.body, layout: message.layout, skin: message.skin,
@@ -177,13 +199,15 @@ export async function handlePasteNote(shared, message, senderUserId) {
         creationTypeId: normalizeCreationTypeId(message.creationTypeId),
         appearance: isObject(message.appearance) ? message.appearance : null,
         x: message.x, y: message.y
-      }, senderUserId, { source: "paste" });
+      }, senderUserId, { source: "paste", requestId: requestIdOf(message.requestId) });
       if (created.error) {
         notifyUser(senderUserId, t("JN.Notices.InvalidNotePayload"));
-        return;
+        return false;
       }
-      acknowledgeWriteApplied(senderUserId, { kind: "paste", noteId: created.page.id });
-      return;
+      if (!created.replayed) {
+        acknowledgeWriteApplied(senderUserId, { kind: "paste", noteId: created.page.id });
+      }
+      return true;
 }
 
 export async function handleSetNoteAttachment(shared, message, senderUserId) {
@@ -207,7 +231,7 @@ export async function handleSetNoteAttachment(shared, message, senderUserId) {
 
 export async function handleDeleteNote(shared, message, senderUserId) {
       const page = shared.pages.get(message.noteId);
-      if (!page || page.type !== `${MODULE_ID}.note` || page.system.deleted) return;
+      if (!page || page.type !== `${MODULE_ID}.note` || page.system.deleted) return false;
       const layout = layoutPage(shared);
       const lastCard = layout?.system.cards[message.noteId] ?? null;
       const undoId = typeof message.undoId === "string" && DOCUMENT_ID_RE.test(message.undoId)
@@ -215,35 +239,41 @@ export async function handleDeleteNote(shared, message, senderUserId) {
       // Route A deletion policy: remove only this note's waypoints from every shared link (trashed
       // owners included, so a later restore cannot reattach them). Links and their ids survive.
       const cleanup = routeWaypointCleanup(shared, page.id);
-      if (!unlockedOrReject([page.id, ...cleanup.before.map(state => state.noteId)], senderUserId)) return;
-      try {
-        for (const update of cleanup.updates) {
-          await shared.pages.get(update.noteId)?.update({ "system.links": update.links });
-        }
-        await page.update({ "system.deleted": { at: Date.now(), by: senderUserId, lastCard, undoId } });
-      } catch (err) {
-        // Roll the route arrays back; a failed delete must not silently strip waypoints.
-        for (const state of cleanup.before) {
-          await shared.pages.get(state.noteId)?.update({
-            "system.links": deepClone(state.links)
-          }).catch(() => {});
-        }
-        console.error("Journalinator: note deletion failed", err);
-        return;
+      if (!unlockedOrReject([page.id, ...cleanup.before.map(state => state.noteId)], senderUserId)) return false;
+      // One transaction covers the route-owner rewrites, the note's deleted metadata and the
+      // card removal. A failure restores every touched document before the error returns.
+      const writes = new Map();
+      const addWrite = (target, changes) => {
+        if (!target) return;
+        writes.set(target, { ...(writes.get(target) ?? {}), ...changes });
+      };
+      for (const update of cleanup.updates) {
+        addWrite(shared.pages.get(update.noteId), { "system.links": update.links });
       }
-      if (layout) await layout.update({ [`system.cards.-=${message.noteId}`]: null });
-      // Confirm only after the note and its card both landed. The requester shows the recovery
-      // notice from this ack, so a failed or rolled-back delete never claims success.
+      addWrite(page, { "system.deleted": { at: Date.now(), by: senderUserId, lastCard, undoId } });
+      const applied = await commitSharedGraph({
+        label: "note deletion",
+        layout,
+        layoutChanges: layout ? { [`system.cards.-=${message.noteId}`]: null } : null,
+        pageWrites: [...writes],
+        pages: [page, ...cleanup.before.map(state => shared.pages.get(state.noteId))]
+      });
+      if (!applied.ok) {
+        reportGraphFailure(senderUserId, applied);
+        return false;
+      }
+      // Confirm only after the note, its card and every route owner both landed. The requester
+      // shows the recovery notice from this ack, so a failed delete never claims success.
       acknowledgeWriteApplied(senderUserId, { kind: "delete", undoId });
-      return;
+      return true;
 }
 
 export async function handleDeleteNotes(shared, message, senderUserId) {
       if (!Array.isArray(message.noteIds) || !message.noteIds.length
-          || message.noteIds.length > MAX_NOTE_BATCH) return;
-      if (new Set(message.noteIds).size !== message.noteIds.length) return;
+          || message.noteIds.length > MAX_NOTE_BATCH) return false;
+      if (new Set(message.noteIds).size !== message.noteIds.length) return false;
       const pages = liveSharedNotePages(shared, message.noteIds);
-      if (!pages) return;
+      if (!pages) return false;
       const layout = layoutPage(shared);
       const undoId = typeof message.undoId === "string" && DOCUMENT_ID_RE.test(message.undoId)
         ? message.undoId : null;
@@ -269,52 +299,52 @@ export async function handleDeleteNotes(shared, message, senderUserId) {
       // The whole selection plus every route owner it touches must be unlocked before any write.
       if (!unlockedOrReject([
         ...message.noteIds, ...cleanupBefore.map(state => state.noteId)
-      ], senderUserId)) return;
+      ], senderUserId)) return false;
 
       const lastCards = new Map(pages.map(page => [page.id, layout?.system.cards?.[page.id] ?? null]));
-      const beforeDeleted = pages.map(page => ({
-        page, deleted: deepClone(page.system.deleted)
-      }));
       const deletedAt = Date.now();
-      try {
-        for (const update of cleanupUpdates) {
-          await shared.pages.get(update.noteId)?.update({ "system.links": update.links });
-        }
-        for (const page of pages) {
-          await page.update({
-            "system.deleted": {
-              at: deletedAt, by: senderUserId, lastCard: lastCards.get(page.id), undoId
-            }
-          });
-        }
-      } catch (err) {
-        for (const state of beforeDeleted) {
-          await state.page.update({ "system.deleted": deepClone(state.deleted) }).catch(() => {});
-        }
-        for (const state of cleanupBefore) {
-          await shared.pages.get(state.noteId)?.update({
-            "system.links": deepClone(state.links)
-          }).catch(() => {});
-        }
-        console.error("Journalinator: note group deletion failed", err);
-        return;
+      const writes = new Map();
+      const addWrite = (target, changes) => {
+        if (!target) return;
+        writes.set(target, { ...(writes.get(target) ?? {}), ...changes });
+      };
+      for (const update of cleanupUpdates) {
+        addWrite(shared.pages.get(update.noteId), { "system.links": update.links });
       }
-      if (layout) {
-        const changes = Object.fromEntries(message.noteIds.map(noteId =>
-          [`system.cards.-=${noteId}`, null]));
-        await layout.update(changes);
+      for (const page of pages) {
+        addWrite(page, {
+          "system.deleted": {
+            at: deletedAt, by: senderUserId, lastCard: lastCards.get(page.id), undoId
+          }
+        });
       }
-      acknowledgeWriteApplied(senderUserId, { kind: "delete", undoId, noteIds: [...message.noteIds] });
-      return;
+      const layoutChanges = layout
+        ? Object.fromEntries(message.noteIds.map(noteId => [`system.cards.-=${noteId}`, null]))
+        : null;
+      const applied = await commitSharedGraph({
+        label: "note group deletion",
+        layout,
+        layoutChanges,
+        pageWrites: [...writes],
+        pages: [...pages, ...cleanupBefore.map(state => shared.pages.get(state.noteId))]
+      });
+      if (!applied.ok) {
+        reportGraphFailure(senderUserId, applied);
+        return false;
+      }
+      acknowledgeWriteApplied(senderUserId, {
+        kind: "delete", undoId, noteIds: [...message.noteIds]
+      });
+      return true;
 }
 
 export async function handleRestoreNote(shared, message, senderUserId) {
       const page = shared.pages.get(message.noteId);
-      if (!page || page.type !== `${MODULE_ID}.note` || !page.system.deleted) return;
+      if (!page || page.type !== `${MODULE_ID}.note` || !page.system.deleted) return false;
       if (message.undoId !== undefined
           && (typeof message.undoId !== "string" || !DOCUMENT_ID_RE.test(message.undoId)
-            || page.system.deleted.undoId !== message.undoId || page.system.deleted.by !== senderUserId)) return;
-      if (!unlockedOrReject(message.noteId, senderUserId)) return;
+            || page.system.deleted.undoId !== message.undoId || page.system.deleted.by !== senderUserId)) return false;
+      if (!unlockedOrReject(message.noteId, senderUserId)) return false;
       const layout = layoutPage(shared);
       const lastCard = page.system.deleted.lastCard;
       const cardSize = card => {
@@ -339,12 +369,11 @@ export async function handleRestoreNote(shared, message, senderUserId) {
         spot = findFreeSpot(layout?.system.cards ?? {}, 220, 120, 0, 0);
       }
 
-      // The Foundry page name is a permanent `jn-note-<id>` value; restore never renames it.
-      await page.update({ "system.deleted": null });
+      // Copy the whole stored card back instead of hand-picking geometry, so anchor registries
+      // (and any future card fields) survive a trash/restore roundtrip.
+      let restoredCard = null;
       if (layout) {
-        // Copy the whole stored card back instead of hand-picking geometry, so anchor registries
-        // (and any future card fields) survive a trash/restore roundtrip.
-        const restoredCard = lastCard
+        restoredCard = lastCard
           ? { ...foundry.utils.deepClone(lastCard), x: spot.x, y: spot.y, ports: cardPorts(lastCard) }
           : {
             x: spot.x, y: spot.y,
@@ -359,16 +388,30 @@ export async function handleRestoreNote(shared, message, senderUserId) {
         restoredCard.anchors = resolveAttachment(page).mainPinEnabled
           ? addMainAnchor(restoredAnchors, page.system.authorId ?? "")
           : restoredAnchors;
-        await layout.update({ [`system.cards.${message.noteId}`]: restoredCard });
       }
-      return;
+      // The Foundry page name is a permanent `jn-note-<id>` value; restore never renames it.
+      // Clear the deleted marker and restore the card together so a failed card write cannot
+      // leave a visible note with no card (or consume the trash entry).
+      const applied = await commitSharedGraph({
+        label: "note restore",
+        layout: restoredCard ? layout : null,
+        layoutChanges: restoredCard ? { [`system.cards.${message.noteId}`]: restoredCard } : null,
+        pageWrites: [[page, { "system.deleted": null }]],
+        pages: [page]
+      });
+      if (!applied.ok) {
+        reportGraphFailure(senderUserId, applied);
+        return false;
+      }
+      acknowledgeWriteApplied(senderUserId, { kind: "restore", noteId: message.noteId });
+      return true;
 }
 
 export async function handleEmptyTrash(shared, message, senderUserId) {
-      if (!game.users.get(senderUserId)?.isGM) return; // only the GM may permanently empty the trash (spec §10/§11)
+      if (!game.users.get(senderUserId)?.isGM) return false; // only the GM may permanently empty the trash (spec §10/§11)
       const trashed = shared.pages.filter(p => p.type === `${MODULE_ID}.note` && p.system.deleted);
       const trashedIds = new Set(trashed.map(p => p.id));
-      if (!trashedIds.size) return;
+      if (!trashedIds.size) return false;
       const layout = layoutPage(shared);
       const dependencies = layout
         ? layoutDependencies(layout.system, trashedIds)
@@ -428,5 +471,6 @@ export async function handleEmptyTrash(shared, message, senderUserId) {
         noteIds: [...trashedIds],
         byUserId: senderUserId
       });
-      return;
+      acknowledgeWriteApplied(senderUserId, { kind: "trash", noteIds: [...trashedIds] });
+      return true;
 }

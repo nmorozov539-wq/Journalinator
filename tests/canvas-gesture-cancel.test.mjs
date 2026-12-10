@@ -129,3 +129,54 @@ test("R11 Escape cancellation restores a pins-only group drag and keeps a stamp 
     canvas.root.remove();
   }
 });
+
+test("wheel zoom keeps its cursor anchor while a pan is in progress", () => {
+  const { canvas } = mount();
+  try {
+    canvas.view = { x: 10, y: 20, k: 0.5 };
+    pointer(canvas.root, "pointerdown", 100, 100, { button: 1, buttons: 4 });
+    pointer(canvas.root, "pointermove", 120, 110, { buttons: 4 });
+
+    const anchor = canvas.viewport.toWorld(120, 110);
+    canvas.root.dispatchEvent(new window.WheelEvent("wheel", {
+      bubbles: true, cancelable: true, clientX: 120, clientY: 110, deltaY: -120
+    }));
+    assert.ok(canvas.view.k > 0.5);
+    const afterZoom = canvas.viewport.toWorld(120, 110);
+    assert.ok(Math.abs(afterZoom.x - anchor.x) < 1e-8);
+    assert.ok(Math.abs(afterZoom.y - anchor.y) < 1e-8);
+
+    const zoomed = { ...canvas.view };
+    pointer(canvas.root, "pointermove", 125, 117, { buttons: 4 });
+    assert.deepEqual(canvas.view, { x: zoomed.x + 5, y: zoomed.y + 7, k: zoomed.k });
+
+    canvas.root.dispatchEvent(new Event("lostpointercapture", { bubbles: true }));
+    assert.equal(canvas.input.hasActiveGesture(), false);
+    pointer(canvas.root, "pointermove", 350, 350);
+    assert.deepEqual(canvas.view, { x: zoomed.x + 5, y: zoomed.y + 7, k: zoomed.k });
+  } finally {
+    canvas.disconnectGeometry();
+    canvas.root.remove();
+  }
+});
+
+test("the first document update keeps a camera already zoomed on an empty board", () => {
+  const { canvas } = mount();
+  try {
+    canvas.update([], { cards: {} });
+    Object.defineProperties(canvas.root, {
+      clientWidth: { value: 800 },
+      clientHeight: { value: 600 }
+    });
+    canvas.root.getBoundingClientRect = () => ({ left: 0, top: 0, width: 800, height: 600 });
+    canvas.root.dispatchEvent(new window.WheelEvent("wheel", {
+      bubbles: true, cancelable: true, clientX: 200, clientY: 200, deltaY: 120
+    }));
+    const zoomed = { ...canvas.view };
+    canvas.update(notesStore.getAllNotes(), notesStore.getLayout());
+    assert.deepEqual(canvas.view, zoomed);
+  } finally {
+    canvas.disconnectGeometry();
+    canvas.root.remove();
+  }
+});

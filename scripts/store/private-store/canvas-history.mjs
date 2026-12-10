@@ -91,7 +91,9 @@ export async function replayPrivateCanvas(store, page, direction) {
       workspace.notes = notes; workspace.trash = trash;
       workspace.layout = { ...restoreVisual(workspace.layout, next.layout),
         ...(Object.hasOwn(workspace.layout, "viewport") ? { viewport: workspace.layout.viewport } : {}) };
-      await store.save(page, workspace, status.rev, { history: false, inspected: status });
+      await store.save(page, workspace, status.rev, {
+        history: false, inspected: status, origin: "client"
+      });
       return true;
     } catch (error) {
       console.error("Journalinator: private canvas history failed", error);

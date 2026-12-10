@@ -202,6 +202,7 @@ export function createViewportController(host) {
     k = clamp(k, nativeMin(), nativeMax());
     const rect = viewportRect();
     const px = clientX - rect.left, py = clientY - rect.top;
+    host.hasCentered = true;
     host.viewUserInitiated = true;
     host.view.x = px - (px - host.view.x) * k / host.view.k;
     host.view.y = py - (py - host.view.y) * k / host.view.k;

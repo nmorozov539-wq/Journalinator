@@ -19,11 +19,11 @@ const TYPES = new Set([
 ]);
 const histories = new Map();
 let epoch = null;
-function historyFor(userId, acknowledge) {
+function historyFor(userId, publishState) {
   const key = `${game.world?.id ?? ""}:${game.users.activeGM?.id}:${authorityEpoch()}`;
   if (epoch !== key) { histories.clear(); epoch = key; }
   if (!histories.has(userId)) histories.set(userId, createCanvasHistory({
-    changed: state => acknowledge(userId, { kind: "canvasHistory", ...state })
+    changed: state => publishState(userId, { kind: "canvasHistory", ...state })
   }));
   return histories.get(userId);
 }
@@ -149,12 +149,14 @@ async function replayShared(history, message, userId, notify) {
 }
 
 /** Runs inside the existing GM write queue, so capture, mutation and record are one turn. */
-export async function withSharedCanvasHistory(message, userId, action, { acknowledge, notify }) {
-  const history = historyFor(userId, acknowledge);
+export async function withSharedCanvasHistory(message, userId, action, { acknowledge, publishState = acknowledge, notify }) {
+  const history = historyFor(userId, publishState);
   if (message.type === "canvasHistory") {
     if (!["undo", "redo", "status"].includes(message.direction)) return false;
     const result = message.direction === "status" ? true : await replayShared(history, message, userId, notify);
-    acknowledge(userId, { kind: "canvasHistory", ...history.state() });
+    acknowledge(userId, {
+      kind: "canvasHistory", ...history.state(), applied: result !== false
+    });
     return result;
   }
   const track = TYPES.has(message.type) && !(message.type === "applyAppearance" && message.target?.board === "private");

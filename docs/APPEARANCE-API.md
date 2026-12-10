@@ -419,9 +419,10 @@ properties from data, and do not treat the legacy `--jn-*` variables as the cano
   requires an existing edit lease. The adapter's `plan` is a local preflight only; the socket
   handler revalidates sender identity, permissions, locks, lease/target binding and revision
   inside the authoritative boundary. A missing GM means read-only.
-- **Private board:** writes use the owner-scoped private workspace/CAS path, never the shared GM
-  socket. A note target additionally uses the active `PrivateEditCoordinator` lock and preserves
-  body revision/history. Writes are serialized per workspace.
+- **Private board:** writes use the owner-scoped workspace and its revision guard. An online active
+  GM serializes private save requests. With the GM offline, the workspace lock coordinates direct
+  writes within one browser profile when Web Locks are available. A note target also uses the active
+  `PrivateEditCoordinator` lock and preserves body revisions and history.
 - **Viewer preferences:** client-local, serialized per adapter instance, stored per user in
   `appearancePreferences`. Reads expose only the current user's section.
 - **Shared interface:** only the active GM may write the world envelope. Followers read the last

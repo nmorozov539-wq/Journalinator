@@ -10,7 +10,9 @@
  */
 import { withCanvasHistoryGroup } from "../../canvas-history.mjs";
 import { t } from "../../i18n.mjs";
-import { requestEditReply, requestWrite } from "../../socket.mjs";
+import {
+  requestEditReply, requestWrite, requestWriteApplied
+} from "../../socket.mjs";
 import { notesStore } from "../../store/notes-store.mjs";
 import { clientSessionId, gmEpoch } from "../../edit-session.mjs";
 import { normalizeCreationTypeId } from "../../creation-provenance.mjs";
@@ -207,11 +209,17 @@ export function createUndoController(host) {
       return true;
     }
     const position = host._sharedCanvas().newCardPosition();
+    let pasted = 0;
     for (const entry of clipboard) {
-      await requestWrite(clipboardPasteMessage(entry, position));
+      if (await requestWriteApplied(clipboardPasteMessage(entry, position))) pasted++;
     }
-    ui.notifications?.info(t("JN.Clipboard.Pasted", { count: clipboard.length }));
-    return true;
+    if (pasted) ui.notifications?.info(t("JN.Clipboard.Pasted", { count: pasted }));
+    if (pasted < clipboard.length) {
+      ui.notifications?.warn(t("JN.Clipboard.PasteFailed", {
+        count: clipboard.length - pasted
+      }));
+    }
+    return pasted > 0;
   }
 
   function deleteNotes(ids, { clearSelection = true } = {}) {
@@ -231,7 +239,8 @@ export function createUndoController(host) {
     const undoId = foundry.utils.randomID();
     if (clearSelection) host._sharedCanvas().clearSelection();
     expectDeleteAcks(undoId, unique.length);
-    return requestWrite({ type: "deleteNotes", noteIds: unique, undoId }) ?? true;
+    // Success follows the GM's applied acknowledgement, not merely sending the request.
+    return requestWriteApplied({ type: "deleteNotes", noteIds: unique, undoId });
   }
 
   /**
@@ -284,7 +293,7 @@ export function createUndoController(host) {
       return workspace?.page ? workspace[direction]() : false;
     }
     if (!game.users?.activeGM) return false;
-    return requestWrite({ type: "canvasHistory", direction, clientSessionId });
+    return requestWriteApplied({ type: "canvasHistory", direction, clientSessionId });
   }
   function undoLatest() { return replayLatest("undo"); }
   function redoLatest() { return replayLatest("redo"); }

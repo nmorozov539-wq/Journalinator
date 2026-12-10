@@ -473,7 +473,7 @@ export function createClipboardController(host, {
       if (removedRefs.has(link?.source) || removedRefs.has(link?.target)) delete data.layout.pinLinks[id];
     }
     try {
-      await privateStore.save(validation.page, data, validation.status.rev);
+      await privateStore.save(validation.page, data, validation.status.rev, { origin: "client" });
       return true;
     } catch {
       return false;

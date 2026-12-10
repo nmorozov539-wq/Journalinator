@@ -74,7 +74,7 @@ export async function persistPrivateWorkspace({
   }
 
   const saved = await privateStore.save(page, data, expectedRev, {
-    historyGroup, history,
+    historyGroup, history, origin: "client",
     ...(inspected?.ok && Number(inspected.rev) === expectedRev ? { inspected } : {})
   });
   return { workspace: saved.workspace, rev: saved.rev };

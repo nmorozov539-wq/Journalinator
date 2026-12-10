@@ -6,10 +6,12 @@
   background-size:max(12px,calc(48px * var(--jn-board-zoom,1))) max(12px,calc(48px * var(--jn-board-zoom,1)));
   background-position:var(--jn-board-pattern-pos,0 0); pointer-events:none;
 }
-/* Card layers occupy 10 through 20. */
+/* Card layers occupy 10 through 20. Threads paint above cards, but their hit targets stay below
+   cards so a crossing thread cannot steal an ordinary card click, drag or edit gesture. Exposed
+   thread segments still hit because no card covers them. */
 .jn-canvas .jn-links { z-index:26; }
 .jn-canvas .jn-pin-links { z-index:28; }
 .jn-canvas .jn-pin-layer { z-index:30; }
-.jn-canvas .jn-link-hits { z-index:29; }
+.jn-canvas .jn-link-hits { z-index:9; }
 .jn-note-layer-control[hidden] { display:none; }
 .jn-canvas .jn-wheel-hint { color:var(--jn-text); background:var(--jn-panel); border:1px solid var(--jn-line); }

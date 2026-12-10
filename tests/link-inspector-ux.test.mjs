@@ -73,7 +73,7 @@ test("a selected pin link keeps its inspector across style writes and still dese
   canvas.update(notes, layout);
 
   const pinGroup = () => canvas.pinLinksSvg.querySelector('[data-pin-link="pin1"]');
-  clickLink(canvas, '[data-pin-link="pin1"] .jn-pin-link-hit');
+  clickLink(canvas, '.jn-pin-link-hit[data-id="pin1"]');
   assert.equal(canvas.selectedLinkId, "pin1");
   assert.equal(canvas.floatingToolbar.hidden, false, "selecting a pin link opens the inspector");
   assert.ok(pinGroup().classList.contains("jn-link-selected"));
@@ -113,7 +113,7 @@ test("a selected pin link keeps its inspector across style writes and still dese
 
   // Clicking the empty board still deselects.
   await new Promise(resolve => setTimeout(resolve, 450));
-  clickLink(canvas, '[data-pin-link="pin1"] .jn-pin-link-hit');
+  clickLink(canvas, '.jn-pin-link-hit[data-id="pin1"]');
   assert.equal(canvas.selectedLinkId, "pin1");
   event(canvas.root, "pointerdown", 950, 750);
   event(canvas.root, "pointerup", 950, 750);
@@ -139,7 +139,7 @@ test("double-clicking a selected pin link still deletes it and closes the inspec
   canvas.root.getBoundingClientRect = () => fakeRect(1000, 800);
   canvas.update(notes, layout);
 
-  const hit = () => canvas.pinLinksSvg.querySelector('[data-pin-link="pin1"] .jn-pin-link-hit');
+  const hit = () => canvas.pinLinkHits.querySelector('[data-id="pin1"]');
   event(hit(), "pointerdown", 200, 100);
   event(hit(), "pointerup", 200, 100);
   assert.equal(canvas.selectedLinkId, "pin1");

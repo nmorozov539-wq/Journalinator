@@ -304,14 +304,17 @@ export class NoteEditorSession {
     if (!this._lease || TERMINAL_STATES.has(this._state)) {
       return { ok: false, type: "error", reason: this._state };
     }
+    const lease = this._lease;
     let reply;
     try {
-      reply = await this.transport.heartbeat({ noteId: this.noteId, lease: this._lease });
+      reply = await this.transport.heartbeat({ noteId: this.noteId, lease });
     } catch (error) {
+      if (this._lease !== lease) return { ok: false, type: "error", reason: "leaseChanged" };
       this._reportError(error);
       this.applyLeaseLost("leaseLost");
       return { ok: false, type: "error", reason: "leaseLost" };
     }
+    if (this._lease !== lease) return { ok: false, type: "error", reason: "leaseChanged" };
     if (reply?.type === "noteEditHeartbeatAck") {
       if ((reply.leaseToken && reply.leaseToken !== this._lease.leaseToken)
           || (reply.gmEpoch && reply.gmEpoch !== this._lease.gmEpoch)) {
@@ -323,6 +326,16 @@ export class NoteEditorSession {
       this._scheduleHeartbeat();
       if (this._dirty) this._ensureAutosaveScheduled();
       return { ok: true, type: reply.type, reply };
+    }
+    if (reply?.type === "noteEditHeartbeatRejected") {
+      // Ignore a rejection for a token this session no longer owns; otherwise resolve loss now
+      // instead of waiting for the heartbeat timeout.
+      if (!reply.leaseToken || reply.leaseToken === this._lease.leaseToken) {
+        this.applyLeaseLost(reply.reason === "forced" ? "forced" : "leaseLost");
+      } else {
+        this._scheduleHeartbeat();
+      }
+      return { ok: false, type: reply.type, reason: reply.reason ?? "leaseLost", reply };
     }
     const reason = reply?.type === "noteEditRevoked"
       ? (reply.reason ?? "leaseLost")
@@ -466,6 +479,14 @@ export class NoteEditorSession {
       } else {
         this._setState("rejected", reason);
         this.flushDraft();
+      }
+      // An authenticated close that could not save still releases its authoritative lease. Keep
+      // the visible failure/conflict state and the local draft, but stop pretending to hold it.
+      if (reply.released) {
+        this._lease = null;
+        this._cancelPreview();
+        this._cancelAutosave();
+        this._stopHeartbeat();
       }
       this._restartHeartbeatIfPossible();
       return { ok: false, type: reply.type, reason, reply };
@@ -1162,10 +1183,12 @@ export class NoteEditorSession {
 
   async _heartbeatTick() {
     if (!this._lease || !this._heartbeatAllowed()) return;
+    const lease = this._lease;
     let reply;
     try {
-      reply = await this.transport.heartbeat({ noteId: this.noteId, lease: this._lease });
+      reply = await this.transport.heartbeat({ noteId: this.noteId, lease });
     } catch (error) {
+      if (this._lease !== lease) return;
       this._reportError(error);
       this._leaseUncertain = true;
       this._cancelPreview();
@@ -1177,6 +1200,7 @@ export class NoteEditorSession {
       return;
     }
 
+    if (this._lease !== lease) return;
     if (reply?.type === "noteEditHeartbeatAck") {
       if ((reply.leaseToken && reply.leaseToken !== this._lease.leaseToken)
           || (reply.gmEpoch && reply.gmEpoch !== this._lease.gmEpoch)) {
@@ -1187,6 +1211,16 @@ export class NoteEditorSession {
       if (this._state === "offline") this._setState("editing", null);
       this._scheduleHeartbeat();
       if (this._dirty && this._canAutosaveNow()) this._ensureAutosaveScheduled();
+      return;
+    }
+
+    if (reply?.type === "noteEditHeartbeatRejected") {
+      if (!reply.leaseToken || reply.leaseToken === this._lease.leaseToken) {
+        this.applyLeaseLost(reply.reason === "forced" ? "forced" : "leaseLost");
+      } else {
+        // A rejection for a superseded local token must not stop this session's heartbeat.
+        this._scheduleHeartbeat();
+      }
       return;
     }
 

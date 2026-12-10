@@ -11,6 +11,8 @@
  * Heartbeats keep an idle open editor alive; typing is irrelevant (D11).
  */
 
+import { hasWriteAuthority } from "./socket/authority.mjs";
+
 const MODULE_ID = "fvtt-journalinator";
 const CHANNEL = `module.${MODULE_ID}`;
 const CANVAS_ID = "shared";
@@ -89,7 +91,9 @@ function activeGMId() {
 }
 
 function selfIsActiveGM() {
-  return !!game.user?.id && activeGMId() === game.user.id;
+  // A second tab signed into the same GM account is not a second authority. It forwards writes
+  // to the tab holding the profile lock, so authority-only timers and epoch ownership stay there.
+  return !!game.user?.id && activeGMId() === game.user.id && hasWriteAuthority();
 }
 
 function leaseIdentity(entry) {
@@ -477,21 +481,25 @@ export function listPreviews() {
  * Replaces the whole mirror from a `noteEditState` snapshot. A different epoch is a
  * failover: old leases are cleared (with hooks) before the snapshot is applied.
  */
-export function applyEditState(notes, nextEpoch) {
+export function applyEditState(notes, nextEpoch, { merge = false } = {}) {
   if (nextEpoch != null && mirrorEpoch != null && nextEpoch !== mirrorEpoch) {
     clearEditorState("epochChanged");
   }
   mirrorEpoch = nextEpoch != null ? nextEpoch : mirrorEpoch;
 
   const incoming = new Map();
+  const listed = new Set();
   for (const note of Array.isArray(notes) ? notes : []) {
     if (!note || typeof note.noteId !== "string") continue;
+    listed.add(note.noteId);
     const lease = note.lease ?? null;
     const preview = note.preview ?? null;
     if (lease || preview) incoming.set(note.noteId, normalizeMirrorEntry(lease, preview));
   }
 
-  const changed = new Set([...mirror.keys(), ...incoming.keys()]);
+  // A scoped reply only proves the state of the note it names. Bulk resync replies are complete
+  // snapshots, so only those may delete leases/previews absent from the payload.
+  const changed = merge ? listed : new Set([...mirror.keys(), ...incoming.keys()]);
   for (const noteId of changed) {
     const previous = mirrorEntry(noteId);
     const next = incoming.get(noteId) ?? null;
@@ -685,7 +693,35 @@ let lastActiveGMId = Symbol("unset");
 function requestMirrorState(activeGM) {
   if (typeof activeGM !== "string") return;
   const requestId = randomToken();
-  game.socket?.emit(CHANNEL, { type: "requestNoteEditState", requestId }, { recipients: [activeGM] });
+  game.socket?.emit(CHANNEL, {
+    type: "requestNoteEditState",
+    requestId,
+    originClientSessionId: clientSessionId
+  }, { recipients: [activeGM] });
+}
+
+/**
+ * Announces a new authority generation after same-account GM-tab handover. Every other client
+ * clears its mirrored leases before requesting the new leader's snapshot, so leases owned by the
+ * closed tab cannot stay locked under the old epoch.
+ */
+export function broadcastAuthorityReset() {
+  if (!epoch) initializeAuthority();
+  // The promoted tab must also drop the old tab's mirror; broadcast only reaches the others.
+  clearEditorState("authorityChanged");
+  mirrorEpoch = epoch;
+  const message = { type: "noteEditAuthorityChanged", gmEpoch: epoch };
+  emitBroadcast(message);
+  return message;
+}
+
+/** Applies that broadcast: drop the old mirror, adopt the new epoch, then resync from the leader. */
+export function applyAuthorityReset(message) {
+  if (!isObject(message)) return false;
+  clearEditorState("authorityChanged");
+  if (typeof message.gmEpoch === "string") mirrorEpoch = message.gmEpoch;
+  requestMirrorState(activeGMId());
+  return true;
 }
 
 /**
@@ -704,7 +740,10 @@ export function startEditResync() {
       return;
     }
     if (current === game.user?.id) {
-      initializeAuthority();
+      // Only the profile-lock leader owns lease authority. A same-account follower asks the
+      // leader for the mirror instead of starting a second epoch with an empty lease map.
+      if (selfIsActiveGM()) initializeAuthority();
+      else requestMirrorState(current);
       return;
     }
     requestMirrorState(current);

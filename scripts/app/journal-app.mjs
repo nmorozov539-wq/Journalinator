@@ -138,6 +138,7 @@ export default class JournalApp extends ApplicationV2 {
   #renderScheduled = false;
   #boardFrame = null;
   #shellRenderPending = false;
+  #sharedCompatible = null;
   #closing = false;
   /** Internal seam: true while _replaceHTML swaps the shell, so search blur ignores teardown. */
   _replacingHTML = false;
@@ -149,6 +150,7 @@ export default class JournalApp extends ApplicationV2 {
     imageDialog: createPickerImageDialog({ pick: pickAppearanceImage })
   });
   #canvas = new JournalCanvas({
+    onPanEnd: () => this._resumeDeferredShellRender(),
     onVisualBoard: action => requestWrite({ type: "visualBoard", ...action }),
     onBoardToolChange: active => this._topbar?.syncBoardTool(active),
     onSelectNote: id => {
@@ -266,6 +268,7 @@ export default class JournalApp extends ApplicationV2 {
   });
 
   #private = new PrivateWorkspace({
+    onPanEnd: () => this._resumeDeferredShellRender(),
     onBoardToolChange: active => this._topbar?.syncBoardTool(active),
     onChange: () => {
       if (this.#closing) return;
@@ -354,7 +357,7 @@ export default class JournalApp extends ApplicationV2 {
       await this.#editor.suspend();
       if (this.#editor.isEditing()) return false;
     }
-    this.#view = "shared";
+    this._setView("shared");
     this._query = "";
     this._switcherOpen = false;
     this._filterAuthors.clear();
@@ -376,6 +379,7 @@ export default class JournalApp extends ApplicationV2 {
 
   /** Internal seam: switch the active board view (the shell controller owns the transition). */
   _setView(view) {
+    if (view !== this.#view) this._creation.cancelCreationEdit();
     this.#view = view;
   }
 
@@ -457,8 +461,8 @@ export default class JournalApp extends ApplicationV2 {
   }
 
   /** Internal seam: open the shared in-place editor. */
-  _beginEditing(noteId, point = null, noteOverride = null, focus = null, slot = null) {
-    return this._editorHost.beginEditing(noteId, point, noteOverride, focus, slot);
+  _beginEditing(noteId, point = null, noteOverride = null, focus = null, slot = null, canOpen = null) {
+    return this._editorHost.beginEditing(noteId, point, noteOverride, focus, slot, canOpen);
   }
 
   /** Internal seam: open the shared trash dialog. */
@@ -471,7 +475,7 @@ export default class JournalApp extends ApplicationV2 {
     return this._transfers.syncSelectionControls();
   }
 
-  /** Internal seam: resume a shell render deferred while an editor was open. */
+  /** Internal seam: resume a shell render deferred during editing or panning. */
   _resumeDeferredShellRender() {
     if (this.#shellRenderPending) this.#scheduleShellRender();
   }
@@ -489,24 +493,22 @@ export default class JournalApp extends ApplicationV2 {
   /** Coalesce document/user/appearance invalidations into at most one app-shell render. */
   #scheduleShellRender() {
     if (this.#closing) return;
-    const editing = this.#view === "private"
-      ? this.#private?.editor?.isEditing
-      : this.#editor?.isEditing?.();
-    const movingBoard = (this.#view === "private" ? this.#private?.canvas : this.#canvas)?.visualBoards.isInteracting;
-    if (editing || movingBoard) {
+    const shouldDefer = () => {
+      const isPrivate = this.#view === "private";
+      const canvas = isPrivate ? this.#private?.canvas : this.#canvas;
+      const editing = isPrivate ? this.#private?.editor?.isEditing : this.#editor?.isEditing?.();
+      if (!editing && !canvas?.visualBoards.isInteracting && !canvas?.input.isPanning()) return false;
       this.#shellRenderPending = true;
       this.#refreshBoard();
-      return;
-    }
-    if (this.#renderScheduled) return;
+      return true;
+    };
+    if (this.#renderScheduled || shouldDefer()) return;
     this.#renderScheduled = true;
     const run = () => {
       this.#renderScheduled = false;
-      if (!this.#closing && this.rendered) {
-        const canvas = this.#view === "private" ? this.#private?.canvas : this.#canvas;
-        if (canvas?.visualBoards.isInteracting) { this.#shellRenderPending = true; this.#refreshBoard(); }
-        else this.render();
-      }
+      if (this.#closing || !this.rendered || shouldDefer()) return;
+      this.#shellRenderPending = false;
+      this.render();
     };
     if (typeof queueMicrotask === "function") queueMicrotask(run);
     else globalThis.setTimeout?.(run, 0);
@@ -515,6 +517,20 @@ export default class JournalApp extends ApplicationV2 {
   /** Refresh one card (preview/lease) or fall back to the whole visible board. */
   #refreshNoteState(noteId) {
     if (this.#view === "private") {
+      // Shared lease/preview events are broadcast for every note. Only a note that actually
+      // belongs to the visible private workspace may touch it; a same-shaped shared id must not
+      // rebuild an unrelated private board.
+      if (noteId) {
+        const page = this.#private.page;
+        if (!page) return;
+        let belongs = false;
+        try {
+          belongs = Object.hasOwn(privateStore.read(page).notes ?? {}, noteId);
+        } catch {
+          return;
+        }
+        if (!belongs) return;
+      }
       const refreshed = noteId ? this.#private.canvas.refreshNote?.(noteId) : false;
       if (!refreshed) {
         this.#private.refreshCanvas();
@@ -595,6 +611,16 @@ export default class JournalApp extends ApplicationV2 {
       return;
     }
     if (scope !== "shared") return;
+    // A page edit can flip the whole journal between current and incompatible. The canvas
+    // refresh alone cannot add/remove the read-only notice and disabled shell controls, so a
+    // real compatibility transition rebuilds the shell once. Ordinary updates stay lightweight.
+    const compatible = notesStore.getSchemaStatus().current;
+    const wasCompatible = this.#sharedCompatible;
+    this.#sharedCompatible = compatible;
+    if (wasCompatible !== null && wasCompatible !== compatible) {
+      this.#scheduleShellRender();
+      return;
+    }
     if (this.#boardFrame !== null) return;
     this.#boardFrame = window.requestAnimationFrame(() => {
       this.#boardFrame = null;
@@ -611,6 +637,7 @@ export default class JournalApp extends ApplicationV2 {
   }
 
   _onFirstRender() {
+    this.#sharedCompatible = notesStore.getSchemaStatus().current;
     this.#editor.activate();
     this.#normalizePinsOnce();
     this._appearance.bindLinkPenDefault();
@@ -683,6 +710,7 @@ export default class JournalApp extends ApplicationV2 {
 
   async _onClose() {
     this.#closing = true;
+    this._creation.cancelCreationEdit();
     if (this.#boardFrame !== null) window.cancelAnimationFrame(this.#boardFrame);
     this.#boardFrame = null;
     // Actual shutdown must disarm Cut and stop clipboard input synchronously, before editor or

@@ -1,5 +1,13 @@
 # Journalinator Patch Notes
 
+## 0.13.2 — Camera and multiplayer fixes
+
+- Keep the camera steady when zooming during a drag, when player updates arrive mid-pan, and when the first note arrives after moving an empty board.
+- Keep thread visuals above cards while giving cards priority for ordinary clicks and drags. Open new notes for editing once their layout cards arrive, and release unused leases on cancellation.
+- Coordinate GM tabs within a browser profile, make edit-lease loss respond promptly, and report paste and delete success after the write lands. Recover shared note layout and trash state after partial write failures.
+- Recheck private ownership at save time, preserve Undo for GM-mediated private edits, and make transfer retries idempotent while offers remain pending. Sweep expired offers and keep card layers on import.
+- Same-account GM coordination across browser profiles or devices remains outside the browser lock. Simultaneous direct private saves across profiles or during a GM handover can still conflict.
+
 ## 0.13.1 - Thread layers and smoother note creation
 
 - Draw note and pin threads above all note layers, including during hover and editing.

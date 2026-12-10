@@ -102,8 +102,8 @@ export function createEditorHost(host) {
    * Mounts the single shared NoteEditor on the card paper. The card keeps its rotation; the
    * editor toolbar/status are screen-space overlays owned by CSS.
    */
-  async function beginEditing(noteId, point = null, noteOverride = null, focus = null, slot = null) {
-    if (!noteId) return { ok: false };
+  async function beginEditing(noteId, point = null, noteOverride = null, focus = null, slot = null, canOpen = null) {
+    if (!noteId || (canOpen && !canOpen())) return { ok: false };
     if (host._currentView() !== "shared") return { ok: false };
     if (!sharedWritable()) {
       if (!game.users?.activeGM) ui.notifications?.warn(t("JN.Notices.NoGM"));
@@ -131,6 +131,7 @@ export function createEditorHost(host) {
     if (editor.isEditing()) {
       await editor.close({ reason: "switch" });
     }
+    if (canOpen && !canOpen()) return { ok: false };
     const note = noteOverride ?? noteFor(noteId);
     if (!note || note.system?.deleted) return { ok: false };
     const card = canvas.cardEls.get(noteId);

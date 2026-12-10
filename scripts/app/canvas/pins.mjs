@@ -784,18 +784,23 @@ export function createPinController(host) {
           class="${threadClasses({ color: link.color, cosmetics, extra: [selected ? "jn-link-selected" : ""] })}"
           style="${threadStyle(specs)}">
           ${host._canonicalHostMarkup(canonical, strokes)}
-          <path class="jn-pin-link-hit" data-id="${safeId}" d="${d}"/>
           </g>`;
         const wrapper = document.createElementNS(SVG_NS, "svg");
         wrapper.innerHTML = markup;
         const group = wrapper.firstElementChild;
         if (!group) continue;
+        const hit = document.createElementNS(SVG_NS, "path");
+        hit.classList.add("jn-pin-link-hit");
+        hit.dataset.id = id;
+        hit.setAttribute("d", d);
+        record?.entry.hit.remove();
+        host.pinLinkHits.append(hit);
         if (record?.group?.parentNode) record.group.replaceWith(group);
         else host.pinLinksSvg.append(group);
         if (canonical) {
           host._mountCanonicalLink(group, canonical, d, aimedStart, aimedEnd, { fallback: strokes });
         }
-        record = { group, signature, geometryKey, center, entry: pinLinkEntry(group, slack) };
+        record = { group, signature, geometryKey, center, entry: pinLinkEntry(group, hit, slack) };
         host.pinLinkEls.set(id, record.entry);
         pinLinkNodes.set(id, record);
       } else if (record.geometryKey !== geometryKey) {
@@ -809,19 +814,20 @@ export function createPinController(host) {
     for (const [id, record] of [...pinLinkNodes]) {
       if (desired.has(id)) continue;
       record.group.remove();
+      record.entry.hit.remove();
       pinLinkNodes.delete(id);
       host.pinLinkEls.delete(id);
     }
   }
 
-  function pinLinkEntry(group, slack) {
+  function pinLinkEntry(group, hit, slack) {
     return {
       group,
       lines: [...group.querySelectorAll(".jn-thread-layer")],
       tails: [...group.querySelectorAll(".jn-thread-tail")],
       canonicalLayers: [...group.querySelectorAll(".jn-ap-link-layer, .jn-ap-link-accent-layer")],
       canonicalTails: [...group.querySelectorAll(".jn-ap-link-tail")],
-      hit: group.querySelector(".jn-pin-link-hit"),
+      hit,
       slack
     };
   }

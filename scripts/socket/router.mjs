@@ -29,7 +29,9 @@ import {
   handleClearThreadPins, handleDetachRouteNote, handleRouteNoteOnLink, handleUndoRouteSplit
 } from "./handlers/routes.mjs";
 import { handleCreateLink, handleDeleteLink, handleUpdateLink } from "./handlers/links.mjs";
-import { handlePrivateAccept, handlePrivateCreate, handlePrivateDecline } from "./handlers/private.mjs";
+import {
+  handlePrivateAccept, handlePrivateCreate, handlePrivateDecline, handlePrivateSave
+} from "./handlers/private.mjs";
 import {
   handleClipboardMoveShared, handleClipboardPasteShared, handleClipboardRemoveShared,
   handleClipboardStatus, handleClipboardValidateSource
@@ -41,6 +43,9 @@ import {
  * message and the verified socket sender rather than their own transport or authority copy.
  */
 export async function handleMessage(message, senderUserId) {
+  // Private workspace saves are owner-scoped and serialized on this GM queue. They do not read
+  // or write the shared journal, so they are routed before the shared container/read-only gates.
+  if (message.type === "privateSave") return handlePrivateSave(message, senderUserId);
   if (message.type === "sendPrivateTransfer"
       || message.type === "acceptPrivateTransfer"
       || message.type === "declinePrivateTransfer") {
@@ -53,9 +58,9 @@ export async function handleMessage(message, senderUserId) {
   }
 
   const ids = getContainerIds();
-  if (!ids) return;
+  if (!ids) return false;
   const shared = game.journal.get(ids.shared);
-  if (!shared) return;
+  if (!shared) return false;
 
   if (message.type === "publishPrivateNote" || message.type === "publishPrivateNotes") {
     await handlePublishPrivateMessage(message, senderUserId);
@@ -86,7 +91,7 @@ export async function handleMessage(message, senderUserId) {
   if (!PRIVATE_WORKSPACE_TYPES.has(message.type) && !sharedWorldWritable(shared)) {
     notifyUser(senderUserId, t("JN.Notices.IncompatibleData"));
     if(message.type==='setCardLayers')return {type:'cardLayersRejected',requestId:message.requestId,forUserId:senderUserId};
-    return;
+    return false;
   }
 
   switch (message.type) {
@@ -131,6 +136,7 @@ export async function handleMessage(message, senderUserId) {
     case "deleteNotes": return handleDeleteNotes(shared, message, senderUserId);
     case "restoreNote": return handleRestoreNote(shared, message, senderUserId);
     case "emptyTrash": return handleEmptyTrash(shared, message, senderUserId);
+    default: return false;
   }
 }
 

@@ -202,7 +202,7 @@ export function createPrivateTransport({
 
     try {
       const saved = await privateStore.save(page, working, status.rev, {
-        inspected: status, history: false
+        inspected: status, history: false, origin: "client"
       });
       workspaceRev = saved.rev;
       confirmedBody = body;
@@ -256,7 +256,7 @@ export function createPrivateTransport({
     }
     try {
       const saved = await privateStore.save(page, result.workspace, status.rev, {
-        inspected: status, history: false
+        inspected: status, history: false, origin: "client"
       });
       workspaceRev = saved.rev;
       confirmedBody = note.body;
@@ -285,7 +285,7 @@ export function createPrivateTransport({
       const next = cloneWorkspace(status.workspace);
       next.layout.viewport = { x: value.x, y: value.y, zoom: value.zoom };
       const saved = await privateStore.save(page, next, status.rev, {
-        inspected: status, history: false
+        inspected: status, history: false, origin: "client"
       });
       workspaceRev = saved.rev;
       return { ok: true, rev: saved.rev };
@@ -308,16 +308,21 @@ export function createPrivateTransport({
     let saved = false;
     let revision = confirmedRevision;
     if (typeof body === "string") {
+      if (!Number.isInteger(sequence) || sequence < 0
+          || !Number.isInteger(baseRevision) || baseRevision < 0) {
+        return rejected(noteId, "invalid", { released: false });
+      }
       const { status } = inspect();
       const note = status?.ok ? currentNote(status) : null;
       if (note && body !== note.body) {
-        const result = await saveBodyNow({
-          sequence: Number.isInteger(sequence) ? sequence : 0,
-          baseRevision: Number.isInteger(baseRevision) ? baseRevision : note.revision,
-          body,
-          final: true
-        });
-        if (result.type !== "noteSaveAck") return result;
+        const result = await saveBodyNow({ sequence, baseRevision, body, final: true });
+        if (result.type !== "noteSaveAck") {
+          // The authenticated close still owns the local lock. Release it so a failed final
+          // flush cannot leave the note locked, but keep the rejection/draft visible.
+          const released = coordinator.release();
+          lease = null;
+          return { ...result, released };
+        }
         saved = true;
         revision = result.revision;
       }
@@ -500,7 +505,9 @@ export function createPrivateTransport({
       savedNote.skin = cleanSkin;
       savedNote.updatedAt = updatedAt;
       try {
-        const saved = await privateStore.save(page, next, status.rev, { inspected: status });
+        const saved = await privateStore.save(page, next, status.rev, {
+          inspected: status, origin: "client"
+        });
         workspaceRev = saved.rev;
         return {
           type: "noteAppearanceAck",

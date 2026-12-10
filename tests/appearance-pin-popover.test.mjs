@@ -179,7 +179,8 @@ const previewFill = canvas => selectedStyle(canvas)
 test('right-click opens appearance for a free pin, a note pin and the note body; right-drag still pans',async()=>{
   const {canvas,writes,actions}=makeCanvas({attached:true});
   const secondary=(target,type,x=700,y=300)=>target.dispatchEvent(new MouseEvent(type,
-    {button:2,clientX:x,clientY:y,bubbles:true,cancelable:true}));
+    {button:type === "pointermove" ? -1 : 2, buttons:type === "pointermove" ? 2 : 0,
+      clientX:x,clientY:y,bubbles:true,cancelable:true}));
   try {
     const targets=[
       [pinEl(canvas,'p:free1'),'p:free1',false],

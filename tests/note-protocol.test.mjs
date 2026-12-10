@@ -61,6 +61,13 @@ function notes() {
   return containers.shared.pages.filter(page => page.type === NOTE_TYPE);
 }
 
+test("malformed socket payloads are ignored instead of aborting the listener", () => {
+  setUser(gm);
+  assert.doesNotThrow(() => env.deliver(null, player.id));
+  assert.doesNotThrow(() => env.deliver({}, player.id));
+  assert.doesNotThrow(() => env.deliver({ type: 42 }, player.id));
+});
+
 async function gmRequest(message, options = { timeoutMs: 2000 }) {
   setUser(gm);
   return socket.requestEditReply(message, options);
@@ -197,7 +204,7 @@ test("begin grants one session and denies another user or another tab", async ()
   assert.equal(otherUser.reason, "locked");
 });
 
-test("heartbeat acknowledges a live lease and revokes an old token", async () => {
+test("heartbeat acknowledges a live lease and rejects an old token without rebroadcasting it", async () => {
   const created = await createNote({ body: "heartbeat" });
   const { result: granted } = await playerRequest(player, {
     type: "beginNoteEdit", noteId: created.noteId, clientSessionId: "beat-tab"
@@ -218,11 +225,12 @@ test("heartbeat acknowledges a live lease and revokes an old token", async () =>
     type: "noteEditHeartbeat", requestId: "old-beat", noteId: created.noteId, lease: oldLease
   }, player.id);
   await waitFor(() => env.socketLog.slice(logStart)
-    .some(entry => entry.message.type === "noteEditRevoked"));
-  const revoked = env.socketLog.slice(logStart).map(entry => entry.message)
-    .find(item => item.type === "noteEditRevoked");
-  assert.ok(revoked);
-  assert.equal(revoked.leaseToken, oldLease.leaseToken);
+    .some(entry => entry.message.type === "noteEditHeartbeatRejected"));
+  const replies = env.socketLog.slice(logStart);
+  const rejected = replies.find(entry => entry.message.type === "noteEditHeartbeatRejected");
+  assert.equal(rejected.message.leaseToken, oldLease.leaseToken);
+  assert.deepEqual(rejected.options.recipients, [player.id]);
+  assert.equal(replies.some(entry => entry.message.type === "noteEditRevoked"), false);
 });
 
 test("preview relays once per increasing sequence and never writes the note", async () => {
@@ -452,24 +460,52 @@ test("end flushes the body, releases after the save, and revokes before replying
     "the end reply is the only acknowledgement");
 });
 
-test("a failed end flush keeps the lease", async () => {
-  const created = await createNote({ body: "keep" });
-  const { result: granted } = await beginAsGM(created.noteId, "keep-tab");
+test("a failed end flush releases the current lease but keeps the failure visible", async () => {
+  const created = await createNote({ body: "release" });
+  const { result: granted } = await beginAsGM(created.noteId, "release-tab");
   const page = containers.shared.pages.get(created.noteId);
   const original = page.update;
   page.update = async () => { throw new Error("save failure"); };
+  let result;
   try {
-    const result = await quietErrors(() => gmRequest({
+    result = await quietErrors(() => gmRequest({
       type: "endNoteEdit", noteId: created.noteId, lease: granted.lease,
       sequence: 1, baseRevision: 0, body: "never saved"
     }));
-    assert.equal(result.type, "noteSaveRejected");
   } finally {
     page.update = original;
   }
-  assert.ok(edit.leaseFor(created.noteId));
-  assert.equal(edit.leaseFor(created.noteId).leaseToken, granted.lease.leaseToken);
-  await gmRequest({ type: "endNoteEdit", noteId: created.noteId, lease: granted.lease });
+  assert.equal(result.type, "noteSaveRejected", "the save failure stays visible");
+  assert.equal(result.released, true);
+  assert.equal(edit.leaseFor(created.noteId), null,
+    "an authenticated close cannot leave the note locked after a failed flush");
+  assert.equal(edit.isNoteLocked(created.noteId), false);
+});
+
+test("an end-with-body request requires explicit sequence and base revision", async () => {
+  const created = await createNote({ body: "explicit close" });
+  const { result: granted } = await beginAsGM(created.noteId, "explicit-close-tab");
+  const missing = await gmRequest({
+    type: "endNoteEdit", noteId: created.noteId, lease: granted.lease, body: "changed"
+  });
+  assert.equal(missing.type, "noteSaveRejected");
+  assert.equal(missing.reason, "invalid");
+  assert.equal(missing.released, true);
+  assert.equal(edit.leaseFor(created.noteId), null, "the current authenticated close releases the lease");
+});
+
+test("a stale close cannot release the current editor's lease", async () => {
+  const created = await createNote({ body: "stale close" });
+  const { result: current } = await beginAsGM(created.noteId, "current-close-tab");
+  const staleLease = { ...current.lease, leaseToken: "old-close-token" };
+  const result = await gmRequest({
+    type: "endNoteEdit", noteId: created.noteId, lease: staleLease,
+    sequence: 0, baseRevision: 0, body: "stale body"
+  });
+  assert.equal(result.type, "noteEditEnded");
+  assert.equal(result.released, false);
+  assert.equal(edit.leaseFor(created.noteId)?.leaseToken, current.lease.leaseToken);
+  await gmRequest({ type: "endNoteEdit", noteId: created.noteId, lease: current.lease });
 });
 
 test("appearance saves without touching the body revision and rejects an invalid skin", async () => {
@@ -1057,4 +1093,187 @@ test("shared appearance apply accepts an explicit null revision as unconditional
   assert.equal(applied.result.type, "appearanceApplied", applied.result.reason);
   assert.equal(applied.result.changed, true);
   await playerRequest(player, { type: "endNoteEdit", noteId: created.noteId, lease: granted.lease });
+});
+
+test("a failed delete restores the note, its card and route owners before acknowledging", async () => {
+  const owner = await createNote({ body: "route owner", x: 10, y: 10 });
+  const target = await createNote({ body: "delete target", x: 300, y: 10 });
+  const ownerPage = containers.shared.pages.get(owner.noteId);
+  await ownerPage.update({
+    "system.links": [{
+      id: "RouteOwnerLink001", targetId: target.noteId,
+      sourceAnchorId: "main", targetAnchorId: "main",
+      routeAnchors: [{ noteId: target.noteId, anchorId: "main" }]
+    }]
+  });
+  const targetPage = containers.shared.pages.get(target.noteId);
+  const beforeLinks = structuredClone(ownerPage.system.links);
+  const beforeCard = structuredClone(layoutPage.system.cards[target.noteId]);
+  const acks = [];
+  const hook = Hooks.on("journalinatorWriteApplied", message => {
+    if (message.kind === "delete") acks.push(message);
+  });
+  const original = targetPage.update;
+  let calls = 0;
+  targetPage.update = async changes => {
+    calls++;
+    if (calls === 1) throw new Error("deleted marker write failed");
+    return original.call(targetPage, changes);
+  };
+  try {
+    await quietErrors(() => socket.requestWrite({ type: "deleteNote", noteId: target.noteId }));
+  } finally {
+    targetPage.update = original;
+    Hooks.off("journalinatorWriteApplied", hook);
+  }
+  assert.equal(calls, 2, "one failed page write plus one rollback write");
+  assert.equal(targetPage.system.deleted, null, "the note is not left trashed");
+  assert.deepEqual(ownerPage.system.links, beforeLinks, "route waypoints are restored");
+  assert.deepEqual(layoutPage.system.cards[target.noteId], beforeCard,
+    "the removed card is restored by the transaction");
+  assert.equal(acks.length, 0, "no delete acknowledgement is emitted before all writes land");
+});
+
+test("a failed restore leaves the note in the trash instead of showing a cardless note", async () => {
+  const created = await createNote({ body: "restore failure" });
+  setUser(gm);
+  await socket.requestWrite({ type: "deleteNote", noteId: created.noteId });
+  const page = containers.shared.pages.get(created.noteId);
+  assert.ok(page.system.deleted);
+  const original = layoutPage.update;
+  layoutPage.update = async () => { throw new Error("card restore failed"); };
+  try {
+    await quietErrors(() => socket.requestWrite({ type: "restoreNote", noteId: created.noteId }));
+  } finally {
+    layoutPage.update = original;
+  }
+  assert.ok(page.system.deleted, "the page stays trashed when its card cannot be restored");
+  assert.equal(layoutPage.system.cards[created.noteId], undefined);
+});
+
+test("a failed body write rolls geometry back and keeps the lease", async () => {
+  const created = await createNote({ body: "geometry rollback", x: 100, y: 100 });
+  const { result: granted } = await beginAsGM(created.noteId, "geometry-rollback-tab");
+  const page = containers.shared.pages.get(created.noteId);
+  const beforeCard = structuredClone(layoutPage.system.cards[created.noteId]);
+  const original = page.update;
+  page.update = async changes => {
+    if (Object.hasOwn(changes, "system.body")) throw new Error("body write failed");
+    return original.call(page, changes);
+  };
+  let result;
+  try {
+    result = await quietErrors(() => gmRequest({
+      type: "saveNoteBody", noteId: created.noteId, lease: granted.lease,
+      sequence: 1, baseRevision: 0, body: "new body",
+      geometry: { x: 800, y: 900 }
+    }));
+  } finally {
+    page.update = original;
+  }
+  assert.equal(result.type, "noteSaveRejected");
+  assert.equal(page.system.body, "geometry rollback");
+  assert.deepEqual(layoutPage.system.cards[created.noteId], beforeCard,
+    "geometry written before the failed body update is rolled back");
+  assert.equal(edit.leaseFor(created.noteId)?.leaseToken, granted.lease.leaseToken,
+    "a failed save keeps the current lease");
+  await gmRequest({ type: "endNoteEdit", noteId: created.noteId, lease: granted.lease });
+});
+
+test("a failed heartbeat gets a correlated rejection and leaves a newer lease intact", async () => {
+  const created = await createNote({ body: "heartbeat rejection" });
+  const { result: granted } = await beginAsGM(created.noteId, "heartbeat-tab");
+  const before = env.socketLog.length;
+  const stale = await gmRequest({
+    type: "noteEditHeartbeat", lease: { ...granted.lease, leaseToken: "stale-token" }
+  });
+  assert.equal(stale.type, "noteEditHeartbeatRejected");
+  assert.equal(stale.leaseToken, "stale-token");
+  assert.equal(edit.leaseFor(created.noteId).leaseToken, granted.lease.leaseToken,
+    "the newer authoritative lease survives a stale heartbeat");
+  assert.equal(env.socketLog.slice(before).some(entry =>
+    entry.message.type === "noteEditRevoked" || entry.message.type === "noteEditLeaseChanged"),
+  false, "a stale token is not broadcast as an authority transition");
+
+  const ack = await gmRequest({ type: "noteEditHeartbeat", lease: granted.lease });
+  assert.equal(ack.type, "noteEditHeartbeatAck");
+  await gmRequest({ type: "endNoteEdit", noteId: created.noteId, lease: granted.lease });
+});
+
+test("a delete reports success only after the applied acknowledgement", async () => {
+  const created = await createNote({ body: "confirmed delete" });
+  setUser(gm);
+  const acks = [];
+  const hook = Hooks.on("journalinatorWriteApplied", message => {
+    if (message.kind === "delete" || message.kind === "applied") acks.push(message);
+  });
+  let applied;
+  try {
+    applied = await socket.requestWriteApplied({
+      type: "deleteNote", noteId: created.noteId
+    }, { timeoutMs: 3000 });
+  } finally {
+    Hooks.off("journalinatorWriteApplied", hook);
+  }
+  assert.equal(applied, true);
+  assert.ok(containers.shared.pages.get(created.noteId).system.deleted);
+  assert.equal(acks.filter(message => message.kind === "delete").length, 1);
+  const committed = acks.find(message => message.kind === "applied");
+  assert.ok(committed?.requestId, "the committed acknowledgement is correlated to the request");
+});
+
+test("a write that applies nothing is not reported as success", async () => {
+  setUser(gm);
+  const applied = await socket.requestWriteApplied({
+    type: "deleteNote", noteId: "MissingNote000001"
+  }, { timeoutMs: 40 });
+  assert.equal(applied, false);
+});
+
+test("a repeated create request returns the first note instead of creating twice", async () => {
+  setUser(gm);
+  const before = notes().length;
+  const message = {
+    type: "createNote", requestId: "repeat-create-request",
+    body: "# Once", layout: "plain", skin: skin(), x: 30, y: 30
+  };
+  const first = await socket.requestEditReply(message);
+  const second = await socket.requestEditReply(message);
+  assert.equal(first.type, "noteCreated");
+  assert.equal(second.noteId, first.noteId);
+  assert.equal(notes().length, before + 1, "the duplicate request does not allocate a second page");
+});
+
+test("the legacy paste resolves only after creating its note and the read-only router rejects a delete", async () => {
+  setUser(gm);
+  const before = notes().length;
+  const pasted = await socket.requestWriteApplied({
+    type: "pasteNote", body: "# Confirmed legacy paste", layout: "plain",
+    skin: skin(), x: 30, y: 30
+  });
+  assert.equal(pasted, true);
+  assert.equal(notes().length, before + 1);
+  const page = notes().find(note => note.system.body === "# Confirmed legacy paste");
+  await page.update({ "system.schemaVersion": 1 });
+  try {
+    assert.equal(await socket.requestWriteApplied({ type: "deleteNote", noteId: page.id }), false);
+    assert.equal(Boolean(page.system.deleted), false);
+  } finally {
+    await page.update({ "system.schemaVersion": 2 });
+  }
+});
+
+test("a new authority can replay a committed creation from its stored receipt", async () => {
+  setUser(gm);
+  const { handleCreateNote } = await import("../scripts/socket/handlers/edit-session.mjs");
+  const input = {
+    type: "createNote", requestId: "persisted-creation-replay",
+    body: "# Persisted command", layout: "plain", skin: skin(), x: 10, y: 10
+  };
+  const initial = await handleCreateNote(containers.shared, input, player.id);
+  edit.initializeAuthority();
+  const afterHandover = await handleCreateNote(containers.shared, input, player.id);
+  assert.equal(initial.type, "noteCreated");
+  assert.equal(afterHandover.noteId, initial.noteId);
+  assert.equal(notes().filter(note => note.system.body === input.body).length, 1);
 });

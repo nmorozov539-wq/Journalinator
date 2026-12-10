@@ -10,7 +10,7 @@ const env = installFoundry({ user: gm, users: [gm, first, second, third] });
 const containers = await makeContainers(env);
 const {
   privateStore, emptyWorkspace, inspectWorkspace, normalizeWorkspace,
-  WORKSPACE_FORMAT, NOTE_SCHEMA_VERSION, PrivateIncompatibleFormat
+  WORKSPACE_FORMAT, NOTE_SCHEMA_VERSION, PrivateIncompatibleFormat, MAX_ACCEPTED_TRANSFERS
 } = await import("../scripts/store/private-store.mjs");
 const { buildPrivateTransfer } = await import("../scripts/private-transfer.mjs");
 const { t } = await import("../scripts/i18n.mjs");
@@ -75,6 +75,8 @@ test("workspace names are unique and assign/accept preserves the owner permissio
   await privateStore.accept(page, next.id);
   assert.equal(privateStore.findActive(next.id)?.id, page.id);
   assert.equal(page.ownership[next.id], CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER);
+  assert.equal(page.ownership[owner.id], undefined,
+    "the previous owner loses document ownership after reassignment");
 });
 
 test("a removed owner's workspace is kept and becomes orphaned", async () => {
@@ -280,4 +282,350 @@ test("private store never writes shared history, activity or a shared note page"
   assert.deepEqual(containers.history.pages.get(containers.ids.historyPage).system, before.history);
   assert.deepEqual(containers.shared.pages.get(containers.ids.activityPage).system, before.activity);
   assert.equal(containers.shared.pages.size, before.sharedPages);
+});
+
+test("a stale player workspace cannot save after detach or reassignment", async () => {
+  const original = game.user;
+  const owner = freshUser("Save owner");
+  const next = freshUser("Save next");
+  const page = await privateStore.createFor(owner);
+  const workspace = privateStore.read(page);
+  addNote(workspace, "# Owned");
+  try {
+    game.user = owner;
+    const saved = await privateStore.save(page, workspace, 0, { origin: "client" });
+    assert.equal(saved.rev, 1);
+    const stale = privateStore.read(page);
+
+    game.user = gm;
+    await privateStore.detach(page);
+    game.user = owner;
+    await assert.rejects(privateStore.save(page, stale, 1, { origin: "client" }), /no longer assigned|permission/,
+      "the former owner cannot save from a stale workspace after detach");
+
+    game.user = gm;
+    await privateStore.assign(page, next.id);
+    await privateStore.accept(page, next.id);
+    const nextWorkspace = privateStore.read(page);
+    game.user = next;
+    assert.equal((await privateStore.save(page, nextWorkspace, privateStore.flags(page).rev, { origin: "client" })).rev,
+      privateStore.flags(page).rev, "the new owner can save");
+    game.user = owner;
+    await assert.rejects(privateStore.save(page, stale, privateStore.flags(page).rev, { origin: "client" }),
+      /no longer assigned|permission/,
+      "the previous owner stays locked out after reassignment");
+  } finally {
+    game.user = original;
+  }
+});
+
+test("an active owner flag without document ownership cannot save", async () => {
+  const original = game.user;
+  const owner = freshUser("Flag only");
+  const page = await privateStore.createFor(owner);
+  const workspace = privateStore.read(page);
+  try {
+    game.user = owner;
+    page.ownership[owner.id] = CONST.DOCUMENT_OWNERSHIP_LEVELS.NONE;
+    await assert.rejects(privateStore.save(page, workspace, 0, { origin: "client" }), /permission/);
+  } finally {
+    game.user = original;
+  }
+});
+
+test("inconsistent assignment flags cannot route a transfer into the wrong workspace", async () => {
+  const recipient = freshUser("Route recipient");
+  const intruder = freshUser("Route intruder");
+  const page = await privateStore.createFor(recipient);
+  // Flags still name the recipient, but document ownership belongs to someone else. The
+  // destination resolver must reject it instead of importing into a journal the recipient
+  // cannot read.
+  page.ownership = {
+    default: CONST.DOCUMENT_OWNERSHIP_LEVELS.NONE,
+    [intruder.id]: CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER
+  };
+  assert.throws(() => privateStore.activeFor(recipient.id), /inconsistent/i);
+
+  const other = freshUser("Route pending");
+  const pendingRecipient = freshUser("Route pending recipient");
+  const pending = await privateStore.createFor(other);
+  await privateStore.detach(pending);
+  await privateStore.assign(pending, pendingRecipient.id);
+  // A half-accepted offer must not also name an active owner.
+  privateStore.flags(pending).ownerUserId = other.id;
+  assert.throws(() => privateStore.pendingFor(pendingRecipient.id), /inconsistent|not/i);
+});
+
+test("expired offers can be removed and swept without a new transfer", async () => {
+  const { TRANSFER_TTL_MS } = await import("../scripts/store/private-store.mjs");
+  const sender = freshUser("Expiry sender");
+  const recipient = freshUser("Expiry recipient");
+  const senderPage = await privateStore.createFor(sender);
+  const workspace = privateStore.read(senderPage);
+  const { note } = addNote(workspace, "# Expire me");
+  await privateStore.save(senderPage, workspace, 0);
+  const base = buildPrivateTransfer(privateStore.read(senderPage), [note.id], {
+    fromUserId: sender.id, toUserId: recipient.id
+  });
+
+  await privateStore.addTransfer({ ...foundry.utils.deepClone(base), id: "expired-remove" });
+  await privateStore.addTransfer({ ...foundry.utils.deepClone(base), id: "expired-sweep" });
+  const old = Date.now() - TRANSFER_TTL_MS - 1;
+  privateStore.rawTransfers()["expired-remove"].createdAt = old;
+  privateStore.rawTransfers()["expired-sweep"].createdAt = old;
+  assert.equal(privateStore.transfers()["expired-remove"], undefined,
+    "the UI view keeps hiding expired offers");
+  assert.ok(privateStore.rawTransfers()["expired-remove"], "the stored record remains until removed");
+
+  assert.equal(await privateStore.removeTransfer("expired-remove"), true);
+  assert.equal(privateStore.rawTransfers()["expired-remove"], undefined,
+    "removal operates on the stored (expired) record");
+  assert.equal(await privateStore.expireTransfers(), 1);
+  assert.equal(privateStore.rawTransfers()["expired-sweep"], undefined,
+    "the authority sweep drops expired flags without a new transfer");
+});
+
+test("user cleanup continues after one workspace update fails and reports the failures", async () => {
+  const removed = freshUser("Partial removed");
+  const other = freshUser("Partial other");
+  const recipient = freshUser("Partial recipient");
+  const first = await privateStore.createFor(removed);
+  const second = await privateStore.createFor(other);
+  privateStore.flags(second).ownerUserId = removed.id;
+  privateStore.flags(second).state = "active";
+
+  const workspace = privateStore.read(first);
+  const { note } = addNote(workspace, "# Partial");
+  await privateStore.save(first, workspace, 0);
+  const packed = buildPrivateTransfer(privateStore.read(first), [note.id], {
+    fromUserId: removed.id, toUserId: recipient.id
+  });
+  await privateStore.addTransfer({ id: "partial-transfer", ...packed });
+
+  const original = first.update;
+  first.update = async () => { throw new Error("workspace update failed"); };
+  let error;
+  try {
+    await privateStore.orphanUser(removed.id).catch(caught => { error = caught; });
+  } finally {
+    first.update = original;
+  }
+  assert.ok(error, "the partial cleanup is reported");
+  assert.equal(error.failures.some(entry => entry.pageId === first.id && entry.stage === "workspace"),
+    true);
+  assert.equal(privateStore.flags(second).state, "orphaned",
+    "the later page is still orphaned after an earlier failure");
+  assert.equal(privateStore.rawTransfers()["partial-transfer"], undefined,
+    "offer cleanup is attempted separately");
+});
+
+test("acceptance survives an offer-removal failure and never reimports a deleted copy", async () => {
+  const sender = freshUser("Retry sender");
+  const recipient = freshUser("Retry recipient");
+  const senderPage = await privateStore.createFor(sender);
+  const source = privateStore.read(senderPage);
+  const { note } = addNote(source, "# Retry me");
+  await privateStore.save(senderPage, source, 0);
+  const packed = buildPrivateTransfer(privateStore.read(senderPage), [note.id], {
+    fromUserId: sender.id, toUserId: recipient.id
+  });
+  const transferId = "retry-remove-failure";
+  await privateStore.addTransfer({ id: transferId, ...packed });
+
+  const originalRemove = privateStore.removeTransfer;
+  let failOnce = true;
+  privateStore.removeTransfer = async id => {
+    if (failOnce) { failOnce = false; throw new Error("offer removal failed"); }
+    return originalRemove.call(privateStore, id);
+  };
+  try {
+    await assert.rejects(privateStore.acceptTransfer(transferId, recipient.id),
+      /remove|failed/i);
+  } finally {
+    privateStore.removeTransfer = originalRemove;
+  }
+  const recipientPage = privateStore.findActive(recipient.id);
+  const importedIds = Object.keys(privateStore.read(recipientPage).notes);
+  assert.equal(importedIds.length, 1);
+  assert.ok(privateStore.transfer(transferId), "the offer remains after a removal failure");
+
+  for (let index = 0; index < MAX_ACCEPTED_TRANSFERS; index++) {
+    await privateStore.saveAccepted(recipientPage, privateStore.read(recipientPage),
+      privateStore.flags(recipientPage).rev, `later-receipt-${index}`);
+  }
+  assert.ok(privateStore.acceptedTransfers(recipientPage).includes(transferId),
+    "a receipt still referenced by an offer survives rollover");
+
+  const retry = await privateStore.acceptTransfer(transferId, recipient.id);
+  assert.equal(retry.alreadyAccepted, true);
+  assert.equal(privateStore.transfer(transferId), null);
+  assert.equal(Object.keys(privateStore.read(recipientPage).notes).length, 1);
+
+  // Simulate a duplicate pending record (for example another client failed to remove it) after
+  // the user deliberately trashes the imported note. Receipts must win over note presence.
+  await privateStore.addTransfer({ id: transferId, ...packed });
+  const current = privateStore.read(recipientPage);
+  const deleted = current.notes[importedIds[0]];
+  current.trash.unshift({ note: deleted, card: current.layout.cards[deleted.id], deletedAt: Date.now() });
+  delete current.notes[deleted.id];
+  delete current.layout.cards[deleted.id];
+  await privateStore.save(recipientPage, current, privateStore.flags(recipientPage).rev);
+  const last = await privateStore.acceptTransfer(transferId, recipient.id);
+  assert.equal(last.alreadyAccepted, true);
+  assert.equal(Object.keys(privateStore.read(recipientPage).notes).length, 0,
+    "a deliberate trash is not undone by re-importing the whole offer");
+  assert.equal(privateStore.transfer(transferId), null);
+});
+
+test("GM-serialized private saves reject the second same-revision writer explicitly", async () => {
+  const { handlePrivateSave } = await import("../scripts/socket/handlers/private.mjs");
+  const original = game.user;
+  const writer = freshUser("Save writer");
+  const intruder = freshUser("Save intruder");
+  const page = await privateStore.createFor(writer);
+  const first = privateStore.read(page);
+  addNote(first, "# First writer");
+  const second = foundry.utils.deepClone(first);
+  addNote(second, "# Second writer");
+  try {
+    game.user = gm;
+    const applied = await handlePrivateSave({
+      type: "privateSave", pageId: page.id, expectedRev: 0,
+      workspace: JSON.stringify(first)
+    }, writer.id);
+    assert.equal(applied.type, "privateSaveApplied");
+    assert.equal(applied.workspaceRev, 1);
+
+    const stale = await handlePrivateSave({
+      type: "privateSave", pageId: page.id, expectedRev: 0,
+      workspace: JSON.stringify(second)
+    }, writer.id);
+    assert.equal(stale.type, "privateSaveRejected");
+    assert.equal(stale.reason, "staleRevision");
+    assert.equal(stale.workspaceRev, 1);
+    assert.match(privateStore.read(page).notes[Object.keys(privateStore.read(page).notes)[0]].body,
+      /First writer/, "the accepted change is not overwritten");
+
+    const denied = await handlePrivateSave({
+      type: "privateSave", pageId: page.id, expectedRev: 1, workspace: JSON.stringify(second)
+    }, intruder.id);
+    assert.equal(denied.type, "privateSaveRejected");
+    assert.equal(denied.reason, "active");
+  } finally {
+    game.user = original;
+  }
+});
+
+test("player workspace saves route through the GM transport when one is installed", async () => {
+  const { setPrivateSaveTransport } = await import("../scripts/store/private-store.mjs");
+  const original = game.user;
+  const writer = freshUser("Routed writer");
+  const page = await privateStore.createFor(writer);
+  const workspace = privateStore.read(page);
+  addNote(workspace, "# Routed");
+  const calls = [];
+  setPrivateSaveTransport(async payload => {
+    calls.push(payload);
+    return { workspace: payload.workspace, rev: 7 };
+  });
+  try {
+    game.user = writer;
+    const saved = await privateStore.save(page, workspace, 0, { origin: "client" });
+    assert.equal(calls.length, 1, "the player does not write the page directly");
+    assert.equal(calls[0].page.id, page.id);
+    assert.equal(saved.rev, 7);
+    const { privateCanvasHistory } = await import("../scripts/store/private-store/canvas-history.mjs");
+    assert.equal(privateCanvasHistory(page).state().canUndo, true, "the owner records the confirmed edit");
+    assert.equal(privateStore.flags(page).rev, 0, "the fake GM transport owns the write");
+  } finally {
+    setPrivateSaveTransport(null);
+    game.user = original;
+  }
+});
+
+
+test("a queued GM-mediated player save rechecks ownership at execution time", async () => {
+  const { handlePrivateSave } = await import("../scripts/socket/handlers/private.mjs");
+  const player = freshUser("Queued owner");
+  const page = await privateStore.createFor(player);
+  const workspace = privateStore.read(page);
+  let start, unblock;
+  const started = new Promise(resolve => { start = resolve; });
+  const gate = new Promise(resolve => { unblock = resolve; });
+  const update = page.update.bind(page);
+  let first = true;
+  page.update = async changes => {
+    if (first && Object.keys(changes).some(key => key.endsWith(".workspace"))) {
+      first = false;
+      start();
+      await gate;
+      throw new Error("Intentional write failure");
+    }
+    return update(changes);
+  };
+  try {
+    const blocker = assert.rejects(privateStore.save(page, workspace, 0), /Intentional write failure/);
+    await started;
+    const pending = handlePrivateSave({ type: "privateSave", pageId: page.id, expectedRev: 0,
+      workspace: JSON.stringify(workspace) }, player.id);
+    // Model an authoritative page update arriving from another browser profile.
+    await page.update({
+      "flags.fvtt-journalinator.private.ownerUserId": null,
+      "flags.fvtt-journalinator.private.state": "orphaned",
+      [`ownership.-=${player.id}`]: null
+    });
+    unblock();
+    await blocker;
+    assert.equal((await pending).type, "privateSaveRejected");
+    assert.equal(privateStore.flags(page).rev, 0);
+  } finally {
+    unblock();
+    page.update = update;
+  }
+});
+
+test("pending flags and absence of an owner do not authorize an invitation on their own", async () => {
+  const owner = freshUser("Former owner");
+  const receiver = freshUser("Recipient of a real invite");
+  const page = await privateStore.createFor(owner);
+  await privateStore.detach(page);
+  await privateStore.initializePendingAssignments();
+  await page.update({
+    "flags.fvtt-journalinator.private.state": "pending",
+    "flags.fvtt-journalinator.private.pendingOwnerUserId": receiver.id
+  });
+  assert.throws(() => privateStore.pendingFor(receiver.id), /inconsistent/i);
+  await privateStore.assign(page, receiver.id);
+  assert.equal(privateStore.pendingFor(receiver.id)?.id, page.id);
+  await privateStore.accept(page, receiver.id);
+  assert.equal(privateStore.activeFor(receiver.id)?.id, page.id);
+  assert.equal(privateStore.pendingAssignments().entries[page.id], undefined);
+});
+
+test("an offline save rejects a stale local workspace after reading the server revision", async () => {
+  const player = freshUser("Offline owner");
+  const page = await privateStore.createFor(player);
+  const local = privateStore.read(page);
+  const other = await privateStore.createFor(freshUser("Other workspace"));
+  const latest = {
+    id: page.id, ownership: page.ownership,
+    flags: structuredClone(page.flags)
+  };
+  latest.flags["fvtt-journalinator"].private.rev = 1;
+  const documentClass = page.constructor;
+  const originalDatabase = documentClass.database;
+  const originalUser = game.user;
+  const priorGMActive = gm.active;
+  documentClass.database = { get: async () => [other, latest] };
+  try {
+    game.user = player;
+    gm.active = false;
+    await assert.rejects(privateStore.save(page, local, 0, { origin: "client" }), /another tab/i);
+    assert.equal(privateStore.flags(page).rev, 0, "the stale local snapshot was never written");
+  } finally {
+    gm.active = priorGMActive;
+    game.user = originalUser;
+    if (originalDatabase) documentClass.database = originalDatabase;
+    else delete documentClass.database;
+  }
 });

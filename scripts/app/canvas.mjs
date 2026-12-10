@@ -180,6 +180,7 @@ export default class JournalCanvas {
       <div class="jn-background" aria-hidden="true"></div>
       <div class="jn-world">
         <svg class="jn-link-hits" aria-hidden="true"></svg>
+        <svg class="jn-link-hits jn-pin-link-hits" aria-hidden="true"></svg>
         <svg class="jn-links"></svg>
         <svg class="jn-pin-links" aria-hidden="true"></svg>
         <div class="jn-pin-layer"></div>
@@ -213,6 +214,7 @@ export default class JournalCanvas {
     this.pinLinksSvg = this.root.querySelector(".jn-pin-links");
     this.pinLayer = this.root.querySelector(".jn-pin-layer");
     this.linkHits = this.root.querySelector(".jn-link-hits");
+    this.pinLinkHits = this.root.querySelector(".jn-pin-link-hits");
     this.selectionBox = this.root.querySelector(".jn-selection-box");
     this.contextMenu = this.root.querySelector(".jn-context-menu");
     this.linkPlacementHint = this.root.querySelector(".jn-link-placement-hint");
@@ -505,9 +507,24 @@ export default class JournalCanvas {
     const el = this.cardEls.get(noteId);
     const stamp = el.querySelector(":scope > .jn-card-stamps > .jn-stamp");
     const width = this.root.clientWidth > 0 ? this.root.clientWidth : null;
+    // Store the same key inputs the full update path uses. Omitting attached pins/labels here
+    // makes every later document update see a key mismatch and needlessly re-render the card.
+    const pinsByNote = new Map();
+    const labelsByNote = new Map();
+    for (const [id, pin] of Object.entries(this.layout.pins ?? {})) {
+      if (pin?.noteId !== noteId) continue;
+      if (!pinsByNote.has(noteId)) pinsByNote.set(noteId, []);
+      pinsByNote.get(noteId).push([id, pin]);
+    }
+    for (const [id, label] of Object.entries(this.layout.labels ?? {})) {
+      if (label?.noteId !== noteId) continue;
+      if (!labelsByNote.has(noteId)) labelsByNote.set(noteId, []);
+      labelsByNote.get(noteId).push([id, label]);
+    }
     this.cards.renderCard(note, stamp ?? null, width);
     this.layers.sync();
-    this.cardRenderKeys.set(noteId, this.cards.cardRenderKey(note, stamp ?? null, width));
+    this.cardRenderKeys.set(noteId,
+      this.cards.cardRenderKey(note, stamp ?? null, width, pinsByNote, labelsByNote));
     this.selection.syncSelectionBar();
     this.pins.syncSelection();
     this.refreshGeometry();

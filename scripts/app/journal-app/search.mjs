@@ -297,7 +297,7 @@ export function createSearchController(host) {
       clientSessionId,
       appearance,
       requestEditReply,
-      onCreated: created => host._creation.onNoteCreated(created)
+      onCreated: host._creation.prepareCreationEdit()
     });
     if (!result.ok) ui.notifications?.warn(t("JN.Creation.Failed"));
     filterCanvasForSearch();

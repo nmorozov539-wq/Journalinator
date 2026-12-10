@@ -355,3 +355,92 @@ test("inspector Send shares exclusivity, Escape focus and outside dismissal with
     app._onClose();
   }
 });
+
+test("a player update waits for the camera drag before rebuilding the shell", async () => {
+  const { app, host, redraw } = await mountApp();
+  try {
+    app.rendered = true;
+    const canvas = app._sharedCanvas();
+    const world = canvas.canvasViewport;
+    const initialShell = host.firstElementChild;
+    const pointer = (type, x, button, buttons) => world.dispatchEvent(new MouseEvent(type, {
+      bubbles: true, cancelable: true, button, buttons, clientX: x, clientY: 100
+    }));
+    let renders = 0;
+    app.render = () => {
+      renders++;
+      return redraw();
+    };
+    pointer("pointerdown", 100, 2, 2);
+    pointer("pointermove", 120, -1, 2);
+    const x = canvas.view.x;
+
+    Hooks.callAll("updateUser", player, { color: "#228899" });
+    await Promise.resolve();
+    assert.equal(renders, 0);
+    assert.equal(host.firstElementChild, initialShell);
+
+    pointer("pointermove", 125, -1, 2);
+    assert.equal(canvas.view.x, x + 5);
+    pointer("pointerup", 125, 2, 0);
+    assert.equal(await waitFor(() => host.firstElementChild !== initialShell), true);
+    assert.equal(renders, 1);
+    assert.equal(canvas.root.isConnected, true);
+    assert.equal(canvas.view.x, x + 5);
+  } finally {
+    await app._onClose();
+  }
+});
+
+test("a note update that flips shared compatibility rebuilds the shell controls", async () => {
+  const note = await makeNote("Compatibility", gm.id);
+  const { app, host } = await mountApp();
+  app.rendered = true;
+  try {
+    assert.equal(host.querySelector('[data-notice="incompatible"]'), null);
+    await note.update({ "system.schemaVersion": 1 });
+    assert.equal(await waitFor(() => !!host.querySelector('[data-notice="incompatible"]')), true,
+      "becoming incompatible shows the read-only notice without reopening the app");
+    await note.update({ "system.schemaVersion": 2 });
+    assert.equal(await waitFor(() => !host.querySelector('[data-notice="incompatible"]')), true,
+      "returning to a current schema restores the writable shell");
+  } finally {
+    await app._onClose();
+  }
+});
+
+test("shared lease events do not rebuild an unrelated private board", async () => {
+  const shared = await makeNote("Shared lease", gm.id);
+  privateStore.findActive(gm.id) ?? await privateStore.createFor(gm);
+  const privatePage = privateStore.findActive(gm.id);
+  const workspace = privateStore.read(privatePage);
+  const made = privateStore.makeNote({
+    body: "# Private board", x: 40, y: 40, cards: workspace.layout.cards, notes: workspace.notes
+  });
+  workspace.notes[made.note.id] = made.note;
+  workspace.layout.cards[made.note.id] = made.card;
+  await privateStore.save(privatePage, workspace, privateStore.flags(privatePage).rev);
+
+  const { app, host } = await mountApp();
+  try {
+    host.querySelector('.jn-view-option[data-view="private"]').click();
+    assert.equal(await waitFor(() => app._currentView() === "private"), true);
+    assert.equal(await waitFor(() => !!host.querySelector(".jn-card")), true);
+    const canvas = app._privateWorkspace().canvas;
+    let specific = 0;
+    const original = canvas.refreshNote;
+    canvas.refreshNote = id => { specific++; return original.call(canvas, id); };
+    try {
+      Hooks.callAll("journalinatorEditStateChanged", shared.id, { lease: null, preview: null });
+      await new Promise(resolve => setTimeout(resolve, 20));
+      assert.equal(specific, 0, "a shared note id never triggers a private refresh");
+      Hooks.callAll("journalinatorEditStateChanged", made.note.id, { lease: null, preview: null });
+      await new Promise(resolve => setTimeout(resolve, 20));
+      assert.equal(specific, 1, "the visible private note still refreshes promptly");
+    } finally {
+      canvas.refreshNote = original;
+    }
+  } finally {
+    await app._onClose();
+  }
+});

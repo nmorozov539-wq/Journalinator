@@ -5,14 +5,19 @@ import LayoutModel from "./data/layout-model.mjs";
 import ActivityModel from "./data/activity-model.mjs";
 import HistoryModel from "./data/history-model.mjs";
 import { registerContainerSettings, ensureContainers, registerSidebarHiding } from "./store/containers.mjs";
-import { registerSocket } from "./socket.mjs";
+import { installPrivateSaveTransport, registerSocket } from "./socket.mjs";
 import { registerHistoryHooks } from "./history.mjs";
 import { registerActivityHooks } from "./activity.mjs";
-import { startEditExpiry, startEditResync } from "./edit-session.mjs";
+import {
+  broadcastAuthorityReset, initializeAuthority, startEditExpiry, startEditResync
+} from "./edit-session.mjs";
+import {
+  authorityLockName, hasWriteAuthority, startWriteAuthority, suspendWriteAuthority
+} from "./socket/authority.mjs";
 import JournalApp, { isRestoringSceneControl } from "./app/journal-app.mjs";
 import { applyDefaultWood, WOOD_DEFAULT_SETTING } from './appearance/default-background.mjs';
 import { shouldOpenSceneControl } from "./app/scene-control.mjs";
-import { privateStore } from "./store/private-store.mjs";
+import { privateStore, startPrivateTransferExpiry } from "./store/private-store.mjs";
 import { t } from "./i18n.mjs";
 import {
   BUILTIN_THEME_IDS, getTheme, isThemeId, listThemes, loadSavedThemes, registerTheme, savedThemes
@@ -156,15 +161,45 @@ function exposeThemeApi() {
 }
 
 Hooks.once("ready", async () => {
-  await ensureContainers();
+  // Elect one GM tab per browser profile before any GM startup work. Two same-account tabs
+  // otherwise both run orphan cleanup and both accept the same relayed socket commands.
+  let authorityBootstrapped = false;
+  const prepareAuthority = () => startWriteAuthority({
+    isGM: game.user.isGM,
+    lockName: authorityLockName(game.world?.id, game.user.id),
+    onGain: () => {
+      if (!authorityBootstrapped || game.users?.activeGM?.id !== game.user.id) return;
+      initializeAuthority();
+      broadcastAuthorityReset();
+      void ensureContainers().then(() => privateStore.initializePendingAssignments()).catch(error =>
+        console.error("Journalinator: authority could not prepare containers", error));
+    }
+  });
+  const authority = prepareAuthority();
   if (game.user.isGM) {
-    await privateStore.orphanMissingUsers();
+    game.socket?.on("disconnect", suspendWriteAuthority);
+    game.socket?.on("connect", prepareAuthority);
+  }
+  await authority.ready;
+  authorityBootstrapped = true;
+  if (game.users?.activeGM?.id === game.user.id && hasWriteAuthority()) await ensureContainers();
+  if (game.users?.activeGM?.id === game.user.id && hasWriteAuthority()) {
+    try {
+      await privateStore.initializePendingAssignments();
+      await privateStore.orphanMissingUsers();
+    } catch (error) {
+      // Partial cleanup is retried by the next user removal or GM reload; never block module
+      // startup on one undeliverable workspace.
+      console.error("Journalinator: private workspace recovery was partial", error, error.failures);
+    }
   }
   registerSocket();
+  installPrivateSaveTransport();
   registerHistoryHooks();
   registerActivityHooks();
   startEditExpiry();
   startEditResync();
+  startPrivateTransferExpiry();
   Hooks.callAll("journalinatorRegisterThemes", game.journalinator?.themes);
   await startAppearanceRuntime();
   try {
@@ -172,8 +207,9 @@ Hooks.once("ready", async () => {
       appearance:game.journalinator?.appearance});
   } catch(error) { console.warn('Journalinator: default background could not be applied',error); }
   Hooks.on("deleteUser", user => {
-    if (!game.user.isGM) return;
-    privateStore.orphanUser(user.id).catch(err => console.error("Journalinator: private workspace orphan failed", err));
+    if (game.users?.activeGM?.id !== game.user.id || !hasWriteAuthority()) return;
+    privateStore.orphanUser(user.id).catch(err =>
+      console.error("Journalinator: private workspace orphan failed", err, err?.failures));
   });
 });
 

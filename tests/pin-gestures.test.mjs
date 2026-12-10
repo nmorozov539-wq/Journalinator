@@ -35,8 +35,8 @@ const makeNote = async (body, x, y) => {
 };
 const noteByBody = body => notesStore.getAllNotes().find(note => note.system.body === body);
 const frame = () => new Promise(resolve => dom.window.requestAnimationFrame(() => resolve()));
-const event = (target, type, x = 0, y = 0, button = 0) => target.dispatchEvent(
-  new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button })
+const event = (target, type, x = 0, y = 0, button = 0, buttons = 0) => target.dispatchEvent(
+  new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button, buttons })
 );
 const screenPoint = (canvas, x, y) => [x * canvas.view.k + canvas.view.x, y * canvas.view.k + canvas.view.y];
 const cardLocalPoint = (canvas, noteId, x, y) =>
@@ -469,7 +469,7 @@ test("pin Backspace removes attached connections while preserving text editing a
     requestWrite({ type: "boardPinAction", action }) });
   document.body.append(canvas.root);
   canvas.update(notesStore.getAllNotes(), layout);
-  const hit = canvas.pinLinksSvg.querySelector(`[data-pin-link="${linkId}"] .jn-pin-link-hit`);
+  const hit = canvas.pinLinkHits.querySelector(`[data-id="${linkId}"]`);
   assert.ok(hit);
   event(hit, "pointerdown", 500, 300);
   event(hit, "pointerup", 500, 300);
@@ -614,7 +614,7 @@ test("right drag pans over notes and pins; only text and empty-board double clic
   const pan = target => {
     const before = { ...canvas.view };
     event(target, "pointerdown", 40, 40, 2);
-    event(canvas.root, "pointermove", 80, 70, 2);
+    event(canvas.root, "pointermove", 80, 70, -1, 2);
     event(canvas.root, "pointerup", 80, 70, 2);
     assert.deepEqual([canvas.view.x - before.x, canvas.view.y - before.y], [40, 30]);
   };
@@ -968,8 +968,8 @@ test("deferred render measures a reconnected auto-sized rotated card before plac
         `${label}: ${ref} at ${actual.left},${actual.top}; expected ${expected.x},${expected.y}`);
     }
   };
-  const pinPaths = canvas => new Map([...canvas.pinLinksSvg.querySelectorAll("g[data-pin-link]")]
-    .map(group => [group.dataset.pinLink, group.querySelector(".jn-pin-link-hit")?.getAttribute("d")]));
+  const pinPaths = canvas => new Map([...canvas.pinLinkHits.querySelectorAll(".jn-pin-link-hit")]
+    .map(hit => [hit.dataset.id, hit.getAttribute("d")]));
 
   const originalObserver = globalThis.ResizeObserver;
   globalThis.ResizeObserver = class {
@@ -1061,7 +1061,7 @@ test("R1: right-click cancels an idle or drawing pin tool exactly once without s
     // The next ordinary right drag is the unchanged pan gesture.
     const beforePan = { ...canvas.view };
     event(canvas.root, "pointerdown", 40, 40, 2);
-    event(canvas.root, "pointermove", 80, 70, 2);
+    event(canvas.root, "pointermove", 80, 70, -1, 2);
     event(canvas.root, "pointerup", 80, 70, 2);
     assert.deepEqual(
       [canvas.view.x - beforePan.x, canvas.view.y - beforePan.y],

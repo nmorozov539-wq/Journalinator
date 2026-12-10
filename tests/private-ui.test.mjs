@@ -152,6 +152,9 @@ async function persist(workspace, page) {
 }
 
 async function createPageFor(user) {
+  // Client-originated workspace writes recheck the ambient user against the page owner.
+  // These tests intentionally create a fresh owner per scenario; make that owner current.
+  game.user = user;
   return privateStore.createFor(user);
 }
 
@@ -1408,6 +1411,7 @@ test("a viewport flush is serialized behind the captured page write queue", asyn
   const user = freshUser();
   const page = await createPageFor(user);
   const otherPage = await createPageFor(freshUser());
+  game.user = user;
   const { workspace, slot } = await mountWorkspace(page);
   try {
     addNote(workspace, "base", { x: 10, y: 10 });

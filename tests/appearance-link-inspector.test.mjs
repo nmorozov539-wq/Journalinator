@@ -188,7 +188,7 @@ function selectNoteLink(canvas, id = "l1") {
   assert.equal(canvas.selectedLinkId, id);
 }
 function selectPinLink(canvas, id = "p1") {
-  const hit = canvas.pinLinksSvg.querySelector(`[data-pin-link="${id}"] .jn-pin-link-hit`);
+  const hit = canvas.pinLinkHits.querySelector(`[data-id="${id}"]`);
   assert.ok(hit, `pin link hit ${id}`);
   event(hit, "pointerdown", 200, 100);
   event(hit, "pointerup", 200, 100);

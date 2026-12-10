@@ -839,6 +839,7 @@ test("real privateStore round-trip preserves the appearance envelope and body id
   await makeContainers(env);
   const { privateStore } = await import("../scripts/store/private-store.mjs");
   const user = makeUser("RealStoreOwner01", { name: "Real owner" });
+  game.user = user;
   const page = await privateStore.createFor(user);
   const workspace = privateStore.read(page);
   const made = privateStore.makeNote({

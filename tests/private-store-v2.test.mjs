@@ -22,7 +22,10 @@ function nextUser() {
 }
 
 async function freshPage() {
-  return privateStore.createFor(nextUser());
+  const user = nextUser();
+  // UI-originated history writes recheck the ambient user against the page owner.
+  game.user = user;
+  return privateStore.createFor(user);
 }
 
 function addNote(workspace, note, card) {
@@ -66,6 +69,7 @@ test("reserved layout extension buckets survive private normalization", () => {
 });
 
 test("makeNote builds the v2 shape and a sizing card with seeded tilt", () => {
+  game.user = owner;
   const { note, card } = privateStore.makeNote({
     body: "# A title",
     layout: "profile",

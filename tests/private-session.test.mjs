@@ -105,6 +105,8 @@ async function makePrivateNote({ body = "# Original", layout = "plain", skin = n
   pageSeq += 1;
   noteSeq += 1;
   const user = makeUser(`SessionUser${String(pageSeq).padStart(8, "0")}`, { name: `User ${pageSeq}` });
+  // Client-originated saves recheck that the ambient user is still the page owner.
+  game.user = user;
   const page = await privateStore.createFor(user);
   const workspace = privateStore.read(page);
   const made = privateStore.makeNote({
@@ -437,8 +439,9 @@ test("end records the final snapshot, releases the lock and keeps it on failure"
   });
   assert.equal(failed.type, "noteSaveRejected");
   assert.equal(failed.reason, "staleRevision");
-  assert.equal(second.coordinator.isHeldBy(second.coordinator.sessionId), true,
-    "a failed end keeps the lock");
+  assert.equal(failed.released, true);
+  assert.equal(second.coordinator.isHeldBy(second.coordinator.sessionId), false,
+    "an authenticated failed close releases the local lock");
   assert.equal(privateStore.read(page).notes[noteId].body, "# Final body");
   second.coordinator.dispose();
 });

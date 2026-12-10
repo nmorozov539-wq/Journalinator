@@ -64,11 +64,12 @@ export const PRIVATE_WORKSPACE_TYPES = new Set(["privateCreate", "privateAccept"
 export const EDIT_REPLY_TYPES = new Set([
   "cardLayersApplied", "cardLayersRejected",
   "noteCreated", "noteCreateRejected", "noteEditGranted", "noteEditDenied",
-  "noteEditHeartbeatAck", "noteSaveAck", "noteSaveRejected", "noteAppearanceAck",
+  "noteEditHeartbeatAck", "noteEditHeartbeatRejected", "noteSaveAck", "noteSaveRejected", "noteAppearanceAck",
   "noteAppearanceRejected", "appearanceApplied", "appearanceRejected",
   "noteEditEnded", "noteEditForced", "noteEditState",
   "clipboardPasteApplied", "clipboardMoveApplied", "clipboardSourceRemoved",
-  "clipboardSourceValid", "clipboardStatusResult", "clipboardRejected"
+  "clipboardSourceValid", "clipboardStatusResult", "clipboardRejected",
+  "privateSaveApplied", "privateSaveRejected"
 ]);
 
 /** Clipboard commands that use the same targeted request/reply lifecycle as edit commands. */
@@ -683,13 +684,18 @@ export function leaseOwnsTarget(lease, noteId, senderUserId) {
     && senderOwnsLease(lease, senderUserId)
     && lease.noteId === noteId;
 }
-export async function applyGeometryPatch(layout, noteId, geometry) {
+export function geometryPatchChanges(noteId, geometry) {
   const changes = {};
   if (geometry.sizing) changes[`system.cards.${noteId}.sizing`] = geometry.sizing;
   if (geometry.autoSizeOrigin) changes[`system.cards.${noteId}.autoSizeOrigin`] = geometry.autoSizeOrigin;
   for (const field of ["x", "y"]) {
     if (geometry[field] !== undefined) changes[`system.cards.${noteId}.${field}`] = geometry[field];
   }
+  return changes;
+}
+
+export async function applyGeometryPatch(layout, noteId, geometry) {
+  const changes = geometryPatchChanges(noteId, geometry);
   if (Object.keys(changes).length) await layout.update(changes);
 }
 /** Snapshot the graph documents a multi-write command may touch. */

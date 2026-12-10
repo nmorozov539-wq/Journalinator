@@ -29,6 +29,37 @@ import { appearanceFacade } from "./access.mjs";
 const MODULE_ID = "fvtt-journalinator";
 const NOTE_CREATION_SETTING = "noteCreation";
 const DEFAULT_CREATION_SELECTION = Object.freeze({ type: "entry", id: "blank", label: "Blank" });
+export const CARD_ARRIVAL_TIMEOUT_MS = 2000;
+
+/**
+ * Wait until the layout card for a just-created note is mounted. Page and layout documents can
+ * arrive in either order over the wire; polling the already-rendered card map keeps the
+ * auto-edit hand-off single-shot and avoids a second event listener.
+ */
+export function waitForCreationCard(canvas, noteId, {
+  timeoutMs = CARD_ARRIVAL_TIMEOUT_MS,
+  now = () => Date.now(),
+  schedule = fn => setTimeout(fn, 25),
+  signal = null
+} = {}) {
+  if (!canvas?.cardEls || typeof noteId !== "string") return Promise.resolve(false);
+  return new Promise(resolve => {
+    const started = now();
+    const finish = ready => {
+      signal?.removeEventListener("abort", cancel);
+      resolve(ready);
+    };
+    const cancel = () => finish(false);
+    const tick = () => {
+      if (signal?.aborted || !canvas.root?.isConnected) { finish(false); return; }
+      if (canvas.cardEls.has(noteId)) { finish(true); return; }
+      if (now() - started >= timeoutMs) { finish(false); return; }
+      schedule(tick);
+    };
+    signal?.addEventListener("abort", cancel, { once: true });
+    tick();
+  });
+}
 
 function normalizeStoredSelection(value) {
   if (!value || (value.type !== "entry" && value.type !== "preset")) return null;
@@ -404,7 +435,7 @@ export function createCreationController(host) {
       bodyOverride: choice.bodyOverride ?? null,
       creationTypeId: choice.entry.id,
       requestEditReply,
-      onCreated: created => onNoteCreated(created)
+      onCreated: prepareCreationEdit()
     });
     if (!result.ok) {
       ui.notifications?.warn(t("JN.Creation.Failed"));
@@ -598,7 +629,7 @@ export function createCreationController(host) {
       appearance: creationAppearance,
       creationTypeId: creationTypeIdForTemplate(templateId),
       requestEditReply,
-      onCreated: created => onNoteCreated(created)
+      onCreated: prepareCreationEdit()
     });
     if (!result.ok) {
       ui.notifications?.warn(t("JN.Creation.Failed"));
@@ -636,19 +667,53 @@ export function createCreationController(host) {
     });
   }
 
-  async function onNoteCreated(result) {
+  let creationIntent = null;
+
+  function cancelCreationEdit() {
+    creationIntent?.abort();
+    creationIntent = null;
+  }
+
+  function prepareCreationEdit() {
+    cancelCreationEdit();
+    creationIntent = new AbortController();
+    const { signal } = creationIntent;
+    return result => onNoteCreated(result, signal);
+  }
+
+  async function onNoteCreated(result, signal = null) {
     const noteId = result?.reply?.noteId;
     if (!noteId) return;
-    host._selectedNoteId = noteId;
-    // Every creation template opens in place. Document/Profile additionally select the
-    // untouched title placeholder; Blank and quick-switcher notes start at the body caret.
-    // `_beginEditing` closes any previous editor safely first.
-    const plan = creationEditPlan(result);
+    const lease = result.reply.lease;
+    const release = async () => {
+      if (lease) await requestEditReply({ type: "endNoteEdit", noteId, lease }).catch(() => {});
+    };
     const canvas = host._sharedCanvas();
-    canvas.selectedNoteId = noteId;
+    const activeBoard = () => !signal?.aborted && host._currentView() === "shared"
+      && canvas.root.isConnected;
+    if (!activeBoard()) {
+      await release();
+      return;
+    }
+
+    host._selectedNoteId = noteId;
     if (!canvas.cardEls.has(noteId)) host._refreshBoard();
-    if (!plan.autoEdit) return;
-    await host._beginEditing(noteId, null, result.note, plan.focus, plan.slot);
+    canvas.selection.setSelection([noteId], noteId);
+    const plan = creationEditPlan(result);
+    if (!plan.autoEdit) {
+      await release();
+      return;
+    }
+
+    const ready = await waitForCreationCard(canvas, noteId, { signal });
+    const stillCurrent = () => activeBoard() && canvas.selectedNoteId === noteId;
+    if (!ready || !stillCurrent()) {
+      if (!ready && stillCurrent()) ui.notifications?.warn(t("JN.Creation.CardDelayed"));
+      await release();
+      return;
+    }
+    const opened = await host._beginEditing(noteId, null, result.note, plan.focus, plan.slot, stillCurrent);
+    if (!opened?.ok) await release();
   }
 
   return {
@@ -676,6 +741,8 @@ export function createCreationController(host) {
     createToolbarPrivateNoteAt,
     createSelectedNote,
     createSelectedPrivateNote,
-    onNoteCreated
+    onNoteCreated,
+    prepareCreationEdit,
+    cancelCreationEdit
   };
 }

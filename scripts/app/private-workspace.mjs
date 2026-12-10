@@ -32,7 +32,7 @@ export default class PrivateWorkspace {
     onChange, onSelectionChange, onSend, onStamp, onPinToolChange, onBoardToolChange, onCopy,
     onStampAppearance, resolveNoteAppearance, resolveNoteCreationAppearance,
     resolveCreationAppearance, onUpdateNoteAppearance, onSelectionModeChange, onDeletePins,
-    onPlaceNoteAt, onNotePlacementChange
+    onPlaceNoteAt, onNotePlacementChange, onPanEnd
   } = {}) {
     this.onChange = onChange ?? (() => {});
     this.onSelectionChange = onSelectionChange ?? (() => {});
@@ -78,6 +78,7 @@ export default class PrivateWorkspace {
       onSelectionModeChange: mode => this.onSelectionModeChange(mode),
       onDeletePins: plan => this.onDeletePins(plan),
       onDeletePinsBatch: refs => this.deletePins(refs),
+      onPanEnd,
       onViewChange: view => persistence.queueViewport(this, view),
       onMoveCard: (id, x, y) => this.moveCard(id, x, y),
       onSetCardLayers: entries => layoutActions.setCardLayers(this,entries),

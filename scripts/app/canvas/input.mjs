@@ -904,6 +904,7 @@ export function createInputController(host) {
       showPinMerge(null);
     }
     host.links.flushLinkDraw?.();
+    if (state.type === "pan") host.callbacks.onPanEnd?.();
     return true;
   }
 
@@ -1056,7 +1057,13 @@ export function createInputController(host) {
       }
       ev.preventDefault();
       closeContextMenu();
+      const { x, y } = host.view;
       host.viewport.zoomAt(ev.clientX, ev.clientY, host.view.k * Math.exp(-ev.deltaY * 0.0015));
+      // Pointer moves use the press-time origin. Carry the zoom offset forward into that origin.
+      if (drag?.type === "pan") {
+        drag.vx += host.view.x - x;
+        drag.vy += host.view.y - y;
+      }
     }, { passive: false });
 
     host.root.addEventListener("pointerdown", ev => {
@@ -1104,9 +1111,9 @@ export function createInputController(host) {
         const card=ev.target.closest('.jn-card');
         const main=card ? [...host.pinLayer.querySelectorAll('[data-anchor-kind="main"]')]
           .find(pin=>pin.dataset.noteId===card.dataset.id) : null;
-        try { host.root.setPointerCapture(ev.pointerId); } catch { /* synthetic pointer */ }
-        drag = { type: "pan", sx: ev.clientX, sy: ev.clientY,
-          vx: host.view.x, vy: host.view.y, moved: 0,
+        capturePointer(ev);
+        drag = { type: "pan", pointerId: ev.pointerId, buttonMask: 2, captured: true,
+          sx: ev.clientX, sy: ev.clientY, vx: host.view.x, vy: host.view.y, moved: 0,
           appearanceRef: hit.directPin ? hit.ref : main?.dataset.pinRef ?? null };
         return;
       }
@@ -1250,7 +1257,9 @@ export function createInputController(host) {
       // Middle mouse always pans, even when the pointer starts over a card, handle, or link.
       if (ev.button === 1) {
         ev.preventDefault();
-        drag = { type: "pan", sx: ev.clientX, sy: ev.clientY, vx: host.view.x, vy: host.view.y, moved: 0 };
+        capturePointer(ev);
+        drag = { type: "pan", pointerId: ev.pointerId, buttonMask: 4, captured: true,
+          sx: ev.clientX, sy: ev.clientY, vx: host.view.x, vy: host.view.y, moved: 0 };
       } else if (ev.button !== 0) {
         return;
       } else if (pin) {
@@ -1408,10 +1417,19 @@ export function createInputController(host) {
         updateLinkTargetPreview(ev, world);
       }
       if (!drag) return;
+      if (drag.type === "pan") {
+        if (ev.pointerId !== drag.pointerId) return;
+        // A release outside the canvas can be missed if capture never took or was interrupted.
+        if (!(ev.buttons & drag.buttonMask)) {
+          drag = null;
+          host.callbacks.onPanEnd?.();
+          return;
+        }
+      }
       const dx = ev.clientX - (drag.sx ?? ev.clientX), dy = ev.clientY - (drag.sy ?? ev.clientY);
       drag.moved = Math.max(drag.moved, Math.abs(dx) + Math.abs(dy));
-      // Only a real drag/resize/pin/pan gesture captures the pointer. Holding capture from
-      // pointerdown retargeted every later click and dblclick to the canvas root.
+      // Primary-button gestures wait until the pointer moves. Capturing on press would
+      // retarget native clicks and double-clicks to the canvas root.
       if (drag.moved > DRAG_THRESHOLD && !drag.captured) {
         capturePointer(ev);
         drag.captured = true;
@@ -1479,6 +1497,7 @@ export function createInputController(host) {
           Math.hypot(thread.end.x - thread.start.x, thread.end.y - thread.start.y));
         host.links.paintThread(drag.id, thread);
       } else if (drag.type === "pan" && drag.moved > DRAG_THRESHOLD) {
+        host.hasCentered = true;
         host.viewUserInitiated = true;
         host.view.x = drag.vx + dx;
         host.view.y = drag.vy + dy;
@@ -1516,6 +1535,8 @@ export function createInputController(host) {
         return;
       }
       if (!drag) return;
+      const wasPan = drag.type === "pan";
+      if (wasPan && ev.pointerId !== drag.pointerId) return;
       const wasClick = drag.moved <= DRAG_THRESHOLD;
       if ((drag.type === "card" || drag.type === "resize") && !wasClick) host.links.flushLinkDraw();
 
@@ -1732,11 +1753,13 @@ export function createInputController(host) {
       }
       if (ev.type !== "pointerup") host.routes.clearRouteDrop();
       drag = null;
+      if (wasPan) host.callbacks.onPanEnd?.();
     };
     host.root.addEventListener("pointerup", finishDrag);
     host.root.addEventListener("pointercancel", finishDrag);
     host.root.addEventListener("lostpointercapture", ev => {
-      if (ev.target === host.root && (host.pinInteraction?.press?.captured || drag?.type === "pin-selection")) {
+      if (ev.target === host.root && (host.pinInteraction?.press?.captured
+          || drag?.type === "pin-selection" || drag?.type === "pan")) {
         finishDrag(ev);
       }
     });
@@ -1826,6 +1849,7 @@ export function createInputController(host) {
     enterPinsSelectionMode,
     leavePinsSelectionMode,
     cancelActiveGesture,
-    hasActiveGesture
+    hasActiveGesture,
+    isPanning: () => drag?.type === "pan"
   };
 }

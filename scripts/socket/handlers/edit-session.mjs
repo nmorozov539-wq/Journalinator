@@ -1,30 +1,32 @@
 import {
   authorityEpoch, authoritySnapshot, bodySequenceHighWater, broadcastLeaseChanged,
   broadcastPreview, broadcastRevoked, checkBodySequence, consumeLease, getAuthorityPreview, grantLease,
-  heartbeat as heartbeatLease, initializeAuthority, leaseFor, noteBodyHash,
+  heartbeat as heartbeatLease, initializeAuthority, isLeaseValid, leaseFor, noteBodyHash,
   recordBodySequence, releaseLease, seedBodySequence, setAuthorityRevision, setPreview
 } from "../../edit-session.mjs";
 import { normalizeTemplateMeta } from "../../templates.mjs";
 import { templateMetaForBody } from "../../editor/session.mjs";
 import { noteSchemaProblem } from "../../store/schema-guard.mjs";
 import {
-  MAX_EVENT_IDS, MAX_NOTE_BODY_LENGTH, allSharedNoteList, applyGeometryPatch,
-  cleanGeometry, deepClone, layoutPage, leaseOwnsTarget, notePageIn, replyBase,
+  MAX_EVENT_IDS, MAX_NOTE_BODY_LENGTH, allSharedNoteList, cleanGeometry, commitSharedGraph,
+  deepClone, geometryPatchChanges, layoutPage, leaseOwnsTarget, notePageIn, replyBase,
   requestIdOf, senderIsGM, senderOwnsLease, sessionIdOf, sharedWorldWritable
 } from "../core.mjs";
 import { createV2NotePage } from "./notes.mjs";
+import { t } from "../../i18n.mjs";
 
 function publicLeaseFor(noteId) {
   return authoritySnapshot(noteId)[0]?.lease ?? null;
 }
 
-function rejectedBody(requestId, senderUserId, noteId, reason, revision, receipt) {
+function rejectedBody(requestId, senderUserId, noteId, reason, revision, receipt, extra = {}) {
   return {
     type: "noteSaveRejected",
     ...replyBase(requestId, senderUserId, noteId),
     reason,
     revision: Number.isInteger(revision) ? revision : 0,
-    ...(receipt ? { receipt } : {})
+    ...(receipt ? { receipt } : {}),
+    ...extra
   };
 }
 
@@ -44,7 +46,7 @@ export async function handleCreateNote(shared, message, senderUserId) {
       reason: "incompatible"
     };
   }
-  const created = await createV2NotePage(shared, message, senderUserId);
+  const created = await createV2NotePage(shared, message, senderUserId, { requestId });
   if (created.error) {
     return {
       type: "noteCreateRejected",
@@ -57,7 +59,7 @@ export async function handleCreateNote(shared, message, senderUserId) {
   const reply = {
     type: "noteCreated",
     ...replyBase(requestId, senderUserId, page.id),
-    revision: 0,
+    revision: page.system.revision ?? 0,
     body: page.system.body,
     layout: page.system.layout,
     skin,
@@ -75,7 +77,7 @@ export async function handleCreateNote(shared, message, senderUserId) {
     lastSave: page.system.lastSave ? deepClone(page.system.lastSave) : null
   };
 
-  if (message.requestEdit === true) {
+  if (message.requestEdit === true && !page.system.deleted) {
     const session = sessionIdOf(message.clientSessionId) ?? requestId;
     const user = game.users.get(senderUserId);
     const grant = grantLease({
@@ -85,7 +87,7 @@ export async function handleCreateNote(shared, message, senderUserId) {
       userColor: user?.color ?? "",
       clientSessionId: session,
       requestId,
-      revision: 0
+      revision: reply.revision
     });
     if (grant.lease) {
       reply.lease = grant.lease;
@@ -172,32 +174,22 @@ export function handleNoteHeartbeat(shared, message, senderUserId) {
     ? heartbeatLease(lease)
     : { ok: false, reason: "leaseLost" };
   if (!result.ok) {
-    if (lease && typeof lease.noteId === "string") {
-      // A stale heartbeat (same user's old tab, or a token superseded by force/re-grant)
-      // must not clear a newer authoritative lease from every client mirror. Only revoke
-      // when authority has no lease left or still holds exactly this lease.
-      const current = leaseFor(lease.noteId);
-      const authorityGone = !current
-        || (current.leaseToken === lease.leaseToken
-          && current.clientSessionId === lease.clientSessionId
-          && current.userId === lease.userId);
-      if (authorityGone) {
-        const page = notePageIn(shared, lease.noteId);
-        broadcastRevoked({
-          noteId: lease.noteId,
-          leaseToken: lease.leaseToken,
-          gmEpoch: lease.gmEpoch,
-          reason: result.reason === "failover" ? "failover" : "expired",
-          revision: page?.system?.revision ?? 0
-        });
-        broadcastLeaseChanged(lease.noteId, null, null, authorityEpoch());
-      }
-    }
-    return null;
+    const rejected = {
+      type: "noteEditHeartbeatRejected",
+      ...replyBase(requestId, senderUserId, lease?.noteId ?? null),
+      noteId: typeof lease?.noteId === "string" ? lease.noteId : null,
+      leaseToken: typeof lease?.leaseToken === "string" ? lease.leaseToken : null,
+      reason: result.reason ?? "leaseLost",
+      revision: 0
+    };
+    // The expiry sweep publishes authority-owned transitions. A failed heartbeat only
+    // answers its requester, including when a previously issued lease is already gone.
+    return rejected;
   }
 
   const page = notePageIn(shared, lease.noteId);
   if (!page || page.system.deleted) {
+    releaseLease(lease, "ended");
     broadcastRevoked({
       noteId: lease.noteId,
       leaseToken: lease.leaseToken,
@@ -205,7 +197,15 @@ export function handleNoteHeartbeat(shared, message, senderUserId) {
       reason: "ended",
       revision: page?.system?.revision ?? 0
     });
-    return null;
+    broadcastLeaseChanged(lease.noteId, null, null, authorityEpoch());
+    return {
+      type: "noteEditHeartbeatRejected",
+      ...replyBase(requestId, senderUserId, lease.noteId),
+      noteId: lease.noteId,
+      leaseToken: lease.leaseToken,
+      reason: "ended",
+      revision: page?.system?.revision ?? 0
+    };
   }
   setAuthorityRevision(page.id, page.system.revision);
   return {
@@ -343,17 +343,25 @@ export async function performBodySave(shared, message, senderUserId) {
     at: acceptedAt,
     eventIds
   };
-  try {
-    if (geometry) await applyGeometryPatch(layout, noteId, geometry);
-    await page.update({
+  const applied = await commitSharedGraph({
+    label: "note body save",
+    layout: geometry ? layout : null,
+    layoutChanges: geometry ? geometryPatchChanges(noteId, geometry) : null,
+    pageWrites: [[page, {
       "system.body": body,
       "system.revision": revision,
       "system.updatedAt": acceptedAt,
       "system.template": nextTemplate,
       "system.lastSave": saveIdentity
-    });
-  } catch (err) {
-    console.error("Journalinator: note body save failed", err);
+    }]],
+    pages: [page]
+  });
+  if (!applied.ok) {
+    // The page write is atomic; the only prior write is geometry, which commitSharedGraph
+    // restores from its snapshot. A failed rollback is reported instead of hidden.
+    if (!applied.rolledBack) {
+      ui.notifications?.warn(t("JN.Notices.RollbackFailed"));
+    }
     return rejectedBody(requestId, senderUserId, noteId, "invalid", page.system.revision ?? currentRevision);
   }
 
@@ -397,27 +405,65 @@ export async function handleEndNoteEdit(shared, message, senderUserId) {
     saved,
     released
   });
-  if (!leaseOwnsTarget(lease, message.noteId, senderUserId)) {
+  if (!leaseOwnsTarget(lease, message.noteId, senderUserId) || !isLeaseValid(lease)) {
     return ended(message.noteId, targetPage?.system?.revision ?? 0, false, false);
   }
   const noteId = lease.noteId;
   const page = notePageIn(shared, noteId);
-  if (!page) return ended(noteId, 0, false, false);
+  const releaseCurrent = revision => {
+    const released = releaseLease(lease, "ended").ok;
+    if (released) {
+      broadcastRevoked({
+        noteId,
+        leaseToken: lease.leaseToken,
+        gmEpoch: authorityEpoch(),
+        reason: "ended",
+        revision
+      });
+      broadcastLeaseChanged(noteId, null, null, authorityEpoch());
+    }
+    return released;
+  };
+  if (!page) {
+    // The page is gone, but this authenticated holder still owns a lease entry. Release it so
+    // the note cannot stay locked after the close request.
+    const released = releaseCurrent(0);
+    return message.body === undefined ? ended(noteId, 0, false, released)
+      : rejectedBody(requestId, senderUserId, noteId, "missing", 0, undefined, { released });
+  }
   if (noteSchemaProblem(page)) {
-    return ended(noteId, page.system.revision ?? 0, false, false);
+    // An incompatible page cannot accept the final body, but the current valid lease must not
+    // remain held forever by a close that can never succeed.
+    const revision = page.system.revision ?? 0;
+    const released = releaseCurrent(revision);
+    return message.body === undefined ? ended(noteId, revision, false, released)
+      : rejectedBody(requestId, senderUserId, noteId, "incompatible", revision, undefined, { released });
   }
 
   const priorRevision = page.system.revision ?? 0;
   let saved = false;
   if (message.body !== undefined) {
+    // The editor always supplies both values. Falling back here would turn a malformed close
+    // into a sequence-0 save that could be silently accepted after the client already advanced.
+    if (!Number.isInteger(message.sequence) || message.sequence < 0
+        || !Number.isInteger(message.baseRevision) || message.baseRevision < 0) {
+      return rejectedBody(requestId, senderUserId, noteId, "invalid", priorRevision, undefined,
+        { released: releaseCurrent(priorRevision) });
+    }
     const flush = await performBodySave(shared, {
       ...message,
       noteId,
       requestId,
-      sequence: message.sequence ?? 0,
-      baseRevision: message.baseRevision ?? priorRevision
+      sequence: message.sequence,
+      baseRevision: message.baseRevision
     }, senderUserId);
-    if (flush.type === "noteSaveRejected") return flush;
+    if (flush.type === "noteSaveRejected") {
+      // The save failed but the close was authenticated: keep the failure visible to the editor
+      // and release the lease. A stale/mismatched lease never reaches this branch.
+      const revision = Number.isInteger(flush.revision) ? flush.revision : priorRevision;
+      const released = releaseCurrent(revision);
+      return { ...flush, released };
+    }
     saved = flush.revision > priorRevision;
   }
 
@@ -509,6 +555,8 @@ export function handleEditState(shared, message, senderUserId) {
     forUserId: senderUserId,
     gmEpoch: authorityEpoch(),
     at: Date.now(),
+    // Single-note replies must not be mistaken for a complete mirror snapshot by the client.
+    partial: singleNoteId !== null,
     notes
   };
 }

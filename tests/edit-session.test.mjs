@@ -190,6 +190,22 @@ test("a forced revocation keeps its reason on the edit-state hook payload", () =
   assert.equal(seen.some(state => state.reason === "forced"), true);
 });
 
+test("a scoped state reply does not erase other mirrored leases", () => {
+  reset();
+  game.user = player;
+  es.applyEditState([{
+    noteId: NOTE,
+    lease: { noteId: NOTE, userId: gm2.id, clientSessionId: "other", leaseToken: "t" }
+  }, {
+    noteId: "Note000000000002",
+    lease: { noteId: "Note000000000002", userId: player.id, clientSessionId: "third", leaseToken: "u" }
+  }], "epoch-scoped");
+
+  es.applyEditState([{ noteId: NOTE, lease: null, preview: null }], "epoch-scoped", { merge: true });
+  assert.equal(es.hasEditor(NOTE), false, "the named note is cleared");
+  assert.equal(es.hasEditor("Note000000000002"), true, "an unrelated mirrored lease survives");
+});
+
 test("a lease for another user appears locked in the mirror", () => {
   reset();
   es.applyEditState([{
@@ -236,4 +252,36 @@ test("nextSaveSequence seeds from the granted last save and defaults to one", ()
   assert.equal(es.nextSaveSequence({ lastSave: null }), 1);
   assert.equal(es.nextSaveSequence({ lastSave: { sequence: -1 } }), 1);
   assert.equal(es.nextSaveSequence(null), 1);
+});
+
+test("an authority handover drops leases from the closed GM tab and adopts the new epoch", () => {
+  reset();
+  game.user = player;
+  es.applyEditState([{
+    noteId: NOTE,
+    lease: { noteId: NOTE, userId: gm2.id, clientSessionId: "closed-tab", leaseToken: "old" }
+  }], "old-epoch");
+  assert.equal(es.hasEditor(NOTE), true);
+  const before = env.socketLog.length;
+  assert.equal(es.applyAuthorityReset({ gmEpoch: "new-epoch" }), true);
+  assert.equal(es.hasEditor(NOTE), false, "the closed tab's mirror lease is gone");
+  assert.equal(es.gmEpoch(), "new-epoch");
+  assert.equal(env.socketLog.slice(before)
+    .some(entry => entry.message.type === "requestNoteEditState"), true,
+  "the client asks the new leader for a fresh snapshot");
+});
+
+test("a promoted authority clears its own old mirror before announcing the new epoch", () => {
+  reset();
+  game.user = player;
+  es.applyEditState([{
+    noteId: NOTE,
+    lease: { noteId: NOTE, userId: player.id, clientSessionId: "promoted", leaseToken: "old" }
+  }], "old-epoch");
+  es.initializeAuthority();
+  const before = env.socketLog.length;
+  es.broadcastAuthorityReset();
+  assert.equal(es.hasEditor(NOTE), false);
+  assert.equal(env.socketLog.slice(before)
+    .some(entry => entry.message.type === "noteEditAuthorityChanged"), true);
 });

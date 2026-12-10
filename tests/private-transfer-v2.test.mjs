@@ -388,6 +388,16 @@ test("import allocates fresh ids and remaps links, routes, pins, labels and anch
   ]).size, 4);
 });
 
+test("card layers survive transfer import", () => {
+  const source = workspace();
+  source.layout.cards.alpha.layer = 5;
+  source.layout.cards.beta.layer = -3;
+  const imported = importPrivateTransfer(emptyWorkspace(), build(source), recipient.id);
+  const [alphaId, betaId] = imported.imported;
+  assert.equal(imported.workspace.layout.cards[alphaId].layer, 5);
+  assert.equal(imported.workspace.layout.cards[betaId].layer, -3);
+});
+
 test("orphan, board-only and free pins stay behind while referenced attached pins travel", () => {
   const packed = build(workspace(), ["alpha", "beta"]);
   const alpha = packed.notes.find(entry => entry.note.id === "alpha");

@@ -957,6 +957,8 @@ function importCard(sourceCard, note, recipientId, cards, notes, translation = n
     sizing,
     autoSizeOrigin: origin,
     rotation,
+    ...(Number.isInteger(sourceCard?.layer) && sourceCard.layer >= -5 && sourceCard.layer <= 5
+      ? { layer: sourceCard.layer } : {}),
     ports: validCardPorts(sourceCard?.ports) ? [...sourceCard.ports] : [...DEFAULT_CARD_PORTS],
     anchors,
     ...appearanceField(sourceCard)

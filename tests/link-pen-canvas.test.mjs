@@ -108,7 +108,7 @@ test("the wheel over the selected thread edits it in throttled writes; other thr
   const link = { source: `n:${notes[0].id}:main`, target: "p:p1", color: "", secondaryColor: "",
     material: "linen", thickness: 2.6, slack: 0.09, pattern: "continuous", ends: "standard" };
   canvas.update(notes, layoutWith(notes, { l1: link, l2: { ...link, target: `n:${notes[1].id}:main` } }));
-  const hit = id => canvas.pinLinksSvg.querySelector(`[data-pin-link="${id}"] .jn-pin-link-hit`);
+  const hit = id => canvas.pinLinkHits.querySelector(`[data-id="${id}"]`);
   event(hit("l1"), "pointerdown", 400, 160);
   event(hit("l1"), "pointerup", 400, 160);
   assert.equal(canvas.selectedLinkId, "l1");
