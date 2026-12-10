@@ -1,28 +1,17 @@
 # Journalinator Patch Notes
 
-## Unreleased - Note layers and wheel controls
+## 0.13.0 — Compact inspectors, styles and note layers
 
-- Add eleven saved note layers (-5 through +5); default to zero and keep newer notes above older notes on the same layer. Expose a side-panel selector and Ctrl+wheel with a cursor readout. Preserve layers through shared/private saves, transfers and canvas history.
-- Let Ctrl+wheel change selected-thread thickness and Alt+wheel change its slack anywhere on the canvas; ordinary wheel input still zooms.
-- Match pin-merge target highlighting to thread attachment highlighting and exclude covered pins from merge targets.
-- Restore a subtle tiled grid to the Standard canvas, independent of its background colour.
-
-## Unreleased - Fantasy and Standard style switching
-
-- Restore the original cork/material background menu in Fantasy; show only five solid colours in Standard. Each style retains its own saved background.
-- Apply Standard background colour directly to persistent canvas roots and hide the independent canonical picture layer; use a new stylesheet asset URL to avoid stale cached wood.
-
-- Keep two complete styles: Fantasy with its original paper and pin artwork; Standard with raised dark cards and refined simple coloured pin heads.
-- Switch all nested and detached UI roots together so returning to Fantasy restores its original note and pin materials.
-- Move free pins and their thread endpoints in the live board-frame preview, including while its save is pending; restore them when a move is rejected.
-- Keep all note text visible at compact and marker zoom levels.
-
-## Unreleased - Classic Obsidian and interaction fixes
-
-- Add a saved local style selector: Classic Obsidian (the original v0.2.0 palette) and Amber Archive.
-- Render linked images when their Markdown destination has a newline before the closing parenthesis; keep stored text unchanged.
-- Hide rear-note pins when foreground paper covers their attachment point, and reveal them again after moving the paper.
-- Always open the note-type chooser on board double-click, add a dedicated type button, and show detached pickers above Foundry windows.
+- Refresh the left toolbar and selected-note/link inspectors with compact, unified rails, clearer icons, bounded menus and consistent keyboard dismissal. Consolidate canvas appearance and search controls; resize Private Journals to its content without horizontal scrolling.
+- Give notes dedicated type, material, text, effects, layer, preset, stamp, Send and history controls. Keep text controls expanded, show materials by name with the selected note as the preview, and offer live stamp previews. Preserve registered renderers and existing note data.
+- Organize selected-thread thickness, hang, colours, patterns and ends into labelled menus; keep selected-thread changes separate from new-link defaults and personal presets.
+- Add eleven saved note layers (-5 through +5), relative and absolute layer controls, and Ctrl+wheel adjustment. Preserve layers through shared/private saves, transfers and canvas history.
+- Let Ctrl+wheel change selected-thread thickness and Alt+wheel change its slack; ordinary wheel input still zooms.
+- Offer Fantasy and Standard canvas styles with independent saved backgrounds, original Fantasy paper/pin artwork, and raised Standard cards, coloured pin heads and a subtle grid. Keep interface appearance synchronized across nested and detached windows.
+- Move free pins and thread endpoints with board-frame previews and restore them when a save is rejected. Keep text visible at compact zoom, hide covered rear pins, and align pin-merge highlighting with thread attachment targets.
+- Fix Markdown image destinations containing a newline before the closing parenthesis without changing stored text.
+- Include the authoritative editing, incremental geometry and caching improvements documented under 0.12.0 below; that source version was not published separately.
+- Verified with offline regression tests and syntax checks, plus live Foundry checks of compact inspectors and menu dismissal. Multiplayer, IME and GPU coverage remains limited.
 
 Patch notes for every published Journalinator version, plus the historical investigation-board/pre-alpha builds that were skipped at the time. Versions 0.4–0.7 were not published as separate Journalinator releases; 0.7.25 is the investigation-board build recorded here.
 
