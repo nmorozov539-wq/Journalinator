@@ -25,7 +25,7 @@ import { createViewportController } from "./canvas/viewport.mjs";
 import { createInputController } from "./canvas/input.mjs";
 import { createSelectionBar } from "./selection-bar.mjs";
 
-let threadMaskSequence = 0;
+let canvasSequence = 0;
 
 
 /**
@@ -45,7 +45,6 @@ export default class JournalCanvas {
     this.requestEditReply = typeof callbacks.requestEditReply === "function"
       ? callbacks.requestEditReply
       : requestEditReply;
-    this.threadMaskId = "jn-thread-mask-" + ++threadMaskSequence;
     this.view = { x: 0, y: 0, k: 1 };
     this.hasCentered = false;
     this.viewUserInitiated = false;
@@ -78,7 +77,6 @@ export default class JournalCanvas {
     this.linkCosmeticsCache = new WeakMap();
     this.linkGroupEls = new Map();
     this.linkHitEls = new Map();
-    this.maskShapeEls = new Map();
     this.pinDrag = null;
     this.pinTool = false;
     this.notePlacement = false;
@@ -163,10 +161,6 @@ export default class JournalCanvas {
     this.routeChooserReturnFocus = null;
     this.routePreview = null;
     this.routePreviewPin = null;
-    // Thread fade is a class toggle on the existing mask silhouettes: hover/editing never
-    // rebuilds paths or the SVG.
-    this.hoverNoteId = null;
-    this.focusedNoteId = null;
     this.dimMatch = () => true; // (note) => does it match the active search/filters?
     this.readOnly = false; // no active GM: allow selecting/reading but no writes
     // Stage 2 appearance: the facade and its resolved background are supplied by the host.
@@ -226,7 +220,7 @@ export default class JournalCanvas {
     this.floatingPopover = this.root.querySelector(".jn-floating-popover");
     this.pinPopoverElement = this.root.querySelector(".jn-pin-popover");
     this.pinSelectionStatus = this.root.querySelector(".jn-pin-selection-status");
-    this.floatingPopoverId = `jn-floating-popover-${threadMaskSequence}`;
+    this.floatingPopoverId = `jn-floating-popover-${++canvasSequence}`;
     this.floatingPopover.id = this.floatingPopoverId;
     this.floatingToolbarSignature = "none";
     this.floatingPopoverDismiss = null;
@@ -663,8 +657,6 @@ export default class JournalCanvas {
       if (!seenLabels.has(id)) { el.remove(); this.labelEls.delete(id); }
     }
     if (this.linkPlacement?.source && !this.cardEls.has(this.linkPlacement.source.id)) this.cancelLinkTool();
-    if (this.hoverNoteId && !this.cardEls.has(this.hoverNoteId)) this.hoverNoteId = null;
-    if (this.focusedNoteId && !this.cardEls.has(this.focusedNoteId)) this.focusedNoteId = null;
     const chooserTarget = this.routeChooserTarget;
     if (chooserTarget && (!this.cardEls.has(chooserTarget.noteId)
         || !this.linksById.has(chooserTarget.linkId))) {

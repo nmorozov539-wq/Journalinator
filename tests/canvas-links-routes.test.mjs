@@ -84,7 +84,7 @@ test("a geometry-only link update keeps the signature and reuses the thread node
     const path = group.querySelector(".jn-thread-layer").getAttribute("d");
     const signature = canvas.linkSignature;
     assert.ok(group && path, "the link controller drew the thread");
-    assert.equal(canvas.maskShapeEls.size, 2, "one silhouette per card");
+    assert.equal(canvas.svg.querySelector("mask"), null);
 
     const moved = structuredClone(layout);
     moved.cards[b._id].x += 120;
@@ -97,7 +97,7 @@ test("a geometry-only link update keeps the signature and reuses the thread node
   } finally { cleanup(canvas); }
 });
 
-test("the mask rebuild helper preserves the mask identity and fade classes", () => {
+test("creating an isolated note keeps existing cards and threads mounted", () => {
   const b = makeNote("CharMaskNoteB0001", "# B");
   const a = makeNote("CharMaskNoteA0001", "# A", {
     links: [{ id: "mask-link", targetId: b._id }]
@@ -105,16 +105,22 @@ test("the mask rebuild helper preserves the mask identity and fade classes", () 
   const notes = [a, b];
   const canvas = mount(notes, layoutFor(notes));
   try {
-    const maskId = canvas.threadMaskId;
-    canvas.hoverNoteId = a._id;
-    canvas.links.syncMaskState();
-    assert.ok(canvas.maskShapeEls.get(a._id).classList.contains("jn-thread-mask-active"));
-
-    canvas.links.rebuildThreadMask(canvas._boxMap());
-    assert.equal(canvas.svg.querySelector("mask").id, maskId, "the stable mask id survives");
-    assert.equal(canvas.maskShapeEls.size, 2);
-    assert.ok(canvas.maskShapeEls.get(a._id).classList.contains("jn-thread-mask-active"),
-      "the fade class is re-applied after the defs swap");
+    const card = canvas.cardEls.get(a._id);
+    const group = canvas.linkGroupEls.get("mask-link");
+    const rendered = [];
+    const renderCard = canvas.cards.renderCard;
+    canvas.cards.renderCard = (note, ...args) => {
+      rendered.push(note._id);
+      return renderCard(note, ...args);
+    };
+    const added = makeNote("CharIsolated0001", "");
+    const expanded = [...notes, added];
+    canvas.update(expanded, layoutFor(notes));
+    canvas.update(expanded, layoutFor(expanded));
+    assert.deepEqual(rendered, [added._id]);
+    assert.equal(canvas.cardEls.get(a._id), card);
+    assert.equal(canvas.linkGroupEls.get("mask-link"), group);
+    assert.equal(canvas.svg.querySelector("[mask]"), null);
   } finally { cleanup(canvas); }
 });
 

@@ -296,7 +296,6 @@ test("identical and geometry-only updates preserve stable board pins and pin-lin
     const dependentGroup = canvas.linkGroupEls.get(String(dependentLink.id));
     const beforeDependent = dependentGroup.querySelector(".jn-thread-layer")?.getAttribute("d");
     const beforeBox = { ...canvas.cardBox(movingId) };
-    const beforeMask = canvas.maskShapeEls.get(movingId)?.getAttribute("points");
 
     board.layout.cards[movingId].x += 137;
     board.layout.cards[movingId].y += 73;
@@ -319,8 +318,6 @@ test("identical and geometry-only updates preserve stable board pins and pin-lin
       "the unrelated thread keeps its path attributes");
     assert.notEqual(dependentGroup.querySelector(".jn-thread-layer")?.getAttribute("d"),
       beforeDependent, "a dependent thread follows the moved card");
-    assert.notEqual(canvas.maskShapeEls.get(movingId)?.getAttribute("points"), beforeMask,
-      "the moved card's mask silhouette follows it");
     assert.ok(moveCounter.count < 400,
       `a single-card move should not rewrite the whole board (${moveCounter.count} setAttribute calls)`);
   } finally {
@@ -439,7 +436,7 @@ test("stored thread waypoints and attached board pins invalidate their own paths
   }
 });
 
-test("an isolated card move and resize update its mask independently of link work", () => {
+test("moving and resizing an isolated card preserve unrelated thread geometry", () => {
   const ids = ["IsoNoteA00000001", "IsoNoteB00000001", "IsoNoteC00000001"];
   const skin = { paper: "cream", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 };
   const notes = ids.map(id => ({
@@ -464,21 +461,16 @@ test("an isolated card move and resize update its mask independently of link wor
   try {
     canvas.update(notes, layout);
     const isolated = ids[0];
-    const shape = () => canvas.maskShapeEls.get(isolated);
-    const beforePoints = shape().getAttribute("points");
-    const beforeMaskWidth = Number(canvas.svg.querySelector("mask").getAttribute("width"));
+    const link = canvas.linkGroupEls.get("IsoLink000000001");
+    const path = link.querySelector(".jn-thread-layer");
+    const d = path.getAttribute("d");
     cards[isolated].x += 5000;
     canvas.update(notes, layout);
-    assert.notEqual(shape().getAttribute("points"), beforePoints,
-      "the isolated card's mask silhouette follows it");
-    assert.ok(Number(canvas.svg.querySelector("mask").getAttribute("width")) > beforeMaskWidth + 4000,
-      "aggregate mask bounds expand for movement beyond the old bounds");
-
-    const beforeResize = shape().getAttribute("points");
     cards[isolated].sizing = { mode: "manual", width: 460, minHeight: 120 };
     canvas.update(notes, layout);
-    assert.notEqual(shape().getAttribute("points"), beforeResize,
-      "resizing the isolated card updates its mask silhouette");
+    assert.equal(canvas.linkGroupEls.get("IsoLink000000001"), link);
+    assert.equal(path.getAttribute("d"), d);
+    assert.equal(canvas.svg.querySelector("mask"), null);
   } finally {
     canvas.disconnectGeometry();
     canvas.root.remove();
@@ -618,23 +610,26 @@ test("moving an illustrated board pin reuses its art and changing the style repl
   }
 });
 
-test("a moved thread waypoint expands and shrinks the mask on a stationary board", () => {
+test("a distant waypoint and its hit path move together on a stationary board", () => {
   const board = makePerfBoard({ noteCount: 6, linkCount: 4, pinCount: 0, stampCount: 0 });
   const canvas = mount();
   const link = board.notes[0].system.links[0];
   link.pins = [{ x: 500, y: 400 }];
   try {
     canvas.update(board.notes, board.layout);
-    const mask = canvas.svg.querySelector("mask");
-    const rightEdge = () => Number(mask.getAttribute("x")) + Number(mask.getAttribute("width"));
-    const original = rightEdge();
+    const group = canvas.linkGroupEls.get(link.id);
+    const marker = group.querySelector("[data-pin-index]");
+    const hit = canvas.linkHitEls.get(link.id);
+    const original = hit.getAttribute("d");
     link.pins[0] = { x: 10000, y: 400 };
     canvas.update(board.notes, board.layout);
-    assert.equal(canvas.svg.querySelector("mask"), mask);
-    assert.ok(rightEdge() > 10000);
+    assert.equal(canvas.linkGroupEls.get(link.id), group);
+    assert.equal(marker.getAttribute("cx"), "10000");
+    assert.notEqual(hit.getAttribute("d"), original);
     link.pins[0] = { x: 500, y: 400 };
     canvas.update(board.notes, board.layout);
-    assert.equal(rightEdge(), original);
+    assert.equal(marker.getAttribute("cx"), "500");
+    assert.equal(hit.getAttribute("d"), original);
   } finally {
     canvas.disconnectGeometry();
     canvas.root.remove();

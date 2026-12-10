@@ -966,7 +966,6 @@ export function createPinController(host) {
     const links = host.links.linksTouchingPin(override.ref);
     if (links.length) host.links.updateLinkGeometry(links, boxes, false, null, { partial: true });
     updatePinLinkGeometry(override.ref, boxes);
-    host.links.ensureThreadMaskContains(override.point, boxes);
   }
 
   return {

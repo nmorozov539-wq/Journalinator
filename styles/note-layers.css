@@ -6,6 +6,9 @@
   background-size:max(12px,calc(48px * var(--jn-board-zoom,1))) max(12px,calc(48px * var(--jn-board-zoom,1)));
   background-position:var(--jn-board-pattern-pos,0 0); pointer-events:none;
 }
+/* Card layers occupy 10 through 20. */
+.jn-canvas .jn-links { z-index:26; }
+.jn-canvas .jn-pin-links { z-index:28; }
 .jn-canvas .jn-pin-layer { z-index:30; }
 .jn-canvas .jn-link-hits { z-index:29; }
 .jn-note-layer-control[hidden] { display:none; }

@@ -1,5 +1,11 @@
 # Journalinator Patch Notes
 
+## 0.13.1 - Thread layers and smoother note creation
+
+- Draw note and pin threads above all note layers, including during hover and editing.
+- Reuse the board, existing cards, thread geometry and background when creating a note. Keep the compact Find panel synchronized.
+- Use native text and caret rendering for plain notes, including soft-wrapped lines.
+
 ## 0.13.0 — Compact inspectors, styles and note layers
 
 - Refresh the left toolbar and selected-note/link inspectors with compact, unified rails, clearer icons, bounded menus and consistent keyboard dismissal. Consolidate canvas appearance and search controls; resize Private Journals to its content without horizontal scrolling.

@@ -919,40 +919,6 @@ export function createInputController(host) {
       try { host.root.setPointerCapture(ev.pointerId); } catch { /* synthetic pointer */ }
     };
 
-    // Hover/editing fade is pure class toggling on the existing mask shapes. No path or DOM
-    // rebuild happens here, so a busy board stays responsive.
-    host.root.addEventListener("pointerover", ev => {
-      const card = ev.target.closest?.(".jn-card");
-      if (!card || !host.world.contains(card)) return;
-      const id = card.dataset.id;
-      if (id === host.hoverNoteId) return;
-      host.hoverNoteId = id;
-      host.links.syncMaskState();
-    });
-    host.root.addEventListener("pointerout", ev => {
-      const card = ev.target.closest?.(".jn-card");
-      if (!card) return;
-      if (ev.relatedTarget && card.contains(ev.relatedTarget)) return;
-      if (host.hoverNoteId !== card.dataset.id) return;
-      host.hoverNoteId = null;
-      host.links.syncMaskState();
-    });
-    host.root.addEventListener("focusin", ev => {
-      if (!ev.target.matches?.("input, textarea")) return;
-      const card = ev.target.closest?.(".jn-card");
-      if (!card) return;
-      host.focusedNoteId = card.dataset.id;
-      host.links.syncMaskState();
-    });
-    host.root.addEventListener("focusout", ev => {
-      if (!ev.target.matches?.("input, textarea")) return;
-      const card = ev.target.closest?.(".jn-card");
-      if (!card) return;
-      if (ev.relatedTarget && card.contains(ev.relatedTarget)) return;
-      if (host.focusedNoteId === card.dataset.id) host.focusedNoteId = null;
-      host.links.syncMaskState();
-    });
-
     host.root.addEventListener("click", ev => {
       if (isProtectedUiTarget(ev.target)) return;
       if (ev.button !== 0 || ev.target.closest(`.jn-context-menu, .jn-floating-toolbar, .jn-floating-popover, .jn-note-controls, .jn-note-popover, .jn-selection-bar, .jn-route-chooser, ${PATCH_NOTES_SELECTOR}, input, textarea`)) return;
@@ -1504,13 +1470,6 @@ export function createInputController(host) {
         if (!pins) return;
         host.pinDrag = move;
         thread.pins = pins;
-        const mask = host.svg.querySelector("mask");
-        const x = Number(mask.getAttribute("x")), y = Number(mask.getAttribute("y"));
-        if (move.x < x + 110 || move.x > x + Number(mask.getAttribute("width")) - 110
-          || move.y < y + 110 || move.y > y + Number(mask.getAttribute("height")) - 110) {
-          const boxes = host._boxMap();
-          host.links.rebuildThreadMask(boxes);
-        }
         host.links.paintThread(drag.id, thread);
       } else if (drag.type === "link" && !drag.readOnly && drag.moved > DRAG_THRESHOLD) {
         const thread = host.threads.get(drag.id);

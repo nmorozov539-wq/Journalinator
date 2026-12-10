@@ -644,7 +644,9 @@ export function createCreationController(host) {
     // untouched title placeholder; Blank and quick-switcher notes start at the body caret.
     // `_beginEditing` closes any previous editor safely first.
     const plan = creationEditPlan(result);
-    await host.render();
+    const canvas = host._sharedCanvas();
+    canvas.selectedNoteId = noteId;
+    if (!canvas.cardEls.has(noteId)) host._refreshBoard();
     if (!plan.autoEdit) return;
     await host._beginEditing(noteId, null, result.note, plan.focus, plan.slot);
   }

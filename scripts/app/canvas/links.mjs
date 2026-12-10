@@ -2,12 +2,11 @@
  * Canvas link/thread controller.
  *
  * Owns the note-link SVG: the drawn thread nodes and hit paths, the per-link resolved
- * cosmetics/signature, the in-place geometry fast path, the shared fade mask and card
- * silhouettes, the spring animation loop and the coalesced link-draw queue/flush.
+ * cosmetics/signature, the in-place geometry fast path, the spring animation loop and the coalesced link-draw queue/flush.
  *
  * It reads and writes the host's public canvas state (`threads`, `linksById`, `linkSignature`,
- * `linkCosmeticsCache`, `linkGroupEls`, `linkHitEls`, `maskShapeEls`, `movingThreads`, `threads`,
- * `threadFrame`, `threadTime`, `threadMaskId`, `linkDrawTimer`, `linkDrawCancel`, `notes`,
+ * `linkCosmeticsCache`, `linkGroupEls`, `linkHitEls`, `movingThreads`, `threads`,
+ * `threadFrame`, `threadTime`, `linkDrawTimer`, `linkDrawCancel`, `notes`,
  * `layout`, `cardEls`, `selectedLinkId`, `dimMatch`, `root`, `svg`, `linkHits`, `pinDrag`,
  * `pinOverride`, `boxMapCache`) and calls a small, documented set of host integration methods:
  *
@@ -28,7 +27,7 @@
 import { endpointPinRef, isCollapsedPinThread } from "../../board/pin-merge.mjs";
 import { updateAmberThreads } from "../../appearance/render/amber-art.mjs";
 import {
-  CARD_SIDES, MAX_THREAD_PINS, THREAD_PIN_RADIUS, cardEdgeAt, cardPointAnchor, moveThreadPin,
+  CARD_SIDES, MAX_THREAD_PINS, THREAD_PIN_RADIUS, cardEdgeAt, moveThreadPin,
   threadAttachment, validThreadPin
 } from "../../card-ports.mjs";
 import { pinRef } from "../../board-pins.mjs";
@@ -36,9 +35,7 @@ import { pinnedThreadPath, threadLayerSpecs, ThreadMotion } from "../../link-thr
 import { threadClasses, threadStrokes, threadStyle, updateThreadTails } from "../../thread-render.mjs";
 import { normalizeLinkColor } from "../../link-colors.mjs";
 import { resolveLinkCosmetics } from "../../presentation.mjs";
-import { tearPoints } from "../../tear.mjs";
 
-const CARD_CORNERS = Object.freeze([{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }]);
 
 export function createLinkController(host) {
   /** Canonical links keep the legacy hit/tail update behaviour without rebuilding the group. */
@@ -131,19 +128,9 @@ export function createLinkController(host) {
         : links;
       if (affected.length
           && !updateLinkGeometry(affected, boxes, animate, dimmedIds, {
-            partial: true, dirtyCards: dirtyCards ?? new Set()
+            partial: true
           })) {
         // A missing node means the structure changed under us; fall through to a full rebuild.
-      } else if (!affected.length && dirtyCards?.size) {
-        // A moved isolated card has no dependent links but still owns a mask silhouette.
-        if (!updateThreadMask(boxes, host.threads, { dirtyIds: dirtyCards })) {
-          // fall through to a full rebuild
-        } else {
-          host.linkGeometryKeys = geometryKeys;
-          syncMaskState();
-          if (syncToolbar) host._syncFloatingToolbar();
-          return;
-        }
       } else {
         host.linkGeometryKeys = geometryKeys;
         if (syncToolbar) host._syncFloatingToolbar();
@@ -179,7 +166,7 @@ export function createLinkController(host) {
           link.hint ? "jn-link-hint" : ""
         ]
       });
-      const strokes = threadStrokes({ d, cosmetics, start, end, hidden: !!link.hidden, maskId: host.threadMaskId });
+      const strokes = threadStrokes({ d, cosmetics, start, end, hidden: !!link.hidden });
       // Threads carry no text. Notes placed next to a thread say what it means; a hinted
       // thread keeps only its spark so GM hints stay findable.
       body += `<g data-id="${linkId}" class="${linkClasses}" style="${threadStyle(specs)}">
@@ -201,16 +188,14 @@ export function createLinkController(host) {
       host.linksById.set(link.id, { sourceId: note._id, targetId: link.targetId, mx, my, ...link });
     }
 
-    host.svg.innerHTML = threadMask(boxes, threads) + body;
+    host.svg.innerHTML = body;
     host.linkHits.innerHTML = hits;
     host.linkGroupEls = new Map([...host.svg.querySelectorAll("g[data-id]")].map(group => [group.dataset.id, group]));
     host.linkHitEls = new Map([...host.linkHits.querySelectorAll(".jn-link-hit")].map(hit => [hit.dataset.id, hit]));
-    host.maskShapeEls = new Map([...host.svg.querySelectorAll(".jn-thread-mask-shape")].map(shape => [shape.dataset.noteId, shape]));
-    host.maskShapePoints = new Map([...boxes].map(([id, box]) => [id, cardSilhouette(id, box)]));
     for (const mount of canonicalMounts) {
       const group = host.linkGroupEls.get(String(mount.id));
       host._mountCanonicalLink(group, mount.appearance, mount.d, mount.start, mount.end,
-        { maskId: host.threadMaskId, fallback: mount.fallback });
+        { fallback: mount.fallback });
     }
     for (const [id, thread] of threads) {
       const key = String(id);
@@ -236,7 +221,6 @@ export function createLinkController(host) {
     if (host.draftPins) host.svg.appendChild(host.draftPins);
     if (host.routePreview) host.svg.appendChild(host.routePreview);
     if (host.routePreviewPin) host.svg.appendChild(host.routePreviewPin);
-    syncMaskState();
     if (animate && host.movingThreads.size) requestThreadFrame();
   }
 
@@ -333,7 +317,8 @@ export function createLinkController(host) {
    */
   function linkSignature(links, boxes, dimmedIds) {
     const cards = [];
-    for (const [id, box] of boxes) {
+    const endpoints = new Set(links.flatMap(({ note, link }) => [note._id, link.targetId, ...(link.routeAnchors ?? []).map(anchor => anchor?.noteId).filter(Boolean)]));
+    for (const id of endpoints) {
       const card = host.layout.cards?.[id];
       const anchors = card?.anchors && typeof card.anchors === "object" ? card.anchors : {};
       const anchorKey = Object.keys(anchors).sort().map(anchorId => {
@@ -364,11 +349,6 @@ export function createLinkController(host) {
 
   /** True when the previous full rebuild left every node this fast path needs. */
   function linkStructureReady(links) {
-    if (!host.svg.querySelector("mask")) return false;
-    if (host.maskShapeEls.size !== host.cardEls.size) return false;
-    for (const id of host.cardEls.keys()) {
-      if (!host.maskShapeEls.has(String(id))) return false;
-    }
     for (const { link } of links) {
       const key = String(link.id);
       if (!host.linkGroupEls.has(key) || !host.linkHitEls.has(key)) return false;
@@ -377,10 +357,10 @@ export function createLinkController(host) {
   }
 
   /**
-   * Geometry-only refresh: recompute paths, pins, labels, hits and mask points in place.
+   * Geometry-only refresh: recompute paths, pins, labels and hit areas in place.
    * `partial` keeps every other thread untouched, which is what a live pin drag needs.
    */
-  function updateLinkGeometry(links, boxes, animate, dimmedIds, { partial = false, dirtyCards = null } = {}) {
+  function updateLinkGeometry(links, boxes, animate, dimmedIds, { partial = false } = {}) {
     const threads = partial ? new Map(host.threads) : new Map();
     for (const entry of links) {
       if (entry.canonical === undefined) {
@@ -441,127 +421,11 @@ export function createLinkController(host) {
         if (thread.motion.moving) host.movingThreads.add(link.id);
         else host.movingThreads.delete(link.id);
       }
-      if (dirtyCards && !updateThreadMask(boxes, threads, { dirtyIds: dirtyCards })) {
-        return false;
-      }
     } else {
       host.movingThreads = new Set([...threads].filter(([, thread]) => thread.motion.moving).map(([id]) => id));
-      if (!updateThreadMask(boxes, threads)) return false;
     }
-    syncMaskState();
     if (animate && host.movingThreads.size) requestThreadFrame();
     return true;
-  }
-
-  /** Updates mask bounds and polygon points without replacing the mask element. */
-  function updateThreadMask(boxes, threads, { dirtyIds = null } = {}) {
-    const mask = host.svg.querySelector("mask");
-    const rect = mask?.querySelector(".jn-thread-mask-bg");
-    if (!mask || !rect) return false;
-    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
-    const extend = (x, y) => {
-      left = Math.min(left, x);
-      right = Math.max(right, x);
-      top = Math.min(top, y);
-      bottom = Math.max(bottom, y);
-    };
-    const cache = host.maskShapePoints instanceof Map ? host.maskShapePoints : new Map();
-    for (const [id, box] of boxes) {
-      const changed = !dirtyIds || dirtyIds.has(id) || !cache.has(id);
-      const corners = changed ? cardSilhouette(id, box) : cache.get(id);
-      if (!corners) return false;
-      if (changed) {
-        const shape = host.maskShapeEls.get(String(id));
-        if (!shape) return false;
-        shape.setAttribute("points", corners.map(({ x, y }) => `${x},${y}`).join(" "));
-        cache.set(id, corners);
-      }
-      for (const { x, y } of corners) extend(x, y);
-    }
-    host.maskShapePoints = cache;
-    for (const { start, end, pins, waypoints } of threads.values()) {
-      extend(start.x, start.y);
-      extend(end.x, end.y);
-      for (const { x, y } of waypoints ?? pins) extend(x, y);
-    }
-    if (!Number.isFinite(left)) left = top = right = bottom = 0;
-    const pad = 320;
-    const width = Math.max(1, right - left + pad * 2);
-    const height = Math.max(1, bottom - top + pad * 2);
-    const bounds = [
-      ["x", left - pad], ["y", top - pad], ["width", width], ["height", height]
-    ];
-    for (const [name, value] of bounds) {
-      mask.setAttribute(name, value);
-      rect.setAttribute(name, value);
-    }
-    return true;
-  }
-
-  /** World-space silhouette for one card: rotated rectangle, or the exact seeded torn polygon. */
-  function cardSilhouette(id, box) {
-    const points = host.cardEls.get(id)?.classList.contains("jn-torn")
-      ? tearPoints(id)
-      : CARD_CORNERS.map(point => ({ x: point.x * 100, y: point.y * 100 }));
-    return points.map(point => cardPointAnchor(box, { x: point.x / 100, y: point.y / 100 }));
-  }
-
-  /**
-   * One stable fade mask per canvas instance. Every card silhouette is white (no fade) by
-   * default; hovering, locking or inline-editing a note flips only that polygon to the theme's
-   * fade luminance. The mask is applied to `.jn-link-strokes` only, so pins, labels and hit
-   * paths never fade.
-   */
-  function threadMask(boxes, threads) {
-    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
-    let silhouettes = "";
-    const extend = (x, y) => {
-      left = Math.min(left, x);
-      right = Math.max(right, x);
-      top = Math.min(top, y);
-      bottom = Math.max(bottom, y);
-    };
-    for (const [id, box] of boxes) {
-      const corners = cardSilhouette(id, box);
-      for (const { x, y } of corners) extend(x, y);
-      silhouettes += `<polygon class="jn-thread-mask-shape" data-note-id="${foundry.utils.escapeHTML(String(id))}"
-        points="${corners.map(({ x, y }) => `${x},${y}`).join(" ")}"/>`;
-    }
-    for (const { start, end, pins, waypoints } of threads.values()) {
-      extend(start.x, start.y);
-      extend(end.x, end.y);
-      for (const { x, y } of waypoints ?? pins) extend(x, y);
-    }
-    if (!Number.isFinite(left)) left = top = right = bottom = 0;
-    // Include the maximum travel of a pulled thread and its control points.
-    const pad = 320;
-    const width = Math.max(1, right - left + pad * 2);
-    const height = Math.max(1, bottom - top + pad * 2);
-    const bounds = `x="${left - pad}" y="${top - pad}" width="${width}" height="${height}"`;
-    return `<defs><mask id="${host.threadMaskId}" maskUnits="userSpaceOnUse" ${bounds}>
-      <rect class="jn-thread-mask-bg" ${bounds}/>${silhouettes}
-    </mask></defs>`;
-  }
-
-  /** Full defs rebuild for a live pin drag that moved a board waypoint past the mask pad. */
-  function rebuildThreadMask(boxes) {
-    host.svg.querySelector("defs").outerHTML = threadMask(boxes, host.threads);
-    host.maskShapeEls = new Map([...host.svg.querySelectorAll(".jn-thread-mask-shape")].map(shape => [shape.dataset.noteId, shape]));
-    host.maskShapePoints = new Map([...boxes].map(([id, box]) => [id, cardSilhouette(id, box)]));
-    syncMaskState();
-  }
-
-  /** Class-only fade sync: hover/editing never rebuilds the SVG or thread paths. */
-  function syncMaskState() {
-    const active = new Set();
-    if (host.hoverNoteId) active.add(host.hoverNoteId);
-    if (host.focusedNoteId) active.add(host.focusedNoteId);
-    for (const [id, el] of host.cardEls) {
-      if (el.classList.contains("jn-being-edited") || el.classList.contains("jn-editing")) active.add(id);
-    }
-    for (const shape of host.svg.querySelectorAll(".jn-thread-mask-shape")) {
-      shape.classList.toggle("jn-thread-mask-active", active.has(shape.dataset.noteId));
-    }
   }
 
   function requestThreadFrame() {
@@ -650,20 +514,6 @@ export function createLinkController(host) {
     return entries;
   }
 
-  /** Grow the stable fade mask only when the dragged pin approaches its clipped bounds. */
-  function ensureThreadMaskContains(point, boxes) {
-    const mask = host.svg.querySelector("mask");
-    const rect = mask?.querySelector(".jn-thread-mask-bg");
-    if (!mask || !rect) return;
-    const x = Number(mask.getAttribute("x")), y = Number(mask.getAttribute("y"));
-    const width = Number(mask.getAttribute("width")), height = Number(mask.getAttribute("height"));
-    if (![x, y, width, height].every(Number.isFinite)) return;
-    const pad = 120;
-    if (point.x >= x + pad && point.x <= x + width - pad
-        && point.y >= y + pad && point.y <= y + height - pad) return;
-    updateThreadMask(boxes, host.threads);
-  }
-
   function flushLinkDraw({ dirtyCards = null, dirtyPins = null } = {}) {
     if (host.linkDrawTimer !== null) host.linkDrawCancel?.(host.linkDrawTimer);
     host.linkDrawTimer = null;
@@ -675,8 +525,8 @@ export function createLinkController(host) {
 
   return {
     drawLinks, resolveThread, cosmeticsFor, linkSignature, linkStructureReady, updateLinkGeometry,
-    updateThreadMask, cardSilhouette, threadMask, rebuildThreadMask, syncMaskState, requestThreadFrame,
+    requestThreadFrame,
     animateThreads, paintThread, queueLinkDraw, flushLinkDraw, linksTouchingPin,
-    ensureThreadMaskContains, facingSide, linkLocked, applyCanonicalGeometry
+    facingSide, linkLocked, applyCanonicalGeometry
   };
 }

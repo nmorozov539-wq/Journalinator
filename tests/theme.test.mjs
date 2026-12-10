@@ -111,7 +111,7 @@ test("stylized uses the reference materials and emits the complete token contrac
   assert.equal(vars["--jn-link-pin-radius"], "4px");
 });
 
-test("thread fade emits a mask fill token that stylized.css consumes", () => {
+test("legacy thread fade tokens remain available to theme extensions", () => {
   const theme = normalizeTheme({ materials: { threads: { fade: 0.5 } } }, { id: "fade" });
   assert.equal(varFor(theme, "--jn-sc-thread-fade"), "0.5");
   assert.equal(varFor(theme, "--jn-sc-thread-fade-fill"), "rgb(128,128,128)");
@@ -120,8 +120,6 @@ test("thread fade emits a mask fill token that stylized.css consumes", () => {
   assert.equal(clamped.materials.threads.fade, 1);
   assert.equal(varFor(clamped, "--jn-sc-thread-fade-fill"), "rgb(255,255,255)");
 
-  const css = manifestCss;
-  assert.match(css, /\.jn-thread-mask-shape\.jn-thread-mask-active\s*\{[^}]*fill:\s*var\(--jn-sc-thread-fade-fill/);
 });
 
 test("bundled cork and grain use module-prefixed routes, never a bare /assets URL", () => {

@@ -6,7 +6,7 @@ Select one shared note and choose **Send → To chat** to post a public journal 
 
 ## Development status
 
-Current source version: **0.13.0**. This release adds compact, unified toolbars and note/link inspectors, consolidated appearance and search menus, Fantasy and Standard canvas styles, and eleven saved note layers. It also includes the authoritative editing, incremental geometry and caching improvements prepared for 0.12.0. The visual boards and Amber Archive update was contributed by [Uber112](https://github.com/Uber112). See [CHANGELOG.md](CHANGELOG.md) for version history and known limitations.
+Current source version: **0.13.1**. Threads stay above cards on every layer. Creating a note reuses the mounted board, and plain-text editing uses the native caret at soft wraps. This release adds compact, unified toolbars and note/link inspectors, consolidated appearance and search menus, Fantasy and Standard canvas styles, and eleven saved note layers. It also includes the authoritative editing, incremental geometry and caching improvements prepared for 0.12.0. The visual boards and Amber Archive update was contributed by [Uber112](https://github.com/Uber112). See [CHANGELOG.md](CHANGELOG.md) for version history and known limitations.
 
 Contributor documentation lives in [docs/](docs/README.md). The [Appearance API guide](docs/APPEARANCE-API.md) documents targets, storage, definitions, resolution, renderers and extension rules.
 

@@ -136,6 +136,7 @@ export default class JournalApp extends ApplicationV2 {
   _excludeMainPins = false;
   _viewMenuOpen = false;
   #renderScheduled = false;
+  #boardFrame = null;
   #shellRenderPending = false;
   #closing = false;
   /** Internal seam: true while _replaceHTML swaps the shell, so search blur ignores teardown. */
@@ -530,6 +531,8 @@ export default class JournalApp extends ApplicationV2 {
 
   /** Refresh the live canvas and dependent controls without rebuilding the app shell. */
   #refreshBoard() {
+    if (this.#boardFrame !== null) window.cancelAnimationFrame(this.#boardFrame);
+    this.#boardFrame = null;
     if (this.#closing) return;
     if (this.#view === "private") {
       this.#private.refreshCanvas();
@@ -538,7 +541,10 @@ export default class JournalApp extends ApplicationV2 {
       return;
     }
     if (!this.#canvas?.root?.isConnected) return;
-    this.#canvas.update(notesStore.getAllNotes(), notesStore.getLayout());
+    const notes = notesStore.getAllNotes();
+    this.#canvas.update(notes, notesStore.getLayout());
+    this._search.updateFilterIndicator();
+    if (this._switcherOpen) this._search.renderSwitcher(this.element, notes);
     this._appearance.refreshBackground();
     this._syncSelectionControls();
   }
@@ -589,9 +595,11 @@ export default class JournalApp extends ApplicationV2 {
       return;
     }
     if (scope !== "shared") return;
-    // Content updates only move one canvas; create/delete also change search/topbar data.
-    if (kind === "update") this.#refreshBoard();
-    else this.#scheduleShellRender();
+    if (this.#boardFrame !== null) return;
+    this.#boardFrame = window.requestAnimationFrame(() => {
+      this.#boardFrame = null;
+      if (this.rendered && this.#view === "shared") this.#refreshBoard();
+    });
   }
 
   /** One idempotent pin cleanup per app session, once an active GM can service the write. */
@@ -675,6 +683,8 @@ export default class JournalApp extends ApplicationV2 {
 
   async _onClose() {
     this.#closing = true;
+    if (this.#boardFrame !== null) window.cancelAnimationFrame(this.#boardFrame);
+    this.#boardFrame = null;
     // Actual shutdown must disarm Cut and stop clipboard input synchronously, before editor or
     // private-workspace teardown can await. Otherwise a destination confirmation that lands
     // during teardown could still pass the live-intent check and remove its source.

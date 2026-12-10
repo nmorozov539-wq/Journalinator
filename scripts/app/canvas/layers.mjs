@@ -184,8 +184,19 @@ export function createLayerController(host) {
     const notes=[...host.notes].sort((a,b)=>(a.system?.createdAt??0)-(b.system?.createdAt??0));
     const elements=notes.map(note=>host.cardEls.get(note._id)).filter(Boolean);
     const existing=[...host.world.querySelectorAll(':scope > .jn-card')];
-    if(existing.some((el,index)=>el!==elements[index]))for(const el of elements)host.world.append(el);
-    for(const el of elements){const layer=current(el.dataset.id);el.dataset.layer=String(layer);el.style.zIndex=String(15+layer);}
+    if (existing.some((el, index) => el !== elements[index])) {
+      let next = null;
+      for (const el of elements.slice().reverse()) {
+        if (next && !(el.compareDocumentPosition(next) & 4)) host.world.insertBefore(el, next);
+        next = el;
+      }
+    }
+    for (const el of elements) {
+      const layer = current(el.dataset.id);
+      if (el.dataset.layer === String(layer)) continue;
+      el.dataset.layer = String(layer);
+      el.style.zIndex = String(15 + layer);
+    }
     updateControl();
   }
 
