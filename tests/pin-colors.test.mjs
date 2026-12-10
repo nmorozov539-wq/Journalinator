@@ -1,0 +1,197 @@
+/**
+ * Creator-or-hex pin colours, legacy player resolution, conversion on edit and
+ * the per-user saved-colour shortcuts.
+ */
+import { test, beforeEach, afterEach } from "node:test";
+import assert from "node:assert/strict";
+
+import { builtinDefinitions } from "../scripts/appearance/builtins.mjs";
+import { resolvePin } from "../scripts/appearance/resolve/pin.mjs";
+import { validateCategoryValues } from "../scripts/appearance/schema/values.mjs";
+import { createAppearanceBridge } from "../scripts/app/journal-app/appearance-bridge.mjs";
+import {
+  addSavedPinColor, getSavedPinColors, MAX_SAVED_PIN_COLORS, removeSavedPinColor,
+  resetSavedPinColors, updateSavedPinColor
+} from "../scripts/app/pin-colors.mjs";
+
+const definitions = builtinDefinitions();
+const registry = {
+  get(kind, id) {
+    return definitions.find(definition => definition.kind === kind && definition.id === id) ?? null;
+  }
+};
+const colors = new Map([
+  ["creator1", "#3366cc"],
+  ["creator2", "#cc3366"]
+]);
+const resolveValue = (raw, creatorPlayerId = null) => resolvePin(raw, {
+  registry,
+  playerColorFor: id => colors.get(id),
+  creatorPlayerId
+}).value;
+
+function fakeUser(id, flags = new Map()) {
+  return {
+    id,
+    getFlag: (module, key) => flags.get(`${module}.${key}`),
+    setFlag: (module, key, value) => {
+      flags.set(`${module}.${key}`, structuredClone(value));
+      return Promise.resolve(value);
+    }
+  };
+}
+
+beforeEach(() => resetSavedPinColors());
+afterEach(() => {
+  resetSavedPinColors();
+  delete globalThis.game;
+});
+
+test("creator mode resolves the creator's current colour and explicit hex stays literal", () => {
+  const creator = resolveValue({ definitionId: "journalinator:pin-enamel", playerId: null, color: null }, "creator1");
+  assert.equal(creator.playerId, "creator1");
+  assert.equal(creator.playerColor, "#3366cc");
+  assert.equal(creator.color, null);
+
+  colors.set("creator1", "#abcdef");
+  assert.equal(resolveValue({ playerId: null, color: null }, "creator1").playerColor, "#abcdef",
+    "creator mode is dynamic");
+
+  const explicit = resolveValue({ definitionId: "journalinator:pin-enamel", playerId: null, color: "#123456" }, "creator1");
+  assert.equal(explicit.playerId, null);
+  assert.equal(explicit.color, "#123456");
+  assert.equal(explicit.playerColor, "#123456");
+  colors.set("creator1", "#3366cc");
+});
+
+test("legacy explicit player colours still resolve, and a missing player uses the fallback", () => {
+  const legacy = resolveValue({ definitionId: "journalinator:pin-enamel", playerId: "creator2" }, null);
+  assert.equal(legacy.playerId, "creator2");
+  assert.equal(legacy.playerColor, "#cc3366");
+
+  const missing = resolveValue({ definitionId: "journalinator:pin-enamel", playerId: "deleted-user" }, null);
+  assert.equal(missing.playerColor, "#8d8d97", "the resolver's neutral fallback keeps rendering intact");
+});
+
+test("the pin schema accepts a nullable hex colour and rejects malformed values", () => {
+  assert.equal(validateCategoryValues("pin", {
+    definitionId: "journalinator:pin-enamel", playerId: null, color: "#123abc"
+  }).ok, true);
+  assert.equal(validateCategoryValues("pin", {
+    definitionId: "journalinator:pin-enamel", color: null
+  }).ok, true);
+  assert.equal(validateCategoryValues("pin", {
+    definitionId: "journalinator:pin-enamel", color: "red"
+  }).ok, false);
+});
+
+test("an authorised edit converts a legacy player reference to the resolved hex", async () => {
+  globalThis.game = {
+    user: { id: "gm1", isGM: true },
+    users: {
+      get: id => id === "creator2" ? { id, color: "#cc3366" } : null
+    }
+  };
+  const writes = [];
+  const stored = {
+    revision: 3,
+    stored: { pin: { definitionId: "journalinator:pin-enamel", playerId: "creator2" } }
+  };
+  const appearance = {
+    apiVersion: 1,
+    settings: {
+      read: () => structuredClone(stored),
+      apply: async request => {
+        writes.push(structuredClone(request));
+        return { ok: true, revision: stored.revision + 1 };
+      }
+    }
+  };
+  globalThis.game.journalinator = { appearance };
+  const host = {
+    _currentView: () => "shared",
+    _sharedCanvas: () => ({ isNoteLocked: () => false }),
+    _privateWorkspace: () => ({ page: null })
+  };
+  const bridge = createAppearanceBridge(host);
+  const result = await bridge.updatePinAppearance(
+    { attached: false, pinId: "free1" },
+    { definitionId: "journalinator:pin-brass" }
+  );
+  assert.equal(result, true);
+  assert.equal(writes.length, 1);
+  assert.deepEqual(writes[0].patch.set.pin, {
+    definitionId: "journalinator:pin-brass",
+    playerId: null,
+    color: "#cc3366"
+  });
+});
+
+test("creator and explicit writes do not get converted back to a player reference", async () => {
+  globalThis.game = {
+    user: { id: "gm1", isGM: true },
+    users: { get: () => ({ id: "creator2", color: "#cc3366" }) }
+  };
+  const writes = [];
+  const stored = {
+    revision: 0,
+    stored: { pin: { definitionId: "journalinator:pin-enamel", playerId: "creator2" } }
+  };
+  globalThis.game.journalinator = { appearance: {
+    apiVersion: 1,
+    settings: {
+      read: () => structuredClone(stored),
+      apply: async request => {
+        writes.push(structuredClone(request));
+        return { ok: true };
+      }
+    }
+  } };
+  const bridge = createAppearanceBridge({
+    _currentView: () => "shared",
+    _sharedCanvas: () => ({ isNoteLocked: () => false }),
+    _privateWorkspace: () => ({ page: null })
+  });
+  await bridge.updatePinAppearance({ attached: false, pinId: "free1" }, {
+    playerId: null, color: null
+  });
+  assert.deepEqual(writes.at(-1).patch.set.pin, { playerId: null, color: null });
+  await bridge.updatePinAppearance({ attached: false, pinId: "free1" }, {
+    playerId: null, color: "#123456"
+  });
+  assert.deepEqual(writes.at(-1).patch.set.pin, { playerId: null, color: "#123456" });
+});
+
+test("saved colours have stable ids, allow duplicates, and obey the fourteen-entry cap", () => {
+  const user = fakeUser("saved-user");
+  const first = addSavedPinColor("#9b2335", user);
+  const second = addSavedPinColor("#9b2335", user);
+  assert.ok(first?.id && second?.id);
+  assert.notEqual(first.id, second.id, "duplicate colours stay independently addressable");
+  assert.deepEqual(getSavedPinColors(user).map(entry => entry.hex), ["#9b2335", "#9b2335"]);
+
+  assert.equal(updateSavedPinColor(first.id, "#3e5c76", user), true);
+  assert.deepEqual(getSavedPinColors(user), [
+    { id: first.id, hex: "#3e5c76" },
+    { id: second.id, hex: "#9b2335" }
+  ]);
+  assert.equal(removeSavedPinColor(second.id, user), true);
+  assert.deepEqual(getSavedPinColors(user), [{ id: first.id, hex: "#3e5c76" }]);
+
+  resetSavedPinColors(user);
+  for (let index = 1; index < MAX_SAVED_PIN_COLORS; index += 1) {
+    assert.ok(addSavedPinColor(`#${index.toString(16).padStart(6, "0")}`, user));
+  }
+  assert.equal(getSavedPinColors(user).length, MAX_SAVED_PIN_COLORS);
+  assert.equal(addSavedPinColor("#ffffff", user), null, "the fifteenth colour is refused");
+});
+
+test("editing or deleting a saved shortcut never mutates a placed pin", () => {
+  const user = fakeUser("independent-user");
+  const entry = addSavedPinColor("#9b2335", user);
+  const placedPin = { definitionId: "journalinator:pin-enamel", playerId: null, color: entry.hex };
+  updateSavedPinColor(entry.id, "#00ff00", user);
+  assert.equal(placedPin.color, "#9b2335", "the pin stores its own hex");
+  removeSavedPinColor(entry.id, user);
+  assert.equal(placedPin.color, "#9b2335");
+});

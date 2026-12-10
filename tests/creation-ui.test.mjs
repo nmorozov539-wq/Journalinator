@@ -328,7 +328,7 @@ test("openCreationPicker renders safe structural previews and grouped presets", 
   });
   assert.equal(menu.element.querySelector(".jn-preview-row[aria-checked='true']")?.dataset.creationEntry, "blank");
   assert.equal(menu.element.querySelectorAll('[role="menuitemradio"]').length, 3);
-  assert.ok(menu.element.querySelector('[data-creation-preset="user-test:blue"] .jn-type-scheme'));
+  assert.ok(menu.element.querySelector('[data-creation-preset="user-test:blue"] .jn-preset-chip-swatch'));
   assert.equal(menu.element.textContent.includes("<script"), false);
 
   menu.rows.find(row => row.dataset.creationEntry === "document").click();
@@ -371,4 +371,36 @@ test("the creation picker supports roving arrows, Escape focus restore and outsi
   });
   document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
   assert.equal(outsideMenu.element.isConnected, false, "outside click closes the picker");
+});
+
+test("the Profile preview uses the real wide image band and always-visible default star", () => {
+  const entries = [
+    { id: "blank", label: "Blank", description: "Empty", preview: { variant: "blank" } },
+    { id: "document", label: "Document", description: "Title", seed: { layout: "plain" }, preview: { variant: "document" } },
+    { id: "profile", label: "Profile", description: "Title and portrait", seed: { layout: "profile" }, preview: { variant: "profile" } }
+  ];
+  const menu = openCreationPicker({
+    entries,
+    selection: { type: "entry", id: "blank" },
+    showDefaultToggle: true,
+    defaultEnabled: true,
+    t: key => key
+  });
+  try {
+    const profile = menu.element.querySelector('[data-creation-entry="profile"]');
+    assert.ok(profile.querySelector(".jn-note-preview-image"),
+      "the preview shows Profile's wide image band under the title");
+    assert.ok(profile.querySelector(".jn-note-preview-title"));
+    const preview = profile.querySelector(".jn-note-preview");
+    assert.match(preview.style.getPropertyValue("--jn-preview-paper"), /--jn-sc-paper-/,
+      "paper comes from the skin token, not a schematic colour");
+    assert.match(preview.style.getPropertyValue("--jn-preview-font"), /--jn-sc-font-/);
+    assert.ok(preview.style.getPropertyValue("--jn-preview-ratio"));
+    for (const star of menu.element.querySelectorAll(".jn-default-star")) {
+      assert.equal(star.hidden, false, "default stars are visible on every tile");
+      assert.notEqual(star.style.visibility, "hidden");
+    }
+  } finally {
+    menu.close({ restoreFocus: false });
+  }
 });

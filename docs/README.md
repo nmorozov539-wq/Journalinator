@@ -2,6 +2,11 @@
 
 Contributor documentation for the current source:
 
+- [Right-hand panel work order](RIGHT-PANELS-IMPLEMENTATION.md) — current `ui-slop` UI groundwork,
+  resolved design decisions, [OpenCode prompt](RIGHT-PANELS-OPENCODE-PROMPT.md), and
+  [interactive reference](reference/journalinator-right-panels-reference.html).
+- [Right-hand panel implementation report](RIGHT-PANELS-IMPLEMENTATION-REPORT.md) — delivered
+  behavior, validation results, measured bounds, deviations and remaining live checks.
 - [0.12.0 optimization report](0.12.0-implementation-report.md) — completed offline milestones,
   validation and pending live checks; [plan](0.12.0-optimization-plan.md),
   [review baseline](0.12.0-review-baseline.md) and [OpenCode prompt](0.12.0-opencode-prompt.md).
@@ -19,5 +24,6 @@ Contributor documentation for the current source:
 - [Patch notes](../CHANGELOG.md) — public release history.
 - [Project overview](../README.md) — install, feature summary and module layout.
 
-The active 0.12.0 work order is linked above. Older release work orders, review ledgers and
-design guides remain available in repository history.
+The right-hand panel work order is the current UI task on `ui-slop`. The 0.12.0 optimization
+work order above documents the earlier completed pass. Older release work orders, review ledgers
+and design guides remain available in repository history.

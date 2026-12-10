@@ -182,14 +182,14 @@ test('compact panels stay inside the app at bottom anchors and after narrowing',
   popup.getBoundingClientRect = () => rect(0,0,200,500);
   try {
     canvas.rightInspector.positionPanel(trigger,popup);
-    assert.equal(popup.style.width,'200px');
-    assert.equal(popup.style.maxHeight,'584px');
+    assert.equal(popup.style.width,'230px');
+    assert.equal(popup.style.maxHeight,'300px','height follows the short content-half cap');
     assert.equal(Number.parseFloat(popup.style.top)+74,112,'bottom anchored panel shifts upward');
     assert.equal(Number.parseFloat(popup.style.left)+860,654,'panel opens to the left of its trigger');
     canvas.root.getBoundingClientRect = () => rect(10,20,240,600);
     trigger.getBoundingClientRect = () => rect(200,540,36,34);
     canvas.rightInspector.positionPanel(trigger,popup);
-    assert.equal(popup.style.width,'168px','narrow windows constrain the panel width');
+    assert.equal(popup.style.width,'224px','narrow windows constrain the panel width');
     assert.ok(Number.parseFloat(popup.style.left)+860>=18,'left edge remains inside the canvas');
   } finally { cleanup(canvas); }
 });
@@ -208,4 +208,41 @@ test('stamp panel belongs to the compact inspector and Escape restores its trigg
     assert.equal(trigger.getAttribute('aria-expanded'),'false');
     assert.equal(document.activeElement,trigger);
   } finally {cleanup(canvas);}
+});
+
+test("right-side popovers are exclusive and close on outside pointer-down or Escape", () => {
+  const canvas = makeCanvas();
+  const outside = document.createElement("div");
+  document.body.append(outside);
+  try {
+    canvas.callbacks.resolveNoteAppearance = () => ({ rendererId: "journalinator:auto" });
+    canvas.selectionBar.setAppearance({ definitions: { list: () => [] } });
+    canvas.selection.setSelection([note._id], note._id);
+    const bar = canvas.selectionBar.element;
+    const materialTrigger = bar.querySelector('[data-action="material"]');
+    const typeTrigger = bar.querySelector('[data-action="type"]');
+    materialTrigger.disabled = false;
+    typeTrigger.disabled = false;
+    materialTrigger.click();
+    assert.equal(bar.querySelector(".jn-note-material-panel").hidden, false);
+    assert.equal(materialTrigger.getAttribute("aria-expanded"), "true");
+
+    typeTrigger.click();
+    assert.equal(bar.querySelector(".jn-note-material-panel").hidden, true,
+      "opening another popover closes the previous one");
+    assert.equal(bar.querySelector(".jn-note-type-panel").hidden, false);
+
+    outside.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    assert.equal(bar.querySelector(".jn-note-type-panel").hidden, true,
+      "an outside pointer-down dismisses the open panel");
+
+    typeTrigger.click();
+    assert.equal(bar.querySelector(".jn-note-type-panel").hidden, false);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    assert.equal(bar.querySelector(".jn-note-type-panel").hidden, true);
+    assert.equal(document.activeElement, typeTrigger, "Escape restores trigger focus");
+  } finally {
+    outside.remove();
+    cleanup(canvas);
+  }
 });

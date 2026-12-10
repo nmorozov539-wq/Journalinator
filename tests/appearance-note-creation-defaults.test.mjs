@@ -188,11 +188,9 @@ function chooseCreation(host, entryId, { private: isPrivate = false } = {}) {
   const mainSelector = isPrivate ? ".journalinator-private-new" : ".journalinator-new";
   host.querySelector(menuSelector).click();
   const menu = document.querySelector(".jn-creation-picker");
-  const toggle = menu?.querySelector(".jn-creation-default input");
-  if (toggle && !toggle.checked) {
-    toggle.checked = true;
-    toggle.dispatchEvent(new Event("change", { bubbles: true }));
-  }
+  const star = menu?.querySelector(`[data-creation-entry="${entryId}"]`)
+    ?.closest(".jn-note-tile")?.querySelector(".jn-default-star");
+  if (star && star.getAttribute("aria-pressed") !== "true") star.click();
   menu.querySelector(`[data-creation-entry="${entryId}"]`).click();
   host.querySelector(mainSelector).click();
   const canvas = isPrivate
@@ -600,7 +598,7 @@ test("Blank and empty-quick creation keep one editor lease and issue no post-cre
     search.dispatchEvent(new InputEvent("input", { bubbles: true }));
     const create = host.querySelector('.jn-switcher [data-create="1"]');
     assert.ok(create, "empty quick search offers Blank creation");
-    create.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    create.click();
     assert.equal(await waitFor(() => newNotes(before).length === 1
       && host.querySelector(".jn-editing textarea.jn-source-input")), true);
     const emptyQuick = newNotes(before)[0];

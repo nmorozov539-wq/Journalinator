@@ -18,6 +18,7 @@ import { noteSearchLabel } from "../note-search.mjs";
 
 export function createTransferController(host) {
   let transferDismiss = null;
+  let transferInspector = null;
 
   /** Update an icon button's tooltip/accessible name after a selection change without re-rendering. */
   function setIconLabel(button, label) {
@@ -169,16 +170,30 @@ export function createTransferController(host) {
       ".journalinator-private-send, .journalinator-shared-send, .jn-shared-send, "
       + '.jn-note-controls [data-action="send"], .journalinator-private-inbox, .journalinator-transfer-banner'
     ) ?? []) button.setAttribute("aria-expanded", "false");
+    transferInspector?.release("send");
+    transferInspector = null;
     transferDismiss?.();
     transferDismiss = null;
   }
 
   /** Shows one screen-space transfer panel and installs Escape/outside-click dismissal. */
-  function showPanel(panel, trigger) {
+  function showPanel(panel, trigger, rightInspector = null) {
     if (!panel) return;
     closePanels();
+    const inspector = trigger?.closest?.('.jn-right-inspector') ? rightInspector : null;
+    panel.classList.toggle("jn-inspector-send-panel", Boolean(inspector));
+    for (const property of ["width", "min-width", "max-width", "max-height", "left", "right", "top", "bottom"]) {
+      panel.style.removeProperty(property);
+    }
     panel.hidden = false;
     trigger?.setAttribute("aria-expanded", "true");
+    if (inspector) {
+      transferInspector = inspector;
+      inspector.activate("send", { panel, trigger, close: () => closePanels() });
+      const target = panel.querySelector("select:not([disabled]), button:not(.jn-transfer-close):not([disabled])");
+      target?.focus?.({ preventScroll: true });
+      return;
+    }
     const doc = panel.ownerDocument;
     const dismiss = event => {
       if (event.type === "keydown") {
@@ -383,7 +398,7 @@ export function createTransferController(host) {
     const fallbackTrigger = sharedSource
       ? (root.querySelector(".jn-shared-send") ?? root.querySelector(".journalinator-shared-send"))
       : root.querySelector(".jn-private-send");
-    showPanel(panel, trigger ?? fallbackTrigger);
+    showPanel(panel, trigger ?? fallbackTrigger, sourceCanvas?.rightInspector);
   }
 
   /** Recipient inbox: every pending copy addressed to this user, with Accept/Decline. */

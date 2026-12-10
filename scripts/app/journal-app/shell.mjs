@@ -71,6 +71,7 @@ export function renderShellHTML({
   sharedPinActive,
   privatePinActive,
   creationName,
+  creationSelectionId = "",
   viewMenuOpen,
   incomingCount,
   toolbarCollapsed = false
@@ -83,8 +84,7 @@ export function renderShellHTML({
       <button type="button" class="jn-canvas-undo" disabled title="${t("JN.TopBar.Undo")}" aria-label="${t("JN.TopBar.Undo")}"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i></button>
       <button type="button" class="jn-canvas-redo" title="${t("JN.TopBar.Redo")}" aria-label="${t("JN.TopBar.Redo")}" disabled><i class="fa-solid fa-rotate-right" aria-hidden="true"></i></button>
     </div>`;
-  const searchButton = `<button type="button" class="jn-toolbar-icon jn-search-trigger" aria-label="${t("JN.TopBar.Search")}" title="${t("JN.TopBar.Search")}">
-    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i></button>`;
+
 
   if (!privateView && context.incompatible) {
     return `
@@ -107,10 +107,10 @@ export function renderShellHTML({
 
   return `
     <aside class="journalinator-topbar journalinator-toolrail" role="toolbar" aria-orientation="vertical" aria-label="${t("JN.Toolbar.Title")}">
-      ${userBadge}
-      ${viewSwitch}
-      ${renderSearchBox({ privateView, query })}
-      <span class="jn-filter-indicator" role="status" aria-live="polite" hidden></span>
+      <div class="jn-rail-canvas-wrap">
+        ${userBadge}
+        ${viewSwitch}
+      </div>
       <div class="jn-toolbar-tools">
         ${renderToolbar({
           context,
@@ -118,17 +118,33 @@ export function renderShellHTML({
           offline,
           incomingCount,
           creationName,
+          creationSelectionId,
           filterAuthors,
           layoutFilter,
           selectionMode,
           excludeMainPins,
           sharedPinActive,
           privatePinActive,
-          searchButton
+          searchPanel: renderSearchBox({
+            privateView, query, authors: context.authors, filterAuthors, layoutFilter
+          }),
+          query
         })}
       </div>
     </aside>
     ${historyTools}
+    <div class="jn-filter-indicator jn-filter-pill" role="status" aria-live="polite" hidden>
+      <span class="jn-filter-pill-text"></span>
+      <button type="button" class="jn-filter-pill-clear">${t("JN.Find.Clear")}</button>
+    </div>
+    <div class="jn-placement-chip" role="status" hidden>
+      <span class="jn-placement-chip-text"></span>
+      <button type="button" class="jn-placement-chip-cancel">${t("JN.Creation.CancelPlacement")}</button>
+    </div>
+    ${privateView ? `<div class="jn-private-chip" role="status">
+      <i class="fa-solid fa-lock" aria-hidden="true"></i>
+      <span>${t("JN.Private.Chip")}</span>
+    </div>` : ""}
     ${!privateView && !context.gmOnline ? noGmBannerHTML(t) : ""}
     ${privateView && incomingCount ? `<button type="button" class="jn-transfer-banner journalinator-transfer-banner${offline ? " disabled" : ""}"
       ${offline ? "disabled" : ""}>
@@ -175,14 +191,14 @@ export function createShellController(host) {
           }
         }
         host._setView(next);
+        const previousView = next === "private" ? "shared" : "private";
         host._sharedCanvas().closePinPopover?.();
         host._privateWorkspace().canvas.closePinPopover?.();
         host._resetAppearancePanel();
-        host._query = "";
+        host._saveFindState?.(previousView);
+        host._applyFindState?.(next);
         host._switcherOpen = false;
         host._switcherHighlight = 0;
-        host._filterAuthors.clear();
-        host._layoutFilter = null;
         host._sharedCanvas().cancelLinkTool();
         host._privateWorkspace().canvas.cancelLinkTool();
         for (const canvas of [host._sharedCanvas(),host._privateWorkspace().canvas]) {

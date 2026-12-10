@@ -129,9 +129,10 @@
   z-index: 41;
   display: flex;
   flex-direction: column;
-  min-width: 210px;
-  max-width: calc(100vw - 16px);
-  max-height: min(560px, 70vh);
+  min-width: 0;
+  width: 230px;
+  max-width: 230px;
+  max-height: min(450px, 50vh);
   overflow: hidden;
   padding: 6px;
   box-sizing: border-box;
@@ -170,9 +171,42 @@
 .jn-note-material-panel,
 .jn-note-text-panel,
 .jn-note-effects-panel {
-  width: clamp(300px, 32vw, 380px);
-  max-width: calc(100vw - 16px);
+  width: 100%;
+  max-width: 100%;
 }
+.jn-note-type-panel { width: 100%; max-width: 100%; }
+.jn-note-type-list,
+.jn-note-material-list,
+.jn-note-font-list,
+.jn-note-effects-body,
+.jn-note-preset-panel {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.jn-note-type-list { display: flex; flex-direction: column; gap: 3px; }
+.jn-note-type-choice {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 7px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: var(--jn-panel, #241b22);
+  color: var(--jn-text, #f2e8d8);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.jn-note-type-choice:hover { border-color: var(--jn-line); background: var(--jn-bg); }
+.jn-note-type-choice.is-selected { border-color: var(--jn-acc); background: color-mix(in srgb, var(--jn-acc) 16%, transparent); }
+.jn-note-type-choice.is-unavailable { opacity: .55; cursor: default; }
+.jn-note-type-choice > i { width: 18px; text-align: center; font-size: 13px; }
+.jn-note-type-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jn-note-type-auto { color: var(--jn-muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
 
 /* Material: one full-width preview row per registered paper material. */
 .jn-note-material-list.jn-ap-note-materials {
@@ -308,7 +342,7 @@
 
 /* Effects: fixed header/footer with a content-only scroll body. */
 .jn-note-popover.jn-note-effects-panel {
-  width: clamp(300px, 32vw, 380px);
+  width: 100%;
   min-height: 0;
 }
 .jn-note-effects-body.jn-ap-note-effects-body {
@@ -364,3 +398,80 @@
   pointer-events: none;
 }
 .jn-selection-notice[hidden] { display: none; }
+
+/* Group separators and the isolated destructive action in the selected-note column. */
+.jn-note-control-divider {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 1px;
+  margin: 3px auto;
+  background: color-mix(in srgb, var(--jn-line, #4a3b2c) 80%, transparent);
+}
+.jn-note-control[data-action="delete"]:hover,
+.jn-note-control[data-action="delete"]:focus-visible {
+  color: var(--jn-danger, #e5705f);
+  border-color: var(--jn-danger, #e5705f);
+}
+.jn-ft-divider {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 1px;
+  margin: 3px auto;
+  background: color-mix(in srgb, var(--jn-line, #4a3b2c) 80%, transparent);
+}
+.jn-ft-btn-delete:not(:disabled):hover,
+.jn-ft-btn-delete:not(:disabled):focus-visible {
+  color: var(--jn-danger, #e5705f);
+  border-color: var(--jn-danger, #e5705f);
+}
+
+/* Layer panel shares the note-popover shell; values and labels never fall below 11px. */
+.jn-note-layer-panel { gap: 5px; }
+.jn-layer-stepper {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) 34px;
+  align-items: center;
+  gap: 8px;
+}
+.jn-layer-step {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--jn-line);
+  border-radius: 5px;
+  background: var(--jn-panel);
+  color: var(--jn-text);
+  cursor: pointer;
+}
+.jn-layer-step:hover:not(:disabled) { border-color: var(--jn-acc); }
+.jn-layer-step:disabled { opacity: .45; cursor: default; }
+.jn-layer-value {
+  min-width: 0;
+  text-align: center;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+.jn-layer-value.is-mixed { font-size: 13px; font-weight: 400; color: var(--jn-muted); }
+.jn-layer-slider-row { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--jn-muted); }
+.jn-layer-slider { width: 100%; margin: 2px 0; accent-color: var(--jn-acc); }
+.jn-layer-ends { display: flex; justify-content: space-between; font-size: 11px; color: var(--jn-muted); }
+.jn-layer-quick { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 5px; }
+.jn-layer-quick-action {
+  min-width: 0;
+  min-height: 27px;
+  padding: 4px 6px;
+  border: 1px solid var(--jn-line);
+  border-radius: 5px;
+  background: var(--jn-panel);
+  color: var(--jn-text);
+  font-size: 11px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+.jn-layer-quick-action:hover:not(:disabled) { border-color: var(--jn-acc); }
+.jn-layer-quick-action:disabled { opacity: .45; cursor: default; }
+.jn-layer-hint { font-size: 11px; line-height: 1.35; color: var(--jn-muted); }

@@ -1,3 +1,4 @@
+import { CANVAS_COLORS, readVisualStyle, readCanvasGrid, setCanvasGrid } from "./visual-style.mjs";
 /**
  * Compact Canvas tab inside the Appearance menu.
  *
@@ -14,6 +15,7 @@
 import {
   AppearancePanelCore, clone, hexFromLiteralColor as hexFromColor, literal, normalizeHex
 } from "./appearance-panel/shared.mjs";
+import { getTheme } from "../styles/themes.mjs";
 
 const DEFAULT_BACKGROUND_DEFINITION = "journalinator:background-stylized";
 const PICTURE_MODES = Object.freeze(["tile", "cover"]);
@@ -184,7 +186,7 @@ export class CanvasAppearancePanel extends AppearancePanelCore {
       escape,
       target,
       presetValuesKey: "background",
-      sealedPrefixes: ["journalinator:"],
+      sealedPrefixes: ["journalinator:", "builtin:"],
       presetIdSegment: "canvas",
       defaultPresetLabelKey: "JN.Canvas.NewLook",
       actionAttribute: "data-ap-canvas-action",
@@ -422,7 +424,7 @@ export class CanvasAppearancePanel extends AppearancePanelCore {
   }
 
   buildBuiltins() {
-    return this.backgroundDefinitions.map(definition => {
+    const backgrounds = this.backgroundDefinitions.map(definition => {
       const values = clone(definition.defaults ?? {});
       values.definitionId = definition.id;
       const resolved = this.resolveWithBackground(values);
@@ -432,7 +434,17 @@ export class CanvasAppearancePanel extends AppearancePanelCore {
         values: backgroundSettingsFromResolved(this.backgroundOf(resolved))
       };
     });
+    const base = backgrounds[0]?.values;
+    if (!base) return backgrounds;
+    return [...backgrounds, ...Object.entries(CANVAS_COLORS).map(([id, color]) => ({
+      id: `builtin:canvas-${id}`, label: this.text(`JN.CanvasColor.${id}`),
+      values: { ...clone(base), color: literal(color), live: null,
+        texture: { ...clone(base.texture), enabled: false },
+        picture: { ...clone(base.picture), enabled: false },
+        lighting: { ...clone(base.lighting), enabled: false } }
+    }))];
   }
+
 
   presetValues(preset) {
     const resolved = this.resolveWithBackground(preset.values.background);
@@ -465,6 +477,14 @@ export class CanvasAppearancePanel extends AppearancePanelCore {
 
   definitionLabel(definition, fallback = "") {
     if (definition?.labelKey) return this.text(definition.labelKey);
+    if (definition?.id?.startsWith("journalinator:background-")) {
+      const themeId = definition.id.slice("journalinator:background-".length);
+      const key = getTheme(themeId)?.nameKey;
+      if (key) {
+        const localized = this.text(key);
+        if (localized !== key) return localized;
+      }
+    }
     return String(definition?.label ?? fallback ?? definition?.id ?? "");
   }
 
@@ -610,7 +630,11 @@ export class CanvasAppearancePanel extends AppearancePanelCore {
           <button type="button" class="jn-ap-inline-action" data-ap-canvas-action="retry">${this.esc(this.text("JN.Appearance.Retry"))}</button>
         </div>`
       : "";
-    return `${error}<div class="jn-ap-canvas-list" role="group" aria-label="${this.esc(this.text("JN.Canvas.Presets"))}">
+    return `${error}<label class="jn-ap-grid-option" ${readVisualStyle() === 'standard' ? "" : "hidden"}>
+      <span>${this.esc(this.text("JN.Canvas.Grid"))}</span>
+      <input type="checkbox" data-ap-canvas-grid ${readCanvasGrid() ? "checked" : ""}
+        ${readVisualStyle() === 'standard' ? "" : "disabled"}>
+    </label><div class="jn-ap-canvas-list" role="group" aria-label="${this.esc(this.text("JN.Canvas.Presets"))}">
       ${builtins.join("")}${personal.join("")}
     </div>`;
   }
@@ -913,6 +937,10 @@ export class CanvasAppearancePanel extends AppearancePanelCore {
   handleChange(event) {
     const target = event.target;
     if (!target?.matches) return;
+    if (target.matches('[data-ap-canvas-grid]')) {
+      void setCanvasGrid(target.checked, this.doc).catch(error => { this.error = String(error.message ?? error); this.render(); });
+      return;
+    }
     if (target.matches("[data-ap-canvas-rename-input]") && this.renamePresetId) {
       const id = this.renamePresetId;
       void this.renamePreset(id, target.value);

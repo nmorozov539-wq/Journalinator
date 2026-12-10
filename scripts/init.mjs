@@ -75,6 +75,9 @@ Hooks.once("init", () => {
   game.settings.register(MODULE_ID, "visualStyle", {
     scope: "client", config: false, type: String, default: "fantasy"
   });
+  game.settings.register(MODULE_ID, "canvasGrid", {
+    scope: "client", config: false, type: Boolean, default: true
+  });
   game.settings.register(MODULE_ID, "canvasColor", {
     scope: "client", config: false, type: String, default: "dark"
   });

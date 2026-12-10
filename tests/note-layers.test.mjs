@@ -56,8 +56,9 @@ test('note layers control stacking independently of selection; latest note wins 
   wheel(aa,{ctrlKey:true});await tick();
   assert.equal(notesStore.getLayout().cards[a].layer,1);assert.ok(+aa.style.zIndex>+bb.style.zIndex);
   assert.match(host.wheelHint.textContent,/\+1/);assert.equal(host.view.k,1,'layer shortcut never zooms');
-  const select=host.layers.element.querySelector('select');assert.equal(select.options.length,11);
-  select.value='-5';select.dispatchEvent(new Event('change',{bubbles:true}));await tick();
+  const panel=host.layers.element;
+  assert.equal(panel.querySelectorAll('.jn-layer-step').length,2);
+  panel.querySelector('[data-layer-target="-5"]').click();await tick();
   assert.equal(notesStore.getLayout().cards[a].layer,-5);assert.ok(+aa.style.zIndex<+bb.style.zIndex);
   for(let i=0;i<8;i++)wheel(aa,{ctrlKey:true,deltaY:100});await tick();
   assert.equal(notesStore.getLayout().cards[a].layer,-5,'lower boundary clamps');
@@ -112,4 +113,51 @@ test('private layers survive CAS save, reload, transfer packing and importing',a
   const imported=importPrivateTransfer(privateStore.read(page),transfer,'Recipient0000001');
   assert.ok(JSON.stringify(imported).includes('"layer":-4'));
  }finally{await ws.destroy();}
+});
+
+test('the Layer panel previews locally, commits one batch on change, cancels and skips no-op writes',async()=>{
+ const a=await note(),b=await note();
+ const writes=[];
+ let host;
+ host=canvas({onSetCardLayers:async entries=>{
+   writes.push(entries.map(entry=>({...entry})));
+   const result=await requestEditReply({type:'setCardLayers',entries});
+   host.update(notesStore.getAllNotes(),notesStore.getLayout());
+   return result.type==='cardLayersApplied';
+ }});
+ try{
+  host._setSelection([a]);
+  host.layers.updateControl();
+  const panel=host.layers.element;
+  const slider=host.layers.slider;
+  assert.equal(panel.querySelector('.jn-layer-value').textContent,'0');
+  slider.value='3';
+  slider.dispatchEvent(new Event('input',{bubbles:true}));
+  assert.equal(writes.length,0,'slider input previews without a write or history record');
+  assert.equal(host.cardEls.get(a).dataset.layer,'3');
+  slider.dispatchEvent(new Event('change',{bubbles:true}));
+  await tick();
+  assert.equal(writes.length,1,'one change commits one batch');
+  assert.deepEqual(writes[0],[{noteId:a,layer:3}]);
+  assert.equal(notesStore.getLayout().cards[a].layer,3);
+
+  const before=writes.length;
+  assert.equal(await host.layers.set([{noteId:a,layer:3}]),true);
+  assert.equal(writes.length,before,'a no-op clamped layer creates no write');
+
+  slider.value='4';
+  slider.dispatchEvent(new Event('input',{bubbles:true}));
+  assert.equal(host.cardEls.get(a).dataset.layer,'4');
+  host.layers.cancelPreview();
+  assert.equal(host.cardEls.get(a).dataset.layer,'3','cancelling the preview restores the acknowledged value');
+  assert.equal(writes.length,before);
+
+  host._setSelection([a,b]);
+  host.layers.updateControl();
+  assert.equal(panel.querySelector('.jn-layer-value').textContent,'Mixed');
+  assert.equal(panel.querySelector('.jn-layer-value').dataset.mixed,'true');
+  assert.equal(slider.getAttribute('aria-valuetext'),'Mixed');
+  assert.equal(slider.value,'0','a mixed slider does not assert a numeric value');
+  assert.equal(writes.length,before,'opening or rendering a mixed selection writes nothing');
+ }finally{dispose(host);}
 });

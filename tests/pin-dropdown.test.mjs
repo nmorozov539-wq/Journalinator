@@ -27,6 +27,7 @@ const { renderPin } = await import("../scripts/appearance/render/pin.mjs");
 const { resolvePin } = await import("../scripts/appearance/resolve/pin.mjs");
 const { builtinDefinitions } = await import("../scripts/appearance/builtins.mjs");
 const { boardPinRef, pinRef } = await import("../scripts/board-pins.mjs");
+const { resetSavedPinColors } = await import("../scripts/app/pin-colors.mjs");
 
 const definitions = [...builtinDefinitions()];
 const registry = {
@@ -203,6 +204,8 @@ const cleanup = (canvas, anchor) => {
 };
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
+test.afterEach(() => resetSavedPinColors());
+
 test("no selection edits only the viewer placement default", async () => {
   const h = makeHarness();
   const anchor = toolbarAnchor();
@@ -213,7 +216,8 @@ test("no selection edits only the viewer placement default", async () => {
     assert.equal(popover(h.canvas).querySelector(".jn-pin-menu-context").textContent,
       "For new pins");
     assert.ok(popover(h.canvas).querySelector(".jn-pin-menu"));
-    assert.ok(popover(h.canvas).querySelector(".jn-pin-save-preset").hidden);
+    assert.equal(popover(h.canvas).querySelector(".jn-pin-save-preset"), null,
+      "saved pin-preset controls are removed from this UI");
 
     popover(h.canvas).querySelector('[data-definition-id="journalinator:pin-wood"]').click();
     await tick();
@@ -223,9 +227,11 @@ test("no selection edits only the viewer placement default", async () => {
     assert.deepEqual(h.stored.get(pinRef(noteA._id, "main")),
       { definitionId: "journalinator:pin-enamel", playerId: null });
 
-    popover(h.canvas).querySelector(`[data-player-id="${player.id}"]`).click();
+    popover(h.canvas).querySelector('[data-definition-id="journalinator:pin-enamel"]').click();
     await tick();
-    assert.deepEqual(h.defaultWrites.at(-1), { playerId: player.id });
+    popover(h.canvas).querySelector(".jn-pin-creator-color").click();
+    await tick();
+    assert.deepEqual(h.defaultWrites.at(-1), { playerId: null, color: null });
     assert.equal(h.batchWrites.length, 0);
   } finally {
     cleanup(h.canvas, anchor);
@@ -245,7 +251,6 @@ test("one or many selected pins apply atomically through the batch callback and 
       "For 2 selected pins");
     assert.equal(h.canvas.getSelectedPinRefs().length, 2,
       "opening the dropdown keeps the selected-pin state");
-    assert.equal(popover(h.canvas).querySelector(".jn-pin-save-preset").hidden, true);
 
     popover(h.canvas).querySelector('[data-definition-id="journalinator:pin-brass"]').click();
     await tick();
@@ -258,10 +263,16 @@ test("one or many selected pins apply atomically through the batch callback and 
     assert.equal(h.stored.get(pinRef(noteA._id, "main")).definitionId, "journalinator:pin-brass");
     assert.equal(h.stored.get(boardPinRef("free1")).definitionId, "journalinator:pin-brass");
 
-    popover(h.canvas).querySelector(`[data-player-id="${player.id}"]`).click();
+    // Brass artwork is fixed-colour, so colour controls are honestly disabled.
+    assert.equal(popover(h.canvas).querySelector(".jn-pin-color-section")
+      .getAttribute("aria-disabled"), "true");
+
+    popover(h.canvas).querySelector('[data-definition-id="journalinator:pin-enamel"]').click();
     await tick();
-    assert.deepEqual(h.batchWrites.at(-1).fields, { playerId: player.id });
-    assert.equal(h.stored.get(pinRef(noteA._id, "main")).playerId, player.id,
+    popover(h.canvas).querySelector(".jn-pin-creator-color").click();
+    await tick();
+    assert.deepEqual(h.batchWrites.at(-1).fields, { playerId: null, color: null });
+    assert.equal(h.stored.get(pinRef(noteA._id, "main")).playerId, null,
       "main pins are styleable");
 
     const before = {
@@ -281,53 +292,35 @@ test("one or many selected pins apply atomically through the batch callback and 
   }
 });
 
-test("Save selected pin as preset uses only stored pin inputs and cancel writes nothing", async () => {
+test("saved pin colours apply hex values and fixed art disables the colour section", async () => {
+  const { addSavedPinColor } = await import("../scripts/app/pin-colors.mjs");
+  addSavedPinColor("#9b2335");
   const h = makeHarness();
   const anchor = toolbarAnchor();
   try {
     h.canvas.setSelectionMode({ mode: "pins", excludeMainPins: false });
     clickPin(h.canvas, boardPinRef("free1"));
-    const stored = { ...h.stored.get(boardPinRef("free1")) };
-    assert.equal(h.canvas.openPinDefaults(anchor), true);
-    const save = popover(h.canvas).querySelector(".jn-pin-save-preset");
-    assert.equal(save.hidden, false, "exactly one selected pin offers Save as preset");
-
-    promptValue = "My Iron";
-    save.click();
-    await tick();
-    assert.equal(promptCalls.length, 1);
-    const [preset] = [...presetStore.values()];
-    assert.ok(preset);
-    assert.equal(preset.version, 1);
-    assert.match(preset.id, new RegExp(`^user-${gm.id.toLowerCase()}:pin-`));
-    assert.equal(preset.label, "My Iron");
-    assert.deepEqual(preset.values.pin, stored);
-    assert.deepEqual(preset.unset, []);
-    for (const key of ["x", "y", "noteId", "anchorId", "pinId", "owner"]) {
-      assert.equal(Object.hasOwn(preset.values.pin, key), false);
-    }
-    assert.ok(popover(h.canvas).querySelector(".jn-pin-preset-list").textContent.includes("My Iron"));
-
-    promptValue = null;
-    const count = presetStore.size;
-    popover(h.canvas).querySelector(".jn-pin-save-preset").click();
-    await tick();
-    assert.equal(presetStore.size, count, "cancel writes no preset");
-
-    clickPin(h.canvas, boardPinRef("free2"), { ctrlKey: true });
-    h.canvas.closePinPopover();
     h.canvas.openPinDefaults(anchor);
-    assert.equal(popover(h.canvas).querySelector(".jn-pin-save-preset").hidden, true,
-      "multiple selected pins hide Save as preset");
+    popover(h.canvas).querySelector('[data-definition-id="journalinator:pin-enamel"]').click();
+    await tick();
+    const swatch = popover(h.canvas).querySelector("[data-saved-color-id]");
+    swatch.click();
+    await tick();
+    assert.deepEqual(h.batchWrites.at(-1).fields, { playerId: null, color: "#9b2335" });
+    assert.equal(h.stored.get(boardPinRef("free1")).color, "#9b2335");
+    assert.equal(Object.hasOwn(h.stored.get(boardPinRef("free1")), "playerId"), true);
+
+    popover(h.canvas).querySelector('[data-definition-id="journalinator:pin-brass"]').click();
+    await tick();
+    const section = popover(h.canvas).querySelector(".jn-pin-color-section");
+    assert.equal(section.getAttribute("aria-disabled"), "true");
+    assert.equal(popover(h.canvas).querySelector(".jn-pin-creator-color").disabled, true);
   } finally {
-    promptValue = null;
-    presetStore.clear();
     cleanup(h.canvas, anchor);
   }
 });
 
-test("personal preset rows render previews, apply, rename, delete and retain missing ids", async () => {
-  presetStore.clear();
+test("stored pin presets are left untouched but never rendered as controls", async () => {
   presetStore.set("user-pindropgm00000001:pin-1", {
     version: 1,
     id: "user-pindropgm00000001:pin-1",
@@ -335,72 +328,27 @@ test("personal preset rows render previews, apply, rename, delete and retain mis
     values: { pin: { definitionId: "journalinator:pin-iron", playerId: null } },
     unset: []
   });
-  presetStore.set("user-pindropgm00000001:pin-2", {
-    version: 1,
-    id: "user-pindropgm00000001:pin-2",
-    label: "Gone art",
-    values: { pin: { definitionId: "ext:missing-pin", playerId: gm.id } },
-    unset: []
-  });
   const h = makeHarness();
   const anchor = toolbarAnchor();
   try {
-    h.canvas.setSelectionMode({ mode: "pins", excludeMainPins: false });
     h.canvas.openPinDefaults(anchor);
-    const rows = [...popover(h.canvas).querySelectorAll(".jn-pin-preset-row")];
-    assert.equal(rows.length, 2, "personal saved pin appearances render second");
-    const missing = rows.find(row => row.dataset.presetId.endsWith(":pin-2"));
-    assert.ok(missing.querySelector(".jn-pin-style-unavailable"));
-    assert.match(missing.textContent, /ext:missing-pin/);
-    assert.ok(missing.querySelector(".jn-pin-preview-missing"));
-    assert.ok(rows.filter(row => row.dataset.presetId.endsWith(":pin-1"))
-      .every(row => row.querySelector(".jn-pin-preview-tile .jn-pin-style-preview")));
-
-    const iron = popover(h.canvas).querySelector(
-      '.jn-pin-preset-option[data-preset-id="user-pindropgm00000001:pin-1"]');
-    iron.click();
-    await tick();
-    assert.deepEqual(h.defaultWrites.at(-1),
-      { definitionId: "journalinator:pin-iron", playerId: null });
-    assert.equal(h.stored.get(pinRef(noteA._id, "main")).definitionId,
-      "journalinator:pin-enamel", "selecting a preset in default context does not restyle pins");
-
-    const more = iron.closest(".jn-pin-preset-row").querySelector(".jn-pin-preset-more");
-    more.click();
-    assert.equal(iron.closest(".jn-pin-preset-row")
-      .querySelector(".jn-pin-preset-actions").hidden, false);
-    promptValue = "Renamed iron";
-    iron.closest(".jn-pin-preset-row").querySelector(".jn-pin-preset-rename").click();
-    await tick();
-    assert.equal(presetStore.get("user-pindropgm00000001:pin-1").label, "Renamed iron");
-    assert.deepEqual(presetStore.get("user-pindropgm00000001:pin-1").values.pin,
-      { definitionId: "journalinator:pin-iron", playerId: null }, "rename changes only the label");
-
-    const missingRow = popover(h.canvas).querySelector(
-      '.jn-pin-preset-option[data-preset-id="user-pindropgm00000001:pin-2"]')
-      .closest(".jn-pin-preset-row");
-    missingRow.querySelector(".jn-pin-preset-more").click();
-    confirmValue = true;
-    const beforeDefaults = h.defaultWrites.length;
-    missingRow.querySelector(".jn-pin-preset-delete").click();
-    await tick();
-    assert.equal(presetStore.has("user-pindropgm00000001:pin-2"), false);
-    assert.equal(h.defaultWrites.length, beforeDefaults, "deleting a preset never restyles anything");
+    assert.equal(popover(h.canvas).querySelector(".jn-pin-preset-list"), null);
+    assert.equal(popover(h.canvas).querySelector(".jn-pin-preset-section"), null);
+    assert.equal(presetStore.size, 1, "legacy preset data is retained, not deleted");
+    assert.equal(h.defaultWrites.length, 0, "opening the popover never writes");
   } finally {
-    promptValue = null;
-    confirmValue = true;
     presetStore.clear();
     cleanup(h.canvas, anchor);
   }
 });
 
-test("mixed selections show no false selected type or color and single pins reflect their stored look", () => {
+test("mixed selections show no false selected type or colour", () => {
   const h = makeHarness();
   const anchor = toolbarAnchor();
   try {
     h.canvas.setSelectionMode({ mode: "pins", excludeMainPins: false });
     h.stored.set(pinRef(noteA._id, "main"),
-      { definitionId: "journalinator:pin-enamel", playerId: null });
+      { definitionId: "journalinator:pin-enamel", playerId: null, color: null });
     h.stored.set(boardPinRef("free2"),
       { definitionId: "journalinator:pin-iron", playerId: player.id });
     clickPin(h.canvas, pinRef(noteA._id, "main"));
@@ -410,8 +358,8 @@ test("mixed selections show no false selected type or color and single pins refl
       "a mixed type selection does not claim one value");
     assert.equal(popover(h.canvas).querySelector(".jn-pin-creator-color").getAttribute("aria-pressed"),
       "false");
-    assert.equal([...popover(h.canvas).querySelectorAll(".jn-pin-player-swatch")]
-      .some(swatch => swatch.getAttribute("aria-pressed") === "true"), false);
+    assert.ok(popover(h.canvas).querySelector(".jn-pin-color-mixed"),
+      "mixed explicit/creator colours have an honest mixed state");
 
     h.canvas.closePinPopover();
     h.canvas.clearSelection();
@@ -425,6 +373,21 @@ test("mixed selections show no false selected type or color and single pins refl
   } finally {
     cleanup(h.canvas, anchor);
   }
+});
+
+test("creator colours are dynamic while explicit colours stay literal", () => {
+  const creator = resolveValue({ definitionId: "journalinator:pin-enamel", playerId: null, color: null }, gm.id);
+  assert.equal(creator.playerId, gm.id, "creator mode resolves through the placing user");
+  assert.equal(creator.playerColor, gm.color);
+  const explicit = resolveValue({ definitionId: "journalinator:pin-enamel", playerId: null, color: "#123456" }, gm.id);
+  assert.equal(explicit.playerId, null);
+  assert.equal(explicit.color, "#123456");
+  assert.equal(explicit.playerColor, "#123456", "literal hex is used without a user lookup");
+  colors.set(gm.id, "#00ff00");
+  const dynamic = resolveValue({ definitionId: "journalinator:pin-enamel", playerId: null, color: null }, gm.id);
+  assert.equal(dynamic.playerColor, "#00ff00", "creator mode follows the creator's current colour");
+  assert.equal(explicit.playerColor, "#123456", "an explicit hex never follows a user change");
+  colors.set(gm.id, gm.color);
 });
 
 test("the pin popover root uses canonical appearance interface tokens", () => {
@@ -447,7 +410,6 @@ test("the dropdown styles define a bounded scrolling surface with readable previ
   assert.match(css, /\.jn-pin-menu\s*\{[^}]*flex-direction:\s*column/);
   assert.match(css, /\.jn-pin-menu-scroll\s*\{[^}]*overflow-y:\s*auto/);
   assert.match(css, /\.jn-pin-style-option\s*\{[^}]*min-height:\s*48px/);
-  assert.match(css, /\.jn-pin-preview-tile\s*\{[^}]*background:\s*#f4ecdb/);
-  assert.match(css, /\.jn-pin-preset-more\s*\{/);
   assert.match(css, /\.jn-pin-style-option:focus-visible\s*\{[^}]*outline:\s*2px/);
+  assert.match(css, /\.jn-pin-color-swatch\s*\{[^}]*border-radius:\s*50%/);
 });

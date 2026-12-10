@@ -129,8 +129,8 @@ test("empty-board creation opens the Blank/Document/Profile menu and mounts the 
     assert.ok(menu, "the board menu is the current creation surface");
     assert.deepEqual([...menu.querySelectorAll("[data-creation-entry]")]
       .map(item => item.dataset.creationEntry), ["blank", "document", "profile"]);
-    assert.ok(menu.querySelector(".jn-creation-default input"),
-      "board double-click uses the same default toggle");
+    assert.ok(menu.querySelector(".jn-default-star"),
+      "board double-click uses the same default star");
 
     menu.querySelector('[data-creation-entry="document"]').click();
     const opened = await waitFor(() => host.querySelector(".jn-source-input"));
@@ -193,7 +193,7 @@ test("the New note button creates directly and its chevron opens the type menu",
       [...menu.querySelectorAll("[data-creation-entry]")].map(row => row.dataset.creationEntry),
       ["blank", "document", "profile"]
     );
-    assert.ok(menu.querySelector(".jn-creation-default input"));
+    assert.ok(menu.querySelector(".jn-default-star"));
     const count = notesStore.getAllNotes().length;
     menu.querySelector('[data-creation-entry="document"]').click();
     await sleep(20);
@@ -222,22 +222,25 @@ test("the compact tool rail keeps canvas history beside the inspector", async ()
   } finally { closeApp(app, host); }
 });
 
-test("the rightmost shared toolbar group is ordered search, fit, trash", async () => {
+test("the rail groups tools in order with appearance and trash pinned at the bottom", async () => {
   const { app, host } = await mountApp();
   try {
-    const groups = host.querySelectorAll(".jn-toolbar-tools > .jn-toolbar-group");
-    const right = groups[groups.length - 1];
-    const order = [...right.querySelectorAll("button")].map(button => {
-      if (button.classList.contains("jn-search-trigger")) return "search";
-      if (button.classList.contains("journalinator-fit")) return "fit";
-      if (button.classList.contains("journalinator-trash")) return "trash";
-      return "other";
-    }).filter(entry => entry !== "other");
-    assert.deepEqual(order, ["search", "fit", "trash"]);
-  } finally {
-    closeApp(app, host);
-  }
+    const groups = [...host.querySelectorAll(".jn-rail-groups > .jn-toolbar-group")];
+    assert.ok(groups.length >= 3);
+    const labels = groups.map(group => [...group.querySelectorAll("button, summary")]
+      .map(button => button.className).join(" "));
+    assert.match(labels[0], /journalinator-new/);
+    assert.match(labels[0], /journalinator-add-pin/);
+    assert.match(labels[0], /journalinator-sub-board/);
+    assert.match(labels[1], /journalinator-laser/);
+    assert.match(labels[2], /jn-search-trigger/);
+    assert.match(labels[2], /journalinator-fit/);
+    const bottom = host.querySelector(".jn-rail-bottom");
+    assert.ok(bottom.querySelector(".journalinator-appearance, .journalinator-theme"));
+    assert.ok(bottom.querySelector(".journalinator-trash"));
+  } finally { closeApp(app, host); }
 });
+
 
 test("a remote whole-note lease shows the lock badge and refuses to mount a second editor", async () => {
   const noteId = await createNote("# Locked smoke\n\nRead only");
@@ -282,7 +285,7 @@ test("selecting a card exposes the direct right-edge controls and History opens 
     const actions = [...bar.querySelectorAll(":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control")]
       .map(button => button.dataset.action);
     assert.deepEqual(actions, [
-      "rendering", "text", "material", "effects", "preset", "stamp", "send", "history", "delete"
+      "auto", "type", "material", "text", "effects", "layer", "preset", "stamp", "send", "history", "delete"
     ]);
     assert.equal(bar.querySelector('[data-action="layout"]'), null);
     assert.equal(bar.querySelector('[data-action="edit"]'), null);

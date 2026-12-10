@@ -79,7 +79,7 @@ test("a selected pin link keeps its inspector across style writes and still dese
   assert.ok(pinGroup().classList.contains("jn-link-selected"));
 
   // First write: thickness. The callback re-renders the board exactly like a document update.
-  canvas.floatingToolbar.querySelector('.jn-ft-btn[data-group="shape"]').click();
+  canvas.floatingToolbar.querySelector('.jn-ft-btn[data-group="thread"]').click();
   const thickness = canvas.floatingPopover.querySelector(".jn-ft-thickness");
   thickness.value = "4.2";
   thickness.dispatchEvent(new Event("change", { bubbles: true }));
@@ -178,7 +178,7 @@ test("route detach labels use the derived v2 title, never the hidden page name",
 
   clickLink(canvas, '.jn-link-hit[data-id="route1"]');
   assert.equal(canvas.selectedLinkId, "route1");
-  canvas.floatingToolbar.querySelector('.jn-ft-btn[data-group="actions"]').click();
+  canvas.floatingToolbar.querySelector('.jn-ft-btn[data-group="more"]').click();
   const detach = canvas.floatingPopover.querySelector(".jn-link-detach");
   assert.ok(detach, "the routed note offers a detach action");
   assert.match(detach.textContent, /Visible title/);
@@ -186,4 +186,56 @@ test("route detach labels use the derived v2 title, never the hidden page name",
 
   canvas.disconnectGeometry();
   canvas.root.remove();
+});
+
+test("Delete is a separate button and More actions appears only for real non-delete actions", () => {
+  const a = makeNote("MoreUxNote0000001", "# One");
+  const b = makeNote("MoreUxNote0000002", "# Two");
+  a.system.links = [{
+    id: "plain", targetId: b._id, color: "", secondaryColor: "",
+    material: "linen", thickness: 2.6, slack: 0.09, pattern: "continuous", ends: "standard"
+  }];
+  const plainNotes = [a, b];
+  const deleted = [];
+  const plain = new JournalCanvas({
+    onSelectNote() {},
+    onDeleteLink: (sourceId, linkId) => deleted.push([sourceId, linkId])
+  });
+  document.body.append(plain.root);
+  plain.root.getBoundingClientRect = () => fakeRect(1000, 800);
+  plain.update(plainNotes, layoutFor(plainNotes));
+  try {
+    clickLink(plain, '.jn-link-hit[data-id="plain"]');
+    assert.equal(plain.floatingToolbar.querySelector('[data-group="more"]'), null,
+      "no More button when the link has no route or board-pin action");
+    const remove = plain.floatingToolbar.querySelector(".jn-ft-btn-delete");
+    assert.ok(remove, "Delete link is a separate toolbar button");
+    assert.equal(remove.querySelector(".fa-trash") !== null, true);
+    remove.click();
+    assert.deepEqual(deleted.at(-1), [a._id, "plain"]);
+    assert.equal(plain.selectedLinkId, null, "deleting closes the link inspector");
+  } finally { plain.disconnectGeometry(); plain.root.remove(); }
+
+  const routed = makeNote("MoreUxNote0000003", "# Source");
+  const target = makeNote("MoreUxNote0000004", "# Target");
+  const via = makeNote("MoreUxNote0000005", "# Via");
+  routed.system.links = [{
+    id: "routed", targetId: target._id, color: "", secondaryColor: "",
+    material: "linen", thickness: 2.6, slack: 0.09, pattern: "continuous", ends: "standard",
+    routeAnchors: [{ noteId: via._id, anchorId: "main" }]
+  }];
+  const routedNotes = [routed, target, via];
+  const withRoute = new JournalCanvas({ onSelectNote() {}, onDetachRouteNote() {} });
+  document.body.append(withRoute.root);
+  withRoute.root.getBoundingClientRect = () => fakeRect(1000, 800);
+  withRoute.update(routedNotes, layoutFor(routedNotes));
+  try {
+    clickLink(withRoute, '.jn-link-hit[data-id="routed"]');
+    const more = withRoute.floatingToolbar.querySelector('[data-group="more"]');
+    assert.ok(more, "routed links expose More actions");
+    more.click();
+    assert.ok(withRoute.floatingPopover.querySelector(".jn-link-detach"));
+    assert.equal(withRoute.floatingPopover.querySelector(".jn-link-delete"), null,
+      "Delete is not duplicated inside More actions");
+  } finally { withRoute.disconnectGeometry(); withRoute.root.remove(); }
 });

@@ -18,11 +18,16 @@ import {
 
 export function createContextMenuController(host) {
   function closeContextMenu() {
+    const noteId = host.contextMenu.dataset.noteId;
+    if (noteId) host.stamps.cancelStampPreview?.(noteId);
+    host.rightInspector?.release("stamp");
     if (host.contextMenu.classList.contains("jn-stamp-panel")) {
       host.selectionBar.element.querySelector('[data-action="stamp"]')?.setAttribute("aria-expanded", "false");
     }
     host.contextMenu.style.display = "none";
     host.contextMenu.innerHTML = "";
+    delete host.contextMenu.dataset.noteId;
+    host.contextMenu.classList.remove("jn-stamp-panel");
   }
 
   function openContextMenu(clientX, clientY, { noteId, labelId, editStamp = false } = {}) {
@@ -55,7 +60,8 @@ export function createContextMenuController(host) {
       }
       canonicalInk = host.stamps.currentStampInk(canonicalResolved, legacyStampLabelId);
       canonicalSize = host.stamps.currentStampSize(canonicalResolved);
-      host.contextMenu.innerHTML = host.stamps.canonicalStampPickerMarkup(canonicalResolved, legacyStampLabelId);
+      host.contextMenu.innerHTML = host.stamps.canonicalStampPickerMarkup(
+        canonicalResolved, legacyStampLabelId, { paper: host.stamps.notePaperColor?.(noteId) });
     } else if (editStamp && noteId) {
       host.contextMenu.innerHTML = `
         ${stampColors()}
@@ -93,6 +99,24 @@ export function createContextMenuController(host) {
     host.contextMenu.style.left = `${Math.max(6, left)}px`;
     host.contextMenu.style.top = `${Math.max(6, top)}px`;
 
+    const hint = host.contextMenu.querySelector("[data-stamp-hint]");
+    const removeButton = host.contextMenu.querySelector('[data-action="remove-stamp"]');
+    const resetHint = () => {
+      if (!hint) return;
+      const selectedTile = host.contextMenu.querySelector(
+        '[data-stamp-definition][aria-pressed="true"]');
+      hint.textContent = selectedTile?.getAttribute("aria-label") || t("JN.Stamp.Hint");
+    };
+    if (canonicalPicker) {
+      for (const tile of host.contextMenu.querySelectorAll("[data-stamp-definition]")) {
+        const label = () => tile.getAttribute("aria-label") || t("JN.Stamp.Hint");
+        tile.addEventListener("mouseenter", () => { if (hint) hint.textContent = label(); });
+        tile.addEventListener("mouseleave", resetHint);
+        tile.addEventListener("focus", () => { if (hint) hint.textContent = label(); });
+        tile.addEventListener("blur", resetHint);
+      }
+    }
+
     host.contextMenu.querySelectorAll("button").forEach(button => {
       button.addEventListener("click", ev => {
         ev.stopPropagation();
@@ -111,13 +135,27 @@ export function createContextMenuController(host) {
           return;
         }
         if (button.dataset.stampDefinition) {
+          const pendingLegacy = legacyStampLabelId;
+          canonicalResolved = {
+            ...(canonicalResolved ?? {}),
+            enabled: true,
+            definitionId: button.dataset.stampDefinition
+          };
+          if (canonicalInk) canonicalResolved.ink = { type: "literal", value: canonicalInk };
+          if (canonicalSize) canonicalResolved.size = canonicalSize;
           host.stamps.updateCanonicalStamp(noteId, {
             enabled: true,
             definitionId: button.dataset.stampDefinition,
             ...(canonicalInk ? { ink: canonicalInk } : {}),
             ...(canonicalSize ? { size: canonicalSize } : {})
-          }, legacyStampLabelId);
-          closeContextMenu();
+          }, pendingLegacy);
+          if (pendingLegacy) legacyStampLabelId = null;
+          host.contextMenu.querySelectorAll('[data-stamp-definition]').forEach(tile => {
+            tile.setAttribute("aria-pressed", String(tile === button));
+          });
+          host.contextMenu.querySelector("[data-stamp-unavailable]")?.remove();
+          if (removeButton) removeButton.hidden = false;
+          resetHint();
           return;
         }
         if (button.dataset.stampSwatch) {
@@ -138,13 +176,21 @@ export function createContextMenuController(host) {
           return;
         }
         if (action === "remove-stamp") {
+          const pendingLegacy = legacyStampLabelId;
           host.stamps.updateCanonicalStamp(noteId, {
             enabled: false,
             definitionId: null,
             ...(canonicalInk ? { ink: canonicalInk } : {}),
             ...(canonicalSize ? { size: canonicalSize } : {})
-          }, legacyStampLabelId);
-          closeContextMenu();
+          }, pendingLegacy);
+          legacyStampLabelId = null;
+          canonicalResolved = null;
+          host.contextMenu.querySelectorAll('[data-stamp-definition]').forEach(tile => {
+            tile.setAttribute("aria-pressed", "false");
+          });
+          host.contextMenu.querySelector("[data-stamp-unavailable]")?.remove();
+          if (removeButton) removeButton.hidden = true;
+          if (hint) hint.textContent = t("JN.Stamp.Hint");
           return;
         }
         if (action === "card-stamp") {
@@ -172,17 +218,32 @@ export function createContextMenuController(host) {
     const sizeInput = host.contextMenu.querySelector("[data-stamp-size]");
     const sizeOutput = host.contextMenu.querySelector("[data-stamp-size-value]");
     if (canonicalPicker && sizeInput) {
+      let pendingSize = null;
       sizeInput.addEventListener("input", () => {
         const size = host.stamps.stampSize(sizeInput.value);
         canonicalSize = size;
+        pendingSize = size;
         if (sizeOutput) sizeOutput.textContent = String(size);
+        host.stamps.previewStampSize?.(noteId, size);
       });
       sizeInput.addEventListener("change", () => {
         const size = host.stamps.stampSize(sizeInput.value);
         canonicalSize = size;
+        pendingSize = null;
         sizeInput.value = String(size);
         if (sizeOutput) sizeOutput.textContent = String(size);
-        host.stamps.updateCanonicalStamp(noteId, { size }, legacyStampLabelId);
+        const result = host.stamps.updateCanonicalStamp(noteId, { size }, legacyStampLabelId);
+        if (result?.then) {
+          result.then(ok => {
+            if (ok === false) host.stamps.cancelStampPreview?.(noteId);
+          }).catch(() => host.stamps.cancelStampPreview?.(noteId));
+        }
+      });
+      sizeInput.addEventListener("keydown", event => {
+        if (event.key !== "Escape" || pendingSize === null) return;
+        event.preventDefault();
+        pendingSize = null;
+        host.stamps.cancelStampPreview?.(noteId);
       });
     }
   }

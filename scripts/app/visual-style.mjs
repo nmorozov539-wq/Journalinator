@@ -1,3 +1,4 @@
+import { projectLegacyNote } from "../appearance/legacy.mjs";
 /** Local presentation only. Switching styles never rewrites notes or appearance settings. */
 export const VISUAL_STYLE_SETTING = 'visualStyle';
 export const CANVAS_COLOR_SETTING = 'canvasColor';
@@ -15,25 +16,29 @@ export function applyCanvasColor(root,id=readCanvasColor()) {
     owned.dataset.jnCanvasColor=selected;
     owned.style.setProperty('--jn-canvas-color',CANVAS_COLORS[selected]);
     if(owned.matches('.jn-canvas')) {
-      const standard=owned.dataset.jnVisualStyle==='standard';
-      if(standard) {
-        owned.style.setProperty('background-color',CANVAS_COLORS[selected],'important');
-        owned.style.setProperty('background-image','none','important');
-      } else {
-        owned.style.removeProperty('background-color');
-        owned.style.removeProperty('background-image');
-      }
-      // The canonical painter is an independent screen-space layer. Suppress it too,
-      // including when a persistent canvas is mounted after the app root was styled.
-      for(const layer of owned.querySelectorAll('.jn-background')) {
-        if(standard)layer.style.setProperty('display','none','important');
-        else layer.style.removeProperty('display');
-      }
+      owned.style.removeProperty('background-color');
+      owned.style.removeProperty('background-image');
+      for(const layer of owned.querySelectorAll('.jn-background')) layer.style.removeProperty('display');
     }
+    owned.dataset.jnCanvasGrid = String(readCanvasGrid());
   }
   for(const button of root.querySelectorAll('[data-jn-canvas-color-choice]')) {
     button.setAttribute('aria-pressed',String(button.dataset.jnCanvasColorChoice===selected));
   }
+}
+export function readCanvasGrid() {
+  try { return game.settings.get('fvtt-journalinator', 'canvasGrid') ?? true; }
+  catch { return true; }
+}
+export async function setVisualTheme(id, doc) {
+  const selected = normalizeVisualStyle(id);
+  await game.settings.set('fvtt-journalinator', VISUAL_STYLE_SETTING, selected);
+  for (const root of doc.querySelectorAll('[data-jn-visual-style]')) applyVisualStyle(root, selected);
+  globalThis.Hooks?.callAll?.('journalinatorVisualThemeChanged', selected);
+}
+export async function setCanvasGrid(enabled, doc) {
+  await game.settings.set('fvtt-journalinator', 'canvasGrid', Boolean(enabled));
+  for (const root of doc.querySelectorAll('[data-jn-visual-style]')) applyVisualStyle(root);
 }
 export const VISUAL_STYLES = Object.freeze(['fantasy', 'standard']);
 export function normalizeVisualStyle(id) {
@@ -59,59 +64,18 @@ export function applyVisualStyle(root, id = readVisualStyle()) {
     button.classList.toggle('on', active);
   }
 }
-export function canvasColorPicker({t,escape,tooltipAttrs}) {
-  const label=t('JN.CanvasColor.Title');
-  return `<details class="jn-toolbar-dropdown journalinator-canvas-color journalinator-theme" aria-label="${escape(label)}">
-    <summary class="jn-toolbar-icon" ${tooltipAttrs(label)}><i class="fa-solid fa-palette" aria-hidden="true"></i></summary>
-    <div class="jn-toolbar-panel jn-canvas-color-panel" role="group" aria-label="${escape(label)}">
-      ${Object.entries(CANVAS_COLORS).map(([id,color])=>`<button type="button" class="jn-canvas-color-choice" data-jn-canvas-color-choice="${id}" aria-pressed="${readCanvasColor()===id}"><span class="jn-canvas-color-swatch" style="background-color:${color}" aria-hidden="true"></span><span>${escape(t(`JN.CanvasColor.${id}`))}</span></button>`).join('')}
-    </div></details>`;
-}
-export function visualStylePicker({ t, escape, tooltipAttrs }) {
-  const label = t('JN.VisualStyle.Title');
-  return `<details class="jn-toolbar-dropdown journalinator-visual-style" aria-label="${escape(label)}">
-    <summary class="jn-toolbar-icon" ${tooltipAttrs(label)}><i class="fa-solid fa-paintbrush" aria-hidden="true"></i></summary>
-    <div class="jn-toolbar-panel jn-visual-style-panel" role="group" aria-label="${escape(label)}">
-      ${VISUAL_STYLES.map(id => `<button type="button" class="jn-visual-style-choice" data-jn-visual-style-choice="${id}" aria-pressed="${readVisualStyle() === id}"><span class="jn-style-sample jn-style-sample-${id}" aria-hidden="true"><i></i></span><span>${escape(t(id === 'standard' ? 'JN.VisualStyle.Standard' : 'JN.VisualStyle.Fantasy'))}</span></button>`).join('')}
-    </div></details>`;
-}
-const bound = new WeakSet();
-export function bindVisualStylePicker(root,{onStyleChange}={}) {
-  applyVisualStyle(root);
-  for(const button of root.querySelectorAll('[data-jn-canvas-color-choice]')) {
-    if(bound.has(button))continue;bound.add(button);
-    button.addEventListener('click',async event=>{
-      event.preventDefault();event.stopPropagation();
-      const id=button.dataset.jnCanvasColorChoice;if(!Object.hasOwn(CANVAS_COLORS,id))return;
-      try {
-        await game.settings.set('fvtt-journalinator',CANVAS_COLOR_SETTING,id);
-        applyCanvasColor(root,id);
-        for(const owned of root.ownerDocument.querySelectorAll('[data-jn-visual-style]')) {
-          if(!root.contains(owned)&&owned!==root)applyCanvasColor(owned,id);
-        }
-        button.closest('details').open=false;
-        button.closest('details').querySelector('summary')?.focus({preventScroll:true});
-      }catch(error){console.error('Journalinator: canvas colour selection failed',error);}
-    });
+
+/** Theme the inherited paper colours, preserving per-note material choices and stored data. */
+export function themeNoteAppearance(note, system, style = readVisualStyle()) {
+  if (!note || style !== 'standard') return note;
+  const legacy = projectLegacyNote(system ?? {}).material;
+  const material = { ...note.material };
+  const hex = value => String(typeof value === 'string' ? value : value?.value ?? '').toLowerCase();
+  const same = (a, b) => hex(a) === hex(b);
+  const inheritedPaper = same(material.color, legacy.color) && !material.image?.enabled && !material.texture?.enabled;
+  if (inheritedPaper) {
+    material.color = '#2b2d35';
+    if (same(material.ink, legacy.ink)) material.ink = '#dcdce0';
   }
-  for (const button of root.querySelectorAll('[data-jn-visual-style-choice]')) {
-    if (bound.has(button)) continue;
-    bound.add(button);
-    button.addEventListener('click', async event => {
-      event.preventDefault();event.stopPropagation();
-      const id = button.dataset.jnVisualStyleChoice;
-      if (!VISUAL_STYLES.includes(id)) return;
-      try {
-        await game.settings.set('fvtt-journalinator', VISUAL_STYLE_SETTING, id);
-        applyVisualStyle(root, id);
-        // Detached Journalinator pickers/dialogs carry their own tokens outside the app root.
-        for (const owned of root.ownerDocument.querySelectorAll('[data-jn-visual-style]')) {
-          if (!root.contains(owned) && owned !== root) applyVisualStyle(owned, id);
-        }
-        button.closest('details').open = false;
-        button.closest('details').querySelector('summary')?.focus({ preventScroll: true });
-        await onStyleChange?.(id);
-      } catch (error) { console.error('Journalinator: style selection failed', error); }
-    });
-  }
+  return { ...note, material, presentationTheme:'standard', key:`${note.key ?? ''}:standard:${JSON.stringify(material)}` };
 }

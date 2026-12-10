@@ -1,3 +1,18 @@
+/* Compact module controls own their geometry. Foundry's button minimum is
+ * font-relative and otherwise enlarges swatches, switches and corner stars. */
+:where(.journalinator-toolrail, .jn-creation-picker, .jn-pin-popover, .jn-ap-menu) button {
+  box-sizing: border-box;
+  min-height: 0;
+  margin: 0;
+  box-shadow: none;
+  text-shadow: none;
+  font-family: var(--jn-ui-font, system-ui, sans-serif);
+  transition: background-color .14s ease, border-color .14s ease, color .14s ease;
+}
+:where(.journalinator-toolrail, .jn-creation-picker, .jn-pin-popover, .jn-ap-menu) button:focus:not(:focus-visible) {
+  outline: none;
+}
+
 #journalinator-app {
   --jn-bg: #1b1b1d;
   --jn-panel: #252528;
@@ -191,7 +206,7 @@
   font-size: 11px;
   color: var(--jn-muted);
 }
-.jn-menu-option, .jn-toolbar-panel button {
+.jn-menu-option, .jn-toolbar-panel > button {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -201,14 +216,14 @@
   cursor: pointer;
   font-size: 12px;
 }
-.jn-menu-option:hover, .jn-toolbar-panel button:hover { background: var(--jn-bg); }
+.jn-menu-option:hover, .jn-toolbar-panel > button:hover { background: var(--jn-bg); }
 .jn-menu-option input { flex: none; margin: 0; }
-.jn-toolbar-panel button {
+.jn-toolbar-panel > button {
   border: 1px solid transparent;
   background: transparent;
   color: inherit;
 }
-.jn-toolbar-panel button[aria-pressed="true"] {
+.jn-toolbar-panel > button[aria-pressed="true"] {
   color: var(--jn-acc);
   border-color: var(--jn-line);
 }

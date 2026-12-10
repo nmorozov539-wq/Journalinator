@@ -33,7 +33,7 @@ function linkedUserId(page) {
 export async function openPrivateAdmin() {
   await DialogV2.wait({
     window: { title: t("JN.Private.AdminTitle") },
-    position: { width: 780, height: 560 },
+    position: { width: 640 },
     content: `<div class="jn-pa-root"></div>`,
     buttons: [{ action: "close", label: t("JN.Common.Close"), default: true }],
     rejectClose: false,
@@ -69,9 +69,13 @@ export async function openPrivateAdmin() {
           <button type="button" data-act="assign">${t("JN.Private.Assign")}</button>
           ${target ? `<button type="button" data-act="detach">${t("JN.Private.Detach")}</button>` : ""}
           <button type="button" data-act="delete">${t("JN.Common.Delete")}</button>`;
-        menu.style.left = `${Math.max(4, clientX - rect.left)}px`;
-        menu.style.top = `${Math.max(4, clientY - rect.top)}px`;
         menu.hidden = false;
+        const sx = root.offsetWidth ? rect.width / root.offsetWidth : 1;
+        const sy = root.offsetHeight ? rect.height / root.offsetHeight : 1;
+        menu.style.left = `${Math.max(4, Math.min((clientX - rect.left) / sx,
+          root.clientWidth - menu.offsetWidth - 4))}px`;
+        menu.style.top = `${Math.max(4, Math.min((clientY - rect.top) / sy,
+          root.clientHeight - menu.offsetHeight - 4))}px`;
         menu.querySelectorAll("button").forEach(button => {
           button.addEventListener("click", () => {
             const action = button.dataset.act;
@@ -108,10 +112,12 @@ export async function openPrivateAdmin() {
       const drawLinks = () => {
         const columns = root.querySelector(".jn-pa-columns");
         const svg = root.querySelector(".jn-pa-links");
-        if (!columns || !svg) return;
+        if (!columns || !svg || !columns.clientWidth || !columns.clientHeight) return;
         const base = columns.getBoundingClientRect();
-        svg.setAttribute("width", String(columns.scrollWidth));
-        svg.setAttribute("height", String(columns.scrollHeight));
+        // The SVG follows the natural grid size; it must not enlarge its scroll area.
+        svg.setAttribute("viewBox", `0 0 ${columns.clientWidth} ${columns.clientHeight}`);
+        const sx = columns.offsetWidth ? base.width / columns.offsetWidth : 1;
+        const sy = columns.offsetHeight ? base.height / columns.offsetHeight : 1;
         const paths = [];
         for (const page of privateStore.pages()) {
           const userId = linkedUserId(page);
@@ -121,10 +127,10 @@ export async function openPrivateAdmin() {
           if (!player || !journal) continue;
           const from = player.getBoundingClientRect();
           const to = journal.getBoundingClientRect();
-          const x1 = from.right - base.left + columns.scrollLeft;
-          const y1 = from.top - base.top + from.height / 2 + columns.scrollTop;
-          const x2 = to.left - base.left + columns.scrollLeft;
-          const y2 = to.top - base.top + to.height / 2 + columns.scrollTop;
+          const x1 = (from.right - base.left) / sx;
+          const y1 = (from.top - base.top + from.height / 2) / sy;
+          const x2 = (to.left - base.left) / sx;
+          const y2 = (to.top - base.top + to.height / 2) / sy;
           const user = game.users.get(userId);
           const color = user?.color ?? "#8d8d97";
           const dashed = privateStore.flags(page).state === "pending" ? ` stroke-dasharray="4 5"` : "";
@@ -133,6 +139,8 @@ export async function openPrivateAdmin() {
         }
         svg.innerHTML = paths.join("");
       };
+
+      const resize = typeof ResizeObserver === "function" ? new ResizeObserver(drawLinks) : null;
 
       function render() {
         const users = [...game.users];
@@ -159,7 +167,7 @@ export async function openPrivateAdmin() {
 
         root.innerHTML = `
           <p class="journalinator-meta">${t("JN.Private.AdminHint")}</p>
-          <div class="jn-pa-columns">
+          <div class="jn-pa-scroll"><div class="jn-pa-columns">
             <svg class="jn-pa-links" aria-hidden="true"></svg>
             <div class="jn-pa-column jn-pa-players">
               <div class="jn-pa-heading">${t("JN.Private.Players")}</div>
@@ -174,12 +182,14 @@ export async function openPrivateAdmin() {
               <div class="jn-pa-heading">${t("JN.Private.Journals")}</div>
               ${journals || `<p class="journalinator-empty">${t("JN.Private.AdminEmpty")}</p>`}
             </div>
-          </div>
+          </div></div>
           <div class="jn-pa-footer">
             <button type="button" class="jn-private-admin-create">${t("JN.Private.CreateForPlayer")}</button>
           </div>`;
         root.appendChild(menu);
         bind();
+        resize?.disconnect();
+        resize?.observe(root.querySelector(".jn-pa-columns"));
         requestAnimationFrame(drawLinks);
       }
 
@@ -220,6 +230,7 @@ export async function openPrivateAdmin() {
       };
       dialogElement.addEventListener("pointerdown", onPointerDown);
       dialog.addEventListener("close", () => {
+        resize?.disconnect();
         dialogElement.removeEventListener("pointerdown", onPointerDown);
       });
       render();
