@@ -1,0 +1,485 @@
+/**
+ * Direct-mode trash/restore contract.
+ *
+ * These tests pin narrow soft deletion: the page marker is written before the card is removed,
+ * restore writes the card before clearing the marker, and no step ever restores a broad snapshot.
+ * They also cover the deliberate data-retention choices: layout labels/stamps/pins and stored
+ * links/route waypoints are not rewritten by a reversible delete.
+ */
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { installFoundry, makeContainers, makeUser, JournalEntryPage } from "./fake-foundry.mjs";
+import {
+  DOCUMENT_ID_RE, MODULE_ID, sanitizeSharedRouteAnchors
+} from "../scripts/socket/core.mjs";
+import {
+  DIRECT_TRASH_UNSUPPORTED, handleDirectDeleteNote, handleDirectDeleteNotes,
+  handleDirectRestoreNote, handleDirectRestoreNotes
+} from "../scripts/socket/direct-notes.mjs";
+import {
+  handleDirectBegin, handleDirectSave, resetDirectEditorForTests
+} from "../scripts/socket/direct-editor.mjs";
+import { handleMoveCard } from "../scripts/socket/handlers/cards.mjs";
+
+const SKIN = { paper: "amber", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 };
+const ATTACHMENT = {
+  mainPinEnabled: true, mainSnapRadius: 24, minorSnapRadius: 6, pinStyle: "default"
+};
+const ALICE_ID = "TrashAlice000001";
+const GM_ID = "TrashGM000000001";
+
+function defaultCard(authorId = ALICE_ID) {
+  return {
+    x: 40, y: 50,
+    sizing: { mode: "manual", width: 300, minHeight: 220 },
+    autoSizeOrigin: { x: 190, y: 50 },
+    rotation: 3,
+    ports: ["left", "right"],
+    anchors: {
+      main: { kind: "main", x: 0.5, y: 0, createdBy: authorId },
+      minor: { kind: "minor", x: 0.25, y: 0.75, createdBy: authorId }
+    }
+  };
+}
+
+function clone(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+async function setup() {
+  const gm = makeUser(GM_ID, { isGM: true, name: "GM" });
+  const alice = makeUser(ALICE_ID, { name: "Alice" });
+  const bob = makeUser("TrashBob000000001", { name: "Bob" });
+  const env = installFoundry({ user: alice, users: [gm, alice, bob] });
+  const containers = await makeContainers(env);
+  const shared = containers.shared;
+  const layout = shared.pages.get(containers.ids.layoutPage);
+  resetDirectEditorForTests();
+  return { env, containers, shared, layout, gm, alice, bob };
+}
+
+async function makeNote(shared, layout, {
+  body = "base", x = 40, y = 50, card = null, authorId = ALICE_ID
+} = {}) {
+  const page = await JournalEntryPage.create({
+    name: `trash-${body}`,
+    type: `${MODULE_ID}.note`,
+    system: {
+      schemaVersion: 2,
+      body,
+      revision: 3,
+      layout: "plain",
+      skin: { ...SKIN },
+      attachment: { ...ATTACHMENT },
+      links: [],
+      authorId,
+      createdAt: 1,
+      updatedAt: 2,
+      deleted: null,
+      lastSave: null,
+      saveClaims: {}
+    }
+  }, { parent: shared });
+  layout.system.cards[page.id] = card ? clone(card) : defaultCard(authorId);
+  layout.system.cards[page.id].x = x;
+  layout.system.cards[page.id].y = y;
+  return page;
+}
+
+/** Fails the update that carries `path`, delegating every other write. */
+function failOn(document, path) {
+  const original = document.update.bind(document);
+  document.update = async changes => {
+    if (Object.hasOwn(changes, path)) throw new Error("not authorized to update this document");
+    return original(changes);
+  };
+  return () => { document.update = original; };
+}
+
+function countWrites(document) {
+  const original = document.update.bind(document);
+  const state = { count: 0 };
+  document.update = async changes => {
+    state.count += 1;
+    return original(changes);
+  };
+  state.restore = () => { document.update = original; };
+  return state;
+}
+
+test("delete then restore round-trips placement, sizing, anchors, labels and pins", async () => {
+  const { shared, layout, alice } = await setup();
+  const note = await makeNote(shared, layout, { body: "target" });
+  const other = await makeNote(shared, layout, { body: "other", x: 600, y: 500 });
+  const cardBefore = clone(layout.system.cards[note.id]);
+  const otherBefore = clone(layout.system.cards[other.id]);
+  layout.system.labels = {
+    stamp1: { text: "", stamp: "flag", noteId: note.id, x: 4, y: 8, size: 16, color: "", corner: "tl" }
+  };
+  layout.system.pins = {
+    pin1: { noteId: note.id, x: 0.5, y: 0.5, style: "default", createdBy: ALICE_ID }
+  };
+  const undoId = "UndoDeleteNote01";
+
+  const outcome = await handleDirectDeleteNote(shared, { noteId: note.id, undoId }, alice.id);
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.type, "noteDeleteApplied");
+  assert.equal(outcome.partial, false);
+  assert.deepEqual(outcome.applied, { page: true, card: true });
+
+  const deleted = note.system.deleted;
+  assert.equal(typeof deleted.at, "number");
+  assert.equal(deleted.by, alice.id);
+  assert.equal(deleted.undoId, undoId);
+  assert.deepEqual(deleted.lastCard, cardBefore, "the complete card survives in trash metadata");
+  assert.equal(layout.system.cards[note.id], undefined, "only this card is removed");
+  assert.deepEqual(layout.system.cards[other.id], otherBefore, "another card is untouched");
+  assert.ok(shared.pages.get(note.id), "soft delete keeps the page");
+  assert.deepEqual(layout.system.labels.stamp1, {
+    text: "", stamp: "flag", noteId: note.id, x: 4, y: 8, size: 16, color: "", corner: "tl"
+  }, "an attached stamp is layout data and is left alone");
+  assert.ok(layout.system.pins.pin1, "an attached pin is left alone");
+
+  const restored = await handleDirectRestoreNote(shared, { noteId: note.id, undoId }, alice.id);
+  assert.equal(restored.ok, true);
+  assert.equal(restored.type, "noteRestoreApplied");
+  assert.deepEqual(restored.applied, { card: true, page: true });
+  assert.equal(note.system.deleted, null);
+  assert.deepEqual(layout.system.cards[note.id], cardBefore,
+    "position, sizing, rotation, ports and anchors all round-trip");
+  assert.deepEqual(layout.system.cards[other.id], otherBefore);
+  assert.ok(layout.system.labels.stamp1);
+  assert.ok(layout.system.pins.pin1);
+});
+
+test("restore moves an occupied saved position to a free spot and keeps card details", async () => {
+  const { shared, layout, alice } = await setup();
+  const note = await makeNote(shared, layout, { body: "occupied", x: 40, y: 50 });
+  const occupant = await makeNote(shared, layout, { body: "occupant", x: 700, y: 500 });
+  const cardBefore = clone(layout.system.cards[note.id]);
+
+  await handleDirectDeleteNote(shared, { noteId: note.id }, alice.id);
+  // Another writer takes the exact saved spot while the note is trashed.
+  layout.system.cards[occupant.id].x = cardBefore.x;
+  layout.system.cards[occupant.id].y = cardBefore.y;
+
+  const restored = await handleDirectRestoreNote(shared, { noteId: note.id }, alice.id);
+  assert.equal(restored.ok, true);
+  const card = layout.system.cards[note.id];
+  assert.ok(card);
+  assert.notEqual(`${card.x},${card.y}`, `${cardBefore.x},${cardBefore.y}`,
+    "an occupied saved position is not overwritten");
+  assert.deepEqual(card.sizing, cardBefore.sizing);
+  assert.deepEqual(card.anchors, cardBefore.anchors);
+  assert.equal(card.rotation, cardBefore.rotation);
+  assert.deepEqual(card.ports, cardBefore.ports);
+  const occupied = !(card.x + card.sizing.width + 16 < cardBefore.x
+    || card.x > cardBefore.x + cardBefore.sizing.width + 16
+    || card.y + card.sizing.minHeight + 16 < cardBefore.y
+    || card.y > cardBefore.y + cardBefore.sizing.minHeight + 16);
+  assert.equal(occupied, false, "the restored card is placed clear of the occupant");
+});
+
+test("duplicate restore and restore of a live note are no-ops", async () => {
+  const { shared, layout, alice } = await setup();
+  const note = await makeNote(shared, layout, { body: "duplicate restore" });
+  const live = await makeNote(shared, layout, { body: "never trashed", x: 600, y: 500 });
+
+  await handleDirectDeleteNote(shared, { noteId: note.id }, alice.id);
+  const first = await handleDirectRestoreNote(shared, { noteId: note.id }, alice.id);
+  assert.equal(first.ok, true);
+  const cardAfterFirst = clone(layout.system.cards[note.id]);
+
+  const layoutWrites = countWrites(layout);
+  const pageWrites = countWrites(note);
+  const livePageWrites = countWrites(live);
+  try {
+    const duplicate = await handleDirectRestoreNote(shared, { noteId: note.id }, alice.id);
+    assert.equal(duplicate.ok, true);
+    assert.equal(duplicate.noop, true);
+    assert.equal(duplicate.reason, "notTrashed");
+    assert.deepEqual(duplicate.applied, { card: false, page: false });
+
+    const neverTrashed = await handleDirectRestoreNote(shared, { noteId: live.id }, alice.id);
+    assert.equal(neverTrashed.ok, true);
+    assert.equal(neverTrashed.noop, true);
+    assert.equal(neverTrashed.reason, "notTrashed");
+  } finally {
+    layoutWrites.restore();
+    pageWrites.restore();
+    livePageWrites.restore();
+  }
+  assert.equal(layoutWrites.count, 0, "a no-op restore writes no layout");
+  assert.equal(pageWrites.count, 0, "a duplicate restore does not rewrite the page");
+  assert.equal(livePageWrites.count, 0, "a live note is not touched");
+  assert.deepEqual(layout.system.cards[note.id], cardAfterFirst);
+});
+
+test("a failed page write trashes nothing and removes no card", async () => {
+  const { shared, layout, alice } = await setup();
+  const note = await makeNote(shared, layout, { body: "page failure" });
+  const cardBefore = clone(layout.system.cards[note.id]);
+  const restorePage = failOn(note, "system.deleted");
+  const layoutWrites = countWrites(layout);
+  let outcome;
+  try {
+    outcome = await handleDirectDeleteNote(shared, { noteId: note.id }, alice.id);
+  } finally {
+    restorePage();
+    layoutWrites.restore();
+  }
+
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.type, "noteDeleteRejected");
+  assert.equal(outcome.partial, false);
+  assert.deepEqual(outcome.applied, { page: false, card: false });
+  assert.equal(outcome.failed.target, "page");
+  assert.equal(outcome.failed.reason, "forbidden");
+  assert.equal(note.system.deleted, null);
+  assert.deepEqual(layout.system.cards[note.id], cardBefore);
+  assert.equal(layoutWrites.count, 0, "the card is never touched before the page lands");
+});
+
+test("a failed card removal leaves the note trashed and is repaired by a retry", async () => {
+  const { shared, layout, alice } = await setup();
+  const note = await makeNote(shared, layout, { body: "card removal failure" });
+  const restoreLayout = failOn(layout, `system.cards.-=${note.id}`);
+  let outcome;
+  try {
+    outcome = await handleDirectDeleteNote(shared, { noteId: note.id }, alice.id);
+  } finally {
+    restoreLayout();
+  }
+
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.type, "noteDeletePartial");
+  assert.equal(outcome.partial, true);
+  assert.deepEqual(outcome.applied, { page: true, card: false });
+  assert.equal(outcome.failed.target, "layout");
+  assert.ok(note.system.deleted, "the note stays trashed; it is never silently untrashed");
+  assert.ok(layout.system.cards[note.id], "the card remains as the explicit repair target");
+  const storedAt = note.system.deleted.at;
+
+  const retry = await handleDirectDeleteNote(shared, { noteId: note.id }, alice.id);
+  assert.equal(retry.ok, true);
+  assert.equal(retry.type, "noteDeleteApplied");
+  assert.equal(retry.repaired, true);
+  assert.equal(layout.system.cards[note.id], undefined, "the retry removes only the stale card");
+  assert.equal(note.system.deleted.at, storedAt, "trash metadata is not rewritten by the repair");
+  assert.deepEqual(retry.applied, { page: true, card: true });
+});
+
+test("restore writes the card first; a failed card write keeps the metadata and trashed state", async () => {
+  const { shared, layout, alice } = await setup();
+  const note = await makeNote(shared, layout, { body: "restore card failure" });
+  await handleDirectDeleteNote(shared, { noteId: note.id }, alice.id);
+  assert.equal(layout.system.cards[note.id], undefined);
+  const restoreLayout = failOn(layout, `system.cards.${note.id}`);
+  let outcome;
+  try {
+    outcome = await handleDirectRestoreNote(shared, { noteId: note.id }, alice.id);
+  } finally {
+    restoreLayout();
+  }
+
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.type, "noteRestoreRejected");
+  assert.equal(outcome.partial, false);
+  assert.deepEqual(outcome.applied, { card: false, page: false });
+  assert.equal(outcome.failed.target, "layout");
+  assert.ok(note.system.deleted, "the trash marker is untouched");
+  assert.equal(layout.system.cards[note.id], undefined, "no card was written");
+
+  const retry = await handleDirectRestoreNote(shared, { noteId: note.id }, alice.id);
+  assert.equal(retry.ok, true);
+  assert.equal(note.system.deleted, null);
+  assert.ok(layout.system.cards[note.id]);
+});
+
+test("a failed marker clear is partial and retries without moving the restored card", async () => {
+  const { shared, layout, alice } = await setup();
+  const note = await makeNote(shared, layout, { body: "clear failure" });
+  const undoId = "UndoClearFail001";
+  await handleDirectDeleteNote(shared, { noteId: note.id, undoId }, alice.id);
+  const restorePage = failOn(note, "system.deleted");
+  let outcome;
+  try {
+    outcome = await handleDirectRestoreNote(shared, { noteId: note.id, undoId }, alice.id);
+  } finally {
+    restorePage();
+  }
+
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.type, "noteRestorePartial");
+  assert.equal(outcome.partial, true);
+  assert.deepEqual(outcome.applied, { card: true, page: false });
+  assert.ok(note.system.deleted, "the note still reads as trashed");
+  assert.ok(layout.system.cards[note.id], "the card is durable");
+  const cardBeforeRetry = clone(layout.system.cards[note.id]);
+
+  const retry = await handleDirectRestoreNote(shared, { noteId: note.id, undoId }, alice.id);
+  assert.equal(retry.ok, true);
+  assert.equal(retry.type, "noteRestoreApplied");
+  assert.equal(retry.cardReused, true, "the already-restored card is reused");
+  assert.equal(note.system.deleted, null);
+  assert.deepEqual(layout.system.cards[note.id], cardBeforeRetry,
+    "the retry clears the marker without moving another writer's card");
+});
+
+test("a batch reports applied, failed and partial notes without rolling anything back", async () => {
+  const { shared, layout, alice } = await setup();
+  const first = await makeNote(shared, layout, { body: "first", x: 40, y: 50 });
+  const failed = await makeNote(shared, layout, { body: "failed", x: 400, y: 50 });
+  const partial = await makeNote(shared, layout, { body: "partial", x: 800, y: 50 });
+  const unrelated = await makeNote(shared, layout, { body: "unrelated", x: 1200, y: 50 });
+  const unrelatedBefore = clone(layout.system.cards[unrelated.id]);
+
+  const restoreFailedPage = failOn(failed, "system.deleted");
+  const restorePartialLayout = failOn(layout, `system.cards.-=${partial.id}`);
+  let outcome;
+  try {
+    outcome = await handleDirectDeleteNotes(shared, {
+      noteIds: [first.id, failed.id, partial.id, partial.id],
+      undoId: "UndoBatchDelete1"
+    }, alice.id);
+  } finally {
+    restoreFailedPage();
+    restorePartialLayout();
+  }
+
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.type, "noteDeletePartial");
+  assert.equal(outcome.partial, true);
+  assert.deepEqual(outcome.noteIds, [first.id, failed.id, partial.id], "duplicates collapse");
+  assert.deepEqual(outcome.applied, [first.id]);
+  assert.deepEqual(outcome.failed.map(entry => entry.noteId), [failed.id]);
+  assert.equal(outcome.failed[0].reason, "forbidden");
+  assert.deepEqual(outcome.partialNotes.map(entry => entry.noteId), [partial.id]);
+  assert.equal(outcome.partialNotes[0].reason, "forbidden");
+
+  assert.ok(first.system.deleted);
+  assert.equal(layout.system.cards[first.id], undefined, "the successful note stays deleted");
+  assert.equal(failed.system.deleted, null, "the failed page write leaves a live note");
+  assert.ok(layout.system.cards[failed.id]);
+  assert.ok(partial.system.deleted, "the half-deleted note stays trashed");
+  assert.ok(layout.system.cards[partial.id], "its card remains for the retry");
+  assert.deepEqual(layout.system.cards[unrelated.id], unrelatedBefore,
+    "an unrelated note is never touched");
+
+  const retry = await handleDirectDeleteNotes(shared, {
+    noteIds: [failed.id, partial.id]
+  }, alice.id);
+  assert.equal(retry.ok, true);
+  assert.deepEqual(retry.applied, [failed.id, partial.id]);
+  assert.equal(layout.system.cards[failed.id], undefined);
+  assert.equal(layout.system.cards[partial.id], undefined);
+});
+
+test("a batch restore reports one failure and still restores the other notes", async () => {
+  const { shared, layout, alice } = await setup();
+  const blocked = await makeNote(shared, layout, { body: "blocked", x: 40, y: 50 });
+  const second = await makeNote(shared, layout, { body: "second", x: 500, y: 50 });
+  const third = await makeNote(shared, layout, { body: "third", x: 900, y: 50 });
+  await handleDirectDeleteNotes(shared, { noteIds: [blocked.id, second.id, third.id] }, alice.id);
+
+  const restoreLayout = failOn(layout, `system.cards.${blocked.id}`);
+  let outcome;
+  try {
+    outcome = await handleDirectRestoreNotes(shared, {
+      noteIds: [blocked.id, second.id, third.id]
+    }, alice.id);
+  } finally {
+    restoreLayout();
+  }
+
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.type, "noteRestorePartial");
+  assert.equal(outcome.partial, true);
+  assert.deepEqual(outcome.applied, [second.id, third.id]);
+  assert.deepEqual(outcome.failed.map(entry => entry.noteId), [blocked.id]);
+  assert.ok(blocked.system.deleted, "the failed note stays trashed");
+  assert.equal(second.system.deleted, null);
+  assert.equal(third.system.deleted, null);
+
+  const retry = await handleDirectRestoreNotes(shared, { noteIds: [blocked.id] }, alice.id);
+  assert.equal(retry.ok, true);
+  assert.equal(blocked.system.deleted, null);
+});
+
+test("a late save or move cannot revive a trashed note", async () => {
+  const { shared, layout, alice } = await setup();
+  const note = await makeNote(shared, layout, { body: "unsaved editor text" });
+  const grant = handleDirectBegin(shared, {
+    noteId: note.id, clientSessionId: "trash-late-session"
+  }, "trash-begin", alice.id);
+  assert.equal(grant.type, "noteEditGranted");
+  const revision = note.system.revision;
+
+  await handleDirectDeleteNote(shared, { noteId: note.id }, alice.id);
+
+  const save = await handleDirectSave(shared, {
+    noteId: note.id,
+    lease: grant.lease,
+    sequence: 1,
+    baseRevision: revision,
+    body: "late editor text",
+    geometry: null,
+    eventIds: []
+  }, "trash-save", alice.id);
+  assert.equal(save.type, "noteSaveRejected");
+  assert.equal(save.reason, "trashed");
+  assert.equal(note.system.body, "unsaved editor text",
+    "the saved body is unchanged; the typed text remains a client draft");
+  assert.equal(note.system.revision, revision);
+  assert.ok(note.system.deleted);
+
+  const moved = await handleMoveCard(shared, { noteId: note.id, x: 500, y: 600 }, alice.id);
+  assert.equal(moved, false);
+  assert.equal(layout.system.cards[note.id], undefined, "a late move does not recreate the card");
+});
+
+test("links, route waypoints, labels and pins stay stored and return on restore", async () => {
+  const { shared, layout, alice } = await setup();
+  const source = await makeNote(shared, layout, { body: "source", x: 40, y: 50 });
+  const target = await makeNote(shared, layout, { body: "target", x: 600, y: 50 });
+  const link = {
+    sourceId: source.id,
+    targetId: target.id,
+    label: "thread",
+    direction: "two",
+    color: "",
+    lineStyle: "solid",
+    origin: "drawn",
+    edited: false,
+    createdBy: ALICE_ID,
+    routeAnchors: [{ noteId: target.id, anchorId: "main" }]
+  };
+  await source.update({ "system.links": [link] });
+  layout.system.labels = {
+    attached: { text: "", stamp: "flag", noteId: target.id, x: 1, y: 2, size: 16, color: "", corner: "tl" }
+  };
+  const linksBefore = clone(source.system.links);
+
+  await handleDirectDeleteNote(shared, { noteId: target.id }, alice.id);
+
+  assert.deepEqual(source.system.links, linksBefore,
+    "direct delete never rewrites a whole links array");
+  assert.deepEqual(sanitizeSharedRouteAnchors(shared, source.system.links[0].routeAnchors, source.id), [],
+    "readers already hide a waypoint that names a trashed note");
+  assert.ok(layout.system.labels.attached, "the attached stamp is not deleted");
+
+  await handleDirectRestoreNote(shared, { noteId: target.id }, alice.id);
+  assert.deepEqual(source.system.links, linksBefore);
+  assert.deepEqual(sanitizeSharedRouteAnchors(shared, source.system.links[0].routeAnchors, source.id),
+    [{ noteId: target.id, anchorId: "main" }],
+    "the stored waypoint becomes visible again with the restored note");
+  assert.ok(layout.system.labels.attached);
+});
+
+test("permanent delete stays unsupported in direct mode", async () => {
+  const module = await import("../scripts/socket/direct-notes.mjs");
+  assert.equal(module.handleDirectEmptyTrash, undefined);
+  assert.deepEqual(DIRECT_TRASH_UNSUPPORTED, ["emptyTrash"]);
+  assert.equal(DOCUMENT_ID_RE.test(ALICE_ID), true);
+});

@@ -21,6 +21,9 @@ import {
   handleMoveCard, handleMoveCards, handleSetCardLayers, handleSetCardSizing
 } from "./handlers/cards.mjs";
 import { handleAddLabel, handleRemoveLabel, handleUpdateLabel } from "./handlers/labels.mjs";
+import {
+  handleDirectDeleteNote, handleDirectDeleteNotes, handleDirectRestoreNote
+} from "./direct-notes.mjs";
 import { normalizeTemplateMeta } from "../templates.mjs";
 import {
   handleDirectAppearance, handleDirectBegin, handleDirectEnd, handleDirectHeartbeat,
@@ -32,7 +35,9 @@ const DIRECT_SUPPORTED_WRITES = new Set([
   // Label writes target one keyed `system.labels.<id>` entry at a time, so two clients changing
   // different labels merge instead of replacing a whole array. Pins/routes still rewrite anchors
   // and link arrays and remain unavailable.
-  "addLabel", "updateLabel", "removeLabel"
+  "addLabel", "updateLabel", "removeLabel",
+  // Reversible trash uses narrow page/card writes only. Permanent deletion stays GM-only.
+  "deleteNote", "deleteNotes", "restoreNote"
 ]);
 
 let lastUnavailableAt = 0;
@@ -236,6 +241,15 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
       if (!sharedWorldWritable(shared)) return refuseIncompatible(requestId, expectReply);
       return handleRemoveLabel(shared, message, senderUserId);
 
+    case "deleteNote":
+      return handleDirectDeleteNote(shared, message, senderUserId);
+
+    case "deleteNotes":
+      return handleDirectDeleteNotes(shared, message, senderUserId);
+
+    case "restoreNote":
+      return handleDirectRestoreNote(shared, message, senderUserId);
+
     case "requestNoteEditState":
       return handleDirectState(shared, message, requestId, senderUserId);
 
@@ -274,8 +288,7 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
 export function directUnsupportedTypes() {
   return [
     "createLink", "updateLink", "deleteLink", "boardPinAction", "addCardAnchor",
-    "moveCardAnchor", "removeCardAnchor", "deletePins", "normalizePins", "addLabel",
-    "updateLabel", "removeLabel", "deleteNote", "deleteNotes", "restoreNote", "emptyTrash",
+    "moveCardAnchor", "removeCardAnchor", "deletePins", "normalizePins", "emptyTrash",
     "clipboardPasteShared", "clipboardMoveShared", "clipboardRemoveShared", "privateSave",
     "canvasHistory", "visualBoard"
   ];

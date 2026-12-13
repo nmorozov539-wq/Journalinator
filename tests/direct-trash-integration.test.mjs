@@ -1,0 +1,91 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
+import { reconcileDirectPermissions } from "../scripts/store/direct-permissions.mjs";
+import { MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT } from "../scripts/store/write-mode.mjs";
+import { setDirectSaveSettleMsForTests } from "../scripts/socket/direct-editor.mjs";
+
+const gm = makeUser("TrashGM000000001", { isGM: true, name: "GM" });
+const alice = makeUser("TrashAlice000001", { name: "Alice" });
+const env = installFoundry({ user: gm, users: [gm, alice] });
+const containers = await makeContainers(env);
+await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT);
+assert.equal((await reconcileDirectPermissions()).ok, true);
+setDirectSaveSettleMsForTests(0);
+const socket = await import("../scripts/socket.mjs");
+globalThis.game.user = alice;
+
+function layout() {
+  return containers.shared.pages.get(containers.ids.layoutPage);
+}
+
+async function createNote() {
+  const reply = await socket.requestEditReply({
+    type: "createNote",
+    body: "# Trash target\n\nKeep this body.",
+    layout: "plain",
+    skin: { paper: "amber", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 },
+    x: 30, y: 40
+  });
+  assert.equal(reply.type, "noteCreated");
+  return reply;
+}
+
+test("direct deleteNotes trashes the page and removes only its card", async () => {
+  const created = await createNote();
+  const page = containers.shared.pages.get(created.noteId);
+  assert.ok(layout().system.cards[created.noteId]);
+  const applied = await socket.requestWriteApplied({
+    type: "deleteNotes", noteIds: [created.noteId], undoId: "TrashUndo0000001"
+  });
+  assert.equal(applied, true);
+  assert.ok(page.system.deleted, "the page keeps its trash metadata");
+  assert.equal(page.system.deleted.by, alice.id);
+  assert.equal(page.system.body, "# Trash target\n\nKeep this body.");
+  assert.equal(Object.hasOwn(layout().system.cards, created.noteId), false);
+});
+
+test("direct restoreNote puts the card back at the saved position and clears the marker", async () => {
+  const created = await createNote();
+  await socket.requestWriteApplied({
+    type: "deleteNotes", noteIds: [created.noteId], undoId: "TrashUndo0000002"
+  });
+  await socket.requestWrite({ type: "restoreNote", noteId: created.noteId });
+  const page = containers.shared.pages.get(created.noteId);
+  assert.equal(page.system.deleted, null);
+  assert.equal(layout().system.cards[created.noteId].x, 30);
+  assert.equal(layout().system.cards[created.noteId].y, 40);
+  assert.equal(page.system.body, "# Trash target\n\nKeep this body.");
+});
+
+test("a save after trash is rejected and does not revive the note", async () => {
+  const created = await createNote();
+  const grant = await socket.requestEditReply({
+    type: "beginNoteEdit", noteId: created.noteId, clientSessionId: "trash-save-session"
+  });
+  assert.equal(grant.type, "noteEditGranted");
+  await socket.requestWriteApplied({
+    type: "deleteNotes", noteIds: [created.noteId], undoId: "TrashUndo0000003"
+  });
+  const bodyBefore = containers.shared.pages.get(created.noteId).system.body;
+  const rejected = await socket.requestEditReply({
+    type: "saveNoteBody",
+    noteId: created.noteId,
+    lease: grant.lease,
+    sequence: 1,
+    baseRevision: 0,
+    body: "revived?",
+    geometry: null,
+    eventIds: []
+  });
+  assert.equal(rejected.type, "noteSaveRejected");
+  assert.equal(rejected.reason, "trashed");
+  assert.equal(containers.shared.pages.get(created.noteId).system.body, bodyBefore);
+  assert.equal(Object.hasOwn(layout().system.cards, created.noteId), false);
+});
+
+test("permanent emptyTrash stays unavailable in direct mode", async () => {
+  const reply = await socket.requestEditReply({ type: "emptyTrash" });
+  assert.equal(reply.type, "writeRejected");
+  assert.equal(reply.reason, "unsupportedDirect");
+});

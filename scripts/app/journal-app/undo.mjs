@@ -232,10 +232,8 @@ export function createUndoController(host) {
   }
 
   function deleteNotes(ids, { clearSelection = true } = {}) {
-    if (isDirectWriteMode()) {
-      ui.notifications?.warn(t("JN.Direct.Unavailable"));
-      return false;
-    }
+    // Reversible trash has a direct narrow implementation. Undo/redo itself stays disabled in
+    // direct mode, so this function never records a canvas-history entry.
     if (!notesStore.getSchemaStatus().current) {
       host._warnIncompatible();
       return false;
@@ -251,8 +249,9 @@ export function createUndoController(host) {
     }
     const undoId = foundry.utils.randomID();
     if (clearSelection) host._sharedCanvas().clearSelection();
-    expectDeleteAcks(undoId, unique.length);
-    // Success follows the GM's applied acknowledgement, not merely sending the request.
+    // Direct mode resolves the document writes synchronously through its local dispatcher and
+    // sends no GM acknowledgement, so only the relay path collects per-note acks.
+    if (!isDirectWriteMode()) expectDeleteAcks(undoId, unique.length);
     return requestWriteApplied({ type: "deleteNotes", noteIds: unique, undoId });
   }
 
@@ -352,11 +351,9 @@ export function createUndoController(host) {
   }
 
   async function openTrash() {
-    if (isDirectWriteMode()) {
-      ui.notifications?.warn(t("JN.Direct.Unavailable"));
-      return;
-    }
-    const offline = !game.users.activeGM || !notesStore.getSchemaStatus().current;
+    // Direct mode can restore a trashed note with narrow writes and needs no active GM.
+    const offline = (!isDirectWriteMode() && !game.users.activeGM)
+      || !notesStore.getSchemaStatus().current;
     const trashed = notesStore.getTrashedNotes();
     const esc = foundry.utils.escapeHTML;
     const rowHTML = note => {
@@ -378,7 +375,8 @@ export function createUndoController(host) {
             aria-label="${esc(t("JN.Trash.SearchLabel"))}" placeholder="${esc(t("JN.Trash.Search"))}">
         </label>
         <div class="jn-trash-results" role="region" aria-live="polite" aria-label="${esc(t("JN.Trash.Title"))}"></div>` +
-        (game.user.isGM && trashed.length ? `<button type="button" class="jn-trash-empty"${offline ? " disabled" : ""}>${t("JN.Trash.EmptyButton")}</button>` : ""),
+        (game.user.isGM && !isDirectWriteMode() && trashed.length
+          ? `<button type="button" class="jn-trash-empty"${offline ? " disabled" : ""}>${t("JN.Trash.EmptyButton")}</button>` : ""),
       buttons: [{ action: "close", label: t("JN.Common.Close"), default: true }],
       rejectClose: false,
       render: (event, dialog) => {
