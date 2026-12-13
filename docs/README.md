@@ -10,6 +10,9 @@ Contributor documentation for the current source:
 - [0.12.0 optimization report](0.12.0-implementation-report.md) — completed offline milestones,
   validation and pending live checks; [plan](0.12.0-optimization-plan.md),
   [review baseline](0.12.0-review-baseline.md) and [OpenCode prompt](0.12.0-opencode-prompt.md).
+- [0.14.0 GM-independent shared journal report](0.14.0-gm-independent-implementation-report.md) —
+  opt-in direct player writes, permission setup/rollback, safe Markdown conflict recovery, live
+  two-client Foundry results and remaining graph-operation work.
 - [Appearance API](APPEARANCE-API.md) — targets, envelopes, definitions, resolution, renderers,
   interface tokens, writes and extension rules for `scripts/appearance/`.
 - [Undo and Redo](UNDO-REDO.md) — independent shared/private canvas histories, native text
