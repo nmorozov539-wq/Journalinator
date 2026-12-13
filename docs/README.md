@@ -13,6 +13,9 @@ Contributor documentation for the current source:
 - [0.14.0 GM-independent shared journal report](0.14.0-gm-independent-implementation-report.md) —
   opt-in direct player writes, permission setup/rollback, safe Markdown conflict recovery, live
   two-client Foundry results and remaining graph-operation work.
+- [GM-independent overnight report](GM-OFFLINE-OVERNIGHT-REPORT.md) — narrow direct writes,
+  reversible permissions, visible Markdown recovery, trash/labels/appearance, gated board graph
+  proof, performance instrumentation and the latest live two-player evidence.
 - [Appearance API](APPEARANCE-API.md) — targets, envelopes, definitions, resolution, renderers,
   interface tokens, writes and extension rules for `scripts/appearance/`.
 - [Undo and Redo](UNDO-REDO.md) — independent shared/private canvas histories, native text
