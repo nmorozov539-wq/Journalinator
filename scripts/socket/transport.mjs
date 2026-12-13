@@ -2,7 +2,7 @@ import { canvasWriteGroup } from "../canvas-history.mjs";
 import { withSharedCanvasHistory } from "./canvas-history.mjs";
 import {
   CHANNEL, EDIT_COMMAND_TYPES, EDIT_REPLY_TYPES, CLIPBOARD_COMMAND_TYPES, MAX_NOTE_BODY_LENGTH,
-  requestIdOf, sessionIdOf
+  PRIVATE_WORKSPACE_TYPES, requestIdOf, sessionIdOf
 } from "./core.mjs";
 import {
   applyAuthorityReset, applyEditState, applyLeaseChanged, applyPreview, applyRevoked,
@@ -59,6 +59,16 @@ function dispatchDirect(message, options = {}) {
     console.error("Journalinator: direct write failed", error);
     return Promise.resolve(false);
   }
+}
+
+/**
+ * Private workspace setup is not a shared-journal write. Even in direct mode a player still
+ * needs the active GM to create, accept or decline the private journal page, so these three
+ * commands keep using the normal relay instead of being swallowed by the direct dispatcher.
+ * Private *saves* are owner-scoped and stay direct (see private-store).
+ */
+function relayedPrivateCommand(message) {
+  return isDirectWriteMode() && PRIVATE_WORKSPACE_TYPES.has(message?.type);
 }
 
 
@@ -261,9 +271,11 @@ export function registerSocket() {
       return;
     }
 
-    // A direct-mode world never accepts the GM relay. Keeping the relay entry point closed is
-    // what makes the world's writer model single rather than dependent on GM presence.
-    if (isDirectWriteMode()) {
+    // A direct-mode world never accepts the GM relay for shared writes. Keeping that entry point
+    // closed is what makes the world's writer model single rather than dependent on GM presence.
+    // Private workspace setup is the deliberate exception: it only touches the requester's own
+    // private page and still requires a GM to create/accept/decline it.
+    if (isDirectWriteMode() && !PRIVATE_WORKSPACE_TYPES.has(message.type)) {
       console.warn(`Journalinator: ignored relayed write '${message.type}' because direct mode is active.`);
       return;
     }
@@ -426,7 +438,7 @@ export async function requestEditReply(message, { timeoutMs = 10000 } = {}) {
     payload.clientSessionId = clientSessionId;
   }
 
-  if (isDirectWriteMode()) {
+  if (isDirectWriteMode() && !relayedPrivateCommand(payload)) {
     return dispatchDirect(payload, { expectReply: true }).then(reply => {
       if (reply === true || reply === false || reply == null) {
         return { type: "timeout", requestId };
@@ -474,7 +486,7 @@ export async function requestEditReply(message, { timeoutMs = 10000 } = {}) {
  * GM had accepted it.
  */
 export function requestWrite(message) {
-  if (isDirectWriteMode()) {
+  if (isDirectWriteMode() && !relayedPrivateCommand(message)) {
     return dispatchDirect(message, { expectReply: false });
   }
   const group = canvasWriteGroup();

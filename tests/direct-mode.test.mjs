@@ -147,7 +147,8 @@ test("an unsupported graph write is refused with a notice and no document change
     sourceId: noteId,
     targetId: noteId
   });
-  assert.equal(reply.type, "timeout");
+  assert.equal(reply.type, "linkRejected");
+  assert.equal(reply.reason, "unsupportedDirect");
   assert.deepEqual(containers.shared.pages.get(noteId).system.links, before);
   assert.ok(env.notifications.slice(notices).some(([level, text]) =>
     level === "warn" && /not available/i.test(text)));

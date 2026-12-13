@@ -166,14 +166,27 @@ export default class NoteModel extends foundry.abstract.TypeDataModel {
        * on every save; they are recovery evidence, not rendered content.
        */
       saveClaims: new fields.TypedObjectField(new fields.SchemaField({
+        // Optional identity fields keep older session-only claims readable while new claims are
+        // unique per save attempt. `unresolved` protects a conflict from bounded pruning until
+        // the recovery UI marks it handled.
+        id: new fields.StringField({ required: false, blank: true, initial: "" }),
         requestId: new fields.StringField({ required: true, blank: true, initial: "" }),
         clientSessionId: new fields.StringField({ required: true, blank: true, initial: "" }),
+        sequence: new fields.NumberField({ required: false, integer: true, min: 0, initial: 0 }),
         baseRevision: new fields.NumberField({ required: true, integer: true, min: 0, initial: 0 }),
         revision: new fields.NumberField({ required: true, integer: true, min: 0, initial: 0 }),
         bodyHash: new fields.StringField({ required: true, blank: true, initial: "" }),
         body: new fields.StringField({ required: true, blank: true, initial: "" }),
         authorId: new fields.StringField({ required: true, blank: true, initial: "" }),
-        at: new fields.NumberField({ required: true, initial: 0 })
+        at: new fields.NumberField({ required: true, initial: 0 }),
+        outcome: new fields.StringField({
+          required: false, blank: true, initial: "saved",
+          validate: value => value === "" || value === "saved" || value === "stale"
+        }),
+        recoveredAt: new fields.NumberField({
+          required: false, nullable: true, integer: true, min: 0, initial: null
+        }),
+        unresolved: new fields.BooleanField({ required: false, initial: false })
       }), { required: false, initial: () => ({}) })
     };
   }

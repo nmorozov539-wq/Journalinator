@@ -5,11 +5,14 @@
  * once. Data integrity comes from three layers instead of a GM lock:
  *
  * 1. The ordinary revision check rejects a save whose base revision is already stale.
- * 2. The body and a per-session `saveClaims` record are written in the same page update. Claims
- *    use unique client-session keys, so Foundry merges both competing saves even though the body
- *    field itself is last-write-wins. The losing author's exact text remains on the page for
- *    recovery instead of disappearing.
- * 3. A short post-write settle re-reads the replicated body. If another writer replaced it, the
+ * 2. The body and a per-attempt `saveClaims` record are written in the same page update. Claim
+ *    keys include the request id, so Foundry merges competing saves even though the body field
+ *    itself is last-write-wins and a later save from the same tab cannot replace an earlier
+ *    recovery copy. The losing author's exact text remains on the page for recovery.
+ * 3. The body is written before optional card geometry, with narrow retries and an explicit
+ *    partial outcome instead of any snapshot rollback. A failed write never restores another
+ *    writer's later change.
+ * 4. A short post-write settle re-reads the replicated body. If another writer replaced it, the
  *    save is reported as a conflict and the editor keeps its local draft.
  *
  * The existing NoteEditorSession still owns drafts, heartbeat timing and the conflict UI. This
@@ -17,9 +20,10 @@
  */
 
 import {
-  CHANNEL, MAX_NOTE_BODY_LENGTH, cleanGeometry, cleanNoteSkin, commitSharedGraph, deepClone,
+  CHANNEL, MAX_NOTE_BODY_LENGTH, cleanGeometry, cleanNoteSkin, deepClone,
   geometryPatchChanges, layoutPage, notePageIn, sessionIdOf, sharedWorldWritable
 } from "./core.mjs";
+import { commitDirectWrite } from "./direct-persistence.mjs";
 import { noteSchemaProblem } from "../store/schema-guard.mjs";
 import { isLayout } from "../layouts/registry.mjs";
 import { noteBodyHash } from "../edit-session.mjs";
@@ -27,8 +31,8 @@ import { templateMetaForBody } from "../editor/session.mjs";
 import { normalizeTemplateMeta } from "../templates.mjs";
 
 const LEASE_MS = 30_000;
-const CLAIM_MAX = 20;
-const CLAIM_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const CLAIM_MAX = 32;
+const CLAIM_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const MAX_EVENT_IDS = 32;
 const SAFE_CLAIM_KEY = /^[A-Za-z0-9_-]{1,100}$/;
 
@@ -105,30 +109,127 @@ function livePage(shared, noteId) {
   return { page, problem: null };
 }
 
-function safeClaimKey(session) {
-  if (SAFE_CLAIM_KEY.test(session)) return session;
-  return `s-${noteBodyHash(session)}`;
+/**
+ * Claim identities are unique per save attempt, not per editor session. A session that saves
+ * twice must keep the first losing body: a single session slot would be overwritten by the next
+ * autosave and only the newest text would be recoverable. The request id identifies the attempt
+ * and the sequence disambiguates a reused request id, while the result stays a safe object key.
+ */
+function claimKeyFor(session, requestId, sequence) {
+  const raw = `${session}--${requestId}`;
+  if (SAFE_CLAIM_KEY.test(raw)) return raw;
+  return `c-${noteBodyHash(`${raw}#${sequence}`)}`;
 }
 
+function claimIdOf(key, value) {
+  if (typeof value?.id === "string" && SAFE_CLAIM_KEY.test(value.id)) return value.id;
+  return key;
+}
+
+/**
+ * A session-keyed slot written for older readers is only a pointer, not an independent copy.
+ * Its `id` names the canonical claim it duplicates. The fallback also recognizes the pointer by
+ * its session-shaped key and its twin attempt, because claims written by an older build have no
+ * `id`; a genuine pre-contract claim has no twin and is never deleted this way.
+ */
+function isClaimAlias(key, value, current) {
+  if (claimIdOf(key, value) !== key) return true;
+  if (value?.clientSessionId !== key) return false;
+  return Object.entries(current).some(([otherKey, other]) => otherKey !== key
+    && other && typeof other === "object" && !Array.isArray(other)
+    && other.requestId === value.requestId
+    && other.clientSessionId === value.clientSessionId
+    && Number(other.at) === Number(value.at));
+}
+
+/**
+ * One narrow page update: this attempt's claim plus bounds maintenance. It never writes a body,
+ * revision or any other document, so it cannot disturb a competing save that already landed.
+ */
 function claimChanges(page, session, claim, now) {
   const current = page.system?.saveClaims && typeof page.system.saveClaims === "object"
     && !Array.isArray(page.system.saveClaims) ? page.system.saveClaims : {};
-  const key = safeClaimKey(session);
+  const key = claim.id;
   const changes = { [`system.saveClaims.${key}`]: claim };
-  const entries = Object.entries(current)
-    .filter(([id, value]) => SAFE_CLAIM_KEY.test(id) && value && typeof value === "object")
-    .sort((a, b) => (Number(b[1].at) || 0) - (Number(a[1].at) || 0));
+  // Legacy session slot: fill it only while it is empty. Once any claim exists there it is left
+  // alone, so this compatibility pointer can never replace an earlier unique recovery copy.
+  if (SAFE_CLAIM_KEY.test(session) && session !== key) {
+    const existing = current[session];
+    if (!existing || typeof existing !== "object" || Array.isArray(existing)) {
+      changes[`system.saveClaims.${session}`] = claim;
+    }
+  }
+  const entries = [];
+  for (const [id, value] of Object.entries(current)) {
+    if (!SAFE_CLAIM_KEY.test(id) || !value || typeof value !== "object" || Array.isArray(value)) {
+      changes[`system.saveClaims.-=${id}`] = null;
+      continue;
+    }
+    if (isClaimAlias(id, value, current)) {
+      // Duplicated pointer: the canonical claim under `value.id` is authoritative, so dropping
+      // the alias on the next save keeps stored bodies bounded without losing recovery text.
+      changes[`system.saveClaims.-=${id}`] = null;
+      continue;
+    }
+    entries.push([id, value]);
+  }
+  entries.sort((a, b) => (Number(b[1].at) || 0) - (Number(a[1].at) || 0));
   const keep = new Set([key]);
   for (const [id, value] of entries) {
-    if (keep.size >= CLAIM_MAX) break;
+    // An unresolved conflict is protected from both the age TTL and the count cap until the
+    // recovery UI marks it resolved. Everything else is newest-first and bounded.
+    if (value.unresolved === true) {
+      keep.add(id);
+      continue;
+    }
+    if (keep.size >= CLAIM_MAX) continue;
     if (now - (Number(value.at) || 0) > CLAIM_TTL_MS) continue;
     keep.add(id);
   }
-  for (const id of Object.keys(current)) {
-    if (!SAFE_CLAIM_KEY.test(id) || keep.has(id)) continue;
-    changes[`system.saveClaims.-=${id}`] = null;
+  for (const [id] of entries) {
+    if (!keep.has(id)) changes[`system.saveClaims.-=${id}`] = null;
   }
   return changes;
+}
+
+/**
+ * Normalized, caller-safe claim list for `begin`/`state` replies. The recovery UI only reads
+ * this shape; aliases and malformed entries are filtered out and duplicate records collapse to
+ * their canonical id.
+ */
+export function normalizedSaveClaims(page) {
+  const current = page?.system?.saveClaims;
+  if (!current || typeof current !== "object" || Array.isArray(current)) return [];
+  const byId = new Map();
+  for (const [key, value] of Object.entries(current)) {
+    if (!SAFE_CLAIM_KEY.test(key) || !value || typeof value !== "object" || Array.isArray(value)) {
+      continue;
+    }
+    if (isClaimAlias(key, value, current)) continue;
+    const id = claimIdOf(key, value);
+    const record = {
+      id,
+      requestId: typeof value.requestId === "string" ? value.requestId : "",
+      clientSessionId: typeof value.clientSessionId === "string" ? value.clientSessionId : "",
+      sequence: Number.isInteger(value.sequence) && value.sequence >= 0 ? value.sequence : 0,
+      baseRevision: Number.isInteger(value.baseRevision) && value.baseRevision >= 0
+        ? value.baseRevision : 0,
+      revision: Number.isInteger(value.revision) && value.revision >= 0 ? value.revision : 0,
+      bodyHash: typeof value.bodyHash === "string" ? value.bodyHash : "",
+      body: typeof value.body === "string" ? value.body : "",
+      authorId: typeof value.authorId === "string" ? value.authorId : "",
+      at: Number.isFinite(value.at) ? value.at : 0,
+      outcome: value.outcome === "stale" ? "stale" : "saved"
+    };
+    if (Number.isFinite(value.recoveredAt)) record.recoveredAt = value.recoveredAt;
+    if (value.unresolved === true) record.unresolved = true;
+    // The canonical entry is stored under its own id; a legacy alias never replaces it, even if
+    // it happens to enumerate first.
+    if (!byId.has(id) || key === id) byId.set(id, record);
+  }
+  return [...byId.values()]
+    .sort((a, b) => b.at - a.at)
+    .map(record => deepClone(record));
 }
 
 export function handleDirectBegin(shared, message, requestId, senderUserId) {
@@ -165,6 +266,7 @@ export function handleDirectBegin(shared, message, requestId, senderUserId) {
     deleted: false,
     lastSave,
     lastSequence: Number.isInteger(lastSave?.sequence) ? lastSave.sequence : 0,
+    saveClaims: normalizedSaveClaims(page),
     expiresAt: entry.at + LEASE_MS
   };
 }
@@ -269,6 +371,7 @@ export async function handleDirectSave(shared, message, requestId, senderUserId)
   const previousBody = page.system.body ?? "";
   const bodyHash = noteBodyHash(body);
   const last = page.system.lastSave ?? null;
+  const attemptId = typeof requestId === "string" && requestId ? requestId : randomToken();
   if (body === previousBody) {
     return {
       type: "noteSaveAck", ...reply(requestId, senderUserId), noteId,
@@ -280,20 +383,31 @@ export async function handleDirectSave(shared, message, requestId, senderUserId)
   if (baseRevision !== currentRevision) {
     // Preserve the losing author's exact text even though this save cannot become the visible
     // body. The claim is a narrow path update, so it does not disturb the newer body/revision.
+    const at = Date.now();
     const staleClaim = {
-      requestId,
+      id: claimKeyFor(active.session, attemptId, sequence),
+      requestId: attemptId,
       clientSessionId: active.session,
+      sequence,
       baseRevision,
       revision: currentRevision,
       bodyHash,
       body,
       authorId: senderUserId,
-      at: Date.now()
+      at,
+      outcome: "stale"
     };
-    await page.update(claimChanges(page, active.session, staleClaim, staleClaim.at))
-      .catch(error => console.error("Journalinator: stale body claim failed", error));
+    const claimOutcome = await commitDirectWrite({
+      pages: [[page, claimChanges(page, active.session, staleClaim, at)]]
+    });
+    if (!claimOutcome.ok) {
+      console.error("Journalinator: stale body claim failed", claimOutcome.failed);
+    }
     return rejected(requestId, senderUserId, noteId, "staleRevision", currentRevision,
-      last ? { receipt: deepClone(last) } : {});
+      {
+        ...(last ? { receipt: deepClone(last) } : {}),
+        ...(claimOutcome.ok ? {} : { claimSaved: false })
+      });
   }
 
   const nextTemplate = templateMetaForBody(body, normalizeTemplateMeta(page.system.template), {
@@ -302,7 +416,7 @@ export async function handleDirectSave(shared, message, requestId, senderUserId)
   const revision = currentRevision + 1;
   const acceptedAt = Date.now();
   const saveIdentity = {
-    requestId,
+    requestId: attemptId,
     clientSessionId: active.session,
     sequence,
     revision,
@@ -311,14 +425,17 @@ export async function handleDirectSave(shared, message, requestId, senderUserId)
     eventIds
   };
   const claim = {
-    requestId,
+    id: claimKeyFor(active.session, attemptId, sequence),
+    requestId: attemptId,
     clientSessionId: active.session,
+    sequence,
     baseRevision,
     revision,
     bodyHash,
     body,
     authorId: senderUserId,
-    at: acceptedAt
+    at: acceptedAt,
+    outcome: "saved"
   };
   const pageChanges = {
     "system.body": body,
@@ -328,15 +445,28 @@ export async function handleDirectSave(shared, message, requestId, senderUserId)
     "system.lastSave": saveIdentity,
     ...claimChanges(page, active.session, claim, acceptedAt)
   };
-  const applied = await commitSharedGraph({
-    label: "direct note body save",
+  // Page write first, then optional geometry. A failed body write must not touch the layout, and
+  // a failed geometry write must not roll the (already durable) body back. One narrow retry
+  // repairs the geometry from current data; if it still fails the caller gets an explicit
+  // partial acknowledgement so the pending card position can be repaired later.
+  const writeOutcome = await commitDirectWrite({
+    pages: [[page, pageChanges]],
     layout: geometry ? layout : null,
     layoutChanges: geometry ? geometryPatchChanges(noteId, geometry) : null,
-    pageWrites: [[page, pageChanges]],
-    pages: [page]
+    layoutAttempts: 2
   });
-  if (!applied.ok) {
-    return rejected(requestId, senderUserId, noteId, "invalid", page.system.revision ?? currentRevision);
+  if (!writeOutcome.applied.pages.includes(page.id)) {
+    const reason = writeOutcome.failed?.reason;
+    return rejected(requestId, senderUserId, noteId,
+      reason === "forbidden" || reason === "missing" || reason === "uncertain"
+        ? reason : "invalid",
+      page.system.revision ?? currentRevision);
+  }
+  const geometryPending = !writeOutcome.ok && writeOutcome.failed?.target === "layout";
+  if (geometryPending) {
+    console.error(
+      `Journalinator: direct note geometry is pending for ${noteId}`, writeOutcome.failed
+    );
   }
 
   globalThis.Hooks?.callAll?.("journalinatorNoteSaved", {
@@ -367,7 +497,10 @@ export async function handleDirectSave(shared, message, requestId, senderUserId)
     type: "noteSaveAck", ...reply(requestId, senderUserId), noteId,
     leaseToken: message.lease.leaseToken, gmEpoch: epoch,
     revision, sequence, bodyHash, acceptedAt,
-    receipt: saveIdentity
+    receipt: saveIdentity,
+    ...(geometryPending
+      ? { partial: true, geometryPending: true, failed: deepClone(writeOutcome.failed) }
+      : {})
   };
 }
 
@@ -417,6 +550,7 @@ export async function handleDirectEnd(shared, message, requestId, senderUserId) 
   }
   let saved = false;
   let revision = notePageIn(shared, noteId)?.system?.revision ?? 0;
+  let partial = false;
   if (message.body !== undefined) {
     const result = await handleDirectSave(shared, message, requestId, senderUserId);
     if (result.type !== "noteSaveAck") {
@@ -425,11 +559,13 @@ export async function handleDirectEnd(shared, message, requestId, senderUserId) 
     }
     saved = true;
     revision = result.revision;
+    partial = result.partial === true && result.geometryPending === true;
   }
   leases.delete(leaseKey(noteId, active.session));
   return {
     type: "noteEditEnded", ...reply(requestId, senderUserId), noteId,
-    revision, saved, released: true
+    revision, saved, released: true,
+    ...(partial ? { partial: true, geometryPending: true } : {})
   };
 }
 
@@ -449,6 +585,7 @@ export function handleDirectState(shared, message, requestId, senderUserId) {
       layout: page.system.layout === "profile" ? "profile" : "plain",
       skin: page.system.skin ?? null,
       template: normalizeTemplateMeta(page.system.template),
+      saveClaims: normalizedSaveClaims(page),
       lease: null,
       preview: null
     }] : []

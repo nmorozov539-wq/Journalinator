@@ -20,6 +20,7 @@ import { createV2NotePage } from "./handlers/notes.mjs";
 import {
   handleMoveCard, handleMoveCards, handleSetCardLayers, handleSetCardSizing
 } from "./handlers/cards.mjs";
+import { handleAddLabel, handleRemoveLabel, handleUpdateLabel } from "./handlers/labels.mjs";
 import { normalizeTemplateMeta } from "../templates.mjs";
 import {
   handleDirectAppearance, handleDirectBegin, handleDirectEnd, handleDirectHeartbeat,
@@ -27,7 +28,11 @@ import {
 } from "./direct-editor.mjs";
 
 const DIRECT_SUPPORTED_WRITES = new Set([
-  "moveCard", "moveCards", "setCardSizing", "setCardLayers"
+  "moveCard", "moveCards", "setCardSizing", "setCardLayers",
+  // Label writes target one keyed `system.labels.<id>` entry at a time, so two clients changing
+  // different labels merge instead of replacing a whole array. Pins/routes still rewrite anchors
+  // and link arrays and remain unavailable.
+  "addLabel", "updateLabel", "removeLabel"
 ]);
 
 let lastUnavailableAt = 0;
@@ -91,18 +96,67 @@ function noteCreatedReply(created, requestId, { editUnavailable = false } = {}) 
   };
 }
 
+/**
+ * Explicit refusal for an operation this direct slice does not implement. A known unsupported
+ * command must never look like an uncertain timeout: callers would otherwise retry, poll for a
+ * status reply, or show an uncertain-success notice. The shape matches each domain's rejection
+ * so existing UI handling can show the reason and skip any success/undo bookkeeping.
+ */
+function unsupportedReply(message, requestId, senderUserId) {
+  const base = {
+    requestId,
+    forUserId: senderUserId,
+    reason: "unsupportedDirect",
+    messageType: message.type
+  };
+  if (message.type.startsWith("clipboard")) {
+    return {
+      type: "clipboardRejected", ...base,
+      operationId: typeof message.operationId === "string" ? message.operationId : null
+    };
+  }
+  if (message.type === "applyAppearance") {
+    return {
+      type: "appearanceRejected", ...base,
+      target: message.target ?? null,
+      noteId: message.target?.noteId ?? null,
+      diagnostics: []
+    };
+  }
+  if (message.type === "canvasHistory") {
+    return {
+      type: "canvasHistoryRejected", ...base,
+      direction: typeof message.direction === "string" ? message.direction : null
+    };
+  }
+  if (message.type === "forceUnlockNote") {
+    return { type: "noteEditDenied", ...base, noteId: message.noteId ?? null };
+  }
+  if (/Link$/.test(message.type)) {
+    return {
+      type: "linkRejected", ...base,
+      noteId: message.noteId ?? message.sourceId ?? null,
+      linkId: message.linkId ?? null
+    };
+  }
+  if (/Label$/.test(message.type)) {
+    return { type: "labelRejected", ...base, labelId: message.labelId ?? null };
+  }
+  if (/Pin(s|Action)?$/.test(message.type) || message.type === "undoPinChange") {
+    return { type: "pinRejected", ...base };
+  }
+  return { type: "writeRejected", ...base };
+}
+
+function refuseIncompatible(requestId, expectReply) {
+  notifyUnavailable("incompatible");
+  const base = { requestId, forUserId: globalThis.game?.user?.id ?? null, reason: "incompatible" };
+  return expectReply ? { type: "writeRejected", ...base } : false;
+}
+
 function unavailable(requestId, { expectReply = false } = {}) {
   notifyUnavailable();
   return expectReply ? timeoutReply(requestId) : false;
-}
-
-function deniedEdit(message, requestId, reason = "directModeUnavailable") {
-  return {
-    type: "noteEditDenied",
-    ...replyBase(requestId),
-    noteId: typeof message.noteId === "string" ? message.noteId : null,
-    reason
-  };
 }
 
 async function createNoteDirect(shared, message, requestId) {
@@ -170,6 +224,18 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
     case "setCardLayers":
       return handleSetCardLayers(shared, message, senderUserId);
 
+    case "addLabel":
+      if (!sharedWorldWritable(shared)) return refuseIncompatible(requestId, expectReply);
+      return handleAddLabel(shared, message, senderUserId);
+
+    case "updateLabel":
+      if (!sharedWorldWritable(shared)) return refuseIncompatible(requestId, expectReply);
+      return handleUpdateLabel(shared, message, senderUserId);
+
+    case "removeLabel":
+      if (!sharedWorldWritable(shared)) return refuseIncompatible(requestId, expectReply);
+      return handleRemoveLabel(shared, message, senderUserId);
+
     case "requestNoteEditState":
       return handleDirectState(shared, message, requestId, senderUserId);
 
@@ -194,10 +260,13 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
     case "applyAppearance":
     case "forceUnlockNote":
       notifyUnavailable(message.type);
-      return expectReply ? deniedEdit(message, requestId) : null;
+      return expectReply ? unsupportedReply(message, requestId, senderUserId) : null;
 
     default:
-      return unavailable(requestId, { expectReply });
+      // Every other known command is deliberately unsupported in this direct slice. Return a
+      // typed refusal instead of a timeout so no caller mistakes it for an uncertain write.
+      notifyUnavailable(message.type);
+      return expectReply ? unsupportedReply(message, requestId, senderUserId) : false;
   }
 }
 
