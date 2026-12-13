@@ -28,6 +28,7 @@
 import { getNoteEditor, getNotePreview } from "../../edit-session.mjs";
 import { amberInkFilter, isAmberStamp } from "../../appearance/render/amber-art.mjs";
 import { t } from "../../i18n.mjs";
+import { isDirectWriteMode } from "../../store/write-mode.mjs";
 import { resolveAttachment } from "../../presentation.mjs";
 import { AUTO_MIN_HEIGHT } from "../../sizing/measure.mjs";
 import { DEFAULT_STAMP_CORNER, isStampCorner, stampUrl } from "../../stamps.mjs";
@@ -41,7 +42,7 @@ export function createCardController(host) {
     const stampAppearance = typeof host.callbacks.resolveStampAppearance === "function"
       ? host.callbacks.resolveStampAppearance(note._id) : null;
     const locked = host.isNoteLocked(note._id);
-    const preview = locked ? getNotePreview(note._id) : null;
+    const preview = (locked || isDirectWriteMode()) ? getNotePreview(note._id) : null;
     const system = note.system ?? {};
     const card = host.layout.cards?.[note._id] ?? null;
     const attachedPins = pinsByNote ? (pinsByNote.get(note._id) ?? []) : [];
@@ -87,7 +88,7 @@ export function createCardController(host) {
     const cardData = host.layout.cards?.[note._id] ?? { x: 0, y: 0, rotation: 0 };
     const locked = host.isNoteLocked(note._id);
     const editing = host.editingNoteId === note._id;
-    const preview = locked ? getNotePreview(note._id) : null;
+    const preview = (locked || isDirectWriteMode()) ? getNotePreview(note._id) : null;
     const sanitizer = globalThis.foundry?.utils?.cleanHTML;
     const appearance = host._resolveNoteAppearance(note._id);
     const width = availableWidth ?? (host.root.clientWidth > 0 ? host.root.clientWidth : null);

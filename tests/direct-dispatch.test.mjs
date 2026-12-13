@@ -44,6 +44,19 @@ test("a known unsupported link command is refused with a link reply and no layou
   assert.deepEqual(layout().system.cards, cardsBefore);
 });
 
+test("a direct layout write is refused while stored data is incompatible", async () => {
+  const bad = await JournalEntryPage.create({
+    name: "incompatible-note",
+    type: `${MODULE_ID}.note`,
+    system: { schemaVersion: 1, body: "legacy", revision: 0 }
+  }, { parent: containers.shared });
+  layout().system.cards[bad.id] = { x: 1, y: 1 };
+  const before = structuredClone(layout().system.cards[bad.id]);
+  const result = await socket.requestWrite({ type: "moveCard", noteId: bad.id, x: 50, y: 60 });
+  assert.equal(result, false);
+  assert.deepEqual(layout().system.cards[bad.id], before);
+});
+
 test("private workspace setup still relays to the active GM in direct mode", async () => {
   const before = env.socketLog.length;
   await socket.requestWrite({ type: "privateCreate" });

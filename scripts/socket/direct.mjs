@@ -212,6 +212,12 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
   }
   const { shared } = context;
   const senderUserId = globalThis.game.user.id;
+  // Relay mode rejects every shared mutation when any note/layout is incompatible. Apply the same
+  // read-only gate to the direct layout writes that would otherwise bypass the router.
+  if (["moveCard", "moveCards", "setCardSizing", "setCardLayers"].includes(message.type)
+      && !sharedWorldWritable(shared)) {
+    return refuseIncompatible(requestId, expectReply);
+  }
 
   switch (message.type) {
     case "createNote":

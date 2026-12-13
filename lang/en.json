@@ -544,7 +544,7 @@
   "JN.Notices.PrivateIncompatibleHint": "Existing data has not been changed. Use a fresh test world or ask the host to reset Journalinator data.",
   "JN.Notices.NoGM": "A GM must be connected to edit shared notes.",
   "JN.Direct.Unavailable": "This action is not available in GM-free mode yet. Links, pins, routes, clipboard, undo and history remain disabled.",
-  "JN.Direct.TextUnavailable": "Text editing is not available in GM-free mode yet. Notes can be created, viewed and moved.",
+  "JN.Direct.TextUnavailable": "The Markdown editor could not be opened for this note.",
   "JN.Direct.NotConfigured": "Direct mode is enabled, but the GM has not finished permission setup. Ask the GM to reload the world.",
   "JN.Direct.PermissionsReady": "Direct-mode permissions are ready. Players can create and move shared notes without a GM.",
   "JN.Direct.PermissionsRestored": "Direct mode is off. Previous journal permissions were restored.",
@@ -862,5 +862,7 @@
   "JN.Recovery.SaveAsNoteUnavailable": "Could not create a separate note.",
   "JN.Recovery.SavedAsNote": "Saved as a separate note.",
   "JN.Recovery.UnknownAuthor": "Unknown author",
-  "JN.Recovery.LocalRetention": "Local drafts stay on this device for {days} days. Shared recovery copies stay with the note for {sharedDays} days."
+  "JN.Recovery.LocalRetention": "Local drafts stay on this device for {days} days. Shared recovery copies stay with the note for {sharedDays} days.",
+  "JN.Direct.TrashPartial": "Some notes could not be trashed. The others are already in the trash; retry the affected notes.",
+  "JN.Direct.RestorePartial": "The note card was restored, but the note is still marked as trashed. Retry Restore."
 }

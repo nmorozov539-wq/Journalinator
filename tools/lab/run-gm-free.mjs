@@ -1152,7 +1152,8 @@ async function scenarioLinks(lab, check) {
     assert.equal(controls.pinButtonDisabled, true, "pin tool should be disabled in direct mode");
     assert.equal(controls.penInert, true, "link pen should be inert in direct mode");
     assert.equal(controls.subBoardDisabled, true, "sub-board tool should be disabled");
-    assert.equal(controls.trashDisabled, true, "trash should be disabled");
+    assert.equal(controls.trashDisabled, false,
+      "trash should be available because restore uses narrow direct writes");
     assert.equal(controls.canvasReadOnly, false, "shared canvas should be writable");
     return controls;
   });

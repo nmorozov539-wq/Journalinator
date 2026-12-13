@@ -231,7 +231,7 @@ export function createUndoController(host) {
     return pasted > 0;
   }
 
-  function deleteNotes(ids, { clearSelection = true } = {}) {
+  async function deleteNotes(ids, { clearSelection = true } = {}) {
     // Reversible trash has a direct narrow implementation. Undo/redo itself stays disabled in
     // direct mode, so this function never records a canvas-history entry.
     if (!notesStore.getSchemaStatus().current) {
@@ -249,9 +249,18 @@ export function createUndoController(host) {
     }
     const undoId = foundry.utils.randomID();
     if (clearSelection) host._sharedCanvas().clearSelection();
-    // Direct mode resolves the document writes synchronously through its local dispatcher and
-    // sends no GM acknowledgement, so only the relay path collects per-note acks.
-    if (!isDirectWriteMode()) expectDeleteAcks(undoId, unique.length);
+    if (isDirectWriteMode()) {
+      // The direct dispatcher reports which notes actually reached the trash. Never present a
+      // partial batch as a clean success; the applied notes are already durable.
+      const reply = await requestEditReply({ type: "deleteNotes", noteIds: unique, undoId });
+      if (reply?.type === "noteDeleteApplied") return true;
+      if (reply?.type === "noteDeletePartial") {
+        ui.notifications?.warn(t("JN.Direct.TrashPartial"));
+      }
+      return false;
+    }
+    // Relay mode resolves success from the GM's per-note acknowledgements.
+    expectDeleteAcks(undoId, unique.length);
     return requestWriteApplied({ type: "deleteNotes", noteIds: unique, undoId });
   }
 
@@ -396,8 +405,21 @@ export function createUndoController(host) {
           results.innerHTML = `<p class="jn-trash-hint">${t("JN.Trash.RecoverableHint")}</p>
             <div class="jn-trash-list">${filtered.map(rowHTML).join("")}</div>`;
           results.querySelectorAll(".jn-trash-restore").forEach(btn => {
-            btn.addEventListener("click", () => {
-              requestWrite({ type: "restoreNote", noteId: btn.dataset.id });
+            btn.addEventListener("click", async () => {
+              if (!isDirectWriteMode()) {
+                requestWrite({ type: "restoreNote", noteId: btn.dataset.id });
+                dialog.close();
+                return;
+              }
+              // Keep the dialog open when the restore is only half-durable, so the author can
+              // see the warning and retry instead of believing the note is back.
+              const reply = await requestEditReply({
+                type: "restoreNote", noteId: btn.dataset.id
+              });
+              if (reply?.type === "noteRestorePartial") {
+                ui.notifications?.warn(t("JN.Direct.RestorePartial"));
+                return;
+              }
               dialog.close();
             });
           });
