@@ -107,3 +107,27 @@ test("permanent emptyTrash stays unavailable in direct mode", async () => {
   assert.equal(reply.type, "writeRejected");
   assert.equal(reply.reason, "unsupportedDirect");
 });
+
+test("the trash toolbar button is available in direct mode", async () => {
+  globalThis.foundry.applications = { api: { DialogV2: {} } };
+  const { renderToolbar } = await import("../scripts/app/journal-app/topbar.mjs");
+  const html = renderToolbar({
+    context: {
+      canManagePrivate: false, appearanceAvailable: true, themeList: [],
+      themeChoice: "stylized", authors: [], directWrite: true, sharedWritable: true
+    },
+    privateView: false,
+    offline: false,
+    directWrite: true,
+    selectionMode: "all",
+    filterAuthors: new Set(),
+    layoutFilter: "",
+    excludeMainPins: false,
+    sharedPinActive: false,
+    privatePinActive: false
+  });
+  const button = html.match(/<button[^>]*journalinator-trash[^>]*>/)?.[0] ?? "";
+  assert.ok(button, "the trash button is rendered");
+  assert.doesNotMatch(button, /\bdisabled\b/,
+    "direct mode can open the trash and restore with narrow writes");
+});

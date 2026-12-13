@@ -221,8 +221,9 @@ export function renderToolbar({
     ? `<button type="button" class="jn-toolbar-icon jn-rail-button journalinator-private-admin"
         ${tooltipAttrs(t("JN.Private.AdminTitle"))}>${railIcon("fa-user-shield")}</button>`
     : "";
-  // Direct mode still supports notes, movement, resizing and Markdown editing. Graph tools and
-  // destructive recovery stay visibly disabled until their whole-object writes are redesigned.
+  // Direct mode still supports notes, movement, resizing, Markdown editing, labels, trash and
+  // per-note appearance. Graph tools stay visibly disabled until their whole-object writes are
+  // redesigned; the trash can is available because restore uses narrow writes.
   const directBlocked = !privateView && directWrite;
   const graphDisabled = privateView ? false : (offline || directBlocked);
   const createGroup = privateView && !privatePage
@@ -245,7 +246,7 @@ export function renderToolbar({
       ${appearancePicker}
       ${privateView
         ? (privatePage ? toolbarButton("journalinator-trash", "fa-trash", trashLabel) : "")
-        : toolbarButton("journalinator-trash", "fa-trash", trashLabel, offline || directBlocked)}
+        : toolbarButton("journalinator-trash", "fa-trash", trashLabel, offline)}
     </div>`;
   return `
     <div class="jn-rail-top">
