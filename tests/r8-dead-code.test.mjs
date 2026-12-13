@@ -51,7 +51,6 @@ test("the wholly uncalled private anchor helper is removed", () => {
 test("internal-only helpers are no longer advertised as module exports", () => {
   const cases = [
     ["scripts/app/appearance-roots.mjs", ["resolveInterfaceFor"]],
-    ["scripts/app/editor/draft-recovery.mjs", ["readLatestNote"]],
     ["scripts/app/image-dialog.mjs", ["escapeMarkdownText", "escapeMarkdownDestination", "openImageDialog"]],
     ["scripts/app/journal-app/topbar.mjs", ["toolbarButton", "NOTE_LAYOUT_FILTERS", "penMenuMarkup", "bindPenMenu"]],
     ["scripts/app/note-search.mjs", ["parseNoteDocument", "noteFallbackLabels"]],

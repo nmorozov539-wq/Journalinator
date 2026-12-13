@@ -342,9 +342,11 @@ export function buildClaimsRecoveryDialog({
 
   const notice = document.createElement("p");
   notice.className = "jn-recovery-notice";
-  notice.textContent = state?.changed
-    ? t("JN.Recovery.ClaimsChanged")
-    : t("JN.Recovery.ClaimsNotice");
+  notice.textContent = state?.exists === false
+    ? t("JN.Recovery.MissingNote")
+    : (state?.changed
+      ? t("JN.Recovery.ClaimsChanged")
+      : t("JN.Recovery.ClaimsNotice"));
 
   const body = document.createElement("div");
   body.className = "jn-recovery-body";

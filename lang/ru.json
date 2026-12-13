@@ -861,5 +861,6 @@
   "JN.Recovery.SaveAsNote": "Сохранить как новую заметку",
   "JN.Recovery.SaveAsNoteUnavailable": "Не удалось создать отдельную заметку.",
   "JN.Recovery.SavedAsNote": "Сохранено как отдельная заметка.",
-  "JN.Recovery.UnknownAuthor": "Неизвестный автор"
+  "JN.Recovery.UnknownAuthor": "Неизвестный автор",
+  "JN.Recovery.LocalRetention": "Локальные черновики хранятся на этом устройстве {days} дней. Общие копии для восстановления хранятся вместе с заметкой {sharedDays} дней."
 }

@@ -861,5 +861,6 @@
   "JN.Recovery.SaveAsNote": "Save as new note",
   "JN.Recovery.SaveAsNoteUnavailable": "Could not create a separate note.",
   "JN.Recovery.SavedAsNote": "Saved as a separate note.",
-  "JN.Recovery.UnknownAuthor": "Unknown author"
+  "JN.Recovery.UnknownAuthor": "Unknown author",
+  "JN.Recovery.LocalRetention": "Local drafts stay on this device for {days} days. Shared recovery copies stay with the note for {sharedDays} days."
 }

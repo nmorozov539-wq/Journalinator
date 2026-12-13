@@ -6,7 +6,7 @@ import {
   DRAFT_HISTORY_BODY_LIMIT,
   DRAFT_TTL_MS
 } from "../scripts/editor/drafts.mjs";
-import { NoteEditorSession } from "../scripts/editor/session.mjs";
+import { NoteEditorSession, noteBodyHash } from "../scripts/editor/session.mjs";
 
 function makeClock(start = 1_000_000) {
   let now = start;
@@ -378,6 +378,68 @@ test("the session exposes normalized saveClaims from begin and later replies", a
     }]
   });
   assert.deepEqual(session.saveClaims.map(claim => claim.body), ["Bob claim"]);
+});
+
+test("a later confirmed save retires but preserves the earlier losing body", async () => {
+  const storage = new MemoryStorage();
+  const clock = makeClock();
+  const drafts = makeStore(storage, clock);
+  const first = new NoteEditorSession({
+    noteId: "Note000000000001",
+    note: { body: "server", revision: 1 },
+    transport: staleTransport(clock, { body: "server", revision: 1 }),
+    drafts,
+    clientSessionId: "sess-a",
+    now: clock.now
+  });
+  await first.open();
+  first.setBody("first losing text");
+  await first.flush({ reason: "manual" });
+  assert.equal(drafts.load("Note000000000001", "sess-a").body, "first losing text");
+
+  const acks = staleTransport(clock, { body: "server", revision: 2 });
+  acks.begin = async () => ({
+    type: "noteEditGranted",
+    lease: {
+      canvasId: "shared",
+      noteId: "Note000000000001",
+      userId: "user-1",
+      clientSessionId: "sess-a",
+      leaseToken: "lease-2",
+      gmEpoch: "epoch-1"
+    },
+    revision: 2,
+    body: "server",
+    layout: "plain",
+    skin: null,
+    deleted: false
+  });
+  acks.save = async args => ({
+    type: "noteSaveAck",
+    revision: 3,
+    sequence: args.sequence,
+    bodyHash: noteBodyHash(args.body),
+    accepted: true
+  });
+  const second = new NoteEditorSession({
+    noteId: "Note000000000001",
+    note: { body: "server", revision: 2 },
+    transport: acks,
+    drafts,
+    clientSessionId: "sess-a",
+    now: clock.now
+  });
+  await second.open();
+  second.setBody("confirmed text");
+  await second.flush({ reason: "manual" });
+  assert.equal(second.dirty, false);
+
+  const retired = drafts.load("Note000000000001", "sess-a");
+  assert.equal(retired.body, "first losing text");
+  assert.equal(retired.retired, true);
+  assert.equal(retired.unresolved, true);
+  assert.deepEqual(drafts.loadHistory("Note000000000001", "sess-a").map(entry => entry.body),
+    ["first losing text"]);
 });
 
 test("disposing while a save is in flight keeps the pending body and identity", async () => {
