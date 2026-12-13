@@ -75,6 +75,15 @@ function expand(changes) {
   return out;
 }
 
+/** Foundry `Document.update(..., { recursive: false })`: root keys are replaced, not merged. */
+function applyReplacementUpdate(target, changes) {
+  for (const [key, value] of Object.entries(changes)) {
+    if (key === "_id") continue;
+    if (key.startsWith("-=")) delete target[key.slice(2)];
+    else target[key] = structuredClone(value);
+  }
+}
+
 function withToObject(system) {
   Object.defineProperty(system, "toObject", { value() { const copy = structuredClone({ ...this }); return copy; }, enumerable: false });
   return system;
@@ -129,9 +138,10 @@ export class FakePage {
     }
     this.system = withToObject(system);
   }
-  async update(changes) {
+  async update(changes, options = {}) {
     const data = { name: this.name, system: this.system, ownership: this.ownership, flags: this.flags };
-    applyUpdate(data, changes);
+    if (options?.recursive === false) applyReplacementUpdate(data, changes);
+    else applyUpdate(data, changes);
     this.name = data.name;
     this.ownership = data.ownership;
     this.flags = data.flags;
@@ -163,9 +173,10 @@ export class FakeEntry {
     this.ownership = data.ownership ?? {};
     this.pages = new PageCollection();
   }
-  async update(changes) {
+  async update(changes, options = {}) {
     const data = { flags: this.flags, name: this.name, ownership: this.ownership };
-    applyUpdate(data, changes);
+    if (options?.recursive === false) applyReplacementUpdate(data, changes);
+    else applyUpdate(data, changes);
     this.flags = data.flags;
     this.name = data.name;
     this.ownership = data.ownership;

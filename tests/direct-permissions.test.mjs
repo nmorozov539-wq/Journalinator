@@ -236,12 +236,12 @@ test("an interrupted rollback is persisted and completed on the next GM reconcil
   const layout = world.layout();
   const originalUpdate = layout.update.bind(layout);
   let interrupts = 1;
-  layout.update = async changes => {
+  layout.update = async (changes, options) => {
     if (interrupts > 0) {
       interrupts -= 1;
       throw new Error("simulated interruption");
     }
-    return originalUpdate(changes);
+    return originalUpdate(changes, options);
   };
 
   await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_RELAY);

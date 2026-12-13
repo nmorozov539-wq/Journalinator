@@ -494,20 +494,15 @@ async function applyMapSafe(document, desired) {
     return { changed: false, verified: false, error: "noDocument" };
   }
   const before = ownershipOf(document);
-  const changes = {};
-  for (const key of Object.keys(before)) {
-    if (!Object.hasOwn(desired, key)) changes[`ownership.-=${key}`] = null;
-  }
-  for (const [key, value] of Object.entries(desired)) {
-    if (!Object.hasOwn(before, key) || !sameLevel(before[key], value)) {
-      changes[`ownership.${key}`] = value;
-    }
-  }
-  if (!Object.keys(changes).length) return { changed: false, verified: true };
+  if (sameOwnership(before, desired)) return { changed: false, verified: true };
 
+  // Foundry v14's ownership field is an ObjectField: legacy `ownership.-=<id>` keys are not
+  // expanded inside it and fail schema validation ("not a mapping of user IDs..."). Update the
+  // whole ownership map non-recursively instead. That replaces the map exactly (so an absent key
+  // is deleted) without touching any other document field.
   let error = null;
   try {
-    await document.update(changes);
+    await document.update({ ownership: clone(desired) }, { recursive: false });
   } catch (caught) {
     error = caught?.message ?? String(caught);
   }
