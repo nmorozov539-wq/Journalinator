@@ -77,7 +77,8 @@ function assertNumber(field, { required = true, integer = false, min, max, initi
 test("NoteModel top level is exactly the schema v2 shape", () => {
   assert.deepEqual(keysOf(noteSchema), [
     "appearance", "attachment", "authorId", "body", "createdAt", "creationTypeId", "deleted",
-    "lastSave", "layout", "links", "revision", "schemaVersion", "skin", "template", "updatedAt"
+    "lastSave", "layout", "links", "revision", "saveClaims", "schemaVersion", "skin", "template",
+    "updatedAt"
   ]);
   assert.equal(kindOf(noteSchema.appearance), "ObjectField");
   assert.equal(noteSchema.appearance.options.required, false);

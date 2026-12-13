@@ -42,6 +42,7 @@ import { t as defaultT } from "../i18n.mjs";
 import { getTabSessionId, randomId } from "./editor/session-id.mjs";
 import { STATUS_KEYS, statusPresentation } from "./editor/status.mjs";
 import { recoverDraft } from "./editor/draft-recovery.mjs";
+import { isDirectWriteMode } from "../store/write-mode.mjs";
 
 export { TAB_SESSION_ID_KEY, getTabSessionId } from "./editor/session-id.mjs";
 
@@ -393,7 +394,7 @@ export default class NoteEditor {
           layout: note.layout,
           skin: note.skin,
           template: note.template
-        });
+        }, { adoptCleanBody: isDirectWriteMode() });
       }
     }
     if (this._session.layout) this._selectedLayout = this._session.layout;

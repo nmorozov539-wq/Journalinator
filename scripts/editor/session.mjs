@@ -679,7 +679,7 @@ export class NoteEditorSession {
    * only when the session is clean and nothing is in flight; a dirty session keeps its
    * base revision and only conflicts later if a save actually fails.
    */
-  applyRemote({ body, revision, layout, skin, template } = {}) {
+  applyRemote({ body, revision, layout, skin, template } = {}, { adoptCleanBody = false } = {}) {
     if (this._state === "closed" || this._state === "disposed") return;
     const nextRevision = isRevision(revision) ? revision : null;
     if (nextRevision !== null && nextRevision < this._confirmedRevision) return;
@@ -693,7 +693,12 @@ export class NoteEditorSession {
     }
 
     if (nextRevision !== null) this._confirmedRevision = nextRevision;
-    if (typeof body === "string") this._confirmedBody = body;
+    if (typeof body === "string") {
+      this._confirmedBody = body;
+      // Direct mode has no exclusive lease, so a clean editor must display a peer's saved body
+      // instead of keeping stale text that the next keystroke would silently overwrite.
+      if (adoptCleanBody) this._body = body;
+    }
     if (layout !== undefined && layout !== null) this._layout = layout;
     if (skin !== undefined && skin !== null) this._skin = skin;
     if (template !== undefined) this._template = normalizeTemplateMeta(template);

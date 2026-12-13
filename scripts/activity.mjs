@@ -20,6 +20,7 @@
  */
 
 import { getContainerIds } from "./store/containers.mjs";
+import { isDirectWriteMode } from "./store/write-mode.mjs";
 import { parseDocument, deriveTitle } from "./document/index.mjs";
 import { diffCounts } from "./text-diff.mjs";
 
@@ -53,6 +54,9 @@ function enqueue(task) {
 }
 
 function isActiveGM() {
+  // Activity is a GM-only hidden page in the first direct slice. Keeping it unwritten is safer
+  // than granting every player write access to the shared counter document.
+  if (isDirectWriteMode()) return false;
   return Boolean(
     globalThis.game?.user?.id
     && globalThis.game?.users?.activeGM?.id === globalThis.game.user.id

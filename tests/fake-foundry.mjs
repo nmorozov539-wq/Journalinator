@@ -103,7 +103,8 @@ const NOTE_DEFAULTS = () => ({
   createdAt: 0,
   updatedAt: 0,
   deleted: null,
-  lastSave: null
+  lastSave: null,
+  saveClaims: {}
 });
 const DEFAULTS = {
   "fvtt-journalinator.note": NOTE_DEFAULTS,
@@ -163,9 +164,11 @@ export class FakeEntry {
     this.pages = new PageCollection();
   }
   async update(changes) {
-    const data = { flags: this.flags, name: this.name };
+    const data = { flags: this.flags, name: this.name, ownership: this.ownership };
     applyUpdate(data, changes);
     this.flags = data.flags;
+    this.name = data.name;
+    this.ownership = data.ownership;
     Hooks.callAll("updateJournalEntry", this, expand(changes));
     return this;
   }

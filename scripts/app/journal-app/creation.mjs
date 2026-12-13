@@ -688,6 +688,11 @@ export function createCreationController(host) {
     const release = async () => {
       if (lease) await requestEditReply({ type: "endNoteEdit", noteId, lease }).catch(() => {});
     };
+    if (result.reply.editUnavailable) {
+      ui.notifications?.warn(t("JN.Direct.TextUnavailable"));
+      await release();
+      return;
+    }
     const canvas = host._sharedCanvas();
     const activeBoard = () => !signal?.aborted && host._currentView() === "shared"
       && canvas.root.isConnected;

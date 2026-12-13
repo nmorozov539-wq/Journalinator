@@ -5,6 +5,12 @@ import LayoutModel from "./data/layout-model.mjs";
 import ActivityModel from "./data/activity-model.mjs";
 import HistoryModel from "./data/history-model.mjs";
 import { registerContainerSettings, ensureContainers, registerSidebarHiding } from "./store/containers.mjs";
+import {
+  reconcileDirectPermissions, registerDirectPermissionSettings
+} from "./store/direct-permissions.mjs";
+import {
+  WRITE_MODE_DIRECT, WRITE_MODE_RELAY, WRITE_MODE_SETTING
+} from "./store/write-mode.mjs";
 import { installPrivateSaveTransport, registerSocket } from "./socket.mjs";
 import { registerHistoryHooks } from "./history.mjs";
 import { registerActivityHooks } from "./activity.mjs";
@@ -101,6 +107,27 @@ Hooks.once("init", () => {
     hint: t("JN.Settings.PinsEnabledHint"),
     scope: "world", config: true, type: Boolean, default: true
   });
+  registerDirectPermissionSettings();
+  game.settings.register(MODULE_ID, WRITE_MODE_SETTING, {
+    name: t("JN.Settings.WriteMode"),
+    hint: t("JN.Settings.WriteModeHint"),
+    scope: "world", config: true, type: String, default: WRITE_MODE_RELAY,
+    choices: {
+      [WRITE_MODE_RELAY]: t("JN.Settings.WriteModeRelay"),
+      [WRITE_MODE_DIRECT]: t("JN.Settings.WriteModeDirect")
+    },
+    onChange: () => {
+      if (!game.user?.isGM || game.users?.activeGM?.id !== game.user.id
+          || !hasWriteAuthority()) return;
+      void reconcileDirectPermissions().then(result => {
+        if (result?.restored) ui.notifications?.info(t("JN.Direct.PermissionsRestored"));
+        else if (result?.ok) ui.notifications?.info(t("JN.Direct.PermissionsReady"));
+      }).catch(error => {
+        console.error("Journalinator: direct-mode permission setup failed", error);
+        ui.notifications?.error(t("JN.Direct.PermissionsFailed"));
+      });
+    }
+  });
   // The link pen: the look new threads start with, plus the player's saved presets.
   game.settings.register(MODULE_ID, "linkPen", {
     scope: "client", config: false, type: Object, default: {}
@@ -183,6 +210,14 @@ Hooks.once("ready", async () => {
   await authority.ready;
   authorityBootstrapped = true;
   if (game.users?.activeGM?.id === game.user.id && hasWriteAuthority()) await ensureContainers();
+  if (game.users?.activeGM?.id === game.user.id && hasWriteAuthority()) {
+    try {
+      await reconcileDirectPermissions();
+    } catch (error) {
+      console.error("Journalinator: direct-mode permissions were not applied", error);
+      ui.notifications?.error(t("JN.Direct.PermissionsFailed"));
+    }
+  }
   if (game.users?.activeGM?.id === game.user.id && hasWriteAuthority()) {
     try {
       await privateStore.initializePendingAssignments();

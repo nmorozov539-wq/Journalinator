@@ -11,6 +11,7 @@
  */
 
 import { hasWriteAuthority } from "../socket/authority.mjs";
+import { isDirectWriteMode } from "./write-mode.mjs";
 import { recordPrivateCanvas } from "./private-store/canvas-history.mjs";
 import { getContainerIds } from "./containers.mjs";
 import { t } from "../i18n.mjs";
@@ -607,6 +608,9 @@ class PrivateStore {
    */
   /** True when another client (or this profile's leader tab) must serialize this write. */
   shouldUseRemoteSave() {
+    // Direct mode removes the GM queue for private saves too. Each owner's private page already
+    // carries page-level OWNER, so the server can authorize the direct write without a GM.
+    if (isDirectWriteMode()) return false;
     const activeGM = game.users?.activeGM;
     if (!activeGM) return false;
     if (activeGM.id !== game.user?.id) return true;

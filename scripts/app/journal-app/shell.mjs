@@ -76,7 +76,9 @@ export function renderShellHTML({
   incomingCount,
   toolbarCollapsed = false
 }) {
-  const offline = !context.gmOnline;
+  // Shared direct mode remains fully writable without a GM; private transfers still need the GM
+  // relay until their own direct path is part of this slice.
+  const offline = privateView ? !context.gmOnline : !context.sharedWritable;
   const userBadge = renderUserBadge();
   const viewSwitch = renderViewSwitch({ privateView, viewMenuOpen });
   const canvasOverlay = "";
@@ -116,6 +118,7 @@ export function renderShellHTML({
           context,
           privateView,
           offline,
+          directWrite: context.directWrite === true,
           incomingCount,
           creationName,
           creationSelectionId,
@@ -145,7 +148,7 @@ export function renderShellHTML({
       <i class="fa-solid fa-lock" aria-hidden="true"></i>
       <span>${t("JN.Private.Chip")}</span>
     </div>` : ""}
-    ${!privateView && !context.gmOnline ? noGmBannerHTML(t) : ""}
+    ${!privateView && !context.sharedWritable ? noGmBannerHTML(t) : ""}
     ${privateView && incomingCount ? `<button type="button" class="jn-transfer-banner journalinator-transfer-banner${offline ? " disabled" : ""}"
       ${offline ? "disabled" : ""}>
       <i class="fa-solid fa-inbox" aria-hidden="true"></i>

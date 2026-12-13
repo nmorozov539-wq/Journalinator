@@ -157,7 +157,24 @@ export default class NoteModel extends foundry.abstract.TypeDataModel {
         at: new fields.NumberField({ required: true, initial: 0 }),
         eventIds: new fields.ArrayField(new fields.StringField({ required: true }),
           { required: false, maxLength: 32, initial: [] })
-      }, { required: false, nullable: true, initial: null })
+      }, { required: false, nullable: true, initial: null }),
+      /**
+       * Last body claimed by each direct-mode editor session. A save writes its body and this
+       * claim together. Because claims are keyed by the unique client session, two concurrent
+       * whole-body writes cannot erase each other's claim: the server merges the different keys
+       * even when the body field itself is last-write-wins. Claims are bounded by age and count
+       * on every save; they are recovery evidence, not rendered content.
+       */
+      saveClaims: new fields.TypedObjectField(new fields.SchemaField({
+        requestId: new fields.StringField({ required: true, blank: true, initial: "" }),
+        clientSessionId: new fields.StringField({ required: true, blank: true, initial: "" }),
+        baseRevision: new fields.NumberField({ required: true, integer: true, min: 0, initial: 0 }),
+        revision: new fields.NumberField({ required: true, integer: true, min: 0, initial: 0 }),
+        bodyHash: new fields.StringField({ required: true, blank: true, initial: "" }),
+        body: new fields.StringField({ required: true, blank: true, initial: "" }),
+        authorId: new fields.StringField({ required: true, blank: true, initial: "" }),
+        at: new fields.NumberField({ required: true, initial: 0 })
+      }), { required: false, initial: () => ({}) })
     };
   }
 }

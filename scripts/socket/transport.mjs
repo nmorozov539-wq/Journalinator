@@ -1,7 +1,8 @@
 import { canvasWriteGroup } from "../canvas-history.mjs";
 import { withSharedCanvasHistory } from "./canvas-history.mjs";
 import {
-  CHANNEL, EDIT_COMMAND_TYPES, EDIT_REPLY_TYPES, CLIPBOARD_COMMAND_TYPES, requestIdOf, sessionIdOf
+  CHANNEL, EDIT_COMMAND_TYPES, EDIT_REPLY_TYPES, CLIPBOARD_COMMAND_TYPES, MAX_NOTE_BODY_LENGTH,
+  requestIdOf, sessionIdOf
 } from "./core.mjs";
 import {
   applyAuthorityReset, applyEditState, applyLeaseChanged, applyPreview, applyRevoked,
@@ -11,6 +12,7 @@ import { t } from "../i18n.mjs";
 import {
   hasWriteAuthority, waitForWriteAuthority, writeAuthority, writeAuthorityProbePending
 } from "./authority.mjs";
+import { isDirectWriteMode } from "../store/write-mode.mjs";
 import { receiveLaser } from "./laser.mjs";
 
 /** In-flight targeted protocol requests; only the transport owns their lifecycle. */
@@ -38,9 +40,25 @@ function commandKey(message, senderUserId) {
 
 /** The router's message handler, bound by the socket entry point after module evaluation. */
 let messageHandler = null;
+/** Local direct-mode dispatcher, bound by the socket façade to avoid an import cycle. */
+let directDispatcher = null;
 
 export function bindMessageHandler(handler) {
   messageHandler = typeof handler === "function" ? handler : null;
+}
+
+export function bindDirectDispatcher(handler) {
+  directDispatcher = typeof handler === "function" ? handler : null;
+}
+
+function dispatchDirect(message, options = {}) {
+  if (!directDispatcher) return Promise.resolve(false);
+  try {
+    return Promise.resolve(directDispatcher(message, options));
+  } catch (error) {
+    console.error("Journalinator: direct write failed", error);
+    return Promise.resolve(false);
+  }
 }
 
 
@@ -148,6 +166,8 @@ export function acknowledgeWriteApplied(userId, payload) {
 }
 
 function sendApplied(userId, payload) {
+  // Direct mode has no relay acknowledgement: the document write itself is the durable result.
+  if (isDirectWriteMode()) return;
   if (!userId || !hasWriteAuthority() || game.users.activeGM?.id !== game.user.id) return;
   if (currentWrite && writeAuthority() !== currentWrite.authority) return;
   const message = { type: "writeApplied", forUserId: userId, ...payload };
@@ -194,6 +214,18 @@ export function registerSocket() {
       return;
     }
 
+    // Direct-mode previews are ephemeral peer messages. They never write a document and never
+    // grant authority; validate the sender identity and body bounds before displaying them.
+    if (message.type === "directNotePreview") {
+      if (!isDirectWriteMode()) return;
+      if (!message || typeof message.noteId !== "string" || !message.noteId) return;
+      if (message.userId !== senderUserId) return;
+      if (!Number.isInteger(message.sequence) || message.sequence < 0) return;
+      if (typeof message.body !== "string" || message.body.length > MAX_NOTE_BODY_LENGTH) return;
+      applyPreview(message);
+      return;
+    }
+
     // Authority broadcasts are meaningful only from the current active GM. A late packet
     // from a former GM must not resurrect a lease or preview after failover.
     if (message.type === "notePreview") {
@@ -226,6 +258,13 @@ export function registerSocket() {
       if (message.forClientSessionId && message.forClientSessionId !== clientSessionId) return;
       resolvePendingApplied(message);
       Hooks.callAll("journalinatorWriteApplied", message);
+      return;
+    }
+
+    // A direct-mode world never accepts the GM relay. Keeping the relay entry point closed is
+    // what makes the world's writer model single rather than dependent on GM presence.
+    if (isDirectWriteMode()) {
+      console.warn(`Journalinator: ignored relayed write '${message.type}' because direct mode is active.`);
       return;
     }
 
@@ -313,6 +352,10 @@ export function requestWriteApplied(message, { timeoutMs = 10000 } = {}) {
     ...(group && message.canvasHistoryGroup === undefined
       ? { canvasHistoryGroup: group } : {})
   };
+  if (isDirectWriteMode()) {
+    return dispatchDirect(payload, { expectReply: false }).then(result =>
+      result === true || (typeof result?.type === "string" && result.type.endsWith("Applied")));
+  }
   return new Promise(resolve => {
     const timer = setTimeout(() => {
       if (!pendingAppliedWrites.has(requestId)) return;
@@ -383,6 +426,15 @@ export async function requestEditReply(message, { timeoutMs = 10000 } = {}) {
     payload.clientSessionId = clientSessionId;
   }
 
+  if (isDirectWriteMode()) {
+    return dispatchDirect(payload, { expectReply: true }).then(reply => {
+      if (reply === true || reply === false || reply == null) {
+        return { type: "timeout", requestId };
+      }
+      return reply;
+    });
+  }
+
   const activeGM = game.users.activeGM;
   if (!activeGM) return noActiveGMReply(payload);
 
@@ -422,6 +474,9 @@ export async function requestEditReply(message, { timeoutMs = 10000 } = {}) {
  * GM had accepted it.
  */
 export function requestWrite(message) {
+  if (isDirectWriteMode()) {
+    return dispatchDirect(message, { expectReply: false });
+  }
   const group = canvasWriteGroup();
   if (group && message.canvasHistoryGroup === undefined) message = { ...message, canvasHistoryGroup: group };
   message = { ...message, originClientSessionId: message.originClientSessionId ?? clientSessionId };

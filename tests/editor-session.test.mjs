@@ -1250,6 +1250,17 @@ test("applyRemote is conservative and never replaces local text", async () => {
     assert.equal(session.body, "local draft");
     assert.equal(session.dirty, true);
   }
+
+  {
+    const { session } = setup();
+    await session.open();
+    session.applyRemote({ body: "remote body", revision: 4, layout: "plain", skin: SKIN },
+      { adoptCleanBody: true });
+    assert.equal(session.body, "remote body",
+      "direct mode adopts a peer's body while the local editor is clean");
+    assert.equal(session.confirmedBody, "remote body");
+    assert.equal(session.dirty, false);
+  }
 });
 
 test("two sessions for the same user keep independent drafts", async () => {

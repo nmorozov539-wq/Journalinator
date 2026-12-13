@@ -22,6 +22,7 @@ import { noteMatchesQuery, noteSearchLabel, noteSecondaryExcerpt } from "../note
 import { resolveSkin } from "../../skins/registry.mjs";
 import { boardMembers, validBoard } from "../../visual-boards.mjs";
 import { normalizeTemplateMeta } from "../../templates.mjs";
+import { isDirectWriteMode } from "../../store/write-mode.mjs";
 
 /** Keyboard shortcuts must never replace the browser/editor's native typing behaviour. */
 export function isTextEntryTarget(target) {
@@ -144,6 +145,10 @@ export function createUndoController(host) {
   }
 
   function openHistory(noteId) {
+    if (isDirectWriteMode()) {
+      ui.notifications?.warn(t("JN.Direct.Unavailable"));
+      return null;
+    }
     if (historyHandler) return historyHandler(noteId);
     const note = host._noteFor(noteId);
     if (!note) return null;
@@ -203,6 +208,10 @@ export function createUndoController(host) {
       return true;
     }
     if (!clipboard.length) return false;
+    if (isDirectWriteMode()) {
+      ui.notifications?.warn(t("JN.Direct.Unavailable"));
+      return false;
+    }
     if (!host._sharedWritable()) {
       if (!game.users?.activeGM) ui.notifications?.warn(t("JN.Notices.NoGM"));
       else host._warnIncompatible();
@@ -223,6 +232,10 @@ export function createUndoController(host) {
   }
 
   function deleteNotes(ids, { clearSelection = true } = {}) {
+    if (isDirectWriteMode()) {
+      ui.notifications?.warn(t("JN.Direct.Unavailable"));
+      return false;
+    }
     if (!notesStore.getSchemaStatus().current) {
       host._warnIncompatible();
       return false;
@@ -265,16 +278,19 @@ export function createUndoController(host) {
   }
 
   function syncButtons() {
-    const authority = game.users?.activeGM ? `${game.users.activeGM.id}:${gmEpoch() ?? ""}` : null;
+    const authority = !isDirectWriteMode() && game.users?.activeGM
+      ? `${game.users.activeGM.id}:${gmEpoch() ?? ""}` : null;
     if (authority !== historyAuthority) {
       historyAuthority = authority;
       sharedState = { canUndo: false, canRedo: false, busy: false };
       if (authority) requestWrite({ type: "canvasHistory", direction: "status", clientSessionId });
     }
+    const direct = isDirectWriteMode();
     const state = host._currentView() === "private"
       ? host._privateWorkspace()?.canvasHistoryState?.() ?? { canUndo: false, canRedo: false }
-      : { ...sharedState, canUndo: sharedState.canUndo && !!game.users?.activeGM,
-          canRedo: sharedState.canRedo && !!game.users?.activeGM };
+      : { ...sharedState,
+          canUndo: sharedState.canUndo && !direct && !!game.users?.activeGM,
+          canRedo: sharedState.canRedo && !direct && !!game.users?.activeGM };
     const root = host.element;
     const undo = root?.querySelector?.(".jn-canvas-undo");
     const redo = root?.querySelector?.(".jn-canvas-redo");
@@ -291,6 +307,10 @@ export function createUndoController(host) {
     if (host._currentView() === "private") {
       const workspace = host._privateWorkspace();
       return workspace?.page ? workspace[direction]() : false;
+    }
+    if (isDirectWriteMode()) {
+      ui.notifications?.warn(t("JN.Direct.Unavailable"));
+      return false;
     }
     if (!game.users?.activeGM) return false;
     return requestWriteApplied({ type: "canvasHistory", direction, clientSessionId });
@@ -332,6 +352,10 @@ export function createUndoController(host) {
   }
 
   async function openTrash() {
+    if (isDirectWriteMode()) {
+      ui.notifications?.warn(t("JN.Direct.Unavailable"));
+      return;
+    }
     const offline = !game.users.activeGM || !notesStore.getSchemaStatus().current;
     const trashed = notesStore.getTrashedNotes();
     const esc = foundry.utils.escapeHTML;

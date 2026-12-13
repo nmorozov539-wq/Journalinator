@@ -19,13 +19,36 @@ import {
 import { acknowledgeWriteApplied, notifyUser } from "../transport.mjs";
 import { t } from "../../i18n.mjs";
 
+/** Initial card geometry shared by fresh creation and the creation-retry recovery path. */
+function buildInitialCard(fields, seeded, senderUserId) {
+  const definition = getLayout(fields.layout);
+  const initialWidth = definition.widths[0];
+  const initialHeight = definition.minHeight ?? 120;
+  const x = clampCoordinate(fields.x);
+  const y = clampCoordinate(fields.y);
+  const rotation = tiltForSkin(seeded);
+  return {
+    x,
+    y,
+    sizing: { mode: "auto", width: null, minHeight: null },
+    // Initial main-pin (rotated top-center) world point. Seeded from the same center-rotation
+    // geometry T10 uses, so the first automatic render cannot shift a tilted card.
+    autoSizeOrigin: originFromBox({ x, y, w: initialWidth, h: initialHeight }, rotation),
+    rotation,
+    ports: ["right"],
+    anchors: {
+      main: { kind: "main", x: MAIN_PIN.x, y: MAIN_PIN.y, createdBy: senderUserId }
+    }
+  };
+}
+
 /**
  * Creates a fresh v2 note and its layout card. Body/layout/skin/coordinate validation
  * happens before any document write. If the card cannot be created, the just-created
  * page is deleted again so no orphan note survives.
  */
 export async function createV2NotePage(shared, fields, senderUserId, {
-  noteId, source = "create", requestId = null
+  noteId, source = "create", requestId = null, ownership = null
 } = {}) {
   const id = typeof noteId === "string" && DOCUMENT_ID_RE.test(noteId)
     ? noteId : foundry.utils.randomID();
@@ -65,10 +88,21 @@ export async function createV2NotePage(shared, fields, senderUserId, {
       return receipt?.id === requestId && receipt.source === source && receipt.userId === senderUserId;
     });
     if (previous) {
-      const card = layout.system.cards?.[previous.id];
-      if (!card && !previous.system.deleted) return { error: "invalid" };
+      let card = layout.system.cards?.[previous.id] ?? null;
+      // A previous attempt can have created the page and failed before the layout card landed.
+      // Retrying the same request must repair that page instead of rejecting it or allocating a
+      // duplicate note. The card construction is repeated only on this recovery path.
+      if (!card && !previous.system.deleted) {
+        card = buildInitialCard(fields, previous.system.skin, senderUserId);
+        try {
+          await layout.update({ [`system.cards.${previous.id}`]: card });
+        } catch (err) {
+          console.error("Journalinator: note card recovery failed", err);
+          return { error: "invalid" };
+        }
+      }
       return {
-        page: previous, card: card ?? null, skin: previous.system.skin, replayed: true,
+        page: previous, card, skin: previous.system.skin, replayed: true,
         creationTypeId: normalizeCreationTypeId(previous.system.creationTypeId)
       };
     }
@@ -82,6 +116,8 @@ export async function createV2NotePage(shared, fields, senderUserId, {
       _id: id,
       name: notePageName(id),
       type: `${MODULE_ID}.note`,
+      ...(ownership && typeof ownership === "object" && !Array.isArray(ownership)
+        ? { ownership: deepClone(ownership) } : {}),
       ...(requestId ? { flags: {
         [MODULE_ID]: { creationRequest: { id: requestId, source, userId: senderUserId } }
       } } : {}),
@@ -114,25 +150,7 @@ export async function createV2NotePage(shared, fields, senderUserId, {
   }
   if (!page) return { error: "invalid" };
 
-  const definition = getLayout(fields.layout);
-  const initialWidth = definition.widths[0];
-  const initialHeight = definition.minHeight ?? 120;
-  const x = clampCoordinate(fields.x);
-  const y = clampCoordinate(fields.y);
-  const rotation = tiltForSkin(seeded);
-  const card = {
-    x,
-    y,
-    sizing: { mode: "auto", width: null, minHeight: null },
-    // Initial main-pin (rotated top-center) world point. Seeded from the same center-rotation
-    // geometry T10 uses, so the first automatic render cannot shift a tilted card.
-    autoSizeOrigin: originFromBox({ x, y, w: initialWidth, h: initialHeight }, rotation),
-    rotation,
-    ports: ["right"],
-    anchors: {
-      main: { kind: "main", x: MAIN_PIN.x, y: MAIN_PIN.y, createdBy: senderUserId }
-    }
-  };
+  const card = buildInitialCard(fields, seeded, senderUserId);
   try {
     await layout.update({ [`system.cards.${page.id}`]: card });
   } catch (err) {

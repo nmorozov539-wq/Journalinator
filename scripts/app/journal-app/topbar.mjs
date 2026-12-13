@@ -127,6 +127,7 @@ export function renderToolbar({
   context,
   privateView,
   offline,
+  directWrite = false,
   incomingCount,
   creationName,
   creationSelectionId = "",
@@ -220,13 +221,17 @@ export function renderToolbar({
     ? `<button type="button" class="jn-toolbar-icon jn-rail-button journalinator-private-admin"
         ${tooltipAttrs(t("JN.Private.AdminTitle"))}>${railIcon("fa-user-shield")}</button>`
     : "";
+  // Direct mode still supports notes, movement, resizing and Markdown editing. Graph tools and
+  // destructive recovery stay visibly disabled until their whole-object writes are redesigned.
+  const directBlocked = !privateView && directWrite;
+  const graphDisabled = privateView ? false : (offline || directBlocked);
   const createGroup = privateView && !privatePage
     ? ""
     : `<div class="jn-toolbar-group jn-rail-group">
         ${noteButton({ isPrivate: privateView, disabled: privateView ? false : offline })}
-        ${pinButton({ isPrivate: privateView, disabled: privateView ? false : offline, active: privateView ? privatePinActive : sharedPinActive })}
-        ${penMenuMarkup(privateView ? "journalinator-private-pen-menu" : "journalinator-pen-menu", privateView ? false : offline)}
-        ${toolbarButton("journalinator-sub-board", "fa-object-group", t("JN.Board.Tool"), privateView ? !privatePage : offline, null, false, "sub")}
+        ${pinButton({ isPrivate: privateView, disabled: graphDisabled, active: privateView ? privatePinActive : sharedPinActive })}
+        ${penMenuMarkup(privateView ? "journalinator-private-pen-menu" : "journalinator-pen-menu", graphDisabled)}
+        ${toolbarButton("journalinator-sub-board", "fa-object-group", t("JN.Board.Tool"), privateView ? !privatePage : (offline || directBlocked), null, false, "sub")}
       </div>`;
   const viewGroup = `<div class="jn-toolbar-group jn-rail-group">
       ${findMarkup}
@@ -240,7 +245,7 @@ export function renderToolbar({
       ${appearancePicker}
       ${privateView
         ? (privatePage ? toolbarButton("journalinator-trash", "fa-trash", trashLabel) : "")
-        : toolbarButton("journalinator-trash", "fa-trash", trashLabel)}
+        : toolbarButton("journalinator-trash", "fa-trash", trashLabel, offline || directBlocked)}
     </div>`;
   return `
     <div class="jn-rail-top">

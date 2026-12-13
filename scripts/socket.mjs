@@ -7,12 +7,16 @@
  * router and re-exports the public API existing callers and tests import.
  */
 import { handleMessage } from "./socket/router.mjs";
-import { bindMessageHandler, notifyUser, requestEditReply } from "./socket/transport.mjs";
+import {
+  bindDirectDispatcher, bindMessageHandler, notifyUser, requestEditReply
+} from "./socket/transport.mjs";
 import { bindSocketNotifications } from "./socket/core.mjs";
+import { dispatchDirect } from "./socket/direct.mjs";
 import { privateStore, setPrivateSaveTransport } from "./store/private-store.mjs";
 import { t } from "./i18n.mjs";
 
 bindMessageHandler(handleMessage);
+bindDirectDispatcher(dispatchDirect);
 bindSocketNotifications(notifyUser);
 
 /**

@@ -12,6 +12,8 @@ import { SCENE_THEME_ID, clearSceneThemeCache, sceneTheme } from "../scene-palet
 import { t } from "../i18n.mjs";
 import { getLinkPen, setLinkPen } from "../pen-store.mjs";
 import { getContainerIds } from "../store/containers.mjs";
+import { directModeWritable } from "../store/direct-permissions.mjs";
+import { isDirectWriteMode } from "../store/write-mode.mjs";
 import { createPickerImageDialog } from "./image-dialog.mjs";
 import { appearanceFacade } from "./journal-app/access.mjs";
 import {
@@ -259,7 +261,13 @@ export default class JournalApp extends ApplicationV2 {
     onChooseBackground: ids => this._appearance.chooseBackground(ids),
     onAutoSize: ids => this._editorHost.autoSizeNotes(ids),
     onHistory: id => this._undo.openHistory(id),
-    onSendNote: (id, trigger) => this._transfers.openSendPanel(this.element, trigger, id, "shared"),
+    onSendNote: (id, trigger) => {
+      if (isDirectWriteMode()) {
+        ui.notifications?.warn(t("JN.Direct.Unavailable"));
+        return;
+      }
+      return this._transfers.openSendPanel(this.element, trigger, id, "shared");
+    },
     onCopyNotes: ids => this._undo.copyNotes(ids),
     onDeleteNotes: ids => this._undo.deleteNotes(ids),
     resolveNoteAppearance: noteId => this._appearance.resolveNoteAppearance(noteId),
@@ -795,6 +803,8 @@ export default class JournalApp extends ApplicationV2 {
     const themeChoice = game.settings.get("fvtt-journalinator", "boardTheme") ?? "stylized";
     const theme = await resolveThemeChoice(themeChoice);
     const gmOnline = !!game.users.activeGM;
+    const directWrite = isDirectWriteMode();
+    const directWritable = directWrite && directModeWritable();
     const appearance = appearanceFacade();
     const appearanceTarget = appearance ? appearanceTargetFor(game.user) : null;
     let appearanceInterface = null;
@@ -844,7 +854,9 @@ export default class JournalApp extends ApplicationV2 {
       privateName: privatePage?.name ?? pendingPage?.name ?? "",
       canManagePrivate: game.user.isGM,
       gmOnline,
-      sharedWritable: !isPrivate && gmOnline && !incompatible,
+      directWrite,
+      directWritable,
+      sharedWritable: !isPrivate && !incompatible && (directWrite ? directWritable : gmOnline),
       schemaStatus,
       incompatible,
       theme: theme.id,
@@ -886,7 +898,6 @@ export default class JournalApp extends ApplicationV2 {
     root.className = `journalinator-root${privateView ? " jn-private-view" : ""}`;
     applyTheme(root, context.themeObj, { interfaceColors: !appearanceAvailable });
     this._appearance.bindRoot(root, context);
-    const offline = !context.gmOnline;
     const privatePage = context.privatePage;
     const incomingCount = privateView ? this._transfers.pendingIncoming().length : 0;
     root.innerHTML = renderShellHTML({
@@ -942,7 +953,7 @@ export default class JournalApp extends ApplicationV2 {
     this.#pendingCanvasMounts.set(root, () => {
       // Moving the canvas into the detached render result blurs it, even though we reuse the node.
       if (document.activeElement === this.#canvas.root) this.#focusedCanvasRenders.add(root);
-      this.#canvas.readOnly = offline;
+      this.#canvas.readOnly = !context.sharedWritable;
       this.#canvas.pinsEnabled = this.#pinsEnabled();
       this.#canvas.setTheme(context.themeObj);
       this.#canvas.setAppearance(appearanceFacade(), context.appearanceBackground);
