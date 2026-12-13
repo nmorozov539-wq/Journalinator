@@ -190,6 +190,26 @@ export async function recoverDraft({
       return resultWith({ proceed: false, reason: shared.reason ?? "recoveryLoop" });
     }
     if (typeof shared.body === "string") {
+      // The author first resolved a local draft and then chose a shared claim. Keep the local
+      // body as a retired, unresolved recovery copy instead of letting the next autosave of the
+      // claim silently delete it.
+      if (activeDraft?.body && activeDraft.body !== shared.body) {
+        try {
+          drafts.save(noteId, sessionId, {
+            body: activeDraft.body,
+            baseRevision: activeDraft.baseRevision ?? 0,
+            acknowledgedBody: shared.body,
+            acknowledgedRevision: Number.isInteger(shared.note?.revision)
+              ? shared.note.revision : activeDraft.acknowledgedRevision ?? null,
+            at: now(),
+            unresolved: true,
+            retired: true,
+            ...(activeDraft.layout ? { layout: activeDraft.layout } : {})
+          });
+        } catch {
+          // The claim restore still proceeds; the author can copy the claim again later.
+        }
+      }
       return resultWith({
         proceed: true,
         note: shared.note ?? latestNote,

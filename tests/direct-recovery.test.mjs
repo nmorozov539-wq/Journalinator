@@ -521,3 +521,50 @@ test("recovery after reload keeps a local losing body and a shared claim", async
   assert.equal(result.proceed, true);
   assert.equal(result.body, "Local first draft");
 });
+
+test("choosing a shared claim after a local draft keeps the local body recoverable", async () => {
+  clearBody();
+  const clock = makeClock();
+  const storage = new MemoryStorage();
+  const drafts = makeDrafts(clock, storage);
+  drafts.save(NOTE_ID, "sess-b", {
+    body: "Local body to keep",
+    baseRevision: 2,
+    acknowledgedBody: "server",
+    acknowledgedRevision: 2,
+    at: NOW - 1200,
+    unresolved: true
+  });
+  const transport = new ClaimsTransport(clock, [{
+    body: "server",
+    revision: 3,
+    claims: [claim("claim-keep-local", "Shared claim chosen", NOW - 100)]
+  }]);
+  const pending = recoverDraft({
+    draft: drafts.load(NOTE_ID, "sess-b"),
+    note: { body: "server", revision: 3 },
+    exists: true,
+    drafts,
+    sessionId: "sess-b",
+    noteId: NOTE_ID,
+    transport,
+    t,
+    now: clock.now,
+    host: document.body
+  });
+  await settle();
+  document.body.querySelector('[data-action="recover"]').click();
+  await settle();
+  const claimsDialog = document.body.querySelector(".jn-recovery-claims");
+  assert.ok(claimsDialog);
+  claimsDialog.querySelector('.jn-recovery-claim [data-action="restore"]').click();
+  await settle();
+  const result = await pending;
+  assert.equal(result.proceed, true);
+  assert.equal(result.body, "Shared claim chosen");
+  const retained = drafts.load(NOTE_ID, "sess-b");
+  assert.ok(retained, "the local body is not silently deleted");
+  assert.equal(retained.body, "Local body to keep");
+  assert.equal(retained.retired, true);
+  assert.equal(retained.unresolved, true);
+});
