@@ -22,6 +22,9 @@ import { threadLayerSpecs } from "../../link-thread.mjs";
 import { DEFAULT_NEW_LINK_COLOR } from "../../link-colors.mjs";
 import { pickImagePath } from "../../image-picker.mjs";
 import { cloneJson, normalizeHex } from "../../appearance/schema.mjs";
+import {
+  nextEnvelopeFromPlan, planAppearancePatch
+} from "../../appearance/storage.mjs";
 import { personalPresetId } from "../../appearance/presets.mjs";
 import { normalizeTemplateMeta } from "../../templates.mjs";
 import { creationTypeForNote } from "../creation-registry.mjs";
@@ -34,6 +37,8 @@ import { getLinkPen, onLinkPenChange } from "../../pen-store.mjs";
 import { promptImageSource } from "../image-dialog.mjs";
 import { creationRegistry } from "./creation.mjs";
 import { appearanceFacade } from "./access.mjs";
+import { directModeWritable } from "../../store/direct-permissions.mjs";
+import { isDirectWriteMode } from "../../store/write-mode.mjs";
 
 /**
  * Build and persist one personal note preset from the canonical STORED note appearance.
@@ -100,6 +105,117 @@ export function pickAppearanceImage() {
 export function themeApplicationChanged(previous, next) {
   if (!next) return false;
   return !previous || previous.id !== next.id || previous.theme !== next;
+}
+
+/** Random id for one narrow appearance write (Foundry when available, Web Crypto otherwise). */
+function appearanceRequestId() {
+  return globalThis.foundry?.utils?.randomID?.() ?? globalThis.crypto.randomUUID();
+}
+
+/** Stored appearance envelope revision, or 0 for an absent/unreadable envelope. */
+function storedAppearanceRevision(rawEnvelope) {
+  return Number.isInteger(rawEnvelope?.revision) ? rawEnvelope.revision : 0;
+}
+
+/**
+ * Plan one direct-mode note appearance write.
+ *
+ * Direct mode has no GM relay, but a note's canonical appearance lives under a single page key
+ * (`system.appearance`). This helper validates the same target/patch/revision contract as the
+ * relay handler and returns the exact next envelope without touching storage. It deliberately
+ * accepts only a shared `note` target: world background/interface publication, links, pins and
+ * sub-boards still require the GM path.
+ */
+export function planDirectNoteAppearance({
+  page, target, patch, expectedRevision = 0, actorId = null, requestId = "plan"
+} = {}) {
+  if (!page || page.type !== "fvtt-journalinator.note"
+      || target?.kind !== "note" || target?.board !== "shared"
+      || target.noteId !== page.id) {
+    return { ok: false, changed: false, reason: "invalid" };
+  }
+  if (page.system?.deleted != null) return { ok: false, changed: false, reason: "missing" };
+  const plan = planAppearancePatch({
+    target,
+    rawEnvelope: page.system?.appearance ?? null,
+    patch,
+    expectedRevision: Number.isInteger(expectedRevision) ? expectedRevision : 0,
+    leasePresent: true,
+    actorId,
+    aggregateKey: "note"
+  });
+  if (!plan.ok) {
+    const code = plan.error?.code;
+    return {
+      ok: false,
+      changed: false,
+      reason: code === "staleRevision" ? "staleRevision"
+        : code === "unsupported-version" ? "unsupported-version"
+          : code === "forbidden" ? "forbidden"
+            : code === "missing-target" ? "missing" : "invalid"
+    };
+  }
+  if (!plan.changed) {
+    return { ok: true, changed: false, revision: plan.revision, envelope: null };
+  }
+  return {
+    ok: true,
+    changed: true,
+    revision: plan.revision + 1,
+    envelope: nextEnvelopeFromPlan(plan, { requestId, actorId })
+  };
+}
+
+function directAppearanceFailure(error) {
+  const message = String(error?.message ?? error ?? "").toLowerCase();
+  return /not authorized|permission|forbidden|access denied|lacks permission/.test(message)
+    ? "forbidden" : "storage-failed";
+}
+
+/**
+ * Apply one narrow direct-mode note appearance write and verify the stored envelope.
+ *
+ * Only `system.appearance` and `system.updatedAt` are written, on the single note page. A
+ * successful `Document.update` that is immediately replaced by another writer is reported as
+ * uncertain rather than as success. A stale local revision is retried once against the current
+ * envelope so two quick controls on one client do not produce a false failure. Nothing is ever
+ * rolled back to a snapshot, and no unrelated document is touched.
+ */
+export async function applyDirectNoteAppearance(page, {
+  target, patch, expectedRevision = 0, actorId = null,
+  requestId = appearanceRequestId(), retryStale = true
+} = {}) {
+  const planFor = revision => planDirectNoteAppearance({
+    page, target, patch, expectedRevision: revision, actorId, requestId
+  });
+  let plan = planFor(expectedRevision);
+  if (!plan.ok && plan.reason === "staleRevision" && retryStale) {
+    plan = planFor(storedAppearanceRevision(page.system?.appearance));
+  }
+  if (!plan.ok || !plan.changed) return plan;
+  const envelope = plan.envelope;
+  const updatedAt = Date.now();
+  try {
+    await page.update({
+      "system.appearance": envelope,
+      "system.updatedAt": updatedAt
+    });
+  } catch (error) {
+    console.error("Journalinator: direct note appearance write failed", error);
+    return { ok: false, changed: false, reason: directAppearanceFailure(error) };
+  }
+  // A resolved update is not proof: confirm this request's envelope is what the page now holds.
+  const stored = page.system?.appearance;
+  if (!stored || stored.revision !== envelope.revision
+      || stored.lastWrite?.requestId !== requestId) {
+    return {
+      ok: false,
+      changed: false,
+      revision: storedAppearanceRevision(stored),
+      reason: "uncertain"
+    };
+  }
+  return { ok: true, changed: true, revision: envelope.revision, updatedAt };
 }
 
 export function createAppearanceBridge(host) {
@@ -294,6 +410,34 @@ export function createAppearanceBridge(host) {
         ? patch : { set: patch ?? {}, unset: [] }
     };
     if (isPrivate) request.expectedWorkspaceRevision = workspaceRevision;
+    // Direct mode has no GM-side applyAppearance handler. A note target is one page key, so the
+    // same canonical envelope contract is written locally under the short lease this caller
+    // already acquired. World background/interface, links, pins and sub-boards never take this
+    // branch; they stay on the GM-only path.
+    if (!isPrivate && isDirectWriteMode() && target.board === "shared") {
+      if (!directModeWritable() || !notesStore.getSchemaStatus().current) return false;
+      if ((read?.diagnostics ?? []).some(diagnostic => [
+        "forbidden", "unavailable", "invalid-input", "incompatible", "unsupported-version"
+      ].includes(diagnostic.code))) {
+        return false;
+      }
+      // `getNote` enforces the per-page schema guard; the helper still rejects a trashed page.
+      const page = notesStore.getNote(noteId);
+      if (!page) return false;
+      const result = await applyDirectNoteAppearance(page, {
+        target,
+        patch: request.patch,
+        expectedRevision: request.expectedRevision,
+        actorId: globalThis.game?.user?.id ?? null
+      });
+      if (result.ok === true) {
+        for (const canvas of [host._sharedCanvas(), host._privateWorkspace()?.canvas]) {
+          canvas?.rightInspector?.update();
+          canvas?.rightInspector?.ensureVisible();
+        }
+      }
+      return result.ok === true;
+    }
     try {
       const result = await applyWithHistory(appearance, request, historyGroup);
       return result?.ok === true;
