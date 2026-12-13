@@ -6,7 +6,7 @@ import ActivityModel from "./data/activity-model.mjs";
 import HistoryModel from "./data/history-model.mjs";
 import { registerContainerSettings, ensureContainers, registerSidebarHiding } from "./store/containers.mjs";
 import {
-  reconcileDirectPermissions, registerDirectPermissionSettings
+  directModeSetupStatus, reconcileDirectPermissions, registerDirectPermissionSettings
 } from "./store/direct-permissions.mjs";
 import {
   WRITE_MODE_DIRECT, WRITE_MODE_RELAY, WRITE_MODE_SETTING
@@ -108,9 +108,20 @@ Hooks.once("init", () => {
     scope: "world", config: true, type: Boolean, default: true
   });
   registerDirectPermissionSettings();
+  let directSetup = null;
+  try {
+    directSetup = directModeSetupStatus();
+  } catch {
+    directSetup = null;
+  }
+  const writeModeHint = [
+    t("JN.Settings.WriteModeHint"),
+    t("JN.Settings.WriteModeWarning"),
+    directSetup ? t("JN.Settings.WriteModeParticipants", { count: directSetup.playerCount }) : ""
+  ].filter(Boolean).join(" ");
   game.settings.register(MODULE_ID, WRITE_MODE_SETTING, {
     name: t("JN.Settings.WriteMode"),
-    hint: t("JN.Settings.WriteModeHint"),
+    hint: writeModeHint,
     scope: "world", config: true, type: String, default: WRITE_MODE_RELAY,
     choices: {
       [WRITE_MODE_RELAY]: t("JN.Settings.WriteModeRelay"),
