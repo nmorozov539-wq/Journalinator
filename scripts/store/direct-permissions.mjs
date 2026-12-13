@@ -486,8 +486,9 @@ export function restoreOwnership(ownership, backupOwnership, userIds, fallbackLe
 }
 
 /**
- * Apply a full desired map as a minimal Foundry update. Existing omitted keys are deleted with
- * `ownership.-=<key>` markers, so an absent prior key is restored by deletion, not by writing 0.
+ * Apply a full desired ownership map. Foundry's `ownership` field does not accept legacy
+ * `ownership.-=<key>` deletion keys, so the map is replaced with a non-recursive update; an
+ * absent prior key is thereby deleted rather than written as 0.
  */
 async function applyMapSafe(document, desired) {
   if (!document || typeof document.update !== "function") {
