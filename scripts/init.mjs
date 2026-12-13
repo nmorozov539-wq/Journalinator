@@ -133,6 +133,7 @@ Hooks.once("init", () => {
       void reconcileDirectPermissions().then(result => {
         if (result?.restored) ui.notifications?.info(t("JN.Direct.PermissionsRestored"));
         else if (result?.ok) ui.notifications?.info(t("JN.Direct.PermissionsReady"));
+        else ui.notifications?.error(t("JN.Direct.PermissionsFailed"));
       }).catch(error => {
         console.error("Journalinator: direct-mode permission setup failed", error);
         ui.notifications?.error(t("JN.Direct.PermissionsFailed"));
@@ -223,7 +224,11 @@ Hooks.once("ready", async () => {
   if (game.users?.activeGM?.id === game.user.id && hasWriteAuthority()) await ensureContainers();
   if (game.users?.activeGM?.id === game.user.id && hasWriteAuthority()) {
     try {
-      await reconcileDirectPermissions();
+      const result = await reconcileDirectPermissions();
+      if (result && result.ok === false) {
+        console.error("Journalinator: direct-mode permissions were only partly applied", result.failures);
+        ui.notifications?.error(t("JN.Direct.PermissionsFailed"));
+      }
     } catch (error) {
       console.error("Journalinator: direct-mode permissions were not applied", error);
       ui.notifications?.error(t("JN.Direct.PermissionsFailed"));
