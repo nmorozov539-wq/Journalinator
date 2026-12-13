@@ -227,6 +227,32 @@ test("repeated setup is idempotent and does not rewrite the backup", async () =>
   assert.deepEqual(world.layout().ownership, layoutSnapshot);
 });
 
+test("a partly failed setup grants no parent access and can be retried cleanly", async () => {
+  const world = await makeWorld();
+  world.containers.shared.ownership = { default: 0 };
+  world.layout().ownership = { default: 0 };
+  const history = world.historyPage();
+  history.ownership = { default: -1 };
+  const originalUpdate = history.update.bind(history);
+  history.update = async () => { throw new Error("simulated protection failure"); };
+
+  const failed = await enableDirect(world);
+  assert.equal(failed.ok, false);
+  assert.equal(failed.reason, "setupIncomplete");
+  assertKeyAbsent(ownershipOf(world.containers.shared), world.alice.id,
+    "the parent grant is not left behind");
+  assert.ok(ownershipLevel(world.activity().ownership, world.alice.id) <= 0,
+    "the hidden activity page is not exposed by a partial setup");
+  assert.equal(directModeWritable(world.alice), false,
+    "players cannot write a half-configured direct world");
+  assert.equal(world.backup(), null, "the clean rollback consumes the setup backup");
+
+  history.update = originalUpdate;
+  const retried = await reconcileDirectPermissions();
+  assert.equal(retried.ok, true);
+  assert.equal(ownershipLevel(ownershipOf(world.containers.shared), world.alice.id), 3);
+});
+
 test("an interrupted rollback is persisted and completed on the next GM reconcile", async () => {
   const world = await makeWorld();
   world.containers.shared.ownership = { default: 0 };

@@ -276,6 +276,9 @@ function legacyAppliedLevel(type, prior, userId) {
 
 function legacyGrants(type, prior, players) {
   const grants = {};
+  // v1 only changed note/layout pages and protected activity/history pages. Other custom page
+  // types were never granted, so do not invent a prior OWNER grant for them.
+  if (!["journal", NOTE_TYPE, LAYOUT_TYPE, ACTIVITY_TYPE, HISTORY_TYPE].includes(type)) return grants;
   for (const userId of playersFromIds(players)) {
     const state = stateOf(prior, userId);
     grants[userId] = {
@@ -888,6 +891,11 @@ export async function reconcileDirectPermissions({
     await writeBackup(backup);
   }
 
+  // Protect hidden pages before granting the parent. If a protection write fails, aborting before
+  // the parent grant means a still-inherited hidden page never becomes readable through it.
+  const priority = item => isProtectedDoc(item) ? 0 : item.key === "shared" ? 2 : 1;
+  plans.sort((left, right) => priority(left.item) - priority(right.item));
+
   let changed = 0;
   const failures = [];
   for (const { item, desired } of plans) {
@@ -902,14 +910,30 @@ export async function reconcileDirectPermissions({
     }
   }
 
+  if (failures.length) {
+    // A half-applied setup is not a usable direct world: roll back every grant already applied
+    // so no player keeps partial access and the GM can retry from a clean, recorded state.
+    const rollback = await restoreForReconcile({ ctx, backup });
+    if (rollback.verified) await writeBackup(null);
+    return {
+      ok: false,
+      reason: "setupIncomplete",
+      mode,
+      restored: rollback.verified,
+      changed,
+      failures,
+      backupKept: !rollback.verified,
+      ...(rollback.verified ? {} : { rollbackFailures: rollback.failures })
+    };
+  }
+
   return {
-    ok: failures.length === 0,
+    ok: true,
     mode,
     restored: false,
     changed,
     players,
-    gms,
-    ...(failures.length ? { failures } : {})
+    gms
   };
 }
 

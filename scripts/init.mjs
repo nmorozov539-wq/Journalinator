@@ -262,6 +262,28 @@ Hooks.once("ready", async () => {
     privateStore.orphanUser(user.id).catch(err =>
       console.error("Journalinator: private workspace orphan failed", err, err?.failures));
   });
+  // A user created, promoted or demoted while direct mode is active must not wait for a GM
+  // reload to receive or lose the shared grants. Debounce the three user hooks; only the active
+  // GM tab with write authority reconciles.
+  let userReconcileTimer = null;
+  const scheduleUserReconcile = () => {
+    if (!game.user?.isGM) return;
+    clearTimeout(userReconcileTimer);
+    userReconcileTimer = setTimeout(() => {
+      if (game.users?.activeGM?.id !== game.user.id || !hasWriteAuthority()) return;
+      void reconcileDirectPermissions().then(result => {
+        if (result && result.ok === false) {
+          console.error("Journalinator: direct-mode user reconcile failed", result.failures);
+          ui.notifications?.error(t("JN.Direct.PermissionsFailed"));
+        }
+      }).catch(error =>
+        console.error("Journalinator: direct-mode user reconcile failed", error));
+    }, 400);
+    userReconcileTimer?.unref?.();
+  };
+  Hooks.on("createUser", scheduleUserReconcile);
+  Hooks.on("updateUser", scheduleUserReconcile);
+  Hooks.on("deleteUser", scheduleUserReconcile);
 });
 
 Hooks.on("getSceneControlButtons", controls => {
