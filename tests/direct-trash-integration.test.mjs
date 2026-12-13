@@ -58,6 +58,24 @@ test("direct restoreNote puts the card back at the saved position and clears the
   assert.equal(page.system.body, "# Trash target\n\nKeep this body.");
 });
 
+test("a late move after trash cannot reduce restore to a partial card", async () => {
+  const created = await createNote();
+  const original = structuredClone(layout().system.cards[created.noteId]);
+  await socket.requestWriteApplied({
+    type: "deleteNotes", noteIds: [created.noteId], undoId: "TrashUndo0000004"
+  });
+  // Simulate a move request that read the live note before the delete and wrote only x/y after
+  // the card key was removed. Restore must rebuild the saved card, not reuse this fragment.
+  layout().system.cards[created.noteId] = { x: 900, y: 910 };
+  await socket.requestWrite({ type: "restoreNote", noteId: created.noteId });
+  const card = layout().system.cards[created.noteId];
+  assert.equal(card.x, 900, "the later position is preserved");
+  assert.equal(card.y, 910);
+  assert.deepEqual(card.sizing, original.sizing);
+  assert.ok(card.anchors?.main, "anchors are restored");
+  assert.deepEqual(card.ports, original.ports);
+});
+
 test("a save after trash is rejected and does not revive the note", async () => {
   const created = await createNote();
   const grant = await socket.requestEditReply({

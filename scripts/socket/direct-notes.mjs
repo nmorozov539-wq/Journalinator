@@ -105,14 +105,20 @@ function findFreeSpot(cards, w, h, nearX, nearY) {
   return { x: nearX, y: nearY };
 }
 
-function savedPlacement(lastCard, cards) {
+function savedPlacement(lastCard, cards, { preferred = null, ignoreId = null } = {}) {
+  if (preferred && Number.isFinite(preferred.x) && Number.isFinite(preferred.y)) {
+    // A late move that landed after the card removal intentionally has a newer position than
+    // lastCard. Keep it rather than resurrecting the older snapped position.
+    return { x: preferred.x, y: preferred.y };
+  }
   if (!lastCard || typeof lastCard !== "object" || Array.isArray(lastCard)) {
     return findFreeSpot(cards, 220, 120, 0, 0);
   }
   const x = Number.isFinite(lastCard.x) ? lastCard.x : 0;
   const y = Number.isFinite(lastCard.y) ? lastCard.y : 0;
   const { w, h } = cardSize(lastCard);
-  const occupied = Object.values(cards ?? {}).some(c => {
+  const occupied = Object.entries(cards ?? {}).some(([id, c]) => {
+    if (ignoreId && id === ignoreId) return false;
     const { w: cw, h: ch } = cardSize(c);
     const cx = Number.isFinite(c?.x) ? c.x : 0;
     const cy = Number.isFinite(c?.y) ? c.y : 0;
@@ -121,16 +127,23 @@ function savedPlacement(lastCard, cards) {
   return occupied ? findFreeSpot(cards, w, h, x, y) : { x, y };
 }
 
+/** A late `moveCard` can recreate only `{x,y}` after the card key was removed. */
+function isPartialCard(card, stored) {
+  if (!card || typeof card !== "object" || Array.isArray(card)) return false;
+  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return false;
+  return !card.sizing || !card.anchors || !card.ports;
+}
+
 /**
  * Rebuild the card from the stored copy. Geometry, sizing, rotation, ports and every anchor id
  * survive; only x/y can move when the saved spot is occupied. The main pin is resolved from the
  * note's current attachment settings exactly like the relay restore path, so a deliberately
  * disabled main pin is not invented again and a disabled-then-deleted note stays consistent.
  */
-function buildRestoredCard(page, lastCard, cards) {
+function buildRestoredCard(page, lastCard, cards, options = {}) {
   const stored = lastCard && typeof lastCard === "object" && !Array.isArray(lastCard)
     ? lastCard : null;
-  const spot = savedPlacement(stored, cards);
+  const spot = savedPlacement(stored, cards, options);
   const card = stored
     ? { ...deepClone(stored), x: spot.x, y: spot.y, ports: cardPorts(stored) }
     : {
@@ -288,13 +301,23 @@ async function restoreOne(shared, noteId, senderUserId, undoId, undoSpecified) {
   const cards = layout.system?.cards ?? {};
   const current = cards[noteId];
   const cardReused = !!current && typeof current === "object" && !Array.isArray(current);
+  // A full current card means a previous restore wrote it but failed to clear the marker; keep
+  // it (another writer may have moved it). A partial `{x,y}` card means a late move recreated
+  // only geometry after the delete; rebuild the saved card but preserve that newer position.
+  const partialReused = cardReused && isPartialCard(current, deleted.lastCard);
   let restoredCard = null;
-  if (cardReused) {
-    // A previous attempt restored the card but failed to clear the marker. Keep the current card
-    // (another writer may have moved it) instead of overwriting it with the stored copy.
+  if (cardReused && !partialReused) {
     restoredCard = deepClone(current);
   } else {
-    restoredCard = buildRestoredCard(page, deleted.lastCard, cards);
+    const preferred = partialReused && Number.isFinite(current.x) && Number.isFinite(current.y)
+      ? { x: current.x, y: current.y } : null;
+    const stored = partialReused
+      ? { ...deepClone(deleted.lastCard), ...(preferred ?? {}) }
+      : deleted.lastCard;
+    restoredCard = buildRestoredCard(page, stored, cards, {
+      preferred,
+      ignoreId: partialReused ? noteId : null
+    });
     const cardWrite = await commitDirectWrite({
       layout,
       layoutChanges: { [`system.cards.${noteId}`]: restoredCard }
