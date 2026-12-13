@@ -111,15 +111,30 @@ function ownershipLevel(page, userId) {
   return page.ownership.default ?? 0;
 }
 
-function ownershipChanges(page, ownerId = null) {
-  const changes = { "ownership.default": NONE() };
-  for (const key of Object.keys(page?.ownership ?? {})) {
-    if (key === "default" || key === ownerId) continue;
-    if (!/^[A-Za-z0-9_-]+$/.test(key)) continue;
-    changes[`ownership.-=${key}`] = null;
-  }
-  if (ownerId) changes[`ownership.${ownerId}`] = OWNER();
-  return changes;
+/**
+ * Full desired private-page ownership map. Foundry v14 does not accept legacy
+ * `ownership.-=<id>` keys inside its ownership ObjectField, so callers replace the whole map
+ * non-recursively instead of emitting deletion keys.
+ */
+function desiredOwnership(page, ownerId = null) {
+  const next = { default: NONE() };
+  if (ownerId) next[ownerId] = OWNER();
+  return next;
+}
+
+function sameOwnership(left, right) {
+  const a = left && typeof left === "object" ? left : {};
+  const b = right && typeof right === "object" ? right : {};
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  return keys.every(key => Object.hasOwn(b, key) && Number(a[key]) === Number(b[key]));
+}
+
+async function updateOwnership(page, ownerId = null) {
+  if (!page || typeof page.update !== "function") return;
+  const desired = desiredOwnership(page, ownerId);
+  if (sameOwnership(page.ownership, desired)) return;
+  await page.update({ ownership: desired }, { recursive: false });
 }
 
 class PrivateStore {
@@ -704,11 +719,11 @@ class PrivateStore {
       const other = this.findActive(userId) ?? this.findPending(userId);
       if (other && other.id !== current.id) throw new Error(t("JN.Private.AlreadyHas"));
       await this.initializePendingAssignments();
+      await updateOwnership(current);
       await current.update({
         [`flags.${MODULE_ID}.${FLAG}.ownerUserId`]: null,
         [`flags.${MODULE_ID}.${FLAG}.pendingOwnerUserId`]: userId,
-        [`flags.${MODULE_ID}.${FLAG}.state`]: "pending",
-        ...ownershipChanges(current)
+        [`flags.${MODULE_ID}.${FLAG}.state`]: "pending"
       });
       // The parent journal is GM-owned. A mutable page flag alone cannot authorize an invite.
       await this.#writePendingAssignment(current.id, userId);
@@ -717,11 +732,13 @@ class PrivateStore {
 
   async #detachPage(page) {
     if (this.pendingAssignments()?.entries?.[page.id]) await this.#writePendingAssignment(page.id, null);
+    // Revoke page access before recording the orphaned state: a failed flag write must not leave
+    // a removed/unassigned user able to read the workspace.
+    await updateOwnership(page);
     await page.update({
       [`flags.${MODULE_ID}.${FLAG}.ownerUserId`]: null,
       [`flags.${MODULE_ID}.${FLAG}.pendingOwnerUserId`]: null,
-      [`flags.${MODULE_ID}.${FLAG}.state`]: "orphaned",
-      ...ownershipChanges(page)
+      [`flags.${MODULE_ID}.${FLAG}.state`]: "orphaned"
     });
   }
 
@@ -737,11 +754,14 @@ class PrivateStore {
       if (this.findActive(userId)) throw new Error(t("JN.Private.AlreadyHas"));
       // Consume the trusted invitation before the page becomes mutable by an owner.
       await this.#writePendingAssignment(current.id, null);
+      // Ownership is the security boundary; grant it before marking the page active, so a
+      // failed flag write leaves an inaccessible pending page rather than an active page with
+      // no explicit owner.
+      await updateOwnership(current, userId);
       await current.update({
         [`flags.${MODULE_ID}.${FLAG}.ownerUserId`]: userId,
         [`flags.${MODULE_ID}.${FLAG}.pendingOwnerUserId`]: null,
-        [`flags.${MODULE_ID}.${FLAG}.state`]: "active",
-        ...ownershipChanges(current, userId)
+        [`flags.${MODULE_ID}.${FLAG}.state`]: "active"
       });
     });
   }

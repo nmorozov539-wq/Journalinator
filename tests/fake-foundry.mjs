@@ -56,6 +56,11 @@ function applyUpdate(target, changes) {
   for (const [path, value] of Object.entries(changes)) {
     const parts = path.split(".");
     const last = parts.pop();
+    // Foundry v14's ownership ObjectField rejects legacy deletion keys. Keep the fake as strict
+    // as the real document so a regression cannot pass only in tests.
+    if (parts[0] === "ownership" && last.startsWith("-=")) {
+      throw new Error("ownership: is not a mapping of user IDs and document permission levels");
+    }
     let obj = target;
     for (const p of parts) {
       if (!isPlainObject(obj[p])) obj[p] = {};

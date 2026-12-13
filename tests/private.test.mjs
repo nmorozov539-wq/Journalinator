@@ -554,14 +554,14 @@ test("a queued GM-mediated player save rechecks ownership at execution time", as
   const gate = new Promise(resolve => { unblock = resolve; });
   const update = page.update.bind(page);
   let first = true;
-  page.update = async changes => {
+  page.update = async (changes, options) => {
     if (first && Object.keys(changes).some(key => key.endsWith(".workspace"))) {
       first = false;
       start();
       await gate;
       throw new Error("Intentional write failure");
     }
-    return update(changes);
+    return update(changes, options);
   };
   try {
     const blocker = assert.rejects(privateStore.save(page, workspace, 0), /Intentional write failure/);
@@ -571,9 +571,9 @@ test("a queued GM-mediated player save rechecks ownership at execution time", as
     // Model an authoritative page update arriving from another browser profile.
     await page.update({
       "flags.fvtt-journalinator.private.ownerUserId": null,
-      "flags.fvtt-journalinator.private.state": "orphaned",
-      [`ownership.-=${player.id}`]: null
+      "flags.fvtt-journalinator.private.state": "orphaned"
     });
+    await page.update({ ownership: { default: 0 } }, { recursive: false });
     unblock();
     await blocker;
     assert.equal((await pending).type, "privateSaveRejected");
