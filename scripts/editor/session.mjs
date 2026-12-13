@@ -13,6 +13,7 @@
 
 import { noteBodyHash, templateMetaForBody } from "./session/body-meta.mjs";
 import { normalizeTemplateMeta } from "../templates.mjs";
+import { normalizeSaveClaims } from "./save-claims.mjs";
 
 export { noteBodyHash, templateMetaForBody } from "./session/body-meta.mjs";
 
@@ -182,6 +183,10 @@ export class NoteEditorSession {
     this._saveQueued = false;
     this._savedLocally = false;
     this._draftError = null;
+    // A draft written after a lost race stays marked so prune cannot silently remove it.
+    this._draftUnresolved = false;
+    // Latest normalized shared recovery claims from a begin/state reply (direct mode).
+    this._saveClaims = [];
 
     this._geometry = null;
     this._eventIds = [];
@@ -207,6 +212,10 @@ export class NoteEditorSession {
   get state() { return this._state; }
   get dirty() { return this._dirty; }
   get sequence() { return this._sequence; }
+  /** Normalized recoverable shared save claims from the latest begin/state reply. */
+  get saveClaims() {
+    return this._saveClaims.map(claim => ({ ...claim }));
+  }
   /** True when text was set while idle/acquiring (typing, composition or a recovered draft). */
   get userEditedDuringAcquisition() { return this._editedDuringAcquisition; }
 
@@ -259,6 +268,7 @@ export class NoteEditorSession {
         if (reply.layout !== undefined) this._layout = reply.layout;
         if (reply.skin !== undefined) this._skin = reply.skin;
         if (reply.template !== undefined) this._template = normalizeTemplateMeta(reply.template);
+        this.ingestSaveClaims(reply);
 
         // A local edit made while acquiring is preserved; otherwise the grant body wins.
         // Body equality alone is not evidence: type-then-revert is still a deliberate edit.
@@ -357,6 +367,7 @@ export class NoteEditorSession {
     this._stopHeartbeat();
     this._clearDraftTimer();
     this._leaseUncertain = true;
+    this._draftUnresolved = true;
     this._saveQueued = false;
     this.flushDraft();
     // A pending identity from an in-flight save is meaningless once the lease is gone.
@@ -634,6 +645,7 @@ export class NoteEditorSession {
       this._reportError(error);
       return { ok: false, reason: "offline" };
     }
+    this.ingestSaveClaims(reply);
     const note = this._stateNote(reply);
     if (!note) return { ok: false, reason: "offline" };
     if (note.deleted === true) return { ok: false, reason: "conflictChanged", note };
@@ -653,6 +665,7 @@ export class NoteEditorSession {
     this._remoteBody = null;
     this._dirty = false;
     this._dirtySince = null;
+    this._draftUnresolved = false;
     this._cancelAutosave();
     this._removeDraft();
     this._setState("editing", null);
@@ -727,6 +740,13 @@ export class NoteEditorSession {
       acknowledgedRevision: this._confirmedRevision,
       at: this._now()
     };
+    if (this._draftUnresolved || this._leaseUncertain
+        || ["conflict", "offline", "leaseLost", "forced"].includes(this._state)) {
+      record.unresolved = true;
+    }
+    if (this._layout === "profile" || this._layout === "plain") {
+      record.layout = this._layout;
+    }
     const snapshot = pending === undefined ? this._inFlight?.snapshot : pending;
     if (snapshot) {
       record.pendingRequestId = snapshot.requestId;
@@ -777,7 +797,13 @@ export class NoteEditorSession {
   _removeDraft() {
     let ok = true;
     try {
-      ok = this.drafts?.remove(this.noteId, this.clientSessionId) !== false;
+      // A confirmed save retires the current text but keeps any earlier losing body as a
+      // bounded local recovery copy. Explicit user discards call DraftStore.remove directly.
+      ok = typeof this.drafts?.retire === "function"
+        ? this.drafts.retire(this.noteId, this.clientSessionId, {
+          confirmedBody: this._confirmedBody
+        }) !== false
+        : this.drafts?.remove(this.noteId, this.clientSessionId) !== false;
     } catch (error) {
       this._reportError(error);
       ok = false;
@@ -865,6 +891,7 @@ export class NoteEditorSession {
   }
 
   async _handleSaveReply(reply, snapshot) {
+    this.ingestSaveClaims(reply);
     if (TERMINAL_STATES.has(this._state)) {
       return { type: "error", reason: this._state };
     }
@@ -921,6 +948,7 @@ export class NoteEditorSession {
     if (this._body === confirmedBody) {
       this._dirty = false;
       this._dirtySince = null;
+      this._draftUnresolved = false;
       this._cancelAutosave();
       this._removeDraft();
       this._setState("editing", null);
@@ -939,6 +967,7 @@ export class NoteEditorSession {
 
     // The server accepted older text; newer typing remains dirty and keeps its draft.
     this._dirty = true;
+    this._draftUnresolved = true;
     if (this._dirtySince == null) this._dirtySince = this._now();
     this._writeDraftNow(null);
     this._setState("editing", null);
@@ -955,6 +984,9 @@ export class NoteEditorSession {
   _handleSaveRejected(reply) {
     const reason = reply.reason ?? "rejected";
     this._saveQueued = false;
+    // Validation rejections keep the editable text but are not a lost race; only conflict,
+    // access and uncertainty markers need the protected recovery path.
+    this._draftUnresolved = reason !== "tooLarge" && reason !== "invalid";
     this._cancelAutosave();
     this._cancelPreview();
 
@@ -990,6 +1022,7 @@ export class NoteEditorSession {
     }
     this._reportError(error);
     this._saveQueued = false;
+    this._draftUnresolved = true;
     this._cancelAutosave();
     this._cancelPreview();
     if (this._state !== "conflict" && this._state !== "rejected") {
@@ -1014,6 +1047,7 @@ export class NoteEditorSession {
       this._reportError(error);
       reply = null;
     }
+    this.ingestSaveClaims(reply);
 
     const note = this._stateNote(reply);
     if (!note) {
@@ -1034,12 +1068,14 @@ export class NoteEditorSession {
       if (this._body === remoteBody) {
         this._dirty = false;
         this._dirtySince = null;
+        this._draftUnresolved = false;
         this._cancelAutosave();
         this._removeDraft();
         this._setState("editing", null);
         return { type: "noteSaveAck", accepted: true, reconciled: true, revision: this._confirmedRevision };
       }
       this._dirty = true;
+      this._draftUnresolved = true;
       this._writeDraftNow(null);
       this._setState("editing", null);
       if (this._canAutosaveNow()) this._ensureAutosaveScheduled();
@@ -1050,11 +1086,13 @@ export class NoteEditorSession {
       // The revision advanced but the body is different (or unavailable): do not overwrite.
       if (remoteBody !== null) this._confirmedBody = remoteBody;
       this._confirmedRevision = revision;
+      this._draftUnresolved = true;
       this._setState("conflict", "staleRevision");
       this._writeDraftNow(null);
       return { type: "noteSaveRejected", reason: "staleRevision", revision };
     }
 
+    this._draftUnresolved = true;
     this._setState("offline", "timeout");
     this._writeDraftNow(null);
     return { type: "timeout", reason: "timeout" };
@@ -1070,6 +1108,24 @@ export class NoteEditorSession {
     if (isObject(reply.noteState)) return reply.noteState;
     if (typeof reply.body === "string" || isRevision(reply.revision)) return reply;
     return null;
+  }
+
+  /**
+   * Stores the normalized shared recovery claims from a begin/state reply. Older direct
+   * replies that only carry an id-keyed page object are accepted by the pure helper.
+   */
+  ingestSaveClaims(reply) {
+    if (!isObject(reply)) return this._saveClaims;
+    let raw = reply.saveClaims;
+    if (raw === undefined && isObject(reply.note)) raw = reply.note.saveClaims;
+    if (raw === undefined && isObject(reply.noteState)) raw = reply.noteState.saveClaims;
+    if (raw === undefined && Array.isArray(reply.notes)) {
+      const entry = reply.notes.find(value => value?.noteId === this.noteId);
+      if (isObject(entry)) raw = entry.saveClaims;
+    }
+    if (raw === undefined) return this._saveClaims;
+    this._saveClaims = normalizeSaveClaims(raw, { now: this._now() });
+    return this.saveClaims;
   }
 
   // --- Preview --------------------------------------------------------------------------

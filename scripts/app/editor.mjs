@@ -112,6 +112,9 @@ export default class NoteEditor {
     this._storageUnavailable = false;
     this._pendingPasteIds = [];
     this._hint = null;
+    // Claim ids the author chose to leave alone during this app session. A fresh app/reload
+    // may offer them again until they expire or are resolved.
+    this._dismissedClaims = new Set();
 
     this._activated = false;
     this._hookStateId = null;
@@ -256,36 +259,43 @@ export default class NoteEditor {
     }
 
     let recoveryBody = null;
-    if (drafts && this._draftAvailable()) {
-      let draft = null;
+    const draftsAvailable = drafts && this._draftAvailable();
+    let draft = null;
+    if (draftsAvailable) {
       try {
         draft = drafts.load(noteId, sessionId);
       } catch (error) {
         this._reportError(error);
         draft = null;
       }
-      if (draft) {
-        const outcome = await recoverDraft({
-          draft,
-          note: confirmed,
-          exists,
-          drafts,
-          sessionId,
-          noteId,
-          transport,
-          t: this._t,
-          now: this._now,
-          host: globalThis.document?.body ?? this.root,
-          onDialog: dialog => { this._recoveryDialog = dialog; }
-        });
-        if (!outcome.proceed) {
-          this.noteId = null;
-          return { ok: false, type: "recovery", reason: outcome.reason ?? "deferred" };
-        }
-        if (outcome.note) confirmed = outcome.note;
-        if (outcome.exists !== undefined) exists = outcome.exists;
-        if (typeof outcome.body === "string") recoveryBody = outcome.body;
+    }
+    // In direct mode shared save claims are recovery evidence even when this tab has no local
+    // draft (for example the losing save came from another tab). Show them before the lease so
+    // a restore is an explicit choice; relay mode keeps its existing draft-only prompt.
+    if (draft || isDirectWriteMode()) {
+      const outcome = await recoverDraft({
+        draft,
+        note: confirmed,
+        exists,
+        drafts: drafts ?? { remove() { return false; } },
+        sessionId,
+        noteId,
+        transport,
+        t: this._t,
+        now: this._now,
+        host: globalThis.document?.body ?? this.root,
+        onDialog: dialog => { this._recoveryDialog = dialog; },
+        includeClaims: isDirectWriteMode(),
+        dismissedClaims: this._dismissedClaims,
+        resolveAuthor: authorId => globalThis.game?.users?.get?.(authorId)?.name ?? authorId
+      });
+      if (!outcome.proceed) {
+        this.noteId = null;
+        return { ok: false, type: "recovery", reason: outcome.reason ?? "deferred" };
       }
+      if (outcome.note) confirmed = outcome.note;
+      if (outcome.exists !== undefined) exists = outcome.exists;
+      if (typeof outcome.body === "string") recoveryBody = outcome.body;
     }
 
     if (!exists) {
