@@ -371,7 +371,7 @@ test("world appearance, broad envelopes and link appearance stay GM-only", async
   assert.deepEqual(page.system.links, linksBefore, "link appearance envelope stays gated");
 });
 
-test("shared graph tool actions are unavailable in direct mode, private tools are not", async () => {
+test("shared graph tool actions are available in direct and private modes", async () => {
   let view = "shared";
   const canvas = { readOnly: false, toggleLinkTool() {}, togglePinTool() {}, visualBoards: { toggle() {} } };
   const actionsHost = {
@@ -387,7 +387,8 @@ test("shared graph tool actions are unavailable in direct mode, private tools ar
   };
   const actions = createActions(actionsHost);
   for (const id of ["link.toggle", "pin.toggle", "board.toggle"]) {
-    assert.equal(actions.registry.get(id).available({}), false, `${id} is disabled on the shared direct board`);
+    assert.notEqual(actions.registry.get(id).available({}), false,
+      `${id} is available on the shared direct board now that its storage is keyed`);
   }
   assert.notEqual(actions.registry.get("note.create").available({}), false,
     "the supported note tool stays available");

@@ -12,7 +12,6 @@ import {
 } from "../actions/keybindings.mjs";
 import { createEscapeController } from "./escape.mjs";
 import { openPrivateAdmin } from "../private-admin.mjs";
-import { isDirectWriteMode } from "../../store/write-mode.mjs";
 
 const MODULE_ID = "fvtt-journalinator";
 const PREFERENCES_KEY = "actionBindings";
@@ -26,16 +25,6 @@ function currentCanvas(host) {
 function canWrite(host, canvas) {
   if (!canvas || canvas.readOnly) return false;
   return host._currentView() === "private" ? !!host._privateWorkspace()?.page : host._sharedWritable();
-}
-
-/**
- * Links, pins and visual sub-boards still rewrite whole arrays/objects. Their narrow direct
- * storage contract has not been proven, so the keyboard/action entry points must refuse them in
- * shared direct mode instead of opening a tool whose first write is guaranteed to fail. Private
- * workspaces are owner-scoped and keep the same behaviour as before.
- */
-function sharedGraphWritable(host) {
-  return host._currentView() === "private" || !isDirectWriteMode();
 }
 
 function selectedNoteId(host, canvas) {
@@ -78,7 +67,7 @@ function definitions(host) {
       host._topbar.prepareTool(canvas, "pin");
       canvas.togglePinTool();
       return true;
-    }, { available: () => canWrite(host, currentCanvas(host)) && sharedGraphWritable(host) }),
+    }, { available: () => canWrite(host, currentCanvas(host)) }),
     def("link.toggle", "JN.Actions.LinkToggle", creationCategory, () => {
       const canvas = currentCanvas(host);
       if (!canvas) return false;
@@ -86,7 +75,7 @@ function definitions(host) {
       canvas.toggleLinkTool();
       host._topbar.syncRailState?.();
       return true;
-    }, { available: () => canWrite(host, currentCanvas(host)) && sharedGraphWritable(host) }),
+    }, { available: () => canWrite(host, currentCanvas(host)) }),
     def("board.toggle", "JN.Actions.BoardToggle", creationCategory, () => {
       const canvas = currentCanvas(host);
       if (!canvas?.visualBoards) return false;
@@ -94,7 +83,7 @@ function definitions(host) {
       canvas.visualBoards.toggle();
       host._topbar.syncBoardTool();
       return true;
-    }, { available: () => canWrite(host, currentCanvas(host)) && sharedGraphWritable(host) }),
+    }, { available: () => canWrite(host, currentCanvas(host)) }),
     def("laser.toggle", "JN.Actions.LaserToggle", category, () => {
       host._laser.toggle();
       return true;
