@@ -2,6 +2,7 @@ import {
   applyAnchorEndpoint, applyEndpointFallback, planAnchorEndpoint
 } from "../../board/link-endpoints.mjs";
 import { MAIN_ANCHOR_ID } from "../../anchors.mjs";
+import { assertUnlocked } from "../../edit-session.mjs";
 import { linkAnchors, moveThreadPin } from "../../card-ports.mjs";
 import { defaultLinkCosmetics, resolveAttachment } from "../../presentation.mjs";
 import { validatedCreationAppearance } from "../../appearance/creation-defaults.mjs";
@@ -36,7 +37,11 @@ function anchorRemoveChanges(noteId, plan, changes) {
  */
 async function pruneOrphanAnchors(shared, layout) {
   if (!layout) return;
-  const changes = planAnchorPrune(allSharedNoteList(shared), layout);
+  const notes = allSharedNoteList(shared);
+  const skipNoteIds = new Set(notes
+    .map(note => note.id)
+    .filter(noteId => !assertUnlocked([noteId]).ok));
+  const changes = planAnchorPrune(notes, layout, { skipNoteIds });
   if (Object.keys(changes).length) await layout.update(changes);
 }
 

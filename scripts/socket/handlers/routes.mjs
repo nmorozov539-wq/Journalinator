@@ -10,6 +10,7 @@ import {
 } from "../../board/link-store.mjs";
 import { keyedBase, planAddLink, planDeleteLink, planPatchLink } from "../../board/link-write.mjs";
 import { planAnchorPrune } from "../../board/link-anchors.mjs";
+import { assertUnlocked } from "../../edit-session.mjs";
 import { LINK_MUTABLE_FIELDS, stableStringify } from "../../board/graph-ops.mjs";
 import {
   DOCUMENT_ID_RE, MAX_ANCHOR_ID_LENGTH, allSharedNoteList, cardBox, deepClone,
@@ -244,7 +245,11 @@ async function writeRoutePlans(shared, plans) {
 async function pruneOrphanAnchors(shared) {
   const layout = layoutPage(shared);
   if (!layout) return;
-  const changes = planAnchorPrune(allSharedNoteList(shared), layout);
+  const notes = allSharedNoteList(shared);
+  const skipNoteIds = new Set(notes
+    .map(note => note.id)
+    .filter(noteId => !assertUnlocked([noteId]).ok));
+  const changes = planAnchorPrune(notes, layout, { skipNoteIds });
   if (Object.keys(changes).length) await layout.update(changes);
 }
 

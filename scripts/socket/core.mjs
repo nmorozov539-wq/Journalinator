@@ -393,7 +393,10 @@ export async function pruneSharedAnchors(shared, layout = layoutPage(shared), li
   const keyed = allSharedNoteList(shared).some(page =>
     Number(page?.system?.linkStorageVersion) >= 1);
   if (keyed) {
-    const changes = planAnchorPrune(allSharedNoteList(shared), layout);
+    const skipNoteIds = new Set(allSharedNoteList(shared)
+      .map(page => page.id)
+      .filter(noteId => !cleanupUnlocked(noteId)));
+    const changes = planAnchorPrune(allSharedNoteList(shared), layout, { skipNoteIds });
     if (Object.keys(changes).length) await layout.update(changes);
     return;
   }

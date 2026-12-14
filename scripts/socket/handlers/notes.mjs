@@ -405,10 +405,13 @@ export async function handleDeleteNote(shared, message, senderUserId) {
       // Route-owner changes and the note's deleted metadata are written as narrow per-key updates.
       // A failure reverses only the keys this delete wrote; it never restores whole link arrays or
       // the card map. The ack lands only after every write succeeded.
+      const priorDeleted = deepClone(page.system.deleted ?? null);
       const entries = [...cleanup.entries, {
         page,
         changes: { "system.deleted": { at: Date.now(), by: senderUserId, lastCard, undoId } },
-        inverse: () => ({ "system.deleted": page.system.deleted ?? null })
+        // Capture the prior value now: a lazy `page.system.deleted` read would see the marker this
+        // operation just wrote and "restore" the failed deletion instead of removing it.
+        inverse: () => ({ "system.deleted": deepClone(priorDeleted) })
       }];
       const applied = await applyNarrowGraphWrites({
         label: "note deletion",
@@ -455,6 +458,7 @@ export async function handleDeleteNotes(shared, message, senderUserId) {
       const deletedAt = Date.now();
       const entries = [...cleanup.entries];
       for (const page of pages) {
+        const priorDeleted = deepClone(page.system.deleted ?? null);
         entries.push({
           page,
           changes: {
@@ -462,7 +466,7 @@ export async function handleDeleteNotes(shared, message, senderUserId) {
               at: deletedAt, by: senderUserId, lastCard: lastCards.get(page.id), undoId
             }
           },
-          inverse: () => ({ "system.deleted": page.system.deleted ?? null })
+          inverse: () => ({ "system.deleted": deepClone(priorDeleted) })
         });
       }
       const layoutChanges = layout
