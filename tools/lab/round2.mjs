@@ -37,8 +37,8 @@ export const ROUND2_REQUIREMENTS = Object.freeze({
 });
 
 export const ROUND2_SCENARIOS = Object.freeze([
-  "private", "users", "multitab", "recovery", "boardui", "graphui", "undos",
-  "gmflap", "setupfailure", "perf"
+  "setupfailure", "private", "users", "multitab", "recovery", "boardui", "graphui",
+  "undos", "gmflap", "perf"
 ]);
 
 const SKIN = Object.freeze({
@@ -52,6 +52,19 @@ const SKIN = Object.freeze({
 async function waitFor(client, fn, arg, { timeout = 20000, label = "condition" } = {}) {
   const started = Date.now();
   try {
+    if (fn.constructor.name === "AsyncFunction") {
+      let lastError = null;
+      while (Date.now() - started < timeout) {
+        try {
+          if (await client.page.evaluate(fn, arg)) return Date.now() - started;
+          lastError = null;
+        } catch (error) {
+          lastError = error;
+        }
+        await sleep(200);
+      }
+      throw lastError ?? new Error("condition remained false");
+    }
     await client.page.waitForFunction(fn, arg, { timeout });
     return Date.now() - started;
   } catch (error) {
@@ -919,6 +932,7 @@ async function scenarioMultitab(lab, check) {
   }, { requirement });
 
   await lab.close("Lab Alice (context 2)").catch(() => {});
+  await lab.close("Lab Alice (tab 2)").catch(() => {});
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -954,6 +968,7 @@ async function makeStaleClaim(lab, label, { x = 940, y = 620 } = {}) {
 }
 
 async function openClaimDialog(client, noteId) {
+  await fitFixtures(client, [noteId]);
   await openEditorViaUi(client, noteId);
   await waitSelector(client, ".jn-recovery-claims", { label: "claim recovery dialog" });
   await sleep(200);
@@ -1172,9 +1187,14 @@ async function scenarioBoardUi(lab, check) {
   await ensureNoGM(lab, alice);
   await ensureNoGM(lab, bob);
   await ensureDirect(lab);
-  const fixture = await lab.createNote(alice, "boardui-note", { x: 1040, y: 260 });
+  const origin = scenarioOrigin(lab, 0, 1800);
+  const fixture = await lab.createNote(alice, "boardui-note", { x: origin.x, y: origin.y });
   await lab.waitForCard(alice, fixture.noteId, { marker: fixture.marker });
   await lab.waitForCard(bob, fixture.noteId, { marker: fixture.marker });
+  // label.add places the label at the viewport center. Frame the new card first so the
+  // reusable lab world's older cards do not intercept its click gestures.
+  await fitFixtures(alice, [fixture.noteId]);
+  await fitFixtures(bob, [fixture.noteId]);
 
   let labelId = null;
   let labelText = null;
@@ -1421,8 +1441,8 @@ async function linksOf(client, noteId) {
 function scenarioOrigin(lab, dx = 0, dy = 0) {
   const seed = Number.parseInt(String(lab.config.runId ?? "").slice(0, 8), 16) || Date.now();
   return {
-    x: 3200 + (seed % 1600) + dx,
-    y: 2600 + (Math.floor(seed / 1600) % 1200) + dy
+    x: 10000 + (seed % 100000) + dx,
+    y: 5000 + (Math.floor(seed / 100000) % 10000) + dy
   };
 }
 
@@ -1440,8 +1460,10 @@ async function cardEdge(client, noteId, side = "right") {
     const rect = el.getBoundingClientRect();
     if (!rect.width || !rect.height) return null;
     return {
-      x: side === "left" ? rect.left + 2 : rect.right - 2,
-      y: rect.top + rect.height / 2
+      // The tool projects a paper click to its nearest edge. Use an interior spot: a
+      // two-pixel border click can land on the board or the edge-preview SVG instead.
+      x: rect.left + rect.width * (side === "left" ? 0.25 : 0.75),
+      y: rect.top + rect.height * 0.7
     };
   }, { id: noteId, side });
 }
@@ -1527,11 +1549,12 @@ async function cardAnchors(client, noteId) {
   }, noteId);
 }
 
-async function pinScreenPoint(client, noteId, anchorKind = "minor") {
-  return client.page.evaluate(({ id, kind }) => {
+async function pinScreenPoint(client, noteId, anchorKind = "minor", pinRef = null) {
+  return client.page.evaluate(({ id, kind, ref }) => {
     const pins = [...document.querySelectorAll(".jn-pin[data-pin-ref]")]
       .filter(pin => pin.dataset.noteId === id);
-    const pin = pins.find(entry => entry.dataset.anchorKind === kind) ?? pins.at(-1) ?? null;
+    const pin = (ref ? pins.find(entry => entry.dataset.pinRef === ref) : null)
+      ?? pins.find(entry => entry.dataset.anchorKind === kind) ?? pins.at(-1) ?? null;
     if (!pin) return null;
     const rect = pin.getBoundingClientRect();
     return {
@@ -1543,7 +1566,7 @@ async function pinScreenPoint(client, noteId, anchorKind = "minor") {
       width: rect.width,
       height: rect.height
     };
-  }, { id: noteId, kind: anchorKind });
+  }, { id: noteId, kind: anchorKind, ref: pinRef });
 }
 
 async function scenarioGraphUi(lab, check) {
@@ -1556,8 +1579,8 @@ async function scenarioGraphUi(lab, check) {
   await ensureDirect(lab);
   const origin = scenarioOrigin(lab);
   const source = await lab.createNote(alice, "graph-source", { x: origin.x, y: origin.y });
-  const target = await lab.createNote(alice, "graph-target", { x: origin.x + 420, y: origin.y });
-  const third = await lab.createNote(alice, "graph-third", { x: origin.x + 210, y: origin.y + 190 });
+  const target = await lab.createNote(alice, "graph-target", { x: origin.x + 650, y: origin.y });
+  const third = await lab.createNote(alice, "graph-third", { x: origin.x + 330, y: origin.y + 620 });
   await lab.waitForCard(alice, source.noteId, { marker: source.marker });
   await lab.waitForCard(alice, target.noteId, { marker: target.marker });
   await lab.waitForCard(alice, third.noteId, { marker: third.marker });
@@ -1594,14 +1617,19 @@ async function scenarioGraphUi(lab, check) {
     await alice.page.mouse.click(start.x, start.y);
     await sleep(180);
     await alice.page.mouse.click(end.x, end.y);
-    await waitFor(alice, ({ id, count }) => {
-      const canvas = globalThis.labApp?._sharedCanvas?.();
-      return (canvas?.linksById?.size ?? 0) > count;
-    }, { id: source.noteId, count: 0 }, { label: "link created" });
-    await sleep(400);
+    await waitFor(alice, async ({ sourceId, targetId }) => {
+      const { readLinks } = await import(
+        "/modules/fvtt-journalinator/scripts/board/link-store.mjs");
+      const ids = game.settings.get("fvtt-journalinator", "containerIds");
+      const page = game.journal.get(ids.shared)?.pages?.get(sourceId);
+      return !!page && readLinks(page).some(link => link.targetId === targetId);
+    }, { sourceId: source.noteId, targetId: target.noteId },
+    { label: "selected cards linked in storage" });
     const links = await linksOf(alice, source.noteId);
-    const link = links.find(entry => entry.targetId === target.noteId) ?? links[0];
-    assert.ok(link?.id, "the UI did not create a link between the selected cards");
+    const link = links.find(entry => entry.targetId === target.noteId);
+    assert.ok(link?.id,
+      `the UI did not create a link between the selected cards; source=${source.noteId} `
+      + `target=${target.noteId} links=${JSON.stringify(links)}`);
     linkId = link.id;
     await waitFor(bob, id => !!document.querySelector(
       `.jn-links g[data-id="${CSS.escape(id)}"]`), linkId, { label: "peer link render" });
@@ -1677,12 +1705,14 @@ async function scenarioGraphUi(lab, check) {
       await waitFor(bob, ({ noteId, id, value }) => {
         const canvas = globalThis.labApp?._sharedCanvas?.();
         const link = canvas?.linksById?.get(id);
-        return !!link && Math.abs(Number(link.thickness ?? -1) - value) < 0.01;
+        const thickness = link?.appearance?.values?.link?.thickness ?? link?.thickness;
+        return !!link && Math.abs(Number(thickness ?? -1) - value) < 0.01;
       }, { noteId: source.noteId, id: linkId, value: next },
       { label: "peer link thickness edit" });
       const after = (await linksOf(bob, source.noteId)).find(link => link.id === linkId);
-      assert.ok(Math.abs(Number(after?.thickness) - next) < 0.01,
-        `stored peer thickness ${after?.thickness} != ${next}`);
+      const afterThickness = after?.appearance?.values?.link?.thickness ?? after?.thickness;
+      assert.ok(Math.abs(Number(afterThickness) - next) < 0.01,
+        `stored peer thickness ${afterThickness} != ${next}`);
       await closeLinkSelection(alice);
       return { before, after };
     }, { requirement });
@@ -1745,26 +1775,44 @@ async function scenarioGraphUi(lab, check) {
     }, { requirement });
 
     await check(group, "pin-create-and-appearance-through-ui", async () => {
-      await alice.page.evaluate(() => { globalThis.labApp._actions.invoke("pin.toggle"); });
-      const box = await cardBox(alice, third.noteId);
-      assert.ok(box, "third card is not visible for pin placement");
-      await alice.page.mouse.click(box.x, box.y);
-      await waitFor(alice, id => {
+      const beforePins = await alice.page.evaluate(() => {
         const ids = game.settings.get("fvtt-journalinator", "containerIds");
         const layout = game.journal.get(ids.shared)?.pages?.get(ids.layoutPage);
-        return Object.keys(layout?.system?.cards?.[id]?.anchors ?? {}).length >= 2;
-      }, third.noteId, { label: "minor pin created" });
+        return Object.keys(layout?.system?.pins ?? {});
+      });
+      await alice.page.evaluate(() => { globalThis.labApp._actions.invoke("pin.toggle"); });
+      const boardPoint = await alice.page.evaluate(id => {
+        const card = document.querySelector(`.jn-card[data-id="${CSS.escape(id)}"]`);
+        const rect = card?.getBoundingClientRect();
+        return rect ? { x: rect.left - 70, y: rect.top + rect.height * 0.65 } : null;
+      }, third.noteId);
+      assert.ok(boardPoint, "third card is not visible for loose pin placement");
+      await alice.page.mouse.click(boardPoint.x, boardPoint.y);
+      await waitFor(alice, prior => {
+        const ids = game.settings.get("fvtt-journalinator", "containerIds");
+        const layout = game.journal.get(ids.shared)?.pages?.get(ids.layoutPage);
+        return Object.entries(layout?.system?.pins ?? {}).some(([pinId, pin]) =>
+          !prior.includes(pinId) && !pin?.noteId);
+      }, beforePins, { label: "loose board pin created" });
       await alice.page.evaluate(() => { globalThis.labApp._actions.invoke("pin.toggle"); });
       await sleep(300);
-      const point = await pinScreenPoint(alice, third.noteId, "minor");
+      const newPinId = await alice.page.evaluate(prior => {
+        const ids = game.settings.get("fvtt-journalinator", "containerIds");
+        const layout = game.journal.get(ids.shared)?.pages?.get(ids.layoutPage);
+        return Object.entries(layout?.system?.pins ?? {}).find(([pinId, pin]) =>
+          !prior.includes(pinId) && !pin?.noteId)?.[0] ?? null;
+      }, beforePins);
+      const point = await pinScreenPoint(alice, "", "minor", `p:${newPinId}`);
+      assert.equal(point?.ref, `p:${newPinId}`, "new board pin has no DOM element");
       assert.ok(point?.ref, "created pin has no DOM element");
       const beforeStyle = point.styleKey;
-      await alice.page.mouse.click(point.x, point.y, { button: "middle" });
+      await alice.page.mouse.click(point.x, point.y, { button: "right" });
       await waitSelector(alice, ".jn-pin-menu", { label: "pin appearance popover" });
       const chosen = await alice.page.evaluate(() => {
         const tiles = [...document.querySelectorAll(
           ".jn-pin-style-grid .jn-pin-style-option:not(.jn-pin-style-selected)")];
-        const tile = tiles[0] ?? null;
+        const tile = tiles.find(entry => entry.dataset.definitionId?.endsWith("pin-brass"))
+          ?? tiles[0] ?? null;
         if (!tile) return null;
         tile.click();
         return tile.dataset.definitionId;
@@ -1776,26 +1824,31 @@ async function scenarioGraphUi(lab, check) {
           });
         return { point };
       }
-      await waitFor(bob, ref => {
+      await waitFor(bob, ({ ref, definitionId }) => {
         const pin = document.querySelector(
           `.jn-pin[data-pin-ref="${CSS.escape(ref)}"]`);
-        return !!pin && pin.dataset.pinStyleKey !== undefined
-          && pin.dataset.pinStyleKey !== "default";
-      }, point.ref, { label: "peer pin appearance update" });
+        return !!pin && pin.dataset.pinDefinitionId === definitionId;
+      }, { ref: point.ref, definitionId: chosen }, { label: "peer pin appearance update" });
       const peerPin = await bob.page.evaluate(ref => {
         const pin = document.querySelector(`.jn-pin[data-pin-ref="${CSS.escape(ref)}"]`);
         return {
           present: !!pin,
           visible: !!pin && pin.getClientRects().length > 0,
-          styleKey: pin?.dataset.pinStyleKey ?? null,
+          definitionId: pin?.dataset.pinDefinitionId ?? null,
           className: pin?.className ?? null
         };
       }, point.ref);
       assert.equal(peerPin.present, true);
-      assert.notEqual(peerPin.styleKey, beforeStyle,
-        "pin appearance did not change from its previous style");
+      assert.equal(peerPin.definitionId, chosen,
+        "peer pin rendered a different appearance definition");
+      const peerStored = await bob.page.evaluate(pinId => {
+        const ids = game.settings.get("fvtt-journalinator", "containerIds");
+        const layout = game.journal.get(ids.shared)?.pages?.get(ids.layoutPage);
+        return layout?.system?.pins?.[pinId]?.appearance?.values?.pin?.definitionId ?? null;
+      }, newPinId);
+      assert.equal(peerStored, chosen, "peer stored a different pin appearance definition");
       const screenshot = await lab.artifacts.screenshot(bob.page, "pin-peer-appearance");
-      return { point, beforeStyle, chosen, peerPin, screenshot };
+      return { point, beforeStyle, chosen, peerPin, peerStored, screenshot };
     }, { requirement });
 
     await check(group, "link-delete-through-ui", async () => {
@@ -1872,10 +1925,10 @@ async function scenarioUndos(lab, check) {
   await ensureNoGM(lab, alice);
   await ensureNoGM(lab, bob);
   await ensureDirect(lab);
-  const origin = scenarioOrigin(lab);
+  const origin = scenarioOrigin(lab, 2600);
   const a = await lab.createNote(alice, "undo-a", { x: origin.x, y: origin.y });
-  const b = await lab.createNote(alice, "undo-b", { x: origin.x + 360, y: origin.y });
-  const c = await lab.createNote(alice, "undo-c", { x: origin.x + 720, y: origin.y });
+  const b = await lab.createNote(alice, "undo-b", { x: origin.x + 330, y: origin.y + 550 });
+  const c = await lab.createNote(alice, "undo-c", { x: origin.x + 650, y: origin.y });
   for (const fixture of [a, b, c]) {
     await lab.waitForGeometry(alice, fixture.noteId, fixture.x, fixture.y);
     await lab.waitForGeometry(bob, fixture.noteId, fixture.x, fixture.y);
@@ -2365,9 +2418,26 @@ async function scenarioSetupFailure(lab, check) {
     const audit = await setupOwnershipAudit(gm);
     assert.equal(Object.values(audit.sharedPlayers).some(level => level >= 3), true,
       "retry did not grant the parent");
+    const playerState = await alice.page.evaluate(async () => {
+      const { directModeWritable } = await import(
+        "/modules/fvtt-journalinator/scripts/store/direct-permissions.mjs");
+      const ids = game.settings.get("fvtt-journalinator", "containerIds");
+      const shared = game.journal.get(ids.shared);
+      const layout = shared?.pages?.get(ids.layoutPage);
+      return {
+        mode: game.settings.get("fvtt-journalinator", "sharedWriteMode"),
+        backupStatus: game.settings.get("fvtt-journalinator", "directModeOwnershipBackup")?.status ?? null,
+        sharedOwner: shared?.ownership?.[game.user.id] ?? null,
+        layoutOwner: layout?.ownership?.[game.user.id] ?? null,
+        writable: directModeWritable()
+      };
+    });
+    assert.equal(playerState.writable, true,
+      `player did not observe the completed setup: ${JSON.stringify(playerState)}`);
     const fixture = await lab.createNote(alice, "setupfailure-retry", { x: 1200, y: 480 });
-    assert.equal(fixture.reply?.type, "noteCreated", `retry write was ${fixture.reply?.type}`);
-    return { retry, audit, fixture: { noteId: fixture.noteId, type: fixture.reply?.type } };
+    assert.equal(fixture.reply?.type, "noteCreated",
+      `retry write was ${fixture.reply?.type}; player state ${JSON.stringify(playerState)}`);
+    return { retry, audit, playerState, fixture: { noteId: fixture.noteId, type: fixture.reply?.type } };
   }, { requirement });
 
   let rollbackFailure = null;
