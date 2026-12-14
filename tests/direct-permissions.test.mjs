@@ -411,6 +411,50 @@ test("a note created during direct mode keeps its data, becomes readable and los
   assert.equal(ownershipLevel(rolledBack.ownership, world.alice.id), 2);
 });
 
+test("removing a player prunes explicit grants on notes created during direct mode", async () => {
+  const world = await makeWorld();
+  world.containers.shared.ownership = { default: 0 };
+  world.layout().ownership = { default: 0 };
+  await enableDirect(world);
+
+  // Shape written by direct note creation: explicit OWNER for both players and the GM.
+  const page = await JournalEntryPage.create({
+    name: "created during direct while Bob was a player",
+    type: NOTE_TYPE,
+    ownership: {
+      default: -1,
+      [world.alice.id]: 3,
+      [world.bob.id]: 3,
+      [world.gm.id]: 3
+    },
+    system: { body: "still readable", revision: 1 }
+  }, { parent: world.containers.shared });
+
+  // Bob is deleted from the world while direct mode stays active.
+  world.setUsers([world.gm, world.alice]);
+  const reconciled = await reconcileDirectPermissions();
+  assert.equal(reconciled.ok, true);
+
+  const live = world.containers.shared.pages.get(page.id);
+  assert.equal(live.system.body, "still readable", "pruning ownership must not touch note data");
+  assertKeyAbsent(live.ownership, world.bob.id);
+  assert.equal(live.ownership[world.alice.id], 3, "the remaining player keeps shared write access");
+  assert.equal(live.ownership[world.gm.id], 3, "GM access is preserved");
+  assert.equal(live.ownership.default, -1, "the page keeps inheriting the parent default");
+
+  // A demotion to role 0 is the same revocation for another page created during direct mode.
+  world.bob.role = 0;
+  world.setUsers([world.gm, world.alice, world.bob]);
+  const afterDemotion = await JournalEntryPage.create({
+    name: "another page created during direct mode",
+    type: NOTE_TYPE,
+    ownership: { default: -1, [world.bob.id]: 3 },
+    system: { body: "demoted", revision: 1 }
+  }, { parent: world.containers.shared });
+  await reconcileDirectPermissions();
+  assertKeyAbsent(world.containers.shared.pages.get(afterDemotion.id).ownership, world.bob.id);
+});
+
 test("a second GM tab or second reconcile cannot corrupt or consume the backup", async () => {
   const world = await makeWorld();
   world.containers.shared.ownership = { default: 0 };

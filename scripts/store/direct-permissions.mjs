@@ -744,6 +744,23 @@ function newPageOwnership(current, gms) {
   return next;
 }
 
+/**
+ * A note created during direct mode carries an explicit OWNER grant for every participant at
+ * creation time. Such pages are not in the setup backup, so a later role downgrade or account
+ * deletion would otherwise leave a stale explicit grant that silently outlives the revocation.
+ * Prune only grants this module hands out (OWNER) for users who are no longer participants; GMs,
+ * the default/inherit entry and deliberate lower-level entries are preserved.
+ */
+function pruneUnrecordedPageGrants(current, { players, gms }) {
+  const next = clone(current);
+  const managed = new Set([...playersFromIds(players), ...playersFromIds(gms)]);
+  for (const [key, level] of Object.entries(next)) {
+    if (key === "default" || managed.has(key)) continue;
+    if (Number(level) >= OWNER) deleteLevel(next, key);
+  }
+  return next;
+}
+
 function recordedPageIds(backup) {
   const ids = new Set();
   for (const record of Object.values(backup?.documents ?? {})) {
@@ -963,6 +980,19 @@ export async function reconcileDirectPermissions({
   const priority = item => isProtectedDoc(item) ? 0 : item.key === "shared" ? 2 : 1;
   plans.sort((left, right) => priority(left.item) - priority(right.item));
 
+  // Notes created while direct mode was active were never captured in the backup. They still
+  // carry an explicit OWNER entry for every user who participated at creation time, so a removed
+  // or demoted player must lose that entry here rather than waiting for rollback.
+  const recordedPages = recordedPageIds(backup);
+  const unrecordedPagePlans = [];
+  for (const page of shared?.pages?.values?.() ?? []) {
+    if (recordedPages.has(page.id) || page.type !== NOTE_TYPE) continue;
+    const desired = pruneUnrecordedPageGrants(ownershipOf(page), { players, gms });
+    if (!sameOwnership(ownershipOf(page), desired)) {
+      unrecordedPagePlans.push({ page, desired });
+    }
+  }
+
   let changed = 0;
   const failures = [];
   let markersChanged = false;
@@ -985,6 +1015,18 @@ export async function reconcileDirectPermissions({
       grant.applied = level;
       grant.written = true;
       markersChanged = true;
+    }
+  }
+
+  for (const { page, desired } of unrecordedPagePlans) {
+    const result = await applyMapSafe(page, desired);
+    if (result.changed) changed += 1;
+    if (!result.verified) {
+      failures.push({
+        document: `page:${page.id}`,
+        id: page.id,
+        reason: result.error ?? "unverified"
+      });
     }
   }
 
