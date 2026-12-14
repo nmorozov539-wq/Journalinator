@@ -32,7 +32,7 @@ import {
 import { handleDirectSetNoteAttachment } from "./direct-attachment.mjs";
 import {
   handleDirectAddCardAnchor, handleDirectBoardPinAction, handleDirectMoveCardAnchor,
-  handleDirectRemoveCardAnchor, handleDirectSetMainPinEnabled
+  handleDirectRemoveCardAnchor, handleDirectSetMainPinEnabled, directPinCapabilities
 } from "./direct-pins.mjs";
 import { normalizeTemplateMeta } from "../templates.mjs";
 import {
@@ -175,6 +175,27 @@ function unsupportedReply(message, requestId, senderUserId) {
   return { type: "writeRejected", ...base };
 }
 
+/**
+ * Pin handlers return `{ok, status, applied, failed, reason}`. Non-reply callers get a falsy
+ * result for a refusal so an optimistic UI cannot treat it as success; reply callers get the
+ * typed policy reason and per-key details.
+ */
+function finishPinWrite(result, type, requestId, expectReply) {
+  if (result?.ok) return { ...result, ...replyBase(requestId) };
+  if (type === "setMainPinEnabled") notifyUnavailable(type);
+  if (expectReply) {
+    return {
+      type: "pinRejected",
+      ...replyBase(requestId),
+      reason: result?.reason ?? "rejected",
+      status: result?.status ?? "rejected",
+      applied: Array.isArray(result?.applied) ? result.applied : [],
+      failed: Array.isArray(result?.failed) ? result.failed : []
+    };
+  }
+  return false;
+}
+
 function refuseIncompatible(requestId, expectReply) {
   notifyUnavailable("incompatible");
   const base = { requestId, forUserId: globalThis.game?.user?.id ?? null, reason: "incompatible" };
@@ -284,19 +305,28 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
       return handleClearThreadPins(shared, message, senderUserId);
 
     case "addCardAnchor":
-      return handleDirectAddCardAnchor(shared, message, senderUserId);
+      return finishPinWrite(
+        await handleDirectAddCardAnchor(shared, message, senderUserId),
+        message.type, requestId, expectReply);
 
     case "moveCardAnchor":
-      return handleDirectMoveCardAnchor(shared, message, senderUserId);
+      return finishPinWrite(
+        await handleDirectMoveCardAnchor(shared, message, senderUserId),
+        message.type, requestId, expectReply);
 
     case "removeCardAnchor":
-      return handleDirectRemoveCardAnchor(shared, message, senderUserId);
+      return finishPinWrite(
+        await handleDirectRemoveCardAnchor(shared, message, senderUserId),
+        message.type, requestId, expectReply);
 
     case "boardPinAction":
-      return handleDirectBoardPinAction(shared, message, senderUserId);
+      return finishPinWrite(
+        await handleDirectBoardPinAction(shared, message, senderUserId),
+        message.type, requestId, expectReply);
 
     case "setMainPinEnabled":
-      return handleDirectSetMainPinEnabled(shared, message);
+      return finishPinWrite(
+        await handleDirectSetMainPinEnabled(shared, message), message.type, requestId, expectReply);
 
     case "setNoteAttachment":
       return handleDirectSetNoteAttachment(shared, message, senderUserId);
@@ -372,6 +402,7 @@ export function directUnsupportedTypes() {
 export function directCapabilities() {
   return {
     supported: [...DIRECT_SUPPORTED_WRITES, "createNote", "requestNoteEditState"],
+    refused: directPinCapabilities().refused,
     unsupported: directUnsupportedTypes()
   };
 }

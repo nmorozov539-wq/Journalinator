@@ -471,6 +471,50 @@ test("direct pins read keyed note links through the adapter", async () => {
   }
 });
 
+test("a version-0 page is migrated once by a pin write and keeps its legacy array dormant", async () => {
+  const { shared, layout, alice } = await setup();
+  // Legacy page: version 0 and an array that still holds the link.
+  const a = await JournalEntryPage.create({
+    name: "legacy-a",
+    type: `${MODULE_ID}.note`,
+    system: {
+      schemaVersion: 2, body: "# legacy-a", revision: 0, layout: "plain", skin: SKIN,
+      attachment: { ...ATTACHMENT }, links: [], authorId: "", createdAt: 0, updatedAt: 0,
+      deleted: null, lastSave: null, saveClaims: {}, linkStorageVersion: 0, linkMap: {}
+    }
+  }, { parent: shared });
+  const b = await makeKeyedNote(shared, "legacy-b");
+  addCard(layout, a.id, { legacyAnchor00001: { kind: "minor", x: 0.3, y: 0.5 } });
+  addCard(layout, b.id);
+  const link = linkFields({
+    id: "LegacyLink0000001", targetId: b.id, sourceAnchorId: "legacyAnchor00001"
+  });
+  await a.update({ "system.links": [link] });
+  const pageWrites = trackWrites(a);
+  try {
+    await handleMoveCardAnchor(shared, {
+      noteId: a.id, anchorId: "legacyAnchor00001", x: 0.6, y: 0.5
+    }, alice.id);
+    assert.equal(a.system.linkStorageVersion, 1, "the pin write migrated the page");
+    assert.deepEqual(a.system.links, [link], "the legacy array is left dormant, not rewritten");
+    assert.equal(a.system.linkMap[link.id].id, link.id);
+    assert.deepEqual(a.system.linkMap[link.id].sourcePoint, { x: 0.6, y: 0.5 });
+    assert.equal(readLinks(a).length, 1);
+    assertNoWholeLinkWrites(pageWrites.log);
+    for (const changes of pageWrites.log) {
+      for (const path of Object.keys(changes)) {
+        assert.ok(
+          path.startsWith("system.linkMap") || path === "system.linkStorageVersion"
+            || path === "system.linkMigration",
+          path
+        );
+      }
+    }
+  } finally {
+    pageWrites.restore();
+  }
+});
+
 test("canvas pin link refs resolve keyed note links", async () => {
   const { shared, layout } = await setup();
   const a = await makeKeyedNote(shared, "canvas-a");
