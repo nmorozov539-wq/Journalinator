@@ -19,6 +19,7 @@
  * Legacy title/kind/style/presentation/blocks/image/hint/hidden payloads are rejected.
  */
 import { DEFAULT_CARD_PORTS, linkAnchors, validCardPorts } from "./card-ports.mjs";
+import { readLinks } from "./board/link-store.mjs";
 import { isSafeTargetId } from "./board/keys.mjs";
 import { validAnchorId } from "./anchors.mjs";
 import { normalizePinLink, validPinPosition } from "./board-pins.mjs";
@@ -395,13 +396,19 @@ function refOwner(ref, boardPins) {
   return "";
 }
 
-/** Counts links and route waypoints that a copy of `noteIds` would have to drop. */
+/**
+ * Counts links and route waypoints that a copy of `noteIds` would have to drop.
+ *
+ * Both private records (`links` arrays) and shared pages (version-1 keyed maps) are read through
+ * the link adapter, so a shared note's post-migration links are counted exactly like its legacy
+ * array links used to be.
+ */
 function countDrops(notes, selected) {
   let droppedLinks = 0;
   let droppedWaypoints = 0;
   for (const noteId of selected) {
     const note = notes[noteId];
-    for (const link of Array.isArray(note?.links) ? note.links : []) {
+    for (const link of readLinks(note)) {
       const targetId = typeof link?.targetId === "string" ? link.targetId : null;
       if (!targetId || !selected.has(targetId) || targetId === noteId) {
         droppedLinks += 1;
@@ -458,8 +465,8 @@ export function countSharedTransferDrops(sharedPages, noteIds) {
     .filter(id => typeof id === "string" && liveSharedPage(pages.get(id))));
   const notes = {};
   for (const id of selected) {
-    const system = sharedSystem(pages.get(id));
-    notes[id] = { links: Array.isArray(system.links) ? system.links : [] };
+    // Pass the page's system through unchanged: `countDrops` resolves keyed links itself.
+    notes[id] = sharedSystem(pages.get(id));
   }
   return countDrops(notes, selected);
 }
@@ -479,7 +486,9 @@ function sharedTransferNote(page) {
     ...(template ? { template } : {}),
     ...(creationTypeId ? { creationTypeId } : {}),
     attachment: resolveAttachment({ attachment: system.attachment }),
-    links: (Array.isArray(system.links) ? system.links : []).map(packLink),
+    // Shared pages migrate to keyed storage on the first link write; the private transfer format
+    // deliberately stays a plain array. Convert only at this boundary.
+    links: readLinks(page).map(packLink),
     authorId: typeof system.authorId === "string" ? system.authorId : "",
     createdAt: finite(system.createdAt) ? system.createdAt : Date.now(),
     updatedAt: finite(system.updatedAt) ? system.updatedAt : Date.now(),
@@ -667,7 +676,7 @@ export function buildPrivateTransfer(workspace, noteIds, {
       ...(template ? { template } : {}),
       ...(creationTypeId ? { creationTypeId } : {}),
       attachment: resolveAttachment({ attachment: source.attachment }),
-      links: (Array.isArray(source.links) ? source.links : []).map(packLink),
+      links: readLinks(source).map(packLink),
       authorId: typeof source.authorId === "string" ? source.authorId : "",
       createdAt: finite(source.createdAt) ? source.createdAt : Date.now(),
       updatedAt: finite(source.updatedAt) ? source.updatedAt : Date.now(),
@@ -775,7 +784,7 @@ export function buildClipboardTransfer(source, {
         ...(template ? { template } : {}),
         ...(creationTypeId ? { creationTypeId } : {}),
         attachment: resolveAttachment({ attachment: record.attachment }),
-        links: (Array.isArray(record.links) ? record.links : []).map(packLink),
+        links: readLinks(record).map(packLink),
         authorId: typeof record.authorId === "string" ? record.authorId : "",
         createdAt: finite(record.createdAt) ? record.createdAt : Date.now(),
         updatedAt: finite(record.updatedAt) ? record.updatedAt : Date.now(),
@@ -1063,7 +1072,7 @@ export function importPrivateTransfer(workspace, transfer, recipientId, {
 
   const usedLinkIds = new Set();
   for (const note of Object.values(result.notes)) {
-    for (const link of Array.isArray(note?.links) ? note.links : []) {
+    for (const link of readLinks(note)) {
       if (typeof link?.id === "string") usedLinkIds.add(link.id);
     }
   }

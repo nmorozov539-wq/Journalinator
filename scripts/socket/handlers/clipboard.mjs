@@ -5,7 +5,10 @@ import {
 import {
   sharedSourceExpectation, sameExpectation, stableHash
 } from "../../clipboard-model.mjs";
-import { endpointPinRef, removePinWaypoints } from "../../board/pin-merge.mjs";
+import { endpointPinRef, routePinRef } from "../../board/pin-merge.mjs";
+import { applyFoundryChanges, LINK_STORAGE_FIELDS, LINK_STORAGE_VERSION, readLinks }
+  from "../../board/link-store.mjs";
+import { planDeleteLink, planPatchLink } from "../../board/link-write.mjs";
 import { validAnchorId } from "../../anchors.mjs";
 import { validPinPosition } from "../../board-pins.mjs";
 import {
@@ -112,6 +115,111 @@ function expectationFields(expectation) {
 function receiptResult(userId, operationId, type, fields = {}) {
   const payload = { type, operationId, forUserId: userId, ...fields };
   return remember(userId, operationId, payload);
+}
+
+function isKeyedPage(page) {
+  const version = page?.system?.[LINK_STORAGE_FIELDS.version];
+  return Number(version) >= LINK_STORAGE_VERSION.KEYED;
+}
+
+function endpointRemoved(link, ownerId, removedRefs) {
+  return removedRefs.size > 0
+    && (removedRefs.has(endpointPinRef(link, ownerId, "source"))
+      || removedRefs.has(endpointPinRef(link, link.targetId, "target")));
+}
+
+/**
+ * Plan the link cleanup for a Cut.
+ *
+ * A link whose endpoint is one of the removed free pins is deleted. A surviving link only loses
+ * the route waypoints that belong to the removed pins or the cut notes.
+ *
+ * Version-1 pages go through `link-write.mjs`: one tombstone/field path per affected link, so an
+ * unrelated link or another player's edit is never overwritten and no whole `system.links` array
+ * is written. Legacy (version 0) pages keep the existing array path for rollout compatibility:
+ * the array is still authoritative there, and rewriting it with a keyed plan would leave the
+ * legacy projection stale (and would silently migrate the page during a Cut, breaking the
+ * array-based Undo snapshot). New paste/publish pages start at version 0 and migrate on their
+ * first *link* write; a Cut only patches waypoints, so it is not that migration point.
+ */
+function planCutLinkCleanup(shared, { removedRefs, deletedIds, at, by }) {
+  const pageWrites = [];
+  const owners = new Set();
+  for (const owner of allSharedNoteList(shared)) {
+    const links = readLinks(owner);
+    if (!links.length) continue;
+
+    if (!isKeyedPage(owner)) {
+      let changed = false;
+      const kept = [];
+      for (const link of links) {
+        if (endpointRemoved(link, owner.id, removedRefs)) {
+          changed = true;
+          continue;
+        }
+        let next = link;
+        if (removedRefs.size && Array.isArray(link.routeAnchors)
+            && link.routeAnchors.some(entry => removedRefs.has(routePinRef(entry)))) {
+          next = { ...next, routeAnchors: next.routeAnchors.filter(
+            entry => !removedRefs.has(routePinRef(entry))
+          ) };
+        }
+        if (deletedIds.size && Array.isArray(next.routeAnchors)
+            && next.routeAnchors.some(entry => deletedIds.has(entry?.noteId))) {
+          next = { ...next, routeAnchors: next.routeAnchors.filter(
+            entry => !deletedIds.has(entry?.noteId)
+          ) };
+        }
+        if (next !== link) changed = true;
+        kept.push(next);
+      }
+      if (!changed) continue;
+      pageWrites.push([owner, { "system.links": kept }]);
+      owners.add(owner.id);
+      continue;
+    }
+
+    const actions = [];
+    for (const link of links) {
+      if (endpointRemoved(link, owner.id, removedRefs)) {
+        actions.push({ kind: "delete", link });
+        continue;
+      }
+      const routes = Array.isArray(link.routeAnchors) ? link.routeAnchors : null;
+      if (!routes || !routes.length) continue;
+      const kept = routes.filter(entry => {
+        if (removedRefs.size && removedRefs.has(routePinRef(entry))) return false;
+        return !(deletedIds.size && typeof entry?.noteId === "string"
+          && deletedIds.has(entry.noteId));
+      });
+      if (kept.length !== routes.length) {
+        actions.push({ kind: "patch", link, routeAnchors: kept });
+      }
+    }
+    if (!actions.length) continue;
+
+    const changes = {};
+    // `projected` advances after each plan so a delete's tombstone blocks a later patch and a
+    // migration's new keys are visible to the next plan. Changes are merged into one update.
+    let projected = owner;
+    let failed = null;
+    for (const action of actions) {
+      const plan = action.kind === "delete"
+        ? planDeleteLink(projected, action.link.id, { at, by, reason: "cut" }, { at, by })
+        : planPatchLink(projected, action.link.id, { routeAnchors: action.routeAnchors },
+          { at, by });
+      if (!plan.ok) {
+        failed = plan.reason;
+        break;
+      }
+      Object.assign(changes, plan.changes);
+      projected = { system: applyFoundryChanges(projected.system, plan.changes) };
+    }
+    if (failed) return { ok: false, reason: failed };
+    pageWrites.push([owner, changes]);
+    owners.add(owner.id);
+  }
+  return { ok: true, pageWrites, owners };
 }
 
 /** Validate a Cut's captured source before touching the destination. */
@@ -236,7 +344,10 @@ export async function handleClipboardPasteShared(shared, message, senderUserId) 
           template: normalizeTemplateMeta(note.template),
           ...(creationTypeId ? { creationTypeId } : {}),
           attachment: note.attachment,
+          // Paste creates a legacy (version 0) destination from the transfer array. The shared
+          // adapter migrates the page on its first link write; never seed a partial keyed map.
           links: note.links,
+          linkStorageVersion: 0,
           ...(cleanIncomingAppearance(note.appearance) ? { appearance: cleanIncomingAppearance(note.appearance) } : {}),
           authorId: senderUserId,
           createdAt: now,
@@ -276,7 +387,7 @@ export async function handleClipboardPasteShared(shared, message, senderUserId) 
       ...(creationTypeId ? { creationTypeId } : {}),
       revision: 0, source: "paste", createdAt: now
     });
-    for (const link of note.links ?? []) {
+    for (const link of readLinks(created)) {
       fireThreadCreated({
         noteId: created.id, linkId: link.id, targetId: link.targetId,
         authorId: senderUserId, kind: "note-link", board: false
@@ -394,49 +505,21 @@ export async function handleClipboardRemoveShared(shared, message, senderUserId)
 
   const removedRefs = new Set(freePinIds.map(id => `p:${id}`));
   const deletedIds = new Set(noteIds);
-  const pageWrites = [];
-  const owners = new Set(noteIds);
-  for (const owner of allSharedNoteList(shared)) {
-    const original = owner.system.links ?? [];
-    let changed = false;
-    let links = original;
-    if (removedRefs.size) {
-      const kept = [];
-      for (const link of links) {
-        if (removedRefs.has(endpointPinRef(link, owner.id, "source"))
-            || removedRefs.has(endpointPinRef(link, link.targetId, "target"))) {
-          changed = true;
-          continue;
-        }
-        const next = removePinWaypoints(link, removedRefs);
-        if (next !== link) changed = true;
-        kept.push(next);
-      }
-      links = kept;
-    }
-    if (deletedIds.size) {
-      links = links.map(link => {
-        const routes = link?.routeAnchors;
-        if (!Array.isArray(routes) || !routes.some(route => deletedIds.has(route?.noteId))) {
-          return link;
-        }
-        changed = true;
-        return {
-          ...link,
-          routeAnchors: routes.filter(route => !deletedIds.has(route?.noteId))
-        };
-      });
-    }
-    if (changed) {
-      pageWrites.push([owner, { "system.links": links }]);
-      owners.add(owner.id);
-    }
+  const now = Date.now();
+  const cleanup = planCutLinkCleanup(shared, {
+    removedRefs, deletedIds, at: now, by: senderUserId
+  });
+  if (!cleanup.ok) {
+    console.error("Journalinator: clipboard cut link plan failed", cleanup.reason);
+    return reply(message, "clipboardRejected", { operationId, reason: "write-failed" });
   }
+  const pageWrites = cleanup.pageWrites;
+  const owners = new Set([...noteIds, ...cleanup.owners]);
   if (!unlockedOrReject([...owners], senderUserId)) {
     return reply(message, "clipboardRejected", { operationId, reason: "locked-source" });
   }
 
-  const deletedAt = Date.now();
+  const deletedAt = now;
   const undoId = foundry.utils.randomID();
   const lastCards = new Map(pages.map(page => [page.id, deepClone(layout.system.cards?.[page.id] ?? null)]));
   for (const page of pages) {

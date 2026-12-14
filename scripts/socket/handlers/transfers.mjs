@@ -7,6 +7,7 @@ import {
   importPrivateTransfer
 } from "../../private-transfer.mjs";
 import { isSafeLabelId, isSafeTargetId } from "../../board/keys.mjs";
+import { readLinks } from "../../board/link-store.mjs";
 import {
   MODULE_ID, cleanIncomingAppearance, deepClone, fireThreadCreated, isObject, layoutPage,
   liveSharedNoteList, notePageName, pinRefNoteIds, sharedWorldWritable, unlockedOrReject
@@ -362,7 +363,11 @@ export async function handlePublishPrivateMessage(message, senderUserId) {
           template: normalizeTemplateMeta(note.template),
           ...(creationTypeId ? { creationTypeId } : {}),
           attachment: note.attachment,
+          // Publish deliberately creates a legacy (version 0) page from the private array. The
+          // keyed adapter migrates it on the first shared link write; writing a half-built
+          // linkMap here would race that migration and split the representation.
           links: note.links,
+          linkStorageVersion: 0,
           ...(cleanIncomingAppearance(note.appearance) ? { appearance: cleanIncomingAppearance(note.appearance) } : {}),
           authorId: senderUserId,
           createdAt: now,
@@ -414,7 +419,7 @@ export async function handlePublishPrivateMessage(message, senderUserId) {
       source: "paste",
       createdAt: now
     });
-    for (const link of note.links ?? []) {
+    for (const link of readLinks(created)) {
       fireThreadCreated({
         noteId: created.id,
         linkId: link.id,
