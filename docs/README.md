@@ -16,6 +16,8 @@ Contributor documentation for the current source:
 - [GM-independent overnight report](GM-OFFLINE-OVERNIGHT-REPORT.md) — narrow direct writes,
   reversible permissions, visible Markdown recovery, trash/labels/appearance, gated board graph
   proof, performance instrumentation and the latest live two-player evidence.
+- [GM-independent Round 2 report](GM-OFFLINE-ROUND-2-REPORT.md) — keyed link/pin/route storage,
+  direct board features, per-user undo, copy/paste, recovery budgets and the Round 2 live matrix.
 - [Appearance API](APPEARANCE-API.md) — targets, envelopes, definitions, resolution, renderers,
   interface tokens, writes and extension rules for `scripts/appearance/`.
 - [Undo and Redo](UNDO-REDO.md) — independent shared/private canvas histories, native text

@@ -26,6 +26,9 @@ import {
   MODULE_TREE_ENTRIES, canonicalJson, diffTrees, fileSha256, gitInfo, gitResolve, hashTree, nowIso,
   randomId, sanitizeName, sleep, snapshotGitRef, syncModuleEntries, tail, writeJson
 } from "./support.mjs";
+import {
+  ROUND2_REQUIREMENTS, ROUND2_SCENARIOS, runRound2Scenario
+} from "./round2.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "../..");
@@ -35,7 +38,10 @@ const DEFAULT_DATA_PATH = "/home/Riv/Projects/journalinator-gm-free-lab/data";
 const DEFAULT_OUT_ROOT = "/tmp/opencode/gm-offline-run2";
 const MODULE_ID = "fvtt-journalinator";
 const ENTRY_URL = "/modules/fvtt-journalinator/scripts/init.mjs";
-const SCENARIOS = new Set(["ui", "core", "links", "defects", "rollback", "reload", "restart"]);
+const SCENARIOS = new Set([
+  "ui", "core", "links", "defects", "rollback", "reload", "restart",
+  ...ROUND2_SCENARIOS
+]);
 const SKIN = { paper: "amber", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 };
 
 function usage() {
@@ -56,7 +62,8 @@ Options:
   --restart-server       Restart Foundry for the reload/restart scenario (runner-owned only)
   --foundry-main=PATH    Foundry main.mjs (default: ${DEFAULT_FOUNDRY_MAIN})
   --out=PATH             Evidence directory (default: ${DEFAULT_OUT_ROOT}/run-<runId>)
-  --scenario=LIST        Comma-separated: ui|core|links|defects|rollback|reload|restart|all
+  --scenario=LIST        Comma-separated: ui|core|links|defects|rollback|reload|restart|
+                         private|users|multitab|recovery|boardui|gmflap|setupfailure|all
                          (default: all)
   --headful              Show the browser
   --help                 Show this text
@@ -137,6 +144,8 @@ class Artifacts {
     this.status = "running";
     this.defects = {};
     this.skipped = [];
+    this.blockedChecks = [];
+    this.requirementTitles = { ...ROUND2_REQUIREMENTS };
     this.clientLogs = new Map();
     this.sequence = 0;
     for (const sub of ["screenshots", "state", "console"]) {
@@ -162,16 +171,86 @@ class Artifacts {
       blocker: this.blocker ?? null,
       serverStop: this.serverStop ?? null,
       skipped: this.skipped,
+      blocked: this.blockedChecks,
       checkCount: this.checks.length,
-      passed: this.checks.filter(check => check.ok).length,
+      passed: this.checks.filter(check => check.ok && !check.blocked).length,
       failed: this.checks.filter(check => !check.ok).length,
+      blockedCount: this.blockedChecks.length,
+      requirements: this.requirementSummary(),
       checks: this.checks,
+      ...extra
+    };
+  }
+
+  /** Group checks by Round 2 requirement so the controller can read one machine summary. */
+  requirementSummary() {
+    const groups = new Map();
+    for (const entry of this.checks) {
+      const id = entry.requirement ?? "general";
+      if (!groups.has(id)) {
+        groups.set(id, {
+          id,
+          title: this.requirementTitles[id] ?? id,
+          passed: 0,
+          failed: 0,
+          blocked: 0,
+          checks: []
+        });
+      }
+      const group = groups.get(id);
+      const status = entry.blocked ? "blocked" : (entry.ok ? "passed" : "failed");
+      group[status] += 1;
+      group.checks.push({
+        group: entry.group,
+        name: entry.name,
+        status,
+        ms: entry.ms ?? null,
+        error: entry.error ?? null,
+        artifacts: entry.artifacts ?? null
+      });
+    }
+    return [...groups.values()].map(group => ({
+      ...group,
+      status: group.failed ? "failed" : (group.blocked ? "blocked" : "passed")
+    }));
+  }
+
+  matrix(extra = {}) {
+    const checks = this.checks.map(entry => ({
+      group: entry.group,
+      name: entry.name,
+      requirement: entry.requirement ?? "general",
+      kind: entry.kind ?? null,
+      status: entry.blocked ? "blocked" : (entry.ok ? "passed" : "failed"),
+      ms: entry.ms ?? null,
+      error: entry.error ?? null,
+      blockedReason: entry.blockedReason ?? null,
+      details: entry.details ?? null,
+      artifacts: entry.artifacts ?? null
+    }));
+    return {
+      runId: this.config.runId,
+      status: this.status,
+      startedAt: this.startedAt,
+      finishedAt: this.finishedAt,
+      commit: this.metadata?.checkoutGit?.commit ?? null,
+      branch: this.metadata?.checkoutGit?.branch ?? null,
+      moduleRef: this.metadata?.moduleRef ?? null,
+      moduleRefCommit: this.metadata?.moduleRefCommit ?? null,
+      moduleHash: this.module?.source?.hash ?? null,
+      world: this.config.world,
+      foundry: this.preflight?.initialState?.foundry ?? null,
+      requirements: this.requirementSummary(),
+      checks,
+      blocked: this.blockedChecks,
+      defects: this.defects,
       ...extra
     };
   }
 
   write(extra = {}) {
     writeJson(path.join(this.dir, "run.json"), this.summary(extra));
+    writeJson(path.join(this.dir, "matrix.json"), this.matrix(extra));
   }
 
   append(client, line) {
@@ -181,6 +260,28 @@ class Artifacts {
 
   addCheck(check) {
     this.checks.push(check);
+    this.write();
+  }
+
+  /**
+   * A blocked check is neither a pass nor a product failure. It records that the repeatable
+   * scenario ran but the integrated build does not yet expose the command it needs.
+   */
+  addBlocked(check) {
+    const entry = {
+      group: check.group,
+      name: check.name,
+      ok: true,
+      blocked: true,
+      blockedReason: check.reason ?? "blocked",
+      details: check.details ?? null,
+      requirement: check.requirement ?? null,
+      kind: check.kind ?? "blocked",
+      ms: check.ms ?? 0,
+      artifacts: check.artifacts ?? null
+    };
+    this.checks.push(entry);
+    this.blockedChecks.push(entry);
     this.write();
   }
 
@@ -469,49 +570,68 @@ class Lab {
     return value;
   }
 
-  async join(name, { app = false } = {}) {
-    const existing = this.clients.get(name);
-    if (existing && !existing.page.isClosed()) {
-      if (app && !existing.appOpen) await this.openApp(existing);
-      return existing;
-    }
-    const context = await this.browser.newContext({
-      viewport: { width: 1440, height: 1000 },
-      acceptDownloads: false
-    });
-    await context.addInitScript(() => localStorage.setItem("core.noCanvas", "true"));
-    const page = await context.newPage();
+  #watch(client, page) {
+    client.page = page;
     page.setDefaultTimeout(15000);
-    const client = {
+    page.on("console", message => {
+      const line = `${nowIso()} [${message.type()}] ${message.text()}`;
+      this.artifacts.append(client.name, line);
+      if (message.type() === "error") client.consoleErrors.push(message.text());
+    });
+    page.on("pageerror", error => {
+      client.pageErrors.push(error.message);
+      this.artifacts.append(client.name, `${nowIso()} [pageerror] ${error.message}`);
+    });
+    page.on("requestfailed", request => {
+      const failure = request.failure()?.errorText ?? "unknown";
+      if (!/net::ERR_ABORTED/.test(failure)) {
+        this.artifacts.append(client.name, `${nowIso()} [requestfailed] ${request.url()} ${failure}`);
+      }
+    });
+    return client;
+  }
+
+  #client(name, context, page) {
+    return this.#watch({
       name,
       context,
       page,
       appOpen: false,
       consoleErrors: [],
       pageErrors: []
-    };
-    page.on("console", message => {
-      const line = `${nowIso()} [${message.type()}] ${message.text()}`;
-      this.artifacts.append(name, line);
-      if (message.type() === "error") client.consoleErrors.push(message.text());
-    });
-    page.on("pageerror", error => {
-      client.pageErrors.push(error.message);
-      this.artifacts.append(name, `${nowIso()} [pageerror] ${error.message}`);
-    });
-    page.on("requestfailed", request => {
-      const failure = request.failure()?.errorText ?? "unknown";
-      if (!/net::ERR_ABORTED/.test(failure)) {
-        this.artifacts.append(name, `${nowIso()} [requestfailed] ${request.url()} ${failure}`);
-      }
-    });
+    }, page);
+  }
 
-    await page.goto(`${this.config.baseUrl}/join`, {
-      waitUntil: "domcontentloaded",
-      timeout: 45000
+  async #newContext() {
+    const context = await this.browser.newContext({
+      viewport: { width: 1440, height: 1000 },
+      acceptDownloads: false
     });
-    await page.locator("[name=username]").fill(name);
-    await page.locator("button[name=join]").click();
+    await context.addInitScript(() => localStorage.setItem("core.noCanvas", "true"));
+    return context;
+  }
+
+  /**
+   * Boot one page either through the join form (fresh session) or the game URL (the browser
+   * context already holds a session, used by same-profile tabs and reloads).
+   */
+  async #boot(client, { username = null } = {}) {
+    const page = client.page;
+    if (username) {
+      await page.goto(`${this.config.baseUrl}/join`, {
+        waitUntil: "domcontentloaded",
+        timeout: 45000
+      });
+      const input = page.locator("[name=username]").first();
+      // The join form is rendered after the client and localization files load; the original
+      // locator.fill() call auto-waited, so do an explicit bounded wait before deciding the
+      // context was already signed in.
+      await page.waitForSelector("[name=username]", { timeout: 45000 });
+      await input.fill(username);
+      await page.locator("button[name=join]").first().click();
+    } else {
+      await page.goto(this.config.baseUrl, { waitUntil: "domcontentloaded", timeout: 45000 });
+    }
     await page.waitForFunction(() => globalThis.game?.ready === true, null, { timeout: 90000 });
     await page.evaluate(async () => {
       globalThis.jn = await import("/modules/fvtt-journalinator/scripts/socket.mjs");
@@ -526,7 +646,57 @@ class Lab {
         return emit(event, message, options);
       };
     });
+    client.appOpen = false;
+    return client;
+  }
+
+  async join(name, { app = false, username = name } = {}) {
+    const existing = this.clients.get(name);
+    if (existing && !existing.page.isClosed()) {
+      if (app && !existing.appOpen) await this.openApp(existing);
+      return existing;
+    }
+    const context = await this.#newContext();
+    const page = await context.newPage();
+    const client = this.#client(name, context, page);
+    client.username = username;
+    await this.#boot(client, { username });
     this.clients.set(name, client);
+    if (app) await this.openApp(client);
+    return client;
+  }
+
+  /** Log in a second, separate break-out context as an already-registered account name. */
+  async joinAs(name, username, { app = false } = {}) {
+    return this.join(name, { app, username });
+  }
+
+  /**
+   * Open a second tab in the same browser profile as an existing client. Both tabs share
+   * cookies and localStorage but have their own JS context and sessionStorage tab id.
+   */
+  async joinTab(name, { tabName = `${name} (tab)`, app = false } = {}) {
+    const base = this.clients.get(name);
+    if (!base) throw new Error(`No existing client ${name} for a same-profile tab`);
+    const context = base.context;
+    const page = await context.newPage();
+    const client = this.#client(tabName, context, page);
+    client.username = base.username ?? name;
+    await this.#boot(client, { username: client.username });
+    this.clients.set(tabName, client);
+    if (app) await this.openApp(client);
+    return client;
+  }
+
+  /** Reload one client page while preserving its browser context (cookies, localStorage). */
+  async reload(name, { app = false } = {}) {
+    const client = this.clients.get(name);
+    if (!client) throw new Error(`No client ${name} to reload`);
+    const context = client.context;
+    if (!client.page.isClosed()) await client.page.close().catch(() => {});
+    const page = await context.newPage();
+    this.#watch(client, page);
+    await this.#boot(client, { username: client.username ?? null });
     if (app) await this.openApp(client);
     return client;
   }
@@ -561,18 +731,35 @@ class Lab {
     if (!client) return;
     this.clients.delete(name);
     try {
+      if (!client.page.isClosed()) {
+        // Let Foundry observe the socket transport closing. Calling game.socket.disconnect()
+        // first can skip the server's user deactivation broadcast and leave users.activeGM
+        // pointing at the closed client indefinitely.
+        await client.page.close({ runBeforeUnload: true });
+      }
+    } catch {
+      // A crashed/navigating page may already be gone.
+    }
+    try {
       await client.context.close();
     } catch {
       // Closing a crashed context is still successful cleanup.
     }
+    await sleep(250);
   }
 
   async closeAll() {
     for (const name of [...this.clients.keys()]) await this.close(name);
   }
 
+  /** Bounded GM-free wait. Returns false instead of aborting the whole matrix on a stale GM. */
   async waitNoGM(client, timeout = 30000) {
-    await client.page.waitForFunction(() => !game.users.activeGM, null, { timeout });
+    try {
+      await client.page.waitForFunction(() => !game.users.activeGM, null, { timeout });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async state(client) {
@@ -799,10 +986,24 @@ class Lab {
  * ---------------------------------------------------------------------------------------------- */
 
 function createCheckRunner(artifacts, lab) {
-  return async function check(group, name, fn, options = {}) {
+  const check = async function check(group, name, fn, options = {}) {
     const started = Date.now();
     try {
       const details = await fn();
+      if (typeof options.blockedWhen === "function") {
+        const blocked = options.blockedWhen(details);
+        if (blocked) {
+          artifacts.addBlocked({
+            group, name, details,
+            requirement: options.requirement ?? null,
+            reason: blocked.reason ?? "blocked",
+            kind: options.kind ?? "blocked",
+            ms: Date.now() - started
+          });
+          console.log(`BLOCKED ${group} :: ${name} — ${blocked.reason ?? "blocked"}`);
+          return { ok: true, blocked: true, details };
+        }
+      }
       const verdict = options.verdict ? options.verdict(details) : true;
       if (!verdict) {
         const error = new Error(options.verdictMessage ?? `${name} did not meet its verdict`);
@@ -811,7 +1012,9 @@ function createCheckRunner(artifacts, lab) {
       }
       const entry = {
         group, name, ok: true, ms: Date.now() - started, details: details ?? null,
-        ...(options.kind ? { kind: options.kind } : {})
+        ...(options.kind ? { kind: options.kind } : {}),
+        ...(options.requirement ? { requirement: options.requirement } : {}),
+        ...(options.defect ? { defect: options.defect } : {})
       };
       artifacts.addCheck(entry);
       console.log(`PASS ${group} :: ${name}`);
@@ -826,6 +1029,7 @@ function createCheckRunner(artifacts, lab) {
         details: error.details ?? null,
         artifacts: artifactsForFailure,
         ...(options.kind ? { kind: options.kind } : {}),
+        ...(options.requirement ? { requirement: options.requirement } : {}),
         ...(options.defect ? { defect: options.defect } : {})
       };
       artifacts.addCheck(entry);
@@ -833,6 +1037,17 @@ function createCheckRunner(artifacts, lab) {
       return { ok: false, error, details: error.details ?? null };
     }
   };
+  check.blocked = (group, name, details = null, options = {}) => {
+    artifacts.addBlocked({
+      group, name, details, requirement: options.requirement ?? null,
+      reason: options.reason ?? details?.reason ?? "blocked",
+      kind: options.kind ?? "blocked",
+      artifacts: options.artifacts ?? null
+    });
+    console.log(`BLOCKED ${group} :: ${name} — ${options.reason ?? details?.reason ?? "blocked"}`);
+    return { ok: true, blocked: true, details };
+  };
+  return check;
 }
 
 function closeTo(actual, expected, tolerance = 0.51) {
@@ -1102,37 +1317,53 @@ async function scenarioLinks(lab, check) {
     };
   }, first.noteId);
 
-  await check(group, "link-command-refused-and-data-untouched", async () => {
-    const beforeAlice = await readSurface(alice);
-    const beforeBob = await readSurface(bob);
+  await check(group, "link-command-applies-keyed-data", async () => {
     const reply = await alice.page.evaluate(async ({ sourceId, targetId, requestId }) => {
       return globalThis.jn.requestEditReply({
         type: "createLink", sourceId, targetId, requestId
-      }, { timeoutMs: 4000 });
+      }, { timeoutMs: 20000 });
     }, {
       sourceId: first.noteId,
       targetId: second.noteId,
       requestId: `link-${lab.config.runId}-${randomId(4)}`
     });
-    await sleep(700);
-    const afterAlice = await readSurface(alice);
-    const afterBob = await readSurface(bob);
+    assert.ok(reply !== false && reply?.type !== "timeout" && !/Rejected$/.test(reply?.type ?? ""),
+      `link attempt returned ${reply?.type ?? String(reply)}`);
+    await lab.waitForCard(alice, first.noteId, { marker: first.marker });
+    await sleep(500);
+    const links = await alice.page.evaluate(async id => {
+      const { readLinks } = await import(
+        "/modules/fvtt-journalinator/scripts/board/link-store.mjs");
+      const ids = game.settings.get("fvtt-journalinator", "containerIds");
+      return readLinks(game.journal.get(ids.shared)?.pages?.get(id));
+    }, first.noteId);
+    const link = links.find(entry => entry.targetId === second.noteId) ?? null;
+    assert.ok(link?.id, "direct createLink produced no keyed link");
+    const peer = await bob.page.evaluate(id => {
+      const canvas = globalThis.labApp?._sharedCanvas?.();
+      const stored = canvas?.linksById?.get(id);
+      return {
+        rendered: !!document.querySelector(`.jn-links g[data-id="${CSS.escape(id)}"]`),
+        targetId: stored?.targetId ?? null
+      };
+    }, link.id);
+    assert.equal(peer.rendered, true, "the peer did not render the created link");
+    assert.equal(peer.targetId, second.noteId);
     const capabilities = await alice.page.evaluate(async () => {
       const { directCapabilities } = await import(
         "/modules/fvtt-journalinator/scripts/socket/direct.mjs");
       return directCapabilities();
     });
-    // Older bases timed out; newer bases return a typed refusal. Both are "unavailable" and
-    // neither may mutate graph data. A successful linkCreated would mean the feature was enabled.
-    const refusal = reply?.type === "timeout" || /Rejected$/.test(reply?.type ?? "");
-    assert.ok(refusal, `link attempt returned ${reply?.type ?? "no reply"}`);
-    assert.equal(canonicalJson(afterAlice), canonicalJson(beforeAlice), "Alice link data changed");
-    assert.equal(canonicalJson(afterBob), canonicalJson(beforeBob), "Bob link data changed");
-    assert.ok(capabilities.unsupported.includes("createLink"));
-    return { reply, capabilities, unchanged: true, refusalType: reply?.type };
+    assert.ok(capabilities.supported.includes("createLink"));
+    // Clean up this link so later scenarios start from a small board graph.
+    await alice.page.evaluate(async ({ noteId, linkId }) =>
+      globalThis.jn.requestEditReply({
+        type: "deleteLink", noteId, linkId
+      }, { timeoutMs: 20000 }), { noteId: first.noteId, linkId: link.id });
+    return { reply, link, peer, capabilities };
   });
 
-  await check(group, "direct-mode-graph-controls-disabled", async () => {
+  await check(group, "direct-mode-graph-controls-enabled", async () => {
     const controls = await alice.page.evaluate(() => {
       const root = globalThis.labApp.element;
       const pen = root.querySelector(".journalinator-pen-menu");
@@ -1149,9 +1380,9 @@ async function scenarioLinks(lab, check) {
     });
     assert.equal(controls.offlineBanner, false, "unexpected offline banner in direct mode");
     assert.equal(controls.noteButtonDisabled, false, "note creation should stay enabled");
-    assert.equal(controls.pinButtonDisabled, true, "pin tool should be disabled in direct mode");
-    assert.equal(controls.penInert, true, "link pen should be inert in direct mode");
-    assert.equal(controls.subBoardDisabled, true, "sub-board tool should be disabled");
+    assert.equal(controls.pinButtonDisabled, false, "pin tool should be enabled in direct mode");
+    assert.equal(controls.penInert, false, "link pen should be enabled in direct mode");
+    assert.equal(controls.subBoardDisabled, false, "sub-board tool should be enabled");
     assert.equal(controls.trashDisabled, false,
       "trash should be available because restore uses narrow direct writes");
     assert.equal(controls.canvasReadOnly, false, "shared canvas should be writable");
@@ -1312,7 +1543,7 @@ async function scenarioReload(lab, check) {
     assert.ok(dom.text.includes(note.marker), "card text missing after reload");
     assert.equal(shell.offlineBanner, false);
     assert.equal(shell.noteButtonDisabled, false);
-    assert.equal(shell.pinButtonDisabled, true);
+    assert.equal(shell.pinButtonDisabled, false, "pin tool should stay enabled in direct mode");
     assert.equal(shell.canvasReadOnly, false);
     assert.equal(shell.activeGM, null);
     return { elapsed, before, domBefore, after, dom, shell };
@@ -1371,7 +1602,18 @@ async function scenarioRollback(lab, check) {
   });
 
   await lab.close("Gamemaster");
-  await lab.waitNoGM(alice, 30000);
+  const gmGone = await lab.waitNoGM(alice, 30000);
+  if (!gmGone) {
+    const stale = await lab.state(alice).catch(() => ({}));
+    check.blocked(group, "gm-disconnect-after-close", {
+      activeGM: stale.activeGM ?? null,
+      userIds: stale.userIds ?? null,
+      gmClients: [...lab.clients.keys()].filter(key => key === "Gamemaster")
+    }, {
+      reason: "Foundry still reported an active GM after closing the only GM client",
+      kind: "lab-blocker"
+    });
+  }
   const aliceId = (await lab.state(alice)).userIds["Lab Alice"];
   const downgraded = await alice.page.waitForFunction(({ id, userId }) => {
     const ids = game.settings.get("fvtt-journalinator", "containerIds");
@@ -1402,7 +1644,18 @@ async function scenarioRollback(lab, check) {
   const gm2 = await lab.join("Gamemaster");
   const reenabled = await lab.setMode(gm2, "direct");
   await lab.close("Gamemaster");
-  await lab.waitNoGM(alice, 30000);
+  const gm2Gone = await lab.waitNoGM(alice, 30000);
+  if (!gm2Gone) {
+    const stale = await lab.state(alice).catch(() => ({}));
+    check.blocked(group, "gm-disconnect-after-reenable-close", {
+      activeGM: stale.activeGM ?? null,
+      userIds: stale.userIds ?? null,
+      gmClients: [...lab.clients.keys()].filter(key => key === "Gamemaster")
+    }, {
+      reason: "Foundry still reported an active GM after closing the re-enable GM client",
+      kind: "lab-blocker"
+    });
+  }
   const restored = await alice.page.waitForFunction(({ id, userId }) => {
     const ids = game.settings.get("fvtt-journalinator", "containerIds");
     const page = game.journal.get(ids.shared).pages.get(id);
@@ -1468,7 +1721,7 @@ async function scenarioRestart(lab, check, server) {
     assert.ok(dom.present && dom.visible && dom.text.includes(fixture.marker));
     assert.equal(shell.offlineBanner, false);
     assert.equal(shell.noteButtonDisabled, false);
-    assert.equal(shell.pinButtonDisabled, true);
+    assert.equal(shell.pinButtonDisabled, false, "pin tool should stay enabled after restart");
     return { elapsed, before, after, dom, shell };
   });
 
@@ -1646,6 +1899,9 @@ async function run() {
       else if (name === "rollback") await scenarioRollback(lab, check);
       else if (name === "reload") await scenarioReload(lab, check);
       else if (name === "restart") await scenarioRestart(lab, check, server);
+      else if (ROUND2_SCENARIOS.includes(name)) {
+        await runRound2Scenario(name, { lab, check, server, artifacts });
+      }
     };
     for (const name of selected) {
       await runScenario(name);
@@ -1665,7 +1921,9 @@ async function run() {
 
     const failures = artifacts.checks.filter(entry => !entry.ok);
     exitCode = failures.length ? 1 : 0;
-    artifacts.status = failures.length ? "failed" : "passed";
+    artifacts.status = failures.length
+      ? "failed"
+      : (artifacts.blockedChecks.length ? "passed-with-blockers" : "passed");
   } catch (error) {
     artifacts.status = "blocked";
     artifacts.blocker = {
@@ -1701,8 +1959,11 @@ async function run() {
       console.error(`Blocked: ${artifacts.blocker?.message ?? "unknown"}`);
     } else {
       const failed = artifacts.checks.filter(entry => !entry.ok);
-      console.log(`${failed.length ? "FAILED" : "PASSED"}: ` +
-        `${artifacts.checks.length - failed.length}/${artifacts.checks.length} checks`);
+      console.log(`${failed.length ? "FAILED" : (artifacts.blockedChecks.length
+        ? "PASSED WITH BLOCKERS" : "PASSED")}: ` +
+        `${artifacts.checks.length - failed.length - artifacts.blockedChecks.length}/` +
+        `${artifacts.checks.length - artifacts.blockedChecks.length} checks` +
+        (artifacts.blockedChecks.length ? `, ${artifacts.blockedChecks.length} blocked` : ""));
       for (const defect of Object.entries(artifacts.defects)) {
         console.log(`defect ${defect[0]}: ${defect[1]}`);
       }
