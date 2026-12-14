@@ -21,6 +21,7 @@ import {
   handleMoveCard, handleMoveCards, handleSetCardLayers, handleSetCardSizing
 } from "./handlers/cards.mjs";
 import { handleAddLabel, handleRemoveLabel, handleUpdateLabel } from "./handlers/labels.mjs";
+import { handleDeletePins, handleNormalizePins } from "./handlers/pins.mjs";
 import { handleVisualBoard } from "./handlers/visual-boards.mjs";
 import {
   handleClipboardPasteShared, handleClipboardStatus, handleClipboardValidateSource
@@ -55,6 +56,8 @@ const DIRECT_SUPPORTED_WRITES = new Set([
   // Keyed layout maps: each board/anchor/pin/link field is its own path. Concurrent different
   // keys merge; same-field remains last-write-wins. No active GM is required.
   "visualBoard", "addCardAnchor", "moveCardAnchor", "removeCardAnchor", "boardPinAction",
+  // Batch pin/anchor deletion and normalization use the same keyed layout/link plans.
+  "deletePins", "normalizePins",
   // Keyed link storage: different link ids/fields merge; tombstones make delete win over a late
   // update. Same-field writes remain last-write-wins.
   "createLink", "updateLink", "deleteLink",
@@ -266,7 +269,7 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
   // read-only gate to the direct layout writes that would otherwise bypass the router.
   if (["moveCard", "moveCards", "setCardSizing", "setCardLayers",
     "createLink", "updateLink", "deleteLink", "routeNoteOnLink", "undoRouteSplit",
-    "detachRouteNote", "clearThreadPins"].includes(message.type)
+    "detachRouteNote", "clearThreadPins", "deletePins", "normalizePins"].includes(message.type)
       && !sharedWorldWritable(shared)) {
     return refuseIncompatible(requestId, expectReply);
   }
@@ -338,6 +341,12 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
     case "setMainPinEnabled":
       return finishPinWrite(
         await handleDirectSetMainPinEnabled(shared, message), message.type, requestId, expectReply);
+
+    case "deletePins":
+      return handleDeletePins(shared, message, senderUserId);
+
+    case "normalizePins":
+      return handleNormalizePins(shared, message, senderUserId);
 
     case "setNoteAttachment":
       return handleDirectSetNoteAttachment(shared, message, senderUserId);
@@ -427,8 +436,7 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
 /** Exposed for tests/diagnostics: a direct write that is intentionally not implemented yet. */
 export function directUnsupportedTypes() {
   return [
-    "deletePins", "normalizePins", "emptyTrash",
-    "clipboardMoveShared", "clipboardRemoveShared", "privateSave",
+    "emptyTrash", "clipboardMoveShared", "clipboardRemoveShared", "privateSave",
     "canvasHistory"
   ];
 }

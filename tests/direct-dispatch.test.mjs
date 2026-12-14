@@ -35,8 +35,8 @@ test("a known unsupported clipboard command is refused explicitly, not as an unc
 test("a known unsupported pin command is refused with a typed reply and no layout change", async () => {
   const layoutBefore = structuredClone(layout().system);
   const reply = await socket.requestEditReply({
-    type: "deletePins",
-    pinIds: ["AAAAAAAAAAAAAAAA"]
+    type: "undoPinChange",
+    undoId: "AAAAAAAAAAAAAAAA"
   });
   assert.equal(reply.type, "pinRejected");
   assert.equal(reply.reason, "unsupportedDirect");

@@ -60,7 +60,8 @@ test("direct capabilities advertise links and keep unsupported graph commands ex
   const caps = directCapabilities();
   for (const type of [
     "createLink", "updateLink", "deleteLink", "routeNoteOnLink", "detachRouteNote",
-    "clearThreadPins", "visualBoard", "boardPinAction"
+    "clearThreadPins", "visualBoard", "boardPinAction", "deletePins", "normalizePins",
+    "clipboardPasteShared"
   ]) {
     assert.ok(caps.supported.includes(type), `${type} is supported`);
     assert.equal(caps.unsupported.includes(type), false, `${type} is not listed unsupported`);

@@ -69,7 +69,7 @@ test("an attached stamp keeps its note reference", async () => {
 });
 
 test("pins and routes stay explicitly unavailable", async () => {
-  const reply = await socket.requestEditReply({ type: "deletePins", pinIds: ["a"] });
+  const reply = await socket.requestEditReply({ type: "undoPinChange", undoId: "a" });
   assert.equal(reply.type, "pinRejected");
   assert.equal(reply.reason, "unsupportedDirect");
 });

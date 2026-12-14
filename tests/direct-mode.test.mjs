@@ -143,8 +143,8 @@ test("an unsupported pin command is refused with a typed reply and no document c
   const before = structuredClone(layout().system);
   const notices = env.notifications.length;
   const reply = await socket.requestEditReply({
-    type: "deletePins",
-    pinIds: ["missing-pin"]
+    type: "undoPinChange",
+    undoId: "missing-pin"
   });
   assert.equal(reply.type, "pinRejected");
   assert.equal(reply.reason, "unsupportedDirect");
