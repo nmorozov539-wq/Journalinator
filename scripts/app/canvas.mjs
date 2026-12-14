@@ -670,6 +670,14 @@ export default class JournalCanvas {
     this.pins.syncSelection();
     this.pinPopoverController.sync();
 
+    // Free labels are layout-owned elements, not card children. They were stored but never
+    // rendered by the card pass, so render them here and mark them seen for cleanup.
+    for (const [id, data] of Object.entries(this.layout.labels ?? {})) {
+      if (data?.noteId) continue;
+      this.cards.renderLabel(id, data);
+      seenLabels.add(id);
+    }
+
     for (const [id, el] of [...this.labelEls]) {
       if (!seenLabels.has(id)) { el.remove(); this.labelEls.delete(id); }
     }
