@@ -7,14 +7,17 @@ import { normalizeTemplateMeta } from "../../templates.mjs";
 import { normalizeCreationTypeId } from "../../creation-provenance.mjs";
 import { templateMetaForBody } from "../../editor/session.mjs";
 import { validatedCreationAppearance } from "../../appearance/creation-defaults.mjs";
-import { layoutDependencies, layoutRemovalUpdates, pruneNoteLinks } from "../../board/graph.mjs";
-import { removeRouteWaypointsFor } from "../../route-notes.mjs";
+import { layoutDependencies, layoutRemovalUpdates, planNoteLinkPrune, planRouteWaypointPrune } from "../../board/graph.mjs";
+import { readLinks } from "../../board/link-store.mjs";
+import { planDeleteLink, planPatchLink } from "../../board/link-write.mjs";
+import { planAnchorPrune } from "../../board/link-anchors.mjs";
+import { assertUnlocked } from "../../edit-session.mjs";
 import {
   DOCUMENT_ID_RE, MAX_NOTE_BATCH, MAX_NOTE_BODY_LENGTH, MODULE_ID, addMainAnchor,
   allSharedNoteList, clampCoordinate, cleanIncomingAppearance, cleanNoteSkin,
   commitSharedGraph, deepClone, isObject, layoutPage, liveSharedNotePages,
-  notePageName, pruneSharedAnchors, reportGraphFailure, requestIdOf, routeWaypointCleanup,
-  sanitizeAttachmentFields, sharedWorldWritable, unlockedOrReject
+  notePageName, reportGraphFailure, requestIdOf, sanitizeAttachmentFields, sharedWorldWritable,
+  unlockedOrReject
 } from "../core.mjs";
 import { acknowledgeWriteApplied, notifyUser } from "../transport.mjs";
 import { t } from "../../i18n.mjs";
@@ -40,6 +43,139 @@ function buildInitialCard(fields, seeded, senderUserId) {
       main: { kind: "main", x: MAIN_PIN.x, y: MAIN_PIN.y, createdBy: senderUserId }
     }
   };
+}
+
+function isKeyedPage(page) {
+  const version = page?.system?.linkStorageVersion;
+  return Number.isInteger(version) && version >= 1;
+}
+
+/**
+ * Turn a pure projected-link plan into one page update.
+ *
+ * Version-0 pages keep the legacy `system.links` array for rollout compatibility (the documented
+ * Phase 2 rule); a keyed page never writes that array. It gets one dotted field change per link
+ * via `planPatchLink`, and removals become tombstone-first `planDeleteLink` plans. Links that a
+ * concurrent writer already tombstoned are simply absent from the projection and are skipped
+ * instead of being resurrected.
+ */
+function linkPlanForPage(page, plan, { at, by, reason }) {
+  if (!plan.changed) return { ok: true, changes: null };
+  if (!isKeyedPage(page)) {
+    const before = readLinks(page);
+    return {
+      ok: true,
+      changes: { "system.links": deepClone(plan.links) },
+      inverse: () => ({ "system.links": deepClone(before) })
+    };
+  }
+
+  const changes = {};
+  const inverseSpecs = [];
+  for (const patch of plan.patches ?? []) {
+    const planned = planPatchLink(page, patch.id, patch.fields);
+    if (!planned.ok) {
+      if (planned.reason === "tombstoned" || planned.reason === "missing-link") continue;
+      return { ok: false, reason: planned.reason };
+    }
+    Object.assign(changes, planned.changes);
+    inverseSpecs.push({ id: patch.id, fields: patch.previous });
+  }
+  for (const deletion of plan.deletes ?? []) {
+    const planned = planDeleteLink(page, deletion.id, { at, by, reason });
+    if (!planned.ok) {
+      if (planned.reason === "tombstoned" || planned.reason === "missing-link") continue;
+      return { ok: false, reason: planned.reason };
+    }
+    Object.assign(changes, planned.changes);
+  }
+  if (!Object.keys(changes).length) return { ok: true, changes: null };
+  return {
+    ok: true,
+    changes,
+    inverse: () => {
+      const inverse = {};
+      for (const spec of inverseSpecs) {
+        const planned = planPatchLink(page, spec.id, spec.fields);
+        if (planned.ok) Object.assign(inverse, planned.changes);
+      }
+      return inverse;
+    }
+  };
+}
+
+/**
+ * Build per-page narrow updates for route-waypoint cleanup or survivor pruning. Every note is
+ * read through `readLinks`, so a migrated page is never mistaken for an empty legacy one.
+ */
+function linkCleanupEntries(shared, noteIds, {
+  skipIds = null, removedPins = null, prune = false, at = Date.now(), by = "", reason = "cleanup"
+} = {}) {
+  const ids = noteIds instanceof Set ? noteIds : new Set(noteIds ?? []);
+  const skip = skipIds instanceof Set ? skipIds : new Set(skipIds ?? []);
+  const entries = [];
+  for (const page of allSharedNoteList(shared)) {
+    if (skip.has(page.id)) continue;
+    const projected = { id: page.id, links: readLinks(page) };
+    const plan = prune
+      ? planNoteLinkPrune(projected, ids, removedPins)
+      : planRouteWaypointPrune(projected, ids);
+    if (!plan.changed) continue;
+    const built = linkPlanForPage(page, plan, { at, by, reason });
+    if (!built.ok) return { ok: false, reason: built.reason };
+    if (!built.changes) continue;
+    entries.push({ page, changes: built.changes, inverse: built.inverse });
+  }
+  return { ok: true, entries };
+}
+
+/**
+ * Apply narrow graph writes without a whole-document snapshot. A failure reverses only the
+ * per-link keys/layout keys this operation wrote; it never rewrites an unrelated link map or a
+ * whole `cards`/`labels`/`pins`/`pinLinks` map.
+ */
+async function applyNarrowGraphWrites({ label, layout, layoutChanges, layoutRollback, entries }) {
+  if (layout && layoutChanges && Object.keys(layoutChanges).length) {
+    try {
+      await layout.update(layoutChanges);
+    } catch (err) {
+      console.error(`Journalinator: ${label} failed`, err);
+      return { ok: false, rolledBack: true };
+    }
+  }
+  const applied = [];
+  for (const entry of entries) {
+    try {
+      await entry.page.update(entry.changes);
+      applied.push(entry);
+    } catch (err) {
+      console.error(`Journalinator: ${label} failed`, err);
+      let rolledBack = true;
+      for (const done of [entry, ...applied.reverse()]) {
+        let inverse = null;
+        try {
+          inverse = done.inverse?.() ?? null;
+        } catch {
+          inverse = null;
+        }
+        if (!inverse || !Object.keys(inverse).length) continue;
+        try {
+          await done.page.update(inverse);
+        } catch {
+          rolledBack = false;
+        }
+      }
+      if (layout && layoutRollback && Object.keys(layoutRollback).length) {
+        try {
+          await layout.update(layoutRollback);
+        } catch {
+          rolledBack = false;
+        }
+      }
+      return { ok: false, rolledBack };
+    }
+  }
+  return { ok: true };
 }
 
 /**
@@ -256,25 +392,30 @@ export async function handleDeleteNote(shared, message, senderUserId) {
         ? message.undoId : null;
       // Route A deletion policy: remove only this note's waypoints from every shared link (trashed
       // owners included, so a later restore cannot reattach them). Links and their ids survive.
-      const cleanup = routeWaypointCleanup(shared, page.id);
-      if (!unlockedOrReject([page.id, ...cleanup.before.map(state => state.noteId)], senderUserId)) return false;
-      // One transaction covers the route-owner rewrites, the note's deleted metadata and the
-      // card removal. A failure restores every touched document before the error returns.
-      const writes = new Map();
-      const addWrite = (target, changes) => {
-        if (!target) return;
-        writes.set(target, { ...(writes.get(target) ?? {}), ...changes });
-      };
-      for (const update of cleanup.updates) {
-        addWrite(shared.pages.get(update.noteId), { "system.links": update.links });
+      const cleanup = linkCleanupEntries(shared, [page.id], {
+        at: Date.now(), by: senderUserId, reason: "route-cleanup"
+      });
+      if (!cleanup.ok) {
+        console.error(`Journalinator: note deletion cleanup rejected (${cleanup.reason})`);
+        return false;
       }
-      addWrite(page, { "system.deleted": { at: Date.now(), by: senderUserId, lastCard, undoId } });
-      const applied = await commitSharedGraph({
+      if (!unlockedOrReject([
+        page.id, ...cleanup.entries.map(entry => entry.page.id)
+      ], senderUserId)) return false;
+      // Route-owner changes and the note's deleted metadata are written as narrow per-key updates.
+      // A failure reverses only the keys this delete wrote; it never restores whole link arrays or
+      // the card map. The ack lands only after every write succeeded.
+      const entries = [...cleanup.entries, {
+        page,
+        changes: { "system.deleted": { at: Date.now(), by: senderUserId, lastCard, undoId } },
+        inverse: () => ({ "system.deleted": page.system.deleted ?? null })
+      }];
+      const applied = await applyNarrowGraphWrites({
         label: "note deletion",
         layout,
         layoutChanges: layout ? { [`system.cards.-=${message.noteId}`]: null } : null,
-        pageWrites: [...writes],
-        pages: [page, ...cleanup.before.map(state => shared.pages.get(state.noteId))]
+        layoutRollback: layout && lastCard ? { [`system.cards.${message.noteId}`]: lastCard } : null,
+        entries
       });
       if (!applied.ok) {
         reportGraphFailure(senderUserId, applied);
@@ -296,55 +437,48 @@ export async function handleDeleteNotes(shared, message, senderUserId) {
       const undoId = typeof message.undoId === "string" && DOCUMENT_ID_RE.test(message.undoId)
         ? message.undoId : null;
       const deletedIds = new Set(message.noteIds);
-      // Remove every deleted note's route waypoints in one pass. Links and their ids survive.
-      const cleanupBefore = [];
-      const cleanupUpdates = [];
-      for (const owner of allSharedNoteList(shared)) {
-        const links = owner.system.links ?? [];
-        let touched = false;
-        const next = links.map(link => {
-          const routes = Array.isArray(link.routeAnchors) ? link.routeAnchors : [];
-          if (!routes.some(entry => deletedIds.has(entry?.noteId))) return link;
-          touched = true;
-          let remaining = routes;
-          for (const noteId of deletedIds) remaining = removeRouteWaypointsFor(remaining, noteId);
-          return { ...link, routeAnchors: remaining };
-        });
-        if (!touched) continue;
-        cleanupBefore.push({ noteId: owner.id, links: deepClone(links) });
-        cleanupUpdates.push({ noteId: owner.id, links: next });
+      // Remove every deleted note's route waypoints in one pass. Links and their ids survive;
+      // keyed pages get one routeAnchors field change per touched link.
+      const cleanup = linkCleanupEntries(shared, deletedIds, {
+        at: Date.now(), by: senderUserId, reason: "route-cleanup"
+      });
+      if (!cleanup.ok) {
+        console.error(`Journalinator: note group deletion cleanup rejected (${cleanup.reason})`);
+        return false;
       }
       // The whole selection plus every route owner it touches must be unlocked before any write.
       if (!unlockedOrReject([
-        ...message.noteIds, ...cleanupBefore.map(state => state.noteId)
+        ...message.noteIds, ...cleanup.entries.map(entry => entry.page.id)
       ], senderUserId)) return false;
 
       const lastCards = new Map(pages.map(page => [page.id, layout?.system.cards?.[page.id] ?? null]));
       const deletedAt = Date.now();
-      const writes = new Map();
-      const addWrite = (target, changes) => {
-        if (!target) return;
-        writes.set(target, { ...(writes.get(target) ?? {}), ...changes });
-      };
-      for (const update of cleanupUpdates) {
-        addWrite(shared.pages.get(update.noteId), { "system.links": update.links });
-      }
+      const entries = [...cleanup.entries];
       for (const page of pages) {
-        addWrite(page, {
-          "system.deleted": {
-            at: deletedAt, by: senderUserId, lastCard: lastCards.get(page.id), undoId
-          }
+        entries.push({
+          page,
+          changes: {
+            "system.deleted": {
+              at: deletedAt, by: senderUserId, lastCard: lastCards.get(page.id), undoId
+            }
+          },
+          inverse: () => ({ "system.deleted": page.system.deleted ?? null })
         });
       }
       const layoutChanges = layout
         ? Object.fromEntries(message.noteIds.map(noteId => [`system.cards.-=${noteId}`, null]))
         : null;
-      const applied = await commitSharedGraph({
+      const layoutRollback = layout
+        ? Object.fromEntries(message.noteIds
+          .filter(noteId => lastCards.get(noteId))
+          .map(noteId => [`system.cards.${noteId}`, lastCards.get(noteId)]))
+        : null;
+      const applied = await applyNarrowGraphWrites({
         label: "note group deletion",
         layout,
         layoutChanges,
-        pageWrites: [...writes],
-        pages: [...pages, ...cleanupBefore.map(state => shared.pages.get(state.noteId))]
+        layoutRollback,
+        entries
       });
       if (!applied.ok) {
         reportGraphFailure(senderUserId, applied);
@@ -408,17 +542,22 @@ export async function handleRestoreNote(shared, message, senderUserId) {
           : restoredAnchors;
       }
       // The Foundry page name is a permanent `jn-note-<id>` value; restore never renames it.
-      // Clear the deleted marker and restore the card together so a failed card write cannot
-      // leave a visible note with no card (or consume the trash entry).
-      const applied = await commitSharedGraph({
-        label: "note restore",
-        layout: restoredCard ? layout : null,
-        layoutChanges: restoredCard ? { [`system.cards.${message.noteId}`]: restoredCard } : null,
-        pageWrites: [[page, { "system.deleted": null }]],
-        pages: [page]
-      });
-      if (!applied.ok) {
-        reportGraphFailure(senderUserId, applied);
+      // The card is written first and the deleted marker last: a failed card write leaves the note
+      // in the trash (no cardless live note), and a failed marker clear leaves a trashed note whose
+      // card already exists, which a retry can clear without moving it. Links are never written, so
+      // keyed links and tombstones survive a trash/restore roundtrip untouched.
+      if (restoredCard) {
+        try {
+          await layout.update({ [`system.cards.${message.noteId}`]: restoredCard });
+        } catch (err) {
+          console.error("Journalinator: note restore card write failed", err);
+          return false;
+        }
+      }
+      try {
+        await page.update({ "system.deleted": null });
+      } catch (err) {
+        console.error("Journalinator: note restore marker clear failed", err);
         return false;
       }
       acknowledgeWriteApplied(senderUserId, { kind: "restore", noteId: message.noteId });
@@ -435,53 +574,75 @@ export async function handleEmptyTrash(shared, message, senderUserId) {
         ? layoutDependencies(layout.system, trashedIds)
         : { labels: [], pins: [], pinLinks: [] };
       const removedPins = new Set(dependencies.pins.map(id => `p:${id}`));
-      // Compute survivors and their rewritten links before the irreversible delete, and include
-      // every rewritten page in the lock check.
-      const survivorUpdates = [];
-      for (const page of allSharedNoteList(shared)) {
-        if (trashedIds.has(page.id)) continue;
-        const pruned = pruneNoteLinks(page.system, trashedIds, removedPins);
-        if (pruned.changed) survivorUpdates.push({ page, links: pruned.links });
+      const deletedAt = Date.now();
+      // Compute survivor link changes before the irreversible delete. Keyed pages get a per-link
+      // field patch or tombstone; version-0 pages keep the legacy array for rollout compatibility.
+      const survivors = linkCleanupEntries(shared, trashedIds, {
+        skipIds: trashedIds,
+        removedPins,
+        prune: true,
+        at: deletedAt,
+        by: senderUserId,
+        reason: "trash"
+      });
+      if (!survivors.ok) {
+        console.error(`Journalinator: permanent trash link cleanup rejected (${survivors.reason})`);
+        return false;
       }
       if (!unlockedOrReject([
-        ...trashedIds, ...survivorUpdates.map(update => update.page.id)
-      ], senderUserId)) return;
+        ...trashedIds, ...survivors.entries.map(entry => entry.page.id)
+      ], senderUserId)) return false;
 
-      const layoutBefore = layout ? deepClone(layout.system) : null;
-      const survivorBefore = survivorUpdates.map(update => ({
-        page: update.page, links: deepClone(update.page.system.links ?? [])
-      }));
+      // Independent keyed writes with explicit partial outcomes: no snapshot and no whole-map
+      // rollback. A failure leaves the trash entry in place so a GM retry can finish the cleanup.
+      let appliedSurvivors = 0;
+      let failedSurvivors = 0;
+      for (const entry of survivors.entries) {
+        try {
+          await entry.page.update(entry.changes);
+          appliedSurvivors += 1;
+        } catch (err) {
+          failedSurvivors += 1;
+          console.error("Journalinator: permanent trash survivor cleanup failed", err);
+        }
+      }
+      if (failedSurvivors) {
+        notifyUser(senderUserId, t("JN.Notices.RollbackFailed"));
+        return false;
+      }
+      if (layout) {
+        const updates = layoutRemovalUpdates(dependencies, trashedIds);
+        if (Object.keys(updates).length) {
+          try {
+            await layout.update(updates);
+          } catch (err) {
+            console.error("Journalinator: permanent trash layout cleanup failed", err);
+            if (appliedSurvivors) notifyUser(senderUserId, t("JN.Notices.RollbackFailed"));
+            return false;
+          }
+        }
+      }
       try {
-        if (layout) {
-          const updates = layoutRemovalUpdates(dependencies, trashedIds);
-          if (Object.keys(updates).length) await layout.update(updates);
-        }
-        for (const update of survivorUpdates) {
-          await update.page.update({ "system.links": update.links });
-        }
         await JournalEntryPage.deleteDocuments([...trashedIds], { parent: shared });
       } catch (err) {
-        console.error("Journalinator: permanent trash cleanup failed", err);
-        if (layout && layoutBefore) {
-          await layout.update({
-            "system.cards": deepClone(layoutBefore.cards ?? {}),
-            "system.labels": deepClone(layoutBefore.labels ?? {}),
-            "system.pins": deepClone(layoutBefore.pins ?? {}),
-            "system.pinLinks": deepClone(layoutBefore.pinLinks ?? {})
-          }).catch(() => {});
-        }
-        for (const state of survivorBefore) {
-          await state.page.update({ "system.links": state.links }).catch(() => {});
-        }
-        return;
+        console.error("Journalinator: permanent trash deletion failed", err);
+        if (appliedSurvivors) notifyUser(senderUserId, t("JN.Notices.RollbackFailed"));
+        return false;
       }
       // Permanent deletion can leave a live shared link pointing at a card that no longer exists;
-      // prune any minor anchors that lost their last reference. Soft delete keeps its stored card.
+      // prune any minor anchors that lost their last reference. Only unreferenced minor keys are
+      // deleted; no card registry, link array or link map is replaced. Soft delete keeps its card.
       if (layout) {
-        try {
-          await pruneSharedAnchors(shared, layout);
-        } catch (err) {
-          console.error("Journalinator: anchor cleanup after permanent delete failed", err);
+        const skipNoteIds = new Set(allSharedNoteList(shared)
+          .map(page => page.id)
+          .filter(noteId => !assertUnlocked(noteId).ok));
+        const anchorChanges = planAnchorPrune(allSharedNoteList(shared), layout, { skipNoteIds });
+        if (Object.keys(anchorChanges).length) {
+          try {
+            await layout.update(anchorChanges);
+          } catch (err) {
+            console.error("Journalinator: anchor cleanup after permanent delete failed", err);
+          }
         }
       }
       // T5 owns history deletion. Fire the activity hook once after pages/cards/anchors are gone.
