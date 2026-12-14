@@ -183,10 +183,19 @@ export default class NoteModel extends foundry.abstract.TypeDataModel {
         sequence: new fields.NumberField({ required: true, integer: true, min: 0, initial: 0 }),
         revision: new fields.NumberField({ required: true, integer: true, min: 0, initial: 0 }),
         bodyHash: new fields.StringField({ required: true, blank: true, initial: "" }),
+        authorId: new fields.StringField({ required: false, blank: true, initial: "" }),
         at: new fields.NumberField({ required: true, initial: 0 }),
         eventIds: new fields.ArrayField(new fields.StringField({ required: true }),
           { required: false, maxLength: 32, initial: [] })
       }, { required: false, nullable: true, initial: null }),
+      /** Bounded Markdown versions visible under this note page's existing ownership. */
+      directHistory: new fields.TypedObjectField(new fields.SchemaField({
+        id: new fields.StringField({ required: true }),
+        body: new fields.StringField({ required: true, blank: true }),
+        revision: new fields.NumberField({ required: true, integer: true, min: 0 }),
+        authorId: new fields.StringField({ required: true, blank: true }),
+        at: new fields.NumberField({ required: true })
+      }), { required: false, initial: {} }),
       /**
        * Bounded direct-mode recovery evidence. A routine successful save keeps one replaceable
        * claim per editor session; a stale/rejected attempt keeps a unique unresolved claim.

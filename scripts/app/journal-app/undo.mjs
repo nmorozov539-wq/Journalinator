@@ -19,6 +19,7 @@ import { clientSessionId, gmEpoch } from "../../edit-session.mjs";
 import { normalizeCreationTypeId } from "../../creation-provenance.mjs";
 import { creationTypeIdForTemplate } from "../creation-registry.mjs";
 import { openHistoryDialog } from "../history-dialog.mjs";
+import { listDirectHistory, recordDirectPreRestore } from "../../direct-note-history.mjs";
 import { noteMatchesQuery, noteSearchLabel, noteSecondaryExcerpt } from "../note-search.mjs";
 import { resolveSkin } from "../../skins/registry.mjs";
 import { boardMembers, validBoard } from "../../visual-boards.mjs";
@@ -155,16 +156,16 @@ export function createUndoController(host) {
   }
 
   function openHistory(noteId) {
-    if (isDirectWriteMode()) {
-      ui.notifications?.warn(t("JN.Direct.Unavailable"));
-      return null;
-    }
     if (historyHandler) return historyHandler(noteId);
     const note = host._noteFor(noteId);
     if (!note) return null;
     const dialog = openHistoryDialog({
       noteId,
       note,
+      ...(isDirectWriteMode() ? {
+        list: listDirectHistory,
+        recordPreRestore: recordDirectPreRestore
+      } : {}),
       requestEditReply,
       clientSessionId,
       isLocked: () => host._noteLocked(noteId),

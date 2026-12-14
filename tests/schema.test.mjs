@@ -77,7 +77,7 @@ function assertNumber(field, { required = true, integer = false, min, max, initi
 test("NoteModel top level is exactly the schema v2 shape", () => {
   assert.deepEqual(keysOf(noteSchema), [
     "appearance", "attachment", "authorId", "body", "createdAt", "creationTypeId", "deleted",
-    "lastSave", "layout", "linkMap", "linkMigration", "linkStorageVersion", "linkTombstones",
+    "directHistory", "lastSave", "layout", "linkMap", "linkMigration", "linkStorageVersion", "linkTombstones",
     "links", "revision", "saveClaims", "schemaVersion", "skin", "template", "updatedAt"
   ]);
   assert.equal(kindOf(noteSchema.appearance), "ObjectField");
@@ -230,7 +230,7 @@ test("NoteModel lastSave is the nullable autosave receipt", () => {
   assert.equal(lastSave.options.nullable, true);
   assert.equal(lastSave.options.initial, null);
   assert.deepEqual(keysOf(lastSave.schema), [
-    "at", "bodyHash", "clientSessionId", "eventIds", "requestId", "revision", "sequence"
+    "at", "authorId", "bodyHash", "clientSessionId", "eventIds", "requestId", "revision", "sequence"
   ]);
   for (const key of ["requestId", "clientSessionId", "bodyHash"]) {
     assert.equal(kindOf(lastSave.schema[key]), "StringField");

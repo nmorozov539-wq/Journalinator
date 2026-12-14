@@ -35,6 +35,7 @@ import {
 } from "../editor/save-claims.mjs";
 import { templateMetaForBody } from "../editor/session.mjs";
 import { normalizeTemplateMeta } from "../templates.mjs";
+import { planDirectHistory } from "../direct-note-history.mjs";
 
 const LEASE_MS = 30_000;
 const MAX_EVENT_IDS = 32;
@@ -427,6 +428,7 @@ export async function handleDirectSave(shared, message, requestId, senderUserId)
     sequence,
     revision,
     bodyHash,
+    authorId: senderUserId,
     at: acceptedAt,
     eventIds
   };
@@ -448,13 +450,19 @@ export async function handleDirectSave(shared, message, requestId, senderUserId)
     unresolved: false
   };
   const claimPlan = claimChanges(page, claim, acceptedAt);
+  const historyPlan = planDirectHistory(page, {
+    body: previousBody, revision: currentRevision,
+    authorId: last?.authorId ?? page.system.authorId ?? "",
+    at: acceptedAt
+  });
   const pageChanges = {
     "system.body": body,
     "system.revision": revision,
     "system.updatedAt": acceptedAt,
     "system.template": nextTemplate,
     "system.lastSave": saveIdentity,
-    ...claimPlan.changes
+    ...claimPlan.changes,
+    ...(historyPlan ?? {})
   };
   // Page write first, then optional geometry. A failed body write must not touch the layout, and
   // a failed geometry write must not roll the (already durable) body back. One narrow retry

@@ -60,6 +60,8 @@ test("a normal save advances the revision and records that session's claim", asy
   assert.equal(reply.revision, 1);
   assert.equal(page.system.body, "Alice text");
   assert.equal(page.system.saveClaims["alice-save"].body, "Alice text");
+  assert.equal(page.system.lastSave.authorId, alice.id);
+  assert.equal(Object.values(page.system.directHistory)[0].body, "base");
 });
 
 test("a stale save keeps the newer body and preserves the losing text as a claim", async () => {
