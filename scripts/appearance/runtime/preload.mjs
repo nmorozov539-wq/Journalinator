@@ -8,6 +8,7 @@
 
 import { getContainerIds } from "../../store/containers.mjs";
 import { privateStore, inspectWorkspace } from "../../store/private-store.mjs";
+import { readLinks } from "../../board/link-store.mjs";
 import { currentUserId, isObject } from "./environment.mjs";
 
 /** Every persisted note/link/pin appearance target the current user may preload. */
@@ -22,7 +23,7 @@ export function persistedAppearanceTargets(moduleId) {
     if (isObject(page.system?.appearance)) {
       targets.push({ kind: "note", board: "shared", noteId: page.id });
     }
-    for (const link of page.system?.links ?? []) {
+    for (const link of readLinks(page)) {
       if (isObject(link?.appearance) && link?.id) {
         targets.push({ kind: "note-link", board: "shared", noteId: page.id, linkId: link.id });
       }

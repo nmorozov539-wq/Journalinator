@@ -22,6 +22,7 @@ import {
 } from "./handlers/cards.mjs";
 import { handleAddLabel, handleRemoveLabel, handleUpdateLabel } from "./handlers/labels.mjs";
 import { handleVisualBoard } from "./handlers/visual-boards.mjs";
+import { handleCreateLink, handleDeleteLink, handleUpdateLink } from "./handlers/links.mjs";
 import {
   handleDirectDeleteNote, handleDirectDeleteNotes, handleDirectRestoreNote
 } from "./direct-notes.mjs";
@@ -47,6 +48,9 @@ const DIRECT_SUPPORTED_WRITES = new Set([
   // Keyed layout maps: each board/anchor/pin/link field is its own path. Concurrent different
   // keys merge; same-field remains last-write-wins. No active GM is required.
   "visualBoard", "addCardAnchor", "moveCardAnchor", "removeCardAnchor", "boardPinAction",
+  // Keyed link storage: different link ids/fields merge; tombstones make delete win over a late
+  // update. Same-field writes remain last-write-wins.
+  "createLink", "updateLink", "deleteLink",
   // Attachment fields are individual page keys. Main-pin disable stays refused in the handler.
   "setNoteAttachment",
   // Durable resolution of one shared save claim (author or GM only).
@@ -227,7 +231,8 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
   const senderUserId = globalThis.game.user.id;
   // Relay mode rejects every shared mutation when any note/layout is incompatible. Apply the same
   // read-only gate to the direct layout writes that would otherwise bypass the router.
-  if (["moveCard", "moveCards", "setCardSizing", "setCardLayers"].includes(message.type)
+  if (["moveCard", "moveCards", "setCardSizing", "setCardLayers",
+    "createLink", "updateLink", "deleteLink"].includes(message.type)
       && !sharedWorldWritable(shared)) {
     return refuseIncompatible(requestId, expectReply);
   }
@@ -250,6 +255,15 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
 
     case "visualBoard":
       return handleVisualBoard(shared, message, senderUserId);
+
+    case "createLink":
+      return handleCreateLink(shared, message, senderUserId);
+
+    case "updateLink":
+      return handleUpdateLink(shared, message, senderUserId);
+
+    case "deleteLink":
+      return handleDeleteLink(shared, message, senderUserId);
 
     case "addCardAnchor":
       return handleDirectAddCardAnchor(shared, message, senderUserId);
@@ -330,7 +344,7 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
 /** Exposed for tests/diagnostics: a direct write that is intentionally not implemented yet. */
 export function directUnsupportedTypes() {
   return [
-    "createLink", "updateLink", "deleteLink", "deletePins", "normalizePins", "emptyTrash",
+    "deletePins", "normalizePins", "emptyTrash",
     "clipboardPasteShared", "clipboardMoveShared", "clipboardRemoveShared", "privateSave",
     "canvasHistory"
   ];

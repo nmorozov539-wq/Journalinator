@@ -9,6 +9,7 @@
 import { planAppearancePatch, readSettingsSnapshot } from "../storage.mjs";
 import { cloneJson, readEnvelope, validateTarget } from "../schema.mjs";
 import { own } from "../../board/keys.mjs";
+import { readLinks } from "../../board/link-store.mjs";
 import { projectLegacyBackground, projectLegacyLink, projectLegacyNote, projectLegacyPin, projectLegacyStamp } from "../legacy.mjs";
 
 function ok(value) { return { ok: true, ...value }; }
@@ -19,8 +20,7 @@ function rawAppearance(source) {
 }
 
 function noteLink(page, linkId) {
-  return (Array.isArray(page?.system?.links) ? page.system.links : [])
-    .find(link => link?.id === linkId) ?? null;
+  return readLinks(page).find(link => link?.id === linkId) ?? null;
 }
 
 /**

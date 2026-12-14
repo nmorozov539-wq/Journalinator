@@ -24,6 +24,7 @@
  *   host.refreshGeometry()                   the coalesced geometry pass
  *   host.routes.routeWorldPoints(link, boxes) routed note waypoints (route-owned)
  */
+import { readLinks } from "../../board/link-store.mjs";
 import { endpointPinRef, isCollapsedPinThread } from "../../board/pin-merge.mjs";
 import { updateAmberThreads } from "../../appearance/render/amber-art.mjs";
 import {
@@ -80,7 +81,7 @@ export function createLinkController(host) {
     const links = [];
 
     for (const note of host.notes) {
-      for (const link of note.system.links ?? []) {
+      for (const link of readLinks(note)) {
         if (!host.cardEls.has(note._id) || !host.cardEls.has(link.targetId)
             || (isCollapsedPinThread(link, note._id)
               && host._pinPoint(endpointPinRef(link, note._id, "source"), boxes))) continue;
@@ -496,7 +497,7 @@ export function createLinkController(host) {
     const anchorId = split >= 0 ? ref.slice(split + 1) : "";
     const entries = [];
     for (const note of host.notes) {
-      for (const link of note.system.links ?? []) {
+      for (const link of readLinks(note)) {
         if (!host.cardEls.has(note._id) || !host.cardEls.has(link.targetId)) continue;
         const sourceHit = link.sourcePinRef === ref
           || !!noteId && note._id === noteId && link.sourceAnchorId === anchorId;
