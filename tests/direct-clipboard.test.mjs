@@ -100,6 +100,31 @@ test("same-canvas Cut moves selected ids and durable status prevents a duplicate
   assert.equal(layoutPage().system.cards[source.id].x, 170);
 });
 
+test("a late move acknowledgement recovers from its durable receipt", async () => {
+  const source = await note("late move", 55);
+  const expectation = sharedSourceExpectation(containers.shared.pages, layoutPage().system, [source.id], []);
+  const layout = layoutPage();
+  const originalUpdate = layout.update.bind(layout);
+  layout.update = async changes => {
+    if (Object.keys(changes).some(key => key.includes("clipboardReceipts"))) {
+      await originalUpdate(changes);
+      throw new Error("late move acknowledgement");
+    }
+    return originalUpdate(changes);
+  };
+  try {
+    const reply = await socket.requestEditReply({
+      type: "clipboardMoveShared", operationId: "LateMove00000001",
+      noteIds: [source.id], freePinIds: [], expectation, dx: 50, dy: 0
+    });
+    assert.equal(reply.type, "clipboardMoveApplied");
+    assert.equal(reply.recovered, true);
+    assert.equal(layout.system.cards[source.id].x, 105);
+  } finally {
+    layout.update = originalUpdate;
+  }
+});
+
 test("shared Cut requires a durable destination before removing its source", async () => {
   const source = await note("transfer source", 80);
   const expectation = sharedSourceExpectation(containers.shared.pages, layoutPage().system, [source.id], []);

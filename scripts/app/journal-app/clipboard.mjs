@@ -522,7 +522,7 @@ export function createClipboardController(host, {
       dx, dy
     });
     if (reply?.type !== "clipboardMoveApplied") {
-      if (reply?.type === "timeout") {
+      if (reply?.type === "timeout" || reply?.reason === "uncertain-move") {
         notify("warn", "JN.Clipboard.PasteUncertain");
         service.downgradeCutToCopy(intentId);
         clearMarks();

@@ -592,6 +592,13 @@ export async function handleClipboardMoveShared(shared, message, senderUserId) {
     }
   } catch (error) {
     console.error("Journalinator: clipboard move failed", error);
+    if (isDirectWriteMode()) {
+      const durable = durableReceipt(shared, senderUserId, operationId);
+      if (durable?.type === "clipboardMoveApplied") {
+        return { ...durable.result, requestId: message.requestId, recovered: true };
+      }
+      return reply(message, "clipboardRejected", { operationId, reason: "uncertain-move" });
+    }
     return reply(message, "clipboardRejected", { operationId, reason: "write-failed" });
   }
   return receiptResult(senderUserId, operationId, "clipboardMoveApplied", {
