@@ -6,12 +6,8 @@
  * changing different anchors or different pins merge because they name different keys, and a
  * same-key write is last-write-wins (Foundry has no compare-and-set).
  *
- * Deliberately out of scope (separate tickets):
- * - note-link writes (`system.links`/`linkMap`), including the stored point/side fallbacks that a
- *   relay anchor move refreshes; reads resolve through `readLinks` so reference checks see both
- *   legacy and keyed pages;
- * - anchor <-> board-pin conversion, pin merges, broad main-pin redistribution, undo snapshots
- *   and normalization/pruning.
+ * Referenced main-pin redistribution, anchor-to-board conversion and cross-document merges
+ * remain gated. Ordinary direct pin/anchor writes are reversible through direct canvas history.
  *
  * Every handler returns an explicit outcome:
  *   { type: "pinWrite", ok, status: "applied"|"partial"|"rejected", applied, failed, reason }
@@ -32,9 +28,11 @@ import {
 import { validatedCreationAppearance } from "../appearance/creation-defaults.mjs";
 import { MAX_CARD_ANCHORS } from "../presentation.mjs";
 import {
-  allSharedNoteList, cardBox, isLiveSharedNotePage, layoutPage, pinsEnabled, sharedWorldWritable
+  addMainAnchor, allSharedNoteList, cardBox, isLiveSharedNotePage, layoutPage, pinsEnabled,
+  sharedWorldWritable, unlockedOrReject
 } from "./core.mjs";
 import { directFailureReason } from "./direct-persistence.mjs";
+import { commitDirectWrite } from "./direct-persistence.mjs";
 
 const MAX_PINS = 2000;
 const MAX_PIN_LINKS = 4000;
@@ -44,15 +42,9 @@ const PIN_LINK_UPDATE_FIELDS = new Set([
 const ANCHORS_SUFFIX = "anchors";
 
 /**
- * Main-pin policy, documented in one place.
- *
- * Enabling/disabling the main pin is intentionally refused in direct mode. Enabling canonicalises
- * the anchor registry, and disabling is a destructive redistribution of every note link that ends
- * on `main`; both need a serialized multi-document transaction and an undo snapshot. The relay
- * handler for that operation remains unchanged. Direct clients get an explicit rejection instead
- * of a silent timeout or a half-applied toggle.
+ * Referenced main pins still need a recoverable multi-note redistribution transaction.
  */
-export const DIRECT_MAIN_PIN_UNSUPPORTED = "mainPinUnsupportedDirect";
+export const DIRECT_MAIN_PIN_UNSUPPORTED = "mainPinRedistributionRequiresTransaction";
 
 function appliedOutcome(applied, extra = {}) {
   return {
@@ -494,29 +486,61 @@ export async function handleDirectBoardPinAction(shared, message, senderUserId) 
 }
 
 /**
- * Explicit main-pin refusal. See `DIRECT_MAIN_PIN_UNSUPPORTED` above: enabling needs anchor
- * canonicalisation and disabling needs note-link redistribution, both of which require the
- * serialized relay transaction. No layout or note write is attempted here.
+ * Toggle an unreferenced main pin. A referenced disable is refused before writing because
+ * redistribution spans note-link owners and cannot be rolled back over a peer's later edit.
  */
-export async function handleDirectSetMainPinEnabled(shared, message) {
+export async function handleDirectSetMainPinEnabled(shared, message, senderUserId) {
   if (!pinsEnabled()) return rejectedOutcome("pinsDisabled");
+  if (!sharedWorldWritable(shared)) return rejectedOutcome("incompatible");
   const page = shared.pages.get(message?.noteId);
   if (!isLiveSharedNotePage(page)) {
     return rejectedOutcome(shared.pages.get(message?.noteId) ? "noteNotLive" : "missingNote");
   }
   if (typeof message?.enabled !== "boolean") return rejectedOutcome("invalidEnabled");
-  return rejectedOutcome(DIRECT_MAIN_PIN_UNSUPPORTED);
+  const layout = layoutPage(shared);
+  const card = layout?.system?.cards?.[page.id];
+  if (!card) return rejectedOutcome("missingCard");
+  if (!unlockedOrReject(page.id, senderUserId)) return rejectedOutcome("lockedNote");
+  const ref = anchorRef(page.id, "main");
+  const boardLinkIds = pinLinkIdsFor(layout, ref);
+  if (boardLinkIds === null) return rejectedOutcome("unsafePinLinkId");
+  if (!message.enabled && (pinReferencedByNoteLink(shared, ref)
+      || boardLinkIds.length > 0)) {
+    return rejectedOutcome(DIRECT_MAIN_PIN_UNSUPPORTED);
+  }
+  const paths = [];
+  if (message.enabled && card.anchors?.main?.kind !== "main") {
+    const minorCount = Object.values(card.anchors ?? {}).filter(anchor => anchor?.kind === "minor").length;
+    if (minorCount >= MAX_CARD_ANCHORS) return rejectedOutcome("anchorCapacity");
+    const main = addMainAnchor(card.anchors ?? {}, page.system.authorId ?? senderUserId).main;
+    const path = `system.cards.${page.id}.anchors.main`;
+    const layoutWrite = await writeLayout(layout, { [path]: main });
+    if (!layoutWrite.ok) return layoutWrite;
+    paths.push(path);
+  }
+  if (page.system.attachment?.mainPinEnabled !== message.enabled) {
+    const path = "system.attachment.mainPinEnabled";
+    const write = await commitDirectWrite({ pages: [[page, { [path]: message.enabled }]] });
+    if (!write.ok) {
+      return paths.length
+        ? partialOutcome(write.failed?.reason ?? "writeFailed", paths, [path])
+        : rejectedOutcome(write.failed?.reason ?? "writeFailed", { failed: [path] });
+    }
+    paths.push(path);
+  }
+  return appliedOutcome(paths, { noteId: page.id, enabled: message.enabled });
 }
 
 /** Documented, testable list of the direct pin surface. */
 export function directPinCapabilities() {
   return {
     supported: [
-      "addCardAnchor", "moveCardAnchor", "removeCardAnchor", "boardPinAction"
+      "addCardAnchor", "moveCardAnchor", "removeCardAnchor", "boardPinAction",
+      "setMainPinEnabled"
     ],
     refused: [
       DIRECT_MAIN_PIN_UNSUPPORTED, "pinMergeUnsupportedDirect", "pinConversionUnsupported",
-      "attachedPinUnsupported", "deletePins", "normalizePins", "undoPinChange"
+      "attachedPinUnsupported", "undoPinChange"
     ]
   };
 }

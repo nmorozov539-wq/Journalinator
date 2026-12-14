@@ -19,10 +19,9 @@
  *   `MAX_CARD_ANCHORS`. The card's registry is never replaced, so a concurrent minor-anchor add
  *   survives. Cards that are already over the anchor cap are refused for this field instead of
  *   being broadly rewritten. The attachment flag is a separate write.
- * - `mainPinEnabled: false`: REFUSED with `mainPinRedistributionUnsupported`. Disabling the main
- *   pin on the relay path redistributes every link endpoint that references it across multiple
- *   notes and cards. Doing that silently from a direct client would be a broad, non-atomic graph
- *   rewrite. Radii/style in the same request still apply, and the refusal is reported per field.
+ * - `mainPinEnabled: false`: applies to an unreferenced note with one narrow flag write. A pin
+ *   referenced by note or board links is refused before writing because the relay path must
+ *   redistribute endpoints across documents. Radii/style in the same request still apply.
  *
  * Every note is independent: a locked, trashed, missing or failing note does not roll back notes
  * or fields that already landed. There is deliberately no snapshot, no restore and no call to
@@ -36,6 +35,7 @@ import {
   sanitizeAttachmentFields, sharedWorldWritable
 } from "./core.mjs";
 import { commitDirectWrite } from "./direct-persistence.mjs";
+import { handleDirectSetMainPinEnabled, DIRECT_MAIN_PIN_UNSUPPORTED } from "./direct-pins.mjs";
 
 /** Command this module owns once the controller wires the direct dispatcher. */
 export const DIRECT_ATTACHMENT_TYPES = Object.freeze(["setNoteAttachment"]);
@@ -46,10 +46,9 @@ export const DIRECT_ATTACHMENT_FIELDS = Object.freeze([
 ]);
 
 /**
- * Disabling the main pin is not a local presentation change: the relay path redistributes every
- * link endpoint that pointed at it. Direct mode refuses only this value.
+ * Reason for the referenced-pin case, whose endpoint redistribution is still gated.
  */
-export const MAIN_PIN_DISABLE_REASON = "mainPinRedistributionUnsupported";
+export const MAIN_PIN_DISABLE_REASON = DIRECT_MAIN_PIN_UNSUPPORTED;
 
 const ALLOWED_FIELDS = new Set(DIRECT_ATTACHMENT_FIELDS);
 const NOTE_TYPE = `${MODULE_ID}.note`;
@@ -241,8 +240,10 @@ async function updateOne(shared, page, fields, senderUserId) {
 
   if (Object.hasOwn(fields, "mainPinEnabled")) {
     if (fields.mainPinEnabled === false) {
-      // Policy refusal, not a failed write: no attachment key was touched for this field.
-      failedFields.push({ field: "mainPinEnabled", reason: MAIN_PIN_DISABLE_REASON });
+      const disabled = await handleDirectSetMainPinEnabled(shared,
+        { noteId: page.id, enabled: false }, senderUserId);
+      if (disabled.ok) appliedFields.push("mainPinEnabled");
+      else failedFields.push({ field: "mainPinEnabled", reason: disabled.reason });
     } else {
       const enabled = await enableMainPin(shared, page, senderUserId);
       if (enabled.ok) appliedFields.push("mainPinEnabled");
@@ -346,10 +347,7 @@ export async function handleDirectSetNoteAttachment(shared, message, senderUserI
     results.push(await updateOne(shared, page, fields, senderUserId));
   }
 
-  const refusedFields = fields.mainPinEnabled === false
-    ? [{ field: "mainPinEnabled", reason: MAIN_PIN_DISABLE_REASON }]
-    : [];
-  return summarize(noteIds, results, refusedFields);
+  return summarize(noteIds, results, []);
 }
 
 /** Diagnostic summary for the direct capability list. */
@@ -357,6 +355,8 @@ export function directAttachmentCapabilities() {
   return {
     supported: [...DIRECT_ATTACHMENT_TYPES],
     fields: [...DIRECT_ATTACHMENT_FIELDS],
-    refusedValues: [{ field: "mainPinEnabled", value: false, reason: MAIN_PIN_DISABLE_REASON }]
+    refusedValues: [],
+    gatedValues: [{ field: "mainPinEnabled", value: false,
+      when: "referenced by a note or board link", reason: MAIN_PIN_DISABLE_REASON }]
   };
 }

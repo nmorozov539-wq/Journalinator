@@ -33,6 +33,7 @@
 import { canvasWriteGroup, sameHistory } from "./canvas-history.mjs";
 import { isSafeObjectKey } from "./board/keys.mjs";
 import { readLinks } from "./board/link-store.mjs";
+import { endpointPinRef, routePinRef } from "./board/pin-merge.mjs";
 import { getContainerIds } from "./store/containers.mjs";
 import { t } from "./i18n.mjs";
 
@@ -41,7 +42,9 @@ export const DIRECT_HISTORY_TYPES = Object.freeze([
   "moveCard", "moveCards", "setCardSizing", "setCardLayers",
   "addLabel", "updateLabel", "removeLabel",
   "deleteNote", "deleteNotes", "restoreNote",
-  "createLink", "updateLink", "deleteLink"
+  "createLink", "updateLink", "deleteLink",
+  "addCardAnchor", "moveCardAnchor", "removeCardAnchor", "boardPinAction",
+  "setMainPinEnabled", "setNoteAttachment"
 ]);
 
 const TRACKED = new Set(DIRECT_HISTORY_TYPES);
@@ -74,7 +77,8 @@ function readPath(system, path) {
 }
 
 const fieldProbe = (target, noteId, path) => ({ kind: "value", target, noteId, path });
-const anchorsProbe = noteId => ({ kind: "anchors", noteId });
+const anchorsProbe = (noteId, anchorId = null) => ({ kind: "anchors", noteId, anchorId });
+const mapProbe = (map, ids = null) => ({ kind: "map", map, ids });
 const labelsProbe = filter => ({ kind: "labels", filter });
 const linkProbe = (noteId, mode, linkId = null, targetId = null) =>
   ({ kind: "link", noteId, mode, linkId, targetId });
@@ -182,6 +186,47 @@ function probesFor(message, shared, userId) {
       }
       return probes;
     }
+    case "addCardAnchor":
+    case "moveCardAnchor":
+    case "removeCardAnchor": {
+      if (!safeId(message.noteId)) return null;
+      const probes = [anchorsProbe(message.noteId, message.anchorId ?? null)];
+      if (message.type === "removeCardAnchor") probes.push(mapProbe("pinLinks"));
+      return probes;
+    }
+    case "boardPinAction": {
+      const action = message.action;
+      if (!action || typeof action !== "object") return null;
+      if (["add", "move", "delete"].includes(action.type)) {
+        return [mapProbe("pins"), ...(action.type === "delete" ? [mapProbe("pinLinks")] : [])];
+      }
+      if (["connect", "updateLink", "deleteLink"].includes(action.type)) {
+        return [mapProbe("pinLinks")];
+      }
+      return null;
+    }
+    case "setMainPinEnabled": {
+      if (!safeId(message.noteId)) return null;
+      return [fieldProbe("note", message.noteId, "attachment.mainPinEnabled"),
+        anchorsProbe(message.noteId, "main")];
+    }
+    case "setNoteAttachment": {
+      const fields = message.fields;
+      if (!fields || fields.mainPinEnabled !== false
+          || !Array.isArray(message.noteIds) || !message.noteIds.length
+          || message.noteIds.length > MAX_HISTORY_MEMBERS) return null;
+      const probes = [];
+      for (const noteId of message.noteIds) {
+        if (!safeId(noteId)) return null;
+        for (const field of Object.keys(fields)) {
+          if (!["mainPinEnabled", "mainSnapRadius", "minorSnapRadius", "pinStyle"].includes(field)) {
+            return null;
+          }
+          probes.push(fieldProbe("note", noteId, `attachment.${field}`));
+        }
+      }
+      return probes;
+    }
     case "createLink": {
       if (!safeId(message.sourceId) || !safeId(message.targetId)) return null;
       const sourcePage = shared.pages.get(message.sourceId);
@@ -224,6 +269,9 @@ function readProbe(shared, probe) {
   }
   if (probe.kind === "anchors") {
     return clone(layoutPage(shared)?.system?.cards?.[probe.noteId]?.anchors ?? {});
+  }
+  if (probe.kind === "map") {
+    return clone(layoutPage(shared)?.system?.[probe.map] ?? {});
   }
   if (probe.kind === "labels") {
     return { map: clone(layoutPage(shared)?.system?.labels ?? {}) };
@@ -293,7 +341,7 @@ function labelMatches(id, value, beforeMap, afterMap, filter) {
   return noteId === (filter.noteId ?? "") && stamp === (filter.stamp ?? "");
 }
 
-function diffProbe(shared, probe, before) {
+function diffProbe(shared, probe, before, result = null, message = null) {
   if (probe.kind === "value") {
     const after = readPath(systemOf(shared, probe.target, probe.noteId), probe.path);
     return sameHistory(before, after) ? []
@@ -301,7 +349,24 @@ function diffProbe(shared, probe, before) {
   }
   if (probe.kind === "anchors") {
     const after = layoutPage(shared)?.system?.cards?.[probe.noteId]?.anchors ?? {};
-    return diffWholeMap("layout", null, `cards.${probe.noteId}.anchors`, before, after);
+    const changed = diffWholeMap("layout", null, `cards.${probe.noteId}.anchors`, before, after);
+    const anchorId = probe.anchorId ?? result?.anchorId;
+    return anchorId ? changed.filter(item => item.path.endsWith(`.${anchorId}`)) : changed;
+  }
+  if (probe.kind === "map") {
+    const after = layoutPage(shared)?.system?.[probe.map] ?? {};
+    const changed = diffWholeMap("layout", null, probe.map, before, after);
+    const action = message?.action;
+    const ids = new Set();
+    if (probe.map === "pins") {
+      if (result?.pinId) ids.add(result.pinId);
+      if (action?.ref?.startsWith("p:")) ids.add(action.ref.slice(2));
+    } else {
+      if (result?.linkId) ids.add(result.linkId);
+      if (action?.linkId) ids.add(action.linkId);
+      for (const id of result?.removedPinLinkIds ?? []) ids.add(id);
+    }
+    return changed.filter(item => ids.has(item.path.slice(probe.map.length + 1)));
   }
   if (probe.kind === "labels") {
     const after = layoutPage(shared)?.system?.labels ?? {};
@@ -354,6 +419,7 @@ function confirmedWrite(result) {
   if (result === true || result === undefined) return true;
   if (typeof result === "string") return !/(Rejected|Denied|Partial|Unavailable)$/.test(result);
   if (result.ok === false) return false;
+  if (result.type === "pinWrite") return result.ok === true;
   if (typeof result.type === "string") return /Applied$/.test(result.type);
   return result.ok === true;
 }
@@ -538,6 +604,7 @@ export function beginDirectHistory(message, { shared, userId } = {}) {
   if (!probes?.length) return null;
   return {
     type: message.type,
+    message: clone(message),
     userId,
     sharedId: shared.id,
     group: canvasWriteGroup(),
@@ -554,7 +621,8 @@ export function finishDirectHistory(token, result, { shared, userId, notify } = 
   if (!history) return false;
   const changes = [];
   for (let index = 0; index < token.probes.length; index += 1) {
-    changes.push(...diffProbe(shared, token.probes[index], token.before[index]));
+    changes.push(...diffProbe(shared, token.probes[index], token.before[index], result,
+      token.message));
   }
   if (!changes.length) return false;
   return history.record(changes, token.group);
@@ -596,6 +664,35 @@ export function replayDirectHistory(direction, { userId = globalThis.game?.user?
       const expected = forward ? item.before : item.after;
       const current = readPath(systemOf(shared, item.target, item.noteId), item.path);
       if (!sameHistory(current, expected)) {
+        notify(t("JN.History.Stale"));
+        return false;
+      }
+    }
+    const removingPinLinks = new Set(changes.filter(item => item.target === "layout"
+      && item.path.startsWith("pinLinks.")
+      && (forward ? item.after : item.before) === undefined)
+      .map(item => item.path.split(".")[1]));
+    const removedRefs = new Set();
+    for (const item of changes) {
+      const desired = forward ? item.after : item.before;
+      if (item.target === "layout" && desired === undefined) {
+        const pin = /^pins\.([A-Za-z0-9_-]+)$/.exec(item.path);
+        const anchor = /^cards\.([A-Za-z0-9_-]+)\.anchors\.([A-Za-z0-9_-]+)$/.exec(item.path);
+        if (pin) removedRefs.add(`p:${pin[1]}`);
+        if (anchor) removedRefs.add(`n:${anchor[1]}:${anchor[2]}`);
+      }
+      if (item.target === "note" && item.path === "attachment.mainPinEnabled"
+          && desired === false) removedRefs.add(`n:${item.noteId}:main`);
+    }
+    for (const ref of removedRefs) {
+      const boardConflict = Object.entries(layout?.system?.pinLinks ?? {}).some(([id, link]) =>
+        !removingPinLinks.has(id) && (link?.source === ref || link?.target === ref));
+      const noteConflict = [...(shared.pages?.values?.() ?? [])].some(page =>
+        page.type?.endsWith(".note") && readLinks(page).some(link =>
+          endpointPinRef(link, page.id, "source") === ref
+          || endpointPinRef(link, link.targetId, "target") === ref
+          || (link.routeAnchors ?? []).some(entry => routePinRef(entry) === ref)));
+      if (boardConflict || noteConflict) {
         notify(t("JN.History.Stale"));
         return false;
       }

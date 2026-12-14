@@ -8,7 +8,7 @@
  * - malformed, trashed and missing endpoints reject without a write;
  * - a failed multi-key update reports applied/partial/rejected from observable state only and
  *   never restores a snapshot over unrelated keys;
- * - main-pin toggling is refused with a documented reason.
+ * - an unreferenced main pin toggles through keyed writes; referenced redistribution is gated.
  */
 
 import { test } from "node:test";
@@ -486,21 +486,27 @@ test("note-link references defer anchor/pin deletion to the relay link owner", a
   }
 });
 
-test("setMainPinEnabled is refused with a documented reason and no write", async () => {
+test("an unreferenced main pin toggles; referenced redistribution is refused", async () => {
   const { shared, layout, note, alice } = await setup();
   const { log, restore } = trackWrites(layout);
   try {
-    for (const enabled of [true, false]) {
-      const result = await handleDirectSetMainPinEnabled(shared, {
-        noteId: note.id, enabled
-      }, alice.id);
-      assert.equal(result.status, "rejected");
-      assert.equal(result.reason, DIRECT_MAIN_PIN_UNSUPPORTED);
-      assert.equal(result.applied.length, 0);
-    }
+    const disabled = await handleDirectSetMainPinEnabled(shared,
+      { noteId: note.id, enabled: false }, alice.id);
+    assert.equal(disabled.status, "applied");
+    assert.equal(note.system.attachment.mainPinEnabled, false);
+    const enabled = await handleDirectSetMainPinEnabled(shared,
+      { noteId: note.id, enabled: true }, alice.id);
+    assert.equal(enabled.status, "applied");
     assert.equal(note.system.attachment.mainPinEnabled, true);
     assert.ok(layout.system.cards[note.id].anchors.main);
-    assert.equal(log.length, 0, "no anchor or attachment write is attempted");
+    assert.equal(log.length, 0, "the existing anchor is preserved");
+    const other = [...shared.pages].find(page => page.type === `${MODULE_ID}.note` && page.id !== note.id);
+    note.system.links.push({ id: "pinLink000000001", targetId: other.id,
+      sourceAnchorId: "main", targetAnchorId: "main" });
+    const refused = await handleDirectSetMainPinEnabled(shared,
+      { noteId: note.id, enabled: false }, alice.id);
+    assert.equal(refused.reason, "mainPinRedistributionRequiresTransaction");
+    assert.equal(note.system.attachment.mainPinEnabled, true);
   } finally {
     restore();
   }

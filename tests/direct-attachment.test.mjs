@@ -504,9 +504,12 @@ test("main-pin enable deletes only cap overflow and refuses an already-over-cap 
   assert.equal(layoutWrites.length, 1, "no layout write for the refused card");
 });
 
-test("main-pin disabling is refused explicitly while radii and style still apply", async () => {
+test("referenced main-pin disabling is refused explicitly while radius still applies", async () => {
   const { shared, layout, alice } = await setup();
   const note = await makeNote(shared, layout, { body: "pin-disable" });
+  const peer = await makeNote(shared, layout, { body: "pin-disable-peer" });
+  note.system.links.push({ id: "attachlink000001", targetId: peer.id,
+    sourceAnchorId: "main", targetAnchorId: "main" });
   const cardBefore = clone(layout.system.cards[note.id]);
   const linksBefore = clone(note.system.links);
   const pageWrites = track(note);
@@ -520,9 +523,7 @@ test("main-pin disabling is refused explicitly while radii and style still apply
   assert.equal(outcome.ok, false);
   assert.equal(outcome.partial, true);
   assert.equal(outcome.type, "noteAttachmentPartial");
-  assert.deepEqual(outcome.refusedFields, [
-    { field: "mainPinEnabled", reason: MAIN_PIN_DISABLE_REASON }
-  ]);
+  assert.deepEqual(outcome.refusedFields, []);
   assert.deepEqual(outcome.applied, []);
   assert.equal(outcome.partialNotes.length, 1);
   assert.deepEqual(outcome.partialNotes[0].appliedFields, ["minorSnapRadius"]);
@@ -547,6 +548,18 @@ test("main-pin disabling is refused explicitly while radii and style still apply
   assert.deepEqual(onlyDisable.failed.map(entry => [entry.noteId, entry.reason]),
     [[note.id, MAIN_PIN_DISABLE_REASON]]);
   assert.equal(pageWrites.length, writesBefore, "a refused field never writes");
+});
+
+test("unreferenced main pin disables through the attachment UI command", async () => {
+  const { shared, layout, alice } = await setup();
+  const note = await makeNote(shared, layout, { body: "pin-disable-clear" });
+  const outcome = await handleDirectSetNoteAttachment(shared, {
+    noteIds: [note.id], fields: { mainPinEnabled: false }
+  }, alice.id);
+  assert.equal(outcome.ok, true);
+  assert.deepEqual(outcome.applied, [note.id]);
+  assert.equal(note.system.attachment.mainPinEnabled, false);
+  assert.ok(layout.system.cards[note.id].anchors.main, "stored anchor remains for re-enable");
 });
 
 test("attachment updates never replace whole documents or graph arrays", async () => {
@@ -659,12 +672,14 @@ test("a local edit lease rejects only that note", async () => {
   }
 });
 
-test("the capability summary names the refused main-pin value", async () => {
+test("the capability summary names the referenced main-pin gate", async () => {
   const { directAttachmentCapabilities } = await import("../scripts/socket/direct-attachment.mjs");
   const capabilities = directAttachmentCapabilities();
   assert.deepEqual(capabilities.supported, ["setNoteAttachment"]);
   assert.deepEqual(capabilities.fields, [...DIRECT_ATTACHMENT_FIELDS]);
-  assert.deepEqual(capabilities.refusedValues, [
-    { field: "mainPinEnabled", value: false, reason: MAIN_PIN_DISABLE_REASON }
-  ]);
+  assert.deepEqual(capabilities.refusedValues, []);
+  assert.deepEqual(capabilities.gatedValues, [{
+    field: "mainPinEnabled", value: false,
+    when: "referenced by a note or board link", reason: MAIN_PIN_DISABLE_REASON
+  }]);
 });

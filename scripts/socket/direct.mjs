@@ -5,10 +5,8 @@
  * module reuses the existing validated handlers and the same reply shapes, so the editor, canvas
  * and appearance code stay transport-agnostic.
  *
- * The first direct slice intentionally supports only operations whose writes are narrow enough to
- * merge safely: note creation, card movement, resizing and layer changes. Whole-array graph
- * operations (links, pins, labels, routes), destructive trash/undo/history and clipboard traffic
- * are refused with one clear notice until their storage is redesigned.
+ * Direct writes use narrow keyed fields and explicit outcomes. Multi-document operations that
+ * cannot be recovered after a partial write remain gated in their own handlers.
  */
 
 import { t } from "../i18n.mjs";
@@ -57,6 +55,7 @@ const DIRECT_SUPPORTED_WRITES = new Set([
   // Keyed layout maps: each board/anchor/pin/link field is its own path. Concurrent different
   // keys merge; same-field remains last-write-wins. No active GM is required.
   "visualBoard", "addCardAnchor", "moveCardAnchor", "removeCardAnchor", "boardPinAction",
+  "setMainPinEnabled",
   // Batch pin/anchor deletion and normalization use the same keyed layout/link plans.
   "deletePins", "normalizePins",
   // Keyed link storage: different link ids/fields merge; tombstones make delete win over a late
@@ -341,7 +340,8 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
 
     case "setMainPinEnabled":
       return finishPinWrite(
-        await handleDirectSetMainPinEnabled(shared, message), message.type, requestId, expectReply);
+        await handleDirectSetMainPinEnabled(shared, message, senderUserId),
+        message.type, requestId, expectReply);
 
     case "deletePins":
       return handleDeletePins(shared, message, senderUserId);

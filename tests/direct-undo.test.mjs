@@ -81,6 +81,71 @@ const undo = () => replayDirectHistory("undo", context());
 const redo = () => replayDirectHistory("redo", context());
 const state = () => directHistoryState({ userId: game.user.id, shared: containers.shared });
 
+test("direct board pin add has conflict-safe undo and redo", async () => {
+  game.user = alice;
+  resetHistory();
+  const added = await socket.requestEditReply({
+    type: "boardPinAction", action: { type: "add", x: 4200, y: 4300 }
+  });
+  assert.equal(added.ok, true);
+  assert.ok(layout().system.pins[added.pinId]);
+  assert.equal(state().canUndo, true);
+  assert.equal(await undo(), true);
+  assert.equal(layout().system.pins[added.pinId], undefined);
+  assert.equal(await redo(), true);
+  assert.ok(layout().system.pins[added.pinId]);
+
+  const other = await socket.requestEditReply({
+    type: "boardPinAction", action: { type: "add", x: 4400, y: 4300 }
+  });
+  resetHistory();
+  const exposed = await socket.requestEditReply({
+    type: "boardPinAction", action: { type: "add", x: 4600, y: 4300 }
+  });
+  game.user = bob;
+  const connected = await socket.requestEditReply({
+    type: "boardPinAction", action: {
+      type: "connect", source: `p:${exposed.pinId}`, target: `p:${other.pinId}`
+    }
+  });
+  assert.equal(connected.ok, true);
+  game.user = alice;
+  assert.equal(await undo(), false, "undo must retain a pin another player linked");
+  assert.ok(layout().system.pins[exposed.pinId]);
+  assert.ok(layout().system.pinLinks[connected.linkId]);
+  clearDirectHistory({ userId: bob.id, shared: containers.shared });
+});
+
+test("unreferenced main pin toggle participates in direct undo and redo", async () => {
+  game.user = alice;
+  const noteId = await createNote("# Toggle pin", 4800, 4800);
+  resetHistory();
+  const disabled = await socket.requestEditReply({
+    type: "setMainPinEnabled", noteId, enabled: false
+  });
+  assert.equal(disabled.ok, true);
+  assert.equal(containers.shared.pages.get(noteId).system.attachment.mainPinEnabled, false);
+  assert.equal(await undo(), true);
+  assert.equal(containers.shared.pages.get(noteId).system.attachment.mainPinEnabled, true);
+  assert.equal(await redo(), true);
+  assert.equal(containers.shared.pages.get(noteId).system.attachment.mainPinEnabled, false);
+});
+
+test("the attachment UI command can undo an unreferenced main-pin disable", async () => {
+  game.user = alice;
+  const noteId = await createNote("# Attachment toggle", 5000, 5000);
+  resetHistory();
+  const disabled = await socket.requestEditReply({
+    type: "setNoteAttachment", noteIds: [noteId], fields: { mainPinEnabled: false }
+  });
+  assert.equal(disabled.type, "noteAttachmentApplied");
+  assert.equal(containers.shared.pages.get(noteId).system.attachment.mainPinEnabled, false);
+  assert.equal(await undo(), true);
+  assert.equal(containers.shared.pages.get(noteId).system.attachment.mainPinEnabled, true);
+  assert.equal(await redo(), true);
+  assert.equal(containers.shared.pages.get(noteId).system.attachment.mainPinEnabled, false);
+});
+
 test("single card move is one undo/redo step with the original narrow geometry", async () => {
   game.user = alice;
   resetHistory();
