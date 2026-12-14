@@ -24,6 +24,9 @@ import { handleAddLabel, handleRemoveLabel, handleUpdateLabel } from "./handlers
 import { handleVisualBoard } from "./handlers/visual-boards.mjs";
 import { handleCreateLink, handleDeleteLink, handleUpdateLink } from "./handlers/links.mjs";
 import {
+  handleClearThreadPins, handleDetachRouteNote, handleRouteNoteOnLink, handleUndoRouteSplit
+} from "./handlers/routes.mjs";
+import {
   handleDirectDeleteNote, handleDirectDeleteNotes, handleDirectRestoreNote
 } from "./direct-notes.mjs";
 import { handleDirectSetNoteAttachment } from "./direct-attachment.mjs";
@@ -51,6 +54,8 @@ const DIRECT_SUPPORTED_WRITES = new Set([
   // Keyed link storage: different link ids/fields merge; tombstones make delete win over a late
   // update. Same-field writes remain last-write-wins.
   "createLink", "updateLink", "deleteLink",
+  // Routes/waypoints/thread pins are per-link field writes; only affected ids are repaired.
+  "routeNoteOnLink", "undoRouteSplit", "detachRouteNote", "clearThreadPins",
   // Attachment fields are individual page keys. Main-pin disable stays refused in the handler.
   "setNoteAttachment",
   // Durable resolution of one shared save claim (author or GM only).
@@ -232,7 +237,8 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
   // Relay mode rejects every shared mutation when any note/layout is incompatible. Apply the same
   // read-only gate to the direct layout writes that would otherwise bypass the router.
   if (["moveCard", "moveCards", "setCardSizing", "setCardLayers",
-    "createLink", "updateLink", "deleteLink"].includes(message.type)
+    "createLink", "updateLink", "deleteLink", "routeNoteOnLink", "undoRouteSplit",
+    "detachRouteNote", "clearThreadPins"].includes(message.type)
       && !sharedWorldWritable(shared)) {
     return refuseIncompatible(requestId, expectReply);
   }
@@ -264,6 +270,18 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
 
     case "deleteLink":
       return handleDeleteLink(shared, message, senderUserId);
+
+    case "routeNoteOnLink":
+      return handleRouteNoteOnLink(shared, message, senderUserId);
+
+    case "undoRouteSplit":
+      return handleUndoRouteSplit(shared, message, senderUserId);
+
+    case "detachRouteNote":
+      return handleDetachRouteNote(shared, message, senderUserId);
+
+    case "clearThreadPins":
+      return handleClearThreadPins(shared, message, senderUserId);
 
     case "addCardAnchor":
       return handleDirectAddCardAnchor(shared, message, senderUserId);

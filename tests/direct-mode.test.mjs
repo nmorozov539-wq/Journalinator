@@ -136,20 +136,19 @@ test("the same direct transport edits Markdown through begin, save and end", asy
   assert.equal(ended.released, true);
 });
 
-test("an unsupported graph write is refused with a notice and no document change", async () => {
+test("an unsupported pin command is refused with a typed reply and no document change", async () => {
   const noteId = [...containers.shared.pages.values()]
     .find(page => page.type === `${MODULE_ID}.note`)?.id;
   assert.ok(noteId);
-  const before = structuredClone(containers.shared.pages.get(noteId).system.links);
+  const before = structuredClone(layout().system);
   const notices = env.notifications.length;
   const reply = await socket.requestEditReply({
-    type: "createLink",
-    sourceId: noteId,
-    targetId: noteId
+    type: "deletePins",
+    pinIds: ["missing-pin"]
   });
-  assert.equal(reply.type, "linkRejected");
+  assert.equal(reply.type, "pinRejected");
   assert.equal(reply.reason, "unsupportedDirect");
-  assert.deepEqual(containers.shared.pages.get(noteId).system.links, before);
+  assert.deepEqual(layout().system, before);
   assert.ok(env.notifications.slice(notices).some(([level, text]) =>
     level === "warn" && /not available/i.test(text)));
 });

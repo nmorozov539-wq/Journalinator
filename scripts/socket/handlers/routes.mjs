@@ -6,6 +6,12 @@ import {
   removeRouteWaypointsFor, splitLinkPair
 } from "../../route-notes.mjs";
 import {
+  applyFoundryChanges, isTombstoned, linkResolveTombstoneChanges, readLinks, readTombstones
+} from "../../board/link-store.mjs";
+import { keyedBase, planAddLink, planDeleteLink, planPatchLink } from "../../board/link-write.mjs";
+import { planAnchorPrune } from "../../board/link-anchors.mjs";
+import { LINK_MUTABLE_FIELDS, stableStringify } from "../../board/graph-ops.mjs";
+import {
   DOCUMENT_ID_RE, MAX_ANCHOR_ID_LENGTH, allSharedNoteList, cardBox, deepClone,
   fireThreadCreated, isLiveSharedNotePage, layoutPage, pinsEnabled, sanitizeRouteAnchors,
   sanitizeSharedRouteAnchors, unlockedOrReject
@@ -17,9 +23,9 @@ import { t } from "../../i18n.mjs";
  * In-memory, per-active-GM undo register for one Phase-6 route operation (A insertion or B split).
  *
  * Same Phase-5 limitation: entries live only on the active GM, are capped, and disappear on
- * failover/reload. Each entry stores the raw link arrays before the operation plus fingerprints of
- * what the operation wrote. An undo is refused (JN.Route.UndoStale) when either page's links no
- * longer match, so a later edit/label change cannot be clobbered by a stale Ctrl+Z.
+ * failover/reload. Each entry now stores the keyed before/after state of only the link ids the
+ * operation wrote (plus their tombstones), so an undo compares and restores exactly those ids and
+ * never rewrites another client's unrelated link.
  */
 const routeUndoEntries = new Map();
 
@@ -37,17 +43,209 @@ function rememberRouteUndo(undoId, entry) {
   }
 }
 
-/**
- * Normalizes an undo entry into the page arrays it must restore. Route A only touches the source
- * page; B touches both. Keeping this generic lets `undoRouteSplit` also undo an A insertion that
- * the requester acknowledged (detach exists, so A records a small entry too).
- */
-function routeUndoStates(entry) {
-  const states = [{ noteId: entry.sourceId, before: entry.sourceLinks, after: entry.after?.sourceLinks ?? [] }];
-  if (entry.noteId !== entry.sourceId) {
-    states.push({ noteId: entry.noteId, before: entry.noteLinks, after: entry.after?.noteLinks ?? [] });
+function sameValue(left, right) {
+  return stableStringify(left) === stableStringify(right);
+}
+
+/** Authoritative links for a page/system, keyed by id. Never throws on legacy/corrupt data. */
+function linkMapById(pageOrSystem) {
+  const map = new Map();
+  for (const link of readLinks(pageOrSystem)) {
+    if (typeof link?.id === "string" && link.id) map.set(link.id, link);
   }
-  return states;
+  return map;
+}
+
+function snapshotLinks(links, ids) {
+  const snapshot = {};
+  for (const id of ids) {
+    const link = links.get(id);
+    snapshot[id] = link ? deepClone(link) : null;
+  }
+  return snapshot;
+}
+
+function snapshotTombstones(pageOrSystem, ids) {
+  const tombstones = readTombstones(pageOrSystem);
+  const snapshot = {};
+  for (const id of ids) {
+    snapshot[id] = tombstones[id] ? deepClone(tombstones[id]) : null;
+  }
+  return snapshot;
+}
+
+/**
+ * Plans one page's keyed changes in a single update object.
+ *
+ * Uses `keyedBase` once so a legacy page is migrated in the same update as the operation, then
+ * feeds the projected v1 system to the shared per-link planners. Every add is one `linkMap.<id>`
+ * key, every patch is one dotted field, and every delete is a tombstone followed by key removal.
+ * A whole `system.links` or `system.linkMap` value is never produced.
+ */
+function keyedOpsPlan(page, ops, options = {}) {
+  const base = keyedBase(page, options);
+  if (!base.ok) return base;
+  let current = base.system;
+  const changes = { ...base.changes };
+  const before = linkMapById(page);
+  const ids = [];
+  const commit = plan => {
+    Object.assign(changes, plan.changes);
+    current = applyFoundryChanges(current, plan.changes);
+  };
+
+  for (const op of ops) {
+    if (!ids.includes(op.id)) ids.push(op.id);
+    if (op.kind === "add" || op.kind === "restore") {
+      if (op.kind === "restore" && isTombstoned(current, op.id)) {
+        // Undo of a delete-then-add split must clear the tombstone in the same update as the
+        // restored key, otherwise the upsert planner correctly refuses it.
+        const clear = linkResolveTombstoneChanges(op.id);
+        if (clear) {
+          Object.assign(changes, clear);
+          current = applyFoundryChanges(current, clear);
+        }
+      }
+      const plan = planAddLink({ system: current }, deepClone(op.link), options);
+      if (!plan.ok) return { ok: false, reason: plan.reason };
+      commit(plan);
+      continue;
+    }
+    if (op.kind === "delete") {
+      const plan = planDeleteLink({ system: current }, op.id, {
+        at: options.at, by: options.by, reason: op.reason ?? "route"
+      }, options);
+      if (!plan.ok) return { ok: false, reason: plan.reason };
+      commit(plan);
+      continue;
+    }
+    if (op.kind === "patch") {
+      const plan = planPatchLink({ system: current }, op.id, op.fields, options);
+      if (!plan.ok) return { ok: false, reason: plan.reason };
+      commit(plan);
+      continue;
+    }
+    return { ok: false, reason: "unknown-route-op" };
+  }
+
+  return {
+    ok: true,
+    page,
+    noteId: page.id,
+    ids,
+    changes,
+    before: snapshotLinks(before, ids),
+    after: snapshotLinks(linkMapById(current), ids),
+    tombstones: snapshotTombstones(current, ids),
+    by: typeof options.by === "string" ? options.by : "",
+    reason: typeof options.reason === "string" ? options.reason : ""
+  };
+}
+
+/** Fields needed to turn the current (post-operation) link back into the stored before link. */
+function inverseLinkFields(before, after) {
+  const fields = {};
+  for (const field of LINK_MUTABLE_FIELDS) {
+    const from = before?.[field];
+    const current = after?.[field];
+    if (sameValue(from, current)) continue;
+    fields[field] = from === undefined ? undefined : deepClone(from);
+  }
+  return fields;
+}
+
+/** True when the stored page no longer matches the exact ids/fields the operation wrote. */
+function routeUndoStale(page, state) {
+  const links = linkMapById(page);
+  const tombstones = readTombstones(page);
+  for (const id of state.ids) {
+    if (!sameValue(links.get(id) ?? null, state.after[id] ?? null)) return true;
+    if (!sameValue(tombstones[id] ?? null, state.tombstones[id] ?? null)) return true;
+  }
+  return false;
+}
+
+/**
+ * Plans the inverse of a completed keyed operation for only the ids it recorded.
+ *
+ * Refuses (`stale`) when a same-id link or tombstone changed since the operation, so unrelated
+ * edits to another link never block or get overwritten. The plan is also reused for failure
+ * repair: if a page write did not land, the staleness check simply refuses instead of restoring a
+ * stale snapshot over an unrelated key.
+ */
+function keyedRestorePlan(page, state, options = {}) {
+  if (routeUndoStale(page, state)) return { ok: false, reason: "stale" };
+  const ops = [];
+  for (const id of state.ids) {
+    const before = state.before[id] ?? null;
+    const after = state.after[id] ?? null;
+    if (before && !after) {
+      ops.push({ kind: "restore", id, link: before });
+      continue;
+    }
+    if (!before && after) {
+      ops.push({ kind: "delete", id, reason: options.reason ?? "route-undo" });
+      continue;
+    }
+    if (before && after) {
+      const fields = inverseLinkFields(before, after);
+      if (Object.keys(fields).length) ops.push({ kind: "patch", id, fields });
+    }
+  }
+  return keyedOpsPlan(page, ops, options);
+}
+
+/**
+ * Writes one or two page plans. Cross-page Route B uses `JournalEntryPage.updateDocuments` when
+ * the runtime exposes it, so both pages commit atomically. The fallback is the documented
+ * non-atomic two-write sequence; on failure it repairs only the ids/fields each already-written
+ * page recorded, never a whole link array or map.
+ */
+async function writeRoutePlans(shared, plans) {
+  const active = plans.filter(plan => plan.ok && Object.keys(plan.changes).length);
+  if (!active.length) return;
+  const repair = async () => {
+    for (const plan of active) {
+      const inverse = keyedRestorePlan(plan.page, plan, {
+        at: Date.now(), by: plan.by, reason: "route-repair"
+      });
+      if (inverse.ok && Object.keys(inverse.changes).length) {
+        await plan.page.update(inverse.changes).catch(() => {});
+      }
+    }
+  };
+  const documents = typeof JournalEntryPage !== "undefined" ? JournalEntryPage : null;
+  if (active.length > 1 && documents && typeof documents.updateDocuments === "function") {
+    try {
+      await documents.updateDocuments(
+        active.map(plan => ({ _id: plan.page.id, ...plan.changes })),
+        { parent: shared }
+      );
+    } catch (err) {
+      // updateDocuments is atomic in Foundry v14; the guarded inverse is a no-op when nothing
+      // landed and repairs only the recorded ids if a partial implementation applied one page.
+      await repair();
+      throw err;
+    }
+    return;
+  }
+  try {
+    for (const plan of active) await plan.page.update(plan.changes);
+  } catch (err) {
+    await repair();
+    throw err;
+  }
+}
+
+/**
+ * Keyed minor-anchor cleanup after a structural route change. The legacy prune rewrites whole
+ * link arrays and anchor registries; this writes only unreferenced `anchors.-=<id>` keys.
+ */
+async function pruneOrphanAnchors(shared) {
+  const layout = layoutPage(shared);
+  if (!layout) return;
+  const changes = planAnchorPrune(allSharedNoteList(shared), layout);
+  if (Object.keys(changes).length) await layout.update(changes);
 }
 
 /**
@@ -81,36 +279,13 @@ function pruneStaleRouteAnchors(shared, value, selfId) {
 
 /** True when a live shared note already owns a drawn/typed link to `targetId`. */
 function hasSharedRelationship(page, targetId) {
-  return (page?.system?.links ?? []).some(link => link?.targetId === targetId && !link.hidden);
-}
-
-/**
- * Writes both link arrays for a Route B split.
- *
- * Foundry v14 supports `Document.updateDocuments` for embedded pages, so the live path commits
- * both pages in one database operation and has no crash window. Some harnesses (including this
- * repo's fake Foundry) only expose per-document `update`, so the fallback keeps the previous
- * two-write sequence: if the process dies between those two writes, the source page already has
- * the A→C link while C does not yet have C→B. The explicit catch below restores both arrays on a
- * normal rejection, and the next split/undo retry can repair the remainder (documented limitation).
- */
-async function updateSplitLinkArrays(shared, sourcePage, sourceLinks, notePage, noteLinks) {
-  const updates = [
-    { _id: sourcePage.id, "system.links": deepClone(sourceLinks) },
-    { _id: notePage.id, "system.links": deepClone(noteLinks) }
-  ];
-  if (typeof JournalEntryPage.updateDocuments === "function") {
-    await JournalEntryPage.updateDocuments(updates, { parent: shared });
-    return;
-  }
-  await sourcePage.update({ "system.links": deepClone(sourceLinks) });
-  await notePage.update({ "system.links": deepClone(noteLinks) });
+  return readLinks(page).some(link => link?.targetId === targetId && !link.hidden);
 }
 
 /** A shared link id no other shared page owns. Two calls in one operation share `used`. */
 function freshLinkId(shared, used = new Set()) {
   const all = () => allSharedNoteList(shared)
-    .flatMap(page => page.system.links ?? []);
+    .flatMap(page => readLinks(page));
   for (let attempt = 0; attempt < 100; attempt++) {
     const id = foundry.utils.randomID();
     if (!used.has(id) && !all().some(link => link.id === id)) {
@@ -156,6 +331,11 @@ function clearMissingEndpointAnchor(link, prefix, card) {
   if (link[key] && !cardAnchor(card, link[key])) link[key] = "";
 }
 
+/** Post-write conflict check for a whole-field route patch on one link. */
+function routeFieldMatches(page, linkId, field, value) {
+  return sameValue(linkMapById(page).get(linkId)?.[field], value);
+}
+
 export async function handleRouteNoteOnLink(shared, message, senderUserId) {
       // Shared-only operation. A secret source note or a vault-hidden link is simply absent from
       // the shared journal, so it can never be routed: secret/hidden routing stays out of scope.
@@ -169,7 +349,8 @@ export async function handleRouteNoteOnLink(shared, message, senderUserId) {
         notifyUser(senderUserId, t("JN.Route.Self"));
         return;
       }
-      const link = (sourcePage.system.links ?? []).find(item => item.id === message.linkId);
+      const links = readLinks(sourcePage);
+      const link = links.find(item => item.id === message.linkId);
       if (!link) {
         notifyUser(senderUserId, t("JN.Route.Missing"));
         return;
@@ -237,27 +418,31 @@ export async function handleRouteNoteOnLink(shared, message, senderUserId) {
           const pinRef = existingPins.get(entry.noteId);
           return pinRef ? { ...entry, pinRef } : entry;
         });
-        const beforeLinks = deepClone(sourcePage.system.links ?? []);
-        const nextLinks = beforeLinks.map(item =>
-          item.id === link.id ? { ...item, routeAnchors } : item);
+        const plan = keyedOpsPlan(sourcePage,
+          [{ kind: "patch", id: link.id, fields: { routeAnchors } }],
+          { at: Date.now(), by: senderUserId, reason: "route-insert" });
+        if (!plan.ok) {
+          notifyUser(senderUserId, t("JN.Route.Failed"));
+          return;
+        }
         try {
-          await sourcePage.update({ "system.links": nextLinks });
+          await writeRoutePlans(shared, [plan]);
         } catch (err) {
-          await sourcePage.update({ "system.links": deepClone(beforeLinks) }).catch(() => {});
           console.error("Journalinator: route insertion failed", err);
           notifyUser(senderUserId, t("JN.Route.Failed"));
           return;
         }
-        const afterLinks = deepClone(sourcePage.system.links ?? []);
+        // Same-field writes are last-write-wins; report the lost race explicitly instead of
+        // acknowledging a route that a concurrent detach/insert already replaced.
+        if (!routeFieldMatches(sourcePage, link.id, "routeAnchors", routeAnchors)) {
+          notifyUser(senderUserId, t("JN.Route.Stale"));
+          return;
+        }
         const undoId = routeUndoId(message.undoId);
         rememberRouteUndo(undoId, {
           requesterId: senderUserId,
           kind: "route",
-          sourceId: sourcePage.id,
-          noteId: sourcePage.id,
-          sourceLinks: beforeLinks,
-          noteLinks: beforeLinks,
-          after: { sourceLinks: afterLinks, noteLinks: afterLinks }
+          pages: [plan]
         });
         acknowledgeWriteApplied(senderUserId, { kind: "route", action: "route", undoId });
         // The insertion still succeeded; tell the requester that stale waypoints were cleaned up.
@@ -316,34 +501,41 @@ export async function handleRouteNoteOnLink(shared, message, senderUserId) {
       clearMissingEndpointAnchor(second, "source", noteCard);
       clearMissingEndpointAnchor(second, "target", targetCard);
 
-      const beforeSource = deepClone(sourcePage.system.links ?? []);
-      const beforeNote = deepClone(notePage.system.links ?? []);
-      const nextSource = beforeSource.filter(item => item.id !== link.id);
-      nextSource.push(first);
-      const nextNote = [...beforeNote, second];
-
-      // Foundry v14 writes both pages atomically; the fake harness uses the documented fallback.
-      try {
-        await updateSplitLinkArrays(shared, sourcePage, nextSource, notePage, nextNote);
-      } catch (err) {
-        await sourcePage.update({ "system.links": deepClone(beforeSource) }).catch(() => {});
-        await notePage.update({ "system.links": deepClone(beforeNote) }).catch(() => {});
-        console.error("Journalinator: route split failed", err);
+      const at = Date.now();
+      const sourcePlan = keyedOpsPlan(sourcePage, [
+        { kind: "delete", id: link.id, reason: "route-split" },
+        { kind: "add", id: first.id, link: first }
+      ], { at, by: senderUserId, reason: "route-split" });
+      const notePlan = keyedOpsPlan(notePage,
+        [{ kind: "add", id: second.id, link: second }],
+        { at, by: senderUserId, reason: "route-split" });
+      if (!sourcePlan.ok || !notePlan.ok) {
         notifyUser(senderUserId, t("JN.Route.Failed"));
         return;
       }
 
-      const afterSource = deepClone(sourcePage.system.links ?? []);
-      const afterNote = deepClone(notePage.system.links ?? []);
+      // Foundry v14 writes both pages atomically; the fake harness uses the documented fallback
+      // that repairs only the ids the successful page write recorded.
+      try {
+        await writeRoutePlans(shared, [sourcePlan, notePlan]);
+      } catch (err) {
+        console.error("Journalinator: route split failed", err);
+        notifyUser(senderUserId, t("JN.Route.Failed"));
+        return;
+      }
+      // The split kept every endpoint anchor referenced by the old link, but stale minors are
+      // still cleaned through keyed anchor deletions rather than a whole-registry rewrite.
+      try {
+        await pruneOrphanAnchors(shared);
+      } catch (err) {
+        console.error("Journalinator: route anchor cleanup failed", err);
+      }
+
       const undoId = routeUndoId(message.undoId);
       rememberRouteUndo(undoId, {
         requesterId: senderUserId,
         kind: "split",
-        sourceId: sourcePage.id,
-        noteId: notePage.id,
-        sourceLinks: beforeSource,
-        noteLinks: beforeNote,
-        after: { sourceLinks: afterSource, noteLinks: afterNote }
+        pages: [sourcePlan, notePlan]
       });
       fireThreadCreated({
         noteId: sourcePage.id,
@@ -374,32 +566,31 @@ export async function handleUndoRouteSplit(shared, message, senderUserId) {
       // may spend its undo entry; another sender is ignored without a status leak.
       if (!entry) return;
       if (entry.requesterId !== senderUserId) return;
-      const states = routeUndoStates(entry);
-      for (const state of states) {
+      const plans = [];
+      for (const state of entry.pages) {
         const notePage = shared.pages.get(state.noteId);
         if (!isLiveSharedNotePage(notePage)) {
           notifyUser(senderUserId, t("JN.Route.UndoStale"));
           return;
         }
-        // Refuse a stale undo: restoring would erase a later edit to either link array.
-        if (JSON.stringify(notePage.system.links ?? []) !== JSON.stringify(state.after)) {
+        // Refuse a stale undo: only the ids this operation wrote are compared/restored, so a later
+        // edit to another link on the same note neither blocks nor gets erased by the undo.
+        const plan = keyedRestorePlan(notePage, state, {
+          at: Date.now(), by: senderUserId, reason: "route-undo"
+        });
+        if (!plan.ok) {
           notifyUser(senderUserId, t("JN.Route.UndoStale"));
           return;
         }
+        plans.push(plan);
       }
-      if (!unlockedOrReject(states.map(state => state.noteId), senderUserId)) return;
+      if (!unlockedOrReject(entry.pages.map(state => state.noteId), senderUserId)) return;
       try {
-        for (const state of states) {
-          await shared.pages.get(state.noteId).update({ "system.links": deepClone(state.before) });
-        }
+        await writeRoutePlans(shared, plans);
         routeUndoEntries.delete(message.undoId);
       } catch (err) {
-        // Keep the entry so a transient failure can be retried; put back the post-operation state.
-        for (const state of states) {
-          await shared.pages.get(state.noteId)?.update({
-            "system.links": deepClone(state.after)
-          }).catch(() => {});
-        }
+        // Keep the entry so a transient failure can be retried; the write helper already repaired
+        // any page it wrote back to its post-operation ids/fields.
         console.error("Journalinator: route undo failed", err);
       }
       return;
@@ -416,8 +607,7 @@ export async function handleDetachRouteNote(shared, message, senderUserId) {
         notifyUser(senderUserId, t("JN.Route.Missing"));
         return;
       }
-      const links = page.system.links ?? [];
-      const link = links.find(item => item.id === message.linkId);
+      const link = readLinks(page).find(item => item.id === message.linkId);
       if (!link) {
         notifyUser(senderUserId, t("JN.Route.Missing"));
         return;
@@ -429,28 +619,30 @@ export async function handleDetachRouteNote(shared, message, senderUserId) {
       }
       if (!unlockedOrReject(page.id, senderUserId)) return;
       // Only the waypoint goes away. Link id, endpoints, label, cosmetics and direction stay.
-      const beforeLinks = deepClone(links);
-      const next = links.map(item => item.id === link.id
-        ? { ...item, routeAnchors: removeRouteWaypointsFor(routes, message.noteId) }
-        : item);
+      const routeAnchors = removeRouteWaypointsFor(routes, message.noteId);
+      const plan = keyedOpsPlan(page,
+        [{ kind: "patch", id: link.id, fields: { routeAnchors } }],
+        { at: Date.now(), by: senderUserId, reason: "route-detach" });
+      if (!plan.ok) {
+        notifyUser(senderUserId, t("JN.Route.Failed"));
+        return;
+      }
       try {
-        await page.update({ "system.links": next });
+        await writeRoutePlans(shared, [plan]);
       } catch (err) {
-        await page.update({ "system.links": deepClone(beforeLinks) }).catch(() => {});
         console.error("Journalinator: route detach failed", err);
         notifyUser(senderUserId, t("JN.Route.Failed"));
         return;
       }
-      const afterLinks = deepClone(page.system.links ?? []);
+      if (!routeFieldMatches(page, link.id, "routeAnchors", routeAnchors)) {
+        notifyUser(senderUserId, t("JN.Route.Stale"));
+        return;
+      }
       const undoId = routeUndoId(message.undoId);
       rememberRouteUndo(undoId, {
         requesterId: senderUserId,
         kind: "detach",
-        sourceId: page.id,
-        noteId: page.id,
-        sourceLinks: beforeLinks,
-        noteLinks: beforeLinks,
-        after: { sourceLinks: afterLinks, noteLinks: afterLinks }
+        pages: [plan]
       });
       acknowledgeWriteApplied(senderUserId, { kind: "route", action: "detach", undoId });
       return;
@@ -468,8 +660,7 @@ export async function handleClearThreadPins(shared, message, senderUserId) {
         notifyUser(senderUserId, t("JN.Route.Missing"));
         return;
       }
-      const links = page.system.links ?? [];
-      const link = links.find(item => item.id === message.linkId);
+      const link = readLinks(page).find(item => item.id === message.linkId);
       if (!link) {
         notifyUser(senderUserId, t("JN.Route.Missing"));
         return;
@@ -479,7 +670,19 @@ export async function handleClearThreadPins(shared, message, senderUserId) {
         return;
       }
       if (!unlockedOrReject(page.id, senderUserId)) return;
-      const next = links.map(item => item.id === link.id ? { ...item, pins: [] } : item);
-      await page.update({ "system.links": next });
+      const plan = keyedOpsPlan(page,
+        [{ kind: "patch", id: link.id, fields: { pins: [] } }],
+        { at: Date.now(), by: senderUserId, reason: "route-clear-pins" });
+      if (!plan.ok) {
+        notifyUser(senderUserId, t("JN.Route.Failed"));
+        return;
+      }
+      try {
+        await writeRoutePlans(shared, [plan]);
+      } catch (err) {
+        console.error("Journalinator: clear thread pins failed", err);
+        notifyUser(senderUserId, t("JN.Route.Failed"));
+        return;
+      }
       return;
 }

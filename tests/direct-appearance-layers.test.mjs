@@ -361,14 +361,14 @@ test("world appearance, broad envelopes and link appearance stay GM-only", async
   assert.equal(broad.reason, "unsupportedDirect");
   assert.equal(page.system.appearance, undefined, "the broad envelope is not enabled in direct mode");
 
-  const link = await socket.requestEditReply({
-    type: "updateLink",
-    noteId,
-    linkId: "missing-link",
-    fields: { color: "link1" }
+  const linkAppearance = await socket.requestEditReply({
+    type: "applyAppearance",
+    target: { kind: "note-link", board: "shared", noteId, linkId: "missing-link" },
+    patch: { set: { link: { color: "link1" } }, unset: [] }
   });
-  assert.equal(link.type, "linkRejected");
-  assert.deepEqual(page.system.links, linksBefore, "link appearance stays gated");
+  assert.equal(linkAppearance.type, "appearanceRejected");
+  assert.equal(linkAppearance.reason, "unsupportedDirect");
+  assert.deepEqual(page.system.links, linksBefore, "link appearance envelope stays gated");
 });
 
 test("shared graph tool actions are unavailable in direct mode, private tools are not", async () => {

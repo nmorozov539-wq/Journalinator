@@ -32,16 +32,15 @@ test("a known unsupported clipboard command is refused explicitly, not as an unc
   assert.equal(env.socketLog.length, before, "the refusal stays local");
 });
 
-test("a known unsupported link command is refused with a link reply and no layout change", async () => {
-  const cardsBefore = structuredClone(layout().system.cards);
+test("a known unsupported pin command is refused with a typed reply and no layout change", async () => {
+  const layoutBefore = structuredClone(layout().system);
   const reply = await socket.requestEditReply({
-    type: "createLink",
-    sourceId: "AAAAAAAAAAAAAAAA",
-    targetId: "BBBBBBBBBBBBBBBB"
+    type: "deletePins",
+    pinIds: ["AAAAAAAAAAAAAAAA"]
   });
-  assert.equal(reply.type, "linkRejected");
+  assert.equal(reply.type, "pinRejected");
   assert.equal(reply.reason, "unsupportedDirect");
-  assert.deepEqual(layout().system.cards, cardsBefore);
+  assert.deepEqual(layout().system, layoutBefore);
 });
 
 test("a direct layout write is refused while stored data is incompatible", async () => {

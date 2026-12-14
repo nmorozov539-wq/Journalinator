@@ -58,7 +58,10 @@ test("direct link create/update/delete uses keyed storage and no relay", async (
 
 test("direct capabilities advertise links and keep unsupported graph commands explicit", () => {
   const caps = directCapabilities();
-  for (const type of ["createLink", "updateLink", "deleteLink", "visualBoard", "boardPinAction"]) {
+  for (const type of [
+    "createLink", "updateLink", "deleteLink", "routeNoteOnLink", "detachRouteNote",
+    "clearThreadPins", "visualBoard", "boardPinAction"
+  ]) {
     assert.ok(caps.supported.includes(type), `${type} is supported`);
     assert.equal(caps.unsupported.includes(type), false, `${type} is not listed unsupported`);
   }
