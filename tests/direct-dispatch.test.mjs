@@ -22,10 +22,10 @@ function layout() {
 test("a known unsupported clipboard command is refused explicitly, not as an uncertain timeout", async () => {
   const before = env.socketLog.length;
   const reply = await socket.requestEditReply({
-    type: "clipboardPasteShared",
+    type: "clipboardRemoveShared",
     operationId: "dispatch-clipboard-1",
-    transfer: { notes: [] },
-    placement: { x: 0, y: 0 }
+    noteIds: [],
+    freePinIds: []
   });
   assert.equal(reply.type, "clipboardRejected");
   assert.equal(reply.reason, "unsupportedDirect");
