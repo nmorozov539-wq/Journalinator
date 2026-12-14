@@ -20,6 +20,7 @@ import { normalizeTemplateMeta } from "../../templates.mjs";
 import { normalizeCreationTypeId } from "../../creation-provenance.mjs";
 import { notifyUser } from "../transport.mjs";
 import { t } from "../../i18n.mjs";
+import { isDirectWriteMode, sharedPageOwnership } from "../../store/write-mode.mjs";
 
 const MAX_RECEIPTS = 200;
 const receipts = new Map();
@@ -335,6 +336,9 @@ export async function handleClipboardPasteShared(shared, message, senderUserId) 
         _id: noteId,
         name: notePageName(noteId),
         type: `${MODULE_ID}.note`,
+        // Direct paste runs without a GM and creates a page for the player; inherit the same
+        // explicit shared ownership direct note creation uses. Relay paste keeps its prior shape.
+        ...(isDirectWriteMode() ? { ownership: sharedPageOwnership() } : {}),
         system: {
           schemaVersion: 2,
           body: note.body,

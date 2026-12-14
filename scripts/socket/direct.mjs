@@ -22,6 +22,9 @@ import {
 } from "./handlers/cards.mjs";
 import { handleAddLabel, handleRemoveLabel, handleUpdateLabel } from "./handlers/labels.mjs";
 import { handleVisualBoard } from "./handlers/visual-boards.mjs";
+import {
+  handleClipboardPasteShared, handleClipboardStatus, handleClipboardValidateSource
+} from "./handlers/clipboard.mjs";
 import { beginDirectHistory, finishDirectHistory } from "../direct-history.mjs";
 import { handleCreateLink, handleDeleteLink, handleUpdateLink } from "./handlers/links.mjs";
 import {
@@ -57,6 +60,9 @@ const DIRECT_SUPPORTED_WRITES = new Set([
   "createLink", "updateLink", "deleteLink",
   // Routes/waypoints/thread pins are per-link field writes; only affected ids are repaired.
   "routeNoteOnLink", "undoRouteSplit", "detachRouteNote", "clearThreadPins",
+  // Copy/paste creates ordinary shared notes/cards with explicit ownership; Cut/remove still
+  // needs a narrow two-phase source cleanup and stays gated.
+  "clipboardPasteShared", "clipboardStatus", "clipboardValidateSource",
   // Attachment fields are individual page keys. Main-pin disable stays refused in the handler.
   "setNoteAttachment",
   // Durable resolution of one shared save claim (author or GM only).
@@ -336,6 +342,23 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
     case "setNoteAttachment":
       return handleDirectSetNoteAttachment(shared, message, senderUserId);
 
+    case "clipboardStatus":
+      return handleClipboardStatus(shared, message, senderUserId);
+
+    case "clipboardValidateSource":
+      return handleClipboardValidateSource(shared, message, senderUserId);
+
+    case "clipboardPasteShared":
+      if (message.sourceExpectation) {
+        // A Cut is paste + source removal. Source removal is still a broad multi-document graph
+        // write; refuse the Cut before any destination content is created.
+        notifyUnavailable(message.type);
+        return expectReply
+          ? { type: "clipboardRejected", ...replyBase(requestId), operationId: message.operationId ?? null, reason: "unsupportedDirect" }
+          : false;
+      }
+      return handleClipboardPasteShared(shared, message, senderUserId);
+
     case "addLabel":
       if (!sharedWorldWritable(shared)) return refuseIncompatible(requestId, expectReply);
       return handleAddLabel(shared, message, senderUserId);
@@ -405,7 +428,7 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
 export function directUnsupportedTypes() {
   return [
     "deletePins", "normalizePins", "emptyTrash",
-    "clipboardPasteShared", "clipboardMoveShared", "clipboardRemoveShared", "privateSave",
+    "clipboardMoveShared", "clipboardRemoveShared", "privateSave",
     "canvasHistory"
   ];
 }
