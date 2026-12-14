@@ -115,7 +115,10 @@ async function replayShared(history, message, userId, notify) {
       const raw = cloneHistory(page.system.toObject?.() ?? page.system);
       const restored = restoreVisual(raw, visual);
       const target = { ...raw };
-      for (const key of ["layout", "skin", "attachment", "links", "appearance", "deleted"]) {
+      for (const key of [
+        "layout", "skin", "attachment", "links", "linkStorageVersion", "linkMap",
+        "linkTombstones", "linkMigration", "appearance", "deleted"
+      ]) {
         if (Object.hasOwn(restored, key)) target[key] = restored[key];
         else delete target[key];
       }

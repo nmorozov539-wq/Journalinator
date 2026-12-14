@@ -105,7 +105,10 @@ export function historyTouchesNotes(changes, ids) {
   return changes.some(({ path, before, after }) => path.some(key => ids.has(key)) || touches(before) || touches(after));
 }
 
-const NOTE_KEYS = ["layout", "skin", "attachment", "links", "appearance", "deleted"];
+const NOTE_KEYS = [
+  "layout", "skin", "attachment", "links", "linkStorageVersion", "linkMap",
+  "linkTombstones", "linkMigration", "appearance", "deleted"
+];
 /** Ignore appearance protocol receipts while retaining every stored visual value. */
 export function canvasVisual(value) {
   if (Array.isArray(value)) return value.map(canvasVisual);
@@ -128,6 +131,11 @@ export function canvasNote(note) {
   const result = appearanceOwner(Object.fromEntries(NOTE_KEYS.filter(key => Object.hasOwn(note, key)).map(key => [key, note[key]])));
   if (Object.hasOwn(note, "deleted")) result.deleted = cloneHistory(note.deleted);
   if (result.links) result.links = result.links.map(appearanceOwner);
+  if (object(result.linkMap)) {
+    for (const [id, link] of Object.entries(result.linkMap)) {
+      if (object(link)) result.linkMap[id] = appearanceOwner(link);
+    }
+  }
   return result;
 }
 export function canvasLayout(layout = {}) {

@@ -7,6 +7,7 @@ import { clientSessionId } from "../scripts/edit-session.mjs";
 import { privateStore } from "../scripts/store/private-store.mjs";
 import { privateCanvasHistory, replayPrivateCanvas } from "../scripts/store/private-store/canvas-history.mjs";
 import { resolveSkin } from "../scripts/skins/registry.mjs";
+import { readLinks } from "../scripts/board/link-store.mjs";
 
 const gm = makeUser("HistoryGM0000001", { isGM: true });
 const player = makeUser("HistoryUser00001");
@@ -268,19 +269,19 @@ test("thread creation and pin merge replay through the same shared history", asy
   const a = await create("A"), b = await create("B"), c = await create("C");
   for (const note of [a, b, c]) await closeLease(note);
   await requestWrite({ type: "createLink", sourceId: a.id, targetId: c.id, sourceAnchorId: "main", targetAnchorId: "main" });
-  const link = structuredClone(a.system.links[0]);
+  const link = structuredClone(readLinks(a)[0]);
   assert.ok(link);
-  assert.equal(await command(), true); assert.equal(a.system.links.length, 0);
-  assert.equal(await command("redo"), true); assert.equal(a.system.links[0].id, link.id);
+  assert.equal(await command(), true); assert.equal(readLinks(a).length, 0);
+  assert.equal(await command("redo"), true); assert.equal(readLinks(a)[0].id, link.id);
   await requestWrite({ type: "boardPinAction", action: { type: "merge", source: `n:${a.id}:main`, target: `n:${b.id}:main`, undoId: foundry.utils.randomID() } });
   assert.equal(a.system.attachment.mainPinEnabled, false);
-  assert.equal(b.system.links.length, 1);
+  assert.equal(readLinks(b).length, 1);
   assert.equal(await command(), true);
   assert.equal(a.system.attachment.mainPinEnabled, true);
-  assert.equal(a.system.links[0].id, link.id); assert.equal(b.system.links.length, 0);
+  assert.equal(readLinks(a)[0].id, link.id); assert.equal(readLinks(b).length, 0);
   assert.equal(await command("redo"), true);
   assert.equal(a.system.attachment.mainPinEnabled, false);
-  assert.equal(b.system.links[0].id, link.id);
+  assert.equal(readLinks(b)[0].id, link.id);
 });
 
 test("anchor moves and main-pin disable Undo/Redo restore the complete graph", async () => {
@@ -305,7 +306,7 @@ test("anchor moves and main-pin disable Undo/Redo restore the complete graph", a
   await pageB.update({ "system.links": [link] });
   const graph = () => Object.fromEntries([...containers.shared.pages.values()]
     .filter(page => page.type === "fvtt-journalinator.note")
-    .map(page => [page.id, structuredClone(page.system.links ?? [])]));
+    .map(page => [page.id, structuredClone(readLinks(page))]));
   const anchors = () => structuredClone(layout.system.cards[a.id].anchors);
   const beforeAnchors = anchors();
   const beforeGraph = graph();
