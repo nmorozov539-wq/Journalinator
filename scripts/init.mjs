@@ -244,19 +244,9 @@ Hooks.once("ready", async () => {
       console.error("Journalinator: private workspace recovery was partial", error, error.failures);
     }
   }
-  registerSocket();
-  installPrivateSaveTransport();
-  registerHistoryHooks();
-  registerActivityHooks();
-  startEditExpiry();
-  startEditResync();
-  startPrivateTransferExpiry();
-  Hooks.callAll("journalinatorRegisterThemes", game.journalinator?.themes);
-  await startAppearanceRuntime();
-  try {
-    await applyDefaultWood({settings:game.settings,user:game.user,activeGM:game.users.activeGM,
-      appearance:game.journalinator?.appearance});
-  } catch(error) { console.warn('Journalinator: default background could not be applied',error); }
+  // User hooks are installed before the slower appearance/socket startup. A promotion or
+  // demotion that arrives while the GM is still booting must not be missed until the next user
+  // event; the catch-up reconcile at the end covers changes that raced the initial pass.
   Hooks.on("deleteUser", user => {
     if (game.users?.activeGM?.id !== game.user.id || !hasWriteAuthority()) return;
     privateStore.orphanUser(user.id).catch(err =>
@@ -284,6 +274,28 @@ Hooks.once("ready", async () => {
   Hooks.on("createUser", scheduleUserReconcile);
   Hooks.on("updateUser", scheduleUserReconcile);
   Hooks.on("deleteUser", scheduleUserReconcile);
+
+  registerSocket();
+  installPrivateSaveTransport();
+  registerHistoryHooks();
+  registerActivityHooks();
+  startEditExpiry();
+  startEditResync();
+  startPrivateTransferExpiry();
+  Hooks.callAll("journalinatorRegisterThemes", game.journalinator?.themes);
+  await startAppearanceRuntime();
+  try {
+    await applyDefaultWood({settings:game.settings,user:game.user,activeGM:game.users.activeGM,
+      appearance:game.journalinator?.appearance});
+  } catch(error) { console.warn('Journalinator: default background could not be applied',error); }
+  // Catch changes that raced the first reconcile before the user listeners were installed.
+  if (game.users?.activeGM?.id === game.user.id && hasWriteAuthority()) {
+    try {
+      await reconcileDirectPermissions();
+    } catch (error) {
+      console.error("Journalinator: direct-mode catch-up reconcile failed", error);
+    }
+  }
 });
 
 Hooks.on("getSceneControlButtons", controls => {

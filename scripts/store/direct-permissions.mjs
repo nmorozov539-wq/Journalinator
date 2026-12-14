@@ -543,6 +543,47 @@ async function applyMapSafe(document, desired) {
   };
 }
 
+/**
+ * Apply ownership changes for many note pages in one embedded-document transaction.
+ *
+ * A direct-mode setup or a player promotion touches every note page. Updating them one by one is
+ * O(pages) client round trips and made a large journal take a minute to grant a new player. Foundry
+ * supports updating an embedded collection in one call; we still verify every page afterwards so a
+ * partial/refused batch is reported and rolled back. The sequential path remains for test doubles
+ * and Foundry builds without embedded batch updates.
+ */
+async function applyPageBatch(parent, entries) {
+  const results = new Map();
+  if (!entries.length) return results;
+  if (typeof parent?.updateEmbeddedDocuments !== "function") {
+    for (const { page, desired } of entries) {
+      results.set(page.id, await applyMapSafe(page, desired));
+    }
+    return results;
+  }
+  const before = new Map(entries.map(({ page }) => [page.id, ownershipOf(page)]));
+  let batchError = null;
+  try {
+    await parent.updateEmbeddedDocuments("JournalEntryPage",
+      entries.map(({ page, desired }) => ({ _id: page.id, ownership: clone(desired) })),
+      // `recursive:false` replaces the ownership ObjectField exactly, so a pruned user key is
+      // deleted rather than merged back in. This is the same contract as applyMapSafe.
+      { render: false, recursive: false });
+  } catch (caught) {
+    batchError = caught?.message ?? String(caught);
+  }
+  for (const { page, desired } of entries) {
+    const live = parent.pages?.get?.(page.id) ?? page;
+    const after = ownershipOf(live);
+    results.set(page.id, {
+      changed: !sameOwnership(before.get(page.id), after),
+      verified: sameOwnership(after, desired),
+      error: batchError
+    });
+  }
+  return results;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Grant planning
 // ---------------------------------------------------------------------------------------------
@@ -996,7 +1037,31 @@ export async function reconcileDirectPermissions({
   let changed = 0;
   const failures = [];
   let markersChanged = false;
-  for (const { item, desired, writes } of plans) {
+  const recordWrites = (item, writes) => {
+    // Durably record completion only after the document update was verified applied. A failed or
+    // unverified write keeps `written` false so the next reconcile retries instead of trusting it.
+    for (const [key, level] of writes) {
+      const grant = item.record.grants[key];
+      if (!isObject(grant)) continue;
+      grant.applied = level;
+      grant.written = true;
+      markersChanged = true;
+    }
+  };
+  const notePagePlans = [];
+  const documentPlans = [];
+  for (const plan of plans) {
+    const { item } = plan;
+    if (!item.document) continue;
+    if (item.type === NOTE_TYPE && !item.role) notePagePlans.push(plan);
+    else documentPlans.push(plan);
+  }
+  const sharedPlans = documentPlans.filter(plan => plan.item.key === "shared");
+  const leadingPlans = documentPlans.filter(plan => plan.item.key !== "shared");
+
+  // Protected pages, the layout and any other singleton document first; the parent is granted
+  // last. Note pages below are one embedded-document batch, not one round trip per note.
+  for (const { item, desired, writes } of leadingPlans) {
     const result = await applyMapSafe(item.document, desired);
     if (result.changed) changed += 1;
     if (!result.verified) {
@@ -1007,27 +1072,51 @@ export async function reconcileDirectPermissions({
       });
       continue;
     }
-    // Durably record completion only after the document update was verified applied. A failed or
-    // unverified write keeps `written` false so the next reconcile retries instead of trusting it.
-    for (const [key, level] of writes) {
-      const grant = item.record.grants[key];
-      if (!isObject(grant)) continue;
-      grant.applied = level;
-      grant.written = true;
-      markersChanged = true;
+    recordWrites(item, writes);
+  }
+
+  const pageBatch = [];
+  for (const plan of notePagePlans) {
+    if (sameOwnership(ownershipOf(plan.item.document), plan.desired)) {
+      // No document write is needed; adopt any marker whose write already landed.
+      recordWrites(plan.item, plan.writes);
+    } else {
+      pageBatch.push({ page: plan.item.document, desired: plan.desired, plan });
+    }
+  }
+  for (const { page, desired } of unrecordedPagePlans) {
+    pageBatch.push({ page, desired, plan: null });
+  }
+  if (pageBatch.length) {
+    const results = await applyPageBatch(shared, pageBatch);
+    for (const entry of pageBatch) {
+      const result = results.get(entry.page.id)
+        ?? { changed: false, verified: false, error: "missingBatchResult" };
+      if (result.changed) changed += 1;
+      if (!result.verified) {
+        failures.push({
+          document: entry.plan ? entry.plan.item.key : `page:${entry.page.id}`,
+          id: entry.page.id,
+          reason: result.error ?? "unverified"
+        });
+        continue;
+      }
+      if (entry.plan) recordWrites(entry.plan.item, entry.plan.writes);
     }
   }
 
-  for (const { page, desired } of unrecordedPagePlans) {
-    const result = await applyMapSafe(page, desired);
+  for (const { item, desired, writes } of sharedPlans) {
+    const result = await applyMapSafe(item.document, desired);
     if (result.changed) changed += 1;
     if (!result.verified) {
       failures.push({
-        document: `page:${page.id}`,
-        id: page.id,
+        document: item.key,
+        id: item.record.id ?? "",
         reason: result.error ?? "unverified"
       });
+      continue;
     }
+    recordWrites(item, writes);
   }
 
   if (markersChanged) {

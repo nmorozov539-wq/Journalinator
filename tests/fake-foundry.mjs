@@ -192,6 +192,20 @@ export class FakeEntry {
     Hooks.callAll("updateJournalEntry", this, expand(changes));
     return this;
   }
+
+  /** Batch embedded-page updates used by direct-mode permission reconciliation. */
+  async updateEmbeddedDocuments(embeddedName, updates, options = {}) {
+    if (embeddedName !== "JournalEntryPage") return [];
+    const updated = [];
+    for (const update of updates) {
+      const page = this.pages.get(update._id);
+      if (!page) continue;
+      const { _id, ...changes } = update;
+      await page.update(changes, options);
+      updated.push(page);
+    }
+    return updated;
+  }
 }
 
 export const JournalEntryPage = {

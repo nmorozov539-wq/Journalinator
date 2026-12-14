@@ -411,6 +411,42 @@ test("a note created during direct mode keeps its data, becomes readable and los
   assert.equal(ownershipLevel(rolledBack.ownership, world.alice.id), 2);
 });
 
+test("reconcile grants note pages in one embedded-document batch", async () => {
+  const world = await makeWorld({ bobRole: 0 });
+  const pages = [];
+  for (let index = 0; index < 3; index += 1) {
+    pages.push(await JournalEntryPage.create({
+      name: `batch note ${index}`,
+      type: NOTE_TYPE,
+      ownership: { default: 0 },
+      system: { body: `batch ${index}`, revision: 1 }
+    }, { parent: world.containers.shared }));
+  }
+  await enableDirect(world);
+
+  // Promoting Bob must add his grant to every recorded note page.
+  world.bob.role = 1;
+  const shared = world.containers.shared;
+  const original = shared.updateEmbeddedDocuments;
+  const batchSizes = [];
+  shared.updateEmbeddedDocuments = async (...args) => {
+    batchSizes.push(args[1]?.length ?? 0);
+    return original.apply(shared, args);
+  };
+  let result;
+  try {
+    result = await reconcileDirectPermissions();
+  } finally {
+    shared.updateEmbeddedDocuments = original;
+  }
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(batchSizes, [3], "note pages were not updated in one batch");
+  for (const page of pages) {
+    assert.equal(world.containers.shared.pages.get(page.id).ownership[world.bob.id], 3);
+  }
+});
+
 test("removing a player prunes explicit grants on notes created during direct mode", async () => {
   const world = await makeWorld();
   world.containers.shared.ownership = { default: 0 };
@@ -433,7 +469,7 @@ test("removing a player prunes explicit grants on notes created during direct mo
   // Bob is deleted from the world while direct mode stays active.
   world.setUsers([world.gm, world.alice]);
   const reconciled = await reconcileDirectPermissions();
-  assert.equal(reconciled.ok, true);
+  assert.equal(reconciled.ok, true, JSON.stringify(reconciled.failures ?? reconciled));
 
   const live = world.containers.shared.pages.get(page.id);
   assert.equal(live.system.body, "still readable", "pruning ownership must not touch note data");
