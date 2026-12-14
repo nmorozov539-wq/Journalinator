@@ -29,14 +29,14 @@ test("direct link create/update/delete uses keyed storage and no relay", async (
   const source = await createNote("source");
   const target = await createNote("target");
   const before = env.socketLog.length;
-  const created = await socket.requestWrite({
+  const created = await socket.requestEditReply({
     type: "createLink",
     sourceId: source,
     targetId: target,
     sourceAnchorId: "main",
     targetAnchorId: "main"
   });
-  assert.equal(created, true);
+  assert.equal(created.type, "writeApplied", "a boolean direct success is an applied reply");
   assert.equal(env.socketLog.length, before, "no relay command leaves the client");
   const page = containers.shared.pages.get(source);
   assert.equal(page.system.linkStorageVersion, 1);

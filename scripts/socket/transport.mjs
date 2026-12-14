@@ -440,9 +440,11 @@ export async function requestEditReply(message, { timeoutMs = 10000 } = {}) {
 
   if (isDirectWriteMode() && !relayedPrivateCommand(payload)) {
     return dispatchDirect(payload, { expectReply: true }).then(reply => {
-      if (reply === true || reply === false || reply == null) {
-        return { type: "timeout", requestId };
-      }
+      // Boolean handlers (cards, links, routes, labels) report a successful local write as
+      // `true`. That is a confirmed applied result, not an uncertain timeout; API callers such as
+      // the lab and clipboard validation need to distinguish it from a refusal.
+      if (reply === true) return { type: "writeApplied", requestId, applied: true };
+      if (reply === false || reply == null) return { type: "timeout", requestId };
       return reply;
     });
   }
