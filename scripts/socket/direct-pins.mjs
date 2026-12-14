@@ -7,8 +7,9 @@
  * same-key write is last-write-wins (Foundry has no compare-and-set).
  *
  * Deliberately out of scope (separate tickets):
- * - note-link arrays (`system.links`), including the stored point/side fallbacks that a relay
- *   anchor move refreshes;
+ * - note-link writes (`system.links`/`linkMap`), including the stored point/side fallbacks that a
+ *   relay anchor move refreshes; reads resolve through `readLinks` so reference checks see both
+ *   legacy and keyed pages;
  * - anchor <-> board-pin conversion, pin merges, broad main-pin redistribution, undo snapshots
  *   and normalization/pruning.
  *
@@ -23,6 +24,8 @@
 import { collectAnchorRefs, validAnchorId } from "../anchors.mjs";
 import { normalizePinLink, resolvePin, validPinPosition } from "../board-pins.mjs";
 import { cardAnchor, freshAnchorId } from "../board/link-endpoints.mjs";
+import { readLinks } from "../board/link-store.mjs";
+import { linkProjections } from "../board/link-anchors.mjs";
 import {
   endpointPinRef, pinAddress, readBoardPin, routePinRef
 } from "../board/pin-merge.mjs";
@@ -170,12 +173,12 @@ function freshPinLinkId(pinLinks) {
 
 /** A note-link reference means the relay path (which rewrites links) must do the removal. */
 function anchorReferencedByNoteLink(shared, noteId, anchorId) {
-  return !!collectAnchorRefs(allSharedNoteList(shared)).get(noteId)?.has(anchorId);
+  return !!collectAnchorRefs(linkProjections(allSharedNoteList(shared))).get(noteId)?.has(anchorId);
 }
 
 function pinReferencedByNoteLink(shared, ref) {
   for (const page of allSharedNoteList(shared)) {
-    for (const link of page.system.links ?? []) {
+    for (const link of readLinks(page)) {
       if (endpointPinRef(link, page.id, "source") === ref
           || endpointPinRef(link, link.targetId, "target") === ref
           || (link.routeAnchors ?? []).some(entry => routePinRef(entry) === ref)) {

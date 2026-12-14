@@ -20,6 +20,7 @@ import {
   validAnchorId
 } from "../../anchors.mjs";
 import { readBoardPin, routePinRef } from "../../board/pin-merge.mjs";
+import { readLinks } from "../../board/link-store.mjs";
 import { updateAmberThreads } from "../../appearance/render/amber-art.mjs";
 import { boardPinRef, pinRef, resolvePin } from "../../board-pins.mjs";
 import { pinnedThreadPath, threadLayerSpecs } from "../../link-thread.mjs";
@@ -587,7 +588,7 @@ export function createPinController(host) {
     const noteId = split > 2 ? ref.slice(2, split) : "";
     const anchorId = split > 2 ? ref.slice(split + 1) : "";
     for (const note of host.notes ?? []) {
-      for (const link of note.system?.links ?? []) {
+      for (const link of readLinks(note)) {
         if (link?.sourcePinRef === ref || link?.targetPinRef === ref
             || link?.routeAnchors?.some(entry => routePinRef(entry) === ref)) {
           links.add(`note:${note._id}:${link.id}`);
