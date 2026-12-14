@@ -5,6 +5,7 @@ import { reconcileDirectPermissions } from "../scripts/store/direct-permissions.
 import { MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT, ownershipLevel } from "../scripts/store/write-mode.mjs";
 import { buildClipboardTransfer } from "../scripts/private-transfer.mjs";
 import { readLinks } from "../scripts/board/link-store.mjs";
+import { sharedSourceExpectation } from "../scripts/clipboard-model.mjs";
 
 const gm = makeUser("DirectClipGM000001", { isGM: true, name: "GM" });
 const alice = makeUser("DirectClipAlice01", { name: "Alice" });
@@ -60,7 +61,7 @@ test("copy/paste creates owned shared notes and does not relay", async () => {
   assert.ok(readLinks(pasted[0]).length >= 0);
 });
 
-test("a Cut request is refused before creating destination content", async () => {
+test("an invalid Cut source is refused before creating destination content", async () => {
   const source = await note("cut source", 40);
   const transfer = buildClipboardTransfer({
     kind: "shared", pages: containers.shared.pages, layout: layoutPage().system
@@ -77,4 +78,92 @@ test("a Cut request is refused before creating destination content", async () =>
   assert.equal(reply.type, "clipboardRejected");
   assert.equal(reply.reason, "unsupportedDirect");
   assert.equal(containers.shared.pages.size, before, "no cut destination content was created");
+});
+
+test("same-canvas Cut moves selected ids and durable status prevents a duplicate move", async () => {
+  const source = await note("move source", 50);
+  const expectation = sharedSourceExpectation(containers.shared.pages, layoutPage().system, [source.id], []);
+  const request = {
+    type: "clipboardMoveShared", operationId: "DirectMove00000001",
+    noteIds: [source.id], freePinIds: [], expectation, dx: 120, dy: 35
+  };
+  const moved = await socket.requestEditReply(request);
+  assert.equal(moved.type, "clipboardMoveApplied");
+  assert.equal(layoutPage().system.cards[source.id].x, 170);
+  const status = await socket.requestEditReply({
+    type: "clipboardStatus", operationId: request.operationId
+  });
+  assert.equal(status.found, true);
+  const replayed = await socket.requestEditReply(request);
+  assert.equal(replayed.replayed, true);
+  assert.equal(layoutPage().system.cards[source.id].x, 170);
+});
+
+test("shared Cut requires a durable destination before removing its source", async () => {
+  const source = await note("transfer source", 80);
+  const expectation = sharedSourceExpectation(containers.shared.pages, layoutPage().system, [source.id], []);
+  const transfer = buildClipboardTransfer({
+    kind: "shared", pages: containers.shared.pages, layout: layoutPage().system
+  }, { noteIds: [source.id], freePinIds: [], fromUserId: alice.id });
+  const removal = {
+    type: "clipboardRemoveShared", operationId: "DirectRemove00001",
+    destinationOperationId: "DirectPasteCut001", noteIds: [source.id],
+    freePinIds: [], expectation
+  };
+  const premature = await socket.requestEditReply(removal);
+  assert.equal(premature.reason, "destination-unconfirmed");
+  assert.equal(source.system.deleted, null);
+  const pasted = await socket.requestEditReply({
+    type: "clipboardPasteShared", operationId: removal.destinationOperationId,
+    transfer, placement: { x: 700, y: 200 }, offset: { x: 0, y: 0 },
+    sourceExpectation: expectation, sourceNoteIds: [source.id], sourceFreePinIds: []
+  });
+  assert.equal(pasted.type, "clipboardPasteApplied");
+  assert.equal(containers.shared.pages.get(pasted.noteIds[0]).system.body, "transfer source");
+  const removed = await socket.requestEditReply(removal);
+  assert.equal(removed.type, "clipboardSourceRemoved");
+  assert.ok(source.system.deleted);
+  assert.equal(layoutPage().system.cards[source.id], undefined);
+  const repeated = await socket.requestEditReply(removal);
+  assert.equal(repeated.replayed, true);
+});
+
+test("interrupted Cut cleanup repairs the card with the same operation id", async () => {
+  const source = await note("repair source", 110);
+  const expectation = sharedSourceExpectation(containers.shared.pages, layoutPage().system, [source.id], []);
+  const transfer = buildClipboardTransfer({
+    kind: "shared", pages: containers.shared.pages, layout: layoutPage().system
+  }, { noteIds: [source.id], freePinIds: [], fromUserId: alice.id });
+  const destinationOperationId = "RepairPaste000001";
+  const pasted = await socket.requestEditReply({
+    type: "clipboardPasteShared", operationId: destinationOperationId,
+    transfer, placement: { x: 800, y: 200 }, offset: { x: 0, y: 0 },
+    sourceExpectation: expectation, sourceNoteIds: [source.id], sourceFreePinIds: []
+  });
+  assert.equal(pasted.type, "clipboardPasteApplied");
+  const removal = {
+    type: "clipboardRemoveShared", operationId: "RepairRemove00001",
+    destinationOperationId, noteIds: [source.id], freePinIds: [], expectation
+  };
+  const layout = layoutPage();
+  const originalUpdate = layout.update.bind(layout);
+  let blocked = false;
+  layout.update = async changes => {
+    if (!blocked && Object.hasOwn(changes, `system.cards.-=${source.id}`)) {
+      blocked = true;
+      throw new Error("injected interruption");
+    }
+    return originalUpdate(changes);
+  };
+  try {
+    const partial = await socket.requestEditReply(removal);
+    assert.equal(partial.reason, "partial-source");
+    assert.ok(source.system.deleted, "source is visibly trashed before card cleanup");
+    assert.ok(layout.system.cards[source.id], "the interrupted card remains for repair");
+    const repaired = await socket.requestEditReply(removal);
+    assert.equal(repaired.type, "clipboardSourceRemoved");
+    assert.equal(layout.system.cards[source.id], undefined);
+  } finally {
+    layout.update = originalUpdate;
+  }
 });

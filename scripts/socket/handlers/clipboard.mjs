@@ -21,9 +21,52 @@ import { normalizeCreationTypeId } from "../../creation-provenance.mjs";
 import { notifyUser } from "../transport.mjs";
 import { t } from "../../i18n.mjs";
 import { isDirectWriteMode, sharedPageOwnership } from "../../store/write-mode.mjs";
+import { handleDirectDeleteNote } from "../direct-notes.mjs";
 
 const MAX_RECEIPTS = 200;
 const receipts = new Map();
+const DURABLE_RECEIPTS = "clipboardReceipts";
+
+function durableKey(userId, operationId) {
+  return /^[A-Za-z0-9_-]{1,100}$/.test(userId) && safeOperationId(operationId)
+    ? `${userId}_${operationId}` : null;
+}
+
+function durableReceipts(layout) {
+  return layout?.flags?.[MODULE_ID]?.[DURABLE_RECEIPTS] ?? {};
+}
+
+function durableReceipt(shared, userId, operationId) {
+  const key = durableKey(userId, operationId);
+  return key ? durableReceipts(layoutPage(shared))?.[key] ?? null : null;
+}
+
+function partialDestination(shared, userId, operationId) {
+  return allSharedNoteList(shared).some(page => {
+    const marker = page.flags?.[MODULE_ID]?.clipboardOperation;
+    return marker?.userId === userId && marker?.operationId === operationId;
+  });
+}
+
+async function writeDurableReceipt(layout, userId, operationId, record) {
+  const key = durableKey(userId, operationId);
+  if (!key || !layout) return false;
+  const changes = { [`flags.${MODULE_ID}.${DURABLE_RECEIPTS}.${key}`]: record };
+  const current = durableReceipts(layout);
+  const older = Object.entries(current).filter(([id]) => id !== key)
+    .filter(([, value]) => value?.type !== "clipboardSourcePending")
+    .sort((a, b) => (a[1]?.at ?? 0) - (b[1]?.at ?? 0));
+  for (const [id] of older.slice(0, Math.max(0, older.length - MAX_RECEIPTS + 1))) {
+    changes[`flags.${MODULE_ID}.${DURABLE_RECEIPTS}.-=${id}`] = null;
+  }
+  try {
+    const result = await layout.update(changes);
+    return result !== null && result !== false;
+  } catch (error) {
+    console.error("Journalinator: clipboard receipt write failed", error);
+    return false;
+  }
+}
 
 function operationKey(userId, operationId) {
   return `${userId}\u0000${operationId}`;
@@ -240,6 +283,18 @@ export function handleClipboardValidateSource(shared, message, senderUserId) {
 /** Paste one clipboard graph onto the shared canvas. The whole bundle is one history step. */
 export async function handleClipboardPasteShared(shared, message, senderUserId) {
   const operationId = safeOperationId(message.operationId);
+  if (isDirectWriteMode() && !durableKey(senderUserId, operationId)) {
+    return reply(message, "clipboardRejected", { operationId, reason: "invalid-operation" });
+  }
+  if (isDirectWriteMode()) {
+    const durable = durableReceipt(shared, senderUserId, operationId);
+    if (durable?.type === "clipboardPasteApplied") {
+      return { ...durable.result, requestId: message.requestId, replayed: true };
+    }
+    if (partialDestination(shared, senderUserId, operationId)) {
+      return reply(message, "clipboardRejected", { operationId, reason: "partial-destination" });
+    }
+  }
   const existing = replay(senderUserId, operationId);
   if (existing) return { ...existing, requestId: message.requestId, replayed: true };
 
@@ -339,6 +394,9 @@ export async function handleClipboardPasteShared(shared, message, senderUserId) 
         // Direct paste runs without a GM and creates a page for the player; inherit the same
         // explicit shared ownership direct note creation uses. Relay paste keeps its prior shape.
         ...(isDirectWriteMode() ? { ownership: sharedPageOwnership() } : {}),
+        ...(isDirectWriteMode() ? { flags: { [MODULE_ID]: {
+          clipboardOperation: { userId: senderUserId, operationId }
+        } } } : {}),
         system: {
           schemaVersion: 2,
           body: note.body,
@@ -372,7 +430,26 @@ export async function handleClipboardPasteShared(shared, message, senderUserId) 
     for (const [linkId, link] of Object.entries(imported.workspace.layout.pinLinks)) {
       if (!Object.hasOwn(basePinLinks, linkId)) layoutChanges[`system.pinLinks.${linkId}`] = link;
     }
-    if (Object.keys(layoutChanges).length) await layout.update(layoutChanges);
+    if (isDirectWriteMode()) {
+      const key = durableKey(senderUserId, operationId);
+      layoutChanges[`flags.${MODULE_ID}.${DURABLE_RECEIPTS}.${key}`] = {
+        type: "clipboardPasteApplied", userId: senderUserId,
+        sourceHash: message.sourceExpectation ? stableHash(message.sourceExpectation) : "",
+        at: now,
+        result: {
+          type: "clipboardPasteApplied", operationId, forUserId: senderUserId,
+          noteIds: imported.imported.slice(),
+          freePinIds: imported.importedFreePins.slice(),
+          freePinRefs: imported.importedFreePins.map(id => `p:${id}`),
+          count: imported.imported.length,
+          freePinCount: imported.importedFreePins.length
+        }
+      };
+    }
+    if (Object.keys(layoutChanges).length) {
+      const written = await layout.update(layoutChanges);
+      if (written === null || written === false) throw new Error("clipboard layout write uncertain");
+    }
   } catch (error) {
     console.error("Journalinator: clipboard paste failed", error);
     for (const created of createdPages) await created.delete().catch(() => {});
@@ -421,6 +498,15 @@ export async function handleClipboardPasteShared(shared, message, senderUserId) 
 /** Same-canvas Cut/move keeps stable ids and external edges; one shared history step. */
 export async function handleClipboardMoveShared(shared, message, senderUserId) {
   const operationId = safeOperationId(message.operationId);
+  if (isDirectWriteMode() && !durableKey(senderUserId, operationId)) {
+    return reply(message, "clipboardRejected", { operationId, reason: "invalid-operation" });
+  }
+  if (isDirectWriteMode()) {
+    const durable = durableReceipt(shared, senderUserId, operationId);
+    if (durable?.type === "clipboardMoveApplied") {
+      return { ...durable.result, requestId: message.requestId, replayed: true };
+    }
+  }
   const existing = replay(senderUserId, operationId);
   if (existing) return { ...existing, requestId: message.requestId, replayed: true };
   const noteIds = normalizedIds(message.noteIds, MAX_TRANSFER_NOTES);
@@ -469,8 +555,21 @@ export async function handleClipboardMoveShared(shared, message, senderUserId) {
     changes[`system.pins.${id}.x`] = x;
     changes[`system.pins.${id}.y`] = y;
   }
+  if (isDirectWriteMode()) {
+    const key = durableKey(senderUserId, operationId);
+    changes[`flags.${MODULE_ID}.${DURABLE_RECEIPTS}.${key}`] = {
+      type: "clipboardMoveApplied", userId: senderUserId, at: Date.now(),
+      result: {
+        type: "clipboardMoveApplied", operationId, forUserId: senderUserId,
+        noteIds, freePinIds, freePinRefs: freePinIds.map(id => `p:${id}`)
+      }
+    };
+  }
   try {
-    if (Object.keys(changes).length) await layout.update(changes);
+    if (Object.keys(changes).length) {
+      const written = await layout.update(changes);
+      if (written === null || written === false) throw new Error("clipboard move uncertain");
+    }
   } catch (error) {
     console.error("Journalinator: clipboard move failed", error);
     return reply(message, "clipboardRejected", { operationId, reason: "write-failed" });
@@ -483,6 +582,7 @@ export async function handleClipboardMoveShared(shared, message, senderUserId) {
 
 /** Cross-canvas Cut cleanup: soft-trash notes, remove selected free pins, keep their graph. */
 export async function handleClipboardRemoveShared(shared, message, senderUserId) {
+  if (isDirectWriteMode()) return handleDirectClipboardRemoveShared(shared, message, senderUserId);
   const operationId = safeOperationId(message.operationId);
   const existing = replay(senderUserId, operationId);
   if (existing) return { ...existing, requestId: message.requestId, replayed: true };
@@ -554,9 +654,96 @@ export async function handleClipboardRemoveShared(shared, message, senderUserId)
   });
 }
 
+/** Direct Cut cleanup supports note-only transfers after a durable shared destination receipt. */
+async function handleDirectClipboardRemoveShared(shared, message, senderUserId) {
+  const operationId = safeOperationId(message.operationId);
+  const destinationOperationId = safeOperationId(message.destinationOperationId);
+  const noteIds = normalizedIds(message.noteIds, MAX_TRANSFER_NOTES);
+  const freePinIds = normalizedPinIds(message.freePinIds);
+  const expectation = expectationFields(message.expectation);
+  if (!durableKey(senderUserId, operationId) || operationId.length < 16 || !destinationOperationId
+      || !noteIds?.length || !freePinIds || freePinIds.length || !expectation) {
+    return reply(message, "clipboardRejected", { operationId, reason: "unsupportedDirect" });
+  }
+  const layout = layoutPage(shared);
+  const destination = durableReceipt(shared, senderUserId, destinationOperationId);
+  if (destination?.type !== "clipboardPasteApplied"
+      || destination.sourceHash !== stableHash(message.expectation)) {
+    return reply(message, "clipboardRejected", { operationId, reason: "destination-unconfirmed" });
+  }
+  const pending = durableReceipt(shared, senderUserId, operationId);
+  if (pending?.type === "clipboardSourceRemoved") {
+    return { ...pending.result, requestId: message.requestId, replayed: true };
+  }
+  if (pending && (pending.type !== "clipboardSourcePending"
+      || pending.destinationOperationId !== destinationOperationId
+      || pending.sourceHash !== stableHash(expectation))) {
+    return reply(message, "clipboardRejected", { operationId, reason: "operation-conflict" });
+  }
+  if (!pending) {
+    if (!sourceStillValid(shared, expectation, noteIds, [])) {
+      return reply(message, "clipboardRejected", { operationId, reason: "stale-source" });
+    }
+    if (!unlockedOrReject(noteIds, senderUserId)) {
+      return reply(message, "clipboardRejected", { operationId, reason: "locked-source" });
+    }
+    const marked = await writeDurableReceipt(layout, senderUserId, operationId, {
+      type: "clipboardSourcePending", userId: senderUserId,
+      destinationOperationId, sourceHash: stableHash(expectation), at: Date.now()
+    });
+    if (!marked) return reply(message, "clipboardRejected", {
+      operationId, reason: "receipt-write-failed"
+    });
+  }
+  const undoId = operationId.slice(0, 16);
+  for (const noteId of noteIds) {
+    const page = shared.pages.get(noteId);
+    if (!page) return reply(message, "clipboardRejected", { operationId, reason: "missing-source" });
+    if (page.system.deleted && (page.system.deleted.by !== senderUserId
+        || page.system.deleted.undoId !== undoId)) {
+      return reply(message, "clipboardRejected", { operationId, reason: "source-conflict" });
+    }
+    if (!page.system.deleted) {
+      const current = sharedSourceExpectation(shared.pages, layout.system, [noteId], []);
+      const captured = { notes: expectation.notes.filter(note => note.id === noteId), freePins: [] };
+      if (!sameExpectation(current, captured)) {
+        return reply(message, "clipboardRejected", { operationId, reason: "stale-source" });
+      }
+    }
+    const removed = await handleDirectDeleteNote(shared, { noteId, undoId }, senderUserId);
+    if (!removed.ok) return reply(message, "clipboardRejected", {
+      operationId, reason: "partial-source", detail: removed
+    });
+  }
+  const result = {
+    type: "clipboardSourceRemoved", operationId, forUserId: senderUserId,
+    noteIds, freePinIds: [], count: noteIds.length,
+    sourceHash: stableHash({ noteIds, freePinIds: [] })
+  };
+  const recorded = await writeDurableReceipt(layout, senderUserId, operationId, {
+    type: "clipboardSourceRemoved", userId: senderUserId,
+    destinationOperationId, sourceHash: stableHash(expectation), at: Date.now(), result
+  });
+  if (!recorded) return reply(message, "clipboardRejected", {
+    operationId, reason: "receipt-write-failed"
+  });
+  return { ...result, requestId: message.requestId };
+}
+
 /** Reconcile an uncertain mutation without re-running it. */
 export function handleClipboardStatus(_shared, message, senderUserId) {
   const operationId = safeOperationId(message.operationId);
+  if (isDirectWriteMode()) {
+    const durable = durableReceipt(_shared, senderUserId, operationId);
+    if (durable?.result) return reply(message, "clipboardStatusResult", {
+      operationId, found: true, status: "applied", result: deepClone(durable.result)
+    });
+    if (partialDestination(_shared, senderUserId, operationId)) {
+      return reply(message, "clipboardStatusResult", {
+        operationId, found: false, status: "partial-destination", result: null
+      });
+    }
+  }
   const value = replay(senderUserId, operationId);
   return reply(message, "clipboardStatusResult", {
     operationId,

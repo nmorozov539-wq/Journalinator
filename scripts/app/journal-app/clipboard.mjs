@@ -424,15 +424,24 @@ export function createClipboardController(host, {
     return reply?.type === "clipboardSourceValid" && reply.valid === true;
   }
 
-  async function removeSharedSource(state) {
+  async function removeSharedSource(state, destinationOperationId = null) {
     const ids = expectationIds(state.expectation);
-    const reply = await confirmed({
+    const cleanupOperationId = operationId();
+    const request = {
       type: "clipboardRemoveShared",
-      operationId: operationId(),
+      operationId: cleanupOperationId,
+      ...(destinationOperationId ? { destinationOperationId } : {}),
       expectation: state.expectation,
       noteIds: ids.noteIds,
       freePinIds: ids.freePinIds
-    });
+    };
+    let reply = await confirmed(request);
+    // The direct handler records the intent before touching any source page. A partial write is
+    // repaired with the same operation id; a fresh id would fail the original fingerprint and
+    // could not identify which notes already belong to this Cut.
+    if (reply?.reason === "partial-source" || reply?.reason === "receipt-write-failed") {
+      reply = await confirmed(request);
+    }
     return reply?.type === "clipboardSourceRemoved";
   }
 
@@ -608,9 +617,10 @@ export function createClipboardController(host, {
     const intentId = state.mode === "cut" ? state.cutIntentId : null;
     const ids = state.mode === "cut" && state.origin === "shared"
       ? expectationIds(state.expectation) : { noteIds: [], freePinIds: [] };
+    const pasteOperationId = operationId();
     const reply = await confirmed({
       type: "clipboardPasteShared",
-      operationId: operationId(),
+      operationId: pasteOperationId,
       transfer: state.transfer,
       placement,
       offset,
@@ -661,7 +671,7 @@ export function createClipboardController(host, {
       }
       const removed = revalidated && (state.origin === "private"
         ? await removePrivateSource(host, state)
-        : await removeSharedSource(state));
+        : await removeSharedSource(state, pasteOperationId));
       if (!removed) {
         cleanupFailed = true;
         notify("warn", revalidated
