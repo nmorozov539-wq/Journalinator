@@ -1,13 +1,72 @@
 import { planBoardAction } from "../../visual-boards.mjs";
 import { layoutPage, unlockedOrReject } from "../core.mjs";
 
-/** One authoritative, serialized layout write for the surface and all contained members. */
+/**
+ * Paths a board plan may write. Every entry targets one keyed member (or one field of it); no
+ * entry replaces `system.subBoards`, `system.cards`, `system.pins` or `system.labels` as a map.
+ * The board id is limited to the same shape the planner accepts; other ids use the shared safe
+ * object-key limit so legacy label/pin ids stay writable.
+ */
+const KEYED_BOARD_PATH = new RegExp(
+  "^(?:"
+  + "subBoards\\.(?:-=[A-Za-z0-9_-]{1,64}"
+  + "|[A-Za-z0-9_-]{1,64}\\.(?:x|y|width|height|createdBy))"
+  + "|cards\\.[A-Za-z0-9_-]{1,200}\\.(?:x|y|autoSizeOrigin)"
+  + "|pins\\.[A-Za-z0-9_-]{1,200}\\.(?:x|y)"
+  + "|labels\\.[A-Za-z0-9_-]{1,200}\\.(?:x|y)"
+  + ")$"
+);
+
+function finiteNumber(value) {
+  return Number.isFinite(value);
+}
+
+/**
+ * Converts one board plan into dotted `system.*` update paths and refuses any other shape.
+ *
+ * This is a guard, not a transaction: one document update carries every keyed path, and Foundry
+ * merges concurrent writes to different keys. Two clients moving the same card still write the
+ * same `x`/`y` keys, so the later document update wins for that card. No snapshot or rollback is
+ * performed here.
+ */
+export function keyedBoardChanges(patch) {
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) return null;
+  const changes = {};
+  for (const [key, value] of Object.entries(patch)) {
+    if (!KEYED_BOARD_PATH.test(key)) return null;
+    if (key.includes(".-=")) {
+      // A keyed delete marker (`subBoards.-=<id>`) is the only null value.
+      if (value !== null) return null;
+    } else if (key.endsWith(".autoSizeOrigin")) {
+      if (!value || typeof value !== "object" || Array.isArray(value)
+          || !finiteNumber(value.x) || !finiteNumber(value.y)) return null;
+    } else if (key.endsWith(".createdBy")) {
+      if (typeof value !== "string") return null;
+    } else if (!finiteNumber(value)) {
+      return null;
+    }
+    changes[`system.${key}`] = value;
+  }
+  return Object.keys(changes).length ? changes : null;
+}
+
+/**
+ * Applies one keyed board action. In direct mode every client runs this locally; no active GM is
+ * required. Cross-client safety comes from keyed, merge-safe writes, not from a shared lock. A
+ * move of a board and its members is one update for local ordering only; it is not an atomic
+ * multi-card transaction and a concurrent same-card move is explicitly last-write-wins.
+ *
+ * The lease check is retained where an authority that actually knows about leases can protect the
+ * same client (for example its own open editor). It is not a cross-client lock in direct mode.
+ */
 export async function handleVisualBoard(shared, message, senderUserId) {
   const actor = game.users.get(senderUserId);
   const layout = layoutPage(shared);
   if (!actor || !layout) return false;
   const plan = planBoardAction(layout.system, message, senderUserId, { isGM: actor.isGM });
   if (!plan || (plan.noteIds.length && !unlockedOrReject(plan.noteIds, senderUserId))) return false;
-  await layout.update(Object.fromEntries(Object.entries(plan.patch).map(([key,value]) => [`system.${key}`,value])));
+  const changes = keyedBoardChanges(plan.patch);
+  if (!changes) return false;
+  await layout.update(changes);
   return true;
 }

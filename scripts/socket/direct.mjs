@@ -21,13 +21,19 @@ import {
   handleMoveCard, handleMoveCards, handleSetCardLayers, handleSetCardSizing
 } from "./handlers/cards.mjs";
 import { handleAddLabel, handleRemoveLabel, handleUpdateLabel } from "./handlers/labels.mjs";
+import { handleVisualBoard } from "./handlers/visual-boards.mjs";
 import {
   handleDirectDeleteNote, handleDirectDeleteNotes, handleDirectRestoreNote
 } from "./direct-notes.mjs";
+import { handleDirectSetNoteAttachment } from "./direct-attachment.mjs";
+import {
+  handleDirectAddCardAnchor, handleDirectBoardPinAction, handleDirectMoveCardAnchor,
+  handleDirectRemoveCardAnchor, handleDirectSetMainPinEnabled
+} from "./direct-pins.mjs";
 import { normalizeTemplateMeta } from "../templates.mjs";
 import {
   handleDirectAppearance, handleDirectBegin, handleDirectEnd, handleDirectHeartbeat,
-  handleDirectPreview, handleDirectSave, handleDirectState
+  handleDirectPreview, handleDirectResolveClaim, handleDirectSave, handleDirectState
 } from "./direct-editor.mjs";
 
 const DIRECT_SUPPORTED_WRITES = new Set([
@@ -37,7 +43,14 @@ const DIRECT_SUPPORTED_WRITES = new Set([
   // and link arrays and remain unavailable.
   "addLabel", "updateLabel", "removeLabel",
   // Reversible trash uses narrow page/card writes only. Permanent deletion stays GM-only.
-  "deleteNote", "deleteNotes", "restoreNote"
+  "deleteNote", "deleteNotes", "restoreNote",
+  // Keyed layout maps: each board/anchor/pin/link field is its own path. Concurrent different
+  // keys merge; same-field remains last-write-wins. No active GM is required.
+  "visualBoard", "addCardAnchor", "moveCardAnchor", "removeCardAnchor", "boardPinAction",
+  // Attachment fields are individual page keys. Main-pin disable stays refused in the handler.
+  "setNoteAttachment",
+  // Durable resolution of one shared save claim (author or GM only).
+  "resolveSaveClaim"
 ]);
 
 let lastUnavailableAt = 0;
@@ -235,6 +248,27 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
     case "setCardLayers":
       return handleSetCardLayers(shared, message, senderUserId);
 
+    case "visualBoard":
+      return handleVisualBoard(shared, message, senderUserId);
+
+    case "addCardAnchor":
+      return handleDirectAddCardAnchor(shared, message, senderUserId);
+
+    case "moveCardAnchor":
+      return handleDirectMoveCardAnchor(shared, message, senderUserId);
+
+    case "removeCardAnchor":
+      return handleDirectRemoveCardAnchor(shared, message, senderUserId);
+
+    case "boardPinAction":
+      return handleDirectBoardPinAction(shared, message, senderUserId);
+
+    case "setMainPinEnabled":
+      return handleDirectSetMainPinEnabled(shared, message);
+
+    case "setNoteAttachment":
+      return handleDirectSetNoteAttachment(shared, message, senderUserId);
+
     case "addLabel":
       if (!sharedWorldWritable(shared)) return refuseIncompatible(requestId, expectReply);
       return handleAddLabel(shared, message, senderUserId);
@@ -271,6 +305,9 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
     case "saveNoteBody":
       return handleDirectSave(shared, message, requestId, senderUserId);
 
+    case "resolveSaveClaim":
+      return handleDirectResolveClaim(shared, message, requestId, senderUserId);
+
     case "saveNoteAppearance":
       return handleDirectAppearance(shared, message, requestId, senderUserId);
 
@@ -293,10 +330,9 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
 /** Exposed for tests/diagnostics: a direct write that is intentionally not implemented yet. */
 export function directUnsupportedTypes() {
   return [
-    "createLink", "updateLink", "deleteLink", "boardPinAction", "addCardAnchor",
-    "moveCardAnchor", "removeCardAnchor", "deletePins", "normalizePins", "emptyTrash",
+    "createLink", "updateLink", "deleteLink", "deletePins", "normalizePins", "emptyTrash",
     "clipboardPasteShared", "clipboardMoveShared", "clipboardRemoveShared", "privateSave",
-    "canvasHistory", "visualBoard"
+    "canvasHistory"
   ];
 }
 

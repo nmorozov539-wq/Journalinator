@@ -78,6 +78,51 @@ async function returnToRelay(world) {
   return reconcileDirectPermissions();
 }
 
+function backupHasWrittenMarker(value) {
+  const scan = node => {
+    if (!node || typeof node !== "object") return false;
+    if (node.grants && typeof node.grants === "object") {
+      for (const grant of Object.values(node.grants)) {
+        if (grant?.written === true) return true;
+      }
+    }
+    return Object.values(node).some(scan);
+  };
+  return scan(value);
+}
+
+/**
+ * Records every backup setting write with the ownership map visible at that moment.
+ *  - `dropWritten` simulates death after the document update but before the marker is persisted.
+ *  - `throwAfter` lets only N backup writes land, simulating death during setup or rollback.
+ */
+function captureBackupWrites(world, { dropWritten = false, throwAfter = Infinity } = {}) {
+  const settings = globalThis.game.settings;
+  const originalSet = settings.set;
+  const snapshots = [];
+  let count = 0;
+  settings.set = async (moduleId, key, value) => {
+    if (moduleId !== MODULE_ID || key !== DIRECT_BACKUP_SETTING) {
+      return originalSet(moduleId, key, value);
+    }
+    count += 1;
+    if (count > throwAfter) throw new Error("simulated client death before the next backup write");
+    snapshots.push({
+      backup: structuredClone(value),
+      sharedOwnership: structuredClone(world.containers.shared.ownership),
+      written: backupHasWrittenMarker(value)
+    });
+    if (dropWritten && backupHasWrittenMarker(value)) return value;
+    // Foundry serializes settings values; store an independent copy so later in-memory marker
+    // mutations cannot masquerade as a persisted write.
+    return originalSet(moduleId, key, structuredClone(value));
+  };
+  return {
+    snapshots,
+    restore() { settings.set = originalSet; }
+  };
+}
+
 function ownershipOf(document) {
   return document.ownership ?? {};
 }
@@ -140,7 +185,8 @@ test("a user added after setup is captured before receiving grants", async () =>
     present: false,
     value: null,
     effective: 0,
-    applied: 3
+    applied: 3,
+    written: true
   });
 
   await returnToRelay(world);
@@ -162,9 +208,21 @@ test("a role downgrade revokes the grant without losing the original prior state
   assertKeyAbsent(ownershipOf(world.containers.shared), world.alice.id,
     "a role-0 user must not keep the direct-mode grant");
   assertKeyAbsent(ownershipOf(world.layout()), world.alice.id);
-  assert.deepEqual(world.backup().documents.shared.grants[world.alice.id],
-    firstBackup.documents.shared.grants[world.alice.id],
+  const downgradedGrant = world.backup().documents.shared.grants[world.alice.id];
+  assert.deepEqual(
+    {
+      present: downgradedGrant.present,
+      value: downgradedGrant.value,
+      effective: downgradedGrant.effective
+    },
+    {
+      present: firstBackup.documents.shared.grants[world.alice.id].present,
+      value: firstBackup.documents.shared.grants[world.alice.id].value,
+      effective: firstBackup.documents.shared.grants[world.alice.id].effective
+    },
     "revocation does not overwrite the first-recorded prior state");
+  assert.equal(downgradedGrant.applied, null, "our grant is recorded as removed");
+  assert.equal(downgradedGrant.written, true, "the verified revocation is durable");
 
   // Promotion again re-uses the same prior record; first write still wins.
   world.alice.role = 1;
@@ -195,7 +253,8 @@ test("rollback distinguishes an inherited explicit key from an absent key", asyn
     present: true,
     value: -1,
     effective: -1,
-    applied: 0
+    applied: 0,
+    written: true
   });
   assert.equal(grants[world.bob.id].present, false);
 
@@ -412,7 +471,8 @@ test("backup v2 records identity, full prior maps and presence-aware grants", as
     present: true,
     value: -1,
     effective: -1,
-    applied: 0
+    applied: 0,
+    written: true
   });
   assert.equal(ownershipLevel(ownershipOf(world.containers.shared), world.alice.id), 3);
 });
@@ -532,6 +592,229 @@ test("a human ownership change after setup is preserved by rollback", async () =
   assert.equal(world.containers.shared.ownership[world.alice.id], 2,
     "rollback preserves the human change instead of restoring the old level");
   assert.equal(world.backup(), null);
+});
+
+test("a deliberate GM downgrade to the recorded OBSERVER level survives every reconcile", async () => {
+  // Exact reproduced defect: explicit OBSERVER -> direct grant OWNER -> GM restores OBSERVER.
+  const world = await makeWorld();
+  world.containers.shared.ownership = { default: 0, [world.alice.id]: 2 };
+  world.layout().ownership = { default: 0, [world.alice.id]: 2 };
+
+  await enableDirect(world);
+  assert.equal(world.containers.shared.ownership[world.alice.id], 3);
+  assert.deepEqual(world.backup().documents.shared.grants[world.alice.id], {
+    present: true,
+    value: 2,
+    effective: 2,
+    applied: 3,
+    written: true
+  }, "the first verified grant is durably marked");
+
+  // The GM manually restores exactly the level Alice had before direct mode.
+  await world.containers.shared.update({ ownership: { [world.alice.id]: 2 } });
+
+  const updates = [];
+  const shared = world.containers.shared;
+  const originalUpdate = shared.update;
+  shared.update = async (...args) => {
+    updates.push(args);
+    return originalUpdate.apply(shared, args);
+  };
+  try {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const reconciled = await reconcileDirectPermissions();
+      assert.equal(reconciled.ok, true);
+      assert.equal(shared.ownership[world.alice.id], 2,
+        "returning to the prior level after a verified write is a deliberate GM decision");
+    }
+  } finally {
+    shared.update = originalUpdate;
+  }
+  assert.equal(updates.length, 0, "no document write is attempted against the GM's value");
+  const kept = world.backup().documents.shared.grants[world.alice.id];
+  assert.equal(kept.applied, 3, "the level we applied is still recorded");
+  assert.equal(kept.written, true, "the completion marker remains durable");
+
+  await returnToRelay(world);
+  assert.equal(world.containers.shared.ownership[world.alice.id], 2,
+    "rollback preserves the GM value because it no longer equals the applied level");
+  assert.equal(world.backup(), null);
+});
+
+test("a deliberate GM change after a verified write is preserved on later reconciles", async () => {
+  const world = await makeWorld();
+  world.containers.shared.ownership = { default: 0 };
+  world.layout().ownership = { default: 0 };
+  await enableDirect(world);
+
+  // Explicit NONE is neither the prior state nor the level we applied.
+  await world.containers.shared.update({ ownership: { [world.alice.id]: 0 } });
+  const first = await reconcileDirectPermissions();
+  assert.equal(first.ok, true);
+  assert.equal(world.containers.shared.ownership[world.alice.id], 0);
+  const second = await reconcileDirectPermissions();
+  assert.equal(second.ok, true);
+  assert.equal(world.containers.shared.ownership[world.alice.id], 0);
+  assert.equal(world.backup().documents.shared.grants[world.alice.id].applied, 3);
+
+  await returnToRelay(world);
+  assert.equal(world.containers.shared.ownership[world.alice.id], 0,
+    "rollback leaves the deliberate level in place");
+  assert.equal(world.backup(), null);
+});
+
+test("a crash after the document write but before the marker adopts the applied grant", async () => {
+  const world = await makeWorld();
+  world.containers.shared.ownership = { default: 0 };
+  world.layout().ownership = { default: 0 };
+
+  const writer = captureBackupWrites(world, { dropWritten: true });
+  const first = await enableDirect(world);
+  writer.restore();
+
+  assert.equal(first.ok, true);
+  assert.equal(world.containers.shared.ownership[world.alice.id], 3);
+  assert.equal(world.backup().documents.shared.grants[world.alice.id].written, false,
+    "the completion marker was never persisted");
+
+  const marked = writer.snapshots.filter(snapshot => snapshot.written);
+  assert.ok(marked.length >= 1, "a completion marker was attempted after the document write");
+  assert.equal(marked[marked.length - 1].sharedOwnership[world.alice.id], 3,
+    "the marker is only persisted after the document holds the applied level");
+  const preWrite = writer.snapshots.find(snapshot => !snapshot.written);
+  assert.ok(preWrite, "prior state was persisted before the first grant");
+  assert.equal(Object.hasOwn(preWrite.sharedOwnership, world.alice.id), false);
+
+  const shared = world.containers.shared;
+  const originalUpdate = shared.update;
+  let documentWrites = 0;
+  shared.update = async (...args) => {
+    documentWrites += 1;
+    return originalUpdate.apply(shared, args);
+  };
+  let repaired;
+  try {
+    repaired = await reconcileDirectPermissions();
+  } finally {
+    shared.update = originalUpdate;
+  }
+  assert.equal(repaired.ok, true);
+  assert.equal(documentWrites, 0, "the applied grant is adopted instead of being granted again");
+  const grant = world.backup().documents.shared.grants[world.alice.id];
+  assert.equal(grant.written, true);
+  assert.equal(grant.applied, 3);
+
+  await returnToRelay(world);
+  assertKeyAbsent(ownershipOf(world.containers.shared), world.alice.id);
+});
+
+test("a revocation whose marker was lost settles and regrants after promotion", async () => {
+  const world = await makeWorld();
+  world.containers.shared.ownership = { default: 0 };
+  world.layout().ownership = { default: 0 };
+  await enableDirect(world);
+
+  world.alice.role = 0;
+  const writer = captureBackupWrites(world, { dropWritten: true });
+  const demoted = await reconcileDirectPermissions();
+  writer.restore();
+
+  assert.equal(demoted.ok, true);
+  assertKeyAbsent(ownershipOf(world.containers.shared), world.alice.id);
+  const crashed = world.backup().documents.shared.grants[world.alice.id];
+  assert.equal(crashed.applied, 3, "the delete landed but its marker was lost");
+  assert.equal(crashed.written, true, "the earlier verified grant marker still stands");
+
+  // The next reconcile sees the absent key for an unmanaged user and settles the revocation.
+  const settled = await reconcileDirectPermissions();
+  assert.equal(settled.ok, true);
+  assert.equal(world.backup().documents.shared.grants[world.alice.id].applied, null);
+  assert.equal(world.backup().documents.shared.grants[world.alice.id].written, true);
+
+  // Promotion reuses the same first-recorded prior state and grants again.
+  world.alice.role = 1;
+  await reconcileDirectPermissions();
+  assert.equal(world.containers.shared.ownership[world.alice.id], 3);
+  await returnToRelay(world);
+  assertKeyAbsent(ownershipOf(world.containers.shared), world.alice.id);
+});
+
+test("a real interrupted first write is retried and verified documents adopt their markers", async () => {
+  const world = await makeWorld();
+  world.containers.shared.ownership = { default: 0 };
+  world.layout().ownership = { default: 0 };
+  const shared = world.containers.shared;
+  const layout = world.layout();
+
+  const originalSharedUpdate = shared.update;
+  const originalLayoutUpdate = layout.update;
+  let sharedUpdates = 0;
+  let layoutUpdates = 0;
+  shared.update = async () => {
+    sharedUpdates += 1;
+    throw new Error("simulated interrupted first write");
+  };
+  layout.update = async (changes, options) => {
+    layoutUpdates += 1;
+    return originalLayoutUpdate.call(layout, changes, options);
+  };
+
+  const writer = captureBackupWrites(world, { throwAfter: 1 });
+  await assert.rejects(enableDirect(world), /simulated client death/);
+  writer.restore();
+  shared.update = async (...args) => {
+    sharedUpdates += 1;
+    return originalSharedUpdate.call(shared, ...args);
+  };
+
+  assert.equal(sharedUpdates, 1, "the first parent write was attempted once");
+  assert.equal(layoutUpdates, 1, "the layout write verified before the interruption");
+  assert.equal(Object.hasOwn(shared.ownership, world.alice.id), false,
+    "the failed parent write left the prior state untouched");
+  assert.equal(layout.ownership[world.alice.id], 3);
+  assert.equal(writer.snapshots.some(snapshot => snapshot.written), false,
+    "an interrupted setup never persisted a completion marker");
+  assert.equal(world.backup().documents.shared.grants[world.alice.id].written, false);
+
+  const retried = await reconcileDirectPermissions();
+  assert.equal(retried.ok, true);
+  assert.equal(shared.ownership[world.alice.id], 3, "the interrupted grant is retried");
+  assert.equal(sharedUpdates, 2, "the retry writes the parent exactly once");
+  assert.equal(layoutUpdates, 1, "the verified layout grant is adopted, not rewritten");
+  const sharedGrant = world.backup().documents.shared.grants[world.alice.id];
+  assert.equal(sharedGrant.applied, 3);
+  assert.equal(sharedGrant.written, true);
+  assert.equal(world.backup().documents.layout.grants[world.alice.id].written, true);
+});
+
+test("a failed document write is never marked written while verified ones are", async () => {
+  const world = await makeWorld();
+  world.containers.shared.ownership = { default: 0 };
+  world.layout().ownership = { default: 0 };
+  const history = world.historyPage();
+  history.ownership = { default: -1 };
+  const originalUpdate = history.update.bind(history);
+  history.update = async () => { throw new Error("simulated protection failure"); };
+
+  const writer = captureBackupWrites(world);
+  const failed = await enableDirect(world);
+  writer.restore();
+  assert.equal(failed.ok, false);
+  assert.equal(failed.reason, "setupIncomplete");
+
+  const marked = writer.snapshots.filter(snapshot => snapshot.written);
+  assert.ok(marked.length >= 1, "verified documents persist their completion markers");
+  const last = marked[marked.length - 1].backup;
+  assert.equal(last.documents.shared.grants[world.alice.id].written, true,
+    "the verified parent grant is marked");
+  assert.equal(Object.values(last.documents.history.grants).some(grant => grant.written === true),
+    false, "the failed history write is not marked");
+  assert.equal(world.backup(), null, "the clean rollback consumes the setup backup");
+
+  history.update = originalUpdate;
+  const retried = await reconcileDirectPermissions();
+  assert.equal(retried.ok, true);
+  assert.equal(world.containers.shared.ownership[world.alice.id], 3);
 });
 
 test("a user removed from the world is not revived by rollback", async () => {

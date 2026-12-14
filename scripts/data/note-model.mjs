@@ -25,6 +25,49 @@ const pinCoordinate = () => new fields.NumberField({
 
 export default class NoteModel extends foundry.abstract.TypeDataModel {
   static defineSchema() {
+    const linkField = () => new fields.SchemaField({
+      id: new fields.StringField({ required: true }),
+      targetId: new fields.DocumentIdField(),
+      sourceSide: new fields.StringField({ required: false, nullable: true, choices: CARD_SIDES, initial: null }),
+      targetSide: new fields.StringField({ required: false, nullable: true, choices: CARD_SIDES, initial: null }),
+      sourcePoint: linkPointField(),
+      targetPoint: linkPointField(),
+      pins: new fields.ArrayField(new fields.SchemaField({ x: pinCoordinate(), y: pinCoordinate() }),
+        { required: false, maxLength: MAX_THREAD_PINS, initial: [] }),
+      // Stable note-local attachment references. Coordinates live only in the layout card's
+      // anchor registry; links store IDs so resizing/rotation cannot drift duplicates.
+      sourceAnchorId: new fields.StringField({ required: false, blank: true, initial: "" }),
+      targetAnchorId: new fields.StringField({ required: false, blank: true, initial: "" }),
+      sourcePinRef: new fields.StringField({ required: false, blank: true, initial: "" }),
+      targetPinRef: new fields.StringField({ required: false, blank: true, initial: "" }),
+      routeAnchors: new fields.ArrayField(new fields.SchemaField({
+        noteId: new fields.DocumentIdField(),
+        anchorId: new fields.StringField({ required: true }),
+        pinRef: new fields.StringField({ required: false, blank: true, initial: "" })
+      }), { required: false, maxLength: 24, initial: [] }),
+      material: new fields.StringField({ required: false, choices: LINK_MATERIALS, initial: "linen" }),
+      thickness: new fields.NumberField({
+        required: true, min: LINK_THICKNESS.min, max: LINK_THICKNESS.max, initial: LINK_THICKNESS.initial
+      }),
+      slack: new fields.NumberField({
+        required: true, min: LINK_SLACK.min, max: LINK_SLACK.max, initial: LINK_SLACK.initial
+      }),
+      pattern: new fields.StringField({
+        required: false, choices: LINK_PATTERNS, initial: "continuous"
+      }),
+      ends: new fields.StringField({ required: false, choices: LINK_ENDS, initial: "standard" }),
+      secondaryColor: new fields.StringField({ required: false, blank: true, initial: "" }),
+      label: new fields.StringField({ required: false, blank: true, initial: "" }),
+      // Preserved for old logic/history. Never rendered as an arrow or semantic direction.
+      direction: new fields.StringField({ required: true, choices: ["none", "one", "two"], initial: "none" }),
+      color: new fields.StringField({ required: false, blank: true, initial: "" }),
+      lineStyle: new fields.StringField({ required: true, choices: ["solid", "dashed"], initial: "solid" }),
+      origin: new fields.StringField({ required: true, choices: ["drawn", "typed"], initial: "drawn" }),
+      edited: new fields.BooleanField({ initial: false }),
+      createdBy: new fields.StringField({ required: false, blank: true, initial: "" }),
+      /** Optional link appearance envelope; absent legacy links stay absent. */
+      appearance: new fields.ObjectField({ required: false, nullable: true, initial: null })
+    });
     return {
       schemaVersion: new fields.NumberField({ required: true, integer: true, min: 0, initial: 2 }),
       /**
@@ -62,49 +105,35 @@ export default class NoteModel extends foundry.abstract.TypeDataModel {
         }),
         pinStyle: new fields.StringField({ required: false, choices: PIN_STYLES, initial: "default" })
       }, { required: false, initial: () => ({}) }),
-      links: new fields.ArrayField(new fields.SchemaField({
-        id: new fields.StringField({ required: true }),
-        targetId: new fields.DocumentIdField(),
-        sourceSide: new fields.StringField({ required: false, nullable: true, choices: CARD_SIDES, initial: null }),
-        targetSide: new fields.StringField({ required: false, nullable: true, choices: CARD_SIDES, initial: null }),
-        sourcePoint: linkPointField(),
-        targetPoint: linkPointField(),
-        pins: new fields.ArrayField(new fields.SchemaField({ x: pinCoordinate(), y: pinCoordinate() }),
-          { required: false, maxLength: MAX_THREAD_PINS, initial: [] }),
-        // Stable note-local attachment references. Coordinates live only in the layout card's
-        // anchor registry; links store IDs so resizing/rotation cannot drift duplicates.
-        sourceAnchorId: new fields.StringField({ required: false, blank: true, initial: "" }),
-        targetAnchorId: new fields.StringField({ required: false, blank: true, initial: "" }),
-        sourcePinRef: new fields.StringField({ required: false, blank: true, initial: "" }),
-        targetPinRef: new fields.StringField({ required: false, blank: true, initial: "" }),
-        routeAnchors: new fields.ArrayField(new fields.SchemaField({
-          noteId: new fields.DocumentIdField(),
-          anchorId: new fields.StringField({ required: true }),
-          pinRef: new fields.StringField({ required: false, blank: true, initial: "" })
-        }), { required: false, maxLength: 24, initial: [] }),
-        material: new fields.StringField({ required: false, choices: LINK_MATERIALS, initial: "linen" }),
-        thickness: new fields.NumberField({
-          required: true, min: LINK_THICKNESS.min, max: LINK_THICKNESS.max, initial: LINK_THICKNESS.initial
-        }),
-        slack: new fields.NumberField({
-          required: true, min: LINK_SLACK.min, max: LINK_SLACK.max, initial: LINK_SLACK.initial
-        }),
-        pattern: new fields.StringField({
-          required: false, choices: LINK_PATTERNS, initial: "continuous"
-        }),
-        ends: new fields.StringField({ required: false, choices: LINK_ENDS, initial: "standard" }),
-        secondaryColor: new fields.StringField({ required: false, blank: true, initial: "" }),
-        label: new fields.StringField({ required: false, blank: true, initial: "" }),
-        // Preserved for old logic/history. Never rendered as an arrow or semantic direction.
-        direction: new fields.StringField({ required: true, choices: ["none", "one", "two"], initial: "none" }),
-        color: new fields.StringField({ required: false, blank: true, initial: "" }),
-        lineStyle: new fields.StringField({ required: true, choices: ["solid", "dashed"], initial: "solid" }),
-        origin: new fields.StringField({ required: true, choices: ["drawn", "typed"], initial: "drawn" }),
-        edited: new fields.BooleanField({ initial: false }),
-        createdBy: new fields.StringField({ required: false, blank: true, initial: "" }),
-        /** Optional link appearance envelope; absent legacy links stay absent. */
-        appearance: new fields.ObjectField({ required: false, nullable: true, initial: null })
-      })),
+      links: new fields.ArrayField(linkField()),
+      /**
+       * Keyed link storage (additive). Version 0 means the legacy `links` array is authoritative;
+       * version 1 means `linkMap` is authoritative. Tombstones prevent a late update/add from
+       * resurrecting a deleted link. The migration record keeps deterministic legacy order and is
+       * an audit/rollback aid. Readers must use scripts/board/link-store.mjs, never assume the
+       * legacy array is current after migration.
+       */
+      linkStorageVersion: new fields.NumberField({
+        required: false, integer: true, min: 0, max: 1, initial: 0
+      }),
+      linkMap: new fields.TypedObjectField(linkField(), {
+        required: false, initial: () => ({})
+      }),
+      linkTombstones: new fields.TypedObjectField(new fields.SchemaField({
+        at: new fields.NumberField({ required: true, min: 0 }),
+        by: new fields.StringField({ required: false, blank: true, initial: "" }),
+        reason: new fields.StringField({ required: false, blank: true, initial: "deleted" })
+      }), { required: false, initial: () => ({}) }),
+      linkMigration: new fields.SchemaField({
+        version: new fields.NumberField({ required: true, integer: true, min: 0, initial: 1 }),
+        from: new fields.NumberField({ required: true, integer: true, min: 0, initial: 0 }),
+        at: new fields.NumberField({ required: true, min: 0, initial: 0 }),
+        by: new fields.StringField({ required: false, blank: true, initial: "" }),
+        count: new fields.NumberField({ required: true, integer: true, min: 0, initial: 0 }),
+        ids: new fields.ArrayField(new fields.StringField({ required: true }), {
+          required: false, maxLength: 512, initial: []
+        })
+      }, { required: false, nullable: true, initial: null }),
       /**
        * Optional untouched-creation-template markers. Existing notes have no
        * metadata and therefore no placeholders; a slot is only visible while its
@@ -159,16 +188,15 @@ export default class NoteModel extends foundry.abstract.TypeDataModel {
           { required: false, maxLength: 32, initial: [] })
       }, { required: false, nullable: true, initial: null }),
       /**
-       * Last body claimed by each direct-mode editor session. A save writes its body and this
-       * claim together. Because claims are keyed by the unique client session, two concurrent
-       * whole-body writes cannot erase each other's claim: the server merges the different keys
-       * even when the body field itself is last-write-wins. Claims are bounded by age and count
-       * on every save; they are recovery evidence, not rendered content.
+       * Bounded direct-mode recovery evidence. A routine successful save keeps one replaceable
+       * claim per editor session; a stale/rejected attempt keeps a unique unresolved claim.
+       * Because claims are keyed by a safe id, two concurrent whole-body writes cannot erase
+       * each other's claim: the server merges different keys even when the body field itself is
+       * last-write-wins. Claims are recovery evidence, not rendered content.
        */
       saveClaims: new fields.TypedObjectField(new fields.SchemaField({
-        // Optional identity fields keep older session-only claims readable while new claims are
-        // unique per save attempt. `unresolved` protects a conflict from bounded pruning until
-        // the recovery UI marks it handled.
+        // Optional identity fields keep older session-only claims readable while routine claims
+        // are keyed by session and stale claims are unique per save attempt.
         id: new fields.StringField({ required: false, blank: true, initial: "" }),
         requestId: new fields.StringField({ required: true, blank: true, initial: "" }),
         clientSessionId: new fields.StringField({ required: true, blank: true, initial: "" }),
@@ -183,10 +211,25 @@ export default class NoteModel extends foundry.abstract.TypeDataModel {
           required: false, blank: true, initial: "saved",
           validate: value => value === "" || value === "saved" || value === "stale"
         }),
-        recoveredAt: new fields.NumberField({
+        /** True for the one replaceable successful-save claim owned by that session. */
+        routine: new fields.BooleanField({ required: false, initial: false }),
+        /** UTF-8 byte length of `body`, used by the per-page byte budget. */
+        bodyBytes: new fields.NumberField({ required: false, integer: true, min: 0, initial: 0 }),
+        /** A stale/rejected body stays unresolved until explicitly resolved below. */
+        unresolved: new fields.BooleanField({ required: false, initial: false }),
+        resolvedAt: new fields.NumberField({
           required: false, nullable: true, integer: true, min: 0, initial: null
         }),
-        unresolved: new fields.BooleanField({ required: false, initial: false })
+        resolvedBy: new fields.StringField({ required: false, blank: true, initial: "" }),
+        resolution: new fields.StringField({
+          required: false, blank: true, initial: "",
+          validate: value => value === "" || value === "restored" || value === "dismissed"
+            || value === "savedAsNote"
+        }),
+        /** Pre-contract resolution marker; read as resolved but no longer written. */
+        recoveredAt: new fields.NumberField({
+          required: false, nullable: true, integer: true, min: 0, initial: null
+        })
       }), { required: false, initial: () => ({}) })
     };
   }

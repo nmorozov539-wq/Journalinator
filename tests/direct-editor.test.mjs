@@ -76,7 +76,11 @@ test("a stale save keeps the newer body and preserves the losing text as a claim
   assert.equal(reply.type, "noteSaveRejected");
   assert.equal(reply.reason, "staleRevision");
   assert.equal(page.system.body, "Alice text");
-  assert.equal(page.system.saveClaims["bob-stale"].body, "Bob stale text");
+  const stale = Object.values(page.system.saveClaims)
+    .find(claim => claim.clientSessionId === "bob-stale" && claim.outcome === "stale");
+  assert.ok(stale, "the losing attempt has its own claim");
+  assert.equal(stale.body, "Bob stale text");
+  assert.equal(stale.unresolved, true);
 });
 
 test("two simultaneous saves leave both claim bodies on the page", async () => {

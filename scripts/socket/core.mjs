@@ -51,7 +51,7 @@ const ORIGIN_KEYS = new Set(["x", "y"]);
 export const EDIT_COMMAND_TYPES = new Set([
   "createNote", "beginNoteEdit", "noteEditHeartbeat", "previewNoteBody", "saveNoteBody",
   "saveNoteAppearance", "applyAppearance", "endNoteEdit", "forceUnlockNote",
-  "requestNoteEditState"
+  "requestNoteEditState", "resolveSaveClaim"
 ]);
 
 /**
@@ -66,6 +66,7 @@ export const EDIT_REPLY_TYPES = new Set([
   "noteCreated", "noteCreateRejected", "noteEditGranted", "noteEditDenied",
   "noteEditHeartbeatAck", "noteEditHeartbeatRejected", "noteSaveAck", "noteSaveRejected", "noteAppearanceAck",
   "noteAppearanceRejected", "appearanceApplied", "appearanceRejected",
+  "noteSaveClaimResolved", "saveClaimResolved",
   "noteEditEnded", "noteEditForced", "noteEditState",
   "clipboardPasteApplied", "clipboardMoveApplied", "clipboardSourceRemoved",
   "clipboardSourceValid", "clipboardStatusResult", "clipboardRejected",

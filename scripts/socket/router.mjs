@@ -2,8 +2,9 @@ import { handleVisualBoard } from "./handlers/visual-boards.mjs";
 import { getContainerIds } from "../store/containers.mjs";
 import { t } from "../i18n.mjs";
 import {
-  EDIT_COMMAND_TYPES, PRIVATE_WORKSPACE_TYPES, sharedWorldWritable
+  EDIT_COMMAND_TYPES, PRIVATE_WORKSPACE_TYPES, requestIdOf, sharedWorldWritable
 } from "./core.mjs";
+import { handleDirectResolveClaim } from "./direct-editor.mjs";
 import { notifyUser } from "./transport.mjs";
 import {
   handlePrivateTransferMessage, handlePublishPrivateMessage, handleSharedTransferMessage
@@ -153,6 +154,9 @@ async function handleEditCommand(shared, message, senderUserId) {
     case "endNoteEdit": return handleEndNoteEdit(shared, message, senderUserId);
     case "forceUnlockNote": return handleForceUnlock(shared, message, senderUserId);
     case "requestNoteEditState": return handleEditState(shared, message, senderUserId);
+    case "resolveSaveClaim":
+      return handleDirectResolveClaim(shared, message,
+        requestIdOf(message.requestId) ?? foundry.utils.randomID(), senderUserId);
     default: return null;
   }
 }

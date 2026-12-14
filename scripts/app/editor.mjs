@@ -16,6 +16,7 @@
  * Constructor options:
  * - `transport`       NoteEditTransport. Omit to lazily build the socket adapter.
  * - `drafts`          DraftStore. Omit for the default per-origin/world/user store; `null` disables.
+ * - `claimResolutions` ClaimResolutionStore for durable resolved/dismissed claims (default scoped).
  * - `onState(status)` Called after every session status change.
  * - `onClose(info)`   Called after a successful close with `{noteId, reason, result}`.
  * - `onRequestEdit(id)` Host hint after a forced/lost lease, so it can request editing again.
@@ -42,6 +43,7 @@ import { t as defaultT } from "../i18n.mjs";
 import { getTabSessionId, randomId } from "./editor/session-id.mjs";
 import { STATUS_KEYS, statusPresentation } from "./editor/status.mjs";
 import { recoverDraft } from "./editor/draft-recovery.mjs";
+import { ClaimResolutionStore } from "./editor/claim-recovery.mjs";
 import { isDirectWriteMode } from "../store/write-mode.mjs";
 
 export { TAB_SESSION_ID_KEY, getTabSessionId } from "./editor/session-id.mjs";
@@ -85,6 +87,11 @@ export default class NoteEditor {
     this._draftOption = options.drafts;
     this._drafts = null;
     this._draftsCreated = false;
+    // Durable claim resolutions (resolved/dismissed) scoped like drafts. Injectable for tests;
+    // lazily built from localStorage in `_ensureClaimResolutions`.
+    this._resolutionOption = options.claimResolutions ?? null;
+    this._claimResolutions = null;
+    this._claimResolutionsCreated = false;
 
     this._onState = typeof options.onState === "function" ? options.onState : null;
     this._onClose = typeof options.onClose === "function" ? options.onClose : null;
@@ -287,6 +294,7 @@ export default class NoteEditor {
         onDialog: dialog => { this._recoveryDialog = dialog; },
         includeClaims: isDirectWriteMode(),
         dismissedClaims: this._dismissedClaims,
+        resolutions: this._ensureClaimResolutions(),
         resolveAuthor: authorId => globalThis.game?.users?.get?.(authorId)?.name ?? authorId
       });
       if (!outcome.proceed) {
@@ -1023,6 +1031,33 @@ export default class NoteEditor {
       this._drafts = null;
     }
     return this._drafts;
+  }
+
+  /**
+   * Durable claim resolutions scoped like the default drafts store. Returns null when storage is
+   * unavailable; claim recovery still works for this open but cannot remember resolutions.
+   */
+  _ensureClaimResolutions() {
+    if (this._claimResolutionsCreated) return this._claimResolutions;
+    this._claimResolutionsCreated = true;
+    if (this._resolutionOption) {
+      this._claimResolutions = this._resolutionOption;
+      return this._claimResolutions;
+    }
+    try {
+      this._claimResolutions = new ClaimResolutionStore({
+        origin: globalThis.location?.origin ?? "",
+        worldId: globalThis.game?.world?.id ?? "",
+        userId: globalThis.game?.user?.id ?? "",
+        canvasId: "shared",
+        storage: globalThis.localStorage ?? null,
+        now: this._now
+      });
+    } catch (error) {
+      this._reportError(error);
+      this._claimResolutions = null;
+    }
+    return this._claimResolutions;
   }
 
   async _ensureTransport() {

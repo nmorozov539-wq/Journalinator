@@ -5,10 +5,11 @@
  * once. Data integrity comes from three layers instead of a GM lock:
  *
  * 1. The ordinary revision check rejects a save whose base revision is already stale.
- * 2. The body and a per-attempt `saveClaims` record are written in the same page update. Claim
- *    keys include the request id, so Foundry merges competing saves even though the body field
- *    itself is last-write-wins and a later save from the same tab cannot replace an earlier
- *    recovery copy. The losing author's exact text remains on the page for recovery.
+ * 2. The body and a bounded `saveClaims` record are written in the same page update. A routine
+ *    successful autosave keeps one replaceable claim per editor session, so repeated autosaves
+ *    cannot fill the page with full-body copies. A stale/rejected attempt instead gets a unique
+ *    claim marked `unresolved: true`; a later save from the same session never overwrites it.
+ *    Foundry merges different claim keys even though the body field itself is last-write-wins.
  * 3. The body is written before optional card geometry, with narrow retries and an explicit
  *    partial outcome instead of any snapshot rollback. A failed write never restores another
  *    writer's later change.
@@ -21,20 +22,31 @@
 
 import {
   CHANNEL, MAX_NOTE_BODY_LENGTH, cleanGeometry, cleanNoteSkin, deepClone,
-  geometryPatchChanges, layoutPage, notePageIn, sessionIdOf, sharedWorldWritable
+  geometryPatchChanges, layoutPage, notePageIn, senderIsGM, sessionIdOf, sharedWorldWritable
 } from "./core.mjs";
 import { commitDirectWrite } from "./direct-persistence.mjs";
 import { noteSchemaProblem } from "../store/schema-guard.mjs";
 import { isLayout } from "../layouts/registry.mjs";
 import { noteBodyHash } from "../edit-session.mjs";
+import {
+  SAVE_CLAIM_BYTE_BUDGET, SAVE_CLAIM_LIMIT, SAVE_CLAIM_TTL_MS, SAFE_CLAIM_ID,
+  claimByteSize, isSaveClaimAlias, normalizeClaimResolution, normalizeSaveClaimStore,
+  planSaveClaimRetention, saveClaimBudgetStatus
+} from "../editor/save-claims.mjs";
 import { templateMetaForBody } from "../editor/session.mjs";
 import { normalizeTemplateMeta } from "../templates.mjs";
 
 const LEASE_MS = 30_000;
-const CLAIM_MAX = 32;
-const CLAIM_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const MAX_EVENT_IDS = 32;
-const SAFE_CLAIM_KEY = /^[A-Za-z0-9_-]{1,100}$/;
+
+// Retention budgets are module state so focused tests can make them tiny without touching the
+// real page. The byte budget is the default guard against full-body claim growth.
+const DEFAULT_CLAIM_LIMITS = Object.freeze({
+  maxClaims: SAVE_CLAIM_LIMIT,
+  ttlMs: SAVE_CLAIM_TTL_MS,
+  byteBudget: SAVE_CLAIM_BYTE_BUDGET
+});
+let claimLimits = { ...DEFAULT_CLAIM_LIMITS };
 
 let epoch = `direct-${randomToken()}`;
 let settleMs = 600;
@@ -70,6 +82,31 @@ function rejected(requestId, senderUserId, noteId, reason, revision = 0, extra =
     type: "noteSaveRejected", ...reply(requestId, senderUserId), noteId, reason,
     revision: Number.isInteger(revision) ? revision : 0, ...extra
   };
+}
+
+/**
+ * Single reply shape for `resolveSaveClaim`: success and explicit rejection both use
+ * `noteSaveClaimResolved` with a boolean `resolved` and, on failure, a bounded `reason`.
+ */
+function claimResolveReply(requestId, senderUserId, noteId, {
+  claimId = null, resolved, resolvedAt = null, reason = null, extra = {}
+} = {}) {
+  return {
+    type: "noteSaveClaimResolved",
+    ...reply(requestId, senderUserId),
+    noteId,
+    claimId,
+    resolved: resolved === true,
+    ...(Number.isFinite(resolvedAt) ? { resolvedAt } : {}),
+    ...(reason ? { reason } : {}),
+    ...extra
+  };
+}
+
+function claimResolveRejected(requestId, senderUserId, noteId, claimId, reason) {
+  return claimResolveReply(requestId, senderUserId, noteId, {
+    claimId, resolved: false, reason
+  });
 }
 
 function cleanEventIds(value) {
@@ -110,126 +147,87 @@ function livePage(shared, noteId) {
 }
 
 /**
- * Claim identities are unique per save attempt, not per editor session. A session that saves
- * twice must keep the first losing body: a single session slot would be overwritten by the next
- * autosave and only the newest text would be recoverable. The request id identifies the attempt
- * and the sequence disambiguates a reused request id, while the result stays a safe object key.
+ * A routine successful save keeps one claim per editor session. Its safe object key is the
+ * session id itself when possible; an unusual session id is hashed into the same stable namespace.
+ * The latest successful body replaces this record, so repeated autosaves cannot accumulate.
  */
-function claimKeyFor(session, requestId, sequence) {
+function routineClaimKey(session) {
+  if (SAFE_CLAIM_ID.test(session)) return session;
+  return `r-${noteBodyHash(session)}`;
+}
+
+/**
+ * A stale/rejected save is unique per attempt: a later save from the same session must never
+ * overwrite the losing body. The request id identifies the attempt; the sequence disambiguates a
+ * reused request id, while the result stays a safe object key.
+ */
+function staleClaimKey(session, requestId, sequence) {
   const raw = `${session}--${requestId}`;
-  if (SAFE_CLAIM_KEY.test(raw)) return raw;
+  if (SAFE_CLAIM_ID.test(raw)) return raw;
   return `c-${noteBodyHash(`${raw}#${sequence}`)}`;
 }
 
-function claimIdOf(key, value) {
-  if (typeof value?.id === "string" && SAFE_CLAIM_KEY.test(value.id)) return value.id;
-  return key;
-}
-
 /**
- * A session-keyed slot written for older readers is only a pointer, not an independent copy.
- * Its `id` names the canonical claim it duplicates. The fallback also recognizes the pointer by
- * its session-shaped key and its twin attempt, because claims written by an older build have no
- * `id`; a genuine pre-contract claim has no twin and is never deleted this way.
- */
-function isClaimAlias(key, value, current) {
-  if (claimIdOf(key, value) !== key) return true;
-  if (value?.clientSessionId !== key) return false;
-  return Object.entries(current).some(([otherKey, other]) => otherKey !== key
-    && other && typeof other === "object" && !Array.isArray(other)
-    && other.requestId === value.requestId
-    && other.clientSessionId === value.clientSessionId
-    && Number(other.at) === Number(value.at));
-}
-
-/**
- * One narrow page update: this attempt's claim plus bounds maintenance. It never writes a body,
+ * One narrow page update: this attempt's claim plus bounded retention. It never writes a body,
  * revision or any other document, so it cannot disturb a competing save that already landed.
+ * Returns the changes plus the budget status so callers can report an unresolved overflow rather
+ * than silently deleting the only copy.
  */
-function claimChanges(page, session, claim, now) {
+function claimChanges(page, claim, now) {
   const current = page.system?.saveClaims && typeof page.system.saveClaims === "object"
     && !Array.isArray(page.system.saveClaims) ? page.system.saveClaims : {};
-  const key = claim.id;
-  const changes = { [`system.saveClaims.${key}`]: claim };
-  // Legacy session slot: fill it only while it is empty. Once any claim exists there it is left
-  // alone, so this compatibility pointer can never replace an earlier unique recovery copy.
-  if (SAFE_CLAIM_KEY.test(session) && session !== key) {
-    const existing = current[session];
-    if (!existing || typeof existing !== "object" || Array.isArray(existing)) {
-      changes[`system.saveClaims.${session}`] = claim;
-    }
+  const plan = planSaveClaimRetention(current, {
+    newKey: claim.id,
+    newClaim: claim,
+    now,
+    maxClaims: claimLimits.maxClaims,
+    ttlMs: claimLimits.ttlMs,
+    byteBudget: claimLimits.byteBudget
+  });
+  const changes = { [`system.saveClaims.${claim.id}`]: claim };
+  for (const id of plan.remove) {
+    if (id === claim.id) continue;
+    changes[`system.saveClaims.-=${id}`] = null;
   }
-  const entries = [];
-  for (const [id, value] of Object.entries(current)) {
-    if (!SAFE_CLAIM_KEY.test(id) || !value || typeof value !== "object" || Array.isArray(value)) {
-      changes[`system.saveClaims.-=${id}`] = null;
-      continue;
-    }
-    if (isClaimAlias(id, value, current)) {
-      // Duplicated pointer: the canonical claim under `value.id` is authoritative, so dropping
-      // the alias on the next save keeps stored bodies bounded without losing recovery text.
-      changes[`system.saveClaims.-=${id}`] = null;
-      continue;
-    }
-    entries.push([id, value]);
-  }
-  entries.sort((a, b) => (Number(b[1].at) || 0) - (Number(a[1].at) || 0));
-  const keep = new Set([key]);
-  for (const [id, value] of entries) {
-    // An unresolved conflict is protected from both the age TTL and the count cap until the
-    // recovery UI marks it resolved. Everything else is newest-first and bounded.
-    if (value.unresolved === true) {
-      keep.add(id);
-      continue;
-    }
-    if (keep.size >= CLAIM_MAX) continue;
-    if (now - (Number(value.at) || 0) > CLAIM_TTL_MS) continue;
-    keep.add(id);
-  }
-  for (const [id] of entries) {
-    if (!keep.has(id)) changes[`system.saveClaims.-=${id}`] = null;
-  }
-  return changes;
+  return { changes, status: plan.status, overflow: plan.overflow };
+}
+
+/** Per-page claim budget status, including explicit unresolved overflow reporting. */
+export function saveClaimStatus(page, options = {}) {
+  return saveClaimBudgetStatus(page?.system?.saveClaims, {
+    maxClaims: claimLimits.maxClaims,
+    ttlMs: claimLimits.ttlMs,
+    byteBudget: claimLimits.byteBudget,
+    ...options
+  });
 }
 
 /**
- * Normalized, caller-safe claim list for `begin`/`state` replies. The recovery UI only reads
- * this shape; aliases and malformed entries are filtered out and duplicate records collapse to
- * their canonical id.
+ * Normalized, caller-safe claim list for `begin`/`state` replies. Every record includes its id,
+ * exact body, time, author, outcome, unresolved/resolved state and whether it is routine. Aliases
+ * and malformed entries are filtered out and duplicate records collapse to their canonical id.
  */
 export function normalizedSaveClaims(page) {
-  const current = page?.system?.saveClaims;
-  if (!current || typeof current !== "object" || Array.isArray(current)) return [];
-  const byId = new Map();
-  for (const [key, value] of Object.entries(current)) {
-    if (!SAFE_CLAIM_KEY.test(key) || !value || typeof value !== "object" || Array.isArray(value)) {
-      continue;
-    }
-    if (isClaimAlias(key, value, current)) continue;
-    const id = claimIdOf(key, value);
-    const record = {
-      id,
-      requestId: typeof value.requestId === "string" ? value.requestId : "",
-      clientSessionId: typeof value.clientSessionId === "string" ? value.clientSessionId : "",
-      sequence: Number.isInteger(value.sequence) && value.sequence >= 0 ? value.sequence : 0,
-      baseRevision: Number.isInteger(value.baseRevision) && value.baseRevision >= 0
-        ? value.baseRevision : 0,
-      revision: Number.isInteger(value.revision) && value.revision >= 0 ? value.revision : 0,
-      bodyHash: typeof value.bodyHash === "string" ? value.bodyHash : "",
-      body: typeof value.body === "string" ? value.body : "",
-      authorId: typeof value.authorId === "string" ? value.authorId : "",
-      at: Number.isFinite(value.at) ? value.at : 0,
-      outcome: value.outcome === "stale" ? "stale" : "saved"
-    };
-    if (Number.isFinite(value.recoveredAt)) record.recoveredAt = value.recoveredAt;
-    if (value.unresolved === true) record.unresolved = true;
-    // The canonical entry is stored under its own id; a legacy alias never replaces it, even if
-    // it happens to enumerate first.
-    if (!byId.has(id) || key === id) byId.set(id, record);
+  return normalizeSaveClaimStore(page?.system?.saveClaims).map(record => deepClone(record));
+}
+
+/** Finds the stored object key for a normalized claim id, preferring a canonical entry. */
+function storedClaimKey(store, claimId) {
+  if (!store || typeof store !== "object" || Array.isArray(store)) return null;
+  if (Object.prototype.hasOwnProperty.call(store, claimId)
+      && store[claimId] && typeof store[claimId] === "object"
+      && !Array.isArray(store[claimId])
+      && !isSaveClaimAlias(claimId, store[claimId], store)) {
+    return claimId;
   }
-  return [...byId.values()]
-    .sort((a, b) => b.at - a.at)
-    .map(record => deepClone(record));
+  let aliasKey = null;
+  for (const [key, value] of Object.entries(store)) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    if (value.id !== claimId && key !== claimId) continue;
+    if (!isSaveClaimAlias(key, value, store)) return key;
+    aliasKey ??= key;
+  }
+  return aliasKey;
 }
 
 export function handleDirectBegin(shared, message, requestId, senderUserId) {
@@ -267,6 +265,7 @@ export function handleDirectBegin(shared, message, requestId, senderUserId) {
     lastSave,
     lastSequence: Number.isInteger(lastSave?.sequence) ? lastSave.sequence : 0,
     saveClaims: normalizedSaveClaims(page),
+    claimBudget: saveClaimStatus(page),
     expiresAt: entry.at + LEASE_MS
   };
 }
@@ -385,7 +384,7 @@ export async function handleDirectSave(shared, message, requestId, senderUserId)
     // body. The claim is a narrow path update, so it does not disturb the newer body/revision.
     const at = Date.now();
     const staleClaim = {
-      id: claimKeyFor(active.session, attemptId, sequence),
+      id: staleClaimKey(active.session, attemptId, sequence),
       requestId: attemptId,
       clientSessionId: active.session,
       sequence,
@@ -393,12 +392,16 @@ export async function handleDirectSave(shared, message, requestId, senderUserId)
       revision: currentRevision,
       bodyHash,
       body,
+      bodyBytes: claimByteSize(body),
       authorId: senderUserId,
       at,
-      outcome: "stale"
+      outcome: "stale",
+      routine: false,
+      unresolved: true
     };
+    const claimPlan = claimChanges(page, staleClaim, at);
     const claimOutcome = await commitDirectWrite({
-      pages: [[page, claimChanges(page, active.session, staleClaim, at)]]
+      pages: [[page, claimPlan.changes]]
     });
     if (!claimOutcome.ok) {
       console.error("Journalinator: stale body claim failed", claimOutcome.failed);
@@ -406,7 +409,10 @@ export async function handleDirectSave(shared, message, requestId, senderUserId)
     return rejected(requestId, senderUserId, noteId, "staleRevision", currentRevision,
       {
         ...(last ? { receipt: deepClone(last) } : {}),
-        ...(claimOutcome.ok ? {} : { claimSaved: false })
+        ...(claimOutcome.ok ? {} : { claimSaved: false }),
+        ...(claimOutcome.ok && claimPlan.overflow
+          ? { claimOverflow: true, claimBudget: claimPlan.status }
+          : {})
       });
   }
 
@@ -425,7 +431,8 @@ export async function handleDirectSave(shared, message, requestId, senderUserId)
     eventIds
   };
   const claim = {
-    id: claimKeyFor(active.session, attemptId, sequence),
+    // One replaceable routine claim per editor session: the latest successful body.
+    id: routineClaimKey(active.session),
     requestId: attemptId,
     clientSessionId: active.session,
     sequence,
@@ -433,17 +440,21 @@ export async function handleDirectSave(shared, message, requestId, senderUserId)
     revision,
     bodyHash,
     body,
+    bodyBytes: claimByteSize(body),
     authorId: senderUserId,
     at: acceptedAt,
-    outcome: "saved"
+    outcome: "saved",
+    routine: true,
+    unresolved: false
   };
+  const claimPlan = claimChanges(page, claim, acceptedAt);
   const pageChanges = {
     "system.body": body,
     "system.revision": revision,
     "system.updatedAt": acceptedAt,
     "system.template": nextTemplate,
     "system.lastSave": saveIdentity,
-    ...claimChanges(page, active.session, claim, acceptedAt)
+    ...claimPlan.changes
   };
   // Page write first, then optional geometry. A failed body write must not touch the layout, and
   // a failed geometry write must not roll the (already durable) body back. One narrow retry
@@ -498,6 +509,7 @@ export async function handleDirectSave(shared, message, requestId, senderUserId)
     leaseToken: message.lease.leaseToken, gmEpoch: epoch,
     revision, sequence, bodyHash, acceptedAt,
     receipt: saveIdentity,
+    ...(claimPlan.overflow ? { claimOverflow: true, claimBudget: claimPlan.status } : {}),
     ...(geometryPending
       ? { partial: true, geometryPending: true, failed: deepClone(writeOutcome.failed) }
       : {})
@@ -536,6 +548,73 @@ export async function handleDirectAppearance(shared, message, requestId, senderU
     type: "noteAppearanceAck", ...reply(requestId, senderUserId), noteId,
     layout: message.layout, skin, updatedAt
   };
+}
+
+/**
+ * Marks one stored save claim resolved via a narrow `system.saveClaims.<id>` update. The exact
+ * body is never touched. `resolution` is one of "restored", "dismissed" or "savedAsNote"; the
+ * durable `resolvedAt`/`resolvedBy` fields keep it out of later recovery lists after reload.
+ */
+export async function handleDirectResolveClaim(shared, message, requestId, senderUserId) {
+  const noteId = message.noteId;
+  const claimId = typeof message.claimId === "string" && message.claimId.length > 0
+    && message.claimId.length <= 100 ? message.claimId : null;
+  if (!claimId) {
+    return claimResolveRejected(requestId, senderUserId, noteId, null, "invalid");
+  }
+  const { page, problem } = livePage(shared, noteId);
+  if (problem) {
+    return claimResolveRejected(requestId, senderUserId, noteId, claimId, problem);
+  }
+  if (!sharedWorldWritable(shared)) {
+    return claimResolveRejected(requestId, senderUserId, noteId, claimId, "incompatible");
+  }
+  const store = page.system?.saveClaims && typeof page.system.saveClaims === "object"
+    && !Array.isArray(page.system.saveClaims) ? page.system.saveClaims : {};
+  const key = storedClaimKey(store, claimId);
+  if (!key) {
+    return claimResolveRejected(requestId, senderUserId, noteId, claimId, "missingClaim");
+  }
+  const resolution = normalizeClaimResolution(message.resolution);
+  if (!resolution) {
+    return claimResolveRejected(requestId, senderUserId, noteId, claimId, "invalidResolution");
+  }
+  const target = store[key];
+  const authorId = typeof target?.authorId === "string" ? target.authorId : "";
+  const isAuthor = typeof senderUserId === "string" && senderUserId.length > 0
+    && senderUserId === authorId;
+  // Only the claim's author or a GM may dispose of someone else's recovery copy.
+  if (!isAuthor && !senderIsGM(senderUserId)) {
+    return claimResolveRejected(requestId, senderUserId, noteId, claimId, "notOwner");
+  }
+  const resolvedAt = Date.now();
+  const outcome = await commitDirectWrite({
+    pages: [[page, {
+      [`system.saveClaims.${key}.resolvedAt`]: resolvedAt,
+      [`system.saveClaims.${key}.resolvedBy`]: senderUserId,
+      [`system.saveClaims.${key}.resolution`]: resolution,
+      [`system.saveClaims.${key}.unresolved`]: false
+    }]]
+  });
+  if (!outcome.ok) {
+    const reason = outcome.failed?.reason;
+    return claimResolveRejected(requestId, senderUserId, noteId, claimId,
+      reason === "forbidden" || reason === "missing" || reason === "uncertain"
+        ? reason : "invalid");
+  }
+  const after = notePageIn(shared, noteId) ?? page;
+  return claimResolveReply(requestId, senderUserId, noteId, {
+    claimId: typeof target?.id === "string" && target.id ? target.id : claimId,
+    resolved: true,
+    resolvedAt,
+    extra: {
+      resolvedBy: senderUserId,
+      resolution,
+      revision: after.system?.revision ?? page.system.revision ?? 0,
+      saveClaims: normalizedSaveClaims(after),
+      claimBudget: saveClaimStatus(after)
+    }
+  });
 }
 
 export async function handleDirectEnd(shared, message, requestId, senderUserId) {
@@ -586,6 +665,7 @@ export function handleDirectState(shared, message, requestId, senderUserId) {
       skin: page.system.skin ?? null,
       template: normalizeTemplateMeta(page.system.template),
       saveClaims: normalizedSaveClaims(page),
+      claimBudget: saveClaimStatus(page),
       lease: null,
       preview: null
     }] : []
@@ -597,9 +677,25 @@ export function setDirectSaveSettleMsForTests(value) {
   settleMs = Number.isFinite(value) && value >= 0 ? value : settleMs;
 }
 
-/** Test hook: discard local lease bookkeeping between test worlds. */
+/**
+ * Test/config hook for claim retention. Omitted values keep their defaults, and a non-positive
+ * byte budget is rejected so a typo cannot silently forbid all recovery storage.
+ */
+export function setDirectSaveClaimLimitsForTests({
+  maxClaims, ttlMs, byteBudget
+} = {}) {
+  claimLimits = {
+    maxClaims: Number.isInteger(maxClaims) && maxClaims > 0 ? maxClaims : claimLimits.maxClaims,
+    ttlMs: Number.isFinite(ttlMs) && ttlMs >= 0 ? ttlMs : claimLimits.ttlMs,
+    byteBudget: Number.isFinite(byteBudget) && byteBudget > 0
+      ? byteBudget : claimLimits.byteBudget
+  };
+}
+
+/** Test hook: discard local lease bookkeeping and retention overrides between test worlds. */
 export function resetDirectEditorForTests() {
   leases.clear();
   epoch = `direct-${randomToken()}`;
   settleMs = 600;
+  claimLimits = { ...DEFAULT_CLAIM_LIMITS };
 }

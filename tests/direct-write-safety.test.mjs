@@ -8,8 +8,8 @@
  * - a failed page write never restores unrelated cards, notes or fields;
  * - a geometry failure after a durable body write is reported as a partial save and repaired
  *   with one narrow retry, never by rolling the body back;
- * - recovery claims are unique per save attempt, so a later save from the same tab cannot
- *   overwrite the only copy of an earlier losing body.
+ * - a routine successful save keeps one replaceable claim per session, while every stale attempt
+ *   keeps a unique unresolved claim that a later save from the same tab cannot overwrite.
  */
 
 import { test } from "node:test";
@@ -268,7 +268,7 @@ test("a body-only save never touches the layout", async () => {
   }
 });
 
-test("claims are unique per save attempt and keep both bodies from one session", async () => {
+test("one routine claim per session while stale attempts stay unique", async () => {
   const { shared, note, alice } = await setup();
   const grant = begin(shared, note, "safety-same-session", alice.id);
   const first = await save(shared, note, grant, alice.id, {
@@ -286,24 +286,41 @@ test("claims are unique per save attempt and keep both bodies from one session",
   });
   assert.equal(second.type, "noteSaveAck");
 
-  const claims = canonicalClaims(note);
-  assert.equal(claims.length, 2, "each attempt has its own claim");
-  const [firstKey, firstClaim] = claims.find(([, claim]) => claim.requestId === "attempt-one");
-  const [secondKey, secondClaim] = claims.find(([, claim]) => claim.requestId === "attempt-two");
-  assert.notEqual(firstKey, secondKey);
-  assert.match(firstKey, CLAIM_KEY_RE);
-  assert.match(secondKey, CLAIM_KEY_RE);
-  assert.equal(firstClaim.body, "first body");
-  assert.equal(secondClaim.body, "second body");
-  assert.equal(firstClaim.id, firstKey);
-  assert.equal(firstClaim.clientSessionId, "safety-same-session");
-  assert.equal(firstClaim.sequence, 1);
-  assert.equal(firstClaim.baseRevision, 0);
-  assert.equal(firstClaim.revision, 1);
-  assert.equal(firstClaim.authorId, alice.id);
-  assert.equal(firstClaim.outcome, "saved");
-  assert.equal(typeof firstClaim.bodyHash, "string");
-  assert.equal(typeof firstClaim.at, "number");
+  let claims = canonicalClaims(note);
+  assert.equal(claims.length, 1, "the latest successful save replaces this session's claim");
+  const [routineKey, routineClaim] = claims[0];
+  assert.equal(routineKey, "safety-same-session");
+  assert.match(routineKey, CLAIM_KEY_RE);
+  assert.equal(routineClaim.id, routineKey);
+  assert.equal(routineClaim.body, "second body");
+  assert.equal(routineClaim.element, undefined);
+  assert.equal(routineClaim.clientSessionId, "safety-same-session");
+  assert.equal(routineClaim.sequence, 2);
+  assert.equal(routineClaim.baseRevision, 1);
+  assert.equal(routineClaim.revision, 2);
+  assert.equal(routineClaim.authorId, alice.id);
+  assert.equal(routineClaim.outcome, "saved");
+  assert.equal(routineClaim.routine, true);
+  assert.equal(routineClaim.unresolved, false);
+  assert.equal(typeof routineClaim.bodyHash, "string");
+  assert.equal(typeof routineClaim.at, "number");
+
+  // A losing attempt from the same session gets its own unresolved copy.
+  const stale = await save(shared, note, grant, alice.id, {
+    requestId: "attempt-three",
+    sequence: 3,
+    baseRevision: 0,
+    body: "losing body"
+  });
+  assert.equal(stale.type, "noteSaveRejected");
+  claims = canonicalClaims(note);
+  assert.equal(claims.length, 2, "the routine claim and the unique stale claim both remain");
+  const [staleKey, staleClaim] = claims.find(([, claim]) => claim.requestId === "attempt-three");
+  assert.notEqual(staleKey, routineKey);
+  assert.match(staleKey, CLAIM_KEY_RE);
+  assert.equal(staleClaim.body, "losing body");
+  assert.equal(staleClaim.outcome, "stale");
+  assert.equal(staleClaim.unresolved, true);
 
   const grantAgain = begin(shared, note, "safety-same-session", alice.id);
   assert.equal(grantAgain.saveClaims.length, 2, "begin exposes the normalized claim array");

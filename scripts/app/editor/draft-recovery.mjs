@@ -44,6 +44,7 @@ function resultWith({ proceed = true, note = null, exists = true, body = null, r
  * @param {Function} [options.requestEditReply] Socket seam for save-as-new-note.
  * @param {Function} [options.resolveAuthor] Maps `authorId` to a display name.
  * @param {Set<string>} [options.dismissedClaims] Claim ids ignored for this open.
+ * @param {Object} [options.resolutions] ClaimResolutionStore for durable resolved/dismissed state.
  * @param {boolean} [options.includeClaims] Set false to ignore shared claims.
  * @returns {Promise<{proceed: boolean, note?: Object, exists?: boolean, body?: string, reason?: string}>}
  */
@@ -64,6 +65,7 @@ export async function recoverDraft({
   requestEditReply = null,
   resolveAuthor = null,
   dismissedClaims = new Set(),
+  resolutions = null,
   includeClaims = true
 }) {
   let activeDraft = draft && typeof draft.body === "string" ? draft : null;
@@ -184,7 +186,8 @@ export async function recoverDraft({
       createNote,
       requestEditReply,
       resolveAuthor,
-      dismissed: dismissedClaims
+      dismissed: dismissedClaims,
+      resolutions
     });
     if (!shared.proceed) {
       return resultWith({ proceed: false, reason: shared.reason ?? "recoveryLoop" });

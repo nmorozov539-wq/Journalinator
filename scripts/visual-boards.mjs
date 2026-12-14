@@ -53,17 +53,25 @@ export function boardMembers(layout, boardId) {
   return Object.entries(layout?.cards ?? {}).filter(([, card]) =>
     boardForPoint(subBoards, cardBoardPoint(card)) === boardId).map(([id]) => id);
 }
-/** Server-computed atomic patch. Callers check all note leases before applying any field. */
+/**
+ * Server-computed keyed patch. Every entry targets one board/member field so Foundry merges
+ * concurrent writes to different keys. This is not an atomic multi-card transaction: moving a
+ * board and its members is one update for ordering, and same-field writes are last-write-wins.
+ * Callers check all note leases before applying any field.
+ */
 export function planBoardAction(layout, action, actorId, { isGM = false } = {}) {
   if (!action || !boardIdValid(action.id)) return null;
   const subBoards = layout?.subBoards ?? {};
   const old = Object.hasOwn(subBoards, action.id) ? subBoards[action.id] : null;
   if (action.action === 'create') {
     if (old || Object.keys(subBoards).length >= MAX_VISUAL_BOARDS || !validBoard(action.board)) return null;
-    return { noteIds: [], patch: { [`subBoards.${action.id}`]: {
-      x: action.board.x, y: action.board.y, width: action.board.width, height: action.board.height,
-      createdBy: actorId
-    } } };
+    return { noteIds: [], patch: {
+      [`subBoards.${action.id}.x`]: action.board.x,
+      [`subBoards.${action.id}.y`]: action.board.y,
+      [`subBoards.${action.id}.width`]: action.board.width,
+      [`subBoards.${action.id}.height`]: action.board.height,
+      [`subBoards.${action.id}.createdBy`]: actorId
+    } };
   }
   if (!old || !validBoard(old) || (!isGM && old.createdBy !== actorId)) return null;
   if (action.action === 'delete') return { noteIds: [], patch: { [`subBoards.-=${action.id}`]: null } };

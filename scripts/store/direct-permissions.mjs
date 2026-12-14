@@ -13,14 +13,19 @@
  * Backup format v2 records:
  *  - document identity (world, shared journal, layout, activity and history ids);
  *  - the full prior ownership map of every document that existed at setup;
- *  - a presence-aware prior state and applied level for every ownership key we manage.
+ *  - a presence-aware prior state, applied level and durable `written` completion marker for every
+ *    ownership key we manage.
  *
  * Grants are recorded before they are applied, first-write-wins across reconnects and repeated
- * setup, so users promoted or added later are captured before they receive access. Rollback only
- * restores a key while its current value still equals the level we applied; a later human change
- * is preserved. A key that was absent before direct mode is deleted on rollback (never set to 0),
- * and users removed from the world are never revived. New pages created during direct mode keep
- * their data, become readable (default OBSERVER) and lose explicit player write grants.
+ * setup, so users promoted or added later are captured before they receive access. Each grant also
+ * carries a durable `written` marker, persisted only after the document update verified: a write
+ * that landed but was not marked is adopted on the next reconcile instead of being re-applied, so
+ * a deliberate GM downgrade (even back to the originally recorded level) survives reconnects.
+ * Rollback only restores a key while its current value still equals the level we applied; a later
+ * human change is preserved. A key that was absent before direct mode is deleted on rollback
+ * (never set to 0), and users removed from the world are never revived. New pages created during
+ * direct mode keep their data, become readable (default OBSERVER) and lose explicit player write
+ * grants.
  *
  * A persisted status (`active`, `restoring`, `restore-incomplete`) makes an interrupted rollback
  * resumable: the backup is only cleared after every document restore verifies, and direct writes
@@ -102,6 +107,26 @@ function sameStateAsPrior(current, grant) {
   if (current.present !== !!grant?.present) return false;
   if (!current.present) return true;
   return sameLevel(current.value, grant.value);
+}
+
+/** A grant applied by deleting the key records `applied: null`; legacy grants never do. */
+function appliedAbsent(grant) {
+  return isObject(grant) && Object.hasOwn(grant, "applied") && grant.applied == null;
+}
+
+/** True when the document still holds exactly the level this grant verified applied. */
+function matchesApplied(current, grant) {
+  if (!isObject(grant)) return false;
+  if (appliedAbsent(grant)) return !current.present;
+  if (grant.applied == null) return false;
+  return current.present && sameLevel(current.value, grant.applied);
+}
+
+/** Compare a planned target (a level, or null for "delete the key") with the recorded applied
+ * level. */
+function sameAppliedLevel(desired, grant) {
+  if (desired == null) return appliedAbsent(grant);
+  return !appliedAbsent(grant) && sameLevel(desired, grant.applied);
 }
 
 function writeLevel(map, key, level) {
@@ -578,54 +603,81 @@ function desiredLevelFor(item, key, current, gms) {
 }
 
 /**
- * Record prior state, then compute the desired map for one document. A grant is first-write-wins;
- * if a human changed a managed key after we applied it, that change is preserved.
+ * Record prior state, then compute the desired map for one document.
+ *
+ * Grant state machine (per managed key):
+ *  - no grant: record the current prior state and plan the first write (`written: false`);
+ *  - `written: true` and current == applied: only our own applied state may be changed further
+ *    (for example re-granting after a revocation);
+ *  - `written: true` and current != applied: a deliberate GM change, preserved forever;
+ *  - `written` not true and current == applied: the write landed but the marker was not persisted
+ *    (interrupted client), so adopt it instead of writing again;
+ *  - `written` not true and current == prior: the first write never landed, so retry it;
+ *  - `written` not true and current matches neither: not our un-applied write, so treat the
+ *    observed value as a deliberate change and settle the grant.
+ *
+ * The returned `writes` map lists every key this pass wants the caller to apply; `applied` and
+ * `written` are only advanced after the caller verifies the document update.
  */
 function planDocumentGrants(item, { players, gms, users }) {
   const record = item.record;
   const current = ownershipOf(item.document);
   const next = clone(current);
   const managed = new Set(managedKeysFor(item, players, gms));
+  const writes = new Map();
   let recordChanged = false;
+
+  const planWrite = (key, desired) => {
+    writes.set(key, desired);
+    if (desired == null) deleteLevel(next, key);
+    else writeLevel(next, key, desired);
+  };
 
   for (const key of managed) {
     const desired = desiredLevelFor(item, key, current, gms);
     const currentState = stateOf(current, key);
     const grant = record.grants[key];
 
-    if (!grant) {
+    if (!isObject(grant)) {
       record.grants[key] = {
         present: currentState.present,
         value: currentState.value,
         effective: currentState.effective,
-        applied: desired
+        applied: desired,
+        written: false
       };
       recordChanged = true;
-      writeLevel(next, key, desired);
+      planWrite(key, desired);
       continue;
     }
 
-    const currentlyApplied = currentState.present && sameLevel(currentState.value, grant.applied);
-    if (currentlyApplied) {
-      if (!sameLevel(grant.applied, desired)) {
-        grant.applied = desired;
-        recordChanged = true;
-        writeLevel(next, key, desired);
-      }
+    if (grant.written === true) {
+      // A verified write is the boundary for deliberate GM edits. Anything other than the level
+      // we applied belongs to the GM from now on, including the originally recorded prior level.
+      if (!matchesApplied(currentState, grant)) continue;
+      if (!sameAppliedLevel(desired, grant)) planWrite(key, desired);
       continue;
     }
 
-    // A failed first write means the document still shows the prior state: retry the grant.
+    if (matchesApplied(currentState, grant)) {
+      // The document write verified but the marker was lost (client interrupted before the backup
+      // write). Adopt the applied level; do not grant again.
+      grant.written = true;
+      recordChanged = true;
+      if (!sameAppliedLevel(desired, grant)) planWrite(key, desired);
+      continue;
+    }
+
     if (sameStateAsPrior(currentState, grant)) {
-      if (!sameLevel(grant.applied, desired)) {
-        grant.applied = desired;
-        recordChanged = true;
-      }
-      writeLevel(next, key, desired);
+      // The first write never landed; retry the same grant with the same recorded prior state.
+      planWrite(key, desired);
       continue;
     }
 
-    // Someone changed the key after setup. Leave their value alone; rollback will preserve it.
+    // Neither prior nor applied while no verified write is recorded: it cannot be our own
+    // un-applied write, so preserve the observed value and settle the grant.
+    grant.written = true;
+    recordChanged = true;
   }
 
   // Users who were granted before but are no longer managed (role downgrade/removal) lose the
@@ -633,13 +685,27 @@ function planDocumentGrants(item, { players, gms, users }) {
   for (const key of Object.keys(record.grants)) {
     if (managed.has(key) || key === "default") continue;
     const grant = record.grants[key];
+    if (!isObject(grant)) continue;
     const currentState = stateOf(current, key);
-    if (!currentState.present || !sameLevel(currentState.value, grant.applied)) continue;
-    if (grant.present && userExists(key, users)) writeLevel(next, key, grant.value);
-    else deleteLevel(next, key);
+    if (!currentState.present) {
+      // The key is absent and the user is no longer managed: either our revocation delete landed
+      // before a client interruption or a human removed it. Settle it as revoked (never revive).
+      // Managed keys never reach this branch, so a deliberate human delete of a live grant is
+      // still preserved by the loop above.
+      if (!appliedAbsent(grant) || grant.written !== true) {
+        grant.applied = null;
+        grant.written = true;
+        recordChanged = true;
+      }
+      continue;
+    }
+    if (!matchesApplied(currentState, grant)) continue; // a human changed it; preserve
+    const restore = grant.present && userExists(key, users) ? grant.value : null;
+    if (grant.written === true && sameAppliedLevel(restore, grant)) continue;
+    planWrite(key, restore);
   }
 
-  return { desired: next, recordChanged };
+  return { desired: next, recordChanged, writes };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -652,7 +718,8 @@ function restoreDocumentMap(current, record, { users }) {
     if (!isObject(grant)) continue;
     const state = stateOf(current, key);
     // Only touch a key while it still holds the exact level we applied. A later human change wins.
-    if (!state.present || !sameLevel(state.value, grant.applied)) continue;
+    // `applied: null` means we applied the absence of the key, so there is nothing to restore.
+    if (appliedAbsent(grant) || !state.present || !sameLevel(state.value, grant.applied)) continue;
     if (key !== "default" && !userExists(key, users)) {
       // The user was removed from the world during direct mode. Delete our grant; do not revive.
       deleteLevel(next, key);
@@ -877,7 +944,7 @@ export async function reconcileDirectPermissions({
     if (!item.document) continue;
     const plan = planDocumentGrants(item, { players, gms, users: game?.users });
     if (plan.recordChanged) recordChanged = true;
-    plans.push({ item, desired: plan.desired });
+    plans.push({ item, desired: plan.desired, writes: plan.writes });
   }
 
   // Persist every newly recorded prior state before the first grant is applied.
@@ -898,7 +965,8 @@ export async function reconcileDirectPermissions({
 
   let changed = 0;
   const failures = [];
-  for (const { item, desired } of plans) {
+  let markersChanged = false;
+  for (const { item, desired, writes } of plans) {
     const result = await applyMapSafe(item.document, desired);
     if (result.changed) changed += 1;
     if (!result.verified) {
@@ -907,7 +975,22 @@ export async function reconcileDirectPermissions({
         id: item.record.id ?? "",
         reason: result.error ?? "unverified"
       });
+      continue;
     }
+    // Durably record completion only after the document update was verified applied. A failed or
+    // unverified write keeps `written` false so the next reconcile retries instead of trusting it.
+    for (const [key, level] of writes) {
+      const grant = item.record.grants[key];
+      if (!isObject(grant)) continue;
+      grant.applied = level;
+      grant.written = true;
+      markersChanged = true;
+    }
+  }
+
+  if (markersChanged) {
+    backup.updatedAt = Date.now();
+    await writeBackup(backup);
   }
 
   if (failures.length) {

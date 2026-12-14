@@ -77,8 +77,8 @@ function assertNumber(field, { required = true, integer = false, min, max, initi
 test("NoteModel top level is exactly the schema v2 shape", () => {
   assert.deepEqual(keysOf(noteSchema), [
     "appearance", "attachment", "authorId", "body", "createdAt", "creationTypeId", "deleted",
-    "lastSave", "layout", "links", "revision", "saveClaims", "schemaVersion", "skin", "template",
-    "updatedAt"
+    "lastSave", "layout", "linkMap", "linkMigration", "linkStorageVersion", "linkTombstones",
+    "links", "revision", "saveClaims", "schemaVersion", "skin", "template", "updatedAt"
   ]);
   assert.equal(kindOf(noteSchema.appearance), "ObjectField");
   assert.equal(noteSchema.appearance.options.required, false);
@@ -206,6 +206,21 @@ test("NoteModel links keep thread geometry and drop secrecy fields", () => {
   assertNumber(link.schema.pins.element.schema.x, { min: -1000000, max: 1000000 });
   assert.equal(link.schema.routeAnchors.options.maxLength, 24);
   assert.equal(kindOf(link.schema.routeAnchors.element.schema.noteId), "DocumentIdField");
+});
+
+test("NoteModel keeps additive keyed link storage beside the legacy array", () => {
+  assertNumber(noteSchema.linkStorageVersion, {
+    required: false, integer: true, min: 0, max: 1, initial: 0
+  });
+  assert.equal(kindOf(noteSchema.linkMap), "TypedObjectField");
+  assert.equal(kindOf(noteSchema.linkMap.element), "SchemaField");
+  assert.deepEqual(keysOf(noteSchema.linkMap.element.schema), keysOf(noteSchema.links.element.schema));
+  assert.equal(kindOf(noteSchema.linkTombstones), "TypedObjectField");
+  assert.deepEqual(keysOf(noteSchema.linkTombstones.element.schema), ["at", "by", "reason"]);
+  assert.equal(kindOf(noteSchema.linkMigration), "SchemaField");
+  assert.equal(noteSchema.linkMigration.options.nullable, true);
+  assert.deepEqual(keysOf(noteSchema.linkMigration.schema), ["at", "by", "count", "from", "ids", "version"]);
+  assert.equal(noteSchema.linkMigration.schema.ids.options.maxLength, 512);
 });
 
 test("NoteModel lastSave is the nullable autosave receipt", () => {

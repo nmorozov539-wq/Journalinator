@@ -194,6 +194,12 @@ export class NoteEditorSession {
     this._openPromise = null;
     this._remoteRevision = null;
     this._remoteBody = null;
+    // Exact body/revision of the newest accepted save. Kept so a late competing save that the
+    // server's 600 ms settle did not observe can be preserved locally instead of being treated
+    // as a confirmed success that is safe to forget.
+    this._lastAccepted = null;
+    this._supersededAccepted = null;
+    this._sequenceRetries = 0;
   }
 
   // --- Read-only view -------------------------------------------------------------------
@@ -218,6 +224,12 @@ export class NoteEditorSession {
   }
   /** True when text was set while idle/acquiring (typing, composition or a recovered draft). */
   get userEditedDuringAcquisition() { return this._editedDuringAcquisition; }
+  /** Exact body/revision of the newest accepted save, or null. */
+  get lastAccepted() {
+    return this._lastAccepted ? { ...this._lastAccepted } : null;
+  }
+  /** True when a later peer body superseded the newest accepted save; the old body is kept. */
+  get superseded() { return this._supersededAccepted != null; }
 
   /** UI-facing status; deliberately a flat object with stable keys. */
   status() {
@@ -705,6 +717,13 @@ export class NoteEditorSession {
       return;
     }
 
+    // A clean editor that receives a newer body knows the save it acknowledged is no longer the
+    // visible text. The 600 ms settle cannot guarantee this ordering, so keep the exact accepted
+    // body locally before adopting the peer's copy.
+    if (typeof body === "string" && nextRevision !== null) {
+      this._retainSupersededAccepted(body, nextRevision);
+    }
+
     if (nextRevision !== null) this._confirmedRevision = nextRevision;
     if (typeof body === "string") {
       this._confirmedBody = body;
@@ -819,6 +838,63 @@ export class NoteEditorSession {
 
   _removeCleanDraft() {
     if (this.drafts && !this._dirty && !this._inFlight) this._removeDraft();
+  }
+
+  /**
+   * Records the exact body/revision an acknowledgement or reconciliation accepted. This is the
+   * client's own receipt, not a claim that the 600 ms settle saw every competitor.
+   */
+  _rememberAccepted(body, revision, bodyHash) {
+    if (typeof body !== "string") return;
+    this._lastAccepted = {
+      body,
+      revision: isRevision(revision) ? revision : this._confirmedRevision,
+      bodyHash: typeof bodyHash === "string" ? bodyHash : noteBodyHash(body),
+      at: this._now()
+    };
+    this._supersededAccepted = null;
+    this._sequenceRetries = 0;
+  }
+
+  /**
+   * A newer authoritative body replaced the body this session just saved. Preserve the accepted
+   * text as a retired, unresolved local copy: the shared claim is the durable cross-device copy,
+   * while this keeps the same-tab recovery path exact even when replication is delayed.
+   */
+  _retainSupersededAccepted(remoteBody, remoteRevision) {
+    const accepted = this._lastAccepted;
+    if (!accepted || typeof remoteBody !== "string" || remoteBody === accepted.body) return;
+    if (remoteRevision <= accepted.revision) return;
+    if (this._supersededAccepted
+        && this._supersededAccepted.body === accepted.body
+        && this._supersededAccepted.remoteRevision === remoteRevision) return;
+
+    this._supersededAccepted = {
+      body: accepted.body,
+      revision: accepted.revision,
+      remoteBody,
+      remoteRevision,
+      at: this._now()
+    };
+    if (!this.drafts) return;
+    const record = {
+      body: accepted.body,
+      baseRevision: accepted.revision,
+      acknowledgedBody: remoteBody,
+      acknowledgedRevision: remoteRevision,
+      at: this._now(),
+      unresolved: true,
+      retired: true
+    };
+    if (this._layout === "profile" || this._layout === "plain") record.layout = this._layout;
+    try {
+      this._savedLocally = this.drafts.save(this.noteId, this.clientSessionId, record) !== false;
+      this._draftError = this._savedLocally ? null : "unavailable";
+    } catch (error) {
+      this._reportError(error);
+      this._draftError = "unavailable";
+    }
+    this._emitStatus();
   }
 
   // --- Save internals -------------------------------------------------------------------
@@ -949,6 +1025,7 @@ export class NoteEditorSession {
       this._dirty = false;
       this._dirtySince = null;
       this._draftUnresolved = false;
+      this._rememberAccepted(confirmedBody, this._confirmedRevision, ackHash ?? snapshot.bodyHash);
       this._cancelAutosave();
       this._removeDraft();
       this._setState("editing", null);
@@ -968,6 +1045,7 @@ export class NoteEditorSession {
     // The server accepted older text; newer typing remains dirty and keeps its draft.
     this._dirty = true;
     this._draftUnresolved = true;
+    this._rememberAccepted(snapshot.body, this._confirmedRevision, ackHash ?? snapshot.bodyHash);
     if (this._dirtySince == null) this._dirtySince = this._now();
     this._writeDraftNow(null);
     this._setState("editing", null);
@@ -991,6 +1069,25 @@ export class NoteEditorSession {
     this._cancelPreview();
 
     if (isRevision(reply.revision)) this._confirmedRevision = reply.revision;
+
+    if (reason === "sequenceOutOfOrder") {
+      // A reload or another tab reused this session's sequence high-water mark. Re-seed from the
+      // receipt and retry a bounded number of times instead of stranding exact text in a generic
+      // rejection; the local draft is written either way.
+      this._sequenceRetries = (this._sequenceRetries ?? 0) + 1;
+      this._seedSequence(reply.lastSave ?? reply.receipt, reply.lastSequence);
+      this._draftUnresolved = true;
+      this._writeDraftNow(null);
+      if (this._sequenceRetries <= 2) {
+        this._setState("editing", null);
+        if (this._canAutosaveNow()) this._ensureAutosaveScheduled();
+        return {
+          type: "noteSaveRejected", reason, retry: true, revision: this._confirmedRevision
+        };
+      }
+      this._setState("rejected", reason);
+      return { type: "noteSaveRejected", reason, revision: this._confirmedRevision };
+    }
 
     if (reason === "staleRevision") {
       this._setState("conflict", reason);
@@ -1069,6 +1166,7 @@ export class NoteEditorSession {
         this._dirty = false;
         this._dirtySince = null;
         this._draftUnresolved = false;
+        this._rememberAccepted(remoteBody, revision, snapshot.bodyHash);
         this._cancelAutosave();
         this._removeDraft();
         this._setState("editing", null);
@@ -1076,6 +1174,7 @@ export class NoteEditorSession {
       }
       this._dirty = true;
       this._draftUnresolved = true;
+      this._rememberAccepted(remoteBody, revision, snapshot.bodyHash);
       this._writeDraftNow(null);
       this._setState("editing", null);
       if (this._canAutosaveNow()) this._ensureAutosaveScheduled();
