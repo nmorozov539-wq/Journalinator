@@ -1,7 +1,8 @@
 import { cardPointAnchor } from "../../card-ports.mjs";
 import {
-  MAIN_ANCHOR_ID, anchorSide, collectAnchorRefs, minorOnEdge, projectToEdge,
-  redistributionAnchor, validAnchorId
+  MAIN_ANCHOR_ID, anchorSide, canonicalizeMainAnchors, collectAnchorRefs, mergeNearbyMinorAnchors,
+  minorOnEdge, projectToEdge, promoteLegacyLinkAnchors, pruneAnchorRegistry, redistributionAnchor,
+  validAnchorId
 } from "../../anchors.mjs";
 import { boardPinRef, normalizePinLink, pinRef, resolvePin, validPinPosition } from "../../board-pins.mjs";
 import {
@@ -14,13 +15,13 @@ import {
   isTombstoned, linkResolveTombstoneChanges, readLinks
 } from "../../board/link-store.mjs";
 import { planAddLink, planDeleteLink, planPatchLink } from "../../board/link-write.mjs";
-import { linkProjections, planAnchorPrune } from "../../board/link-anchors.mjs";
+import { linkProjections } from "../../board/link-anchors.mjs";
 import { assertUnlocked } from "../../edit-session.mjs";
 import {
   DOCUMENT_ID_RE, MAX_ANCHOR_ID_LENGTH, MODULE_ID, addMainAnchor, allSharedNoteList,
   attachmentRestoreChanges, cardBox, deepClone,
   fireThreadCreated, isLiveSharedNotePage, layoutPage, objectRestoreChanges, pinRefNoteIds,
-  pinsEnabled, pruneSharedAnchors, rawAttachmentState, reportGraphFailure, sanitizeProjectionBox,
+  pinsEnabled, rawAttachmentState, reportGraphFailure, sanitizeProjectionBox,
   unlockedOrReject
 } from "../core.mjs";
 import { acknowledgeWriteApplied, notifyUser } from "../transport.mjs";
@@ -44,10 +45,6 @@ const PIN_REDISTRIBUTION_SNAP = 12;
  * rewritten by this module, even for a version-0 page.
  */
 const pinUndoEntries = new Map();
-
-function isKeyedPage(page) {
-  return Number(page?.system?.linkStorageVersion) >= 1;
-}
 
 function freshAnchorId(anchors) {
   return allocateAnchorId(anchors, () => foundry.utils.randomID());
@@ -741,28 +738,129 @@ export async function handleDeletePins(shared, message, senderUserId) {
       return;
 }
 
+function pinAnchorParts(ref) {
+  if (typeof ref !== "string" || !ref.startsWith("n:")) return null;
+  const split = ref.indexOf(":", 2);
+  if (split < 0) return null;
+  return { noteId: ref.slice(2, split), anchorId: ref.slice(split + 1) };
+}
+
+/**
+ * True when a rewritten link would reference an anchor that only exists in the in-memory
+ * projection of a leased card. Writing the link would then leave a dangling endpoint, so the
+ * whole owner page is deferred until that card is unlocked (matching the per-note lock deferral).
+ */
+function referencesLockedAddedAnchor(link, lockedAdded) {
+  if (!lockedAdded.size) return false;
+  const hit = (noteId, anchorId) =>
+    typeof noteId === "string" && typeof anchorId === "string"
+    && !!lockedAdded.get(noteId)?.has(anchorId);
+  if (hit(link.targetId, link.targetAnchorId)) return true;
+  for (const entry of link.routeAnchors ?? []) {
+    if (hit(entry?.noteId, entry?.anchorId)) return true;
+    const parts = pinAnchorParts(entry?.pinRef);
+    if (parts && hit(parts.noteId, parts.anchorId)) return true;
+  }
+  for (const ref of [link.sourcePinRef, link.targetPinRef]) {
+    const parts = pinAnchorParts(ref);
+    if (parts && hit(parts.noteId, parts.anchorId)) return true;
+  }
+  return false;
+}
+
 export async function handleNormalizePins(shared, message, senderUserId) {
       // One-shot cleanup request from an opened canvas: folds duplicate/legacy anchors, promotes
-      // old point-only link endpoints, and prunes anything no longer referenced. Idempotent; a
-      // no-op when the board is already clean.
+      // old point-only link endpoints, canonicalizes the main pin and drops invalid registry
+      // entries. Manually placed minor pins are persistent, as before. Idempotent; a no-op when
+      // the board is already clean.
       if (!pinsEnabled()) return;
       const layout = layoutPage(shared);
       if (!layout) return;
       const notes = allSharedNoteList(shared);
-      // A keyed page must never cause a broad link/array rewrite. Its anchor cleanup is a set of
-      // per-anchor dotted deletions computed from adapter-resolved links; pages still on the
-      // legacy array keep the promotion/merge path in core.
-      if (notes.some(isKeyedPage)) {
-        const skipNoteIds = new Set(
-          notes.filter(note => !assertUnlocked([note.id]).ok).map(note => note.id)
+      const locked = new Set(notes.filter(note => !assertUnlocked([note.id]).ok).map(note => note.id));
+      const originalCards = layout.system.cards ?? {};
+      // Note projections are the only input to the pure anchor helpers. They always carry the
+      // adapter-resolved links, so a mixed v0/keyed world is normalized identically and no helper
+      // ever sees (or rewrites) the dormant legacy array.
+      const arrays = new Map(notes.map(note => [note.id, readLinks(note)]));
+      const projections = () => notes.map(note => ({
+        _id: note.id,
+        // Only the resolved array is exposed. Keeping linkMap/version here would make the pure
+        // helpers re-read stored keyed maps instead of this pipeline's working arrays.
+        system: { links: arrays.get(note.id) ?? [] }
+      }));
+      const stagedAnchors = new Map();
+      const takeLinks = entries => {
+        for (const entry of entries ?? []) arrays.set(entry.noteId, entry.links);
+      };
+      const takeAnchors = entries => {
+        for (const entry of entries ?? []) stagedAnchors.set(entry.noteId, entry.anchors);
+      };
+
+      let cards = originalCards;
+      const promoted = promoteLegacyLinkAnchors(cards, projections());
+      cards = promoted.cards;
+      takeLinks(promoted.links);
+      takeAnchors(promoted.changed);
+      const merged = mergeNearbyMinorAnchors(cards, projections(), {
+        pinLinks: layout.system.pinLinks ?? {}
+      });
+      cards = merged.cards;
+      takeLinks(merged.links);
+      takeAnchors(merged.changed);
+      const canonical = canonicalizeMainAnchors(cards, projections());
+      cards = canonical.cards;
+      takeLinks(canonical.links);
+      takeAnchors(canonical.changed);
+      // Normalization keeps manually placed minors (as the legacy normalize did) while folding
+      // invalid/non-canonical main entries. Every resulting registry change is squashed to
+      // per-anchor dotted writes below.
+      takeAnchors(pruneAnchorRegistry(cards, projections()));
+
+      const lockedAdded = new Map();
+      for (const noteId of locked) {
+        const before = new Set(Object.keys(originalCards[noteId]?.anchors ?? {}));
+        const added = new Set(
+          Object.keys(stagedAnchors.get(noteId) ?? {}).filter(id => !before.has(id))
         );
-        const changes = planAnchorPrune(notes, layout, { skipNoteIds });
-        if (Object.keys(changes).length) await layout.update(changes);
-        return;
+        if (added.size) lockedAdded.set(noteId, added);
       }
-      // pruneSharedAnchors skips individually locked notes, so one open editor must not block
-      // normalization for everyone else.
-      await pruneSharedAnchors(shared, layout);
+      const referencesLockedAnchor = ref => {
+        const parts = pinAnchorParts(ref);
+        return !!parts && !!lockedAdded.get(parts.noteId)?.has(parts.anchorId);
+      };
+
+      const layoutChanges = {};
+      for (const [noteId, anchors] of stagedAnchors) {
+        if (locked.has(noteId)) continue;
+        Object.assign(layoutChanges, registryChanges(
+          noteId, originalCards[noteId]?.anchors ?? {}, anchors));
+      }
+      for (const { id, source, target } of merged.pinLinks ?? []) {
+        if (!validAnchorId(id)) continue;
+        if (referencesLockedAnchor(source) || referencesLockedAnchor(target)) continue;
+        const current = layout.system.pinLinks?.[id];
+        if (source !== current?.source) layoutChanges[`system.pinLinks.${id}.source`] = source;
+        if (target !== current?.target) layoutChanges[`system.pinLinks.${id}.target`] = target;
+      }
+
+      const pageEntries = new Map();
+      for (const note of notes) {
+        if (locked.has(note.id)) continue;
+        const before = readLinks(note);
+        const after = arrays.get(note.id) ?? before;
+        if (JSON.stringify(before) === JSON.stringify(after)) continue;
+        if (after.some(link => referencesLockedAddedAnchor(link, lockedAdded))) continue;
+        const planned = planLinkArrayChanges(note, after, {
+          before, reason: "anchor-normalize", by: senderUserId
+        });
+        if (!planned.ok) return;
+        addPageChanges(pageEntries, note, planned.changes);
+      }
+      const applied = await commitPinWrites({
+        label: "anchor normalization", layout, layoutChanges, entries: pageEntries
+      });
+      if (!applied.ok) reportGraphFailure(senderUserId, applied);
       return;
 }
 
