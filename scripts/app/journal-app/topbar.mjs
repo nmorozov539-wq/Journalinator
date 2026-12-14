@@ -221,18 +221,17 @@ export function renderToolbar({
     ? `<button type="button" class="jn-toolbar-icon jn-rail-button journalinator-private-admin"
         ${tooltipAttrs(t("JN.Private.AdminTitle"))}>${railIcon("fa-user-shield")}</button>`
     : "";
-  // Direct mode still supports notes, movement, resizing, Markdown editing, labels, trash and
-  // per-note appearance. Graph tools stay visibly disabled until their whole-object writes are
-  // redesigned; the trash can is available because restore uses narrow writes.
-  const directBlocked = !privateView && directWrite;
-  const graphDisabled = privateView ? false : (offline || directBlocked);
+  // Direct mode supports the keyed graph tools: link pen, pin tool and sub-boards. Only a
+  // read-only/incompatible world disables them now; `directWrite` is retained for callers that
+  // still want to mark the experimental mode.
+  const graphDisabled = privateView ? false : offline;
   const createGroup = privateView && !privatePage
     ? ""
     : `<div class="jn-toolbar-group jn-rail-group">
         ${noteButton({ isPrivate: privateView, disabled: privateView ? false : offline })}
         ${pinButton({ isPrivate: privateView, disabled: graphDisabled, active: privateView ? privatePinActive : sharedPinActive })}
         ${penMenuMarkup(privateView ? "journalinator-private-pen-menu" : "journalinator-pen-menu", graphDisabled)}
-        ${toolbarButton("journalinator-sub-board", "fa-object-group", t("JN.Board.Tool"), privateView ? !privatePage : (offline || directBlocked), null, false, "sub")}
+        ${toolbarButton("journalinator-sub-board", "fa-object-group", t("JN.Board.Tool"), privateView ? !privatePage : offline, null, false, "sub")}
       </div>`;
   const viewGroup = `<div class="jn-toolbar-group jn-rail-group">
       ${findMarkup}
