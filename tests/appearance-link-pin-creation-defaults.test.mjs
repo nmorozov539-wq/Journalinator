@@ -19,6 +19,7 @@ foundry.applications = { api: { DialogV2: { confirm: async () => true, prompt: a
 const socket = await import("../scripts/socket.mjs");
 const edit = await import("../scripts/edit-session.mjs");
 const { privateStore } = await import("../scripts/store/private-store.mjs");
+const { readLinks } = await import("../scripts/board/link-store.mjs");
 const { default: PrivateWorkspace } = await import("../scripts/app/private-workspace.mjs");
 const {
   linkCreationEnvelopeFromPen, persistLinkPenDefault, ensureLinkPenDefault,
@@ -111,7 +112,7 @@ test("shared fresh links and every fresh pin form copy valid defaults once", asy
     sourceAnchor: { kind: "minor", x: 0, y: 0.4 },
     targetAnchor: { kind: "minor", x: 1, y: 0.6 },
     appearance: link, pinAppearance: pin });
-  const stored = containers.shared.pages.get(sourceId).system.links[0];
+  const stored = readLinks(containers.shared.pages.get(sourceId))[0];
   assert.deepEqual(stored.appearance, originalLink);
   const sourceAnchor = Object.values(layout.system.cards[sourceId].anchors)
     .find(anchor => anchor.kind === "minor");
@@ -148,14 +149,14 @@ test("invalid shared creation envelopes abort with zero new objects", async () =
   game.user = gm;
   const sourceId = await sharedNote("invalid source");
   const targetId = await sharedNote("invalid target");
-  const beforeLinks = containers.shared.pages.get(sourceId).system.links.length;
+  const beforeLinks = readLinks(containers.shared.pages.get(sourceId)).length;
   const beforePins = Object.keys(layout.system.pins).length;
   const bad = envelope("pin", { definitionId: "journalinator:pin-brass" });
   await socket.requestWrite({ type: "createLink", sourceId, targetId, appearance: bad });
   await socket.requestWrite({ type: "boardPinAction", action: {
     type: "add", noteId: "", x: 700, y: 700, appearance: link
   } });
-  assert.equal(containers.shared.pages.get(sourceId).system.links.length, beforeLinks);
+  assert.equal(readLinks(containers.shared.pages.get(sourceId)).length, beforeLinks);
   assert.equal(Object.keys(layout.system.pins).length, beforePins);
 });
 

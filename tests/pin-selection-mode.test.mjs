@@ -62,6 +62,7 @@ foundry.utils.cleanHTML = html => html;
 
 const { registerSocket, requestWrite } = await import("../scripts/socket.mjs");
 const { notesStore } = await import("../scripts/store/notes-store.mjs");
+const { readLinks } = await import("../scripts/board/link-store.mjs");
 const editSession = await import("../scripts/edit-session.mjs");
 const { default: JournalCanvas } = await import("../scripts/app/canvas.mjs");
 const { default: JournalApp } = await import("../scripts/app/journal-app.mjs");
@@ -563,7 +564,7 @@ test("shared deletePins removes all removable pins and links once and writes not
     source: `p:${owned}`, target: `p:${free}` } });
   await tick();
   layout = notesStore.getLayout();
-  const noteLinkId = notesStore.getNote(a).system.links[0].id;
+  const noteLinkId = readLinks(notesStore.getNote(a))[0].id;
   const pinLinkId = Object.keys(layout.pinLinks)[0];
   const refs = [`n:${a}:${minors[0]}`, `n:${a}:${minors[1]}`, `p:${owned}`, `p:${free}`];
 
@@ -574,7 +575,7 @@ test("shared deletePins removes all removable pins and links once and writes not
   for (const id of minors) assert.ok(layout.cards[a].anchors[id]);
   assert.ok(layout.pins[owned] && layout.pins[free]);
   assert.ok(layout.pinLinks[pinLinkId]);
-  assert.ok(notesStore.getNote(a).system.links.some(link => link.id === noteLinkId));
+  assert.ok(readLinks(notesStore.getNote(a)).some(link => link.id === noteLinkId));
 
   await requestWrite({ type: "deletePins", refs });
   await tick();
@@ -583,7 +584,7 @@ test("shared deletePins removes all removable pins and links once and writes not
   assert.equal(layout.pins[owned], undefined);
   assert.equal(layout.pins[free], undefined);
   assert.equal(layout.pinLinks[pinLinkId], undefined, "every connected pin link is removed once");
-  assert.equal(notesStore.getNote(a).system.links.some(link => link.id === noteLinkId), false,
+  assert.equal(readLinks(notesStore.getNote(a)).some(link => link.id === noteLinkId), false,
     "the note-link endpoint that referenced a removable pin is removed");
   assert.ok(notesStore.getNote(a), "the owning note is never deleted");
   assert.ok(layout.cards[a].anchors.main, "the main pin survives");
@@ -694,7 +695,7 @@ test("one Delete removes selected notes, pins and links together without confirm
   await tick();
   const layout = notesStore.getLayout();
   const free = Object.entries(layout.pins).find(([, pin]) => !pin.noteId)[0];
-  const link = (notesStore.getSharedPage(a).system.links ?? [])[0];
+  const link = readLinks(notesStore.getSharedPage(a))[0];
   assert.ok(free && link);
 
   const app = new JournalApp();
@@ -721,7 +722,7 @@ test("one Delete removes selected notes, pins and links together without confirm
     assert.equal(await waitFor(() => Boolean(notesStore.getSharedPage(c)?.system.deleted)), true);
     assert.equal(await waitFor(() => notesStore.getLayout().pins[free] === undefined), true);
     assert.equal(await waitFor(() =>
-      !(notesStore.getSharedPage(a).system.links ?? []).some(item => item.id === link.id)), true);
+      !readLinks(notesStore.getSharedPage(a)).some(item => item.id === link.id)), true);
     assert.equal(dialogs.length, beforeDialogs, "no confirmation is shown");
     assert.equal(notesStore.getSharedPage(a).system.deleted ?? null, null,
       "the unrelated link source note stays live");
@@ -730,12 +731,12 @@ test("one Delete removes selected notes, pins and links together without confirm
     assert.equal(await app._undo.undoLatest(), true);
     assert.equal(notesStore.getSharedPage(c).system.deleted, null, "one Undo restores the selected note");
     assert.ok(notesStore.getLayout().pins[free], "the same Undo restores the free pin");
-    assert.ok(notesStore.getSharedPage(a).system.links.some(item => item.id === link.id),
+    assert.ok(readLinks(notesStore.getSharedPage(a)).some(item => item.id === link.id),
       "the same Undo restores the independently selected link");
     assert.equal(await app._undo.redoLatest(), true);
     assert.ok(notesStore.getSharedPage(c).system.deleted);
     assert.equal(notesStore.getLayout().pins[free], undefined);
-    assert.equal(notesStore.getSharedPage(a).system.links.some(item => item.id === link.id), false);
+    assert.equal(readLinks(notesStore.getSharedPage(a)).some(item => item.id === link.id), false);
 
   } finally {
     app._onClose?.();

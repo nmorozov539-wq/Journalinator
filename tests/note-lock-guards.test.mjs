@@ -15,6 +15,7 @@ const player2 = makeUser("Player0000000002", { name: "Player Two" });
 const env = installFoundry({ user: gm, users: [gm, gm2, player, player2] });
 const containers = await makeContainers(env);
 const socket = await import("../scripts/socket.mjs");
+const { readLinks } = await import("../scripts/board/link-store.mjs");
 const edit = await import("../scripts/edit-session.mjs");
 const { privateStore } = await import("../scripts/store/private-store.mjs");
 const { t } = await import("../scripts/i18n.mjs");
@@ -260,7 +261,7 @@ test("disabling a hub main pin is rejected while any affected source link is lea
     sourcePoint: { x: 1, y: 0.5 }, targetAnchorId: "main"
   });
   const sourcePage = containers.shared.pages.get(source.noteId);
-  const link = sourcePage.system.links.find(item => item.targetId === hub.noteId);
+  const link = readLinks(sourcePage).find(item => item.targetId === hub.noteId);
   assert.ok(link, "the inbound link exists before the toggle");
   assert.equal(link.targetAnchorId, "main");
 
@@ -277,7 +278,7 @@ test("disabling a hub main pin is rejected while any affected source link is lea
   release(source.noteId);
   await gmWrite(request);
   assert.equal(containers.shared.pages.get(hub.noteId).system.attachment.mainPinEnabled, false);
-  const redistributed = containers.shared.pages.get(source.noteId).system.links
+  const redistributed = readLinks(containers.shared.pages.get(source.noteId))
     .find(item => item.targetId === hub.noteId);
   assert.notEqual(redistributed.targetAnchorId, "main",
     "the same request succeeds once the affected source is unlocked");
@@ -468,7 +469,7 @@ test("a failed group delete restores every note and route array", async () => {
   }
   assert.equal(containers.shared.pages.get(a.noteId).system.deleted, null);
   assert.equal(containers.shared.pages.get(b.noteId).system.deleted, null);
-  assert.deepEqual(containers.shared.pages.get(a.noteId).system.links[0].routeAnchors, [
+  assert.deepEqual(readLinks(containers.shared.pages.get(a.noteId))[0].routeAnchors, [
     { noteId: b.noteId, anchorId: "main" }
   ]);
   assert.ok(layoutPage.system.cards[a.noteId]);
@@ -565,7 +566,7 @@ test("activity hooks fire once per permanent deletion and per new relationship",
     authorId: gm.id, kind: "note-link", board: false
   });
   assert.ok(threads[0].linkId);
-  const originalLink = containers.shared.pages.get(a.noteId).system.links
+  const originalLink = readLinks(containers.shared.pages.get(a.noteId))
     .find(link => link.targetId === b.noteId);
 
   // Repeating the same relationship is an update/no-op, not a new thread.
@@ -655,7 +656,7 @@ test("incidental anchor cleanup skips a leased note and defers it until unlock",
       sourcePoint: { x: 0, y: 0.5 }, targetPoint: { x: 0, y: 0.5 }
     }]
   });
-  const cLinksBefore = JSON.stringify(containers.shared.pages.get(c.noteId).system.links);
+  const cLinksBefore = JSON.stringify(readLinks(containers.shared.pages.get(c.noteId)));
   const cCardBefore = JSON.stringify(layoutPage.system.cards[c.noteId]);
 
   const lease = grant(c.noteId);
@@ -667,12 +668,12 @@ test("incidental anchor cleanup skips a leased note and defers it until unlock",
   });
 
   // A's relationship update commits, while the locked note is byte-identical.
-  const aLink = containers.shared.pages.get(a.noteId).system.links
+  const aLink = readLinks(containers.shared.pages.get(a.noteId))
     .find(link => link.targetId === b.noteId);
   assert.ok(aLink);
   assert.equal(aLink.edited, true, "the A to B update commits");
   assert.equal(aLink.sourceAnchorId, "main");
-  assert.equal(JSON.stringify(containers.shared.pages.get(c.noteId).system.links), cLinksBefore,
+  assert.equal(JSON.stringify(readLinks(containers.shared.pages.get(c.noteId))), cLinksBefore,
     "the leased note's links are not rewritten");
   assert.equal(JSON.stringify(layoutPage.system.cards[c.noteId]), cCardBefore,
     "the leased note's stale anchor is not pruned");
@@ -682,7 +683,7 @@ test("incidental anchor cleanup skips a leased note and defers it until unlock",
   // Once unlocked, an explicit cleanup performs the deferred legacy-endpoint promotion (which
   // adds the anchor to C's card that the locked pass had to skip).
   await gmWrite({ type: "normalizePins" });
-  const cleaned = containers.shared.pages.get(c.noteId).system.links
+  const cleaned = readLinks(containers.shared.pages.get(c.noteId))
     .find(link => link.id === "LinkLockedClean01");
   assert.ok(cleaned);
   assert.ok(cleaned.sourceAnchorId, "the deferred legacy endpoint is promoted after unlock");
@@ -723,8 +724,8 @@ test("moving an anchor checks every linked note and rolls back a failed multi-pa
     }]
   });
   const anchorsBefore = structuredClone(layoutPage.system.cards[a.noteId].anchors);
-  const linksBefore = structuredClone(pageA.system.links);
-  const bLinksBefore = structuredClone(pageB.system.links ?? []);
+  const linksBefore = structuredClone(readLinks(pageA));
+  const bLinksBefore = structuredClone(readLinks(pageB));
 
   const lease = grant(b.noteId, player);
   assert.ok(lease.lease);
@@ -733,7 +734,7 @@ test("moving an anchor checks every linked note and rolls back a failed multi-pa
   });
   assert.deepEqual(layoutPage.system.cards[a.noteId].anchors, anchorsBefore,
     "a leased linked note blocks the anchor move");
-  assert.deepEqual(pageA.system.links, linksBefore);
+  assert.deepEqual(readLinks(pageA), linksBefore);
   release(b.noteId);
 
   const originalUpdate = pageB.update;
@@ -750,8 +751,8 @@ test("moving an anchor checks every linked note and rolls back a failed multi-pa
   }
   assert.deepEqual(layoutPage.system.cards[a.noteId].anchors, anchorsBefore,
     "the layout anchor is rolled back when a page write fails");
-  assert.deepEqual(pageA.system.links, linksBefore);
-  assert.deepEqual(pageB.system.links ?? [], bLinksBefore);
+  assert.deepEqual(readLinks(pageA), linksBefore);
+  assert.deepEqual(readLinks(pageB), bLinksBefore);
 });
 
 test("setNoteAttachment rolls back every page when a later write fails", async () => {
@@ -791,13 +792,13 @@ test("pin undo is requester-scoped and still works for its owner", async () => {
   const hubPage = containers.shared.pages.get(hub.noteId);
   const sourcePage = containers.shared.pages.get(source.noteId);
   assert.equal(hubPage.system.attachment.mainPinEnabled, false);
-  const redistributed = sourcePage.system.links.find(link => link.targetId === hub.noteId).targetAnchorId;
+  const redistributed = readLinks(sourcePage).find(link => link.targetId === hub.noteId).targetAnchorId;
   assert.notEqual(redistributed, "main");
 
   // Another user cannot spend the GM's undo id.
   await playerWrite(player, { type: "undoPinChange", undoId });
   assert.equal(hubPage.system.attachment.mainPinEnabled, false);
-  assert.equal(sourcePage.system.links.find(link => link.targetId === hub.noteId).targetAnchorId,
+  assert.equal(readLinks(sourcePage).find(link => link.targetId === hub.noteId).targetAnchorId,
     redistributed);
 
   const originalUpdate = sourcePage.update;
@@ -812,12 +813,12 @@ test("pin undo is requester-scoped and still works for its owner", async () => {
   }
   assert.equal(hubPage.system.attachment.mainPinEnabled, false,
     "a failed undo leaves the post-operation state intact");
-  assert.equal(sourcePage.system.links.find(link => link.targetId === hub.noteId).targetAnchorId,
+  assert.equal(readLinks(sourcePage).find(link => link.targetId === hub.noteId).targetAnchorId,
     redistributed);
 
   await gmWrite({ type: "undoPinChange", undoId });
   assert.equal(hubPage.system.attachment.mainPinEnabled, true);
-  assert.equal(sourcePage.system.links.find(link => link.targetId === hub.noteId).targetAnchorId,
+  assert.equal(readLinks(sourcePage).find(link => link.targetId === hub.noteId).targetAnchorId,
     "main", "the original main-pin reference is restored");
 });
 
@@ -851,7 +852,7 @@ test("pin conversion rolls back the rewired pin link and new pin on failure", as
   const anchorsBefore = structuredClone(layoutPage.system.cards[a.noteId].anchors);
   const pinsBefore = structuredClone(layoutPage.system.pins ?? {});
   const pinLinksBefore = structuredClone(layoutPage.system.pinLinks ?? {});
-  const linksBefore = structuredClone(pageB.system.links);
+  const linksBefore = structuredClone(readLinks(pageB));
 
   const originalUpdate = pageB.update;
   pageB.update = async () => { throw new Error("forced conversion failure"); };
@@ -871,7 +872,7 @@ test("pin conversion rolls back the rewired pin link and new pin on failure", as
   assert.deepEqual(layoutPage.system.pins ?? {}, pinsBefore, "the new board pin is removed");
   assert.deepEqual(layoutPage.system.pinLinks ?? {}, pinLinksBefore,
     "the rewired pin link is restored");
-  assert.deepEqual(pageB.system.links, linksBefore, "the pin-link reference is restored");
+  assert.deepEqual(readLinks(pageB), linksBefore, "the pin-link reference is restored");
 });
 
 test("attachment rollback removes keys that did not exist before the failed batch", async () => {
@@ -933,7 +934,7 @@ test("a cosmetic link edit ignores unbounded client route anchors", async () => 
     sourcePoint: { x: 1, y: 0.5 }, targetAnchorId: "main"
   });
   const page = containers.shared.pages.get(a.noteId);
-  const link = page.system.links.find(item => item.targetId === b.noteId);
+  const link = readLinks(page).find(item => item.targetId === b.noteId);
   const lease = grant(leased.noteId);
   assert.ok(lease.lease);
   const huge = Array.from({ length: 500 }, (_, index) => ({ noteId: leased.noteId, anchorId: `a${index}` }));
@@ -941,7 +942,7 @@ test("a cosmetic link edit ignores unbounded client route anchors", async () => 
     type: "updateLink", noteId: a.noteId, linkId: link.id,
     fields: { label: "cosmetic", routeAnchors: huge }
   });
-  const updated = containers.shared.pages.get(a.noteId).system.links
+  const updated = readLinks(containers.shared.pages.get(a.noteId))
     .find(item => item.id === link.id);
   assert.equal(updated.label, "cosmetic", "the cosmetic edit is not blocked by route input");
   assert.equal((updated.routeAnchors ?? []).length, 0, "client route anchors are ignored");

@@ -18,6 +18,7 @@ foundry.applications = { api: { DialogV2: { confirm: async () => true,
   prompt: async () => null, wait: async () => null } } };
 const { registerSocket, requestWrite } = await import("../scripts/socket.mjs");
 const { notesStore } = await import("../scripts/store/notes-store.mjs");
+const { readLinks } = await import("../scripts/board/link-store.mjs");
 const { default: JournalCanvas } = await import("../scripts/app/canvas.mjs");
 registerSocket();
 const tick = () => new Promise(resolve => setTimeout(resolve, 50));
@@ -82,7 +83,7 @@ test("Delete removes a minor note pin and its attached link", async () => {
   assert.equal(canvas.selectedPinRef, null, "successful delete clears the selection");
   const layout = notesStore.getLayout();
   assert.equal(layout.cards[a].anchors[anchorId], undefined);
-  assert.equal(notesStore.getNote(a).system.links.some(link => link.targetId === b), false,
+  assert.equal(readLinks(notesStore.getNote(a)).some(link => link.targetId === b), false,
     "the link attached to the deleted anchor is removed through the board-pin action");
   canvas.update(notesStore.getAllNotes(), notesStore.getLayout());
   assert.equal(canvas.root.querySelector(`[data-pin-ref="n:${a}:${anchorId}"]`), null);
@@ -144,7 +145,7 @@ test("Delete on a main pin is a no-op that cannot fall through to link deletion"
   const b = await noteId("Delete Main B");
   await requestWrite({ type: "createLink", sourceId: a, targetId: b });
   await tick();
-  const link = notesStore.getNote(a).system.links[0];
+  const link = readLinks(notesStore.getNote(a))[0];
   assert.ok(link);
   const actions = [];
   let deletedLinks = 0;
@@ -171,7 +172,7 @@ test("Delete on a main pin is a no-op that cannot fall through to link deletion"
   const layout = notesStore.getLayout();
   assert.ok(layout.cards[a].anchors.main, "the main pin anchor is still present");
   assert.ok(notesStore.getNote(a), "the note is intact");
-  assert.ok(notesStore.getNote(a).system.links.some(item => item.id === link.id),
+  assert.ok(readLinks(notesStore.getNote(a)).some(item => item.id === link.id),
     "the note link is intact");
   assert.equal(canvas.root.querySelector(`[data-pin-ref="n:${a}:main"]`) !== null, true);
   canvas.disconnectGeometry();

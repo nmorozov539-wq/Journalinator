@@ -20,6 +20,7 @@ foundry.applications = { api: { DialogV2: { confirm: async () => true,
   prompt: async () => null, wait: async () => null } } };
 const { registerSocket, requestWrite } = await import("../scripts/socket.mjs");
 const { notesStore } = await import("../scripts/store/notes-store.mjs");
+const { readLinks } = await import("../scripts/board/link-store.mjs");
 const { default: JournalCanvas } = await import("../scripts/app/canvas.mjs");
 const { anchorWorld, cardNormalizedPoint } = await import("../scripts/anchors.mjs");
 registerSocket();
@@ -794,7 +795,7 @@ test("dragging a note pin never uses percent positions or snaps back before its 
   await requestWrite({ type: "createLink", sourceId: a.id, targetId: b.id,
     sourceAnchorId: anchorId, targetAnchorId: "main" });
   await tick();
-  const link = notesStore.getNote(a.id).system.links.find(item => item.targetId === b.id);
+  const link = readLinks(notesStore.getNote(a.id)).find(item => item.targetId === b.id);
   assert.ok(link);
   const movedCards = [];
   const canvas = new JournalCanvas({ onSelectNote() {},
@@ -848,13 +849,13 @@ test("moving a legacy minor anchor migrates its link endpoint without changing t
   await requestWrite({ type: "createLink", sourceId: a.id, targetId: b.id,
     sourceAnchorId: anchorId, targetAnchorId: "main" });
   await tick();
-  const originalLink = notesStore.getNote(a.id).system.links.find(link => link.targetId === b.id);
+  const originalLink = readLinks(notesStore.getNote(a.id)).find(link => link.targetId === b.id);
   assert.ok(originalLink);
   await requestWrite({ type: "boardPinAction", action: { type: "move",
     ref: `n:${a.id}:${anchorId}`, noteId: "", x: 720, y: 410 } });
   await tick();
   const after = notesStore.getLayout();
-  const savedLink = notesStore.getNote(a.id).system.links.find(link => link.id === originalLink.id);
+  const savedLink = readLinks(notesStore.getNote(a.id)).find(link => link.id === originalLink.id);
   assert.equal(savedLink.sourcePinRef.startsWith("p:"), true);
   assert.equal(savedLink.sourceAnchorId, "");
   assert.equal(after.cards[a.id].anchors[anchorId], undefined);

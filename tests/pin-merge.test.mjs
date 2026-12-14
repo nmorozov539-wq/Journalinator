@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
 import { pinRef } from "../scripts/board-pins.mjs";
 import { requestWrite } from "../scripts/socket.mjs";
+import { readLinks } from "../scripts/board/link-store.mjs";
 import { planPinMerge } from "../scripts/board/pin-merge.mjs";
 
 const gm = makeUser("GM00000000000001", { isGM: true });
@@ -55,19 +56,19 @@ test("shared pin merge moves graph ownership, merges main pins and is reversible
     await merge(source, pinRef(b.id), "mergeMains");
     assert.equal(acks.at(-1)?.undoId,"mergeMains");
     assert.equal(a.system.attachment.mainPinEnabled,false);
-    assert.deepEqual(a.system.links,[]);
-    assert.equal(b.system.links[0].sourcePinRef,pinRef(b.id));
+    assert.deepEqual(readLinks(a),[]);
+    assert.equal(readLinks(b)[0].sourcePinRef,pinRef(b.id));
     await requestWrite({type:'undoPinChange',undoId:'mergeMains'});
-    assert.deepEqual(a.system.links,[aLink]);
-    assert.deepEqual(b.system.links,[]);
+    assert.deepEqual(readLinks(a),[aLink]);
+    assert.deepEqual(readLinks(b),[]);
     await merge(source, target, "mergeMain");
     assert.equal(acks.at(-1)?.undoId, "mergeMain");
     assert.equal(a.system.attachment.mainPinEnabled, false);
     assert.equal(layout.system.cards[a.id].x, 0);
     assert.deepEqual(layout.system.cards[b.id].anchors.minor, destination);
-    assert.deepEqual(a.system.links,[]);
-    assert.deepEqual(b.system.links,[], 'the connection between the merged endpoints collapses');
-    assert.deepEqual(c.system.links[0].routeAnchors[0], { noteId: a.id, anchorId: "main", pinRef: target });
+    assert.deepEqual(readLinks(a),[]);
+    assert.deepEqual(readLinks(b),[], 'the connection between the merged endpoints collapses');
+    assert.deepEqual(readLinks(c)[0].routeAnchors[0], { noteId: a.id, anchorId: "main", pinRef: target });
     assert.equal(layout.system.pinLinks.direct, undefined);
     assert.deepEqual(layout.system.pinLinks.other, { ...threads.other, target });
     await requestWrite({ type: "boardPinAction", action: { type: "connect", source: "p:free", target: source } });
@@ -75,15 +76,15 @@ test("shared pin merge moves graph ownership, merges main pins and is reversible
 
     await requestWrite({ type: "undoPinChange", undoId: "mergeMain" });
     assert.deepEqual(a.system.attachment, beforeAttachment);
-    assert.deepEqual(a.system.links, [aLink]);
-    assert.deepEqual(c.system.links, [cLink]);
+    assert.deepEqual(readLinks(a), [aLink]);
+    assert.deepEqual(readLinks(c), [cLink]);
     assert.deepEqual(layout.system.pinLinks, threads);
 
     // Repeated merges follow the physical pin, including a waypoint originally owned by A.
     await merge(source, target, "chainFirst");
     await merge(target, "p:free", "chainSecond");
-    assert.deepEqual(a.system.links,[]);
-    assert.equal(c.system.links[0].routeAnchors[0].pinRef, "p:free");
+    assert.deepEqual(readLinks(a),[]);
+    assert.equal(readLinks(c)[0].routeAnchors[0].pinRef, "p:free");
     assert.equal(layout.system.cards[b.id].anchors.minor, undefined);
 
     const update = c.update;
@@ -96,14 +97,14 @@ test("shared pin merge moves graph ownership, merges main pins and is reversible
       console.error = () => {};
       await requestWrite({ type: "undoPinChange", undoId: "chainSecond" });
       assert.equal(layout.system.cards[b.id].anchors.minor, undefined, "failed undo rolls back the restored pin");
-      assert.deepEqual(a.system.links,[]);
-      assert.equal(c.system.links[0].routeAnchors[0].pinRef, "p:free");
+      assert.deepEqual(readLinks(a),[]);
+      assert.equal(readLinks(c)[0].routeAnchors[0].pinRef, "p:free");
     } finally {
       console.error = logError;
       c.update = update;
     }
     await requestWrite({ type: "undoPinChange", undoId: "chainSecond" });
-    assert.equal(c.system.links[0].routeAnchors[0].pinRef, target);
+    assert.equal(readLinks(c)[0].routeAnchors[0].pinRef, target);
     assert.deepEqual(layout.system.cards[b.id].anchors.minor, destination);
   } finally {
     Hooks.off("journalinatorWriteApplied", hook);
