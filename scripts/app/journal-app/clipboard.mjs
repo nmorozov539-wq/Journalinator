@@ -14,12 +14,13 @@ import { buildClipboardTransfer } from "../../private-transfer.mjs";
 import {
   chatReferenceText, clipboardMarker, expectationIds, isOpaqueClipboardText,
   opaqueClipboardText, parseChatReferenceTokens, parseClipboardMarker, privateSourceExpectation,
-  sameExpectation, sharedSourceExpectation
+  sameExpectation, sharedSourceExpectation, stableHash
 } from "../../clipboard-model.mjs";
 import { clipboardService } from "../../clipboard-service.mjs";
 import { insertChatReferenceText } from "../../chat-input.mjs";
 import { sharedChatNote } from "../../chat.mjs";
 import { noteLockedByOther } from "../private-workspace/pins.mjs";
+import { isDirectWriteMode } from "../../store/write-mode.mjs";
 
 const CUT_MARK_CLASS = "jn-cut-pending";
 
@@ -424,13 +425,14 @@ export function createClipboardController(host, {
     return reply?.type === "clipboardSourceValid" && reply.valid === true;
   }
 
-  async function removeSharedSource(state, destinationOperationId = null) {
+  async function removeSharedSource(state, destinationOperationId = null, destinationPrivatePageId = null) {
     const ids = expectationIds(state.expectation);
     const cleanupOperationId = operationId();
     const request = {
       type: "clipboardRemoveShared",
       operationId: cleanupOperationId,
       ...(destinationOperationId ? { destinationOperationId } : {}),
+      ...(destinationPrivatePageId ? { destinationPrivatePageId } : {}),
       expectation: state.expectation,
       noteIds: ids.noteIds,
       freePinIds: ids.freePinIds
@@ -548,6 +550,37 @@ export function createClipboardController(host, {
       notify("warn", "JN.Clipboard.PasteFailed");
       return { ok: false, reason: result?.reason ?? "rejected" };
     }
+    let privateDestinationOperationId = null;
+    if (isDirectWriteMode() && state.mode === "cut" && state.origin === "shared") {
+      const page = privateStore.findById(workspace.page.id);
+      const inspected = page ? privateStore.inspectWorkspace(page) : null;
+      const saved = inspected?.ok && result.noteIds.every(id => !!inspected.workspace.notes?.[id])
+        && result.freePinRefs.every(ref => !!inspected.workspace.layout?.pins?.[ref.slice(2)]);
+      if (!saved) {
+        notify("warn", "JN.Clipboard.CutCleanupFailed");
+        service.completeMove(state.cutIntentId);
+        clearMarks();
+        return { ok: true, cleanupFailed: true, noteIds: result.noteIds,
+          freePinRefs: result.freePinRefs, canonical };
+      }
+      const receiptId = operationId();
+      try {
+        const written = await page.update({
+          [`flags.fvtt-journalinator.clipboardReceipts.${receiptId}`]: {
+            userId: game.user.id, sourceHash: stableHash(state.expectation),
+            noteIds: [...result.noteIds], freePinRefs: [...result.freePinRefs], at: Date.now()
+          }
+        });
+        if (written !== null && written !== false) privateDestinationOperationId = receiptId;
+      } catch { /* The source remains untouched when a receipt cannot be confirmed. */ }
+      if (!privateDestinationOperationId) {
+        notify("warn", "JN.Clipboard.CutCleanupFailed");
+        service.completeMove(state.cutIntentId);
+        clearMarks();
+        return { ok: true, cleanupFailed: true, noteIds: result.noteIds,
+          freePinRefs: result.freePinRefs, canonical };
+      }
+    }
     let cleanupFailed = false;
     if (state.mode === "cut") {
       const intentId = state.cutIntentId;
@@ -578,7 +611,7 @@ export function createClipboardController(host, {
         };
       }
       const removed = revalidated && (state.origin === "shared"
-        ? await removeSharedSource(state)
+        ? await removeSharedSource(state, privateDestinationOperationId, workspace.page.id)
         : await removePrivateSource(host, state));
       if (!removed) {
         cleanupFailed = true;

@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
 import { reconcileDirectPermissions } from "../scripts/store/direct-permissions.mjs";
 import { MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT, ownershipLevel } from "../scripts/store/write-mode.mjs";
-import { buildClipboardTransfer } from "../scripts/private-transfer.mjs";
+import { buildClipboardTransfer, importPrivateTransfer } from "../scripts/private-transfer.mjs";
 import { readLinks } from "../scripts/board/link-store.mjs";
-import { sharedSourceExpectation } from "../scripts/clipboard-model.mjs";
+import { sharedSourceExpectation, stableHash } from "../scripts/clipboard-model.mjs";
+import { privateStore, emptyWorkspace } from "../scripts/store/private-store.mjs";
 
 const gm = makeUser("DirectClipGM000001", { isGM: true, name: "GM" });
 const alice = makeUser("DirectClipAlice01", { name: "Alice" });
@@ -163,6 +164,69 @@ test("interrupted Cut cleanup repairs the card with the same operation id", asyn
     const repaired = await socket.requestEditReply(removal);
     assert.equal(repaired.type, "clipboardSourceRemoved");
     assert.equal(layout.system.cards[source.id], undefined);
+  } finally {
+    layout.update = originalUpdate;
+  }
+});
+
+test("shared-to-private Cut verifies the owner-only workspace receipt and saved note", async () => {
+  const source = await note("private destination source", 140);
+  const expectation = sharedSourceExpectation(containers.shared.pages, layoutPage().system, [source.id], []);
+  const transfer = buildClipboardTransfer({
+    kind: "shared", pages: containers.shared.pages, layout: layoutPage().system
+  }, { noteIds: [source.id], freePinIds: [], fromUserId: alice.id });
+  const privatePage = await privateStore.createFor(alice);
+  const imported = importPrivateTransfer(emptyWorkspace(), transfer, alice.id);
+  await privateStore.save(privatePage, imported.workspace, 0, { origin: "client" });
+  const destinationOperationId = "PrivatePaste00001";
+  const removal = {
+    type: "clipboardRemoveShared", operationId: "PrivateRemove0001",
+    destinationOperationId, destinationPrivatePageId: privatePage.id,
+    noteIds: [source.id], freePinIds: [], expectation
+  };
+  const noReceipt = await socket.requestEditReply(removal);
+  assert.equal(noReceipt.reason, "destination-unconfirmed");
+  await privatePage.update({
+    [`flags.${MODULE_ID}.clipboardReceipts.${destinationOperationId}`]: {
+      userId: alice.id, sourceHash: stableHash(expectation),
+      noteIds: imported.imported, freePinRefs: [], at: Date.now()
+    }
+  });
+  const removed = await socket.requestEditReply(removal);
+  assert.equal(removed.type, "clipboardSourceRemoved");
+  assert.ok(source.system.deleted);
+  assert.equal(privateStore.inspectWorkspace(privatePage).workspace.notes[imported.imported[0]].body,
+    "private destination source");
+});
+
+test("an uncertain paste preserves destination evidence and never removes the source", async () => {
+  const source = await note("uncertain paste source", 170);
+  const expectation = sharedSourceExpectation(containers.shared.pages, layoutPage().system, [source.id], []);
+  const transfer = buildClipboardTransfer({
+    kind: "shared", pages: containers.shared.pages, layout: layoutPage().system
+  }, { noteIds: [source.id], freePinIds: [], fromUserId: alice.id });
+  const layout = layoutPage();
+  const originalUpdate = layout.update.bind(layout);
+  layout.update = async changes => {
+    if (Object.keys(changes).some(key => key.includes("clipboardReceipts"))) {
+      await originalUpdate(changes);
+      throw new Error("server acknowledged late");
+    }
+    return originalUpdate(changes);
+  };
+  const operationId = "UncertainPaste001";
+  try {
+    const result = await socket.requestEditReply({
+      type: "clipboardPasteShared", operationId, transfer,
+      placement: { x: 900, y: 210 }, offset: { x: 0, y: 0 },
+      sourceExpectation: expectation, sourceNoteIds: [source.id], sourceFreePinIds: []
+    });
+    assert.equal(result.type, "clipboardPasteApplied");
+    assert.equal(result.recovered, true);
+    assert.equal(source.system.deleted, null);
+    assert.ok(containers.shared.pages.get(result.noteIds[0]));
+    const status = await socket.requestEditReply({ type: "clipboardStatus", operationId });
+    assert.equal(status.found, true);
   } finally {
     layout.update = originalUpdate;
   }

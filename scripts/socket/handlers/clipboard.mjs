@@ -22,6 +22,7 @@ import { notifyUser } from "../transport.mjs";
 import { t } from "../../i18n.mjs";
 import { isDirectWriteMode, sharedPageOwnership } from "../../store/write-mode.mjs";
 import { handleDirectDeleteNote } from "../direct-notes.mjs";
+import { privateStore } from "../../store/private-store.mjs";
 
 const MAX_RECEIPTS = 200;
 const receipts = new Map();
@@ -46,6 +47,15 @@ function partialDestination(shared, userId, operationId) {
     const marker = page.flags?.[MODULE_ID]?.clipboardOperation;
     return marker?.userId === userId && marker?.operationId === operationId;
   });
+}
+
+function completePasteDestination(shared, receipt) {
+  if (receipt?.type !== "clipboardPasteApplied" || !receipt.result) return false;
+  const layout = layoutPage(shared)?.system;
+  if (!layout) return false;
+  return receipt.result.noteIds?.every(id =>
+    isLiveSharedNotePage(shared.pages.get(id)) && !!layout.cards?.[id])
+    && receipt.result.freePinIds?.every(id => !!layout.pins?.[id]);
 }
 
 async function writeDurableReceipt(layout, userId, operationId, record) {
@@ -288,10 +298,11 @@ export async function handleClipboardPasteShared(shared, message, senderUserId) 
   }
   if (isDirectWriteMode()) {
     const durable = durableReceipt(shared, senderUserId, operationId);
-    if (durable?.type === "clipboardPasteApplied") {
+    if (completePasteDestination(shared, durable)) {
       return { ...durable.result, requestId: message.requestId, replayed: true };
     }
-    if (partialDestination(shared, senderUserId, operationId)) {
+    if (durable?.type === "clipboardPasteApplied"
+        || partialDestination(shared, senderUserId, operationId)) {
       return reply(message, "clipboardRejected", { operationId, reason: "partial-destination" });
     }
   }
@@ -452,6 +463,15 @@ export async function handleClipboardPasteShared(shared, message, senderUserId) 
     }
   } catch (error) {
     console.error("Journalinator: clipboard paste failed", error);
+    if (isDirectWriteMode()) {
+      const durable = durableReceipt(shared, senderUserId, operationId);
+      if (completePasteDestination(shared, durable)) {
+        return { ...durable.result, requestId: message.requestId, recovered: true };
+      }
+      // An uncertain update may have landed. Keep any created pages and the original source;
+      // their operation markers make status and retries report an explicit partial destination.
+      return reply(message, "clipboardRejected", { operationId, reason: "partial-destination" });
+    }
     for (const created of createdPages) await created.delete().catch(() => {});
     return reply(message, "clipboardRejected", { operationId, reason: "write-failed" });
   }
@@ -666,9 +686,26 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
     return reply(message, "clipboardRejected", { operationId, reason: "unsupportedDirect" });
   }
   const layout = layoutPage(shared);
-  const destination = durableReceipt(shared, senderUserId, destinationOperationId);
-  if (destination?.type !== "clipboardPasteApplied"
-      || destination.sourceHash !== stableHash(message.expectation)) {
+  let destinationConfirmed = false;
+  if (message.destinationPrivatePageId) {
+    const privatePage = privateStore.findById(message.destinationPrivatePageId);
+    if (privatePage && privateStore.ownerId(privatePage) === senderUserId) {
+      const marker = privatePage.flags?.[MODULE_ID]?.clipboardReceipts?.[destinationOperationId];
+      const inspected = privateStore.inspectWorkspace(privatePage);
+      destinationConfirmed = marker?.userId === senderUserId
+        && marker?.sourceHash === stableHash(expectation)
+        && inspected?.ok === true
+        && Array.isArray(marker.noteIds) && marker.noteIds.length > 0
+        && marker.noteIds.every(id => !!inspected.workspace.notes?.[id])
+        && Array.isArray(marker.freePinRefs)
+        && marker.freePinRefs.every(ref => !!inspected.workspace.layout?.pins?.[ref.slice(2)]);
+    }
+  } else {
+    const destination = durableReceipt(shared, senderUserId, destinationOperationId);
+    destinationConfirmed = completePasteDestination(shared, destination)
+      && destination.sourceHash === stableHash(expectation);
+  }
+  if (!destinationConfirmed) {
     return reply(message, "clipboardRejected", { operationId, reason: "destination-unconfirmed" });
   }
   const pending = durableReceipt(shared, senderUserId, operationId);
@@ -735,10 +772,12 @@ export function handleClipboardStatus(_shared, message, senderUserId) {
   const operationId = safeOperationId(message.operationId);
   if (isDirectWriteMode()) {
     const durable = durableReceipt(_shared, senderUserId, operationId);
-    if (durable?.result) return reply(message, "clipboardStatusResult", {
+    if (durable?.result && (durable.type !== "clipboardPasteApplied"
+        || completePasteDestination(_shared, durable))) return reply(message, "clipboardStatusResult", {
       operationId, found: true, status: "applied", result: deepClone(durable.result)
     });
-    if (partialDestination(_shared, senderUserId, operationId)) {
+    if (partialDestination(_shared, senderUserId, operationId)
+        || durable?.type === "clipboardPasteApplied") {
       return reply(message, "clipboardStatusResult", {
         operationId, found: false, status: "partial-destination", result: null
       });
