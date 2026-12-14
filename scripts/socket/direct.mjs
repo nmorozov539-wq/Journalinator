@@ -22,6 +22,7 @@ import {
 } from "./handlers/cards.mjs";
 import { handleAddLabel, handleRemoveLabel, handleUpdateLabel } from "./handlers/labels.mjs";
 import { handleVisualBoard } from "./handlers/visual-boards.mjs";
+import { beginDirectHistory, finishDirectHistory } from "../direct-history.mjs";
 import { handleCreateLink, handleDeleteLink, handleUpdateLink } from "./handlers/links.mjs";
 import {
   handleClearThreadPins, handleDetachRouteNote, handleRouteNoteOnLink, handleUndoRouteSplit
@@ -264,6 +265,10 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
     return refuseIncompatible(requestId, expectReply);
   }
 
+  const historyToken = beginDirectHistory(message, { shared, userId: senderUserId });
+  let result;
+  try {
+    result = await (async () => {
   switch (message.type) {
     case "createNote":
       return createNoteDirect(shared, message, requestId);
@@ -387,6 +392,13 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
       notifyUnavailable(message.type);
       return expectReply ? unsupportedReply(message, requestId, senderUserId) : false;
   }
+    })();
+  } catch (error) {
+    finishDirectHistory(historyToken, false, { shared, userId: senderUserId });
+    throw error;
+  }
+  finishDirectHistory(historyToken, result, { shared, userId: senderUserId });
+  return result;
 }
 
 /** Exposed for tests/diagnostics: a direct write that is intentionally not implemented yet. */

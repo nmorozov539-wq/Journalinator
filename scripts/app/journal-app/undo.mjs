@@ -6,7 +6,8 @@
  * Ctrl+Z/Redo), the trash dialog, the history dialog bridge and the small text prompt used by label
  * edits. The controller reads the host's documented seams (`_currentView`, `_sharedCanvas`, `_privateWorkspace`, `_noteFor`,
  * `_noteLocked`, `_sharedWritable`, `_warnIncompatible`, `_warnLocked`) and never touches
- * another module's private class fields.
+ * another module's private class fields. In direct mode the shared-canvas stack is the per-user
+ * local history from `direct-history.mjs`; relay and private histories are unchanged.
  */
 import { withCanvasHistoryGroup } from "../../canvas-history.mjs";
 import { t } from "../../i18n.mjs";
@@ -23,6 +24,10 @@ import { resolveSkin } from "../../skins/registry.mjs";
 import { boardMembers, validBoard } from "../../visual-boards.mjs";
 import { normalizeTemplateMeta } from "../../templates.mjs";
 import { isDirectWriteMode } from "../../store/write-mode.mjs";
+import { getContainerIds } from "../../store/containers.mjs";
+import {
+  directHistoryState, replayDirectHistory, subscribeDirectHistory
+} from "../../direct-history.mjs";
 
 /** Keyboard shortcuts must never replace the browser/editor's native typing behaviour. */
 export function isTextEntryTarget(target) {
@@ -131,6 +136,7 @@ export function createUndoController(host) {
   let sharedState = { canUndo: false, canRedo: false, busy: false };
   let historyAuthority = null;
   const clipboard = [];
+  let unsubscribeDirectHistory = null;
   // Batch notices wait for every delete acknowledgement. The authority records canvas history
   // after persistence, so rejected/rolled-back writes create neither a notice nor a history step.
   const pendingDeleteAcks = new Map();
@@ -138,6 +144,10 @@ export function createUndoController(host) {
   let historyHandler = null;
   let deleteConfirmPending = false;
   let onGlobalKeydown = null;
+
+  // Direct-mode writes arrive from many canvas controls, not only this controller, so subscribe
+  // at construction. `syncButtons` is a hoisted declaration and tolerates a not-yet-rendered app.
+  unsubscribeDirectHistory = subscribeDirectHistory(() => syncButtons());
 
   /** T9 owns the history modal; expose one wiring point without building it here. */
   function setHistoryHandler(handler) {
@@ -232,8 +242,9 @@ export function createUndoController(host) {
   }
 
   async function deleteNotes(ids, { clearSelection = true } = {}) {
-    // Reversible trash has a direct narrow implementation. Undo/redo itself stays disabled in
-    // direct mode, so this function never records a canvas-history entry.
+    // Reversible trash has a direct narrow implementation. The direct dispatcher records the
+    // confirmed per-note/card delta in this user's local canvas history; a partial batch is not
+    // recorded (and this function warns instead).
     if (!notesStore.getSchemaStatus().current) {
       host._warnIncompatible();
       return false;
@@ -285,20 +296,32 @@ export function createUndoController(host) {
     ui.notifications?.info(t("JN.Delete.Notice", { count: pending.acked }));
   }
 
+  /** Shared container entry used by the local direct-mode history. */
+  function sharedEntry() {
+    const ids = getContainerIds();
+    return ids?.shared ? game.journal?.get?.(ids.shared) ?? null : null;
+  }
+
+  function directState() {
+    return directHistoryState({ userId: game.user?.id, shared: sharedEntry() });
+  }
+
   function syncButtons() {
-    const authority = !isDirectWriteMode() && game.users?.activeGM
+    const direct = isDirectWriteMode();
+    const authority = !direct && game.users?.activeGM
       ? `${game.users.activeGM.id}:${gmEpoch() ?? ""}` : null;
     if (authority !== historyAuthority) {
       historyAuthority = authority;
       sharedState = { canUndo: false, canRedo: false, busy: false };
       if (authority) requestWrite({ type: "canvasHistory", direction: "status", clientSessionId });
     }
-    const direct = isDirectWriteMode();
     const state = host._currentView() === "private"
       ? host._privateWorkspace()?.canvasHistoryState?.() ?? { canUndo: false, canRedo: false }
-      : { ...sharedState,
-          canUndo: sharedState.canUndo && !direct && !!game.users?.activeGM,
-          canRedo: sharedState.canRedo && !direct && !!game.users?.activeGM };
+      : direct
+        ? directState()
+        : { ...sharedState,
+            canUndo: sharedState.canUndo && !!game.users?.activeGM,
+            canRedo: sharedState.canRedo && !!game.users?.activeGM };
     const root = host.element;
     const undo = root?.querySelector?.(".jn-canvas-undo");
     const redo = root?.querySelector?.(".jn-canvas-redo");
@@ -317,8 +340,15 @@ export function createUndoController(host) {
       return workspace?.page ? workspace[direction]() : false;
     }
     if (isDirectWriteMode()) {
-      ui.notifications?.warn(t("JN.Direct.Unavailable"));
-      return false;
+      // Direct mode keeps a client-local stack for this user. It never consults another player's
+      // history and never sends a canvasHistory command over the relay.
+      const shared = sharedEntry();
+      if (!shared) return false;
+      return replayDirectHistory(direction, {
+        userId: game.user?.id,
+        shared,
+        notify: message => ui.notifications?.warn?.(message)
+      });
     }
     if (!game.users?.activeGM) return false;
     return requestWriteApplied({ type: "canvasHistory", direction, clientSessionId });
@@ -692,12 +722,17 @@ export function createUndoController(host) {
       }
     };
     addEventListener("keydown", onGlobalKeydown, true);
+    // Writes performed by the canvas (not only by this controller) update the local direct stack;
+    // refresh the shared buttons when that happens.
+    unsubscribeDirectHistory ??= subscribeDirectHistory(() => syncButtons());
     syncButtons();
   }
 
   function disposeKeydown() {
     if (onGlobalKeydown) removeEventListener("keydown", onGlobalKeydown, true);
     onGlobalKeydown = null;
+    unsubscribeDirectHistory?.();
+    unsubscribeDirectHistory = null;
   }
 
   return {

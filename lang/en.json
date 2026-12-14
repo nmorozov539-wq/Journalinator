@@ -543,7 +543,7 @@
   "JN.Notices.PrivateIncompatible": "This private journal uses an older development format. This build needs a fresh Journalinator workspace.",
   "JN.Notices.PrivateIncompatibleHint": "Existing data has not been changed. Use a fresh test world or ask the host to reset Journalinator data.",
   "JN.Notices.NoGM": "A GM must be connected to edit shared notes.",
-  "JN.Direct.Unavailable": "This action is not available in GM-free mode yet. Links, pins, routes, clipboard, undo and history remain disabled.",
+  "JN.Direct.Unavailable": "This action is not available in GM-free mode yet. Links, pins, routes, clipboard and history remain disabled.",
   "JN.Direct.TextUnavailable": "The Markdown editor could not be opened for this note.",
   "JN.Direct.NotConfigured": "Direct mode is enabled, but the GM has not finished permission setup. Ask the GM to reload the world.",
   "JN.Direct.PermissionsReady": "Direct-mode permissions are ready. Players can create and move shared notes without a GM.",

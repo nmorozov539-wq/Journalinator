@@ -1,0 +1,454 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
+import { reconcileDirectPermissions } from "../scripts/store/direct-permissions.mjs";
+import { MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT } from "../scripts/store/write-mode.mjs";
+import { readLinks } from "../scripts/board/link-store.mjs";
+import {
+  beginDirectHistory, clearDirectHistory, directHistoryState, finishDirectHistory,
+  replayDirectHistory
+} from "../scripts/direct-history.mjs";
+import { privateStore } from "../scripts/store/private-store.mjs";
+import { replayPrivateCanvas } from "../scripts/store/private-store/canvas-history.mjs";
+import { withCanvasHistoryGroup } from "../scripts/canvas-history.mjs";
+
+const gm = makeUser("DirectUndoGM0001", { isGM: true, name: "GM" });
+const alice = makeUser("DirectUndoAlice1", { name: "Alice" });
+const bob = makeUser("DirectUndoBob001", { name: "Bob" });
+const env = installFoundry({ user: gm, users: [gm, alice, bob] });
+const containers = await makeContainers(env);
+await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT);
+assert.equal((await reconcileDirectPermissions()).ok, true);
+const socket = await import("../scripts/socket.mjs");
+
+const skin = { paper: "amber", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 };
+const clone = value => structuredClone(value);
+const layout = () => containers.shared.pages.get(containers.ids.layoutPage);
+const cards = () => layout().system.cards;
+let notices = [];
+
+function context(userId = game.user.id) {
+  return {
+    shared: containers.shared,
+    userId,
+    notify: message => notices.push(message)
+  };
+}
+
+function resetHistory() {
+  clearDirectHistory({ userId: game.user.id, shared: containers.shared });
+  notices = [];
+}
+
+async function createNote(body = "# Note", x = 10, y = 20) {
+  const reply = await socket.requestEditReply({
+    type: "createNote", body, layout: "plain", skin, x, y
+  });
+  assert.equal(reply.type, "noteCreated");
+  return reply.noteId;
+}
+
+/** Mirrors the dispatcher patch: capture -> run -> record only a confirmed write. */
+async function applyWrite(message) {
+  const userId = game.user.id;
+  const token = beginDirectHistory(message, { shared: containers.shared, userId });
+  let result;
+  try {
+    result = await socket.requestWrite(message);
+  } catch (error) {
+    finishDirectHistory(token, false, context(userId));
+    throw error;
+  }
+  const recorded = finishDirectHistory(token, result, context(userId));
+  return { result, recorded };
+}
+
+async function applyReply(message) {
+  const userId = game.user.id;
+  const token = beginDirectHistory(message, { shared: containers.shared, userId });
+  let reply;
+  try {
+    reply = await socket.requestEditReply(message);
+  } catch (error) {
+    finishDirectHistory(token, false, context(userId));
+    throw error;
+  }
+  const recorded = finishDirectHistory(token, reply, context(userId));
+  return { reply, recorded };
+}
+
+const undo = () => replayDirectHistory("undo", context());
+const redo = () => replayDirectHistory("redo", context());
+const state = () => directHistoryState({ userId: game.user.id, shared: containers.shared });
+
+test("single card move is one undo/redo step with the original narrow geometry", async () => {
+  game.user = alice;
+  resetHistory();
+  const note = await createNote("# Move", 10, 20);
+  const initial = clone(cards()[note]);
+  const { result, recorded } = await applyWrite({ type: "moveCard", noteId: note, x: 100, y: 110 });
+  assert.equal(result, true);
+  assert.equal(recorded, true);
+  assert.equal(state().canUndo, true);
+  assert.equal(cards()[note].x, 100);
+
+  assert.equal(await undo(), true);
+  assert.equal(cards()[note].x, initial.x);
+  assert.equal(cards()[note].y, initial.y);
+  assert.equal(state().canRedo, true);
+
+  assert.equal(await redo(), true);
+  assert.equal(cards()[note].x, 100);
+  assert.equal(cards()[note].y, 110);
+});
+
+test("group move is one gesture and refuses the whole undo when any card conflicts", async () => {
+  game.user = alice;
+  resetHistory();
+  const a = await createNote("# A", 10, 20);
+  const b = await createNote("# B", 30, 40);
+  const initialA = clone(cards()[a]);
+  const initialB = clone(cards()[b]);
+  const { recorded } = await applyWrite({
+    type: "moveCards",
+    moves: [{ noteId: a, x: 200, y: 210 }, { noteId: b, x: 300, y: 310 }]
+  });
+  assert.equal(recorded, true);
+  assert.equal(cards()[a].x, 200);
+  assert.equal(cards()[b].x, 300);
+
+  // A peer changes only one affected card after the gesture.
+  await layout().update({ [`system.cards.${a}.x`]: 999 });
+  notices = [];
+  assert.equal(await undo(), false);
+  assert.equal(cards()[a].x, 999, "the peer value is preserved");
+  assert.equal(cards()[b].x, 300, "the other card is not half-undone");
+  assert.ok(notices.some(message => /changed elsewhere/.test(message)), "an explicit stale notice is shown");
+  assert.equal(state().canUndo, true, "the refused step stays available");
+
+  // Restore the peer value and the same gesture undoes both cards together.
+  await layout().update({ [`system.cards.${a}.x`]: 200 });
+  assert.equal(await undo(), true);
+  assert.equal(cards()[a].x, initialA.x);
+  assert.equal(cards()[b].x, initialB.x);
+  assert.equal(await redo(), true);
+  assert.equal(cards()[a].x, 200);
+  assert.equal(cards()[b].x, 300);
+});
+
+test("unrelated later peer changes survive a successful undo", async () => {
+  game.user = alice;
+  resetHistory();
+  const a = await createNote("# A", 10, 20);
+  const b = await createNote("# B", 30, 40);
+  const initialA = clone(cards()[a]);
+  await applyWrite({ type: "moveCard", noteId: a, x: 300, y: 310 });
+  await layout().update({
+    [`system.cards.${a}.rotation`]: 0.5,
+    [`system.cards.${b}.x`]: 777
+  });
+  assert.equal(await undo(), true);
+  assert.equal(cards()[a].x, initialA.x);
+  assert.equal(cards()[a].rotation, 0.5, "another field on the same card is preserved");
+  assert.equal(cards()[b].x, 777, "an unrelated card is preserved");
+});
+
+test("link create and update undo/redo through keyed storage", async () => {
+  game.user = alice;
+  resetHistory();
+  const source = await createNote("# Source", 10, 20);
+  const target = await createNote("# Target", 30, 40);
+  const { result, recorded } = await applyWrite({
+    type: "createLink", sourceId: source, targetId: target,
+    sourceAnchorId: "main", targetAnchorId: "main"
+  });
+  assert.equal(result, true);
+  assert.equal(recorded, true);
+  const page = containers.shared.pages.get(source);
+  assert.equal(page.system.linkStorageVersion, 1);
+  assert.equal(readLinks(page).length, 1);
+  const link = clone(readLinks(page)[0]);
+
+  assert.equal(await undo(), true);
+  assert.equal(readLinks(page).length, 0, "the new link key is removed");
+  assert.equal(await redo(), true);
+  assert.deepEqual(readLinks(page)[0], link, "redo restores the exact link and id");
+
+  const { recorded: updated } = await applyWrite({
+    type: "updateLink", noteId: source, linkId: link.id, fields: { label: "Clue" }
+  });
+  assert.equal(updated, true);
+  assert.equal(readLinks(page)[0].label, "Clue");
+  assert.equal(await undo(), true);
+  assert.equal(readLinks(page)[0].label, "");
+  assert.equal(await redo(), true);
+  assert.equal(readLinks(page)[0].label, "Clue");
+});
+
+test("link delete undo re-adds the exact link and clears its tombstone", async () => {
+  game.user = alice;
+  resetHistory();
+  const source = await createNote("# Source", 10, 20);
+  const target = await createNote("# Target", 30, 40);
+  await applyWrite({
+    type: "createLink", sourceId: source, targetId: target,
+    sourceAnchorId: "main", targetAnchorId: "main"
+  });
+  const page = containers.shared.pages.get(source);
+  const link = clone(readLinks(page)[0]);
+  const { recorded } = await applyWrite({ type: "deleteLink", noteId: source, linkId: link.id });
+  assert.equal(recorded, true);
+  assert.equal(readLinks(page).length, 0);
+  assert.ok(Object.hasOwn(page.system.linkTombstones, link.id));
+
+  assert.equal(await undo(), true);
+  assert.deepEqual(readLinks(page)[0], link, "the exact stored link is restored");
+  assert.equal(Object.hasOwn(page.system.linkTombstones, link.id), false,
+    "the tombstone is cleared explicitly");
+
+  assert.equal(await redo(), true);
+  assert.equal(readLinks(page).length, 0);
+  assert.ok(Object.hasOwn(page.system.linkTombstones, link.id), "redo deletes it again");
+});
+
+test("a peer change to the same link field refuses the undo and is preserved", async () => {
+  game.user = alice;
+  resetHistory();
+  const source = await createNote("# Source", 10, 20);
+  const target = await createNote("# Target", 30, 40);
+  await applyWrite({
+    type: "createLink", sourceId: source, targetId: target,
+    sourceAnchorId: "main", targetAnchorId: "main"
+  });
+  const page = containers.shared.pages.get(source);
+  const linkId = readLinks(page)[0].id;
+  await applyWrite({ type: "updateLink", noteId: source, linkId, fields: { label: "Mine" } });
+  assert.equal(readLinks(page)[0].label, "Mine");
+
+  await page.update({ [`system.linkMap.${linkId}.label`]: "Peer" });
+  notices = [];
+  assert.equal(await undo(), false);
+  assert.equal(readLinks(page)[0].label, "Peer");
+  assert.equal(state().canUndo, true);
+  assert.ok(notices.some(message => /changed elsewhere/.test(message)));
+});
+
+test("trash delete and restore undo/redo with the saved card and marker", async () => {
+  game.user = alice;
+  resetHistory();
+  const note = await createNote("# Trash", 30, 40);
+  const page = containers.shared.pages.get(note);
+  const originalCard = clone(cards()[note]);
+  const { reply, recorded } = await applyReply({
+    type: "deleteNotes", noteIds: [note], undoId: foundry.utils.randomID()
+  });
+  assert.equal(reply.type, "noteDeleteApplied");
+  assert.equal(recorded, true);
+  assert.ok(page.system.deleted);
+  assert.equal(Object.hasOwn(cards(), note), false);
+
+  assert.equal(await undo(), true);
+  assert.equal(page.system.deleted, null);
+  assert.deepEqual(cards()[note], originalCard);
+  assert.equal(page.system.body, "# Trash", "text is never part of the canvas history");
+
+  assert.equal(await redo(), true);
+  assert.ok(page.system.deleted);
+  assert.equal(Object.hasOwn(cards(), note), false);
+});
+
+test("restore undo re-trashes with its exact marker and redo restores the card", async () => {
+  game.user = alice;
+  resetHistory();
+  const note = await createNote("# Restore", 15, 25);
+  const page = containers.shared.pages.get(note);
+  // Trash without recording, then clear so only the restore is in this stack.
+  await socket.requestEditReply({
+    type: "deleteNotes", noteIds: [note], undoId: foundry.utils.randomID()
+  });
+  resetHistory();
+  const marker = clone(page.system.deleted);
+  const { reply, recorded } = await applyReply({ type: "restoreNote", noteId: note });
+  assert.equal(reply.type, "noteRestoreApplied");
+  assert.equal(recorded, true);
+  assert.equal(page.system.deleted, null);
+
+  assert.equal(await undo(), true);
+  assert.deepEqual(page.system.deleted, marker);
+  assert.equal(Object.hasOwn(cards(), note), false);
+
+  assert.equal(await redo(), true);
+  assert.equal(page.system.deleted, null);
+  assert.ok(cards()[note]);
+});
+
+test("layer and label writes undo/redo without touching other keys", async () => {
+  game.user = alice;
+  resetHistory();
+  const note = await createNote("# Layers", 10, 20);
+  const beforeLayer = cards()[note].layer;
+  await applyWrite({ type: "setCardLayers", entries: [{ noteId: note, layer: 4 }] });
+  assert.equal(cards()[note].layer, 4);
+  assert.equal(await undo(), true);
+  assert.deepEqual(cards()[note].layer, beforeLayer);
+  assert.equal(await redo(), true);
+  assert.equal(cards()[note].layer, 4);
+
+  resetHistory();
+  await applyWrite({ type: "addLabel", text: "Hello", x: 5, y: 6 });
+  const labels = () => layout().system.labels;
+  const ids = Object.keys(labels());
+  assert.equal(ids.length, 1);
+  const labelId = ids[0];
+  const added = clone(labels()[labelId]);
+  assert.equal(await undo(), true);
+  assert.equal(labels()[labelId], undefined);
+  assert.equal(await redo(), true);
+  assert.deepEqual(labels()[labelId], added);
+
+  await applyWrite({ type: "updateLabel", labelId, text: "Changed" });
+  assert.equal(labels()[labelId].text, "Changed");
+  assert.equal(await undo(), true);
+  assert.equal(labels()[labelId].text, "Hello");
+  assert.equal(await redo(), true);
+  assert.equal(labels()[labelId].text, "Changed");
+
+  const beforeRemove = clone(labels()[labelId]);
+  await applyWrite({ type: "removeLabel", labelId });
+  assert.equal(labels()[labelId], undefined);
+  assert.equal(await undo(), true);
+  assert.deepEqual(labels()[labelId], beforeRemove);
+  assert.equal(await redo(), true);
+  assert.equal(labels()[labelId], undefined);
+});
+
+test("one grouped mixed selection is one direct undo step", async () => {
+  game.user = alice;
+  resetHistory();
+  const source = await createNote("# Source", 10, 20);
+  const target = await createNote("# Target", 30, 40);
+  await applyWrite({ type: "addLabel", text: "Selection", x: 7, y: 8 });
+  const labelId = Object.keys(layout().system.labels)[0];
+  await applyWrite({
+    type: "createLink", sourceId: source, targetId: target,
+    sourceAnchorId: "main", targetAnchorId: "main"
+  });
+  const page = containers.shared.pages.get(source);
+  const linkId = readLinks(page)[0].id;
+  resetHistory();
+
+  let linkTask;
+  let labelTask;
+  withCanvasHistoryGroup(() => {
+    linkTask = applyWrite({ type: "deleteLink", noteId: source, linkId });
+    labelTask = applyWrite({ type: "removeLabel", labelId });
+  });
+  await Promise.all([linkTask, labelTask]);
+  assert.equal(readLinks(page).length, 0);
+  assert.equal(layout().system.labels[labelId], undefined);
+
+  assert.equal(await undo(), true, "one Undo covers both selected categories");
+  assert.equal(readLinks(page)[0].id, linkId);
+  assert.equal(layout().system.labels[labelId].text, "Selection");
+  assert.equal(await redo(), true);
+  assert.equal(readLinks(page).length, 0);
+  assert.equal(layout().system.labels[labelId], undefined);
+});
+
+test("a peer label edit refuses the whole label undo", async () => {
+  game.user = alice;
+  resetHistory();
+  await createNote("# Label", 10, 20);
+  await applyWrite({ type: "addLabel", text: "Hello", x: 5, y: 6 });
+  const labelId = Object.keys(layout().system.labels)[0];
+  await applyWrite({ type: "updateLabel", labelId, text: "Mine" });
+  await layout().update({ [`system.labels.${labelId}.text`]: "Peer" });
+  notices = [];
+  assert.equal(await undo(), false);
+  assert.equal(layout().system.labels[labelId].text, "Peer");
+  assert.equal(state().canUndo, true);
+  assert.ok(notices.some(message => /changed elsewhere/.test(message)));
+});
+
+test("refused, partial, unchanged and thrown writes never enter the stack", async () => {
+  game.user = alice;
+  resetHistory();
+  const { result, recorded } = await applyWrite({
+    type: "moveCard", noteId: "MissingNote00001", x: 1, y: 2
+  });
+  assert.equal(result, false);
+  assert.equal(recorded, false);
+  assert.equal(state().canUndo, false);
+
+  const layers = await applyWrite({
+    type: "setCardLayers", entries: [{ noteId: "MissingNote00001", layer: 2 }]
+  });
+  assert.equal(layers.result.type, "cardLayersRejected");
+  assert.equal(layers.recorded, false);
+  assert.equal(state().canUndo, false);
+
+  const note = await createNote("# Throw", 10, 20);
+  const token = beginDirectHistory({ type: "deleteNote", noteId: note },
+    { shared: containers.shared, userId: game.user.id });
+  assert.equal(finishDirectHistory(token, { type: "noteDeletePartial" }, context()), false);
+  assert.equal(state().canUndo, false, "a partial trash batch records no step");
+
+  const original = layout().update;
+  layout().update = async () => { throw new Error("injected history failure"); };
+  try {
+    await assert.rejects(
+      applyWrite({ type: "moveCard", noteId: note, x: 5, y: 6 }),
+      /injected history failure/
+    );
+  } finally {
+    layout().update = original;
+  }
+  assert.equal(state().canUndo, false, "a thrown write records no step");
+});
+
+test("shared and private histories are separate and user-scoped", async () => {
+  game.user = alice;
+  resetHistory();
+  const note = await createNote("# Shared", 10, 20);
+  const initial = clone(cards()[note]);
+  await applyWrite({ type: "moveCard", noteId: note, x: 120, y: 130 });
+  assert.equal(state().canUndo, true);
+
+  const bobNote = await createNote("# Bob", 50, 60);
+  try {
+    game.user = bob;
+    assert.equal(directHistoryState({ userId: bob.id, shared: containers.shared }).canUndo, false,
+      "another user's direct stack is empty");
+    const bobWrite = await applyWrite({ type: "moveCard", noteId: bobNote, x: 500, y: 510 });
+    assert.equal(bobWrite.recorded, true);
+    assert.equal(directHistoryState({ userId: bob.id, shared: containers.shared }).canUndo, true);
+  } finally {
+    game.user = alice;
+  }
+  assert.equal(directHistoryState({ userId: bob.id, shared: containers.shared }).canUndo, true,
+    "Bob still owns his step");
+
+  const page = await privateStore.createFor(alice);
+  let status = privateStore.inspectWorkspace(page);
+  const made = privateStore.makeNote({
+    body: "private text", cards: {}, notes: {}, x: 3, y: 4
+  });
+  status.workspace.notes[made.note.id] = made.note;
+  status.workspace.layout.cards[made.note.id] = made.card;
+  await privateStore.save(page, status.workspace, status.rev);
+  status = privateStore.inspectWorkspace(page);
+  status.workspace.layout.cards[made.note.id].x = 90;
+  await privateStore.save(page, status.workspace, status.rev);
+
+  assert.equal(await replayPrivateCanvas(privateStore, page, "undo"), true);
+  assert.equal(privateStore.read(page).layout.cards[made.note.id].x, 3);
+  assert.equal(state().canUndo, true, "private undo does not spend the shared stack");
+  assert.equal(cards()[note].x, 120, "private undo does not touch the shared board");
+
+  assert.equal(await undo(), true);
+  assert.equal(cards()[note].x, initial.x);
+  assert.equal(privateStore.read(page).layout.cards[made.note.id].x, 3,
+    "shared undo does not touch the private workspace");
+  assert.equal(cards()[bobNote].x, 500, "Alice's undo never spends Bob's step");
+  assert.equal(directHistoryState({ userId: bob.id, shared: containers.shared }).canUndo, true);
+});
