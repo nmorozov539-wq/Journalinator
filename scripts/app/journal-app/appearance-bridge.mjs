@@ -16,6 +16,10 @@ import { t } from "../../i18n.mjs";
 import { requestEditReply, requestWrite } from "../../socket.mjs";
 import { notesStore } from "../../store/notes-store.mjs";
 import { privateStore } from "../../store/private-store.mjs";
+import { getContainerIds } from "../../store/containers.mjs";
+import { isSafeObjectKey, own } from "../../board/keys.mjs";
+import { readLinks } from "../../board/link-store.mjs";
+import { planPatchLink } from "../../board/link-write.mjs";
 import { getTheme } from "../../styles/themes.mjs";
 import { resolveSkin } from "../../skins/registry.mjs";
 import { threadLayerSpecs } from "../../link-thread.mjs";
@@ -218,6 +222,171 @@ export async function applyDirectNoteAppearance(page, {
   return { ok: true, changed: true, revision: envelope.revision, updatedAt };
 }
 
+/** Target kinds whose shared appearance lives on one keyed note/layout path. */
+const DIRECT_SHARED_APPEARANCE_KINDS = Object.freeze([
+  "note-link", "anchor-pin", "board-pin"
+]);
+
+function directAppearancePlanReason(error) {
+  const code = error?.code;
+  return code === "staleRevision" ? "staleRevision"
+    : code === "unsupported-version" ? "unsupported-version"
+      : code === "forbidden" ? "forbidden"
+        : code === "missing-target" ? "missing" : "invalid";
+}
+
+/** Link-store rejection mapped onto the planner's small reason vocabulary. */
+function directLinkWriteReason(reason) {
+  if (reason === "missing-link" || reason === "tombstoned") return "missing";
+  if (reason === "unsupported-version" || reason === "unsupported-graph-version") {
+    return "unsupported-version";
+  }
+  return "invalid";
+}
+
+/**
+ * Locate the stored appearance envelope for one direct shared graph target.
+ *
+ * Links are read through `readLinks`, so a legacy page and a keyed page resolve the same link
+ * and its appearance. Anchors and board pins are owned by the shared layout card/pin maps.
+ * A mismatch between the target and the supplied page is an invalid target, never a write
+ * against another page or object.
+ */
+function directSharedTargetSource(page, target) {
+  if (!page || target?.board !== "shared") return { ok: false, reason: "invalid" };
+  if (target.kind === "note-link") {
+    if (page.type !== "fvtt-journalinator.note" || target.noteId !== page.id) {
+      return { ok: false, reason: "invalid" };
+    }
+    if (!isSafeObjectKey(target.linkId)) return { ok: false, reason: "invalid" };
+    if (page.system?.deleted != null) return { ok: false, reason: "missing" };
+    const link = readLinks(page).find(entry => entry?.id === target.linkId) ?? null;
+    if (!link || typeof link !== "object") return { ok: false, reason: "missing" };
+    return { ok: true, raw: link.appearance ?? null, link };
+  }
+  if (page.type !== "fvtt-journalinator.layout") return { ok: false, reason: "invalid" };
+  if (target.kind === "anchor-pin") {
+    if (!isSafeObjectKey(target.noteId) || !isSafeObjectKey(target.anchorId)) {
+      return { ok: false, reason: "invalid" };
+    }
+    const anchor = own(own(page.system?.cards, target.noteId)?.anchors, target.anchorId);
+    if (!anchor || typeof anchor !== "object") return { ok: false, reason: "missing" };
+    return { ok: true, raw: anchor.appearance ?? null, anchor };
+  }
+  if (target.kind === "board-pin") {
+    if (!isSafeObjectKey(target.pinId)) return { ok: false, reason: "invalid" };
+    const pin = own(page.system?.pins, target.pinId);
+    if (!pin || typeof pin !== "object") return { ok: false, reason: "missing" };
+    return { ok: true, raw: pin.appearance ?? null, pin };
+  }
+  return { ok: false, reason: "invalid" };
+}
+
+/**
+ * Plan one direct-mode shared link/anchor/pin appearance write.
+ *
+ * The envelope contract is the relay's: `planAppearancePatch` validates the target, patch and
+ * revision, and `nextEnvelopeFromPlan` produces the exact stored envelope. Storage is always a
+ * single keyed path:
+ *
+ * - note-link: migration-aware `planPatchLink` changes, i.e. `system.linkMap.<linkId>.appearance`.
+ *   A legacy page migrates in the same update; the legacy `system.links` array is never written.
+ * - anchor-pin: `system.cards.<noteId>.anchors.<anchorId>.appearance`.
+ * - board-pin: `system.pins.<pinId>.appearance`.
+ *
+ * No whole `links`, `linkMap`, `cards` or `pins` map is ever assigned.
+ */
+export function planDirectSharedAppearance({
+  page, target, patch, expectedRevision = 0, actorId = null, requestId = "plan",
+  at = Date.now()
+} = {}) {
+  if (!DIRECT_SHARED_APPEARANCE_KINDS.includes(target?.kind)) {
+    return { ok: false, changed: false, reason: "invalid" };
+  }
+  const source = directSharedTargetSource(page, target);
+  if (!source.ok) return { ok: false, changed: false, reason: source.reason };
+  const plan = planAppearancePatch({
+    target,
+    rawEnvelope: source.raw,
+    patch,
+    expectedRevision: Number.isInteger(expectedRevision) ? expectedRevision : 0,
+    leasePresent: true,
+    actorId,
+    aggregateKey: target.kind
+  });
+  if (!plan.ok) {
+    return { ok: false, changed: false, reason: directAppearancePlanReason(plan.error) };
+  }
+  if (!plan.changed) {
+    return { ok: true, changed: false, revision: plan.revision, envelope: null, changes: {} };
+  }
+  const envelope = nextEnvelopeFromPlan(plan, { requestId, actorId });
+  if (target.kind === "note-link") {
+    const linkPlan = planPatchLink(
+      page,
+      target.linkId,
+      { appearance: envelope },
+      { at, by: actorId ?? "" }
+    );
+    if (!linkPlan.ok) {
+      return { ok: false, changed: false, reason: directLinkWriteReason(linkPlan.reason) };
+    }
+    return {
+      ok: true, changed: true, revision: envelope.revision, envelope, changes: linkPlan.changes
+    };
+  }
+  const path = target.kind === "anchor-pin"
+    ? `system.cards.${target.noteId}.anchors.${target.anchorId}.appearance`
+    : `system.pins.${target.pinId}.appearance`;
+  return {
+    ok: true, changed: true, revision: envelope.revision, envelope, changes: { [path]: envelope }
+  };
+}
+
+/**
+ * Apply one direct-mode shared link/anchor/pin appearance write and verify the stored envelope.
+ *
+ * A stale local revision is retried exactly once against the current envelope so two quick
+ * controls on one client merge instead of failing. A write that resolves but is replaced before
+ * verification is `uncertain`, never success. Nothing is rolled back and no other key is written.
+ */
+export async function applyDirectSharedAppearance(page, {
+  target, patch, expectedRevision = 0, actorId = null,
+  requestId = appearanceRequestId(), retryStale = true, at = Date.now()
+} = {}) {
+  const planFor = revision => planDirectSharedAppearance({
+    page, target, patch, expectedRevision: revision, actorId, requestId, at
+  });
+  let plan = planFor(expectedRevision);
+  if (!plan.ok && plan.reason === "staleRevision" && retryStale) {
+    const current = directSharedTargetSource(page, target);
+    if (current.ok) plan = planFor(storedAppearanceRevision(current.raw));
+  }
+  if (!plan.ok || !plan.changed) return plan;
+  const updatedAt = Date.now();
+  const changes = { ...plan.changes };
+  if (target.kind === "note-link") changes["system.updatedAt"] = updatedAt;
+  try {
+    await page.update(changes);
+  } catch (error) {
+    console.error("Journalinator: direct shared appearance write failed", error);
+    return { ok: false, changed: false, reason: directAppearanceFailure(error) };
+  }
+  // Confirm this request's envelope survived; a resolved update alone is not proof.
+  const stored = directSharedTargetSource(page, target);
+  const envelope = stored.ok ? stored.raw : null;
+  if (!stored.ok || !envelope || envelope.revision !== plan.revision
+      || envelope.lastWrite?.requestId !== requestId) {
+    return {
+      ok: false,
+      changed: false,
+      revision: storedAppearanceRevision(envelope),
+      reason: "uncertain"
+    };
+  }
+  return { ok: true, changed: true, revision: envelope.revision, updatedAt };
+}
+
 export function createAppearanceBridge(host) {
   function withAppearanceLease(noteId, action) {
     const editor = host._sharedEditor?.();
@@ -232,6 +401,54 @@ export function createAppearanceBridge(host) {
     for (const canvas of [host._sharedCanvas(), host._privateWorkspace()?.canvas]) {
       canvas?.rightInspector?.update();
       canvas?.rightInspector?.ensureVisible();
+    }
+    return result;
+  }
+
+  /** The shared layout page (the owner of cards/pins), or null when it is unavailable. */
+  function sharedLayoutPage() {
+    try {
+      const ids = getContainerIds();
+      if (!ids?.shared) return null;
+      return globalThis.game?.journal?.get?.(ids.shared)?.pages?.get?.(ids.layoutPage) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Document that owns one direct graph appearance target. */
+  function directGraphPage(target) {
+    if (target?.kind === "note-link") return notesStore.getNote(target.noteId);
+    return sharedLayoutPage();
+  }
+
+  /**
+   * Direct-mode shared link/anchor/pin appearance write. The target read is the permission and
+   * revision preflight; the authoritative envelope checks happen against the live page. A
+   * private target, world publication, stamp or sub-board never enters this branch.
+   */
+  async function applyDirectGraphAppearance(target, patch, read) {
+    if (!directModeWritable() || !notesStore.getSchemaStatus().current) {
+      return { ok: false, changed: false, reason: "forbidden" };
+    }
+    if ((read?.diagnostics ?? []).some(diagnostic => [
+      "forbidden", "unavailable", "invalid-input", "incompatible", "unsupported-version"
+    ].includes(diagnostic.code))) {
+      return { ok: false, changed: false, reason: "forbidden" };
+    }
+    const page = directGraphPage(target);
+    if (!page) return { ok: false, changed: false, reason: "missing" };
+    const result = await applyDirectSharedAppearance(page, {
+      target,
+      patch,
+      expectedRevision: Number.isInteger(read?.revision) ? read.revision : 0,
+      actorId: globalThis.game?.user?.id ?? null
+    });
+    if (result.ok === true) {
+      for (const canvas of [host._sharedCanvas(), host._privateWorkspace()?.canvas]) {
+        canvas?.rightInspector?.update();
+        canvas?.rightInspector?.ensureVisible();
+      }
     }
     return result;
   }
@@ -675,7 +892,11 @@ export function createAppearanceBridge(host) {
         write.expectedWorkspaceRevision = status.rev;
       }
       try {
-        const result = await appearance.settings.apply(write);
+        const result = write.target.board === "shared" && isDirectWriteMode()
+          ? await applyDirectGraphAppearance(write.target, write.patch, {
+            revision: write.expectedRevision, diagnostics: []
+          })
+          : await appearance.settings.apply(write);
         if (result?.ok !== true) return false;
       } catch {
         return false;
@@ -694,6 +915,10 @@ export function createAppearanceBridge(host) {
       expectedRevision: Number.isInteger(read?.revision) ? read.revision : 0,
       patch: { set: { pin: pinWriteFields(read?.stored?.pin, fields) }, unset: [] }
     };
+    if (target.board === "shared" && isDirectWriteMode()) {
+      const result = await applyDirectGraphAppearance(target, request.patch, read);
+      return result?.ok === true;
+    }
     if (target.board === "private") {
       const page = host._privateWorkspace().page;
       const status = page ? privateStore.inspectWorkspace(page) : null;
@@ -755,6 +980,20 @@ export function createAppearanceBridge(host) {
       expectedRevision: Number.isInteger(read?.revision) ? read.revision : 0,
       patch: { set: { link: fields }, unset: [] }
     };
+    if (target.board === "shared" && isDirectWriteMode()) {
+      const result = await applyDirectGraphAppearance(target, request.patch, read);
+      if (result?.ok === true) {
+        return { ok: true, changed: result.changed !== false, revision: result.revision };
+      }
+      return {
+        ok: false,
+        changed: false,
+        error: {
+          code: result?.reason ?? "storage-failed",
+          message: result?.reason ?? "appearance write failed"
+        }
+      };
+    }
     if (target.board === "private") {
       const page = host._privateWorkspace().page;
       const status = page ? privateStore.inspectWorkspace(page) : null;
