@@ -1302,8 +1302,9 @@ async function scenarioBoardUi(lab, check) {
     await check(group, "label-remove-through-ui", async () => {
       const box = await labelBox(alice, labelId);
       assert.ok(box, "label disappeared before removal");
-      await alice.page.mouse.click(box.x, box.y, { button: "right" });
-      await waitSelector(alice, ".jn-context-menu", { label: "label context menu" });
+      await alice.page.locator(`.jn-label[data-id="${labelId}"]`).click({ button: "right" });
+      await alice.page.locator('.jn-context-menu [data-action="remove-label"]')
+        .waitFor({ state: "visible", timeout: 15000 });
       const removed = await alice.page.evaluate(id => {
         const button = document.querySelector('.jn-context-menu [data-action="remove-label"]');
         if (!button) return false;
@@ -2418,6 +2419,11 @@ async function scenarioSetupFailure(lab, check) {
     const audit = await setupOwnershipAudit(gm);
     assert.equal(Object.values(audit.sharedPlayers).some(level => level >= 3), true,
       "retry did not grant the parent");
+    await waitFor(alice, async () => {
+      const { directModeWritable } = await import(
+        "/modules/fvtt-journalinator/scripts/store/direct-permissions.mjs");
+      return directModeWritable();
+    }, null, { label: "player observes completed permission setup", timeout: 30000 });
     const playerState = await alice.page.evaluate(async () => {
       const { directModeWritable } = await import(
         "/modules/fvtt-journalinator/scripts/store/direct-permissions.mjs");
@@ -2427,6 +2433,8 @@ async function scenarioSetupFailure(lab, check) {
       return {
         mode: game.settings.get("fvtt-journalinator", "sharedWriteMode"),
         backupStatus: game.settings.get("fvtt-journalinator", "directModeOwnershipBackup")?.status ?? null,
+        sharedPresent: !!shared,
+        layoutPresent: !!layout,
         sharedOwner: shared?.ownership?.[game.user.id] ?? null,
         layoutOwner: layout?.ownership?.[game.user.id] ?? null,
         writable: directModeWritable()
@@ -2438,6 +2446,21 @@ async function scenarioSetupFailure(lab, check) {
     assert.equal(fixture.reply?.type, "noteCreated",
       `retry write was ${fixture.reply?.type}; player state ${JSON.stringify(playerState)}`);
     return { retry, audit, playerState, fixture: { noteId: fixture.noteId, type: fixture.reply?.type } };
+  }, { requirement });
+
+  await check(group, "fresh-player-session-after-retry-allows-writes", async () => {
+    await lab.reload("Lab Alice", { app: true });
+    const refreshed = lab.clients.get("Lab Alice");
+    await waitFor(refreshed, async () => {
+      const { directModeWritable } = await import(
+        "/modules/fvtt-journalinator/scripts/store/direct-permissions.mjs");
+      return directModeWritable();
+    }, null, { label: "fresh player sees retried setup", timeout: 30000 });
+    const fixture = await lab.createNote(refreshed, "setupfailure-fresh-retry",
+      { x: 1260, y: 520 });
+    assert.equal(fixture.reply?.type, "noteCreated",
+      `fresh player write was ${fixture.reply?.type}`);
+    return { noteId: fixture.noteId, type: fixture.reply.type };
   }, { requirement });
 
   let rollbackFailure = null;

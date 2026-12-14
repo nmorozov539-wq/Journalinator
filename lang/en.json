@@ -545,7 +545,7 @@
   "JN.Notices.NoGM": "A GM must be connected to edit shared notes.",
   "JN.Direct.Unavailable": "This action is not available in GM-free mode yet. Links, pins, routes, clipboard and history remain disabled.",
   "JN.Direct.TextUnavailable": "The Markdown editor could not be opened for this note.",
-  "JN.Direct.NotConfigured": "Direct mode is enabled, but the GM has not finished permission setup. Ask the GM to reload the world.",
+  "JN.Direct.NotConfigured": "Direct writes are not ready on this client. Ask the GM to finish permission setup, then reload Foundry.",
   "JN.Direct.PermissionsReady": "Direct-mode permissions are ready. Players can create and move shared notes without a GM.",
   "JN.Direct.PermissionsRestored": "Direct mode is off. Previous journal permissions were restored.",
   "JN.Direct.PermissionsFailed": "Direct-mode permissions could not be applied. Shared writes remain unchanged; check the console and ask the GM to reload.",
