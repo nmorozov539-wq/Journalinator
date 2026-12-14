@@ -113,6 +113,10 @@ const NOTE_DEFAULTS = () => ({
     pinStyle: "default"
   },
   links: [],
+  linkStorageVersion: 0,
+  linkMap: {},
+  linkTombstones: {},
+  linkMigration: null,
   authorId: "",
   createdAt: 0,
   updatedAt: 0,

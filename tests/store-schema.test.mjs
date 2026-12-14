@@ -158,6 +158,12 @@ test("the schema guard is pure and bounded", () => {
     ...valid, skin: { paper: "document", font: "default" }
   })), "invalid-skin");
   assert.equal(noteSchemaProblem(page({ ...valid, attachment: null })), "invalid-skin");
+  assert.equal(noteSchemaProblem(page({ ...valid, linkStorageVersion: 2 })),
+    "unsupported-graph-version");
+  assert.equal(noteSchemaProblem(page({ ...valid, linkStorageVersion: 1 })), "invalid-graph-storage");
+  assert.equal(noteSchemaProblem(page({
+    ...valid, linkStorageVersion: 1, linkMap: {}, linkTombstones: {}
+  })), null);
   assert.equal(noteSchemaProblem(null), "legacy-schema");
   assert.equal(noteSchemaProblem({
     id: "old",

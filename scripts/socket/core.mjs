@@ -7,6 +7,8 @@ import { isLinkColor, normalizeLinkColor } from "../link-colors.mjs";
 import { noteImagePath } from "../image-url.mjs";
 import { isSafeObjectKey } from "../board/keys.mjs";
 import { cardBox as sharedCardBox } from "../board/geometry.mjs";
+import { readLinks } from "../board/link-store.mjs";
+import { planAnchorPrune } from "../board/link-anchors.mjs";
 import { isFont, isPaper } from "../skins/registry.mjs";
 import { worldSchemaStatus } from "../store/schema-guard.mjs";
 import { assertUnlocked, isLeaseValid } from "../edit-session.mjs";
@@ -355,7 +357,7 @@ export function routeWaypointCleanup(shared, noteId) {
   const before = [];
   const updates = [];
   for (const sourcePage of allSharedNoteList(shared)) {
-    const links = sourcePage.system.links ?? [];
+    const links = readLinks(sourcePage);
     let touched = false;
     const next = links.map(link => {
       const routes = Array.isArray(link.routeAnchors) ? link.routeAnchors : [];
@@ -386,6 +388,15 @@ function cleanupUnlocked(noteId) {
  */
 export async function pruneSharedAnchors(shared, layout = layoutPage(shared), linkOverride = null) {
   if (!layout) return;
+  // Keyed pages must never be rewritten as legacy link arrays. Anchor cleanup is a keyed layout
+  // operation only; promotion/merge of legacy anchors is a v0-only concern.
+  const keyed = allSharedNoteList(shared).some(page =>
+    Number(page?.system?.linkStorageVersion) >= 1);
+  if (keyed) {
+    const changes = planAnchorPrune(allSharedNoteList(shared), layout);
+    if (Object.keys(changes).length) await layout.update(changes);
+    return;
+  }
   // A Foundry page update can resolve before the collection exposes its new links. Use the
   // exact array we just wrote when pruning after a link edit or deletion.
   const notes = allSharedNoteList(shared).map(page => page.id === linkOverride?.noteId
@@ -706,7 +717,10 @@ function snapshotSharedGraph(layout, pages = []) {
     layout: layout ? deepClone(layout.system) : null,
     pages: [...new Set(pages)].filter(Boolean).map(page => ({
       page,
-      links: deepClone(page.system.links ?? []),
+      // Keyed pages keep links in linkMap. The legacy array is a dormant snapshot and must not be
+      // written back over it; callers that need link changes use link-write.mjs instead.
+      keyedLinks: Number(page?.system?.linkStorageVersion) >= 1,
+      links: deepClone(readLinks(page)),
       ...rawAttachmentState(page),
       ...rawDeletedState(page)
     }))
@@ -746,7 +760,7 @@ async function restoreSharedGraph(snapshot) {
   for (const state of snapshot?.pages ?? []) {
     try {
       await state.page.update({
-        "system.links": deepClone(state.links),
+        ...(state.keyedLinks ? {} : { "system.links": deepClone(state.links) }),
         ...attachmentRestoreChanges(state, state.page.system.attachment),
         ...deletedRestoreChanges(state, state.page.system.deleted)
       });
