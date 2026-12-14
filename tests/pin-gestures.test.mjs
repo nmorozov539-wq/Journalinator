@@ -601,10 +601,13 @@ test("right drag pans over notes and pins; only text and empty-board double clic
     onCreateNoteAt: (...args) => calls.push(["create", ...args]) });
   document.body.append(canvas.root);
   canvas.pinsEnabled = true;
-  canvas.update(notes, notesStore.getLayout());
+  const layout = structuredClone(notesStore.getLayout());
+  layout.labels = { ...(layout.labels ?? {}), menuLabel: { x: 500, y: 500, text: "Menu label" } };
+  canvas.update(notes, layout);
   const card = canvas.cardEls.get(a.id);
   const text = card.querySelector(".jn-note-body");
   const pin = canvas.root.querySelector(`[data-pin-ref="n:${a.id}:main"]`);
+  const label = canvas.root.querySelector('.jn-label[data-id="menuLabel"]');
   event(text, "pointerdown", 40, 50);
   event(text, "pointerup", 40, 50);
   assert.equal(calls.some(call => call[0] === "edit"), false,
@@ -625,6 +628,15 @@ test("right drag pans over notes and pins; only text and empty-board double clic
   assert.equal(event(card, "contextmenu", 10, 10, 2), false,
     "browser context menu is suppressed");
   assert.equal(canvas.root.querySelector(".jn-context-menu")?.style.display, "none");
+
+  assert.ok(label, "the test label did not render");
+  event(label, "pointerdown", 500, 500, 2);
+  event(label, "pointerup", 500, 500, 2);
+  assert.notEqual(canvas.contextMenu.style.display, "none",
+    "a secondary click on a free label opens its context menu");
+  assert.ok(canvas.contextMenu.querySelector('[data-action="remove-label"]'),
+    "the label context menu offers removal");
+  canvas.contextMenuController.close();
 
   event(pin, "dblclick", 40, 40);
   assert.equal(calls.filter(call => call[0] === "create").length, 0);

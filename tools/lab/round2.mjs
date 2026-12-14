@@ -1417,6 +1417,22 @@ async function linksOf(client, noteId) {
   }, noteId);
 }
 
+/** A run-specific empty board region, far outside notes left by earlier lab runs. */
+function scenarioOrigin(lab, dx = 0, dy = 0) {
+  const seed = Number.parseInt(String(lab.config.runId ?? "").slice(0, 8), 16) || Date.now();
+  return {
+    x: 3200 + (seed % 1600) + dx,
+    y: 2600 + (Math.floor(seed / 1600) % 1200) + dy
+  };
+}
+
+async function fitFixtures(client, ids) {
+  await client.page.evaluate(noteIds => {
+    globalThis.labApp?._sharedCanvas?.().fitNotes(noteIds);
+  }, ids).catch(() => {});
+  await sleep(300);
+}
+
 async function cardEdge(client, noteId, side = "right") {
   return client.page.evaluate(({ id, side }) => {
     const el = document.querySelector(`.jn-card[data-id="${CSS.escape(id)}"]`);
@@ -1538,13 +1554,19 @@ async function scenarioGraphUi(lab, check) {
   await ensureNoGM(lab, alice);
   await ensureNoGM(lab, bob);
   await ensureDirect(lab);
-  const source = await lab.createNote(alice, "graph-source", { x: 620, y: 720 });
-  const target = await lab.createNote(alice, "graph-target", { x: 980, y: 720 });
-  const third = await lab.createNote(alice, "graph-third", { x: 800, y: 860 });
+  const origin = scenarioOrigin(lab);
+  const source = await lab.createNote(alice, "graph-source", { x: origin.x, y: origin.y });
+  const target = await lab.createNote(alice, "graph-target", { x: origin.x + 420, y: origin.y });
+  const third = await lab.createNote(alice, "graph-third", { x: origin.x + 210, y: origin.y + 190 });
   await lab.waitForCard(alice, source.noteId, { marker: source.marker });
   await lab.waitForCard(alice, target.noteId, { marker: target.marker });
   await lab.waitForCard(alice, third.noteId, { marker: third.marker });
   await lab.waitForCard(bob, target.noteId, { marker: target.marker });
+  // Prior runs leave notes across the shared board. Zoom onto this run's isolated fixtures so
+  // edge clicks and link hit paths cannot land on an older overlapping card.
+  const graphIds = [source.noteId, target.noteId, third.noteId];
+  await fitFixtures(alice, graphIds);
+  await fitFixtures(bob, graphIds);
 
   let linkId = null;
   let graphUiBlocked = null;
@@ -1850,18 +1872,21 @@ async function scenarioUndos(lab, check) {
   await ensureNoGM(lab, alice);
   await ensureNoGM(lab, bob);
   await ensureDirect(lab);
-  const a = await lab.createNote(alice, "undo-a", { x: 540, y: 960 });
-  const b = await lab.createNote(alice, "undo-b", { x: 860, y: 960 });
-  const c = await lab.createNote(alice, "undo-c", { x: 1180, y: 960 });
+  const origin = scenarioOrigin(lab);
+  const a = await lab.createNote(alice, "undo-a", { x: origin.x, y: origin.y });
+  const b = await lab.createNote(alice, "undo-b", { x: origin.x + 360, y: origin.y });
+  const c = await lab.createNote(alice, "undo-c", { x: origin.x + 720, y: origin.y });
   for (const fixture of [a, b, c]) {
     await lab.waitForGeometry(alice, fixture.noteId, fixture.x, fixture.y);
     await lab.waitForGeometry(bob, fixture.noteId, fixture.x, fixture.y);
   }
+  await fitFixtures(alice, [a.noteId, b.noteId, c.noteId]);
+  await fitFixtures(bob, [a.noteId, b.noteId, c.noteId]);
 
   await check(group, "move-undo-redo-toolbar-and-keyboard", async () => {
     await clearHistory(alice);
-    const original = { x: 540, y: 960 };
-    const moved = { x: 700, y: 820 };
+    const original = { x: a.x, y: a.y };
+    const moved = { x: a.x + 160, y: a.y - 140 };
     await lab.moveCard(alice, a.noteId, moved.x, moved.y);
     await lab.waitForGeometry(alice, a.noteId, moved.x, moved.y);
     const stateAfterMove = await historyState(alice);
@@ -1885,8 +1910,8 @@ async function scenarioUndos(lab, check) {
 
   await check(group, "undo-refuses-after-peer-conflict", async () => {
     await clearHistory(alice);
-    const aliceTarget = { x: 620, y: 880 };
-    const bobTarget = { x: 1280, y: 880 };
+    const aliceTarget = { x: b.x - 90, y: b.y - 80 };
+    const bobTarget = { x: b.x + 260, y: b.y - 80 };
     await lab.moveCard(alice, b.noteId, aliceTarget.x, aliceTarget.y);
     await lab.waitForGeometry(alice, b.noteId, aliceTarget.x, aliceTarget.y);
     await lab.moveCard(bob, b.noteId, bobTarget.x, bobTarget.y);
@@ -1926,7 +1951,7 @@ async function scenarioUndos(lab, check) {
     await alice.page.locator(".jn-floating-toolbar .jn-ft-btn-delete").first().click();
     await waitFor(alice, id => !(globalThis.labApp?._sharedCanvas?.().linksById?.has?.(id)),
       linkId, { label: "link deleted for undo" });
-    const peerMove = { x: 1320, y: 1040 };
+    const peerMove = { x: c.x + 120, y: c.y + 90 };
     await lab.moveCard(bob, c.noteId, peerMove.x, peerMove.y);
     await lab.waitForGeometry(alice, c.noteId, peerMove.x, peerMove.y);
     await keyboardUndo(alice);

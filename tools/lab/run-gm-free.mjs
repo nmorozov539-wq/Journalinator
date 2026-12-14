@@ -758,7 +758,9 @@ class Lab {
       await client.page.waitForFunction(() => !game.users.activeGM, null, { timeout });
       return true;
     } catch {
-      return false;
+      // A busy page can miss the polling deadline just before the state changes. Re-read once
+      // so a non-null/closed page is not reported as a phantom GM.
+      return client.page.evaluate(() => !game.users.activeGM).catch(() => false);
     }
   }
 
@@ -1602,7 +1604,7 @@ async function scenarioRollback(lab, check) {
   });
 
   await lab.close("Gamemaster");
-  const gmGone = await lab.waitNoGM(alice, 30000);
+  const gmGone = await lab.waitNoGM(alice, 60000);
   if (!gmGone) {
     const stale = await lab.state(alice).catch(() => ({}));
     check.blocked(group, "gm-disconnect-after-close", {
@@ -1644,7 +1646,7 @@ async function scenarioRollback(lab, check) {
   const gm2 = await lab.join("Gamemaster");
   const reenabled = await lab.setMode(gm2, "direct");
   await lab.close("Gamemaster");
-  const gm2Gone = await lab.waitNoGM(alice, 30000);
+  const gm2Gone = await lab.waitNoGM(alice, 60000);
   if (!gm2Gone) {
     const stale = await lab.state(alice).catch(() => ({}));
     check.blocked(group, "gm-disconnect-after-reenable-close", {
