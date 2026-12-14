@@ -402,13 +402,14 @@ test("pin merge moves keyed links across pages and undo clears the tombstone", a
   }
 });
 
-test("anchor cleanup on a keyed world deletes only unreferenced anchor keys", async () => {
+test("normalize keeps manual minors and folds legacy mains with per-anchor writes", async () => {
   const { shared, layout, alice } = await setup();
   const a = await makeKeyedNote(shared, "prune-a");
   const b = await makeKeyedNote(shared, "prune-b");
   addCard(layout, a.id, {
     referenced000001: { kind: "minor", x: 0.2, y: 0.5 },
-    orphan000000001: { kind: "minor", x: 0.8, y: 0.5 }
+    manual0000000001: { kind: "minor", x: 0.8, y: 0.5 },
+    legacyMain00001: { kind: "main", x: 0.5, y: 0, createdBy: "" }
   });
   addCard(layout, b.id);
   await a.update({
@@ -421,12 +422,15 @@ test("anchor cleanup on a keyed world deletes only unreferenced anchor keys", as
     await handleNormalizePins(shared, {}, alice.id);
     assert.ok(layout.system.cards[a.id].anchors.referenced000001,
       "a referenced minor anchor is never pruned");
-    assert.equal(Object.hasOwn(layout.system.cards[a.id].anchors, "orphan000000001"), false);
+    assert.ok(layout.system.cards[a.id].anchors.manual0000000001,
+      "a manually placed minor pin survives normalization, as before");
     assert.ok(layout.system.cards[a.id].anchors.main, "the main anchor is permanent");
+    assert.equal(Object.hasOwn(layout.system.cards[a.id].anchors, "legacyMain00001"), false,
+      "the non-canonical main id is folded into `main`");
     assertKeyedLayoutPaths(layoutWrites.log, [a.id, b.id]);
     for (const changes of layoutWrites.log) {
       for (const path of Object.keys(changes)) {
-        assert.ok(path.startsWith(`system.cards.${a.id}.anchors.-=`), path);
+        assert.ok(path.startsWith(`system.cards.${a.id}.anchors.`), path);
       }
     }
   } finally {
@@ -512,6 +516,85 @@ test("a version-0 page is migrated once by a pin write and keeps its legacy arra
     }
   } finally {
     pageWrites.restore();
+  }
+});
+
+test("mixed keyed/v0 normalization promotes, merges and canonicalizes with keyed writes", async () => {
+  const { shared, layout, alice } = await setup();
+  const target = await makeKeyedNote(shared, "mix-target");
+  const promote = await JournalEntryPage.create({
+    name: "mix-promote", type: `${MODULE_ID}.note`,
+    system: {
+      schemaVersion: 2, body: "# mix-promote", revision: 0, layout: "plain", skin: SKIN,
+      attachment: { ...ATTACHMENT }, links: [], authorId: "", createdAt: 0, updatedAt: 0,
+      deleted: null, lastSave: null, saveClaims: {}, linkStorageVersion: 0, linkMap: {}
+    }
+  }, { parent: shared });
+  const merge = await makeKeyedNote(shared, "mix-merge");
+  const canon = await makeKeyedNote(shared, "mix-canon");
+  addCard(layout, target.id);
+  addCard(layout, promote.id);
+  addCard(layout, merge.id, {
+    mergeMinor00001: { kind: "minor", x: 0.2, y: 0.5 },
+    mergeMinor00002: { kind: "minor", x: 0.2, y: 0.5 }
+  });
+  addCard(layout, canon.id, {
+    legacyMain00001: { kind: "main", x: 0.5, y: 0, createdBy: "" }
+  });
+  const promoteLink = linkFields({
+    id: "MixPromote000001", targetId: target.id, targetAnchorId: "main",
+    sourcePoint: { x: 0.4, y: 0.6 }, sourceSide: "right"
+  });
+  delete promoteLink.sourceAnchorId;
+  const mergeLink = linkFields({
+    id: "MixMerge00000001", targetId: target.id, sourceAnchorId: "mergeMinor00002"
+  });
+  const canonLink = linkFields({
+    id: "MixCanon00000001", targetId: canon.id, targetAnchorId: "legacyMain00001"
+  });
+  await promote.update({ "system.links": [promoteLink] });
+  await merge.update({ [`system.linkMap.${mergeLink.id}`]: mergeLink });
+  await canon.update({ [`system.linkMap.${canonLink.id}`]: canonLink });
+
+  const pageWrites = trackWrites(promote);
+  const layoutWrites = trackWrites(layout);
+  try {
+    await handleNormalizePins(shared, {}, alice.id);
+
+    // Promotion: the point-only endpoint gains a stable minor anchor on its owner card.
+    assert.equal(promote.system.linkStorageVersion, 1);
+    assert.deepEqual(promote.system.links, [promoteLink], "legacy array stays dormant");
+    const promotedLink = readLinks(promote)[0];
+    assert.ok(promotedLink.sourceAnchorId, "the legacy endpoint was promoted");
+    assert.equal(
+      layout.system.cards[promote.id].anchors[promotedLink.sourceAnchorId].kind, "minor");
+    assertNoWholeLinkWrites(pageWrites.log);
+
+    // Merge: the two coincident minors fold into the deterministic first id.
+    const mergedLink = readLinks(merge)[0];
+    assert.equal(mergedLink.sourceAnchorId, "mergeMinor00001");
+    assert.equal(Object.hasOwn(layout.system.cards[merge.id].anchors, "mergeMinor00002"), false);
+    assert.deepEqual(layout.system.cards[merge.id].anchors.mergeMinor00001,
+      { kind: "minor", x: 0.2, y: 0.5 });
+
+    // Canonicalization: the legacy main id is folded into `main` and the link follows.
+    assert.equal(readLinks(canon)[0].targetAnchorId, "main");
+    assert.equal(layout.system.cards[canon.id].anchors.main.kind, "main");
+    assert.equal(Object.hasOwn(layout.system.cards[canon.id].anchors, "legacyMain00001"), false);
+
+    assertKeyedLayoutPaths(layoutWrites.log, [target.id, promote.id, merge.id, canon.id]);
+    for (const changes of pageWrites.log) {
+      for (const path of Object.keys(changes)) {
+        assert.ok(
+          path.startsWith("system.linkMap") || path === "system.linkStorageVersion"
+            || path === "system.linkMigration",
+          path
+        );
+      }
+    }
+  } finally {
+    pageWrites.restore();
+    layoutWrites.restore();
   }
 });
 
