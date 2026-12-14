@@ -600,7 +600,7 @@ class PrivateStore {
     const container = this.container();
     if (!container) throw new Error(t("JN.Private.ContainerMissing"));
     const name = this.uniqueName(this.defaultName(user)).slice(0, MAX_NAME_LENGTH);
-    return JournalEntryPage.create({
+    const created = await JournalEntryPage.create({
       name,
       type: PRIVATE_TYPE,
       system: {},
@@ -614,6 +614,14 @@ class PrivateStore {
         }
       }
     }, { parent: container });
+    // Foundry may add the creating GM as an explicit OWNER even when the requested ownership
+    // names only the player. A later GM-free direct save requires exactly one owner grant, so
+    // normalize the created page before anyone starts using it as an active workspace.
+    await updateOwnership(created, user.id);
+    if (this.assignmentProblem(created, user.id)) {
+      throw new Error(t("JN.Private.NotOwner"));
+    }
+    return created;
   }
 
   /**

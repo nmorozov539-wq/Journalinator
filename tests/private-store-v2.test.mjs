@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
+import { JournalEntryPage, installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
 import {
   privateStore, emptyWorkspace, normalizeWorkspace, inspectWorkspace,
   WORKSPACE_FORMAT, NOTE_SCHEMA_VERSION, PrivateIncompatibleFormat
@@ -48,6 +48,28 @@ test("createFor writes an empty format 3 workspace with history", async () => {
   assert.equal(status.rev, 0);
   assert.deepEqual(status.workspace, emptyWorkspace());
   assert.deepEqual(inspectWorkspace(page), status, "standalone inspector matches the store method");
+});
+
+test("GM-created private page drops an injected GM owner before direct player saves", async () => {
+  const gm = makeUser("InjectedGMOwner01", { isGM: true, name: "GM" });
+  const originalCreate = JournalEntryPage.create;
+  JournalEntryPage.create = async (...args) => {
+    const page = await originalCreate(...args);
+    page.ownership[gm.id] = 3;
+    return page;
+  };
+  game.user = gm;
+  try {
+    const page = await privateStore.createFor(owner);
+    assert.equal(privateStore.assignmentProblem(page, owner.id), null);
+    assert.equal(page.ownership[owner.id], 3);
+    assert.equal(page.ownership[gm.id], undefined);
+    game.user = owner;
+    assert.equal(privateStore.canSaveNow(page), true);
+  } finally {
+    JournalEntryPage.create = originalCreate;
+    game.user = owner;
+  }
 });
 
 test("reserved layout extension buckets survive private normalization", () => {
