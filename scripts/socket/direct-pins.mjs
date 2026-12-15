@@ -342,14 +342,15 @@ async function handleDirectConvertPin(shared, layout, live, action, senderUserId
       const id = freshAnchorId(anchors, () => foundry.utils.randomID());
       if (!id) return rejectedOutcome("anchorIdUnavailable");
       targetRef = `n:${action.noteId}:${id}`;
-      targetValue = { kind: "minor", x: action.x, y: action.y, createdBy: senderUserId };
+      targetValue = { kind: "minor", x: action.x, y: action.y,
+        createdBy: senderUserId, appearance: null };
       path = `system.cards.${action.noteId}.anchors.${id}`;
     } else {
       const id = freshPinId(safePinMap(layout));
       if (!id) return rejectedOutcome("pinIdUnavailable");
       targetRef = `p:${id}`;
       targetValue = { noteId: "", x: action.x, y: action.y,
-        isDefault: false, createdBy: senderUserId };
+        isDefault: false, createdBy: senderUserId, appearance: null };
       path = `system.pins.${id}`;
     }
     receipt = { kind: "convert", status: "pending", source: action.ref,
@@ -384,7 +385,9 @@ async function handleDirectConvertPin(shared, layout, live, action, senderUserId
   }
   const historyChanges = [
     { target: "layout", noteId: null, path: path.slice("system.".length),
-      before: undefined, after: deepClone(receipt.targetValue) },
+      before: undefined,
+      after: deepClone(path.split(".").slice(1).reduce(
+        (value, key) => value?.[key], layout.system)) },
     ...(merged.historyChanges ?? [])
   ];
   return appliedOutcome([], { operationId, converted: true, targetRef: receipt.target,
@@ -411,7 +414,7 @@ function mainRedistributionPlan(shared, layout, page, senderUserId) {
     if (!pick) return null;
     if (pick.anchorId) return { ref: pinRef(page.id, pick.anchorId), anchor: pick.anchor };
     const anchor = { kind: "minor", x: pick.anchor.x, y: pick.anchor.y,
-      createdBy: senderUserId };
+      createdBy: senderUserId, appearance: null };
     if (Object.keys(hub.anchors ?? {}).length >= MAX_CARD_ANCHORS) return null;
     const id = freshAnchorId(hub.anchors ?? {}, () => foundry.utils.randomID());
     if (!id) return null;
@@ -541,7 +544,7 @@ async function handleDirectRedistributeMain(shared, layout, page, message, sende
   const historyChanges = [
     ...receipt.plan.anchors.map(anchor => ({ target: "layout", noteId: null,
       path: `cards.${page.id}.anchors.${anchor.id}`, before: undefined,
-      after: deepClone(anchor.after) })),
+      after: deepClone(layout.system.cards?.[page.id]?.anchors?.[anchor.id]) })),
     ...mergeHistoryChanges(shared, layout, receipt.plan)
   ];
   return appliedOutcome([], { noteId: page.id, enabled: false,
