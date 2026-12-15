@@ -3,8 +3,8 @@
  *
  * These tests pin the narrow contract: only requested `system.attachment.<field>` keys are written,
  * different fields/notes merge, failures are per note/field and never roll back durable work, the
- * schema/deleted/lease gates still apply, and main-pin disabling is refused rather than silently
- * running the relay's link redistribution.
+ * schema/deleted/lease gates still apply, and a referenced main-pin disable is refused rather
+ * than silently running the relay's link redistribution.
  */
 
 import { test } from "node:test";

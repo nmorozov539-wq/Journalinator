@@ -29,6 +29,7 @@ import {
 import {
   ROUND2_REQUIREMENTS, ROUND2_SCENARIOS, runRound2Scenario
 } from "./round2.mjs";
+import { runRound3Scenario } from "./round3.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "../..");
@@ -40,7 +41,7 @@ const MODULE_ID = "fvtt-journalinator";
 const ENTRY_URL = "/modules/fvtt-journalinator/scripts/init.mjs";
 const SCENARIOS = new Set([
   "ui", "core", "links", "defects", "rollback", "reload", "restart",
-  ...ROUND2_SCENARIOS
+  ...ROUND2_SCENARIOS, "round3"
 ]);
 const SKIN = { paper: "amber", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 };
 
@@ -63,7 +64,7 @@ Options:
   --foundry-main=PATH    Foundry main.mjs (default: ${DEFAULT_FOUNDRY_MAIN})
   --out=PATH             Evidence directory (default: ${DEFAULT_OUT_ROOT}/run-<runId>)
   --scenario=LIST        Comma-separated: ui|core|links|defects|rollback|reload|restart|
-                         private|users|multitab|recovery|boardui|gmflap|setupfailure|all
+                         private|users|multitab|recovery|boardui|gmflap|setupfailure|round3|all
                          (default: all)
   --headful              Show the browser
   --help                 Show this text
@@ -1904,6 +1905,7 @@ async function run() {
       else if (ROUND2_SCENARIOS.includes(name)) {
         await runRound2Scenario(name, { lab, check, server, artifacts });
       }
+      else if (name === "round3") await runRound3Scenario({ lab, check, server, artifacts });
     };
     for (const name of selected) {
       await runScenario(name);
