@@ -29,6 +29,7 @@ import { createTransferController } from "./journal-app/transfers.mjs";
 import { createUndoController } from "./journal-app/undo.mjs";
 import { createClipboardController } from "./journal-app/clipboard.mjs";
 import { createActions } from "./journal-app/actions.mjs";
+import { isNoteContentChange } from "../note-content-change.mjs";
 
 // Public creation helpers live in the creation module; keep the stable journal-app exports.
 export {
@@ -588,7 +589,7 @@ export default class JournalApp extends ApplicationV2 {
     return null;
   }
 
-  #handlePageChange(document, kind) {
+  #handlePageChange(document, kind, changes = null) {
     const scope = this.#documentScope(document);
     if (!scope) return;
     if (this.#view === "private") {
@@ -629,6 +630,12 @@ export default class JournalApp extends ApplicationV2 {
       this.#scheduleShellRender();
       return;
     }
+    if (kind === "update" && document?.type === "fvtt-journalinator.note"
+        && isNoteContentChange(document, changes) && this.#canvas?.root?.isConnected
+        && this.#canvas.refreshNote?.(document.id)) {
+      this._search.updateFilterIndicator();
+      return;
+    }
     if (this.#boardFrame !== null) return;
     this.#boardFrame = window.requestAnimationFrame(() => {
       this.#boardFrame = null;
@@ -656,7 +663,7 @@ export default class JournalApp extends ApplicationV2 {
     this.#hookIds.push(["createJournalEntryPage", Hooks.on("createJournalEntryPage",
       page => this.#handlePageChange(page, "create"))]);
     this.#hookIds.push(["updateJournalEntryPage", Hooks.on("updateJournalEntryPage",
-      page => this.#handlePageChange(page, "update"))]);
+      (page, changes) => this.#handlePageChange(page, "update", changes))]);
     this.#hookIds.push(["deleteJournalEntryPage", Hooks.on("deleteJournalEntryPage",
       page => this.#handlePageChange(page, "delete"))]);
     this.#hookIds.push(["updateJournalEntry", Hooks.on("updateJournalEntry",

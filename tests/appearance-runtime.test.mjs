@@ -163,6 +163,26 @@ test("settings, document and definition invalidations reach subscribers and hook
   disposeAppearanceRuntime();
 });
 
+test("Markdown saves do not invalidate global appearance or preload state", async () => {
+  fresh();
+  const { startAppearanceRuntime, disposeAppearanceRuntime } =
+    await import("../scripts/appearance/runtime.mjs");
+  disposeAppearanceRuntime();
+  const api = await startAppearanceRuntime();
+  const events = [];
+  api.subscribe({}, event => events.push(event));
+  const note = { type: "fvtt-journalinator.note" };
+  Hooks.callAll("updateJournalEntryPage", note, { _id: "TestNote00000001",
+    _stats: { modifiedTime: 123 }, system: { body: "# Saved", revision: 1,
+      updatedAt: 123, lastSave: { at: 123 }, saveClaims: {}, directHistory: [] } });
+  await new Promise(resolve => queueMicrotask(resolve));
+  assert.equal(events.length, 0, "body-only updates need no global appearance refresh");
+  Hooks.callAll("updateJournalEntryPage", note, { system: { appearance: { revision: 1 } } });
+  await new Promise(resolve => queueMicrotask(resolve));
+  assert.ok(events.some(event => event.types.includes("settings")));
+  disposeAppearanceRuntime();
+});
+
 test("late legacy theme registration bridges compatibility definitions", async () => {
   fresh();
   const { installAppearanceRuntime, startAppearanceRuntime, disposeAppearanceRuntime, getAppearanceRuntime } =

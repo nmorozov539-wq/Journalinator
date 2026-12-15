@@ -409,6 +409,32 @@ test("a note update that flips shared compatibility rebuilds the shell controls"
   }
 });
 
+test("a Markdown save refreshes its card without rebuilding the whole large board", async () => {
+  const note = await makeNote("Narrow body refresh", gm.id);
+  const { app } = await mountApp();
+  app.rendered = true;
+  const canvas = app._sharedCanvas();
+  const refresh = canvas.refreshNote;
+  const update = canvas.update;
+  let specific = 0, whole = 0;
+  canvas.refreshNote = id => { specific++; return refresh.call(canvas, id); };
+  canvas.update = (...args) => { whole++; return update.apply(canvas, args); };
+  try {
+    await note.update({ "system.body": "# Narrow body refresh\n\nSaved text",
+      "system.revision": 1, _stats: { modifiedTime: Date.now() } });
+    assert.equal(await waitFor(() => specific > 0), true);
+    assert.equal(whole, 0, "body-only updates avoid a whole-canvas pass");
+    assert.match(canvas.cardEls.get(note.id)?.textContent ?? "", /Saved text/);
+    await note.update({ "system.attachment.mainSnapRadius": 32 });
+    assert.equal(await waitFor(() => whole > 0), true,
+      "graph and attachment changes still refresh the full board");
+  } finally {
+    canvas.refreshNote = refresh;
+    canvas.update = update;
+    await app._onClose();
+  }
+});
+
 test("shared lease events do not rebuild an unrelated private board", async () => {
   const shared = await makeNote("Shared lease", gm.id);
   privateStore.findActive(gm.id) ?? await privateStore.createFor(gm);

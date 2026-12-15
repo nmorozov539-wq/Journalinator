@@ -7,6 +7,7 @@
  */
 
 import { SETTINGS } from "../types.mjs";
+import { isNoteContentChange } from "../../note-content-change.mjs";
 
 export function createHookBridge({
   hooks = null,
@@ -49,7 +50,8 @@ export function createHookBridge({
       if (matches(SETTINGS.interfaceSnapshot)) events.emit("settings", []);
       schedulePreload();
     });
-    addHook("updateJournalEntryPage", () => {
+    addHook("updateJournalEntryPage", (page, changes) => {
+      if (isNoteContentChange(page, changes)) return;
       events.emit("settings", []);
       schedulePreload();
     });
