@@ -27,7 +27,7 @@ Undo/Redo has three independent scopes: general canvas, private canvas and nativ
 - **Editing, stamps and pins.** The title/body mirror and transparent textarea use matching size, weight and line metrics so the caret and typing stay aligned. Clicking an untouched title, image link or annotation inside the editor selects only the replacement text, excluding `#`, `##` and `![](...)`. Stamps use one resolved glyph mask so they render as ink shapes, not textured squares. Delete/Backspace removes a selected canvas or note pin reliably, while permanent main pins remain protected.
 - **Outside-click editing.** A left-click outside the note and its own controls saves, closes and releases the lease. Clicks on the note controls, popovers, image dialog or native Foundry file picker stay inside the edit.
 - **Autosave and live viewing.** Edits save automatically and other viewers see the rendered text update. The status row reports `Saved`, `Saving…`, offline, recovery-storage and failure states. Unsaved text is kept in a local browser draft and can be compared or recovered.
-- **Whole-note GM-mediated leases.** One editor owns a note at a time. Other clients can read it but cannot mutate, drag, resize, restyle or delete it. The GM can force-unlock after an explicit confirmation. A missing GM leaves shared notes read-only.
+- **Shared editing modes.** The default GM relay mode uses whole-note leases: one editor owns a note at a time, and a missing GM leaves shared notes read-only. In the optional direct mode, players with the GM-provisioned ownership grants can create and edit shared notes without a connected GM. Direct writes use document ownership, narrow updates and conflict checks; the GM still controls setup and administration.
 - **History and recovery.** Each note keeps up to 20 distinct text snapshots with a session-start checkpoint, periodic checkpoints and a mandatory pre-restore checkpoint. The history dialog previews versions and restores text only; geometry, pins, appearance and threads are not restored. Local recovery drafts are author-local.
 - **Private canvas.** Each user has an owner-scoped private workspace using the same creation, layout, skin, editor, history and trash controls. Private editing uses a local per-note tab lock. When an active GM is online, private saves go through that GM’s workspace revision queue. Without a GM, direct saves use a workspace lock within the same browser profile when Web Locks are available. Private previews, drafts and history stay off the shared canvas.
 - **Activity foundation.** Shared saves record deduplicated activity counters in the existing hidden journal page. There is no statistics screen or ranking UI, and private writing never enters shared activity.
@@ -56,7 +56,12 @@ Use a separate checkout for development; the local canonical checkout may be lin
 
 ## Private canvases
 
-Private canvases are isolated through application UI and Foundry document ownership, not encryption. The shared canvas must never include private content, and private work is not a live shared document. Private writes use owner-scoped workspace revisions and a local note lock instead of the shared GM edit lease.
+Private canvases are isolated through application UI and Foundry document ownership for **writes**.
+They are not confidential from connected clients: Foundry sends journal page flags, including
+the plaintext private workspace, to other players even when they cannot open or edit its page.
+Do not store secrets there. The shared canvas must never include private content, and private
+work is not a live shared document. Private writes use owner-scoped workspace revisions and a
+local note lock instead of the shared GM edit lease.
 
 ## Development
 
