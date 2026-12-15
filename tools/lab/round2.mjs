@@ -2032,6 +2032,8 @@ function elapsedMs(start) {
   return Number(process.hrtime.bigint() - start) / 1e6;
 }
 
+const median = values => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
+
 async function scenarioPerf(lab, check) {
   const group = "perf";
   const requirement = "L1-perf";
@@ -2044,50 +2046,70 @@ async function scenarioPerf(lab, check) {
   await lab.waitForCard(bob, fixture.noteId, { marker: fixture.marker });
 
   await check(group, "app-open-and-first-render", async () => {
-    await alice.page.evaluate(async () => {
-      try { await globalThis.labApp?.close?.({ reason: "lab-perf" }); } catch {}
-    });
-    await sleep(250);
-    const start = process.hrtime.bigint();
-    await lab.openApp(alice);
-    const ms = elapsedMs(start);
-    assert.ok(ms > 0 && ms < 30000, `app open/render ${ms.toFixed(1)} ms`);
-    return { ms: Number(ms.toFixed(1)) };
+    const samples = [];
+    for (let index = 0; index < 3; index++) {
+      await alice.page.evaluate(async () => {
+        try { await globalThis.labApp?.close?.({ reason: "lab-perf" }); } catch {}
+      });
+      await sleep(250);
+      const start = process.hrtime.bigint();
+      await lab.openApp(alice);
+      const ms = elapsedMs(start);
+      assert.ok(ms > 0 && ms < 30000, `app open/render ${ms.toFixed(1)} ms`);
+      samples.push(Number(ms.toFixed(1)));
+    }
+    return { ms: median(samples), samples, fixedHarnessDelayMs: 500 };
   }, { requirement });
 
   await check(group, "save-round-trip", async () => {
-    const session = await tabSessionId(alice);
-    const grant = await beginEdit(alice, fixture.noteId, session);
-    assert.equal(grant.type, "noteEditGranted");
-    const body = `# ${fixture.marker}\n\nPerf save ${randomId(3)}`;
-    const start = process.hrtime.bigint();
-    const ack = await saveBody(alice, {
-      noteId: fixture.noteId, lease: grant.lease, sequence: 1,
-      baseRevision: grant.revision, body, requestId: `perf-${randomId(4)}`
-    });
-    const ms = elapsedMs(start);
-    assert.equal(ack.type, "noteSaveAck");
-    await endEdit(alice, fixture.noteId, grant.lease).catch(() => {});
-    return { ms: Number(ms.toFixed(1)), settleWindowIncluded: true, ackRevision: ack.revision };
+    const samples = [];
+    for (let index = 0; index < 3; index++) {
+      const session = await tabSessionId(alice);
+      const grant = await beginEdit(alice, fixture.noteId, session);
+      assert.equal(grant.type, "noteEditGranted");
+      const body = `# ${fixture.marker}\n\nPerf save ${randomId(3)}`;
+      const start = process.hrtime.bigint();
+      const result = await alice.page.evaluate(async payload => {
+        const browserStart = performance.now();
+        const ack = await globalThis.jn.requestEditReply({
+          type: "saveNoteBody", noteId: payload.noteId, lease: payload.lease,
+          sequence: 1, baseRevision: payload.revision, body: payload.body,
+          geometry: null, eventIds: []
+        }, { timeoutMs: 30000 });
+        return { ack, browserMs: performance.now() - browserStart };
+      }, { noteId: fixture.noteId, lease: grant.lease, revision: grant.revision, body });
+      const ms = elapsedMs(start);
+      assert.equal(result.ack.type, "noteSaveAck");
+      samples.push({ hostMs: Number(ms.toFixed(1)),
+        browserMs: Number(result.browserMs.toFixed(1)), revision: result.ack.revision });
+      await endEdit(alice, fixture.noteId, grant.lease).catch(() => {});
+    }
+    return { ms: median(samples.map(sample => sample.hostMs)), samples,
+      settleWindowIncluded: true, settleWindowMs: 600,
+      typingLatencyMeasured: false };
   }, { requirement });
 
   await check(group, "move-to-peer-render", async () => {
-    const before = await lab.noteState(bob, fixture.noteId);
-    const x = 1470 + Math.floor(Math.random() * 40);
-    const y = 400;
-    const start = process.hrtime.bigint();
-    const moved = await lab.moveCard(alice, fixture.noteId, x, y);
-    await lab.waitForGeometry(bob, fixture.noteId, x, y);
-    await lab.waitForCard(bob, fixture.noteId, { marker: fixture.marker });
-    const ms = elapsedMs(start);
-    const after = await lab.noteState(bob, fixture.noteId);
-    assert.notEqual(moved.reply, false);
-    assert.equal(after.card.x, x);
-    return {
-      ms: Number(ms.toFixed(1)),
-      worldDeltaX: x - before.card.x,
-      worldDeltaY: y - before.card.y
-    };
+    const samples = [];
+    for (let index = 0; index < 3; index++) {
+      const before = await lab.noteState(bob, fixture.noteId);
+      const x = 1470 + index * 35;
+      const y = 400 + index * 20;
+      const start = process.hrtime.bigint();
+      const moved = await lab.moveCard(alice, fixture.noteId, x, y);
+      const ackMs = elapsedMs(start);
+      await lab.waitForGeometry(bob, fixture.noteId, x, y);
+      await lab.waitForCard(bob, fixture.noteId, { marker: fixture.marker });
+      const ms = elapsedMs(start);
+      const after = await lab.noteState(bob, fixture.noteId);
+      assert.notEqual(moved.reply, false);
+      assert.equal(after.card.x, x);
+      samples.push({ hostMs: Number(ms.toFixed(1)), ackMs: Number(ackMs.toFixed(1)),
+        peerAfterAckMs: Number((ms - ackMs).toFixed(1)),
+        worldDeltaX: x - before.card.x, worldDeltaY: y - before.card.y,
+        moduleEmits: moved.emits.length });
+    }
+    return { ms: median(samples.map(sample => sample.hostMs)), samples };
   }, { requirement });
 
   await check(group, "stored-note-bytes", async () => {
@@ -2105,6 +2127,153 @@ async function scenarioPerf(lab, check) {
     }, fixture.noteId);
     assert.ok(bytes.systemBytes > 0);
     return bytes;
+  }, { requirement });
+
+  await check(group, "profile-open-and-save-path", async () => {
+    await alice.page.evaluate(async () => {
+      const { default: Canvas } = await import(
+        "/modules/fvtt-journalinator/scripts/app/canvas.mjs");
+      const { default: App } = await import(
+        "/modules/fvtt-journalinator/scripts/app/journal-app.mjs");
+      const data = globalThis.labPerfProfile = { calls: {} };
+      const wrap = (owner, key, label) => {
+        const original = owner[key];
+        owner[key] = function (...args) {
+          const started = performance.now();
+          if (label === "canvasUpdate") {
+            data.updateStacks ??= [];
+            data.updateStacks.push(new Error().stack?.split("\n").slice(1, 7).join("\n"));
+          }
+          const finish = () => {
+            const row = data.calls[label] ?? { count: 0, ms: 0 };
+            row.count++;
+            row.ms += performance.now() - started;
+            data.calls[label] = row;
+          };
+          const result = original.apply(this, args);
+          if (result?.then) return result.finally(finish);
+          finish();
+          return result;
+        };
+        data[`restore_${label}`] = () => { owner[key] = original; };
+      };
+      wrap(Canvas.prototype, "update", "canvasUpdate");
+      wrap(Canvas.prototype, "refreshGeometry", "refreshGeometry");
+      wrap(App.prototype, "_renderHTML", "renderHTML");
+      wrap(App.prototype, "_prepareContext", "prepareContext");
+    });
+    await alice.page.evaluate(async () => {
+      await globalThis.labApp?.close?.({ reason: "lab-profile" });
+    });
+    await lab.openApp(alice);
+    const open = await alice.page.evaluate(() => {
+      const data = globalThis.labPerfProfile;
+      const calls = structuredClone(data.calls);
+      data.calls = {};
+      data.updateStacks = [];
+      return calls;
+    });
+    const installCardTimers = async client => client.page.evaluate(id => {
+      const canvas = labApp._sharedCanvas();
+      const data = globalThis.labPerfProfile ?? (globalThis.labPerfProfile = { calls: {} });
+      const originalUpdate = canvas.update;
+      const originalRefresh = canvas.refreshNote;
+      const originalCard = canvas.cards.renderCard;
+      const originalKey = canvas.cards.cardRenderKey;
+      const count = (name, started) => {
+        const row = data.calls[name] ?? { count: 0, ms: 0 };
+        row.count++;
+        row.ms += performance.now() - started;
+        data.calls[name] = row;
+      };
+      canvas.update = function (...args) { const t = performance.now();
+        const result = originalUpdate.apply(this, args); count("canvasUpdateInstance", t); return result; };
+      canvas.refreshNote = function (...args) { const t = performance.now();
+        const result = originalRefresh.apply(this, args); count("refreshNote", t); return result; };
+      canvas.cards.renderCard = function (...args) { const t = performance.now();
+        const result = originalCard.apply(this, args); count("renderCard", t); return result; };
+      canvas.cards.cardRenderKey = function (...args) { const t = performance.now();
+        const result = originalKey.apply(this, args); count("cardRenderKey", t); return result; };
+      data.pageChanges = [];
+      data.entryChanges = [];
+      const hook = Hooks.on("updateJournalEntryPage", (page, changes) => {
+        if (page.id === id) data.pageChanges.push({
+          top: Object.keys(changes ?? {}), system: Object.keys(changes?.system ?? {})
+        });
+      });
+      const entryHook = Hooks.on("updateJournalEntry", (entry, changes) => {
+        if (entry.id === game.settings.get("fvtt-journalinator", "containerIds").shared) {
+          data.entryChanges.push(Object.keys(changes ?? {}));
+        }
+      });
+      data.restoreCard = () => { canvas.update = originalUpdate;
+        canvas.refreshNote = originalRefresh; canvas.cards.renderCard = originalCard;
+        canvas.cards.cardRenderKey = originalKey; Hooks.off("updateJournalEntryPage", hook);
+        Hooks.off("updateJournalEntry", entryHook); };
+      data.calls = {};
+    }, fixture.noteId);
+    await installCardTimers(alice);
+    await installCardTimers(bob);
+    const session = await tabSessionId(alice);
+    const grant = await beginEdit(alice, fixture.noteId, session);
+    assert.equal(grant.type, "noteEditGranted");
+    const body = `# ${fixture.marker}\n\nProfile save ${randomId(3)}`;
+    const started = process.hrtime.bigint();
+    const ack = await saveBody(alice, { noteId: fixture.noteId,
+      lease: grant.lease, sequence: 1, baseRevision: grant.revision, body });
+    const hostMs = elapsedMs(started);
+    assert.equal(ack.type, "noteSaveAck");
+    await endEdit(alice, fixture.noteId, grant.lease);
+    const collect = async client => client.page.evaluate(() => {
+      const data = globalThis.labPerfProfile;
+      const value = { calls: data.calls, pageChanges: data.pageChanges,
+        entryChanges: data.entryChanges, updateStacks: data.updateStacks };
+      data.restoreCard?.();
+      for (const [key, fn] of Object.entries(data)) {
+        if (key.startsWith("restore_") && typeof fn === "function") fn();
+      }
+      return value;
+    });
+    return { open, save: { hostMs: Number(hostMs.toFixed(1)),
+      alice: await collect(alice), bob: await collect(bob) } };
+  }, { requirement });
+
+  await check(group, "save-network-and-gm-work", async () => {
+    const watch = async client => {
+      const session = await client.page.context().newCDPSession(client.page);
+      const frames = { sent: 0, received: 0, sentBytes: 0, receivedBytes: 0 };
+      await session.send("Network.enable");
+      for (const [event, direction] of [["Network.webSocketFrameSent", "sent"],
+        ["Network.webSocketFrameReceived", "received"]]) {
+        session.on(event, ({ response }) => {
+          frames[direction]++;
+          frames[`${direction}Bytes`] += new TextEncoder().encode(
+            response?.payloadData ?? "").byteLength;
+        });
+      }
+      return { session, frames };
+    };
+    const [a, b] = await Promise.all([watch(alice), watch(bob)]);
+    try {
+      const editSession = await tabSessionId(alice);
+      const grant = await beginEdit(alice, fixture.noteId, editSession);
+      assert.equal(grant.type, "noteEditGranted");
+      const body = `# ${fixture.marker}\n\nNetwork save ${randomId(3)}`;
+      const ack = await saveBody(alice, { noteId: fixture.noteId,
+        lease: grant.lease, sequence: 1, baseRevision: grant.revision, body });
+      assert.equal(ack.type, "noteSaveAck");
+      await bob.page.waitForFunction(({ id, body }) => {
+        const ids = game.settings.get("fvtt-journalinator", "containerIds");
+        return game.journal.get(ids.shared)?.pages?.get(id)?.system?.body === body;
+      }, { id: fixture.noteId, body }, { timeout: 20000 });
+      await endEdit(alice, fixture.noteId, grant.lease);
+      const activeGM = await alice.page.evaluate(() => game.users.activeGM?.id ?? null);
+      assert.equal(activeGM, null);
+      return { alice: a.frames, bob: b.frames, activeGM,
+        scope: "all Foundry WebSocket frames during grant, save and end-edit" };
+    } finally {
+      await Promise.all([a.session.detach(), b.session.detach()]);
+    }
   }, { requirement });
 }
 

@@ -41,7 +41,7 @@ const MODULE_ID = "fvtt-journalinator";
 const ENTRY_URL = "/modules/fvtt-journalinator/scripts/init.mjs";
 const SCENARIOS = new Set([
   "ui", "core", "links", "defects", "rollback", "reload", "restart",
-  ...ROUND2_SCENARIOS, "round3"
+  ...ROUND2_SCENARIOS, "round3", "round3pins"
 ]);
 const SKIN = { paper: "amber", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 };
 
@@ -64,9 +64,10 @@ Options:
   --foundry-main=PATH    Foundry main.mjs (default: ${DEFAULT_FOUNDRY_MAIN})
   --out=PATH             Evidence directory (default: ${DEFAULT_OUT_ROOT}/run-<runId>)
   --scenario=LIST        Comma-separated: ui|core|links|defects|rollback|reload|restart|
-                         private|users|multitab|recovery|boardui|gmflap|setupfailure|round3|all
+                         private|users|multitab|recovery|boardui|gmflap|setupfailure|round3|round3pins|all
                          (default: all)
   --headful              Show the browser
+  --skip-mode-restore    Perf-only lab run; restore the fixed world snapshot after shutdown
   --help                 Show this text
 
 Exit codes: 0 all selected checks passed; 1 at least one check failed (a reproduced defect is a
@@ -88,7 +89,7 @@ function parseArgs(argv) {
 }
 
 function parseScenarios(raw) {
-  if (!raw || raw === "all") return [...SCENARIOS];
+  if (!raw || raw === "all") return [...SCENARIOS].filter(name => name !== "round3pins");
   const selected = String(raw).split(",").map(value => value.trim()).filter(Boolean);
   for (const scenario of selected) {
     if (!SCENARIOS.has(scenario)) throw new Error(`Unknown scenario: ${scenario}`);
@@ -110,6 +111,10 @@ function buildConfig(args) {
   const moduleSource = path.resolve(args.moduleSource ?? REPO_ROOT);
   const runId = randomId(10);
   const outDir = path.resolve(args.out ?? path.join(DEFAULT_OUT_ROOT, `run-${runId}`));
+  const scenarios = parseScenarios(args.scenario);
+  if (args.skipModeRestore === true && (scenarios.length !== 1 || scenarios[0] !== "perf")) {
+    throw new Error("--skip-mode-restore is only available for the disposable perf scenario");
+  }
   return {
     runId,
     port,
@@ -126,7 +131,8 @@ function buildConfig(args) {
     restartServer: args.restartServer === true,
     syncModule: args.syncModule === true,
     headful: args.headful === true,
-    scenarios: parseScenarios(args.scenario),
+    skipModeRestore: args.skipModeRestore === true,
+    scenarios,
     playwright: args.playwright ? path.resolve(args.playwright) : DEFAULT_PLAYWRIGHT
   };
 }
@@ -1911,6 +1917,10 @@ async function run() {
         await runRound2Scenario(name, { lab, check, server, artifacts });
       }
       else if (name === "round3") await runRound3Scenario({ lab, check, server, artifacts });
+      else if (name === "round3pins") await runRound3Scenario({ lab, server, artifacts,
+        check: (group, title, action, options) => title ===
+          "two-player-pin-merge-convert-and-main-redistribution"
+          ? check(group, title, action, options) : Promise.resolve() });
     };
     for (const name of selected) {
       await runScenario(name);
@@ -1920,7 +1930,7 @@ async function run() {
 
     // Restore the mode the lab was in before this run. This is a lab cleanup step, not a
     // product operation: direct mode leaves the recorded backup in place for a later rollback.
-    if (!lab.clients.has("Gamemaster")) {
+    if (!config.skipModeRestore && !lab.clients.has("Gamemaster")) {
       const gmFinal = await lab.join("Gamemaster");
       await lab.setMode(gmFinal, lab.initialMode);
       const finalState = await lab.state(gmFinal);
