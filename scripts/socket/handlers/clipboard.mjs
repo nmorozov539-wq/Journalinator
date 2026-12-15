@@ -681,7 +681,111 @@ export async function handleClipboardRemoveShared(shared, message, senderUserId)
   });
 }
 
-/** Direct Cut cleanup supports note-only transfers after a durable shared destination receipt. */
+/** Snapshot only the graph entries a Cut must change. The receipt is the retry plan. */
+function directCutPlan(shared, noteIds, freePinIds) {
+  const removedRefs = new Set(freePinIds.map(id => `p:${id}`));
+  const deletedIds = new Set(noteIds);
+  const layout = layoutPage(shared);
+  const pins = [];
+  const pinLinks = [];
+  for (const id of freePinIds) {
+    const pin = layout?.system?.pins?.[id];
+    if (!pin || pin.noteId) return null;
+    pins.push({ id, before: deepClone(pin) });
+  }
+  for (const [id, link] of Object.entries(layout?.system?.pinLinks ?? {})) {
+    if (removedRefs.has(link?.source) || removedRefs.has(link?.target)) {
+      if (!validAnchorId(id)) return null;
+      pinLinks.push({ id, before: deepClone(link) });
+    }
+  }
+  const links = [];
+  for (const owner of allSharedNoteList(shared)) {
+    for (const link of readLinks(owner)) {
+      let after = link;
+      if (endpointRemoved(link, owner.id, removedRefs)) after = null;
+      else {
+        const routes = link.routeAnchors;
+        if (Array.isArray(routes)) {
+          const kept = routes.filter(entry => !removedRefs.has(routePinRef(entry))
+            && !deletedIds.has(entry?.noteId));
+          if (kept.length !== routes.length) after = { ...link, routeAnchors: kept };
+        }
+      }
+      if (after !== link) links.push({ ownerId: owner.id, id: link.id,
+        before: deepClone(link), after: after ? deepClone(after) : null });
+    }
+  }
+  return { pins, pinLinks, links };
+}
+
+const sameCutValue = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+/** Apply one planned graph edit at a time; retries accept only this operation's own result. */
+async function applyDirectCutPlan(shared, plan, senderUserId, operationId) {
+  const layout = layoutPage(shared);
+  for (const action of plan.links) {
+    const owner = shared.pages.get(action.ownerId);
+    if (!owner || !unlockedOrReject(action.ownerId, senderUserId)) return "locked-source";
+    const current = readLinks(owner).find(link => link.id === action.id) ?? null;
+    if (action.after === null && current === null) {
+      const tombstone = owner.system.linkTombstones?.[action.id];
+      if (tombstone?.reason !== "cut" || tombstone?.by !== senderUserId) {
+        return "source-conflict";
+      }
+      continue;
+    }
+    if (action.after && sameCutValue(current, action.after)) continue;
+    if (!sameCutValue(current, action.before)) return "source-conflict";
+    const at = Date.now();
+    const planned = action.after === null
+      ? planDeleteLink(owner, action.id,
+        { at, by: senderUserId, reason: "cut" }, { at, by: senderUserId })
+      : planPatchLink(owner, action.id,
+        { routeAnchors: action.after.routeAnchors }, { at, by: senderUserId });
+    if (!planned.ok) return planned.reason;
+    try {
+      const result = await owner.update(planned.changes);
+      if (result === null || result === false) return "partial-source";
+    } catch { return "partial-source"; }
+  }
+  const changes = {};
+  const refs = new Set(plan.pins.map(pin => `p:${pin.id}`));
+  const plannedLinkIds = new Set(plan.pinLinks.map(link => link.id));
+  for (const [id, link] of Object.entries(layout.system.pinLinks ?? {})) {
+    if ((refs.has(link?.source) || refs.has(link?.target)) && !plannedLinkIds.has(id)) {
+      return "source-conflict";
+    }
+  }
+  for (const action of plan.pinLinks) {
+    const current = layout.system.pinLinks?.[action.id];
+    if (current === undefined) continue;
+    if (!sameCutValue(current, action.before)) return "source-conflict";
+    changes[`system.pinLinks.-=${action.id}`] = null;
+  }
+  for (const action of plan.pins) {
+    const current = layout.system.pins?.[action.id];
+    if (current === undefined) continue;
+    if (!sameCutValue(current, action.before)) return "source-conflict";
+    // A new note link could have appeared after the plan was recorded.
+    for (const owner of allSharedNoteList(shared)) for (const link of readLinks(owner)) {
+      if (endpointRemoved(link, owner.id, new Set([`p:${action.id}`]))
+          || link.routeAnchors?.some(entry => routePinRef(entry) === `p:${action.id}`)) {
+        return "source-conflict";
+      }
+    }
+    changes[`system.pins.-=${action.id}`] = null;
+  }
+  if (Object.keys(changes).length) {
+    try {
+      const result = await layout.update(changes);
+      if (result === null || result === false) return "partial-source";
+    } catch { return "partial-source"; }
+  }
+  return null;
+}
+
+/** Direct Cut cleanup requires a confirmed destination and durable, narrow retry plan. */
 async function handleDirectClipboardRemoveShared(shared, message, senderUserId) {
   const operationId = safeOperationId(message.operationId);
   const destinationOperationId = safeOperationId(message.destinationOperationId);
@@ -689,7 +793,7 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
   const freePinIds = normalizedPinIds(message.freePinIds);
   const expectation = expectationFields(message.expectation);
   if (!durableKey(senderUserId, operationId) || operationId.length < 16 || !destinationOperationId
-      || !noteIds?.length || !freePinIds || freePinIds.length || !expectation) {
+      || !noteIds || !freePinIds || !noteIds.length && !freePinIds.length || !expectation) {
     return reply(message, "clipboardRejected", { operationId, reason: "unsupportedDirect" });
   }
   const layout = layoutPage(shared);
@@ -702,7 +806,7 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
       destinationConfirmed = marker?.userId === senderUserId
         && marker?.sourceHash === stableHash(expectation)
         && inspected?.ok === true
-        && Array.isArray(marker.noteIds) && marker.noteIds.length > 0
+        && Array.isArray(marker.noteIds)
         && marker.noteIds.every(id => !!inspected.workspace.notes?.[id])
         && Array.isArray(marker.freePinRefs)
         && marker.freePinRefs.every(ref => !!inspected.workspace.layout?.pins?.[ref.slice(2)]);
@@ -725,20 +829,33 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
     return reply(message, "clipboardRejected", { operationId, reason: "operation-conflict" });
   }
   if (!pending) {
-    if (!sourceStillValid(shared, expectation, noteIds, [])) {
+    if (!sourceStillValid(shared, expectation, noteIds, freePinIds)) {
       return reply(message, "clipboardRejected", { operationId, reason: "stale-source" });
     }
-    if (!unlockedOrReject(noteIds, senderUserId)) {
+    const plan = directCutPlan(shared, noteIds, freePinIds);
+    if (!plan) return reply(message, "clipboardRejected", { operationId, reason: "invalid-graph" });
+    const owners = [...new Set([...noteIds, ...plan.links.map(link => link.ownerId)])];
+    if (!unlockedOrReject(owners, senderUserId)) {
       return reply(message, "clipboardRejected", { operationId, reason: "locked-source" });
     }
     const marked = await writeDurableReceipt(layout, senderUserId, operationId, {
       type: "clipboardSourcePending", userId: senderUserId,
-      destinationOperationId, sourceHash: stableHash(expectation), at: Date.now()
+      destinationOperationId, sourceHash: stableHash(expectation),
+      noteIds, freePinIds, plan, at: Date.now()
     });
     if (!marked) return reply(message, "clipboardRejected", {
       operationId, reason: "receipt-write-failed"
     });
   }
+  const receipt = pending ?? durableReceipt(shared, senderUserId, operationId);
+  if (!sameCutValue(receipt?.noteIds, noteIds)
+      || !sameCutValue(receipt?.freePinIds, freePinIds) || !receipt?.plan) {
+    return reply(message, "clipboardRejected", { operationId, reason: "operation-conflict" });
+  }
+  const graphFailure = await applyDirectCutPlan(shared, receipt.plan, senderUserId, operationId);
+  if (graphFailure) return reply(message, "clipboardRejected", {
+    operationId, reason: graphFailure
+  });
   const undoId = operationId.slice(0, 16);
   for (const noteId of noteIds) {
     const page = shared.pages.get(noteId);
@@ -748,9 +865,13 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
       return reply(message, "clipboardRejected", { operationId, reason: "source-conflict" });
     }
     if (!page.system.deleted) {
-      const current = sharedSourceExpectation(shared.pages, layout.system, [noteId], []);
-      const captured = { notes: expectation.notes.filter(note => note.id === noteId), freePins: [] };
-      if (!sameExpectation(current, captured)) {
+      const current = sharedSourceExpectation(shared.pages, layout.system, [noteId], [])?.notes?.[0];
+      const captured = expectation.notes.find(note => note.id === noteId);
+      // The Cut itself may already have pruned this note's links and pin edges. Compare the
+      // fields it does not own here; affected graph entries were checked against the receipt.
+      const stableFields = ["id", "revision", "bodyHash", "cardHash", "appearanceHash",
+        "attachmentHash", "labelsHash"];
+      if (!current || !captured || stableFields.some(key => current[key] !== captured[key])) {
         return reply(message, "clipboardRejected", { operationId, reason: "stale-source" });
       }
     }
@@ -761,8 +882,8 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
   }
   const result = {
     type: "clipboardSourceRemoved", operationId, forUserId: senderUserId,
-    noteIds, freePinIds: [], count: noteIds.length,
-    sourceHash: stableHash({ noteIds, freePinIds: [] })
+    noteIds, freePinIds, count: noteIds.length + freePinIds.length,
+    sourceHash: stableHash({ noteIds, freePinIds })
   };
   const recorded = await writeDurableReceipt(layout, senderUserId, operationId, {
     type: "clipboardSourceRemoved", userId: senderUserId,

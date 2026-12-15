@@ -77,8 +77,101 @@ test("an invalid Cut source is refused before creating destination content", asy
     sourceExpectation: { kind: "shared" }
   });
   assert.equal(reply.type, "clipboardRejected");
-  assert.equal(reply.reason, "unsupportedDirect");
+  assert.equal(reply.reason, "stale-source");
   assert.equal(containers.shared.pages.size, before, "no cut destination content was created");
+});
+
+test("free-pin Cut removes only selected pin and its external edge after destination proof", async () => {
+  const first = await socket.requestEditReply({
+    type: "boardPinAction", action: { type: "add", x: 120, y: 120 }
+  });
+  const second = await socket.requestEditReply({
+    type: "boardPinAction", action: { type: "add", x: 260, y: 120 }
+  });
+  assert.equal(first.ok, true);
+  assert.equal(second.ok, true);
+  const joined = await socket.requestEditReply({
+    type: "boardPinAction", action: {
+      type: "connect", source: `p:${first.pinId}`, target: `p:${second.pinId}`
+    }
+  });
+  assert.equal(joined.ok, true);
+  const expectation = sharedSourceExpectation(containers.shared.pages, layoutPage().system,
+    [], [first.pinId]);
+  const transfer = buildClipboardTransfer({
+    kind: "shared", pages: containers.shared.pages, layout: layoutPage().system
+  }, { noteIds: [], freePinIds: [first.pinId], fromUserId: alice.id });
+  const destinationOperationId = "FreePinPaste0001";
+  const pasted = await socket.requestEditReply({
+    type: "clipboardPasteShared", operationId: destinationOperationId,
+    transfer, placement: { x: 800, y: 200 }, offset: { x: 0, y: 0 },
+    sourceExpectation: expectation, sourceNoteIds: [], sourceFreePinIds: [first.pinId]
+  });
+  assert.equal(pasted.type, "clipboardPasteApplied");
+  assert.equal(pasted.freePinIds.length, 1);
+  const removal = {
+    type: "clipboardRemoveShared", operationId: "FreePinRemove001",
+    destinationOperationId, noteIds: [], freePinIds: [first.pinId], expectation
+  };
+  const removed = await socket.requestEditReply(removal);
+  assert.equal(removed.type, "clipboardSourceRemoved");
+  assert.equal(layoutPage().system.pins[first.pinId], undefined);
+  assert.ok(layoutPage().system.pins[second.pinId]);
+  assert.ok(layoutPage().system.pins[pasted.freePinIds[0]]);
+  assert.equal(layoutPage().system.pinLinks[joined.linkId], undefined);
+  assert.equal((await socket.requestEditReply(removal)).replayed, true);
+});
+
+test("mixed Cut prunes an external note-link pin reference and survives a link-write retry", async () => {
+  const selected = await note("mixed selected", 180);
+  const peer = await note("mixed peer", 420);
+  const added = await socket.requestEditReply({
+    type: "boardPinAction", action: { type: "add", x: 360, y: 240 }
+  });
+  assert.equal(added.ok, true);
+  const linkId = "MixedCutLink0001";
+  peer.system.links = [{
+    id: linkId, targetId: selected.id, sourcePinRef: `p:${added.pinId}`,
+    sourceAnchorId: "", targetAnchorId: "main", routeAnchors: []
+  }];
+  const expectation = sharedSourceExpectation(containers.shared.pages, layoutPage().system,
+    [selected.id], [added.pinId]);
+  const transfer = buildClipboardTransfer({
+    kind: "shared", pages: containers.shared.pages, layout: layoutPage().system
+  }, { noteIds: [selected.id], freePinIds: [added.pinId], fromUserId: alice.id });
+  const destinationOperationId = "MixedPaste000001";
+  const pasted = await socket.requestEditReply({
+    type: "clipboardPasteShared", operationId: destinationOperationId, transfer,
+    placement: { x: 1000, y: 400 }, offset: { x: 0, y: 0 },
+    sourceExpectation: expectation, sourceNoteIds: [selected.id],
+    sourceFreePinIds: [added.pinId]
+  });
+  assert.equal(pasted.type, "clipboardPasteApplied");
+  const removal = {
+    type: "clipboardRemoveShared", operationId: "MixedRemove00001",
+    destinationOperationId, noteIds: [selected.id], freePinIds: [added.pinId], expectation
+  };
+  const original = peer.update.bind(peer);
+  let blocked = false;
+  peer.update = async changes => {
+    if (!blocked && Object.keys(changes).some(key => key.includes("linkTombstones"))) {
+      blocked = true;
+      throw new Error("injected link interruption");
+    }
+    return original(changes);
+  };
+  try {
+    const partial = await socket.requestEditReply(removal);
+    assert.equal(partial.reason, "partial-source");
+    assert.ok(layoutPage().system.pins[added.pinId]);
+    const repaired = await socket.requestEditReply(removal);
+    assert.equal(repaired.type, "clipboardSourceRemoved");
+    assert.equal(readLinks(peer).find(link => link.id === linkId), undefined);
+    assert.equal(peer.system.linkTombstones[linkId].reason, "cut");
+    assert.equal(layoutPage().system.pins[added.pinId], undefined);
+    assert.ok(selected.system.deleted);
+    assert.ok(layoutPage().system.pins[pasted.freePinIds[0]]);
+  } finally { peer.update = original; }
 });
 
 test("same-canvas Cut moves selected ids and durable status prevents a duplicate move", async () => {

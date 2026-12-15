@@ -365,14 +365,6 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
       return handleClipboardRemoveShared(shared, message, senderUserId);
 
     case "clipboardPasteShared":
-      if (message.sourceExpectation && (message.sourceFreePinIds?.length
-          || !message.sourceNoteIds?.length)) {
-        // Free-pin cleanup still needs link and route rewrites; refuse before creating a copy.
-        notifyUnavailable(message.type);
-        return expectReply
-          ? { type: "clipboardRejected", ...replyBase(requestId), operationId: message.operationId ?? null, reason: "unsupportedDirect" }
-          : false;
-      }
       return handleClipboardPasteShared(shared, message, senderUserId);
 
     case "addLabel":
