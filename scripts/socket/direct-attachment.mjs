@@ -19,9 +19,8 @@
  *   `MAX_CARD_ANCHORS`. The card's registry is never replaced, so a concurrent minor-anchor add
  *   survives. Cards that are already over the anchor cap are refused for this field instead of
  *   being broadly rewritten. The attachment flag is a separate write.
- * - `mainPinEnabled: false`: applies to an unreferenced note with one narrow flag write. A pin
- *   referenced by note or board links is refused before writing because the relay path must
- *   redistribute endpoints across documents. Radii/style in the same request still apply.
+ * - `mainPinEnabled: false`: unreferenced notes use one narrow flag write. Referenced notes
+ *   redistribute endpoints through a durable direct pin operation before disabling the flag.
  *
  * Every note is independent: a locked, trashed, missing or failing note does not roll back notes
  * or fields that already landed. There is deliberately no snapshot, no restore and no call to
@@ -230,6 +229,7 @@ async function enableMainPin(shared, page, senderUserId) {
 async function updateOne(shared, page, fields, senderUserId) {
   const appliedFields = [];
   const failedFields = [];
+  let historyChanges = [];
 
   for (const [field, value] of Object.entries(fields)) {
     if (field === "mainPinEnabled") continue;
@@ -242,7 +242,10 @@ async function updateOne(shared, page, fields, senderUserId) {
     if (fields.mainPinEnabled === false) {
       const disabled = await handleDirectSetMainPinEnabled(shared,
         { noteId: page.id, enabled: false }, senderUserId);
-      if (disabled.ok) appliedFields.push("mainPinEnabled");
+      if (disabled.ok) {
+        appliedFields.push("mainPinEnabled");
+        historyChanges = disabled.historyChanges ?? [];
+      }
       else failedFields.push({ field: "mainPinEnabled", reason: disabled.reason });
     } else {
       const enabled = await enableMainPin(shared, page, senderUserId);
@@ -257,7 +260,8 @@ async function updateOne(shared, page, fields, senderUserId) {
     ok,
     partial: !ok && appliedFields.length > 0,
     appliedFields,
-    failedFields
+    failedFields,
+    historyChanges
   };
 }
 
@@ -288,7 +292,8 @@ function summarize(noteIds, results, refusedFields = []) {
     partialNotes,
     results,
     refusedFields,
-    partial
+    partial,
+    historyChanges: results.flatMap(result => result.historyChanges ?? [])
   });
 }
 
@@ -356,7 +361,6 @@ export function directAttachmentCapabilities() {
     supported: [...DIRECT_ATTACHMENT_TYPES],
     fields: [...DIRECT_ATTACHMENT_FIELDS],
     refusedValues: [],
-    gatedValues: [{ field: "mainPinEnabled", value: false,
-      when: "referenced by a note or board link", reason: MAIN_PIN_DISABLE_REASON }]
+    gatedValues: []
   };
 }

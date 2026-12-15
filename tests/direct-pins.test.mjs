@@ -15,6 +15,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
 import { MODULE_ID } from "../scripts/store/write-mode.mjs";
+import { readLinks } from "../scripts/board/link-store.mjs";
+import { beginDirectHistory, clearDirectHistory, finishDirectHistory,
+  replayDirectHistory } from "../scripts/direct-history.mjs";
 import {
   DIRECT_MAIN_PIN_UNSUPPORTED, handleDirectAddCardAnchor, handleDirectBoardPinAction,
   handleDirectMoveCardAnchor, handleDirectRemoveCardAnchor, handleDirectSetMainPinEnabled
@@ -93,6 +96,129 @@ function connectPins(shared, source, target, userId, style = {}) {
     action: { type: "connect", source, target, style }
   }, userId);
 }
+
+test("direct pin merge retargets an external edge and replays its durable receipt", async () => {
+  const { shared, layout, note, alice } = await setup();
+  const from = await addPin(shared, 90, 90, alice.id);
+  const to = await addPin(shared, 180, 90, alice.id);
+  const connected = await connectPins(shared, `p:${from.pinId}`, `n:${note.id}:main`, alice.id);
+  assert.equal(connected.ok, true);
+  const action = { type: "merge", source: `p:${from.pinId}`, target: `p:${to.pinId}`,
+    undoId: "DirectMerge00001" };
+  clearDirectHistory({ userId: alice.id, shared });
+  const token = beginDirectHistory({ type: "boardPinAction", action }, { shared, userId: alice.id });
+  const merged = await handleDirectBoardPinAction(shared, { action }, alice.id);
+  assert.equal(merged.ok, true, JSON.stringify(merged));
+  assert.equal(finishDirectHistory(token, merged, { shared, userId: alice.id }), true);
+  assert.equal(layout.system.pins[from.pinId], undefined);
+  assert.equal(layout.system.pinLinks[connected.linkId].source, `p:${to.pinId}`);
+  assert.equal(await replayDirectHistory("undo", { shared, userId: alice.id }), true);
+  assert.ok(layout.system.pins[from.pinId]);
+  assert.equal(layout.system.pinLinks[connected.linkId].source, `p:${from.pinId}`);
+  assert.equal(await replayDirectHistory("redo", { shared, userId: alice.id }), true);
+  assert.equal(layout.system.pins[from.pinId], undefined);
+  assert.equal(layout.system.pinLinks[connected.linkId].source, `p:${to.pinId}`);
+  const replay = await handleDirectBoardPinAction(shared, { action }, alice.id);
+  assert.equal(replay.replayed, true);
+});
+
+test("direct merge migrates a legacy note link and retries after an interrupted page write", async () => {
+  const { shared, layout, note, noteB, alice } = await setup();
+  const from = await addPin(shared, 90, 90, alice.id);
+  const to = await addPin(shared, 180, 90, alice.id);
+  note.system.links = [{ id: "MergeNoteLink001", targetId: noteB.id,
+    sourcePinRef: `p:${from.pinId}`, sourceAnchorId: "", targetAnchorId: "main",
+    routeAnchors: [] }];
+  const action = { type: "merge", source: `p:${from.pinId}`, target: `p:${to.pinId}`,
+    undoId: "MergeLinkRetry001" };
+  const original = note.update.bind(note);
+  let blocked = false;
+  note.update = async changes => {
+    if (!blocked && Object.keys(changes).some(key => key.includes("linkMap"))) {
+      blocked = true;
+      throw new Error("injected interruption");
+    }
+    return original(changes);
+  };
+  try {
+    const partial = await handleDirectBoardPinAction(shared, { action }, alice.id);
+    assert.equal(partial.reason, "partialWrite");
+    assert.ok(layout.system.pins[from.pinId]);
+    const repaired = await handleDirectBoardPinAction(shared, { action }, alice.id);
+    assert.equal(repaired.ok, true, JSON.stringify(repaired));
+    assert.equal(note.system.linkStorageVersion, 1);
+    assert.equal(readLinks(note)[0].sourcePinRef, `p:${to.pinId}`);
+    assert.equal(layout.system.pins[from.pinId], undefined);
+  } finally { note.update = original; }
+});
+
+test("an interrupted merge undo retries only pending keys", async () => {
+  const { shared, layout, note, noteB, alice } = await setup();
+  const from = await addPin(shared, 90, 90, alice.id);
+  const to = await addPin(shared, 180, 90, alice.id);
+  note.system.links = [{ id: "MergeUndoLink001", targetId: noteB.id,
+    sourcePinRef: `p:${from.pinId}`, sourceAnchorId: "", targetAnchorId: "main",
+    routeAnchors: [] }];
+  const action = { type: "merge", source: `p:${from.pinId}`, target: `p:${to.pinId}`,
+    undoId: "MergeUndoRetry01" };
+  clearDirectHistory({ userId: alice.id, shared });
+  const token = beginDirectHistory({ type: "boardPinAction", action }, { shared, userId: alice.id });
+  const merged = await handleDirectBoardPinAction(shared, { action }, alice.id);
+  assert.equal(merged.ok, true);
+  finishDirectHistory(token, merged, { shared, userId: alice.id });
+  const original = layout.update.bind(layout);
+  let blocked = false;
+  layout.update = async changes => {
+    if (!blocked && Object.hasOwn(changes, `system.pins.${from.pinId}`)) {
+      blocked = true;
+      throw new Error("injected interrupted undo");
+    }
+    return original(changes);
+  };
+  try {
+    assert.equal(await replayDirectHistory("undo", { shared, userId: alice.id }), false);
+    assert.equal(readLinks(note)[0].sourcePinRef, `p:${from.pinId}`);
+    assert.equal(layout.system.pins[from.pinId], undefined);
+    assert.equal(await replayDirectHistory("undo", { shared, userId: alice.id }), true);
+    assert.ok(layout.system.pins[from.pinId]);
+    assert.equal(readLinks(note)[0].sourcePinRef, `p:${from.pinId}`);
+  } finally { layout.update = original; }
+});
+
+test("minor anchor converts to a free pin with undo and redo", async () => {
+  const { shared, layout, note, noteB, alice } = await setup();
+  const anchor = await addAnchor(shared, note.id, 0.5, 0, alice.id);
+  note.system.links = [{ id: "ConvertLink00001", targetId: noteB.id,
+    sourcePinRef: `n:${note.id}:${anchor.anchorId}`,
+    sourceAnchorId: anchor.anchorId, targetAnchorId: "main", routeAnchors: [] }];
+  const action = { type: "move", ref: `n:${note.id}:${anchor.anchorId}`,
+    noteId: "", x: 700, y: 450, undoId: "ConvertAnchor001" };
+  clearDirectHistory({ userId: alice.id, shared });
+  const token = beginDirectHistory({ type: "boardPinAction", action }, { shared, userId: alice.id });
+  const converted = await handleDirectBoardPinAction(shared, { action }, alice.id);
+  assert.equal(converted.ok, true, JSON.stringify(converted));
+  assert.equal(finishDirectHistory(token, converted, { shared, userId: alice.id }), true);
+  assert.equal(layout.system.cards[note.id].anchors[anchor.anchorId], undefined);
+  assert.ok(layout.system.pins[converted.targetRef.slice(2)]);
+  assert.equal(readLinks(note)[0].sourcePinRef, converted.targetRef);
+  assert.equal(await replayDirectHistory("undo", { shared, userId: alice.id }), true);
+  assert.ok(layout.system.cards[note.id].anchors[anchor.anchorId]);
+  assert.equal(layout.system.pins[converted.targetRef.slice(2)], undefined);
+  assert.equal(readLinks(note)[0].sourcePinRef, action.ref);
+  assert.equal(await replayDirectHistory("redo", { shared, userId: alice.id }), true);
+  assert.equal(readLinks(note)[0].sourcePinRef, converted.targetRef);
+});
+
+test("free pin converts to a note anchor", async () => {
+  const { shared, layout, note, alice } = await setup();
+  const pin = await addPin(shared, 90, 90, alice.id);
+  const action = { type: "move", ref: `p:${pin.pinId}`, noteId: note.id,
+    x: 0.5, y: 0, undoId: "ConvertFreePin01" };
+  const converted = await handleDirectBoardPinAction(shared, { action }, alice.id);
+  assert.equal(converted.ok, true, JSON.stringify(converted));
+  assert.equal(layout.system.pins[pin.pinId], undefined);
+  assert.ok(layout.system.cards[note.id].anchors[converted.targetRef.split(":")[2]]);
+});
 
 test("minor anchor add/move/remove writes only keyed anchor keys", async () => {
   const { shared, layout, note, alice } = await setup();
@@ -355,7 +481,7 @@ test("malformed, trashed and missing endpoints reject without writing", async ()
     const merge = await handleDirectBoardPinAction(shared, {
       action: { type: "merge", source: `n:${note.id}:main`, target: `n:${noteB.id}:main` }
     }, alice.id);
-    assert.equal(merge.reason, "pinMergeUnsupportedDirect");
+    assert.equal(merge.reason, "invalidOperationId");
 
     const conversion = await handleDirectBoardPinAction(shared, {
       action: { type: "delete", ref: `n:${note.id}:main` }
@@ -486,7 +612,7 @@ test("note-link references defer anchor/pin deletion to the relay link owner", a
   }
 });
 
-test("an unreferenced main pin toggles; referenced redistribution is refused", async () => {
+test("an unreferenced main pin toggles and a referenced pin redistributes", async () => {
   const { shared, layout, note, alice } = await setup();
   const { log, restore } = trackWrites(layout);
   try {
@@ -503,10 +629,22 @@ test("an unreferenced main pin toggles; referenced redistribution is refused", a
     const other = [...shared.pages].find(page => page.type === `${MODULE_ID}.note` && page.id !== note.id);
     note.system.links.push({ id: "pinLink000000001", targetId: other.id,
       sourceAnchorId: "main", targetAnchorId: "main" });
-    const refused = await handleDirectSetMainPinEnabled(shared,
-      { noteId: note.id, enabled: false }, alice.id);
-    assert.equal(refused.reason, "mainPinRedistributionRequiresTransaction");
+    const request = { type: "setMainPinEnabled", noteId: note.id, enabled: false,
+      undoId: "MainRedistribute01" };
+    clearDirectHistory({ userId: alice.id, shared });
+    const token = beginDirectHistory(request, { shared, userId: alice.id });
+    const redistributed = await handleDirectSetMainPinEnabled(shared, request, alice.id);
+    assert.equal(redistributed.ok, true, JSON.stringify(redistributed));
+    assert.equal(finishDirectHistory(token, redistributed, { shared, userId: alice.id }), true);
+    assert.equal(note.system.attachment.mainPinEnabled, false);
+    assert.notEqual(readLinks(note)[0].sourcePinRef, `n:${note.id}:main`);
+    assert.ok(readLinks(note)[0].sourcePinRef.startsWith(`n:${note.id}:`));
+    assert.ok(layout.system.cards[note.id].anchors[readLinks(note)[0].sourcePinRef.split(":")[2]]);
+    assert.equal(await replayDirectHistory("undo", { shared, userId: alice.id }), true);
     assert.equal(note.system.attachment.mainPinEnabled, true);
+    assert.equal(readLinks(note)[0].sourceAnchorId, "main");
+    assert.equal(await replayDirectHistory("redo", { shared, userId: alice.id }), true);
+    assert.equal(note.system.attachment.mainPinEnabled, false);
   } finally {
     restore();
   }

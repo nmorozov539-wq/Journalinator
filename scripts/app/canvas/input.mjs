@@ -564,8 +564,13 @@ export function createInputController(host) {
       state.ghost.style.top = "0px";
       state.ghost.style.transform = `translate3d(${point.x}px, ${point.y}px, 0) translate(-50%, -50%)`;
     }
+    const sourceNoteId = state.sourceRef.startsWith("n:")
+      ? state.sourceRef.split(":")[1] : "";
+    const converting = (sourceNoteId && sourceNoteId !== noteId)
+      || (state.sourceRef.startsWith("p:") && !!noteId);
     const write = host.callbacks.onBoardPinAction?.({ type: "move", ref: state.sourceRef,
-      noteId, x: local.x, y: local.y });
+      noteId, x: local.x, y: local.y,
+      ...(converting ? { undoId: foundry.utils.randomID() } : {}) });
     const pending = { ref: state.sourceRef, noteId, x: local.x, y: local.y,
       ghost: state.ghost };
     host.pendingPinDrop = pending;

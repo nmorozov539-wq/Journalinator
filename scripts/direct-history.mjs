@@ -197,6 +197,11 @@ function probesFor(message, shared, userId) {
     case "boardPinAction": {
       const action = message.action;
       if (!action || typeof action !== "object") return null;
+      if (action.type === "move" && action.ref?.startsWith("n:")) {
+        const parts = action.ref.split(":");
+        if (parts.length === 3 && safeId(parts[1]) && safeId(parts[2])
+            && action.noteId === parts[1]) return [anchorsProbe(parts[1], parts[2])];
+      }
       if (["add", "move", "delete"].includes(action.type)) {
         return [mapProbe("pins"), ...(action.type === "delete" ? [mapProbe("pinLinks")] : [])];
       }
@@ -573,11 +578,17 @@ async function applyChanges(shared, changes, forward) {
   }
   const writeNotes = async () => {
     for (const [page, keys] of noteWrites) {
-      if (Object.keys(keys).length) await page.update(keys);
+      if (Object.keys(keys).length) {
+        const result = await page.update(keys);
+        if (result === null || result === false) throw new Error("uncertain note history write");
+      }
     }
   };
   const writeLayout = async () => {
-    if (Object.keys(layoutKeys).length) await layout.update(layoutKeys);
+    if (Object.keys(layoutKeys).length) {
+      const result = await layout.update(layoutKeys);
+      if (result === null || result === false) throw new Error("uncertain layout history write");
+    }
   };
   const hasDeleted = changes.some(item => item.target === "note" && item.path === "deleted");
   // Trash writes the marker before removing the card; restore writes the card before clearing the
@@ -600,6 +611,13 @@ async function applyChanges(shared, changes, forward) {
  */
 export function beginDirectHistory(message, { shared, userId } = {}) {
   if (!shared || !userId) return null;
+  if (message?.type === "boardPinAction" && (message.action?.type === "merge"
+      || message.action?.type === "move" && (message.action?.noteId
+        || message.action?.ref?.startsWith("n:"))
+        && message.action?.noteId !== message.action?.ref?.split(":")?.[1])) {
+    return { type: message.type, message: clone(message), userId,
+      sharedId: shared.id, group: canvasWriteGroup(), probes: [], before: [] };
+  }
   const probes = probesFor(message, shared, userId);
   if (!probes?.length) return null;
   return {
@@ -623,6 +641,12 @@ export function finishDirectHistory(token, result, { shared, userId, notify } = 
   for (let index = 0; index < token.probes.length; index += 1) {
     changes.push(...diffProbe(shared, token.probes[index], token.before[index], result,
       token.message));
+  }
+  if (Array.isArray(result?.historyChanges)) {
+    const explicit = new Set(result.historyChanges.map(changeKey));
+    const combined = changes.filter(item => !explicit.has(changeKey(item)))
+      .concat(result.historyChanges);
+    return history.record(combined, token.group);
   }
   if (!changes.length) return false;
   return history.record(changes, token.group);
@@ -658,15 +682,19 @@ export function replayDirectHistory(direction, { userId = globalThis.game?.user?
       }
       if (!shared.pages.get(item.noteId)) { notify(t("JN.History.Stale")); return false; }
     }
+    const pendingChanges = [];
     for (const item of changes) {
       // `forward` is true for redo, so the current document must still hold the recorded
       // before-state; undo requires the recorded after-state.
       const expected = forward ? item.before : item.after;
+      const desired = forward ? item.after : item.before;
       const current = readPath(systemOf(shared, item.target, item.noteId), item.path);
+      if (sameHistory(current, desired)) continue; // An interrupted earlier replay landed this key.
       if (!sameHistory(current, expected)) {
         notify(t("JN.History.Stale"));
         return false;
       }
+      pendingChanges.push(item);
     }
     const removingPinLinks = new Set(changes.filter(item => item.target === "layout"
       && item.path.startsWith("pinLinks.")
@@ -685,20 +713,49 @@ export function replayDirectHistory(direction, { userId = globalThis.game?.user?
           && desired === false) removedRefs.add(`n:${item.noteId}:main`);
     }
     for (const ref of removedRefs) {
-      const boardConflict = Object.entries(layout?.system?.pinLinks ?? {}).some(([id, link]) =>
-        !removingPinLinks.has(id) && (link?.source === ref || link?.target === ref));
+      const boardConflict = Object.entries(layout?.system?.pinLinks ?? {}).some(([id, link]) => {
+        if (removingPinLinks.has(id)) return false;
+        const projected = { ...link };
+        for (const item of changes) {
+          if (item.target !== "layout" || !item.path.startsWith(`pinLinks.${id}.`)) continue;
+          const field = item.path.slice(`pinLinks.${id}.`.length);
+          const desired = forward ? item.after : item.before;
+          if (desired === undefined) delete projected[field];
+          else projected[field] = desired;
+        }
+        return projected.source === ref || projected.target === ref;
+      });
       const noteConflict = [...(shared.pages?.values?.() ?? [])].some(page =>
-        page.type?.endsWith(".note") && readLinks(page).some(link =>
-          endpointPinRef(link, page.id, "source") === ref
-          || endpointPinRef(link, link.targetId, "target") === ref
-          || (link.routeAnchors ?? []).some(entry => routePinRef(entry) === ref)));
+        page.type?.endsWith(".note") && readLinks(page).some(link => {
+          let projected = { ...link };
+          for (const item of changes) {
+            if (item.target !== "note" || item.noteId !== page.id
+                || !item.path.startsWith(`linkMap.${link.id}`)) continue;
+            const desired = forward ? item.after : item.before;
+            if (item.path === `linkMap.${link.id}`) projected = desired;
+            else if (projected) {
+              const field = item.path.slice(`linkMap.${link.id}.`.length);
+              if (desired === undefined) delete projected[field];
+              else projected[field] = desired;
+            }
+          }
+          return projected && (endpointPinRef(projected, page.id, "source") === ref
+            || endpointPinRef(projected, projected.targetId, "target") === ref
+            || (projected.routeAnchors ?? []).some(entry => routePinRef(entry) === ref));
+        }));
       if (boardConflict || noteConflict) {
         notify(t("JN.History.Stale"));
         return false;
       }
     }
     try {
-      await applyChanges(shared, changes, forward);
+      await applyChanges(shared, pendingChanges, forward);
+      if (changes.some(item => !sameHistory(
+        readPath(systemOf(shared, item.target, item.noteId), item.path),
+        forward ? item.after : item.before))) {
+        notify(t("JN.History.Failed"));
+        return false;
+      }
       return true;
     } catch (error) {
       console.error("Journalinator: direct canvas history write failed", error);
