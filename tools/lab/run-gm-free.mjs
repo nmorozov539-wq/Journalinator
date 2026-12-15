@@ -759,9 +759,14 @@ class Lab {
       await client.page.waitForFunction(() => !game.users.activeGM, null, { timeout });
       return true;
     } catch {
-      // A busy page can miss the polling deadline just before the state changes. Re-read once
-      // so a non-null/closed page is not reported as a phantom GM.
-      return client.page.evaluate(() => !game.users.activeGM).catch(() => false);
+      // Foundry can publish the final user-presence event just after the first deadline.
+      // Retry the same live assertion briefly before marking this lab check blocked.
+      try {
+        await client.page.waitForFunction(() => !game.users.activeGM, null, { timeout: 5000 });
+        return true;
+      } catch {
+        return client.page.evaluate(() => !game.users.activeGM).catch(() => false);
+      }
     }
   }
 
