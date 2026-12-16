@@ -1,6 +1,6 @@
 # Journalinator · One desk, many boards
 
-**Product decisions through 16 December 2026** · Branch `funny-branch` · Design agreed, implementation pending
+**Product decisions through 16 December 2026** · Branch `funny-branch` · Round 11 in progress
 
 Read this first, then the [roadmap](ROADMAP.md) for what exists, what to build and how to verify it. This document records Riv's decisions. Archived investigations describe earlier options. Where they differ, these decisions win. Final interface design has its own future specification.
 
@@ -11,6 +11,12 @@ You open Journalinator and see one named corkboard, almost filling the window. A
 Two equally important ways to use the desk are grouping by subject (Characters, Locations, Quests) and grouping by story arc (Sandpoint, Magnimar, the next town). They can coexist. A character on Characters can connect to a location on Sandpoint. When the party leaves town, players can take selected notes with them and keep the connections back to Sandpoint.
 
 The desk is the background and the space between boards. Each shared or private workspace has one continuous desk and one camera. Boards are finite, flat, movable surfaces. There is no nesting, mandatory grid, separate board window or per-board camera. Preserve existing coordinate limits for now. Players should experience plenty of room without needing to manage technical boundaries.
+
+## Collaboration and data
+
+GM-less editing is the primary shared workflow. Keep GM coordination available during validation and retire it in a later change once independent editing has proved reliable in play. The current one-time GM permission setup is a separate concern.
+
+Build for fresh data. There is no legacy journal to preserve and no migration or backward compatibility requirement. Recovery still matters for interrupted saves and concurrent edits in the new design.
 
 ## What belongs where
 
@@ -26,7 +32,7 @@ Board membership describes location. It gives no extra permission over a note. K
 
 ## How placement works
 
-**The main pin is permanent and always enabled.** The point the player sees is the point the program saves and checks. Retire the disable control and associated disable-only routing machinery once existing records are accounted for. Keep minor pins, threads, ordinary merging and conversion. Manual width changes, tilt, auto-sizing, late fonts and image loads must never make the visible pin disagree with the saved point. Typing a longer note must remain safe.
+**The main pin is permanent and always enabled.** The point the player sees is the point the program saves and checks. Retire the disable control and associated disable-only routing machinery. Keep minor pins, threads, ordinary merging and conversion. Manual width changes, tilt, auto-sizing, late fonts and image loads must never make the visible pin disagree with the saved point. Typing a longer note must remain safe.
 
 **Only cork accepts an attachment.** Paper may extend past the frame, across the desk or over another board. A note remains on its original board until its main pin lands on another board's cork. Overhang has no effect on membership. A pin on the wood or bare desk is an invalid drop.
 
@@ -61,7 +67,6 @@ The following are starting suggestions for review, not approved constraints.
 | What if the last empty board is removed? | Keep Create Board reachable on an empty desk. Distinguish deliberate removal from a fresh install. |
 | Who renames a board, and can names repeat? | Start with existing board management rights. Use IDs for identity, escape displayed names and handle duplicate names in navigation. |
 | How large is the first board? | Test readable notes and a narrow desk margin on the laptop and a larger display. Tune camera fit before changing shared dimensions. |
-| How should old disabled pins be handled? | Review them in a disposable copy. Preserve existing endpoint IDs and routes. Flag ambiguous repairs for review. |
 
 ## Performance intent
 

@@ -1,6 +1,6 @@
 # Journalinator · Coordinator handoff
 
-**16 December 2026 · Current task is planning. Round 11 has not started.** Read the [design concept](DESIGN-CONCEPT.md) first. It records the product decisions. This roadmap proposes how to deliver them. Keep these two files current as work lands.
+**16 December 2026 · Round 11 is in progress.** Read the [design concept](DESIGN-CONCEPT.md) first. It records the product decisions. This roadmap proposes how to deliver them. Keep these two files current as work lands.
 
 ## Start here
 
@@ -8,9 +8,13 @@
 2. Preserve unrelated work. At handoff, `tools/lab/run-gm-free.mjs` had a pre-existing, uncommitted lab change. Inspect its diff before using it. Stage only work you own. No release, merge, push or live data changes are part of this plan.
 3. **The local Foundry installation links directly to the checkout.** The `fvtt` alias uses `/home/Riv/foundry-v14-data`. Its module link follows branch changes in this directory. Keep incomplete code out of actual play. Verify the served build before a session. Use a disposable lab, synthetic notes and a separate data path and port for tests. The user's usual port is 30001.
 4. Read the [Round 10 source audit](archive/pre-desk/GM-OFFLINE-ROUND-10-BOARD-AUDIT.md) for precise file paths and failure cases. Its suggestions allowing overlap, disabled main pins, the entire board rectangle as a target and a blank first desk were superseded. The visible main pin, cork boundary, board names and initial board are mandatory.
-5. The next implementation assignment is Round 11 below. Agree on any unresolved behavior that affects the stage before hard-coding it. Keep core work functional and visually plain. Reserve final UI decisions for the separate specification.
+5. Continue Round 11 below. Agree on any unresolved behavior that affects the stage before hard-coding it. Keep core work functional and visually plain. Reserve final UI decisions for the separate specification.
 
 Riv prefers simple explanations, scoped work on a development branch and measurements on the local laptop. If delegating, give each worker a bounded task and retry budget, request local commits, test evidence, known gaps and a short report back. Avoid repeating a full live matrix to investigate one failure. Summarize progress here instead of accumulating competing active plans.
+
+## Development priority
+
+GM-less shared editing is the primary path. Test each shared feature with ordinary players and no active GM. Keep relay working during validation. Retire it separately after successful multiplayer and recovery tests and confirmation from actual play. Review initial permission setup independently of relay removal.
 
 ## Baseline inherited from the GM-less branch
 
@@ -26,19 +30,30 @@ Round 9 reported 210 passing automated tests. Round 10 was a read-only audit wit
 
 ## Proposed order of work
 
-### Round 11 · Names, membership and geometry — next
+### Round 11 · Names, membership and geometry — in progress
 
-**First task for the worker.** Add a shared, testable placement planner and round-trip its data through both stores. Demonstrate a named default board, rename, and the same visible main pin under manual and automatic sizing. Keep partially converted writers off the live path until Round 12 closes the gaps.
+**First checkpoint (`4905a7e`).** Both sizing modes and board point checks now use the same main pin. A missing origin is calculated from stored geometry. Sizing requests omit unchanged positions, and cancelled resizes restore the saved layout. The 16-file baseline, syntax check and full suite (210 files) passed. After final cancellation cleanup, syntax and 10 focused files passed again. Tests simulated height changes and a GM-less move followed by a resize. Real client font/image loading and simultaneous edits still need lab verification.
+
+**Next.** Add board names and explicit membership to both stores with round-trip tests. Pin disabling still exists. Placement enforcement remains off.
+
+**Round goal.** Add a shared, testable placement planner and round-trip its data through both stores. Demonstrate a named default board, rename, and the same visible main pin under manual and automatic sizing. Keep partially converted writers off the live path until Round 12 closes the gaps.
 
 - Extend `scripts/visual-boards.mjs` and `scripts/data/layout-model.mjs`. Preserve the flat `layout.subBoards` map, existing world coordinates and keyed writes. Store a board name and a layout-local `boardId` per live card, free pin and free label. Keep IDs stable across renames. No persistent child lists or separate Foundry documents. The laser's workspace identifier has a different scope.
 - Update `normalizeBoards` and `scripts/store/private-store/workspace.mjs`, including private trash. Test save, reload, normalization, backup and restore. Attached items follow their note. Keep those fields optional in storage where necessary for attached items and repair. Require valid membership on final live placement.
-- Establish one source of truth for the visible top-center main pin after rotation. Today `autoSizeOrigin` can differ from a manually sized note's visible pin. Trace `scripts/app/canvas/sizing.mjs`, editor resizing, anchors and save patches. Use stable world geometry independent of client fonts. Cover auto/manual switching, tilt, growth, images, negative coordinates and missing origins. Retire pin disabling without breaking link endpoints.
+- Establish one source of truth for the visible top-center main pin after rotation. Trace `scripts/app/canvas/sizing.mjs`, editor resizing, anchors and save patches. Use stable world geometry independent of client fonts. Cover auto/manual switching, tilt, growth, images, negative coordinates and missing origins. Retire pin disabling without breaking link endpoints.
 - Share checks for outer-frame collisions, cork containment, changed members, move, resize and delete. Use the same calculations for previews and commits. Reject stale or unknown targets. Detect invalid members by ID even outside the frame. Test edges, corners, gaps, non-finite values and intentional overhang onto a neighboring board.
 - Create the default board once per fresh workspace, safely across simultaneous joins. Use the existing authority and save paths. Add basic create/rename functions and temporary controls. Avoid creating a new board on every open.
 
 **Pass condition.** Both stores retain names and membership. All clients agree on the pin. A board cannot capture a note by moving under it. A saved unrelated note never changes as a side effect of normalization.
 
 ### Round 12 · Apply rules to every operation and protect recovery
+
+Review in four steps. Keep enforcement off until all four pass.
+
+1. **12A** — Board and item gestures, mixed moves, resize, deletion and cancellation.
+2. **12B** — Creation, duplicate, clipboard, transfers and publication.
+3. **12C** — Trash, undo/redo, failed writes and repair.
+4. **12D** — Conflicting writes, reconnects and integration across stores.
 
 - Wire the planner into shared direct, GM relay and private writes. Update the scoped patch allowlist. Check permissions, participants, locks, IDs, origin and current positions at commit. Consolidate mixed note/pin drag writes and the four free-spot searches identified by the audit. Keep real spatial tests for new placements, selection, sizing and hit testing.
 - Cover board creation, moves, resizing, empty-only deletion, individual and group drops, attach/detach, conversion, search creation, duplicate/paste offsets, cut, publish, incoming transfers, private copies, trash restore and undo/redo. Reuse receipts and preserve the source on partial failure. Avoid unbounded fallback placement on the desk.
@@ -67,7 +82,7 @@ After core validation, prepare a separate UI/UX specification with Riv. Review t
 
 ## Data and verification practices
 
-Riv reports one played journal with roughly ten notes. Prefer a small reviewed assignment on a backup copy over permanent migration machinery. Inventory notes, loose elements, old disabled pins and existing frames. Resolve overlaps, review pin locations on cork, preserve IDs, text, positions and links where possible, and handle private saves through their owner. Verify after reload and rehearse recovery. Keep old data unchanged on ordinary open. Do not run changes against the live journal as part of development.
+Use fresh disposable workspaces. No legacy migration, compatibility layer or one-off assignment is required. Test backup and restore with newly created records. Exercise partial writes and repair with synthetic fixtures. Do not modify live data.
 
 Run focused tests while iterating, then `npm run check` and `npm test` before handoff. Use the audit's focused command for the initial baseline. Keep test evidence separate from production files. For each stage record commit IDs, changed behavior, tests, limitations and the next step. Avoid silently treating a proposed feature as shipped.
 
