@@ -1,9 +1,8 @@
 /**
- * Center-rotation geometry for automatic card sizing.
+ * Center-rotation geometry for both card sizing modes.
  *
  * A card has an unrotated top-left `{x,y}` and rotates around its center. The stable
- * `autoSizeOrigin` is the world point of the main pin (or the virtual top-center when the
- * main pin is disabled). Automatic width/height changes must not move that world point:
+ * `autoSizeOrigin` is the world point of the main pin. Both modes size around it.
  *
  *   local top-center = (w/2, 0)
  *   center           = (x + w/2, y + h/2)
@@ -18,6 +17,8 @@
  * All angles are degrees, matching CSS `rotate()` and the stored layout rotation.
  */
 
+import { cardBox } from "../board/geometry.mjs";
+
 const DEG = Math.PI / 180;
 
 function finite(value, fallback = 0) {
@@ -30,21 +31,11 @@ function rotationOf(card, box, rotation) {
   return Number.isFinite(card?.rotation) ? Number(card.rotation) : 0;
 }
 
-function mainLocalPoint(card) {
-  const enabled = card?.mainPinEnabled
-    ?? card?.attachment?.mainPinEnabled
-    ?? card?.system?.attachment?.mainPinEnabled
-    ?? true;
-  if (!enabled) return { x: 0.5, y: 0 };
-  const anchors = card?.anchors && typeof card.anchors === "object" ? card.anchors : null;
-  if (!anchors) return { x: 0.5, y: 0 };
-  const main = anchors.main && anchors.main.kind === "main"
-    ? anchors.main
-    : Object.values(anchors).find(anchor => anchor?.kind === "main");
-  if (!main) return { x: 0.5, y: 0 };
-  // The main pin is canonically top-center; canonicalize corrupt legacy coordinates exactly
-  // like `anchorWorld` so rendering, hit-testing and geometry agree.
-  return { x: 0.5, y: 0 };
+/** Never seed a missing pin from client fonts, loaded images or a previous DOM box. */
+export function cardPinOrigin(card) {
+  if (validAutoOrigin(card?.autoSizeOrigin)) return card.autoSizeOrigin;
+  if (!Number.isFinite(card?.x) || !Number.isFinite(card?.y)) return null;
+  return originFromBox(cardBox(card));
 }
 
 /** Project an unrotated local point to world space using the card's center rotation. */
@@ -64,13 +55,8 @@ export function localPointToWorld(box, point, rotation) {
   };
 }
 
-/**
- * World point of the card's main pin (or virtual top-center when the main pin is disabled).
- * The result is independent of automatic width/height when `box` was derived from the same
- * origin by `translateForAutoOrigin`.
- */
 export function mainPinWorld(card, box, rotation) {
-  return localPointToWorld(box, mainLocalPoint(card), rotationOf(card, box, rotation));
+  return originFromBox(box, rotationOf(card, box, rotation));
 }
 
 /** The origin implied by a currently rendered box: its main-pin (top-center) world point. */

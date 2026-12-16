@@ -264,8 +264,7 @@ export function createEditorHost(host) {
     return requestWrite({
       type: "setCardSizing",
       noteId,
-      sizing: { mode: "manual", width: nextWidth, minHeight: nextHeight },
-      autoSizeOrigin: card.autoSizeOrigin ?? { x: card.x + nextWidth / 2, y: card.y }
+      sizing: { mode: "manual", width: nextWidth, minHeight: nextHeight }
     });
   }
 
@@ -281,18 +280,13 @@ export function createEditorHost(host) {
     }
     const cards = notesStore.getLayout()?.cards ?? {};
     const writes = [];
-    const canvas = host._sharedCanvas();
     for (const noteId of requested) {
       const card = cards[noteId];
       if (!card) continue;
-      const measured = canvas.cardBox(noteId);
-      const origin = card.autoSizeOrigin
-        ?? { x: card.x + (Number.isFinite(measured?.w) ? measured.w / 2 : 110), y: card.y };
       writes.push(requestWrite({
         type: "setCardSizing",
         noteId,
-        sizing: { mode: "auto", width: null, minHeight: null },
-        autoSizeOrigin: origin
+        sizing: { mode: "auto", width: null, minHeight: null }
       }));
     }
     return Promise.allSettled(writes);

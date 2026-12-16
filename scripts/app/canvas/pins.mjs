@@ -440,8 +440,7 @@ export function createPinController(host) {
         x: box.x,
         y: box.y,
         storedX: Number.isFinite(stored.x) ? stored.x : box.x,
-        storedY: Number.isFinite(stored.y) ? stored.y : box.y,
-        auto: stored.sizing?.mode !== "manual" || !stored.sizing
+        storedY: Number.isFinite(stored.y) ? stored.y : box.y
       });
     }
     const locked = host.readOnly || [...ownerIds].some(id => host.isNoteLocked(id));
@@ -521,8 +520,8 @@ export function createPinController(host) {
       const el = host.cardEls.get(id);
       const liveX = Number.parseFloat(el?.style.left);
       const liveY = Number.parseFloat(el?.style.top);
-      const x = origin.auto && Number.isFinite(liveX) ? origin.storedX + (liveX - origin.x) : liveX;
-      const y = origin.auto && Number.isFinite(liveY) ? origin.storedY + (liveY - origin.y) : liveY;
+      const x = origin.storedX + (liveX - origin.x);
+      const y = origin.storedY + (liveY - origin.y);
       if (Number.isFinite(x) && Number.isFinite(y)) moves.push({ noteId: id, x, y });
     }
     const freeTargets = new Map([...drag.freeOrigins].map(([ref, origin]) => [

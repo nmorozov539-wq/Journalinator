@@ -271,6 +271,27 @@ test("group movement, card layers and resize use keyed layout updates", async ()
   assert.equal(env.socketLog.length, socketsBefore, "all geometry stays direct");
 });
 
+test("GM-less sizing keeps the latest pin after a peer move and seeds a missing origin once", async () => {
+  const id = await createNote(-400, 25);
+  const card = () => layout().system.cards[id];
+  const manual = { mode: "manual", width: 420, minHeight: 260 };
+  const auto = { mode: "auto", width: null, minHeight: null };
+  const resize = sizing => socket.requestWrite({ type: "setCardSizing", noteId: id, sizing });
+  const before = { ...card().autoSizeOrigin };
+  game.user = bob;
+  try {
+    await socket.requestWrite({ type: "moveCard", noteId: id, x: card().x + 25, y: card().y - 10 });
+  } finally { game.user = alice; }
+  await resize(manual);
+  assert.deepEqual(card().autoSizeOrigin, { x: before.x + 25, y: before.y - 10 });
+  await layout().update({ [`system.cards.${id}.autoSizeOrigin`]: null, [`system.cards.${id}.rotation`]: 0 });
+  const expected = { x: card().x + manual.width / 2, y: card().y };
+  await resize(auto);
+  assert.deepEqual(card().autoSizeOrigin, expected);
+  await resize(manual);
+  assert.deepEqual(card().autoSizeOrigin, expected);
+});
+
 test("a failed or uncertain appearance write never reports success", async () => {
   const noteId = await createNote(15, 25);
   const page = notePage(noteId);

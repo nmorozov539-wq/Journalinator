@@ -1,5 +1,6 @@
 /** Native-pixel board geometry. No texture scaling, no second document store. */
 import { isSafeTargetId } from './board/keys.mjs';
+import { cardPinOrigin as cardBoardPoint } from './sizing/geometry.mjs';
 export const BOARD_TEXTURE_SIZE = 8192;
 export const BOARD_MIN_SIZE = 480;
 export const MAX_VISUAL_BOARDS = 100;
@@ -25,7 +26,7 @@ export function boardRect(start, end) {
     y: end.y < start.y ? start.y - height : start.y, width, height };
 }
 export function containsPoint(board, point) {
-  return point.x >= board.x && point.x <= board.x + board.width
+  return !!point && point.x >= board.x && point.x <= board.x + board.width
     && point.y >= board.y && point.y <= board.y + board.height;
 }
 /** Resize one edge without moving the opposite edge or any notes. */
@@ -38,11 +39,7 @@ export function resizeBoardEdge(board, edge, dx, dy) {
   if (edge.includes('bottom')) result.height=clamp(board.height+dy);
   return result;
 }
-/** Use the saved main pin so clients and the GM agree even before fonts/images load. */
-export function cardBoardPoint(card) {
-  const origin = card?.autoSizeOrigin;
-  return Number.isFinite(origin?.x) && Number.isFinite(origin?.y) ? origin : { x: card?.x, y: card?.y };
-}
+export { cardBoardPoint };
 /** One note belongs to one board: the smallest containing board, stable ID tie-break. */
 export function boardForPoint(subBoards, point) {
   return Object.entries(subBoards ?? {}).filter(([, b]) => validBoard(b) && containsPoint(b, point))

@@ -163,10 +163,6 @@ export function createCardController(host) {
       host.cardEls.set(note._id, el);
       host.cardResizeObserver?.observe(el, { box: "border-box" });
     }
-    // Capture the prior rendered box before replacing size/content. It is only used to
-    // initialize a missing autoSizeOrigin once, never written back on each frame.
-    const previousBox = host._cardBox(note._id);
-
     el.className = [
       ...view.classes,
       host.selectedNoteIds.has(note._id) || note._id === host.selectedNoteId ? "selected" : "",
@@ -210,7 +206,7 @@ export function createCardController(host) {
       if (portrait) portrait.classList.add("jn-profile-portrait");
     }
     // Measure/apply size and origin-derived position before pins consume the box.
-    host.sizing.applyCardSizing(note, cardData, view, el, { previousBox, availableWidth: width });
+    host.sizing.applyCardSizing(note, cardData, view, el, { availableWidth: width });
 
     const badge = el.querySelector(".jn-lock-badge");
     badge.hidden = !locked;

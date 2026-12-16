@@ -127,7 +127,6 @@ export default class JournalCanvas {
     this.lastAppliedView = null;
     this.lastAppliedConnection = null;
     this.autoSizes = new Map();
-    this.autoOrigins = new Map();
     this.sizingDirty = new Set();
     this.autoPreviewIds = new Set();
     this.manualPreviewIds = new Set();
@@ -653,7 +652,6 @@ export default class JournalCanvas {
         this.cardViews.delete(id);
         this.cardRenderKeys.delete(id);
         this.autoSizes.delete(id);
-        this.autoOrigins.delete(id);
         this.sizingDirty.delete(id);
         this.autoPreviewIds.delete(id);
         this.manualPreviewIds.delete(id);

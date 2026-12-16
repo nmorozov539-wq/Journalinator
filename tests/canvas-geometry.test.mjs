@@ -153,7 +153,7 @@ test("canvas keeps automatic width fixed and keeps the main pin fixed across upd
   } finally { cleanup(canvas); }
 });
 
-test("a missing autoSizeOrigin initializes from the measured box without drift", async () => {
+test("a missing pin uses the stored reference box independently of measured content", async () => {
   const note = await createNote({ body: "# Legacy\n\nshort" });
   const layout = structuredClone(notesStore.getLayout());
   delete layout.cards[note._id].autoSizeOrigin;
@@ -180,12 +180,60 @@ test("a missing autoSizeOrigin initializes from the measured box without drift",
     canvas.update([grown], layout);
     assert.equal(card.style.width, "440px");
     assertNear(Number.parseFloat(pin(canvas, note._id).style.left), initialPin,
-      "missing origin is remembered in memory, not re-derived from the changed width");
+      "missing origin stays independent of measured width");
 
     canvas.update([note], layout);
     assertNear(Number.parseFloat(card.style.left), initialLeft, "shrinking returns exactly");
     assertNear(Number.parseFloat(pin(canvas, note._id).style.left), initialPin,
       "repeated cycles do not drift");
+  } finally { cleanup(canvas); }
+});
+
+test("tilted manual paper keeps its pin across measured heights, resize, cancel, drag and Auto", async () => {
+  const note = await createNote({ body: "# Pin" });
+  const id = note._id;
+  const layout = structuredClone(notesStore.getLayout());
+  const origin = { x: -317.25, y: -64.5 };
+  Object.assign(layout.cards[id], {
+    rotation: -17, autoSizeOrigin: origin, sizing: { mode: "manual", width: 320, minHeight: 240 }
+  });
+  const moves = [];
+  const canvas = mountCanvas([note], layout, {
+    onMoveCard: (...args) => moves.push(args),
+    onResizeCard: () => assert.fail("cancel must not save")
+  });
+  const el = canvas.cardEls.get(id);
+  const pointer = (target, type, clientX, clientY) => target.dispatchEvent(
+    new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY, button: 0 }));
+  function checkPin() {
+    canvas.refreshGeometry();
+    const point = anchorWorld(canvas.cardBox(id), layout.cards[id].anchors.main);
+    for (const [axis, prop] of [["x", "left"], ["y", "top"]]) {
+      assertNear(point[axis], origin[axis], "thread endpoint", 1e-8);
+      assertNear(parseFloat(pin(canvas, id).style[prop]), origin[axis], "visible pin", 1e-8);
+    }
+  }
+  try {
+    let measured = 240;
+    Object.defineProperty(el, "offsetHeight", { get: () => measured });
+    for (measured of [240, 680, 315]) {
+      canvas.sizingDirty.add(id);
+      checkPin();
+      assert.equal(canvas.cardBox(id).h, measured);
+    }
+    pointer(el.querySelector(".jn-card-resize"), "pointerdown", 100, 100);
+    pointer(canvas.root, "pointermove", 220, 160);
+    assert.equal(el.style.width, "440px");
+    checkPin();
+    pointer(canvas.root, "pointercancel", 220, 160);
+    assert.equal(el.style.width, "320px");
+    checkPin();
+    pointer(el, "pointerdown", 100, 100);
+    pointer(canvas.root, "pointermove", 150, 70);
+    pointer(canvas.root, "pointerup", 150, 70);
+    assert.deepEqual(moves, [[id, layout.cards[id].x + 50, layout.cards[id].y - 30]]);
+    canvas.sizing.previewAutomatic([id]);
+    checkPin();
   } finally { cleanup(canvas); }
 });
 

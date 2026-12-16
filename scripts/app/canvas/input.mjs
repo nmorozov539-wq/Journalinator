@@ -867,13 +867,10 @@ export function createInputController(host) {
       host.routes.clearRouteDrop?.();
       host.links.queueLinkDraw();
     } else if (state.type === "resize") {
-      const el = host.cardEls.get(state.id);
-      if (el) {
-        el.style.width = `${state.ow}px`;
-        el.style.minHeight = `${state.oh}px`;
-      }
       host.manualPreviewIds.delete(state.id);
       host.cardSizes.delete(state.id);
+      host.sizing.applyCardSizing(host.notesById.get(state.id), host.layout.cards?.[state.id],
+        host.cardViews.get(state.id), host.cardEls.get(state.id));
       host.links.queueLinkDraw();
     } else if (state.type === "label") {
       const el = host.labelEls.get(state.id);
@@ -1329,8 +1326,7 @@ export function createInputController(host) {
             x: box.x,
             y: box.y,
             storedX: Number.isFinite(stored.x) ? stored.x : box.x,
-            storedY: Number.isFinite(stored.y) ? stored.y : box.y,
-            auto: stored.sizing?.mode !== "manual" || !stored.sizing
+            storedY: Number.isFinite(stored.y) ? stored.y : box.y
           }];
         }));
         if (!host.selectedNoteIds.has(id)) {
@@ -1454,9 +1450,13 @@ export function createInputController(host) {
         if (!sizing) return;
         drag.width = sizing.width;
         drag.minHeight = sizing.minHeight;
+        el.style.maxWidth = "";
         el.style.width = `${sizing.width}px`;
         el.style.minHeight = `${sizing.minHeight}px`;
         el.classList.add("jn-sized");
+        const card = host.layout.cards[drag.id];
+        host.sizing.positionCard(el, card, el.offsetWidth || sizing.width,
+          el.offsetHeight || sizing.minHeight, card.rotation);
         host.cardSizes.delete(drag.id);
         host.links.queueLinkDraw();
       } else if (drag.type === "pin-selection") {
@@ -1480,7 +1480,7 @@ export function createInputController(host) {
               nx: 0, ny: 0, movable: true }
           ]));
         }
-        // This redraw is deliberately local-only. The GM write is sent after pointerup, so
+        // This redraw is deliberately local-only. The write is sent after pointerup, so
         // other clients see one final movement while the dragging client gets a fluid preview.
         host.links.queueLinkDraw();
         host.routes.updateRouteDropTarget(drag, ev, DRAG_THRESHOLD);
@@ -1525,7 +1525,7 @@ export function createInputController(host) {
         const state = host.pinInteraction;
         const press = state.press;
         state.press = null;
-        const merge = press.canMerge ? confirmedPinMerge(press, state.sourceRef, ev) : null;
+        const merge = ev.type === "pointerup" && press.canMerge ? confirmedPinMerge(press, state.sourceRef, ev) : null;
         if (merge) {
           if (state.groupDrag) host.pins.restoreGroupDrag(state.groupDrag);
           cancelPinInteraction();
@@ -1547,6 +1547,9 @@ export function createInputController(host) {
       if (!drag) return;
       const wasPan = drag.type === "pan";
       if (wasPan && ev.pointerId !== drag.pointerId) return;
+      if (ev.type === "pointercancel" || (drag.type === "resize" && ev.type !== "pointerup")) {
+        return cancelActiveGesture();
+      }
       const wasClick = drag.moved <= DRAG_THRESHOLD;
       if ((drag.type === "card" || drag.type === "resize") && !wasClick) host.links.flushLinkDraw();
 
@@ -1607,12 +1610,12 @@ export function createInputController(host) {
             const origin = drag.origins.get(id);
             const liveX = Number.parseFloat(el.style.left);
             const liveY = Number.parseFloat(el.style.top);
-            // For automatic cards the stored x/y may lag the origin-derived position. Send the
+            // For both sizing modes the stored x/y may lag the origin-derived position. Send the
             // stored point translated by the same world delta so the server's origin
             // compensation (nextX - storedX) equals the actual drag, not a size jump.
-            const x = origin?.auto && Number.isFinite(liveX) && Number.isFinite(origin.x)
+            const x = origin && Number.isFinite(liveX) && Number.isFinite(origin.x)
               ? origin.storedX + (liveX - origin.x) : liveX;
-            const y = origin?.auto && Number.isFinite(liveY) && Number.isFinite(origin.y)
+            const y = origin && Number.isFinite(liveY) && Number.isFinite(origin.y)
               ? origin.storedY + (liveY - origin.y) : liveY;
             return { noteId: id, x, y };
           }).filter(move => Number.isFinite(move.x) && Number.isFinite(move.y));
@@ -1673,10 +1676,8 @@ export function createInputController(host) {
         }
       } else if (drag.type === "resize" && !wasClick) {
         if (host.isNoteLocked(drag.id)) {
-          host.manualPreviewIds.delete(drag.id);
           host._warnLocked();
-          host.cardSizes.delete(drag.id);
-          host.links.flushLinkDraw();
+          return cancelActiveGesture();
         } else {
           host.callbacks.onResizeCard?.(drag.id, drag.width ?? drag.ow, drag.minHeight ?? drag.oh);
         }
@@ -1771,7 +1772,7 @@ export function createInputController(host) {
     host.root.addEventListener("pointercancel", finishDrag);
     host.root.addEventListener("lostpointercapture", ev => {
       if (ev.target === host.root && (host.pinInteraction?.press?.captured
-          || drag?.type === "pin-selection" || drag?.type === "pan")) {
+          || drag?.type === "pin-selection" || drag?.type === "resize" || drag?.type === "pan")) {
         finishDrag(ev);
       }
     });

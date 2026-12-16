@@ -1,3 +1,4 @@
+import { cardPinOrigin, validAutoOrigin } from "../../sizing/geometry.mjs";
 import { validCardPorts } from "../../card-ports.mjs";
 import {validLayerEntries} from '../../card-layers.mjs';
 import {
@@ -112,6 +113,11 @@ export async function handleSetCardSizing(shared, message, senderUserId) {
       });
       if (!geometry || !geometry.sizing) return;
       if (!unlockedOrReject(message.noteId, senderUserId)) return;
+      // Sizing alone must never replay a stale pin over a peer's move.
+      const card = layout.system.cards[message.noteId];
+      if (!geometry.autoSizeOrigin && !validAutoOrigin(card.autoSizeOrigin)) {
+        geometry.autoSizeOrigin = cardPinOrigin(card);
+      }
       await applyGeometryPatch(layout, message.noteId, geometry);
       return;
 }

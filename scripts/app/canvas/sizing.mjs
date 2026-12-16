@@ -1,9 +1,9 @@
 /**
  * Canvas sizing controller.
  *
- * Owns the automatic-sizing measurement cache, the per-card origin memory, the dirty set and
+ * Owns the automatic-sizing measurement cache, the dirty set and
  * the manual/auto preview sets, plus the input/image/font listeners that invalidate them. It
- * writes the host's public sizing fields (`autoSizes`, `autoOrigins`, `sizingDirty`,
+ * writes the host's public sizing fields (`autoSizes`, `sizingDirty`,
  * `autoPreviewIds`, `manualPreviewIds`, `cardSizes`, `unmeasuredCards`, `cardViews`,
  * `fontVersion`, `imageVersion`, `boxMapCache`, `sizingListeners`, `sizingDisposed`) and calls a
  * small, documented set of host integration methods:
@@ -23,7 +23,7 @@ import {
   AUTO_MAX_WIDTH, AUTO_MIN_HEIGHT, autoSizeCacheKey, autoSizing, clampManualSizing,
   computeAutoSize
 } from "../../sizing/measure.mjs";
-import { originFromBox, translateForAutoOrigin, validAutoOrigin } from "../../sizing/geometry.mjs";
+import { cardPinOrigin, translateForAutoOrigin } from "../../sizing/geometry.mjs";
 import { createCardView } from "../card-view.mjs";
 
 export function createSizingController(host) {
@@ -191,36 +191,15 @@ export function createSizingController(host) {
     return { ...bounded };
   }
 
-  function autoOriginFor(noteId, cardData, previousBox, width, height, rotation) {
-    const baseX = Number.isFinite(cardData?.x) ? cardData.x : 0;
-    const baseY = Number.isFinite(cardData?.y) ? cardData.y : 0;
-    if (validAutoOrigin(cardData?.autoSizeOrigin)) {
-      const origin = { x: cardData.autoSizeOrigin.x, y: cardData.autoSizeOrigin.y };
-      host.autoOrigins.set(noteId, { origin, baseX, baseY });
-      return origin;
-    }
-    const known = host.autoOrigins.get(noteId);
-    if (known && known.baseX === baseX && known.baseY === baseY) return known.origin;
-    const fallback = previousBox && previousBox.w > 0 && previousBox.h > 0
-      ? previousBox
-      : {
-        x: baseX,
-        y: baseY,
-        w: width,
-        h: height,
-        rotation
-      };
-    const origin = originFromBox(fallback, rotation);
-    host.autoOrigins.set(noteId, { origin, baseX, baseY });
-    return origin;
+  function positionCard(el, card, w, h, rotation) {
+    const origin = cardPinOrigin(card);
+    if (!origin) return;
+    const { x, y } = translateForAutoOrigin({ origin, w, h, rotation });
+    el.style.left = `${x}px`;
+    el.style.top = `${y}px`;
   }
 
-  /**
-   * Applies one card's geometry. Automatic mode derives x/y from the stable origin and the
-   * final rendered box; manual mode keeps the normal top-left and only grows vertically.
-   * The caller owns cache invalidation and the surrounding refresh of pins/threads.
-   */
-  function applyCardSizing(note, cardData, view, el, { previousBox = null, mode = null, availableWidth = null } = {}) {
+  function applyCardSizing(note, cardData, view, el, { mode = null, availableWidth = null } = {}) {
     if (!note || !el || !view) return false;
     // Only schema-v2 notes own measured sizing. Old test/import cards keep their measured box
     // and stored top-left; they are never rendered in a real v2 world and must not gain an
@@ -250,6 +229,7 @@ export function createSizingController(host) {
         : Number.parseFloat(el.style.width) || 220;
       const height = el.offsetHeight > 0 ? el.offsetHeight
         : Number.parseFloat(el.style.minHeight) || AUTO_MIN_HEIGHT;
+      positionCard(el, cardData, width, height, cardData?.rotation ?? view.rotation);
       if (el.isConnected) {
         host.cardSizes.set(note._id, { w: width, h: height });
         host.unmeasuredCards.delete(note._id);
@@ -309,19 +289,7 @@ export function createSizingController(host) {
     const measuredW = el.offsetWidth > 0 ? el.offsetWidth : width;
     const measuredH = el.offsetHeight > 0 ? el.offsetHeight : minimumHeight;
 
-    let x;
-    let y;
-    if (manual) {
-      x = Number.isFinite(cardData?.x) ? cardData.x : 0;
-      y = Number.isFinite(cardData?.y) ? cardData.y : 0;
-    } else {
-      const origin = autoOriginFor(note._id, cardData, previousBox, width, minimumHeight, rotation);
-      const next = translateForAutoOrigin({ origin, w: measuredW, h: measuredH, rotation });
-      x = next.x;
-      y = next.y;
-    }
-    el.style.left = `${x}px`;
-    el.style.top = `${y}px`;
+    positionCard(el, cardData, measuredW, measuredH, rotation);
 
     if (el.isConnected) {
       host.cardSizes.set(note._id, { w: measuredW, h: measuredH });
@@ -341,7 +309,7 @@ export function createSizingController(host) {
       const note = host.notesById.get(id);
       const el = host.cardEls.get(id);
       const view = host.cardViews.get(id);
-      if (!note || !el || !view || host.manualPreviewIds.has(id)) {
+      if (!note || !el || !view) {
         host.sizingDirty.delete(id);
         continue;
       }
@@ -375,7 +343,7 @@ export function createSizingController(host) {
   }
 
   return {
-    bind, invalidateAll, viewForAutoSize, computeCardAutoSize, autoOriginFor, applyCardSizing,
+    bind, invalidateAll, viewForAutoSize, computeCardAutoSize, positionCard, applyCardSizing,
     applyGeometry, previewAutomatic, dispose
   };
 }

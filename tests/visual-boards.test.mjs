@@ -19,11 +19,11 @@ test('selection supports all drag directions and caps native dimensions independ
 });
 test('membership updates when notes enter or leave and is unambiguous in overlaps', () => {
   const layout = { subBoards: { big: { ...rect, createdBy:gm.id }, small: { ...rect,width:600,height:600,createdBy:gm.id } },
-    cards: { a: { x:100,y:100 }, b:{x:800,y:800}, outside:{x:-1,y:0} } };
+    cards: { a: { x:100,y:100 }, b:{x:800,y:800}, outside:{x:-111,y:0}, overhang:{x:-1,y:0} } };
   assert.deepEqual(boardMembers(layout,'big'), ['b']);
-  assert.deepEqual(boardMembers(layout,'small'), ['a']);
+  assert.deepEqual(boardMembers(layout,'small'), ['a','overhang']);
   layout.cards.a.x = 1300;
-  assert.deepEqual(boardMembers(layout,'small'), []);
+  assert.deepEqual(boardMembers(layout,'small'), ['overhang']);
 });
 test('movement shifts auto origins and free decorations but preserves local attached pins', () => {
   const layout = { subBoards:{ a:{...rect,createdBy:gm.id} }, cards:{ n:{x:50,y:60,autoSizeOrigin:{x:100,y:60}} },

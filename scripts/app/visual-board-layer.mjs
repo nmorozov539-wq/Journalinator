@@ -30,7 +30,9 @@ export default class VisualBoardLayer {
     canvas.root.addEventListener('pointerdown', e => this.down(e), true);
     canvas.root.addEventListener('pointermove', e => this.move(e), true);
     canvas.root.addEventListener('pointerup', e => this.up(e), true);
-    canvas.root.addEventListener('pointercancel', e => this.cancel(e), true);
+    canvas.root.addEventListener('pointercancel', e => {
+      if (this.gesture && e.pointerId === this.gesture.pointerId) this.cancel(e);
+    }, true);
     canvas.root.addEventListener('lostpointercapture', e => { if (this.gesture) this.cancel(e); }, true);
     canvas.root.addEventListener('keydown', e => {
       if ((e.key === 'Delete' || e.key === 'Backspace') && this.selectedId

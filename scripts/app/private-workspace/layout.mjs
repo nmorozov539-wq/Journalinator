@@ -9,7 +9,7 @@ import {
 } from "../../board/labels.mjs";
 import { hasOwnEntry, isSafeLabelId, isSafeTargetId, own } from "../../board/keys.mjs";
 import { getLayout } from "../../layouts/registry.mjs";
-import { originFromBox, validAutoOrigin } from "../../sizing/geometry.mjs";
+import { cardPinOrigin } from "../../sizing/geometry.mjs";
 import { attachedStampIds, DEFAULT_STAMP_CORNER, isStampCorner, STAMP_COLORS, stampUrl } from "../../stamps.mjs";
 import { t } from "../../i18n.mjs";
 import { save, anyNoteLockedByOther } from "./persistence.mjs";
@@ -68,11 +68,7 @@ export async function autoSizeNotes(ws, ids) {
     for (const noteId of targets) {
       const card = data.layout.cards[noteId];
       if (!card) continue;
-      const note = data.notes[noteId];
-      const measured = ws.canvas.cardBox(noteId);
-      const origin = validAutoOrigin(card.autoSizeOrigin)
-        ? { ...card.autoSizeOrigin }
-        : originFromBox(measured ?? box(ws, card, note), card.rotation ?? 0);
+      const origin = cardPinOrigin(card);
       card.sizing = { mode: "auto", width: null, minHeight: null };
       card.autoSizeOrigin = origin;
     }
@@ -91,11 +87,7 @@ export function moveCard(ws, id, x, y) {
     if (!target) return;
     const dx = x - (target.x ?? 0);
     const dy = y - (target.y ?? 0);
-    const note = data.notes[id];
-    const measured = ws.canvas.cardBox(id);
-    const origin = validAutoOrigin(target.autoSizeOrigin)
-      ? target.autoSizeOrigin
-      : originFromBox(measured ?? box(ws, target, note), target.rotation ?? 0);
+    const origin = cardPinOrigin(target);
     target.x = x;
     target.y = y;
     target.autoSizeOrigin = { x: origin.x + dx, y: origin.y + dy };
@@ -115,10 +107,7 @@ export function moveCards(ws, moves) {
       if (!target || !Number.isFinite(move.x) || !Number.isFinite(move.y)) continue;
       const dx = move.x - (target.x ?? 0);
       const dy = move.y - (target.y ?? 0);
-      const measured = ws.canvas.cardBox(move.noteId);
-      const origin = validAutoOrigin(target.autoSizeOrigin)
-        ? target.autoSizeOrigin
-        : originFromBox(measured ?? box(ws, target, data.notes[move.noteId]), target.rotation ?? 0);
+      const origin = cardPinOrigin(target);
       target.x = move.x;
       target.y = move.y;
       target.autoSizeOrigin = { x: origin.x + dx, y: origin.y + dy };
@@ -136,6 +125,7 @@ export function resizeCard(ws, id, width, height) {
   return save(ws, data => {
     const card = data.layout.cards[id];
     if (!card) return;
+    card.autoSizeOrigin = cardPinOrigin(card);
     card.sizing = {
       mode: "manual",
       width: clamp(width, 160, 800, 300),

@@ -10,8 +10,7 @@ const anchorPosition = () => new fields.NumberField({ required: true, min: 0, ma
  * Cards store explicit sizing intent instead of derived width/height. In automatic
  * mode every client measures content and derives the rendered box; in manual mode
  * `sizing.width` and `sizing.minHeight` are the user's overrides. `autoSizeOrigin`
- * is the stable world point of the main pin (a virtual top-center point when the
- * main pin is disabled) used to keep the pin fixed while automatic dimensions change.
+ * is the world point of the main pin. Both modes position the rendered paper around it.
  */
 export default class LayoutModel extends foundry.abstract.TypeDataModel {
   static defineSchema() {
