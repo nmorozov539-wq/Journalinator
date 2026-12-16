@@ -217,3 +217,33 @@ test('a locked card refuses an entire mixed motion before the loose pin writes',
   finally {edit.releaseLease(held.lease);await note.delete();}
   assert.deepEqual(page.system,before);
 });
+test('relay applies a player mixed motion and a failed write preserves an unrelated board',async()=>{
+  const {handleMessage}=await import('../scripts/socket/router.mjs');
+  page.system.subBoards={a:{...rect,createdBy:gm.id},b:{...rect,x:1200,createdBy:gm.id},
+    unrelated:{...rect,x:3000,createdBy:gm.id}};
+  const note=await JournalEntryPage.create({name:'Relay motion',type:'fvtt-journalinator.note',
+    system:{body:'Keep body',authorId:alice.id}}, {parent:containers.shared});
+  page.system.cards[note.id]={x:900,y:200,boardId:'a',autoSizeOrigin:{x:950,y:200}};
+  page.system.pins.p={x:1100,y:400,noteId:'',boardId:'a'};
+  const message={type:'layoutMotion',motions:[
+    {kind:'cards',id:note.id,x:1200,y:200,
+      expected:{x:900,y:200,boardId:'a',origin:{x:950,y:200}}},
+    {kind:'pins',id:'p',x:1400,y:400,expected:{x:1100,y:400,boardId:'a'}}]};
+  const previous=game.user;game.user=gm;
+  try {
+    const original=page.update;
+    page.update=async function(){
+      await original.call(this,{'system.subBoards.unrelated.name':'Peer edit'});
+      throw new Error('simulated layout failure');
+    };
+    try {await assert.rejects(handleMessage(message,alice.id),/simulated layout failure/);}
+    finally {page.update=original;}
+    assert.equal(page.system.subBoards.unrelated.name,'Peer edit');
+    assert.equal(page.system.cards[note.id].x,900);
+    assert.equal(page.system.pins.p.x,1100);
+    assert.equal(await handleMessage(message,alice.id),true);
+    assert.equal(page.system.cards[note.id].boardId,'b');
+    assert.equal(page.system.pins.p.boardId,'b');
+    assert.equal(page.system.subBoards.unrelated.name,'Peer edit');
+  } finally {game.user=previous;await note.delete();}
+});
