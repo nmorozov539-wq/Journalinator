@@ -59,7 +59,7 @@ The leading navigation idea is a small schematic map whose tiles reflect board p
 
 ## Round 11 implementation notes
 
-The current provisional first board is 1200 × 900 world units. The backing artwork determines the cork inset. Boards may touch at outer edges. Duplicate names remain legal and the temporary label appends an ID prefix when needed. The stored board name remains unchanged. An empty last board can be removed intentionally; fresh page creation is what creates the initial board. The GM-created shared default board currently follows creator/GM management, so ownership of that board in GM-less play still needs review.
+The current provisional first board is 1200 × 900 world units. The visible inner edge of the wooden frame determines the cork inset (108 texture units at the board beam scale). Boards may touch at outer edges. Duplicate names remain legal and the temporary label appends an ID prefix when needed. The stored board name remains unchanged. An empty last board can be removed intentionally; fresh page creation is what creates the initial board. Every player may create, rename, move, resize and delete an empty shared board, including the GM-created default, regardless of creator. Only deletion requires an empty board. The creator ID remains metadata. A private board follows its current workspace owner, including after reassignment. Existing workspace write access, note locks and note rights still apply.
 
 ## Decisions still open
 
@@ -69,7 +69,7 @@ The following are starting suggestions for review, not approved constraints.
 | --- | --- |
 | Can outer frames touch? | Allow edge contact, forbid shared area. Derive the cork inset from the existing artwork. Test shared edges and zoom. |
 | What if the last empty board is removed? | Keep Create Board reachable on an empty desk. Distinguish deliberate removal from a fresh install. |
-| Who renames a board, and can names repeat? | Start with existing board management rights. Use IDs for identity, escape displayed names and handle duplicate names in navigation. |
+| Who renames a board, and can names repeat? | Approved: every player manages shared boards; private boards follow the current workspace owner. Use IDs for identity, escape displayed names and handle duplicate names in navigation. |
 | How large is the first board? | Test readable notes and a narrow desk margin on the laptop and a larger display. Tune camera fit before changing shared dimensions. |
 
 ## Performance intent
