@@ -6,8 +6,8 @@
  * changing different anchors or different pins merge because they name different keys, and a
  * same-key write is last-write-wins (Foundry has no compare-and-set).
  *
- * Referenced main-pin redistribution, anchor-to-board conversion and cross-document merges
- * use durable operation plans. Ordinary direct pin/anchor writes are reversible through history.
+ * Anchor-to-board conversion and cross-document merges use durable operation plans.
+ * Ordinary direct pin/anchor writes are reversible through history.
  *
  * Every handler returns an explicit outcome:
  *   { type: "pinWrite", ok, status: "applied"|"partial"|"rejected", applied, failed, reason }
@@ -17,11 +17,10 @@
  * rollback.
  */
 
-import { anchorSide, collectAnchorRefs, projectToEdge, redistributionAnchor,
+import { collectAnchorRefs,
   validAnchorId } from "../anchors.mjs";
 import { normalizePinLink, pinRef, resolvePin, validPinPosition } from "../board-pins.mjs";
-import { cardPointAnchor } from "../card-ports.mjs";
-import { cardAnchor, endpointWorld, freshAnchorId } from "../board/link-endpoints.mjs";
+import { cardAnchor, freshAnchorId } from "../board/link-endpoints.mjs";
 import { readLinks } from "../board/link-store.mjs";
 import { planAddLink, planDeleteLink, planPatchLink } from "../board/link-write.mjs";
 import { linkProjections } from "../board/link-anchors.mjs";
@@ -29,9 +28,9 @@ import {
   endpointPinRef, pinAddress, planPinMerge, readBoardPin, routePinRef
 } from "../board/pin-merge.mjs";
 import { validatedCreationAppearance } from "../appearance/creation-defaults.mjs";
-import { MAX_CARD_ANCHORS, resolveAttachment } from "../presentation.mjs";
+import { MAX_CARD_ANCHORS } from "../presentation.mjs";
 import {
-  MODULE_ID, addMainAnchor, allSharedNoteList, cardBox, deepClone, isLiveSharedNotePage, layoutPage, pinsEnabled,
+  MODULE_ID, allSharedNoteList, cardBox, deepClone, isLiveSharedNotePage, layoutPage, pinsEnabled,
   sharedWorldWritable, unlockedOrReject
 } from "./core.mjs";
 import { directFailureReason } from "./direct-persistence.mjs";
@@ -44,9 +43,6 @@ const PIN_LINK_UPDATE_FIELDS = new Set([
 ]);
 const ANCHORS_SUFFIX = "anchors";
 const PIN_OPERATIONS = "directPinOperations";
-
-/** Compatibility identifier retained for callers that inspect an older capability reason. */
-export const DIRECT_MAIN_PIN_UNSUPPORTED = "mainPinRedistributionRequiresTransaction";
 
 function appliedOutcome(applied, extra = {}) {
   return {
@@ -146,11 +142,7 @@ function mergePinPlan(plan, layout, shared) {
   }));
   const source = from.pinId
     ? { kind: "pin", id: from.pinId, before: deepClone(from.value) }
-    : from.main
-      ? { kind: "main", noteId: from.noteId,
-        before: layout?.system?.cards?.[from.noteId]?.anchors?.[from.anchorId] ?? from.value,
-        attachmentBefore: shared.pages.get(from.noteId)?.system?.attachment?.mainPinEnabled }
-      : { kind: "anchor", noteId: from.noteId, id: from.anchorId,
+    : { kind: "anchor", noteId: from.noteId, id: from.anchorId,
         before: deepClone(from.value) };
   return { source, links: mergeLinkActions(plan), pinLinks, owners: plan.owners };
 }
@@ -183,8 +175,6 @@ function mergeHistoryChanges(shared, layout, plan) {
   if (source.kind === "pin") add("layout", null, `pins.${source.id}`, source.before, undefined);
   else if (source.kind === "anchor") add("layout", null,
     `cards.${source.noteId}.anchors.${source.id}`, source.before, undefined);
-  else add("note", source.noteId, "attachment.mainPinEnabled",
-    source.attachmentBefore, false);
   return changes;
 }
 
@@ -238,19 +228,10 @@ async function applyMergePinLink(layout, action) {
 }
 
 async function applyMergeSource(shared, layout, source, senderUserId) {
-  const ref = source.kind === "pin" ? `p:${source.id}`
-    : `n:${source.noteId}:${source.kind === "main" ? "main" : source.id}`;
+  const ref = source.kind === "pin" ? `p:${source.id}` : `n:${source.noteId}:${source.id}`;
   if (pinReferencedByNoteLink(shared, ref)
       || Object.values(layout.system.pinLinks ?? {}).some(link =>
         link?.source === ref || link?.target === ref)) return "sourceConflict";
-  if (source.kind === "main") {
-    const page = shared.pages.get(source.noteId);
-    if (!page || !unlockedOrReject(source.noteId, senderUserId)) return "lockedNote";
-    if (page.system.attachment?.mainPinEnabled === false) return null;
-    const result = await commitDirectWrite({ pages: [[page,
-      { "system.attachment.mainPinEnabled": false }]] });
-    return result.ok ? null : "partialWrite";
-  }
   const path = source.kind === "pin" ? `system.pins.-=${source.id}`
     : `system.cards.${source.noteId}.anchors.-=${source.id}`;
   const current = source.kind === "pin" ? layout.system.pins?.[source.id]
@@ -392,163 +373,6 @@ async function handleDirectConvertPin(shared, layout, live, action, senderUserId
   ];
   return appliedOutcome([], { operationId, converted: true, targetRef: receipt.target,
     historyChanges });
-}
-
-function mainRedistributionPlan(shared, layout, page, senderUserId) {
-  const cards = layout.system.cards ?? {};
-  const original = cards[page.id];
-  if (!original) return null;
-  const hub = deepClone(original);
-  const box = cardBox(page, hub);
-  const mainRef = pinRef(page.id);
-  const anchors = [];
-  const links = [];
-  const pinLinks = [];
-  const owners = new Set([page.id]);
-  const replacement = toward => {
-    const edge = projectToEdge(box, toward);
-    if (!edge) return null;
-    const pick = redistributionAnchor(box, hub.anchors ?? {},
-      cardPointAnchor(box, edge.point), { zoom: 1,
-        snap: Math.max(12, resolveAttachment(page).minorSnapRadius ?? 0) });
-    if (!pick) return null;
-    if (pick.anchorId) return { ref: pinRef(page.id, pick.anchorId), anchor: pick.anchor };
-    const anchor = { kind: "minor", x: pick.anchor.x, y: pick.anchor.y,
-      createdBy: senderUserId, appearance: null };
-    if (Object.keys(hub.anchors ?? {}).length >= MAX_CARD_ANCHORS) return null;
-    const id = freshAnchorId(hub.anchors ?? {}, () => foundry.utils.randomID());
-    if (!id) return null;
-    hub.anchors = { ...(hub.anchors ?? {}), [id]: anchor };
-    anchors.push({ id, before: undefined, after: anchor });
-    return { ref: pinRef(page.id, id), anchor };
-  };
-  for (const owner of allSharedNoteList(shared)) {
-    for (const link of readLinks(owner)) {
-      const sourceMain = endpointPinRef(link, owner.id, "source") === mainRef;
-      const targetMain = endpointPinRef(link, link.targetId, "target") === mainRef;
-      const routeMain = (link.routeAnchors ?? []).some(entry => routePinRef(entry) === mainRef);
-      if (!sourceMain && !targetMain && !routeMain) continue;
-      let after = { ...link };
-      if (routeMain) after.routeAnchors = (link.routeAnchors ?? [])
-        .filter(entry => routePinRef(entry) !== mainRef);
-      if (sourceMain) {
-        const target = shared.pages.get(link.targetId);
-        const targetCard = cards[link.targetId] ?? target?.system?.deleted?.lastCard;
-        if (!target || !targetCard) return null;
-        const point = endpointWorld(target, targetCard, link, "target");
-        const pick = replacement(point);
-        if (!pick) return null;
-        after.sourcePinRef = pick.ref;
-        after.sourceAnchorId = "";
-        after.sourcePoint = { x: pick.anchor.x, y: pick.anchor.y };
-        after.sourceSide = anchorSide(pick.anchor, box);
-      }
-      if (targetMain) {
-        const sourceCard = cards[owner.id] ?? owner.system?.deleted?.lastCard;
-        if (!sourceCard) return null;
-        const point = endpointWorld(owner, sourceCard, link, "source");
-        const pick = replacement(point);
-        if (!pick) return null;
-        after.targetPinRef = pick.ref;
-        after.targetAnchorId = "";
-        after.targetPoint = { x: pick.anchor.x, y: pick.anchor.y };
-        after.targetSide = anchorSide(pick.anchor, box);
-      }
-      links.push({ ownerId: owner.id, id: link.id,
-        before: deepClone(link), after: deepClone(after) });
-      owners.add(owner.id);
-      if (sourceMain) owners.add(link.targetId);
-    }
-  }
-  const live = new Map(allSharedNoteList(shared).filter(isLiveSharedNotePage)
-    .map(note => [note.id, note]));
-  const boxes = new Map([...live].filter(([id]) => cards[id])
-    .map(([id, note]) => [id, cardBox(note, cards[id])]));
-  for (const [id, link] of Object.entries(layout.system.pinLinks ?? {})) {
-    if (link?.source !== mainRef && link?.target !== mainRef) continue;
-    if (!validAnchorId(id)) return null;
-    const other = link.source === mainRef ? link.target : link.source;
-    const point = resolvePin(other, layout.system, boxes);
-    if (!point) return null;
-    const pick = replacement(point);
-    if (!pick) return null;
-    pinLinks.push({ id, before: deepClone(link), after: {
-      ...deepClone(link),
-      [link.source === mainRef ? "source" : "target"]: pick.ref
-    } });
-    const owner = readBoardPin(other, layout.system, live)?.noteId;
-    if (owner) owners.add(owner);
-  }
-  return { source: { kind: "main", noteId: page.id,
-      attachmentBefore: page.system.attachment?.mainPinEnabled },
-    anchors, links, pinLinks, owners: [...owners] };
-}
-
-function pendingMainOperation(layout, userId, noteId) {
-  for (const [key, record] of Object.entries(layout.flags?.[MODULE_ID]?.[PIN_OPERATIONS] ?? {})) {
-    if (record?.kind === "main-disable" && record.status === "pending"
-        && record.userId === userId && record.noteId === noteId) {
-      return { operationId: key.slice(userId.length + 1), receipt: record };
-    }
-  }
-  return null;
-}
-
-async function handleDirectRedistributeMain(shared, layout, page, message, senderUserId) {
-  const pending = pendingMainOperation(layout, senderUserId, page.id);
-  const operationId = pending?.operationId ?? (validAnchorId(message.undoId)
-    ? message.undoId : validAnchorId(message.operationId)
-      ? message.operationId : foundry.utils.randomID());
-  let receipt = pending?.receipt ?? pinOperation(layout, senderUserId, operationId);
-  if (receipt && (receipt.kind !== "main-disable" || receipt.noteId !== page.id)) {
-    return rejectedOutcome("operationConflict");
-  }
-  if (receipt?.status === "applied") return appliedOutcome([], { replayed: true, operationId });
-  if (!receipt) {
-    const plan = mainRedistributionPlan(shared, layout, page, senderUserId);
-    if (!plan) return rejectedOutcome("invalidGraph");
-    if (plan.links.length > 500 || plan.pinLinks.length > 500
-        || !unlockedOrReject(plan.owners, senderUserId)) return rejectedOutcome("lockedNote");
-    receipt = { kind: "main-disable", status: "pending", noteId: page.id,
-      userId: senderUserId, at: Date.now(), plan };
-    if (!await savePinOperation(layout, senderUserId, operationId, receipt)) {
-      return rejectedOutcome("receiptWriteFailed");
-    }
-  }
-  if (!unlockedOrReject(receipt.plan.owners, senderUserId)) return rejectedOutcome("lockedNote");
-  for (const anchor of receipt.plan.anchors) {
-    const current = layout.system.cards?.[page.id]?.anchors?.[anchor.id];
-    if (current !== undefined && !sameValue(current, anchor.after)) {
-      return rejectedOutcome("anchorConflict", { operationId, partial: true });
-    }
-    if (current === undefined) {
-      const added = await writeLayout(layout,
-        { [`system.cards.${page.id}.anchors.${anchor.id}`]: anchor.after });
-      if (!added.ok) return rejectedOutcome("partialWrite", { operationId, partial: true });
-    }
-  }
-  for (const link of receipt.plan.links) {
-    const reason = await applyMergeLink(shared, link, senderUserId, receipt.at);
-    if (reason) return rejectedOutcome(reason, { operationId, partial: true });
-  }
-  for (const link of receipt.plan.pinLinks) {
-    const reason = await applyMergePinLink(layout, link);
-    if (reason) return rejectedOutcome(reason, { operationId, partial: true });
-  }
-  const sourceReason = await applyMergeSource(shared, layout, receipt.plan.source, senderUserId);
-  if (sourceReason) return rejectedOutcome(sourceReason, { operationId, partial: true });
-  receipt.status = "applied";
-  if (!await savePinOperation(layout, senderUserId, operationId, receipt)) {
-    return rejectedOutcome("receiptWriteFailed", { operationId, partial: true });
-  }
-  const historyChanges = [
-    ...receipt.plan.anchors.map(anchor => ({ target: "layout", noteId: null,
-      path: `cards.${page.id}.anchors.${anchor.id}`, before: undefined,
-      after: deepClone(layout.system.cards?.[page.id]?.anchors?.[anchor.id]) })),
-    ...mergeHistoryChanges(shared, layout, receipt.plan)
-  ];
-  return appliedOutcome([], { noteId: page.id, enabled: false,
-    operationId, redistributed: true, historyChanges });
 }
 
 /** Paths whose requested final state is not observable on the document. */
@@ -958,55 +782,11 @@ export async function handleDirectBoardPinAction(shared, message, senderUserId) 
 /**
  * Toggle a main pin. Referenced disable records a recoverable graph plan before writing.
  */
-export async function handleDirectSetMainPinEnabled(shared, message, senderUserId) {
-  if (message?.enabled === false) return rejectedOutcome("mainPinPermanent");
-  if (!pinsEnabled()) return rejectedOutcome("pinsDisabled");
-  if (!sharedWorldWritable(shared)) return rejectedOutcome("incompatible");
-  const page = shared.pages.get(message?.noteId);
-  if (!isLiveSharedNotePage(page)) {
-    return rejectedOutcome(shared.pages.get(message?.noteId) ? "noteNotLive" : "missingNote");
-  }
-  if (typeof message?.enabled !== "boolean") return rejectedOutcome("invalidEnabled");
-  const layout = layoutPage(shared);
-  const card = layout?.system?.cards?.[page.id];
-  if (!card) return rejectedOutcome("missingCard");
-  if (!unlockedOrReject(page.id, senderUserId)) return rejectedOutcome("lockedNote");
-  const ref = anchorRef(page.id, "main");
-  const boardLinkIds = pinLinkIdsFor(layout, ref);
-  if (boardLinkIds === null) return rejectedOutcome("unsafePinLinkId");
-  if (!message.enabled && (pinReferencedByNoteLink(shared, ref)
-      || boardLinkIds.length > 0)) {
-    return handleDirectRedistributeMain(shared, layout, page, message, senderUserId);
-  }
-  const paths = [];
-  if (message.enabled && card.anchors?.main?.kind !== "main") {
-    const minorCount = Object.values(card.anchors ?? {}).filter(anchor => anchor?.kind === "minor").length;
-    if (minorCount >= MAX_CARD_ANCHORS) return rejectedOutcome("anchorCapacity");
-    const main = addMainAnchor(card.anchors ?? {}, page.system.authorId ?? senderUserId).main;
-    const path = `system.cards.${page.id}.anchors.main`;
-    const layoutWrite = await writeLayout(layout, { [path]: main });
-    if (!layoutWrite.ok) return layoutWrite;
-    paths.push(path);
-  }
-  if (page.system.attachment?.mainPinEnabled !== message.enabled) {
-    const path = "system.attachment.mainPinEnabled";
-    const write = await commitDirectWrite({ pages: [[page, { [path]: message.enabled }]] });
-    if (!write.ok) {
-      return paths.length
-        ? partialOutcome(write.failed?.reason ?? "writeFailed", paths, [path])
-        : rejectedOutcome(write.failed?.reason ?? "writeFailed", { failed: [path] });
-    }
-    paths.push(path);
-  }
-  return appliedOutcome(paths, { noteId: page.id, enabled: message.enabled });
-}
-
 /** Documented, testable list of the direct pin surface. */
 export function directPinCapabilities() {
   return {
     supported: [
-      "addCardAnchor", "moveCardAnchor", "removeCardAnchor", "boardPinAction",
-      "setMainPinEnabled"
+      "addCardAnchor", "moveCardAnchor", "removeCardAnchor", "boardPinAction"
     ],
     refused: ["attachedPinUnsupported", "undoPinChange"]
   };

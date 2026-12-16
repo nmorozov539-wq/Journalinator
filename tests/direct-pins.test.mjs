@@ -19,8 +19,8 @@ import { readLinks } from "../scripts/board/link-store.mjs";
 import { beginDirectHistory, clearDirectHistory, finishDirectHistory,
   replayDirectHistory } from "../scripts/direct-history.mjs";
 import {
-  DIRECT_MAIN_PIN_UNSUPPORTED, handleDirectAddCardAnchor, handleDirectBoardPinAction,
-  handleDirectMoveCardAnchor, handleDirectRemoveCardAnchor, handleDirectSetMainPinEnabled
+  handleDirectAddCardAnchor, handleDirectBoardPinAction,
+  handleDirectMoveCardAnchor, handleDirectRemoveCardAnchor
 } from "../scripts/socket/direct-pins.mjs";
 
 const SKIN = { paper: "amber", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 };
@@ -610,19 +610,6 @@ test("note-link references defer anchor/pin deletion to the relay link owner", a
   } finally {
     restore();
   }
-});
-
-test("main pin disable is rejected and existing endpoints remain intact", async () => {
-  const { shared, layout, note, alice } = await setup();
-  const free = await addPin(shared, 90, 90, alice.id);
-  const linked = await connectPins(shared, `p:${free.pinId}`, `n:${note.id}:main`, alice.id);
-  assert.equal(linked.ok, true);
-  const before = structuredClone(layout.system.pinLinks[linked.linkId]);
-  const disabled = await handleDirectSetMainPinEnabled(shared,
-    { noteId: note.id, enabled: false }, alice.id);
-  assert.equal(disabled.ok, false);
-  assert.deepEqual(layout.system.pinLinks[linked.linkId], before);
-  assert.ok(layout.system.cards[note.id].anchors.main);
 });
 
 test("no handler ever writes a whole anchors, pins or pinLinks map", async () => {

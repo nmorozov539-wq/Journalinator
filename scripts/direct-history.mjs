@@ -43,8 +43,7 @@ export const DIRECT_HISTORY_TYPES = Object.freeze([
   "addLabel", "updateLabel", "removeLabel",
   "deleteNote", "deleteNotes", "restoreNote",
   "createLink", "updateLink", "deleteLink",
-  "addCardAnchor", "moveCardAnchor", "removeCardAnchor", "boardPinAction",
-  "setMainPinEnabled", "setNoteAttachment"
+  "addCardAnchor", "moveCardAnchor", "removeCardAnchor", "boardPinAction"
 ]);
 
 const TRACKED = new Set(DIRECT_HISTORY_TYPES);
@@ -209,28 +208,6 @@ function probesFor(message, shared, userId) {
         return [mapProbe("pinLinks")];
       }
       return null;
-    }
-    case "setMainPinEnabled": {
-      if (!safeId(message.noteId)) return null;
-      return [fieldProbe("note", message.noteId, "attachment.mainPinEnabled"),
-        anchorsProbe(message.noteId, "main")];
-    }
-    case "setNoteAttachment": {
-      const fields = message.fields;
-      if (!fields || fields.mainPinEnabled !== false
-          || !Array.isArray(message.noteIds) || !message.noteIds.length
-          || message.noteIds.length > MAX_HISTORY_MEMBERS) return null;
-      const probes = [];
-      for (const noteId of message.noteIds) {
-        if (!safeId(noteId)) return null;
-        for (const field of Object.keys(fields)) {
-          if (!["mainPinEnabled", "mainSnapRadius", "minorSnapRadius", "pinStyle"].includes(field)) {
-            return null;
-          }
-          probes.push(fieldProbe("note", noteId, `attachment.${field}`));
-        }
-      }
-      return probes;
     }
     case "createLink": {
       if (!safeId(message.sourceId) || !safeId(message.targetId)) return null;
@@ -709,8 +686,6 @@ export function replayDirectHistory(direction, { userId = globalThis.game?.user?
         if (pin) removedRefs.add(`p:${pin[1]}`);
         if (anchor) removedRefs.add(`n:${anchor[1]}:${anchor[2]}`);
       }
-      if (item.target === "note" && item.path === "attachment.mainPinEnabled"
-          && desired === false) removedRefs.add(`n:${item.noteId}:main`);
     }
     for (const ref of removedRefs) {
       const boardConflict = Object.entries(layout?.system?.pinLinks ?? {}).some(([id, link]) => {

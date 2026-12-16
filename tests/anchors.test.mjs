@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   ANCHOR_MERGE_TOLERANCE, MAIN_ANCHOR_ID, anchorWorld, canonicalizeMainAnchors, cardNormalizedPoint,
   collectAnchorRefs, defaultMainAnchor, mergeNearbyMinorAnchors, nearestAnchor, nearestMinorAnchor,
-  projectToEdge, promoteLegacyLinkAnchors, pruneAnchorRegistry, redistributionAnchor, validAnchorId
+  projectToEdge, promoteLegacyLinkAnchors, pruneAnchorRegistry, validAnchorId
 } from "../scripts/anchors.mjs";
 import { sanitizeCardAnchors } from "../scripts/presentation.mjs";
 
@@ -81,21 +81,6 @@ test("projectToEdge picks the nearest rotated-card boundary point", () => {
 
   assert.equal(projectToEdge(box(), { x: NaN, y: 0 }), null);
   assert.equal(projectToEdge(null, { x: 0, y: 0 }), null);
-});
-
-test("redistributionAnchor reuses a nearby minor then falls back to the edge", () => {
-  const anchors = {
-    main: { kind: "main", x: 0.5, y: 0 },
-    side: { kind: "minor", x: 0.5, y: 0 }
-  };
-  const reuse = redistributionAnchor(box(), anchors, { x: 51, y: 1 }, { snap: 12 });
-  assert.equal(reuse.anchorId, "side");
-  assert.deepEqual(reuse.anchor, anchors.side);
-
-  const fresh = redistributionAnchor(box(), anchors, { x: 100, y: 25 }, { snap: 12 });
-  assert.equal(fresh.anchorId, "");
-  assert.equal(fresh.anchor.kind, "minor");
-  assert.deepEqual([fresh.anchor.x, fresh.anchor.y], [1, 0.5]);
 });
 
 test("defaultMainAnchor and validAnchorId use the canonical main pin", () => {

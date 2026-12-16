@@ -1,4 +1,5 @@
 import { t } from "../i18n.mjs";
+import { createOrFindPage } from "./page-creation.mjs";
 import { DEFAULT_BOARD_ID, DEFAULT_BOARD_SIZE } from "../visual-boards.mjs";
 
 const MODULE_ID = "fvtt-journalinator";
@@ -98,23 +99,32 @@ async function ensurePage(entry, id, name, type) {
   if (byName) return byName.id;
   // Write the current schema marker explicitly. Older pages are reused untouched,
   // so their raw source still lets the schema guard detect an incompatible world.
-  const stableId = type === `${MODULE_ID}.layout` ? "JNLayoutPage0001" : null;
-  try {
-    const page = await JournalEntryPage.create({
-      ...(stableId ? { _id: stableId } : {}),
-      name, type, system: stableId
-        ? { schemaVersion: 2, subBoards: { [DEFAULT_BOARD_ID]: { x: 0, y: 0,
-            ...DEFAULT_BOARD_SIZE, name: t("JN.Board.DefaultName"), createdBy: game.user.id } } }
-        : { schemaVersion: 2 }
-    }, { parent: entry, keepId: !!stableId });
+  if (type !== `${MODULE_ID}.layout`) {
+    const page = await JournalEntryPage.create({ name, type, system: { schemaVersion: 2 } },
+      { parent: entry });
     return page.id;
-  } catch (error) {
-    // Two GM tabs can ask to open the fresh desk before either receives the other's hook.
-    const winner = stableId && (entry.pages.get(stableId)
-      ?? [...entry.pages.values()].find(page => page.name === name && page.type === type));
-    if (winner) return winner.id;
-    throw error;
   }
+  const { page } = await createOrFindPage({
+    seed: "JNLayoutPage0001",
+    read: async (id, freshRead) => {
+      if (!freshRead) return entry.pages.get(id) ?? null;
+      const database = JournalEntryPage.database;
+      if (typeof database?.get === "function") {
+        const pages = await database.get(JournalEntryPage, {
+          parent: entry, query: { _id: id }
+        }, game.user);
+        return pages.find(candidate => candidate.id === id) ?? null;
+      }
+      return entry.pages.get(id) ?? null;
+    },
+    matches: page => page?.name === name && page?.type === type,
+    create: id => JournalEntryPage.create({
+      _id: id, name, type,
+      system: { schemaVersion: 2, subBoards: { [DEFAULT_BOARD_ID]: { x: 0, y: 0,
+        ...DEFAULT_BOARD_SIZE, name: t("JN.Board.DefaultName"), createdBy: game.user.id } } }
+    }, { parent: entry, keepId: true })
+  });
+  return page.id;
 }
 
 export function getContainerIds() {

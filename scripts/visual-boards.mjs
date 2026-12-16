@@ -1,7 +1,8 @@
 /** Pure world-space board geometry and keyed action plans. */
 import { isSafeTargetId } from './board/keys.mjs';
 import { cardPinOrigin as cardBoardPoint } from './sizing/geometry.mjs';
-import { BOARD_BACKING_INSET, boardBeamScale } from './board-raster.mjs';
+import { boardBeamScale } from './board-raster.mjs';
+import { BOARD_TEXTURE_DATA } from './board-texture-data.mjs';
 export const BOARD_TEXTURE_SIZE = 8192;
 export const BOARD_MIN_SIZE = 480;
 export const MAX_VISUAL_BOARDS = 100;
@@ -34,7 +35,7 @@ export function containsPoint(board,point) {
     && point.x>=board.x && point.x<=board.x+board.width
     && point.y>=board.y && point.y<=board.y+board.height;
 }
-export function corkInset(board) { return BOARD_BACKING_INSET * boardBeamScale(board.width,board.height); }
+export function corkInset(board) { return BOARD_TEXTURE_DATA.beam.hitWidth * boardBeamScale(board.width,board.height); }
 export function containsCorkPoint(board,point) {
   if (!validBoard(board)) return false;
   const inset=corkInset(board);
@@ -84,7 +85,7 @@ export function membersOf(layout,boardId) {
 export function boardMembers(layout,boardId) { return membersOf(layout,boardId).cards.map(([id])=>id); }
 const supportedPoint = p => p && Number.isFinite(p.x) && Number.isFinite(p.y)
   && Math.abs(p.x)<=100000 && Math.abs(p.y)<=100000;
-export function planBoardAction(layout,action,actorId,{isGM=false}={}) {
+export function planBoardAction(layout,action,actorId) {
   if(!action || !boardIdValid(action.id)) return null;
   const boards=layout?.subBoards ?? {}, old=Object.hasOwn(boards,action.id)?boards[action.id]:null;
   if(action.action==='create') {
@@ -97,7 +98,7 @@ export function planBoardAction(layout,action,actorId,{isGM=false}={}) {
       [`subBoards.${action.id}.name`]:b.name?.trim() || 'Board',[`subBoards.${action.id}.createdBy`]:actorId
     }};
   }
-  if(!old || !validBoard(old) || (!isGM && old.createdBy!==actorId)) return null;
+  if(!old || !validBoard(old)) return null;
   const members=membersOf(layout,action.id), noteIds=members.cards.map(([id])=>id);
   if(action.action==='rename') return validBoardName(action.name)
     ? {noteIds:[],patch:{[`subBoards.${action.id}.name`]:action.name.trim()}} : null;

@@ -36,7 +36,7 @@ import {
 import { handleDirectSetNoteAttachment } from "./direct-attachment.mjs";
 import {
   handleDirectAddCardAnchor, handleDirectBoardPinAction, handleDirectMoveCardAnchor,
-  handleDirectRemoveCardAnchor, handleDirectSetMainPinEnabled, directPinCapabilities
+  handleDirectRemoveCardAnchor, directPinCapabilities
 } from "./direct-pins.mjs";
 import { normalizeTemplateMeta } from "../templates.mjs";
 import {
@@ -56,7 +56,6 @@ const DIRECT_SUPPORTED_WRITES = new Set([
   // Keyed layout maps: each board/anchor/pin/link field is its own path. Concurrent different
   // keys merge; same-field remains last-write-wins. No active GM is required.
   "visualBoard", "addCardAnchor", "moveCardAnchor", "removeCardAnchor", "boardPinAction",
-  "setMainPinEnabled",
   // Batch pin/anchor deletion and normalization use the same keyed layout/link plans.
   "deletePins", "normalizePins",
   // Keyed link storage: different link ids/fields merge; tombstones make delete win over a late
@@ -193,7 +192,6 @@ function unsupportedReply(message, requestId, senderUserId) {
  */
 function finishPinWrite(result, type, requestId, expectReply) {
   if (result?.ok) return { ...result, ...replyBase(requestId) };
-  if (type === "setMainPinEnabled") notifyUnavailable(type);
   if (expectReply) {
     return {
       type: "pinRejected",
@@ -349,11 +347,6 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
     case "boardPinAction":
       return finishPinWrite(
         await handleDirectBoardPinAction(shared, message, senderUserId),
-        message.type, requestId, expectReply);
-
-    case "setMainPinEnabled":
-      return finishPinWrite(
-        await handleDirectSetMainPinEnabled(shared, message, senderUserId),
         message.type, requestId, expectReply);
 
     case "deletePins":

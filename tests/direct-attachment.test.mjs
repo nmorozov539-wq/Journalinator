@@ -16,7 +16,7 @@ import { MODULE_ID } from "../scripts/socket/core.mjs";
 import { MAX_CARD_ANCHORS } from "../scripts/presentation.mjs";
 import { consumeLease, grantLease, initializeAuthority } from "../scripts/edit-session.mjs";
 import {
-  DIRECT_ATTACHMENT_FIELDS, MAIN_PIN_DISABLE_REASON, handleDirectSetNoteAttachment
+  DIRECT_ATTACHMENT_FIELDS, handleDirectSetNoteAttachment
 } from "../scripts/socket/direct-attachment.mjs";
 
 const SKIN = { paper: "amber", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 };
@@ -230,7 +230,7 @@ test("unknown fields and invalid values reject the whole request before any writ
     [{ mainSnapRadius: "24" }, "invalidFieldValue"],
     [{ mainSnapRadius: Infinity }, "invalidFieldValue"],
     [{ minorSnapRadius: NaN }, "invalidFieldValue"],
-    [{ mainPinEnabled: "true" }, "invalidFieldValue"],
+    [{ mainPinEnabled: "true" }, "unknownField"],
     [{}, "invalidFields"]
   ];
   for (const [fields, reason] of cases) {
@@ -340,170 +340,6 @@ test("a failed field does not block another field on the same note", async () =>
   }
 });
 
-test("enabling the main pin is a narrow card-anchor update", async () => {
-  const { shared, layout, alice } = await setup();
-  const note = await makeNote(shared, layout, {
-    body: "pin-enable",
-    attachment: { ...ATTACHMENT, mainPinEnabled: false },
-    anchors: { minor: { kind: "minor", x: 0.25, y: 0.75, createdBy: ALICE_ID } }
-  });
-  const other = await makeNote(shared, layout, { body: "pin-other", x: 600, y: 400 });
-  const otherCardBefore = clone(layout.system.cards[other.id]);
-  const linksBefore = clone(note.system.links);
-  const pageWrites = track(note);
-  const layoutWrites = track(layout);
-
-  const outcome = await handleDirectSetNoteAttachment(shared, {
-    noteIds: [note.id],
-    fields: { mainPinEnabled: true, pinStyle: "iron" }
-  }, alice.id);
-
-  assert.equal(outcome.ok, true);
-  assert.deepEqual(outcome.applied, [note.id]);
-  assert.equal(note.system.attachment.mainPinEnabled, true);
-  assert.equal(note.system.attachment.pinStyle, "iron");
-  const anchors = layout.system.cards[note.id].anchors;
-  assert.equal(anchors.main.kind, "main");
-  assert.deepEqual(anchors.minor, { kind: "minor", x: 0.25, y: 0.75, createdBy: ALICE_ID });
-  assert.deepEqual(note.system.links, linksBefore);
-  assert.deepEqual(layout.system.cards[other.id], otherCardBefore);
-  assert.equal(layoutWrites.length, 1);
-  assert.deepEqual(Object.keys(layoutWrites[0]), [`system.cards.${note.id}.anchors.main`]);
-  assert.deepEqual(pageWrites, [
-    { "system.attachment.pinStyle": "iron" },
-    { "system.attachment.mainPinEnabled": true }
-  ]);
-});
-
-test("main-pin enable writes the card anchor before the attachment flag", async () => {
-  const { shared, layout, alice } = await setup();
-  const note = await makeNote(shared, layout, {
-    body: "pin-order",
-    attachment: { ...ATTACHMENT, mainPinEnabled: false },
-    anchors: { minor: { kind: "minor", x: 0.4, y: 0.6, createdBy: ALICE_ID } }
-  });
-  const order = [];
-  const pageOriginal = note.update.bind(note);
-  const layoutOriginal = layout.update.bind(layout);
-  note.update = async changes => {
-    order.push("attachment");
-    return pageOriginal(changes);
-  };
-  layout.update = async changes => {
-    order.push("anchor");
-    return layoutOriginal(changes);
-  };
-
-  try {
-    const outcome = await handleDirectSetNoteAttachment(shared, {
-      noteIds: [note.id], fields: { mainPinEnabled: true }
-    }, alice.id);
-    assert.equal(outcome.ok, true);
-    assert.deepEqual(order, ["anchor", "attachment"],
-      "a disabled note still hides an anchor whose flag write failed");
-  } finally {
-    note.update = pageOriginal;
-    layout.update = layoutOriginal;
-  }
-});
-
-test("a concurrent minor anchor survives main-pin enable", async () => {
-  const { shared, layout, alice, bob } = await setup();
-  const note = await makeNote(shared, layout, {
-    body: "pin-concurrent",
-    attachment: { ...ATTACHMENT, mainPinEnabled: false },
-    anchors: { existing: { kind: "minor", x: 0.2, y: 0.8, createdBy: ALICE_ID } }
-  });
-  const layoutWrites = [];
-  const original = layout.update.bind(layout);
-  layout.update = async changes => {
-    layoutWrites.push(clone(changes));
-    if (Object.hasOwn(changes, `system.cards.${note.id}.anchors.main`)) {
-      // Another client adds a minor anchor between our read and our main-anchor write.
-      layout.system.cards[note.id].anchors.concurrent = {
-        kind: "minor", x: 0.9, y: 0.1, createdBy: bob.id
-      };
-    }
-    return original(changes);
-  };
-
-  try {
-    const outcome = await handleDirectSetNoteAttachment(shared, {
-      noteIds: [note.id], fields: { mainPinEnabled: true }
-    }, alice.id);
-
-    assert.equal(outcome.ok, true);
-    const anchors = layout.system.cards[note.id].anchors;
-    assert.equal(anchors.main.kind, "main");
-    assert.deepEqual(anchors.existing, {
-      kind: "minor", x: 0.2, y: 0.8, createdBy: ALICE_ID
-    });
-    assert.deepEqual(anchors.concurrent, {
-      kind: "minor", x: 0.9, y: 0.1, createdBy: bob.id
-    }, "the concurrently added minor is not erased");
-    assert.equal(layoutWrites.length, 1);
-    assert.deepEqual(Object.keys(layoutWrites[0]), [`system.cards.${note.id}.anchors.main`]);
-  } finally {
-    layout.update = original;
-  }
-});
-
-test("main-pin enable deletes only cap overflow and refuses an already-over-cap card", async () => {
-  const { shared, layout, alice } = await setup();
-  const atCap = await makeNote(shared, layout, {
-    body: "pin-cap",
-    attachment: { ...ATTACHMENT, mainPinEnabled: false },
-    anchors: anchorSet(MAX_CARD_ANCHORS)
-  });
-  const layoutWrites = track(layout);
-
-  const outcome = await handleDirectSetNoteAttachment(shared, {
-    noteIds: [atCap.id], fields: { mainPinEnabled: true }
-  }, alice.id);
-
-  assert.equal(outcome.ok, true);
-  const anchors = layout.system.cards[atCap.id].anchors;
-  assert.equal(Object.keys(anchors).length, MAX_CARD_ANCHORS);
-  assert.equal(anchors.main.kind, "main");
-  assert.equal(anchors.m000, undefined, "the cap overflow minor is explicitly removed");
-  assert.ok(anchors.m001, "the next minor survives");
-  assert.equal(
-    Object.keys(anchors).filter(id => anchors[id].kind === "minor").length,
-    MAX_CARD_ANCHORS - 1
-  );
-  assert.equal(layoutWrites.length, 1);
-  const keys = Object.keys(layoutWrites[0]);
-  assert.ok(keys.includes(`system.cards.${atCap.id}.anchors.main`));
-  assert.ok(keys.includes(`system.cards.${atCap.id}.anchors.-=m000`));
-  assert.ok(!keys.includes(`system.cards.${atCap.id}.anchors`), "the registry is not replaced");
-
-  const overCap = await makeNote(shared, layout, {
-    body: "pin-over-cap",
-    attachment: { ...ATTACHMENT, mainPinEnabled: false },
-    anchors: anchorSet(MAX_CARD_ANCHORS + 1)
-  });
-  const overCardBefore = clone(layout.system.cards[overCap.id]);
-  const overWrites = track(overCap);
-
-  const refused = await handleDirectSetNoteAttachment(shared, {
-    noteIds: [overCap.id], fields: { mainPinEnabled: true, pinStyle: "brass" }
-  }, alice.id);
-
-  assert.equal(refused.ok, false);
-  assert.equal(refused.partial, true);
-  assert.equal(refused.type, "noteAttachmentPartial");
-  assert.deepEqual(refused.partialNotes[0].appliedFields, ["pinStyle"]);
-  assert.deepEqual(refused.partialNotes[0].failedFields, [
-    { field: "mainPinEnabled", reason: "anchorCapacity" }
-  ]);
-  assert.equal(overCap.system.attachment.mainPinEnabled, false);
-  assert.equal(overCap.system.attachment.pinStyle, "brass");
-  assert.deepEqual(layout.system.cards[overCap.id], overCardBefore,
-    "an over-cap card is never broadly rewritten");
-  assert.equal(overWrites.length, 1, "only the style field is written");
-  assert.equal(layoutWrites.length, 1, "no layout write for the refused card");
-});
-
 test("attachment command rejects main-pin disabling and keeps existing link endpoints", async () => {
   const {shared,layout,alice}=await setup();
   const note=await makeNote(shared,layout,{body:"pin-permanent"});
@@ -535,12 +371,12 @@ test("attachment updates never replace whole documents or graph arrays", async (
 
   const outcome = await handleDirectSetNoteAttachment(shared, {
     noteIds: [first.id, second.id],
-    fields: { mainSnapRadius: 18, pinStyle: "decorative", mainPinEnabled: true }
+    fields: { mainSnapRadius: 18, pinStyle: "decorative" }
   }, alice.id);
 
   assert.equal(outcome.ok, true);
   assert.deepEqual(outcome.applied, [first.id, second.id]);
-  const attachmentKey = /^system\.attachment\.(mainSnapRadius|minorSnapRadius|pinStyle|mainPinEnabled)$/;
+  const attachmentKey = /^system\.attachment\.(mainSnapRadius|minorSnapRadius|pinStyle)$/;
   const anchorKey = /^system\.cards\.[a-zA-Z0-9]{16}\.anchors\.main$/;
   const anchorDeletionKey = /^system\.cards\.[a-zA-Z0-9]{16}\.anchors\.-=[A-Za-z0-9_-]+$/;
   let anchorWrites = 0;
@@ -560,7 +396,7 @@ test("attachment updates never replace whole documents or graph arrays", async (
       }
     }
   }
-  assert.equal(anchorWrites, 2, "one main-anchor write per enabled card");
+  assert.equal(anchorWrites, 0, "attachment changes leave layout alone");
   assert.ok(!logs.get(first.id).writes.some(change => Object.hasOwn(change, "system.attachment")));
   assert.ok(!logs.get(first.id).writes.some(change => Object.hasOwn(change, "system.links")));
   assert.ok(!logs.get(layout.id).writes.some(change => Object.hasOwn(change, "system.cards")));
@@ -628,7 +464,7 @@ test("a local edit lease rejects only that note", async () => {
   }
 });
 
-test("the capability summary includes referenced main-pin disabling", async () => {
+test("the capability summary lists attachment fields", async () => {
   const { directAttachmentCapabilities } = await import("../scripts/socket/direct-attachment.mjs");
   const capabilities = directAttachmentCapabilities();
   assert.deepEqual(capabilities.supported, ["setNoteAttachment"]);

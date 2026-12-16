@@ -31,8 +31,7 @@ const LINK_MATERIAL_SET = new Set(LINK_MATERIALS);
 const LINK_PATTERN_SET = new Set(LINK_PATTERNS);
 const LINK_END_SET = new Set(LINK_ENDS);
 const PIN_STYLE_SET = new Set(PIN_STYLES);
-// `mainPinEnabled` is deliberately absent: the generic attachment batch path must never bypass
-// destructive main-pin redistribution. Shared enabling/disabling goes through setMainPinEnabled.
+// Main pins are permanent; only radius and style are editable.
 const ATTACHMENT_KEYS = new Set(["mainSnapRadius", "minorSnapRadius", "pinStyle"]);
 export const DOCUMENT_ID_RE = /^[a-zA-Z0-9]{16}$/;
 export const MAX_NOTE_BATCH = 50;
@@ -210,8 +209,7 @@ export function sanitizeLinkFields(fields, anchorContext = null) {
 
 /**
  * Attachment patches use the same reject-unknown rule; radii are clamped to their bounds.
- * `mainPinEnabled` is rejected here on purpose: it has a destructive, undoable operation of its
- * own and must not be toggled through the non-transactional generic path.
+ * Main pin state is permanent and has no attachment write command.
  */
 export function sanitizeAttachmentFields(fields) {
   if (!fields || typeof fields !== "object" || Array.isArray(fields)) return null;
@@ -335,19 +333,6 @@ export function cardBox(note, card) {
   return sharedCardBox(card, { width: 220, height: 120 });
 }
 
-/**
- * Optional client measurement for projection. Only w/h are accepted; values are clamped so a
- * hostile payload cannot collapse or explode the redistribution geometry. x/y/rotation are never
- * taken from the client.
- */
-export function sanitizeProjectionBox(box) {
-  if (!box || typeof box !== "object" || Array.isArray(box)) return null;
-  if (!Number.isFinite(box.w) || !Number.isFinite(box.h)) return null;
-  return {
-    w: Math.min(2000, Math.max(40, box.w)),
-    h: Math.min(2000, Math.max(40, box.h))
-  };
-}
 /**
  * Captures shared link arrays that reference `noteId` as a route waypoint and the cleaned arrays.
  * Includes trashed owners: their links return on restore, so the waypoint must be gone from the

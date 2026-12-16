@@ -647,3 +647,53 @@ test('intentional last-board removal remains empty on a later private open',asyn
   assert.equal((await privateStore.createFor(user)).id,page.id);
   assert.deepEqual(privateStore.read(page).layout.subBoards,{});
 });
+
+test('16-character owner can reopen after detach and reassignment without touching prior pages',async()=>{
+  const owner=makeUser('OwnerA0000000001',{name:'Original'});
+  const recipient=makeUser('OwnerB0000000001',{name:'Recipient'});
+  extraUsers.set(owner.id,owner);extraUsers.set(recipient.id,recipient);
+  const firstPage=await privateStore.createFor(owner);
+  assert.equal(firstPage.id,owner.id);
+  const firstSnapshot=privateStore.read(firstPage);
+  await privateStore.detach(firstPage);
+  const secondPage=await privateStore.createFor(owner);
+  assert.notEqual(secondPage.id,firstPage.id);
+  assert.equal(privateStore.state(firstPage),'orphaned');
+  assert.deepEqual(privateStore.read(firstPage),firstSnapshot);
+  await privateStore.detach(secondPage);
+  await privateStore.assign(firstPage,recipient.id);
+  await privateStore.accept(firstPage,recipient.id);
+  const thirdPage=await privateStore.createFor(owner);
+  assert.notEqual(thirdPage.id,firstPage.id);
+  assert.notEqual(thirdPage.id,secondPage.id);
+  assert.equal((await privateStore.createFor(owner)).id,thirdPage.id);
+  assert.equal(privateStore.ownerId(firstPage),recipient.id);
+  assert.deepEqual(privateStore.read(firstPage),firstSnapshot);
+});
+
+test('private board management follows the current owner after reassignment',async()=>{
+  const owner=makeUser('OwnerC0000000001',{name:'Former owner'});
+  const recipient=makeUser('OwnerD0000000001',{name:'Current owner'});
+  extraUsers.set(owner.id,owner);extraUsers.set(recipient.id,recipient);
+  const page=await privateStore.createFor(owner);
+  await privateStore.detach(page);
+  await privateStore.assign(page,recipient.id);
+  await privateStore.accept(page,recipient.id);
+  const {visualBoardAction}=await import('../scripts/app/private-workspace/visual-boards.mjs');
+  const ws={page,workspace:privateStore.read(page),writeTail:Promise.resolve(),
+    persistWorkspace:async mutator=>{
+      const status=privateStore.inspectWorkspace(page);
+      if(mutator(status.workspace)===false) return {ok:false};
+      const saved=await privateStore.save(page,status.workspace,status.rev,{origin:'client'});
+      ws.workspace=saved.workspace;return {ok:true};
+    }};
+  const previous=game.user;
+  try {
+    game.user=owner;
+    assert.equal(await visualBoardAction(ws,{action:'rename',id:'default',name:'Old owner'}),false);
+    game.user=recipient;
+    assert.equal(await visualBoardAction(ws,{action:'rename',id:'default',name:'New owner'}),true);
+    assert.equal(privateStore.read(page).layout.subBoards.default.name,'New owner');
+    assert.equal(privateStore.read(page).layout.subBoards.default.createdBy,owner.id);
+  } finally {game.user=previous;}
+});

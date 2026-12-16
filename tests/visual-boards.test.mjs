@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { boardRect, boardMembers, membersOf, planBoardAction, boardsOverlap,
-  containsCorkPoint, resolvePlacement } from '../scripts/visual-boards.mjs';
+  containsCorkPoint, corkInset, resolvePlacement } from '../scripts/visual-boards.mjs';
+import { boardBeamScale } from '../scripts/board-raster.mjs';
+import { BOARD_TEXTURE_DATA } from '../scripts/board-texture-data.mjs';
 import { installFoundry, makeContainers, makeUser } from './fake-foundry.mjs';
 
 const gm=makeUser('GMuser0000000001',{isGM:true});
@@ -99,4 +101,20 @@ test('shared layout fields survive a synthetic backup and restore', async()=>{
   await layoutPage.update({system:backup});
   assert.equal(layoutPage.system.cards.member.boardId,'a');
   assert.equal(layoutPage.system.subBoards.a.name,'Characters');
+});
+
+test('cork boundary matches visible wooden frame at edges and corners',()=>{
+  for(const size of [480,1200,8192]) {
+    const board={...rect,width:size,height:size,x:50,y:-40};
+    const inset=BOARD_TEXTURE_DATA.beam.hitWidth*boardBeamScale(size,size);
+    assert.equal(corkInset(board),inset);
+    const centerY=board.y+size/2;
+    assert.equal(containsCorkPoint(board,{x:board.x+inset,y:centerY}),true);
+    assert.equal(containsCorkPoint(board,{x:board.x+inset-0.01,y:centerY}),false);
+    assert.equal(containsCorkPoint(board,{x:board.x+size-inset,y:centerY}),true);
+    assert.equal(containsCorkPoint(board,{x:board.x+size-inset+0.01,y:centerY}),false);
+    assert.equal(containsCorkPoint(board,{x:board.x+inset,y:board.y+inset}),true);
+    assert.equal(containsCorkPoint(board,{x:board.x+inset-0.01,y:board.y+inset}),false);
+    assert.equal(containsCorkPoint(board,{x:board.x+88*boardBeamScale(size,size)+1,y:centerY}),false);
+  }
 });

@@ -124,7 +124,7 @@ export function nearestMinorAnchor(box, anchors, point, tolerance = ANCHOR_MERGE
   return best;
 }
 
-/** Project a target point onto the card boundary, for pin-off redistribution. */
+/** Project a target point onto the card boundary. */
 export function projectToEdge(box, toward) {
   if (!box || !Number.isFinite(toward?.x) || !Number.isFinite(toward?.y)) return null;
   const { point, side, distance } = cardEdgeAt(box, toward);
@@ -552,20 +552,6 @@ export function pruneAnchorRegistry(cards, notes) {
     }
   }
   return changed;
-}
-
-/** Deterministic pick order for redistribution: reuse the closest minor, else project to edge. */
-export function redistributionAnchor(box, anchors, toward, { zoom = 1, snap = 12 } = {}) {
-  const nearest = nearestAnchor(box, anchors, toward, {
-    zoom, mainRadius: 0, minorRadius: snap
-  });
-  if (nearest && !isMainAnchor(nearest.anchor)) return { anchorId: nearest.id, anchor: nearest.anchor };
-  const edge = projectToEdge(box, toward);
-  if (!edge) return null;
-  return {
-    anchorId: "",
-    anchor: { kind: "minor", x: edge.point.x, y: edge.point.y, createdBy: "" }
-  };
 }
 
 export function defaultMainAnchor(authorId = "") {

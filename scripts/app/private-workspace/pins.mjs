@@ -33,27 +33,6 @@ function pinRefNoteId(ws, ref, data = ws.workspace) {
  * True when any private link (including a trashed note's link, which returns on restore)
  * references this note's canonical main anchor as an endpoint or route waypoint.
  */
-function mainPinReferenced(noteId, data) {
-  if (!data || !noteId) return false;
-  const owners = [
-    ...Object.values(data.notes ?? {}),
-    ...(data.trash ?? []).map(entry => entry?.note).filter(Boolean)
-  ];
-  for (const note of owners) {
-    for (const link of note.links ?? []) {
-      const ref = `n:${noteId}:main`;
-      if (endpointPinRef(link, note.id, "source") === ref
-          || endpointPinRef(link, link.targetId, "target") === ref
-          || link.routeAnchors?.some(entry => routePinRef(entry) === ref)) return true;
-    }
-  }
-  const mainRef = `n:${noteId}:main`;
-  for (const link of Object.values(data.layout?.pinLinks ?? {})) {
-    if (link.source === mainRef || link.target === mainRef) return true;
-  }
-  return false;
-}
-
 /**
  * One all-or-nothing private pin batch delete. Every ref is validated (existence, owner,
  * minor-only anchor, live note) before the single workspace save mutates anything.
@@ -146,10 +125,8 @@ async function mergePins(ws, action) {
     });
     if (!plan || plan.owners.some(id => noteLockedByOther(ws, id))) return false;
     const { from, links, pinLinks } = plan;
-    const attachment = from.main ? structuredClone(live.get(from.noteId).attachment) : undefined;
     if (from.pinId) delete layout.pins[from.pinId];
-    else if (!from.main) delete layout.cards[from.noteId].anchors[from.anchorId];
-    else live.get(from.noteId).attachment = { ...attachment, mainPinEnabled: false };
+    else delete layout.cards[from.noteId].anchors[from.anchorId];
     for (const [id, { after }] of links) owners.get(id).links = after;
     for (const [id, { after }] of pinLinks) {
       if (after) layout.pinLinks[id] = after;
@@ -322,17 +299,4 @@ export async function boardPinAction(ws, action) {
       ...(layout.pins[id]?.appearance ? {} : (convertedAppearance ? { appearance: convertedAppearance } : {}))
     };
   });
-}
-
-export async function setMainPinEnabled(ws, noteId, enabled) {
-  if (typeof enabled !== "boolean" || !enabled || !ws.workspace?.notes?.[noteId]) return false;
-  if (!pinsEnabled() || noteLockedByOther(ws, noteId)) return false;
-  // Private workspaces have no link-redistribution engine. Disabling while links still point
-  // at `main` would leave them dangling forever, so this remains a shared-canvas-only action;
-  // the editor qualifies the toggle instead of pretending it works here.
-  if (!enabled && mainPinReferenced(noteId, ws.workspace)) {
-    ui.notifications?.warn(t("JN.Pin.PrivateSharedOnly"));
-    return false;
-  }
-  return ws.updateNote(noteId, { attachment: { mainPinEnabled: enabled } });
 }

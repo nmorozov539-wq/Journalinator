@@ -12,7 +12,7 @@ const TYPES = new Set([
   "createNote", "pasteNote", "publishPrivateNote", "publishPrivateNotes", "deleteNote", "deleteNotes", "restoreNote", "setNoteAttachment",
   "visualBoard", "moveCard", "moveCards", "setCardPorts", "setCardSizing", "setCardLayers",
   "addLabel", "updateLabel", "removeLabel", "boardPinAction", "deletePins",
-  "addCardAnchor", "moveCardAnchor", "removeCardAnchor", "setMainPinEnabled",
+  "addCardAnchor", "moveCardAnchor", "removeCardAnchor",
   "routeNoteOnLink", "detachRouteNote", "clearThreadPins", "createLink", "updateLink", "deleteLink",
   "saveNoteAppearance", "applyAppearance",
   "clipboardPasteShared", "clipboardMoveShared", "clipboardRemoveShared"

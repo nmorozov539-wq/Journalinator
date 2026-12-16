@@ -21,7 +21,7 @@ import { readLinks } from "../scripts/board/link-store.mjs";
 import { createPinController } from "../scripts/app/canvas/pins.mjs";
 import {
   handleAddCardAnchor, handleBoardPinAction, handleDeletePins, handleMoveCardAnchor,
-  handleNormalizePins, handleRemoveCardAnchor, handleSetMainPinEnabled, handleUndoPinChange
+  handleNormalizePins, handleRemoveCardAnchor, handleUndoPinChange
 } from "../scripts/socket/handlers/pins.mjs";
 import {
   handleDirectBoardPinAction, handleDirectRemoveCardAnchor
@@ -305,19 +305,6 @@ test("pin delete vs move: delete first rejects the move, move first then delete 
   }, alice.id);
   assert.equal(layout.system.pins.racePin000000002, undefined,
     "a delete after a move removes the moved pin");
-});
-
-test("main-pin disable leaves keyed endpoints intact", async () => {
-  const {shared,layout,alice}=await setup();
-  const hub=await makeKeyedNote(shared,"hub"),source=await makeKeyedNote(shared,"source");
-  addCard(layout,hub.id);addCard(layout,source.id);
-  const link=linkFields({id:"MainPinLink000001",targetId:hub.id,
-    sourceAnchorId:"main",targetAnchorId:"main"});
-  await source.update({[`system.linkMap.${link.id}`]:link});
-  await handleSetMainPinEnabled(shared,{noteId:hub.id,enabled:false},alice.id);
-  assert.equal(hub.system.attachment.mainPinEnabled,true);
-  assert.deepEqual(readLinks(source)[0],link);
-  assert.ok(layout.system.cards[hub.id].anchors.main);
 });
 
 test("pin merge moves keyed links across pages and undo clears the tombstone", async () => {

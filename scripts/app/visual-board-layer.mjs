@@ -90,7 +90,7 @@ export default class VisualBoardLayer {
     const r = this.canvas.root.getBoundingClientRect(), v = this.canvas.view;
     return { x: (event.clientX - r.left - v.x) / v.k, y: (event.clientY - r.top - v.y) / v.k };
   }
-  permitted(board) { return validBoard(board) && !this.canvas.readOnly && (game.user.isGM || board.createdBy === game.user.id); }
+  permitted(board) { return validBoard(board) && !this.canvas.readOnly; }
   update() {
     // Restore only within this synchronous render pass. Unrelated note updates
     // must not cancel a board drag or paint it back at its saved start position.

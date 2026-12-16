@@ -58,7 +58,7 @@ test("internal-only helpers are no longer advertised as module exports", () => {
     ["scripts/app/pen-presets-ui.mjs", ["linkStylePreviewGeometry"]],
     ["scripts/app/private-workspace/history.mjs", ["historySession"]],
     ["scripts/app/private-workspace/links.mjs", ["anchorReferenced"]],
-    ["scripts/app/private-workspace/pins.mjs", ["pinRefNoteId", "mainPinReferenced"]],
+    ["scripts/app/private-workspace/pins.mjs", ["pinRefNoteId"]],
     ["scripts/app/selection-bar/model.mjs", ["sameValue", "commonValue"]],
     ["scripts/socket/router.mjs", ["handleEditCommand"]],
     ["scripts/app/background-painter.mjs", ["BackgroundPainter"]]

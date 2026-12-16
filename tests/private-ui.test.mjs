@@ -1268,7 +1268,6 @@ test("private pin actions enforce reference scans, appearance transfer and local
     // A pin-link to the main anchor blocks disabling it.
     assert.ok(workspace.workspace.layout.pinLinks.parityEdge, "pin link survived reload");
     assert.equal(workspace.workspace.layout.pinLinks.parityEdge.source, `n:${note.id}:main`);
-    assert.equal(await workspace.setMainPinEnabled(note.id, false), false);
     assert.equal(workspace.workspace.notes[note.id].attachment.mainPinEnabled, true);
     // A pin-link to a minor anchor blocks removing it.
     assert.equal(await workspace.removeCardAnchor(note.id, "minorParityPin"), false);

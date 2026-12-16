@@ -24,7 +24,7 @@ import {
 } from "./handlers/cards.mjs";
 import {
   handleAddCardAnchor, handleBoardPinAction, handleDeletePins, handleMoveCardAnchor,
-  handleNormalizePins, handleRemoveCardAnchor, handleSetMainPinEnabled, handleUndoPinChange
+  handleNormalizePins, handleRemoveCardAnchor, handleUndoPinChange
 } from "./handlers/pins.mjs";
 import {
   handleClearThreadPins, handleDetachRouteNote, handleRouteNoteOnLink, handleUndoRouteSplit
@@ -121,7 +121,6 @@ export async function handleMessage(message, senderUserId) {
     case "addCardAnchor": return handleAddCardAnchor(shared, message, senderUserId);
     case "moveCardAnchor": return handleMoveCardAnchor(shared, message, senderUserId);
     case "removeCardAnchor": return handleRemoveCardAnchor(shared, message, senderUserId);
-    case "setMainPinEnabled": return handleSetMainPinEnabled(shared, message, senderUserId);
     case "undoPinChange": return handleUndoPinChange(shared, message, senderUserId);
 
     case "routeNoteOnLink": return handleRouteNoteOnLink(shared, message, senderUserId);

@@ -365,8 +365,6 @@ export async function handlePasteNote(shared, message, senderUserId) {
 }
 
 export async function handleSetNoteAttachment(shared, message, senderUserId) {
-      // Phase 5 owns destructive main-pin redistribution and its undo. Until then this handler
-      // must not be used by bulk UI operations; it only stores the validated attachment fields.
       const pages = liveSharedNotePages(shared, message.noteIds);
       const fields = sanitizeAttachmentFields(message.fields);
       if (!pages || !fields) return;

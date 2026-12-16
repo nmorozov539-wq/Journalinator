@@ -48,7 +48,7 @@ export {
 } from "./socket/transport.mjs";
 export { noteBodyHash } from "./edit-session.mjs";
 export {
-  notePageName, sanitizeAttachmentFields, sanitizeLinkFields, sanitizeProjectionBox,
+  notePageName, sanitizeAttachmentFields, sanitizeLinkFields,
   sanitizeRouteAnchors, sanitizeSharedRouteAnchors
 } from "./socket/core.mjs";
 export { sanitizeCardAnchors } from "./presentation.mjs";

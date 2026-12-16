@@ -251,3 +251,16 @@ test('viewport resize rechecks off-screen artwork without a layout read',async()
     assert.equal(loads.length,1);
   } finally {layer.disconnect();canvas.root.remove();}
 });
+
+test('a noncreator can use frame move, rename and empty delete controls',()=>{
+  const {canvas,actions,event}=VisualBoardLayerDummy();
+  canvas.layout.subBoards={a:{x:0,y:0,width:1200,height:900,name:'Shared',createdBy:'anotherPlayer'}};
+  const layer=new VisualBoardLayer(canvas);layer.update();
+  assert.equal(layer.permitted(canvas.layout.subBoards.a),true);
+  const frame=layer.elements.get('a').querySelector('[data-board-move]');
+  event(frame,'pointerdown',110,90);event(canvas.root,'pointermove',160,140);event(canvas.root,'pointerup',160,140);
+  assert.deepEqual(actions.at(-1),{action:'move',id:'a',dx:100,dy:100});
+  layer.selectedId='a';
+  assert.equal(layer.deleteSelectedForShortcut(),true);
+  assert.deepEqual(actions.at(-1),{action:'delete',id:'a'});
+});

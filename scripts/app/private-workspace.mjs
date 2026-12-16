@@ -192,7 +192,7 @@ export default class PrivateWorkspace {
     this.canvas.mount(canvasSlot);
     this.canvas.selectedNoteId = this.selectedNoteId;
     this.canvas.gmMode = false;
-    this.canvas.readOnly = false;
+    this.canvas.readOnly = !!privateStore.assignmentProblem(this.page, game.user?.id);
     this.canvas.pinsEnabled = persistence.pinsEnabled();
     this.canvas.update(this.notes(), this.layout(), {
       deferGeometry: true,
@@ -666,9 +666,7 @@ export default class PrivateWorkspace {
     return linkActions.removeCardAnchor(this, noteId, anchorId);
   }
 
-  async setMainPinEnabled(noteId, enabled) {
-    return pinActions.setMainPinEnabled(this, noteId, enabled);
-  }
+
 
   async createLink(sourceId, targetId, ports) {
     return linkActions.createLink(this, sourceId, targetId, ports);
