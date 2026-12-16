@@ -302,7 +302,7 @@ export class NoteEditorSession {
       if (reply?.type === "noteEditDenied") {
         const reason = reply.reason ?? "denied";
         this._setState(reason === "noActiveGM" ? "offline" : "denied", reason);
-        return { ok: false, type: reply.type, reason };
+        return { ok: false, type: reply.type, reason, editorName: reply.editorName ?? "" };
       }
 
       if (reply?.type === "noteSaveRejected") {

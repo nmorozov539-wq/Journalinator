@@ -18,7 +18,7 @@ import {
   handleDirectRestoreNote, handleDirectRestoreNotes
 } from "../scripts/socket/direct-notes.mjs";
 import {
-  handleDirectBegin, handleDirectSave, resetDirectEditorForTests
+  handleDirectBegin, handleDirectEnd, handleDirectSave, resetDirectEditorForTests
 } from "../scripts/socket/direct-editor.mjs";
 import { handleMoveCard } from "../scripts/socket/handlers/cards.mjs";
 
@@ -410,12 +410,17 @@ test("a batch restore reports one failure and still restores the other notes", a
 test("a late save or move cannot revive a trashed note", async () => {
   const { shared, layout, alice } = await setup();
   const note = await makeNote(shared, layout, { body: "unsaved editor text" });
-  const grant = handleDirectBegin(shared, {
+  const grant = await handleDirectBegin(shared, {
     noteId: note.id, clientSessionId: "trash-late-session"
   }, "trash-begin", alice.id);
   assert.equal(grant.type, "noteEditGranted");
   const revision = note.system.revision;
 
+  const blocked = await handleDirectDeleteNote(shared, { noteId: note.id }, alice.id);
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.failed.reason, "locked");
+  assert.equal(note.system.deleted, null);
+  await handleDirectEnd(shared, { noteId: note.id, lease: grant.lease }, "trash-end", alice.id);
   await handleDirectDeleteNote(shared, { noteId: note.id }, alice.id);
 
   const save = await handleDirectSave(shared, {
@@ -428,7 +433,7 @@ test("a late save or move cannot revive a trashed note", async () => {
     eventIds: []
   }, "trash-save", alice.id);
   assert.equal(save.type, "noteSaveRejected");
-  assert.equal(save.reason, "trashed");
+  assert.equal(save.reason, "leaseLost");
   assert.equal(note.system.body, "unsaved editor text",
     "the saved body is unchanged; the typed text remains a client draft");
   assert.equal(note.system.revision, revision);

@@ -21,6 +21,7 @@ import { insertChatReferenceText } from "../../chat-input.mjs";
 import { sharedChatNote } from "../../chat.mjs";
 import { noteLockedByOther } from "../private-workspace/pins.mjs";
 import { isDirectWriteMode } from "../../store/write-mode.mjs";
+import { directEditBlocked } from "../../socket/direct-editor.mjs";
 
 const CUT_MARK_CLASS = "jn-cut-pending";
 
@@ -217,7 +218,8 @@ export function createClipboardController(host, {
       const proxy = privateCaptureProxy(source);
       return !!proxy && noteIds.some(id => noteLockedByOther(proxy, id));
     }
-    return noteIds.some(id => canvas?.isNoteLocked?.(id) === true || host._noteLocked?.(id) === true);
+    return noteIds.some(id => canvas?.isNoteLocked?.(id) === true || host._noteLocked?.(id) === true)
+      || (isDirectWriteMode() && directEditBlocked(noteIds));
   }
 
   function selectedNoteEditing(noteIds, source) {

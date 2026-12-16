@@ -40,6 +40,7 @@ import {
   sharedWorldWritable
 } from "./core.mjs";
 import { commitDirectWrite } from "./direct-persistence.mjs";
+import { directEditBlocked } from "./direct-editor.mjs";
 
 /** Commands this module owns once the controller wires the direct dispatcher. */
 export const DIRECT_TRASH_TYPES = Object.freeze(["deleteNote", "deleteNotes", "restoreNote"]);
@@ -167,6 +168,9 @@ function buildRestoredCard(page, lastCard, cards, options = {}) {
  * leaves the stored trash metadata untouched. A retry never recreates or restores a card.
  */
 async function deleteOne(shared, noteId, senderUserId, undoId) {
+  if (directEditBlocked(noteId)) return rejected("noteDelete", {
+    noteId, failed: { target: "page", reason: "locked" }
+  });
   if (!sharedWorldWritable(shared)) {
     return rejected("noteDelete", {
       noteId, failed: { target: "page", reason: "incompatible" }
@@ -263,6 +267,9 @@ async function deleteOne(shared, noteId, senderUserId, undoId) {
  * a failed clear can never leave a live (untrashed) note without its card.
  */
 async function restoreOne(shared, noteId, senderUserId, undoId, undoSpecified) {
+  if (directEditBlocked(noteId)) return rejected("noteRestore", {
+    noteId, failed: { target: "page", reason: "locked" }
+  });
   if (!sharedWorldWritable(shared)) {
     return rejected("noteRestore", {
       noteId, failed: { target: "page", reason: "incompatible" }
@@ -413,6 +420,9 @@ export async function handleDirectDeleteNotes(shared, message, senderUserId) {
     }
     if (!noteIds.includes(noteId)) noteIds.push(noteId);
   }
+  if (directEditBlocked(noteIds)) return rejected("noteDelete", {
+    noteIds, failed: [{ target: "batch", reason: "locked" }]
+  });
   const undoId = undoIdOf(message?.undoId);
   const results = [];
   for (const noteId of noteIds) results.push(await deleteOne(shared, noteId, senderUserId, undoId));
@@ -451,6 +461,9 @@ export async function handleDirectRestoreNotes(shared, message, senderUserId) {
     }
     if (!noteIds.includes(noteId)) noteIds.push(noteId);
   }
+  if (directEditBlocked(noteIds)) return rejected("noteRestore", {
+    noteIds, failed: [{ target: "batch", reason: "locked" }]
+  });
   const undoSpecified = !!message && message.undoId !== undefined;
   const undoId = undoIdOf(message?.undoId);
   const results = [];

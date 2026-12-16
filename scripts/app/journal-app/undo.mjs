@@ -16,6 +16,7 @@ import {
 } from "../../socket.mjs";
 import { notesStore } from "../../store/notes-store.mjs";
 import { clientSessionId, gmEpoch } from "../../edit-session.mjs";
+import { directEditBlocked } from "../../socket/direct-editor.mjs";
 import { normalizeCreationTypeId } from "../../creation-provenance.mjs";
 import { creationTypeIdForTemplate } from "../creation-registry.mjs";
 import { openHistoryDialog } from "../history-dialog.mjs";
@@ -255,7 +256,8 @@ export function createUndoController(host) {
       return page && !page.system.deleted;
     });
     if (!unique.length) return false;
-    if (unique.some(id => host._noteLocked(id))) {
+    if (unique.some(id => host._noteLocked(id))
+        || (isDirectWriteMode() && directEditBlocked(unique))) {
       host._warnLocked();
       return false;
     }
@@ -551,7 +553,8 @@ export function createUndoController(host) {
       ...labelIds.map(id => canvas.layout.labels?.[id]?.noteId),
       ...boardIds.flatMap(id => boardMembers(canvas.layout, id))
     ]);
-    if ([...lockIds].some(id => id && canvas.isNoteLocked(id))) {
+    if ([...lockIds].some(id => id && (canvas.isNoteLocked(id)
+        || (isDirectWriteMode() && directEditBlocked(id))))) {
       host._warnLocked();
       return true;
     }

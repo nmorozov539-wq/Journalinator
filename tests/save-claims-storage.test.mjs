@@ -86,7 +86,7 @@ function staleClaim({ key, body, at = Date.now(), overrides = {} }) {
 test("32 routine saves of a 12 KB body keep one bounded claim for that session", async () => {
   freshEnvironment();
   const note = await makeNote();
-  const grant = begin(note, "routine-session");
+  const grant = await begin(note, "routine-session");
   const longPrefix = "# Long note\n\n";
   let latest = "";
   for (let index = 1; index <= 32; index += 1) {
@@ -122,7 +122,7 @@ test("32 routine saves of a 12 KB body keep one bounded claim for that session",
 test("stale conflicts stay unique and unresolved through later same-session saves", async () => {
   freshEnvironment();
   const note = await makeNote();
-  const grant = begin(note, "conflict-session");
+  const grant = await begin(note, "conflict-session");
 
   const first = await save(note, grant, "first losing body", {
     sequence: 1, baseRevision: 99, requestId: "stale-one"
@@ -201,7 +201,7 @@ test("byte budget prunes resolved, routine and old claims before unresolved copi
     }
   };
 
-  const grant = begin(note, "budget-writer");
+  const grant = await begin(note, "budget-writer");
   const reply = await save(note, grant, "small new body", {
     sequence: 1, baseRevision: 0, requestId: "budget-save"
   });
@@ -230,7 +230,7 @@ test("unresolved overflow is retained and reported instead of deleting the only 
     "unresolved-two": staleClaim({ key: "unresolved-two", body: secondBody, at: now - 1 })
   };
 
-  const grant = begin(note, "overflow-writer");
+  const grant = await begin(note, "overflow-writer");
   const reply = await save(note, grant, "tiny routine body", {
     sequence: 1, baseRevision: 0, requestId: "overflow-save"
   });
@@ -260,7 +260,7 @@ test("unresolved overflow is retained and reported instead of deleting the only 
 test("resolving a claim is durable and removes it from default recovery after reload", async () => {
   freshEnvironment();
   const note = await makeNote();
-  const grant = begin(note, "resolve-session");
+  const grant = await begin(note, "resolve-session");
   const rejected = await save(note, grant, "keep this exact body", {
     sequence: 1, baseRevision: 99, requestId: "resolve-claim"
   });
@@ -428,7 +428,7 @@ test("old claim records without new fields remain readable and normalize safely"
 test("exact non-Latin Markdown survives routine, stale and resolved claims", async () => {
   freshEnvironment();
   const note = await makeNote();
-  const grant = begin(note, "unicode-session");
+  const grant = await begin(note, "unicode-session");
   const savedBody = [
     "# Заголовок",
     "",
@@ -505,7 +505,7 @@ test("age and count budgets prune routine claims but keep old unresolved conflic
     }
   };
 
-  const grant = begin(note, "count-writer");
+  const grant = await begin(note, "count-writer");
   const reply = await save(note, grant, "fresh counted body", {
     sequence: 1, baseRevision: 0, requestId: "count-save"
   });
@@ -526,7 +526,7 @@ test("age and count budgets prune routine claims but keep old unresolved conflic
 test("invalid resolutions and missing claims are rejected without touching stored text", async () => {
   freshEnvironment();
   const note = await makeNote();
-  const grant = begin(note, "invalid-session");
+  const grant = await begin(note, "invalid-session");
   await save(note, grant, "conflict body", {
     sequence: 1, baseRevision: 99, requestId: "invalid-stale"
   });

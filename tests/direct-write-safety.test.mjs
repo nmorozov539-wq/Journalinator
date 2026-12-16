@@ -18,7 +18,7 @@ import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
 import { commitSharedGraph } from "../scripts/socket/core.mjs";
 import { commitDirectWrite } from "../scripts/socket/direct-persistence.mjs";
 import {
-  handleDirectBegin, handleDirectSave, handleDirectState, resetDirectEditorForTests,
+  handleDirectBegin, handleDirectEnd, handleDirectSave, handleDirectState, resetDirectEditorForTests,
   setDirectSaveSettleMsForTests
 } from "../scripts/socket/direct-editor.mjs";
 import { createV2NotePage } from "../scripts/socket/handlers/notes.mjs";
@@ -135,7 +135,7 @@ test("broad commitSharedGraph rollback destroys a competing later card move", as
 
 test("a failed direct note write leaves a competing card move and reports a rejection", async () => {
   const { shared, layout, note, other, alice } = await setup();
-  const grant = begin(shared, note, "safety-writer-a", alice.id);
+  const grant = await begin(shared, note, "safety-writer-a", alice.id);
   const original = note.update.bind(note);
   let layoutWrites = 0;
   const originalLayoutUpdate = layout.update.bind(layout);
@@ -191,7 +191,7 @@ test("commitDirectWrite applies the page first and never restores a snapshot", a
 
 test("a geometry failure after a durable body is a partial save, retried once", async () => {
   const { shared, layout, note, other, alice } = await setup();
-  const grant = begin(shared, note, "safety-geometry-fail", alice.id);
+  const grant = await begin(shared, note, "safety-geometry-fail", alice.id);
   const originalLayoutUpdate = layout.update.bind(layout);
   let attempts = 0;
   layout.update = async () => {
@@ -220,7 +220,7 @@ test("a geometry failure after a durable body is a partial save, retried once", 
 
 test("a geometry retry that succeeds reports a normal acknowledgement", async () => {
   const { shared, layout, note, other, alice } = await setup();
-  const grant = begin(shared, note, "safety-geometry-retry", alice.id);
+  const grant = await begin(shared, note, "safety-geometry-retry", alice.id);
   const originalLayoutUpdate = layout.update.bind(layout);
   let attempts = 0;
   layout.update = async changes => {
@@ -250,7 +250,7 @@ test("a geometry retry that succeeds reports a normal acknowledgement", async ()
 
 test("a body-only save never touches the layout", async () => {
   const { shared, layout, note, alice } = await setup();
-  const grant = begin(shared, note, "safety-no-geometry", alice.id);
+  const grant = await begin(shared, note, "safety-no-geometry", alice.id);
   const originalLayoutUpdate = layout.update.bind(layout);
   let writes = 0;
   layout.update = async () => {
@@ -270,7 +270,7 @@ test("a body-only save never touches the layout", async () => {
 
 test("one routine claim per session while stale attempts stay unique", async () => {
   const { shared, note, alice } = await setup();
-  const grant = begin(shared, note, "safety-same-session", alice.id);
+  const grant = await begin(shared, note, "safety-same-session", alice.id);
   const first = await save(shared, note, grant, alice.id, {
     requestId: "attempt-one",
     sequence: 1,
@@ -322,14 +322,14 @@ test("one routine claim per session while stale attempts stay unique", async () 
   assert.equal(staleClaim.outcome, "stale");
   assert.equal(staleClaim.unresolved, true);
 
-  const grantAgain = begin(shared, note, "safety-same-session", alice.id);
+  const grantAgain = await begin(shared, note, "safety-same-session", alice.id);
   assert.equal(grantAgain.saveClaims.length, 2, "begin exposes the normalized claim array");
 });
 
 test("claim keys stay path-safe for unusual session and request ids", async () => {
   const { shared, note, alice } = await setup();
   const session = "session.with dots/and spaces";
-  const grant = begin(shared, note, session, alice.id);
+  const grant = await begin(shared, note, session, alice.id);
   const reply = await save(shared, note, grant, alice.id, {
     requestId: "request.with dots/and spaces",
     sequence: 1,
@@ -347,14 +347,14 @@ test("claim keys stay path-safe for unusual session and request ids", async () =
 
 test("begin and state replies expose caller-safe claim clones", async () => {
   const { shared, note, alice } = await setup();
-  const grant = begin(shared, note, "safety-clone", alice.id);
+  const grant = await begin(shared, note, "safety-clone", alice.id);
   await save(shared, note, grant, alice.id, {
     requestId: "clone-request",
     sequence: 1,
     baseRevision: 0,
     body: "clone me"
   });
-  const granted = begin(shared, note, "safety-clone", alice.id);
+  const granted = await begin(shared, note, "safety-clone", alice.id);
   assert.equal(Array.isArray(granted.saveClaims), true);
   assert.equal(granted.saveClaims.length, 1);
   assert.equal(granted.saveClaims[0].body, "clone me");
@@ -393,7 +393,7 @@ test("claim retention keeps 32 newest claims, drops expired ones and protects un
   };
   note.system.saveClaims = claims;
 
-  const grant = begin(shared, note, "safety-retention", alice.id);
+  const grant = await begin(shared, note, "safety-retention", alice.id);
   const reply = await save(shared, note, grant, alice.id, {
     requestId: "retention-request",
     sequence: 1,
@@ -411,11 +411,13 @@ test("claim retention keeps 32 newest claims, drops expired ones and protects un
 
 test("a stale save preserves the losing body with an explicit stale outcome", async () => {
   const { shared, note, other, alice, bob } = await setup();
-  const newer = await save(shared, note, begin(shared, note, "safety-newer", alice.id), alice.id, {
+  const firstGrant = await begin(shared, note, "safety-newer", alice.id);
+  const newer = await save(shared, note, firstGrant, alice.id, {
     requestId: "newer", sequence: 1, baseRevision: 0, body: "newer body"
   });
   assert.equal(newer.type, "noteSaveAck");
-  const stale = await save(shared, note, begin(shared, note, "safety-stale", bob.id), bob.id, {
+  await handleDirectEnd(shared, { noteId: note.id, lease: firstGrant.lease }, "end-newer", alice.id);
+  const stale = await save(shared, note, await begin(shared, note, "safety-stale", bob.id), bob.id, {
     requestId: "stale", sequence: 1, baseRevision: 0, body: "stale body"
   });
   assert.equal(stale.type, "noteSaveRejected");

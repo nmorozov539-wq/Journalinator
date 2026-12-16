@@ -158,7 +158,9 @@ test("direct note appearance controls persist as one narrow per-note envelope", 
     note: { rendererId: "journalinator:document" }
   }), true);
 
-  assert.equal(env.socketLog.length, socketsBefore, "no GM relay for a direct appearance write");
+  assert.equal(env.socketLog.slice(socketsBefore)
+    .filter(entry => entry.message?.type !== "directEditSession").length, 0,
+  "no GM relay for a direct appearance write");
   assert.deepEqual(Object.keys(page.system).sort(), [...sourcesBefore, "appearance"].sort(),
     "only the appearance envelope is added; no unrelated system field is replaced");
   assert.equal(page.system.appearance.revision, 5);
@@ -206,7 +208,8 @@ test("legacy paper/font/torn/background and profile layout stay narrow direct wr
   assert.equal(page.system.skin.backgroundImage,
     "modules/fvtt-journalinator/assets/stylized/cork.svg");
   assert.equal(page.system.revision, revisionBefore, "styling never bumps the body revision");
-  assert.equal(env.socketLog.length, socketsBefore);
+  assert.equal(env.socketLog.slice(socketsBefore)
+    .filter(entry => entry.message?.type !== "directEditSession").length, 0);
   await socket.requestEditReply({ type: "endNoteEdit", noteId, lease: grant.lease });
 });
 

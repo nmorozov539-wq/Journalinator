@@ -82,6 +82,12 @@ test("a save after trash is rejected and does not revive the note", async () => 
     type: "beginNoteEdit", noteId: created.noteId, clientSessionId: "trash-save-session"
   });
   assert.equal(grant.type, "noteEditGranted");
+  const blocked = await socket.requestWriteApplied({
+    type: "deleteNotes", noteIds: [created.noteId], undoId: "TrashUndo0000003"
+  });
+  assert.equal(blocked, false, "even the current editor cannot trash the note");
+  assert.equal(containers.shared.pages.get(created.noteId).system.deleted, null);
+  await socket.requestEditReply({ type: "endNoteEdit", noteId: created.noteId, lease: grant.lease });
   await socket.requestWriteApplied({
     type: "deleteNotes", noteIds: [created.noteId], undoId: "TrashUndo0000003"
   });
@@ -97,7 +103,7 @@ test("a save after trash is rejected and does not revive the note", async () => 
     eventIds: []
   });
   assert.equal(rejected.type, "noteSaveRejected");
-  assert.equal(rejected.reason, "trashed");
+  assert.equal(rejected.reason, "leaseLost");
   assert.equal(containers.shared.pages.get(created.noteId).system.body, bodyBefore);
   assert.equal(Object.hasOwn(layout().system.cards, created.noteId), false);
 });

@@ -2,6 +2,7 @@
 import {
   MAX_TRANSFER_NOTES, MAX_TRANSFER_TEXT, importPrivateTransfer
 } from "../../private-transfer.mjs";
+import { directEditBlocked } from "../direct-editor.mjs";
 import {
   sharedSourceExpectation, sameExpectation, stableHash
 } from "../../clipboard-model.mjs";
@@ -795,6 +796,9 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
   if (!durableKey(senderUserId, operationId) || operationId.length < 16 || !destinationOperationId
       || !noteIds || !freePinIds || !noteIds.length && !freePinIds.length || !expectation) {
     return reply(message, "clipboardRejected", { operationId, reason: "unsupportedDirect" });
+  }
+  if (directEditBlocked(noteIds)) {
+    return reply(message, "clipboardRejected", { operationId, reason: "locked-source" });
   }
   const layout = layoutPage(shared);
   let destinationConfirmed = false;

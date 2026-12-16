@@ -11,7 +11,7 @@
 import { t } from "../../i18n.mjs";
 import { requestEditReply, requestWrite } from "../../socket.mjs";
 import { notesStore } from "../../store/notes-store.mjs";
-import { clientSessionId, nextSaveSequence } from "../../edit-session.mjs";
+import { clientSessionId, getNoteEditor, nextSaveSequence } from "../../edit-session.mjs";
 import { normalizeTemplateMeta } from "../../templates.mjs";
 import { toggleTaskListItem } from "../../markdown.mjs";
 import { imageInsertionForBody, pickImageAsset } from "../image-dialog.mjs";
@@ -50,8 +50,10 @@ export function createEditorHost(host) {
     ui.notifications?.warn(t("JN.Notices.Incompatible"));
   }
 
-  function warnLocked() {
-    ui.notifications?.warn(t("JN.Lock.LockedAction"));
+  function warnLocked(noteId = null) {
+    const name = isDirectWriteMode() && noteId ? getNoteEditor(noteId)?.userName : "";
+    ui.notifications?.warn(name
+      ? t("JN.Lock.Editing", { name }) : t("JN.Lock.LockedAction"));
   }
 
   /**
@@ -64,7 +66,7 @@ export function createEditorHost(host) {
       return null;
     }
     if (noteLocked(noteId)) {
-      warnLocked();
+      warnLocked(noteId);
       return null;
     }
     let grant;
@@ -116,7 +118,7 @@ export function createEditorHost(host) {
       return { ok: false };
     }
     if (noteLocked(noteId)) {
-      warnLocked();
+      warnLocked(noteId);
       return { ok: false };
     }
     const editor = host._sharedEditor();
@@ -146,6 +148,11 @@ export function createEditorHost(host) {
     card.classList.add("jn-editing");
     const result = await editor.open(noteId, { host: card, note });
     if (!result?.ok) {
+      if (result?.reason === "locked") {
+        ui.notifications?.warn(result.editorName
+          ? t("JN.Lock.Editing", { name: result.editorName })
+          : t("JN.Lock.LockedAction"));
+      }
       // A timeout/denial can leave a mounted nonterminal session whose lease was never
       // acquired. Close it now (flushing any recovered/typed draft) so the host does not
       // keep claiming a successful edit and the next attempt can acquire a real lease.
@@ -219,7 +226,7 @@ export function createEditorHost(host) {
   /** One revisioned task-toggle write outside the editor, under a short whole-note lease. */
   async function toggleTask(noteId, index) {
     if (!notesStore.getSchemaStatus().current) return warnIncompatible();
-    if (noteLocked(noteId)) return warnLocked();
+    if (noteLocked(noteId)) return warnLocked(noteId);
     const note = noteFor(noteId);
     if (!note) return;
     const body = toggleTaskListItem(note.system.body ?? "", index);
@@ -249,7 +256,7 @@ export function createEditorHost(host) {
 
   function resizeCard(noteId, width, height) {
     if (!notesStore.getSchemaStatus().current) return warnIncompatible();
-    if (noteLocked(noteId)) return warnLocked();
+    if (noteLocked(noteId)) return warnLocked(noteId);
     const card = notesStore.getLayout()?.cards?.[noteId];
     if (!card) return;
     const nextWidth = clampWidth(width);

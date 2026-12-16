@@ -14,6 +14,8 @@ import { requestWrite } from "../../socket.mjs";
 import { notesStore } from "../../store/notes-store.mjs";
 import { privateStore } from "../../store/private-store.mjs";
 import { countSharedTransferDrops, countTransferDrops } from "../../private-transfer.mjs";
+import { directEditBlocked } from "../../socket/direct-editor.mjs";
+import { isDirectWriteMode } from "../../store/write-mode.mjs";
 import { noteSearchLabel } from "../note-search.mjs";
 
 export function createTransferController(host) {
@@ -73,7 +75,8 @@ export function createTransferController(host) {
     const sharedSend = host._currentView() === "shared" ? noteSend : null;
     if (sharedSend) {
       const selection = host._sharedCanvas()?.getSelectedNoteIds?.() ?? [];
-      const locked = selection.some(id => host._noteLocked(id));
+      const locked = selection.some(id => host._noteLocked(id))
+        || (isDirectWriteMode() && directEditBlocked(selection));
       const sendable = locked ? [] : sharedSendableIds(selection);
       const hasOtherUser = [...(game.users ?? [])].some(user => user && user.id !== game.user.id);
       const hasDestination = hasOtherUser || !!privateStore.findActive(game.user.id);
@@ -237,7 +240,8 @@ export function createTransferController(host) {
       && host._sharedCanvas().getSelectedNoteIds().length === 1
       && !!sharedChatNote(requested[0]);
     const copyBlocked = !game.users?.activeGM
-      || (sharedSource && requested.some(id => host._sharedCanvas()?.isNoteLocked?.(id)));
+      || (sharedSource && requested.some(id => host._sharedCanvas()?.isNoteLocked?.(id)))
+      || (sharedSource && isDirectWriteMode() && directEditBlocked(requested));
     if (!game.users?.activeGM && !canChat) return ui.notifications?.warn(t("JN.Private.NeedGM"));
     const sourceCanvas = sharedSource ? host._sharedCanvas() : host._privateWorkspace().canvas;
     sourceCanvas?.selectionBar?.collapseSections();
@@ -252,7 +256,8 @@ export function createTransferController(host) {
       if (!notesStore.getSchemaStatus().current) {
         return ui.notifications?.warn(t("JN.Notices.Incompatible"));
       }
-      if (!canChat && requested.some(id => host._sharedCanvas()?.isNoteLocked?.(id))) {
+      if (!canChat && (requested.some(id => host._sharedCanvas()?.isNoteLocked?.(id))
+          || (isDirectWriteMode() && directEditBlocked(requested)))) {
         return ui.notifications?.warn(t("JN.Lock.LockedAction"));
       }
       selected = sharedSendableIds(requested);

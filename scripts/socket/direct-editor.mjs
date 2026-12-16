@@ -1,8 +1,8 @@
 /**
  * Direct-mode Markdown editor transport.
  *
- * There is no shared lease authority in direct mode, so two clients may edit the same note at
- * once. Data integrity comes from three layers instead of a GM lock:
+ * Direct mode coordinates an ephemeral, per-note editor session over verified module sockets.
+ * Revision checks and recovery claims remain the backstop for delayed or lost packets.
  *
  * 1. The ordinary revision check rejects a save whose base revision is already stale.
  * 2. The body and a bounded `saveClaims` record are written in the same page update. A routine
@@ -27,7 +27,7 @@ import {
 import { commitDirectWrite } from "./direct-persistence.mjs";
 import { noteSchemaProblem } from "../store/schema-guard.mjs";
 import { isLayout } from "../layouts/registry.mjs";
-import { noteBodyHash } from "../edit-session.mjs";
+import { applyLeaseChanged, noteBodyHash } from "../edit-session.mjs";
 import {
   SAVE_CLAIM_BYTE_BUDGET, SAVE_CLAIM_LIMIT, SAVE_CLAIM_TTL_MS, SAFE_CLAIM_ID,
   claimByteSize, isSaveClaimAlias, normalizeClaimResolution, normalizeSaveClaimStore,
@@ -37,7 +37,8 @@ import { templateMetaForBody } from "../editor/session.mjs";
 import { normalizeTemplateMeta } from "../templates.mjs";
 import { planDirectHistory } from "../direct-note-history.mjs";
 
-const LEASE_MS = 30_000;
+const LEASE_MS = 15_000;
+const ACQUIRE_MS = 500;
 const MAX_EVENT_IDS = 32;
 
 // Retention budgets are module state so focused tests can make them tiny without touching the
@@ -52,6 +53,106 @@ let claimLimits = { ...DEFAULT_CLAIM_LIMITS };
 let epoch = `direct-${randomToken()}`;
 let settleMs = 600;
 const leases = new Map();
+// One peer-visible owner per note. No heartbeat or intent is written to a Foundry document.
+const peers = new Map();
+const closedTokens = new Set();
+const peerTimers = new Map();
+
+function schedulePeerExpiry(noteId) {
+  clearTimeout(peerTimers.get(noteId));
+  const timer = setTimeout(() => {
+    peerTimers.delete(noteId);
+    const owner = peers.get(noteId);
+    if (!owner) return;
+    if (Date.now() - owner.seen >= LEASE_MS) {
+      peers.delete(noteId);
+      mirrorPeer(noteId, null);
+    } else schedulePeerExpiry(noteId);
+  }, LEASE_MS + 5);
+  timer.unref?.();
+  peerTimers.set(noteId, timer);
+}
+
+function peerKey(entry) { return `${entry.userId}\u0000${entry.session}\u0000${entry.token}`; }
+function livePeer(noteId, now = Date.now()) {
+  const entry = peers.get(noteId);
+  if (!entry) return null;
+  if (now - entry.seen <= LEASE_MS) return entry;
+  peers.delete(noteId);
+  mirrorPeer(noteId, null);
+  return null;
+}
+function mirrorPeer(noteId, entry) {
+  applyLeaseChanged({ noteId, lease: entry?.phase === "active" ? {
+    noteId, userId: entry.userId, clientSessionId: entry.session,
+    leaseToken: entry.token, userName: globalThis.game?.users?.get?.(entry.userId)?.name ?? ""
+  } : null, preview: null });
+}
+function publishPeer(entry, action) {
+  globalThis.game?.socket?.emit?.(CHANNEL, {
+    type: "directEditSession", action, noteId: entry.noteId,
+    userId: entry.userId, clientSessionId: entry.session, token: entry.token
+  });
+}
+function releasePeer(entry) {
+  const current = peers.get(entry.noteId);
+  if (current && peerKey(current) === peerKey(entry)) {
+    peers.delete(entry.noteId);
+    clearTimeout(peerTimers.get(entry.noteId));
+    peerTimers.delete(entry.noteId);
+    mirrorPeer(entry.noteId, null);
+  }
+  closedTokens.add(entry.token);
+  if (closedTokens.size > 200) closedTokens.delete(closedTokens.values().next().value);
+  publishPeer(entry, "release");
+}
+/** Sender identity comes from Foundry's socket callback, never from the packet alone. */
+export function receiveDirectEditSession(message, senderUserId) {
+  if (message?.userId !== senderUserId || !globalThis.game?.users?.get?.(senderUserId)) return;
+  if (typeof message.noteId !== "string" || !message.noteId
+      || typeof message.clientSessionId !== "string" || !message.clientSessionId
+      || typeof message.token !== "string" || !/^[a-f0-9]{32}$/.test(message.token)) return;
+  const { noteId } = message;
+  const incoming = { noteId, userId: senderUserId, session: message.clientSessionId,
+    token: message.token, phase: message.action === "intent" ? "pending" : "active", seen: Date.now() };
+  const current = livePeer(noteId);
+  if (message.action === "query") {
+    if (current?.userId === globalThis.game?.user?.id) publishPeer(current, current.phase === "active" ? "active" : "intent");
+    return;
+  }
+  if (message.action === "release") {
+    closedTokens.add(incoming.token);
+    if (current && peerKey(current) === peerKey(incoming)) {
+      peers.delete(noteId); mirrorPeer(noteId, null);
+      clearTimeout(peerTimers.get(noteId)); peerTimers.delete(noteId);
+    }
+    return;
+  }
+  if (closedTokens.has(incoming.token) || !["intent", "active", "heartbeat"].includes(message.action)) return;
+  if (current && peerKey(current) === peerKey(incoming)) {
+    current.seen = Date.now();
+    schedulePeerExpiry(noteId);
+    if (message.action !== "intent") current.phase = "active";
+    mirrorPeer(noteId, current);
+    return;
+  }
+  if (current?.phase === "active") {
+    if (current.userId === globalThis.game?.user?.id) publishPeer(current, "active");
+    return; // An established editor is never preempted by a late intent.
+  }
+  if (!current || incoming.phase === "active" || peerKey(incoming) < peerKey(current)) {
+    peers.set(noteId, incoming);
+    schedulePeerExpiry(noteId);
+    mirrorPeer(noteId, incoming);
+  }
+}
+export function directEditOwner(noteId) {
+  const entry = livePeer(noteId);
+  return entry?.phase === "active" ? { ...entry } : null;
+}
+export function directEditBlocked(noteIds) {
+  return (Array.isArray(noteIds) ? noteIds : [noteIds]).some(id => !!livePeer(id));
+}
 
 function randomToken() {
   const cryptoApi = globalThis.crypto;
@@ -60,7 +161,8 @@ function randomToken() {
     cryptoApi.getRandomValues(bytes);
     return [...bytes].map(byte => byte.toString(16).padStart(2, "0")).join("");
   }
-  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+  return Array.from({ length: 4 }, () => Math.floor(Math.random() * 0x100000000)
+    .toString(16).padStart(8, "0")).join("");
 }
 
 function leaseKey(noteId, clientSessionId) {
@@ -136,6 +238,9 @@ function currentLease(message, noteId, senderUserId) {
   if (!session) return null;
   const entry = leases.get(leaseKey(noteId, session));
   if (!entry || entry.token !== lease.leaseToken) return null;
+  const owner = livePeer(noteId);
+  if (!owner || owner.phase !== "active" || owner.token !== entry.token
+      || owner.userId !== senderUserId || Date.now() - entry.at > LEASE_MS) return null;
   return { entry, session, lease };
 }
 
@@ -231,18 +336,52 @@ function storedClaimKey(store, claimId) {
   return aliasKey;
 }
 
-export function handleDirectBegin(shared, message, requestId, senderUserId) {
+export async function handleDirectBegin(shared, message, requestId, senderUserId) {
   const noteId = message.noteId;
   const { page, problem } = livePage(shared, noteId);
   if (problem) return denied(requestId, senderUserId, noteId, problem);
   const session = sessionIdOf(message.clientSessionId) ?? requestId;
   const key = leaseKey(noteId, session);
   let entry = leases.get(key);
-  if (!entry) {
+  let owner = livePeer(noteId);
+  if (owner?.phase === "active" && !(owner.userId === senderUserId && owner.session === session
+      && entry?.token === owner.token)) {
+    return denied(requestId, senderUserId, noteId, "locked", {
+      editorName: globalThis.game?.users?.get?.(owner.userId)?.name ?? ""
+    });
+  }
+  if (!entry || !owner || owner.token !== entry.token) {
     entry = { token: randomToken(), at: Date.now() };
-    leases.set(key, entry);
-  } else {
+    const candidate = { noteId, userId: senderUserId, session, token: entry.token,
+      phase: "pending", seen: Date.now() };
+    publishPeer(candidate, "query");
+    if (!owner || owner.phase !== "pending" || peerKey(candidate) < peerKey(owner)) {
+      peers.set(noteId, candidate);
+      schedulePeerExpiry(noteId);
+    }
+    publishPeer(candidate, "intent");
+    await timerDelay(ACQUIRE_MS);
+    owner = livePeer(noteId);
+    if (!owner || peerKey(owner) !== peerKey(candidate) || owner.phase === "active") {
+      releasePeer(candidate);
+      return denied(requestId, senderUserId, noteId, "locked", {
+        editorName: globalThis.game?.users?.get?.(owner?.userId)?.name ?? ""
+      });
+    }
+    const updated = livePage(shared, noteId);
+    if (updated.problem) {
+      releasePeer(candidate);
+      return denied(requestId, senderUserId, noteId, updated.problem);
+    }
     entry.at = Date.now();
+    leases.set(key, entry);
+    owner.phase = "active";
+    owner.seen = entry.at;
+    schedulePeerExpiry(noteId);
+    mirrorPeer(noteId, owner);
+    publishPeer(owner, "active");
+  } else {
+    entry.at = Date.now(); owner.seen = entry.at; schedulePeerExpiry(noteId);
   }
   const lastSave = page.system.lastSave ? deepClone(page.system.lastSave) : null;
   return {
@@ -285,6 +424,8 @@ export function handleDirectHeartbeat(shared, message, requestId, senderUserId) 
   const { page, problem } = livePage(shared, noteId);
   if (problem) {
     leases.delete(leaseKey(noteId, active.session));
+    const owner = livePeer(noteId);
+    if (owner?.token === active.entry.token) releasePeer(owner);
     return {
       type: "noteEditHeartbeatRejected",
       ...reply(requestId, senderUserId), noteId,
@@ -294,6 +435,8 @@ export function handleDirectHeartbeat(shared, message, requestId, senderUserId) 
     };
   }
   active.entry.at = Date.now();
+  const owner = livePeer(noteId);
+  if (owner) { owner.seen = active.entry.at; schedulePeerExpiry(noteId); publishPeer(owner, "heartbeat"); }
   return {
     type: "noteEditHeartbeatAck",
     ...reply(requestId, senderUserId), noteId,
@@ -642,6 +785,8 @@ export async function handleDirectEnd(shared, message, requestId, senderUserId) 
     const result = await handleDirectSave(shared, message, requestId, senderUserId);
     if (result.type !== "noteSaveAck") {
       leases.delete(leaseKey(noteId, active.session));
+      const owner = livePeer(noteId);
+      if (owner?.token === active.entry.token) releasePeer(owner);
       return { ...result, released: true };
     }
     saved = true;
@@ -649,6 +794,8 @@ export async function handleDirectEnd(shared, message, requestId, senderUserId) 
     partial = result.partial === true && result.geometryPending === true;
   }
   leases.delete(leaseKey(noteId, active.session));
+  const owner = livePeer(noteId);
+  if (owner?.token === active.entry.token) releasePeer(owner);
   return {
     type: "noteEditEnded", ...reply(requestId, senderUserId), noteId,
     revision, saved, released: true,
@@ -703,6 +850,10 @@ export function setDirectSaveClaimLimitsForTests({
 /** Test hook: discard local lease bookkeeping and retention overrides between test worlds. */
 export function resetDirectEditorForTests() {
   leases.clear();
+  peers.clear();
+  for (const timer of peerTimers.values()) clearTimeout(timer);
+  peerTimers.clear();
+  closedTokens.clear();
   epoch = `direct-${randomToken()}`;
   settleMs = 600;
   claimLimits = { ...DEFAULT_CLAIM_LIMITS };

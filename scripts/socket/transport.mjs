@@ -13,6 +13,7 @@ import {
   hasWriteAuthority, waitForWriteAuthority, writeAuthority, writeAuthorityProbePending
 } from "./authority.mjs";
 import { isDirectWriteMode } from "../store/write-mode.mjs";
+import { receiveDirectEditSession } from "./direct-editor.mjs";
 import { receiveLaser } from "./laser.mjs";
 
 /** In-flight targeted protocol requests; only the transport owns their lifecycle. */
@@ -199,6 +200,10 @@ export function registerSocket() {
     if (!message || typeof message !== "object" || typeof message.type !== "string") return;
     if (message.type === "laserPointer") {
       receiveLaser(message, senderUserId);
+      return;
+    }
+    if (message.type === "directEditSession") {
+      if (isDirectWriteMode()) receiveDirectEditSession(message, senderUserId);
       return;
     }
     const activeGM = game.users.activeGM?.id ?? null;

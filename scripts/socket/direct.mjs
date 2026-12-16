@@ -43,6 +43,7 @@ import {
   handleDirectAppearance, handleDirectBegin, handleDirectEnd, handleDirectHeartbeat,
   handleDirectPreview, handleDirectResolveClaim, handleDirectSave, handleDirectState
 } from "./direct-editor.mjs";
+import { directEditBlocked } from "./direct-editor.mjs";
 
 const DIRECT_SUPPORTED_WRITES = new Set([
   "moveCard", "moveCards", "setCardSizing", "setCardLayers",
@@ -265,6 +266,18 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
   }
   const { shared } = context;
   const senderUserId = globalThis.game.user.id;
+  // Validate the entire destructive batch before its first page/layout side effect. Even the
+  // current editor must finish or cancel before trashing, cutting or restoring the note.
+  if (["deleteNote", "deleteNotes", "restoreNote", "clipboardRemoveShared",
+    "clipboardMoveShared"].includes(message.type)) {
+    const ids = Array.isArray(message.noteIds) ? message.noteIds : [message.noteId];
+    if (directEditBlocked(ids)) {
+      globalThis.ui?.notifications?.warn?.(t("JN.Lock.LockedAction"));
+      const type = message.type === "restoreNote" ? "noteRestoreRejected"
+        : message.type.startsWith("clipboard") ? "clipboardRejected" : "noteDeleteRejected";
+      return expectReply ? { type, ...replyBase(requestId), reason: "locked" } : false;
+    }
+  }
   // Relay mode rejects every shared mutation when any note/layout is incompatible. Apply the same
   // read-only gate to the direct layout writes that would otherwise bypass the router.
   if (["moveCard", "moveCards", "setCardSizing", "setCardLayers",
