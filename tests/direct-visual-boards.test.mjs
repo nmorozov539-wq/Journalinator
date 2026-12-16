@@ -1,9 +1,9 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { installFoundry, makeContainers, makeUser } from './fake-foundry.mjs';
+import { installFoundry, makeContainers, makeUser, JournalEntryPage } from './fake-foundry.mjs';
 import { reconcileDirectPermissions } from '../scripts/store/direct-permissions.mjs';
 import { MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT } from '../scripts/store/write-mode.mjs';
-import { handleVisualBoard, keyedBoardChanges } from '../scripts/socket/handlers/visual-boards.mjs';
+import { handleVisualBoard, handleLayoutMotion, keyedBoardChanges } from '../scripts/socket/handlers/visual-boards.mjs';
 import { planBoardAction } from '../scripts/visual-boards.mjs';
 const gm=makeUser('BoardGM000000001',{isGM:true});
 const alice=makeUser('BoardAlice00001');
@@ -179,4 +179,41 @@ test('relay route accepts noncreator board management',async()=>{
     assert.equal(await handleMessage({type:'visualBoard',action:'move',id:'default',dx:20,dy:0},bob.id),true);
     assert.equal(await handleMessage({type:'visualBoard',action:'delete',id:'default'},bob.id),true);
   } finally {game.user=previous;}
+});
+test('ordinary player commits a mixed cross-board drop in one keyed write without GM',async()=>{
+  page.system.subBoards={a:{...rect,createdBy:gm.id},b:{...rect,x:1200,createdBy:gm.id}};
+  const note=await JournalEntryPage.create({name:'Motion',type:'fvtt-journalinator.note',
+    system:{body:'Keep body',authorId:alice.id}}, {parent:containers.shared});
+  page.system.cards[note.id]={x:900,y:200,boardId:'a',autoSizeOrigin:{x:950,y:200}};
+  page.system.pins.p={x:1100,y:400,noteId:'',boardId:'a'};
+  const motions=[{kind:'cards',id:note.id,x:1200,y:200,
+    expected:{x:900,y:200,boardId:'a',origin:{x:950,y:200}}},
+    {kind:'pins',id:'p',x:1400,y:400,expected:{x:1100,y:400,boardId:'a'}}];
+  const original=page.update,calls=[];
+  page.update=async function(changes){calls.push(changes);return original.call(this,changes);};
+  gm.active=false;
+  try {assert.equal(await handleLayoutMotion(containers.shared,{motions},alice.id),true);}
+  finally {gm.active=true;page.update=original;await note.delete();}
+  assert.equal(calls.length,1);
+  assert.equal(page.system.cards[note.id].boardId,'b');
+  assert.equal(page.system.pins.p.boardId,'b');
+  assert.deepEqual(page.system.cards[note.id].autoSizeOrigin,{x:1250,y:200});
+  assert.ok(Object.keys(calls[0]).every(key=>key.startsWith('system.cards.')||key.startsWith('system.pins.')));
+  assert.equal(await handleLayoutMotion(containers.shared,{motions},alice.id),false);
+});
+test('a locked card refuses an entire mixed motion before the loose pin writes',async()=>{
+  const edit=await import('../scripts/edit-session.mjs');
+  page.system.subBoards={a:{...rect,createdBy:gm.id}};
+  const note=await JournalEntryPage.create({name:'Locked motion',type:'fvtt-journalinator.note',
+    system:{body:'Keep body',authorId:alice.id}}, {parent:containers.shared});
+  page.system.cards[note.id]={x:100,y:100,boardId:'a',autoSizeOrigin:{x:150,y:100}};
+  page.system.pins.p={x:400,y:400,noteId:'',boardId:'a'};
+  const motions=[{kind:'cards',id:note.id,x:120,y:100,
+    expected:{x:100,y:100,boardId:'a',origin:{x:150,y:100}}},
+    {kind:'pins',id:'p',x:420,y:400,expected:{x:400,y:400,boardId:'a'}}];
+  const held=edit.grantLease({noteId:note.id,userId:bob.id,clientSessionId:'motion-test'});
+  const before=structuredClone(page.system);
+  try {assert.equal(await handleLayoutMotion(containers.shared,{motions},alice.id),false);}
+  finally {edit.releaseLease(held.lease);await note.delete();}
+  assert.deepEqual(page.system,before);
 });

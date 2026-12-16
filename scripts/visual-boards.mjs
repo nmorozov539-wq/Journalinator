@@ -85,9 +85,69 @@ export function membersOf(layout,boardId) {
 export function boardMembers(layout,boardId) { return membersOf(layout,boardId).cards.map(([id])=>id); }
 const supportedPoint = p => p && Number.isFinite(p.x) && Number.isFinite(p.y)
   && Math.abs(p.x)<=100000 && Math.abs(p.y)<=100000;
+/** Plan a whole drag from stored coordinates. Expected values are supplied by the gesture's
+ * starting snapshot, so a queued or delayed drop cannot replay over a known newer move. */
+export function planLayoutMotion(layout, motions) {
+  if (!Array.isArray(motions) || !motions.length || motions.length > 200) return null;
+  const patch = {}, noteIds = [], seen = new Set();
+  for (const motion of motions) {
+    const { kind, id } = motion ?? {};
+    if (!['cards','pins','labels'].includes(kind) || !isSafeTargetId(id)
+        || seen.has(`${kind}:${id}`)) return null;
+    seen.add(`${kind}:${id}`);
+    const item = layout?.[kind]?.[id];
+    if (!item || (kind !== 'cards' && item.noteId)
+        || !supportedPoint(item) || !supportedPoint(motion)
+        || !supportedPoint(motion.expected)
+        || item.x !== motion.expected.x || item.y !== motion.expected.y
+        || (item.boardId ?? null) !== (motion.expected.boardId ?? null)) return null;
+    if (kind === 'cards' && motion.expected.origin !== undefined) {
+      const current = item.autoSizeOrigin ?? null, expected = motion.expected.origin;
+      if (JSON.stringify(current) !== JSON.stringify(expected)) return null;
+    }
+    const dx = motion.x - item.x, dy = motion.y - item.y;
+    const point = kind === 'cards' ? cardBoardPoint(item) : item;
+    const nextPoint = { x: point?.x + dx, y: point?.y + dy };
+    if (!supportedPoint(nextPoint)) return null;
+    // Writers for creation and repair are converted in 12B–D. An existing unassigned record
+    // remains unassigned here; a gesture never silently claims a board for it.
+    const destination = !item.boardId ? null
+      : resolvePlacement(layout.subBoards, nextPoint, item.boardId, motion.boardId);
+    if (item.boardId && !destination) return null;
+    patch[`${kind}.${id}.x`] = motion.x;
+    patch[`${kind}.${id}.y`] = motion.y;
+    if (destination && destination !== item.boardId) patch[`${kind}.${id}.boardId`] = destination;
+    if (kind === 'cards') {
+      noteIds.push(id);
+      if (item.autoSizeOrigin) {
+        const origin = { x: item.autoSizeOrigin.x + dx, y: item.autoSizeOrigin.y + dy };
+        if (!supportedPoint(origin)) return null;
+        patch[`cards.${id}.autoSizeOrigin`] = origin;
+      }
+    }
+  }
+  return { patch, noteIds };
+}
 export function planBoardAction(layout,action,actorId) {
   if(!action || !boardIdValid(action.id)) return null;
   const boards=layout?.subBoards ?? {}, old=Object.hasOwn(boards,action.id)?boards[action.id]:null;
+  if (action.expected) {
+    if (!old || ['x','y','width','height','name','createdBy'].some(k =>
+      old[k] !== action.expected.board?.[k])) return null;
+    const now = membersOf(layout, action.id);
+    for (const kind of Object.keys(now)) {
+      const expected = action.expected.members?.[kind];
+      if (!Array.isArray(expected) || expected.length !== now[kind].length
+          || expected.some(id => !now[kind].some(([current]) => current === id))) return null;
+      for (const [memberId, item] of now[kind]) {
+        const start = action.expected.positions?.[kind]?.[memberId];
+        if (start && (item.x !== start.x || item.y !== start.y
+            || item.boardId !== start.boardId
+            || (kind === 'cards' && JSON.stringify(item.autoSizeOrigin ?? null)
+              !== JSON.stringify(start.origin ?? null)))) return null;
+      }
+    }
+  }
   if(action.action==='create') {
     const b=action.board;
     if(old || Object.keys(boards).length>=MAX_VISUAL_BOARDS || !validBoard(b)

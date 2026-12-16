@@ -20,7 +20,7 @@ import {
 } from "./handlers/cards.mjs";
 import { handleAddLabel, handleRemoveLabel, handleUpdateLabel } from "./handlers/labels.mjs";
 import { handleDeletePins, handleNormalizePins } from "./handlers/pins.mjs";
-import { handleVisualBoard } from "./handlers/visual-boards.mjs";
+import { handleVisualBoard, handleLayoutMotion } from "./handlers/visual-boards.mjs";
 import {
   handleClipboardMoveShared, handleClipboardPasteShared, handleClipboardStatus,
   handleClipboardRemoveShared, handleClipboardValidateSource
@@ -46,7 +46,7 @@ import {
 import { directEditBlocked } from "./direct-editor.mjs";
 
 const DIRECT_SUPPORTED_WRITES = new Set([
-  "moveCard", "moveCards", "setCardSizing", "setCardLayers",
+  "moveCard", "moveCards", "layoutMotion", "setCardSizing", "setCardLayers",
   // Label writes target one keyed `system.labels.<id>` entry at a time, so two clients changing
   // different labels merge instead of replacing a whole array. Pins/routes still rewrite anchors
   // and link arrays and remain unavailable.
@@ -278,7 +278,7 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
   }
   // Relay mode rejects every shared mutation when any note/layout is incompatible. Apply the same
   // read-only gate to the direct layout writes that would otherwise bypass the router.
-  if (["moveCard", "moveCards", "setCardSizing", "setCardLayers",
+  if (["moveCard", "moveCards", "layoutMotion", "visualBoard", "setCardSizing", "setCardLayers",
     "createLink", "updateLink", "deleteLink", "routeNoteOnLink", "undoRouteSplit",
     "detachRouteNote", "clearThreadPins", "deletePins", "normalizePins"].includes(message.type)
       && !sharedWorldWritable(shared)) {
@@ -298,6 +298,9 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
 
     case "moveCards":
       return handleMoveCards(shared, message, senderUserId);
+
+    case "layoutMotion":
+      return handleLayoutMotion(shared, message, senderUserId);
 
     case "setCardSizing":
       return handleSetCardSizing(shared, message, senderUserId);

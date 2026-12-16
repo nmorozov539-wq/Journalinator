@@ -62,6 +62,12 @@ Round 9 reported 210 passing automated tests. Round 10 was a read-only audit wit
 
 Review in four steps. Keep enforcement off until all four pass.
 
+**Round 12A implementation checkpoint (16 December 2026).** Card-led and pin-led drags now submit one confirmed mixed motion across direct shared, relay and private stores. The pure motion planner checks the visible main-pin or loose-item cork point, current owner and expected starting geometry, then changes coordinates, card origin and any crossed `boardId` in one scoped layout update or private revision-checked save. Attached pins and labels remain attached; loose labels use the same motion path. Board gestures carry expected board geometry, member IDs and positions, so known stale moves or resizes refuse before writing. Board move previews include loose labels. Mixed Delete preflights occupied boards before optimistic removal or sibling tasks. Cancellation and rejected motion clear previews; dependent route choices wait for confirmed success. A pan that loses capture keeps its last view.
+
+**12A evidence and gate.** Synthetic tests cover rotated pin placement, frame rejection, cross-board card/pin groups, stale positions and membership, locked members, assigned private saves and a GM-offline ordinary-player keyed update. The 17-file focused gate passed, `npm run check` passed, and `npm test` passed all 212 files after the gesture corrections. A final seven-file focused run also passed. No live Foundry world or player session was touched. The pre-existing dirty `tools/lab/run-gm-free.mjs` remains outside this work.
+
+**12A scope boundary.** New creation and recovery writers still store optional or empty membership, so an unassigned item may move without automatic adoption. Full placement enforcement remains off until 12A–D pass. Creation, clipboard, transfers, restore and broad undo/recovery belong to 12B–D. Foundry still has no conditional keyed layout update across independent clients; a race after the final local check can leave a stale or invalid member. Mixed deletion preflights boards but the existing note, pin, label and link writes are separate operations; transaction and recovery behavior remains for 12C–D. Real multiplayer join, reconnect, served assets and font/image timing are unverified. Keep relay enabled. No final UI or camera changes are included.
+
 1. **12A** — Board and item gestures, mixed moves, resize, deletion and cancellation.
 2. **12B** — Creation, duplicate, clipboard, transfers and publication.
 3. **12C** — Trash, undo/redo, failed writes and repair.

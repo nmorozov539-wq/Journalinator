@@ -39,7 +39,7 @@ import { t } from "./i18n.mjs";
 
 /** Commands whose confirmed direct write is reversible through this module. */
 export const DIRECT_HISTORY_TYPES = Object.freeze([
-  "moveCard", "moveCards", "setCardSizing", "setCardLayers",
+  "moveCard", "moveCards", "layoutMotion", "setCardSizing", "setCardLayers",
   "addLabel", "updateLabel", "removeLabel",
   "deleteNote", "deleteNotes", "restoreNote",
   "createLink", "updateLink", "deleteLink",
@@ -127,6 +127,18 @@ function probesFor(message, shared, userId) {
       for (const move of message.moves) {
         if (!safeId(move?.noteId)) return null;
         probes.push(...cardFields(move.noteId, "x", "y", "autoSizeOrigin"));
+      }
+      return probes;
+    }
+    case "layoutMotion": {
+      if (!Array.isArray(message.motions) || !message.motions.length
+          || message.motions.length > MAX_HISTORY_MEMBERS) return null;
+      const probes = [];
+      for (const motion of message.motions) {
+        if (!safeId(motion?.id) || !['cards','pins','labels'].includes(motion.kind)) return null;
+        if (motion.kind === 'cards') probes.push(...cardFields(motion.id, 'x', 'y', 'autoSizeOrigin', 'boardId'));
+        else for (const field of ['x','y','boardId'])
+          probes.push(fieldProbe('layout', null, `${motion.kind}.${motion.id}.${field}`));
       }
       return probes;
     }

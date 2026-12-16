@@ -138,7 +138,7 @@ export default class VisualBoardLayer {
   }
   restoreMove(state) {
     for (const p of state.preview ?? []) {
-      const el=this.canvas.cardEls.get(p.id) ?? p.el;
+      const el=(p.kind==='labels' ? this.canvas.labelEls.get(p.id) : this.canvas.cardEls.get(p.id)) ?? p.el;
       if (el) { el.style.left=p.left; el.style.top=p.top; }
     }
     this.restorePins(state);
@@ -156,7 +156,7 @@ export default class VisualBoardLayer {
       const el=this.elements.get(state.id);
       if (el) this.position(el,state.target ?? {...state.board,x:state.board.x+dx,y:state.board.y+dy});
       for (const p of state.preview ?? []) {
-        const note=this.canvas.cardEls.get(p.id) ?? p.el;
+        const note=(p.kind==='labels' ? this.canvas.labelEls.get(p.id) : this.canvas.cardEls.get(p.id)) ?? p.el;
         if (!note) continue;
         if (this.refreshBases) { p.left=note.style.left; p.top=note.style.top; }
         note.style.left=`${parseFloat(p.left)+dx}px`; note.style.top=`${parseFloat(p.top)+dy}px`;
@@ -306,11 +306,23 @@ export default class VisualBoardLayer {
     this.gesture = { kind, id, board: board ? { ...board } : null, start: this.point(event),
       edge:target?.dataset.boardResize ?? 'bottom-right',
       pointerId: event.pointerId, preview: [], action: null };
+    if (board) {
+      const members = membersOf(this.canvas.layout, id);
+      this.gesture.expected = { board: { ...board }, members: Object.fromEntries(
+        Object.entries(members).map(([kind, list]) => [kind, list.map(([memberId]) => memberId)]) ),
+        positions: Object.fromEntries(Object.entries(members).map(([kind, list]) => [kind,
+          Object.fromEntries(list.map(([memberId,item]) => [memberId, {x:item.x,y:item.y,
+            boardId:item.boardId,origin:item.autoSizeOrigin ? {...item.autoSizeOrigin} : null}]))])) };
+    }
     if (kind === 'move') {
       this.gesture.preview=boardMembers(this.canvas.layout,id).map(noteId=>{
         const el=this.canvas.cardEls.get(noteId);
         return el ? {id:noteId,el,left:el.style.left,top:el.style.top} : null;
       }).filter(Boolean);
+      this.gesture.preview.push(...membersOf(this.canvas.layout,id).labels.map(([labelId])=>{
+        const el=this.canvas.labelEls.get(labelId);
+        return el ? {kind:'labels',id:labelId,el,left:el.style.left,top:el.style.top} : null;
+      }).filter(Boolean));
       this.gesture.pins=Object.entries(this.canvas.layout.pins ?? {})
         .filter(([,pin])=>!pin.noteId && pin.boardId===id)
         .map(([pinId,pin])=>({ref:`p:${pinId}`,x:pin.x,y:pin.y,
@@ -330,13 +342,14 @@ export default class VisualBoardLayer {
       this.preview.classList.toggle('jn-board-invalid', !planBoardAction(this.canvas.layout,{action:'create',id:'preview',board:{...g.rect,name:'Board'}},game.user.id));
     } else if (g.kind === 'resize') {
       const rect=resizeBoardEdge(g.board,g.edge,dx,dy);
-      g.action = { action: 'resize', id: g.id, x:rect.x, y:rect.y, width:rect.width, height:rect.height };
+      g.action = { action: 'resize', id: g.id, x:rect.x, y:rect.y, width:rect.width, height:rect.height,
+        expected:g.expected };
       // Only a lightweight outline follows the pointer. The native artwork is
       // composed once when the final size is saved, never on a pointermove.
       this.position(this.preview,rect); this.preview.hidden=false;
       this.preview.classList.toggle('jn-board-invalid', !planBoardAction(this.canvas.layout,g.action,game.user.id,{isGM:game.user.isGM}));
     } else {
-      g.action = { action: 'move', id: g.id, dx, dy };
+      g.action = { action: 'move', id: g.id, dx, dy, expected:g.expected };
       this.elements.get(g.id)?.classList.toggle('jn-board-invalid', !planBoardAction(this.canvas.layout,g.action,game.user.id,{isGM:game.user.isGM}));
       this.paintMoves();
       this.canvas.scheduleGeometry();

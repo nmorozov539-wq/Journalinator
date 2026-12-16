@@ -1674,3 +1674,27 @@ test("private visual-board actions reject notes locked by another tab", async ()
     game.user = previousUser;
   }
 });
+test('private mixed motion saves card and loose pin together and rejects a stale retry',async()=>{
+  const user=freshUser(), previousUser=game.user;
+  game.user=user;
+  const page=await createPageFor(user);
+  const {workspace,slot}=await mountWorkspace(page);
+  try {
+    const {note,card}=addNote(workspace,'# Mixed motion');
+    Object.assign(card,{x:900,y:200,boardId:'a',autoSizeOrigin:{x:950,y:200}});
+    workspace.workspace.layout.subBoards={a:{x:0,y:0,width:1200,height:900,name:'A',createdBy:user.id},
+      b:{x:1200,y:0,width:1200,height:900,name:'B',createdBy:user.id}};
+    workspace.workspace.layout.pins.p={x:1100,y:400,noteId:'',boardId:'a'};
+    await persist(workspace,page);workspace.reloadWorkspace();
+    const motions=[{kind:'cards',id:note.id,x:1200,y:200,
+      expected:{x:900,y:200,boardId:'a',origin:{x:950,y:200}}},
+      {kind:'pins',id:'p',x:1400,y:400,expected:{x:1100,y:400,boardId:'a'}}];
+    assert.equal(await workspace.canvas.callbacks.onLayoutMotion(motions),true);
+    const saved=privateStore.read(page);
+    assert.equal(saved.layout.cards[note.id].boardId,'b');
+    assert.equal(saved.layout.pins.p.boardId,'b');
+    assert.deepEqual(saved.layout.cards[note.id].autoSizeOrigin,{x:1250,y:200});
+    assert.equal(await workspace.canvas.callbacks.onLayoutMotion(motions),false);
+    assert.deepEqual(privateStore.read(page),saved);
+  } finally {await discard(workspace,slot);game.user=previousUser;}
+});

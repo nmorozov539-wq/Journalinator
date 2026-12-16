@@ -1,5 +1,5 @@
 import { notesStore } from "../store/notes-store.mjs";
-import { requestWrite, requestEditReply } from "../socket.mjs";
+import { requestWrite, requestWriteApplied, requestEditReply } from "../socket.mjs";
 import JournalCanvas from "./canvas.mjs";
 import NoteEditor from "./editor.mjs";
 import PrivateWorkspace from "./private-workspace.mjs";
@@ -182,6 +182,7 @@ export default class JournalApp extends ApplicationV2 {
     onMoveCard: (noteId, x, y) => requestWrite({ type: "moveCard", noteId, x, y }),
     onSetCardLayers: async entries => (await requestEditReply({type:'setCardLayers',entries}))?.type === 'cardLayersApplied',
     onMoveCards: moves => requestWrite({ type: "moveCards", moves }),
+    onLayoutMotion: motions => requestWriteApplied({ type: "layoutMotion", motions }),
     onResizeCard: (noteId, width, height) => this._editorHost.resizeCard(noteId, width, height),
     onAutoSize: ids => this._editorHost.autoSizeNotes(ids),
     onAddLabelAt: (x, y) => requestWrite({ type: "addLabel", text: t("JN.Label.Default"), x, y }),

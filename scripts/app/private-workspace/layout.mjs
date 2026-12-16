@@ -12,8 +12,26 @@ import { getLayout } from "../../layouts/registry.mjs";
 import { cardPinOrigin } from "../../sizing/geometry.mjs";
 import { attachedStampIds, DEFAULT_STAMP_CORNER, isStampCorner, STAMP_COLORS, stampUrl } from "../../stamps.mjs";
 import { t } from "../../i18n.mjs";
-import { save, anyNoteLockedByOther } from "./persistence.mjs";
+import { save, anyNoteLockedByOther, pageOf } from "./persistence.mjs";
 import {validLayerEntries} from '../../card-layers.mjs';
+import { planLayoutMotion } from '../../visual-boards.mjs';
+import { privateStore } from '../../store/private-store.mjs';
+
+export function layoutMotion(ws, motions) {
+  if (privateStore.assignmentProblem(pageOf(ws), game.user?.id)) return false;
+  const preview = planLayoutMotion(ws.workspace?.layout, motions);
+  if (!preview || anyNoteLockedByOther(ws, preview.noteIds)) return false;
+  return save(ws, data => {
+    if (privateStore.assignmentProblem(pageOf(ws), game.user?.id)) return false;
+    const plan = planLayoutMotion(data.layout, motions);
+    if (!plan || anyNoteLockedByOther(ws, plan.noteIds)
+        || plan.noteIds.some(id => !data.notes?.[id])) return false;
+    for (const [path, value] of Object.entries(plan.patch)) {
+      const [, id, field] = path.split('.');
+      data.layout[path.split('.')[0]][id][field] = value;
+    }
+  });
+}
 
 export function setCardLayers(ws,entries) {
   if(!validLayerEntries(entries)||entries.some(e=>!ws.workspace?.notes?.[e.noteId]||!ws.workspace?.layout?.cards?.[e.noteId])

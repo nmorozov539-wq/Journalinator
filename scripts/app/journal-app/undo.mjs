@@ -23,7 +23,7 @@ import { openHistoryDialog } from "../history-dialog.mjs";
 import { listDirectHistory, recordDirectPreRestore } from "../../direct-note-history.mjs";
 import { noteMatchesQuery, noteSearchLabel, noteSecondaryExcerpt } from "../note-search.mjs";
 import { resolveSkin } from "../../skins/registry.mjs";
-import { boardMembers, validBoard } from "../../visual-boards.mjs";
+import { boardMembers, planBoardAction, validBoard } from "../../visual-boards.mjs";
 import { normalizeTemplateMeta } from "../../templates.mjs";
 import { isDirectWriteMode } from "../../store/write-mode.mjs";
 import { getContainerIds } from "../../store/containers.mjs";
@@ -562,6 +562,10 @@ export function createUndoController(host) {
       ui.notifications?.warn(t("JN.Board.Rejected"));
       return true;
     }
+    if (boardIds.some(id => !planBoardAction(canvas.layout, { action: 'delete', id }, game.user.id))) {
+      ui.notifications?.warn(t('JN.Board.Rejected'));
+      return true;
+    }
 
     canvas.beginOptimisticDeleteSelection({
       noteIds,
@@ -621,6 +625,10 @@ export function createUndoController(host) {
     if (plan?.main?.length) ui.notifications?.warn(t("JN.Pin.MainUndeletable"));
     if (boardIds.some(id => !canvas.visualBoards?.permitted?.(canvas.layout.subBoards?.[id]))) {
       ui.notifications?.warn(t("JN.Board.Rejected"));
+      return true;
+    }
+    if (boardIds.some(id => !planBoardAction(canvas.layout, { action: 'delete', id }, game.user.id))) {
+      ui.notifications?.warn(t('JN.Board.Rejected'));
       return true;
     }
     canvas.beginOptimisticDeleteSelection({

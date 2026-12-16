@@ -83,6 +83,7 @@ export default class PrivateWorkspace {
       onMoveCard: (id, x, y) => this.moveCard(id, x, y),
       onSetCardLayers: entries => layoutActions.setCardLayers(this,entries),
       onMoveCards: moves => this.moveCards(moves),
+      onLayoutMotion: motions => layoutActions.layoutMotion(this, motions),
       onResizeCard: (id, width, height) => this.resizeCard(id, width, height),
       onToggleTask: (id, index) => this.toggleTask(id, index),
       onDeleteNote: id => this.deleteNotes([id]),

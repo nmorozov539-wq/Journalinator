@@ -1,4 +1,4 @@
-import { planBoardAction, validBoardName } from "../../visual-boards.mjs";
+import { planBoardAction, planLayoutMotion, validBoardName } from "../../visual-boards.mjs";
 import { layoutPage, unlockedOrReject } from "../core.mjs";
 
 /**
@@ -11,9 +11,9 @@ const KEYED_BOARD_PATH = new RegExp(
   "^(?:"
   + "subBoards\\.(?:-=[A-Za-z0-9_-]{1,64}"
   + "|[A-Za-z0-9_-]{1,64}\\.(?:x|y|width|height|name|createdBy))"
-  + "|cards\\.[A-Za-z0-9_-]{1,200}\\.(?:x|y|autoSizeOrigin)"
-  + "|pins\\.[A-Za-z0-9_-]{1,200}\\.(?:x|y)"
-  + "|labels\\.[A-Za-z0-9_-]{1,200}\\.(?:x|y)"
+  + "|cards\\.[A-Za-z0-9_-]{1,200}\\.(?:x|y|autoSizeOrigin|boardId)"
+  + "|pins\\.[A-Za-z0-9_-]{1,200}\\.(?:x|y|boardId)"
+  + "|labels\\.[A-Za-z0-9_-]{1,200}\\.(?:x|y|boardId)"
   + ")$"
 );
 
@@ -40,6 +40,8 @@ export function keyedBoardChanges(patch) {
     } else if (key.endsWith(".autoSizeOrigin")) {
       if (!value || typeof value !== "object" || Array.isArray(value)
           || !finiteNumber(value.x) || !finiteNumber(value.y)) return null;
+    } else if (key.endsWith(".boardId")) {
+      if (typeof value !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(value)) return null;
     } else if (key.endsWith(".createdBy") || key.endsWith(".name")) {
       if (typeof value !== "string" || (key.endsWith(".name") && !validBoardName(value))) return null;
     } else if (!finiteNumber(value)) {
@@ -48,6 +50,22 @@ export function keyedBoardChanges(patch) {
     changes[`system.${key}`] = value;
   }
   return Object.keys(changes).length ? changes : null;
+}
+
+/** One confirmed, keyed write for card, loose pin and loose label movement. */
+export async function handleLayoutMotion(shared, message, senderUserId) {
+  const layout = layoutPage(shared);
+  if (!layout || !game.users.get(senderUserId)) return false;
+  const plan = planLayoutMotion(layout.system, message.motions);
+  if (!plan || (plan.noteIds.length && !unlockedOrReject(plan.noteIds, senderUserId))) return false;
+  for (const id of plan.noteIds) {
+    const note = shared.pages.get(id);
+    if (!note || note.type !== 'fvtt-journalinator.note' || note.system.deleted) return false;
+  }
+  const changes = keyedBoardChanges(plan.patch);
+  if (!changes) return false;
+  await layout.update(changes);
+  return true;
 }
 
 /**

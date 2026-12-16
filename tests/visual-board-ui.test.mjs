@@ -55,7 +55,9 @@ test('creation under zoom, resize, cancel and move use isolated pointer gestures
   canvas.layout.subBoards={a:{...actions[0].board,createdBy:'u'}};layer.update();
   const frame=layer.elements.get('a').querySelector('[data-board-move]');
   event(frame,'pointerdown',110,90);event(canvas.root,'pointermove',160,140);event(canvas.root,'pointerup',160,140);
-  assert.deepEqual(actions[1],{action:'move',id:'a',dx:100,dy:100});
+  assert.deepEqual({ ...actions[1], expected:undefined },
+    {action:'move',id:'a',dx:100,dy:100,expected:undefined});
+  assert.deepEqual(actions[1].expected.members,{cards:[],pins:[],labels:[]});
   Object.assign(canvas.layout.subBoards.a,{x:100,y:100});layer.update();layer.paintMoves();
   const resize=layer.elements.get('a').querySelector('[data-board-resize]');
   event(resize,'pointerdown',600,430);event(canvas.root,'pointermove',650,480);event(canvas.root,'pointercancel',650,480);
@@ -259,7 +261,8 @@ test('a noncreator can use frame move, rename and empty delete controls',()=>{
   assert.equal(layer.permitted(canvas.layout.subBoards.a),true);
   const frame=layer.elements.get('a').querySelector('[data-board-move]');
   event(frame,'pointerdown',110,90);event(canvas.root,'pointermove',160,140);event(canvas.root,'pointerup',160,140);
-  assert.deepEqual(actions.at(-1),{action:'move',id:'a',dx:100,dy:100});
+  assert.deepEqual({ ...actions.at(-1), expected:undefined },
+    {action:'move',id:'a',dx:100,dy:100,expected:undefined});
   layer.selectedId='a';
   assert.equal(layer.deleteSelectedForShortcut(),true);
   assert.deepEqual(actions.at(-1),{action:'delete',id:'a'});

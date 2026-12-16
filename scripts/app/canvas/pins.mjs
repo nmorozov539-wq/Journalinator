@@ -25,6 +25,7 @@ import { updateAmberThreads } from "../../appearance/render/amber-art.mjs";
 import { boardPinRef, pinRef, resolvePin } from "../../board-pins.mjs";
 import { pinnedThreadPath, threadLayerSpecs } from "../../link-thread.mjs";
 import { t } from "../../i18n.mjs";
+import { planLayoutMotion } from "../../visual-boards.mjs";
 import { threadClasses, threadStrokes, threadStyle, updateThreadTails } from "../../thread-render.mjs";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -431,7 +432,8 @@ export function createPinController(host) {
       if (!point_) continue;
       const noteId = ownerNoteId(ref);
       if (noteId && host.cardEls.has(noteId)) ownerIds.add(noteId);
-      else if (ref.startsWith("p:")) freeOrigins.set(ref, { x: point_.x, y: point_.y });
+      else if (ref.startsWith("p:")) freeOrigins.set(ref, { x: point_.x, y: point_.y,
+        boardId: host.layout.pins?.[ref.slice(2)]?.boardId ?? null });
     }
     for (const noteId of ownerIds) {
       const box = host._cardBox(noteId);
@@ -440,7 +442,9 @@ export function createPinController(host) {
         x: box.x,
         y: box.y,
         storedX: Number.isFinite(stored.x) ? stored.x : box.x,
-        storedY: Number.isFinite(stored.y) ? stored.y : box.y
+        storedY: Number.isFinite(stored.y) ? stored.y : box.y,
+        boardId: stored.boardId ?? null,
+        origin: stored.autoSizeOrigin ? { ...stored.autoSizeOrigin } : null
       });
     }
     const locked = host.readOnly || [...ownerIds].some(id => host.isNoteLocked(id));
@@ -527,54 +531,43 @@ export function createPinController(host) {
     const freeTargets = new Map([...drag.freeOrigins].map(([ref, origin]) => [
       ref, { x: origin.x + dx, y: origin.y + dy }
     ]));
-    let noteWrite = null;
-    const noteCallback = moves.length > 1 ? host.callbacks.onMoveCards : host.callbacks.onMoveCard;
-    if (moves.length && typeof noteCallback !== "function") {
-      restoreGroupDrag(drag);
-      ui.notifications?.warn(t("JN.Pin.MoveRejected"));
-      return false;
+    const motions = moves.map(move => {
+      const start = drag.origins.get(move.noteId);
+      return { kind: 'cards', id: move.noteId, x: move.x, y: move.y,
+        expected: { x: start.storedX, y: start.storedY,
+          boardId: start.boardId, origin: start.origin } };
+    });
+    for (const [ref, target] of freeTargets) {
+      const start = drag.freeOrigins.get(ref);
+      motions.push({ kind: 'pins', id: ref.slice(2), x: target.x, y: target.y,
+        expected: { x: start.x, y: start.y, boardId: start.boardId } });
     }
-    if (moves.length > 1) noteWrite = host.callbacks.onMoveCards?.(moves);
-    else if (moves.length === 1) {
-      noteWrite = host.callbacks.onMoveCard?.(moves[0].noteId, moves[0].x, moves[0].y);
+    if (!planLayoutMotion(host.layout, motions)) {
+      restoreGroupDrag(drag);
+      ui.notifications?.warn(t('JN.Pin.MoveRejected'));
+      return false;
     }
     try {
-      const result = await Promise.resolve(noteWrite);
-      if (result === false) throw new Error("rejected");
+      const result = host.callbacks.onLayoutMotion
+        ? await host.callbacks.onLayoutMotion(motions)
+        : await (async () => {
+          const notes = await Promise.all(moves.map(move =>
+            host.callbacks.onMoveCard?.(move.noteId, move.x, move.y)));
+          if (notes.some(item => item === false)) return false;
+          const pins = await Promise.all(motions.filter(motion => motion.kind === 'pins')
+            .map(motion => host.callbacks.onBoardPinAction?.({ type:'move',
+              ref:`p:${motion.id}`,noteId:'',x:motion.x,y:motion.y })));
+          return pins.every(item => item !== false);
+        })();
+      if (result !== true) throw new Error('rejected');
+      host.groupPinOverrides.clear();
+      host.links.flushLinkDraw();
+      return true;
     } catch {
       restoreGroupDrag(drag);
-      ui.notifications?.warn(t("JN.Pin.MoveRejected"));
+      ui.notifications?.warn(t('JN.Pin.MoveRejected'));
       return false;
     }
-    if (freeTargets.size) {
-      host.groupPinOverrides = new Map([...freeTargets].map(([ref, point_]) => [
-        ref, { ...point_, nx: 0, ny: 0, movable: true }
-      ]));
-      host.pendingGroupPinMoves = freeTargets;
-      if (host.groupPinDropTimer !== null) globalThis.clearTimeout(host.groupPinDropTimer);
-      host.groupPinDropTimer = globalThis.setTimeout(() => {
-        host.groupPinDropTimer = null;
-        if (!host.pendingGroupPinMoves.size) return;
-        host.pendingGroupPinMoves.clear();
-        host.groupPinOverrides.clear();
-        host.links.flushLinkDraw();
-      }, 2000);
-      const writes = [];
-      for (const [ref, point_] of freeTargets) {
-        writes.push(host.callbacks.onBoardPinAction?.({
-          type: "move", ref, noteId: "", x: point_.x, y: point_.y
-        }));
-      }
-      Promise.allSettled(writes).then(results => {
-        if (!results.some(item => item.status === "rejected" || item.value === false)) return;
-        for (const ref of freeTargets.keys()) {
-          host.pendingGroupPinMoves.delete(ref);
-          host.groupPinOverrides.delete(ref);
-        }
-        host.links.flushLinkDraw();
-      });
-    }
-    return true;
   }
 
   /** Connected pin links and note-link endpoints touching one removable pin ref. */
