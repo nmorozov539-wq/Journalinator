@@ -148,7 +148,7 @@ export function renderShellHTML({
       <i class="fa-solid fa-lock" aria-hidden="true"></i>
       <span>${t("JN.Private.Chip")}</span>
     </div>` : ""}
-    ${!privateView && !context.sharedWritable ? noGmBannerHTML(t) : ""}
+    ${!privateView && !context.sharedWritable ? noGmBannerHTML(t, context.directWrite) : ""}
     ${privateView && incomingCount ? `<button type="button" class="jn-transfer-banner journalinator-transfer-banner${offline ? " disabled" : ""}"
       ${offline ? "disabled" : ""}>
       <i class="fa-solid fa-inbox" aria-hidden="true"></i>

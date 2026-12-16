@@ -1,3 +1,4 @@
+import { defaultWriteMode, initializeWriteMode, offerDirectMode } from "./store/write-mode-setup.mjs";
 import { bindChatNoteLinks, enrichChatNoteTokens } from "./chat.mjs";
 import { installChatPasteAdapter } from "./chat-input.mjs";
 import NoteModel from "./data/note-model.mjs";
@@ -39,6 +40,7 @@ const MODULE_ID = "fvtt-journalinator";
  * closed instance is never rendered again (Foundry keeps no usable closed instance for us).
  */
 let journalApp = null;
+let initializingWriteMode = false;
 
 Hooks.on("journalinatorAppClosed", app => {
   if (journalApp === app) journalApp = null;
@@ -108,27 +110,17 @@ Hooks.once("init", () => {
     scope: "world", config: true, type: Boolean, default: true
   });
   registerDirectPermissionSettings();
-  let directSetup = null;
-  try {
-    directSetup = directModeSetupStatus();
-  } catch {
-    directSetup = null;
-  }
-  const writeModeHint = [
-    t("JN.Settings.WriteModeHint"),
-    t("JN.Settings.WriteModeWarning"),
-    directSetup ? t("JN.Settings.WriteModeParticipants", { count: directSetup.playerCount }) : ""
-  ].filter(Boolean).join(" ");
+  // Foundry localizes these keys when rendering settings, after init.
   game.settings.register(MODULE_ID, WRITE_MODE_SETTING, {
-    name: t("JN.Settings.WriteMode"),
-    hint: writeModeHint,
-    scope: "world", config: true, type: String, default: WRITE_MODE_RELAY,
+    name: "JN.Settings.WriteMode",
+    hint: "JN.Settings.WriteModeHint",
+    scope: "world", config: true, type: String, default: defaultWriteMode(game.settings),
     choices: {
-      [WRITE_MODE_RELAY]: t("JN.Settings.WriteModeRelay"),
-      [WRITE_MODE_DIRECT]: t("JN.Settings.WriteModeDirect")
+      [WRITE_MODE_DIRECT]: "JN.Settings.WriteModeDirect",
+      [WRITE_MODE_RELAY]: "JN.Settings.WriteModeRelay"
     },
     onChange: () => {
-      if (!game.user?.isGM || game.users?.activeGM?.id !== game.user.id
+      if (initializingWriteMode || !game.user?.isGM || game.users?.activeGM?.id !== game.user.id
           || !hasWriteAuthority()) return;
       void reconcileDirectPermissions().then(result => {
         if (result?.restored) ui.notifications?.info(t("JN.Direct.PermissionsRestored"));
@@ -221,10 +213,23 @@ Hooks.once("ready", async () => {
   }
   await authority.ready;
   authorityBootstrapped = true;
-  if (game.users?.activeGM?.id === game.user.id && hasWriteAuthority()) await ensureContainers();
+  const canConfigure = () => game.user.isGM && game.users?.activeGM?.id === game.user.id && hasWriteAuthority();
+  let installation;
+  if (canConfigure()) {
+    initializingWriteMode = true;
+    try {
+      installation = await initializeWriteMode(game);
+    } finally {
+      initializingWriteMode = false;
+    }
+    await ensureContainers();
+  }
   if (game.users?.activeGM?.id === game.user.id && hasWriteAuthority()) {
     try {
       const result = await reconcileDirectPermissions();
+      if (installation === "new" && result?.ok) {
+        ui.notifications?.info(t("JN.Direct.DefaultSetup"));
+      }
       if (result && result.ok === false) {
         console.error("Journalinator: direct-mode permissions were only partly applied", result.failures);
         ui.notifications?.error(t("JN.Direct.PermissionsFailed"));
@@ -295,6 +300,23 @@ Hooks.once("ready", async () => {
     } catch (error) {
       console.error("Journalinator: direct-mode catch-up reconcile failed", error);
     }
+  }
+  if (installation === "upgrade") {
+    void offerDirectMode({
+      settings: game.settings,
+      canConfigure,
+      confirm: () => foundry.applications.api.DialogV2.confirm({
+        window: { title: "Journalinator" },
+        content: `<p>${t("JN.Direct.Upgrade")}</p><p>${t("JN.Settings.WriteModeWarning")}</p>
+          <p>${game.i18n.format("JN.Settings.WriteModeParticipants", { count: directModeSetupStatus().playerCount })}</p>`,
+        yes: { label: "JN.Settings.WriteModeDirect" },
+        no: { label: "JN.Settings.WriteModeRelay" },
+        rejectClose: false
+      })
+    }).catch(error => {
+      console.error("Journalinator: write mode selection failed", error);
+      ui.notifications?.error(t("JN.Direct.PermissionsFailed"));
+    });
   }
 });
 

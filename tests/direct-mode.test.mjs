@@ -33,7 +33,7 @@ function historyPage() {
   return containers.history.pages.get(containers.ids.historyPage);
 }
 
-test("relay mode is the default and direct mode is explicit", async () => {
+test("unregistered settings fall back to relay until Foundry initializes", async () => {
   assert.equal(isDirectWriteMode(), false);
   assert.equal(directModeWritable(alice), false);
   assert.deepEqual(participatingPlayerIds([gm, alice, bob]), [alice.id, bob.id]);
