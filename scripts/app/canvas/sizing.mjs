@@ -56,8 +56,7 @@ export function createSizingController(host) {
         host.scheduleGeometry();
         return;
       }
-      host.imageVersion += 1;
-      invalidateAll();
+      // Decorative images outside cards do not affect card measurements.
     };
     host.root.addEventListener("load", ev => {
       if (ev.target?.tagName === "IMG") mediaChanged(ev);

@@ -3,7 +3,7 @@
 .jn-visual-board { position:absolute; pointer-events:none; isolation:isolate; box-shadow:var(--jn-board-shadow,0 6px 12px #0008,4px 16px 28px #0005); }
 .jn-visual-board::before { content:""; position:absolute; inset:var(--jn-frame-inset,56px); box-shadow:0 6px 12px #0009; pointer-events:none; }
 .jn-board-art { position:absolute; left:0; top:0; max-width:none; max-height:none; overflow:hidden !important; contain:paint; pointer-events:none; }
-.jn-board-art:not([src]) { visibility:hidden; }
+.jn-board-art:not([src]):not(canvas), .jn-board-bitmap:not([data-ready]) { visibility:hidden; }
 .jn-board-frame { position:absolute; pointer-events:auto; cursor:grab; touch-action:none; }
 .jn-board-frame:active { cursor:grabbing; }
 .jn-board-frame-top { left:0; right:0; top:0; height:var(--jn-frame-hit,40px); }

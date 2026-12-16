@@ -89,6 +89,7 @@ export function createSelectionController(host) {
 
   function setSelection(ids, primary = null, labelIds = [], pinRefs = [], linkIds = []) {
     highlightLabels(labelIds);
+    const previousNoteIds = host.selectedNoteIds;
     host.selectedNoteIds = new Set(ids);
     host.selectedNoteId = primary;
     host.selectedPinRef = null;
@@ -100,8 +101,12 @@ export function createSelectionController(host) {
     }
     host.pins.syncSelection();
     syncLinkSelection();
-    for (const [id, el] of host.cardEls) el.classList.toggle("selected", host.selectedNoteIds.has(id));
-    host._syncFloatingToolbar();
+    // Only the old and new selection can change; avoid touching every off-screen card.
+    for (const id of new Set([...previousNoteIds, ...host.selectedNoteIds])) {
+      const selected = host.selectedNoteIds.has(id);
+      if (previousNoteIds.has(id) !== selected)
+        host.cardEls.get(id)?.classList.toggle("selected", selected);
+    }
     host._syncFloatingToolbar();
     host.callbacks.onSelectNote(primary);
   }

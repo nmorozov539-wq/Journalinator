@@ -785,7 +785,8 @@ export default class JournalCanvas {
       view.addEventListener("resize", this.windowResize);
     }
     if (!this.rootResizeObserver && typeof ResizeObserver === "function") {
-      this.rootResizeObserver = new ResizeObserver(() => {
+      this.rootResizeObserver = new ResizeObserver(entries => {
+        this.visualBoards.setViewportSize(entries[0]?.contentRect);
         this.#repositionFloatingPopoverOnResize();
         this.background.paint();
       });

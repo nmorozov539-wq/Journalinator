@@ -217,3 +217,37 @@ test('board creation ignores blank space in the new right inspector',()=>{
  layer.disconnect();
 });
 
+
+test('bitmap artwork paints once and releases its lease and surface on disconnect',async()=>{
+  const {canvas}=VisualBoardLayerDummy();document.body.append(canvas.root);
+  const old=window.HTMLCanvasElement.prototype.getContext;
+  const paints=[],released=[];
+  window.HTMLCanvasElement.prototype.getContext=function(){return {drawImage:(...args)=>paints.push(args)};};
+  canvas.callbacks.boardArtworkCache={acquire(){return {promise:Promise.resolve({width:800,height:600}),release(){released.push(true);}};}};
+  canvas.layout.subBoards={a:{x:0,y:0,width:800,height:600,createdBy:'u'}};
+  const layer=new VisualBoardLayer(canvas);
+  try {
+    layer.update();await new Promise(resolve=>setTimeout(resolve,0));
+    const surface=layer.elements.get('a').querySelector('.jn-board-bitmap');
+    assert.equal(surface.hasAttribute('data-ready'),true);
+    assert.equal(surface.width,800);assert.equal(paints.length,1);
+    assert.equal(layer.elements.get('a').querySelector('img').hasAttribute('src'),false);
+    layer.disconnect();
+    assert.equal(surface.width,0);assert.equal(surface.hasAttribute('data-ready'),false);
+    assert.deepEqual(released,[true]);
+  } finally {window.HTMLCanvasElement.prototype.getContext=old;canvas.root.remove();}
+});
+
+test('viewport resize rechecks off-screen artwork without a layout read',async()=>{
+  const {canvas}=VisualBoardLayerDummy();document.body.append(canvas.root);
+  const loads=[];
+  canvas.callbacks.boardArtworkCache={acquire(key){loads.push(key);return {promise:Promise.resolve('blob:'+key),release(){}};}};
+  canvas.layout.subBoards={a:{x:3000,y:0,width:800,height:600,createdBy:'u'}};
+  const layer=new VisualBoardLayer(canvas);
+  try {
+    layer.setViewportSize({width:1000,height:800});layer.update();
+    assert.deepEqual(loads,[]);
+    layer.setViewportSize({width:3000,height:800});
+    assert.equal(loads.length,1);
+  } finally {layer.disconnect();canvas.root.remove();}
+});

@@ -12,6 +12,7 @@ export default class VisualBoardLayer {
     this.pendingMoves = new Map();
     this.elements = new Map();
     this.artStates = new Map();
+    this.viewportSize = null;
     this.artCache = canvas.callbacks.boardArtworkCache ?? boardArtworkCache;
     this.canRaster = !!canvas.callbacks.boardArtworkCache || boardRasterSupported();
     this.layer = document.createElement('div');
@@ -170,19 +171,33 @@ export default class VisualBoardLayer {
     state.lease.release();
     state.fallback?.lease.release();
     state.image.removeAttribute('src');
+    const bitmap=state.image.nextElementSibling;
+    if (bitmap?.classList.contains('jn-board-bitmap')) {
+      bitmap.removeAttribute('data-ready'); bitmap.width=0; bitmap.height=0;
+    }
+  }
+  setViewportSize(rect) {
+    const width=rect?.width,height=rect?.height;
+    if (!(width>0 && height>0)) return;
+    if (this.viewportSize?.width===width && this.viewportSize?.height===height) return;
+    this.viewportSize={width,height};
+    this.refreshVisibility();
   }
   refreshVisibility() {
     if (!this.canRaster) return;
     const {x,y,k}=this.canvas.view;
     const viewport=this.canvas.root;
+    const width=this.viewportSize?.width ?? viewport.clientWidth;
+    const height=this.viewportSize?.height ?? viewport.clientHeight;
+    const connected=viewport.isConnected;
     for (const [id,el] of this.elements) {
       const board=this.canvas.layout.subBoards?.[id];
       if (!board) continue;
       const margin=256;
-      const visible=this.pendingMoves.has(id) || this.gesture?.id===id || !viewport.clientWidth || !viewport.clientHeight
+      const visible=this.pendingMoves.has(id) || this.gesture?.id===id || !width || !height
         || (board.x*k+x+board.width*k >= -margin && board.y*k+y+board.height*k >= -margin
-          && board.x*k+x <= viewport.clientWidth+margin && board.y*k+y <= viewport.clientHeight+margin);
-      if (!visible || !viewport.isConnected) { this.releaseArt(id); continue; }
+          && board.x*k+x <= width+margin && board.y*k+y <= height+margin);
+      if (!visible || !connected) { this.releaseArt(id); continue; }
       const raster=boardRasterSize(board.width,board.height,k,viewport.ownerDocument.defaultView?.devicePixelRatio??1);
       const native=raster.rasterWidth===Math.ceil(board.width)&&raster.rasterHeight===Math.ceil(board.height);
       const key=`${board.width}:${board.height}`+(native?'':`@${raster.rasterWidth}:${raster.rasterHeight}`);
@@ -195,18 +210,31 @@ export default class VisualBoardLayer {
       const lease=this.artCache.acquire(key,{width:board.width,height:board.height,...raster});
       const state={ key, image, lease, fallback,ready:false };
       this.artStates.set(id,state);
-      lease.promise.then(async url=>{
-        // Decode offscreen before replacing the visible bitmap. Retain its lease until then.
+      lease.promise.then(async artwork=>{
+        if (typeof artwork !== 'string') return artwork;
+        // Legacy injected caches can still provide URLs; decode before swapping them.
         const ImageClass=viewport.ownerDocument.defaultView?.Image;
         if(ImageClass && typeof ImageClass.prototype.decode==='function') {
-          const decoded=new ImageClass();decoded.src=url;await decoded.decode();
+          const decoded=new ImageClass();decoded.src=artwork;await decoded.decode();
         }
-        return url;
-      }).then(url=>{
+        return artwork;
+      }).then(artwork=>{
         if (this.artStates.get(id) !== state) return;
-        image.src=url;
+        const bitmap=image.nextElementSibling;
+        if (typeof artwork === 'string') {
+          image.src=artwork;
+          bitmap?.removeAttribute('data-ready');
+        } else {
+          if (!bitmap?.classList.contains('jn-board-bitmap')) throw Error('Board bitmap surface unavailable');
+          bitmap.width=artwork.width;bitmap.height=artwork.height;
+          const context=bitmap.getContext('2d');
+          if (!context) throw Error('Board bitmap context unavailable');
+          context.drawImage(artwork,0,0);
+          bitmap.setAttribute('data-ready','');
+          image.removeAttribute('src');
+        }
         state.ready=true;state.fallback?.lease.release();state.fallback=null;
-      },error=>{
+      }).catch(error=>{
         if (this.artStates.get(id) !== state) return;
         state.lease.release();
         if(state.fallback) this.artStates.set(id,state.fallback);
