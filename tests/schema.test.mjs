@@ -270,14 +270,14 @@ test("LayoutModel cards store sizing intent, not derived width/height", () => {
   const boards = layoutSchema.subBoards;
   assert.equal(boards.options.required, false);
   assert.deepEqual(boards.options.initial(), {});
-  assert.deepEqual(keysOf(boards.element.schema), ["createdBy", "height", "width", "x", "y"]);
+  assert.deepEqual(keysOf(boards.element.schema), ["createdBy", "height", "name", "width", "x", "y"]);
   for (const dimension of ["width", "height"]) {
     assertNumber(boards.element.schema[dimension], { min: 480, max: 8192 });
   }
 
   const card = layoutSchema.cards.element;
   assert.deepEqual(keysOf(card.schema), [
-    "anchors", "autoSizeOrigin", "layer", "ports", "rotation", "sizing", "x", "y"
+    "anchors", "autoSizeOrigin", "boardId", "layer", "ports", "rotation", "sizing", "x", "y"
   ]);
   assert.equal(Object.hasOwn(card.schema, "width"), false);
   assert.equal(Object.hasOwn(card.schema, "height"), false);
@@ -302,9 +302,9 @@ test("LayoutModel cards store sizing intent, not derived width/height", () => {
 
 test("LayoutModel preserves labels, author-aware pins, pinLinks and viewport", () => {
   assert.deepEqual(keysOf(layoutSchema.labels.element.schema), [
-    "color", "corner", "noteId", "size", "stamp", "text", "x", "y"
+    "boardId", "color", "corner", "noteId", "size", "stamp", "text", "x", "y"
   ]);
-  assert.deepEqual(keysOf(layoutSchema.pins.element.schema), ["appearance", "createdBy", "isDefault", "noteId", "x", "y"]);
+  assert.deepEqual(keysOf(layoutSchema.pins.element.schema), ["appearance", "boardId", "createdBy", "isDefault", "noteId", "x", "y"]);
   assert.deepEqual(keysOf(layoutSchema.pinLinks.element.schema), [
     "appearance", "color", "ends", "label", "material", "pattern", "secondaryColor", "slack", "source", "target", "thickness"
   ]);

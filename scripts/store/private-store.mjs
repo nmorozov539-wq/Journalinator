@@ -14,6 +14,7 @@ import { hasWriteAuthority } from "../socket/authority.mjs";
 import { isDirectWriteMode } from "./write-mode.mjs";
 import { recordPrivateCanvas } from "./private-store/canvas-history.mjs";
 import { getContainerIds } from "./containers.mjs";
+import { DEFAULT_BOARD_ID, DEFAULT_BOARD_SIZE } from "../visual-boards.mjs";
 import { t } from "../i18n.mjs";
 import { importPrivateTransfer } from "../private-transfer.mjs";
 import {
@@ -595,25 +596,54 @@ class PrivateStore {
 
   async createFor(user) {
     if (!user) throw new Error(t("JN.Private.UserMissing"));
+    return queuePageWrite(`create:${user.id}`, () => this.createForOnce(user));
+  }
+
+  async createForOnce(user) {
+    if (!user) throw new Error(t("JN.Private.UserMissing"));
     const existing = this.findActive(user.id) ?? this.findPending(user.id);
     if (existing) return existing;
     const container = this.container();
     if (!container) throw new Error(t("JN.Private.ContainerMissing"));
     const name = this.uniqueName(this.defaultName(user)).slice(0, MAX_NAME_LENGTH);
-    const created = await JournalEntryPage.create({
-      name,
-      type: PRIVATE_TYPE,
-      system: {},
-      ownership: { default: NONE(), [user.id]: OWNER() },
-      flags: {
-        [MODULE_ID]: {
-          [FLAG]: {
-            ownerUserId: user.id, pendingOwnerUserId: null, state: "active", rev: 0,
-            workspace: JSON.stringify(emptyWorkspace())
+    const stableId = /^[A-Za-z0-9]{16}$/.test(user.id) ? user.id : null;
+    const fresh = emptyWorkspace();
+    fresh.layout.subBoards = { [DEFAULT_BOARD_ID]: { x: 0, y: 0, ...DEFAULT_BOARD_SIZE,
+      name: t("JN.Board.DefaultName"), createdBy: user.id } };
+    let created;
+    try {
+      created = await JournalEntryPage.create({
+        ...(stableId ? { _id: stableId } : {}),
+        name,
+        type: PRIVATE_TYPE,
+        system: {},
+        ownership: { default: NONE(), [user.id]: OWNER() },
+        flags: {
+          [MODULE_ID]: {
+            [FLAG]: {
+              ownerUserId: user.id, pendingOwnerUserId: null, state: "active", rev: 0,
+              workspace: JSON.stringify(fresh)
+            }
           }
         }
+      }, { parent: container, keepId: !!stableId });
+    } catch (error) {
+      // A simultaneous opener can win the fixed page ID. Read the winner instead of
+      // creating a second default board on another private page.
+      if (!stableId) throw error;
+      created = container.pages.get(stableId);
+      if (!created) {
+        const documentClass = JournalEntryPage;
+        const database = documentClass.database;
+        if (typeof database?.get === "function") {
+          const pages = await database.get(documentClass, {
+            parent: container, query: { _id: stableId }
+          }, game.user);
+          created = pages.find(page => page.id === stableId) ?? null;
+        }
       }
-    }, { parent: container });
+      if (!created || created.flags?.[MODULE_ID]?.[FLAG]?.ownerUserId !== user.id) throw error;
+    }
     // Foundry may add the creating GM as an explicit OWNER even when the requested ownership
     // names only the player. A later GM-free direct save requires exactly one owner grant, so
     // normalize the created page before anyone starts using it as an active workspace.

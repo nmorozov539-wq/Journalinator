@@ -959,6 +959,7 @@ export async function handleDirectBoardPinAction(shared, message, senderUserId) 
  * Toggle a main pin. Referenced disable records a recoverable graph plan before writing.
  */
 export async function handleDirectSetMainPinEnabled(shared, message, senderUserId) {
+  if (message?.enabled === false) return rejectedOutcome("mainPinPermanent");
   if (!pinsEnabled()) return rejectedOutcome("pinsDisabled");
   if (!sharedWorldWritable(shared)) return rejectedOutcome("incompatible");
   const page = shared.pages.get(message?.noteId);

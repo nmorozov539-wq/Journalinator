@@ -170,11 +170,10 @@ test("shared endpoint planning preserves validation, reuse and main-pin rules", 
   assert.deepEqual(planAnchorEndpoint({ card, note: { system: {} }, anchorId: "main" }), {
     anchorId: "main", anchor: { kind: "main", x: 0.5, y: 0 }, created: false
   });
-  assert.equal(planAnchorEndpoint({
-    card,
-    note: { system: { attachment: { mainPinEnabled: false } } },
-    anchorId: "main"
-  }), null, "a disabled main pin is not a new endpoint");
+  assert.deepEqual(planAnchorEndpoint({
+    card, note: { system: { attachment: { mainPinEnabled: false } } }, anchorId: "main"
+  }), { anchorId: "main", anchor: { kind: "main", x: 0.5, y: 0 }, created: false },
+  "the permanent main pin remains a valid endpoint");
 });
 
 test("endpoint application writes points and sides without inventing fields", () => {

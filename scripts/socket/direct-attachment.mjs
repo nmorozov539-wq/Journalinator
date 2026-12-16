@@ -94,6 +94,7 @@ export function sanitizeDirectAttachmentFields(fields) {
   if (unknown.length) return { ok: false, reason: "unknownField", unknownFields: unknown };
   if (!keys.length) return { ok: false, reason: "invalidFields" };
 
+  if (fields.mainPinEnabled === false) return { ok:false, reason:"mainPinPermanent", field:"mainPinEnabled" };
   const hasMainPin = Object.hasOwn(fields, "mainPinEnabled");
   if (hasMainPin && typeof fields.mainPinEnabled !== "boolean") {
     return { ok: false, reason: "invalidFieldValue", field: "mainPinEnabled" };

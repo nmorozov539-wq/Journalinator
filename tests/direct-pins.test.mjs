@@ -612,97 +612,17 @@ test("note-link references defer anchor/pin deletion to the relay link owner", a
   }
 });
 
-test("an unreferenced main pin toggles and a referenced pin redistributes", async () => {
-  const { shared, layout, note, alice } = await setup();
-  const { log, restore } = trackWrites(layout);
-  try {
-    const disabled = await handleDirectSetMainPinEnabled(shared,
-      { noteId: note.id, enabled: false }, alice.id);
-    assert.equal(disabled.status, "applied");
-    assert.equal(note.system.attachment.mainPinEnabled, false);
-    const enabled = await handleDirectSetMainPinEnabled(shared,
-      { noteId: note.id, enabled: true }, alice.id);
-    assert.equal(enabled.status, "applied");
-    assert.equal(note.system.attachment.mainPinEnabled, true);
-    assert.ok(layout.system.cards[note.id].anchors.main);
-    assert.equal(log.length, 0, "the existing anchor is preserved");
-    const other = [...shared.pages].find(page => page.type === `${MODULE_ID}.note` && page.id !== note.id);
-    note.system.links.push({ id: "pinLink000000001", targetId: other.id,
-      sourceAnchorId: "main", targetAnchorId: "main" });
-    const request = { type: "setMainPinEnabled", noteId: note.id, enabled: false,
-      undoId: "MainRedistribute01" };
-    clearDirectHistory({ userId: alice.id, shared });
-    const token = beginDirectHistory(request, { shared, userId: alice.id });
-    const redistributed = await handleDirectSetMainPinEnabled(shared, request, alice.id);
-    assert.equal(redistributed.ok, true, JSON.stringify(redistributed));
-    assert.equal(finishDirectHistory(token, redistributed, { shared, userId: alice.id }), true);
-    assert.equal(note.system.attachment.mainPinEnabled, false);
-    assert.notEqual(readLinks(note)[0].sourcePinRef, `n:${note.id}:main`);
-    assert.ok(readLinks(note)[0].sourcePinRef.startsWith(`n:${note.id}:`));
-    assert.ok(layout.system.cards[note.id].anchors[readLinks(note)[0].sourcePinRef.split(":")[2]]);
-    assert.equal(await replayDirectHistory("undo", { shared, userId: alice.id }), true);
-    assert.equal(note.system.attachment.mainPinEnabled, true);
-    assert.equal(readLinks(note)[0].sourceAnchorId, "main");
-    assert.equal(await replayDirectHistory("redo", { shared, userId: alice.id }), true);
-    assert.equal(note.system.attachment.mainPinEnabled, false);
-  } finally {
-    restore();
-  }
-});
-
-test("referenced main pin redistribution with a pin link redoes after undo", async () => {
+test("main pin disable is rejected and existing endpoints remain intact", async () => {
   const { shared, layout, note, alice } = await setup();
   const free = await addPin(shared, 90, 90, alice.id);
   const linked = await connectPins(shared, `p:${free.pinId}`, `n:${note.id}:main`, alice.id);
   assert.equal(linked.ok, true);
-  const request = { type: "setMainPinEnabled", noteId: note.id, enabled: false,
-    undoId: "MainPinLinkRedo01" };
-  clearDirectHistory({ userId: alice.id, shared });
-  const token = beginDirectHistory(request, { shared, userId: alice.id });
-  const disabled = await handleDirectSetMainPinEnabled(shared, request, alice.id);
-  assert.equal(disabled.ok, true, JSON.stringify(disabled));
-  assert.equal(finishDirectHistory(token, disabled, { shared, userId: alice.id }), true);
-  const redirected = layout.system.pinLinks[linked.linkId].target;
-  assert.notEqual(redirected, `n:${note.id}:main`);
-  assert.equal(await replayDirectHistory("undo", { shared, userId: alice.id }), true);
-  assert.equal(layout.system.pinLinks[linked.linkId].target, `n:${note.id}:main`);
-  assert.equal(await replayDirectHistory("redo", { shared, userId: alice.id }), true);
-  assert.equal(layout.system.pinLinks[linked.linkId].target, redirected);
-  assert.equal(note.system.attachment.mainPinEnabled, false);
-});
-
-test("merge and conversion before main redistribution retain redo", async () => {
-  const { shared, layout, note, alice } = await setup();
-  const left = await addPin(shared, 90, 90, alice.id);
-  const right = await addPin(shared, 180, 90, alice.id);
-  const linked = await connectPins(shared, `p:${left.pinId}`, `n:${note.id}:main`, alice.id);
-  assert.equal(linked.ok, true);
-  const run = async action => {
-    clearDirectHistory({ userId: alice.id, shared });
-    const request = { type: "boardPinAction", action };
-    const token = beginDirectHistory(request, { shared, userId: alice.id });
-    const result = await handleDirectBoardPinAction(shared, request, alice.id);
-    assert.equal(result.ok, true, JSON.stringify(result));
-    assert.equal(finishDirectHistory(token, result, { shared, userId: alice.id }), true);
-    assert.equal(await replayDirectHistory("undo", { shared, userId: alice.id }), true);
-    assert.equal(await replayDirectHistory("redo", { shared, userId: alice.id }), true);
-    return result;
-  };
-  await run({ type: "merge", source: `p:${left.pinId}`, target: `p:${right.pinId}`,
-    undoId: "MergeBeforeMain01" });
-  await run({ type: "move", ref: `p:${right.pinId}`, noteId: note.id,
-    x: 0.6, y: 0, undoId: "ConvertBeforeMain01" });
-  clearDirectHistory({ userId: alice.id, shared });
-  const request = { type: "setMainPinEnabled", noteId: note.id, enabled: false,
-    undoId: "MainAfterConvert01" };
-  const token = beginDirectHistory(request, { shared, userId: alice.id });
-  const disabled = await handleDirectSetMainPinEnabled(shared, request, alice.id);
-  assert.equal(disabled.ok, true, JSON.stringify(disabled));
-  assert.equal(finishDirectHistory(token, disabled, { shared, userId: alice.id }), true);
-  assert.equal(await replayDirectHistory("undo", { shared, userId: alice.id }), true);
-  assert.equal(await replayDirectHistory("redo", { shared, userId: alice.id }), true);
-  assert.equal(note.system.attachment.mainPinEnabled, false);
-  assert.notEqual(layout.system.pinLinks[linked.linkId].target, `n:${note.id}:main`);
+  const before = structuredClone(layout.system.pinLinks[linked.linkId]);
+  const disabled = await handleDirectSetMainPinEnabled(shared,
+    { noteId: note.id, enabled: false }, alice.id);
+  assert.equal(disabled.ok, false);
+  assert.deepEqual(layout.system.pinLinks[linked.linkId], before);
+  assert.ok(layout.system.cards[note.id].anchors.main);
 });
 
 test("no handler ever writes a whole anchors, pins or pinLinks map", async () => {

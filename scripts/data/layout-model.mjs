@@ -26,9 +26,11 @@ export default class LayoutModel extends foundry.abstract.TypeDataModel {
         y: new fields.NumberField({ required: true }),
         width: new fields.NumberField({ required: true, min: 480, max: 8192 }),
         height: new fields.NumberField({ required: true, min: 480, max: 8192 }),
+        name: new fields.StringField({ required: false, blank: false, initial: "Board" }),
         createdBy: new fields.StringField({ required: true })
       }), { required: false, initial: () => ({}) }),
       cards: new fields.TypedObjectField(new fields.SchemaField({
+        boardId: new fields.StringField({ required: false, blank: true, initial: "" }),
         layer: new fields.NumberField({ required: true, integer: true, min: -5, max: 5, initial: 0 }),
         x: new fields.NumberField({ required: true, initial: 0 }),
         y: new fields.NumberField({ required: true, initial: 0 }),
@@ -59,6 +61,7 @@ export default class LayoutModel extends foundry.abstract.TypeDataModel {
         }), { required: false, initial: () => ({}) })
       })),
       labels: new fields.TypedObjectField(new fields.SchemaField({
+        boardId: new fields.StringField({ required: false, blank: true, initial: "" }),
         text: new fields.StringField({ required: true, blank: true, initial: "" }),
         x: new fields.NumberField({ required: true, initial: 0 }),
         y: new fields.NumberField({ required: true, initial: 0 }),
@@ -69,6 +72,7 @@ export default class LayoutModel extends foundry.abstract.TypeDataModel {
         corner: new fields.StringField({ required: false, choices: STAMP_CORNERS, initial: DEFAULT_STAMP_CORNER })
       })),
       pins: new fields.TypedObjectField(new fields.SchemaField({
+        boardId: new fields.StringField({ required: false, blank: true, initial: "" }),
         createdBy: new fields.StringField({ required: false, blank: true, initial: "" }),
         noteId: new fields.StringField({ required: false, blank: true, initial: "" }),
         x: new fields.NumberField({ required: true }),

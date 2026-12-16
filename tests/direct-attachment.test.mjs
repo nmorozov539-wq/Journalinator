@@ -504,56 +504,18 @@ test("main-pin enable deletes only cap overflow and refuses an already-over-cap 
   assert.equal(layoutWrites.length, 1, "no layout write for the refused card");
 });
 
-test("referenced main-pin disabling redistributes links while radius still applies", async () => {
-  const { shared, layout, alice } = await setup();
-  const note = await makeNote(shared, layout, { body: "pin-disable" });
-  const peer = await makeNote(shared, layout, { body: "pin-disable-peer" });
-  note.system.links.push({ id: "attachlink000001", targetId: peer.id,
-    sourceAnchorId: "main", targetAnchorId: "main" });
-  const pageWrites = track(note);
-  const layoutWrites = track(layout);
-
-  const outcome = await handleDirectSetNoteAttachment(shared, {
-    noteIds: [note.id],
-    fields: { mainPinEnabled: false, minorSnapRadius: 12 }
-  }, alice.id);
-
-  assert.equal(outcome.ok, true);
-  assert.equal(outcome.partial, false);
-  assert.equal(outcome.type, "noteAttachmentApplied");
-  assert.deepEqual(outcome.refusedFields, []);
-  assert.deepEqual(outcome.applied, [note.id]);
-  assert.equal(note.system.attachment.mainPinEnabled, false);
-  assert.equal(note.system.attachment.minorSnapRadius, 12);
-  const { readLinks } = await import("../scripts/board/link-store.mjs");
-  const redistributed = readLinks(note)[0];
-  assert.ok(redistributed.sourcePinRef.startsWith(`n:${note.id}:`));
-  assert.notEqual(redistributed.sourcePinRef, `n:${note.id}:main`);
-  assert.ok(layout.system.cards[note.id].anchors[redistributed.sourcePinRef.split(":")[2]]);
-  assert.ok(layoutWrites.length > 0);
-  assert.ok(pageWrites.length > 1);
-
-  const writesBefore = pageWrites.length;
-  const onlyDisable = await handleDirectSetNoteAttachment(shared, {
-    noteIds: [note.id], fields: { mainPinEnabled: false }
-  }, alice.id);
-  assert.equal(onlyDisable.ok, true);
-  assert.equal(onlyDisable.partial, false);
-  assert.equal(onlyDisable.type, "noteAttachmentApplied");
-  assert.deepEqual(onlyDisable.applied, [note.id]);
-  assert.equal(pageWrites.length, writesBefore, "a repeated disable does not rewrite the graph");
-});
-
-test("unreferenced main pin disables through the attachment UI command", async () => {
-  const { shared, layout, alice } = await setup();
-  const note = await makeNote(shared, layout, { body: "pin-disable-clear" });
-  const outcome = await handleDirectSetNoteAttachment(shared, {
-    noteIds: [note.id], fields: { mainPinEnabled: false }
-  }, alice.id);
-  assert.equal(outcome.ok, true);
-  assert.deepEqual(outcome.applied, [note.id]);
-  assert.equal(note.system.attachment.mainPinEnabled, false);
-  assert.ok(layout.system.cards[note.id].anchors.main, "stored anchor remains for re-enable");
+test("attachment command rejects main-pin disabling and keeps existing link endpoints", async () => {
+  const {shared,layout,alice}=await setup();
+  const note=await makeNote(shared,layout,{body:"pin-permanent"});
+  const peer=await makeNote(shared,layout,{body:"peer"});
+  note.system.links.push({id:"attachlink000001",targetId:peer.id,sourceAnchorId:"main",targetAnchorId:"main"});
+  const before=clone(note.system);
+  const outcome=await handleDirectSetNoteAttachment(shared,{noteIds:[note.id],
+    fields:{mainPinEnabled:false,minorSnapRadius:12}},alice.id);
+  assert.equal(outcome.ok,false);
+  assert.deepEqual(note.system.links,before.links);
+  assert.equal(note.system.attachment.mainPinEnabled,true);
+  assert.ok(layout.system.cards[note.id].anchors.main);
 });
 
 test("attachment updates never replace whole documents or graph arrays", async () => {

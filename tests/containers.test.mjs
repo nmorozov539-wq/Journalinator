@@ -110,3 +110,19 @@ test("a legacy secrets container is preserved in settings and only hidden from t
     ids.shared, ids.history, ids.private, ids.secrets
   ]));
 });
+
+test('simultaneous opens initialize one shared layout board', async () => {
+  containers.shared.pages.delete(getContainerIds().layoutPage);
+  const ids = await Promise.all([ensureContainers(), ensureContainers(), ensureContainers()]);
+  assert.ok(ids.every(value => value.layoutPage === ids[0].layoutPage));
+  const layout = containers.shared.pages.get(ids[0].layoutPage);
+  assert.equal(Object.keys(layout.system.subBoards).length, 1);
+  assert.equal(layout.system.subBoards.default.name, 'Board 1');
+});
+
+test('removing the last board does not reinitialize an existing shared page',async()=>{
+  const ids=getContainerIds(),layout=containers.shared.pages.get(ids.layoutPage);
+  await layout.update({'system.subBoards.-=default':null});
+  await ensureContainers();
+  assert.deepEqual(layout.system.subBoards,{});
+});

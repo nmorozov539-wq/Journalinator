@@ -307,57 +307,17 @@ test("pin delete vs move: delete first rejects the move, move first then delete 
     "a delete after a move removes the moved pin");
 });
 
-test("main-pin disable redistributes only affected keyed endpoint fields", async () => {
-  const { shared, layout, alice } = await setup();
-  const hub = await makeKeyedNote(shared, "hub");
-  const source = await makeKeyedNote(shared, "source");
-  const far = await makeKeyedNote(shared, "far");
-  addCard(layout, hub.id);
-  addCard(layout, source.id);
-  addCard(layout, far.id);
-  const affected = linkFields({
-    id: "MainPinLink000001", targetId: hub.id, sourceAnchorId: "main",
-    targetAnchorId: "main", label: "affected", color: "link1"
-  });
-  const unrelated = linkFields({
-    id: "MainPinLink000002", targetId: far.id, sourceAnchorId: "main",
-    targetAnchorId: "main", label: "unrelated", color: "link2"
-  });
-  await source.update({
-    [`system.linkMap.${affected.id}`]: affected,
-    [`system.linkMap.${unrelated.id}`]: unrelated
-  });
-  const pageWrites = trackWrites(source);
-  const layoutWrites = trackWrites(layout);
-  try {
-    await handleSetMainPinEnabled(shared, {
-      noteId: hub.id, enabled: false, undoId: "disableMain000001"
-    }, alice.id);
-
-    assert.equal(hub.system.attachment.mainPinEnabled, false);
-    const changed = readLinks(source).find(link => link.id === affected.id);
-    assert.equal(changed.label, "affected", "unrelated fields survive the redistribution");
-    assert.equal(changed.color, "link1");
-    assert.ok(changed.targetAnchorId && changed.targetAnchorId !== "main",
-      "the endpoint moves to a redistribution anchor");
-    const untouched = readLinks(source).find(link => link.id === unrelated.id);
-    assert.deepEqual(untouched, unrelated, "the unrelated link is not rewritten");
-    assertNoWholeLinkWrites(pageWrites.log);
-    assertKeyedLayoutPaths(layoutWrites.log, [hub.id]);
-    for (const changes of pageWrites.log) {
-      for (const path of Object.keys(changes)) {
-        assert.ok(path.startsWith(`system.linkMap.${affected.id}.`), path);
-      }
-    }
-
-    await handleUndoPinChange(shared, { undoId: "disableMain000001" }, alice.id);
-    assert.equal(hub.system.attachment.mainPinEnabled, true);
-    assert.deepEqual(readLinks(source).find(link => link.id === affected.id), affected,
-      "undo restores only the redistributed link fields");
-  } finally {
-    pageWrites.restore();
-    layoutWrites.restore();
-  }
+test("main-pin disable leaves keyed endpoints intact", async () => {
+  const {shared,layout,alice}=await setup();
+  const hub=await makeKeyedNote(shared,"hub"),source=await makeKeyedNote(shared,"source");
+  addCard(layout,hub.id);addCard(layout,source.id);
+  const link=linkFields({id:"MainPinLink000001",targetId:hub.id,
+    sourceAnchorId:"main",targetAnchorId:"main"});
+  await source.update({[`system.linkMap.${link.id}`]:link});
+  await handleSetMainPinEnabled(shared,{noteId:hub.id,enabled:false},alice.id);
+  assert.equal(hub.system.attachment.mainPinEnabled,true);
+  assert.deepEqual(readLinks(source)[0],link);
+  assert.ok(layout.system.cards[hub.id].anchors.main);
 });
 
 test("pin merge moves keyed links across pages and undo clears the tombstone", async () => {
@@ -365,22 +325,22 @@ test("pin merge moves keyed links across pages and undo clears the tombstone", a
   const a = await makeKeyedNote(shared, "merge-a");
   const b = await makeKeyedNote(shared, "merge-b");
   const c = await makeKeyedNote(shared, "merge-c");
-  addCard(layout, a.id);
+  addCard(layout, a.id, { sourceMinor000001: { kind: "minor", x: 0.25, y: 0 } });
   addCard(layout, b.id, { mergeMinor000001: { kind: "minor", x: 0.25, y: 0 } });
   addCard(layout, c.id);
   const link = linkFields({
-    id: "MergeLink00000001", targetId: c.id, sourceAnchorId: "main",
+    id: "MergeLink00000001", targetId: c.id, sourceAnchorId: "sourceMinor000001",
     targetAnchorId: "main", label: "moves with the pin"
   });
   await a.update({ [`system.linkMap.${link.id}`]: link });
   const pageWrites = trackWrites(a);
   try {
     await handleBoardPinAction(shared, {
-      action: { type: "merge", source: `n:${a.id}:main`, target: `n:${b.id}:mergeMinor000001`,
+      action: { type: "merge", source: `n:${a.id}:sourceMinor000001`, target: `n:${b.id}:mergeMinor000001`,
         undoId: "mergeKeyed0000001" }
     }, alice.id);
 
-    assert.equal(a.system.attachment.mainPinEnabled, false);
+    assert.equal(a.system.attachment.mainPinEnabled, true);
     assert.deepEqual(readLinks(a), []);
     assert.equal(Object.hasOwn(a.system.linkMap, link.id), false);
     assert.ok(a.system.linkTombstones[link.id], "the source delete is tombstoned");

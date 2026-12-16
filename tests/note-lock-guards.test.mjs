@@ -217,9 +217,6 @@ test("any live lease blocks every GM structural/pin/route mutation without write
     ["removeCardAnchor", () => gmWrite({
       type: "removeCardAnchor", noteId: a.noteId, anchorId: "minor000000000001"
     })],
-    ["setMainPinEnabled", () => gmWrite({
-      type: "setMainPinEnabled", noteId: a.noteId, enabled: false
-    })],
     ["createLink", () => gmWrite({
       type: "createLink", sourceId: a.noteId, targetId: c.noteId
     })],
@@ -252,37 +249,17 @@ test("any live lease blocks every GM structural/pin/route mutation without write
   release(a.noteId);
 });
 
-test("disabling a hub main pin is rejected while any affected source link is leased", async () => {
+test("a hub main pin remains enabled with an incoming link", async () => {
   edit.initializeAuthority();
-  const hub = await createNote({ body: "pin lease hub", x: 100, y: 100 });
-  const source = await createNote({ body: "pin lease source", x: 400, y: 100 });
-  await gmWrite({
-    type: "createLink", sourceId: source.noteId, targetId: hub.noteId,
-    sourcePoint: { x: 1, y: 0.5 }, targetAnchorId: "main"
-  });
-  const sourcePage = containers.shared.pages.get(source.noteId);
-  const link = readLinks(sourcePage).find(item => item.targetId === hub.noteId);
-  assert.ok(link, "the inbound link exists before the toggle");
-  assert.equal(link.targetAnchorId, "main");
-
-  const request = { type: "setMainPinEnabled", noteId: hub.noteId, enabled: false };
-  const before = snapshot();
-  const lease = grant(source.noteId);
-  assert.ok(lease.lease);
-
-  await expectRejected(() => gmWrite(request));
-  assert.equal(snapshot(), before,
-    "the whole disable leaves every link, attachment and anchor byte-identical");
-  assert.equal(containers.shared.pages.get(hub.noteId).system.attachment.mainPinEnabled, true);
-
-  release(source.noteId);
-  await gmWrite(request);
-  assert.equal(containers.shared.pages.get(hub.noteId).system.attachment.mainPinEnabled, false);
-  const redistributed = readLinks(containers.shared.pages.get(source.noteId))
-    .find(item => item.targetId === hub.noteId);
-  assert.notEqual(redistributed.targetAnchorId, "main",
-    "the same request succeeds once the affected source is unlocked");
-  assert.ok(redistributed.targetAnchorId);
+  const hub=await createNote({body:"pin hub",x:100,y:100});
+  const source=await createNote({body:"pin source",x:400,y:100});
+  await gmWrite({type:"createLink",sourceId:source.noteId,targetId:hub.noteId,
+    sourcePoint:{x:1,y:0.5},targetAnchorId:"main"});
+  const before=snapshot();
+  await gmWrite({type:"setMainPinEnabled",noteId:hub.noteId,enabled:false});
+  assert.equal(snapshot(),before);
+  assert.equal(containers.shared.pages.get(hub.noteId).system.attachment.mainPinEnabled,true);
+  assert.equal(readLinks(containers.shared.pages.get(source.noteId))[0].targetAnchorId,"main");
 });
 
 test("sendSharedToPrivate refuses incompatible shared worlds without a transfer or private write", async () => {
@@ -779,47 +756,14 @@ test("setNoteAttachment rolls back every page when a later write fails", async (
   assert.deepEqual(pageB.system.attachment, beforeB);
 });
 
-test("pin undo is requester-scoped and still works for its owner", async () => {
+test("retired main-pin disable creates no pin undo entry", async () => {
   edit.initializeAuthority();
-  const hub = await createNote({ body: "undo hub", x: 100, y: 100 });
-  const source = await createNote({ body: "undo source", x: 400, y: 100 });
-  await gmWrite({
-    type: "createLink", sourceId: source.noteId, targetId: hub.noteId,
-    sourcePoint: { x: 1, y: 0.5 }, targetAnchorId: "main"
-  });
-  const undoId = "UndoPinScope0000001";
-  await gmWrite({ type: "setMainPinEnabled", noteId: hub.noteId, enabled: false, undoId });
-  const hubPage = containers.shared.pages.get(hub.noteId);
-  const sourcePage = containers.shared.pages.get(source.noteId);
-  assert.equal(hubPage.system.attachment.mainPinEnabled, false);
-  const redistributed = readLinks(sourcePage).find(link => link.targetId === hub.noteId).targetAnchorId;
-  assert.notEqual(redistributed, "main");
-
-  // Another user cannot spend the GM's undo id.
-  await playerWrite(player, { type: "undoPinChange", undoId });
-  assert.equal(hubPage.system.attachment.mainPinEnabled, false);
-  assert.equal(readLinks(sourcePage).find(link => link.targetId === hub.noteId).targetAnchorId,
-    redistributed);
-
-  const originalUpdate = sourcePage.update;
-  sourcePage.update = async () => { throw new Error("forced undo failure"); };
-  const originalError = console.error;
-  console.error = () => {};
-  try {
-    await gmWrite({ type: "undoPinChange", undoId });
-  } finally {
-    sourcePage.update = originalUpdate;
-    console.error = originalError;
-  }
-  assert.equal(hubPage.system.attachment.mainPinEnabled, false,
-    "a failed undo leaves the post-operation state intact");
-  assert.equal(readLinks(sourcePage).find(link => link.targetId === hub.noteId).targetAnchorId,
-    redistributed);
-
-  await gmWrite({ type: "undoPinChange", undoId });
-  assert.equal(hubPage.system.attachment.mainPinEnabled, true);
-  assert.equal(readLinks(sourcePage).find(link => link.targetId === hub.noteId).targetAnchorId,
-    "main", "the original main-pin reference is restored");
+  const hub=await createNote({body:"undo hub",x:100,y:100});
+  const before=snapshot(),undoId="UndoPinScope0000001";
+  await gmWrite({type:"setMainPinEnabled",noteId:hub.noteId,enabled:false,undoId});
+  await playerWrite(player,{type:"undoPinChange",undoId});
+  await gmWrite({type:"undoPinChange",undoId});
+  assert.equal(snapshot(),before);
 });
 
 test("pin conversion rolls back the rewired pin link and new pin on failure", async () => {

@@ -1,6 +1,6 @@
 # Journalinator · Coordinator handoff
 
-**16 December 2026 · Round 11 is in progress.** Read the [design concept](DESIGN-CONCEPT.md) first. It records the product decisions. This roadmap proposes how to deliver them. Keep these two files current as work lands.
+**16 December 2026 · Round 11 checkpoint complete; Round 12 is next.** Read the [design concept](DESIGN-CONCEPT.md) first. It records the product decisions. This roadmap proposes how to deliver them. Keep these two files current as work lands.
 
 ## Start here
 
@@ -30,11 +30,17 @@ Round 9 reported 210 passing automated tests. Round 10 was a read-only audit wit
 
 ## Proposed order of work
 
-### Round 11 · Names, membership and geometry — in progress
+### Round 11 · Names, membership and geometry — checkpoint complete
 
 **First checkpoint (`4905a7e`).** Both sizing modes and board point checks now use the same main pin. A missing origin is calculated from stored geometry. Sizing requests omit unchanged positions, and cancelled resizes restore the saved layout. The 16-file baseline, syntax check and full suite (210 files) passed. After final cancellation cleanup, syntax and 10 focused files passed again. Tests simulated height changes and a GM-less move followed by a resize. Real client font/image loading and simultaneous edits still need lab verification.
 
-**Next.** Add board names and explicit membership to both stores with round-trip tests. Pin disabling still exists. Placement enforcement remains off.
+**Round 11 implementation checkpoint (16 December 2026).** Shared and private layouts now persist board names and optional layout-local `boardId` fields on cards, loose pins and loose labels; private normalization retains them in trash. The planner uses saved membership instead of spatial inference. It checks cork attachment points, outer-frame collisions, occupied deletion, shrink and stale members. New shared layout pages and private pages start with one 1200 × 900 named board; repeat opens reuse the page. Basic EN/RU board labels, naming and renaming prompts, duplicate-name ID suffixes and invalid outlines are in place. The main pin resolves as permanent; disable requests and merges that consume it are rejected. The original sizing geometry checkpoint is unchanged.
+
+**Gate evidence.** Focused board, store, direct, UI and pin tests passed, including synthetic round trips through private save/reload/trash and a JSON backup/restore projection. `npm run check` passed and `npm test` passed all 210 test files (zero failures). No live Foundry session or live data was used.
+
+**Still for Round 12.** Item creation, transfer, clipboard, trash restore, mixed gesture and undo writers do not yet assign or validate `boardId` at final placement. Do not treat the board planner as full placement enforcement. Concurrent distinct clients still have no conditional layout write, so races can leave an invalid member for repair. Real multi-client joins, client font/image loading, and the served Foundry build remain unverified. Keep relay available.
+
+**Provisional choices used here.** Outer frames may touch but not share area; the cork inset follows the existing backing artwork. Creator/GM board management, duplicate names identified by stable IDs, and intentional last-board removal are retained. The first board is 1200 × 900 world units. The final naming and management UI, especially management of the GM-created default board in GM-less play, remains a product decision.
 
 **Round goal.** Add a shared, testable placement planner and round-trip its data through both stores. Demonstrate a named default board, rename, and the same visible main pin under manual and automatic sizing. Keep partially converted writers off the live path until Round 12 closes the gaps.
 

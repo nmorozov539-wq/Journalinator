@@ -1,4 +1,4 @@
-import { planBoardAction } from "../../visual-boards.mjs";
+import { planBoardAction, validBoardName } from "../../visual-boards.mjs";
 import { layoutPage, unlockedOrReject } from "../core.mjs";
 
 /**
@@ -10,7 +10,7 @@ import { layoutPage, unlockedOrReject } from "../core.mjs";
 const KEYED_BOARD_PATH = new RegExp(
   "^(?:"
   + "subBoards\\.(?:-=[A-Za-z0-9_-]{1,64}"
-  + "|[A-Za-z0-9_-]{1,64}\\.(?:x|y|width|height|createdBy))"
+  + "|[A-Za-z0-9_-]{1,64}\\.(?:x|y|width|height|name|createdBy))"
   + "|cards\\.[A-Za-z0-9_-]{1,200}\\.(?:x|y|autoSizeOrigin)"
   + "|pins\\.[A-Za-z0-9_-]{1,200}\\.(?:x|y)"
   + "|labels\\.[A-Za-z0-9_-]{1,200}\\.(?:x|y)"
@@ -40,8 +40,8 @@ export function keyedBoardChanges(patch) {
     } else if (key.endsWith(".autoSizeOrigin")) {
       if (!value || typeof value !== "object" || Array.isArray(value)
           || !finiteNumber(value.x) || !finiteNumber(value.y)) return null;
-    } else if (key.endsWith(".createdBy")) {
-      if (typeof value !== "string") return null;
+    } else if (key.endsWith(".createdBy") || key.endsWith(".name")) {
+      if (typeof value !== "string" || (key.endsWith(".name") && !validBoardName(value))) return null;
     } else if (!finiteNumber(value)) {
       return null;
     }

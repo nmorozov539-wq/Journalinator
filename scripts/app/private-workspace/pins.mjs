@@ -325,7 +325,7 @@ export async function boardPinAction(ws, action) {
 }
 
 export async function setMainPinEnabled(ws, noteId, enabled) {
-  if (typeof enabled !== "boolean" || !ws.workspace?.notes?.[noteId]) return false;
+  if (typeof enabled !== "boolean" || !enabled || !ws.workspace?.notes?.[noteId]) return false;
   if (!pinsEnabled() || noteLockedByOther(ws, noteId)) return false;
   // Private workspaces have no link-redistribution engine. Disabling while links still point
   // at `main` would leave them dangling forever, so this remains a shared-canvas-only action;

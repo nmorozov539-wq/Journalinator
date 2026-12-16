@@ -39,14 +39,15 @@ test("createFor writes an empty format 3 workspace with history", async () => {
   const stored = JSON.parse(privateStore.flags(page).workspace);
   assert.equal(stored.format, WORKSPACE_FORMAT);
   assert.equal(WORKSPACE_FORMAT, 3);
-  assert.deepEqual(stored, emptyWorkspace());
+  assert.equal(stored.layout.subBoards.default.name, "Board 1");
+  assert.equal(stored.layout.subBoards.default.createdBy, game.user.id);
   assert.deepEqual(stored.history, {});
   assert.equal(privateStore.flags(page).rev, 0);
 
   const status = privateStore.inspectWorkspace(page);
   assert.equal(status.ok, true);
   assert.equal(status.rev, 0);
-  assert.deepEqual(status.workspace, emptyWorkspace());
+  assert.deepEqual(status.workspace, stored);
   assert.deepEqual(inspectWorkspace(page), status, "standalone inspector matches the store method");
 });
 
@@ -77,7 +78,7 @@ test("reserved layout extension buckets survive private normalization", () => {
   workspace.layout.subBoards = {
     "sub-board-1": {
       x: 100, y: 200, width: 800, height: 600,
-      typeId: "journalinator:dark-wood", name: "Downtown"
+      createdBy: "owner", name: "Downtown"
     }
   };
   const normalized = normalizeWorkspace(workspace);

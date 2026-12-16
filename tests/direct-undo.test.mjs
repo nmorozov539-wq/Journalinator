@@ -116,34 +116,18 @@ test("direct board pin add has conflict-safe undo and redo", async () => {
   clearDirectHistory({ userId: bob.id, shared: containers.shared });
 });
 
-test("unreferenced main pin toggle participates in direct undo and redo", async () => {
-  game.user = alice;
-  const noteId = await createNote("# Toggle pin", 4800, 4800);
+test("main-pin disable creates no direct history step", async () => {
+  game.user=alice;
+  const noteId=await createNote("# Permanent pin",4800,4800);
   resetHistory();
-  const disabled = await socket.requestEditReply({
-    type: "setMainPinEnabled", noteId, enabled: false
-  });
-  assert.equal(disabled.ok, true);
-  assert.equal(containers.shared.pages.get(noteId).system.attachment.mainPinEnabled, false);
-  assert.equal(await undo(), true);
-  assert.equal(containers.shared.pages.get(noteId).system.attachment.mainPinEnabled, true);
-  assert.equal(await redo(), true);
-  assert.equal(containers.shared.pages.get(noteId).system.attachment.mainPinEnabled, false);
-});
-
-test("the attachment UI command can undo an unreferenced main-pin disable", async () => {
-  game.user = alice;
-  const noteId = await createNote("# Attachment toggle", 5000, 5000);
-  resetHistory();
-  const disabled = await socket.requestEditReply({
-    type: "setNoteAttachment", noteIds: [noteId], fields: { mainPinEnabled: false }
-  });
-  assert.equal(disabled.type, "noteAttachmentApplied");
-  assert.equal(containers.shared.pages.get(noteId).system.attachment.mainPinEnabled, false);
-  assert.equal(await undo(), true);
-  assert.equal(containers.shared.pages.get(noteId).system.attachment.mainPinEnabled, true);
-  assert.equal(await redo(), true);
-  assert.equal(containers.shared.pages.get(noteId).system.attachment.mainPinEnabled, false);
+  const disabled=await socket.requestEditReply({type:"setMainPinEnabled",noteId,enabled:false});
+  assert.notEqual(disabled?.ok,true);
+  assert.equal(containers.shared.pages.get(noteId).system.attachment.mainPinEnabled,true);
+  assert.equal(await undo(),false);
+  const attachment=await socket.requestEditReply({type:"setNoteAttachment",noteIds:[noteId],
+    fields:{mainPinEnabled:false}});
+  assert.notEqual(attachment?.ok,true);
+  assert.equal(await undo(),false);
 });
 
 test("single card move is one undo/redo step with the original narrow geometry", async () => {

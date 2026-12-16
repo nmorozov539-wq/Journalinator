@@ -144,10 +144,10 @@ test('dragging a board frame moves attached and free pins before the server ackn
   const note=makeNote('BoardMovingNote','# Moving');
   const layout=makeLayout([note],{
     subBoards:{moving:{x:0,y:0,width:1200,height:900,createdBy:gm.id}},
-    pins:{inside:{noteId:'',x:600,y:300},outside:{noteId:'',x:1600,y:300}},
+    pins:{inside:{noteId:'',x:600,y:300,boardId:'moving'},outside:{noteId:'',x:1600,y:300}},
     pinLinks:{movingLink:{source:'n:BoardMovingNote:main',target:'p:inside'}}
   });
-  layout.cards[note._id]={x:300,y:200,rotation:0,anchors:{main:anchor('main',.5,0)}};
+  layout.cards[note._id]={x:300,y:200,boardId:'moving',rotation:0,anchors:{main:anchor('main',.5,0)}};
   const {canvas}=makeCanvas({canonical:false});canvas.setLayout(layout);canvas.update([note],layout);
   canvas.view={x:0,y:0,k:1};canvas.viewport.applyTransform();canvas.refreshGeometry();
   const position=ref=>{const el=pinEl(canvas,ref);return {x:parseFloat(el.style.left),y:parseFloat(el.style.top)};};

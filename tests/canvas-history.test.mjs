@@ -265,26 +265,21 @@ test("private replay respects another tab's lock and a newer workspace change", 
   assert.equal(privateStore.read(page).layout.cards[noteId].x, initialX);
 });
 
-test("thread creation and pin merge replay through the same shared history", async () => {
+test("thread creation replays and main-pin merge preserves its endpoint", async () => {
   const a = await create("A"), b = await create("B"), c = await create("C");
-  for (const note of [a, b, c]) await closeLease(note);
-  await requestWrite({ type: "createLink", sourceId: a.id, targetId: c.id, sourceAnchorId: "main", targetAnchorId: "main" });
-  const link = structuredClone(readLinks(a)[0]);
+  for (const note of [a,b,c]) await closeLease(note);
+  await requestWrite({type:"createLink",sourceId:a.id,targetId:c.id,sourceAnchorId:"main",targetAnchorId:"main"});
+  const link=structuredClone(readLinks(a)[0]);
   assert.ok(link);
-  assert.equal(await command(), true); assert.equal(readLinks(a).length, 0);
-  assert.equal(await command("redo"), true); assert.equal(readLinks(a)[0].id, link.id);
-  await requestWrite({ type: "boardPinAction", action: { type: "merge", source: `n:${a.id}:main`, target: `n:${b.id}:main`, undoId: foundry.utils.randomID() } });
-  assert.equal(a.system.attachment.mainPinEnabled, false);
-  assert.equal(readLinks(b).length, 1);
-  assert.equal(await command(), true);
-  assert.equal(a.system.attachment.mainPinEnabled, true);
-  assert.equal(readLinks(a)[0].id, link.id); assert.equal(readLinks(b).length, 0);
-  assert.equal(await command("redo"), true);
-  assert.equal(a.system.attachment.mainPinEnabled, false);
-  assert.equal(readLinks(b)[0].id, link.id);
+  assert.equal(await command(),true);assert.equal(readLinks(a).length,0);
+  assert.equal(await command("redo"),true);assert.equal(readLinks(a)[0].id,link.id);
+  await requestWrite({type:"boardPinAction",action:{type:"merge",source:`n:${a.id}:main`,target:`n:${b.id}:main`,undoId:foundry.utils.randomID()}});
+  assert.equal(readLinks(a)[0].id,link.id);
+  assert.equal(readLinks(b).length,0);
+  assert.ok(layout.system.cards[a.id].anchors.main);
 });
 
-test("anchor moves and main-pin disable Undo/Redo restore the complete graph", async () => {
+test("anchor moves replay and main-pin disable preserves the complete graph", async () => {
   const a = await create("# Anchor A"), b = await create("# Anchor B"), c = await create("# Unrelated");
   for (const note of [a, b, c]) await closeLease(note);
   const minor = "minorAnchorHist01";
@@ -333,52 +328,16 @@ test("anchor moves and main-pin disable Undo/Redo restore the complete graph", a
   assert.deepEqual(anchors(), movedAnchors);
   assert.deepEqual(graph(), movedGraph);
 
-  // Main-pin disable rewrites incoming links and may add replacement anchors.
   const hub = await create("# Hub"), source = await create("# Source");
-  for (const note of [hub, source]) await closeLease(note);
-  await layout.update({
-    [`system.cards.${hub.id}.anchors`]: { main: { kind: "main", x: 0.5, y: 0, createdBy: gm.id } },
-    [`system.cards.${source.id}.anchors`]: { main: { kind: "main", x: 0.5, y: 0, createdBy: gm.id } }
-  });
-  const incoming = {
-    id: "MainPinHistoryLink1", targetId: hub.id, label: "", direction: "one", color: "",
-    lineStyle: "solid", origin: "drawn", edited: false, createdBy: gm.id,
-    sourceAnchorId: "main", targetAnchorId: "main",
-    sourcePoint: { x: 0.5, y: 0 }, targetPoint: { x: 0.5, y: 0 }
-  };
-  const sourcePage = containers.shared.pages.get(source.id);
-  await sourcePage.update({ "system.links": [incoming] });
-  const hubPage = containers.shared.pages.get(hub.id);
-  const beforePin = {
-    attachment: structuredClone(hubPage.system.attachment),
-    anchors: structuredClone(layout.system.cards[hub.id].anchors),
-    graph: graph()
-  };
-  await requestWrite({
-    type: "setMainPinEnabled", noteId: hub.id, enabled: false,
-    undoId: "MainPinHistoryUndo1"
-  });
-  const disabled = {
-    attachment: structuredClone(hubPage.system.attachment),
-    anchors: structuredClone(layout.system.cards[hub.id].anchors),
-    graph: graph()
-  };
-  const disabledLink = disabled.graph[source.id].find(item => item.id === incoming.id);
-  assert.equal(disabled.attachment.mainPinEnabled, false);
-  assert.notEqual(disabledLink.targetAnchorId, "main");
-  assert.ok(disabled.anchors[disabledLink.targetAnchorId],
-    "the redistributed link references a live replacement anchor");
+  for (const note of [hub,source]) await closeLease(note);
+  const hubPage=containers.shared.pages.get(hub.id);
+  const beforePin={attachment:structuredClone(hubPage.system.attachment),
+    anchors:structuredClone(layout.system.cards[hub.id].anchors),graph:graph()};
+  await requestWrite({type:"setMainPinEnabled",noteId:hub.id,enabled:false,undoId:"MainPinHistoryUndo1"});
+  assert.deepEqual(hubPage.system.attachment,beforePin.attachment);
+  assert.deepEqual(layout.system.cards[hub.id].anchors,beforePin.anchors);
+  assert.deepEqual(graph(),beforePin.graph);
 
-  assert.equal(await command(), true);
-  assert.equal(hubPage.system.attachment.mainPinEnabled, true);
-  assert.deepEqual(layout.system.cards[hub.id].anchors, beforePin.anchors);
-  assert.deepEqual(graph(), beforePin.graph, "Undo restores incoming links and removes replacements");
-  assert.equal(graph()[source.id].find(item => item.id === incoming.id).targetAnchorId, "main");
-
-  assert.equal(await command("redo"), true);
-  assert.equal(hubPage.system.attachment.mainPinEnabled, false);
-  assert.deepEqual(layout.system.cards[hub.id].anchors, disabled.anchors);
-  assert.deepEqual(graph(), disabled.graph);
 });
 
 test("a single-card move captures only layout, not every note model", async () => {

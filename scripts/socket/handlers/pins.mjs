@@ -965,6 +965,7 @@ export async function handleRemoveCardAnchor(shared, message, senderUserId) {
 }
 
 export async function handleSetMainPinEnabled(shared, message, senderUserId) {
+      if (message?.enabled === false) return;
       if (!pinsEnabled()) return;
       const page = shared.pages.get(message.noteId);
       if (!isLiveSharedNotePage(page)) return;

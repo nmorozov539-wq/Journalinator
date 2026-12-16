@@ -1,6 +1,6 @@
 # Journalinator · One desk, many boards
 
-**Product decisions through 16 December 2026** · Branch `funny-branch` · Round 11 in progress
+**Product decisions through 16 December 2026** · Branch `funny-branch` · Round 11 checkpoint complete
 
 Read this first, then the [roadmap](ROADMAP.md) for what exists, what to build and how to verify it. This document records Riv's decisions. Archived investigations describe earlier options. Where they differ, these decisions win. Final interface design has its own future specification.
 
@@ -56,6 +56,10 @@ No per-board note, pin or label quotas. The existing limit on the number of boar
 Temporary plain controls are welcome during core development. A text label, rename dialog, board dropdown, focus button and simple valid/invalid outlines are enough. Keep business rules independent of these controls. Support English and Russian. Keep both Fantasy and Standard usable.
 
 The leading navigation idea is a small schematic map whose tiles reflect board positions and proportions. Selecting a tile would focus its board. Explore highlighting the current view, identifying boards by name and hiding the map when it adds little. This is a navigation aid over a continuous desk. **Tile styling, automatic focus triggers, nameplates, animation and final controls remain proposals.** Specify and review them together before polished UI work. Board customization is a later priority. Do not build speculative settings now.
+
+## Round 11 implementation notes
+
+The current provisional first board is 1200 × 900 world units. The backing artwork determines the cork inset. Boards may touch at outer edges. Duplicate names remain legal and the temporary label appends an ID prefix when needed. The stored board name remains unchanged. An empty last board can be removed intentionally; fresh page creation is what creates the initial board. The GM-created shared default board currently follows creator/GM management, so ownership of that board in GM-less play still needs review.
 
 ## Decisions still open
 

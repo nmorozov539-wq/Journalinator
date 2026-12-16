@@ -85,7 +85,7 @@ export function sanitizeCardAnchors(value) {
  */
 export function sanitizeCardAnchorsWithMain(value, mainPinEnabled = true, createdBy = "") {
   const anchors = sanitizeCardAnchors(value);
-  if (!mainPinEnabled || Object.hasOwn(anchors, "main")) return anchors;
+  if (Object.hasOwn(anchors, "main")) return anchors;
   // Keep the registry within the shared cap when it already holds the maximum number of minors.
   if (Object.keys(anchors).length >= MAX_CARD_ANCHORS) {
     const overflow = Object.keys(anchors).length - (MAX_CARD_ANCHORS - 1);
@@ -116,7 +116,7 @@ export function resolveAttachment(note) {
   const system = note?.system ?? note ?? {};
   const stored = system.attachment && typeof system.attachment === "object" ? system.attachment : {};
   return {
-    mainPinEnabled: typeof stored.mainPinEnabled === "boolean" ? stored.mainPinEnabled : true,
+    mainPinEnabled: true,
     mainSnapRadius: clampNumber(stored.mainSnapRadius, 0, 64, MAIN_SNAP_RADIUS),
     minorSnapRadius: clampNumber(stored.minorSnapRadius, 0, 32, MINOR_SNAP_RADIUS),
     pinStyle: PIN_STYLES.includes(stored.pinStyle) ? stored.pinStyle : "default"

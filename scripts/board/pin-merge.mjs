@@ -64,7 +64,7 @@ export function planPinMerge({ layout, live, notes, source, target }) {
   if (source === target) return null;
   const from = readBoardPin(source, layout, live);
   const to = readBoardPin(target, layout, live);
-  if (!from || !to || (from.pinId && from.value.isDefault)) return null;
+  if (!from || !to || from.main || (from.pinId && from.value.isDefault)) return null;
 
   const owners = new Set([from.noteId, to.noteId].filter(Boolean));
   const links = new Map();

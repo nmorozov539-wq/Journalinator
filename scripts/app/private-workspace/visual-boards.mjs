@@ -6,7 +6,7 @@ import { save, anyNoteLockedByOther } from "./persistence.mjs";
 export function visualBoardAction(ws, action) {
   // Board actions can move/delete member notes; check the private coordinator locks, not the
   // shared lease mirror, including every affected note in the plan.
-  const preview = action?.type
+  const preview = action?.action
     ? planBoardAction(ws.workspace?.layout ?? {}, action, game.user.id, { isGM: game.user.isGM })
     : null;
   if (preview?.noteIds?.some(id => anyNoteLockedByOther(ws, [id]))) {

@@ -540,7 +540,7 @@ for (const view of ['shared','private']) test(`${view} board drag survives the n
       system:{body:'# Board member'}},{parent:containers.shared});
     noteId = note.id;
     layoutPage.system.subBoards = {dragMemberBoard:rect};
-    layoutPage.system.cards[noteId] = {x:300,y:300,autoSizeOrigin:{x:400,y:300},
+    layoutPage.system.cards[noteId] = {x:300,y:300,boardId:'dragMemberBoard',autoSizeOrigin:{x:400,y:300},
       sizing:{mode:'manual',width:200,minHeight:180},anchors:{},rotation:0};
   } else {
     page = await privateStore.createFor(gm);
@@ -548,7 +548,7 @@ for (const view of ['shared','private']) test(`${view} board drag survives the n
     const made = privateStore.makeNote({body:'# Board member',x:300,y:300,cards:data.layout.cards});
     noteId = made.note.id;
     data.notes[noteId] = made.note;
-    data.layout.cards[noteId] = {...made.card,x:300,y:300,autoSizeOrigin:{x:400,y:300},
+    data.layout.cards[noteId] = {...made.card,x:300,y:300,boardId:'dragMemberBoard',autoSizeOrigin:{x:400,y:300},
       sizing:{mode:'manual',width:200,minHeight:180}};
     data.layout.subBoards = {dragMemberBoard:rect};
     await privateStore.save(page,data,privateStore.flags(page).rev??0);

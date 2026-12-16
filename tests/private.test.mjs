@@ -51,7 +51,7 @@ test("creates one active owned workspace per profile", async () => {
   assert.equal(privateStore.flags(page).state, "active");
   assert.equal(privateStore.flags(page).ownerUserId, user.id);
   assert.equal(page.ownership[user.id], CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER);
-  assert.deepEqual(privateStore.read(page), emptyWorkspace());
+  assert.equal(privateStore.read(page).layout.subBoards.default.name, "Board 1");
   assert.equal(privateStore.flags(page).rev, 0);
   assert.equal((await privateStore.createFor(user)).id, page.id, "no duplicate workspace");
 });
@@ -628,4 +628,22 @@ test("an offline save rejects a stale local workspace after reading the server r
     if (originalDatabase) documentClass.database = originalDatabase;
     else delete documentClass.database;
   }
+});
+
+test('simultaneous private opens create one default board', async () => {
+  const user = freshUser('Concurrent board');
+  const pages = await Promise.all([privateStore.createFor(user), privateStore.createFor(user), privateStore.createFor(user)]);
+  assert.ok(pages.every(page => page.id === pages[0].id));
+  const workspace = privateStore.read(pages[0]);
+  assert.deepEqual(Object.keys(workspace.layout.subBoards), ['default']);
+});
+
+test('intentional last-board removal remains empty on a later private open',async()=>{
+  const user=freshUser('Empty desk');
+  const page=await privateStore.createFor(user);
+  const workspace=privateStore.read(page);
+  delete workspace.layout.subBoards.default;
+  await privateStore.save(page,workspace,privateStore.flags(page).rev);
+  assert.equal((await privateStore.createFor(user)).id,page.id);
+  assert.deepEqual(privateStore.read(page).layout.subBoards,{});
 });

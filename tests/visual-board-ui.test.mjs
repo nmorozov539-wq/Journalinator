@@ -51,7 +51,7 @@ test('creation under zoom, resize, cancel and move use isolated pointer gestures
   const layer=new VisualBoardLayer(canvas);layer.update();
   layer.toggle();
   event(canvas.root,'pointerdown',100,80);event(canvas.root,'pointermove',600,430);event(canvas.root,'pointerup',600,430);
-  assert.deepEqual(actions[0].board,{x:0,y:0,width:1000,height:700});
+  assert.deepEqual(actions[0].board,{x:0,y:0,width:1000,height:700,name:'Board 1'});
   canvas.layout.subBoards={a:{...actions[0].board,createdBy:'u'}};layer.update();
   const frame=layer.elements.get('a').querySelector('[data-board-move]');
   event(frame,'pointerdown',110,90);event(canvas.root,'pointermove',160,140);event(canvas.root,'pointerup',160,140);
@@ -133,7 +133,7 @@ test('a late image from an old size never replaces the current board image',asyn
 test('drop keeps board and notes at the preview position until confirmation, without a backward snap',()=>{
   const {canvas,event}=VisualBoardLayerDummy();
   canvas.layout.subBoards={a:{x:0,y:0,width:1200,height:900,createdBy:'u'}};
-  canvas.layout.cards={n:{x:300,y:300}};
+  canvas.layout.cards={n:{x:300,y:300,boardId:'a'}};
   const note=document.createElement('div');note.style.left='300px';note.style.top='300px';canvas.cardEls.set('n',note);
   const layer=new VisualBoardLayer(canvas);layer.update();layer.paintMoves();
   const frame=layer.elements.get('a').querySelector('[data-board-move]');

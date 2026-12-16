@@ -1,5 +1,5 @@
 import { BOARD_TEXTURE_DATA as TEXTURES } from '../board-texture-data.mjs';
-import { boardRect, boardMembers, boardForPoint, resizeBoardEdge, normalizeBoards, validBoard } from '../visual-boards.mjs';
+import { boardRect, boardMembers, membersOf, resizeBoardEdge, normalizeBoards, validBoard, planBoardAction } from '../visual-boards.mjs';
 import { t } from '../i18n.mjs';
 import { boardArtworkCache, boardImageMarkup, boardRasterSupported, boardFrameScale, boardBeamScale, boardRasterSize } from '../board-raster.mjs';
 const sameRect=(a,b)=>a && b && ['x','y','width','height'].every(key=>Math.abs(a[key]-b[key])<1e-6);
@@ -44,6 +44,14 @@ export default class VisualBoardLayer {
       }
       if (e.key === 'Escape' && (this.armed || this.gesture)) { this.cancel(e); this.armed = false; this.syncTool(); }
     }, true);
+    this.layer.addEventListener('dblclick', e => {
+      const id=e.target.closest('[data-board-id]')?.dataset.boardId;
+      const board=id && this.canvas.layout.subBoards?.[id];
+      if (!board || !this.permitted(board)) return;
+      const name=globalThis.prompt?.(t('JN.Board.NamePrompt'), board.name || t('JN.Board.DefaultName'));
+      if (name?.trim()) void this.commit({ action:'rename', id, name:name.trim() });
+      this.stop(e);
+    });
     canvas.root.addEventListener('contextmenu', e => {
       if (this.armed || this.gesture) { this.cancel(e); this.armed = false; this.syncTool(); }
     }, true);
@@ -57,7 +65,7 @@ export default class VisualBoardLayer {
   deleteSelectedForShortcut({repeat=false}={}) {
     const id=this.selectedId;
     const board=this.canvas.layout.subBoards?.[id];
-    if (!board || !this.permitted(board)) return false;
+    if (!board || !this.permitted(board) || Object.values(membersOf(this.canvas.layout,id)).some(list=>list.length)) return false;
     if (!repeat) {
       this.cancel();
       void this.commit({action:'delete',id});
@@ -90,6 +98,8 @@ export default class VisualBoardLayer {
     if (this.gesture?.kind === 'move') this.restoreMove(this.gesture);
     this.refreshBases = true;
     const boards = normalizeBoards(this.canvas.layout.subBoards);
+    const nameCounts = new Map();
+    for (const board of Object.values(boards)) nameCounts.set(board.name,(nameCounts.get(board.name) ?? 0)+1);
     if (this.gesture?.id && (!sameRect(boards[this.gesture.id],this.gesture.board)
         || !this.permitted(boards[this.gesture.id]))) this.cancel();
     for (const [id,state] of this.pendingMoves) {
@@ -117,6 +127,11 @@ export default class VisualBoardLayer {
           ${['top-left','top-right','bottom-left','bottom-right'].map(edge=>`<div class="jn-board-resize jn-board-resize-${edge}" data-board-resize="${edge}" title="${t('JN.Board.Resize')}"></div>`).join('')}` : '');
       }
       this.position(el, board);
+      let label=el.querySelector('.jn-board-name');
+      if (!label) { label=document.createElement('div'); label.className='jn-board-name'; el.append(label); }
+      label.textContent=(board.name || t('JN.Board.DefaultName'))
+        + ((nameCounts.get(board.name) ?? 0)>1 ? ` · ${id.slice(0,6)}` : '');
+      label.title=t('JN.Board.Rename');
       el.classList.toggle('jn-board-selected', id === this.selectedId);
     }
     this.refreshVisibility();
@@ -158,6 +173,7 @@ export default class VisualBoardLayer {
     const state=this.pendingMoves.get(id);
     if (!state) return;
     this.pendingMoves.delete(id); globalThis.clearTimeout(state.timer);
+    this.elements.get(id)?.classList.remove('jn-board-invalid');
     this.restorePins(state);
     if (restore) {
       const board=this.canvas.layout.subBoards?.[id];
@@ -296,7 +312,7 @@ export default class VisualBoardLayer {
         return el ? {id:noteId,el,left:el.style.left,top:el.style.top} : null;
       }).filter(Boolean);
       this.gesture.pins=Object.entries(this.canvas.layout.pins ?? {})
-        .filter(([,pin])=>!pin.noteId && boardForPoint(this.canvas.layout.subBoards,pin)===id)
+        .filter(([,pin])=>!pin.noteId && pin.boardId===id)
         .map(([pinId,pin])=>({ref:`p:${pinId}`,x:pin.x,y:pin.y,
           previous:this.canvas.groupPinOverrides?.get(`p:${pinId}`)}));
     }
@@ -311,14 +327,17 @@ export default class VisualBoardLayer {
     if (g.kind === 'create') {
       g.rect = boardRect(g.start, point);
       this.position(this.preview, g.rect); this.preview.hidden = false;
+      this.preview.classList.toggle('jn-board-invalid', !planBoardAction(this.canvas.layout,{action:'create',id:'preview',board:{...g.rect,name:'Board'}},game.user.id));
     } else if (g.kind === 'resize') {
       const rect=resizeBoardEdge(g.board,g.edge,dx,dy);
       g.action = { action: 'resize', id: g.id, x:rect.x, y:rect.y, width:rect.width, height:rect.height };
       // Only a lightweight outline follows the pointer. The native artwork is
       // composed once when the final size is saved, never on a pointermove.
       this.position(this.preview,rect); this.preview.hidden=false;
+      this.preview.classList.toggle('jn-board-invalid', !planBoardAction(this.canvas.layout,g.action,game.user.id,{isGM:game.user.isGM}));
     } else {
       g.action = { action: 'move', id: g.id, dx, dy };
+      this.elements.get(g.id)?.classList.toggle('jn-board-invalid', !planBoardAction(this.canvas.layout,g.action,game.user.id,{isGM:game.user.isGM}));
       this.paintMoves();
       this.canvas.scheduleGeometry();
     }
@@ -331,8 +350,14 @@ export default class VisualBoardLayer {
     const g = this.gesture;
     if (!g || event.pointerId !== g.pointerId) return;
     this.stop(event);
-    const action = g.kind === 'create' && g.rect
-      ? { action: 'create', id: foundry.utils.randomID(), board: g.rect } : g.action;
+    const name = g.kind === 'create' && g.rect
+      ? globalThis.prompt?.(t('JN.Board.NamePrompt'), t('JN.Board.DefaultName')) : null;
+    const action = g.kind === 'create' && g.rect && name?.trim()
+      ? { action: 'create', id: foundry.utils.randomID(), board: { ...g.rect, name:name.trim() } } : g.action;
+    if (action && !planBoardAction(this.canvas.layout,action,game.user.id,{isGM:game.user.isGM})) {
+      this.cancel(); this.armed=false; this.syncTool();
+      ui.notifications?.warn(t('JN.Board.Rejected')); return;
+    }
     if (g.kind==='move' && action && (action.dx || action.dy)) {
       // Keep the drop where the user placed it until the authoritative layout
       // confirms it. cancel() here used to cause a backward/forward snap.
@@ -355,6 +380,7 @@ export default class VisualBoardLayer {
     this.gesture = null;
     if (g && this.canvas.root.hasPointerCapture?.(g.pointerId)) this.canvas.root.releasePointerCapture(g.pointerId);
     this.preview.hidden = true;
+    if (g?.id) this.elements.get(g.id)?.classList.remove('jn-board-invalid');
     if (g?.board && this.elements.has(g.id)) {
       const el = this.elements.get(g.id); this.position(el, g.board);
     }
