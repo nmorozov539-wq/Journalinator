@@ -526,7 +526,11 @@ export function createPinController(host) {
       const liveY = Number.parseFloat(el?.style.top);
       const x = origin.storedX + (liveX - origin.x);
       const y = origin.storedY + (liveY - origin.y);
-      if (Number.isFinite(x) && Number.isFinite(y)) moves.push({ noteId: id, x, y });
+      if (!Number.isFinite(x) || !Number.isFinite(y)) {
+        restoreGroupDrag(drag);
+        return false;
+      }
+      moves.push({ noteId: id, x, y });
     }
     const freeTargets = new Map([...drag.freeOrigins].map(([ref, origin]) => [
       ref, { x: origin.x + dx, y: origin.y + dy }

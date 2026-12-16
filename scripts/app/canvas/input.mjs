@@ -1622,7 +1622,7 @@ export function createInputController(host) {
             const y = origin && Number.isFinite(liveY) && Number.isFinite(origin.y)
               ? origin.storedY + (liveY - origin.y) : liveY;
             return { noteId: id, x, y };
-          }).filter(move => Number.isFinite(move.x) && Number.isFinite(move.y));
+          });
           const motions = moves.map(move => {
             const start = drag.origins.get(move.noteId);
             return { kind: 'cards', id: move.noteId, x: move.x, y: move.y,
