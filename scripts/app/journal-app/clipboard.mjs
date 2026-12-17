@@ -7,6 +7,7 @@
  * save, and a Cut never removes its source before destination persistence is confirmed.
  */
 import { t } from "../../i18n.mjs";
+import { placeNewMember } from "../../visual-boards.mjs";
 import { requestEditReply } from "../../socket.mjs";
 import { notesStore } from "../../store/notes-store.mjs";
 import { privateStore } from "../../store/private-store.mjs";
@@ -549,21 +550,25 @@ export function createClipboardController(host, {
     }
     const result = await workspace.importClipboardTransfer(state.transfer, placement, offset);
     if (!result?.ok) {
-      notify("warn", "JN.Clipboard.PasteFailed");
+      notify("warn", "JN.Board.ChooseDestination");
       return { ok: false, reason: result?.reason ?? "rejected" };
     }
     let privateDestinationOperationId = null;
     if (isDirectWriteMode() && state.mode === "cut" && state.origin === "shared") {
       const page = privateStore.findById(workspace.page.id);
       const inspected = page ? privateStore.inspectWorkspace(page) : null;
-      const saved = inspected?.ok && result.noteIds.every(id => !!inspected.workspace.notes?.[id])
-        && result.freePinRefs.every(ref => !!inspected.workspace.layout?.pins?.[ref.slice(2)]);
+      const saved = inspected?.ok && result.noteIds.every(id => {
+        const card = inspected.workspace.layout?.cards?.[id];
+        return !!inspected.workspace.notes?.[id] && !!card?.boardId
+          && placeNewMember(inspected.workspace.layout.subBoards, card, "cards", card.boardId) === card.boardId;
+      }) && result.freePinRefs.every(ref => {
+        const pin = inspected.workspace.layout?.pins?.[ref.slice(2)];
+        return !!pin?.boardId
+          && placeNewMember(inspected.workspace.layout.subBoards, pin, "pins", pin.boardId) === pin.boardId;
+      });
       if (!saved) {
         notify("warn", "JN.Clipboard.CutCleanupFailed");
-        service.completeMove(state.cutIntentId);
-        clearMarks();
-        return { ok: true, cleanupFailed: true, noteIds: result.noteIds,
-          freePinRefs: result.freePinRefs, canonical };
+        return { ok: false, reason: "unconfirmed-destination" };
       }
       const receiptId = operationId();
       try {
@@ -577,10 +582,7 @@ export function createClipboardController(host, {
       } catch { /* The source remains untouched when a receipt cannot be confirmed. */ }
       if (!privateDestinationOperationId) {
         notify("warn", "JN.Clipboard.CutCleanupFailed");
-        service.completeMove(state.cutIntentId);
-        clearMarks();
-        return { ok: true, cleanupFailed: true, noteIds: result.noteIds,
-          freePinRefs: result.freePinRefs, canonical };
+        return { ok: false, reason: "unconfirmed-destination" };
       }
     }
     let cleanupFailed = false;

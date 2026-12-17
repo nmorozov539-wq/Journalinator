@@ -22,6 +22,9 @@ const skin = { paper: "amber", font: "default", torn: false, backgroundImage: nu
 function layoutPage() {
   return containers.shared.pages.get(containers.ids.layoutPage);
 }
+layoutPage().system.subBoards = {
+  default: { x: -100, y: -100, width: 2400, height: 1800, name: 'Test board' }
+};
 
 async function note(body, x) {
   const reply = await socket.requestEditReply({
@@ -294,7 +297,7 @@ test("shared-to-private Cut verifies the owner-only workspace receipt and saved 
     kind: "shared", pages: containers.shared.pages, layout: layoutPage().system
   }, { noteIds: [source.id], freePinIds: [], fromUserId: alice.id });
   const privatePage = await privateStore.createFor(alice);
-  const imported = importPrivateTransfer(emptyWorkspace(), transfer, alice.id);
+  const imported = importPrivateTransfer(privateStore.read(privatePage), transfer, alice.id);
   await privateStore.save(privatePage, imported.workspace, 0, { origin: "client" });
   const destinationOperationId = "PrivatePaste00001";
   const removal = {

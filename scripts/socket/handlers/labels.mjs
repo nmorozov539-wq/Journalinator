@@ -9,6 +9,7 @@ import { hasOwnEntry, isSafeLabelId, own } from "../../board/keys.mjs";
 import { DOCUMENT_ID_RE, MODULE_ID, layoutPage, unlockedOrReject } from "../core.mjs";
 import { notifyUser } from "../transport.mjs";
 import { t } from "../../i18n.mjs";
+import { placeNewMember, resolvePlacement } from "../../visual-boards.mjs";
 
 export async function handleAddLabel(shared, message, senderUserId) {
       const layout = layoutPage(shared);
@@ -37,6 +38,9 @@ export async function handleAddLabel(shared, message, senderUserId) {
       const existingId = isSafeLabelId(existingRaw) ? existingRaw : null;
       const duplicates = duplicateRaw.filter(isSafeLabelId);
       if (message.corner !== undefined && (!noteId || !isStampCorner(message.corner))) return;
+      const boardId = noteId ? null : placeNewMember(layout.system.subBoards,
+        { x: clampLabelCoordinate(x), y: clampLabelCoordinate(y) }, "labels", message.boardId);
+      if (!noteId && !boardId) return;
       const corner = existingId ? (own(layout.system.labels, existingId)?.corner ?? DEFAULT_STAMP_CORNER)
         : DEFAULT_STAMP_CORNER;
       const labelId = existingId ?? foundry.utils.randomID();
@@ -50,6 +54,7 @@ export async function handleAddLabel(shared, message, senderUserId) {
           color,
           stamp,
           noteId,
+          ...(boardId ? { boardId } : {}),
           ...(noteId ? { corner } : {})
         }
       }).catch(error => {
@@ -73,6 +78,12 @@ export async function handleUpdateLabel(shared, message, senderUserId) {
           !!label.noteId && !!stampUrl(label.stamp) && isStampCorner(corner)
       });
       if (!patch) return;
+      if (!label.noteId) {
+        const boardId = resolvePlacement(layout.system.subBoards,
+          { x: patch.x ?? label.x, y: patch.y ?? label.y }, label.boardId, message.boardId);
+        if (!boardId) return;
+        patch.boardId = boardId;
+      }
       const updates = Object.fromEntries(Object.entries(patch)
         .map(([field, value]) => [`system.labels.${message.labelId}.${field}`, value]));
       await layout.update(updates);

@@ -22,6 +22,9 @@ registerSocket();
 activity.registerActivityHooks();
 
 const layoutPage = () => containers.shared.pages.get(containers.ids.layoutPage);
+const testBoards = { default: { x: -100, y: -100, width: 3000, height: 2000,
+  name: 'Test board' } };
+layoutPage().system.subBoards = structuredClone(testBoards);
 const historyPage = () => containers.history.pages.get(containers.ids.historyPage);
 const activityPage = () => containers.shared.pages.get(containers.ids.activityPage);
 
@@ -201,7 +204,8 @@ test("shared v2 pages pack body/layout/skin/attachment/links and transferable pi
   const imported = importPrivateTransfer({
     format: 3,
     notes: {},
-    layout: { cards: {}, labels: {}, pins: {}, pinLinks: {}, viewport: null },
+    layout: { cards: {}, labels: {}, pins: {}, pinLinks: {}, viewport: null,
+      subBoards: structuredClone(testBoards) },
     trash: [],
     history: {}
   }, packed, recipient.id);
@@ -328,7 +332,7 @@ test("shared→private and private→private transfers produce no shared activit
   const made = privateStore.makeNote({
     body: "# Private Quiet\n\nPrivate body only",
     noteId: "PrivateQuiet01",
-    cards: workspace.layout.cards
+    cards: workspace.layout.cards, subBoards: workspace.layout.subBoards
   });
   workspace.notes[made.note.id] = made.note;
   workspace.layout.cards[made.note.id] = made.card;
@@ -355,14 +359,15 @@ test("private→shared publish attributes the copy to the publisher and records 
     noteId: "PublishNote00001",
     x: 40,
     y: 40,
-    cards: workspace.layout.cards
+    cards: workspace.layout.cards, subBoards: workspace.layout.subBoards
   });
   const second = privateStore.makeNote({
     body: "Publish two body",
     noteId: "PublishNote00002",
     x: 400,
     y: 40,
-    cards: { ...workspace.layout.cards, [first.note.id]: first.card }
+    cards: { ...workspace.layout.cards, [first.note.id]: first.card },
+    subBoards: workspace.layout.subBoards
   });
   first.note.links = [{
     id: "publish-internal",
@@ -470,10 +475,11 @@ test("creation provenance survives shared→private and private→shared transfe
     body: "# Provenance private source\n\nBody",
     noteId: "ProvenancePublish1",
     creationTypeId: "profile",
-    x: 1200,
-    y: 1200,
+    x: 200,
+    y: 200,
     cards: workspace.layout.cards,
-    notes: workspace.notes
+    notes: workspace.notes,
+    subBoards: workspace.layout.subBoards
   });
   workspace.notes[made.note.id] = made.note;
   workspace.layout.cards[made.note.id] = made.card;

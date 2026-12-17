@@ -15,6 +15,7 @@ import { getLayout, isLayout } from "../../layouts/registry.mjs";
 import { resolveAttachment } from "../../presentation.mjs";
 import { resolveSkin, seededSkin, tiltForSkin } from "../../skins/registry.mjs";
 import { originFromBox } from "../../sizing/geometry.mjs";
+import { placeNewMember } from "../../visual-boards.mjs";
 import { normalizeTemplateMeta, templateSkin } from "../../templates.mjs";
 import { normalizeCreationTypeId } from "../../creation-provenance.mjs";
 import {
@@ -72,7 +73,7 @@ function boundsOverlap(a, b, padding = CARD_PADDING) {
  * Placement helper for the private canvas. Uses v2 `sizing` for existing cards and
  * rotated world-space bounds for every box, matching the board placement rule.
  */
-export function findFreeSpot(cards, w, h, nearX, nearY, rotation = 0, notes = null) {
+export function findFreeSpot(cards, w, h, nearX, nearY, rotation = 0, notes = null, accept = () => true) {
   const width = positive(w) ?? getLayout("plain").widths[0];
   const height = positive(h) ?? getLayout("plain").minHeight;
   const originX = finite(nearX) ? nearX : 0;
@@ -87,10 +88,10 @@ export function findFreeSpot(cards, w, h, nearX, nearY, rotation = 0, notes = nu
       const candidate = rotatedCardBounds({ x, y, sizing: {
         mode: "manual", width, minHeight: height
       } });
-      if (!existing.some(bounds => boundsOverlap(candidate, bounds))) return { x, y };
+      if (accept({ x, y }) && !existing.some(bounds => boundsOverlap(candidate, bounds))) return { x, y };
     }
   }
-  return { x: originX, y: originY };
+  return accept({ x: originX, y: originY }) ? { x: originX, y: originY } : null;
 }
 
 /**
@@ -99,7 +100,7 @@ export function findFreeSpot(cards, w, h, nearX, nearY, rotation = 0, notes = nu
  */
 export function makePrivateNote({
   body = "", layout = "plain", skin = null, template = null, creationTypeId = null,
-  appearance = null, noteId, x = 0, y = 0, cards = {}, notes = null
+  appearance = null, noteId, x = 0, y = 0, cards = {}, notes = null, subBoards = {}
 } = {}) {
   const id = typeof noteId === "string" && noteId ? noteId : randomID();
   const resolvedLayout = isLayout(layout) ? layout : "plain";
@@ -116,7 +117,14 @@ export function makePrivateNote({
   const width = size.widths[0];
   const height = size.minHeight;
   const rotation = tiltForSkin(resolvedSkin);
-  const spot = findFreeSpot(cards, width, height, x, y, rotation, notes);
+  const spot = findFreeSpot(cards, width, height, x, y, rotation, notes, candidate =>
+    !!placeNewMember(subBoards, {
+      ...candidate,
+      autoSizeOrigin: originFromBox({ x: candidate.x, y: candidate.y, w: width, h: height }, rotation)
+    }));
+  if (!spot) throw new Error(t("JN.Board.ChooseDestination"));
+  const origin = originFromBox({ x: spot.x, y: spot.y, w: width, h: height }, rotation);
+  const boardId = placeNewMember(subBoards, { ...spot, autoSizeOrigin: origin });
   const ownerId = game.user?.id ?? "";
   const now = Date.now();
   const cleanCreationTypeId = normalizeCreationTypeId(creationTypeId);
@@ -144,10 +152,11 @@ export function makePrivateNote({
     card: {
       x: spot.x,
       y: spot.y,
+      boardId,
       sizing: { mode: "auto", width: null, minHeight: null },
       // Initial main-pin (rotated top-center) world point, matching shared creation and
       // T10 geometry, so the first automatic render cannot shift a tilted private card.
-      autoSizeOrigin: originFromBox({ x: spot.x, y: spot.y, w: width, h: height }, rotation),
+      autoSizeOrigin: origin,
       rotation,
       ports: [...DEFAULT_CARD_PORTS],
       anchors: {

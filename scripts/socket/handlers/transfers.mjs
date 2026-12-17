@@ -14,6 +14,7 @@ import {
 } from "../core.mjs";
 import { acknowledgeWriteApplied, notifyUser } from "../transport.mjs";
 import { t } from "../../i18n.mjs";
+import { placeNewMember } from "../../visual-boards.mjs";
 
 /** A pending-transfer id that is not already stored on the private container. */
 function freshTransferId() {
@@ -332,6 +333,7 @@ export async function handlePublishPrivateMessage(message, senderUserId) {
         labels: deepClone(baseLabels),
         pins: deepClone(basePins),
         pinLinks: deepClone(basePinLinks),
+        subBoards: deepClone(layoutSystem.subBoards ?? {}),
         viewport: null
       },
       trash: [],
@@ -345,6 +347,7 @@ export async function handlePublishPrivateMessage(message, senderUserId) {
   const now = Date.now();
   const createdPages = [];
   const layoutChanges = {};
+  let layoutAttempted = false;
   try {
     for (const noteId of imported.imported) {
       if (!isSafeTargetId(noteId)) continue;
@@ -394,11 +397,21 @@ export async function handlePublishPrivateMessage(message, senderUserId) {
         layoutChanges[`system.pinLinks.${linkId}`] = link;
       }
     }
+    if (imported.imported.some(id => {
+      const card = imported.workspace.layout.cards[id];
+      return placeNewMember(layout.system.subBoards, card, "cards", card?.boardId) !== card?.boardId;
+    }) || imported.importedFreePins.some(id => {
+      const pin = imported.workspace.layout.pins[id];
+      return placeNewMember(layout.system.subBoards, pin, "pins", pin?.boardId) !== pin?.boardId;
+    })) throw new Error("publication destination changed");
     // One layout write keeps cards and their attached labels/pins visible in the same pass.
-    if (Object.keys(layoutChanges).length) await layout.update(layoutChanges);
+    if (Object.keys(layoutChanges).length) {
+      layoutAttempted = true;
+      await layout.update(layoutChanges);
+    }
   } catch (err) {
     console.error("Journalinator: private publish failed", err);
-    for (const created of createdPages) await created.delete().catch(() => {});
+    if (!layoutAttempted) for (const created of createdPages) await created.delete().catch(() => {});
     notifyUser(senderUserId, t("JN.Notices.InvalidNotePayload"));
     return;
   }

@@ -29,6 +29,7 @@ import { withLease } from "./appearance.mjs";
 import { importPrivateTransfer } from "../../private-transfer.mjs";
 import { privateSourceExpectation, sameExpectation } from "../../clipboard-model.mjs";
 import { noteLockedByOther } from "./pins.mjs";
+import { planLayoutMotion } from "../../visual-boards.mjs";
 
 const { DialogV2 } = foundry.applications.api;
 const esc = text => foundry.utils.escapeHTML(String(text ?? ""));
@@ -89,22 +90,22 @@ async function createNote(ws, {
   body = "", layout = "plain", skin = null, template = null, creationTypeId = null,
   x = 0, y = 0, focus = "body-start", appearance = null
 }) {
-  const cards = ws.workspace?.layout?.cards ?? {};
-  const notes = ws.workspace?.notes ?? {};
   let note;
   let card;
+  let creationAppearance;
   try {
-    const creationAppearance = appearance === null
+    creationAppearance = appearance === null
       ? validatedCreationAppearance(ws.resolveNoteCreationAppearance?.() ?? null)
       : validatedCreationAppearance(appearance);
-    ({ note, card } = privateStore.makeNote({
-      body, layout, skin, template, creationTypeId, appearance: creationAppearance, x, y, cards, notes
-    }));
   } catch {
     ui.notifications?.warn(t("JN.Creation.Failed"));
     return null;
   }
   const ok = await save(ws, data => {
+    ({ note, card } = privateStore.makeNote({
+      body, layout, skin, template, creationTypeId, appearance: creationAppearance,
+      x, y, cards: data.layout.cards, notes: data.notes, subBoards: data.layout.subBoards
+    }));
     data.notes[note.id] = note;
     data.layout.cards[note.id] = card;
   }, { silent: true });
@@ -419,7 +420,8 @@ export async function pasteNotes(ws, entries, { x = 0, y = 0 } = {}) {
           ? entry.appearance : null,
         x, y,
         cards: data.layout.cards,
-        notes: data.notes
+        notes: data.notes,
+        subBoards: data.layout.subBoards
       });
       data.notes[note.id] = note;
       data.layout.cards[note.id] = card;
@@ -474,26 +476,30 @@ export async function moveClipboardSelection(ws, {
       stale = true;
       return;
     }
-    let touched = false;
+    const motions = [];
     for (const id of noteIds) {
       const card = data.layout.cards?.[id];
       if (!card || !Number.isFinite(card.x) || !Number.isFinite(card.y)) { stale = true; return; }
-      card.x += dx;
-      card.y += dy;
-      if (Number.isFinite(card.autoSizeOrigin?.x) && Number.isFinite(card.autoSizeOrigin?.y)) {
-        card.autoSizeOrigin.x += dx;
-        card.autoSizeOrigin.y += dy;
-      }
-      touched = true;
+      motions.push({ kind: "cards", id, x: card.x + dx, y: card.y + dy,
+        expected: { x: card.x, y: card.y, boardId: card.boardId ?? null,
+          origin: card.autoSizeOrigin ?? null } });
     }
     for (const id of freePinIds) {
       const pin = data.layout.pins?.[id];
       if (!pin || pin.noteId) { stale = true; return; }
-      pin.x += dx;
-      pin.y += dy;
-      touched = true;
+      motions.push({ kind: "pins", id, x: pin.x + dx, y: pin.y + dy,
+        expected: { x: pin.x, y: pin.y, boardId: pin.boardId ?? null } });
     }
-    moved = touched;
+    const plan = planLayoutMotion(data.layout, motions);
+    if (!plan) { stale = true; return; }
+    for (const [path, value] of Object.entries(plan.patch)) {
+      const keys = path.split(".");
+      const last = keys.pop();
+      let target = data.layout;
+      for (const key of keys) target = target[key];
+      target[last] = value;
+    }
+    moved = true;
   });
   if (!ok || stale || !moved) return { ok: false, reason: stale ? "stale" : "rejected" };
   ws.reloadWorkspace();

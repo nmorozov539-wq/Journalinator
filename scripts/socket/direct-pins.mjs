@@ -20,6 +20,7 @@
 import { collectAnchorRefs,
   validAnchorId } from "../anchors.mjs";
 import { normalizePinLink, pinRef, resolvePin, validPinPosition } from "../board-pins.mjs";
+import { placeNewMember, resolvePlacement } from "../visual-boards.mjs";
 import { cardAnchor, freshAnchorId } from "../board/link-endpoints.mjs";
 import { readLinks } from "../board/link-store.mjs";
 import { planAddLink, planDeleteLink, planPatchLink } from "../board/link-write.mjs";
@@ -329,9 +330,11 @@ async function handleDirectConvertPin(shared, layout, live, action, senderUserId
     } else {
       const id = freshPinId(safePinMap(layout));
       if (!id) return rejectedOutcome("pinIdUnavailable");
+      const boardId = placeNewMember(layout.system.subBoards, action, "pins", action.boardId);
+      if (!boardId) return rejectedOutcome("invalidDestination");
       targetRef = `p:${id}`;
       targetValue = { noteId: "", x: action.x, y: action.y,
-        isDefault: false, createdBy: senderUserId, appearance: null };
+        boardId, isDefault: false, createdBy: senderUserId, appearance: null };
       path = `system.pins.${id}`;
     }
     receipt = { kind: "convert", status: "pending", source: action.ref,
@@ -349,6 +352,11 @@ async function handleDirectConvertPin(shared, layout, live, action, senderUserId
     : layout.system.cards?.[receipt.noteId]?.anchors?.[targetId];
   if (current !== undefined && !sameValue(current, receipt.targetValue)) {
     return rejectedOutcome("targetConflict", { operationId });
+  }
+  if (receipt.target.startsWith("p:")
+      && placeNewMember(layout.system.subBoards, receipt.targetValue, "pins",
+        receipt.targetValue.boardId) !== receipt.targetValue.boardId) {
+    return rejectedOutcome("invalidDestination", { operationId });
   }
   if (current === undefined) {
     const created = await writeLayout(layout, { [path]: receipt.targetValue });
@@ -635,6 +643,8 @@ export async function handleDirectBoardPinAction(shared, message, senderUserId) 
     // shape and overlaps anchor/card ownership, which this ticket deliberately does not take on.
     if (action.noteId) return rejectedOutcome("attachedPinUnsupported");
     if (!validPinPosition("", action.x, action.y)) return rejectedOutcome("invalidCoordinates");
+    const boardId = placeNewMember(layout.system.subBoards, action, "pins", action.boardId);
+    if (!boardId) return rejectedOutcome("invalidDestination");
     const pins = safePinMap(layout);
     if (Object.keys(pins).length >= MAX_PINS) return rejectedOutcome("pinLimit");
     let appearance;
@@ -648,6 +658,7 @@ export async function handleDirectBoardPinAction(shared, message, senderUserId) 
     const changes = {
       [`system.pins.${pinId}`]: {
         noteId: "", x: action.x, y: action.y, isDefault: false,
+        boardId,
         createdBy: senderUserId, ...(appearance ? { appearance } : {})
       }
     };
@@ -735,9 +746,12 @@ export async function handleDirectBoardPinAction(shared, message, senderUserId) 
     if (pin.isDefault) return rejectedOutcome("defaultPinNotMovable");
     if (pin.noteId) return rejectedOutcome("attachedPinUnsupported");
     if (!validPinPosition("", action.x, action.y)) return rejectedOutcome("invalidCoordinates");
+    const boardId = resolvePlacement(layout.system.subBoards, action, pin.boardId, action.boardId);
+    if (!boardId) return rejectedOutcome("invalidDestination");
     const changes = {
       [`system.pins.${address.pinId}.x`]: action.x,
-      [`system.pins.${address.pinId}.y`]: action.y
+      [`system.pins.${address.pinId}.y`]: action.y,
+      [`system.pins.${address.pinId}.boardId`]: boardId
     };
     const write = await writeLayout(layout, changes);
     return write.ok ? { ...write, pinId: address.pinId } : write;

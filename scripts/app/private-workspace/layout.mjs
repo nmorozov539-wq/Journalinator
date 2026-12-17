@@ -14,7 +14,7 @@ import { attachedStampIds, DEFAULT_STAMP_CORNER, isStampCorner, STAMP_COLORS, st
 import { t } from "../../i18n.mjs";
 import { save, anyNoteLockedByOther, pageOf } from "./persistence.mjs";
 import {validLayerEntries} from '../../card-layers.mjs';
-import { planLayoutMotion } from '../../visual-boards.mjs';
+import { planLayoutMotion, placeNewMember, resolvePlacement } from '../../visual-boards.mjs';
 import { privateStore } from '../../store/private-store.mjs';
 
 export function layoutMotion(ws, motions) {
@@ -169,6 +169,8 @@ export async function addLabel(ws, { x = 0, y = 0, text = null, size = 14, color
   if (!isSafeLabelId(labelId)) return false;
   const ok = await save(ws, data => {
     if (!data.layout.labels || typeof data.layout.labels !== "object") data.layout.labels = {};
+    const boardId = placeNewMember(data.layout.subBoards, { x: left, y: top }, "labels");
+    if (!boardId) throw new Error(t("JN.Board.ChooseDestination"));
     data.layout.labels[labelId] = {
       text: (text ?? t("JN.Label.Default")).slice(0, MAX_LABEL_TEXT),
       x: left,
@@ -177,6 +179,7 @@ export async function addLabel(ws, { x = 0, y = 0, text = null, size = 14, color
       color: ink,
       stamp: "",
       noteId: "",
+      boardId,
       corner: DEFAULT_STAMP_CORNER
     };
   });
@@ -198,6 +201,12 @@ export async function updateLabel(ws, id, fields = {}) {
   const ok = await save(ws, data => {
     const target = own(data.layout.labels, id);
     if (!target) return;
+    if (!target.noteId) {
+      const boardId = resolvePlacement(data.layout.subBoards,
+        { x: patch.x ?? target.x, y: patch.y ?? target.y }, target.boardId, fields.boardId);
+      if (!boardId) throw new Error(t("JN.Board.ChooseDestination"));
+      patch.boardId = boardId;
+    }
     Object.assign(target, patch);
     applied = true;
   });

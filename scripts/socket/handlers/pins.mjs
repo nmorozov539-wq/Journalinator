@@ -25,6 +25,7 @@ import {
 } from "../core.mjs";
 import { acknowledgeWriteApplied, notifyUser } from "../transport.mjs";
 import { t } from "../../i18n.mjs";
+import { placeNewMember, resolvePlacement } from "../../visual-boards.mjs";
 
 /**
  * In-memory, per-active-GM undo register for pin merges.
@@ -399,11 +400,15 @@ export async function handleBoardPinAction(shared, message, senderUserId) {
         if (noteId && !live.has(noteId)) return;
         if (!validPinPosition(noteId, action.x, action.y)
             || Object.keys(pins).length >= 2000) return;
+        const boardId = noteId ? null
+          : placeNewMember(layout.system.subBoards, action, "pins", action.boardId);
+        if (!noteId && !boardId) return;
         if (noteId && !unlockedOrReject(noteId, senderUserId)) return;
         const pinId = freshRandomId(pins);
         if (!pinId) return;
         await layout.update({
           [`system.pins.${pinId}`]: { noteId, x: action.x, y: action.y,
+            ...(boardId ? { boardId } : {}),
             isDefault: false, createdBy: senderUserId, ...(appearance ? { appearance } : {}) }
         });
         return;
@@ -545,6 +550,9 @@ export async function handleBoardPinAction(shared, message, senderUserId) {
         id = freshRandomId(pins);
         if (!id) return;
         const newRef = boardPinRef(id);
+        const boardId = noteId ? null
+          : placeNewMember(layout.system.subBoards, action, "pins", action.boardId);
+        if (!noteId && !boardId) return;
         const pageEntries = new Map();
         for (const owner of allSharedNoteList(shared)) {
           const original = readLinks(owner);
@@ -568,6 +576,7 @@ export async function handleBoardPinAction(shared, message, senderUserId) {
           [`system.cards.${oldNoteId}.anchors.-=${anchorId}`]: null,
           [`system.pins.${id}`]: {
             noteId, x: action.x, y: action.y, isDefault: false,
+            ...(boardId ? { boardId } : {}),
             createdBy: anchor.createdBy || live.get(oldNoteId)?.system?.authorId || senderUserId,
             ...(convertedAppearance ? { appearance: convertedAppearance } : {})
           }
@@ -584,10 +593,15 @@ export async function handleBoardPinAction(shared, message, senderUserId) {
         return;
       }
       if (!validAnchorId(id) || !pins[id] || pins[id].isDefault) return;
+      const boardId = noteId ? null
+        : resolvePlacement(layout.system.subBoards, action, pins[id].boardId, action.boardId);
+      if (!noteId && !boardId) return;
       if (!unlockedOrReject([...new Set([...refNotes, noteId])].filter(Boolean), senderUserId)) return;
       const nextPin = {
-        ...pins[id], noteId, x: action.x, y: action.y, isDefault: false
+        ...pins[id], noteId, x: action.x, y: action.y, isDefault: false,
+        ...(boardId ? { boardId } : {})
       };
+      if (noteId) delete nextPin.boardId;
       const changes = {};
       for (const [field, value] of Object.entries(fieldChanges(pins[id], nextPin))) {
         if (value === undefined) changes[`system.pins.${id}.-=${field}`] = null;

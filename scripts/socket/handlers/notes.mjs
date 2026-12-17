@@ -21,6 +21,7 @@ import {
 } from "../core.mjs";
 import { acknowledgeWriteApplied, notifyUser } from "../transport.mjs";
 import { t } from "../../i18n.mjs";
+import { placeNewMember } from "../../visual-boards.mjs";
 
 /** Initial card geometry shared by fresh creation and the creation-retry recovery path. */
 function buildInitialCard(fields, seeded, senderUserId) {
@@ -215,6 +216,7 @@ export async function createV2NotePage(shared, fields, senderUserId, {
 
   const layout = layoutPage(shared);
   if (!layout) return { error: "invalid" };
+  const requestedBoardId = fields.boardId ?? null;
 
   // The page and layout card together mark a completed request. A new GM tab can
   // acknowledge a retry after the first GM committed it without its in-memory cache.
@@ -230,12 +232,18 @@ export async function createV2NotePage(shared, fields, senderUserId, {
       // duplicate note. The card construction is repeated only on this recovery path.
       if (!card && !previous.system.deleted) {
         card = buildInitialCard(fields, previous.system.skin, senderUserId);
+        const boardId = placeNewMember(layout.system.subBoards, card, "cards", requestedBoardId);
+        if (!boardId) return { error: "destination" };
+        card.boardId = boardId;
         try {
           await layout.update({ [`system.cards.${previous.id}`]: card });
         } catch (err) {
           console.error("Journalinator: note card recovery failed", err);
           return { error: "invalid" };
         }
+      }
+      if (!card?.boardId || !placeNewMember(layout.system.subBoards, card, "cards", card.boardId)) {
+        return { error: "destination" };
       }
       return {
         page: previous, card, skin: previous.system.skin, replayed: true,
@@ -245,6 +253,10 @@ export async function createV2NotePage(shared, fields, senderUserId, {
   }
 
   const seeded = seededSkin(skin, id);
+  const card = buildInitialCard(fields, seeded, senderUserId);
+  const boardId = placeNewMember(layout.system.subBoards, card, "cards", requestedBoardId);
+  if (!boardId) return { error: "destination" };
+  card.boardId = boardId;
   const now = Date.now();
   let page;
   try {
@@ -286,12 +298,15 @@ export async function createV2NotePage(shared, fields, senderUserId, {
   }
   if (!page) return { error: "invalid" };
 
-  const card = buildInitialCard(fields, seeded, senderUserId);
+  const freshBoardId = placeNewMember(layout.system.subBoards, card, "cards", requestedBoardId);
+  if (!freshBoardId) return { error: "destination" };
+  card.boardId = freshBoardId;
   try {
     await layout.update({ [`system.cards.${page.id}`]: card });
   } catch (err) {
     console.error("Journalinator: note card creation failed", err);
-    await page.delete().catch(() => {});
+    // Keep the receipt-bearing page for a retry of the same request ID.
+    if (!requestId) await page.delete().catch(() => {});
     return { error: "invalid" };
   }
 
@@ -352,7 +367,7 @@ export async function handlePasteNote(shared, message, senderUserId) {
         template: message.template,
         creationTypeId: normalizeCreationTypeId(message.creationTypeId),
         appearance: isObject(message.appearance) ? message.appearance : null,
-        x: message.x, y: message.y
+        x: message.x, y: message.y, boardId: message.boardId
       }, senderUserId, { source: "paste", requestId: requestIdOf(message.requestId) });
       if (created.error) {
         notifyUser(senderUserId, t("JN.Notices.InvalidNotePayload"));

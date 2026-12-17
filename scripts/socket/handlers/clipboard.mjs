@@ -21,6 +21,7 @@ import { normalizeTemplateMeta } from "../../templates.mjs";
 import { normalizeCreationTypeId } from "../../creation-provenance.mjs";
 import { notifyUser } from "../transport.mjs";
 import { t } from "../../i18n.mjs";
+import { placeNewMember, planLayoutMotion } from "../../visual-boards.mjs";
 import { isDirectWriteMode, sharedPageOwnership } from "../../store/write-mode.mjs";
 import { handleDirectDeleteNote } from "../direct-notes.mjs";
 import { privateStore } from "../../store/private-store.mjs";
@@ -54,9 +55,14 @@ function completePasteDestination(shared, receipt) {
   if (receipt?.type !== "clipboardPasteApplied" || !receipt.result) return false;
   const layout = layoutPage(shared)?.system;
   if (!layout) return false;
-  return receipt.result.noteIds?.every(id =>
-    isLiveSharedNotePage(shared.pages.get(id)) && !!layout.cards?.[id])
-    && receipt.result.freePinIds?.every(id => !!layout.pins?.[id]);
+  return receipt.result.noteIds?.every(id => {
+    const card = layout.cards?.[id];
+    return isLiveSharedNotePage(shared.pages.get(id)) && !!card?.boardId
+      && placeNewMember(layout.subBoards, card, "cards", card.boardId) === card.boardId;
+  }) && receipt.result.freePinIds?.every(id => {
+    const pin = layout.pins?.[id];
+    return !!pin?.boardId && placeNewMember(layout.subBoards, pin, "pins", pin.boardId) === pin.boardId;
+  });
 }
 
 async function writeDurableReceipt(layout, userId, operationId, record) {
@@ -374,7 +380,8 @@ export async function handleClipboardPasteShared(shared, message, senderUserId) 
       notes: sharedNotes,
       layout: {
         cards: deepClone(baseCards), labels: deepClone(baseLabels),
-        pins: deepClone(basePins), pinLinks: deepClone(basePinLinks), viewport: null
+        pins: deepClone(basePins), pinLinks: deepClone(basePinLinks),
+        subBoards: deepClone(layoutSystem.subBoards ?? {}), viewport: null
       },
       trash: [], history: {}
     }, transfer, senderUserId, { placement, offset, preserveRelative: true });
@@ -394,6 +401,7 @@ export async function handleClipboardPasteShared(shared, message, senderUserId) 
   const now = Date.now();
   const createdPages = [];
   const layoutChanges = {};
+  let layoutAttempted = false;
   try {
     for (const noteId of imported.imported) {
       if (!DOCUMENT_ID_RE.test(noteId)) continue;
@@ -442,6 +450,15 @@ export async function handleClipboardPasteShared(shared, message, senderUserId) 
     for (const [linkId, link] of Object.entries(imported.workspace.layout.pinLinks)) {
       if (!Object.hasOwn(basePinLinks, linkId)) layoutChanges[`system.pinLinks.${linkId}`] = link;
     }
+    // Page creation can yield to another board write. Validate the planned destination again
+    // against the layout document immediately before its one keyed insertion.
+    if (imported.imported.some(id => {
+      const card = imported.workspace.layout.cards[id];
+      return placeNewMember(layout.system.subBoards, card, "cards", card?.boardId) !== card?.boardId;
+    }) || imported.importedFreePins.some(id => {
+      const pin = imported.workspace.layout.pins[id];
+      return placeNewMember(layout.system.subBoards, pin, "pins", pin?.boardId) !== pin?.boardId;
+    })) throw new Error("clipboard destination changed");
     if (isDirectWriteMode()) {
       const key = durableKey(senderUserId, operationId);
       layoutChanges[`flags.${MODULE_ID}.${DURABLE_RECEIPTS}.${key}`] = {
@@ -459,11 +476,16 @@ export async function handleClipboardPasteShared(shared, message, senderUserId) 
       };
     }
     if (Object.keys(layoutChanges).length) {
+      layoutAttempted = true;
       const written = await layout.update(layoutChanges);
       if (written === null || written === false) throw new Error("clipboard layout write uncertain");
     }
   } catch (error) {
     console.error("Journalinator: clipboard paste failed", error);
+    if (!layoutAttempted) {
+      for (const created of createdPages) await created.delete().catch(() => {});
+      return reply(message, "clipboardRejected", { operationId, reason: "invalid-destination" });
+    }
     if (isDirectWriteMode()) {
       const durable = durableReceipt(shared, senderUserId, operationId);
       if (completePasteDestination(shared, durable)) {
@@ -546,36 +568,28 @@ export async function handleClipboardMoveShared(shared, message, senderUserId) {
   if (!unlockedOrReject(noteIds, senderUserId)) {
     return reply(message, "clipboardRejected", { operationId, reason: "locked-source" });
   }
-  const changes = {};
+  const motions = [];
   for (const id of noteIds) {
     const card = layout.system.cards?.[id];
     if (!card || !Number.isFinite(card.x) || !Number.isFinite(card.y)) {
       return reply(message, "clipboardRejected", { operationId, reason: "invalid" });
     }
-    const x = card.x + dx, y = card.y + dy;
-    if (Math.abs(x) > 100000 || Math.abs(y) > 100000) {
-      return reply(message, "clipboardRejected", { operationId, reason: "invalid" });
-    }
-    changes[`system.cards.${id}.x`] = x;
-    changes[`system.cards.${id}.y`] = y;
-    if (Number.isFinite(card.autoSizeOrigin?.x) && Number.isFinite(card.autoSizeOrigin?.y)) {
-      changes[`system.cards.${id}.autoSizeOrigin`] = {
-        x: card.autoSizeOrigin.x + dx, y: card.autoSizeOrigin.y + dy
-      };
-    }
+    motions.push({ kind: "cards", id, x: card.x + dx, y: card.y + dy,
+      expected: { x: card.x, y: card.y, boardId: card.boardId ?? null,
+        origin: card.autoSizeOrigin ?? null } });
   }
   for (const id of freePinIds) {
     const pin = layout.system.pins?.[id];
     if (!pin || pin.noteId) {
       return reply(message, "clipboardRejected", { operationId, reason: "invalid" });
     }
-    const x = pin.x + dx, y = pin.y + dy;
-    if (Math.abs(x) > 1000000 || Math.abs(y) > 1000000) {
-      return reply(message, "clipboardRejected", { operationId, reason: "invalid" });
-    }
-    changes[`system.pins.${id}.x`] = x;
-    changes[`system.pins.${id}.y`] = y;
+    motions.push({ kind: "pins", id, x: pin.x + dx, y: pin.y + dy,
+      expected: { x: pin.x, y: pin.y, boardId: pin.boardId ?? null } });
   }
+  const plan = planLayoutMotion(layout.system, motions);
+  if (!plan) return reply(message, "clipboardRejected", { operationId, reason: "invalid-destination" });
+  const changes = Object.fromEntries(Object.entries(plan.patch).map(([path, value]) =>
+    [`system.${path}`, value]));
   if (isDirectWriteMode()) {
     const key = durableKey(senderUserId, operationId);
     changes[`flags.${MODULE_ID}.${DURABLE_RECEIPTS}.${key}`] = {
@@ -811,9 +825,17 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
         && marker?.sourceHash === stableHash(expectation)
         && inspected?.ok === true
         && Array.isArray(marker.noteIds)
-        && marker.noteIds.every(id => !!inspected.workspace.notes?.[id])
+        && marker.noteIds.every(id => {
+          const card = inspected.workspace.layout?.cards?.[id];
+          return !!inspected.workspace.notes?.[id] && !!card?.boardId
+            && placeNewMember(inspected.workspace.layout.subBoards, card, "cards", card.boardId) === card.boardId;
+        })
         && Array.isArray(marker.freePinRefs)
-        && marker.freePinRefs.every(ref => !!inspected.workspace.layout?.pins?.[ref.slice(2)]);
+        && marker.freePinRefs.every(ref => {
+          const pin = inspected.workspace.layout?.pins?.[ref.slice(2)];
+          return !!pin?.boardId
+            && placeNewMember(inspected.workspace.layout.subBoards, pin, "pins", pin.boardId) === pin.boardId;
+        });
     }
   } else {
     const destination = durableReceipt(shared, senderUserId, destinationOperationId);

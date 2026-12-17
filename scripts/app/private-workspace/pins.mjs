@@ -10,6 +10,7 @@ import { validAnchorId } from "../../anchors.mjs";
 import { boardPinRef, normalizePinLink, resolvePin, validPinPosition } from "../../board-pins.mjs";
 import { validatedCreationAppearance } from "../../appearance/creation-defaults.mjs";
 import { t } from "../../i18n.mjs";
+import { placeNewMember, resolvePlacement } from "../../visual-boards.mjs";
 import { pageOf, pinsEnabled, save } from "./persistence.mjs";
 import { noteLockedByOther } from "./persistence.mjs";
 import { box } from "./layout.mjs";
@@ -162,9 +163,13 @@ export async function boardPinAction(ws, action) {
       if (action.noteId && !layout.cards[action.noteId]) return false;
       if (action.noteId && noteLockedByOther(ws, action.noteId)) return false;
       if (!validPinPosition(action.noteId, action.x, action.y)) return false;
+      const boardId = action.noteId ? null
+        : placeNewMember(layout.subBoards, action, "pins", action.boardId);
+      if (!action.noteId && !boardId) throw new Error(t("JN.Board.ChooseDestination"));
       if (Object.keys(layout.pins).length >= 2000) return false;
       const id = foundry.utils.randomID();
       layout.pins[id] = { noteId: action.noteId ?? "", x: action.x, y: action.y,
+        ...(boardId ? { boardId } : {}),
         isDefault: false, createdBy: game.user.id, ...(appearance ? { appearance } : {}) };
       return;
     }
@@ -249,6 +254,11 @@ export async function boardPinAction(ws, action) {
     if (action.noteId && !layout.cards[action.noteId]) return false;
     if (action.noteId && noteLockedByOther(ws, action.noteId)) return false;
     if (!validPinPosition(action.noteId, action.x, action.y)) return false;
+    const boardId = action.noteId ? null
+      : resolvePlacement(layout.subBoards, action,
+        action.ref?.startsWith("p:") ? layout.pins?.[action.ref.slice(2)]?.boardId : null,
+        action.boardId);
+    if (!action.noteId && !boardId) throw new Error(t("JN.Board.ChooseDestination"));
     const ref = action.ref;
     const previousOwner = pinRefNoteId(ws, ref, data);
     if (previousOwner && noteLockedByOther(ws, previousOwner)) return false;
@@ -294,9 +304,11 @@ export async function boardPinAction(ws, action) {
     } else if (!validAnchorId(id) || !Object.hasOwn(layout.pins, id)) return false;
     layout.pins[id] = {
       ...(layout.pins[id] ?? {}), noteId: action.noteId ?? "", x: action.x, y: action.y,
+      ...(boardId ? { boardId } : {}),
       isDefault: false,
       ...(convertedCreator ? { createdBy: convertedCreator } : {}),
       ...(layout.pins[id]?.appearance ? {} : (convertedAppearance ? { appearance: convertedAppearance } : {}))
     };
+    if (action.noteId) delete layout.pins[id].boardId;
   });
 }

@@ -34,6 +34,8 @@ import { normalizeTemplateMeta } from "./templates.mjs";
 import { normalizeCreationTypeId } from "./creation-provenance.mjs";
 import { CLIPBOARD_VERSION } from "./clipboard-model.mjs";
 import { t } from "./i18n.mjs";
+import { placeNewMember } from "./visual-boards.mjs";
+import { originFromBox } from "./sizing/geometry.mjs";
 
 export const TRANSFER_VERSION = 2;
 export const NOTE_SCHEMA_VERSION = 2;
@@ -215,6 +217,7 @@ export function findFreeSpot(cards, w, h, nearX = 0, nearY = 0, rotation = 0, op
   const originX = finite(nearX) ? nearX : 0;
   const originY = finite(nearY) ? nearY : 0;
   const notes = options?.notes && typeof options.notes === "object" ? options.notes : null;
+  const accept = typeof options?.accept === "function" ? options.accept : () => true;
   const existing = Object.entries(cards ?? {})
     .filter(([, card]) => card && finite(card.x) && finite(card.y))
     .map(([id, card]) => rotatedCardBounds(card, notes?.[id]));
@@ -228,10 +231,10 @@ export function findFreeSpot(cards, w, h, nearX = 0, nearY = 0, rotation = 0, op
         sizing: { mode: "manual", width, minHeight: height },
         rotation
       });
-      if (!existing.some(bounds => boundsOverlap(candidate, bounds))) return { x, y };
+      if (accept({ x, y }) && !existing.some(bounds => boundsOverlap(candidate, bounds))) return { x, y };
     }
   }
-  return { x: originX, y: originY };
+  return accept({ x: originX, y: originY }) ? { x: originX, y: originY } : null;
 }
 
 function normalizeSizing(sizing) {
@@ -939,19 +942,26 @@ function importLabels(labels, { oldNoteId, newNoteId, usedLabelIds }) {
   return imported;
 }
 
-function importCard(sourceCard, note, recipientId, cards, notes, translation = null) {
+function importCard(sourceCard, note, recipientId, cards, notes, subBoards, translation = null) {
   const sizing = normalizeSizing(sourceCard?.sizing);
   const size = cardPlacementSize({ ...sourceCard, sizing }, note);
   const sourceX = finite(sourceCard?.x) ? sourceCard.x : 0;
   const sourceY = finite(sourceCard?.y) ? sourceCard.y : 0;
   const rotation = finite(sourceCard?.rotation) ? sourceCard.rotation : 0;
+  const candidateCard = spot => {
+    const sourceOrigin = sourceCard?.autoSizeOrigin;
+    const origin = finite(sourceOrigin?.x) && finite(sourceOrigin?.y)
+      ? { x: sourceOrigin.x + (spot.x - sourceX), y: sourceOrigin.y + (spot.y - sourceY) }
+      : originFromBox({ x: spot.x, y: spot.y, w: size.width, h: size.height }, rotation);
+    return { x: spot.x, y: spot.y, autoSizeOrigin: origin, rotation };
+  };
+  const accept = spot => !!placeNewMember(subBoards, candidateCard(spot));
   const spot = translation
     ? { x: sourceX + translation.x, y: sourceY + translation.y }
-    : findFreeSpot(cards, size.width, size.height, sourceX, sourceY, rotation, { notes });
-  const sourceOrigin = sourceCard?.autoSizeOrigin;
-  const origin = finite(sourceOrigin?.x) && finite(sourceOrigin?.y)
-    ? { x: sourceOrigin.x + (spot.x - sourceX), y: sourceOrigin.y + (spot.y - sourceY) }
-    : { x: spot.x + size.width / 2, y: spot.y };
+    : findFreeSpot(cards, size.width, size.height, sourceX, sourceY, rotation, { notes, accept });
+  if (!spot || !accept(spot)) throw new Error(t("JN.Board.ChooseDestination"));
+  const origin = candidateCard(spot).autoSizeOrigin;
+  const boardId = placeNewMember(subBoards, candidateCard(spot));
   const anchors = withAnchorAppearance(sanitizeCardAnchorsWithMain(
     sourceCard?.anchors,
     resolveAttachment({ attachment: note.attachment }).mainPinEnabled,
@@ -963,6 +973,7 @@ function importCard(sourceCard, note, recipientId, cards, notes, translation = n
   return {
     x: spot.x,
     y: spot.y,
+    boardId,
     sizing,
     autoSizeOrigin: origin,
     rotation,
@@ -1133,7 +1144,8 @@ export function importPrivateTransfer(workspace, transfer, recipientId, {
     droppedLinks += linkResult.dropped;
     droppedWaypoints += linkResult.droppedWaypoints;
 
-    const card = importCard(entry.card, note, recipientId, result.layout.cards, result.notes, translation);
+    const card = importCard(entry.card, note, recipientId, result.layout.cards, result.notes,
+      result.layout.subBoards, translation);
     result.notes[newId] = note;
     result.layout.cards[newId] = card;
     for (const [oldPinId, pin] of Object.entries(entry.pins ?? {})) {
@@ -1157,9 +1169,11 @@ export function importPrivateTransfer(workspace, transfer, recipientId, {
     if (!newPinId || !isObject(pin)) continue;
     const x = finite(pin.x) ? pin.x + (translation?.x ?? 0) : null;
     const y = finite(pin.y) ? pin.y + (translation?.y ?? 0) : null;
-    if (!validPinPosition("", x, y)) continue;
+    if (!validPinPosition("", x, y)) throw new Error(t("JN.Transfer.Stale"));
+    const boardId = placeNewMember(result.layout.subBoards, { x, y }, "pins");
+    if (!boardId) throw new Error(t("JN.Board.ChooseDestination"));
     result.layout.pins[newPinId] = {
-      noteId: "", x, y, isDefault: false,
+      noteId: "", x, y, boardId, isDefault: false,
       ...(isSafeTargetId(pin.createdBy) ? { createdBy: pin.createdBy } : {}),
       ...appearanceField(pin)
     };

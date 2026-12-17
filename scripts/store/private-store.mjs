@@ -15,7 +15,7 @@ import { isDirectWriteMode } from "./write-mode.mjs";
 import { recordPrivateCanvas } from "./private-store/canvas-history.mjs";
 import { getContainerIds } from "./containers.mjs";
 import { createOrFindPage } from "./page-creation.mjs";
-import { DEFAULT_BOARD_ID, DEFAULT_BOARD_SIZE } from "../visual-boards.mjs";
+import { DEFAULT_BOARD_ID, DEFAULT_BOARD_SIZE, placeNewMember } from "../visual-boards.mjs";
 import { t } from "../i18n.mjs";
 import { importPrivateTransfer } from "../private-transfer.mjs";
 import {
@@ -380,8 +380,12 @@ class PrivateStore {
 
   workspaceHasNotes(page, noteIds) {
     if (!Array.isArray(noteIds) || !noteIds.length) return false;
-    const notes = this.read(page).notes;
-    return noteIds.every(id => Object.hasOwn(notes, id));
+    const workspace = this.read(page);
+    return noteIds.every(id => {
+      const card = workspace.layout?.cards?.[id];
+      return Object.hasOwn(workspace.notes, id) && !!card?.boardId
+        && placeNewMember(workspace.layout.subBoards, card, "cards", card.boardId) === card.boardId;
+    });
   }
 
   /**

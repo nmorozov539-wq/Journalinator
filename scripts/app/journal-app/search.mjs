@@ -268,10 +268,15 @@ export function createSearchController(host) {
   async function createFromSwitcher(title) {
     const query = String(title ?? "").trim();
     if (host._currentView() === "private") {
+      const workspace = host._privateWorkspace();
+      const created = await workspace.createFromQuery(query, { ...workspace.canvas.newCardPosition() });
+      if (!created) {
+        ui.notifications?.warn(t("JN.Board.ChooseDestination"));
+        return;
+      }
       host._query = "";
       host._saveFindState?.();
       closeFind({ restoreFocus: false });
-      await host._privateWorkspace().createFromQuery(query, { ...host._privateWorkspace().canvas.newCardPosition() });
       return;
     }
     if (!host._sharedWritable()) {
@@ -280,8 +285,6 @@ export function createSearchController(host) {
       return;
     }
     const position = host._sharedCanvas().newCardPosition();
-    host._query = "";
-    host._saveFindState?.();
     let appearance;
     try {
       appearance = host._creation.noteCreationAppearance();
@@ -289,7 +292,6 @@ export function createSearchController(host) {
       ui.notifications?.warn(t("JN.Creation.Failed"));
       return null;
     }
-    closeFind({ restoreFocus: false });
     const result = await createSharedNoteFromQuery({
       query,
       x: position.x,
@@ -299,7 +301,13 @@ export function createSearchController(host) {
       requestEditReply,
       onCreated: host._creation.prepareCreationEdit()
     });
-    if (!result.ok) ui.notifications?.warn(t("JN.Creation.Failed"));
+    if (!result.ok) {
+      ui.notifications?.warn(t("JN.Board.ChooseDestination"));
+      return;
+    }
+    host._query = "";
+    host._saveFindState?.();
+    closeFind({ restoreFocus: false });
     filterCanvasForSearch();
   }
 

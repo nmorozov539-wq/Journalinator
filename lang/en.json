@@ -716,6 +716,7 @@
   "JN.Board.Resize": "Resize from a corner; the frame follows the board size",
   "JN.Board.Delete": "Delete board only; keep notes",
   "JN.Board.Rejected": "The board could not be changed. Refresh and try again.",
+  "JN.Board.ChooseDestination": "Choose a point on a board's cork and try again. Your work is still available.",
   "JN.Board.Tool": "Board",
   "JN.Board.Reload": "Journalinator: reload the page with Ctrl+F5 after installing the Boards build.",
   "JN.Stamp.amber-fleur": "Amber: Lily",

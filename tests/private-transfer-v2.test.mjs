@@ -175,7 +175,8 @@ function emptyWorkspace() {
   return {
     format: 3,
     notes: {},
-    layout: { cards: {}, labels: {}, pins: {}, pinLinks: {}, viewport: null },
+    layout: { cards: {}, labels: {}, pins: {}, pinLinks: {}, viewport: null,
+      subBoards: { default: { x: -100, y: -100, width: 3000, height: 2000, name: 'Test board' } } },
     trash: [],
     history: {}
   };
@@ -340,7 +341,7 @@ test("import allocates fresh ids and remaps links, routes, pins, labels and anch
   assert.equal(Object.hasOwn(link, "hidden"), false);
 
   const card = imported.workspace.layout.cards[alphaId];
-  assert.deepEqual(Object.keys(card).sort(), CARD_KEYS);
+  assert.deepEqual(Object.keys(card).sort(), [...CARD_KEYS, "boardId"].sort());
   assert.deepEqual(card.sizing, { mode: "manual", width: 300, minHeight: 150 });
   assert.deepEqual(Object.keys(card.anchors).sort(), ["main", "pin-anchor"]);
   assert.equal(card.anchors["pin-anchor"].x, 0.2);
@@ -494,6 +495,9 @@ test("createNote seeds autoSizeOrigin at the rotated main-pin world point", asyn
   const socket = await import("../scripts/socket.mjs");
   socket.registerSocket();
   const layoutPage = containers.shared.pages.get(containers.ids.layoutPage);
+  layoutPage.system.subBoards = {
+    default: { x: -100, y: -100, width: 3000, height: 2000, name: 'Test board' }
+  };
   const originalRandomID = foundry.utils.randomID;
   const wasGM = sender.isGM;
   sender.isGM = true;

@@ -73,6 +73,11 @@ export function resolvePlacement(subBoards,point,currentId=null,requestedId=null
       && containsCorkPoint(subBoards[currentId],point)) return currentId;
   return boardForPoint(subBoards,point);
 }
+/** A new record never inherits a source workspace's board ID. */
+export function placeNewMember(subBoards, item, kind = 'cards', requestedId = null) {
+  const point = kind === 'cards' ? cardBoardPoint(item) : item;
+  return resolvePlacement(subBoards, point, null, requestedId);
+}
 /** Invalid and out-of-frame records still count as members until explicitly repaired. */
 export function membersOf(layout,boardId) {
   const members={cards:[],pins:[],labels:[]};
