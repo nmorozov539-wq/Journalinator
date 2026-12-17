@@ -87,7 +87,7 @@ export function findFreeSpot(cards, w, h, nearX, nearY, rotation = 0, notes = nu
     } });
     if (accept({ x, y }) && !existing.some(bounds => boundsOverlap(candidate, bounds))) return { x, y };
   }
-  return accept({ x: originX, y: originY }) ? { x: originX, y: originY } : null;
+  return null;
 }
 
 /**

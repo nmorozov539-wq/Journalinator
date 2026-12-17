@@ -4,10 +4,10 @@ import { installFoundry, makeContainers, makeUser } from './fake-foundry.mjs';
 import { reconcileDirectPermissions } from '../scripts/store/direct-permissions.mjs';
 import { MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT } from '../scripts/store/write-mode.mjs';
 import { dispatchDirect } from '../scripts/socket/direct.mjs';
-import { importPrivateTransfer } from '../scripts/private-transfer.mjs';
+import { importPrivateTransfer, findFreeSpot as findTransferSpot } from '../scripts/private-transfer.mjs';
 import { placeNewMember } from '../scripts/visual-boards.mjs';
 import { handleCreateNote } from '../scripts/socket/handlers/edit-session.mjs';
-import { makePrivateNote } from '../scripts/store/private-store/notes.mjs';
+import { makePrivateNote, findFreeSpot as findPrivateSpot } from '../scripts/store/private-store/notes.mjs';
 import { createSearchController } from '../scripts/app/journal-app/search.mjs';
 
 const gm = makeUser('PlacementGM00001', { isGM: true });
@@ -152,6 +152,15 @@ test('private creation selects cork after tilt and refuses a missing board', () 
   assert.throws(() => makePrivateNote({ body: 'Private', x: 1300, y: 200,
     strictPlacement: true, requestedBoardId: 'a',
     subBoards: { a: board(), b: board(1400) } }), /board.*cork/i);
+});
+
+test('bounded automatic placement refuses when every accepted point is occupied', () => {
+  const cards = { existing: { x: 200, y: 200, sizing: {
+    mode: 'manual', width: 220, minHeight: 120
+  }, rotation: 0 } };
+  const accept = spot => spot.x === 200 && spot.y === 200;
+  assert.equal(findPrivateSpot(cards, 220, 120, 200, 200, 0, null, accept), null);
+  assert.equal(findTransferSpot(cards, 220, 120, 200, 200, 0, { accept }), null);
 });
 
 test('Find retries an interrupted creation with one identity and gives the next creation a new one', async () => {
