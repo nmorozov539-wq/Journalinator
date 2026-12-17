@@ -16,6 +16,7 @@ import { resolveAttachment } from "../../presentation.mjs";
 import { resolveSkin, seededSkin, tiltForSkin } from "../../skins/registry.mjs";
 import { originFromBox } from "../../sizing/geometry.mjs";
 import { placeNewMember } from "../../visual-boards.mjs";
+import { freeSpotCandidates } from "../../board/free-spot.mjs";
 import { normalizeTemplateMeta, templateSkin } from "../../templates.mjs";
 import { normalizeCreationTypeId } from "../../creation-provenance.mjs";
 import {
@@ -24,7 +25,6 @@ import {
 } from "./workspace.mjs";
 
 const CARD_PADDING = 16;
-const PLACEMENT_STEP = 45;
 
 export function deriveNoteName(note) {
   let parsed = null;
@@ -81,15 +81,11 @@ export function findFreeSpot(cards, w, h, nearX, nearY, rotation = 0, notes = nu
   const existing = Object.entries(cards ?? {})
     .filter(([, card]) => card && finite(card.x) && finite(card.y))
     .map(([id, card]) => rotatedCardBounds(card, notes?.[id]));
-  for (let radius = 0; radius < 40; radius++) {
-    for (let step = 0; step < 8; step += 1) {
-      const x = originX + Math.cos(step * 0.785) * radius * PLACEMENT_STEP;
-      const y = originY + Math.sin(step * 0.785) * radius * PLACEMENT_STEP;
-      const candidate = rotatedCardBounds({ x, y, sizing: {
-        mode: "manual", width, minHeight: height
-      } });
-      if (accept({ x, y }) && !existing.some(bounds => boundsOverlap(candidate, bounds))) return { x, y };
-    }
+  for (const { x, y } of freeSpotCandidates(originX, originY)) {
+    const candidate = rotatedCardBounds({ x, y, sizing: {
+      mode: "manual", width, minHeight: height
+    } });
+    if (accept({ x, y }) && !existing.some(bounds => boundsOverlap(candidate, bounds))) return { x, y };
   }
   return accept({ x: originX, y: originY }) ? { x: originX, y: originY } : null;
 }
@@ -100,7 +96,8 @@ export function findFreeSpot(cards, w, h, nearX, nearY, rotation = 0, notes = nu
  */
 export function makePrivateNote({
   body = "", layout = "plain", skin = null, template = null, creationTypeId = null,
-  appearance = null, noteId, x = 0, y = 0, cards = {}, notes = null, subBoards = {}
+  appearance = null, noteId, x = 0, y = 0, cards = {}, notes = null, subBoards = {},
+  strictPlacement = false, requestedBoardId = null
 } = {}) {
   const id = typeof noteId === "string" && noteId ? noteId : randomID();
   const resolvedLayout = isLayout(layout) ? layout : "plain";
@@ -117,14 +114,15 @@ export function makePrivateNote({
   const width = size.widths[0];
   const height = size.minHeight;
   const rotation = tiltForSkin(resolvedSkin);
-  const spot = findFreeSpot(cards, width, height, x, y, rotation, notes, candidate =>
-    !!placeNewMember(subBoards, {
+  const accepts = candidate => !!placeNewMember(subBoards, {
       ...candidate,
       autoSizeOrigin: originFromBox({ x: candidate.x, y: candidate.y, w: width, h: height }, rotation)
-    }));
+    }, "cards", requestedBoardId);
+  const spot = strictPlacement ? (accepts({ x, y }) ? { x, y } : null)
+    : findFreeSpot(cards, width, height, x, y, rotation, notes, accepts);
   if (!spot) throw new Error(t("JN.Board.ChooseDestination"));
   const origin = originFromBox({ x: spot.x, y: spot.y, w: width, h: height }, rotation);
-  const boardId = placeNewMember(subBoards, { ...spot, autoSizeOrigin: origin });
+  const boardId = placeNewMember(subBoards, { ...spot, autoSizeOrigin: origin }, "cards", requestedBoardId);
   const ownerId = game.user?.id ?? "";
   const now = Date.now();
   const cleanCreationTypeId = normalizeCreationTypeId(creationTypeId);

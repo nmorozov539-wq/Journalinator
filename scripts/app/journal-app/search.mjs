@@ -61,6 +61,7 @@ export function renderSearchBox({
 }
 
 export function createSearchController(host) {
+  let pendingCreate = null;
   function matchesQuery(note, q) {
     if (!q) return true;
     const author = game.users.get(note.system.authorId)?.name ?? "";
@@ -267,6 +268,7 @@ export function createSearchController(host) {
 
   async function createFromSwitcher(title) {
     const query = String(title ?? "").trim();
+    if (pendingCreate?.query !== query) pendingCreate = null;
     if (host._currentView() === "private") {
       const workspace = host._privateWorkspace();
       const created = await workspace.createFromQuery(query, { ...workspace.canvas.newCardPosition() });
@@ -284,7 +286,8 @@ export function createSearchController(host) {
       else host._warnIncompatible();
       return;
     }
-    const position = host._sharedCanvas().newCardPosition();
+    const position = pendingCreate?.position ?? host._sharedCanvas().newCardPosition();
+    pendingCreate ??= { query, id: foundry.utils.randomID(), position };
     let appearance;
     try {
       appearance = host._creation.noteCreationAppearance();
@@ -296,6 +299,7 @@ export function createSearchController(host) {
       query,
       x: position.x,
       y: position.y,
+      requestId: pendingCreate.id,
       clientSessionId,
       appearance,
       requestEditReply,
@@ -305,6 +309,7 @@ export function createSearchController(host) {
       ui.notifications?.warn(t("JN.Board.ChooseDestination"));
       return;
     }
+    pendingCreate = null;
     host._query = "";
     host._saveFindState?.();
     closeFind({ restoreFocus: false });
@@ -407,6 +412,7 @@ export function createSearchController(host) {
   function bind(root) {
     const search = root.querySelector(".journalinator-search");
     search?.addEventListener("input", ev => {
+      if (pendingCreate?.query !== ev.target.value.trim()) pendingCreate = null;
       host._query = ev.target.value;
       host._switcherOpen = true;
       host._switcherHighlight = 0;

@@ -751,7 +751,7 @@ export async function handleDirectBoardPinAction(shared, message, senderUserId) 
     const changes = {
       [`system.pins.${address.pinId}.x`]: action.x,
       [`system.pins.${address.pinId}.y`]: action.y,
-      [`system.pins.${address.pinId}.boardId`]: boardId
+      ...(boardId !== pin.boardId ? { [`system.pins.${address.pinId}.boardId`]: boardId } : {})
     };
     const write = await writeLayout(layout, changes);
     return write.ok ? { ...write, pinId: address.pinId } : write;

@@ -201,7 +201,7 @@ export async function updateLabel(ws, id, fields = {}) {
   const ok = await save(ws, data => {
     const target = own(data.layout.labels, id);
     if (!target) return;
-    if (!target.noteId) {
+    if (!target.noteId && (Object.hasOwn(patch, "x") || Object.hasOwn(patch, "y"))) {
       const boardId = resolvePlacement(data.layout.subBoards,
         { x: patch.x ?? target.x, y: patch.y ?? target.y }, target.boardId, fields.boardId);
       if (!boardId) throw new Error(t("JN.Board.ChooseDestination"));

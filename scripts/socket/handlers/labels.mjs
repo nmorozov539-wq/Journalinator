@@ -78,7 +78,7 @@ export async function handleUpdateLabel(shared, message, senderUserId) {
           !!label.noteId && !!stampUrl(label.stamp) && isStampCorner(corner)
       });
       if (!patch) return;
-      if (!label.noteId) {
+      if (!label.noteId && (Object.hasOwn(patch, "x") || Object.hasOwn(patch, "y"))) {
         const boardId = resolvePlacement(layout.system.subBoards,
           { x: patch.x ?? label.x, y: patch.y ?? label.y }, label.boardId, message.boardId);
         if (!boardId) return;

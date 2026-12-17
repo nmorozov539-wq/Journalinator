@@ -10,6 +10,7 @@ import {
   creationPlacementForEntry, openCreationMenu, openCreationPicker, resolveCreationSelection
 } from "./creation-menu.mjs";
 import { t } from "../i18n.mjs";
+import { boardForPoint } from "../visual-boards.mjs";
 import * as persistence from "./private-workspace/persistence.mjs";
 import * as notesActions from "./private-workspace/notes.mjs";
 import * as layoutActions from "./private-workspace/layout.mjs";
@@ -328,6 +329,11 @@ export default class PrivateWorkspace {
   /** Opens the shared creation picker, anchored to a toolbar button or board point. */
   openCreationMenuAt({ x = 0, y = 0, clientX, clientY, anchor = null } = {}) {
     if (!this.page) return null;
+    const boardId = boardForPoint(this.workspace?.layout?.subBoards, { x, y });
+    if (!boardId) {
+      ui.notifications?.warn(t("JN.Board.ChooseDestination"));
+      return null;
+    }
     const rect = this.canvas.root.getBoundingClientRect?.() ?? { left: 0, top: 0 };
     const screenX = Number.isFinite(clientX) && clientX > 0
       ? clientX
@@ -347,7 +353,9 @@ export default class PrivateWorkspace {
             x: topLeft.x,
             y: topLeft.y,
             appearance: resolved.appearance ?? null,
-            bodyOverride: resolved.preset?.content ?? null
+            bodyOverride: resolved.preset?.content ?? null,
+            strictPlacement: true,
+            boardId
           });
           return null;
         }
@@ -375,7 +383,9 @@ export default class PrivateWorkspace {
             x: topLeft.x,
             y: topLeft.y,
             appearance: resolvedChoice.appearance ?? null,
-            bodyOverride: resolvedChoice.preset?.content ?? null
+            bodyOverride: resolvedChoice.preset?.content ?? null,
+            strictPlacement: true,
+            boardId
           });
         }
       });
@@ -385,7 +395,7 @@ export default class PrivateWorkspace {
       clientX: screenX,
       clientY: screenY,
       t,
-      onChoose: templateId => { void this.createFromTemplate(templateId, { x, y }); }
+      onChoose: templateId => { void this.createFromTemplate(templateId, { x, y, strictPlacement: true, boardId }); }
     });
   }
 

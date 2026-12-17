@@ -35,6 +35,7 @@ import { normalizeCreationTypeId } from "./creation-provenance.mjs";
 import { CLIPBOARD_VERSION } from "./clipboard-model.mjs";
 import { t } from "./i18n.mjs";
 import { placeNewMember } from "./visual-boards.mjs";
+import { freeSpotCandidates } from "./board/free-spot.mjs";
 import { originFromBox } from "./sizing/geometry.mjs";
 
 export const TRANSFER_VERSION = 2;
@@ -56,7 +57,6 @@ const SIZING_WIDTH_MAX = 800;
 const SIZING_MIN_HEIGHT_MIN = 80;
 const SIZING_MIN_HEIGHT_MAX = 1600;
 const CARD_PADDING = 16;
-const PLACEMENT_STEP = 45;
 
 const UNSUPPORTED_TRANSFER =
   "Unsupported transfer format. This build accepts v2 note transfers only.";
@@ -221,18 +221,14 @@ export function findFreeSpot(cards, w, h, nearX = 0, nearY = 0, rotation = 0, op
   const existing = Object.entries(cards ?? {})
     .filter(([, card]) => card && finite(card.x) && finite(card.y))
     .map(([id, card]) => rotatedCardBounds(card, notes?.[id]));
-  for (let radius = 0; radius < 40; radius++) {
-    for (let step = 0; step < 8; step++) {
-      const x = originX + Math.cos(step * 0.785) * radius * PLACEMENT_STEP;
-      const y = originY + Math.sin(step * 0.785) * radius * PLACEMENT_STEP;
-      const candidate = rotatedCardBounds({
-        x,
-        y,
-        sizing: { mode: "manual", width, minHeight: height },
-        rotation
-      });
-      if (accept({ x, y }) && !existing.some(bounds => boundsOverlap(candidate, bounds))) return { x, y };
-    }
+  for (const { x, y } of freeSpotCandidates(originX, originY)) {
+    const candidate = rotatedCardBounds({
+      x,
+      y,
+      sizing: { mode: "manual", width, minHeight: height },
+      rotation
+    });
+    if (accept({ x, y }) && !existing.some(bounds => boundsOverlap(candidate, bounds))) return { x, y };
   }
   return accept({ x: originX, y: originY }) ? { x: originX, y: originY } : null;
 }

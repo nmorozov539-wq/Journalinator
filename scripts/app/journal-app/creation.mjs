@@ -147,10 +147,12 @@ export async function createSharedNoteFromQuery({
   y,
   clientSessionId,
   appearance = null,
+  requestId = null,
   requestEditReply,
   onCreated
 } = {}) {
   const model = quickCreateModel(query, { x, y, clientSessionId, appearance });
+  if (requestId) model.message.requestId = requestId;
   if (typeof requestEditReply !== "function") return { ok: false, reason: "transport" };
   let reply;
   try {
@@ -212,6 +214,15 @@ export function createCreationController(host) {
   const storedState = readCreationState();
   let shortcutChoice = null;
   let activeMenu = null;
+  let pendingCreation = null;
+  function creationRequestId(key) {
+    if (pendingCreation?.key !== key) pendingCreation = { key, id: foundry.utils.randomID() };
+    return pendingCreation.id;
+  }
+  function finishCreation(result) {
+    if (result?.ok) pendingCreation = null;
+    return result;
+  }
   host._creationSelection = Object.freeze(storedState.selection);
   host._creationDefaultEnabled = storedState.enabled;
 
@@ -434,9 +445,12 @@ export function createCreationController(host) {
       appearance: creationAppearance,
       bodyOverride: choice.bodyOverride ?? null,
       creationTypeId: choice.entry.id,
+      requestId: creationRequestId(JSON.stringify(["entry", choice.entry.id, choice.bodyOverride,
+        x, y, creationAppearance])),
       requestEditReply,
       onCreated: prepareCreationEdit()
     });
+    finishCreation(result);
     if (!result.ok) {
       ui.notifications?.warn(t("JN.Creation.Failed"));
       return null;
@@ -628,9 +642,11 @@ export function createCreationController(host) {
       clientSessionId,
       appearance: creationAppearance,
       creationTypeId: creationTypeIdForTemplate(templateId),
+      requestId: creationRequestId(JSON.stringify(["menu", templateId, x, y, creationAppearance])),
       requestEditReply,
       onCreated: prepareCreationEdit()
     });
+    finishCreation(result);
     if (!result.ok) {
       ui.notifications?.warn(t("JN.Creation.Failed"));
       return null;

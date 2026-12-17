@@ -181,6 +181,7 @@ export async function createNoteFromEntry({
   appearance = null,
   bodyOverride = null,
   creationTypeId = null,
+  requestId = null,
   requestEditReply,
   onCreated
 } = {}) {
@@ -190,6 +191,7 @@ export async function createNoteFromEntry({
   const payload = buildCreationPayloadFromEntry(entry, {
     x, y, clientSessionId, appearance, creationTypeId: requestedCreationTypeId, bodyOverride
   });
+  if (requestId) payload.requestId = requestId;
   if (typeof requestEditReply !== "function") return { ok: false, reason: "transport" };
   let reply;
   try {
@@ -754,6 +756,7 @@ export async function createNoteFromMenu({
   clientSessionId,
   appearance = null,
   creationTypeId = null,
+  requestId = null,
   requestEditReply,
   onCreated
 } = {}) {
@@ -762,6 +765,7 @@ export async function createNoteFromMenu({
   const payload = buildCreationPayload(choice.id, {
     x, y, clientSessionId, appearance, creationTypeId: requestedCreationTypeId
   });
+  if (requestId) payload.requestId = requestId;
   if (typeof requestEditReply !== "function") return { ok: false, reason: "transport" };
   let reply;
   try {

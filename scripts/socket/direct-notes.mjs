@@ -33,6 +33,7 @@
  */
 
 import { cardBox } from "../board/geometry.mjs";
+import { freeSpotCandidates } from "../board/free-spot.mjs";
 import { cardPorts } from "../card-ports.mjs";
 import { resolveAttachment, sanitizeCardAnchors } from "../presentation.mjs";
 import {
@@ -90,10 +91,7 @@ function cardSize(card) {
 
 /** Conservative spiral copied from the relay handler: no new placement policy is invented. */
 function findFreeSpot(cards, w, h, nearX, nearY) {
-  for (let r = 0; r < 40; r++) {
-    for (let k = 0; k < 8; k++) {
-      const x = nearX + Math.cos(k * 0.785) * r * 45;
-      const y = nearY + Math.sin(k * 0.785) * r * 45;
+  for (const { x, y } of freeSpotCandidates(nearX, nearY)) {
       const overlaps = Object.values(cards ?? {}).some(c => {
         const { w: cw, h: ch } = cardSize(c);
         const cx = Number.isFinite(c?.x) ? c.x : 0;
@@ -101,7 +99,6 @@ function findFreeSpot(cards, w, h, nearX, nearY) {
         return !(x + w + 16 < cx || x > cx + cw + 16 || y + h + 16 < cy || y > cy + ch + 16);
       });
       if (!overlaps) return { x, y };
-    }
   }
   return { x: nearX, y: nearY };
 }

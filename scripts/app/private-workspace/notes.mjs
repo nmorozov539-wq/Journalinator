@@ -49,7 +49,8 @@ export async function createFromSelection(ws, selection, { x = 0, y = 0 } = {}) 
   });
 }
 
-export async function createFromEntry(ws, entry, { x = 0, y = 0, appearance = null, bodyOverride = null } = {}) {
+export async function createFromEntry(ws, entry, { x = 0, y = 0, appearance = null, bodyOverride = null,
+  strictPlacement = false, boardId = null } = {}) {
   if (!ws.page) return null;
   const seed = creationSeedForEntry(entry);
   return createNote(ws, {
@@ -60,12 +61,15 @@ export async function createFromEntry(ws, entry, { x = 0, y = 0, appearance = nu
     creationTypeId: entry.id,
     x,
     y,
+    strictPlacement,
+    requestedBoardId: boardId,
     focus: seed.focus,
     appearance
   });
 }
 
-export async function createFromTemplate(ws, templateId, { x = 0, y = 0 } = {}) {
+export async function createFromTemplate(ws, templateId, { x = 0, y = 0, strictPlacement = false,
+  boardId = null } = {}) {
   if (!ws.page) return null;
   const choice = getCreationChoice(templateId);
   return createNote(ws, {
@@ -76,6 +80,8 @@ export async function createFromTemplate(ws, templateId, { x = 0, y = 0 } = {}) 
     creationTypeId: creationTypeIdForTemplate(choice.id),
     x,
     y,
+    strictPlacement,
+    requestedBoardId: boardId,
     focus: choice.focus
   });
 }
@@ -88,7 +94,8 @@ export function createFromQuery(ws, query, { x = 0, y = 0 } = {}) {
 
 async function createNote(ws, {
   body = "", layout = "plain", skin = null, template = null, creationTypeId = null,
-  x = 0, y = 0, focus = "body-start", appearance = null
+  x = 0, y = 0, focus = "body-start", appearance = null,
+  strictPlacement = false, requestedBoardId = null
 }) {
   let note;
   let card;
@@ -104,7 +111,8 @@ async function createNote(ws, {
   const ok = await save(ws, data => {
     ({ note, card } = privateStore.makeNote({
       body, layout, skin, template, creationTypeId, appearance: creationAppearance,
-      x, y, cards: data.layout.cards, notes: data.notes, subBoards: data.layout.subBoards
+      x, y, cards: data.layout.cards, notes: data.notes, subBoards: data.layout.subBoards,
+      strictPlacement, requestedBoardId
     }));
     data.notes[note.id] = note;
     data.layout.cards[note.id] = card;

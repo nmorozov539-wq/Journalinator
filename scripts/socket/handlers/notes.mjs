@@ -22,6 +22,7 @@ import {
 import { acknowledgeWriteApplied, notifyUser } from "../transport.mjs";
 import { t } from "../../i18n.mjs";
 import { placeNewMember } from "../../visual-boards.mjs";
+import { freeSpotCandidates } from "../../board/free-spot.mjs";
 
 /** Initial card geometry shared by fresh creation and the creation-retry recovery path. */
 function buildInitialCard(fields, seeded, senderUserId) {
@@ -341,16 +342,12 @@ function placementSize(card) {
 
 /** Spiral search for a free spot near `(x,y)` that doesn't overlap any existing card (prototype's `free()`). */
 function findFreeSpot(cards, w, h, nearX, nearY) {
-  for (let r = 0; r < 40; r++) {
-    for (let k = 0; k < 8; k++) {
-      const x = nearX + Math.cos(k * 0.785) * r * 45;
-      const y = nearY + Math.sin(k * 0.785) * r * 45;
+  for (const { x, y } of freeSpotCandidates(nearX, nearY)) {
       const overlaps = Object.values(cards).some(c => {
         const { w: cw, h: ch } = placementSize(c);
         return !(x + w + 16 < c.x || x > c.x + cw + 16 || y + h + 16 < c.y || y > c.y + ch + 16);
       });
       if (!overlaps) return { x, y };
-    }
   }
   return { x: nearX, y: nearY };
 }
