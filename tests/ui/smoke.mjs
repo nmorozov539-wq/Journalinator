@@ -148,8 +148,12 @@ test("empty-board creation opens the Blank/Document/Profile menu and mounts the 
 
     document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
     await waitFor(() => host.querySelector(".jn-source-input") === null);
+    const sharedCanvas = app._sharedCanvas();
+    const boardRect = sharedCanvas.root.getBoundingClientRect();
     host.querySelector(".jn-canvas").dispatchEvent(new MouseEvent("dblclick", {
-      bubbles: true, cancelable: true, clientX: 1200, clientY: 800
+      bubbles: true, cancelable: true,
+      clientX: boardRect.left + sharedCanvas.view.x + 900 * sharedCanvas.view.k,
+      clientY: boardRect.top + sharedCanvas.view.y + 500 * sharedCanvas.view.k
     }));
     await waitFor(() => document.querySelector('.jn-creation-picker [data-creation-entry="blank"]'));
     document.querySelector('.jn-creation-picker [data-creation-entry="blank"]').click();
@@ -308,8 +312,8 @@ test("a private workspace mounts v2 cards with derived titles and no shared-note
   const page = await privateStore.createFor(gm);
   const workspace = privateStore.read(page);
   const made = privateStore.makeNote({
-    body: "# Private smoke\n\nWorkspace body", x: 30, y: 30,
-    cards: workspace.layout.cards
+    body: "# Private smoke\n\nWorkspace body", x: 200, y: 200,
+    cards: workspace.layout.cards, subBoards: workspace.layout.subBoards
   });
   workspace.notes[made.note.id] = made.note;
   workspace.layout.cards[made.note.id] = made.card;

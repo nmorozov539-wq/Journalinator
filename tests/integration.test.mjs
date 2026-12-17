@@ -1,3 +1,5 @@
+import { TEST_SUB_BOARDS } from "./board-fixtures.mjs";
+import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
 /**
  * End-to-end integration over the fake Foundry data layer.
  *
@@ -18,7 +20,7 @@ const gm = makeUser("IntegrationGM0001", { isGM: true, name: "GM" });
 const player = makeUser("IntegrationPlayer1", { name: "Player" });
 const env = installFoundry({ user: gm, users: [gm, player] });
 
-const containers = await makeContainers(env);
+const containers = await makeContainers(env, { boards: TEST_SUB_BOARDS });
 const socket = await import("../scripts/socket.mjs");
 const edit = await import("../scripts/edit-session.mjs");
 const { notesStore } = await import("../scripts/store/notes-store.mjs");
@@ -274,7 +276,7 @@ test("shared-to-private transfer and private publishing carry schema v2 data", a
 test("private workspace writes never leak into shared notes, activity or history", async () => {
   const privatePage = await privateStore.createFor(player);
   const workspace = privateStore.read(privatePage);
-  const made = privateStore.makeNote({
+  const made = makeNoteOnTestBoard(privateStore, {
     body: "# Private only\n\nSecret-free but isolated", x: 20, y: 20,
     cards: workspace.layout.cards
   });

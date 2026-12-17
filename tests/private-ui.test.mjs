@@ -1,3 +1,4 @@
+import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
@@ -137,7 +138,7 @@ async function discard(workspace, slot) {
 }
 
 function addNote(workspace, body, { layout = "plain", template = null, x = 20, y = 20 } = {}) {
-  const { note, card } = privateStore.makeNote({
+  const { note, card } = makeNoteOnTestBoard(privateStore, {
     body, layout, template, x, y,
     cards: workspace.layout().cards,
     notes: workspace.workspace.notes
@@ -239,7 +240,7 @@ test("+ Note and empty double-click open the shared Blank/Document/Profile menu"
   const page = await createPageFor(user);
   const { workspace, slot } = await mountWorkspace(page);
   try {
-    const point = workspace.canvas.newCardPosition();
+    const point = { x: 200, y: 200 };
     const menu = workspace.openCreationMenuAt(point);
     assert.ok(menu?.element?.isConnected);
     assert.deepEqual(
@@ -716,20 +717,20 @@ test("private label and stamp controls persist without undefined callbacks", asy
     const { note } = addNote(workspace, "stamp target", { x: 40, y: 40 });
     await persist(workspace, page);
     workspace.reloadWorkspace();
-    assert.equal(await workspace.addLabel({ x: 12, y: 18, text: "Secret" }), true);
+    assert.equal(await workspace.addLabel({ x: 212, y: 218, text: "Secret" }), true);
     const labelId = Object.keys(workspace.workspace.layout.labels)
       .find(id => workspace.workspace.layout.labels[id].text === "Secret");
     assert.ok(labelId, "addLabel created a stored label");
     assert.deepEqual(
       [workspace.workspace.layout.labels[labelId].x, workspace.workspace.layout.labels[labelId].y],
-      [12, 18]
+      [212, 218]
     );
 
-    assert.equal(await workspace.updateLabel(labelId, { x: 30, y: 40, size: 20 }), true);
+    assert.equal(await workspace.updateLabel(labelId, { x: 230, y: 240, size: 20 }), true);
     assert.deepEqual(
       [workspace.workspace.layout.labels[labelId].x, workspace.workspace.layout.labels[labelId].y,
         workspace.workspace.layout.labels[labelId].size],
-      [30, 40, 20]
+      [230, 240, 20]
     );
 
     const prompt = foundry.applications.api.DialogV2.prompt;
@@ -798,7 +799,7 @@ test("private label APIs reject unsafe ids and silent normalization loss", async
     assert.equal(stamp.corner, "top-left", "restyling without a corner preserves it");
     assert.equal(stamp.color, "#b85347", "restyling without an ink uses the canonical red");
 
-    assert.equal(await workspace.addLabel({ x: 4, y: 5, text: "Free label" }), true);
+    assert.equal(await workspace.addLabel({ x: 204, y: 205, text: "Free label" }), true);
     const labelId = Object.keys(workspace.workspace.layout.labels)
       .find(id => workspace.workspace.layout.labels[id].text === "Free label");
     assert.ok(labelId);
@@ -928,8 +929,8 @@ test("private writes use one fresh snapshot, serialize and never clobber a newer
     let results;
     try {
       results = await Promise.all([
-        workspace.addLabel({ x: 1, y: 2, text: "one" }),
-        workspace.addLabel({ x: 3, y: 4, text: "two" })
+        workspace.addLabel({ x: 201, y: 202, text: "one" }),
+        workspace.addLabel({ x: 203, y: 204, text: "two" })
       ]);
     } finally {
       privateStore.save = originalSave;
@@ -942,7 +943,7 @@ test("private writes use one fresh snapshot, serialize and never clobber a newer
 
     // The other tab was mounted before those writes; its next write must apply to the fresh
     // snapshot and keep the first tab's labels instead of overwriting them.
-    assert.equal(await other.addLabel({ x: 5, y: 6, text: "three" }), true);
+    assert.equal(await other.addLabel({ x: 205, y: 206, text: "three" }), true);
     const after = privateStore.read(page).layout.labels;
     assert.equal(Object.values(after).filter(label => label.text === "one").length, 1);
     assert.equal(Object.values(after).filter(label => label.text === "three").length, 1);
@@ -1014,7 +1015,7 @@ test("an explicit stale revision fails without writing, and a queued write canno
       return originalSave.apply(privateStore, args);
     };
     try {
-      const pending = workspace.addLabel({ x: 7, y: 8, text: "old page" });
+      const pending = workspace.addLabel({ x: 207, y: 208, text: "old page" });
       workspace.setPage(second);
       const result = await pending;
       assert.equal(result, false, "a queued write is abandoned when the page changes");
@@ -1088,10 +1089,11 @@ test("private keyboard copy/paste uses the private clipboard", async () => {
   const user = freshUser();
   const page = await createPageFor(user);
   const workspace = privateStore.read(page);
-  const { note, card } = privateStore.makeNote({
+  const { note, card } = makeNoteOnTestBoard(privateStore, {
     body: "# Keyboard\n\nCopy me", layout: "profile",
     template: { id: "profile", slots: { title: true, image: true, annotation: false } },
-    x: 20, y: 20, cards: workspace.layout.cards, notes: workspace.notes
+    x: 200, y: 200, cards: workspace.layout.cards, notes: workspace.notes,
+    subBoards: workspace.layout.subBoards
   });
   workspace.notes[note.id] = note;
   workspace.layout.cards[note.id] = card;
@@ -1114,6 +1116,7 @@ test("private keyboard copy/paste uses the private clipboard", async () => {
     }));
 
     const canvas = app.element.querySelector(".jn-canvas");
+    app._privateWorkspace().canvas.newCardPosition = () => ({ x: 400, y: 300 });
     const data = {
       values: new Map(),
       setData(type, value) { this.values.set(type, String(value)); },
@@ -1431,7 +1434,7 @@ test("a viewport flush is serialized behind the captured page write queue", asyn
       return originalSave.apply(privateStore, args);
     };
     try {
-      const pendingWrite = workspace.addLabel({ x: 5, y: 6, text: "first" });
+      const pendingWrite = workspace.addLabel({ x: 205, y: 206, text: "first" });
       workspace.pendingViewport = {
         pageId: page.id,
         value: { x: 21, y: 22, zoom: 1 }

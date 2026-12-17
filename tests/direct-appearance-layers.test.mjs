@@ -1,3 +1,4 @@
+import { TEST_SUB_BOARDS } from "./board-fixtures.mjs";
 /**
  * Direct-mode appearance, layers and geometry (Ticket G).
  *
@@ -29,7 +30,7 @@ foundry.applications = {
     DialogV2: { confirm: async () => true, prompt: async () => null, wait: async () => null }
   }
 };
-const containers = await makeContainers(env);
+const containers = await makeContainers(env, { boards: TEST_SUB_BOARDS });
 await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT);
 const setup = await reconcileDirectPermissions();
 assert.equal(setup.ok, true);

@@ -1,3 +1,4 @@
+import { TEST_SUB_BOARDS } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
@@ -8,7 +9,7 @@ const NOTE_TYPE = `${MODULE_ID}.note`;
 const gm = makeUser("GMuser0000000001", { isGM: true, name: "GM" });
 const player = makeUser("Player0000000001", { name: "Player One" });
 const env = installFoundry({ user: gm, users: [gm, player] });
-const containers = await makeContainers(env);
+const containers = await makeContainers(env, { boards: TEST_SUB_BOARDS });
 const socket = await import("../scripts/socket.mjs");
 
 socket.registerSocket();

@@ -1,3 +1,4 @@
+import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
 /**
  * UI refresh integration: one Find surface with per-canvas state, rail
  * popover dismissal/focus rules and persistence isolation.
@@ -440,7 +441,7 @@ test("shared lease events do not rebuild an unrelated private board", async () =
   privateStore.findActive(gm.id) ?? await privateStore.createFor(gm);
   const privatePage = privateStore.findActive(gm.id);
   const workspace = privateStore.read(privatePage);
-  const made = privateStore.makeNote({
+  const made = makeNoteOnTestBoard(privateStore, {
     body: "# Private board", x: 40, y: 40, cards: workspace.layout.cards, notes: workspace.notes
   });
   workspace.notes[made.note.id] = made.note;

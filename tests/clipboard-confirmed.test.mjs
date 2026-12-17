@@ -1,10 +1,11 @@
+import { TEST_SUB_BOARDS } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
 
 const gm = makeUser("ClipboardServer1", { isGM: true });
 const env = installFoundry({ user: gm, users: [gm] });
-const containers = await makeContainers(env);
+const containers = await makeContainers(env, { boards: TEST_SUB_BOARDS });
 const { buildClipboardTransfer } = await import("../scripts/private-transfer.mjs");
 const { sharedSourceExpectation, expectationIds } = await import("../scripts/clipboard-model.mjs");
 const {

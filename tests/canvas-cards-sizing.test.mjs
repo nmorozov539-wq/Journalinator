@@ -1,3 +1,4 @@
+import { TEST_SUB_BOARDS } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
@@ -16,7 +17,7 @@ globalThis.showdown = showdown;
 const { installFoundry, makeContainers, makeUser } = await import("./fake-foundry.mjs");
 const gm = makeUser("GM00000000000001", { isGM: true, name: "GM" });
 const env = installFoundry({ user: gm, users: [gm] });
-await makeContainers(env);
+await makeContainers(env, { boards: TEST_SUB_BOARDS });
 foundry.utils.cleanHTML = html => html;
 foundry.applications = { api: { DialogV2: { confirm: async () => true, wait: async () => null } } };
 

@@ -1,3 +1,4 @@
+import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
@@ -40,7 +41,7 @@ for (const board of ["shared", "private"]) test(`${board}: bulk Delete restores 
         system: { body: `# Batch ${i}`, authorId: gm.id } }, { parent: containers.shared });
       notes[note.id] = note.system;
     } else {
-      note = privateStore.makeNote({ body: `# Batch ${i}`, cards: {}, notes: {}, x: 0, y: 0 }).note;
+      note = makeNoteOnTestBoard(privateStore, { body: `# Batch ${i}`, cards: {}, notes: {}, x: 0, y: 0 }).note;
       notes[note.id] = note;
     }
     ids.push(note.id);

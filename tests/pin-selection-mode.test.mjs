@@ -1,3 +1,4 @@
+import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
@@ -736,7 +737,7 @@ test("private attached-pin drag moves the owner through the private move path", 
   const page = await privateStore.createFor(gm);
   const workspace = new PrivateWorkspace();
   workspace.setPage(page);
-  const { note: a, card: cardA } = privateStore.makeNote({
+  const { note: a, card: cardA } = makeNoteOnTestBoard(privateStore, {
     body: "# Private Drag A", layout: "plain", x: 20, y: 20,
     cards: workspace.layout().cards, notes: workspace.workspace.notes
   });
@@ -782,11 +783,11 @@ test("private deletePins uses one workspace save and removes the same refs and l
   const page = await privateStore.createFor(gm);
   const workspace = new PrivateWorkspace();
   workspace.setPage(page);
-  const { note: a, card: cardA } = privateStore.makeNote({
+  const { note: a, card: cardA } = makeNoteOnTestBoard(privateStore, {
     body: "# Private Batch A", layout: "plain", x: 20, y: 20,
     cards: workspace.layout().cards, notes: workspace.workspace.notes
   });
-  const { note: b, card: cardB } = privateStore.makeNote({
+  const { note: b, card: cardB } = makeNoteOnTestBoard(privateStore, {
     body: "# Private Batch B", layout: "plain", x: 420, y: 20,
     cards: workspace.layout().cards, notes: workspace.workspace.notes
   });
@@ -831,11 +832,11 @@ test("dragging one pin snaps to a destination, with a reversible private merge",
   const page = await privateStore.createFor(gm);
   const workspace = new PrivateWorkspace();
   workspace.setPage(page);
-  const { note, card } = privateStore.makeNote({
+  const { note, card } = makeNoteOnTestBoard(privateStore, {
     body: "# Pin merge", layout: "plain", x: 25, y: 25,
     cards: workspace.layout().cards, notes: workspace.workspace.notes
   });
-  const { note: second, card: secondCard } = privateStore.makeNote({
+  const { note: second, card: secondCard } = makeNoteOnTestBoard(privateStore, {
     body: "# Pin destination", layout: "plain", x: 400, y: 25,
     cards: workspace.layout().cards, notes: workspace.workspace.notes
   });
@@ -908,7 +909,7 @@ test('private main-pin merge is rejected without changing links',async()=>{
   workspace.setPage(page);
   const data=privateStore.read(page),made=[];
   for(let i=0;i<2;i++) {
-    const item=privateStore.makeNote({body:`# Pin ${i}`,x:i*400,y:600,cards:data.layout.cards,notes:data.notes});
+    const item=makeNoteOnTestBoard(privateStore, {body:`# Pin ${i}`,x:i*400,y:600,cards:data.layout.cards,notes:data.notes});
     data.notes[item.note.id]=item.note;data.layout.cards[item.note.id]=item.card;made.push(item.note);
   }
   await privateStore.save(page,data,privateStore.flags(page).rev);workspace.reloadWorkspace();

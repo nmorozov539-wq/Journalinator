@@ -1,3 +1,4 @@
+import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
@@ -35,7 +36,7 @@ async function freshPage(user = freshUser()) {
 }
 
 function addNote(workspace, body, { layout = "plain", x = 0, y = 0 } = {}) {
-  const { note, card } = privateStore.makeNote({
+  const { note, card } = makeNoteOnTestBoard(privateStore, {
     body, layout, x, y, cards: workspace.layout.cards, notes: workspace.notes
   });
   workspace.notes[note.id] = note;
@@ -126,7 +127,7 @@ test("older private formats are rejected without writing or showing empty v2 not
 });
 
 test("makeNote builds the v2 note/view and a rotated auto-size origin", () => {
-  const { note, card } = privateStore.makeNote({
+  const { note, card } = makeNoteOnTestBoard(privateStore, {
     body: "# A title", layout: "profile", x: 40, y: 50, cards: {}
   });
   assert.equal(note.schemaVersion, NOTE_SCHEMA_VERSION);

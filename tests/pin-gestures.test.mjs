@@ -1,3 +1,4 @@
+import { TEST_SUB_BOARDS } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { manifestCss } from "./style-files.mjs";
@@ -15,7 +16,7 @@ globalThis.showdown = showdown;
 const { installFoundry, makeContainers, makeUser } = await import("./fake-foundry.mjs");
 const user = makeUser("PinGM00000000001", { isGM: true, name: "GM" });
 const env = installFoundry({ user, users: [user] });
-await makeContainers(env);
+await makeContainers(env, { boards: TEST_SUB_BOARDS });
 foundry.applications = { api: { DialogV2: { confirm: async () => true,
   prompt: async () => null, wait: async () => null } } };
 const { registerSocket, requestWrite } = await import("../scripts/socket.mjs");

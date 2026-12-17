@@ -1,3 +1,4 @@
+import { TEST_SUB_BOARDS } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
@@ -10,7 +11,7 @@ import { createSharedAdapter } from "../scripts/appearance/adapters/shared.mjs";
 
 const gm = makeUser("GMuser0000000001", { isGM: true, name: "GM" });
 const env = installFoundry({ user: gm, users: [gm] });
-const containers = await makeContainers(env);
+const containers = await makeContainers(env, { boards: TEST_SUB_BOARDS });
 const socket = await import("../scripts/socket.mjs");
 socket.registerSocket();
 

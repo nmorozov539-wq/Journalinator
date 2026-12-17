@@ -1,3 +1,4 @@
+import { TEST_SUB_BOARDS } from "./board-fixtures.mjs";
 /**
  * Direct-mode pins/anchors contract.
  *
@@ -54,7 +55,7 @@ async function setup() {
   const gm = makeUser("DirectPinGM00001", { isGM: true, name: "GM" });
   const alice = makeUser("DirectPinAlice01", { name: "Alice" });
   const env = installFoundry({ user: alice, users: [gm, alice] });
-  const containers = await makeContainers(env);
+  const containers = await makeContainers(env, { boards: TEST_SUB_BOARDS });
   const shared = containers.shared;
   const layout = shared.pages.get(containers.ids.layoutPage);
   const note = await makeNote(shared, "pin-note-a");
@@ -264,7 +265,7 @@ test("loose board pin add/move/delete writes only keyed pin keys", async () => {
     assert.ok(added.pinId);
     assert.deepEqual(Object.keys(log.at(-1)), [`system.pins.${added.pinId}`]);
     assert.deepEqual(layout.system.pins[added.pinId], {
-      noteId: "", x: 120, y: 240, isDefault: false, createdBy: alice.id
+      noteId: "", x: 120, y: 240, isDefault: false, createdBy: alice.id, boardId: "test"
     });
 
     const moved = await movePin(shared, added.pinId, 150, 260, alice.id);

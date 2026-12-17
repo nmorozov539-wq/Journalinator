@@ -1,3 +1,4 @@
+import { TEST_SUB_BOARDS } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
@@ -16,7 +17,7 @@ const gm = makeUser("DirectGM00000001", { isGM: true, name: "GM" });
 const alice = makeUser("DirectAlice00001", { name: "Alice" });
 const bob = makeUser("DirectBob0000001", { name: "Bob" });
 const env = installFoundry({ user: gm, users: [gm, alice, bob] });
-const containers = await makeContainers(env);
+const containers = await makeContainers(env, { boards: TEST_SUB_BOARDS });
 const socket = await import("../scripts/socket.mjs");
 
 const skin = { paper: "amber", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 };

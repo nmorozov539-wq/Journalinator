@@ -193,7 +193,7 @@ test("tilted manual paper keeps its pin across measured heights, resize, cancel,
   const note = await createNote({ body: "# Pin" });
   const id = note._id;
   const layout = structuredClone(notesStore.getLayout());
-  const origin = { x: -317.25, y: -64.5 };
+  const origin = { x: 317.25, y: 264.5 };
   Object.assign(layout.cards[id], {
     rotation: -17, autoSizeOrigin: origin, sizing: { mode: "manual", width: 320, minHeight: 240 }
   });

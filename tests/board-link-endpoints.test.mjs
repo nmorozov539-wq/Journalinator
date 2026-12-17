@@ -1,3 +1,4 @@
+import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
@@ -230,7 +231,7 @@ test("private createLink clamps specs, reuses near anchors and stops at the cap"
   const data = privateStore.read(page);
   const noteIds = [];
   for (const [index, x] of [0, 400, 800, 1200].entries()) {
-    const { note, card } = privateStore.makeNote({
+    const { note, card } = makeNoteOnTestBoard(privateStore, {
       body: `endpoint note ${index}`, layout: "plain", x, y: 0,
       cards: data.layout.cards, notes: data.notes
     });

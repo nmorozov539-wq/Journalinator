@@ -1,3 +1,4 @@
+import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
@@ -76,7 +77,7 @@ test('private free-pin creators survive save, reload, moving and anchor conversi
     assert.equal(await workspace.boardPinAction({type:'move',ref:`p:${id}`,x:150,y:250}),true);
     assert.equal(privateStore.read(page).layout.pins[id].createdBy,gm.id);
     const next=privateStore.read(page);
-    const made=privateStore.makeNote({body:'A note',x:0,y:0,cards:next.layout.cards});
+    const made=makeNoteOnTestBoard(privateStore, {body:'A note',x:0,y:0,cards:next.layout.cards});
     next.notes[made.note.id]=made.note;
     next.layout.cards[made.note.id]={...made.card,anchors:{minor:{kind:'minor',x:.3,y:.4,createdBy:gm.id}}};
     await privateStore.save(page,next,privateStore.flags(page).rev);
@@ -164,11 +165,11 @@ test("private creation copies defaults into one workspace save and leaves older 
   game.user = gm;
   const page = await privateStore.createFor(gm);
   const data = privateStore.read(page);
-  const first = privateStore.makeNote({ body: "first", layout: "plain", skin,
+  const first = makeNoteOnTestBoard(privateStore, { body: "first", layout: "plain", skin,
     x: 0, y: 0, cards: data.layout.cards, notes: data.notes });
   data.notes[first.note.id] = first.note;
   data.layout.cards[first.note.id] = first.card;
-  const second = privateStore.makeNote({ body: "second", layout: "plain", skin,
+  const second = makeNoteOnTestBoard(privateStore, { body: "second", layout: "plain", skin,
     x: 400, y: 0, cards: data.layout.cards, notes: data.notes });
   data.notes[second.note.id] = second.note;
   data.layout.cards[second.note.id] = second.card;

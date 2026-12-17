@@ -1,3 +1,4 @@
+import { TEST_SUB_BOARDS } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Hooks, JournalEntryPage, installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
@@ -12,7 +13,7 @@ const gm = makeUser("GMuser0000000001", { isGM: true, name: "GM" });
 const player = makeUser("Player0000000001", { name: "Player One" });
 const player2 = makeUser("Player0000000002", { name: "Player Two" });
 const env = installFoundry({ user: gm, users: [gm, player, player2] });
-const containers = await makeContainers(env);
+const containers = await makeContainers(env, { boards: TEST_SUB_BOARDS });
 const socket = await import("../scripts/socket.mjs");
 const edit = await import("../scripts/edit-session.mjs");
 
@@ -166,7 +167,7 @@ test("createNote writes a v2 page, stable name, duplicate bodies and a sized car
   assert.deepEqual(profileCard.autoSizeOrigin, initialOrigin(100, 10, "profile", profileCard.rotation));
 });
 
-test("a failed card write deletes the just-created page", async () => {
+test("a failed card write retains a receipt-bearing page for recovery", async () => {
   const before = notes().length;
   const original = layoutPage.update;
   layoutPage.update = async () => { throw new Error("card failure"); };
@@ -177,7 +178,11 @@ test("a failed card write deletes the just-created page", async () => {
   } finally {
     layoutPage.update = original;
   }
-  assert.equal(notes().length, before);
+  assert.equal(notes().length, before + 1);
+  const pending = notes().find(page => page.system.body === "orphan");
+  assert.ok(pending.flags?.[MODULE_ID]?.creationRequest?.id);
+  assert.equal(layoutPage.system.cards[pending.id], undefined);
+  await pending.delete();
 });
 
 test("begin grants one session and denies another user or another tab", async () => {

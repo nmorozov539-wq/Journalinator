@@ -1,3 +1,4 @@
+import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
@@ -307,7 +308,7 @@ test("publishing private notes to the Main Canvas sends one batch request, not c
   const privatePage = await privateStore.createFor(player);
   const workspace = privateStore.read(privatePage);
   const ids = ["Publish Alpha", "Publish Beta"].map((title, index) => {
-    const made = privateStore.makeNote({
+    const made = makeNoteOnTestBoard(privateStore, {
       title, style: "memo", x: index * 260, y: 0, cards: workspace.layout.cards
     });
     made.note.blocks = [{ blockId: foundry.utils.randomID(), text: `${title} body` }];
@@ -491,7 +492,7 @@ for (const view of ['shared','private']) test(`${view} board Backspace reaches d
     page=await privateStore.createFor(gm);
     const workspace=privateStore.read(page);
     workspace.layout.subBoards={keyboardBoard:rect};
-    const made=privateStore.makeNote({body:'# Must survive board deletion',x:200,y:200,cards:workspace.layout.cards});
+    const made=makeNoteOnTestBoard(privateStore, {body:'# Must survive board deletion',x:200,y:200,cards:workspace.layout.cards});
     workspace.notes[made.note.id]=made.note;workspace.layout.cards[made.note.id]=made.card;note=made.note;
     await privateStore.save(page,workspace,privateStore.flags(page).rev??0);
   }
@@ -545,7 +546,7 @@ for (const view of ['shared','private']) test(`${view} board drag survives the n
   } else {
     page = await privateStore.createFor(gm);
     const data = privateStore.read(page);
-    const made = privateStore.makeNote({body:'# Board member',x:300,y:300,cards:data.layout.cards});
+    const made = makeNoteOnTestBoard(privateStore, {body:'# Board member',x:300,y:300,cards:data.layout.cards});
     noteId = made.note.id;
     data.notes[noteId] = made.note;
     data.layout.cards[noteId] = {...made.card,x:300,y:300,boardId:'dragMemberBoard',autoSizeOrigin:{x:400,y:300},

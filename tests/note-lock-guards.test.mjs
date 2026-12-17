@@ -1,3 +1,4 @@
+import { TEST_SUB_BOARDS } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -13,7 +14,7 @@ const player = makeUser("Player0000000001", { name: "Player One" });
 const player2 = makeUser("Player0000000002", { name: "Player Two" });
 
 const env = installFoundry({ user: gm, users: [gm, gm2, player, player2] });
-const containers = await makeContainers(env);
+const containers = await makeContainers(env, { boards: TEST_SUB_BOARDS });
 const socket = await import("../scripts/socket.mjs");
 const { readLinks } = await import("../scripts/board/link-store.mjs");
 const edit = await import("../scripts/edit-session.mjs");

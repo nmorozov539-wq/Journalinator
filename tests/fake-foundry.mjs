@@ -305,13 +305,17 @@ export function installFoundry({ user, users, worldId = "test-world" }) {
 }
 
 /** Builds the module's current containers the same way ensureContainers does. */
-export async function makeContainers(env) {
+export async function makeContainers(env, { emptyLayout = false, boards = null } = {}) {
   const flag = container => ({ "fvtt-journalinator": { container } });
   const shared = new FakeEntry({ name: "Journalinator: Shared Journal", flags: flag("shared") });
   const history = new FakeEntry({ name: "Journalinator: History", flags: flag("history") });
   const privateJournal = new FakeEntry({ name: "Journalinator: Private Journals", flags: flag("private") });
   for (const e of [shared, history, privateJournal]) env.journal.set(e.id, e);
-  const layoutPage = await JournalEntryPage.create({ name: "__layout__", type: "fvtt-journalinator.layout", system: {} }, { parent: shared });
+  const layoutPage = await JournalEntryPage.create({ name: "__layout__", type: "fvtt-journalinator.layout",
+    system: emptyLayout ? {} : { schemaVersion: 2, subBoards: boards ?? { default: {
+      x: 0, y: 0, width: 1200, height: 900,
+      name: EN["JN.Board.DefaultName"], createdBy: game.user.id
+    } } } }, { parent: shared });
   const activityPage = await JournalEntryPage.create({ name: "__activity__", type: "fvtt-journalinator.activity", system: {} }, { parent: shared });
   const historyPage = await JournalEntryPage.create({ name: "__history__", type: "fvtt-journalinator.history", system: {} }, { parent: history });
   const ids = {

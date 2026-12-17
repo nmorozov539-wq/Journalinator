@@ -142,7 +142,8 @@ test("real private updateLabel enforces canonical ink, empty clear and numeric c
   const data = privateStore.read(page);
   const labelId = "labelUnderTest001";
   data.layout.labels[labelId] = {
-    text: "ink", x: 1, y: 2, size: 14, color: "", stamp: "", noteId: "", corner: "bottom-right"
+    text: "ink", x: 201, y: 202, size: 14, color: "", stamp: "", noteId: "", corner: "bottom-right",
+    boardId: "default"
   };
   await privateStore.save(page, data, privateStore.flags(page).rev);
 
@@ -158,10 +159,10 @@ test("real private updateLabel enforces canonical ink, empty clear and numeric c
   assert.equal(await workspace.updateLabel(labelId, { color: STAMP_COLORS.blue }), true);
   assert.equal(stored().color, STAMP_COLORS.blue);
 
-  assert.equal(await workspace.updateLabel(labelId, { x: "12", y: null }), true,
+  assert.equal(await workspace.updateLabel(labelId, { x: "212", y: "220" }), true,
     "private coordinates keep Number(...) coercion");
-  assert.equal(stored().x, 12);
-  assert.equal(stored().y, 0);
+  assert.equal(stored().x, 212);
+  assert.equal(stored().y, 220);
 
   assert.equal(await workspace.updateLabel(labelId, { color: "" }), true,
     "an explicit empty colour clears the stored ink");

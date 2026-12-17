@@ -1,3 +1,4 @@
+import { TEST_SUB_BOARDS } from "./board-fixtures.mjs";
 /**
  * Direct-write safety regressions.
  *
@@ -61,7 +62,7 @@ async function setup() {
   const alice = makeUser("SafetyAlice001", { name: "Alice" });
   const bob = makeUser("SafetyBob00001", { name: "Bob" });
   const env = installFoundry({ user: alice, users: [gm, alice, bob] });
-  const containers = await makeContainers(env);
+  const containers = await makeContainers(env, { boards: TEST_SUB_BOARDS });
   const shared = containers.shared;
   const layout = shared.pages.get(containers.ids.layoutPage);
   const note = await makeNote(shared);

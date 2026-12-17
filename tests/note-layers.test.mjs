@@ -1,3 +1,4 @@
+import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
@@ -101,7 +102,7 @@ test('selected thread wheel modifiers work over empty canvas and notes; ordinary
 
 test('private layers survive CAS save, reload, transfer packing and importing',async()=>{
  const page=await privateStore.createFor(user),data=privateStore.read(page);
- const {note:created,card}=privateStore.makeNote({body:'# Private layer',layout:'plain',x:10,y:20,cards:data.layout.cards,notes:data.notes});
+ const {note:created,card}=makeNoteOnTestBoard(privateStore, {body:'# Private layer',layout:'plain',x:10,y:20,cards:data.layout.cards,notes:data.notes});
  data.notes[created.id]=created;data.layout.cards[created.id]=card;await privateStore.save(page,data);
  const ws=new PrivateWorkspace();document.body.append(ws.canvas.root);ws.setPage(page);ws.refreshCanvas();
  try{

@@ -1,3 +1,4 @@
+import { TEST_SUB_BOARDS } from "./board-fixtures.mjs";
 /**
  * Stage 2a: the joined New note / Pin split tools, viewer creation selection,
  * selection-mode shell and private picker reachability.
@@ -21,7 +22,7 @@ const { installFoundry, makeContainers, makeUser } = await import("./fake-foundr
 const gm = makeUser("SplitGM00000000001", { isGM: true, name: "GM" });
 const player = makeUser("SplitPlayer0000001", { name: "Player" });
 const env = installFoundry({ user: gm, users: [gm, player] });
-await makeContainers(env);
+await makeContainers(env, { boards: TEST_SUB_BOARDS });
 foundry.utils.cleanHTML = html => html;
 foundry.applications = {
   api: {
@@ -550,10 +551,11 @@ for (const view of ['shared','private']) test(`${view}: a real double-click save
     }
     const count=()=>view==='shared' ? notesStore.getAllNotes().length : Object.keys(privateStore.read(page).notes).length;
     const before=count(),canvas=host.querySelector('.jn-canvas');
+    const clickX=view==='shared'?2400:420,clickY=view==='shared'?1800:320;
     for(let i=0;i<2;i++) for(const type of ['pointerdown','pointerup','click']) {
-      canvas.dispatchEvent(new MouseEvent(type,{bubbles:true,cancelable:true,button:0,clientX:2400,clientY:1800}));
+      canvas.dispatchEvent(new MouseEvent(type,{bubbles:true,cancelable:true,button:0,clientX:clickX,clientY:clickY}));
     }
-    canvas.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true,button:0,clientX:2400,clientY:1800,detail:2}));
+    canvas.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true,button:0,clientX:clickX,clientY:clickY,detail:2}));
     assert.equal(document.querySelectorAll('.jn-creation-picker').length,0,'the starred default bypasses the chooser');
     assert.equal(await waitFor(()=>count()>=before+1),true);
     // Let both write queues and the editor-opening continuation finish.

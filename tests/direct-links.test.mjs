@@ -1,3 +1,4 @@
+import { TEST_SUB_BOARDS } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
@@ -9,7 +10,7 @@ import { directCapabilities } from "../scripts/socket/direct.mjs";
 const gm = makeUser("DirectLinksGM0001", { isGM: true, name: "GM" });
 const alice = makeUser("DirectLinksAlice1", { name: "Alice" });
 const env = installFoundry({ user: gm, users: [gm, alice] });
-const containers = await makeContainers(env);
+const containers = await makeContainers(env, { boards: TEST_SUB_BOARDS });
 await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT);
 assert.equal((await reconcileDirectPermissions()).ok, true);
 const socket = await import("../scripts/socket.mjs");

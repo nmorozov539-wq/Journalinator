@@ -1,3 +1,4 @@
+import { makeNoteOnTestBoard, workspaceOnTestBoard, TEST_SUB_BOARDS } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
@@ -27,7 +28,8 @@ const { createActions } = await import("../scripts/app/journal-app/actions.mjs")
 const { LOCK_KEY_PREFIX } = await import("../scripts/private/private-session/coordinator.mjs");
 
 function emptyWorkspace() {
-  return { notes: {}, layout: { cards: {}, labels: {}, pins: {}, pinLinks: {}, viewport: null }, trash: [], history: {} };
+  return { notes: {}, layout: { cards: {}, labels: {}, pins: {}, pinLinks: {},
+    subBoards: TEST_SUB_BOARDS, viewport: null }, trash: [], history: {} };
 }
 
 function fakeCanvas(canvas = {}) {
@@ -58,9 +60,10 @@ async function sharedNote(body = "# Shared source") {
 async function privateSource({ x = 100, y = 100 } = {}) {
   const page = await privateStore.createFor(gm);
   const status = privateStore.inspectWorkspace(page);
-  const { note, card } = privateStore.makeNote({
+  const { note, card } = makeNoteOnTestBoard(privateStore, {
     body: "# Private source", layout: "plain", x, y,
-    cards: status.workspace.layout.cards, notes: status.workspace.notes
+    cards: status.workspace.layout.cards, notes: status.workspace.notes,
+    subBoards: status.workspace.layout.subBoards
   });
   status.workspace.notes[note.id] = note;
   status.workspace.layout.cards[note.id] = card;
@@ -245,7 +248,7 @@ test("R8 plain public-token fallback resolves shared data while the destination 
   const cut = clipboardService.setCut({ origin: "private", transfer, expectation, source });
   const cutIntent = cut.intentId;
   const canvas = fakeCanvas();
-  const destinationData = emptyWorkspace();
+  const destinationData = workspaceOnTestBoard(emptyWorkspace());
   const destination = {
     page: { id: "DestinationPage04" },
     canvas,

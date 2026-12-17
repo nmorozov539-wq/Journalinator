@@ -1,3 +1,4 @@
+import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
@@ -132,6 +133,7 @@ async function mountApp() {
   };
   app.render = redraw;
   await redraw();
+  app._sharedCanvas().newCardPosition = () => ({ x: 200, y: 200 });
   return { app, host, redraw };
 }
 
@@ -521,8 +523,8 @@ test("fresh createNote rejects empty, stale and unknown-version appearance while
     layout: "plain",
     skin: { ...SKIN },
     appearance: future,
-    x: 0,
-    y: 0
+    x: 200,
+    y: 200
   });
   const pasted = [...containers.shared.pages.values()].find(page =>
     page.type === NOTE_TYPE && page.system.body === "unknown-version paste compatibility");
@@ -667,7 +669,7 @@ test("private copy/paste preserves copied appearance instead of applying fresh-n
   });
   workspace.setPage(page);
   try {
-    const { note, card } = privateStore.makeNote({
+    const { note, card } = makeNoteOnTestBoard(privateStore, {
       body: "Copied private note",
       layout: "plain",
       skin: { ...SKIN },
@@ -764,11 +766,11 @@ test("private menu creation records provenance and preserves appearance", async 
     assert.equal(privateStore.noteView(page, note).system.creationTypeId, "document",
       "the private note view exposes provenance outside its appearance payload");
 
-    const invalid = privateStore.makeNote({ body: "uppercase provenance", creationTypeId: "Document" });
+    const invalid = makeNoteOnTestBoard(privateStore, { body: "uppercase provenance", creationTypeId: "Document" });
     assert.equal(Object.hasOwn(invalid.note, "creationTypeId"), false);
-    const valid = privateStore.makeNote({ body: "valid provenance", creationTypeId: "profile" });
+    const valid = makeNoteOnTestBoard(privateStore, { body: "valid provenance", creationTypeId: "profile" });
     assert.equal(valid.note.creationTypeId, "profile");
-    const absent = privateStore.makeNote({ body: "no provenance" });
+    const absent = makeNoteOnTestBoard(privateStore, { body: "no provenance" });
     assert.equal(Object.hasOwn(absent.note, "creationTypeId"), false);
   } finally {
     workspace.destroy();
@@ -792,7 +794,7 @@ test("shared copy/paste carries provenance while legacy notes still paste", asyn
   assert.equal(entry.creationTypeId, "document");
   const message = clipboardPasteMessage(entry);
   assert.equal(message.creationTypeId, "document");
-  await socket.requestWrite(message);
+  await socket.requestWrite({ ...message, x: 200, y: 200 });
   const pasted = [...containers.shared.pages.values()].find(page =>
     page.type === NOTE_TYPE && page.system.body === "# Clipboard provenance");
   assert.ok(pasted);
@@ -809,7 +811,7 @@ test("shared copy/paste carries provenance while legacy notes still paste", asyn
   const legacyEntry = clipboardEntryForNote(legacy);
   assert.equal(legacyEntry.creationTypeId, "profile",
     "an older note falls back to its valid built-in template id");
-  await socket.requestWrite(clipboardPasteMessage(legacyEntry));
+  await socket.requestWrite({ ...clipboardPasteMessage(legacyEntry), x: 200, y: 200 });
   const fallback = [...containers.shared.pages.values()].find(page =>
     page.type === NOTE_TYPE && page.system.body === "# Legacy template provenance");
   assert.ok(fallback);
@@ -824,7 +826,7 @@ test("shared copy/paste carries provenance while legacy notes still paste", asyn
   };
   const unprovenancedEntry = clipboardEntryForNote(unprovenanced);
   assert.equal(Object.hasOwn(unprovenancedEntry, "creationTypeId"), false);
-  await socket.requestWrite(clipboardPasteMessage(unprovenancedEntry));
+  await socket.requestWrite({ ...clipboardPasteMessage(unprovenancedEntry), x: 200, y: 200 });
   const plain = [...containers.shared.pages.values()].find(page =>
     page.type === NOTE_TYPE && page.system.body === "# No provenance paste");
   assert.ok(plain, "a note without provenance still copies and pastes");

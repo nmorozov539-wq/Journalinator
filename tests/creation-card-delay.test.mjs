@@ -58,7 +58,7 @@ test("leaving the board during a delayed creation releases the unused lease", as
     _beginEditing: () => { opens++; return { ok: true }; }
   });
   const result = await requestEditReply({
-    type: "createNote", body: "# Delayed board", requestEdit: true, x: 10, y: 10,
+    type: "createNote", body: "# Delayed board", requestEdit: true, x: 200, y: 200,
     layout: "plain", skin: { paper: "amber", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 }
   });
   assert.ok(result.lease);

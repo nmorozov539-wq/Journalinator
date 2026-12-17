@@ -8,6 +8,7 @@ import { importPrivateTransfer } from '../scripts/private-transfer.mjs';
 import { placeNewMember } from '../scripts/visual-boards.mjs';
 import { handleCreateNote } from '../scripts/socket/handlers/edit-session.mjs';
 import { makePrivateNote } from '../scripts/store/private-store/notes.mjs';
+import { createSearchController } from '../scripts/app/journal-app/search.mjs';
 
 const gm = makeUser('PlacementGM00001', { isGM: true });
 const alice = makeUser('PlacementAlice01');
@@ -132,6 +133,12 @@ test('direct pin and loose label callbacks write only valid board members', asyn
     await dispatchDirect({ type: 'updateLabel', labelId: Object.keys(layout.system.labels)[0],
       x: 1600, y: 250 });
     assert.equal(label.boardId, 'b');
+    // Text edits do not resolve placement or quietly repair an unrelated damaged membership.
+    layout.system.subBoards = {};
+    await dispatchDirect({ type: 'updateLabel', labelId: Object.keys(layout.system.labels)[0],
+      text: 'Renamed', boardId: 'a' });
+    assert.equal(label.text, 'Renamed');
+    assert.equal(label.boardId, 'b');
   } finally { gm.active = true; }
 });
 
@@ -142,4 +149,45 @@ test('private creation selects cork after tilt and refuses a missing board', () 
   assert.equal(placeNewMember({ a: board() }, created.card, 'cards', 'a'), 'a');
   assert.throws(() => makePrivateNote({ body: 'Private', x: 200, y: 200,
     subBoards: {} }), /board.*cork/i);
+  assert.throws(() => makePrivateNote({ body: 'Private', x: 1300, y: 200,
+    strictPlacement: true, requestedBoardId: 'a',
+    subBoards: { a: board(), b: board(1400) } }), /board.*cork/i);
+});
+
+test('Find retries an interrupted creation with one identity and gives the next creation a new one', async () => {
+  const original = layout.update;
+  const originalError = console.error;
+  let interrupted = false;
+  console.error = () => {};
+  layout.update = async function (changes) {
+    if (!interrupted && Object.keys(changes).some(key => key.startsWith('system.cards.'))) {
+      interrupted = true;
+      throw new Error('synthetic interruption');
+    }
+    return original.call(this, changes);
+  };
+  const canvas = { newCardPosition: () => ({ x: 200, y: 200 }), setDimMatch() {} };
+  const host = { _query: 'Typed heading', _filterAuthors: new Set(), _layoutFilter: null,
+    _currentView: () => 'shared', _sharedWritable: () => true,
+    _sharedCanvas: () => canvas, _creation: {
+      noteCreationAppearance: () => null, prepareCreationEdit: () => () => {}
+    }, element: { querySelector: () => null }, _saveFindState() {} };
+  const controller = createSearchController(host);
+  const before = new Set([...containers.shared.pages].map(page => page.id));
+  try {
+    await controller.createFromSwitcher('Typed heading');
+    const pending = [...containers.shared.pages].filter(page =>
+      !before.has(page.id) && page.flags?.[MODULE_ID]?.creationRequest?.userId === alice.id);
+    assert.equal(pending.length, 1);
+    assert.equal(layout.system.cards[pending[0].id], undefined);
+    await controller.createFromSwitcher('Typed heading');
+    assert.equal(layout.system.cards[pending[0].id].boardId, 'a');
+    assert.equal(pending[0].system.body, '# Typed heading');
+    await controller.createFromSwitcher('Typed heading');
+    const created = [...containers.shared.pages].filter(page =>
+      !before.has(page.id) && page.flags?.[MODULE_ID]?.creationRequest?.userId === alice.id);
+    assert.equal(created.length, 2);
+    assert.notEqual(created[0].flags[MODULE_ID].creationRequest.id,
+      created[1].flags[MODULE_ID].creationRequest.id);
+  } finally { layout.update = original; console.error = originalError; }
 });

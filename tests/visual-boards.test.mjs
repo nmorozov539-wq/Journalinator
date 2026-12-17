@@ -1,3 +1,4 @@
+import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { boardRect, boardMembers, membersOf, planBoardAction, boardsOverlap,
@@ -63,7 +64,7 @@ test('private normalization, trash, save and reload retain board IDs and names',
   data.layout.cards.n={x:100,y:100,boardId:'a'};
   data.layout.pins.p={x:200,y:200,boardId:'a',noteId:''};
   data.layout.labels.l={x:300,y:300,boardId:'a'};
-  const made=privateStore.makeNote({body:'# Trashed',x:200,y:200,cards:{}});
+  const made=makeNoteOnTestBoard(privateStore, {body:'# Trashed',x:200,y:200,cards:{}});
   data.trash.push({note:made.note,card:{...made.card,boardId:'a'},deletedAt:Date.now(),undoId:'trash1'});
   const clean=normalizeWorkspace(data);
   assert.equal(clean.layout.subBoards.a.name,'Characters');

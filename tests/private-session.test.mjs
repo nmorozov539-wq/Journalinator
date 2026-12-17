@@ -1,3 +1,4 @@
+import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
@@ -109,7 +110,7 @@ async function makePrivateNote({ body = "# Original", layout = "plain", skin = n
   game.user = user;
   const page = await privateStore.createFor(user);
   const workspace = privateStore.read(page);
-  const made = privateStore.makeNote({
+  const made = makeNoteOnTestBoard(privateStore, {
     body,
     layout,
     skin,

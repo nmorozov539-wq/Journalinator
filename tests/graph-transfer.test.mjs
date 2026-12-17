@@ -1,3 +1,5 @@
+import { TEST_SUB_BOARDS } from "./board-fixtures.mjs";
+import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
 /**
  * W6 — clipboard/transfer link reads and Cut cleanup over keyed storage.
  *
@@ -21,7 +23,7 @@ const NOTE_TYPE = `${MODULE_ID}.note`;
 const gm = makeUser("GraphTransferGM001", { isGM: true, name: "GM" });
 const recipient = makeUser("GraphTransferUser1", { name: "Recipient" });
 const env = installFoundry({ user: gm, users: [gm, recipient] });
-const containers = await makeContainers(env);
+const containers = await makeContainers(env, { boards: TEST_SUB_BOARDS });
 
 const { readLinks } = await import("../scripts/board/link-store.mjs");
 const {
@@ -303,7 +305,7 @@ test("shared→private packing reads keyed links and the private record stays an
 
   const imported = importPrivateTransfer({
     notes: {},
-    layout: { cards: {}, labels: {}, pins: {}, pinLinks: {}, viewport: null },
+    layout: { cards: {}, labels: {}, pins: {}, pinLinks: {}, subBoards: TEST_SUB_BOARDS, viewport: null },
     trash: [], history: {}
   }, transfer, recipient.id);
   const privateAlpha = imported.workspace.notes[imported.noteIdMap.get(alpha.id)];
@@ -320,11 +322,11 @@ test("shared→private packing reads keyed links and the private record stays an
 test("publishing a private note creates a version-0 shared page and records its thread", async () => {
   const page = await privateStore.createFor(gm);
   const workspace = privateStore.read(page);
-  const first = privateStore.makeNote({
+  const first = makeNoteOnTestBoard(privateStore, {
     body: "# Publish keyed\n\nPrivate body", noteId: "PublishKeyed0001", x: 40, y: 40,
     cards: workspace.layout.cards
   });
-  const second = privateStore.makeNote({
+  const second = makeNoteOnTestBoard(privateStore, {
     body: "Publish target body", noteId: "PublishKeyed0002", x: 400, y: 40,
     cards: { ...workspace.layout.cards, [first.note.id]: first.card }
   });

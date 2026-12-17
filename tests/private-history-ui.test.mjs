@@ -1,3 +1,4 @@
+import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
@@ -73,7 +74,7 @@ async function seedWorkspace({ body = "# Current\n\nNow", snapshots = [] } = {})
   game.user = user;
   const page = await privateStore.createFor(user);
   const workspace = privateStore.read(page);
-  const { note, card } = privateStore.makeNote({ body, x: 20, y: 20, cards: {} });
+  const { note, card } = makeNoteOnTestBoard(privateStore, { body, x: 20, y: 20, cards: {} });
   workspace.notes[note.id] = note;
   workspace.layout.cards[note.id] = card;
   if (snapshots.length) workspace.history[note.id] = snapshots;

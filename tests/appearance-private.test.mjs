@@ -1,3 +1,4 @@
+import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
@@ -842,7 +843,7 @@ test("real privateStore round-trip preserves the appearance envelope and body id
   game.user = user;
   const page = await privateStore.createFor(user);
   const workspace = privateStore.read(page);
-  const made = privateStore.makeNote({
+  const made = makeNoteOnTestBoard(privateStore, {
     body: "# Real body\n\nReal private text",
     noteId: "RealPrivateNote01",
     cards: {}

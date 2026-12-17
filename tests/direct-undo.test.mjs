@@ -1,3 +1,5 @@
+import { TEST_SUB_BOARDS } from "./board-fixtures.mjs";
+import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
@@ -16,7 +18,7 @@ const gm = makeUser("DirectUndoGM0001", { isGM: true, name: "GM" });
 const alice = makeUser("DirectUndoAlice1", { name: "Alice" });
 const bob = makeUser("DirectUndoBob001", { name: "Bob" });
 const env = installFoundry({ user: gm, users: [gm, alice, bob] });
-const containers = await makeContainers(env);
+const containers = await makeContainers(env, { boards: TEST_SUB_BOARDS });
 await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT);
 assert.equal((await reconcileDirectPermissions()).ok, true);
 const socket = await import("../scripts/socket.mjs");
@@ -479,7 +481,7 @@ test("shared and private histories are separate and user-scoped", async () => {
 
   const page = await privateStore.createFor(alice);
   let status = privateStore.inspectWorkspace(page);
-  const made = privateStore.makeNote({
+  const made = makeNoteOnTestBoard(privateStore, {
     body: "private text", cards: {}, notes: {}, x: 3, y: 4
   });
   status.workspace.notes[made.note.id] = made.note;
