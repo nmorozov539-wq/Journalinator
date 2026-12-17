@@ -308,6 +308,26 @@ test("+ Note and empty double-click open the shared Blank/Document/Profile menu"
   }
 });
 
+test("private context creation keeps the clicked board when its final pin lands elsewhere", async () => {
+  const user = freshUser();
+  const page = await createPageFor(user);
+  const { workspace, slot } = await mountWorkspace(page);
+  try {
+    const data = privateStore.read(page);
+    data.layout.subBoards.second = { x: 1200, y: 0, width: 1200, height: 900,
+      name: "Second", createdBy: user.id };
+    await privateStore.save(page, data, privateStore.flags(page).rev);
+    workspace.reloadWorkspace();
+    const menu = workspace.openCreationMenuAt({ x: 1150, y: 200 });
+    assert.ok(menu?.element?.isConnected);
+    menu.element.querySelector('[data-template="blank"]').click();
+    await persistence.waitForWrites(workspace);
+    assert.equal(Object.keys(privateStore.read(page).notes).length, 0);
+  } finally {
+    await discard(workspace, slot);
+  }
+});
+
 test("quick creation makes a real heading, allows duplicates and keeps empty input Blank", async () => {
   const user = freshUser();
   const page = await createPageFor(user);
