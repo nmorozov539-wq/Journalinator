@@ -10,9 +10,10 @@ export function beginLayoutMotionPreview(host, motions) {
   return token;
 }
 export function reconcileLayoutMotion(host, motions, token=null, {allowActive=false}={}) {
-  if (!allowActive && (host.input?.hasActiveGesture?.() || host.pinInteraction)) return;
+  const active = allowActive ? new Set() : host.input?.activeMotionKeys?.() ?? new Set();
   for (const {kind,id} of motions ?? []) {
     const key=`${kind}:${id}`;
+    if (active.has(key)) continue;
     if (token && host.motionPreviewRevisions?.get(key)!==token.get(key)) continue;
     const item = host.layout?.[kind]?.[id];
     if (kind === 'cards') {

@@ -926,6 +926,27 @@ export function createInputController(host) {
     return !!drag;
   }
 
+  /** Motion previews owned by the current pointer gesture, including work before submission. */
+  function activeMotionKeys() {
+    const keys=new Set();
+    if (drag?.type==='card') {
+      for (const id of drag.ids ?? []) keys.add(`cards:${id}`);
+      for (const ref of drag.pinOrigins?.keys?.() ?? []) keys.add(`pins:${ref.slice(2)}`);
+    } else if (drag?.type==='pin-selection') {
+      for (const id of drag.origins?.keys?.() ?? []) keys.add(`cards:${id}`);
+      for (const ref of drag.freeOrigins?.keys?.() ?? []) keys.add(`pins:${ref.slice(2)}`);
+    } else if (drag?.type==='label') keys.add(`labels:${drag.id}`);
+    else if (drag?.type==='resize') keys.add(`cards:${drag.id}`);
+    const state=host.pinInteraction;
+    if (state?.mode==='move-owner') {
+      for (const id of state.groupDrag?.origins?.keys?.() ?? []) keys.add(`cards:${id}`);
+      for (const ref of state.groupDrag?.freeOrigins?.keys?.() ?? []) keys.add(`pins:${ref.slice(2)}`);
+    } else if (state?.mode==='move' && state.sourceRef?.startsWith('p:')) {
+      keys.add(`pins:${state.sourceRef.slice(2)}`);
+    }
+    return keys;
+  }
+
   function bind() {
     let lastLabelClick = null;
     let lastCardClick = null;
@@ -1731,7 +1752,7 @@ export function createInputController(host) {
             y: drag.oy+(ev.clientY-drag.sy)/host.view.k,
             expected: { x: drag.ox, y: drag.oy, boardId: drag.boardId } }];
           if (!planLayoutMotion(host.layout, motions)) {
-            reconcileLayoutMotion(host,motions);
+            reconcileLayoutMotion(host,motions,null,{allowActive:true});
             ui.notifications?.warn(t('JN.Board.Rejected'));
           } else {
             el.style.left=`${motions[0].x}px`;el.style.top=`${motions[0].y}px`;
@@ -1903,6 +1924,7 @@ export function createInputController(host) {
     leavePinsSelectionMode,
     cancelActiveGesture,
     hasActiveGesture,
+    activeMotionKeys,
     isPanning: () => drag?.type === "pan"
   };
 }

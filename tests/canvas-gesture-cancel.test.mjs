@@ -177,6 +177,85 @@ test('a rejected pending loose label reconciles to a peer update',async()=>{
     assert.equal(label.style.left,'475px');assert.equal(label.style.top,'480px');
   } finally {canvas.disconnectGeometry();canvas.root.remove();}
 });
+test('invalid assigned loose-label drop restores its own preview immediately with zero writes',()=>{
+  let writes=0;
+  const {canvas}=mount({onLayoutMotion(){writes++;return true;}});
+  try {
+    const assigned=structuredClone(canvas.layout);
+    assigned.subBoards={a:{x:0,y:0,width:1200,height:900,name:'A',createdBy:gm.id}};
+    assigned.labels.freeLabel.boardId='a';
+    canvas.update(canvas.notes,assigned);
+    const label=canvas.labelEls.get('freeLabel');
+    pointer(label,'pointerdown',300,300);
+    pointer(canvas.root,'pointermove',400,300);
+    assert.equal(label.style.left,'400px');
+    pointer(canvas.root,'pointerup',10,300);
+    assert.equal(writes,0);
+    assert.equal(canvas.input.hasActiveGesture(),false);
+    assert.equal(label.style.left,'300px');
+    assert.equal(label.style.top,'300px');
+  } finally {canvas.disconnectGeometry();canvas.root.remove();}
+});
+
+test('older mixed refusal cleans card and pin during an unrelated label drag',async()=>{
+  let reject,requests=0;
+  const pending=new Promise((_,no)=>{reject=no;});
+  const {canvas}=mount({onLayoutMotion:()=>++requests===1?pending:true});
+  try {
+    canvas.selection.setSelection([note.id],note.id,[],['p:freePin']);
+    const cardEl=canvas.cardEls.get(note.id),label=canvas.labelEls.get('freeLabel');
+    pointer(cardEl,'pointerdown',30,30);
+    pointer(canvas.root,'pointermove',80,30);
+    pointer(canvas.root,'pointerup',100,30);
+    assert.equal(requests,1);
+    const newer=structuredClone(canvas.layout);
+    newer.cards[note.id].x=240;newer.cards[note.id].y=260;
+    newer.pins.freePin.x=780;newer.pins.freePin.y=420;
+    canvas.update(canvas.notes,newer);
+    pointer(label,'pointerdown',300,300);
+    pointer(canvas.root,'pointermove',350,300);
+    assert.equal(label.style.left,'350px');
+    reject(new Error('older refusal'));
+    await new Promise(resolve=>setTimeout(resolve,0));
+    assert.equal(cardEl.style.left,'240px');
+    assert.equal(cardEl.style.top,'260px');
+    assert.equal(canvas.groupPinOverrides.has('p:freePin'),false);
+    assert.equal(label.style.left,'350px');
+    assert.equal(canvas.input.hasActiveGesture(),true);
+    pointer(canvas.root,'pointerup',375,300);
+    assert.equal(requests,2);
+    assert.equal(canvas.input.hasActiveGesture(),false);
+    assert.equal(label.style.left,'375px');
+  } finally {canvas.disconnectGeometry();canvas.root.remove();}
+});
+test('older mixed refusal cleans only unaffected members of an overlapping pin drag',async()=>{
+  let reject;const pending=new Promise((_,no)=>{reject=no;});
+  const {canvas}=mount({onLayoutMotion:()=>pending});
+  try {
+    canvas.selection.setSelection([note.id],note.id,[],['p:freePin']);
+    const cardEl=canvas.cardEls.get(note.id);
+    pointer(cardEl,'pointerdown',30,30);
+    pointer(canvas.root,'pointermove',80,30);
+    pointer(canvas.root,'pointerup',100,30);
+    const newer=structuredClone(canvas.layout);
+    newer.cards[note.id].x=240;newer.cards[note.id].y=260;
+    newer.pins.freePin.x=780;
+    canvas.update(canvas.notes,newer);
+    canvas.setSelectionMode({mode:'pins',excludeMainPins:false});
+    const pin=canvas.pinLayer.querySelector('[data-pin-ref="p:freePin"]');
+    pointer(pin,'pointerdown',670,400);
+    pointer(canvas.root,'pointermove',720,400);
+    const activeX=canvas.groupPinOverrides.get('p:freePin')?.x;
+    assert.ok(Number.isFinite(activeX));
+    reject(new Error('older refusal'));
+    await new Promise(resolve=>setTimeout(resolve,0));
+    assert.equal(cardEl.style.left,'240px');
+    assert.equal(canvas.groupPinOverrides.get('p:freePin')?.x,activeX);
+    assert.equal(canvas.input.hasActiveGesture(),true);
+    canvas.input.cancelActiveGesture();
+    assert.equal(canvas.groupPinOverrides.has('p:freePin'),false);
+  } finally {canvas.disconnectGeometry();canvas.root.remove();}
+});
 test('a rejected pending pin group clears overrides at the peer position',async()=>{
   let reject;const pending=new Promise((_,no)=>{reject=no;});
   const {canvas}=mount({onLayoutMotion:()=>pending});
