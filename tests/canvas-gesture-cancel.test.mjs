@@ -81,6 +81,121 @@ test("R11 Escape cancellation restores a card preview and pointerup never moves 
     canvas.root.remove();
   }
 });
+test('lost capture cancels card and loose-label gestures without writing',()=>{
+  let writes=0;
+  const {canvas}=mount({onLayoutMotion(){writes++;return true;}});
+  try {
+    const cardEl=canvas.cardEls.get(note.id);
+    pointer(cardEl,'pointerdown',30,30);
+    pointer(canvas.root,'pointermove',90,65);
+    canvas.root.dispatchEvent(new Event('lostpointercapture',{bubbles:true}));
+    pointer(canvas.root,'pointerup',90,65);
+    assert.equal(writes,0);
+    assert.equal(cardEl.style.left,'20px');
+    const label=canvas.labelEls.get('freeLabel');
+    assert.ok(label);
+    pointer(label,'pointerdown',300,300);
+    pointer(canvas.root,'pointermove',350,350);
+    canvas.root.dispatchEvent(new Event('lostpointercapture',{bubbles:true}));
+    pointer(canvas.root,'pointerup',350,350);
+    assert.equal(writes,0);
+    assert.equal(label.style.left,'300px');
+    assert.equal(label.style.top,'300px');
+  } finally {canvas.disconnectGeometry();canvas.root.remove();}
+});
+test('capture loss from another pointer cannot cancel the owned card gesture',()=>{
+  const {canvas}=mount();
+  try {
+    const cardEl=canvas.cardEls.get(note.id);
+    const down=new MouseEvent('pointerdown',{bubbles:true,clientX:30,clientY:30});
+    Object.defineProperty(down,'pointerId',{value:7});cardEl.dispatchEvent(down);
+    const move=new MouseEvent('pointermove',{bubbles:true,clientX:90,clientY:30});
+    Object.defineProperty(move,'pointerId',{value:7});canvas.root.dispatchEvent(move);
+    const unrelated=new Event('lostpointercapture',{bubbles:true});
+    Object.defineProperty(unrelated,'pointerId',{value:8});canvas.root.dispatchEvent(unrelated);
+    assert.equal(canvas.input.hasActiveGesture(),true);
+    const owned=new Event('lostpointercapture',{bubbles:true});
+    Object.defineProperty(owned,'pointerId',{value:7});canvas.root.dispatchEvent(owned);
+    assert.equal(canvas.input.hasActiveGesture(),false);
+  } finally {canvas.disconnectGeometry();canvas.root.remove();}
+});
+
+test('a rejected pending card gesture reconciles to a peer update',async()=>{
+  let reject;
+  const pending=new Promise((_,no)=>{reject=no;});
+  const {canvas}=mount({onLayoutMotion:()=>pending});
+  try {
+    const cardEl=canvas.cardEls.get(note.id);
+    pointer(cardEl,'pointerdown',30,30);
+    pointer(canvas.root,'pointermove',80,30);
+    pointer(canvas.root,'pointerup',100,30);
+    const newer=structuredClone(canvas.layout);
+    newer.cards[note.id].x=240;
+    newer.cards[note.id].y=260;
+    canvas.update(canvas.notes,newer);
+    reject(new Error('refused'));
+    await new Promise(resolve=>setTimeout(resolve,0));
+    assert.equal(cardEl.style.left,'240px');
+    assert.equal(cardEl.style.top,'260px');
+  } finally {canvas.disconnectGeometry();canvas.root.remove();}
+});
+test('a late rejection cannot repaint a newer card gesture',async()=>{
+  const pending=[];
+  const {canvas}=mount({onLayoutMotion:()=>new Promise((resolve,reject)=>pending.push({resolve,reject}))});
+  try {
+    const cardEl=canvas.cardEls.get(note.id);
+    pointer(cardEl,'pointerdown',30,30);
+    pointer(canvas.root,'pointermove',80,30);
+    pointer(canvas.root,'pointerup',100,30);
+    assert.equal(pending.length,1);
+    pointer(cardEl,'pointerdown',100,30);
+    pointer(canvas.root,'pointermove',150,30);
+    pointer(canvas.root,'pointerup',160,30);
+    assert.equal(pending.length,2);
+    const newerPreview=cardEl.style.left;
+    pending[0].reject(new Error('old refusal'));
+    await new Promise(resolve=>setTimeout(resolve,0));
+    assert.equal(cardEl.style.left,newerPreview);
+    pending[1].reject(new Error('new refusal'));
+    await new Promise(resolve=>setTimeout(resolve,0));
+    assert.equal(cardEl.style.left,'20px');
+  } finally {canvas.disconnectGeometry();canvas.root.remove();}
+});
+test('a rejected pending loose label reconciles to a peer update',async()=>{
+  let reject;const pending=new Promise((_,no)=>{reject=no;});
+  const {canvas}=mount({onLayoutMotion:()=>pending});
+  try {
+    const label=canvas.labelEls.get('freeLabel');
+    pointer(label,'pointerdown',300,300);
+    pointer(canvas.root,'pointermove',350,300);
+    pointer(canvas.root,'pointerup',370,300);
+    const newer=structuredClone(canvas.layout);
+    newer.labels.freeLabel.x=475;newer.labels.freeLabel.y=480;
+    canvas.update(canvas.notes,newer);
+    reject(new Error('refused'));
+    await new Promise(resolve=>setTimeout(resolve,0));
+    assert.equal(label.style.left,'475px');assert.equal(label.style.top,'480px');
+  } finally {canvas.disconnectGeometry();canvas.root.remove();}
+});
+test('a rejected pending pin group clears overrides at the peer position',async()=>{
+  let reject;const pending=new Promise((_,no)=>{reject=no;});
+  const {canvas}=mount({onLayoutMotion:()=>pending});
+  try {
+    canvas.setSelectionMode({mode:'pins',excludeMainPins:false});
+    const pin=canvas.pinLayer.querySelector('[data-pin-ref="p:freePin"]');
+    pointer(pin,'pointerdown',600,400);
+    pointer(canvas.root,'pointermove',650,400);
+    pointer(canvas.root,'pointerup',670,400);
+    const newer=structuredClone(canvas.layout);
+    newer.pins.freePin.x=780;newer.pins.freePin.y=420;
+    canvas.update(canvas.notes,newer);
+    reject(new Error('refused'));
+    await new Promise(resolve=>setTimeout(resolve,0));
+    assert.equal(canvas.groupPinOverrides.has('p:freePin'),false);
+    canvas.refreshGeometry();
+    assert.equal(Number.parseFloat(canvas.pinLayer.querySelector('[data-pin-ref="p:freePin"]').style.left),780);
+  } finally {canvas.disconnectGeometry();canvas.root.remove();}
+});
 
 test("R11 Escape cancellation restores resize previews", () => {
   const { canvas, calls } = mount();

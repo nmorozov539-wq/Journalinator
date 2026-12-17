@@ -10,7 +10,7 @@ import { t } from "../i18n.mjs";
 
 const TYPES = new Set([
   "createNote", "pasteNote", "publishPrivateNote", "publishPrivateNotes", "deleteNote", "deleteNotes", "restoreNote", "setNoteAttachment",
-  "visualBoard", "moveCard", "moveCards", "setCardPorts", "setCardSizing", "setCardLayers",
+  "visualBoard", "moveCard", "moveCards", "layoutMotion", "setCardPorts", "setCardSizing", "setCardLayers",
   "addLabel", "updateLabel", "removeLabel", "boardPinAction", "deletePins",
   "addCardAnchor", "moveCardAnchor", "removeCardAnchor",
   "routeNoteOnLink", "detachRouteNote", "clearThreadPins", "createLink", "updateLink", "deleteLink",
@@ -60,6 +60,7 @@ function historyCapturePlan(message) {
     case "moveCard":
     case "setCardLayers":
     case "moveCards":
+    case "layoutMotion":
     case "setCardPorts":
     case "setCardSizing":
     case "addLabel":

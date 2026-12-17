@@ -59,6 +59,36 @@ test("one canvas history interleaves moves, appearance, creation and deletion, p
   assert.ok(note.system.deleted);
   assert.equal(note.system.body, text);
 });
+test('relay mixed motion is one undo/redo step including origin and membership',async()=>{
+  const note=await create('# Relay motion');await closeLease(note);
+  const card=layout.system.cards[note.id];
+  await layout.update({
+    'system.subBoards.a':{x:0,y:0,width:1200,height:900,name:'A',createdBy:gm.id},
+    'system.subBoards.b':{x:1200,y:0,width:1200,height:900,name:'B',createdBy:gm.id},
+    [`system.cards.${note.id}.x`]:900,[`system.cards.${note.id}.y`]:200,
+    [`system.cards.${note.id}.autoSizeOrigin`]:{x:950,y:200},
+    [`system.cards.${note.id}.boardId`]:'a',
+    'system.pins.motionPin':{x:1100,y:400,noteId:'',boardId:'a'}
+  });
+  const motions=[{kind:'cards',id:note.id,x:1200,y:200,
+    expected:{x:900,y:200,boardId:'a',origin:{x:950,y:200}}},
+    {kind:'pins',id:'motionPin',x:1400,y:400,
+      expected:{x:1100,y:400,boardId:'a'}}];
+  assert.equal(await requestWrite({type:'layoutMotion',motions}),true);
+  assert.equal(layout.system.cards[note.id].boardId,'b');
+  assert.deepEqual(layout.system.cards[note.id].autoSizeOrigin,{x:1250,y:200});
+  assert.equal(layout.system.pins.motionPin.boardId,'b');
+  assert.equal(await command(),true);
+  assert.deepEqual([layout.system.cards[note.id].x,layout.system.cards[note.id].boardId,
+    layout.system.pins.motionPin.x,layout.system.pins.motionPin.boardId],[900,'a',1100,'a']);
+  assert.deepEqual(layout.system.cards[note.id].autoSizeOrigin,{x:950,y:200});
+  assert.equal(await command('redo'),true);
+  assert.deepEqual([layout.system.cards[note.id].x,layout.system.cards[note.id].boardId,
+    layout.system.pins.motionPin.x,layout.system.pins.motionPin.boardId],[1200,'b',1400,'b']);
+  assert.equal(await requestWrite({type:'layoutMotion',motions}),false);
+  assert.equal(await command(),true,'rejected motion did not add a history step');
+  assert.equal(layout.system.cards[note.id].boardId,'a');
+});
 
 test("creation Undo/Redo retains the note id and current text", async () => {
   const note = await create("created text"); await closeLease(note);

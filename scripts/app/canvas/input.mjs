@@ -36,6 +36,7 @@ import { threadClasses, threadStrokes, threadStyle, updateThreadTails } from "..
 import { penCreateFields, updatePenStyle, wheelAdjust, wheelSteps } from "../../link-pen.mjs";
 import { t } from "../../i18n.mjs";
 import { planLayoutMotion } from "../../visual-boards.mjs";
+import { beginLayoutMotionPreview, reconcileLayoutMotion } from './motion-preview.mjs';
 import { resolveAttachment, resolveLinkCosmetics } from "../../presentation.mjs";
 import { stampUrl } from "../../stamps.mjs";
 import { clampManualSizing } from "../../sizing/measure.mjs";
@@ -569,9 +570,29 @@ export function createInputController(host) {
       ? state.sourceRef.split(":")[1] : "";
     const converting = (sourceNoteId && sourceNoteId !== noteId)
       || (state.sourceRef.startsWith("p:") && !!noteId);
-    const write = host.callbacks.onBoardPinAction?.({ type: "move", ref: state.sourceRef,
-      noteId, x: local.x, y: local.y,
-      ...(converting ? { undoId: foundry.utils.randomID() } : {}) });
+    const sourcePinId=state.sourceRef.startsWith('p:') ? state.sourceRef.slice(2) : null;
+    const sourcePin=sourcePinId ? host.layout.pins?.[sourcePinId] : null;
+    if (sourcePinId && !sourcePin) {
+      cancelPinInteraction();
+      return;
+    }
+    const looseId = !noteId && sourcePin && !sourcePin.noteId ? sourcePinId : null;
+    const savedPin = looseId ? sourcePin : null;
+    const motions = savedPin && !savedPin.noteId ? [{kind:'pins',id:looseId,x:point.x,y:point.y,
+      expected:state.looseExpected ?? {x:savedPin.x,y:savedPin.y,boardId:savedPin.boardId ?? null}}] : null;
+    if (motions && !planLayoutMotion(host.layout,motions)) {
+      cancelPinInteraction();
+      ui.notifications?.warn(t('JN.Pin.MoveRejected'));
+      return;
+    }
+    const previewToken=motions ? beginLayoutMotionPreview(host,motions) : null;
+    let write;
+    try { write = motions && host.callbacks.onLayoutMotion
+      ? host.callbacks.onLayoutMotion(motions)
+      : host.callbacks.onBoardPinAction?.({ type: "move", ref: state.sourceRef,
+        noteId, x: local.x, y: local.y,
+        ...(converting ? { undoId: foundry.utils.randomID() } : {}) });
+    } catch (error) { write = Promise.reject(error); }
     const pending = { ref: state.sourceRef, noteId, x: local.x, y: local.y,
       ghost: state.ghost };
     host.pendingPinDrop = pending;
@@ -579,17 +600,20 @@ export function createInputController(host) {
     Promise.resolve(write).then(result => {
       if (result === false && host.pendingPinDrop === pending) {
         clearPendingPinDrop();
+        if (motions) reconcileLayoutMotion(host,motions,previewToken);
         host.links.flushLinkDraw();
       }
     }).catch(() => {
       if (host.pendingPinDrop === pending) {
         clearPendingPinDrop();
+        if (motions) reconcileLayoutMotion(host,motions,previewToken);
         host.links.flushLinkDraw();
       }
     });
     setTimeout(() => {
       if (host.pendingPinDrop === pending) {
         clearPendingPinDrop();
+        if (motions) reconcileLayoutMotion(host,motions,previewToken);
         host.links.flushLinkDraw();
       }
     }, 2000);
@@ -856,14 +880,8 @@ export function createInputController(host) {
     }
     try { host.viewport.stopEdgePan?.(); } catch { /* already stopped */ }
     if (state.type === "card") {
-      for (const id of state.ids ?? []) {
-        const el = host.cardEls.get(id);
-        const origin = state.origins?.get(id);
-        if (!el || !origin) continue;
-        el.style.left = `${origin.x}px`;
-        el.style.top = `${origin.y}px`;
-      }
-      host.groupPinOverrides = new Map();
+      reconcileLayoutMotion(host,[...(state.ids ?? []).map(id=>({kind:'cards',id})),
+        ...[...(state.pinOrigins ?? [])].map(([ref])=>({kind:'pins',id:ref.slice(2)}))]);
       host.pendingGroupPinMoves?.clear?.();
       host.routes.clearRouteDrop?.();
       host.links.queueLinkDraw();
@@ -874,12 +892,7 @@ export function createInputController(host) {
         host.cardViews.get(state.id), host.cardEls.get(state.id));
       host.links.queueLinkDraw();
     } else if (state.type === "label") {
-      const el = host.labelEls.get(state.id);
-      if (el) {
-        el.style.left = `${state.ox}px`;
-        el.style.top = `${state.oy}px`;
-      }
-      host.links.queueLinkDraw();
+      reconcileLayoutMotion(host,[{kind:'labels',id:state.id}]);
     } else if (state.type === "pin") {
       const thread = host.threads.get(state.id);
       if (thread && Array.isArray(state.originalPins)) thread.pins = state.originalPins.map(pin => ({ ...pin }));
@@ -1200,6 +1213,10 @@ export function createInputController(host) {
           lastBoardClick = null;
           host.pinInteraction = { mode: "thread", sourceRef: hit.ref,
             movable: !!host.pins.point(hit.ref)?.movable, firstAt: Date.now(),
+            looseExpected: hit.ref.startsWith('p:') && !host.layout.pins?.[hit.ref.slice(2)]?.noteId
+              ? {x:host.layout.pins?.[hit.ref.slice(2)]?.x,
+                y:host.layout.pins?.[hit.ref.slice(2)]?.y,
+                boardId:host.layout.pins?.[hit.ref.slice(2)]?.boardId ?? null} : null,
             press: { sx: ev.clientX, sy: ev.clientY, moved: 0 } };
           startLinkPreview();
           updatePinInteraction(ev);
@@ -1349,6 +1366,7 @@ export function createInputController(host) {
         }
         drag = {
           type: "card", id, ids: selected, origins, pinOrigins,
+          pointerId: ev.pointerId,
           toggle: ev.ctrlKey || ev.metaKey, initialIds, initialLabelIds,
           sx: ev.clientX, sy: ev.clientY, moved: 0, readOnly: host.readOnly
         };
@@ -1356,6 +1374,7 @@ export function createInputController(host) {
         const id = labelEl.dataset.id;
         const data = host.layout.labels?.[id] ?? { x: 0, y: 0 };
         drag = { type: "label", id, sx: ev.clientX, sy: ev.clientY, ox: data.x, oy: data.y,
+          pointerId: ev.pointerId,
           boardId: data.boardId ?? null, moved: 0,
           toggle: ev.ctrlKey || ev.metaKey, readOnly: host.readOnly };
       } else if (linkHit) {
@@ -1425,6 +1444,7 @@ export function createInputController(host) {
         updateLinkTargetPreview(ev, world);
       }
       if (!drag) return;
+      if (drag.pointerId != null && ev.pointerId != null && ev.pointerId !== drag.pointerId) return;
       if (drag.type === "pan") {
         if (ev.pointerId !== drag.pointerId) return;
         // A release outside the canvas can be missed if capture never took or was interrupted.
@@ -1550,6 +1570,7 @@ export function createInputController(host) {
       }
       if (!drag) return;
       const wasPan = drag.type === "pan";
+      if (drag.pointerId != null && ev.pointerId != null && ev.pointerId !== drag.pointerId) return;
       if (wasPan && ev.pointerId !== drag.pointerId) return;
       if (ev.type !== "pointerup") {
         return cancelActiveGesture();
@@ -1609,19 +1630,11 @@ export function createInputController(host) {
           }
         } else {
           if (drag.readOnly) return;
+          const worldDx=(ev.clientX-drag.sx)/host.view.k;
+          const worldDy=(ev.clientY-drag.sy)/host.view.k;
           const moves = drag.ids.map(id => {
-            const el = host.cardEls.get(id);
-            const origin = drag.origins.get(id);
-            const liveX = Number.parseFloat(el.style.left);
-            const liveY = Number.parseFloat(el.style.top);
-            // For both sizing modes the stored x/y may lag the origin-derived position. Send the
-            // stored point translated by the same world delta so the server's origin
-            // compensation (nextX - storedX) equals the actual drag, not a size jump.
-            const x = origin && Number.isFinite(liveX) && Number.isFinite(origin.x)
-              ? origin.storedX + (liveX - origin.x) : liveX;
-            const y = origin && Number.isFinite(liveY) && Number.isFinite(origin.y)
-              ? origin.storedY + (liveY - origin.y) : liveY;
-            return { noteId: id, x, y };
+            const start=drag.origins.get(id);
+            return {noteId:id,x:start.storedX+worldDx,y:start.storedY+worldDy};
           });
           const motions = moves.map(move => {
             const start = drag.origins.get(move.noteId);
@@ -1629,8 +1642,8 @@ export function createInputController(host) {
               expected: { x: start.storedX, y: start.storedY,
                 boardId: start.boardId, origin: start.origin } };
           });
-          const pinDx = (ev.clientX - drag.sx) / host.view.k;
-          const pinDy = (ev.clientY - drag.sy) / host.view.k;
+          const pinDx = worldDx;
+          const pinDy = worldDy;
           for (const [ref, start] of drag.pinOrigins ?? []) motions.push({
             kind: 'pins', id: ref.slice(2), x: start.x + pinDx, y: start.y + pinDy,
             expected: { x: start.x, y: start.y, boardId: start.boardId }
@@ -1640,7 +1653,13 @@ export function createInputController(host) {
             ui.notifications?.warn(t('JN.Board.Rejected'));
             return;
           }
-          const completedDrag = drag;
+          for (const [id,start] of drag.origins) {
+            const el=host.cardEls.get(id);
+            if (el) {el.style.left=`${start.x+worldDx}px`;el.style.top=`${start.y+worldDy}px`;}
+          }
+          for (const [ref,start] of drag.pinOrigins ?? []) host.groupPinOverrides.set(ref,
+            {x:start.x+worldDx,y:start.y+worldDy,nx:0,ny:0,movable:true});
+          const previewToken=beginLayoutMotionPreview(host,motions);
           host.routes.updateRouteDropTarget(drag, ev, DRAG_THRESHOLD);
           const route = host.routeDrop && drag.ids.length === 1
             ? { linkId: host.routeDrop.linkId, noteId: drag.id,
@@ -1664,17 +1683,12 @@ export function createInputController(host) {
           } catch (error) { submit = Promise.reject(error); }
           void Promise.resolve(submit).then(ok => {
             if (ok !== true) throw new Error('rejected');
-            host.groupPinOverrides.clear();
-            host.links.flushLinkDraw();
+            if (!planLayoutMotion(host.layout,motions)) reconcileLayoutMotion(host,motions,previewToken);
+            else globalThis.setTimeout(()=>reconcileLayoutMotion(host,motions,previewToken),2000)?.unref?.();
             if (route && typeof host.callbacks.onRouteNoteOnLink === 'function')
               host.routes.openRouteChooser(route);
           }).catch(() => {
-            for (const [id, start] of completedDrag.origins) {
-              const el = host.cardEls.get(id);
-              if (el) { el.style.left = `${start.x}px`; el.style.top = `${start.y}px`; }
-            }
-            host.groupPinOverrides.clear();
-            host.links.flushLinkDraw();
+            reconcileLayoutMotion(host,motions,previewToken);
             ui.notifications?.warn(t('JN.Board.Rejected'));
           });
           host.routes.clearRouteDrop();
@@ -1713,21 +1727,25 @@ export function createInputController(host) {
         } else if (!drag.readOnly) {
           const el = host.labelEls.get(drag.id);
           const motions = [{ kind: 'labels', id: drag.id,
-            x: parseFloat(el.style.left), y: parseFloat(el.style.top),
+            x: drag.ox+(ev.clientX-drag.sx)/host.view.k,
+            y: drag.oy+(ev.clientY-drag.sy)/host.view.k,
             expected: { x: drag.ox, y: drag.oy, boardId: drag.boardId } }];
           if (!planLayoutMotion(host.layout, motions)) {
-            el.style.left = `${drag.ox}px`; el.style.top = `${drag.oy}px`;
+            reconcileLayoutMotion(host,motions);
             ui.notifications?.warn(t('JN.Board.Rejected'));
           } else {
-            const labelDrag = drag;
+            el.style.left=`${motions[0].x}px`;el.style.top=`${motions[0].y}px`;
+            const previewToken=beginLayoutMotionPreview(host,motions);
             let submit;
             try { submit = host.callbacks.onLayoutMotion
               ? host.callbacks.onLayoutMotion(motions)
               : host.callbacks.onMoveLabel?.(drag.id, motions[0].x, motions[0].y) ?? true;
             } catch (error) { submit = Promise.reject(error); }
             void Promise.resolve(submit).then(ok => {
-            if (ok !== true) { el.style.left = `${labelDrag.ox}px`; el.style.top = `${labelDrag.oy}px`; }
-            }).catch(() => { el.style.left = `${labelDrag.ox}px`; el.style.top = `${labelDrag.oy}px`; });
+            if (ok !== true || !planLayoutMotion(host.layout,motions))
+              reconcileLayoutMotion(host,motions,previewToken);
+            else globalThis.setTimeout(()=>reconcileLayoutMotion(host,motions,previewToken),2000)?.unref?.();
+            }).catch(() => reconcileLayoutMotion(host,motions,previewToken));
           }
         }
       } else if (drag.type === "link" && !wasClick) {
@@ -1793,7 +1811,8 @@ export function createInputController(host) {
     host.root.addEventListener("pointercancel", finishDrag);
     host.root.addEventListener("lostpointercapture", ev => {
       if (ev.target === host.root && (host.pinInteraction?.press?.captured
-          || drag?.type === "pin-selection" || drag?.type === "resize" || drag?.type === "pan")) {
+          || drag?.type === "pin-selection" || drag?.type === "resize" || drag?.type === "pan"
+          || drag?.type === 'card' || drag?.type === 'label')) {
         finishDrag(ev);
       }
     });

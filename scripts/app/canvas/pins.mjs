@@ -26,6 +26,7 @@ import { boardPinRef, pinRef, resolvePin } from "../../board-pins.mjs";
 import { pinnedThreadPath, threadLayerSpecs } from "../../link-thread.mjs";
 import { t } from "../../i18n.mjs";
 import { planLayoutMotion } from "../../visual-boards.mjs";
+import { beginLayoutMotionPreview, reconcileLayoutMotion } from './motion-preview.mjs';
 import { threadClasses, threadStrokes, threadStyle, updateThreadTails } from "../../thread-render.mjs";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -490,14 +491,21 @@ export function createPinController(host) {
 
   function restoreGroupDrag(drag) {
     if (!drag) return;
-    for (const [id, origin] of drag.origins) {
-      const el = host.cardEls.get(id);
-      if (!el) continue;
-      el.style.left = `${origin.x}px`;
-      el.style.top = `${origin.y}px`;
+    const changed=[];
+    for (const [id,start] of drag.origins) {
+      const current=host.layout.cards?.[id],el=host.cardEls.get(id);
+      if (current?.x!==start.storedX || current?.y!==start.storedY
+          || (current?.boardId ?? null)!==start.boardId) changed.push({kind:'cards',id});
+      else if(el) {el.style.left=`${start.x}px`;el.style.top=`${start.y}px`;}
     }
-    for (const ref of drag.freeOrigins.keys()) host.groupPinOverrides.delete(ref);
-    host.links.flushLinkDraw();
+    for (const [ref,start] of drag.freeOrigins) {
+      const id=ref.slice(2),current=host.layout.pins?.[id];
+      if (current?.x!==start.x || current?.y!==start.y || (current?.boardId ?? null)!==start.boardId)
+        changed.push({kind:'pins',id});
+      else host.groupPinOverrides.delete(ref);
+    }
+    if(changed.length) reconcileLayoutMotion(host,changed,null,{allowActive:true});
+    else host.links.flushLinkDraw();
   }
 
   /**
@@ -521,11 +529,8 @@ export function createPinController(host) {
     const dy = (ev.clientY - drag.sy) / host.view.k;
     const moves = [];
     for (const [id, origin] of drag.origins) {
-      const el = host.cardEls.get(id);
-      const liveX = Number.parseFloat(el?.style.left);
-      const liveY = Number.parseFloat(el?.style.top);
-      const x = origin.storedX + (liveX - origin.x);
-      const y = origin.storedY + (liveY - origin.y);
+      const x = origin.storedX + dx;
+      const y = origin.storedY + dy;
       if (!Number.isFinite(x) || !Number.isFinite(y)) {
         restoreGroupDrag(drag);
         return false;
@@ -547,10 +552,12 @@ export function createPinController(host) {
         expected: { x: start.x, y: start.y, boardId: start.boardId } });
     }
     if (!planLayoutMotion(host.layout, motions)) {
-      restoreGroupDrag(drag);
+      reconcileLayoutMotion(host,motions,null,{allowActive:true});
       ui.notifications?.warn(t('JN.Pin.MoveRejected'));
       return false;
     }
+    previewGroupDrag(drag,ev);
+    const previewToken=beginLayoutMotionPreview(host,motions);
     try {
       const result = host.callbacks.onLayoutMotion
         ? await host.callbacks.onLayoutMotion(motions)
@@ -564,11 +571,11 @@ export function createPinController(host) {
           return pins.every(item => item !== false);
         })();
       if (result !== true) throw new Error('rejected');
-      host.groupPinOverrides.clear();
-      host.links.flushLinkDraw();
+      if (!planLayoutMotion(host.layout,motions)) reconcileLayoutMotion(host,motions,previewToken);
+      else globalThis.setTimeout(()=>reconcileLayoutMotion(host,motions,previewToken),2000)?.unref?.();
       return true;
     } catch {
-      restoreGroupDrag(drag);
+      reconcileLayoutMotion(host,motions,previewToken);
       ui.notifications?.warn(t('JN.Pin.MoveRejected'));
       return false;
     }
