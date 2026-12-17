@@ -25,6 +25,7 @@ import {
 } from "../../appearance/creation-defaults.mjs";
 import { privateStore } from "../../store/private-store.mjs";
 import { appearanceFacade } from "./access.mjs";
+import { boardForPoint } from "../../visual-boards.mjs";
 
 const MODULE_ID = "fvtt-journalinator";
 const NOTE_CREATION_SETTING = "noteCreation";
@@ -613,10 +614,17 @@ export function createCreationController(host) {
       ui.notifications?.warn(t("JN.Creation.UnavailableNotice"));
       return null;
     }
+    const boardId = boardForPoint(workspace.workspace?.layout?.subBoards, { x, y });
+    if (!boardId) {
+      ui.notifications?.warn(t("JN.Board.ChooseDestination"));
+      return null;
+    }
     const topLeft = creationPlacementForEntry(choice.entry, { x, y });
     return workspace.createFromEntry(choice.entry, {
       x: topLeft.x,
       y: topLeft.y,
+      strictPlacement: true,
+      boardId,
       appearance: choice.appearance ?? null,
       bodyOverride: choice.bodyOverride ?? null
     });

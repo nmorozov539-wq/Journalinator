@@ -286,8 +286,8 @@ export function createSearchController(host) {
       else host._warnIncompatible();
       return;
     }
-    const position = pendingCreate?.position ?? host._sharedCanvas().newCardPosition();
-    pendingCreate ??= { query, id: foundry.utils.randomID(), position };
+    const position = host._sharedCanvas().newCardPosition();
+    pendingCreate ??= { query, id: foundry.utils.randomID() };
     let appearance;
     try {
       appearance = host._creation.noteCreationAppearance();
