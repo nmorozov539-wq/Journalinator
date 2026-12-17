@@ -79,11 +79,13 @@ test('interrupted card write keeps one receipt-bearing page and relay retry repa
   const retry = await handleCreateNote(containers.shared, {
     type: 'createNote', requestId: 'InterruptedCreate01', body: 'Keep my text',
     layout: 'plain', skin: { paper: 'amber', font: 'default', torn: false,
-      backgroundImage: null, tiltSeed: 0 }, x: 200, y: 200
+      backgroundImage: null, tiltSeed: 0 }, x: 1600, y: 200
   }, alice.id);
   assert.equal(retry.type, 'noteCreated');
   assert.equal(retry.noteId, pages[0].id);
-  assert.equal(layout.system.cards[retry.noteId].boardId, 'a');
+  assert.equal(layout.system.cards[retry.noteId].boardId, 'b');
+  assert.equal(placeNewMember(layout.system.subBoards, layout.system.cards[retry.noteId],
+    'cards', 'b'), 'b');
 });
 
 test('import preflights a whole translated group and assigns destination-local owners', () => {
@@ -175,7 +177,8 @@ test('Find retries an interrupted creation with one identity and gives the next 
     }
     return original.call(this, changes);
   };
-  const canvas = { newCardPosition: () => ({ x: 200, y: 200 }), setDimMatch() {} };
+  let position = { x: 200, y: 200 };
+  const canvas = { newCardPosition: () => position, setDimMatch() {} };
   const host = { _query: 'Typed heading', _filterAuthors: new Set(), _layoutFilter: null,
     _currentView: () => 'shared', _sharedWritable: () => true,
     _sharedCanvas: () => canvas, _creation: {
@@ -189,9 +192,19 @@ test('Find retries an interrupted creation with one identity and gives the next 
       !before.has(page.id) && page.flags?.[MODULE_ID]?.creationRequest?.userId === alice.id);
     assert.equal(pending.length, 1);
     assert.equal(layout.system.cards[pending[0].id], undefined);
+    position = { x: 1600, y: 200 };
     await controller.createFromSwitcher('Typed heading');
-    assert.equal(layout.system.cards[pending[0].id].boardId, 'a');
+    assert.equal(layout.system.cards[pending[0].id].boardId, 'b');
+    assert.equal(placeNewMember(layout.system.subBoards, layout.system.cards[pending[0].id],
+      'cards', 'b'), 'b');
     assert.equal(pending[0].system.body, '# Typed heading');
+    const requestId = pending[0].flags[MODULE_ID].creationRequest.id;
+    const replay = await dispatchDirect({ type: 'createNote', requestId,
+      body: '# Typed heading', layout: 'plain', skin: pending[0].system.skin,
+      x: 200, y: 200 }, { expectReply: true });
+    assert.equal(replay.noteId, pending[0].id);
+    assert.equal(layout.system.cards[pending[0].id].boardId, 'b',
+      'a completed retry never moves the saved card');
     await controller.createFromSwitcher('Typed heading');
     const created = [...containers.shared.pages].filter(page =>
       !before.has(page.id) && page.flags?.[MODULE_ID]?.creationRequest?.userId === alice.id);
@@ -199,4 +212,31 @@ test('Find retries an interrupted creation with one identity and gives the next 
     assert.notEqual(created[0].flags[MODULE_ID].creationRequest.id,
       created[1].flags[MODULE_ID].creationRequest.id);
   } finally { layout.update = original; console.error = originalError; }
+});
+
+test('Find keeps typed input and request identity while panning from desk to cork', async () => {
+  let position = { x: 1300, y: 200 };
+  const canvas = { newCardPosition: () => position, setDimMatch() {} };
+  const host = { _query: 'Pan destination', _filterAuthors: new Set(), _layoutFilter: null,
+    _currentView: () => 'shared', _sharedWritable: () => true,
+    _sharedCanvas: () => canvas, _creation: {
+      noteCreationAppearance: () => null, prepareCreationEdit: () => () => {}
+    }, element: { querySelector: () => null }, _saveFindState() {} };
+  const controller = createSearchController(host);
+  const before = new Set([...containers.shared.pages].map(page => page.id));
+  gm.active = false;
+  try {
+    await controller.createFromSwitcher('Pan destination');
+    assert.equal(host._query, 'Pan destination');
+    assert.equal([...containers.shared.pages].filter(page => !before.has(page.id)).length, 0);
+    position = { x: 1600, y: 250 };
+    await controller.createFromSwitcher('Pan destination');
+    const created = [...containers.shared.pages].filter(page => !before.has(page.id));
+    assert.equal(created.length, 1);
+    assert.equal(created[0].system.body, '# Pan destination');
+    const card = layout.system.cards[created[0].id];
+    assert.equal(card.boardId, 'b');
+    assert.equal(placeNewMember(layout.system.subBoards, card, 'cards', 'b'), 'b');
+    assert.equal(host._query, '');
+  } finally { gm.active = true; }
 });
