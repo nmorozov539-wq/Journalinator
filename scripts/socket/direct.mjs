@@ -25,7 +25,7 @@ import {
   handleClipboardMoveShared, handleClipboardPasteShared, handleClipboardStatus,
   handleClipboardRemoveShared, handleClipboardValidateSource
 } from "./handlers/clipboard.mjs";
-import { handlePublishPrivateMessage } from "./handlers/transfers.mjs";
+import { handlePublishPrivateMessage, handleSharedTransferMessage } from "./handlers/transfers.mjs";
 import { beginDirectHistory, finishDirectHistory } from "../direct-history.mjs";
 import { handleCreateLink, handleDeleteLink, handleUpdateLink } from "./handlers/links.mjs";
 import {
@@ -67,6 +67,7 @@ const DIRECT_SUPPORTED_WRITES = new Set([
   // Same-canvas Cut changes only selected card/pin coordinates after source validation.
   "clipboardPasteShared", "clipboardMoveShared", "clipboardRemoveShared",
   "publishPrivateNotes",
+  "sendSharedToPrivate",
   "clipboardStatus", "clipboardValidateSource",
   // Attachment fields are individual page keys. Main-pin disable stays refused in the handler.
   "setNoteAttachment",
@@ -380,6 +381,17 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
 
     case "publishPrivateNotes":
       return handlePublishPrivateMessage(message, senderUserId);
+
+    case "sendSharedToPrivate":
+      // The player owns their private page. Offers to other users still require a separately
+      // authorized inbox writer and are refused by this direct path.
+      if (message.toUserId !== senderUserId) {
+        return expectReply ? unsupportedReply(message, requestId, senderUserId) : false;
+      }
+      {
+        const applied = await handleSharedTransferMessage(message, senderUserId);
+        return applied ? { type: "privateTransferApplied", ...replyBase(requestId), ...applied } : false;
+      }
 
     case "addLabel":
       if (!sharedWorldWritable(shared)) return refuseIncompatible(requestId, expectReply);

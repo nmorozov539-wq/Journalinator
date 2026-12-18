@@ -11,6 +11,9 @@ import { acknowledgeWriteApplied, notifyUser } from "../transport.mjs";
 import { t } from "../../i18n.mjs";
 import { stableHash } from "../../clipboard-model.mjs";
 import { handleClipboardPasteShared, handleClipboardStatus } from "./clipboard.mjs";
+import { directEditBlocked } from "../direct-editor.mjs";
+import { isDirectWriteMode } from "../../store/write-mode.mjs";
+import { placeNewMember } from "../../visual-boards.mjs";
 
 /** A pending-transfer id that is not already stored on the private container. */
 function freshTransferId() {
@@ -214,10 +217,26 @@ export async function handleSharedTransferMessage(message, senderUserId) {
     if (receipt) {
       if (receipt.userId !== senderUserId || receipt.sourceHash !== selfSourceHash
           || !receipt.noteIds.every(id => inspected.workspace.notes?.[id]
-            && inspected.workspace.layout.cards?.[id])) return;
-      acknowledgeWriteApplied(senderUserId, { kind: "privateTransfer", action: "imported",
-        operationId: transferId, count: receipt.noteIds.length, toUserId });
-      return;
+            && inspected.workspace.layout.cards?.[id]
+            && placeNewMember(inspected.workspace.layout.subBoards,
+              inspected.workspace.layout.cards[id], "cards",
+              inspected.workspace.layout.cards[id].boardId) === inspected.workspace.layout.cards[id].boardId)
+          || !receipt.freePinIds?.every(id => {
+            const pin = inspected.workspace.layout.pins?.[id];
+            return pin?.boardId && placeNewMember(inspected.workspace.layout.subBoards,
+              pin, "pins", pin.boardId) === pin.boardId;
+          })
+          || !receipt.hashes || !["notes", "cards", "labels", "pins", "pinLinks"].every(kind =>
+            Object.entries(receipt.hashes[kind] ?? {}).every(([id, hash]) =>
+              stableHash(kind === "notes" ? inspected.workspace.notes?.[id]
+                : inspected.workspace.layout?.[kind]?.[id]) === hash))) {
+        notifyUser(senderUserId, t("JN.Transfer.Stale"));
+        return;
+      }
+      const applied = { kind: "privateTransfer", action: "imported",
+        operationId: transferId, count: receipt.noteIds.length, toUserId };
+      acknowledgeWriteApplied(senderUserId, applied);
+      return applied;
     }
   }
   if (toUserId !== senderUserId) {
@@ -243,6 +262,10 @@ export async function handleSharedTransferMessage(message, senderUserId) {
   }
   // A note being edited has uncommitted text; never copy a half-state to a private workspace.
   if (!unlockedOrReject(message.noteIds, senderUserId)) return;
+  if (isDirectWriteMode() && directEditBlocked(message.noteIds)) {
+    notifyUser(senderUserId, t("JN.Lock.LockedAction"));
+    return;
+  }
 
   const layout = layoutPage(shared)?.system ?? {};
   let transfer;
@@ -288,26 +311,59 @@ export async function handleSharedTransferMessage(message, senderUserId) {
       return;
     }
     try {
-      const result = importPrivateTransfer(privateStore.read(page), transfer, senderUserId);
+      const before = privateStore.read(page);
+      const result = importPrivateTransfer(before, transfer, senderUserId);
+      if (!unlockedOrReject(message.noteIds, senderUserId)) return;
+      if (isDirectWriteMode() && directEditBlocked(message.noteIds)) {
+        notifyUser(senderUserId, t("JN.Lock.LockedAction"));
+        return;
+      }
+      if (privateStore.findActive(senderUserId)?.id !== page.id) {
+        notifyUser(senderUserId, t("JN.Transfer.Stale"));
+        return;
+      }
       if (message.operationId) {
+        const hashes = Object.fromEntries(["notes", "cards", "labels", "pins", "pinLinks"]
+          .map(kind => [kind, Object.fromEntries(Object.entries(kind === "notes"
+            ? result.workspace.notes : result.workspace.layout[kind])
+            .filter(([id]) => !Object.hasOwn(kind === "notes"
+              ? before.notes : before.layout[kind], id))
+            .map(([id, value]) => [id, stableHash(value)]))]));
         result.workspace.clipboardReceipts ??= {};
         result.workspace.clipboardReceipts[transferId] = { kind: "import",
           intentHash: stableHash(transfer), sourceHash: selfSourceHash,
           userId: senderUserId, noteIds: result.imported.slice(),
-          freePinIds: result.importedFreePins.slice(), at: Date.now() };
+          freePinIds: result.importedFreePins.slice(), hashes, at: Date.now() };
       }
       await privateStore.save(page, result.workspace, privateStore.flags(page).rev ?? 0, {
         local: true, senderUserId
       });
-      acknowledgeWriteApplied(senderUserId, { ...payload, action: "imported",
-        operationId: transferId, count: result.imported.length });
+      const applied = { ...payload, action: "imported",
+        operationId: transferId, count: result.imported.length };
+      acknowledgeWriteApplied(senderUserId, applied);
+      return applied;
     } catch (err) {
       const after = privateStore.inspectWorkspace(page);
       const receipt = after?.workspace?.clipboardReceipts?.[transferId];
-      if (receipt?.userId === senderUserId && receipt.sourceHash === selfSourceHash) {
-        acknowledgeWriteApplied(senderUserId, { ...payload, action: "imported",
-          operationId: transferId, count: receipt.noteIds.length });
-        return;
+      if (receipt?.userId === senderUserId && receipt.sourceHash === selfSourceHash
+          && receipt.noteIds?.every(id => {
+            const card = after.workspace.layout.cards?.[id];
+            return after.workspace.notes?.[id] && card?.boardId
+              && placeNewMember(after.workspace.layout.subBoards, card, "cards", card.boardId) === card.boardId;
+          })
+          && receipt.freePinIds?.every(id => {
+            const pin = after.workspace.layout.pins?.[id];
+            return pin?.boardId
+              && placeNewMember(after.workspace.layout.subBoards, pin, "pins", pin.boardId) === pin.boardId;
+          })
+          && receipt.hashes && ["notes", "cards", "labels", "pins", "pinLinks"].every(kind =>
+            Object.entries(receipt.hashes[kind] ?? {}).every(([id, hash]) =>
+              stableHash(kind === "notes" ? after.workspace.notes?.[id]
+                : after.workspace.layout?.[kind]?.[id]) === hash))) {
+        const applied = { ...payload, action: "imported",
+          operationId: transferId, count: receipt.noteIds.length };
+        acknowledgeWriteApplied(senderUserId, applied);
+        return applied;
       }
       notifyUser(senderUserId, err.message);
     }

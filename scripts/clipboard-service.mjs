@@ -24,7 +24,15 @@ function restore() {
     const saved = JSON.parse(globalThis.sessionStorage?.getItem(key) ?? "null");
     if (saved?.version === 1 && saved?.transfer && saved?.intentId
         && saved?.source?.worldId === globalThis.game?.world?.id
-        && saved?.source?.userId === globalThis.game?.user?.id) state = saved;
+        && saved?.source?.userId === globalThis.game?.user?.id) {
+      // A reload can interrupt the request before its first reply. The destination may already
+      // contain pages or keyed layout entries, so the original placement must survive retry.
+      if (saved.pendingPaste?.inFlight) {
+        saved.pendingPaste.uncertain = true;
+        delete saved.pendingPaste.inFlight;
+      }
+      state = saved;
+    }
   } catch { /* A missing or corrupt session entry leaves the clipboard empty. */ }
 }
 
@@ -220,6 +228,15 @@ export const clipboardService = {
     restore();
     if (!state?.pendingPaste || state.pendingPaste.operationId !== operationId) return false;
     state.pendingPaste.uncertain = true;
+    delete state.pendingPaste.inFlight;
+    persist();
+    return true;
+  },
+
+  markPasteInFlight(operationId) {
+    restore();
+    if (!state?.pendingPaste || state.pendingPaste.operationId !== operationId) return false;
+    state.pendingPaste.inFlight = true;
     persist();
     return true;
   },

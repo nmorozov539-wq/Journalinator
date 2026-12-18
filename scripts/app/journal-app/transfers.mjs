@@ -134,12 +134,13 @@ export function createTransferController(host) {
       const sendable = locked ? [] : sharedSendableIds(selection);
       const hasOtherUser = [...(game.users ?? [])].some(user => user && user.id !== game.user.id);
       const hasDestination = hasOtherUser || !!privateStore.findActive(game.user.id);
-      const writeBlocked = !offline && !notesStore.getSchemaStatus().current;
+      const writeBlocked = !notesStore.getSchemaStatus().current;
       const canChat = selection.length === 1 && !!sharedChatNote(selection[0]);
-      const canSend = canChat || (!offline && !writeBlocked && sendable.length > 0 && hasDestination);
+      const canSend = canChat || ((!offline || isDirectWriteMode()) && !writeBlocked
+        && sendable.length > 0 && (isDirectWriteMode() ? !!privateStore.findActive(game.user.id) : hasDestination));
       sharedSend.disabled = !canSend;
       sharedSend.classList.toggle("disabled", !canSend);
-      setIconLabel(sharedSend, canChat ? t("JN.Transfer.SendTo") : offline
+      setIconLabel(sharedSend, canChat ? t("JN.Transfer.SendTo") : offline && !isDirectWriteMode()
         ? t("JN.Private.NeedGM")
         : (writeBlocked
           ? t("JN.Notices.Incompatible")
@@ -300,10 +301,10 @@ export function createTransferController(host) {
     const canChat = sharedSource && requested.length === 1
       && host._sharedCanvas().getSelectedNoteIds().length === 1
       && !!sharedChatNote(requested[0]);
-    const copyBlocked = (!game.users?.activeGM && (sharedSource || !isDirectWriteMode()))
+    const copyBlocked = (!game.users?.activeGM && !isDirectWriteMode())
       || (sharedSource && requested.some(id => host._sharedCanvas()?.isNoteLocked?.(id)))
       || (sharedSource && isDirectWriteMode() && directEditBlocked(requested));
-    if (!game.users?.activeGM && !canChat && (sharedSource || !isDirectWriteMode())) {
+    if (!game.users?.activeGM && !isDirectWriteMode() && !canChat) {
       return ui.notifications?.warn(t("JN.Private.NeedGM"));
     }
     const sourceCanvas = sharedSource ? host._sharedCanvas() : host._privateWorkspace().canvas;
@@ -332,7 +333,7 @@ export function createTransferController(host) {
         ui.notifications?.warn(t("JN.Transfer.Unavailable"));
       }
       const ownPage = privateStore.findActive(game.user.id);
-      const recipients = [...(game.users ?? [])]
+      const recipients = (isDirectWriteMode() ? [] : [...(game.users ?? [])])
         .filter(user => user && user.id !== game.user.id)
         .sort((a, b) => String(a.name ?? "").localeCompare(String(b.name ?? "")));
       const details = user => [
@@ -358,7 +359,7 @@ export function createTransferController(host) {
       if (!workspace.page) return ui.notifications?.warn(t("JN.Transfer.NoPrivateSpace"));
       selected = requested.filter(id => workspace.workspace?.notes?.[id]);
       if (!selected.length) return ui.notifications?.warn(t("JN.Transfer.None"));
-      const recipients = [...(game.users ?? [])]
+      const recipients = (isDirectWriteMode() ? [] : [...(game.users ?? [])])
         .filter(user => user && user.id !== game.user.id)
         .sort((a, b) => String(a.name ?? "").localeCompare(String(b.name ?? "")));
       const details = user => [
@@ -438,14 +439,18 @@ export function createTransferController(host) {
       const toUserId = panel.querySelector(".jn-transfer-recipient")?.value;
       if (!toUserId) return;
       if (sharedSource) {
-        // The active GM's writeApplied acknowledgement is the only success signal.
-        requestWrite({
+        const request = {
           type: "sendSharedToPrivate",
           toUserId: toUserId === "__self__" ? game.user.id : toUserId,
           noteIds: selected,
           operationId: offerIntent("shared", selected,
             toUserId === "__self__" ? game.user.id : toUserId)
-        });
+        };
+        if (isDirectWriteMode()) {
+          void requestEditReply(request).then(result => {
+            if (result?.type === "privateTransferApplied") onPrivateTransferApplied(result);
+          });
+        } else requestWrite(request);
         closePanels(root);
         return;
       }

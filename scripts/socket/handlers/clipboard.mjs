@@ -526,11 +526,41 @@ export async function handleClipboardPasteShared(shared, message, senderUserId) 
     }
   }
 
+  const cutNoteIds = message.sourceExpectation
+    ? normalizedIds(message.sourceNoteIds, MAX_TRANSFER_NOTES) : [];
+  const cutPinIds = message.sourceExpectation
+    ? normalizedPinIds(message.sourceFreePinIds) : [];
+  const sourceReady = () => !message.sourceExpectation || (
+    sourceStillValid(shared, message.sourceExpectation, cutNoteIds, cutPinIds)
+    && unlockedOrReject(cutNoteIds, senderUserId)
+    && (!isDirectWriteMode() || !directEditBlocked(cutNoteIds))
+  );
+  const destinationReady = () => !imported.imported.some(id => {
+    const card = imported.workspace.layout.cards[id];
+    return placeNewMember(layout.system.subBoards, card, "cards", card?.boardId) !== card?.boardId;
+  }) && !imported.importedFreePins.some(id => {
+    const pin = imported.workspace.layout.pins[id];
+    return placeNewMember(layout.system.subBoards, pin, "pins", pin?.boardId) !== pin?.boardId;
+  });
+  const entriesReady = () => imported.imported.every(id => {
+    const page = shared.pages.get(id);
+    return !page || (page.flags?.[MODULE_ID]?.clipboardOperation?.userId === senderUserId
+      && page.flags?.[MODULE_ID]?.clipboardOperation?.operationId === operationId
+      && stableHash(pastePageValue(page.system)) === hashes.pages[id]);
+  }) && ["cards", "labels", "pins", "pinLinks"].every(kind =>
+    Object.entries(hashes[kind]).every(([id, hash]) => {
+      const current = layout.system[kind]?.[id];
+      return current === undefined || stableHash(current) === hash;
+    }));
+
   const now = prior?.at ?? Date.now();
   const createdPages = [];
   const layoutChanges = {};
   try {
     for (const noteId of imported.imported) {
+      if (!sourceReady() || !destinationReady() || !entriesReady()) {
+        throw new Error("clipboard source or destination changed");
+      }
       if (!DOCUMENT_ID_RE.test(noteId)) continue;
       const existingPage = shared.pages.get(noteId);
       if (existingPage) continue;
@@ -586,13 +616,9 @@ export async function handleClipboardPasteShared(shared, message, senderUserId) 
     }
     // Page creation can yield to another board write. Validate the planned destination again
     // against the layout document immediately before its one keyed insertion.
-    if (imported.imported.some(id => {
-      const card = imported.workspace.layout.cards[id];
-      return placeNewMember(layout.system.subBoards, card, "cards", card?.boardId) !== card?.boardId;
-    }) || imported.importedFreePins.some(id => {
-      const pin = imported.workspace.layout.pins[id];
-      return placeNewMember(layout.system.subBoards, pin, "pins", pin?.boardId) !== pin?.boardId;
-    })) throw new Error("clipboard destination changed");
+    if (!sourceReady() || !destinationReady() || !entriesReady()) {
+      throw new Error("clipboard source or destination changed");
+    }
     const key = durableKey(senderUserId, operationId);
     layoutChanges[`flags.${MODULE_ID}.${DURABLE_RECEIPTS}.${key}`] = {
         type: "clipboardPasteApplied", userId: senderUserId, intentHash, sourceIdsHash, hashes,

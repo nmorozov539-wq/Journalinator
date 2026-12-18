@@ -568,6 +568,7 @@ export function createClipboardController(host, {
       notify("warn", "JN.Clipboard.NoPrivateWorkspace");
       return { ok: false, reason: "no-workspace" };
     }
+    if (pending) service.markPasteInFlight(pending.operationId);
     const result = await workspace.importClipboardTransfer(state.transfer, placement, offset,
       pending?.operationId ?? null,
       state.mode === "cut" || pending?.wasCut ? stableHash(state.expectation) : "");
@@ -688,6 +689,7 @@ export function createClipboardController(host, {
     const ids = (state.mode === "cut" || pending?.wasCut) && state.origin === "shared"
       ? expectationIds(state.expectation) : { noteIds: [], freePinIds: [] };
     const pasteOperationId = pending?.operationId ?? operationId();
+    if (pending) service.markPasteInFlight(pasteOperationId);
     const reply = await confirmed({
       type: "clipboardPasteShared",
       operationId: pasteOperationId,

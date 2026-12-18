@@ -66,6 +66,57 @@ test("copy/paste creates owned shared notes and does not relay", async () => {
   assert.ok(readLinks(pasted[0]).length >= 0);
 });
 
+test("Cut paste rechecks source and board after its pending receipt write", async () => {
+  const source = await note("async paste source", 140);
+  const savedCard = structuredClone(layoutPage().system.cards[source.id]);
+  const savedBoards = structuredClone(layoutPage().system.subBoards);
+  const expectation = sharedSourceExpectation(containers.shared.pages, layoutPage().system,
+    [source.id], []);
+  const transfer = buildClipboardTransfer({ kind: "shared", pages: containers.shared.pages,
+    layout: layoutPage().system }, { noteIds: [source.id], freePinIds: [], fromUserId: alice.id });
+  const operationId = `AsyncCut${foundry.utils.randomID()}`;
+  const request = { type: "clipboardPasteShared", operationId, transfer,
+    placement: { x: 900, y: 380 }, offset: { x: 0, y: 0 },
+    sourceExpectation: expectation, sourceNoteIds: [source.id], sourceFreePinIds: [] };
+  const layout = layoutPage();
+  const originalUpdate = layout.update.bind(layout);
+  let shifted = false;
+  layout.update = async changes => {
+    const result = await originalUpdate(changes);
+    if (!shifted && Object.keys(changes).some(key => key.includes("clipboardReceipts"))) {
+      shifted = true;
+      layout.system.cards[source.id] = { ...layout.system.cards[source.id], x: savedCard.x + 10 };
+    }
+    return result;
+  };
+  try {
+    const first = await socket.requestEditReply(request);
+    assert.equal(first.type, "clipboardRejected");
+    assert.equal(first.reason, "partial-destination");
+    assert.equal(containers.shared.pages.filter(page =>
+      page.flags?.[MODULE_ID]?.clipboardOperation?.operationId === operationId).length, 0,
+    "the changed source prevents page creation after the receipt");
+    assert.equal(source.system.deleted, null);
+    layout.update = originalUpdate;
+    layout.system.cards[source.id] = savedCard;
+    layout.system.subBoards = {};
+    const boardRefusal = await socket.requestEditReply(request);
+    assert.equal(boardRefusal.type, "clipboardRejected");
+    assert.equal(containers.shared.pages.filter(page =>
+      page.flags?.[MODULE_ID]?.clipboardOperation?.operationId === operationId).length, 0);
+    layout.system.subBoards = savedBoards;
+    const repaired = await socket.requestEditReply(request);
+    assert.equal(repaired.type, "clipboardPasteApplied");
+    assert.equal(repaired.noteIds.length, 1);
+    assert.equal(layout.system.cards[repaired.noteIds[0]].x, 900);
+    assert.equal(source.system.deleted, null, "Cut cleanup is a separate verified step");
+  } finally {
+    layout.update = originalUpdate;
+    layout.system.cards[source.id] = savedCard;
+    layout.system.subBoards = savedBoards;
+  }
+});
+
 test("an invalid Cut source is refused before creating destination content", async () => {
   const source = await note("cut source", 40);
   const transfer = buildClipboardTransfer({
