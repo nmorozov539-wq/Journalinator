@@ -69,7 +69,7 @@ export async function handlePrivateTransferMessage(message, senderUserId) {
       && /^[A-Za-z0-9_-]{8,100}$/.test(message.operationId)
       ? message.operationId : freshTransferId();
     const prior = privateStore.sentTransferReceipt(transferId);
-    if (prior) {
+    if (prior?.verified) {
       if (prior.fromUserId !== senderUserId || prior.toUserId !== message.toUserId
           || prior.sourceIdsHash !== stableHash(message.noteIds)) return;
       acknowledgeWriteApplied(senderUserId, { kind: "privateTransfer", action: "sent",
@@ -94,7 +94,7 @@ export async function handlePrivateTransferMessage(message, senderUserId) {
       await privateStore.addTransfer({ id: transferId, ...transfer });
     } catch (err) {
       const after = privateStore.sentTransferReceipt(transferId);
-      if (after?.fromUserId === senderUserId && after.toUserId === message.toUserId
+      if (after?.verified && after.fromUserId === senderUserId && after.toUserId === message.toUserId
           && after.sourceIdsHash === stableHash(message.noteIds)) {
         acknowledgeWriteApplied(senderUserId, { kind: "privateTransfer", action: "sent",
           transferId, operationId: transferId, count: after.count,
@@ -213,7 +213,7 @@ export async function handleSharedTransferMessage(message, senderUserId) {
   }
   if (toUserId !== senderUserId) {
     const prior = privateStore.sentTransferReceipt(transferId);
-    if (prior) {
+    if (prior?.verified) {
       if (prior.fromUserId !== senderUserId || prior.toUserId !== toUserId
           || prior.sourceIdsHash !== stableHash(message.noteIds)) return;
       acknowledgeWriteApplied(senderUserId, { kind: "privateTransfer", action: "sent",
@@ -300,7 +300,7 @@ export async function handleSharedTransferMessage(message, senderUserId) {
     await privateStore.addTransfer({ id: transferId, ...transfer });
   } catch (err) {
     const after = privateStore.sentTransferReceipt(transferId);
-    if (after?.fromUserId === senderUserId && after.toUserId === toUserId
+    if (after?.verified && after.fromUserId === senderUserId && after.toUserId === toUserId
         && after.sourceIdsHash === stableHash(message.noteIds)) {
       acknowledgeWriteApplied(senderUserId, { ...payload, action: "sent",
         transferId, operationId: transferId });

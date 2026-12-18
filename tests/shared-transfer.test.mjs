@@ -13,6 +13,8 @@ const env = installFoundry({ user: gm, users: [gm, recipient] });
 const containers = await makeContainers(env);
 const { registerSocket, requestWrite } = await import("../scripts/socket.mjs");
 const { privateStore } = await import("../scripts/store/private-store.mjs");
+const { handlePrivateTransferMessage, handleSharedTransferMessage } =
+  await import("../scripts/socket/handlers/transfers.mjs");
 const {
   buildSharedTransfer, importPrivateTransfer, MAX_TRANSFER_TEXT
 } = await import("../scripts/private-transfer.mjs");
@@ -540,4 +542,100 @@ test("an oversized shared transfer is rejected without a pending offer", async (
   });
   assert.ok(warnCount() > warnings);
   assert.equal(Object.keys(privateStore.transfers()).length, pendingBefore);
+});
+
+test("persistent inbox failures keep shared and private offers retryable once", async () => {
+  const sharedSource = await makeSharedNote("# Inbox failure shared", { x: 900, y: 680 });
+  const senderPage = await privateStore.createFor(gm);
+  const workspace = privateStore.read(senderPage);
+  const made = privateStore.makeNote({ body: "# Inbox failure private",
+    noteId: "InboxFailurePrivate1", x: 220, y: 220,
+    cards: workspace.layout.cards, subBoards: workspace.layout.subBoards });
+  workspace.notes[made.note.id] = made.note;
+  workspace.layout.cards[made.note.id] = made.card;
+  await privateStore.save(senderPage, workspace, privateStore.flags(senderPage).rev ?? 0);
+  const container = privateStore.container();
+  const originalUpdate = container.update.bind(container);
+  const acks = [];
+  const hookId = Hooks.on("journalinatorWriteApplied", message => acks.push(message));
+  try {
+    for (const [type, sourceId, operationId, handler] of [
+      ["sendPrivateTransfer", made.note.id, "PersistPrivateOffer1", handlePrivateTransferMessage],
+      ["sendSharedToPrivate", sharedSource.id, "PersistSharedOffer01", handleSharedTransferMessage]
+    ]) {
+      const request = { type, toUserId: recipient.id, noteIds: [sourceId], operationId };
+      container.update = async changes => {
+        if (Object.keys(changes).some(key => key.includes(`transfers.${operationId}`))) {
+          throw new Error("persistent inbox write failure");
+        }
+        return originalUpdate(changes);
+      };
+      await handler(request, gm.id);
+      await handler(request, gm.id);
+      assert.equal(privateStore.transfer(operationId), null);
+      assert.equal(privateStore.sentTransferReceipt(operationId), null);
+      assert.equal(acks.filter(message => message.operationId === operationId).length, 0,
+        "no success acknowledgement follows a persistent storage failure");
+      assert.ok(type === "sendPrivateTransfer"
+        ? privateStore.read(senderPage).notes[sourceId]
+        : containers.shared.pages.get(sourceId), "the source remains intact");
+      container.update = originalUpdate;
+      await handler(request, gm.id);
+      assert.equal(privateStore.pendingTransfers(recipient.id)
+        .filter(record => record.id === operationId).length, 1);
+      await handler(request, gm.id);
+      assert.equal(privateStore.pendingTransfers(recipient.id)
+        .filter(record => record.id === operationId).length, 1);
+    }
+    for (const [type, sourceId, uncertainId, handler] of [
+      ["sendPrivateTransfer", made.note.id, "AmbiguousInboxOffer1", handlePrivateTransferMessage],
+      ["sendSharedToPrivate", sharedSource.id, "AmbiguousSharedOffer1", handleSharedTransferMessage]
+    ]) {
+      const ambiguous = { type, toUserId: recipient.id,
+        noteIds: [sourceId], operationId: uncertainId };
+      container.update = async changes => {
+        await originalUpdate(changes);
+        throw new Error("acknowledgement lost after inbox write");
+      };
+      await handler(ambiguous, gm.id);
+      assert.equal(acks.filter(message => message.operationId === uncertainId).length, 0,
+        "an unverified offer cannot report success after a lost acknowledgement");
+      container.update = originalUpdate;
+      await handler(ambiguous, gm.id);
+      assert.equal(privateStore.pendingTransfers(recipient.id)
+        .filter(record => record.id === uncertainId).length, 1);
+      assert.ok(acks.some(message => message.operationId === uncertainId));
+    }
+    for (const id of ["PersistPrivateOffer1", "PersistSharedOffer01",
+      "AmbiguousInboxOffer1", "AmbiguousSharedOffer1"]) {
+      await privateStore.removeTransfer(id);
+    }
+    for (const [persistKind, operationId] of [
+      ["receipt", "ReceiptOnlyOffer01"], ["offer", "OfferOnlyRecord01"]
+    ]) {
+      const request = { type: "sendPrivateTransfer", toUserId: recipient.id,
+        noteIds: [made.note.id], operationId };
+      container.update = async changes => {
+        const partial = Object.fromEntries(Object.entries(changes).filter(([key]) =>
+          persistKind === "receipt"
+            ? key.includes("sentTransferReceipts")
+            : key.includes(`transfers.${operationId}`)));
+        await originalUpdate(partial);
+        throw new Error("partially persisted inbox write");
+      };
+      await handlePrivateTransferMessage(request, gm.id);
+      assert.equal(acks.filter(message => message.operationId === operationId).length, 0);
+      container.update = originalUpdate;
+      await handlePrivateTransferMessage(request, gm.id);
+      assert.equal(privateStore.pendingTransfers(recipient.id)
+        .filter(record => record.id === operationId).length, 1);
+      assert.equal(privateStore.sentTransferReceipt(operationId)?.verified, true);
+      await handlePrivateTransferMessage(request, gm.id);
+      assert.equal(privateStore.pendingTransfers(recipient.id)
+        .filter(record => record.id === operationId).length, 1);
+    }
+  } finally {
+    container.update = originalUpdate;
+    Hooks.off("journalinatorWriteApplied", hookId);
+  }
 });

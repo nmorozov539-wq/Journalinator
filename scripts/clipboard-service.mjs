@@ -207,6 +207,15 @@ export const clipboardService = {
     return true;
   },
 
+  abandonPaste(operationId) {
+    restore();
+    if (!state?.pendingPaste || state.pendingPaste.operationId !== operationId) return false;
+    state.pendingPaste = null;
+    state.pasteCount = Math.max(0, state.pasteCount - 1);
+    persist();
+    return true;
+  },
+
   markCleanup(operationId) {
     restore();
     if (!state?.pendingPaste || state.pendingPaste.operationId !== operationId) return false;

@@ -479,6 +479,15 @@ export async function importClipboardTransfer(ws, transfer, placement = null, of
   };
   const existing = inspectReceipt();
   if (existing) return existing;
+  try {
+    const inspected = privateStore.inspectWorkspace(ws.page);
+    if (!inspected?.ok) return { ok: false, reason: "unavailable", noWrite: true };
+    importPrivateTransfer(inspected.workspace, transfer, game.user.id, {
+      placement, offset, preserveRelative: !!placement
+    });
+  } catch {
+    return { ok: false, reason: "invalid-destination", noWrite: true };
+  }
   let result = null;
   const ok = await save(ws, data => {
     if (operationId && data.clipboardReceipts?.[operationId]) return false;

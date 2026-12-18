@@ -502,3 +502,75 @@ test("a vanished board leaves a marked page recoverable and does not remove a Cu
     layoutPage().system.subBoards = boards;
   }
 });
+
+test("a verified paste never restores a deliberately deleted loose pin after reload", async () => {
+  const added = await socket.requestEditReply({ type: "boardPinAction",
+    action: { type: "add", x: 340, y: 430 } });
+  assert.equal(added.ok, true);
+  const sourcePinId = added.pinId;
+  const transfer = buildClipboardTransfer({ kind: "shared", pages: containers.shared.pages,
+    layout: layoutPage().system }, { noteIds: [], freePinIds: [sourcePinId],
+    fromUserId: alice.id });
+  const expectation = sharedSourceExpectation(containers.shared.pages,
+    layoutPage().system, [], [sourcePinId]);
+  const operationId = "DeletedPinPaste001";
+  const request = { type: "clipboardPasteShared", operationId, transfer,
+    placement: { x: 690, y: 500 }, offset: { x: 0, y: 0 },
+    sourceExpectation: expectation, sourceNoteIds: [], sourceFreePinIds: [sourcePinId] };
+  const applied = await socket.requestEditReply(request);
+  assert.equal(applied.type, "clipboardPasteApplied");
+  assert.equal(applied.freePinIds.length, 1);
+  const destinationId = applied.freePinIds[0];
+  assert.ok(layoutPage().flags[MODULE_ID].clipboardReceipts[`${alice.id}_${operationId}`].verified);
+  await layoutPage().update({ [`system.pins.-=${destinationId}`]: null });
+  const reloaded = await import(`../scripts/socket/handlers/clipboard.mjs?deleted-pin-${Date.now()}`);
+  const refused = await reloaded.handleClipboardPasteShared(containers.shared, request, alice.id);
+  assert.equal(refused.reason, "destination-changed");
+  assert.equal(layoutPage().system.pins[destinationId], undefined);
+  assert.ok(layoutPage().system.pins[sourcePinId]);
+  const cleanup = await socket.requestEditReply({ type: "clipboardRemoveShared",
+    operationId: "DeletedPinCleanup1", destinationOperationId: operationId,
+    expectation, noteIds: [], freePinIds: [sourcePinId] });
+  assert.equal(cleanup.reason, "destination-unconfirmed");
+  assert.ok(layoutPage().system.pins[sourcePinId]);
+});
+
+test("an unverified applied receipt repairs a missing card after reload", async () => {
+  const source = await note("receipt before card body", 390);
+  const transfer = buildClipboardTransfer({ kind: "shared", pages: containers.shared.pages,
+    layout: layoutPage().system }, { noteIds: [source.id], freePinIds: [],
+    fromUserId: alice.id });
+  const operationId = "ReceiptBeforeCard01";
+  const request = { type: "clipboardPasteShared", operationId, transfer,
+    placement: { x: 790, y: 590 }, offset: { x: 0, y: 0 } };
+  const layout = layoutPage();
+  const originalUpdate = layout.update.bind(layout);
+  let interrupted = false;
+  layout.update = async changes => {
+    if (!interrupted && Object.keys(changes).some(key => key.startsWith("system.cards."))) {
+      interrupted = true;
+      const receiptOnly = Object.fromEntries(Object.entries(changes)
+        .filter(([key]) => key.includes("clipboardReceipts")));
+      await originalUpdate(receiptOnly);
+      throw new Error("receipt landed before card");
+    }
+    return originalUpdate(changes);
+  };
+  try {
+    const partial = await socket.requestEditReply(request);
+    assert.equal(partial.reason, "partial-destination");
+    const receipt = layout.flags[MODULE_ID].clipboardReceipts[`${alice.id}_${operationId}`];
+    assert.equal(receipt.type, "clipboardPasteApplied");
+    assert.equal(receipt.verified, undefined);
+    const destinationId = receipt.result.noteIds[0];
+    assert.equal(layout.system.cards[destinationId], undefined);
+    layout.update = originalUpdate;
+    const reloaded = await import(`../scripts/socket/handlers/clipboard.mjs?receipt-card-${Date.now()}`);
+    const repaired = await reloaded.handleClipboardPasteShared(containers.shared, request, alice.id);
+    assert.equal(repaired.type, "clipboardPasteApplied");
+    assert.equal(repaired.noteIds[0], destinationId);
+    assert.equal(layout.system.cards[destinationId].x, 790);
+    assert.equal(containers.shared.pages.get(destinationId).system.body, "receipt before card body");
+    assert.equal(layout.flags[MODULE_ID].clipboardReceipts[`${alice.id}_${operationId}`].verified, true);
+  } finally { layout.update = originalUpdate; }
+});

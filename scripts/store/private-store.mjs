@@ -317,19 +317,25 @@ class PrivateStore {
     const notes = validateTransferRecord(record);
 
     const before = this.rawTransfers();
-    if (Object.hasOwn(before, record.id) || this.sentTransferReceipt(record.id)) {
+    const priorReceipt = this.sentTransferReceipt(record.id);
+    const priorOffer = before[record.id] ?? null;
+    const payloadHash = stableHash({ notes: record.notes, pinLinks: record.pinLinks,
+      fromUserId: record.fromUserId, toUserId: record.toUserId });
+    if (priorReceipt?.verified || priorReceipt && priorReceipt.payloadHash !== payloadHash
+        || priorOffer && stableHash({ notes: priorOffer.notes, pinLinks: priorOffer.pinLinks,
+          fromUserId: priorOffer.fromUserId, toUserId: priorOffer.toUserId }) !== payloadHash) {
       throw new Error(t("JN.Transfer.Stale"));
     }
     const { fresh: current, expired } = partitionExpiredTransfers(before);
     const pendingForRecipient = Object.values(current)
       .filter(item => item && typeof item === "object" && item.toUserId === record.toUserId).length;
-    if (pendingForRecipient >= MAX_PENDING_TRANSFERS) {
+    if (!priorOffer && pendingForRecipient >= MAX_PENDING_TRANSFERS) {
       throw new Error(t("JN.Transfer.InboxFull", { max: MAX_PENDING_TRANSFERS }));
     }
     const pendingFromSender = Object.values(current)
       .filter(item => item && typeof item === "object"
         && item.toUserId === record.toUserId && item.fromUserId === record.fromUserId).length;
-    if (pendingFromSender >= MAX_PENDING_PER_SENDER) {
+    if (!priorOffer && pendingFromSender >= MAX_PENDING_PER_SENDER) {
       throw new Error(t("JN.Transfer.SenderInboxFull", { max: MAX_PENDING_PER_SENDER }));
     }
 
@@ -338,17 +344,29 @@ class PrivateStore {
     for (const id of expired) {
       changes[`flags.${MODULE_ID}.${TRANSFERS_FLAG}.-=${id}`] = null;
     }
-    changes[`flags.${MODULE_ID}.${TRANSFERS_FLAG}.${clean.id}`] = clean;
-    changes[`flags.${MODULE_ID}.${SENT_TRANSFERS_FLAG}.${clean.id}`] = {
+    if (!priorOffer) changes[`flags.${MODULE_ID}.${TRANSFERS_FLAG}.${clean.id}`] = clean;
+    if (!priorReceipt) changes[`flags.${MODULE_ID}.${SENT_TRANSFERS_FLAG}.${clean.id}`] = {
       fromUserId: clean.fromUserId, toUserId: clean.toUserId,
       sourceIdsHash: stableHash(clean.notes.map(entry => entry.note.id)),
+      payloadHash,
+      verified: false,
       count: clean.summary.count,
       droppedLinks: clean.summary.droppedLinks ?? 0,
       droppedWaypoints: clean.summary.droppedWaypoints ?? 0,
       at: Date.now()
     };
-    const written = await container.update(changes);
-    if (written === null || written === false) throw new Error(t("JN.Transfer.Stale"));
+    if (Object.keys(changes).length) {
+      const written = await container.update(changes);
+      if (written === null || written === false) throw new Error(t("JN.Transfer.Stale"));
+    }
+    if (!this.transfer(clean.id) || !this.sentTransferReceipt(clean.id)) {
+      throw new Error(t("JN.Transfer.Stale"));
+    }
+    const marked = await container.update({
+      [`flags.${MODULE_ID}.${SENT_TRANSFERS_FLAG}.${clean.id}.verified`]: true
+    });
+    if (marked === null || marked === false || !this.sentTransferReceipt(clean.id)?.verified
+        || !this.transfer(clean.id)) throw new Error(t("JN.Transfer.Stale"));
     return clean;
   }
 

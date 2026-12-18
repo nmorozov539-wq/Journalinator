@@ -571,6 +571,7 @@ export function createClipboardController(host, {
       pending?.operationId ?? null,
       state.mode === "cut" || pending?.wasCut ? stableHash(state.expectation) : "");
     if (!result?.ok) {
+      if (result?.noWrite) service.abandonPaste(pending?.operationId);
       notify("warn", "JN.Board.ChooseDestination");
       return { ok: false, reason: result?.reason ?? "rejected" };
     }
@@ -697,6 +698,10 @@ export function createClipboardController(host, {
       } : {})
     });
     if (reply?.type !== "clipboardPasteApplied") {
+      if (reply?.type === "clipboardRejected" && ["incompatible", "invalid", "invalid-transfer",
+        "too-large", "stale-source", "locked-source", "invalid-operation"].includes(reply.reason)) {
+        service.abandonPaste(pasteOperationId);
+      }
       if (reply?.type === "timeout") {
         notify("warn", "JN.Clipboard.PasteUncertain");
         if (state.mode === "cut") service.downgradeCutToCopy(intentId);
