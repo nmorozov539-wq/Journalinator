@@ -206,7 +206,9 @@ export async function handleSharedTransferMessage(message, senderUserId) {
   const transferId = typeof message.operationId === "string"
     && /^[A-Za-z0-9_-]{8,100}$/.test(message.operationId)
     ? message.operationId : freshTransferId();
-  const selfSourceHash = stableHash({ kind: "shared-self", noteIds: message.noteIds,
+  // The UI stores a Send intent by selection set. Keep its receipt identity independent of
+  // selection order while leaving the transfer's placement/order untouched.
+  const selfSourceHash = stableHash({ kind: "shared-self", noteIds: [...message.noteIds].sort(),
     userId: senderUserId });
   if (toUserId === senderUserId && message.operationId) {
     let selfPage;

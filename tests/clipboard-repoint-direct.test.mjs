@@ -370,6 +370,87 @@ test("GM-less Send callback copies a shared note to the player's private board o
   }
 });
 
+test("shared-to-own-private Send retries a reversed selection without a second import", async () => {
+  const peer = await socket.requestEditReply({ type: "createNote", body: "send order peer",
+    layout: "plain", skin: { paper: "amber", font: "default", torn: false,
+      backgroundImage: null, tiltSeed: 0 }, x: 360, y: 180 });
+  assert.equal(peer.type, "noteCreated");
+  const root = document.createElement("div");
+  root.innerHTML = `<button class="journalinator-shared-send">Send</button>
+    <div class="jn-transfer-popover journalinator-transfer-send" hidden></div>`;
+  document.body.append(root);
+  let selected = [sourceId, peer.noteId];
+  const host = { element: root, _currentView: () => "shared",
+    _sharedCanvas: () => ({ getSelectedNoteIds: () => selected }),
+    _privateWorkspace: () => ({ page: privatePage }), _noteLocked: () => false };
+  const controller = createTransferController(host);
+  const before = Object.keys(privateStore.read(privatePage).notes).length;
+  const send = async () => {
+    controller.openSendPanel(root, root.querySelector(".journalinator-shared-send"), null, "shared");
+    root.querySelector(".jn-transfer-confirm").click();
+    await new Promise(resolve => setTimeout(resolve, 30));
+  };
+  try {
+    // The first import lands; the callback's acknowledgement can be lost before the UI sees it.
+    await send();
+    assert.equal(Object.keys(privateStore.read(privatePage).notes).length, before + 2);
+    const first = privateStore.read(privatePage);
+    const operationId = Object.entries(first.clipboardReceipts ?? {})
+      .find(([, receipt]) => receipt.kind === "import" && receipt.noteIds.length === 2
+        && receipt.noteIds.some(id => first.notes[id]?.body === "send order peer"))?.[0];
+    assert.ok(operationId);
+    const intentKey = `journalinator.offer.v1:${game.world.id}:${player.id}:shared:${player.id}:`
+      + [sourceId, peer.noteId].sort().join(",");
+    sessionStorage.setItem(intentKey, JSON.stringify({ operationId }));
+    selected = [peer.noteId, sourceId];
+    await send();
+    assert.equal(Object.keys(privateStore.read(privatePage).notes).length, before + 2);
+    const changed = await socket.requestEditReply({ type: "sendSharedToPrivate", operationId,
+      toUserId: player.id, noteIds: [sourceId] });
+    assert.equal(changed.type, "timeout", "a different selection cannot reuse the same receipt");
+    assert.equal(Object.keys(privateStore.read(privatePage).notes).length, before + 2);
+  } finally { controller.closePanels(root); root.remove(); }
+});
+
+test("GM-less Send explains a missing private destination even when another user exists", () => {
+  const root = document.createElement("div");
+  root.innerHTML = `<div class="jn-note-controls"><button data-action="send"></button></div>
+    <button class="journalinator-shared-send">Send</button>
+    <div class="jn-transfer-popover journalinator-transfer-send" hidden></div>`;
+  document.body.append(root);
+  const originalFind = privateStore.findActive;
+  privateStore.findActive = () => null;
+  let selected = [sourceId];
+  const host = { element: root, _currentView: () => "shared",
+    _sharedCanvas: () => ({ getSelectedNoteIds: () => selected }),
+    _privateWorkspace: () => null, _noteLocked: () => false };
+  const controller = createTransferController(host);
+  try {
+    controller.syncSelectionControls();
+    const send = root.querySelector('[data-action="send"]');
+    assert.equal(send.disabled, false, "single-note chat stays available");
+    controller.openSendPanel(root, root.querySelector(".journalinator-shared-send"), null, "shared");
+    const panel = root.querySelector(".journalinator-transfer-send");
+    assert.equal(panel.hidden, false);
+    assert.equal(panel.querySelector(".jn-transfer-confirm").disabled, true);
+    assert.equal(panel.querySelector(".jn-transfer-recipient").disabled, true);
+    assert.ok(panel.querySelector(".jn-transfer-destination-hint").textContent.includes("private"));
+    assert.ok(panel.querySelector(".jn-transfer-chat"));
+    controller.closePanels(root);
+    selected = [sourceId, Object.keys(layout.system.cards).find(id => id !== sourceId)];
+    controller.syncSelectionControls();
+    assert.equal(send.disabled, true);
+    assert.ok(send.getAttribute("aria-label").includes("private"));
+    controller.openSendPanel(root, root.querySelector(".journalinator-shared-send"), null, "shared");
+    assert.equal(panel.querySelector(".jn-transfer-confirm").disabled, true);
+    assert.equal(panel.querySelector(".jn-transfer-chat"), null);
+  } finally {
+    privateStore.findActive = originalFind;
+    controller.closePanels(root);
+    root.remove();
+  }
+});
+
 test("GM-less Send callback publishes a private note to a shared board", async () => {
   const inspected = privateStore.inspectWorkspace(privatePage);
   const made = privateStore.makeNote({ body: "private callback publication",
@@ -410,6 +491,28 @@ test("GM-less Send callback publishes a private note to a shared board", async (
     controller.closePanels(root);
     root.remove();
   }
+});
+
+test("private Send disables publication when the shared destination is unavailable", () => {
+  const root = document.createElement("div");
+  root.innerHTML = `<div class="jn-note-controls"><button data-action="send"></button></div>
+    <button class="journalinator-private-send">Send</button>
+    <div class="jn-transfer-popover journalinator-transfer-send" hidden></div>`;
+  document.body.append(root);
+  const workspace = { page: privatePage, workspace: privateStore.read(privatePage),
+    canvas: {}, getSelectedNoteIds: () => [Object.keys(privateStore.read(privatePage).notes)[0]] };
+  const host = { element: root, _currentView: () => "private",
+    _privateWorkspace: () => workspace, _sharedCanvas: () => null,
+    _sharedWritable: () => false };
+  const controller = createTransferController(host);
+  try {
+    controller.syncSelectionControls();
+    assert.equal(root.querySelector('[data-action="send"]').disabled, true);
+    controller.openSendPanel(root, root.querySelector(".journalinator-private-send"), null, "private");
+    const panel = root.querySelector(".journalinator-transfer-send");
+    assert.equal(panel.querySelector(".jn-transfer-confirm").disabled, true);
+    assert.ok(panel.querySelector(".jn-transfer-destination-hint"));
+  } finally { controller.closePanels(root); root.remove(); }
 });
 
 test("GM-less paste callback persists a mixed group with relative positions and remapped links", async () => {
@@ -472,5 +575,162 @@ test("GM-less paste callback persists a mixed group with relative positions and 
       link.source === `n:${copiedSource}:main` && link.target === `p:${copiedPinId}`));
     assert.equal(containers.shared.pages.get(copiedSource).system.links[0].targetId, copiedPeer);
     assert.equal(layout.system.pins[pinId].x, 210);
+  } finally { controller.dispose(); clipboardService.clear(); }
+});
+
+test("private copy and repeated paste callbacks retain the grouped graph and stacking offsets", async () => {
+  const inspected = privateStore.inspectWorkspace(privatePage);
+  inspected.workspace.layout.subBoards.default = { ...inspected.workspace.layout.subBoards.default,
+    width: 2400, height: 1800 };
+  const left = privateStore.makeNote({ body: "private group left",
+    noteId: `PrivateLeft${foundry.utils.randomID()}`, x: 180, y: 170,
+    cards: inspected.workspace.layout.cards, subBoards: inspected.workspace.layout.subBoards });
+  const right = privateStore.makeNote({ body: "private group right",
+    noteId: `PrivateRight${foundry.utils.randomID()}`, x: 400, y: 170,
+    cards: inspected.workspace.layout.cards, subBoards: inspected.workspace.layout.subBoards });
+  inspected.workspace.notes[left.note.id] = left.note;
+  inspected.workspace.notes[right.note.id] = right.note;
+  inspected.workspace.layout.cards[left.note.id] = left.card;
+  inspected.workspace.layout.cards[right.note.id] = right.card;
+  const freeId = `Free${foundry.utils.randomID()}`;
+  const minorId = `Minor${foundry.utils.randomID()}`;
+  const labelId = `Label${foundry.utils.randomID()}`;
+  const pinLinkId = `PinLink${foundry.utils.randomID()}`;
+  inspected.workspace.layout.pins[freeId] = { noteId: "", x: 300, y: 300,
+    boardId: left.card.boardId, isDefault: false };
+  inspected.workspace.layout.pins[minorId] = { noteId: left.note.id,
+    x: 0.3, y: 0.5, isDefault: false };
+  inspected.workspace.layout.labels[labelId] = { noteId: left.note.id,
+    text: "attached group label", x: 0, y: 0, size: 12, color: "", stamp: "",
+    corner: "bottom-right" };
+  inspected.workspace.layout.pinLinks[pinLinkId] = {
+    source: `n:${left.note.id}:main`, target: `p:${freeId}`, color: "#123456" };
+  left.note.links = [{ id: `NoteLink${foundry.utils.randomID()}`,
+    targetId: right.note.id, sourceAnchorId: "main", targetAnchorId: "main" }];
+  await privateStore.save(privatePage, inspected.workspace, inspected.rev);
+
+  const point = { x: 1200, y: 700 };
+  const canvas = canvasAt(point);
+  canvas.getSelectedNoteIds = () => [left.note.id, right.note.id];
+  canvas.getSelectedPinRefs = () => [`p:${freeId}`];
+  canvas.getSelectedLabelIds = () => [];
+  canvas.visualBoards = { selectedId: null };
+  const workspace = { page: privatePage, canvas, workspace: privateStore.read(privatePage),
+    onChange() {}, onSelectionChange() {}, getSelectedNoteIds: canvas.getSelectedNoteIds,
+    async persistWorkspace(mutator) {
+      const current = privateStore.inspectWorkspace(privatePage);
+      const data = structuredClone(current.workspace);
+      if (mutator(data) === false) return { ok: false, reason: "rejected" };
+      const saved = await privateStore.save(privatePage, data, current.rev);
+      this.workspace = saved.workspace;
+      return { ok: true, workspace: saved.workspace, rev: saved.rev };
+    },
+    importClipboardTransfer(...args) { return privateNotes.importClipboardTransfer(this, ...args); }
+  };
+  const host = { element: canvas.root, _currentView: () => "private",
+    _privateWorkspace: () => workspace };
+  const controller = createClipboardController(host, { document });
+  const data = new Map();
+  const clipboardData = { setData: (key, value) => data.set(key, value),
+    getData: key => data.get(key) ?? "" };
+  const event = { target: canvas.root, clipboardData,
+    preventDefault() {}, stopImmediatePropagation() {} };
+  const originalCount = Object.keys(workspace.workspace.notes).length;
+  try {
+    controller.onCopy({ ...event, type: "copy" });
+    assert.ok(data.get("application/x-journalinator-clipboard"));
+    point.x = 4000; point.y = 4000;
+    await controller.onPaste(event);
+    assert.equal(Object.keys(privateStore.read(privatePage).notes).length, originalCount);
+    assert.equal(clipboardService.current.pendingPaste, null, "zero-write refusal can repoint");
+    point.x = 1200; point.y = 700;
+    await controller.onPaste(event);
+    const first = privateStore.read(privatePage);
+    // The workspace mirror updates during the save; use the receipt to identify each import.
+    const firstReceipt = Object.values(first.clipboardReceipts ?? {}).find(receipt =>
+      receipt.noteIds?.length === 2 && receipt.noteIds.every(id => first.notes[id])
+      && receipt.noteIds.some(id => first.notes[id].body === "private group left"));
+    assert.ok(firstReceipt);
+    assert.equal(firstReceipt.freePinIds.length, 1);
+    const firstLeft = firstReceipt.noteIds.find(id => first.notes[id].body === "private group left");
+    const firstRight = firstReceipt.noteIds.find(id => first.notes[id].body === "private group right");
+    assert.notEqual(firstLeft, left.note.id);
+    assert.ok(Math.abs((first.layout.cards[firstRight].x - first.layout.cards[firstLeft].x)
+      - (right.card.x - left.card.x)) < 1e-8);
+    assert.ok(Math.abs((first.layout.cards[firstRight].y - first.layout.cards[firstLeft].y)
+      - (right.card.y - left.card.y)) < 1e-8);
+    assert.equal(first.layout.cards[firstLeft].boardId, left.card.boardId);
+    assert.equal(first.layout.pins[firstReceipt.freePinIds[0]].boardId, left.card.boardId);
+    assert.ok(Object.values(first.layout.labels).some(label =>
+      label.noteId === firstLeft && label.text === "attached group label"));
+    assert.ok(Object.values(first.layout.pins).some(pin => pin.noteId === firstLeft));
+    assert.equal(first.notes[firstLeft].links[0].targetId, firstRight);
+    assert.ok(Object.values(first.layout.pinLinks).some(link =>
+      link.source === `n:${firstLeft}:main`
+      && link.target === `p:${firstReceipt.freePinIds[0]}`));
+    await controller.onPaste(event);
+    const second = privateStore.read(privatePage);
+    const receipts = Object.values(second.clipboardReceipts ?? {}).filter(receipt =>
+      receipt.noteIds?.length === 2 && receipt.noteIds.some(id =>
+        second.notes[id]?.body === "private group left"));
+    assert.equal(receipts.length, 2);
+    const secondReceipt = receipts.find(receipt => receipt !== firstReceipt
+      && receipt.noteIds.some(id => !first.notes[id]));
+    assert.ok(secondReceipt);
+    const secondLeft = secondReceipt.noteIds.find(id => second.notes[id].body === "private group left");
+    assert.equal(second.layout.cards[secondLeft].x - first.layout.cards[firstLeft].x, 24);
+    assert.equal(second.layout.cards[secondLeft].y - first.layout.cards[firstLeft].y, 24);
+    assert.ok(second.notes[left.note.id] && second.layout.pins[freeId], "the source remains");
+    const countAfterTwo = Object.keys(second.notes).length;
+    point.x = 4000; point.y = 4000;
+    await controller.onPaste(event);
+    assert.equal(Object.keys(privateStore.read(privatePage).notes).length, countAfterTwo);
+    assert.equal(clipboardService.current.pendingPaste, null);
+    assert.ok(clipboardService.current.transfer.notes.length === 2);
+    point.x = 1500; point.y = 950;
+    await controller.onPaste(event);
+    const repointed = privateStore.read(privatePage);
+    assert.equal(Object.keys(repointed.notes).length, countAfterTwo + 2);
+    assert.ok(repointed.notes[left.note.id] && repointed.layout.pins[freeId]);
+  } finally { controller.dispose(); clipboardService.clear(); }
+});
+
+test("shared copy and repeated paste callbacks create fresh IDs, stack, and repoint after cork refusal", async () => {
+  const point = { x: 4000, y: 4000 };
+  const canvas = canvasAt(point);
+  canvas.getSelectedNoteIds = () => [sourceId];
+  canvas.getSelectedPinRefs = () => [];
+  canvas.getSelectedLabelIds = () => [];
+  canvas.visualBoards = { selectedId: null };
+  const host = { element: canvas.root, _currentView: () => "shared",
+    _sharedCanvas: () => canvas, _privateWorkspace: () => null,
+    _sharedWritable: () => true, render: async () => {}, _noteLocked: () => false };
+  const controller = createClipboardController(host, { document });
+  const data = new Map();
+  const clipboardData = { setData: (key, value) => data.set(key, value),
+    getData: key => data.get(key) ?? "" };
+  const event = { target: canvas.root, clipboardData,
+    preventDefault() {}, stopImmediatePropagation() {} };
+  const before = new Set(Object.keys(layout.system.cards));
+  try {
+    controller.onCopy({ ...event, type: "copy" });
+    assert.ok(data.get("application/x-journalinator-clipboard"));
+    await controller.onPaste(event);
+    assert.equal(Object.keys(layout.system.cards).length, before.size);
+    assert.equal(clipboardService.current.pendingPaste, null);
+    point.x = 550; point.y = 420;
+    await controller.onPaste(event);
+    const firstId = Object.keys(layout.system.cards).find(id => !before.has(id));
+    assert.ok(firstId && firstId !== sourceId);
+    assert.equal(layout.system.cards[firstId].boardId, "default");
+    assert.equal(layout.system.cards[firstId].x, 550);
+    await controller.onPaste(event);
+    const secondId = Object.keys(layout.system.cards).find(id => !before.has(id) && id !== firstId);
+    assert.ok(secondId && secondId !== firstId);
+    assert.equal(layout.system.cards[secondId].boardId, "default");
+    assert.equal(layout.system.cards[secondId].x, 574);
+    assert.equal(layout.system.cards[secondId].y, 444);
+    assert.equal(containers.shared.pages.get(firstId).system.body, "repoint source");
+    assert.equal(containers.shared.pages.get(secondId).system.body, "repoint source");
   } finally { controller.dispose(); clipboardService.clear(); }
 });

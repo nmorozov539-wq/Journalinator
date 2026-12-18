@@ -116,14 +116,17 @@ export function createTransferController(host) {
     const privateSend = host._currentView() === "private" ? noteSend : null;
     if (privateSend) {
       const page = host._privateWorkspace()?.page;
-      const canSend = (!offline || isDirectWriteMode()) && !!page && privateSelected > 0;
+      const canSend = (!offline || isDirectWriteMode()) && !!page && privateSelected > 0
+        && (!isDirectWriteMode() || !!host._sharedWritable?.());
       privateSend.disabled = !canSend;
       privateSend.classList.toggle("disabled", !canSend);
       setIconLabel(privateSend, offline && !isDirectWriteMode()
         ? t("JN.Private.NeedGM")
         : (!page
           ? t("JN.Transfer.NoPrivateSpace")
-          : (privateSelected ? t("JN.Transfer.SendTo") : t("JN.Transfer.SelectNotes"))));
+          : (!privateSelected ? t("JN.Transfer.SelectNotes")
+            : isDirectWriteMode() && !host._sharedWritable?.()
+              ? t("JN.Notices.Incompatible") : t("JN.Transfer.SendTo"))));
     }
 
     const sharedSend = host._currentView() === "shared" ? noteSend : null;
@@ -133,11 +136,12 @@ export function createTransferController(host) {
         || (isDirectWriteMode() && directEditBlocked(selection));
       const sendable = locked ? [] : sharedSendableIds(selection);
       const hasOtherUser = [...(game.users ?? [])].some(user => user && user.id !== game.user.id);
-      const hasDestination = hasOtherUser || !!privateStore.findActive(game.user.id);
+      const ownDestination = !!privateStore.findActive(game.user.id);
+      const hasDestination = isDirectWriteMode() ? ownDestination : hasOtherUser || ownDestination;
       const writeBlocked = !notesStore.getSchemaStatus().current;
       const canChat = selection.length === 1 && !!sharedChatNote(selection[0]);
       const canSend = canChat || ((!offline || isDirectWriteMode()) && !writeBlocked
-        && sendable.length > 0 && (isDirectWriteMode() ? !!privateStore.findActive(game.user.id) : hasDestination));
+        && sendable.length > 0 && hasDestination);
       sharedSend.disabled = !canSend;
       sharedSend.classList.toggle("disabled", !canSend);
       setIconLabel(sharedSend, canChat ? t("JN.Transfer.SendTo") : offline && !isDirectWriteMode()
@@ -148,7 +152,8 @@ export function createTransferController(host) {
             ? t("JN.Transfer.Locked")
             : (!sendable.length
               ? t("JN.Transfer.SelectNotes")
-              : (!hasDestination ? t("JN.Transfer.NoRecipients") : t("JN.Transfer.SendTo"))))));
+              : (!hasDestination ? t(isDirectWriteMode()
+                ? "JN.Transfer.NoPrivateSpace" : "JN.Transfer.NoRecipients") : t("JN.Transfer.SendTo"))))));
     }
   }
 
@@ -346,7 +351,8 @@ export function createTransferController(host) {
         foundry.utils.escapeHTML(user.id)
       }">${foundry.utils.escapeHTML(user.name ?? user.id)}${
         details(user) ? ` (${foundry.utils.escapeHTML(details(user))})` : ""}</option>`).join("");
-      if (!options && !canChat) return ui.notifications?.warn(t("JN.Transfer.NoRecipients"));
+      // Keep the panel available as a plain explanation when the only direct destination is
+      // missing. Single-note chat remains usable from the same panel.
       titles = selected
         .map(id => {
           const page = notesStore.getSharedPage(id);
@@ -384,6 +390,13 @@ export function createTransferController(host) {
       drops = countTransferDrops(workspace.workspace, selected);
     }
 
+    const destinationHint = !options
+      ? t(sharedSource && isDirectWriteMode()
+        ? "JN.Transfer.NoPrivateSpace" : "JN.Transfer.NoRecipients")
+      : (!sharedSource && isDirectWriteMode() && !host._sharedWritable?.()
+        ? t("JN.Notices.Incompatible") : "");
+    const destinationBlocked = copyBlocked || !options
+      || (!sharedSource && isDirectWriteMode() && !host._sharedWritable?.());
     const dropParts = [];
     if (drops.droppedLinks > 0) {
       dropParts.push(t("JN.Transfer.LinksDropped", { count: drops.droppedLinks }));
@@ -404,8 +417,9 @@ export function createTransferController(host) {
       </div>
       ${canChat ? `<button type="button" class="jn-transfer-chat"><i class="fa-solid fa-comment" aria-hidden="true"></i> ${t("JN.Chat.ToChat")}</button>` : ""}
       <label class="jn-transfer-field"><span>${t("JN.Transfer.Recipient")}</span>
-        <select class="jn-transfer-recipient" ${copyBlocked || !options ? "disabled" : ""}>${options}</select>
+        <select class="jn-transfer-recipient" ${destinationBlocked ? "disabled" : ""}>${options}</select>
       </label>
+      ${destinationHint ? `<p class="jn-transfer-warning jn-transfer-destination-hint">${destinationHint}</p>` : ""}
       <p class="jn-transfer-count">${t("JN.Transfer.SelectedCount", { count: selected.length })}</p>
       ${titles.length ? `<p class="jn-transfer-titles">${titles.map(foundry.utils.escapeHTML).join(", ")}</p>` : ""}
       <p class="jn-transfer-hint">${copyHint}</p>
@@ -414,7 +428,7 @@ export function createTransferController(host) {
       ${dropWarning}
       <div class="jn-transfer-actions">
         <button type="button" class="jn-transfer-cancel">${t("JN.Common.Cancel")}</button>
-        <button type="button" class="jn-transfer-confirm" ${copyBlocked || !options ? "disabled" : ""}>${t("JN.Transfer.Send")}</button>
+        <button type="button" class="jn-transfer-confirm" ${destinationBlocked ? "disabled" : ""}>${t("JN.Transfer.Send")}</button>
       </div>`;
     panel.querySelector(".jn-transfer-chat")?.addEventListener("click", async event => {
       const ids = host._sharedCanvas().getSelectedNoteIds();
