@@ -69,14 +69,23 @@ export async function handlePrivateTransferMessage(message, senderUserId) {
       && /^[A-Za-z0-9_-]{8,100}$/.test(message.operationId)
       ? message.operationId : freshTransferId();
     const prior = privateStore.sentTransferReceipt(transferId);
-    if (prior?.verified) {
+    if (prior) {
       if (prior.fromUserId !== senderUserId || prior.toUserId !== message.toUserId
           || prior.sourceIdsHash !== stableHash(message.noteIds)) return;
-      acknowledgeWriteApplied(senderUserId, { kind: "privateTransfer", action: "sent",
-        transferId, operationId: transferId, count: prior.count,
-        droppedLinks: prior.droppedLinks, droppedWaypoints: prior.droppedWaypoints,
-        toUserId: message.toUserId });
-      return;
+      if (!prior.verified) {
+        const stored = privateStore.rawTransfers()[transferId];
+        if (stored) {
+          try { await privateStore.addTransfer(stored); }
+          catch (error) { notifyUser(senderUserId, error.message); return; }
+        }
+      }
+      if (privateStore.sentTransferReceipt(transferId)?.verified) {
+        acknowledgeWriteApplied(senderUserId, { kind: "privateTransfer", action: "sent",
+          transferId, operationId: transferId, count: prior.count,
+          droppedLinks: prior.droppedLinks, droppedWaypoints: prior.droppedWaypoints,
+          toUserId: message.toUserId });
+        return;
+      }
     }
 
     let transfer;
@@ -213,14 +222,23 @@ export async function handleSharedTransferMessage(message, senderUserId) {
   }
   if (toUserId !== senderUserId) {
     const prior = privateStore.sentTransferReceipt(transferId);
-    if (prior?.verified) {
+    if (prior) {
       if (prior.fromUserId !== senderUserId || prior.toUserId !== toUserId
           || prior.sourceIdsHash !== stableHash(message.noteIds)) return;
-      acknowledgeWriteApplied(senderUserId, { kind: "privateTransfer", action: "sent",
-        transferId, operationId: transferId, count: prior.count,
-        droppedLinks: prior.droppedLinks, droppedWaypoints: prior.droppedWaypoints,
-        toUserId });
-      return;
+      if (!prior.verified) {
+        const stored = privateStore.rawTransfers()[transferId];
+        if (stored) {
+          try { await privateStore.addTransfer(stored); }
+          catch (error) { notifyUser(senderUserId, error.message); return; }
+        }
+      }
+      if (privateStore.sentTransferReceipt(transferId)?.verified) {
+        acknowledgeWriteApplied(senderUserId, { kind: "privateTransfer", action: "sent",
+          transferId, operationId: transferId, count: prior.count,
+          droppedLinks: prior.droppedLinks, droppedWaypoints: prior.droppedWaypoints,
+          toUserId });
+        return;
+      }
     }
   }
   // A note being edited has uncommitted text; never copy a half-state to a private workspace.

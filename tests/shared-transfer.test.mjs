@@ -600,11 +600,40 @@ test("persistent inbox failures keep shared and private offers retryable once", 
       await handler(ambiguous, gm.id);
       assert.equal(acks.filter(message => message.operationId === uncertainId).length, 0,
         "an unverified offer cannot report success after a lost acknowledgement");
+      assert.equal(privateStore.pendingTransfers(recipient.id)
+        .filter(record => record.id === uncertainId).length, 0,
+        "an unverified offer stays out of the recipient inbox");
+      await assert.rejects(privateStore.acceptTransfer(uncertainId, recipient.id));
+      await assert.rejects(privateStore.declineTransfer(uncertainId, recipient.id));
+      const offeredBody = privateStore.rawTransfers()[uncertainId].notes[0].note.body;
+      if (type === "sendPrivateTransfer") {
+        const changed = privateStore.inspectWorkspace(senderPage);
+        changed.workspace.notes[made.note.id].body = "# edited after sending private offer";
+        await privateStore.save(senderPage, changed.workspace, changed.rev);
+      } else {
+        await sharedSource.update({ "system.body": "# edited after sending shared offer" });
+      }
       container.update = originalUpdate;
       await handler(ambiguous, gm.id);
       assert.equal(privateStore.pendingTransfers(recipient.id)
         .filter(record => record.id === uncertainId).length, 1);
+      assert.equal(privateStore.transfer(uncertainId).notes[0].note.body, offeredBody,
+        "retry confirms the original offer snapshot after its source changes");
       assert.ok(acks.some(message => message.operationId === uncertainId));
+      if (type === "sendPrivateTransfer") {
+        const page = privateStore.findActive(recipient.id);
+        const beforeNotes = Object.keys(privateStore.read(page).notes).length;
+        await privateStore.acceptTransfer(uncertainId, recipient.id);
+        assert.equal(Object.keys(privateStore.read(page).notes).length, beforeNotes + 1);
+        await handler(ambiguous, gm.id);
+        assert.equal(Object.keys(privateStore.read(page).notes).length, beforeNotes + 1);
+      } else {
+        await privateStore.declineTransfer(uncertainId, recipient.id);
+        await handler(ambiguous, gm.id);
+      }
+      assert.equal(privateStore.pendingTransfers(recipient.id)
+        .filter(record => record.id === uncertainId).length, 0,
+        "a consumed offer never resurfaces on sender retry");
     }
     for (const id of ["PersistPrivateOffer1", "PersistSharedOffer01",
       "AmbiguousInboxOffer1", "AmbiguousSharedOffer1"]) {

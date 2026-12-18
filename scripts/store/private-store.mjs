@@ -284,7 +284,17 @@ class PrivateStore {
    * journal or the secrets vault.
    */
   transfers() {
-    return partitionExpiredTransfers(this.rawTransfers()).fresh;
+    const fresh = partitionExpiredTransfers(this.rawTransfers()).fresh;
+    return Object.fromEntries(Object.entries(fresh).filter(([id, record]) => {
+      const receipt = this.sentTransferReceipt(id);
+      return receipt?.verified === true
+        && receipt.fromUserId === record.fromUserId
+        && receipt.toUserId === record.toUserId
+        && receipt.sourceIdsHash === stableHash(record.notes.map(entry => entry.note.id))
+        && receipt.payloadHash === stableHash({ notes: record.notes,
+          pinLinks: record.pinLinks, fromUserId: record.fromUserId,
+          toUserId: record.toUserId });
+    }));
   }
 
   /** Valid transfer records before TTL filtering, so add/remove can physically drop old keys. */
@@ -359,7 +369,7 @@ class PrivateStore {
       const written = await container.update(changes);
       if (written === null || written === false) throw new Error(t("JN.Transfer.Stale"));
     }
-    if (!this.transfer(clean.id) || !this.sentTransferReceipt(clean.id)) {
+    if (!this.rawTransfers()[clean.id] || !this.sentTransferReceipt(clean.id)) {
       throw new Error(t("JN.Transfer.Stale"));
     }
     const marked = await container.update({

@@ -564,6 +564,7 @@ export function createClipboardController(host, {
   async function importToPrivate(host, state, placement, offset, canonical, pending = null) {
     const workspace = host._privateWorkspace();
     if (!workspace?.page) {
+      if (pending && !pending.uncertain) service.abandonPaste(pending.operationId);
       notify("warn", "JN.Clipboard.NoPrivateWorkspace");
       return { ok: false, reason: "no-workspace" };
     }
@@ -571,7 +572,8 @@ export function createClipboardController(host, {
       pending?.operationId ?? null,
       state.mode === "cut" || pending?.wasCut ? stableHash(state.expectation) : "");
     if (!result?.ok) {
-      if (result?.noWrite) service.abandonPaste(pending?.operationId);
+      if (result?.noWrite && !pending?.uncertain) service.abandonPaste(pending?.operationId);
+      else service.markPasteUncertain(pending?.operationId);
       notify("warn", "JN.Board.ChooseDestination");
       return { ok: false, reason: result?.reason ?? "rejected" };
     }
@@ -677,6 +679,7 @@ export function createClipboardController(host, {
 
   async function importToShared(host, state, placement, offset, pending = null) {
     if (!host._sharedWritable?.()) {
+      if (pending && !pending.uncertain) service.abandonPaste(pending.operationId);
       if (!game.users?.activeGM) notify("warn", "JN.Notices.NoGM");
       else host._warnIncompatible?.();
       return { ok: false, reason: "read-only" };
@@ -698,17 +701,19 @@ export function createClipboardController(host, {
       } : {})
     });
     if (reply?.type !== "clipboardPasteApplied") {
-      if (reply?.type === "clipboardRejected" && ["incompatible", "invalid", "invalid-transfer",
-        "too-large", "stale-source", "locked-source", "invalid-operation"].includes(reply.reason)) {
+      const definitelyNoWrite = reply?.type === "clipboardRejected"
+        && ["incompatible", "invalid", "invalid-transfer", "too-large", "stale-source",
+          "locked-source", "invalid-operation"].includes(reply.reason);
+      if (definitelyNoWrite && !pending?.uncertain) {
         service.abandonPaste(pasteOperationId);
-      }
+      } else service.markPasteUncertain(pasteOperationId);
       if (reply?.type === "timeout") {
         notify("warn", "JN.Clipboard.PasteUncertain");
         if (state.mode === "cut") service.downgradeCutToCopy(intentId);
         clearMarks();
       } else if (reply?.reason === "stale-source" || reply?.reason === "locked-source") {
         notify("warn", "JN.Clipboard.StaleCut");
-        service.downgradeCutToCopy(intentId);
+        if (!pending?.uncertain) service.downgradeCutToCopy(intentId);
         clearMarks();
       } else {
         notify("warn", "JN.Clipboard.PasteFailed");

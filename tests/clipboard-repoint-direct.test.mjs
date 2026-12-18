@@ -6,6 +6,7 @@ import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
 const dom = new JSDOM("<!doctype html><body></body>", { url: "http://localhost/" });
 globalThis.document = dom.window.document;
 globalThis.window = dom.window;
+globalThis.sessionStorage = dom.window.sessionStorage;
 globalThis.Node = dom.window.Node;
 globalThis.HTMLElement = dom.window.HTMLElement;
 const gm = makeUser("RepointGM000001", { isGM: true });
@@ -24,6 +25,8 @@ game.user = player;
 gm.active = false;
 const socket = await import("../scripts/socket.mjs");
 const { buildClipboardTransfer } = await import("../scripts/private-transfer.mjs");
+const { privateSourceExpectation, sharedSourceExpectation } =
+  await import("../scripts/clipboard-model.mjs");
 const { clipboardService } = await import("../scripts/clipboard-service.mjs");
 const { createClipboardController } = await import("../scripts/app/journal-app/clipboard.mjs");
 const privateNotes = await import("../scripts/app/private-workspace/notes.mjs");
@@ -148,6 +151,7 @@ test("an uncertain private result retains retry identity and placement", async (
     async importClipboardTransfer(_transfer, placement, offset, operationId) {
       seen.push({ placement: { ...placement }, offset: { ...offset }, operationId });
       if (++attempts === 1) return { ok: false, reason: "staleRevision" };
+      if (attempts === 2) return { ok: false, reason: "invalid-destination", noWrite: true };
       return { ok: true, noteIds: [], freePinRefs: [] };
     } };
   const host = { _currentView: () => "private", _privateWorkspace: () => workspace };
@@ -159,7 +163,82 @@ test("an uncertain private result retains retry identity and placement", async (
     assert.ok(clipboardService.current.pendingPaste);
     point.x = 710; point.y = 650;
     const second = await controller.pasteState(clipboardService.current, host, canvas);
-    assert.equal(second.ok, true);
+    assert.equal(second.ok, false);
+    assert.equal(clipboardService.current.pendingPaste.uncertain, true);
+    const third = await controller.pasteState(clipboardService.current, host, canvas);
+    assert.equal(third.ok, true);
     assert.deepEqual(seen[1], seen[0]);
+    assert.deepEqual(seen[2], seen[0]);
   } finally { controller.dispose(); clipboardService.clear(); }
+});
+
+test("a partial Cut keeps its retry identity across board refusal and reload", async () => {
+  const point = { x: 680, y: 560 };
+  const canvas = canvasAt(point);
+  const host = { _currentView: () => "shared", _sharedCanvas: () => canvas,
+    _sharedWritable: () => true, render: async () => {} };
+  const originalBoards = structuredClone(layout.system.subBoards);
+  const originalUpdate = layout.update.bind(layout);
+  const inspected = privateStore.inspectWorkspace(privatePage);
+  const made = privateStore.makeNote({ body: "private Cut retry source",
+    noteId: "PrivateCutRetry01", x: 220, y: 180,
+    cards: inspected.workspace.layout.cards,
+    subBoards: inspected.workspace.layout.subBoards });
+  inspected.workspace.notes[made.note.id] = made.note;
+  inspected.workspace.layout.cards[made.note.id] = made.card;
+  await privateStore.save(privatePage, inspected.workspace, inspected.rev);
+  const privateData = privateStore.read(privatePage);
+  const transfer = buildClipboardTransfer({ kind: "private", workspace: privateData },
+    { noteIds: [made.note.id], freePinIds: [], fromUserId: player.id });
+  const expectation = privateSourceExpectation(privateData, [made.note.id], []);
+  const state = clipboardService.setCut({ transfer, expectation, origin: "private", source: {
+    kind: "private", pageId: privatePage.id, worldId: game.world.id,
+    userId: player.id, noteIds: [made.note.id], freePinIds: []
+  } });
+  const firstController = createClipboardController(host, { document });
+  let interrupted = false;
+  layout.update = async changes => {
+    if (!interrupted && Object.keys(changes).some(key => key.startsWith("system.cards."))) {
+      interrupted = true;
+      throw new Error("interrupted Cut destination");
+    }
+    return originalUpdate(changes);
+  };
+  let restoredController = null;
+  try {
+    const first = await firstController.pasteState(state, host, canvas);
+    assert.equal(first.ok, false);
+    const pending = clipboardService.current.pendingPaste;
+    assert.ok(pending?.uncertain);
+    const operationId = pending.operationId;
+    point.x = 760; point.y = 620;
+    layout.update = originalUpdate;
+    layout.system.subBoards = {};
+    const restoredModule = await import(`../scripts/clipboard-service.mjs?cut-reload-${Date.now()}`);
+    const restoredService = restoredModule.clipboardService;
+    restoredController = createClipboardController(host, { document, service: restoredService });
+    assert.equal(restoredService.current.pendingPaste.operationId, operationId);
+    const refused = await restoredController.pasteState(restoredService.current, host, canvas);
+    assert.equal(refused.ok, false);
+    assert.equal(restoredService.current.pendingPaste.operationId, operationId);
+    assert.equal(restoredService.current.pendingPaste.uncertain, true);
+    assert.ok(privateStore.inspectWorkspace(privatePage).workspace.notes[made.note.id]);
+    layout.system.subBoards = originalBoards;
+    const repaired = await restoredController.pasteState(restoredService.current, host, canvas);
+    assert.equal(repaired.ok, true);
+    assert.equal(repaired.noteIds.length, 1);
+    assert.equal(containers.shared.pages.filter(page =>
+      page.flags?.[MODULE_ID]?.clipboardOperation?.operationId === operationId).length, 1);
+    assert.equal(layout.system.cards[repaired.noteIds[0]].x, 680);
+    assert.equal(layout.flags[MODULE_ID].clipboardReceipts[`${player.id}_${operationId}`].verified, true);
+    assert.equal(privateStore.inspectWorkspace(privatePage).workspace.notes[made.note.id], undefined,
+      "Cut cleanup runs only after the repaired destination is verified");
+    restoredService.clear();
+  } finally {
+    layout.update = originalUpdate;
+    layout.system.subBoards = originalBoards;
+    restoredController?.dispose();
+    firstController.dispose();
+    clipboardService.clear();
+  }
 });
