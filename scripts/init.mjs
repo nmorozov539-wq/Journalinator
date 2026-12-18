@@ -202,7 +202,12 @@ Hooks.once("ready", async () => {
       if (!authorityBootstrapped || game.users?.activeGM?.id !== game.user.id) return;
       initializeAuthority();
       broadcastAuthorityReset();
-      void ensureContainers().then(() => privateStore.initializePendingAssignments()).catch(error =>
+      void ensureContainers().then(async () => {
+        await privateStore.initializePendingAssignments();
+        await privateStore.orphanMissingUsers();
+        const result = await privateStore.provisionEligible();
+        if (result.failures.length) console.error("Journalinator: private provisioning needs repair", result.failures);
+      }).catch(error =>
         console.error("Journalinator: authority could not prepare containers", error));
     }
   });
@@ -243,6 +248,11 @@ Hooks.once("ready", async () => {
     try {
       await privateStore.initializePendingAssignments();
       await privateStore.orphanMissingUsers();
+      const result = await privateStore.provisionEligible();
+      if (result.failures.length) {
+        console.error("Journalinator: private provisioning needs repair", result.failures);
+        ui.notifications?.error(t("JN.Private.ProvisionPartial"));
+      }
     } catch (error) {
       // Partial cleanup is retried by the next user removal or GM reload; never block module
       // startup on one undeliverable workspace.
@@ -266,10 +276,15 @@ Hooks.once("ready", async () => {
     clearTimeout(userReconcileTimer);
     userReconcileTimer = setTimeout(() => {
       if (game.users?.activeGM?.id !== game.user.id || !hasWriteAuthority()) return;
-      void reconcileDirectPermissions().then(result => {
+      void reconcileDirectPermissions().then(async result => {
         if (result && result.ok === false) {
           console.error("Journalinator: direct-mode user reconcile failed", result.failures);
           ui.notifications?.error(t("JN.Direct.PermissionsFailed"));
+        }
+        const provision = await privateStore.provisionEligible();
+        if (provision.failures.length) {
+          console.error("Journalinator: private provisioning needs repair", provision.failures);
+          ui.notifications?.error(t("JN.Private.ProvisionPartial"));
         }
       }).catch(error =>
         console.error("Journalinator: direct-mode user reconcile failed", error));
@@ -297,6 +312,8 @@ Hooks.once("ready", async () => {
   if (game.users?.activeGM?.id === game.user.id && hasWriteAuthority()) {
     try {
       await reconcileDirectPermissions();
+      const provision = await privateStore.provisionEligible();
+      if (provision.failures.length) console.error("Journalinator: private provisioning needs repair", provision.failures);
     } catch (error) {
       console.error("Journalinator: direct-mode catch-up reconcile failed", error);
     }
