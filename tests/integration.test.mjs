@@ -258,7 +258,8 @@ test("shared-to-private transfer and private publishing carry schema v2 data", a
   assert.ok(privateCard.anchors.main);
 
   const sharedCount = sharedNotes().length;
-  env.deliver({ type: "publishPrivateNotes", noteIds: [privateNote.id] }, gm.id);
+  env.deliver({ type: "publishPrivateNotes", operationId: "IntegrationPublish01",
+    noteIds: [privateNote.id] }, gm.id);
   const published = await waitFor(() => sharedNotes().length === sharedCount + 1);
   assert.equal(published, true);
   const created = sharedNotes().find(page => page.id !== shared.noteId

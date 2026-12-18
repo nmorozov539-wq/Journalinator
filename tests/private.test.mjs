@@ -464,7 +464,9 @@ test("acceptance survives an offer-removal failure and never reimports a deleted
 
   // Simulate a duplicate pending record (for example another client failed to remove it) after
   // the user deliberately trashes the imported note. Receipts must win over note presence.
-  await privateStore.addTransfer({ id: transferId, ...packed });
+  await privateStore.container().update({
+    [`flags.fvtt-journalinator.transfers.${transferId}`]: { id: transferId, ...packed }
+  });
   const current = privateStore.read(recipientPage);
   const deleted = current.notes[importedIds[0]];
   current.trash.unshift({ note: deleted, card: current.layout.cards[deleted.id], deletedAt: Date.now() });

@@ -25,6 +25,7 @@ import {
   handleClipboardMoveShared, handleClipboardPasteShared, handleClipboardStatus,
   handleClipboardRemoveShared, handleClipboardValidateSource
 } from "./handlers/clipboard.mjs";
+import { handlePublishPrivateMessage } from "./handlers/transfers.mjs";
 import { beginDirectHistory, finishDirectHistory } from "../direct-history.mjs";
 import { handleCreateLink, handleDeleteLink, handleUpdateLink } from "./handlers/links.mjs";
 import {
@@ -65,6 +66,7 @@ const DIRECT_SUPPORTED_WRITES = new Set([
   "routeNoteOnLink", "undoRouteSplit", "detachRouteNote", "clearThreadPins",
   // Same-canvas Cut changes only selected card/pin coordinates after source validation.
   "clipboardPasteShared", "clipboardMoveShared", "clipboardRemoveShared",
+  "publishPrivateNotes",
   "clipboardStatus", "clipboardValidateSource",
   // Attachment fields are individual page keys. Main-pin disable stays refused in the handler.
   "setNoteAttachment",
@@ -375,6 +377,9 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
 
     case "clipboardPasteShared":
       return handleClipboardPasteShared(shared, message, senderUserId);
+
+    case "publishPrivateNotes":
+      return handlePublishPrivateMessage(message, senderUserId);
 
     case "addLabel":
       if (!sharedWorldWritable(shared)) return refuseIncompatible(requestId, expectReply);

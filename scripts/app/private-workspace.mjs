@@ -625,8 +625,10 @@ export default class PrivateWorkspace {
     return notesActions.pasteClipboard(this, position);
   }
 
-  importClipboardTransfer(transfer, placement = null, offset = { x: 0, y: 0 }) {
-    return notesActions.importClipboardTransfer(this, transfer, placement, offset);
+  importClipboardTransfer(transfer, placement = null, offset = { x: 0, y: 0 }, operationId = null,
+    sourceHash = "") {
+    return notesActions.importClipboardTransfer(this, transfer, placement, offset, operationId,
+      sourceHash);
   }
 
   moveClipboardSelection(options = {}) {

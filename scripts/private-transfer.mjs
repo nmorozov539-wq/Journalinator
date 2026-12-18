@@ -895,7 +895,7 @@ function sourceLabelEntries(labels) {
   return Object.values(labels).filter(label => label && typeof label === "object");
 }
 
-function importLinks(links, { newId, noteIdMap, pinRefMap, recipientId, usedLinkIds }) {
+function importLinks(links, { newId, noteIdMap, pinRefMap, recipientId, usedLinkIds, allocate = freshId }) {
   const imported = [];
   let dropped = 0;
   let droppedWaypoints = 0;
@@ -917,7 +917,7 @@ function importLinks(links, { newId, noteIdMap, pinRefMap, recipientId, usedLink
     const clean = packLink(link);
     imported.push({
       ...clean,
-      id: freshId(usedLinkIds),
+      id: allocate(usedLinkIds),
       targetId,
       createdBy: recipientId,
       sourcePinRef: pinRefMap(link?.sourcePinRef) ?? "",
@@ -928,12 +928,12 @@ function importLinks(links, { newId, noteIdMap, pinRefMap, recipientId, usedLink
   return { links: imported, dropped, droppedWaypoints };
 }
 
-function importLabels(labels, { oldNoteId, newNoteId, usedLabelIds }) {
+function importLabels(labels, { oldNoteId, newNoteId, usedLabelIds, allocate = freshId }) {
   const imported = {};
   for (const label of sourceLabelEntries(labels)) {
     if (label.noteId !== oldNoteId) continue;
     const clean = packLabel({ ...label, noteId: newNoteId });
-    imported[freshId(usedLabelIds)] = clean;
+    imported[allocate(usedLabelIds)] = clean;
   }
   return imported;
 }
@@ -1008,7 +1008,8 @@ function assertTransfer(transfer) {
  * payload.
  */
 export function importPrivateTransfer(workspace, transfer, recipientId, {
-  placement = null, offset = { x: 0, y: 0 }, preserveRelative = null
+  placement = null, offset = { x: 0, y: 0 }, preserveRelative = null,
+  allocateId = freshId, importedAt = Date.now()
 } = {}) {
   if (typeof recipientId !== "string" || !recipientId) {
     throw new Error(t("JN.Transfer.UserMissing"));
@@ -1046,7 +1047,7 @@ export function importPrivateTransfer(workspace, transfer, recipientId, {
     if (typeof oldId !== "string" || !oldId || noteIdMap.has(oldId)) {
       throw new Error(t("JN.Transfer.Stale"));
     }
-    noteIdMap.set(oldId, freshId(usedNoteIds));
+    noteIdMap.set(oldId, allocateId(usedNoteIds));
   }
 
   const usedPinIds = new Set(Object.keys(result.layout.pins));
@@ -1054,12 +1055,12 @@ export function importPrivateTransfer(workspace, transfer, recipientId, {
   for (const entry of transfer.notes) {
     for (const oldId of Object.keys(entry?.pins ?? {})) {
       if (!validAnchorId(oldId) || pinIdMap.has(oldId)) continue;
-      pinIdMap.set(oldId, freshId(usedPinIds));
+      pinIdMap.set(oldId, allocateId(usedPinIds));
     }
   }
   for (const oldId of Object.keys(transfer.freePins ?? {})) {
     if (!validAnchorId(oldId) || pinIdMap.has(oldId)) continue;
-    pinIdMap.set(oldId, freshId(usedPinIds));
+    pinIdMap.set(oldId, allocateId(usedPinIds));
   }
   const pinRefMap = ref => {
     if (typeof ref !== "string") return null;
@@ -1126,7 +1127,7 @@ export function importPrivateTransfer(workspace, transfer, recipientId, {
       links: [],
       authorId: recipientId,
       createdAt: finite(sourceNote.createdAt) ? sourceNote.createdAt : Date.now(),
-      updatedAt: Date.now(),
+      updatedAt: importedAt,
       schemaVersion: NOTE_SCHEMA_VERSION,
       deleted: null,
       lastSave: null,
@@ -1134,7 +1135,7 @@ export function importPrivateTransfer(workspace, transfer, recipientId, {
     };
 
     const linkResult = importLinks(sourceNote.links, {
-      newId, noteIdMap, pinRefMap, recipientId, usedLinkIds
+      newId, noteIdMap, pinRefMap, recipientId, usedLinkIds, allocate: allocateId
     });
     note.links = linkResult.links;
     droppedLinks += linkResult.dropped;
@@ -1154,7 +1155,7 @@ export function importPrivateTransfer(workspace, transfer, recipientId, {
       };
     }
     Object.assign(result.layout.labels, importLabels(entry.labels, {
-      oldNoteId: oldId, newNoteId: newId, usedLabelIds
+      oldNoteId: oldId, newNoteId: newId, usedLabelIds, allocate: allocateId
     }));
     imported.push(newId);
   }
@@ -1181,7 +1182,7 @@ export function importPrivateTransfer(workspace, transfer, recipientId, {
     const source = pinRefMap(link?.source), target = pinRefMap(link?.target);
     if (!source || !target || source === target) continue;
     const clean = packPinLink({ ...link, source, target });
-    if (clean) result.layout.pinLinks[freshId(usedPinLinkIds)] = clean;
+    if (clean) result.layout.pinLinks[allocateId(usedPinLinkIds)] = clean;
   }
 
   return {

@@ -228,7 +228,7 @@ test("pasting a keyed source creates a version-0 destination and replay does not
 
     const replay = await handleClipboardPasteShared(containers.shared, {
       requestId: "paste-keyed-2", operationId: "pasteKeyedOperation1", transfer,
-      placement: { x: 2400, y: 1900 }, offset: { x: 24, y: 24 }
+      placement: { x: 2000, y: 1500 }, offset: { x: 0, y: 0 }
     }, gm.id);
     assert.equal(replay.replayed, true);
     assert.deepEqual(replay.noteIds, pasted.noteIds);
@@ -345,7 +345,8 @@ test("publishing a private note creates a version-0 shared page and records its 
   const threads = [];
   const hookId = Hooks.on("journalinatorThreadCreated", event => threads.push(event));
   try {
-    await handlePublishPrivateMessage({ noteIds: [first.note.id, second.note.id] }, gm.id);
+    await handlePublishPrivateMessage({ operationId: "GraphPublication01",
+      noteIds: [first.note.id, second.note.id] }, gm.id);
   } finally {
     Hooks.off("journalinatorThreadCreated", hookId);
   }

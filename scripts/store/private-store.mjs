@@ -17,6 +17,7 @@ import { getContainerIds } from "./containers.mjs";
 import { createOrFindPage } from "./page-creation.mjs";
 import { DEFAULT_BOARD_ID, DEFAULT_BOARD_SIZE, placeNewMember } from "../visual-boards.mjs";
 import { t } from "../i18n.mjs";
+import { stableHash } from "../clipboard-model.mjs";
 import { importPrivateTransfer } from "../private-transfer.mjs";
 import {
   MAX_ACCEPTED_TRANSFERS, MAX_PENDING_PER_SENDER, MAX_PENDING_TRANSFERS,
@@ -41,6 +42,7 @@ const MODULE_ID = "fvtt-journalinator";
 const PRIVATE_TYPE = "text";
 const FLAG = "private";
 const TRANSFERS_FLAG = "transfers";
+const SENT_TRANSFERS_FLAG = "sentTransferReceipts";
 const ASSIGNMENTS_FLAG = "pendingAssignments";
 const MAX_NAME_LENGTH = 100;
 
@@ -290,6 +292,11 @@ class PrivateStore {
     return cleanTransferRecords(this.container()?.flags?.[MODULE_ID]?.[TRANSFERS_FLAG]);
   }
 
+  sentTransferReceipt(id) {
+    if (typeof id !== "string" || !TRANSFER_ID_RE.test(id)) return null;
+    return this.container()?.flags?.[MODULE_ID]?.[SENT_TRANSFERS_FLAG]?.[id] ?? null;
+  }
+
   pendingTransfers(userId) {
     if (typeof userId !== "string" || !userId) return [];
     return Object.values(this.transfers())
@@ -310,7 +317,9 @@ class PrivateStore {
     const notes = validateTransferRecord(record);
 
     const before = this.rawTransfers();
-    if (Object.hasOwn(before, record.id)) throw new Error(t("JN.Transfer.Stale"));
+    if (Object.hasOwn(before, record.id) || this.sentTransferReceipt(record.id)) {
+      throw new Error(t("JN.Transfer.Stale"));
+    }
     const { fresh: current, expired } = partitionExpiredTransfers(before);
     const pendingForRecipient = Object.values(current)
       .filter(item => item && typeof item === "object" && item.toUserId === record.toUserId).length;
@@ -330,7 +339,16 @@ class PrivateStore {
       changes[`flags.${MODULE_ID}.${TRANSFERS_FLAG}.-=${id}`] = null;
     }
     changes[`flags.${MODULE_ID}.${TRANSFERS_FLAG}.${clean.id}`] = clean;
-    await container.update(changes);
+    changes[`flags.${MODULE_ID}.${SENT_TRANSFERS_FLAG}.${clean.id}`] = {
+      fromUserId: clean.fromUserId, toUserId: clean.toUserId,
+      sourceIdsHash: stableHash(clean.notes.map(entry => entry.note.id)),
+      count: clean.summary.count,
+      droppedLinks: clean.summary.droppedLinks ?? 0,
+      droppedWaypoints: clean.summary.droppedWaypoints ?? 0,
+      at: Date.now()
+    };
+    const written = await container.update(changes);
+    if (written === null || written === false) throw new Error(t("JN.Transfer.Stale"));
     return clean;
   }
 

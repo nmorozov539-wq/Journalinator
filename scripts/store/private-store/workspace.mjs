@@ -156,7 +156,8 @@ export function emptyWorkspace() {
     notes: {},
     layout: { cards: {}, labels: {}, pins: {}, pinLinks: {}, viewport: null },
     trash: [],
-    history: {}
+    history: {},
+    clipboardReceipts: {}
   };
 }
 
@@ -364,6 +365,7 @@ function isCurrentWorkspace(value) {
   }
   if (!Array.isArray(value.trash)) return false;
   if (!isObject(value.history)) return false;
+  if (value.clipboardReceipts !== undefined && !isObject(value.clipboardReceipts)) return false;
 
   for (const [id, note] of Object.entries(value.notes)) {
     if (!id || !isV2Note(note)) return false;
@@ -493,7 +495,22 @@ function normalizeCurrentWorkspace(input) {
     notes,
     layout,
     trash,
-    history
+    history,
+    clipboardReceipts: Object.fromEntries(Object.entries(source.clipboardReceipts ?? {})
+      .filter(([id, receipt]) => /^[A-Za-z0-9_-]{8,100}$/.test(id)
+        && isObject(receipt) && typeof receipt.intentHash === "string"
+        && Array.isArray(receipt.noteIds) && Array.isArray(receipt.freePinIds))
+      .slice(-200).map(([id, receipt]) => [id, {
+        intentHash: receipt.intentHash,
+        kind: receipt.kind === "cleanup" ? "cleanup" : "import",
+        destinationId: String(receipt.destinationId ?? ""),
+        sourceHash: String(receipt.sourceHash ?? ""),
+        userId: String(receipt.userId ?? ""),
+        noteIds: receipt.noteIds.filter(value => typeof value === "string"),
+        freePinIds: receipt.freePinIds.filter(value => typeof value === "string"),
+        hashes: isObject(receipt.hashes) ? clone(receipt.hashes) : null,
+        at: finite(receipt.at) ? receipt.at : 0
+      }]))
   };
 }
 

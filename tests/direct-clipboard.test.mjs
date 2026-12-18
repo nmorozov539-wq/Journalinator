@@ -7,6 +7,7 @@ import { buildClipboardTransfer, importPrivateTransfer } from "../scripts/privat
 import { readLinks } from "../scripts/board/link-store.mjs";
 import { sharedSourceExpectation, stableHash } from "../scripts/clipboard-model.mjs";
 import { privateStore, emptyWorkspace } from "../scripts/store/private-store.mjs";
+import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
 
 const gm = makeUser("DirectClipGM000001", { isGM: true, name: "GM" });
 const alice = makeUser("DirectClipAlice01", { name: "Alice" });
@@ -350,5 +351,154 @@ test("an uncertain paste preserves destination evidence and never removes the so
     assert.equal(status.found, true);
   } finally {
     layout.update = originalUpdate;
+  }
+});
+
+test("a page interruption retries the same two-note import with stable IDs", async () => {
+  const first = await note("first interrupted body", 310);
+  const second = await note("second interrupted body", 590);
+  const transfer = buildClipboardTransfer({
+    kind: "shared", pages: containers.shared.pages, layout: layoutPage().system
+  }, { noteIds: [first.id, second.id], freePinIds: [], fromUserId: alice.id });
+  const operationId = "InterruptedPages001";
+  const request = { type: "clipboardPasteShared", operationId, transfer,
+    placement: { x: 900, y: 460 }, offset: { x: 0, y: 0 } };
+  const originalCreate = JournalEntryPage.create;
+  let created = 0;
+  JournalEntryPage.create = async (data, options) => {
+    if (data.flags?.[MODULE_ID]?.clipboardOperation?.operationId === operationId
+        && ++created === 2) throw new Error("injected second page interruption");
+    return originalCreate.call(JournalEntryPage, data, options);
+  };
+  try {
+    const partial = await socket.requestEditReply(request);
+    assert.equal(partial.reason, "partial-destination");
+    const marked = containers.shared.pages.filter(page =>
+      page.flags?.[MODULE_ID]?.clipboardOperation?.operationId === operationId);
+    assert.equal(marked.length, 1);
+    const firstDestinationId = marked[0].id;
+    JournalEntryPage.create = originalCreate;
+    const repaired = await socket.requestEditReply(request);
+    assert.equal(repaired.type, "clipboardPasteApplied");
+    assert.equal(repaired.noteIds.length, 2);
+    assert.ok(repaired.noteIds.includes(firstDestinationId));
+    assert.deepEqual(repaired.noteIds.map(id => containers.shared.pages.get(id).system.body),
+      ["first interrupted body", "second interrupted body"]);
+    assert.ok(repaired.noteIds.every(id => layoutPage().system.cards[id]?.boardId));
+    const again = await socket.requestEditReply(request);
+    assert.equal(again.replayed, true);
+    assert.deepEqual(again.noteIds, repaired.noteIds);
+  } finally {
+    JournalEntryPage.create = originalCreate;
+  }
+});
+
+test("a partial layout write repairs missing cards without changing a peer card", async () => {
+  const source = await note("partial layout source", 720);
+  const peer = await note("peer card stays", 990);
+  const peerBefore = structuredClone(layoutPage().system.cards[peer.id]);
+  const transfer = buildClipboardTransfer({
+    kind: "shared", pages: containers.shared.pages, layout: layoutPage().system
+  }, { noteIds: [source.id], freePinIds: [], fromUserId: alice.id });
+  const layout = layoutPage();
+  const originalUpdate = layout.update.bind(layout);
+  let injected = false;
+  layout.update = async changes => {
+    if (!injected && Object.keys(changes).some(key => key.startsWith("system.cards."))) {
+      injected = true;
+      throw new Error("injected layout interruption");
+    }
+    return originalUpdate(changes);
+  };
+  const request = { type: "clipboardPasteShared", operationId: "InterruptedLayout01",
+    transfer, placement: { x: 950, y: 650 }, offset: { x: 0, y: 0 } };
+  try {
+    const partial = await socket.requestEditReply(request);
+    assert.equal(partial.reason, "partial-destination");
+    layout.update = originalUpdate;
+    const repaired = await socket.requestEditReply(request);
+    assert.equal(repaired.type, "clipboardPasteApplied");
+    assert.deepEqual(layout.system.cards[peer.id], peerBefore);
+    assert.equal(containers.shared.pages.get(repaired.noteIds[0]).system.body,
+      "partial layout source");
+    assert.ok(layout.system.cards[repaired.noteIds[0]]?.boardId);
+  } finally {
+    layout.update = originalUpdate;
+  }
+});
+
+test("an ordinary player publishes privately owned notes without an active GM", async () => {
+  const page = await privateStore.createFor(alice);
+  const inspected = privateStore.inspectWorkspace(page);
+  const { note: source, card } = makeNoteOnTestBoard(privateStore, {
+    body: "private publication body", layout: "plain", x: 120, y: 180,
+    cards: inspected.workspace.layout.cards, notes: inspected.workspace.notes,
+    subBoards: inspected.workspace.layout.subBoards
+  });
+  inspected.workspace.notes[source.id] = source;
+  inspected.workspace.layout.cards[source.id] = card;
+  await privateStore.save(page, inspected.workspace, inspected.rev);
+  const before = containers.shared.pages.size;
+  gm.active = false;
+  const request = { type: "publishPrivateNotes", noteIds: [source.id],
+    operationId: "PlayerPublication01" };
+  try {
+    assert.equal(game.users.activeGM, null);
+    const first = await socket.requestEditReply(request);
+    assert.equal(first.type, "publishApplied");
+    assert.equal(first.noteIds.length, 1);
+    assert.equal(containers.shared.pages.get(first.noteIds[0]).system.body,
+      "private publication body");
+    assert.equal(containers.shared.pages.size, before + 1);
+    const changed = privateStore.inspectWorkspace(page);
+    changed.workspace.notes[source.id].body = "source edited after publication";
+    await privateStore.save(page, changed.workspace, changed.rev);
+    const repeated = await socket.requestEditReply(request);
+    assert.equal(repeated.replayed, true);
+    assert.deepEqual(repeated.noteIds, first.noteIds);
+    assert.equal(containers.shared.pages.size, before + 1);
+    assert.equal(privateStore.inspectWorkspace(page).workspace.notes[source.id].body,
+      "source edited after publication");
+  } finally {
+    gm.active = true;
+  }
+});
+
+test("a vanished board leaves a marked page recoverable and does not remove a Cut source", async () => {
+  const source = await note("board vanished source", 220);
+  const expectation = sharedSourceExpectation(containers.shared.pages,
+    layoutPage().system, [source.id], []);
+  const transfer = buildClipboardTransfer({ kind: "shared", pages: containers.shared.pages,
+    layout: layoutPage().system }, { noteIds: [source.id], freePinIds: [],
+    fromUserId: alice.id });
+  const operationId = "VanishedBoardPaste1";
+  const request = { type: "clipboardPasteShared", operationId, transfer,
+    placement: { x: 800, y: 450 }, offset: { x: 0, y: 0 },
+    sourceExpectation: expectation, sourceNoteIds: [source.id], sourceFreePinIds: [] };
+  const originalCreate = JournalEntryPage.create;
+  const boards = structuredClone(layoutPage().system.subBoards);
+  JournalEntryPage.create = async (data, options) => {
+    const created = await originalCreate.call(JournalEntryPage, data, options);
+    if (data.flags?.[MODULE_ID]?.clipboardOperation?.operationId === operationId) {
+      layoutPage().system.subBoards = {};
+    }
+    return created;
+  };
+  try {
+    const partial = await socket.requestEditReply(request);
+    assert.equal(partial.reason, "partial-destination");
+    assert.equal(source.system.deleted, null);
+    assert.equal(layoutPage().system.cards[source.id]?.boardId, "default");
+    JournalEntryPage.create = originalCreate;
+    const refused = await socket.requestEditReply(request);
+    assert.equal(refused.type, "clipboardRejected");
+    assert.equal(source.system.deleted, null);
+    layoutPage().system.subBoards = boards;
+    const repaired = await socket.requestEditReply(request);
+    assert.equal(repaired.type, "clipboardPasteApplied");
+    assert.equal(repaired.noteIds.length, 1);
+  } finally {
+    JournalEntryPage.create = originalCreate;
+    layoutPage().system.subBoards = boards;
   }
 });

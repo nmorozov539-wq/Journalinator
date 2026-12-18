@@ -264,13 +264,19 @@ test("a shared note sent to your own private canvas imports directly with no pen
   });
   const pendingBefore = Object.keys(privateStore.transfers()).length;
 
-  await requestWrite({ type: "sendSharedToPrivate", toUserId: gm.id, noteIds: [source.id] });
+  const selfRequest = { type: "sendSharedToPrivate", operationId: "SharedSelfOffer01",
+    toUserId: gm.id, noteIds: [source.id] };
+  await requestWrite(selfRequest);
   assert.equal(Object.keys(privateStore.transfers()).length, pendingBefore,
     "a self-copy is never stored as a pending transfer");
   const page = privateStore.findActive(gm.id);
   const copy = Object.values(privateStore.read(page).notes)
     .find(note => note.body === "# Self Copy\n\nOnly the visible line.");
   assert.ok(copy, "the copy landed in the sender's own private page");
+  const noteCount = Object.keys(privateStore.read(page).notes).length;
+  await requestWrite(selfRequest);
+  assert.equal(Object.keys(privateStore.read(page).notes).length, noteCount,
+    "an uncertain self-copy acknowledgement does not import twice");
   assert.equal(copy.authorId, gm.id);
   assert.equal(sharedBody("# Self Copy\n\nOnly the visible line.").id, source.id);
 });
@@ -338,12 +344,22 @@ test("shared→private and private→private transfers produce no shared activit
   workspace.layout.cards[made.note.id] = made.card;
   await privateStore.save(gmPage, workspace, privateStore.flags(gmPage).rev ?? 0);
   await requestWrite({
-    type: "sendPrivateTransfer", toUserId: recipient.id, noteIds: [made.note.id]
+    type: "sendPrivateTransfer", operationId: "QuietPrivateOffer01",
+    toUserId: recipient.id, noteIds: [made.note.id]
   });
   const privatePending = privateStore.pendingTransfers(recipient.id)
     .find(record => record.summary?.titles?.includes("Private Quiet"));
   assert.ok(privatePending);
+  await requestWrite({ type: "sendPrivateTransfer", operationId: "QuietPrivateOffer01",
+    toUserId: recipient.id, noteIds: [made.note.id] });
+  assert.equal(privateStore.pendingTransfers(recipient.id)
+    .filter(record => record.id === "QuietPrivateOffer01").length, 1);
   await privateStore.acceptTransfer(privatePending.id, recipient.id);
+  await requestWrite({ type: "sendPrivateTransfer", operationId: "QuietPrivateOffer01",
+    toUserId: recipient.id, noteIds: [made.note.id] });
+  assert.equal(privateStore.pendingTransfers(recipient.id)
+    .filter(record => record.id === "QuietPrivateOffer01").length, 0,
+    "an accepted offer cannot reappear on a late sender retry");
 
   assert.equal(JSON.stringify(activityPage().system.activity ?? {}), activityBefore,
     "private copies never write shared activity");
@@ -397,6 +413,7 @@ test("private→shared publish attributes the copy to the publisher and records 
   try {
     await requestWrite({
       type: "publishPrivateNotes",
+      operationId: "PublishSharedRound12B2",
       noteIds: [first.note.id, second.note.id]
     });
   } finally {
@@ -406,6 +423,14 @@ test("private→shared publish attributes the copy to the publisher and records 
   assert.ok(ack, "the publisher receives a writeApplied acknowledgement");
   assert.equal(ack.count, 2);
   assert.equal(ack.noteIds.length, 2);
+  const publishedIds = [...ack.noteIds];
+  const pageCountAfterPublish = containers.shared.pages.size;
+  await requestWrite({ type: "publishPrivateNotes",
+    operationId: "PublishSharedRound12B2", noteIds: [first.note.id, second.note.id] });
+  assert.equal(containers.shared.pages.size, pageCountAfterPublish);
+  assert.ok(publishedIds.every(id => containers.shared.pages.get(id)));
+  assert.equal(containers.shared.pages.filter(page => publishedIds.includes(page.id)).length, 2,
+    "a repeated publication intent keeps the same destination pages");
 
   const publishedOne = sharedBody("# Publish One\n\nImported alpha body");
   const publishedTwo = sharedBody("Publish two body");
@@ -484,7 +509,8 @@ test("creation provenance survives shared→private and private→shared transfe
   workspace.notes[made.note.id] = made.note;
   workspace.layout.cards[made.note.id] = made.card;
   await privateStore.save(gmPage, workspace, privateStore.flags(gmPage).rev ?? 0);
-  await requestWrite({ type: "publishPrivateNotes", noteIds: [made.note.id] });
+  await requestWrite({ type: "publishPrivateNotes", operationId: "PublishProvenance12B2",
+    noteIds: [made.note.id] });
   const published = sharedBody("# Provenance private source\n\nBody");
   assert.ok(published);
   assert.equal(published.system.creationTypeId, "profile",

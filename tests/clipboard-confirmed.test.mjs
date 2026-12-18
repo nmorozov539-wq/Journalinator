@@ -267,9 +267,14 @@ test("R5 free-pin-only bundles paste, replay, move and Undo on the shared canvas
 
   const replay = await requestEditReply({
     type: "clipboardPasteShared", operationId, transfer,
-    placement: { x: 900, y: 700 }, offset: { x: 24, y: 24 }
+    placement: { x: 800, y: 600 }, offset: { x: 0, y: 0 }
   });
   assert.equal(replay.replayed, true);
+  const retarget = await requestEditReply({
+    type: "clipboardPasteShared", operationId, transfer,
+    placement: { x: 900, y: 700 }, offset: { x: 24, y: 24 }
+  });
+  assert.equal(retarget.reason, "operation-conflict");
   assert.deepEqual(replay.freePinIds, pasted.freePinIds, "idempotent bundle ids");
   assert.equal(Object.keys(layoutPage(containers.shared).system.pins).length, beforePins + 2,
     "one pasted pair, never a second paste from replay");

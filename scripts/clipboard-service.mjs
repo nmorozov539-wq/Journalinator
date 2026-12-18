@@ -8,6 +8,34 @@
 const listeners = new Set();
 let state = null;
 let intentSequence = 0;
+const STORAGE_PREFIX = "journalinator.clipboard.v1:";
+
+function storageKey() {
+  const world = globalThis.game?.world?.id;
+  const user = globalThis.game?.user?.id;
+  return world && user ? `${STORAGE_PREFIX}${world}:${user}` : null;
+}
+
+function restore() {
+  if (state) return;
+  const key = storageKey();
+  if (!key) return;
+  try {
+    const saved = JSON.parse(globalThis.sessionStorage?.getItem(key) ?? "null");
+    if (saved?.version === 1 && saved?.transfer && saved?.intentId
+        && saved?.source?.worldId === globalThis.game?.world?.id
+        && saved?.source?.userId === globalThis.game?.user?.id) state = saved;
+  } catch { /* A missing or corrupt session entry leaves the clipboard empty. */ }
+}
+
+function persist() {
+  const key = storageKey();
+  if (!key) return;
+  try {
+    if (state) globalThis.sessionStorage?.setItem(key, JSON.stringify(state));
+    else globalThis.sessionStorage?.removeItem(key);
+  } catch { /* The in-memory clipboard remains usable when storage is unavailable. */ }
+}
 
 function randomNonce() {
   const random = globalThis.foundry?.utils?.randomID;
@@ -40,9 +68,9 @@ function destinationKey(source) {
 }
 
 export const clipboardService = {
-  get current() { return state ? clone(state) : null; },
-  get hasContent() { return !!state?.transfer; },
-  get isCut() { return state?.mode === "cut"; },
+  get current() { restore(); return state ? clone(state) : null; },
+  get hasContent() { restore(); return !!state?.transfer; },
+  get isCut() { restore(); return state?.mode === "cut"; },
 
   subscribe(listener) {
     if (typeof listener !== "function") return () => {};
@@ -66,6 +94,7 @@ export const clipboardService = {
       destinationKey: null,
       pasteCount: 0
     };
+    persist();
     notify("copy");
     return clone(state);
   },
@@ -75,11 +104,13 @@ export const clipboardService = {
     if (!value) return null;
     state.mode = "cut";
     state.cutIntentId = state.intentId;
+    persist();
     notify("cut");
     return clone(state);
   },
 
   resolveMarker(parsed) {
+    restore();
     if (!state || !parsed) return null;
     if (parsed.nonce !== state.nonce) return null;
     if (parsed.origin !== state.origin) return null;
@@ -88,6 +119,7 @@ export const clipboardService = {
 
   /** True while the exact captured snapshot is still the live clipboard entry. */
   isCurrent(snapshot) {
+    restore();
     return !!state && !!snapshot
       && snapshot.intentId === state.intentId
       && snapshot.nonce === state.nonce;
@@ -95,6 +127,7 @@ export const clipboardService = {
 
   /** True only while this captured Cut still owns the live removal intent. */
   isCutIntentCurrent(intentId) {
+    restore();
     return !!state && state.mode === "cut" && !!intentId
       && state.cutIntentId === intentId && state.intentId === intentId;
   },
@@ -108,6 +141,7 @@ export const clipboardService = {
     if (intentId && !this.isCutIntentCurrent(intentId)) return false;
     state.mode = "copy";
     state.cutIntentId = null;
+    persist();
     notify("downgrade");
     return true;
   },
@@ -118,19 +152,24 @@ export const clipboardService = {
     if (intentId && !this.isCutIntentCurrent(intentId)) return false;
     state.mode = "copy";
     state.cutIntentId = null;
+    state.pendingPaste = null;
+    persist();
     notify("moved");
     return true;
   },
 
   clear() {
+    restore();
     if (!state) return false;
     state = null;
+    persist();
     notify("clear");
     return true;
   },
 
   /** A new copy/cut resets stacking; each destination canvas has its own paste counter. */
   nextPasteOffset(source) {
+    restore();
     if (!state) return { x: 0, y: 0 };
     const key = destinationKey(source);
     if (state.destinationKey !== key) {
@@ -139,12 +178,48 @@ export const clipboardService = {
     }
     const step = state.pasteCount * 24;
     state.pasteCount += 1;
+    persist();
     return { x: step, y: step };
   },
 
+  pendingPaste(destination) {
+    restore();
+    return state?.pendingPaste?.destination === JSON.stringify(destination)
+      ? clone(state.pendingPaste) : null;
+  },
+
+  beginPaste(destination, details) {
+    restore();
+    if (!state) return null;
+    const key = JSON.stringify(destination);
+    if (state.pendingPaste) return state.pendingPaste.destination === key
+      ? clone(state.pendingPaste) : null;
+    state.pendingPaste = { destination: key, ...clone(details) };
+    persist();
+    return clone(state.pendingPaste);
+  },
+
+  finishPaste(operationId) {
+    restore();
+    if (!state?.pendingPaste || state.pendingPaste.operationId !== operationId) return false;
+    state.pendingPaste = null;
+    persist();
+    return true;
+  },
+
+  markCleanup(operationId) {
+    restore();
+    if (!state?.pendingPaste || state.pendingPaste.operationId !== operationId) return false;
+    state.pendingPaste.cleanupStarted = true;
+    persist();
+    return true;
+  },
+
   resetPasteOffset() {
+    restore();
     if (!state) return;
     state.destinationKey = null;
     state.pasteCount = 0;
+    persist();
   }
 };

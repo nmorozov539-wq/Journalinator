@@ -27,9 +27,9 @@ import {
 import { save, anyNoteLockedByOther } from "./persistence.mjs";
 import { withLease } from "./appearance.mjs";
 import { importPrivateTransfer } from "../../private-transfer.mjs";
-import { privateSourceExpectation, sameExpectation } from "../../clipboard-model.mjs";
+import { privateSourceExpectation, sameExpectation, stableHash } from "../../clipboard-model.mjs";
 import { noteLockedByOther } from "./pins.mjs";
-import { planLayoutMotion } from "../../visual-boards.mjs";
+import { placeNewMember, planLayoutMotion } from "../../visual-boards.mjs";
 
 const { DialogV2 } = foundry.applications.api;
 const esc = text => foundry.utils.escapeHTML(String(text ?? ""));
@@ -448,16 +448,63 @@ export async function pasteClipboard(ws, position = {}) {
 }
 
 /** Import one self-contained clipboard transfer into this workspace with fresh ids. */
-export async function importClipboardTransfer(ws, transfer, placement = null, offset = { x: 0, y: 0 }) {
+export async function importClipboardTransfer(ws, transfer, placement = null, offset = { x: 0, y: 0 }, operationId = null,
+  sourceHash = "") {
   if (!ws.page || !transfer) return { ok: false, reason: "unavailable" };
+  const intentHash = stableHash({ transfer, placement, offset, pageId: ws.page.id,
+    userId: game.user.id, sourceHash });
+  const inspectReceipt = () => {
+    const inspected = privateStore.inspectWorkspace(ws.page);
+    if (!inspected?.ok || !operationId) return null;
+    const receipt = inspected.workspace.clipboardReceipts?.[operationId];
+    if (!receipt) return null;
+    if (receipt.intentHash !== intentHash || receipt.userId !== game.user.id
+        || receipt.sourceHash !== sourceHash) {
+      return { ok: false, reason: "operation-conflict" };
+    }
+    const valid = receipt.noteIds.every(id => {
+      const card = inspected.workspace.layout.cards?.[id];
+      return !!inspected.workspace.notes?.[id] && !!card?.boardId
+        && placeNewMember(inspected.workspace.layout.subBoards, card, "cards", card.boardId) === card.boardId;
+    }) && receipt.freePinIds.every(id => {
+      const pin = inspected.workspace.layout.pins?.[id];
+      return !!pin?.boardId && placeNewMember(inspected.workspace.layout.subBoards, pin, "pins", pin.boardId) === pin.boardId;
+    }) && (!receipt.hashes || ["notes", "cards", "labels", "pins", "pinLinks"].every(kind =>
+      Object.entries(receipt.hashes[kind] ?? {}).every(([id, hash]) =>
+        stableHash(kind === "notes" ? inspected.workspace.notes?.[id]
+          : inspected.workspace.layout?.[kind]?.[id]) === hash)));
+    return valid ? { ok: true, noteIds: receipt.noteIds,
+      freePinRefs: receipt.freePinIds.map(id => `p:${id}`), pinIds: receipt.freePinIds,
+      replayed: true } : { ok: false, reason: "destination-changed" };
+  };
+  const existing = inspectReceipt();
+  if (existing) return existing;
   let result = null;
   const ok = await save(ws, data => {
+    if (operationId && data.clipboardReceipts?.[operationId]) return false;
+    const before = { notes: new Set(Object.keys(data.notes ?? {})),
+      cards: new Set(Object.keys(data.layout?.cards ?? {})),
+      labels: new Set(Object.keys(data.layout?.labels ?? {})),
+      pins: new Set(Object.keys(data.layout?.pins ?? {})),
+      pinLinks: new Set(Object.keys(data.layout?.pinLinks ?? {})) };
     result = importPrivateTransfer(data, transfer, game.user.id, {
       placement, offset, preserveRelative: !!placement
     });
     Object.assign(data, result.workspace);
+    if (operationId) {
+      const hashes = Object.fromEntries(["notes", "cards", "labels", "pins", "pinLinks"]
+        .map(kind => [kind, Object.fromEntries(Object.entries(kind === "notes"
+          ? result.workspace.notes : result.workspace.layout[kind])
+          .filter(([id]) => !before[kind].has(id))
+          .map(([id, value]) => [id, stableHash(value)]))]));
+      data.clipboardReceipts ??= {};
+      data.clipboardReceipts[operationId] = { intentHash, userId: game.user.id,
+        sourceHash,
+        noteIds: result.imported.slice(), freePinIds: result.importedFreePins.slice(),
+        hashes, at: Date.now() };
+    }
   }, { silent: true });
-  if (!ok || !result) return { ok: false, reason: "rejected" };
+  if (!ok || !result) return inspectReceipt() ?? { ok: false, reason: "rejected" };
   const noteIds = result.imported.slice();
   const freePinRefs = result.importedFreePins.map(id => `p:${id}`);
   if (noteIds.length || freePinRefs.length) {
@@ -517,9 +564,27 @@ export async function moveClipboardSelection(ws, {
 
 /** Remove a completed cross-canvas Cut's private source as one revision-checked action. */
 export async function removeClipboardSelection(ws, {
-  noteIds = [], freePinIds = [], expectation = null
+  noteIds = [], freePinIds = [], expectation = null, operationId = null,
+  destinationId = null
 } = {}) {
   if (!ws.page || !ws.workspace) return { ok: false, reason: "unavailable" };
+  const intentHash = stableHash(expectation);
+  const replay = () => {
+    if (!operationId) return null;
+    const inspected = privateStore.inspectWorkspace(ws.page);
+    const receipt = inspected?.ok && inspected.workspace.clipboardReceipts?.[operationId];
+    if (!receipt) return null;
+    return receipt.kind === "cleanup" && receipt.userId === game.user.id
+      && receipt.intentHash === intentHash && receipt.destinationId === destinationId
+      && stableHash(receipt.noteIds) === stableHash(noteIds)
+      && stableHash(receipt.freePinIds) === stableHash(freePinIds)
+      ? { ok: true, replayed: true } : { ok: false, reason: "operation-conflict" };
+  };
+  const prior = replay();
+  if (prior) {
+    if (prior.ok) { ws.reloadWorkspace(); ws.onChange(); }
+    return prior;
+  }
   if (noteIds.some(id => noteLockedByOther(ws, id))) return { ok: false, reason: "locked" };
   let stale = false;
   let removedNotes = 0;
@@ -561,9 +626,17 @@ export async function removeClipboardSelection(ws, {
             : link);
       }
     }
+    if (operationId) {
+      data.clipboardReceipts ??= {};
+      data.clipboardReceipts[operationId] = { kind: "cleanup", intentHash,
+        destinationId, userId: game.user.id, noteIds: [...noteIds],
+        freePinIds: [...freePinIds], at: Date.now() };
+    }
   });
   if (!ok || stale || (!removedNotes && !removedPins)) {
-    return { ok: false, reason: stale ? "stale" : "rejected" };
+    const recovered = replay();
+    if (recovered?.ok) { ws.reloadWorkspace(); ws.onChange(); }
+    return recovered ?? { ok: false, reason: stale ? "stale" : "rejected" };
   }
   if (noteIds.includes(ws.selectedNoteId)) ws.selectedNoteId = null;
   ws.canvas.clearSelection();

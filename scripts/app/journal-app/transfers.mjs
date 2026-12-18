@@ -10,7 +10,7 @@
  */
 import { sendNoteToChat, sharedChatNote } from "../../chat.mjs";
 import { t } from "../../i18n.mjs";
-import { requestWrite } from "../../socket.mjs";
+import { requestEditReply, requestWrite } from "../../socket.mjs";
 import { notesStore } from "../../store/notes-store.mjs";
 import { privateStore } from "../../store/private-store.mjs";
 import { countSharedTransferDrops, countTransferDrops } from "../../private-transfer.mjs";
@@ -21,6 +21,60 @@ import { noteSearchLabel } from "../note-search.mjs";
 export function createTransferController(host) {
   let transferDismiss = null;
   let transferInspector = null;
+
+  const publicationPrefix = `journalinator.publish.v1:${game.world?.id ?? ""}:${game.user?.id ?? ""}:`;
+  const offerPrefix = `journalinator.offer.v1:${game.world?.id ?? ""}:${game.user?.id ?? ""}:`;
+  function publicationKey(pageId, noteIds) {
+    return `${publicationPrefix}${pageId}:${[...noteIds].sort().join(",")}`;
+  }
+  function publicationIntent(pageId, noteIds) {
+    const key = publicationKey(pageId, noteIds);
+    try {
+      const saved = JSON.parse(globalThis.sessionStorage?.getItem(key) ?? "null");
+      if (saved?.operationId) return { key, operationId: saved.operationId };
+    } catch { /* Start a fresh intent when storage is corrupt. */ }
+    const operationId = `${foundry.utils.randomID()}${foundry.utils.randomID()}`.slice(0, 32);
+    try { globalThis.sessionStorage?.setItem(key, JSON.stringify({ operationId })); }
+    catch { /* The current session can still retry while open. */ }
+    return { key, operationId };
+  }
+  function completePublication(operationId) {
+    const storage = globalThis.sessionStorage;
+    if (!storage) return;
+    try {
+      for (let index = storage.length - 1; index >= 0; index--) {
+        const key = storage.key(index);
+        if (!key?.startsWith(publicationPrefix)) continue;
+        if (JSON.parse(storage.getItem(key) ?? "null")?.operationId === operationId) {
+          storage.removeItem(key);
+        }
+      }
+    } catch { /* The server receipt still prevents a duplicate publication. */ }
+  }
+  function offerIntent(pageId, noteIds, toUserId) {
+    const key = `${offerPrefix}${pageId}:${toUserId}:${[...noteIds].sort().join(",")}`;
+    try {
+      const saved = JSON.parse(globalThis.sessionStorage?.getItem(key) ?? "null");
+      if (saved?.operationId) return saved.operationId;
+    } catch { /* Start a fresh intent when storage is corrupt. */ }
+    const operationId = `${foundry.utils.randomID()}${foundry.utils.randomID()}`.slice(0, 32);
+    try { globalThis.sessionStorage?.setItem(key, JSON.stringify({ operationId })); }
+    catch { /* The sender can still retry while this page remains open. */ }
+    return operationId;
+  }
+  function completeOffer(operationId) {
+    const storage = globalThis.sessionStorage;
+    if (!storage) return;
+    try {
+      for (let index = storage.length - 1; index >= 0; index--) {
+        const key = storage.key(index);
+        if (key?.startsWith(offerPrefix)
+            && JSON.parse(storage.getItem(key) ?? "null")?.operationId === operationId) {
+          storage.removeItem(key);
+        }
+      }
+    } catch { /* The durable offer receipt still prevents a duplicate. */ }
+  }
 
   /** Update an icon button's tooltip/accessible name after a selection change without re-rendering. */
   function setIconLabel(button, label) {
@@ -62,10 +116,10 @@ export function createTransferController(host) {
     const privateSend = host._currentView() === "private" ? noteSend : null;
     if (privateSend) {
       const page = host._privateWorkspace()?.page;
-      const canSend = !offline && !!page && privateSelected > 0;
+      const canSend = (!offline || isDirectWriteMode()) && !!page && privateSelected > 0;
       privateSend.disabled = !canSend;
       privateSend.classList.toggle("disabled", !canSend);
-      setIconLabel(privateSend, offline
+      setIconLabel(privateSend, offline && !isDirectWriteMode()
         ? t("JN.Private.NeedGM")
         : (!page
           ? t("JN.Transfer.NoPrivateSpace")
@@ -139,16 +193,23 @@ export function createTransferController(host) {
 
   /** Success notices for cross-user copies; deliberately never pushes an undo entry. */
   function onPrivateTransferApplied(message) {
+    if (message?.kind === "publish" && message.action === "published") {
+      completePublication(message.operationId);
+      ui.notifications?.info(t("JN.Transfer.ImportedSelf", { count: message.count ?? 0 }));
+      return;
+    }
     if (!message || message.kind !== "privateTransfer") return;
     const count = Number.isFinite(message.count) ? message.count : 0;
     const dropped = transferDropWarning(message);
     if (message.action === "sent") {
+      completeOffer(message.operationId);
       const name = game.users.get(message.toUserId)?.name ?? t("JN.Common.Unknown");
       ui.notifications?.info(t("JN.Transfer.SendSuccess", { count, name }));
       if (dropped) ui.notifications?.warn(dropped);
       return;
     }
     if (message.action === "imported") {
+      completeOffer(message.operationId);
       ui.notifications?.info(t("JN.Transfer.ImportedSelf", { count }));
       if (dropped) ui.notifications?.warn(dropped);
       if (host._currentView() === "private") host.render();
@@ -239,10 +300,12 @@ export function createTransferController(host) {
     const canChat = sharedSource && requested.length === 1
       && host._sharedCanvas().getSelectedNoteIds().length === 1
       && !!sharedChatNote(requested[0]);
-    const copyBlocked = !game.users?.activeGM
+    const copyBlocked = (!game.users?.activeGM && (sharedSource || !isDirectWriteMode()))
       || (sharedSource && requested.some(id => host._sharedCanvas()?.isNoteLocked?.(id)))
       || (sharedSource && isDirectWriteMode() && directEditBlocked(requested));
-    if (!game.users?.activeGM && !canChat) return ui.notifications?.warn(t("JN.Private.NeedGM"));
+    if (!game.users?.activeGM && !canChat && (sharedSource || !isDirectWriteMode())) {
+      return ui.notifications?.warn(t("JN.Private.NeedGM"));
+    }
     const sourceCanvas = sharedSource ? host._sharedCanvas() : host._privateWorkspace().canvas;
     sourceCanvas?.selectionBar?.collapseSections();
     sourceCanvas?.inspector?.closePopover();
@@ -379,7 +442,9 @@ export function createTransferController(host) {
         requestWrite({
           type: "sendSharedToPrivate",
           toUserId: toUserId === "__self__" ? game.user.id : toUserId,
-          noteIds: selected
+          noteIds: selected,
+          operationId: offerIntent("shared", selected,
+            toUserId === "__self__" ? game.user.id : toUserId)
         });
         closePanels(root);
         return;
@@ -392,12 +457,29 @@ export function createTransferController(host) {
         }
         // One batch import so links between the selected notes are remapped together and
         // threads/activity are counted once.
-        requestWrite({ type: "publishPrivateNotes", noteIds: selected });
+        const pageId = host._privateWorkspace()?.page?.id;
+        if (!pageId) return;
+        const intent = publicationIntent(pageId, selected);
+        if (isDirectWriteMode()) {
+          void requestEditReply({ type: "publishPrivateNotes", noteIds: selected,
+            operationId: intent.operationId }).then(result => {
+              if (result?.type !== "publishApplied") return;
+              completePublication(intent.operationId);
+              ui.notifications?.info(t("JN.Transfer.ImportedSelf", { count: result.count ?? 0 }));
+            });
+        } else {
+          requestWrite({ type: "publishPrivateNotes", noteIds: selected,
+            operationId: intent.operationId });
+        }
         closePanels(root);
         return;
       }
+      if (!game.users?.activeGM) return ui.notifications?.warn(t("JN.Private.NeedGM"));
       // No optimistic notice: the active GM's writeApplied acknowledgement is the only success.
-      requestWrite({ type: "sendPrivateTransfer", toUserId, noteIds: selected });
+      const pageId = host._privateWorkspace()?.page?.id;
+      if (!pageId) return;
+      requestWrite({ type: "sendPrivateTransfer", toUserId, noteIds: selected,
+        operationId: offerIntent(pageId, selected, toUserId) });
       closePanels(root);
     });
     const fallbackTrigger = sharedSource
