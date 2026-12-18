@@ -1,20 +1,22 @@
 # Journalinator · Coordinator handoff
 
-**16 December 2026 · Round 11 checkpoint complete; Round 12 is next.** Read the [design concept](DESIGN-CONCEPT.md) first. It records the product decisions. This roadmap proposes how to deliver them. Keep these two files current as work lands.
+**18 December 2026 · Round 12B.2.1 corrections pending.** Read the [design concept](DESIGN-CONCEPT.md) first. It records the product decisions. This roadmap proposes how to deliver them. Keep these two files current as work lands.
 
 ## Start here
 
-1. Work in `/home/Riv/Projects/fvtt-journalinator` on `funny-branch`. Check `git status -sb` and `git log -5 --oneline`. The branch starts at `ee425ad` on `feature/gm-independent-journal`, the known Round 9 checkpoint. Keep that branch available for playtesting. No desk implementation landed in this handoff.
+1. Work in `/home/Riv/Projects/fvtt-journalinator` on `funny-branch`. Check `git status -sb` and `git log -5 --oneline`. The branch starts at `ee425ad` on `feature/gm-independent-journal`, the known Round 9 checkpoint. Keep that branch available for playtesting.
 2. Preserve unrelated work. At handoff, `tools/lab/run-gm-free.mjs` had a pre-existing, uncommitted lab change. Inspect its diff before using it. Stage only work you own. No release, merge, push or live data changes are part of this plan.
 3. **The local Foundry installation links directly to the checkout.** The `fvtt` alias uses `/home/Riv/foundry-v14-data`. Its module link follows branch changes in this directory. Keep incomplete code out of actual play. Verify the served build before a session. Use a disposable lab, synthetic notes and a separate data path and port for tests. The user's usual port is 30001.
 4. Read the [Round 10 source audit](archive/pre-desk/GM-OFFLINE-ROUND-10-BOARD-AUDIT.md) for precise file paths and failure cases. Its suggestions allowing overlap, disabled main pins, the entire board rectangle as a target and a blank first desk were superseded. The visible main pin, cork boundary, board names and initial board are mandatory.
-5. Continue Round 11 below. Agree on any unresolved behavior that affects the stage before hard-coding it. Keep core work functional and visually plain. Reserve final UI decisions for the separate specification.
+5. Continue with Round 12B.2.1 below. Agree on any unresolved behavior that affects the stage before hard-coding it. Keep core work functional and visually plain. Reserve final UI decisions for the separate specification.
 
 Riv prefers simple explanations, scoped work on a development branch and measurements on the local laptop. If delegating, give each worker a bounded task and retry budget, request local commits, test evidence, known gaps and a short report back. Avoid repeating a full live matrix to investigate one failure. Summarize progress here instead of accumulating competing active plans.
 
 ## Development priority
 
-GM-less shared editing is the primary path. Test each shared feature with ordinary players and no active GM. Keep relay working during validation. Retire it separately after successful multiplayer and recovery tests and confirmation from actual play. Review initial permission setup independently of relay removal.
+**Effective 18 December 2026, include this policy in every worker brief.** Develop and test shared editing exclusively in GM-less mode with ordinary players and no active GM. Continue private workflows and fixes to common code. Build for fresh data without legacy compatibility work.
+
+GM-coordinated mode (relay) is frozen pending removal. Leave it selectable and avoid deliberately breaking it. Skip relay-specific features, fixes and new tests. Retain existing tests where practical and report any failures. Relay parity is no longer an acceptance condition. This supersedes earlier checkpoint instructions about relay maintenance.
 
 ## Baseline inherited from the GM-less branch
 
@@ -86,19 +88,27 @@ Review in four steps. Keep enforcement off until all four pass.
 
 **12B.2 evidence and limits.** Synthetic failure injection covers a second-page interruption, interrupted layout insertion, late acknowledgement, retry after a module reload, revisioned private import and cleanup acknowledgements, publication replay, changed source, vanished board and existing direct Cut cleanup. Focused `direct-clipboard`, `clipboard-confirmed`, `clipboard-corrections`, `clipboard-session-retry`, `private-clipboard-receipt`, `shared-transfer`, `graph-transfer` and `integration` files passed after the fixture expectations were updated to require a stable destination and publication operation ID. `npm run check` passed; the final `npm test` run passed all 217 files with zero failures. The older relay Cut cleanup still uses its existing graph rollback path, and independent-client races, lost offers after a persistent container failure, served Foundry assets and real multiplayer timing remain unverified. Keep relay enabled and global placement enforcement **off**. 12B.3 remains the broad integration and destination UX round; 12C/D retain their prior scope.
 
-**Remaining review and rollout.** The coordinator should review 12B.2's remaining relay Cut rollback behavior and the source-offer failure cases described above before accepting this round. 12B.3 owns broad end-to-end integration, destination selection UX, broader private callback and relay pin/label group coverage, and asynchronous lock and board rechecks. Round 12C handles trash/undo/restore and repair semantics. Round 12D tests independent-client races, reconnects and delayed document refresh. Keep relay available and do not enable global enforcement or use this checkout for live play until 12A–D pass.
+**12B.2.1 corrections required before acceptance.** Leave the known relay-only Cut rollback issue frozen. Add regression tests for all three cases below.
+
+1. Distinguish a verified completed paste from an interrupted write. A retry must respect subsequent deletions, preserve the Cut source if the destination has changed and still repair genuine interruptions.
+2. Release a pending paste after a confirmed rejection before any write so the player can choose a fresh point or destination. Preserve the operation ID and placement when the outcome is uncertain.
+3. Inject persistent inbox storage failures for shared and private offers. Verify that failure leaves the source intact, reports no false success and allows exactly one offer following recovery and retry.
+
+**Remaining rollout.** Round 12B.3 covers GM-less and private end-to-end integration, destination selection, pin and label groups, callbacks and asynchronous lock and board rechecks. Round 12C covers trash, undo, restore and repair for those workflows. Round 12D validates independent clients in a disposable Foundry world, including races, reconnects and delayed document refresh. Keep global placement enforcement off and avoid live play until 12A–D pass.
 
 1. **12A** — Board and item gestures, mixed moves, resize, deletion and cancellation.
 2. **12B** — Creation, duplicate, clipboard, transfers and publication.
 3. **12C** — Trash, undo/redo, failed writes and repair.
 4. **12D** — Conflicting writes, reconnects and integration across stores.
 
-- Wire the planner into shared direct, GM relay and private writes. Update the scoped patch allowlist. Check permissions, participants, locks, IDs, origin and current positions at commit. Consolidate mixed note/pin drag writes and the four free-spot searches identified by the audit. Keep real spatial tests for new placements, selection, sizing and hit testing.
+- Wire the planner into GM-less shared and private writes. Update the scoped patch allowlist. Check permissions, participants, locks, IDs, origin and current positions at commit. Consolidate mixed note/pin drag writes and the four free-spot searches identified by the audit. Keep real spatial tests for new placements, selection, sizing and hit testing.
 - Cover board creation, moves, resizing, empty-only deletion, individual and group drops, attach/detach, conversion, search creation, duplicate/paste offsets, cut, publish, incoming transfers, private copies, trash restore and undo/redo. Reuse receipts and preserve the source on partial failure. Avoid unbounded fallback placement on the desk.
 - Validate a whole proposed move before any write. Apply one keyed layout update or one revision-checked private save where possible. Update x/y, origin and membership together. Capture ownership and affected member sets for direct history. A delayed save must not overwrite newer geometry. Never roll back an entire layout over peer changes.
 - Test simultaneous board move vs note transfer, resize/delete vs incoming placement, two competing board placements, stale undo and failures between page and layout writes. Recheck incoming changes. Local checks cannot guarantee atomic peer writes. Keep mismatches visible, searchable and repairable. Preserve shared locks, links, edit drafts and unrelated changes.
 
-**Pass condition.** Test both orderings of conflicting writes with two separate players and no GM, plus relay and private regressions. Reopen both clients. Verify settled state, no lost body, duplicate or stranded invisible item, and no broken link. State any remaining race explicitly before enabling enforcement.
+**Pass condition.** Test both orderings of conflicting writes with two separate players and no GM, plus private regressions. Reopen both clients. Verify settled state, no lost body, duplicate or stranded invisible item, and no broken link. State any remaining race explicitly before enabling enforcement.
+
+**After successful Round 12D multiplayer and recovery validation**, remove GM-coordinated mode in a separate change. Remove its settings, obsolete handlers, conditional branches and dedicated tests. Preserve common infrastructure and review one-time GM permission setup separately.
 
 ### Round 13 · Camera and navigation functions
 

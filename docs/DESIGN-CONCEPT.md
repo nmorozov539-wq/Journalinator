@@ -1,6 +1,6 @@
 # Journalinator · One desk, many boards
 
-**Product decisions through 16 December 2026** · Branch `funny-branch` · Round 11 checkpoint complete
+**Product decisions through 18 December 2026** · Branch `funny-branch` · Round 12 in progress
 
 Read this first, then the [roadmap](ROADMAP.md) for what exists, what to build and how to verify it. This document records Riv's decisions. Archived investigations describe earlier options. Where they differ, these decisions win. Final interface design has its own future specification.
 
@@ -14,7 +14,9 @@ The desk is the background and the space between boards. Each shared or private 
 
 ## Collaboration and data
 
-GM-less editing is the primary shared workflow. Keep GM coordination available during validation and retire it in a later change once independent editing has proved reliable in play. The current one-time GM permission setup is a separate concern.
+GM-less editing is the sole development target for shared work. Ordinary players must be able to collaborate without an active GM. Private workspaces and the code they share with GM-less editing remain fully supported.
+
+GM-coordinated editing (relay) is frozen. Leave it selectable during validation, with no promise of feature parity or reliable fallback. Remove it separately after Round 12D proves GM-less editing and recovery in real multiplayer play. The one-time GM permission setup remains a separate concern.
 
 Build for fresh data. There is no legacy journal to preserve and no migration or backward compatibility requirement. Recovery still matters for interrupted saves and concurrent edits in the new design.
 
