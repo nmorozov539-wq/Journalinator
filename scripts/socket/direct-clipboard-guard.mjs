@@ -12,17 +12,20 @@
  * Member claims remain bounded; an exceptionally large legitimate member list falls back to one
  * conservative exclusive geometry reservation instead of rejecting a supported batch.
  *
- * Fresh page reads reuse the layout query's returned page set when the backend ignores the
- * embedded-parent id filter (real Foundry returns every shared page for any query). Missing ids
- * use bounded one-off fallbacks only when the backend returns just the requested page. Snapshots
- * are scoped to one validation phase and never cached across operations or phases.
+ * Fresh page reads reuse the layout query's returned source set when the backend ignores the
+ * embedded-parent id filter (real Foundry returns every shared page for any query). Raw indexed
+ * sources are hydrated lazily only for requested ids; missing ids use bounded one-off fallbacks
+ * only when the backend returns just the requested page. Snapshots are scoped to one validation
+ * phase and never cached across operations or phases.
  */
 
+import { MODULE_ID } from "./core.mjs";
 import {
   BOARD_RESERVATION_GEOMETRY, BOARD_RESERVATION_MEMBERSHIP, BOARD_RESERVATION_MAX_MEMBERS,
   acquireBoardReservationWithRetry, boardGeometryNow, normalizeReservationMembers,
   normalizeReservationOperation, releaseBoardReservation
 } from "./direct-board-guard.mjs";
+import { readDirectSharedPages, resolveDirectPageFromRead } from "./direct-page-read.mjs";
 
 const MAX_GUARD_MEMBERS = 4096;
 
@@ -70,11 +73,37 @@ function snapshotPage(page, id) {
 }
 
 function createClipboardSnapshot({
-  layoutSnapshot, rawPages, complete, fallback, shared, database, DocumentClass
+  layoutSnapshot, sources, complete, fallback, shared, layoutId
 }) {
-  const rawIndex = rawPages instanceof Map ? rawPages : new Map();
+  const rawSources = sources?.raw instanceof Map ? sources.raw : new Map();
+  const pageEntries = sources?.pages instanceof Map ? sources.pages : new Map();
   const resolved = new Map();
+  if (layoutId && layoutSnapshot) resolved.set(layoutId, layoutSnapshot);
   let backendComplete = complete === true;
+  const noteType = `${MODULE_ID}.note`;
+  const pageIds = [];
+  for (const id of Array.isArray(sources?.ids) ? sources.ids : []) {
+    const raw = rawSources.get(id);
+    const page = pageEntries.get(id);
+    const type = raw?.type ?? page?.type;
+    if (type === noteType) pageIds.push(id);
+  }
+
+  function resolveKnown(id) {
+    const target = resolveDirectPageFromRead(sources, id);
+    if (!target.ok) {
+      if (target.reason === "missing") {
+        resolved.set(id, null);
+        return { ok: true };
+      }
+      return {
+        ok: false, reason: "readFailed",
+        ...(target.error !== undefined ? { error: target.error } : {})
+      };
+    }
+    resolved.set(id, snapshotPage(target.page, id));
+    return { ok: true };
+  }
 
   async function ensurePages(ids) {
     const list = [];
@@ -90,8 +119,9 @@ function createClipboardSnapshot({
       if (resolved.has(id)) continue;
       if (fallback) {
         resolved.set(id, snapshotPage(shared?.pages?.get?.(id) ?? null, id));
-      } else if (rawIndex.has(id)) {
-        resolved.set(id, snapshotPage(rawIndex.get(id), id));
+      } else if (rawSources.has(id) || pageEntries.has(id)) {
+        const outcome = resolveKnown(id);
+        if (!outcome.ok) return outcome;
       } else if (backendComplete) {
         resolved.set(id, null);
       } else {
@@ -100,33 +130,43 @@ function createClipboardSnapshot({
     }
     for (const id of missing) {
       if (resolved.has(id)) continue;
-      if (rawIndex.has(id)) {
-        resolved.set(id, snapshotPage(rawIndex.get(id), id));
+      if (rawSources.has(id) || pageEntries.has(id)) {
+        const outcome = resolveKnown(id);
+        if (!outcome.ok) return outcome;
         continue;
       }
       if (backendComplete) {
         resolved.set(id, null);
         continue;
       }
-      let result;
-      try {
-        result = await database.get(DocumentClass, {
-          parent: shared, query: { _id: id }
-        }, globalThis.game?.user);
-      } catch (error) {
-        return { ok: false, reason: "readFailed", error };
+      const batch = await readDirectSharedPages(shared, id);
+      if (!batch.ok) {
+        return {
+          ok: false, reason: "readFailed",
+          ...(batch.error !== undefined ? { error: batch.error } : {})
+        };
       }
-      const pages = Array.from(result ?? []);
-      const raw = pages.find(candidate => pageIdOf(candidate) === id) ?? null;
-      // A filter-honoring backend may still answer broadly on one fallback; index it once.
-      if (pages.length > 1 || pages.some(candidate => pageIdOf(candidate) !== id)) {
-        for (const candidate of pages) {
-          const candidateId = pageIdOf(candidate);
-          if (candidateId && !rawIndex.has(candidateId)) rawIndex.set(candidateId, candidate);
+      if (!batch.database) {
+        // The layout read had a database reader; a vanished reader must fail closed instead of
+        // falling back to stale live embedded pages.
+        return { ok: false, reason: "readFailed" };
+      }
+      for (const [candidateId, source] of batch.raw) {
+        if (!rawSources.has(candidateId) && !pageEntries.has(candidateId)) {
+          rawSources.set(candidateId, source);
         }
+      }
+      for (const [candidateId, page] of batch.pages) {
+        if (!rawSources.has(candidateId) && !pageEntries.has(candidateId)) {
+          pageEntries.set(candidateId, page);
+        }
+      }
+      // A filter-honoring backend may still answer broadly on one fallback; index it once.
+      if (batch.count > 1 || batch.ids.some(candidateId => candidateId !== id)) {
         backendComplete = true;
       }
-      resolved.set(id, snapshotPage(raw, id));
+      const outcome = resolveKnown(id);
+      if (!outcome.ok) return outcome;
     }
     return { ok: true };
   }
@@ -147,71 +187,77 @@ function createClipboardSnapshot({
     return { ok: true, pages };
   }
 
-  return {
+  const snapshot = {
     layout: layoutSnapshot,
     system: layoutSnapshot.system,
     flags: layoutSnapshot.flags,
     complete: complete === true,
     fallback: fallback === true,
-    pageIds: [...rawIndex.keys()],
+    pageIds,
     ensurePages,
     get,
     mapFor
   };
+  // Per-read raw sources stay available for later targeted clipboard work but are deliberately
+  // non-enumerable so they never spread into replies or serialized data.
+  Object.defineProperty(snapshot, "rawPages", {
+    value: rawSources, enumerable: false, writable: false, configurable: false
+  });
+  return snapshot;
 }
 
 /**
  * Read the fresh layout and the detached page set returned by the same database query.
  *
- * On real Foundry the embedded-parent query returns all shared pages even when filtering by the
- * layout id, so requested note pages are indexed from that one result and absent ids are final.
- * On a filter-honoring backend only the layout page arrives first; `ensurePages` performs at
- * most one bounded individual fallback per missing requested id and reuses it within this phase.
+ * On real Foundry the embedded-parent query returns all shared sources even when filtering by the
+ * layout id, so requested note pages are hydrated lazily from that one result and absent ids are
+ * final. On a filter-honoring backend only the layout page arrives first; `ensurePages` performs
+ * at most one bounded individual fallback per missing requested id and reuses it within this
+ * phase.
  */
 export async function readFreshClipboardSnapshot(shared, layout) {
   const layoutId = layout?.id;
   if (typeof layoutId !== "string" || !layoutId) {
     return { ok: false, reason: "missingLayout", missing: true };
   }
-  const DocumentClass = globalThis.JournalEntryPage;
-  const database = DocumentClass?.database;
-  if (typeof database?.get !== "function") {
+  const read = await readDirectSharedPages(shared, layoutId);
+  if (!read.ok) {
+    return {
+      ok: false, reason: "readFailed",
+      ...(read.error !== undefined ? { error: read.error } : {}),
+      missing: false
+    };
+  }
+  if (!read.database) {
     const live = shared?.pages?.get?.(layoutId) ?? null;
     if (!live || (layout?.type && live.type && layout.type !== live.type)) {
       return { ok: false, reason: "missing", missing: true };
     }
     const snapshot = createClipboardSnapshot({
       layoutSnapshot: snapshotPage(live, layoutId),
-      rawPages: null, complete: true, fallback: true, shared, database: null,
-      DocumentClass: null
+      sources: null, complete: true, fallback: true, shared, layoutId
     });
-    return { ok: true, ...snapshot, missing: false };
+    return Object.assign(snapshot, { ok: true, missing: false });
   }
-  let candidates;
-  try {
-    candidates = await database.get(DocumentClass, {
-      parent: shared, query: { _id: layoutId }
-    }, globalThis.game?.user);
-  } catch (error) {
-    return { ok: false, reason: "readFailed", error, missing: false };
-  }
-  const pages = Array.from(candidates ?? []);
-  const layoutRaw = pages.find(candidate => pageIdOf(candidate) === layoutId) ?? null;
-  if (!layoutRaw) return { ok: false, reason: "missing", missing: true };
-  if (layout?.type && layoutRaw.type && layout.type !== layoutRaw.type) {
+  const layoutTarget = resolveDirectPageFromRead(read, layoutId, {
+    expectedType: typeof layout?.type === "string" && layout.type ? layout.type : null
+  });
+  if (!layoutTarget.ok) {
+    if (layoutTarget.reason === "readFailed") {
+      return {
+        ok: false, reason: "readFailed",
+        ...(layoutTarget.error !== undefined ? { error: layoutTarget.error } : {}),
+        missing: false
+      };
+    }
     return { ok: false, reason: "missing", missing: true };
   }
-  const rawPages = new Map();
-  for (const page of pages) {
-    const id = pageIdOf(page);
-    if (id && !rawPages.has(id)) rawPages.set(id, page);
-  }
-  const broad = pages.length > 1 || pages.some(page => pageIdOf(page) !== layoutId);
+  const broad = read.count > 1 || read.ids.some(id => id !== layoutId);
   const snapshot = createClipboardSnapshot({
-    layoutSnapshot: snapshotPage(layoutRaw, layoutId),
-    rawPages, complete: broad, fallback: false, shared, database, DocumentClass
+    layoutSnapshot: snapshotPage(layoutTarget.page, layoutId),
+    sources: read, complete: broad, fallback: false, shared, layoutId
   });
-  return { ok: true, ...snapshot, missing: false };
+  return Object.assign(snapshot, { ok: true, missing: false });
 }
 
 /**

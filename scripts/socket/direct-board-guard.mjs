@@ -32,6 +32,7 @@
 
 import { isSafeTargetId } from "../board/keys.mjs";
 import { MODULE_ID } from "./core.mjs";
+import { readDirectSharedPages, resolveDirectPageFromRead } from "./direct-page-read.mjs";
 
 export const BOARD_GEOMETRY_RESERVATIONS_KEY = "boardGeometryReservations";
 export const BOARD_GEOMETRY_TTL_MS = 12000;
@@ -342,9 +343,15 @@ export async function readFreshLayoutSnapshot(shared, liveLayout) {
   if (!live || (liveLayout?.id && live.id !== liveLayout.id)) {
     return { ok: false, reason: "missing", missing: true };
   }
-  const DocumentClass = globalThis.JournalEntryPage;
-  const database = DocumentClass?.database;
-  if (typeof database?.get !== "function") {
+  const read = await readDirectSharedPages(shared, live.id);
+  if (!read.ok) {
+    return {
+      ok: false,
+      reason: read.reason ?? "readFailed",
+      ...(read.error !== undefined ? { error: read.error } : {})
+    };
+  }
+  if (!read.database) {
     return {
       ok: true,
       fallback: true,
@@ -353,27 +360,26 @@ export async function readFreshLayoutSnapshot(shared, liveLayout) {
       flags: live.flags === undefined ? {} : cloneJson(live.flags)
     };
   }
-  try {
-    const pages = await database.get(DocumentClass, {
-      parent: shared,
-      query: { _id: live.id }
-    }, globalThis.game?.user);
-    const fresh = Array.from(pages ?? []).find(candidate =>
-      (candidate?.id ?? candidate?._id) === live.id);
-    if (!fresh) return { ok: false, reason: "missing", missing: true };
-    if (live.type && fresh.type && live.type !== fresh.type) {
-      return { ok: false, reason: "missing", missing: true };
+  const target = resolveDirectPageFromRead(read, live.id, {
+    expectedType: typeof live.type === "string" && live.type ? live.type : null
+  });
+  if (!target.ok) {
+    if (target.reason === "readFailed") {
+      return {
+        ok: false,
+        reason: "readFailed",
+        ...(target.error !== undefined ? { error: target.error } : {})
+      };
     }
-    return {
-      ok: true,
-      fallback: false,
-      missing: false,
-      system: snapshotSystem(fresh.system),
-      flags: fresh.flags === undefined ? {} : cloneJson(fresh.flags)
-    };
-  } catch (error) {
-    return { ok: false, reason: "readFailed", error };
+    return { ok: false, reason: "missing", missing: true };
   }
+  return {
+    ok: true,
+    fallback: false,
+    missing: false,
+    system: snapshotSystem(target.page.system),
+    flags: target.page.flags === undefined ? {} : cloneJson(target.page.flags)
+  };
 }
 
 /** Delete only this operation's exact reservation key. */

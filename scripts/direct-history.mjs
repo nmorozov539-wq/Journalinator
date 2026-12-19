@@ -47,6 +47,7 @@ import {
   captureMembershipBase, commitGuardedMembership, historyAffectedBoardIds,
   historyMemberIdentities
 } from "./socket/direct-membership.mjs";
+import { readDirectSharedPages, resolveDirectPageFromRead } from "./socket/direct-page-read.mjs";
 import { assertUnlocked } from "./edit-session.mjs";
 import { t } from "./i18n.mjs";
 
@@ -725,25 +726,31 @@ function snapshotSystem(system) {
 async function freshPageSystem(shared, pageId) {
   const live = shared?.pages?.get?.(pageId) ?? null;
   if (!live) return { ok: false, missing: true, live: null, system: null };
-  const DocumentClass = globalThis.JournalEntryPage;
-  const database = DocumentClass?.database;
-  if (typeof database?.get !== "function") {
+  const read = await readDirectSharedPages(shared, pageId);
+  if (!read.ok) {
+    return {
+      ok: false, missing: false,
+      error: read.error ?? new Error("fresh history read failed"),
+      live, system: null
+    };
+  }
+  if (!read.database) {
     return { ok: true, missing: false, live, system: snapshotSystem(live.system) };
   }
-  try {
-    const pages = await database.get(DocumentClass, {
-      parent: shared, query: { _id: pageId }
-    }, globalThis.game?.user);
-    const fresh = Array.from(pages ?? []).find(candidate =>
-      (candidate?.id ?? candidate?._id) === pageId);
-    if (!fresh) return { ok: false, missing: true, live, system: null };
-    if (live.type && fresh.type && live.type !== fresh.type) {
-      return { ok: false, missing: true, live, system: null };
+  const target = resolveDirectPageFromRead(read, pageId, {
+    expectedType: typeof live.type === "string" && live.type ? live.type : null
+  });
+  if (!target.ok) {
+    if (target.reason === "readFailed") {
+      return {
+        ok: false, missing: false,
+        error: target.error ?? new Error("fresh history read failed"),
+        live, system: null
+      };
     }
-    return { ok: true, missing: false, live, system: snapshotSystem(fresh.system) };
-  } catch (error) {
-    return { ok: false, missing: false, error, live, system: null };
+    return { ok: false, missing: true, live, system: null };
   }
+  return { ok: true, missing: false, live, system: snapshotSystem(target.page.system) };
 }
 
 async function freshChangeSystems(shared, changes, { layoutSystem = null } = {}) {

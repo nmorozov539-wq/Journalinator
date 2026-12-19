@@ -1,6 +1,6 @@
 /**
- * Journalinator 12E.1 — permanent synthetic performance regression baseline for the current
- * direct shared dispatch (GM-less). Tests only; production code is not changed here.
+ * Journalinator 12E.2 — permanent synthetic performance regression baseline for the current
+ * direct shared dispatch (GM-less) with targeted raw page hydration. Tests only.
  *
  * Run focused:
  *   node --test tests/direct-performance.test.mjs
@@ -12,14 +12,15 @@
  * - reads: JournalEntryPage.database.get calls (one database operation each, whatever its result)
  * - hydrations: detached documents constructed locally by fromSource from those reads
  * - writes: confirmed document update/create calls (split into layout/page/create/other)
- * - roundtrips: alias of total writes
  *
  * The fixture mirrors Foundry v14.367 embedded-parent reads: every sibling is returned for the
  * parent regardless of query._id, the normal path hydrates all siblings, and an `index: true`
- * request returns raw plain source objects so future targeted reads can hydrate with fromSource.
+ * request returns raw plain source objects so targeted reads hydrate only requested pages with
+ * fromSource.
  *
  * Timings are optional diagnostic information only. Assertions use deterministic operation-count
- * upper bounds (so later optimization may lower them) plus semantic success and no lingering
+ * upper bounds (so later optimization may lower them), including per-requested-page hydration
+ * bounds independent of the 500-note background, plus semantic success and no lingering
  * reservation/pending-receipt assertions. Do not add wall-clock CI thresholds here.
  */
 
@@ -82,11 +83,9 @@ function assertWriteBound(metrics, bound, label) {
     `${label}: writes ${metrics.writes} exceeded baseline upper bound ${bound}`);
 }
 
-function assertHydrationBound(fx, metrics, readsBound, label) {
-  const siblingPages = fx.shared.pages.size;
-  assert.ok(metrics.hydrations <= readsBound * siblingPages,
-    `${label}: hydrations ${metrics.hydrations} exceeded ${readsBound} reads x`
-    + ` ${siblingPages} shared siblings`);
+function assertHydrationBound(metrics, bound, label) {
+  assert.ok(metrics.hydrations <= bound,
+    `${label}: hydrations ${metrics.hydrations} exceeded per-requested-page bound ${bound}`);
 }
 
 function report(t, label, metrics, elapsedMs, bounds) {
@@ -173,7 +172,7 @@ for (const noteCount of DRAG_NOTE_COUNTS) {
     assertReadBound(metrics, READS.drag, "drag");
     assertWriteBound(metrics, WRITES.drag, "drag");
     assert.ok(metrics.layoutWrites <= WRITES.drag, "drag layout writes within baseline");
-    assertHydrationBound(fx, metrics, READS.drag, "drag");
+    assertHydrationBound(metrics, 2, "drag");
     report(t, `drag notes=${noteCount}`, metrics, elapsedMs,
       `reads<=${READS.drag} writes<=${WRITES.drag}`);
   });
@@ -221,8 +220,7 @@ for (const noteCount of DRAG_NOTE_COUNTS) {
         `save: reads ${metrics.reads} expected no database reads`);
       assert.ok(metrics.pageWrites <= WRITES.save, "save writes one page update");
       assertWriteBound(metrics, WRITES.save, "save");
-      assert.ok(metrics.hydrations <= READS.save * fx.shared.pages.size,
-        `save: unexpected hydrations ${metrics.hydrations}`);
+      assertHydrationBound(metrics, 0, "save");
       report(t, `save notes=${noteCount}`, metrics, elapsedMs,
         `reads<=${READS.save} writes<=${WRITES.save}`);
     } finally {
@@ -276,9 +274,10 @@ for (const pasteCount of PASTE_NOTE_COUNTS) {
       "paste layout writes within baseline plus one creation round-trip");
     assert.ok(metrics.createWrites <= 1,
       `paste used ${metrics.createWrites} creation writes; multi-note creation must stay batched`);
-    assertHydrationBound(fx, metrics, READS.paste, "paste");
+    assertHydrationBound(metrics, 3 * pasteCount + READS.paste, "paste");
     report(t, `paste notes=${pasteCount}`, metrics, elapsedMs,
-      `reads<=${READS.paste} writes<=${WRITES.paste}`);
+      `reads<=${READS.paste} hydrations<=${3 * pasteCount + READS.paste}`
+      + ` writes<=${WRITES.paste}`);
 
     const { result: replayed, metrics: replayMetrics, elapsedMs: replayMs } =
       await fx.measure(() => fx.editReply(request));
@@ -291,8 +290,7 @@ for (const pasteCount of PASTE_NOTE_COUNTS) {
     assertNoLingeringClaims(fx);
     assertReadBound(replayMetrics, READS.replay, "paste replay");
     assert.equal(replayMetrics.writes, 0, "replay must not perform any document write");
-    assert.ok(replayMetrics.hydrations <= READS.replay * fx.shared.pages.size,
-      "replay hydrations stay within one broad read");
+    assertHydrationBound(replayMetrics, pasteCount + READS.replay, "paste replay");
     report(t, `replay notes=${pasteCount}`, replayMetrics, replayMs,
       `reads<=${READS.replay} writes=0`);
   });
@@ -338,7 +336,7 @@ test("same-canvas clipboardMoveShared baseline (16 notes)", async t => {
   assertReadBound(metrics, READS.move, "clipboard move");
   assertWriteBound(metrics, WRITES.move, "clipboard move");
   assert.ok(metrics.layoutWrites <= WRITES.move, "clipboard move layout writes within baseline");
-  assertHydrationBound(fx, metrics, READS.move, "clipboard move");
+  assertHydrationBound(metrics, movedIds.length + READS.move, "clipboard move");
   report(t, "move notes=16", metrics, elapsedMs,
     `reads<=${READS.move} writes<=${WRITES.move}`);
 });
@@ -389,7 +387,13 @@ test("simple shared Cut cleanup baseline", async t => {
 
   assertReadBound(metrics, READS.cutCleanup, "Cut cleanup");
   assertWriteBound(metrics, WRITES.cutCleanup, "Cut cleanup");
-  assertHydrationBound(fx, metrics, READS.cutCleanup, "Cut cleanup");
+  const notePageCount = [...fx.shared.pages.values()]
+    .filter(page => page.type === NOTE_TYPE).length;
+  // Cut link validation scans every shared note per phase; layout reads and the single
+  // destination receipt check hydrate only their requested pages.
+  const cutHydrationBound = READS.cutCleanup + 6 * notePageCount + 1;
+  assertHydrationBound(metrics, cutHydrationBound, "Cut cleanup");
   report(t, "cutCleanup notes=1", metrics, elapsedMs,
-    `reads<=${READS.cutCleanup} writes<=${WRITES.cutCleanup}`);
+    `reads<=${READS.cutCleanup} hydrations<=${cutHydrationBound}`
+    + ` writes<=${WRITES.cutCleanup}`);
 });

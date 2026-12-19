@@ -50,6 +50,7 @@ import {
   verifyBoardReservationSnapshot, BOARD_RESERVATION_MEMBERSHIP
 } from "./direct-board-guard.mjs";
 import { readFreshClipboardSnapshot } from "./direct-clipboard-guard.mjs";
+import { readDirectSharedPages, resolveDirectPageFromRead } from "./direct-page-read.mjs";
 
 /** Commands this module owns once the controller wires the direct dispatcher. */
 export const DIRECT_TRASH_TYPES = Object.freeze(["deleteNote", "deleteNotes", "restoreNote"]);
@@ -112,13 +113,19 @@ function liveEmbeddedPage(shared, fresh) {
 /** Fresh database snapshot used for validation only; Foundry never writes through it. */
 async function freshPage(shared, id) {
   const live = shared?.pages?.get?.(id) ?? null;
-  const DocumentClass = globalThis.JournalEntryPage;
-  const database = DocumentClass?.database;
-  if (typeof database?.get !== "function") return live;
-  const pages = await database.get(DocumentClass, {
-    parent: shared, query: { _id: id }
-  }, globalThis.game?.user);
-  return Array.from(pages ?? []).find(candidate => candidate?.id === id) ?? null;
+  const read = await readDirectSharedPages(shared, id);
+  if (!read.ok) {
+    throw read.error ?? new Error("fresh page read failed");
+  }
+  if (!read.database) return live;
+  const target = resolveDirectPageFromRead(read, id, { expectedType: `${MODULE_ID}.note` });
+  if (!target.ok) {
+    if (target.reason === "readFailed") {
+      throw target.error ?? new Error("fresh page read failed");
+    }
+    return null;
+  }
+  return target.page;
 }
 
 function storedCardOf(card) {

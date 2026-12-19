@@ -1,5 +1,5 @@
 /**
- * Compact synthetic fixture for the 12E.1 direct-shared performance baseline.
+ * Compact synthetic fixture for the 12E.2 direct-shared performance baseline.
  *
  * It reuses the repository's fake Foundry and container helpers, then adds the v14.367
  * embedded-parent read behaviour that the small unit fake does not model:
@@ -8,8 +8,8 @@
  *   `query._id`, because Foundry v14.367 ignores that embedded-parent id filter.
  * - The normal path hydrates every returned sibling into a detached document (`fromSource`), and
  *   counts each local page construction separately from the single database operation.
- * - A request with `index: true` returns cloned plain source objects with no hydration, so future
- *   targeted reads can call `JournalEntryPage.fromSource(raw)` only for the pages they need.
+ * - A request with `index: true` returns cloned plain source objects with no hydration, so targeted
+ *   reads can call `JournalEntryPage.fromSource(raw)` only for the pages they need.
  *
  * Counters are deterministic: `reads` is database ops, `hydrations` is local document
  * constructions via `fromSource`, and writes are split into layout/page/create/other updates.
@@ -250,7 +250,6 @@ export async function createDirectFixture({ noteCount = 10 } = {}) {
       reads: counts.databaseOps,
       hydrations: counts.localConstructions,
       writes,
-      roundtrips: writes,
       layoutWrites: counts.layoutWrites,
       pageWrites: counts.pageWrites,
       createWrites: counts.createWrites,
@@ -277,7 +276,7 @@ export async function createDirectFixture({ noteCount = 10 } = {}) {
 
 export function formatMetrics(metrics, elapsedMs) {
   return `reads=${metrics.reads} hydrations=${metrics.hydrations} writes=${metrics.writes}`
-    + ` roundtrips=${metrics.roundtrips} (layout=${metrics.layoutWrites}`
+    + ` (layout=${metrics.layoutWrites}`
     + ` page=${metrics.pageWrites} create=${metrics.createWrites}`
     + ` other=${metrics.otherWrites}) timeMs=${Number(elapsedMs).toFixed(2)}`;
 }
