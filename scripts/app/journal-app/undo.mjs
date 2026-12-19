@@ -24,6 +24,9 @@ import { listDirectHistory, recordDirectPreRestore } from "../../direct-note-his
 import { noteMatchesQuery, noteSearchLabel, noteSecondaryExcerpt } from "../note-search.mjs";
 import { resolveSkin } from "../../skins/registry.mjs";
 import { boardMembers, planBoardAction, validBoard } from "../../visual-boards.mjs";
+import {
+  createRestoreDestinationControl, restoreFailureNoticeKey
+} from "../restore-destination.mjs";
 import { normalizeTemplateMeta } from "../../templates.mjs";
 import { isDirectWriteMode } from "../../store/write-mode.mjs";
 import { getContainerIds } from "../../store/containers.mjs";
@@ -398,6 +401,11 @@ export function createUndoController(host) {
       || !notesStore.getSchemaStatus().current;
     const trashed = notesStore.getTrashedNotes();
     const esc = foundry.utils.escapeHTML;
+    const sharedBoards = () => notesStore.getLayout()?.subBoards
+      ?? host._sharedCanvas()?.layout?.subBoards ?? {};
+    const destinationControl = trashed.length && isDirectWriteMode()
+      ? createRestoreDestinationControl(sharedBoards())
+      : null;
     const rowHTML = note => {
       const row = trashRowModel(note, { t, users: game.users });
       return `<div class="jn-trash-row" data-note-id="${esc(note._id)}">
@@ -416,6 +424,7 @@ export function createUndoController(host) {
           <input type="search" class="jn-trash-search" autocomplete="off"
             aria-label="${esc(t("JN.Trash.SearchLabel"))}" placeholder="${esc(t("JN.Trash.Search"))}">
         </label>
+        ${destinationControl?.markup ?? ""}
         <div class="jn-trash-results" role="region" aria-live="polite" aria-label="${esc(t("JN.Trash.Title"))}"></div>` +
         (game.user.isGM && !isDirectWriteMode() && trashed.length
           ? `<button type="button" class="jn-trash-empty"${offline ? " disabled" : ""}>${t("JN.Trash.EmptyButton")}</button>` : ""),
@@ -424,7 +433,9 @@ export function createUndoController(host) {
       render: (event, dialog) => {
         const root = dialog.element;
         const input = root.querySelector(".jn-trash-search");
+        const destinationSelect = root.querySelector(".jn-trash-destination");
         const results = root.querySelector(".jn-trash-results");
+        let restorePending = false;
         const paint = query => {
           const filtered = query.trim() ? trashed.filter(note => matches(note, query)) : trashed;
           if (!trashed.length) {
@@ -439,21 +450,36 @@ export function createUndoController(host) {
             <div class="jn-trash-list">${filtered.map(rowHTML).join("")}</div>`;
           results.querySelectorAll(".jn-trash-restore").forEach(btn => {
             btn.addEventListener("click", async () => {
-              if (!isDirectWriteMode()) {
-                requestWrite({ type: "restoreNote", noteId: btn.dataset.id });
+              if (restorePending) return;
+              restorePending = true;
+              try {
+                if (!isDirectWriteMode()) {
+                  requestWrite({ type: "restoreNote", noteId: btn.dataset.id });
+                  dialog.close();
+                  return;
+                }
+                const restoreOptions = destinationControl?.destinationFor(
+                  destinationSelect?.value ?? "", sharedBoards()
+                ) ?? null;
+                const message = { type: "restoreNote", noteId: btn.dataset.id };
+                if (restoreOptions) Object.assign(message, restoreOptions);
+                // Keep the dialog open when the restore is only half-durable, so the author can
+                // see the warning and retry instead of believing the note is back.
+                const reply = await requestEditReply(message);
+                if (reply?.type === "noteRestorePartial" || reply?.partial === true) {
+                  ui.notifications?.warn(t("JN.Direct.RestorePartial"));
+                  return;
+                }
+                if (reply?.type !== "noteRestoreApplied") {
+                  const reason = reply?.reason ?? reply?.failed?.reason;
+                  const notice = restoreFailureNoticeKey(reason, sharedBoards());
+                  if (notice) ui.notifications?.warn(t(notice));
+                  return;
+                }
                 dialog.close();
-                return;
+              } finally {
+                restorePending = false;
               }
-              // Keep the dialog open when the restore is only half-durable, so the author can
-              // see the warning and retry instead of believing the note is back.
-              const reply = await requestEditReply({
-                type: "restoreNote", noteId: btn.dataset.id
-              });
-              if (reply?.type === "noteRestorePartial") {
-                ui.notifications?.warn(t("JN.Direct.RestorePartial"));
-                return;
-              }
-              dialog.close();
             });
           });
         };

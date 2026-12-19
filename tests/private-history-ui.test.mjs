@@ -1,4 +1,4 @@
-import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
+import { makeNoteOnTestBoard, TEST_SUB_BOARDS } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
@@ -74,6 +74,7 @@ async function seedWorkspace({ body = "# Current\n\nNow", snapshots = [] } = {})
   game.user = user;
   const page = await privateStore.createFor(user);
   const workspace = privateStore.read(page);
+  workspace.layout.subBoards = structuredClone(TEST_SUB_BOARDS);
   const { note, card } = makeNoteOnTestBoard(privateStore, { body, x: 20, y: 20, cards: {} });
   workspace.notes[note.id] = note;
   workspace.layout.cards[note.id] = card;

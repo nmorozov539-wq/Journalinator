@@ -1,4 +1,4 @@
-import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
+import { makeNoteOnTestBoard, TEST_SUB_BOARDS } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
@@ -103,7 +103,9 @@ foundry.applications = {
 const { privateStore } = await import("../scripts/store/private-store.mjs");
 const { findPrivateCoordinator, PrivateEditCoordinator } = await import("../scripts/private/private-session.mjs");
 const persistence = await import("../scripts/app/private-workspace/persistence.mjs");
-const { originFromBox, mainPinWorld } = await import("../scripts/sizing/geometry.mjs");
+const { t } = await import("../scripts/i18n.mjs");
+const { cardPinOrigin, originFromBox, mainPinWorld } = await import("../scripts/sizing/geometry.mjs");
+const { containsCorkPoint } = await import("../scripts/visual-boards.mjs");
 const { noteSearchLabel } = await import("../scripts/app/note-search.mjs");
 const { default: PrivateWorkspace } = await import("../scripts/app/private-workspace.mjs");
 const { default: JournalApp } = await import("../scripts/app/journal-app.mjs");
@@ -497,6 +499,7 @@ test("private trash uses derived labels/excerpts and never internal page or note
   try {
     addNote(workspace, "Visible body only");
     const empty = addNote(workspace, "", { x: 300 });
+    workspace.workspace.layout.subBoards = structuredClone(TEST_SUB_BOARDS);
     await persist(workspace, page);
     workspace.reloadWorkspace();
     await workspace.deleteNotes([empty.note.id]);
@@ -722,6 +725,8 @@ test("private trash search filters rows without changing them and distinguishes 
     const emptyElement = renderDialog(dialogs.at(-1));
     assert.match(emptyElement.textContent, /Trash is empty/);
     assert.equal(emptyElement.textContent.includes("No deleted notes match"), false);
+    assert.equal(emptyElement.querySelector(".jn-trash-destination"), null,
+      "empty trash has no destination select");
     emptyElement.remove();
     await discard(empty.workspace, empty.slot);
   } finally {
@@ -1720,4 +1725,599 @@ test('private mixed motion saves card and loose pin together and rejects a stale
     assert.equal(await workspace.canvas.callbacks.onLayoutMotion(motions),false);
     assert.deepEqual(privateStore.read(page),saved);
   } finally {await discard(workspace,slot);game.user=previousUser;}
+});
+
+function restoreBoard(x = 0, y = 0, width = 1200, height = 900, name = "Board", ownerId = owner.id) {
+  return { x, y, width, height, name, createdBy: ownerId };
+}
+
+function restoreBoards(ownerId = owner.id) {
+  return { a: restoreBoard(0, 0, 1200, 900, "A", ownerId),
+    b: restoreBoard(1400, 0, 1200, 900, "B", ownerId) };
+}
+
+function restoreCard(x, y, boardId, ownerId = owner.id, overrides = {}) {
+  return {
+    x, y, boardId,
+    sizing: { mode: "manual", width: 240, minHeight: 140 },
+    autoSizeOrigin: { x: x + 120, y },
+    rotation: 0,
+    ports: ["left", "right"],
+    anchors: {
+      main: { kind: "main", x: 0.5, y: 0, createdBy: ownerId },
+      minor: { kind: "minor", x: 0.25, y: 0.75, createdBy: ownerId }
+    },
+    layer: 2,
+    ...overrides
+  };
+}
+
+function addRestoreNote(workspace, body, card, ownerId = owner.id) {
+  const data = workspace.workspace;
+  const made = privateStore.makeNote({
+    body, layout: "plain",
+    x: card?.x ?? 100, y: card?.y ?? 100,
+    cards: data.layout.cards,
+    notes: data.notes,
+    subBoards: data.layout.subBoards
+  });
+  data.notes[made.note.id] = made.note;
+  data.layout.cards[made.note.id] = card ? structuredClone(card) : made.card;
+  if (!card) data.layout.cards[made.note.id].anchors.main.createdBy = ownerId;
+  return made.note;
+}
+
+async function updateStoredWorkspace(page, mutate) {
+  const status = privateStore.inspectWorkspace(page);
+  const workspace = structuredClone(status.workspace);
+  mutate(workspace);
+  await privateStore.save(page, workspace, status.rev, { history: false });
+}
+
+function pinOnRestoreBoard(card, boardId, boards) {
+  return containsCorkPoint(boards[boardId], cardPinOrigin(card));
+}
+
+async function withRestoreWorkspace(run, boards = null) {
+  const user = freshUser();
+  const previousUser = game.user;
+  game.user = user;
+  const page = await createPageFor(user);
+  const { workspace, slot } = await mountWorkspace(page);
+  workspace.workspace.layout.subBoards = boards ?? restoreBoards(user.id);
+  try {
+    await run({ user, page, workspace, slot });
+  } finally {
+    await discard(workspace, slot);
+    game.user = previousUser;
+  }
+}
+
+test("private restore relocates on a moved board and preserves card, history, pins and labels", async () => {
+  await withRestoreWorkspace(async ({ user, page, workspace }) => {
+    const card = restoreCard(100, 100, "a", user.id, {
+      sizing: { mode: "manual", width: 280, minHeight: 170 },
+      autoSizeOrigin: { x: 260, y: 100 },
+      rotation: 12
+    });
+    const note = addRestoreNote(workspace, "# Moved private", card, user.id);
+    const historyEntry = {
+      id: foundry.utils.randomID(), at: 100, authorId: user.id,
+      revision: 0, body: "# Earlier private"
+    };
+    workspace.workspace.history[note.id] = [historyEntry];
+    workspace.workspace.layout.pins.attached = {
+      noteId: note.id, x: 0.5, y: 0.5, isDefault: false, createdBy: user.id
+    };
+    workspace.workspace.layout.labels.attached = {
+      text: "", stamp: "flag", noteId: note.id, x: 0, y: 0,
+      size: 16, color: "", corner: "tl"
+    };
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    assert.equal(await workspace.deleteNotes([note.id]), true);
+    const key = workspace.workspace.trash[0].undoId;
+
+    await updateStoredWorkspace(page, data => {
+      data.layout.subBoards.a = restoreBoard(3000, 2000, 1200, 900, "A", user.id);
+    });
+    workspace.reloadWorkspace();
+    const restored = await workspace.restoreTrash(key);
+    assert.equal(restored, true);
+    const read = privateStore.read(page);
+    assert.equal(read.trash.length, 0);
+    assert.ok(read.notes[note.id]);
+    const placed = read.layout.cards[note.id];
+    assert.equal(placed.boardId, "a");
+    assert.equal(pinOnRestoreBoard(placed, "a", read.layout.subBoards), true);
+    assert.equal(placed.rotation, 12);
+    assert.deepEqual(placed.sizing, card.sizing);
+    assert.deepEqual(placed.anchors, card.anchors);
+    assert.deepEqual(placed.ports, card.ports);
+    assert.equal(placed.layer, 2);
+    const dx = placed.x - card.x;
+    const dy = placed.y - card.y;
+    assert.deepEqual(placed.autoSizeOrigin, {
+      x: card.autoSizeOrigin.x + dx, y: card.autoSizeOrigin.y + dy
+    });
+    assert.deepEqual(read.history[note.id].map(entry => entry.body), ["# Earlier private"]);
+    assert.ok(read.layout.pins.attached);
+    assert.ok(read.layout.labels.attached);
+  });
+});
+
+test("private restore validates boards and explicit destinations without overwriting live cards", async () => {
+  await withRestoreWorkspace(async ({ user, page, workspace }) => {
+    const woodCard = restoreCard(100, 0, "a", user.id, { autoSizeOrigin: { x: 220, y: 0 } });
+    const wood = addRestoreNote(workspace, "# Wood", woodCard, user.id);
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    await workspace.deleteNotes([wood.id]);
+    assert.equal(await workspace.restoreTrash(workspace.workspace.trash[0].undoId), true);
+    const woodSaved = privateStore.read(page);
+    assert.equal(pinOnRestoreBoard(woodSaved.layout.cards[wood.id], "a", woodSaved.layout.subBoards), true);
+
+    const missing = addRestoreNote(workspace, "# Missing board", restoreCard(100, 100, "gone", user.id), user.id);
+    const foreign = addRestoreNote(workspace, "# Foreign", restoreCard(100, 100, "foreign", user.id), user.id);
+    const offBoard = addRestoreNote(workspace, "# Off board", {
+      ...restoreCard(1300, 100, "a", user.id, { autoSizeOrigin: { x: 1300, y: 100 } })
+    }, user.id);
+    // Write the off-board card as unassigned so it cannot adopt a board implicitly.
+    delete workspace.workspace.layout.cards[offBoard.id]?.boardId;
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    for (const id of [missing.id, foreign.id, offBoard.id]) {
+      await workspace.deleteNotes([id]);
+    }
+    const trashKeys = new Map(workspace.workspace.trash.map(entry => [entry.note.id, entry.undoId]));
+    for (const [id, key] of trashKeys) {
+      const revBefore = privateStore.flags(page).rev;
+      env.notifications.length = 0;
+      assert.equal(await workspace.restoreTrash(key), false);
+      const stored = privateStore.read(page);
+      assert.equal(stored.notes[id], undefined);
+      assert.ok(stored.trash.some(entry => entry.note.id === id), "failed restore keeps trash");
+      assert.equal(privateStore.flags(page).rev, revBefore, "placement refusal writes no revision");
+      assert.equal(env.notifications.at(-1)?.[1], t("JN.Trash.ChooseBoard"));
+    }
+
+    const explicit = addRestoreNote(workspace, "# Explicit", restoreCard(100, 100, "a", user.id), user.id);
+    const occupant = addRestoreNote(workspace, "# Occupant", restoreCard(1500, 220, "b", user.id), user.id);
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    await workspace.deleteNotes([explicit.id]);
+    const explicitKey = workspace.workspace.trash.find(entry => entry.note.id === explicit.id).undoId;
+    const occupantBefore = structuredClone(privateStore.read(page).layout.cards[occupant.id]);
+    env.notifications.length = 0;
+    const restoredExplicit = await workspace.restoreTrash(explicitKey, {
+      destination: { boardId: "b", point: { x: 1600, y: 220 } }
+    });
+    assert.equal(restoredExplicit, true);
+    const afterExplicit = privateStore.read(page);
+    const placed = afterExplicit.layout.cards[explicit.id];
+    assert.equal(placed.boardId, "b");
+    assert.equal(pinOnRestoreBoard(placed, "b", afterExplicit.layout.subBoards), true);
+    assert.deepEqual(placed.anchors, restoreCard(100, 100, "a", user.id).anchors);
+    assert.deepEqual(placed.sizing, restoreCard(100, 100, "a", user.id).sizing);
+    assert.deepEqual(afterExplicit.layout.cards[occupant.id], occupantBefore);
+
+    const wrong = addRestoreNote(workspace, "# Wrong destination", restoreCard(100, 100, "a", user.id), user.id);
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    await workspace.deleteNotes([wrong.id]);
+    const wrongKey = workspace.workspace.trash.find(entry => entry.note.id === wrong.id).undoId;
+    env.notifications.length = 0;
+    assert.equal(await workspace.restoreTrash(wrongKey, {
+      destination: { boardId: "b", point: { x: 220, y: 100 } }
+    }), false);
+    assert.ok(privateStore.read(page).trash.some(entry => entry.note.id === wrong.id));
+    assert.equal(privateStore.read(page).notes[wrong.id], undefined);
+    assert.equal(env.notifications.at(-1)?.[1], t("JN.Trash.ChooseBoard"));
+  });
+});
+
+test("private grouped restore is all-or-none, preserves relative layout and never overwrites recreated notes", async () => {
+  await withRestoreWorkspace(async ({ user, page, workspace }) => {
+    const first = addRestoreNote(workspace, "# Group one", restoreCard(100, 100, "a", user.id), user.id);
+    const second = addRestoreNote(workspace, "# Group two", restoreCard(400, 100, "a", user.id), user.id);
+    const occupant = addRestoreNote(workspace, "# Group occupant", restoreCard(100, 100, "a", user.id), user.id);
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    const occupantBefore = structuredClone(privateStore.read(page).layout.cards[occupant.id]);
+    assert.equal(await workspace.deleteNotes([first.id, second.id]), true);
+    const groupKey = workspace.workspace.trash[0].undoId;
+    assert.equal(await workspace.restoreTrash(groupKey), true);
+    const restored = privateStore.read(page);
+    assert.ok(restored.notes[first.id]);
+    assert.ok(restored.notes[second.id]);
+    assert.equal(restored.layout.cards[second.id].x - restored.layout.cards[first.id].x, 300);
+    assert.equal(restored.layout.cards[second.id].y - restored.layout.cards[first.id].y, 0);
+    assert.deepEqual(restored.layout.cards[occupant.id], occupantBefore);
+
+    // One valid member and one missing-board member: neither may be written partially.
+    const onA = addRestoreNote(workspace, "# Board A", restoreCard(100, 300, "a", user.id), user.id);
+    const onB = addRestoreNote(workspace, "# Board B", restoreCard(1600, 300, "b", user.id), user.id);
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    assert.equal(await workspace.deleteNotes([onA.id, onB.id]), true);
+    const splitKey = workspace.workspace.trash[0].undoId;
+    await updateStoredWorkspace(page, data => {
+      data.layout.subBoards = { b: data.layout.subBoards.b };
+    });
+    workspace.reloadWorkspace();
+    const beforeRefusal = privateStore.read(page);
+    const revBefore = privateStore.flags(page).rev;
+    env.notifications.length = 0;
+    assert.equal(await workspace.restoreTrash(splitKey), false);
+    assert.deepEqual(privateStore.read(page), beforeRefusal);
+    assert.equal(privateStore.flags(page).rev, revBefore);
+    assert.equal(privateStore.read(page).notes[onA.id], undefined);
+    assert.equal(privateStore.read(page).notes[onB.id], undefined);
+    assert.equal(env.notifications.at(-1)?.[1], t("JN.Trash.ChooseBoard"));
+    await updateStoredWorkspace(page, data => {
+      data.layout.subBoards.a = restoreBoard(0, 0, 1200, 900, "A", user.id);
+    });
+    workspace.reloadWorkspace();
+    assert.equal(await workspace.restoreTrash(splitKey), true);
+    assert.ok(privateStore.read(page).notes[onA.id]);
+    assert.ok(privateStore.read(page).notes[onB.id]);
+
+    // A live recreated note with the same id is never overwritten by a stale trash entry.
+    const recreated = addRestoreNote(workspace, "# Recreated", restoreCard(600, 300, "a", user.id), user.id);
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    await workspace.deleteNotes([recreated.id]);
+    const trashKey = workspace.workspace.trash.find(entry => entry.note.id === recreated.id).undoId;
+    await updateStoredWorkspace(page, data => {
+      const entry = data.trash.find(item => item.note.id === recreated.id);
+      data.notes[recreated.id] = { ...structuredClone(entry.note), body: "# Recreated live", updatedAt: Date.now() };
+      data.layout.cards[recreated.id] = restoreCard(620, 320, "a", user.id);
+    });
+    workspace.reloadWorkspace();
+    const beforeConflict = privateStore.read(page);
+    const conflictKey = beforeConflict.trash.find(entry => entry.note.id === recreated.id)?.undoId ?? trashKey;
+    env.notifications.length = 0;
+    assert.equal(await workspace.restoreTrash(conflictKey), false);
+    const afterConflict = privateStore.read(page);
+    assert.equal(afterConflict.notes[recreated.id].body, "# Recreated live");
+    assert.deepEqual(afterConflict.layout.cards[recreated.id], restoreCard(620, 320, "a", user.id));
+    assert.deepEqual(afterConflict, beforeConflict);
+  });
+});
+
+test("private restore handles locks, canceled saves, concurrent occupants and dialog refusal", async () => {
+  await withRestoreWorkspace(async ({ user, page, workspace }) => {
+    const note = addRestoreNote(workspace, "# Locked restore", restoreCard(100, 100, "a", user.id), user.id);
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    await workspace.deleteNotes([note.id]);
+    const key = workspace.workspace.trash[0].undoId;
+    const lock = new PrivateEditCoordinator({
+      worldId: game.world.id, userId: user.id,
+      workspacePageId: page.id, noteId: note.id
+    });
+    try {
+      assert.equal(lock.acquire().ok, true);
+      env.notifications.length = 0;
+      assert.equal(await workspace.restoreTrash(key), false);
+      assert.ok(privateStore.read(page).trash.some(entry => entry.note.id === note.id));
+      assert.equal(env.notifications.at(-1)?.[1], t("JN.Lock.LockedAction"));
+    } finally {
+      lock.release();
+      lock.dispose();
+    }
+    assert.equal(await workspace.restoreTrash(key), true);
+
+    const canceled = addRestoreNote(workspace, "# Canceled", restoreCard(500, 100, "a", user.id), user.id);
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    await workspace.deleteNotes([canceled.id]);
+    const canceledKey = workspace.workspace.trash.find(entry => entry.note.id === canceled.id).undoId;
+    const originalUpdate = page.update.bind(page);
+    page.update = async changes => {
+      if (Object.keys(changes).some(key => key.endsWith(".workspace"))) return null;
+      return originalUpdate(changes);
+    };
+    let canceledResult;
+    try {
+      canceledResult = await workspace.restoreTrash(canceledKey);
+    } finally {
+      page.update = originalUpdate;
+    }
+    assert.equal(canceledResult, false, "a canceled private save never claims success");
+    assert.ok(privateStore.read(page).trash.some(entry => entry.note.id === canceled.id));
+    assert.equal(privateStore.read(page).notes[canceled.id], undefined);
+    assert.ok(workspace.workspace.trash.some(entry => entry.note.id === canceled.id),
+      "local temporary trash remains after cancellation");
+
+    const originalStoreSave = privateStore.save;
+    privateStore.save = async () => false;
+    let rejectedSave;
+    try {
+      rejectedSave = await workspace.restoreTrash(canceledKey);
+    } finally {
+      privateStore.save = originalStoreSave;
+    }
+    assert.equal(rejectedSave, false, "a rejected save callback is not success");
+    assert.ok(workspace.workspace.trash.some(entry => entry.note.id === canceled.id));
+    assert.ok(privateStore.read(page).trash.some(entry => entry.note.id === canceled.id));
+
+    // A concurrent occupant saved by another tab is preserved; restore moves around it.
+    const concurrentId = "ConcurrentOccupant01";
+    await updateStoredWorkspace(page, data => {
+      data.notes[concurrentId] = {
+        ...structuredClone(data.trash.find(entry => entry.note.id === canceled.id).note),
+        id: concurrentId, body: "# Concurrent occupant"
+      };
+      data.layout.cards[concurrentId] = restoreCard(500, 100, "a", user.id);
+    });
+    env.notifications.length = 0;
+    const concurrentResult = await workspace.restoreTrash(canceledKey);
+    assert.equal(concurrentResult, true);
+    const afterConcurrent = privateStore.read(page);
+    assert.deepEqual(afterConcurrent.layout.cards[concurrentId], restoreCard(500, 100, "a", user.id));
+    assert.notDeepEqual(
+      [afterConcurrent.layout.cards[canceled.id].x, afterConcurrent.layout.cards[canceled.id].y],
+      [500, 100]
+    );
+    assert.equal(afterConcurrent.notes[concurrentId].body, "# Concurrent occupant");
+
+    // Existing dialog callback stays open on placement refusal and warns ChooseDestination.
+    const dialogNote = addRestoreNote(workspace, "# Dialog", restoreCard(100, 300, "gone", user.id), user.id);
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    await workspace.deleteNotes([dialogNote.id]);
+    dialogs.length = 0;
+    env.notifications.length = 0;
+    await workspace.openTrash();
+    const dialog = dialogs.at(-1);
+    const element = document.createElement("div");
+    element.innerHTML = dialog.content;
+    let closed = false;
+    dialog.render(null, { element, close() { closed = true; } });
+    element.querySelector(".jn-trash-restore").click();
+    assert.equal(await waitFor(() =>
+      env.notifications.some(entry => entry[0] === "warn"
+        && entry[1] === t("JN.Trash.ChooseBoard"))), true);
+    assert.equal(closed, false, "the trash dialog stays open on placement refusal");
+    assert.ok(privateStore.read(page).trash.some(entry => entry.note.id === dialogNote.id));
+
+    await updateStoredWorkspace(page, data => {
+      data.layout.subBoards.gone = restoreBoard(0, 0, 1200, 900, "Gone", user.id);
+    });
+    workspace.reloadWorkspace();
+    dialogs.length = 0;
+    await workspace.openTrash();
+    const retryDialog = dialogs.at(-1);
+    const retryElement = document.createElement("div");
+    retryElement.innerHTML = retryDialog.content;
+    let retryClosed = false;
+    retryDialog.render(null, { element: retryElement, close() { retryClosed = true; } });
+    retryElement.querySelector(".jn-trash-restore").click();
+    assert.equal(await waitFor(() => retryClosed), true);
+    assert.ok(privateStore.read(page).notes[dialogNote.id]);
+  });
+});
+
+test("private trash dialog restores a group to a chosen board with sorted escaped options", async () => {
+  await withRestoreWorkspace(async ({ user, page, workspace }) => {
+    const alphaId = "AlphaBoard000001";
+    const betaId = "BetaBoard000001";
+    const sameAId = "SameAaBoard0001";
+    const sameBId = "SameBbBoard0002";
+    const evilId = "EvilBoard000001";
+    workspace.workspace.layout.subBoards = {
+      [alphaId]: restoreBoard(0, 0, 1200, 900, "Alpha", user.id),
+      [betaId]: restoreBoard(1400, 0, 1200, 900, "Beta", user.id),
+      [sameAId]: restoreBoard(2800, 0, 1200, 900, "Same", user.id),
+      [sameBId]: restoreBoard(4200, 0, 1200, 900, "Same", user.id),
+      [evilId]: restoreBoard(5600, 0, 1200, 900, 'Zed <img src=x onerror=alert(1)> & "q"', user.id)
+    };
+    const first = addRestoreNote(workspace, "# Group one", restoreCard(100, 100, alphaId, user.id), user.id);
+    const second = addRestoreNote(workspace, "# Group two", restoreCard(400, 100, alphaId, user.id), user.id);
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    await workspace.deleteNotes([first.id, second.id]);
+    dialogs.length = 0;
+    await workspace.openTrash();
+    const element = document.createElement("div");
+    document.body.append(element);
+    element.innerHTML = dialogs.at(-1).content;
+    let closed = false;
+    dialogs.at(-1).render(null, { element, close() { closed = true; } });
+    const select = element.querySelector("select.jn-trash-destination");
+    assert.ok(select, "private trash has one destination select when entries exist");
+    assert.equal(element.querySelectorAll("select").length, 1);
+    const search = element.querySelector(".jn-trash-search");
+    const results = element.querySelector(".jn-trash-results");
+    assert.ok(search.compareDocumentPosition(select) & Node.DOCUMENT_POSITION_FOLLOWING);
+    assert.ok(select.compareDocumentPosition(results) & Node.DOCUMENT_POSITION_FOLLOWING);
+    assert.deepEqual([...select.options].map(option => [option.value, option.textContent]), [
+      ["", t("JN.Trash.OriginalBoard")],
+      [alphaId, "Alpha"],
+      [betaId, "Beta"],
+      [sameAId, "Same · SameAa"],
+      [sameBId, "Same · SameBb"],
+      [evilId, 'Zed <img src=x onerror=alert(1)> & "q"']
+    ]);
+    assert.equal(element.querySelector("img"), null, "malicious board name is escaped");
+    select.value = betaId;
+    search.value = "Group one";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    assert.equal(element.querySelector("select.jn-trash-destination"), select,
+      "search preserves the destination control");
+    assert.equal(select.value, betaId);
+    element.querySelector(".jn-trash-restore").click();
+    assert.equal(await waitFor(() => closed), true);
+    const read = privateStore.read(page);
+    assert.equal(read.trash.length, 0);
+    assert.ok(read.notes[first.id]);
+    assert.ok(read.notes[second.id]);
+    const firstCard = read.layout.cards[first.id];
+    const secondCard = read.layout.cards[second.id];
+    assert.equal(firstCard.boardId, betaId);
+    assert.equal(secondCard.boardId, betaId);
+    assert.equal(secondCard.x - firstCard.x, 300);
+    assert.equal(secondCard.y - firstCard.y, 0);
+    assert.equal(pinOnRestoreBoard(firstCard, betaId, read.layout.subBoards), true);
+    assert.equal(pinOnRestoreBoard(secondCard, betaId, read.layout.subBoards), true);
+    element.remove();
+  });
+});
+
+test("private trash dialog reports NoBoard for a missing saved board and keeps it recoverable", async () => {
+  await withRestoreWorkspace(async ({ user, page, workspace }) => {
+    workspace.workspace.layout.subBoards = {
+      AlphaBoard000001: restoreBoard(0, 0, 1200, 900, "Alpha", user.id)
+    };
+    const note = addRestoreNote(workspace, "# No board", restoreCard(100, 100, "AlphaBoard000001", user.id), user.id);
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    await workspace.deleteNotes([note.id]);
+    await updateStoredWorkspace(page, data => { data.layout.subBoards = {}; });
+    workspace.reloadWorkspace();
+    dialogs.length = 0;
+    env.notifications.length = 0;
+    await workspace.openTrash();
+    const element = document.createElement("div");
+    document.body.append(element);
+    element.innerHTML = dialogs.at(-1).content;
+    let closed = false;
+    dialogs.at(-1).render(null, { element, close() { closed = true; } });
+    const select = element.querySelector("select.jn-trash-destination");
+    assert.deepEqual([...select.options].map(option => [option.value, option.textContent]), [
+      ["", t("JN.Trash.OriginalBoard")]
+    ]);
+    element.querySelector(".jn-trash-restore").click();
+    assert.equal(await waitFor(() => env.notifications.some(entry =>
+      entry[0] === "warn" && entry[1] === t("JN.Trash.NoBoard"))), true);
+    assert.equal(env.notifications.some(entry => entry[1] === t("JN.Trash.ChooseBoard")), false);
+    assert.equal(closed, false);
+    const stored = privateStore.read(page);
+    assert.equal(stored.notes[note.id], undefined);
+    assert.equal(stored.layout.cards[note.id], undefined);
+    assert.ok(stored.trash.some(entry => entry.note.id === note.id));
+    element.remove();
+  });
+});
+
+test("private trash dialog survives full and stale boards, guards double submit and keeps canceled writes", async () => {
+  await withRestoreWorkspace(async ({ user, page, workspace }) => {
+    const alphaId = "AlphaBoard000001";
+    const betaId = "BetaBoard000001";
+    workspace.workspace.layout.subBoards = {
+      [alphaId]: restoreBoard(0, 0, 1200, 900, "Alpha", user.id),
+      [betaId]: restoreBoard(1400, 0, 1200, 900, "Beta", user.id)
+    };
+    const target = addRestoreNote(workspace, "# Target", restoreCard(100, 100, alphaId, user.id), user.id);
+    const occupants = [1500, 1900, 2300].map((x, index) =>
+      addRestoreNote(workspace, `# Occupant ${index}`, restoreCard(x, 220, betaId, user.id), user.id));
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    await workspace.deleteNotes([target.id]);
+    await updateStoredWorkspace(page, data => {
+      const columns = [1350, 1800, 2250];
+      occupants.forEach((occupant, index) => {
+        const card = data.layout.cards[occupant.id];
+        card.x = columns[index];
+        card.y = -300;
+        card.sizing = { mode: "manual", width: 800, minHeight: 1600 };
+        card.autoSizeOrigin = { x: columns[index] + 400, y: -300 };
+      });
+    });
+    workspace.reloadWorkspace();
+    const openDialog = async () => {
+      dialogs.length = 0;
+      await workspace.openTrash();
+      const element = document.createElement("div");
+      document.body.append(element);
+      element.innerHTML = dialogs.at(-1).content;
+      let closed = false;
+      dialogs.at(-1).render(null, { element, close() { closed = true; } });
+      return { element, isClosed: () => closed };
+    };
+
+    const view = await openDialog();
+    const select = view.element.querySelector("select.jn-trash-destination");
+    const search = view.element.querySelector(".jn-trash-search");
+    select.value = betaId;
+    search.value = "Target";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    env.notifications.length = 0;
+    view.element.querySelector(".jn-trash-restore").click();
+    assert.equal(await waitFor(() => env.notifications.some(entry =>
+      entry[0] === "warn" && entry[1] === t("JN.Trash.ChooseBoard"))), true);
+    assert.equal(view.isClosed(), false);
+    assert.equal(select.value, betaId);
+    assert.equal(search.value, "Target");
+    assert.equal(privateStore.read(page).notes[target.id], undefined);
+    assert.ok(privateStore.read(page).trash.some(entry => entry.note.id === target.id));
+
+    await updateStoredWorkspace(page, data => { delete data.layout.subBoards[betaId]; });
+    workspace.reloadWorkspace();
+    env.notifications.length = 0;
+    view.element.querySelector(".jn-trash-restore").click();
+    assert.equal(await waitFor(() => env.notifications.some(entry =>
+      entry[0] === "warn" && entry[1] === t("JN.Trash.ChooseBoard"))), true);
+    assert.equal(view.isClosed(), false);
+    assert.equal(privateStore.read(page).notes[target.id], undefined,
+      "a stale selected board never falls back to the saved board");
+    assert.equal(select.value, betaId);
+    assert.equal(search.value, "Target");
+
+    await updateStoredWorkspace(page, data => {
+      data.layout.subBoards[betaId] = restoreBoard(3000, 1000, 1200, 900, "Beta", user.id);
+    });
+    workspace.reloadWorkspace();
+    const originalRestore = workspace.restoreTrash.bind(workspace);
+    let restoreCalls = 0;
+    workspace.restoreTrash = (...args) => {
+      restoreCalls += 1;
+      return originalRestore(...args);
+    };
+    const button = view.element.querySelector(".jn-trash-restore");
+    button.click();
+    button.click();
+    assert.equal(await waitFor(() => view.isClosed()), true);
+    assert.equal(restoreCalls, 1, "double submit is guarded");
+    const restored = privateStore.read(page);
+    assert.ok(restored.notes[target.id]);
+    assert.equal(restored.layout.cards[target.id].boardId, betaId);
+    assert.equal(pinOnRestoreBoard(restored.layout.cards[target.id], betaId, restored.layout.subBoards), true);
+    view.element.remove();
+    workspace.restoreTrash = originalRestore;
+
+    const canceled = addRestoreNote(workspace, "# Canceled", restoreCard(500, 300, alphaId, user.id), user.id);
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    await workspace.deleteNotes([canceled.id]);
+    const originalUpdate = page.update.bind(page);
+    page.update = async changes => {
+      if (Object.keys(changes).some(key => key.endsWith(".workspace"))) return null;
+      return originalUpdate(changes);
+    };
+    const currentRestore = workspace.restoreTrash.bind(workspace);
+    let restoreFinished = false;
+    workspace.restoreTrash = async (...args) => {
+      const result = await currentRestore(...args);
+      restoreFinished = true;
+      return result;
+    };
+    try {
+      const canceledView = await openDialog();
+      env.notifications.length = 0;
+      canceledView.element.querySelector(".jn-trash-restore").click();
+      assert.equal(await waitFor(() => restoreFinished), true);
+      assert.equal(canceledView.isClosed(), false, "a canceled write keeps the dialog open");
+      assert.equal(env.notifications.some(entry =>
+        entry[1] === t("JN.Trash.ChooseBoard") || entry[1] === t("JN.Trash.NoBoard")), false,
+      "a canceled save is not mislabeled as a placement failure");
+      assert.ok(privateStore.read(page).trash.some(entry => entry.note.id === canceled.id));
+      assert.equal(privateStore.read(page).notes[canceled.id], undefined);
+      canceledView.element.remove();
+    } finally {
+      page.update = originalUpdate;
+      workspace.restoreTrash = currentRestore;
+    }
+  });
 });

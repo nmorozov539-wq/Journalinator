@@ -110,7 +110,9 @@ async function persistWorkspaceNow(ws, mutator, { silent = false, expectedRev = 
       historyGroup,
       pinsEnabled: pinsEnabled()
     });
-    if (result?.aborted) return { ok: false, reason: "rejected" };
+    if (!result || result.aborted || !result.workspace || !Number.isInteger(result.rev)) {
+      return { ok: false, reason: "rejected" };
+    }
     if (ws.page?.id !== pageId) {
       return { ok: false, reason: "pageChanged", rev: result.rev };
     }
@@ -136,9 +138,14 @@ async function persistWorkspaceNow(ws, mutator, { silent = false, expectedRev = 
   }
 }
 
+/** Detailed save result for callers that distinguish refusal, cancellation and failure. */
+export async function saveResult(ws, mutator, { silent = false, notify = true } = {}) {
+  return ws.persistWorkspace(mutator, { silent, notify, historyGroup: canvasWriteGroup() });
+}
+
 /** Boolean `#save` compatibility: true only when the caller's change persisted. */
 export async function save(ws, mutator, { silent = false } = {}) {
-  return (await ws.persistWorkspace(mutator, { silent, historyGroup: canvasWriteGroup() })).ok;
+  return (await saveResult(ws, mutator, { silent })).ok;
 }
 
 /** Resolve after every queued write so undo sees its delete's entry. */

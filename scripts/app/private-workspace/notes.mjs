@@ -24,12 +24,18 @@ import { imageInsertionForBody, pickImageAsset } from "../image-dialog.mjs";
 import {
   noteAuthorName, noteDateText, noteMatchesQuery, noteSearchExcerpt, noteSearchLabel
 } from "../note-search.mjs";
-import { save, anyNoteLockedByOther } from "./persistence.mjs";
+import { save, saveResult, anyNoteLockedByOther } from "./persistence.mjs";
 import { withLease } from "./appearance.mjs";
 import { importPrivateTransfer } from "../../private-transfer.mjs";
 import { privateSourceExpectation, sameExpectation, stableHash } from "../../clipboard-model.mjs";
 import { noteLockedByOther } from "./pins.mjs";
 import { placeNewMember, planLayoutMotion } from "../../visual-boards.mjs";
+import {
+  normalizeRestoreDestination, planRestoreGroup
+} from "../../board/restore-placement.mjs";
+import {
+  createRestoreDestinationControl, restoreFailureNoticeKey
+} from "../restore-destination.mjs";
 
 const { DialogV2 } = foundry.applications.api;
 const esc = text => foundry.utils.escapeHTML(String(text ?? ""));
@@ -266,18 +272,93 @@ export async function deleteSelected(ws) {
   ws.onChange();
 }
 
-export async function restoreTrash(ws, key) {
-  await save(ws, data => {
+function currentWorkspaceBoards(ws) {
+  try {
+    const inspected = privateStore.inspectWorkspace(ws.page);
+    if (inspected?.ok) return inspected.workspace.layout?.subBoards ?? {};
+  } catch { /* use the confirmed workspace snapshot */ }
+  return ws.workspace?.layout?.subBoards ?? {};
+}
+
+export async function restoreTrash(ws, key, options = null) {
+  if (!ws?.page || !ws?.workspace) return false;
+  const parsedDestination = normalizeRestoreDestination(options);
+  if (!parsedDestination.ok) {
+    const notice = restoreFailureNoticeKey(
+      parsedDestination.reason, currentWorkspaceBoards(ws)
+    );
+    if (notice) ui.notifications?.warn(t(notice));
+    return false;
+  }
+  let failureReason = null;
+  let failureBoards = currentWorkspaceBoards(ws);
+  let noop = false;
+  let restoredCount = 0;
+  const result = await saveResult(ws, data => {
+    failureBoards = data.layout?.subBoards ?? {};
+    const selected = [];
     const keep = [];
-    for (const entry of data.trash) {
-      const matches = entry.undoId === key || (!entry.undoId && entry.note?.id === key);
-      if (key && !matches) { keep.push(entry); continue; }
-      data.notes[entry.note.id] = entry.note;
-      if (entry.card) data.layout.cards[entry.note.id] = entry.card;
+    for (const entry of data.trash ?? []) {
+      const matches = !key || (entry && (entry.undoId === key
+        || (!entry.undoId && entry.note?.id === key)));
+      if (!matches) { keep.push(entry); continue; }
+      selected.push(entry);
+    }
+    if (!selected.length) { noop = true; return false; }
+    const entries = [];
+    const ids = new Set();
+    for (const entry of selected) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)
+          || !entry.note || typeof entry.note !== "object" || Array.isArray(entry.note)
+          || typeof entry.note.id !== "string" || !entry.note.id
+          || !entry.card || typeof entry.card !== "object" || Array.isArray(entry.card)) {
+        failureReason = "invalidCard";
+        return false;
+      }
+      const id = entry.note.id;
+      if (ids.has(id) || Object.hasOwn(data.notes ?? {}, id)
+          || Object.hasOwn(data.layout?.cards ?? {}, id)) {
+        failureReason = "conflict";
+        return false;
+      }
+      ids.add(id);
+      entries.push({ id, card: entry.card });
+    }
+    if (anyNoteLockedByOther(ws, [...ids])) {
+      failureReason = "locked";
+      return false;
+    }
+    const plan = planRestoreGroup({
+      entries,
+      cards: data.layout?.cards ?? {},
+      subBoards: data.layout?.subBoards ?? {},
+      destination: parsedDestination.destination
+    });
+    if (!plan.ok) {
+      failureReason = plan.reason;
+      return false;
+    }
+    for (const entry of selected) {
+      const id = entry.note.id;
+      data.notes[id] = entry.note;
+      data.layout.cards[id] = plan.cards[id];
     }
     data.trash = keep;
+    restoredCount = selected.length;
+    return true;
   });
+  if (!result?.ok) {
+    if (noop) return true;
+    if (failureReason === "locked") ui.notifications?.warn(t("JN.Lock.LockedAction"));
+    else {
+      const notice = restoreFailureNoticeKey(failureReason, failureBoards);
+      if (notice) ui.notifications?.warn(t(notice));
+    }
+    return false;
+  }
+  if (noop) return true;
   ws.onChange();
+  return restoredCount > 0;
 }
 
 /** Emptying the trash permanently deletes those notes, their graph and private history. */
@@ -342,12 +423,16 @@ export async function openTrash(ws) {
     });
     return { key, html, matches };
   });
+  const destinationControl = groups.length
+    ? createRestoreDestinationControl(ws.workspace?.layout?.subBoards ?? {})
+    : null;
   await DialogV2.wait({
     window: { title: t("JN.Trash.Title") },
     content: `<label class="jn-trash-search-wrap">
           <input type="search" class="jn-trash-search" autocomplete="off"
             aria-label="${esc(t("JN.Trash.SearchLabel"))}" placeholder="${esc(t("JN.Trash.Search"))}">
         </label>
+        ${destinationControl?.markup ?? ""}
         <div class="jn-trash-results" role="region" aria-live="polite" aria-label="${esc(t("JN.Trash.Title"))}"></div>` +
       (groups.length ? `<button type="button" class="jn-trash-empty">${t("JN.Trash.EmptyButton")}</button>` : ""),
     buttons: [{ action: "close", label: t("JN.Common.Close"), default: true }],
@@ -355,7 +440,9 @@ export async function openTrash(ws) {
     render: (event, dialog) => {
       const root = dialog.element;
       const input = root.querySelector(".jn-trash-search");
+      const destinationSelect = root.querySelector(".jn-trash-destination");
       const results = root.querySelector(".jn-trash-results");
+      let restorePending = false;
       const paint = query => {
         if (!groups.length) {
           results.innerHTML = `<p class="journalinator-empty jn-trash-empty-message">${t("JN.Trash.Empty")}</p>`;
@@ -370,8 +457,18 @@ export async function openTrash(ws) {
             <div class="jn-trash-list">${filtered.map(group => group.html).join("")}</div>`;
         results.querySelectorAll(".jn-trash-restore").forEach(button => {
           button.addEventListener("click", async () => {
-            await ws.restoreTrash(button.dataset.id);
-            dialog.close();
+            if (restorePending) return;
+            restorePending = true;
+            try {
+              const restoreOptions = destinationControl?.destinationFor(
+                destinationSelect?.value ?? "", currentWorkspaceBoards(ws)
+              ) ?? null;
+              const restored = await ws.restoreTrash(button.dataset.id, restoreOptions);
+              if (!restored) return;
+              dialog.close();
+            } finally {
+              restorePending = false;
+            }
           });
         });
       };

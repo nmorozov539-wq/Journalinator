@@ -32,6 +32,7 @@ const GM_ID = "TrashGM000000001";
 function defaultCard(authorId = ALICE_ID) {
   return {
     x: 40, y: 50,
+    boardId: "default",
     sizing: { mode: "manual", width: 300, minHeight: 220 },
     autoSizeOrigin: { x: 190, y: 50 },
     rotation: 3,
@@ -480,6 +481,373 @@ test("links, route waypoints, labels and pins stay stored and return on restore"
     [{ noteId: target.id, anchorId: "main" }],
     "the stored waypoint becomes visible again with the restored note");
   assert.ok(layout.system.labels.attached);
+});
+
+function board(x = 0, y = 0, width = 1200, height = 900, name = "Board") {
+  return { x, y, width, height, name, createdBy: ALICE_ID };
+}
+
+function savedCard(x, y, boardId = "a", overrides = {}) {
+  return {
+    x, y, boardId,
+    sizing: { mode: "manual", width: 240, minHeight: 140 },
+    autoSizeOrigin: { x: x + 120, y },
+    rotation: 0,
+    ports: ["left", "right"],
+    anchors: {
+      main: { kind: "main", x: 0.5, y: 0, createdBy: ALICE_ID },
+      minor: { kind: "minor", x: 0.25, y: 0.75, createdBy: ALICE_ID }
+    },
+    ...overrides
+  };
+}
+
+function pinOnBoard(card, boardId, boards) {
+  const origin = card.autoSizeOrigin ?? { x: card.x + 120, y: card.y };
+  const boardValue = boards[boardId];
+  if (!boardValue) return false;
+  return origin.x >= boardValue.x && origin.x <= boardValue.x + boardValue.width
+    && origin.y >= boardValue.y && origin.y <= boardValue.y + boardValue.height;
+}
+
+test("restore relocates on a moved board and refuses missing or foreign membership", async () => {
+  const { shared, layout, alice } = await setup();
+  layout.system.subBoards = { a: board(0, 0), b: board(1400, 0) };
+  const note = await makeNote(shared, layout, { body: "moved board" });
+  const other = await makeNote(shared, layout, { body: "stay put" });
+  layout.system.cards[note.id] = savedCard(100, 100);
+  layout.system.cards[other.id] = savedCard(1600, 100, "b");
+  const otherBefore = clone(layout.system.cards[other.id]);
+  await handleDirectDeleteNote(shared, { noteId: note.id }, alice.id);
+
+  layout.system.subBoards.a = board(3000, 2000, 1200, 900, "A");
+  const restored = await handleDirectRestoreNote(shared, { noteId: note.id }, alice.id);
+  assert.equal(restored.ok, true);
+  const placed = layout.system.cards[note.id];
+  assert.equal(placed.boardId, "a");
+  assert.equal(pinOnBoard(placed, "a", layout.system.subBoards), true);
+  assert.equal(placed.autoSizeOrigin.x - placed.x, 120);
+  assert.equal(placed.autoSizeOrigin.y - placed.y, 0);
+  assert.deepEqual(layout.system.cards[other.id], otherBefore);
+
+  // Missing original board never adopts the other local board, even with an explicit pin.
+  await handleDirectDeleteNote(shared, { noteId: note.id }, alice.id);
+  layout.system.subBoards = { b: board(0, 0, 1200, 900, "B") };
+  const missing = await handleDirectRestoreNote(shared, { noteId: note.id }, alice.id);
+  assert.equal(missing.ok, false);
+  assert.equal(missing.type, "noteRestoreRejected");
+  assert.equal(missing.failed.reason, "missingBoard");
+  assert.ok(note.system.deleted, "trash remains recoverable");
+  assert.equal(layout.system.cards[note.id], undefined);
+
+  // Foreign membership is refused for the same reason and preserves the marker.
+  layout.system.subBoards = { a: board(0, 0), b: board(1400, 0) };
+  const foreign = await makeNote(shared, layout, { body: "foreign" });
+  layout.system.cards[foreign.id] = savedCard(100, 100, "foreign");
+  await handleDirectDeleteNote(shared, { noteId: foreign.id }, alice.id);
+  const refused = await handleDirectRestoreNote(shared, { noteId: foreign.id }, alice.id);
+  assert.equal(refused.ok, false);
+  assert.equal(refused.failed.reason, "missingBoard");
+  assert.ok(foreign.system.deleted);
+  assert.equal(layout.system.cards[foreign.id], undefined);
+});
+
+test("restore handles wood, off-board, unassigned and explicit destinations", async () => {
+  const { shared, layout, alice } = await setup();
+  layout.system.subBoards = { a: board(0, 0), b: board(1400, 0) };
+  const wood = await makeNote(shared, layout, { body: "wood" });
+  layout.system.cards[wood.id] = savedCard(100, 0, "a", { autoSizeOrigin: { x: 220, y: 0 } });
+  await handleDirectDeleteNote(shared, { noteId: wood.id }, alice.id);
+  const woodRestore = await handleDirectRestoreNote(shared, { noteId: wood.id }, alice.id);
+  assert.equal(woodRestore.ok, true);
+  assert.equal(pinOnBoard(layout.system.cards[wood.id], "a", layout.system.subBoards), true);
+
+  const unassigned = await makeNote(shared, layout, { body: "unassigned" });
+  const { boardId: _savedBoard, ...withoutBoard } = savedCard(600, 400, "a");
+  layout.system.cards[unassigned.id] = withoutBoard;
+  await handleDirectDeleteNote(shared, { noteId: unassigned.id }, alice.id);
+  const adopted = await handleDirectRestoreNote(shared, { noteId: unassigned.id }, alice.id);
+  assert.equal(adopted.ok, true);
+  assert.equal(layout.system.cards[unassigned.id].boardId, "a");
+  assert.equal(layout.system.cards[unassigned.id].x, 600);
+  assert.equal(layout.system.cards[unassigned.id].y, 400);
+
+  const offBoard = await makeNote(shared, layout, { body: "off board" });
+  layout.system.cards[offBoard.id] = savedCard(1300, 100, undefined, {
+    autoSizeOrigin: { x: 1300, y: 100 }
+  });
+  delete layout.system.cards[offBoard.id].boardId;
+  await handleDirectDeleteNote(shared, { noteId: offBoard.id }, alice.id);
+  const layoutWrites = countWrites(layout);
+  const offResult = await handleDirectRestoreNote(shared, { noteId: offBoard.id }, alice.id);
+  layoutWrites.restore();
+  assert.equal(offResult.ok, false);
+  assert.equal(offResult.failed.reason, "offBoard");
+  assert.ok(offBoard.system.deleted);
+  assert.equal(layout.system.cards[offBoard.id], undefined);
+  assert.equal(layoutWrites.count, 0, "refused placement writes no card");
+
+  const explicit = await makeNote(shared, layout, { body: "explicit" });
+  layout.system.cards[explicit.id] = savedCard(100, 100);
+  const occupant = await makeNote(shared, layout, { body: "occupant" });
+  layout.system.cards[occupant.id] = savedCard(1500, 220, "b");
+  const occupantBefore = clone(layout.system.cards[occupant.id]);
+  await handleDirectDeleteNote(shared, { noteId: explicit.id }, alice.id);
+  const destination = { boardId: "b", point: { x: 1600, y: 220 } };
+  const explicitResult = await handleDirectRestoreNote(shared, {
+    noteId: explicit.id, destination
+  }, alice.id);
+  assert.equal(explicitResult.ok, true);
+  const placed = layout.system.cards[explicit.id];
+  assert.equal(placed.boardId, "b");
+  assert.deepEqual(placed.anchors, savedCard(100, 100).anchors);
+  assert.deepEqual(placed.sizing, savedCard(100, 100).sizing);
+  assert.equal(pinOnBoard(placed, "b", layout.system.subBoards), true);
+  assert.deepEqual(layout.system.cards[occupant.id], occupantBefore);
+
+  // A point on another board's cork is rejected instead of implicitly switching.
+  const wrongDestination = await makeNote(shared, layout, { body: "wrong destination" });
+  layout.system.cards[wrongDestination.id] = savedCard(100, 100);
+  await handleDirectDeleteNote(shared, { noteId: wrongDestination.id }, alice.id);
+  const wrong = await handleDirectRestoreNote(shared, {
+    noteId: wrongDestination.id, boardId: "b", point: { x: 220, y: 100 }
+  }, alice.id);
+  assert.equal(wrong.ok, false);
+  assert.equal(wrong.failed.reason, "invalidDestination");
+  assert.ok(wrongDestination.system.deleted);
+  assert.equal(layout.system.cards[wrongDestination.id], undefined);
+});
+
+test("restore refuses damaged trash data without inventing a desk card", async () => {
+  const { shared, layout, alice } = await setup();
+  const note = await makeNote(shared, layout, { body: "damaged" });
+  await handleDirectDeleteNote(shared, { noteId: note.id }, alice.id);
+  await note.update({ "system.deleted.lastCard": null });
+  const layoutWrites = countWrites(layout);
+  const pageWrites = countWrites(note);
+  let result;
+  try {
+    result = await handleDirectRestoreNote(shared, { noteId: note.id }, alice.id);
+  } finally {
+    layoutWrites.restore();
+    pageWrites.restore();
+  }
+  assert.equal(result.ok, false);
+  assert.equal(result.partial, false);
+  assert.equal(result.failed.reason, "invalidCard");
+  assert.ok(note.system.deleted);
+  assert.equal(layout.system.cards[note.id], undefined);
+  assert.equal(layoutWrites.count, 0);
+  assert.equal(pageWrites.count, 0);
+  assert.equal(layout.system.cards[note.id], undefined, "no arbitrary (0,0) fallback card");
+});
+
+test("restore rechecks board and marker after the card write, then retries safely", async () => {
+  const { shared, layout, alice } = await setup();
+  layout.system.subBoards = { a: board(0, 0) };
+  const note = await makeNote(shared, layout, { body: "board moved during restore" });
+  layout.system.cards[note.id] = savedCard(100, 100);
+  await handleDirectDeleteNote(shared, { noteId: note.id }, alice.id);
+  const originalUpdate = layout.update.bind(layout);
+  let intervened = false;
+  layout.update = async changes => {
+    const result = await originalUpdate(changes);
+    if (!intervened && Object.hasOwn(changes, `system.cards.${note.id}`)) {
+      intervened = true;
+      layout.system.subBoards.a = board(500, 0);
+    }
+    return result;
+  };
+  let first;
+  try {
+    first = await handleDirectRestoreNote(shared, { noteId: note.id }, alice.id);
+  } finally {
+    layout.update = originalUpdate;
+  }
+  assert.equal(intervened, true);
+  assert.equal(first.ok, false);
+  assert.equal(first.type, "noteRestorePartial");
+  assert.equal(first.partial, true);
+  assert.deepEqual(first.applied, { card: true, page: false });
+  assert.equal(first.failed.target, "layout");
+  assert.equal(first.failed.reason, "offBoard");
+  assert.ok(note.system.deleted, "marker stays until the second write can land");
+  assert.ok(layout.system.cards[note.id], "card write is durable for repair");
+
+  const retry = await handleDirectRestoreNote(shared, { noteId: note.id }, alice.id);
+  assert.equal(retry.ok, true);
+  assert.equal(note.system.deleted, null);
+  assert.equal(pinOnBoard(layout.system.cards[note.id], "a", layout.system.subBoards), true);
+});
+
+test("retry keeps a newer valid card and preserves it without moving it", async () => {
+  const { shared, layout, alice } = await setup();
+  layout.system.subBoards = { a: board(0, 0) };
+  const note = await makeNote(shared, layout, { body: "newer valid card" });
+  layout.system.cards[note.id] = savedCard(100, 100);
+  await handleDirectDeleteNote(shared, { noteId: note.id }, alice.id);
+  const restorePage = failOn(note, "system.deleted");
+  let first;
+  try {
+    first = await handleDirectRestoreNote(shared, { noteId: note.id }, alice.id);
+  } finally {
+    restorePage();
+  }
+  assert.equal(first.type, "noteRestorePartial");
+  await layout.update({
+    [`system.cards.${note.id}`]: savedCard(420, 310)
+  });
+  const newer = clone(layout.system.cards[note.id]);
+  const layoutWrites = countWrites(layout);
+  let retry;
+  try {
+    retry = await handleDirectRestoreNote(shared, { noteId: note.id }, alice.id);
+  } finally {
+    layoutWrites.restore();
+  }
+  assert.equal(retry.ok, true);
+  assert.equal(retry.cardReused, true);
+  assert.equal(layoutWrites.count, 0, "a valid restored card is not rewritten on retry");
+  assert.deepEqual(layout.system.cards[note.id], newer);
+  assert.equal(note.system.deleted, null);
+});
+
+test("resolved writes that do not persist report failure and leave trash recoverable", async () => {
+  const { shared, layout, alice } = await setup();
+  layout.system.subBoards = { a: board(0, 0) };
+  const note = await makeNote(shared, layout, { body: "ignored writes" });
+  layout.system.cards[note.id] = savedCard(100, 100);
+  await handleDirectDeleteNote(shared, { noteId: note.id }, alice.id);
+
+  const originalLayoutUpdate = layout.update.bind(layout);
+  layout.update = async changes => {
+    if (Object.hasOwn(changes, `system.cards.${note.id}`)) return layout;
+    return originalLayoutUpdate(changes);
+  };
+  let ignoredCard;
+  try {
+    ignoredCard = await handleDirectRestoreNote(shared, { noteId: note.id }, alice.id);
+  } finally {
+    layout.update = originalLayoutUpdate;
+  }
+  assert.equal(ignoredCard.ok, false);
+  assert.equal(ignoredCard.type, "noteRestoreRejected");
+  assert.equal(ignoredCard.partial, false);
+  assert.deepEqual(ignoredCard.applied, { card: false, page: false });
+  assert.equal(ignoredCard.failed.reason, "missing");
+  assert.ok(note.system.deleted);
+  assert.equal(layout.system.cards[note.id], undefined);
+
+  const originalPageUpdate = note.update.bind(note);
+  note.update = async changes => {
+    if (Object.hasOwn(changes, "system.deleted")) return note;
+    return originalPageUpdate(changes);
+  };
+  let ignoredClear;
+  try {
+    ignoredClear = await handleDirectRestoreNote(shared, { noteId: note.id }, alice.id);
+  } finally {
+    note.update = originalPageUpdate;
+  }
+  assert.equal(ignoredClear.ok, false);
+  assert.equal(ignoredClear.type, "noteRestorePartial");
+  assert.equal(ignoredClear.partial, true);
+  assert.deepEqual(ignoredClear.applied, { card: true, page: false });
+  assert.ok(note.system.deleted, "an ignored marker clear is not reported as success");
+  assert.ok(layout.system.cards[note.id]);
+
+  const retry = await handleDirectRestoreNote(shared, { noteId: note.id }, alice.id);
+  assert.equal(retry.ok, true);
+  assert.equal(note.system.deleted, null);
+});
+
+test("locked or concurrently changed trash markers refuse the second write", async () => {
+  const { shared, layout, alice, bob } = await setup();
+  const { receiveDirectEditSession } = await import("../scripts/socket/direct-editor.mjs");
+  layout.system.subBoards = { a: board(0, 0) };
+  const note = await makeNote(shared, layout, { body: "marker race" });
+  layout.system.cards[note.id] = savedCard(100, 100);
+  await handleDirectDeleteNote(shared, { noteId: note.id }, alice.id);
+  const originalLayoutUpdate = layout.update.bind(layout);
+  let markerChanged = false;
+  layout.update = async changes => {
+    const result = await originalLayoutUpdate(changes);
+    if (!markerChanged && Object.hasOwn(changes, `system.cards.${note.id}`)) {
+      // A peer changed the marker after validation but before the second write.
+      markerChanged = true;
+      note.system.deleted = { ...note.system.deleted, undoId: "DifferentUndo0001", by: ALICE_ID };
+    }
+    return result;
+  };
+  let raced;
+  try {
+    raced = await handleDirectRestoreNote(shared, { noteId: note.id }, alice.id);
+  } finally {
+    layout.update = originalLayoutUpdate;
+  }
+  assert.equal(markerChanged, true);
+  assert.equal(raced.ok, false);
+  assert.equal(raced.partial, true);
+  assert.equal(raced.failed.reason, "conflict");
+  assert.ok(note.system.deleted, "a changed marker is never cleared");
+  assert.ok(layout.system.cards[note.id]);
+
+  // Reset the note to a clean trashed state for the lock check.
+  note.system.deleted = null;
+  await handleDirectDeleteNote(shared, { noteId: note.id }, alice.id);
+  const token = "a".repeat(32);
+  receiveDirectEditSession({
+    action: "intent", noteId: note.id, userId: bob.id,
+    clientSessionId: "trash-lock-session", token
+  }, bob.id);
+  const locked = await handleDirectRestoreNote(shared, { noteId: note.id }, alice.id);
+  assert.equal(locked.ok, false);
+  assert.equal(locked.failed.reason, "locked");
+  assert.ok(note.system.deleted);
+  assert.equal(layout.system.cards[note.id], undefined);
+  receiveDirectEditSession({
+    action: "release", noteId: note.id, userId: bob.id,
+    clientSessionId: "trash-lock-session", token
+  }, bob.id);
+});
+
+test("restore validates through fresh read-only database snapshots and updates live pages", async () => {
+  const { shared, layout, containers, alice } = await setup();
+  layout.system.subBoards = { a: board(0, 0) };
+  const note = await makeNote(shared, layout, { body: "fresh snapshot" });
+  layout.system.cards[note.id] = savedCard(100, 100);
+  await handleDirectDeleteNote(shared, { noteId: note.id }, alice.id);
+  const originalDatabase = JournalEntryPage.database;
+  JournalEntryPage.database = {
+    async get(_DocumentClass, { query } = {}) {
+      const id = query?._id;
+      const all = [containers.shared, containers.history, containers.private]
+        .flatMap(container => [...(container?.pages?.values?.() ?? [])]);
+      const live = all.find(page => page.id === id);
+      if (!live) return [];
+      return [{
+        id: live.id,
+        _id: live._id,
+        name: live.name,
+        type: live.type,
+        parent: live.parent,
+        ownership: structuredClone(live.ownership),
+        flags: structuredClone(live.flags),
+        system: structuredClone(live.system ?? {}),
+        async update() { throw new Error("detached snapshot must not be updated"); }
+      }];
+    }
+  };
+  try {
+    const restored = await handleDirectRestoreNote(shared, { noteId: note.id }, alice.id);
+    assert.equal(restored.ok, true);
+    assert.equal(note.system.deleted, null);
+    assert.ok(layout.system.cards[note.id]);
+    assert.equal(pinOnBoard(layout.system.cards[note.id], "a", layout.system.subBoards), true);
+  } finally {
+    if (originalDatabase === undefined) delete JournalEntryPage.database;
+    else JournalEntryPage.database = originalDatabase;
+  }
 });
 
 test("permanent delete stays unsupported in direct mode", async () => {

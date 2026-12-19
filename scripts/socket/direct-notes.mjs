@@ -32,10 +32,13 @@
  *   conservative spiral the relay handler uses.
  */
 
-import { cardBox } from "../board/geometry.mjs";
-import { freeSpotCandidates } from "../board/free-spot.mjs";
+import {
+  normalizeRestoreDestination, planRestorePlacement, validateRestoredCardPlacement,
+  validateRestoreDestination
+} from "../board/restore-placement.mjs";
 import { cardPorts } from "../card-ports.mjs";
 import { resolveAttachment, sanitizeCardAnchors } from "../presentation.mjs";
+import { getContainerIds } from "../store/containers.mjs";
 import {
   DOCUMENT_ID_RE, MAX_NOTE_BATCH, MODULE_ID, addMainAnchor, deepClone, layoutPage,
   sharedWorldWritable
@@ -84,77 +87,85 @@ function rejected(kind, fields = {}) {
   return makeResult(kind, false, { partial: false, ...fields });
 }
 
-function cardSize(card) {
-  const box = cardBox(card, { width: 220, height: 120 });
-  return { w: box.w, h: box.h };
+function isPlainObject(value) {
+  return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-/** Conservative spiral copied from the relay handler: no new placement policy is invented. */
-function findFreeSpot(cards, w, h, nearX, nearY) {
-  for (const { x, y } of freeSpotCandidates(nearX, nearY)) {
-      const overlaps = Object.values(cards ?? {}).some(c => {
-        const { w: cw, h: ch } = cardSize(c);
-        const cx = Number.isFinite(c?.x) ? c.x : 0;
-        const cy = Number.isFinite(c?.y) ? c.y : 0;
-        return !(x + w + 16 < cx || x > cx + cw + 16 || y + h + 16 < cy || y > cy + ch + 16);
-      });
-      if (!overlaps) return { x, y };
-  }
-  return { x: nearX, y: nearY };
+function sameValue(left, right) {
+  if (left === right) return true;
+  try { return JSON.stringify(left) === JSON.stringify(right); } catch { return false; }
 }
 
-function savedPlacement(lastCard, cards, { preferred = null, ignoreId = null } = {}) {
-  if (preferred && Number.isFinite(preferred.x) && Number.isFinite(preferred.y)) {
-    // A late move that landed after the card removal intentionally has a newer position than
-    // lastCard. Keep it rather than resurrecting the older snapped position.
-    return { x: preferred.x, y: preferred.y };
-  }
-  if (!lastCard || typeof lastCard !== "object" || Array.isArray(lastCard)) {
-    return findFreeSpot(cards, 220, 120, 0, 0);
-  }
-  const x = Number.isFinite(lastCard.x) ? lastCard.x : 0;
-  const y = Number.isFinite(lastCard.y) ? lastCard.y : 0;
-  const { w, h } = cardSize(lastCard);
-  const occupied = Object.entries(cards ?? {}).some(([id, c]) => {
-    if (ignoreId && id === ignoreId) return false;
-    const { w: cw, h: ch } = cardSize(c);
-    const cx = Number.isFinite(c?.x) ? c.x : 0;
-    const cy = Number.isFinite(c?.y) ? c.y : 0;
-    return !(x + w + 16 < cx || x > cx + cw + 16 || y + h + 16 < cy || y > cy + ch + 16);
-  });
-  return occupied ? findFreeSpot(cards, w, h, x, y) : { x, y };
+function liveEmbeddedPage(shared, fresh) {
+  if (!fresh || typeof fresh.id !== "string") return null;
+  const live = shared?.pages?.get?.(fresh.id) ?? null;
+  if (!live || typeof live.update !== "function" || live.id !== fresh.id) return null;
+  if (fresh.type && live.type !== fresh.type) return null;
+  return live;
+}
+
+/** Fresh database snapshot used for validation only; Foundry never writes through it. */
+async function freshPage(shared, id) {
+  const live = shared?.pages?.get?.(id) ?? null;
+  const DocumentClass = globalThis.JournalEntryPage;
+  const database = DocumentClass?.database;
+  if (typeof database?.get !== "function") return live;
+  const pages = await database.get(DocumentClass, {
+    parent: shared, query: { _id: id }
+  }, globalThis.game?.user);
+  return Array.from(pages ?? []).find(candidate => candidate?.id === id) ?? null;
+}
+
+async function freshLayoutPage(shared) {
+  const id = getContainerIds()?.layoutPage ?? layoutPage(shared)?.id ?? null;
+  if (!id) return null;
+  const page = await freshPage(shared, id);
+  if (!page || (page.type && !String(page.type).endsWith(".layout"))) return null;
+  return page;
 }
 
 /** A late `moveCard` can recreate only `{x,y}` after the card key was removed. */
 function isPartialCard(card, stored) {
-  if (!card || typeof card !== "object" || Array.isArray(card)) return false;
-  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return false;
+  if (!isPlainObject(card)) return false;
+  if (!isPlainObject(stored)) return false;
   return !card.sizing || !card.anchors || !card.ports;
 }
 
 /**
- * Rebuild the card from the stored copy. Geometry, sizing, rotation, ports and every anchor id
- * survive; only x/y can move when the saved spot is occupied. The main pin is resolved from the
- * note's current attachment settings exactly like the relay restore path, so a deliberately
- * disabled main pin is not invented again and a disabled-then-deleted note stays consistent.
+ * Rebuild the stored card while keeping a newer late-move position if one survived. Damaged
+ * trash metadata is never replaced by an invented default card.
  */
-function buildRestoredCard(page, lastCard, cards, options = {}) {
-  const stored = lastCard && typeof lastCard === "object" && !Array.isArray(lastCard)
-    ? lastCard : null;
-  const spot = savedPlacement(stored, cards, options);
-  const card = stored
-    ? { ...deepClone(stored), x: spot.x, y: spot.y, ports: cardPorts(stored) }
-    : {
-      x: spot.x, y: spot.y,
-      sizing: { mode: "auto", width: null, minHeight: null },
-      autoSizeOrigin: { x: spot.x + 110, y: spot.y },
-      rotation: 0, ports: cardPorts(null)
-    };
-  const anchors = sanitizeCardAnchors(card.anchors);
-  card.anchors = resolveAttachment(page).mainPinEnabled
+function restoreSourceCard(lastCard, current) {
+  if (!isPlainObject(lastCard)) return null;
+  const stored = deepClone(lastCard);
+  if (isPlainObject(current)
+      && Number.isFinite(current.x) && Number.isFinite(current.y)) {
+    stored.x = current.x;
+    stored.y = current.y;
+  }
+  return stored;
+}
+
+/**
+ * Resolve ports and the permanent main pin from the note's current attachment settings exactly
+ * like the relay restore path, without dropping sizing, rotation, origin or anchor registries.
+ */
+function decorateRestoredCard(card, page) {
+  const restored = deepClone(card);
+  restored.ports = cardPorts(restored);
+  const anchors = sanitizeCardAnchors(restored.anchors);
+  restored.anchors = resolveAttachment(page).mainPinEnabled
     ? addMainAnchor(anchors, page.system?.authorId ?? "")
     : anchors;
-  return card;
+  return restored;
+}
+
+function placementRejected(noteId, reason) {
+  return rejected("noteRestore", {
+    noteId,
+    reason,
+    failed: { target: "layout", reason }
+  });
 }
 
 /**
@@ -261,9 +272,10 @@ async function deleteOne(shared, noteId, senderUserId, undoId) {
 
 /**
  * Restore one trashed note. The card is written first and `system.deleted` is cleared second, so
- * a failed clear can never leave a live (untrashed) note without its card.
+ * a failed clear can never leave a live (untrashed) note without its card. Validation reads
+ * fresh database snapshots; only live embedded pages are updated.
  */
-async function restoreOne(shared, noteId, senderUserId, undoId, undoSpecified) {
+async function restoreOne(shared, noteId, senderUserId, undoId, undoSpecified, destinationInput = null) {
   if (directEditBlocked(noteId)) return rejected("noteRestore", {
     noteId, failed: { target: "page", reason: "locked" }
   });
@@ -272,8 +284,12 @@ async function restoreOne(shared, noteId, senderUserId, undoId, undoSpecified) {
       noteId, failed: { target: "page", reason: "incompatible" }
     });
   }
-  const page = notePage(shared, noteId);
-  if (!page) {
+  const parsedDestination = normalizeRestoreDestination(destinationInput);
+  if (!parsedDestination.ok) {
+    return placementRejected(noteId, parsedDestination.reason);
+  }
+  const page = await freshPage(shared, noteId);
+  if (!page || page.type !== `${MODULE_ID}.note`) {
     return rejected("noteRestore", { noteId, failed: { target: "page", reason: "missing" } });
   }
   const deleted = page.system?.deleted;
@@ -294,36 +310,74 @@ async function restoreOne(shared, noteId, senderUserId, undoId, undoSpecified) {
       failed: { target: "page", reason: "undoMismatch" }
     });
   }
-  const layout = layoutPage(shared);
+  const markerBefore = deepClone(deleted);
+  const layout = await freshLayoutPage(shared);
   if (!layout) {
     // A live note without a card is invisible; refuse instead of clearing the marker.
     return rejected("noteRestore", {
       noteId, failed: { target: "layout", reason: "missing" }
     });
   }
-
-  const cards = layout.system?.cards ?? {};
-  const current = cards[noteId];
-  const cardReused = !!current && typeof current === "object" && !Array.isArray(current);
-  // A full current card means a previous restore wrote it but failed to clear the marker; keep
-  // it (another writer may have moved it). A partial `{x,y}` card means a late move recreated
-  // only geometry after the delete; rebuild the saved card but preserve that newer position.
-  const partialReused = cardReused && isPartialCard(current, deleted.lastCard);
-  let restoredCard = null;
-  if (cardReused && !partialReused) {
-    restoredCard = deepClone(current);
-  } else {
-    const preferred = partialReused && Number.isFinite(current.x) && Number.isFinite(current.y)
-      ? { x: current.x, y: current.y } : null;
-    const stored = partialReused
-      ? { ...deepClone(deleted.lastCard), ...(preferred ?? {}) }
-      : deleted.lastCard;
-    restoredCard = buildRestoredCard(page, stored, cards, {
-      preferred,
-      ignoreId: partialReused ? noteId : null
+  const liveLayout = liveEmbeddedPage(shared, layout);
+  if (!liveLayout) {
+    return rejected("noteRestore", {
+      noteId, failed: { target: "layout", reason: "missing" }
     });
+  }
+  const subBoards = layout.system?.subBoards ?? {};
+  const destination = validateRestoreDestination(parsedDestination.destination, subBoards);
+  if (!destination.ok) return placementRejected(noteId, destination.reason);
+
+  const cards = isPlainObject(layout.system?.cards) ? layout.system.cards : {};
+  const current = cards[noteId];
+  if (current !== undefined && current !== null && !isPlainObject(current)) {
+    return placementRejected(noteId, "invalidCard");
+  }
+  const currentFull = isPlainObject(current) && !isPartialCard(current, deleted.lastCard);
+  let cardReused = false;
+  let restoredCard = null;
+  if (currentFull) {
+    // A complete current card means a previous restore wrote it but failed to clear the marker.
+    // Keep a newer valid card exactly where it is; repair only an invalid target card.
+    const valid = validateRestoredCardPlacement(current, subBoards);
+    if (valid.ok) {
+      restoredCard = deepClone(current);
+      cardReused = true;
+    } else {
+      const plan = planRestorePlacement({
+        id: noteId,
+        card: current,
+        cards,
+        subBoards,
+        destination: destination.destination,
+        ignoreId: noteId
+      });
+      if (!plan.ok) return placementRejected(noteId, plan.reason);
+      restoredCard = decorateRestoredCard(plan.card, page);
+    }
+  } else {
+    const stored = restoreSourceCard(deleted.lastCard, current);
+    if (!stored) return placementRejected(noteId, "invalidCard");
+    const plan = planRestorePlacement({
+      id: noteId,
+      card: stored,
+      cards,
+      subBoards,
+      destination: destination.destination,
+      ignoreId: noteId
+    });
+    if (!plan.ok) return placementRejected(noteId, plan.reason);
+    restoredCard = decorateRestoredCard(plan.card, page);
+  }
+
+  if (!cardReused) {
+    if (directEditBlocked(noteId)) {
+      return rejected("noteRestore", {
+        noteId, failed: { target: "page", reason: "locked" }
+      });
+    }
     const cardWrite = await commitDirectWrite({
-      layout,
+      layout: liveLayout,
       layoutChanges: { [`system.cards.${noteId}`]: restoredCard }
     });
     if (!cardWrite.ok) {
@@ -336,8 +390,50 @@ async function restoreOne(shared, noteId, senderUserId, undoId, undoSpecified) {
     }
   }
 
+  const refusedBeforeClear = (target, reason) => makeResult("noteRestore", false, {
+    noteId,
+    partial: true,
+    applied: { card: true, page: false },
+    failed: { target, reason },
+    reason,
+    cardReused,
+    restoredCard
+  });
+
+  // Recheck the board membership, marker identity and locks against fresh snapshots before the
+  // second write. A concurrent board/marker change or editor lock leaves trash recoverable.
+  const layoutCheck = await freshLayoutPage(shared);
+  if (!layoutCheck) return refusedBeforeClear("layout", "missing");
+  const freshCard = layoutCheck.system?.cards?.[noteId];
+  if (!isPlainObject(freshCard)) {
+    // An update that resolved without its card is uncertain, not a durable card write.
+    return makeResult("noteRestore", false, {
+      noteId,
+      partial: false,
+      applied: { card: false, page: false },
+      failed: { target: "layout", reason: "missing" },
+      reason: "missing",
+      cardReused,
+      restoredCard
+    });
+  }
+  const cardCheck = validateRestoredCardPlacement(
+    freshCard, layoutCheck.system?.subBoards ?? {}
+  );
+  if (!cardCheck.ok) return refusedBeforeClear("layout", cardCheck.reason);
+  if (directEditBlocked(noteId)) return refusedBeforeClear("page", "locked");
+  const pageCheck = await freshPage(shared, noteId);
+  if (!pageCheck || pageCheck.type !== `${MODULE_ID}.note`) {
+    return refusedBeforeClear("page", "missing");
+  }
+  if (!pageCheck.system?.deleted || !sameValue(pageCheck.system.deleted, markerBefore)) {
+    return refusedBeforeClear("page", "conflict");
+  }
+  const livePage = liveEmbeddedPage(shared, pageCheck);
+  if (!livePage) return refusedBeforeClear("page", "missing");
+
   const cleared = await commitDirectWrite({
-    pages: [[page, { "system.deleted": null }]]
+    pages: [[livePage, { "system.deleted": null }]]
   });
   if (!cleared.ok) {
     return makeResult("noteRestore", false, {
@@ -345,6 +441,20 @@ async function restoreOne(shared, noteId, senderUserId, undoId, undoSpecified) {
       partial: true,
       applied: { card: true, page: false },
       failed: cleared.failed ?? { target: "page", reason: "rejected" },
+      reason: cleared.failed?.reason,
+      cardReused,
+      restoredCard
+    });
+  }
+  const after = await freshPage(shared, noteId);
+  if (!after || after.type !== `${MODULE_ID}.note` || after.system?.deleted) {
+    const reason = after?.system?.deleted ? "conflict" : "missing";
+    return makeResult("noteRestore", false, {
+      noteId,
+      partial: true,
+      applied: { card: true, page: false },
+      failed: { target: "page", reason },
+      reason,
       cardReused,
       restoredCard
     });
@@ -435,7 +545,9 @@ export async function handleDirectRestoreNote(shared, message, senderUserId) {
     });
   }
   const undoSpecified = !!message && message.undoId !== undefined;
-  return restoreOne(shared, noteId, senderUserId, undoIdOf(message?.undoId), undoSpecified);
+  return restoreOne(
+    shared, noteId, senderUserId, undoIdOf(message?.undoId), undoSpecified, message
+  );
 }
 
 /** Restore a batch sequentially with the same explicit applied/failed reporting as delete. */
@@ -465,7 +577,9 @@ export async function handleDirectRestoreNotes(shared, message, senderUserId) {
   const undoId = undoIdOf(message?.undoId);
   const results = [];
   for (const noteId of noteIds) {
-    results.push(await restoreOne(shared, noteId, senderUserId, undoId, undoSpecified));
+    results.push(await restoreOne(
+      shared, noteId, senderUserId, undoId, undoSpecified, message
+    ));
   }
   return aggregateResults("noteRestore", noteIds, results, { undoId });
 }

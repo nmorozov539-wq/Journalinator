@@ -333,6 +333,56 @@ test("restore undo re-trashes with its exact marker and redo restores the card",
   assert.ok(cards()[note]);
 });
 
+test("refused and partial restores record no direct undo step and keep trash recoverable", async () => {
+  game.user = alice;
+  resetHistory();
+  const note = await createNote("# Failed restore", 30, 40);
+  const page = containers.shared.pages.get(note);
+  await socket.requestEditReply({
+    type: "deleteNotes", noteIds: [note], undoId: foundry.utils.randomID()
+  });
+  resetHistory();
+  const boardsBefore = clone(layout().system.subBoards);
+  layout().system.subBoards = {};
+  try {
+    const { reply, recorded } = await applyReply({ type: "restoreNote", noteId: note });
+    assert.equal(reply.type, "noteRestoreRejected");
+    assert.equal(reply.ok, false);
+    assert.equal(recorded, false);
+    assert.equal(state().canUndo, false);
+    assert.equal(state().canRedo, false);
+    assert.ok(page.system.deleted);
+    assert.equal(Object.hasOwn(cards(), note), false);
+    assert.equal(await undo(), false);
+  } finally {
+    layout().system.subBoards = boardsBefore;
+  }
+
+  const originalPageUpdate = page.update.bind(page);
+  page.update = async changes => {
+    if (Object.hasOwn(changes, "system.deleted")) throw new Error("marker clear rejected");
+    return originalPageUpdate(changes);
+  };
+  let partial;
+  try {
+    partial = await applyReply({ type: "restoreNote", noteId: note });
+  } finally {
+    page.update = originalPageUpdate;
+  }
+  assert.equal(partial.reply.type, "noteRestorePartial");
+  assert.equal(partial.recorded, false);
+  assert.equal(state().canUndo, false, "a half-durable restore creates no history step");
+  assert.ok(page.system.deleted);
+  assert.ok(cards()[note]);
+
+  const retried = await applyReply({ type: "restoreNote", noteId: note });
+  assert.equal(retried.reply.type, "noteRestoreApplied");
+  assert.equal(retried.recorded, true);
+  assert.equal(page.system.deleted, null);
+  assert.equal(state().canUndo, true, "only the confirmed retry enters history");
+  assert.ok(cards()[note]);
+});
+
 test("layer and label writes undo/redo without touching other keys", async () => {
   game.user = alice;
   resetHistory();

@@ -599,8 +599,8 @@ export default class PrivateWorkspace {
     return result;
   }
 
-  restoreTrash(key) {
-    return notesActions.restoreTrash(this, key);
+  restoreTrash(key, options) {
+    return notesActions.restoreTrash(this, key, options);
   }
 
   /** Emptying the trash permanently deletes those notes, their graph and private history. */

@@ -1524,10 +1524,39 @@ class PrivateStore {
       ? inspected
       : this.inspectWorkspace(stored);
     const clean = requireCurrentWorkspace(workspace, { rev });
-    await page.update({
-      [`flags.${MODULE_ID}.${FLAG}.workspace`]: JSON.stringify(clean),
+    const expectedWorkspace = JSON.stringify(clean);
+    const updated = await page.update({
+      [`flags.${MODULE_ID}.${FLAG}.workspace`]: expectedWorkspace,
       [`flags.${MODULE_ID}.${FLAG}.rev`]: rev + 1
     });
+    // A canceled or ignored update (null/false) must not claim success or clear local state.
+    if (updated === null || updated === false) {
+      throw new Error(t("JN.Private.SaveConflict"));
+    }
+    // Confirm the exact workspace revision landed before updating history, local state or replies.
+    const container = this.container();
+    const fresh = container ? await readPageFresh(container, pageId) : page;
+    const freshFlags = this.flags(fresh);
+    const freshRev = Number.isFinite(freshFlags.rev) ? freshFlags.rev : null;
+    let persisted = !!fresh && fresh.id === pageId && freshRev === rev + 1;
+    if (persisted) {
+      const raw = freshFlags.workspace;
+      if (typeof raw === "string") {
+        if (raw === expectedWorkspace) persisted = true;
+        else {
+          try {
+            persisted = JSON.stringify(
+              requireCurrentWorkspace(JSON.parse(raw), { rev: rev + 1 })
+            ) === expectedWorkspace;
+          } catch {
+            persisted = false;
+          }
+        }
+      } else {
+        persisted = false;
+      }
+    }
+    if (!persisted) throw new Error(t("JN.Private.SaveConflict"));
     rememberWorkspaceRevision(pageId, rev + 1);
     if (!options.senderUserId && before.ok && this.ownerId(page) === game.user?.id && this.state(page) === "active") {
       const { inspected: _inspected, ...historyOptions } = options;
