@@ -1,4 +1,4 @@
-import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
+import { makeNoteOnTestBoard, TEST_SUB_BOARDS } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createCanvasHistory, matchesHistory, patchHistory } from "../scripts/canvas-history.mjs";
@@ -132,6 +132,7 @@ test("private and shared history are independent, with private text and viewport
   const shared = await create(); await closeLease(shared);
   const page = await privateStore.createFor(gm);
   let status = privateStore.inspectWorkspace(page);
+  status.workspace.layout.subBoards = structuredClone(TEST_SUB_BOARDS);
   const made = makeNoteOnTestBoard(privateStore, { body: "private text", cards: {}, notes: {}, x: 3, y: 4 });
   status.workspace.notes[made.note.id] = made.note; status.workspace.layout.cards[made.note.id] = made.card;
   await privateStore.save(page, status.workspace, status.rev);
@@ -238,6 +239,7 @@ test("private appearance joins movement history, keeps revisions increasing and 
   try {
     const page = await privateStore.createFor(player);
     let status = privateStore.inspectWorkspace(page);
+    status.workspace.layout.subBoards = structuredClone(TEST_SUB_BOARDS);
     const made = makeNoteOnTestBoard(privateStore, { body: "private source", cards: {}, notes: {}, x: 7, y: 8 });
     status.workspace.notes[made.note.id] = made.note; status.workspace.layout.cards[made.note.id] = made.card;
     await privateStore.save(page, status.workspace, status.rev);

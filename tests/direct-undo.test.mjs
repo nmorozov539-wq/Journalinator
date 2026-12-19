@@ -1,8 +1,8 @@
-import { TEST_SUB_BOARDS } from "./board-fixtures.mjs";
+import { TEST_SUB_BOARDS, workspaceOnTestBoard } from "./board-fixtures.mjs";
 import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
+import { installFoundry, makeContainers, makeUser, JournalEntryPage } from "./fake-foundry.mjs";
 import { reconcileDirectPermissions } from "../scripts/store/direct-permissions.mjs";
 import { MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT } from "../scripts/store/write-mode.mjs";
 import { readLinks } from "../scripts/board/link-store.mjs";
@@ -531,6 +531,7 @@ test("shared and private histories are separate and user-scoped", async () => {
 
   const page = await privateStore.createFor(alice);
   let status = privateStore.inspectWorkspace(page);
+  status.workspace = workspaceOnTestBoard(status.workspace);
   const made = makeNoteOnTestBoard(privateStore, {
     body: "private text", cards: {}, notes: {}, x: 3, y: 4
   });
@@ -552,4 +553,309 @@ test("shared and private histories are separate and user-scoped", async () => {
     "shared undo does not touch the private workspace");
   assert.equal(cards()[bobNote].x, 500, "Alice's undo never spends Bob's step");
   assert.equal(directHistoryState({ userId: bob.id, shared: containers.shared }).canUndo, true);
+});
+
+const smallBoard = (x = 0, y = 0, width = 1200, height = 900, name = "A") => ({
+  x, y, width, height, name, createdBy: alice.id
+});
+
+async function withBoards(boards, run) {
+  const before = clone(layout().system.subBoards);
+  layout().system.subBoards = clone(boards);
+  try { return await run(); }
+  finally { layout().system.subBoards = before; }
+}
+
+test("direct card history refuses a missing or resized board and preserves unrelated fields", async () => {
+  game.user = alice;
+  await withBoards({ a: smallBoard() }, async () => {
+    resetHistory();
+    const note = await createNote("# Placement", 100, 100);
+    const page = containers.shared.pages.get(note);
+    await layout().update({
+      [`system.cards.${note}.x`]: 1030,
+      [`system.cards.${note}.y`]: 200,
+      [`system.cards.${note}.autoSizeOrigin`]: { x: 1150, y: 200 },
+      [`system.cards.${note}.rotation`]: 0.7,
+      [`system.cards.${note}.layer`]: 4,
+      [`system.cards.${note}.boardId`]: "a"
+    });
+    resetHistory();
+    assert.equal(await socket.requestWrite({ type: "moveCard", noteId: note, x: 100, y: 200 }), true);
+    assert.equal(cards()[note].x, 100);
+    assert.deepEqual(cards()[note].autoSizeOrigin, { x: 220, y: 200 });
+    // An unrelated damaged record never blocks this step.
+    await layout().update({
+      "system.cards.damagedUnrelated": { x: 9999, y: 9999, boardId: "gone" }
+    });
+    await layout().update({ "system.subBoards.a.width": 1000 });
+    notices = [];
+    assert.equal(await undo(), false);
+    assert.equal(cards()[note].x, 100, "off-board destination is refused");
+    assert.deepEqual(cards()[note].autoSizeOrigin, { x: 220, y: 200 });
+    assert.equal(cards()[note].rotation, 0.7);
+    assert.equal(cards()[note].layer, 4);
+    assert.equal(cards().damagedUnrelated.boardId, "gone", "unrelated damaged data survives");
+    assert.equal(state().canUndo, true, "the refused step stays on the stack");
+    assert.ok(notices.some(message => /changed elsewhere/.test(message)));
+
+    await layout().update({ "system.subBoards.a.width": 1200 });
+    assert.equal(await undo(), true);
+    assert.equal(cards()[note].x, 1030);
+    assert.deepEqual(cards()[note].autoSizeOrigin, { x: 1150, y: 200 });
+    assert.equal(cards()[note].rotation, 0.7, "unrelated field on the same member survives");
+    assert.equal(cards()[note].layer, 4);
+    assert.equal(cards().damagedUnrelated.boardId, "gone");
+
+    assert.equal(await redo(), true);
+    await layout().update({ "system.subBoards.-=a": null });
+    notices = [];
+    assert.equal(await undo(), false, "a deleted target board is not resurrected through undo");
+    assert.equal(cards()[note].x, 100);
+    assert.equal(layout().system.subBoards.a, undefined);
+    assert.equal(state().canUndo, true);
+    await layout().update({ "system.subBoards.a": smallBoard() });
+    assert.equal(await undo(), true);
+    assert.equal(cards()[note].x, 1030);
+    delete cards().damagedUnrelated;
+    void page;
+  });
+});
+
+test("direct loose pin history redo refuses stale board placement and converges after repair", async () => {
+  game.user = alice;
+  await withBoards({ a: smallBoard() }, async () => {
+    resetHistory();
+    const added = await socket.requestEditReply({
+      type: "boardPinAction", action: { type: "add", x: 1150, y: 450, boardId: "a" }
+    });
+    assert.equal(added.ok, true);
+    assert.equal(layout().system.pins[added.pinId].boardId, "a");
+    assert.equal(await undo(), true);
+    assert.equal(layout().system.pins[added.pinId], undefined);
+    await layout().update({ "system.subBoards.a.width": 800 });
+    notices = [];
+    assert.equal(await redo(), false, "a resized board must not accept the stale pin assignment");
+    assert.equal(layout().system.pins[added.pinId], undefined);
+    assert.equal(state().canRedo, true);
+    assert.ok(notices.some(message => /changed elsewhere/.test(message)));
+    await layout().update({ "system.subBoards.a.width": 1200 });
+    assert.equal(await redo(), true);
+    assert.equal(layout().system.pins[added.pinId].x, 1150);
+    assert.equal(await undo(), true);
+    assert.equal(layout().system.pins[added.pinId], undefined);
+  });
+});
+
+test("direct trash undo refuses a moved board and preserves the trashed graph until repaired", async () => {
+  game.user = alice;
+  await withBoards({ a: smallBoard() }, async () => {
+    resetHistory();
+    const note = await createNote("# Moved board trash", 100, 100);
+    const page = containers.shared.pages.get(note);
+    assert.equal((await socket.requestEditReply({
+      type: "deleteNotes", noteIds: [note], undoId: foundry.utils.randomID()
+    })).type, "noteDeleteApplied");
+    const marker = clone(page.system.deleted);
+    assert.ok(marker);
+    await layout().update({ "system.subBoards.a": smallBoard(3000, 2000) });
+    notices = [];
+    assert.equal(await undo(), false, "trash undo never relocates an off-board restored card");
+    assert.deepEqual(page.system.deleted, marker);
+    assert.equal(Object.hasOwn(cards(), note), false);
+    assert.equal(state().canUndo, true);
+    assert.ok(notices.some(message => /changed elsewhere/.test(message)));
+    await layout().update({ "system.subBoards.a": smallBoard() });
+    assert.equal(await undo(), true);
+    assert.equal(page.system.deleted, null);
+    assert.ok(cards()[note]);
+    assert.equal(page.system.body, "# Moved board trash");
+    assert.equal(await redo(), true);
+    assert.ok(page.system.deleted);
+    assert.equal(Object.hasOwn(cards(), note), false);
+  });
+});
+
+test("direct trash replay verifies fresh state, retries partial writes and preserves marker order", async () => {
+  game.user = alice;
+  await withBoards({ a: smallBoard() }, async () => {
+    resetHistory();
+    const note = await createNote("# Replay guard", 100, 100);
+    const page = containers.shared.pages.get(note);
+    const originalCard = clone(cards()[note]);
+    assert.equal((await socket.requestEditReply({
+      type: "deleteNotes", noteIds: [note], undoId: foundry.utils.randomID()
+    })).type, "noteDeleteApplied");
+    const marker = clone(page.system.deleted);
+    assert.ok(marker);
+    const snapshot = live => ({
+      id: live.id, _id: live._id, name: live.name, type: live.type, parent: live.parent,
+      ownership: structuredClone(live.ownership), flags: structuredClone(live.flags),
+      system: structuredClone(live.system ?? {}),
+      async update() { throw new Error("detached snapshot must not be updated"); }
+    });
+    const originalDatabase = JournalEntryPage.database;
+    let calls = 0;
+    let failAt = 3;
+    JournalEntryPage.database = {
+      async get(_DocumentClass, { query } = {}) {
+        calls += 1;
+        if (calls === failAt) throw new Error("fresh read failed");
+        const live = containers.shared.pages.get(query?._id);
+        return live ? [snapshot(live)] : [];
+      }
+    };
+    try {
+      notices = [];
+      const layoutWrites = [];
+      const noteWrites = [];
+      const originalLayoutUpdate = layout().update;
+      const originalPageUpdate = page.update;
+      layout().update = async function (changes) {
+        layoutWrites.push(Object.keys(changes));
+        return originalLayoutUpdate.call(this, changes);
+      };
+      page.update = async function (changes) {
+        noteWrites.push(Object.keys(changes));
+        return originalPageUpdate.call(this, changes);
+      };
+      try {
+        assert.equal(await undo(), false, "a fresh read failure is not proof of success");
+        assert.equal(page.system.deleted, null, "both live writes landed in restore order");
+        assert.ok(cards()[note], "the card restore was ordered before the marker clear");
+        assert.equal(layoutWrites.length, 1);
+        assert.equal(noteWrites.length, 1);
+        assert.equal(state().canUndo, true, "unverified history is retained");
+        assert.ok(notices.some(message => /could not be restored/.test(message)));
+        layoutWrites.length = 0;
+        noteWrites.length = 0;
+        failAt = -1;
+        assert.equal(await undo(), true, "retry consumes the already-applied step");
+        assert.equal(layoutWrites.length, 0, "retry performs no duplicate layout mutation");
+        assert.equal(noteWrites.length, 0, "retry performs no duplicate marker mutation");
+        assert.equal(state().canUndo, false);
+        assert.equal(state().canRedo, true);
+        assert.equal(page.system.deleted, null);
+        assert.deepEqual(cards()[note], originalCard);
+        assert.equal(page.system.body, "# Replay guard");
+
+        // Redo delete: the marker is written before the card is removed. Interrupt the card
+        // removal, then retry without rewriting the marker.
+        layout().update = async function (changes) {
+          layoutWrites.push(Object.keys(changes));
+          throw new Error("card removal interrupted");
+        };
+        notices = [];
+        assert.equal(await redo(), false);
+        assert.ok(page.system.deleted);
+        assert.deepEqual(page.system.deleted, marker, "redo marker is written first");
+        assert.ok(cards()[note], "the card remains until the layout removal lands");
+        assert.equal(layoutWrites.length, 1);
+        assert.equal(noteWrites.length, 1, "marker write happened before the failed removal");
+        assert.equal(state().canRedo, true);
+        layoutWrites.length = 0;
+        noteWrites.length = 0;
+        layout().update = async function (changes) {
+          layoutWrites.push(Object.keys(changes));
+          return originalLayoutUpdate.call(this, changes);
+        };
+        assert.equal(await redo(), true);
+        assert.equal(page.system.deleted?.undoId, marker.undoId);
+        assert.deepEqual(page.system.deleted, marker);
+        assert.equal(Object.hasOwn(cards(), note), false);
+        assert.equal(noteWrites.length, 0, "retry never rewrites the landed trash marker");
+        assert.equal(layoutWrites.length, 1, "only the missing card removal is retried");
+        assert.equal(page.system.body, "# Replay guard");
+      } finally {
+        layout().update = originalLayoutUpdate;
+        page.update = originalPageUpdate;
+      }
+    } finally {
+      if (originalDatabase === undefined) delete JournalEntryPage.database;
+      else JournalEntryPage.database = originalDatabase;
+    }
+  });
+});
+
+test("direct replay uses fresh persisted state as truth and never overwrites a peer value", async () => {
+  game.user = alice;
+  await withBoards({ a: smallBoard() }, async () => {
+    resetHistory();
+    const note = await createNote("# Fresh conflict", 100, 100);
+    await layout().update({
+      [`system.cards.${note}.x`]: 400,
+      [`system.cards.${note}.y`]: 200,
+      [`system.cards.${note}.autoSizeOrigin`]: { x: 520, y: 200 },
+      [`system.cards.${note}.boardId`]: "a"
+    });
+    resetHistory();
+    assert.equal(await socket.requestWrite({ type: "moveCard", noteId: note, x: 100, y: 200 }), true);
+    const originalDatabase = JournalEntryPage.database;
+    const snapshot = live => ({
+      id: live.id, _id: live._id, name: live.name, type: live.type, parent: live.parent,
+      ownership: structuredClone(live.ownership), flags: structuredClone(live.flags),
+      system: structuredClone(live.system ?? {}),
+      async update() { throw new Error("detached snapshot must not be updated"); }
+    });
+    JournalEntryPage.database = {
+      async get(_DocumentClass, { query } = {}) {
+        const live = containers.shared.pages.get(query?._id);
+        if (!live) return [];
+        const fresh = snapshot(live);
+        if (live.id === containers.ids.layoutPage) fresh.system.cards[note].x = 777;
+        return [fresh];
+      }
+    };
+    let layoutWrites = 0;
+    const originalLayoutUpdate = layout().update;
+    layout().update = async function (changes) {
+      layoutWrites += 1;
+      return originalLayoutUpdate.call(this, changes);
+    };
+    try {
+      notices = [];
+      assert.equal(await undo(), false, "fresh peer value refuses the stale replay");
+      assert.equal(layoutWrites, 0, "refused replay writes nothing");
+      assert.equal(cards()[note].x, 100, "live value is also not partially overwritten");
+      assert.equal(state().canUndo, true);
+      assert.ok(notices.some(message => /changed elsewhere/.test(message)));
+    } finally {
+      layout().update = originalLayoutUpdate;
+      if (originalDatabase === undefined) delete JournalEntryPage.database;
+      else JournalEntryPage.database = originalDatabase;
+    }
+    assert.equal(await undo(), true);
+    assert.equal(cards()[note].x, 400);
+  });
+});
+
+test("direct replay refuses a locked note and keeps the step available", async () => {
+  game.user = alice;
+  const note = await createNote("# Locked history", 100, 100);
+  await layout().update({
+    [`system.cards.${note}.x`]: 300,
+    [`system.cards.${note}.autoSizeOrigin`]: { x: 430, y: 100 }
+  });
+  resetHistory();
+  assert.equal(await socket.requestWrite({ type: "moveCard", noteId: note, x: 400, y: 150 }), true);
+  const edit = await import("../scripts/edit-session.mjs");
+  const held = edit.grantLease({ noteId: note, userId: bob.id, clientSessionId: "history-lease" });
+  try {
+    notices = [];
+    assert.equal(await undo(), false);
+    assert.equal(cards()[note].x, 400);
+    assert.equal(state().canUndo, true);
+    assert.ok(notices.some(message => /editing/.test(message)));
+  } finally { edit.releaseLease(held.lease); }
+  const { receiveDirectEditSession } = await import("../scripts/socket/direct-editor.mjs");
+  const token = "a".repeat(32);
+  const message = { noteId: note, userId: bob.id, clientSessionId: "history-peer", token };
+  receiveDirectEditSession({ ...message, action: "active" }, bob.id);
+  try {
+    assert.equal(await undo(), false, "a live direct editor peer blocks replay");
+    assert.equal(cards()[note].x, 400);
+    assert.equal(state().canUndo, true);
+  } finally { receiveDirectEditSession({ ...message, action: "release" }, bob.id); }
+  assert.equal(await undo(), true);
+  assert.equal(cards()[note].x, 300);
 });

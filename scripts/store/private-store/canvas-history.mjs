@@ -1,8 +1,10 @@
 /** One owner-local canvas history per world/workspace. Text saves never create canvas steps. */
 import {
   canvasLayout, canvasNote, cloneHistory, createCanvasHistory, historyRequestGroup,
-  matchesHistory, patchHistory, restoreVisual, historyTouchesNotes, canvasAffectedNotes
+  sameHistory, historyValue, patchHistory, restoreVisual, historyTouchesNotes, canvasAffectedNotes
 } from "../../canvas-history.mjs";
+import { preflightHistoryPlacement } from "../../board/history-placement.mjs";
+import { inspectWorkspace } from "./workspace.mjs";
 import { PrivateEditCoordinator, findPrivateCoordinator } from "../../private/private-session/coordinator.mjs";
 import { t } from "../../i18n.mjs";
 
@@ -48,14 +50,59 @@ export function recordPrivateCanvas(page, before, after, { history = true, histo
   }
   privateCanvasHistory(page).record(previous, next, historyGroup ?? historyRequestGroup(after, before));
 }
+async function freshWorkspaceStatus(page, store) {
+  const DocumentClass = globalThis.JournalEntryPage;
+  const database = DocumentClass?.database;
+  if (typeof database?.get !== "function") return store.inspectWorkspace(page);
+  let pages;
+  try {
+    pages = await database.get(DocumentClass, {
+      parent: page.parent ?? store.container?.() ?? null,
+      query: { _id: page.id }
+    }, globalThis.game?.user);
+  } catch {
+    return { ok: false, reason: "fresh-read-failed", workspace: null, rev: null };
+  }
+  const snapshot = Array.from(pages ?? [])
+    .find(candidate => (candidate?.id ?? candidate?._id) === page.id);
+  if (!snapshot) return { ok: false, reason: "missing", workspace: null, rev: null };
+  return inspectWorkspace(snapshot);
+}
+
 export async function replayPrivateCanvas(store, page, direction) {
   if (!page || store.ownerId(page) !== game.user.id || store.state(page) !== "active") return false;
   return privateCanvasHistory(page).replay(direction, async (changes, forward) => {
-    const status = store.inspectWorkspace(page);
-    if (!status.ok) return false;
+    // A cached embedded page is not proof that an uncertain/interrupted write is durable. Read
+    // the fresh stored snapshot for replay decisions and before consuming an already-desired step.
+    const status = await freshWorkspaceStatus(page, store);
+    if (!status.ok) {
+      if (status.reason === "fresh-read-failed" || status.reason === "missing") {
+        ui.notifications?.warn(t("JN.History.Failed"));
+      }
+      return false;
+    }
     const current = privateCanvasSnapshot(status.workspace);
-    if (!matchesHistory(current, changes, forward)) { ui.notifications?.warn(t("JN.History.Stale")); return false; }
+    let pending = false;
+    for (const change of changes) {
+      const expected = forward ? change.before : change.after;
+      const desired = forward ? change.after : change.before;
+      const value = historyValue(current, change.path);
+      if (sameHistory(value, desired)) continue; // A prior interrupted replay already landed this key.
+      if (!sameHistory(value, expected)) {
+        ui.notifications?.warn(t("JN.History.Stale")); return false;
+      }
+      pending = true;
+    }
     const next = patchHistory(current, changes, forward);
+    const layoutChanges = changes.filter(change => change.path[0] === "layout")
+      .map(change => ({ path: change.path.slice(1), before: change.before, after: change.after }));
+    const placement = preflightHistoryPlacement({
+      current: current.layout, next: next.layout, changes: layoutChanges
+    });
+    if (!placement.ok) { ui.notifications?.warn(t("JN.History.Stale")); return false; }
+    // Already at the desired state from an interrupted replay: consume the step without another
+    // write once fresh inspection confirms it, so retries cannot duplicate the mutation.
+    if (!pending) return true;
     const ids = canvasAffectedNotes(changes, current);
     const acquired = [];
     try {
@@ -91,9 +138,10 @@ export async function replayPrivateCanvas(store, page, direction) {
       workspace.notes = notes; workspace.trash = trash;
       workspace.layout = { ...restoreVisual(workspace.layout, next.layout),
         ...(Object.hasOwn(workspace.layout, "viewport") ? { viewport: workspace.layout.viewport } : {}) };
-      await store.save(page, workspace, status.rev, {
+      const saved = await store.save(page, workspace, status.rev, {
         history: false, inspected: status, origin: "client"
       });
+      if (!saved) { ui.notifications?.warn(t("JN.History.Failed")); return false; }
       return true;
     } catch (error) {
       console.error("Journalinator: private canvas history failed", error);

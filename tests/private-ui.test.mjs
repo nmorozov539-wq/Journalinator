@@ -140,6 +140,7 @@ async function discard(workspace, slot) {
 }
 
 function addNote(workspace, body, { layout = "plain", template = null, x = 20, y = 20 } = {}) {
+  workspace.workspace.layout.subBoards = structuredClone(TEST_SUB_BOARDS);
   const { note, card } = makeNoteOnTestBoard(privateStore, {
     body, layout, template, x, y,
     cards: workspace.layout().cards,
@@ -2319,5 +2320,479 @@ test("private trash dialog survives full and stale boards, guards double submit 
       page.update = originalUpdate;
       workspace.restoreTrash = currentRestore;
     }
+  });
+});
+
+test("private visual-board history records create, rename, resize, move and delete with placement preflight", async () => {
+  await withRestoreWorkspace(async ({ user, page, workspace }) => {
+    const note = addRestoreNote(workspace, "# Board history", restoreCard(100, 100, "a", user.id), user.id);
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    const onBoard = (action) => workspace.canvas.callbacks.onVisualBoard(action);
+
+    assert.equal(await onBoard({ action: "rename", id: "a", name: "Quests" }), true);
+    assert.equal(privateStore.read(page).layout.subBoards.a.name, "Quests");
+    assert.equal(await workspace.undo(), true);
+    assert.equal(privateStore.read(page).layout.subBoards.a.name, "A");
+    assert.equal(await workspace.redo(), true);
+    assert.equal(privateStore.read(page).layout.subBoards.a.name, "Quests");
+
+    assert.equal(await onBoard({ action: "create", id: "c", board: restoreBoard(2800, 0, 1200, 900, "C", user.id) }), true);
+    assert.equal(privateStore.read(page).layout.subBoards.c.createdBy, user.id);
+    assert.equal(await workspace.undo(), true);
+    assert.equal(privateStore.read(page).layout.subBoards.c, undefined);
+    assert.equal(await workspace.redo(), true);
+    assert.deepEqual(privateStore.read(page).layout.subBoards.c,
+      restoreBoard(2800, 0, 1200, 900, "C", user.id));
+
+    assert.equal(await onBoard({ action: "resize", id: "a", x: 0, y: 0, width: 1000, height: 900 }), true);
+    assert.equal(privateStore.read(page).layout.subBoards.a.width, 1000);
+    assert.equal(await workspace.undo(), true);
+    assert.equal(privateStore.read(page).layout.subBoards.a.width, 1200);
+    assert.equal(await workspace.redo(), true);
+    assert.equal(privateStore.read(page).layout.subBoards.a.width, 1000);
+    assert.equal(await workspace.undo(), true);
+    assert.equal(privateStore.read(page).layout.subBoards.a.width, 1200);
+
+    assert.equal(await onBoard({ action: "move", id: "a", dx: 20, dy: 30 }), true);
+    let stored = privateStore.read(page);
+    assert.deepEqual([stored.layout.subBoards.a.x, stored.layout.subBoards.a.y], [20, 30]);
+    assert.deepEqual([stored.layout.cards[note.id].x, stored.layout.cards[note.id].y], [120, 130]);
+    assert.deepEqual(stored.layout.cards[note.id].autoSizeOrigin, { x: 240, y: 130 });
+    assert.equal(await workspace.undo(), true);
+    stored = privateStore.read(page);
+    assert.deepEqual([stored.layout.subBoards.a.x, stored.layout.subBoards.a.y], [0, 0]);
+    assert.deepEqual([stored.layout.cards[note.id].x, stored.layout.cards[note.id].y], [100, 100]);
+    assert.deepEqual(stored.layout.cards[note.id].autoSizeOrigin, { x: 220, y: 100 });
+    assert.equal(stored.notes[note.id].body, "# Board history");
+    assert.equal(await workspace.redo(), true);
+    stored = privateStore.read(page);
+    assert.deepEqual(stored.layout.cards[note.id].autoSizeOrigin, { x: 240, y: 130 });
+    assert.equal(await workspace.undo(), true);
+
+    // Redo delete must not remove a board that gained a member after Undo restored it.
+    assert.equal(await onBoard({ action: "delete", id: "c" }), true);
+    assert.equal(privateStore.read(page).layout.subBoards.c, undefined);
+    assert.equal(await workspace.undo(), true);
+    assert.ok(privateStore.read(page).layout.subBoards.c);
+    await updateStoredWorkspace(page, data => {
+      const occupant = privateStore.makeNote({
+        body: "# Occupant", x: 3100, y: 100,
+        cards: data.layout.cards, notes: data.notes, subBoards: data.layout.subBoards,
+        requestedBoardId: "c"
+      });
+      data.notes[occupant.note.id] = occupant.note;
+      data.layout.cards[occupant.note.id] = occupant.card;
+    });
+    workspace.reloadWorkspace();
+    assert.equal(await workspace.redo(), false, "occupied board delete is refused on redo");
+    assert.ok(privateStore.read(page).layout.subBoards.c);
+    assert.ok(Object.values(privateStore.read(page).notes).some(item => item.body === "# Occupant"));
+    await updateStoredWorkspace(page, data => {
+      for (const [id, item] of Object.entries(data.notes)) {
+        if (item.body === "# Occupant") {
+          delete data.notes[id];
+          delete data.layout.cards[id];
+        }
+      }
+    });
+    workspace.reloadWorkspace();
+    assert.equal(await workspace.redo(), true);
+    assert.equal(privateStore.read(page).layout.subBoards.c, undefined);
+  });
+});
+
+test("private board move undo refuses to strand a new member and private trash undo refuses a moved board", async () => {
+  await withRestoreWorkspace(async ({ user, page, workspace }) => {
+    const card = restoreCard(0, 100, "a", user.id, { autoSizeOrigin: { x: 30, y: 100 } });
+    const note = addRestoreNote(workspace, "# Moved board", card, user.id);
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    assert.equal(await workspace.canvas.callbacks.onVisualBoard({
+      action: "move", id: "a", dx: 200, dy: 0
+    }), true);
+    let stored = privateStore.read(page);
+    assert.equal(stored.layout.subBoards.a.x, 200);
+    assert.deepEqual(stored.layout.cards[note.id].autoSizeOrigin, { x: 230, y: 100 });
+    await updateStoredWorkspace(page, data => {
+      const newcomer = privateStore.makeNote({
+        body: "# Newcomer", x: 1120, y: 450,
+        cards: data.layout.cards, notes: data.notes, subBoards: data.layout.subBoards,
+        requestedBoardId: "a"
+      });
+      data.notes[newcomer.note.id] = newcomer.note;
+      data.layout.cards[newcomer.note.id] = newcomer.card;
+    });
+    workspace.reloadWorkspace();
+    env.notifications.length = 0;
+    assert.equal(await workspace.undo(), false, "undo move would strand the new member");
+    stored = privateStore.read(page);
+    assert.equal(stored.layout.subBoards.a.x, 200);
+    assert.deepEqual(stored.layout.cards[note.id].autoSizeOrigin, { x: 230, y: 100 });
+    assert.equal(env.notifications.at(-1)?.[1], t("JN.History.Stale"));
+    assert.equal(workspace.canvasHistoryState().canUndo, true);
+    await updateStoredWorkspace(page, data => {
+      for (const [id, item] of Object.entries(data.notes)) {
+        if (item.body === "# Newcomer") {
+          delete data.notes[id];
+          delete data.layout.cards[id];
+        }
+      }
+    });
+    workspace.reloadWorkspace();
+    assert.equal(await workspace.undo(), true);
+    stored = privateStore.read(page);
+    assert.equal(stored.layout.subBoards.a.x, 0);
+    assert.deepEqual(stored.layout.cards[note.id].autoSizeOrigin, { x: 30, y: 100 });
+
+    // Trash on a boarded note: a concurrent board move makes restoring undo placement invalid.
+    assert.equal(await workspace.deleteNotes([note.id]), true);
+    assert.ok(privateStore.read(page).trash.some(entry => entry.note.id === note.id));
+    await updateStoredWorkspace(page, data => {
+      data.layout.subBoards.a = restoreBoard(3000, 2000, 1200, 900, "A", user.id);
+    });
+    workspace.reloadWorkspace();
+    env.notifications.length = 0;
+    assert.equal(await workspace.undo(), false, "trash undo never relocates or resurrects off-board");
+    stored = privateStore.read(page);
+    assert.equal(stored.notes[note.id], undefined);
+    assert.ok(stored.trash.some(entry => entry.note.id === note.id));
+    assert.equal(env.notifications.at(-1)?.[1], t("JN.History.Stale"));
+    assert.equal(workspace.canvasHistoryState().canUndo, true);
+    await updateStoredWorkspace(page, data => {
+      data.layout.subBoards.a = restoreBoard(0, 0, 1200, 900, "A", user.id);
+    });
+    workspace.reloadWorkspace();
+    assert.equal(await workspace.undo(), true);
+    stored = privateStore.read(page);
+    assert.ok(stored.notes[note.id]);
+    assert.equal(stored.notes[note.id].body, "# Moved board");
+    assert.equal(stored.layout.cards[note.id].boardId, "a");
+    assert.deepEqual(stored.layout.cards[note.id].autoSizeOrigin, { x: 30, y: 100 });
+  });
+});
+
+test("private replay respects locks and permission, converges without duplicate mutation and rejects failed board actions", async () => {
+  await withRestoreWorkspace(async ({ user, page, workspace }) => {
+    await updateStoredWorkspace(page, data => {
+      data.layout.subBoards = restoreBoards(user.id);
+      const made = privateStore.makeNote({
+        body: "# Private replay", x: 100, y: 100,
+        cards: data.layout.cards, notes: data.notes, subBoards: data.layout.subBoards,
+        requestedBoardId: "a"
+      });
+      data.notes[made.note.id] = made.note;
+      data.layout.cards[made.note.id] = made.card;
+    });
+    workspace.reloadWorkspace();
+    const noteId = Object.keys(workspace.workspace.notes)[0];
+    const beforeBoard = structuredClone(privateStore.read(page).layout.subBoards);
+    const revBefore = privateStore.flags(page).rev;
+    const overlap = await workspace.canvas.callbacks.onVisualBoard({
+      action: "create", id: "overlap", board: restoreBoard(1000, 0, 1200, 900, "Overlap", user.id)
+    });
+    assert.equal(overlap, false);
+    assert.equal(workspace.canvasHistoryState().canUndo, false);
+    assert.equal(privateStore.flags(page).rev, revBefore);
+    const lock = new PrivateEditCoordinator({
+      worldId: game.world.id, userId: user.id, workspacePageId: page.id, noteId
+    });
+    try {
+      assert.equal(lock.acquire().ok, true);
+      assert.equal(await workspace.canvas.callbacks.onVisualBoard({
+        action: "move", id: "a", dx: 20, dy: 30
+      }), false, "locked member rejects the board action");
+      assert.equal(workspace.canvasHistoryState().canUndo, false);
+      assert.deepEqual(privateStore.read(page).layout.subBoards, beforeBoard);
+      assert.equal(privateStore.flags(page).rev, revBefore);
+    } finally { lock.release(); lock.dispose(); }
+
+    assert.equal(await workspace.moveCard(noteId, 300, 300), true);
+    assert.equal(workspace.canvasHistoryState().canUndo, true);
+    const otherTab = new PrivateEditCoordinator({
+      worldId: game.world.id, userId: user.id, workspacePageId: page.id, noteId
+    });
+    try {
+      assert.equal(otherTab.acquire().ok, true);
+      assert.equal(await workspace.undo(), false);
+      assert.equal(workspace.canvasHistoryState().canUndo, true);
+      assert.equal(privateStore.read(page).layout.cards[noteId].x, 300);
+    } finally { otherTab.release(); otherTab.dispose(); }
+
+    const previousUser = game.user;
+    game.user = other;
+    try {
+      assert.equal(await workspace.undo(), false, "a different user cannot spend the owner's history");
+    } finally { game.user = previousUser; }
+    assert.equal(workspace.canvasHistoryState().canUndo, true);
+
+    const originalSave = privateStore.save;
+    privateStore.save = async () => false;
+    try {
+      assert.equal(await workspace.undo(), false, "a rejected save consumes no history");
+      assert.equal(workspace.canvasHistoryState().canUndo, true);
+      assert.equal(privateStore.read(page).layout.cards[noteId].x, 300);
+    } finally { privateStore.save = originalSave; }
+    assert.equal(await workspace.undo(), true);
+    assert.equal(privateStore.read(page).layout.cards[noteId].x, 100);
+    assert.equal(privateStore.read(page).notes[noteId].body, "# Private replay");
+
+    assert.equal(await workspace.moveCard(noteId, 500, 500), true);
+    let interrupted = false;
+    privateStore.save = async (...args) => {
+      const result = await originalSave.apply(privateStore, args);
+      if (!interrupted) {
+        interrupted = true;
+        throw new Error("lost acknowledgement");
+      }
+      return result;
+    };
+    let retrySaves = 0;
+    try {
+      env.notifications.length = 0;
+      assert.equal(await workspace.undo(), false);
+      assert.equal(interrupted, true);
+      assert.equal(privateStore.read(page).layout.cards[noteId].x, 100,
+        "the interrupted save actually landed the desired state");
+      assert.equal(workspace.canvasHistoryState().canUndo, true);
+      assert.equal(env.notifications.at(-1)?.[1], t("JN.History.Failed"));
+      privateStore.save = async (...args) => {
+        retrySaves += 1;
+        return originalSave.apply(privateStore, args);
+      };
+      assert.equal(await workspace.undo(), true, "retry converges on the desired state");
+      assert.equal(retrySaves, 0, "convergence performs no duplicate write");
+      assert.equal(workspace.canvasHistoryState().canUndo, false);
+      assert.equal(workspace.canvasHistoryState().canRedo, true);
+      assert.equal(privateStore.read(page).layout.cards[noteId].x, 100);
+      assert.equal(privateStore.read(page).notes[noteId].body, "# Private replay");
+    } finally { privateStore.save = originalSave; }
+  });
+});
+
+test("private board move refuses new members in overlapping corks and reassigned members; edge resize keeps positions", async () => {
+  await withRestoreWorkspace(async ({ user, page, workspace }) => {
+    const note = addRestoreNote(workspace, "# Private board move", restoreCard(100, 100, "a", user.id), user.id);
+    workspace.workspace.layout.pins.p = { x: 400, y: 400, noteId: "", isDefault: false, boardId: "a" };
+    workspace.workspace.layout.labels.l = {
+      x: 500, y: 500, noteId: "", stamp: "", text: "Keep", size: 14, color: "", boardId: "a"
+    };
+    await privateStore.save(page, workspace.workspace, privateStore.flags(page).rev, { history: false });
+    workspace.reloadWorkspace();
+
+    assert.equal(await workspace.canvas.callbacks.onVisualBoard({
+      action: "move", id: "a", dx: 40, dy: 30
+    }), true);
+    let stored = privateStore.read(page);
+    assert.deepEqual([stored.layout.subBoards.a.x, stored.layout.subBoards.a.y], [40, 30]);
+    assert.deepEqual([stored.layout.cards[note.id].x, stored.layout.cards[note.id].y], [140, 130]);
+    assert.deepEqual(stored.layout.cards[note.id].autoSizeOrigin, { x: 260, y: 130 });
+    assert.deepEqual([stored.layout.pins.p.x, stored.layout.pins.p.y], [440, 430]);
+    assert.deepEqual([stored.layout.labels.l.x, stored.layout.labels.l.y], [540, 530]);
+    assert.equal(workspace.canvasHistoryState().canUndo, true);
+
+    await updateStoredWorkspace(page, data => {
+      const newcomer = privateStore.makeNote({
+        body: "# New occupant", x: 300, y: 300,
+        cards: data.layout.cards, notes: data.notes, subBoards: data.layout.subBoards,
+        requestedBoardId: "a"
+      });
+      data.notes[newcomer.note.id] = newcomer.note;
+      data.layout.cards[newcomer.note.id] = newcomer.card;
+      data.layout.pins.newPin = { x: 300, y: 300, noteId: "", isDefault: false, boardId: "a" };
+      data.layout.labels.newLabel = {
+        x: 300, y: 300, noteId: "", stamp: "", text: "New", size: 14, color: "", boardId: "a"
+      };
+    });
+    workspace.reloadWorkspace();
+    env.notifications.length = 0;
+    assert.equal(await workspace.undo(), false, "new members inside both corks block board undo");
+    stored = privateStore.read(page);
+    assert.deepEqual([stored.layout.subBoards.a.x, stored.layout.subBoards.a.y], [40, 30]);
+    assert.deepEqual([stored.layout.cards[note.id].x, stored.layout.cards[note.id].y], [140, 130]);
+    assert.equal(stored.layout.labels.l.text, "Keep");
+    assert.equal(env.notifications.at(-1)?.[1], t("JN.History.Stale"));
+    assert.equal(workspace.canvasHistoryState().canUndo, true);
+
+    await updateStoredWorkspace(page, data => {
+      for (const [id, item] of Object.entries(data.notes)) {
+        if (item.body === "# New occupant") {
+          delete data.notes[id];
+          delete data.layout.cards[id];
+        }
+      }
+      delete data.layout.pins.newPin;
+      delete data.layout.labels.newLabel;
+    });
+    workspace.reloadWorkspace();
+    assert.equal(await workspace.undo(), true, "removing new members allows safe retry");
+    stored = privateStore.read(page);
+    assert.deepEqual([stored.layout.subBoards.a.x, stored.layout.subBoards.a.y], [0, 0]);
+    assert.deepEqual([stored.layout.cards[note.id].x, stored.layout.cards[note.id].y], [100, 100]);
+    assert.deepEqual(stored.layout.cards[note.id].autoSizeOrigin, { x: 220, y: 100 });
+    assert.deepEqual([stored.layout.pins.p.x, stored.layout.pins.p.y], [400, 400]);
+    assert.deepEqual([stored.layout.labels.l.x, stored.layout.labels.l.y], [500, 500]);
+
+    assert.equal(await workspace.redo(), true);
+    await updateStoredWorkspace(page, data => {
+      data.layout.cards[note.id].boardId = "b";
+    });
+    workspace.reloadWorkspace();
+    assert.equal(await workspace.undo(), false, "reassigned recorded member blocks board undo");
+    stored = privateStore.read(page);
+    assert.equal(stored.layout.subBoards.a.x, 40);
+    assert.equal(stored.layout.cards[note.id].boardId, "b");
+    assert.equal(workspace.canvasHistoryState().canUndo, true);
+    await updateStoredWorkspace(page, data => {
+      data.layout.cards[note.id].boardId = "a";
+    });
+    workspace.reloadWorkspace();
+    assert.equal(await workspace.undo(), true);
+    assert.equal(privateStore.read(page).layout.subBoards.a.x, 0);
+
+    assert.equal(await workspace.canvas.callbacks.onVisualBoard({
+      action: "resize", id: "a", x: 200, y: 0, width: 1000, height: 900
+    }), true);
+    stored = privateStore.read(page);
+    assert.deepEqual(
+      [stored.layout.subBoards.a.x, stored.layout.subBoards.a.width,
+        stored.layout.cards[note.id].x, stored.layout.cards[note.id].autoSizeOrigin.x,
+        stored.layout.pins.p.x],
+      [200, 1000, 100, 220, 400]);
+    assert.equal(await workspace.undo(), true);
+    stored = privateStore.read(page);
+    assert.deepEqual(
+      [stored.layout.subBoards.a.x, stored.layout.subBoards.a.width,
+        stored.layout.cards[note.id].x, stored.layout.cards[note.id].autoSizeOrigin.x,
+        stored.layout.pins.p.x, stored.layout.labels.l.text],
+      [0, 1200, 100, 220, 400, "Keep"]);
+    assert.equal(await workspace.redo(), true);
+    stored = privateStore.read(page);
+    assert.deepEqual(
+      [stored.layout.subBoards.a.x, stored.layout.subBoards.a.width,
+        stored.layout.cards[note.id].x, stored.layout.cards[note.id].autoSizeOrigin.x,
+        stored.layout.pins.p.x],
+      [200, 1000, 100, 220, 400]);
+  });
+});
+
+test("private board replay verifies durable fresh state before consuming an already-desired cached page", async () => {
+  await withRestoreWorkspace(async ({ user, page, workspace }) => {
+    await updateStoredWorkspace(page, data => {
+      data.layout.subBoards = restoreBoards(user.id);
+      const made = privateStore.makeNote({
+        body: "# Durable board", x: 100, y: 100,
+        cards: data.layout.cards, notes: data.notes, subBoards: data.layout.subBoards,
+        requestedBoardId: "a"
+      });
+      data.notes[made.note.id] = made.note;
+      data.layout.cards[made.note.id] = made.card;
+    });
+    workspace.reloadWorkspace();
+    const noteId = Object.keys(workspace.workspace.notes)[0];
+    const beforeRaw = privateStore.flags(page).workspace;
+    assert.equal(await workspace.canvas.callbacks.onVisualBoard({
+      action: "move", id: "a", dx: 200, dy: 0
+    }), true);
+    const moved = privateStore.read(page);
+    assert.equal(moved.layout.subBoards.a.x, 200);
+    assert.equal(moved.layout.cards[noteId].x, 300);
+
+    const durable = {
+      id: page.id, _id: page._id, name: page.name, type: page.type, parent: page.parent,
+      ownership: structuredClone(page.ownership), flags: structuredClone(page.flags),
+      system: structuredClone(page.system),
+      async update() { throw new Error("detached snapshot must not be updated"); }
+    };
+    // The live embedded page is cached at the desired pre-move state while the durable snapshot
+    // still holds the moved board. Consuming without a fresh durable check would lose the undo.
+    page.flags["fvtt-journalinator"].private.workspace = beforeRaw;
+    const originalUpdate = page.update;
+    page.update = async function (changes) {
+      const result = await originalUpdate.call(this, changes);
+      durable.flags = structuredClone(this.flags);
+      durable.ownership = structuredClone(this.ownership);
+      durable.system = structuredClone(this.system);
+      return result;
+    };
+    const originalDatabase = globalThis.JournalEntryPage.database;
+    try {
+      globalThis.JournalEntryPage.database = {
+        async get() { throw new Error("fresh private read failed"); }
+      };
+      env.notifications.length = 0;
+      assert.equal(await workspace.undo(), false, "fresh read failure is not proof of success");
+      assert.equal(workspace.canvasHistoryState().canUndo, true);
+      assert.equal(env.notifications.at(-1)?.[1], t("JN.History.Failed"));
+      assert.equal(
+        JSON.parse(durable.flags["fvtt-journalinator"].private.workspace).layout.subBoards.a.x,
+        200, "the durable board was not consumed or rewritten on failed fresh verification"
+      );
+
+      globalThis.JournalEntryPage.database = {
+        async get() { return [durable]; }
+      };
+      assert.equal(await workspace.undo(), true, "fresh durable board state drives the replay");
+      const finalWorkspace = JSON.parse(
+        durable.flags["fvtt-journalinator"].private.workspace
+      );
+      assert.equal(finalWorkspace.layout.subBoards.a.x, 0);
+      assert.equal(finalWorkspace.layout.cards[noteId].x, 100);
+      assert.equal(finalWorkspace.notes[noteId].body, "# Durable board");
+      assert.equal(privateStore.read(page).layout.subBoards.a.x, 0);
+      assert.equal(workspace.canvasHistoryState().canUndo, false);
+      assert.equal(workspace.canvasHistoryState().canRedo, true);
+    } finally {
+      page.update = originalUpdate;
+      if (originalDatabase === undefined) delete globalThis.JournalEntryPage.database;
+      else globalThis.JournalEntryPage.database = originalDatabase;
+    }
+  });
+});
+
+test("private board delete no-op convergence after a lost acknowledgement does not duplicate a save", async () => {
+  await withRestoreWorkspace(async ({ user, page, workspace }) => {
+    await updateStoredWorkspace(page, data => {
+      data.layout.subBoards = restoreBoards(user.id);
+    });
+    workspace.reloadWorkspace();
+    assert.equal(await workspace.canvas.callbacks.onVisualBoard({
+      action: "create", id: "c", board: restoreBoard(2800, 0, 1200, 900, "C", user.id)
+    }), true);
+    assert.equal(await workspace.canvas.callbacks.onVisualBoard({
+      action: "delete", id: "c"
+    }), true);
+    assert.equal(await workspace.undo(), true);
+    assert.ok(privateStore.read(page).layout.subBoards.c);
+
+    const originalSave = privateStore.save;
+    let interrupted = false;
+    privateStore.save = async (...args) => {
+      const result = await originalSave.apply(privateStore, args);
+      if (!interrupted) {
+        interrupted = true;
+        throw new Error("lost board delete acknowledgement");
+      }
+      return result;
+    };
+    let retrySaves = 0;
+    try {
+      env.notifications.length = 0;
+      assert.equal(await workspace.redo(), false);
+      assert.equal(interrupted, true);
+      assert.equal(privateStore.read(page).layout.subBoards.c, undefined,
+        "the interrupted board delete actually landed");
+      assert.equal(workspace.canvasHistoryState().canRedo, true);
+      assert.equal(env.notifications.at(-1)?.[1], t("JN.History.Failed"));
+      privateStore.save = async (...args) => {
+        retrySaves += 1;
+        return originalSave.apply(privateStore, args);
+      };
+      assert.equal(await workspace.redo(), true, "already-desired missing board converges");
+      assert.equal(retrySaves, 0, "no duplicate private save on convergence");
+      assert.equal(privateStore.read(page).layout.subBoards.c, undefined);
+      assert.equal(workspace.canvasHistoryState().canRedo, false);
+      assert.equal(workspace.canvasHistoryState().canUndo, true);
+    } finally { privateStore.save = originalSave; }
   });
 });

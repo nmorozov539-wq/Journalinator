@@ -85,6 +85,7 @@ export async function handleVisualBoard(shared, message, senderUserId) {
   if (!plan || (plan.noteIds.length && !unlockedOrReject(plan.noteIds, senderUserId))) return false;
   const changes = keyedBoardChanges(plan.patch);
   if (!changes) return false;
-  await layout.update(changes);
-  return true;
+  const updated = await layout.update(changes);
+  // A canceled/ignored Foundry update is not a confirmed board write and must not create history.
+  return updated !== null && updated !== false;
 }

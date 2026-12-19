@@ -247,3 +247,415 @@ test('relay applies a player mixed motion and a failed write preserves an unrela
     assert.equal(page.system.subBoards.unrelated.name,'Peer edit');
   } finally {game.user=previous;await note.delete();}
 });
+
+const history = await import('../scripts/direct-history.mjs');
+const socket = await import('../scripts/socket.mjs');
+let historyNotices = [];
+const resetBoardHistory = () => {
+  history.clearDirectHistory({ userId: alice.id, shared: containers.shared });
+  historyNotices = [];
+};
+const boardState = () => history.directHistoryState({ userId: alice.id, shared: containers.shared });
+const undoBoard = () => history.replayDirectHistory('undo', {
+  userId: alice.id, shared: containers.shared, notify: message => historyNotices.push(message)
+});
+const redoBoard = () => history.replayDirectHistory('redo', {
+  userId: alice.id, shared: containers.shared, notify: message => historyNotices.push(message)
+});
+const dispatchBoard = action => socket.requestWrite({ type: 'visualBoard', ...action });
+
+test('direct board actions record and replay one narrow step each through production dispatch', async () => {
+  game.user = alice;
+  const member = 'BoardMemberCard01';
+  for (const [action, setup, changed, undone] of [
+    [{ action: 'create', id: 'a', board: rect },
+      () => { page.system.subBoards = {}; },
+      () => assert.deepEqual(
+        [page.system.subBoards.a.name, page.system.subBoards.a.createdBy,
+          page.system.subBoards.a.width, page.system.subBoards.a.height],
+        ['Characters', alice.id, 1200, 900]),
+      () => assert.equal(page.system.subBoards.a, undefined)],
+    [{ action: 'rename', id: 'a', name: 'Quests' },
+      () => { page.system.subBoards = { a: { ...rect, createdBy: alice.id, custom: 'keep' } }; },
+      () => assert.equal(page.system.subBoards.a.name, 'Quests'),
+      () => assert.deepEqual(
+        [page.system.subBoards.a.name, page.system.subBoards.a.custom],
+        ['Characters', 'keep'])],
+    [{ action: 'resize', id: 'a', x: 10, y: 20, width: 1000, height: 800 },
+      () => { page.system.subBoards = { a: { ...rect, createdBy: alice.id } }; },
+      () => assert.deepEqual(
+        [page.system.subBoards.a.x, page.system.subBoards.a.width], [10, 1000]),
+      () => assert.deepEqual(
+        [page.system.subBoards.a.x, page.system.subBoards.a.width], [0, 1200])],
+    [{ action: 'move', id: 'a', dx: 20, dy: 30 },
+      () => {
+        page.system.subBoards = { a: { ...rect, createdBy: alice.id } };
+        page.system.cards[member] = { x: 100, y: 100, boardId: 'a',
+          autoSizeOrigin: { x: 220, y: 100 }, rotation: 12, layer: 3 };
+        page.system.pins.p = { x: 400, y: 400, noteId: '', boardId: 'a' };
+        page.system.labels.l = { x: 500, y: 500, noteId: '', boardId: 'a' };
+      },
+      () => {
+        assert.deepEqual([page.system.subBoards.a.x, page.system.subBoards.a.y], [20, 30]);
+        assert.deepEqual([page.system.cards[member].x, page.system.cards[member].y], [120, 130]);
+        assert.deepEqual(page.system.cards[member].autoSizeOrigin, { x: 240, y: 130 });
+        assert.deepEqual([page.system.pins.p.x, page.system.pins.p.y], [420, 430]);
+        assert.deepEqual([page.system.labels.l.x, page.system.labels.l.y], [520, 530]);
+        assert.equal(page.system.cards[member].rotation, 12, 'unrelated card fields stay out of captures');
+      },
+      () => {
+        assert.deepEqual([page.system.subBoards.a.x, page.system.subBoards.a.y], [0, 0]);
+        assert.deepEqual([page.system.cards[member].x, page.system.cards[member].y], [100, 100]);
+        assert.deepEqual(page.system.cards[member].autoSizeOrigin, { x: 220, y: 100 });
+        assert.deepEqual([page.system.pins.p.x, page.system.pins.p.y], [400, 400]);
+        assert.deepEqual([page.system.labels.l.x, page.system.labels.l.y], [500, 500]);
+        assert.equal(page.system.cards[member].rotation, 12);
+        assert.equal(page.system.cards[member].layer, 3);
+      }],
+    [{ action: 'delete', id: 'a' },
+      () => { page.system.subBoards = { a: { ...rect, createdBy: alice.id } }; },
+      () => assert.equal(page.system.subBoards.a, undefined),
+      () => assert.deepEqual(page.system.subBoards.a, { ...rect, createdBy: alice.id })]
+  ]) {
+    page.system.cards = {}; page.system.pins = {}; page.system.labels = {};
+    setup(); resetBoardHistory();
+    assert.equal(await dispatchBoard(action), true, action.action);
+    assert.equal(boardState().canUndo, true, action.action);
+    changed();
+    assert.equal(await undoBoard(), true, `${action.action} undo`);
+    undone();
+    assert.equal(boardState().canUndo, false, "one action is one history step");
+    assert.equal(boardState().canRedo, true);
+    assert.equal(await redoBoard(), true, `${action.action} redo`);
+    changed();
+    assert.equal(await undoBoard(), true);
+    undone();
+  }
+});
+
+test('board motion translates members once and refuses to strand a new member on undo', async () => {
+  game.user = alice;
+  page.system.subBoards = { a: { ...rect, createdBy: alice.id } };
+  page.system.cards = { n: { x: 0, y: 100, boardId: 'a',
+    autoSizeOrigin: { x: 30, y: 100 }, rotation: 7,
+    sizing: { mode: 'manual', width: 240, minHeight: 140 } } };
+  page.system.pins = { p: { x: 35, y: 120, noteId: '', boardId: 'a' } };
+  page.system.labels = { l: { x: 40, y: 130, noteId: '', boardId: 'a' } };
+  resetBoardHistory();
+  assert.equal(await dispatchBoard({ action: 'move', id: 'a', dx: 1000, dy: 0 }), true);
+  assert.deepEqual(
+    [page.system.subBoards.a.x, page.system.cards.n.x,
+      page.system.cards.n.autoSizeOrigin.x, page.system.pins.p.x, page.system.labels.l.x],
+    [1000, 1000, 1030, 1035, 1040]);
+  // A peer adds a member on the moved board; undo must not pull it along or strand it.
+  page.system.cards.newcomer = { x: 1500, y: 450, boardId: 'a',
+    autoSizeOrigin: { x: 1500, y: 450 } };
+  historyNotices = [];
+  assert.equal(await undoBoard(), false);
+  assert.equal(page.system.subBoards.a.x, 1000, 'refused step leaves board untouched');
+  assert.equal(page.system.cards.n.x, 1000);
+  assert.equal(page.system.cards.newcomer.x, 1500, 'new member is never pulled along');
+  assert.equal(boardState().canUndo, true, 'refused step stays available');
+  assert.ok(historyNotices.some(message => /changed elsewhere/.test(message)));
+  delete page.system.cards.newcomer;
+  assert.equal(await undoBoard(), true);
+  assert.deepEqual(
+    [page.system.subBoards.a.x, page.system.cards.n.x,
+      page.system.cards.n.autoSizeOrigin.x, page.system.pins.p.x, page.system.labels.l.x],
+    [0, 0, 30, 35, 40]);
+  assert.equal(page.system.cards.n.rotation, 7);
+  assert.equal(await redoBoard(), true);
+  assert.equal(page.system.cards.n.x, 1000, 'redo translates exactly once');
+});
+
+test('failed, canceled, locked, overlapping and occupied board writes create no or no consumed history', async () => {
+  game.user = alice;
+  page.system.subBoards = {
+    a: { ...rect, createdBy: alice.id },
+    b: { ...rect, x: 1400, createdBy: alice.id }
+  };
+  page.system.cards = { n: { x: 100, y: 100, boardId: 'a',
+    autoSizeOrigin: { x: 220, y: 100 } } };
+  page.system.pins = {}; page.system.labels = {};
+  resetBoardHistory();
+  assert.equal(await dispatchBoard({ action: 'create', id: 'overlap', board: { ...rect, x: 100 } }), false);
+  assert.equal(await dispatchBoard({ action: 'move', id: 'a', dx: 900, dy: 0 }), false);
+  assert.equal(await dispatchBoard({ action: 'delete', id: 'a' }), false);
+  assert.equal(boardState().canUndo, false, 'rejected board commands record nothing');
+
+  const originalUpdate = page.update;
+  page.update = async () => null;
+  try {
+    assert.equal(await dispatchBoard({ action: 'rename', id: 'a', name: 'Canceled' }), false);
+  } finally { page.update = originalUpdate; }
+  assert.equal(page.system.subBoards.a.name, 'Characters');
+  assert.equal(boardState().canUndo, false, 'a canceled update records nothing');
+
+  const expectedMove = {
+    board: { ...page.system.subBoards.a },
+    members: { cards: ['n'], pins: [], labels: [] },
+    positions: { cards: { n: { x: 100, y: 100, boardId: 'a', origin: { x: 220, y: 100 } } },
+      pins: {}, labels: {} }
+  };
+  assert.equal(await dispatchBoard({
+    action: 'move', id: 'a', dx: 20, dy: 30,
+    expected: { ...expectedMove, positions: {
+      ...expectedMove.positions,
+      cards: { n: { x: 100, y: 100, boardId: 'b', origin: { x: 220, y: 100 } } }
+    } }
+  }), false, 'stale member ownership rejects the board action');
+  assert.equal(await dispatchBoard({
+    action: 'move', id: 'a', dx: 20, dy: 30,
+    expected: { ...expectedMove, board: { ...expectedMove.board, createdBy: bob.id } }
+  }), false, 'stale board ownership rejects the board action');
+  assert.equal(boardState().canUndo, false);
+  assert.equal(page.system.subBoards.a.x, 0);
+
+  assert.equal(await dispatchBoard({ action: 'move', id: 'a', dx: 20, dy: 30 }), true);
+  assert.equal(boardState().canUndo, true);
+  const edit = await import('../scripts/edit-session.mjs');
+  const held = edit.grantLease({ noteId: 'n', userId: bob.id, clientSessionId: 'board-history-lock' });
+  assert.ok(held.lease);
+  try {
+    historyNotices = [];
+    assert.equal(await undoBoard(), false, 'a leased member blocks board history replay');
+    assert.equal(page.system.subBoards.a.x, 20);
+    assert.equal(page.system.cards.n.x, 120);
+    assert.equal(boardState().canUndo, true);
+    assert.equal(historyNotices.some(message => /editing/.test(message)), true);
+  } finally { edit.releaseLease(held.lease); }
+  assert.equal(await undoBoard(), true);
+  assert.equal(page.system.subBoards.a.x, 0);
+});
+
+test('board history refuses occupied delete, stale geometry and returns to safe undo', async () => {
+  game.user = alice;
+  page.system.subBoards = {
+    a: { ...rect, createdBy: alice.id },
+    b: { ...rect, x: 1400, createdBy: alice.id }
+  };
+  page.system.cards = {}; page.system.pins = {}; page.system.labels = {};
+  resetBoardHistory();
+  assert.equal(await dispatchBoard({ action: 'create', id: 'c', board: { ...rect, x: 3000 } }), true);
+  assert.equal(await dispatchBoard({ action: 'delete', id: 'c' }), true);
+  assert.equal(await undoBoard(), true, 'restore the deleted board');
+  assert.ok(page.system.subBoards.c);
+  page.system.cards.occupant = { x: 3200, y: 100, boardId: 'c',
+    autoSizeOrigin: { x: 3200, y: 100 } };
+  historyNotices = [];
+  assert.equal(await redoBoard(), false, 'redo delete must not delete an occupied board');
+  assert.ok(page.system.subBoards.c);
+  assert.ok(page.system.cards.occupant);
+  assert.equal(boardState().canRedo, true, 'refused redo stays available');
+  delete page.system.cards.occupant;
+  assert.equal(await redoBoard(), true);
+  assert.equal(page.system.subBoards.c, undefined);
+  assert.equal(await undoBoard(), true);
+
+  assert.equal(await dispatchBoard({ action: 'resize', id: 'a', x: 0, y: 0, width: 800, height: 800 }), true);
+  assert.equal(await undoBoard(), true);
+  page.system.cards.n = { x: 800, y: 100, boardId: 'a',
+    autoSizeOrigin: { x: 900, y: 100 } };
+  historyNotices = [];
+  assert.equal(await redoBoard(), false, 'redo shrink must not strand a new member');
+  assert.equal(page.system.subBoards.a.width, 1200);
+  assert.equal(page.system.cards.n.autoSizeOrigin.x, 900);
+  delete page.system.cards.n;
+  assert.equal(await redoBoard(), true);
+  assert.equal(page.system.subBoards.a.width, 800);
+
+  page.system.subBoards = {
+    a: { ...rect, createdBy: alice.id },
+    b: { ...rect, x: 3000, createdBy: alice.id }
+  };
+  page.system.cards = { n: { x: 100, y: 100, boardId: 'a',
+    autoSizeOrigin: { x: 220, y: 100 } } };
+  page.system.pins = {}; page.system.labels = {};
+  resetBoardHistory();
+  assert.equal(await dispatchBoard({ action: 'move', id: 'a', dx: 20, dy: 0 }), true);
+  page.system.subBoards.b = { ...rect, x: 600, createdBy: alice.id };
+  historyNotices = [];
+  assert.equal(await undoBoard(), false, 'undo move must not overlap another board');
+  assert.equal(page.system.subBoards.a.x, 20);
+  assert.equal(boardState().canUndo, true);
+  page.system.subBoards.b = { ...rect, x: 3000, createdBy: alice.id };
+  assert.equal(await undoBoard(), true);
+  assert.equal(page.system.subBoards.a.x, 0);
+});
+
+test('small board move undo refuses new members inside overlapping corks and retries after removal', async () => {
+  game.user = alice;
+  page.system.subBoards = { a: { ...rect, createdBy: alice.id } };
+  page.system.cards = { n: { x: 100, y: 100, boardId: 'a',
+    autoSizeOrigin: { x: 220, y: 100 }, rotation: 17 } };
+  page.system.pins = { p: { x: 400, y: 400, noteId: '', boardId: 'a' } };
+  page.system.labels = { l: { x: 500, y: 500, noteId: '', boardId: 'a', text: 'Keep' } };
+  resetBoardHistory();
+  assert.equal(await dispatchBoard({ action: 'move', id: 'a', dx: 40, dy: 30 }), true);
+  for (const [kind, id, item] of [
+    ['cards', 'newCard', { x: 300, y: 300, boardId: 'a',
+      autoSizeOrigin: { x: 300, y: 300 } }],
+    ['pins', 'newPin', { x: 300, y: 300, noteId: '', boardId: 'a' }],
+    ['labels', 'newLabel', { x: 300, y: 300, noteId: '', boardId: 'a', text: 'New' }]
+  ]) {
+    page.system[kind][id] = structuredClone(item);
+    historyNotices = [];
+    assert.equal(await undoBoard(), false, `${kind} added after the move refuses undo`);
+    assert.equal(page.system.subBoards.a.x, 40);
+    assert.equal(page.system.subBoards.a.y, 30);
+    assert.equal(page.system.cards.n.x, 140);
+    assert.equal(page.system.cards.n.rotation, 17);
+    assert.equal(page.system.labels.l.text, 'Keep');
+    assert.equal(page.system.subBoards.a.name, 'Characters');
+    assert.ok(historyNotices.some(message => /changed elsewhere/.test(message)));
+    assert.equal(boardState().canUndo, true);
+    delete page.system[kind][id];
+  }
+  assert.equal(await undoBoard(), true, 'removing the new member again allows safe retry');
+  assert.equal(page.system.subBoards.a.x, 0);
+  assert.equal(page.system.subBoards.a.y, 0);
+  assert.deepEqual([page.system.cards.n.x, page.system.cards.n.y], [100, 100]);
+  assert.deepEqual(page.system.cards.n.autoSizeOrigin, { x: 220, y: 100 });
+  assert.deepEqual([page.system.pins.p.x, page.system.pins.p.y], [400, 400]);
+  assert.deepEqual([page.system.labels.l.x, page.system.labels.l.y], [500, 500]);
+  assert.equal(page.system.cards.n.rotation, 17);
+  assert.equal(page.system.labels.l.text, 'Keep');
+  assert.equal(page.system.subBoards.a.name, 'Characters');
+});
+
+test('board move undo refuses a recorded member reassigned to another board', async () => {
+  game.user = alice;
+  page.system.subBoards = {
+    a: { ...rect, createdBy: alice.id },
+    b: { ...rect, x: 3000, createdBy: alice.id }
+  };
+  page.system.cards = { n: { x: 100, y: 100, boardId: 'a',
+    autoSizeOrigin: { x: 220, y: 100 } } };
+  page.system.pins = {}; page.system.labels = {};
+  resetBoardHistory();
+  assert.equal(await dispatchBoard({ action: 'move', id: 'a', dx: 40, dy: 30 }), true);
+  page.system.cards.n.boardId = 'b';
+  historyNotices = [];
+  assert.equal(await undoBoard(), false, 'reassigned recorded member blocks board undo');
+  assert.equal(page.system.subBoards.a.x, 40);
+  assert.equal(page.system.cards.n.x, 140);
+  assert.equal(page.system.cards.n.boardId, 'b');
+  assert.equal(boardState().canUndo, true);
+  page.system.cards.n.boardId = 'a';
+  assert.equal(await undoBoard(), true);
+  assert.equal(page.system.subBoards.a.x, 0);
+  assert.deepEqual([page.system.cards.n.x, page.system.cards.n.y], [100, 100]);
+});
+
+test('resize-from-edge history moves the board origin while member positions stay fixed', async () => {
+  game.user = alice;
+  page.system.subBoards = { a: { ...rect, createdBy: alice.id } };
+  page.system.cards = { n: { x: 480, y: 300, boardId: 'a',
+    autoSizeOrigin: { x: 600, y: 300 }, rotation: 9 } };
+  page.system.pins = { p: { x: 600, y: 400, noteId: '', boardId: 'a' } };
+  page.system.labels = {};
+  resetBoardHistory();
+  assert.equal(await dispatchBoard({
+    action: 'resize', id: 'a', x: 200, y: 0, width: 1000, height: 900
+  }), true);
+  assert.deepEqual(
+    [page.system.subBoards.a.x, page.system.subBoards.a.width,
+      page.system.cards.n.x, page.system.cards.n.autoSizeOrigin.x, page.system.pins.p.x],
+    [200, 1000, 480, 600, 600]);
+  assert.equal(await undoBoard(), true);
+  assert.deepEqual(
+    [page.system.subBoards.a.x, page.system.subBoards.a.width,
+      page.system.cards.n.x, page.system.cards.n.autoSizeOrigin.x, page.system.pins.p.x],
+    [0, 1200, 480, 600, 600]);
+  assert.equal(page.system.cards.n.rotation, 9);
+  assert.equal(await redoBoard(), true);
+  assert.deepEqual(
+    [page.system.subBoards.a.x, page.system.subBoards.a.width,
+      page.system.cards.n.x, page.system.cards.n.autoSizeOrigin.x, page.system.pins.p.x],
+    [200, 1000, 480, 600, 600]);
+  assert.equal(await undoBoard(), true);
+});
+
+test('board delete no-op retry verifies fresh state, refuses attached members and avoids duplicate writes', async () => {
+  game.user = alice;
+  page.system.subBoards = { a: { ...rect, createdBy: alice.id } };
+  page.system.cards = {}; page.system.pins = {}; page.system.labels = {};
+  resetBoardHistory();
+  assert.equal(await dispatchBoard({
+    action: 'create', id: 'c', board: { ...rect, x: 3000, name: 'C' }
+  }), true);
+  assert.equal(await dispatchBoard({ action: 'delete', id: 'c' }), true);
+  assert.equal(await undoBoard(), true);
+  assert.ok(page.system.subBoards.c);
+
+  const originalDatabase = JournalEntryPage.database;
+  const layoutPage = page;
+  const snapshot = () => ({
+    id: layoutPage.id, _id: layoutPage._id, name: layoutPage.name, type: layoutPage.type,
+    parent: layoutPage.parent,
+    ownership: structuredClone(layoutPage.ownership), flags: structuredClone(layoutPage.flags),
+    system: structuredClone(layoutPage.system),
+    async update() { throw new Error('detached snapshot must not be updated'); }
+  });
+  let reads = 0;
+  let failReadAt = 2;
+  JournalEntryPage.database = {
+    async get(_DocumentClass, { query } = {}) {
+      reads += 1;
+      if (reads === failReadAt) throw new Error('fresh read failed after board delete');
+      const live = containers.shared.pages.get(query?._id);
+      return live ? [snapshot()] : [];
+    }
+  };
+  const originalLayoutUpdate = page.update;
+  const writes = [];
+  page.update = async function (changes) {
+    writes.push(Object.keys(changes));
+    return originalLayoutUpdate.call(this, changes);
+  };
+  try {
+    historyNotices = [];
+    assert.equal(await redoBoard(), false, 'fresh verification failure retains the step');
+    assert.equal(page.system.subBoards.c, undefined, 'the live board deletion landed');
+    assert.equal(boardState().canRedo, true);
+    assert.equal(writes.length, 1);
+    assert.equal(historyNotices.some(message => /could not be restored/.test(message)), true);
+
+    // Missing board no-op still fails closed while a record points at the absent board.
+    failReadAt = -1;
+    await originalLayoutUpdate.call(page, {
+      'system.cards.orphan': { x: 3200, y: 300, boardId: 'c',
+        autoSizeOrigin: { x: 3200, y: 300 } }
+    });
+    historyNotices = [];
+    assert.equal(await redoBoard(), false);
+    assert.equal(boardState().canRedo, true);
+    assert.ok(page.system.cards.orphan);
+    assert.ok(historyNotices.some(message => /changed elsewhere/.test(message)));
+    await originalLayoutUpdate.call(page, { 'system.cards.-=orphan': null });
+
+    writes.length = 0;
+    assert.equal(await redoBoard(), true, 'retry converges on the already-desired missing board');
+    assert.equal(writes.length, 0, 'no-op convergence performs no duplicate board write');
+    assert.equal(boardState().canRedo, false);
+    assert.equal(boardState().canUndo, true);
+
+    assert.equal(await undoBoard(), true, 'restore board before canceled-write check');
+    assert.ok(page.system.subBoards.c);
+    const originalRestoreUpdate = page.update;
+    page.update = async () => null;
+    try {
+      historyNotices = [];
+      assert.equal(await redoBoard(), false, 'a canceled board write consumes no history');
+      assert.equal(boardState().canRedo, true);
+      assert.ok(page.system.subBoards.c, 'canceled write leaves the board present');
+      assert.ok(historyNotices.some(message => /could not be restored/.test(message)));
+    } finally { page.update = originalRestoreUpdate; }
+    assert.equal(await redoBoard(), true);
+    assert.equal(page.system.subBoards.c, undefined);
+  } finally {
+    page.update = originalLayoutUpdate;
+    if (originalDatabase === undefined) delete JournalEntryPage.database;
+    else JournalEntryPage.database = originalDatabase;
+  }
+});

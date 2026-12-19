@@ -32,14 +32,20 @@
 
 import { canvasWriteGroup, sameHistory } from "./canvas-history.mjs";
 import { isSafeObjectKey } from "./board/keys.mjs";
+import { preflightHistoryPlacement } from "./board/history-placement.mjs";
 import { readLinks } from "./board/link-store.mjs";
 import { endpointPinRef, routePinRef } from "./board/pin-merge.mjs";
+import { planBoardAction } from "./visual-boards.mjs";
 import { getContainerIds } from "./store/containers.mjs";
+import { sharedWorldWritable } from "./socket/core.mjs";
+import { directEditBlocked } from "./socket/direct-editor.mjs";
+import { assertUnlocked } from "./edit-session.mjs";
 import { t } from "./i18n.mjs";
 
 /** Commands whose confirmed direct write is reversible through this module. */
 export const DIRECT_HISTORY_TYPES = Object.freeze([
   "moveCard", "moveCards", "layoutMotion", "setCardSizing", "setCardLayers",
+  "visualBoard",
   "addLabel", "updateLabel", "removeLabel",
   "deleteNote", "deleteNotes", "restoreNote",
   "createLink", "updateLink", "deleteLink",
@@ -155,6 +161,24 @@ function probesFor(message, shared, userId) {
         probes.push(...cardFields(entry.noteId, "layer"));
       }
       return probes;
+    }
+    case "visualBoard": {
+      if (!safeId(message.id) || typeof message.action !== "string") return null;
+      const layout = layoutPage(shared);
+      if (!layout) return null;
+      const plan = planBoardAction(layout.system, message, userId);
+      if (!plan) return null;
+      if (message.action === "create" || message.action === "delete") {
+        // One keyed board object is the narrow create/delete capture; field-level probes keep
+        // move/resize/rename from overwriting unrelated board fields on replay.
+        return [fieldProbe("layout", null, `subBoards.${message.id}`)];
+      }
+      const probes = [];
+      for (const key of Object.keys(plan.patch)) {
+        if (key.includes(".-=")) return null;
+        probes.push(fieldProbe("layout", null, key));
+      }
+      return probes.length ? probes : null;
     }
     case "addLabel": {
       const noteId = typeof message.noteId === "string" ? message.noteId : "";
@@ -551,7 +575,7 @@ async function applyChanges(shared, changes, forward) {
   if (!layout) throw new Error("missing layout");
   const layoutKeys = {};
   const noteWrites = new Map();
-  let deletedTruthy = false;
+  const noteMarkers = new Map();
   for (const item of changes) {
     const desired = forward ? item.after : item.before;
     if (item.target === "layout") {
@@ -563,14 +587,24 @@ async function applyChanges(shared, changes, forward) {
     const keys = noteWrites.get(page) ?? {};
     Object.assign(keys, applyKeys(item.path, desired));
     noteWrites.set(page, keys);
-    if (item.path === "deleted" && desired) deletedTruthy = true;
+    if (item.path === "deleted") {
+      noteMarkers.set(page, desired ? "trash" : "restore");
+    }
   }
-  const writeNotes = async () => {
-    for (const [page, keys] of noteWrites) {
-      if (Object.keys(keys).length) {
-        const result = await page.update(keys);
-        if (result === null || result === false) throw new Error("uncertain note history write");
-      }
+  const trashPages = [];
+  const restorePages = [];
+  const plainPages = [];
+  for (const [page, keys] of noteWrites) {
+    if (!Object.keys(keys).length) continue;
+    const marker = noteMarkers.get(page);
+    if (marker === "trash") trashPages.push([page, keys]);
+    else if (marker === "restore") restorePages.push([page, keys]);
+    else plainPages.push([page, keys]);
+  }
+  const writePages = async pages => {
+    for (const [page, keys] of pages) {
+      const result = await page.update(keys);
+      if (result === null || result === false) throw new Error("uncertain note history write");
     }
   };
   const writeLayout = async () => {
@@ -579,17 +613,17 @@ async function applyChanges(shared, changes, forward) {
       if (result === null || result === false) throw new Error("uncertain layout history write");
     }
   };
-  const hasDeleted = changes.some(item => item.target === "note" && item.path === "deleted");
   // Trash writes the marker before removing the card; restore writes the card before clearing the
-  // marker. Other operations write their keyed note/link data before layout side effects.
-  if (hasDeleted && !deletedTruthy) {
+  // marker. A mixed step sets trash markers first, applies one layout update, then clears restore
+  // markers. Other operations write their keyed note/link data before layout side effects.
+  if (restorePages.length) {
+    await writePages(trashPages);
     await writeLayout();
-    await writeNotes();
-  } else if (hasDeleted) {
-    await writeNotes();
-    await writeLayout();
+    await writePages(plainPages);
+    await writePages(restorePages);
   } else {
-    await writeNotes();
+    await writePages(trashPages);
+    await writePages(plainPages);
     await writeLayout();
   }
 }
@@ -653,9 +687,161 @@ export function clearDirectHistory({ userId = globalThis.game?.user?.id, shared 
   history?.clear();
 }
 
+function snapshotSystem(system) {
+  const source = typeof system?.toObject === "function" ? system.toObject() : system;
+  return clone(source ?? {});
+}
+
+/**
+ * Read a fresh database snapshot for verification only. Foundry returns detached snapshot
+ * objects; writes still target the live embedded pages. When no database reader is available
+ * (the synthetic test surface), the live embedded page remains the only readable state.
+ */
+async function freshPageSystem(shared, pageId) {
+  const live = shared?.pages?.get?.(pageId) ?? null;
+  if (!live) return { ok: false, missing: true, live: null, system: null };
+  const DocumentClass = globalThis.JournalEntryPage;
+  const database = DocumentClass?.database;
+  if (typeof database?.get !== "function") {
+    return { ok: true, missing: false, live, system: snapshotSystem(live.system) };
+  }
+  try {
+    const pages = await database.get(DocumentClass, {
+      parent: shared, query: { _id: pageId }
+    }, globalThis.game?.user);
+    const fresh = Array.from(pages ?? []).find(candidate =>
+      (candidate?.id ?? candidate?._id) === pageId);
+    if (!fresh) return { ok: false, missing: true, live, system: null };
+    if (live.type && fresh.type && live.type !== fresh.type) {
+      return { ok: false, missing: true, live, system: null };
+    }
+    return { ok: true, missing: false, live, system: snapshotSystem(fresh.system) };
+  } catch (error) {
+    return { ok: false, missing: false, error, live, system: null };
+  }
+}
+
+async function freshChangeSystems(shared, changes) {
+  const layout = layoutPage(shared);
+  if (!layout) {
+    return { ok: false, missing: true, layout: null, notes: new Map() };
+  }
+  const freshLayout = await freshPageSystem(shared, layout.id);
+  if (!freshLayout.ok) return { ...freshLayout, layout: null, notes: new Map() };
+  const notes = new Map();
+  for (const id of new Set(changes.filter(item => item.target === "note")
+    .map(item => item.noteId).filter(id => typeof id === "string"))) {
+    if (!shared.pages.get(id)) {
+      return { ok: false, missing: true, layout: null, notes: new Map() };
+    }
+    const fresh = await freshPageSystem(shared, id);
+    if (!fresh.ok) return { ...fresh, layout: null, notes: new Map() };
+    notes.set(id, fresh.system);
+  }
+  return { ok: true, missing: false, layout: freshLayout.system, notes };
+}
+
+function applySnapshotPath(target, path, value) {
+  const parts = path.split(".");
+  const last = parts.pop();
+  let node = target;
+  for (const part of parts) {
+    if (!node || typeof node !== "object") return;
+    if (!node[part] || typeof node[part] !== "object") node[part] = {};
+    node = node[part];
+  }
+  if (!node || typeof node !== "object") return;
+  if (value === undefined) delete node[last];
+  else node[last] = clone(value);
+}
+
+function affectedNoteIds(changes) {
+  const ids = new Set();
+  const add = id => { if (typeof id === "string" && id) ids.add(id); };
+  const visit = (value, depth = 0) => {
+    if (depth > 6) return;
+    if (typeof value === "string") {
+      if (value.startsWith("n:")) {
+        const split = value.indexOf(":", 2);
+        if (split > 2) add(value.slice(2, split));
+      }
+      return;
+    }
+    if (!value || typeof value !== "object") return;
+    if (typeof value.noteId === "string") add(value.noteId);
+    if (typeof value.targetId === "string") add(value.targetId);
+    for (const child of Array.isArray(value) ? value : Object.values(value)) {
+      visit(child, depth + 1);
+    }
+  };
+  for (const item of changes) {
+    if (item.target === "note") { add(item.noteId); continue; }
+    const parts = item.path.split(".");
+    if (parts[0] === "cards" && parts[1]) add(parts[1]);
+    if (["pins", "labels", "pinLinks"].includes(parts[0])) {
+      visit(item.before);
+      visit(item.after);
+    }
+  }
+  return [...ids];
+}
+
+function hasLinkReferenceConflict(shared, layoutSystem, changes, forward) {
+  const removingPinLinks = new Set(changes.filter(item => item.target === "layout"
+    && item.path.startsWith("pinLinks.")
+    && (forward ? item.after : item.before) === undefined)
+    .map(item => item.path.split(".")[1]));
+  const removedRefs = new Set();
+  for (const item of changes) {
+    const desired = forward ? item.after : item.before;
+    if (item.target === "layout" && desired === undefined) {
+      const pin = /^pins\.([A-Za-z0-9_-]+)$/.exec(item.path);
+      const anchor = /^cards\.([A-Za-z0-9_-]+)\.anchors\.([A-Za-z0-9_-]+)$/.exec(item.path);
+      if (pin) removedRefs.add(`p:${pin[1]}`);
+      if (anchor) removedRefs.add(`n:${anchor[1]}:${anchor[2]}`);
+    }
+  }
+  for (const ref of removedRefs) {
+    const boardConflict = Object.entries(layoutSystem?.pinLinks ?? {}).some(([id, link]) => {
+      if (removingPinLinks.has(id)) return false;
+      const projected = { ...link };
+      for (const item of changes) {
+        if (item.target !== "layout" || !item.path.startsWith(`pinLinks.${id}.`)) continue;
+        const field = item.path.slice(`pinLinks.${id}.`.length);
+        const desired = forward ? item.after : item.before;
+        if (desired === undefined) delete projected[field];
+        else projected[field] = desired;
+      }
+      return projected.source === ref || projected.target === ref;
+    });
+    const noteConflict = [...(shared.pages?.values?.() ?? [])].some(page =>
+      page.type?.endsWith(".note") && readLinks(page).some(link => {
+        let projected = { ...link };
+        for (const item of changes) {
+          if (item.target !== "note" || item.noteId !== page.id
+              || !item.path.startsWith(`linkMap.${link.id}`)) continue;
+          const desired = forward ? item.after : item.before;
+          if (item.path === `linkMap.${link.id}`) projected = desired;
+          else if (projected) {
+            const field = item.path.slice(`linkMap.${link.id}.`.length);
+            if (desired === undefined) delete projected[field];
+            else projected[field] = desired;
+          }
+        }
+        return projected && (endpointPinRef(projected, page.id, "source") === ref
+          || endpointPinRef(projected, projected.targetId, "target") === ref
+          || (projected.routeAnchors ?? []).some(entry => routePinRef(entry) === ref));
+      }));
+    if (boardConflict || noteConflict) return true;
+  }
+  return false;
+}
+
 /**
  * Undo/redo the newest local step. Every affected key is compared with the recorded expected
- * state first; one mismatch refuses the whole step and leaves it available for retry.
+ * state first; one mismatch refuses the whole step and leaves it available for retry. Placement
+ * is preflighted on the projected layout, notes/layout are written through the live embedded
+ * pages, and fresh persisted snapshots verify the desired state before the step is consumed.
  */
 export function replayDirectHistory(direction, { userId = globalThis.game?.user?.id, shared,
   notify = message => globalThis.ui?.notifications?.warn?.(message) } = {}) {
@@ -663,13 +849,18 @@ export function replayDirectHistory(direction, { userId = globalThis.game?.user?
   const history = historyFor(userId, shared);
   if (!history || !shared) return Promise.resolve(false);
   return history.replay(direction, async (changes, forward) => {
+    if (!sharedWorldWritable(shared)) { notify(t("JN.History.Failed")); return false; }
     const layout = layoutPage(shared);
+    if (!layout) { notify(t("JN.History.Stale")); return false; }
     for (const item of changes) {
-      if (item.target === "layout") {
-        if (!layout) { notify(t("JN.History.Stale")); return false; }
-        continue;
+      if (item.target === "note" && !shared.pages.get(item.noteId)) {
+        notify(t("JN.History.Stale")); return false;
       }
-      if (!shared.pages.get(item.noteId)) { notify(t("JN.History.Stale")); return false; }
+    }
+    const fresh = await freshChangeSystems(shared, changes);
+    if (!fresh.ok) {
+      notify(t(fresh.missing ? "JN.History.Stale" : "JN.History.Failed"));
+      return false;
     }
     const pendingChanges = [];
     for (const item of changes) {
@@ -677,7 +868,8 @@ export function replayDirectHistory(direction, { userId = globalThis.game?.user?
       // before-state; undo requires the recorded after-state.
       const expected = forward ? item.before : item.after;
       const desired = forward ? item.after : item.before;
-      const current = readPath(systemOf(shared, item.target, item.noteId), item.path);
+      const system = item.target === "layout" ? fresh.layout : fresh.notes.get(item.noteId);
+      const current = readPath(system, item.path);
       if (sameHistory(current, desired)) continue; // An interrupted earlier replay landed this key.
       if (!sameHistory(current, expected)) {
         notify(t("JN.History.Stale"));
@@ -685,63 +877,47 @@ export function replayDirectHistory(direction, { userId = globalThis.game?.user?
       }
       pendingChanges.push(item);
     }
-    const removingPinLinks = new Set(changes.filter(item => item.target === "layout"
-      && item.path.startsWith("pinLinks.")
-      && (forward ? item.after : item.before) === undefined)
-      .map(item => item.path.split(".")[1]));
-    const removedRefs = new Set();
+
+    const layoutChanges = changes.filter(item => item.target === "layout")
+      .map(item => ({ path: item.path, before: item.before, after: item.after }));
+    const currentLayout = snapshotSystem(fresh.layout);
+    const projectedLayout = clone(currentLayout);
     for (const item of changes) {
-      const desired = forward ? item.after : item.before;
-      if (item.target === "layout" && desired === undefined) {
-        const pin = /^pins\.([A-Za-z0-9_-]+)$/.exec(item.path);
-        const anchor = /^cards\.([A-Za-z0-9_-]+)\.anchors\.([A-Za-z0-9_-]+)$/.exec(item.path);
-        if (pin) removedRefs.add(`p:${pin[1]}`);
-        if (anchor) removedRefs.add(`n:${anchor[1]}:${anchor[2]}`);
-      }
+      if (item.target !== "layout") continue;
+      applySnapshotPath(projectedLayout, item.path,
+        forward ? item.after : item.before);
     }
-    for (const ref of removedRefs) {
-      const boardConflict = Object.entries(layout?.system?.pinLinks ?? {}).some(([id, link]) => {
-        if (removingPinLinks.has(id)) return false;
-        const projected = { ...link };
-        for (const item of changes) {
-          if (item.target !== "layout" || !item.path.startsWith(`pinLinks.${id}.`)) continue;
-          const field = item.path.slice(`pinLinks.${id}.`.length);
-          const desired = forward ? item.after : item.before;
-          if (desired === undefined) delete projected[field];
-          else projected[field] = desired;
-        }
-        return projected.source === ref || projected.target === ref;
-      });
-      const noteConflict = [...(shared.pages?.values?.() ?? [])].some(page =>
-        page.type?.endsWith(".note") && readLinks(page).some(link => {
-          let projected = { ...link };
-          for (const item of changes) {
-            if (item.target !== "note" || item.noteId !== page.id
-                || !item.path.startsWith(`linkMap.${link.id}`)) continue;
-            const desired = forward ? item.after : item.before;
-            if (item.path === `linkMap.${link.id}`) projected = desired;
-            else if (projected) {
-              const field = item.path.slice(`linkMap.${link.id}.`.length);
-              if (desired === undefined) delete projected[field];
-              else projected[field] = desired;
-            }
-          }
-          return projected && (endpointPinRef(projected, page.id, "source") === ref
-            || endpointPinRef(projected, projected.targetId, "target") === ref
-            || (projected.routeAnchors ?? []).some(entry => routePinRef(entry) === ref));
-        }));
-      if (boardConflict || noteConflict) {
-        notify(t("JN.History.Stale"));
-        return false;
-      }
+    const placement = preflightHistoryPlacement({
+      current: currentLayout, next: projectedLayout, changes: layoutChanges
+    });
+    if (!placement.ok) { notify(t("JN.History.Stale")); return false; }
+
+    if (hasLinkReferenceConflict(shared, fresh.layout, changes, forward)) {
+      notify(t("JN.History.Stale"));
+      return false;
+    }
+
+    if (!pendingChanges.length) return true;
+    const affected = affectedNoteIds(changes);
+    if (affected.length && (!assertUnlocked(affected).ok || directEditBlocked(affected))) {
+      notify(t("JN.Socket.LockedByOther"));
+      return false;
     }
     try {
       await applyChanges(shared, pendingChanges, forward);
-      if (changes.some(item => !sameHistory(
-        readPath(systemOf(shared, item.target, item.noteId), item.path),
-        forward ? item.after : item.before))) {
+      const verified = await freshChangeSystems(shared, changes);
+      if (!verified.ok) {
         notify(t("JN.History.Failed"));
         return false;
+      }
+      for (const item of changes) {
+        const desired = forward ? item.after : item.before;
+        const system = item.target === "layout"
+          ? verified.layout : verified.notes.get(item.noteId);
+        if (!sameHistory(readPath(system, item.path), desired)) {
+          notify(t("JN.History.Failed"));
+          return false;
+        }
       }
       return true;
     } catch (error) {
