@@ -16,6 +16,9 @@ import { configuredLayoutIdentity, deskBindingDeclared } from "../store/desk-bin
 import { directModeWritable } from "../store/direct-permissions.mjs";
 import { isDirectWriteMode } from "../store/write-mode.mjs";
 import { createPickerImageDialog } from "./image-dialog.mjs";
+import {
+  CameraMemory, SHARED_WORKSPACE_ID, measureCameraViewport
+} from "./camera-memory.mjs";
 import { appearanceFacade } from "./journal-app/access.mjs";
 import {
   createAppearanceBridge, pickAppearanceImage
@@ -147,6 +150,7 @@ export default class JournalApp extends ApplicationV2 {
   #shellRenderPending = false;
   #sharedCompatible = null;
   #closing = false;
+  #sharedCamera = null;
   /** Internal seam: true while _replaceHTML swaps the shell, so search blur ignores teardown. */
   _replacingHTML = false;
 
@@ -158,6 +162,8 @@ export default class JournalApp extends ApplicationV2 {
   });
   #canvas = new JournalCanvas({
     onPanEnd: () => this._resumeDeferredShellRender(),
+    loadCamera: () => this.#loadSharedCamera(),
+    onViewChange: view => this.#queueSharedCamera(view),
     onVisualBoard: action => requestWrite({ type: "visualBoard", ...action }),
     onBoardToolChange: active => this._topbar?.syncBoardTool(active),
     onSelectNote: id => {
@@ -386,9 +392,47 @@ export default class JournalApp extends ApplicationV2 {
     return this.#view;
   }
 
+  #sharedCameraMemory() {
+    const worldId = globalThis.game?.world?.id ?? "";
+    const userId = globalThis.game?.user?.id ?? "";
+    const existing = this.#sharedCamera;
+    if (existing?.workspace?.worldId === worldId
+        && existing.workspace.userId === userId
+        && existing.workspace.scope === "shared"
+        && existing.workspace.workspaceId === SHARED_WORKSPACE_ID) {
+      return existing;
+    }
+    existing?.flush?.();
+    this.#sharedCamera = new CameraMemory({
+      scope: "shared", workspaceId: SHARED_WORKSPACE_ID, worldId, userId
+    });
+    return this.#sharedCamera;
+  }
+
+  #loadSharedCamera() {
+    return this.#sharedCameraMemory().load();
+  }
+
+  #queueSharedCamera(view) {
+    if (this.#closing || !view) return false;
+    const canvas = this.#canvas;
+    if (!canvas?.root?.isConnected || canvas.hasCentered !== true) return false;
+    const size = measureCameraViewport(canvas.root);
+    if (!size) return false;
+    return this.#sharedCameraMemory().queue(view, size);
+  }
+
+  #flushSharedCamera() {
+    return this.#sharedCamera?.flush?.() ?? null;
+  }
+
   /** Internal seam: switch the active board view (the shell controller owns the transition). */
   _setView(view) {
-    if (view !== this.#view) this._creation.cancelCreationEdit();
+    if (view !== this.#view) {
+      this._creation.cancelCreationEdit();
+      if (this.#view === "shared") this.#flushSharedCamera();
+      else this.#private?.flushCamera?.();
+    }
     this.#view = view;
   }
 
@@ -803,6 +847,7 @@ export default class JournalApp extends ApplicationV2 {
     } catch (error) {
       console.error("Journalinator: shared editor teardown failed", error);
     }
+    this.#flushSharedCamera();
     this.#canvas.cancelLinkTool();
     this.#canvas.disconnectGeometry();
     this._transfers.closePanels();

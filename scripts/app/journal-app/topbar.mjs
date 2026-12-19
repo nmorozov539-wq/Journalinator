@@ -14,6 +14,7 @@ import { privateStore } from "../../store/private-store.mjs";
 import { BOARD_BACKGROUND_IDS } from "../../styles/themes.mjs";
 import { openPrivateAdmin } from "../private-admin.mjs";
 import { mountLinkPenPanel } from "../link-pen-panel.mjs";
+import { createBoardNavigationController } from "./board-navigation.mjs";
 
 /** Foundry's tooltip manager is instant and themed; fall back to the native title if it is missing. */
 export function tooltipAttrs(label) {
@@ -210,6 +211,15 @@ export function renderToolbar({
     ${searchPanel}
   </details>`;
   const fitLabel = privateView ? t("JN.TopBar.FitAll") : t("JN.TopBar.FitAll");
+  const navigateLabel = t("JN.TopBar.NavigateBoards");
+  const boardNavMarkup = privateView && !privatePage
+    ? ""
+    : `<details class="jn-toolbar-dropdown jn-rail-popover journalinator-board-nav" aria-label="${escape(navigateLabel)}">
+        <summary class="jn-toolbar-icon jn-rail-button journalinator-navigate" aria-haspopup="menu" aria-expanded="false"
+          ${tooltipAttrs(navigateLabel)}>${railIcon("fa-map")}</summary>
+        <div class="jn-toolbar-panel jn-rail-popover-panel jn-board-nav-panel" role="menu"
+          aria-label="${escape(navigateLabel)}"></div>
+      </details>`;
   const incomingLabel = incomingCount
     ? t("JN.Transfer.InboxCount", { count: incomingCount }) : t("JN.Transfer.Inbox");
   const inboxButton = `<button type="button" class="jn-toolbar-icon jn-rail-button journalinator-private-inbox${offline ? " disabled" : ""}"
@@ -235,6 +245,7 @@ export function renderToolbar({
       </div>`;
   const viewGroup = `<div class="jn-toolbar-group jn-rail-group">
       ${findMarkup}
+      ${boardNavMarkup}
       ${privateView
         ? (privatePage ? toolbarButton("journalinator-private-fit", "fa-expand", fitLabel) : "")
         : toolbarButton("journalinator-fit", "fa-expand", fitLabel)}
@@ -267,6 +278,7 @@ export function createTopbarController(host) {
   const boardToolBindings = new WeakSet();
   const noteToolBindings = new WeakSet();
   const pinToolBindings = new WeakSet();
+  const boardNavigation = createBoardNavigationController(host);
   function prepareTool(canvas, tool) {
     if (!canvas) return;
     if (tool !== 'laser') host._laser?.deactivate?.();
@@ -280,6 +292,12 @@ export function createTopbarController(host) {
   }
   function bindShellControls(root) {
     bindToolrailFlyouts(root);
+    boardNavigation.bind(root);
+    const flyoutCleanup = host._toolrailDocCleanup;
+    host._toolrailDocCleanup = () => {
+      flyoutCleanup?.();
+      boardNavigation.dispose();
+    };
     bindFindClear(root);
     bindPlacementChip(root);
     root.querySelector(".jn-toolbar-fold")?.addEventListener("click", () => {
@@ -371,6 +389,9 @@ export function createTopbarController(host) {
       if (details.open && details.classList.contains('journalinator-find')) {
         details.querySelector('.journalinator-search')?.focus?.({ preventScroll: true });
       }
+      if (details.open && details.classList.contains('journalinator-board-nav')) {
+        boardNavigation.refresh(details);
+      }
       schedule();
     }));
     rail.querySelectorAll('details > summary').forEach(summary => {
@@ -380,6 +401,10 @@ export function createTopbarController(host) {
         const open = !details.open;
         details.open = open;
         summary.setAttribute('aria-expanded', String(open));
+        if (details.classList.contains('journalinator-board-nav')) {
+          if (open) boardNavigation.refresh(details);
+          else boardNavigation.close();
+        }
         if (open && details.classList.contains('journalinator-find')) {
           details.querySelector('.journalinator-search')?.focus?.({ preventScroll: true });
         }
@@ -398,6 +423,7 @@ export function createTopbarController(host) {
       for (const details of open) {
         details.open = false;
         details.querySelector(':scope > summary')?.setAttribute('aria-expanded', 'false');
+        if (details.classList.contains('journalinator-board-nav')) boardNavigation.close();
       }
       syncRailState();
     };
@@ -409,6 +435,7 @@ export function createTopbarController(host) {
       event.stopPropagation();
       details.open = false;
       details.querySelector(':scope > summary')?.setAttribute('aria-expanded', 'false');
+      if (details.classList.contains('journalinator-board-nav')) boardNavigation.close();
       details.querySelector(':scope > summary')?.focus?.({ preventScroll: true });
       syncRailState();
     };

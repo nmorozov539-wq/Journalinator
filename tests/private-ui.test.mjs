@@ -103,6 +103,7 @@ foundry.applications = {
 const { privateStore } = await import("../scripts/store/private-store.mjs");
 const { findPrivateCoordinator, PrivateEditCoordinator } = await import("../scripts/private/private-session.mjs");
 const persistence = await import("../scripts/app/private-workspace/persistence.mjs");
+const { readCameraMemory, resetCameraMemory } = await import("../scripts/app/camera-memory.mjs");
 const { t } = await import("../scripts/i18n.mjs");
 const { cardPinOrigin, originFromBox, mainPinWorld } = await import("../scripts/sizing/geometry.mjs");
 const { containsCorkPoint } = await import("../scripts/visual-boards.mjs");
@@ -137,6 +138,12 @@ async function discard(workspace, slot) {
   await workspace.editor.close().catch(() => {});
   workspace.destroy();
   slot.remove();
+}
+
+function stubCanvasRect(canvas, width = 900, height = 700) {
+  canvas.root.getBoundingClientRect = () => ({
+    left: 0, top: 0, right: width, bottom: height, width, height, x: 0, y: 0
+  });
 }
 
 function addNote(workspace, body, { layout = "plain", template = null, x = 20, y = 20 } = {}) {
@@ -1339,34 +1346,98 @@ test("private pin actions enforce reference scans, appearance transfer and local
   }
 });
 
-test("private viewport persists per workspace page and restores with the native zoom cap", async () => {
+test("private camera persists locally per workspace page and restores without touching the document", async () => {
+  resetCameraMemory();
+  const previousUser = game.user;
   const user = freshUser();
   const page = await createPageFor(user);
+  const otherUser = freshUser();
+  const otherPage = await createPageFor(otherUser);
+  const peerData = privateStore.read(otherPage);
+  peerData.layout.viewport = { x: 999, y: 888, zoom: 0.25 };
+  await privateStore.save(otherPage, peerData, privateStore.flags(otherPage).rev);
+  game.user = user;
+  const identity = { worldId: game.world.id, userId: user.id, scope: "private", workspaceId: page.id };
+  const savedView = { x: 140, y: -60, k: 0.75, width: 900, height: 700 };
   const { workspace, slot } = await mountWorkspace(page);
   try {
-    workspace.canvas.setView({ x: 140, y: -60, k: 1.4 });
-    await waitFor(() => {
-      const stored = workspace.workspace.layout?.viewport;
-      return stored && Math.abs(stored.x - 140) < 0.5 && Math.abs(stored.y + 60) < 0.5;
-    });
+    stubCanvasRect(workspace.canvas);
+    const beforeRev = privateStore.flags(page).rev;
+    const beforeData = JSON.stringify(privateStore.read(page));
+    workspace.canvas.setView({ x: 140, y: -60, k: 0.75 });
+    assert.equal(await waitFor(() => readCameraMemory(identity)?.x === 140), true);
+    assert.deepEqual(readCameraMemory(identity), savedView);
     assert.equal(workspace.canvasHistoryState().canUndo, false,
-      "a viewport-only write never creates a canvas-history step");
+      "a camera move never creates a canvas-history step");
+    assert.equal(privateStore.flags(page).rev, beforeRev,
+      "camera motion never bumps the private workspace revision");
+    assert.equal(JSON.stringify(privateStore.read(page)), beforeData,
+      "camera motion never writes the private document");
+    assert.equal(privateStore.read(page).layout.viewport, null);
     workspace.reloadWorkspace();
-    assert.ok(workspace.workspace.layout.viewport);
-    assert.equal(Math.round(workspace.workspace.layout.viewport.x), 140);
-    assert.equal(Math.round(workspace.workspace.layout.viewport.y), -60);
+    assert.equal(workspace.workspace.layout.viewport, null);
+    assert.deepEqual(workspace.canvas.callbacks.loadCamera(), savedView,
+      "the host load callback returns the local camera record");
 
-    const otherPage = await createPageFor(freshUser());
+    // A different private page never inherits this camera and ignores a peer's stored viewport.
+    game.user = otherUser;
     workspace.setPage(otherPage);
     assert.deepEqual(workspace.canvas.view, { x: 0, y: 0, k: 1 },
-      "a page without a stored viewport starts centered");
+      "a page without local camera starts from the neutral view");
+    assert.equal(workspace.canvas.hasCentered, false, "page switch resets initial framing");
+    assert.equal(workspace.canvas.callbacks.loadCamera(), null,
+      "stored private layout.viewport is never used as camera memory");
+    assert.deepEqual(privateStore.read(otherPage).layout.viewport, { x: 999, y: 888, zoom: 0.25 },
+      "a peer's stored viewport is left untouched and ignored");
+
+    // Switching back restores this player's camera through the host callback.
+    game.user = user;
     workspace.setPage(page);
-    assert.equal(Math.round(workspace.canvas.view.x), 140, "the stored viewport is restored");
-    assert.equal(Math.round(workspace.canvas.view.y), -60);
-    assert.equal(workspace.workspace.layout.viewport.zoom, 1, "persisted zoom respects the native cap");
-    assert.equal(workspace.canvas.view.k, 1, "restoring the workspace keeps the capped zoom");
+    assert.deepEqual(workspace.canvas.callbacks.loadCamera(), savedView,
+      "switching workspaces restores the player's local camera");
+    assert.equal(privateStore.flags(page).rev, beforeRev);
+    assert.equal(privateStore.read(page).layout.viewport, null);
+
+    // A fresh host (close/reopen) reads the same local record.
+    const reopened = await mountWorkspace(page);
+    try {
+      stubCanvasRect(reopened.workspace.canvas);
+      assert.deepEqual(reopened.workspace.canvas.callbacks.loadCamera(), savedView);
+      assert.equal(JSON.stringify(privateStore.read(page)), beforeData);
+    } finally {
+      await discard(reopened.workspace, reopened.slot);
+    }
   } finally {
     await discard(workspace, slot);
+    game.user = previousUser;
+    resetCameraMemory();
+  }
+});
+
+test("private camera host ignores unmounted and uninitialized view callbacks", async () => {
+  resetCameraMemory();
+  const previousUser = game.user;
+  const user = freshUser();
+  const page = await createPageFor(user);
+  const identity = { worldId: game.world.id, userId: user.id, scope: "private", workspaceId: page.id };
+  const { workspace, slot } = await mountWorkspace(page);
+  try {
+    stubCanvasRect(workspace.canvas);
+    workspace.canvas.callbacks.onViewChange({ x: 10, y: 20, k: 0.8 });
+    assert.equal(readCameraMemory(identity), null, "uninitialized canvas views are not stored");
+    workspace.canvas.hasCentered = true;
+    workspace.canvas.root.remove();
+    workspace.canvas.callbacks.onViewChange({ x: 30, y: 40, k: 0.7 });
+    assert.equal(readCameraMemory(identity), null, "unmounted canvas views are not stored");
+    slot.append(workspace.canvas.root);
+    workspace.canvas.setView({ x: 50, y: 60, k: 0.9 });
+    assert.equal(await waitFor(() => readCameraMemory(identity)?.x === 50), true);
+    assert.deepEqual(readCameraMemory(identity),
+      { x: 50, y: 60, k: 0.9, width: 900, height: 700 });
+  } finally {
+    await discard(workspace, slot);
+    game.user = previousUser;
+    resetCameraMemory();
   }
 });
 
@@ -1435,129 +1506,128 @@ test("removing the active private page clears stale board state without writing"
   }
 });
 
-test("a viewport flush is serialized behind the captured page write queue", async () => {
+test("a private page switch flushes the captured local camera without retargeting or document writes", async () => {
+  resetCameraMemory();
+  const previousUser = game.user;
   const user = freshUser();
   const page = await createPageFor(user);
   const otherPage = await createPageFor(freshUser());
   game.user = user;
+  const pageIdentity = { worldId: game.world.id, userId: user.id, scope: "private", workspaceId: page.id };
+  const otherIdentity = { worldId: game.world.id, userId: user.id, scope: "private", workspaceId: otherPage.id };
   const { workspace, slot } = await mountWorkspace(page);
   try {
+    stubCanvasRect(workspace.canvas);
     addNote(workspace, "base", { x: 10, y: 10 });
     await persist(workspace, page);
     workspace.reloadWorkspace();
-
-    let releaseFirst;
-    const firstGate = new Promise(resolve => { releaseFirst = resolve; });
+    const pageBefore = JSON.stringify(privateStore.read(page));
+    const pageRev = privateStore.flags(page).rev;
+    const otherBefore = JSON.stringify(privateStore.read(otherPage));
+    const otherRev = privateStore.flags(otherPage).rev;
     const originalSave = privateStore.save;
-    const savedRevs = [];
-    let first = true;
+    let saveCalls = 0;
     privateStore.save = async (...args) => {
-      savedRevs.push(args[2]);
-      if (first) {
-        first = false;
-        await firstGate;
-      }
+      saveCalls += 1;
       return originalSave.apply(privateStore, args);
     };
     try {
-      const pendingWrite = workspace.addLabel({ x: 205, y: 206, text: "first" });
-      workspace.pendingViewport = {
-        pageId: page.id,
-        value: { x: 21, y: 22, zoom: 1 }
-      };
-      const viewportWrite = persistence.flushViewport(workspace);
-      releaseFirst();
-      await pendingWrite;
-      await viewportWrite;
-      await persistence.waitForWrites(workspace);
-
-      const stored = privateStore.read(page);
-      assert.deepEqual(stored.layout.viewport, { x: 21, y: 22, zoom: 1 });
-      assert.equal(Object.values(stored.layout.labels).some(label => label.text === "first"), true,
-        "the viewport write used the revision produced by the earlier label write");
-
-      // A page switch captures the viewport's page even before its queued write runs.
-      workspace.pendingViewport = {
-        pageId: page.id,
-        value: { x: 31, y: 32, zoom: 1 }
-      };
+      // The settle timer has not fired yet when the page switches.
+      workspace.canvas.setView({ x: 21, y: 22, k: 0.65 });
       workspace.setPage(otherPage);
-      await persistence.waitForWrites(workspace);
-      assert.deepEqual(privateStore.read(page).layout.viewport, { x: 31, y: 32, zoom: 1 });
-      assert.equal(Object.values(privateStore.read(otherPage).layout.labels).length, 0);
-      assert.equal(savedRevs.length >= 3, true);
+      assert.deepEqual(readCameraMemory(pageIdentity),
+        { x: 21, y: 22, k: 0.65, width: 900, height: 700 },
+        "the page switch flushes the pending view to the captured old key");
+      assert.equal(readCameraMemory(otherIdentity), null,
+        "the old view is never written under the new page");
+      await new Promise(resolve => setTimeout(resolve, 220));
+      assert.equal(readCameraMemory(otherIdentity), null,
+        "a delayed old timer cannot leak into the new page after the switch");
+      assert.deepEqual(readCameraMemory(pageIdentity),
+        { x: 21, y: 22, k: 0.65, width: 900, height: 700 });
+      assert.equal(saveCalls, 0, "local camera motion and flush never call privateStore.save");
+      assert.equal(JSON.stringify(privateStore.read(page)), pageBefore);
+      assert.equal(JSON.stringify(privateStore.read(otherPage)), otherBefore);
+      assert.equal(privateStore.flags(page).rev, pageRev);
+      assert.equal(privateStore.flags(otherPage).rev, otherRev);
     } finally {
       privateStore.save = originalSave;
     }
   } finally {
     await discard(workspace, slot);
+    game.user = previousUser;
+    resetCameraMemory();
   }
 });
 
-test("private viewport writes serialize with the active editor transport in both orders", async () => {
+test("private camera movement during an open editor never conflicts with autosave in either order", async () => {
+  resetCameraMemory();
   const user = freshUser();
   const previousUser = game.user;
   game.user = user;
   const page = await createPageFor(user);
+  const identity = { worldId: game.world.id, userId: user.id, scope: "private", workspaceId: page.id };
   const { workspace, slot } = await mountWorkspace(page);
   try {
+    stubCanvasRect(workspace.canvas);
     const { note } = addNote(workspace, "# Original\n\nBody", { x: 10, y: 10 });
     await persist(workspace, page);
     workspace.reloadWorkspace();
     assert.equal((await workspace.beginEditing(note.id)).ok, true);
     const session = workspace.editor.editor._session;
+    const historyBefore = workspace.canvasHistoryState();
 
-    // Viewport first, then autosave while the viewport write is still deferred.
-    let releaseViewport;
-    const viewportGate = new Promise(resolve => { releaseViewport = resolve; });
-    const originalSave = privateStore.save;
-    let deferred = false;
-    privateStore.save = async (...args) => {
-      if (!deferred) { deferred = true; await viewportGate; }
-      return originalSave.apply(privateStore, args);
-    };
-    try {
-      workspace.pendingViewport = { pageId: page.id, value: { x: 12, y: 34, zoom: 1 } };
-      const viewportWrite = persistence.flushViewport(workspace);
-      await Promise.resolve();
-      session.setBody("# Viewport first\n\nSaved after viewport");
-      const bodyWrite = session.flush({ reason: "test-viewport-first" });
-      await Promise.resolve();
-      releaseViewport();
-      const [viewportResult, bodyResult] = await Promise.all([viewportWrite, bodyWrite]);
-      assert.equal(viewportResult.ok, true);
-      assert.equal(bodyResult.type, "noteSaveAck");
-      const stored = privateStore.read(page);
-      assert.deepEqual(stored.layout.viewport, { x: 12, y: 34, zoom: 1 });
-      assert.equal(stored.notes[note.id].body, "# Viewport first\n\nSaved after viewport");
-      assert.equal(session.state, "editing", "the editor remains healthy after the viewport write");
-    } finally {
-      privateStore.save = originalSave;
-    }
+    // Camera first: settle the local camera before the body autosave runs.
+    workspace.canvas.setView({ x: 12, y: 34, k: 0.6 });
+    assert.equal(await waitFor(() => readCameraMemory(identity)?.x === 12), true);
+    assert.deepEqual(readCameraMemory(identity),
+      { x: 12, y: 34, k: 0.6, width: 900, height: 700 });
+    assert.deepEqual(workspace.canvasHistoryState(), historyBefore,
+      "camera movement does not alter private canvas history");
+    session.setBody("# Camera first\n\nSaved after camera");
+    const firstAck = await session.flush({ reason: "test-camera-first" });
+    assert.equal(firstAck.type, "noteSaveAck");
+    let stored = privateStore.read(page);
+    assert.equal(stored.notes[note.id].body, "# Camera first\n\nSaved after camera");
+    assert.equal(stored.layout.viewport, null, "camera movement never writes the layout viewport");
+    assert.equal(session.state, "editing");
 
-    // Body first, then viewport while the autosave is deferred.
+    // Body first: camera settles while the body save is deferred; neither rev conflicts.
+    const revBefore = privateStore.flags(page).rev;
     let releaseBody;
     const bodyGate = new Promise(resolve => { releaseBody = resolve; });
-    deferred = false;
+    const originalSave = privateStore.save;
+    const savedRevs = [];
+    let deferred = false;
     privateStore.save = async (...args) => {
-      if (!deferred) { deferred = true; await bodyGate; }
+      savedRevs.push(args[2]);
+      if (!deferred) {
+        deferred = true;
+        await bodyGate;
+      }
       return originalSave.apply(privateStore, args);
     };
     try {
-      session.setBody("# Body first\n\nViewport queued behind");
+      session.setBody("# Body first\n\nCamera settled during save");
       const bodyWrite = session.flush({ reason: "test-body-first" });
       await Promise.resolve();
-      workspace.pendingViewport = { pageId: page.id, value: { x: 44, y: 55, zoom: 1 } };
-      const viewportWrite = persistence.flushViewport(workspace);
-      await Promise.resolve();
+      workspace.canvas.setView({ x: 44, y: 55, k: 0.75 });
+      assert.equal(await waitFor(() => readCameraMemory(identity)?.x === 44), true);
+      assert.equal(privateStore.flags(page).rev, revBefore,
+        "settling the local camera never writes while an editor save is pending");
       releaseBody();
-      const [bodyResult, viewportResult] = await Promise.all([bodyWrite, viewportWrite]);
-      assert.equal(bodyResult.type, "noteSaveAck");
-      assert.equal(viewportResult.ok, true);
-      const stored = privateStore.read(page);
-      assert.equal(stored.notes[note.id].body, "# Body first\n\nViewport queued behind");
-      assert.deepEqual(stored.layout.viewport, { x: 44, y: 55, zoom: 1 });
+      const bodyAck = await bodyWrite;
+      assert.equal(bodyAck.type, "noteSaveAck");
+      stored = privateStore.read(page);
+      assert.equal(stored.notes[note.id].body, "# Body first\n\nCamera settled during save");
+      assert.equal(stored.layout.viewport, null);
+      assert.equal(privateStore.flags(page).rev, revBefore + 1,
+        "only the body autosave advances the workspace revision");
+      assert.equal(savedRevs.length, 1, "camera movement enqueues no private document save");
+      assert.deepEqual(readCameraMemory(identity),
+        { x: 44, y: 55, k: 0.75, width: 900, height: 700 });
       assert.equal(session.state, "editing");
+      assert.deepEqual(workspace.canvasHistoryState(), historyBefore);
     } finally {
       privateStore.save = originalSave;
     }
@@ -1565,58 +1635,104 @@ test("private viewport writes serialize with the active editor transport in both
     await workspace.editor.close().catch(() => {});
     await discard(workspace, slot);
     game.user = previousUser;
+    resetCameraMemory();
   }
 });
 
-test("ordinary pan while editing and close with a pending viewport keep text and viewport", async () => {
+test("ordinary pan while editing and app close flush final text and local camera without document viewport writes", async () => {
+  resetCameraMemory();
   const user = freshUser();
   const previousUser = game.user;
   game.user = user;
   const page = await createPageFor(user);
+  const identity = { worldId: game.world.id, userId: user.id, scope: "private", workspaceId: page.id };
   const { workspace, slot } = await mountWorkspace(page);
+  let destroyed = false;
   try {
+    stubCanvasRect(workspace.canvas);
     const { note } = addNote(workspace, "# Pan\n\nOriginal", { x: 10, y: 10 });
     await persist(workspace, page);
     workspace.reloadWorkspace();
     assert.equal((await workspace.beginEditing(note.id)).ok, true);
     const session = workspace.editor.editor._session;
     session.setBody("# Pan\n\nEdited while panning");
+    const beforeRev = privateStore.flags(page).rev;
+    const beforeBody = privateStore.read(page).notes[note.id].body;
 
-    // Real canvas pan queues a coalesced viewport write through the workspace seam.
-    workspace.canvas.setView({ x: 90, y: 70, k: 1 });
-    await waitFor(() => privateStore.read(page).layout.viewport?.x === 90);
+    // A real canvas view change queues a coalesced local camera write, never a document write.
+    workspace.canvas.setView({ x: 90, y: 70, k: 0.8 });
+    assert.equal(await waitFor(() => readCameraMemory(identity)?.x === 90), true);
+    assert.deepEqual(readCameraMemory(identity),
+      { x: 90, y: 70, k: 0.8, width: 900, height: 700 });
     assert.equal(session.state, "editing", "ordinary panning does not stale the editor transport");
+    assert.equal(privateStore.flags(page).rev, beforeRev, "panning does not save the document");
+    assert.equal(privateStore.read(page).notes[note.id].body, beforeBody);
+    assert.equal(privateStore.read(page).layout.viewport, null);
 
-    let releaseViewport;
-    const gate = new Promise(resolve => { releaseViewport = resolve; });
-    const originalSave = privateStore.save;
-    let deferred = false;
-    privateStore.save = async (...args) => {
-      if (!deferred) { deferred = true; await gate; }
-      return originalSave.apply(privateStore, args);
-    };
-    try {
-      workspace.pendingViewport = { pageId: page.id, value: { x: 120, y: 80, zoom: 1 } };
-      const viewportWrite = persistence.flushViewport(workspace);
-      await Promise.resolve();
-      const closing = workspace.editor.close();
-      await Promise.resolve();
-      releaseViewport();
-      await viewportWrite;
-      const closed = await closing;
-      assert.equal(closed.ok, true);
-      const stored = privateStore.read(page);
-      assert.equal(stored.notes[note.id].body, "# Pan\n\nEdited while panning",
-        "close flushes the final text after the pending viewport write");
-      assert.deepEqual(stored.layout.viewport, { x: 120, y: 80, zoom: 1 });
-      assert.equal(workspace.editor.isEditing, false);
-    } finally {
-      privateStore.save = originalSave;
-    }
+    // A pending local camera is flushed during app/workspace close after final editor text.
+    workspace.canvas.setView({ x: 120, y: 80, k: 0.9 });
+    await workspace.destroy();
+    destroyed = true;
+    const stored = privateStore.read(page);
+    assert.equal(stored.notes[note.id].body, "# Pan\n\nEdited while panning",
+      "close flushes the final editor text");
+    assert.equal(stored.layout.viewport, null, "close never writes a document viewport");
+    assert.ok(privateStore.flags(page).rev > beforeRev,
+      "close saves the final editor text after the pending camera");
+    assert.deepEqual(readCameraMemory(identity),
+      { x: 120, y: 80, k: 0.9, width: 900, height: 700 },
+      "close flushes the latest pending local camera");
+    assert.equal(workspace.editor.isEditing, false);
   } finally {
-    await workspace.editor.close().catch(() => {});
-    await discard(workspace, slot);
+    if (!destroyed) await discard(workspace, slot);
+    slot.remove();
     game.user = previousUser;
+    resetCameraMemory();
+  }
+});
+
+test("shared JournalApp saves and loads local camera through its canvas callbacks without journal writes", async () => {
+  resetCameraMemory();
+  const previousUser = game.user;
+  const user = freshUser();
+  game.user = user;
+  const { app, host } = await mountJournalApp();
+  let closed = false;
+  const identity = { worldId: game.world.id, userId: user.id, scope: "shared", workspaceId: "shared" };
+  const layoutPage = game.journal.get(containers.ids.shared).pages.get(containers.ids.layoutPage);
+  const canvas = app._sharedCanvas();
+  try {
+    stubCanvasRect(canvas, 1000, 800);
+    const beforeSystem = JSON.stringify(layoutPage.system);
+    const beforeFlags = JSON.stringify(layoutPage.flags);
+    const socketBefore = env.socketLog.length;
+    canvas.setView({ x: 160, y: -40, k: 0.8 });
+    assert.equal(await waitFor(() => readCameraMemory(identity)?.x === 160), true);
+    assert.deepEqual(readCameraMemory(identity),
+      { x: 160, y: -40, k: 0.8, width: 1000, height: 800 });
+    assert.deepEqual(canvas.callbacks.loadCamera(),
+      { x: 160, y: -40, k: 0.8, width: 1000, height: 800 },
+      "shared JournalApp wires the loadCamera callback");
+    await Promise.resolve();
+    assert.equal(JSON.stringify(layoutPage.system), beforeSystem,
+      "shared camera motion never writes the journal layout document");
+    assert.equal(JSON.stringify(layoutPage.flags), beforeFlags);
+    assert.equal(env.socketLog.length, socketBefore,
+      "camera motion does not enqueue a socket write or autosave");
+
+    // App close flushes the latest pending camera locally.
+    canvas.setView({ x: 175, y: -25, k: 0.9 });
+    await app._onClose();
+    closed = true;
+    assert.deepEqual(readCameraMemory(identity),
+      { x: 175, y: -25, k: 0.9, width: 1000, height: 800 });
+    assert.equal(JSON.stringify(layoutPage.system), beforeSystem);
+    assert.equal(env.socketLog.length, socketBefore);
+  } finally {
+    if (!closed) await app._onClose?.();
+    game.user = previousUser;
+    host.remove();
+    resetCameraMemory();
   }
 });
 

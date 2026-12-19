@@ -115,6 +115,26 @@ function definitions(host) {
       host._syncSelectionControls();
       return true;
     }),
+    def("view.fitDesk", "JN.TopBar.FitDesk", category, () => {
+      const canvas = currentCanvas(host);
+      if (!canvas || typeof canvas.fitDesk !== "function") return false;
+      return canvas.fitDesk() === true;
+    }, {
+      available: () => typeof currentCanvas(host)?.fitDesk === "function"
+    }),
+    def("view.fitBoard", "JN.TopBar.NavigateBoards", category, context => {
+      const canvas = currentCanvas(host);
+      const boardId = typeof context?.boardId === "string" ? context.boardId : "";
+      if (!canvas || !boardId || typeof canvas.fitBoard !== "function") return false;
+      if (typeof canvas.listBoards === "function") {
+        let boards;
+        try { boards = canvas.listBoards(); } catch { return false; }
+        if (!Array.isArray(boards) || !boards.some(board => board?.id === boardId)) return false;
+      }
+      return canvas.fitBoard(boardId) === true;
+    }, {
+      available: () => typeof currentCanvas(host)?.fitBoard === "function"
+    }),
     def("trash.open", "JN.Actions.Trash", category, () => {
       if (host._currentView() === "private") {
         void host._privateWorkspace().openTrash();

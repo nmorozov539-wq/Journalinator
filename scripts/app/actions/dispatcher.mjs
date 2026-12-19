@@ -16,6 +16,21 @@ const TEXT_ENTRY_SELECTOR = [
   "prose-mirror", ".ProseMirror", ".editor-content"
 ].join(", ");
 
+const BOARD_NAV_ACTIVATION_SELECTOR = [
+  ".journalinator-board-nav > summary",
+  ".journalinator-board-nav .jn-board-nav-panel button"
+].join(", ");
+
+function isBoardNavigationActivation(event) {
+  if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return false;
+  const enter = event.key === "Enter" || event.key === "NumpadEnter"
+    || event.code === "Enter" || event.code === "NumpadEnter";
+  const space = event.key === " " || event.key === "Spacebar" || event.key === "Space"
+    || event.code === "Space";
+  if (!enter && !space) return false;
+  return !!event.target?.closest?.(BOARD_NAV_ACTIVATION_SELECTOR);
+}
+
 export function isTypingTarget(target) {
   return !!target?.closest?.(TEXT_ENTRY_SELECTOR);
 }
@@ -106,6 +121,11 @@ export function createActionDispatcher({
       if (handled === true || pending) return ACTION_RESULT.HANDLED;
       return ACTION_RESULT.NOT_APPLICABLE;
     }
+
+    // Board navigation owns plain Enter/NumpadEnter/Space activation on its disclosure and
+    // menu buttons; let those keys reach the focused control without exempting shortcuts or
+    // other targets from the dispatcher.
+    if (isBoardNavigationActivation(event)) return ACTION_RESULT.NOT_APPLICABLE;
 
     const typing = isTypingTarget(event.target);
     for (const { action } of candidatesFor(event)) {

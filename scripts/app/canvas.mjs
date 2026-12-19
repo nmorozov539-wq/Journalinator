@@ -22,6 +22,7 @@ import { createSelectionController } from "./canvas/selection.mjs";
 import { createSizingController } from "./canvas/sizing.mjs";
 import { createStampController } from "./canvas/stamps.mjs";
 import { createViewportController } from "./canvas/viewport.mjs";
+import { createDeskCamera } from "./canvas/desk-camera.mjs";
 import { createInputController } from "./canvas/input.mjs";
 import { createSelectionBar } from "./selection-bar.mjs";
 
@@ -289,6 +290,7 @@ export default class JournalCanvas {
     }
 
     this.viewport = createViewportController(this);
+    this.deskCamera = createDeskCamera(this);
     this.background = createBackgroundController(this);
     this.cards = createCardController(this);
     this.sizing = createSizingController(this);
@@ -539,8 +541,8 @@ export default class JournalCanvas {
   }
 
   /** Applies a clamped pan/zoom view and notifies the host. Delegates to the viewport controller. */
-  setView(view = {}) {
-    return this.viewport.setView(view);
+  setView(view = {}, options = {}) {
+    return this.viewport.setView(view, options);
   }
 
   /**
@@ -764,14 +766,14 @@ export default class JournalCanvas {
     if (this.unmeasuredCards.size) {
       for (const id of this.unmeasuredCards) this.cardSizes.delete(id);
     }
-    if (!this.hasCentered && this.notes.length && this.root.clientWidth && this.root.clientHeight) {
-      this.viewport.centerOnContent();
-      this.hasCentered = true;
-    }
     // Size/position every dirty card before pins and threads read the boxes, so the whole
     // board uses one coherent geometry pass.
     this.sizing.applyGeometry(this.root.clientWidth > 0 ? this.root.clientWidth : null);
     this.visualBoards.paintMoves();
+    // Opening framing runs after card measurement so a board fit includes overhanging paper.
+    // It only runs while !hasCentered: rerenders, peer updates and later user movement keep the
+    // active camera exactly where it is.
+    if (!this.hasCentered) this.deskCamera.ensureInitialFrame();
     const applied = this.lastAppliedView;
     const connectionChanged = this.lastAppliedConnection !== this.root.isConnected;
     if (!applied || connectionChanged
@@ -839,6 +841,7 @@ export default class JournalCanvas {
     const view = this.root.ownerDocument.defaultView;
     if (view && !this.windowResize) {
       this.windowResize = () => {
+        if (!this.hasCentered) this.deskCamera.ensureInitialFrame();
         this.#repositionFloatingPopoverOnResize();
         this.background.paint();
       };
@@ -847,6 +850,7 @@ export default class JournalCanvas {
     if (!this.rootResizeObserver && typeof ResizeObserver === "function") {
       this.rootResizeObserver = new ResizeObserver(entries => {
         this.visualBoards.setViewportSize(entries[0]?.contentRect);
+        if (!this.hasCentered) this.deskCamera.ensureInitialFrame();
         this.#repositionFloatingPopoverOnResize();
         this.background.paint();
       });
@@ -1255,6 +1259,21 @@ export default class JournalCanvas {
   /** Fits every card (or the given selection) into the viewport. Delegates to the viewport. */
   fitNotes(ids = null) {
     return this.viewport.fitNotes(ids);
+  }
+
+  /** Stable [{id, name}] list of valid boards, including empty boards and duplicate names. */
+  listBoards() {
+    return this.deskCamera.listBoards();
+  }
+
+  /** Fits one named board frame, its rotated overhanging cards and its loose items. */
+  fitBoard(id) {
+    return this.deskCamera.fitBoard(id);
+  }
+
+  /** Fits all board frames, cards and loose items; permits a temporary overview below wheel min. */
+  fitDesk() {
+    return this.deskCamera.fitDesk();
   }
 
   /**

@@ -54,7 +54,13 @@ export function createViewportController(host) {
   host.view.k=clamp(host.view.k,nativeMin(),displayLimit);
   const viewportRect = () => {
     const area = host.canvasViewport?.getBoundingClientRect();
-    return area?.width > 0 && area?.height > 0 ? area : host.root.getBoundingClientRect();
+    if (area?.width > 0 && area?.height > 0) return area;
+    const rect = host.root.getBoundingClientRect?.();
+    if (rect?.width > 0 && rect?.height > 0) return rect;
+    // Some embedded/test hosts only expose the CSS box through clientWidth/clientHeight.
+    const width = Number(host.root.clientWidth), height = Number(host.root.clientHeight);
+    if (width > 0 && height > 0) return { left: 0, top: 0, width, height, right: width, bottom: height };
+    return rect ?? area ?? { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 };
   };
   function applyTransform() {
     // Render adapters may supply view geometry directly. Apply camera policy at input
@@ -129,7 +135,9 @@ export function createViewportController(host) {
    * is world-space breathing room around the rectangle; `maxZoom` defaults to 1 so fitting a
    * single small object does not magnify it to fill the screen.
    */
-  function fitBounds(bounds, { padding = FIT_PADDING, maxZoom = FIT_MAX_ZOOM } = {}) {
+  function fitBounds(bounds, {
+    padding = FIT_PADDING, maxZoom = FIT_MAX_ZOOM, margin = 0, minZoom = null, notify = true
+  } = {}) {
     const rect = viewportRect();
     if (!(rect.width > 0) || !(rect.height > 0)) return false;
     const x = Number(bounds?.x);
@@ -141,13 +149,21 @@ export function createViewportController(host) {
     const max = Number.isFinite(Number(maxZoom))
       ? clamp(Number(maxZoom), nativeMin(), nativeMax())
       : Math.min(FIT_MAX_ZOOM,nativeMax());
+    const min = minZoom === null || minZoom === undefined
+      ? nativeMin()
+      : (Number.isFinite(Number(minZoom)) ? Math.max(0, Number(minZoom)) : nativeMin());
+    const screenMargin = Number.isFinite(Number(margin)) ? Math.max(0, Number(margin)) : 0;
+    const marginX = Math.min(screenMargin, Math.max(0, (rect.width - 1) / 2));
+    const marginY = Math.min(screenMargin, Math.max(0, (rect.height - 1) / 2));
+    const usableWidth = Math.max(Number.EPSILON, rect.width - marginX * 2);
+    const usableHeight = Math.max(Number.EPSILON, rect.height - marginY * 2);
     const x0 = x - pad;
     const y0 = y - pad;
     const framedWidth = width + pad * 2;
     const framedHeight = height + pad * 2;
-    const raw = Math.min(rect.width / framedWidth, rect.height / framedHeight);
-    host.viewUserInitiated = true;
-    host.view.k = clamp(raw, nativeMin(), max);
+    const raw = Math.min(usableWidth / framedWidth, usableHeight / framedHeight);
+    if (notify) host.viewUserInitiated = true;
+    host.view.k = Math.min(max, Math.max(Math.min(min, max), raw));
     host.view.x = (rect.width - framedWidth * host.view.k) / 2 - x0 * host.view.k;
     host.view.y = (rect.height - framedHeight * host.view.k) / 2 - y0 * host.view.k;
     host.hasCentered = true;
@@ -168,12 +184,20 @@ export function createViewportController(host) {
     return bounds ? fitBounds(bounds, { padding: FIT_PADDING, maxZoom: FIT_MAX_ZOOM }) : false;
   }
 
-  function setView(view = {}) {
+  function setView(view = {}, options = {}) {
     const x = Number(view.x), y = Number(view.y), k = Number(view.k ?? view.zoom);
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(k) || k <= 0) {
       return { ...host.view };
     }
-    host.view = { x, y, k: clamp(k, nativeMin(), nativeMax()) };
+    // Ordinary callers keep the standard wheel floor. The validated desk-overview restore may
+    // explicitly pass a lower floor derived from the current fit-desk bounds and margin.
+    const requestedMin = options?.minZoom === undefined || options?.minZoom === null
+      ? nativeMin()
+      : Math.max(0, Number(options.minZoom));
+    const min = Number.isFinite(requestedMin)
+      ? Math.min(requestedMin, nativeMax())
+      : nativeMin();
+    host.view = { x, y, k: clamp(k, min, nativeMax()) };
     host.hasCentered = true;
     host.viewUserInitiated = true;
     applyTransform();
@@ -199,7 +223,13 @@ export function createViewportController(host) {
   }
 
   function zoomAt(clientX, clientY, k) {
-    k = clamp(k, nativeMin(), nativeMax());
+    // From a temporary below-floor overview, a zoom-out request must not pull the camera up
+    // to the ordinary wheel floor. Keep the current zoom as the local floor there; zooming in
+    // is still allowed and remains anchored under the pointer. Once at or above the ordinary
+    // floor, normal clamping applies unchanged.
+    const current = host.view.k;
+    const floor = current > 0 && current < nativeMin() ? current : nativeMin();
+    k = clamp(k, floor, nativeMax());
     const rect = viewportRect();
     const px = clientX - rect.left, py = clientY - rect.top;
     host.hasCentered = true;
@@ -280,7 +310,8 @@ export function createViewportController(host) {
   }
 
   return {
-    applyTransform, centerOnContent, cardBounds, fitBounds, fitNotes, setView, setTheme,
-    toWorld, visibleWorldBounds, zoomAt, edgePanWanted, startEdgePan, edgePanTick, stopEdgePan
+    measure: viewportRect, applyTransform, centerOnContent, cardBounds, fitBounds, fitNotes,
+    setView, setTheme, toWorld, visibleWorldBounds, zoomAt, edgePanWanted, startEdgePan,
+    edgePanTick, stopEdgePan
   };
 }

@@ -58,8 +58,7 @@ export default class PrivateWorkspace {
     this.selectedNoteId = null;
     this.clipboard = [];
     this.writeTail = Promise.resolve();
-    this.viewportTimer = null;
-    this.pendingViewport = null;
+    this.cameraMemory = null;
     this.deleteConfirmPending = false;
     this.dimMatch = () => true;
     this.creationContext = null;
@@ -80,6 +79,7 @@ export default class PrivateWorkspace {
       onDeletePins: plan => this.onDeletePins(plan),
       onDeletePinsBatch: refs => this.deletePins(refs),
       onPanEnd,
+      loadCamera: () => persistence.loadCamera(this),
       onViewChange: view => persistence.queueViewport(this, view),
       onMoveCard: (id, x, y) => this.moveCard(id, x, y),
       onSetCardLayers: entries => layoutActions.setCardLayers(this,entries),
@@ -139,18 +139,15 @@ export default class PrivateWorkspace {
     this.page = nextPage;
     this.workspace = nextWorkspace;
     if (changed) {
+      persistence.cancelViewport(this);
       this.canvas.visualBoards.deactivate();
       for (const id of [...this.canvas.visualBoards.pendingMoves.keys()]) this.canvas.visualBoards.clearPending(id);
       this.canvas.visualBoards.selectedId = null;
       this.selectedNoteId = null;
       this.canvas.hasCentered = false;
+      this.canvas.viewUserInitiated = false;
       this.canvas.view = { x: 0, y: 0,
         k: Math.min(1,nativeZoomLimit(this.canvas.root?.ownerDocument?.defaultView?.devicePixelRatio??1)) };
-      const viewport = nextWorkspace?.layout?.viewport;
-      if (viewport && Number.isFinite(viewport.x) && Number.isFinite(viewport.y)
-          && Number.isFinite(viewport.zoom) && viewport.zoom > 0) {
-        this.canvas.setView({ x: viewport.x, y: viewport.y, k: viewport.zoom });
-      }
     }
     if (this.selectedNoteId && !this.workspace?.notes?.[this.selectedNoteId]) this.selectedNoteId = null;
   }
@@ -257,11 +254,7 @@ export default class PrivateWorkspace {
     this.page = null;
     this.workspace = null;
     this.selectedNoteId = null;
-    this.pendingViewport = null;
-    if (this.viewportTimer !== null) {
-      globalThis.clearTimeout?.(this.viewportTimer);
-      this.viewportTimer = null;
-    }
+    persistence.cancelViewport(this);
     this.canvas.clearSelection?.();
     this.canvas.setEditingNote?.(null);
     this.onSelectionChange(this.getSelectedNoteIds());
@@ -639,9 +632,14 @@ export default class PrivateWorkspace {
     return notesActions.removeClipboardSelection(this, options);
   }
 
+  /** Flush the pending local camera for the active private workspace page. */
+  flushCamera() {
+    return persistence.flushViewport(this);
+  }
+
   async destroy() {
-    // Save the final editor state first, then persist any pending viewport with the resulting
-    // workspace revision; a flush captured before teardown could otherwise be stale.
+    // Keep the final editor save first, then flush the local camera while the canvas is still
+    // mounted. Local camera memory never writes the workspace or touches editor revisions.
     try {
       await this.editor.destroy();
     } catch (error) {
@@ -650,7 +648,7 @@ export default class PrivateWorkspace {
     try {
       await persistence.flushViewport(this);
     } catch (error) {
-      console.error("Journalinator: private viewport flush failed", error);
+      console.error("Journalinator: private camera flush failed", error);
     }
     try { this.historyDialog?.close?.(); } catch { /* best effort */ }
     this.historyDialog = null;

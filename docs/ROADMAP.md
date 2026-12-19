@@ -1,6 +1,6 @@
 # Journalinator roadmap
 
-19 December 2026 · Local funny-branch through 27210ce · Next up is **Round 13, camera and navigation**.
+19 December 2026 · Round 13 camera and navigation reviewed · Next up is **Round 14, rendering and responsiveness**.
 
 Read the [design concept](DESIGN-CONCEPT.md) for product decisions. The [archived Round 11–12 handoff](archive/2026-12-18-round-12-roadmap.md) preserves implementation notes and superseded plans. This page tracks what remains before design work with Riv.
 
@@ -18,7 +18,7 @@ The integrated 12F suite passed 240 test files. On one local machine, two headle
 
 ## Round 12 audit and outstanding checks
 
-- **13 · Opening and creation.** Reproduce the older standalone shared toolbar creation failure with real clicks on a fresh board, GM offline. Later transfer and multiplayer tests used programmatic creation. Check the visible main pin, attachment after zoom and close/reopen persistence. Verify that empty workspaces can reach Create Board.
+- **13 · Opening and creation checked.** The earlier shared toolbar failure did not recur on a fresh 12F board with the GM offline. In Round 13 a second player saw the saved text, the visible pin stayed attached after zoom and reopen, and deleting the last board left the board tool available to draw a new one.
 - **14 · Storage decision.** Test the normal format first. Before considering a different default, prove fresh setup, interrupted setup and rollback, safe rejection of incompatible sessions, late join and revocation. Test real private transfers, publication, Cut, undo and reconnect with the split. A manually provisioned lab binding is insufficient for rollout. Keep the existing default if the gains do not justify the setup burden.
 - **15 · Placement and recovery.** Trace every creation, transfer, restore, detach and replay path. Check for items without valid board membership. Keep them discoverable and repairable. Cover delayed saves, missing destinations, incoming links, interrupted source cleanup, lost replies and independent sessions of the same user. Test both orderings of conflicting operations. Require no lost text, duplicates, broken links or stranded items before considering strict enforcement.
 - **15 · Collaboration.** Repeat with independent profiles, a GM absent during play, reconnects and an actual game system. Verify owner boundaries and access changes. Leave GM relay selectable and frozen. Decide on its removal separately after multiplayer and recovery evidence is sufficient. Preserve one-time GM setup.
@@ -32,7 +32,7 @@ Give each player one continuous camera per workspace. Reuse the [viewport contro
 3. Restore a useful saved view across close, reopen and workspace switches. Recover from corrupt data, removed boards, changed windows and unavailable storage. Respect zoom limits and preserve an intentional pan through empty space while working.
 4. Offer plain controls for a named board and the entire desk. List by stable ID with duplicate names disambiguated. Include empty boards and overhanging paper. Preserve Fit selection and note search. A distant search result must be reachable.
 
-Verify on two window sizes, two users and both workspaces. Exercise resize, zoom, switch, close, reopen, late images, an active editor and peer changes. Keep the minimap, animation and final layout for Round 16.
+Checked in disposable Foundry with two users across multiple window sizes and both workspaces. Shared and private views survived switching, with no observed page updates during navigation. Tested reload, resize, keyboard focus, distant boards, peer deletion and delayed board artwork. Clicking Fit desk while editing closed the editor and saved the text. Revisit that behavior with Riv. Keep the minimap, animation and final layout for Round 16.
 
 ## 14 · Rendering and responsiveness
 
