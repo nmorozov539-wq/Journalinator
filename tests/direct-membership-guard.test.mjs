@@ -1045,3 +1045,309 @@ test("live membership blocks board geometry history replay without consuming the
     w.restore();
   }
 });
+
+test("simultaneous move and delete serialize without a stranded or recreated card", async () => {
+  const w = await setupWorld();
+  try {
+    const noteId = "MoveDeleteNote01";
+    await w.createServerPage({
+      _id: noteId,
+      name: `jn-note-${noteId}`,
+      type: `${MODULE_ID}.note`,
+      system: noteSystem({ body: "# Move delete race" })
+    });
+    w.serverLayout.system.cards[noteId] = savedCard(100, 100, "a");
+    w.syncClients();
+    const reached = deferred();
+    const release = deferred();
+    let held = false;
+    w.bobClient.onLayoutWrite = async (changes, { write }) => {
+      if (!held && Object.hasOwn(changes, `system.cards.${noteId}.x`)) {
+        held = true;
+        reached.resolve();
+        await release.promise;
+      }
+      return write();
+    };
+    const moveTask = w.startWrite(w.bobClient, { type: "moveCard", noteId, x: 700, y: 700 });
+    await reached.promise;
+    const aliceWrites = w.aliceClient.layoutWrites.length;
+    const deleteTask = w.startReply(w.aliceClient, { type: "deleteNote", noteId });
+    await waitFor(() => w.aliceClient.layoutWrites.length > aliceWrites,
+      "delete claim attempt");
+    release.resolve();
+    const [moved, deleted] = await Promise.all([moveTask, deleteTask]);
+    assert.equal(moved, true);
+    assert.equal(deleted.type, "noteDeleteApplied");
+    const marker = w.serverShared.pages.get(noteId).system.deleted;
+    assert.ok(marker, "the note is trashed after the serialized move");
+    assert.equal(w.serverLayout.system.cards[noteId], undefined);
+    assert.equal(marker.lastCard.x, 700, "trash stores the moved card, not a stale position");
+    const lateMove = await w.startWrite(w.bobClient, { type: "moveCard", noteId, x: 100, y: 100 });
+    assert.equal(lateMove, false, "a late move cannot recreate a trashed card");
+    assert.equal(w.serverLayout.system.cards[noteId], undefined);
+    assertNoReservations(w);
+  } finally {
+    w.restore();
+  }
+});
+
+test("deleteNote claim blocks simultaneous moveCard and leaves no recreated card", async () => {
+  const w = await setupWorld();
+  try {
+    const noteId = "DeleteMoveNote02";
+    await w.createServerPage({
+      _id: noteId,
+      name: `jn-note-${noteId}`,
+      type: `${MODULE_ID}.note`,
+      system: noteSystem({ body: "# Delete move race" })
+    });
+    w.serverLayout.system.cards[noteId] = savedCard(120, 140, "a");
+    w.syncClients();
+    const entered = deferred();
+    const release = deferred();
+    w.aliceClient.onPageWrite = async (changes, { serverPage, write }) => {
+      if (serverPage.id === noteId && Object.hasOwn(changes, "system.deleted")) {
+        entered.resolve();
+        await release.promise;
+      }
+      return write();
+    };
+    const deleteTask = w.startReply(w.aliceClient, { type: "deleteNote", noteId });
+    await entered.promise;
+    const owned = Object.values(w.reservations()).filter(record => record.by === ALICE_ID);
+    assert.equal(owned.length, 1);
+    assert.deepEqual(owned[0].members, [{ kind: "cards", id: noteId }]);
+    const bobWrites = w.bobClient.layoutWrites.length;
+    const moveTask = w.startWrite(w.bobClient, { type: "moveCard", noteId, x: 800, y: 800 });
+    await waitFor(() => w.bobClient.layoutWrites.length > bobWrites, "move claim attempt");
+    release.resolve();
+    const [deleted, moved] = await Promise.all([deleteTask, moveTask]);
+    assert.equal(deleted.type, "noteDeleteApplied");
+    assert.equal(moved, false);
+    assert.ok(w.serverShared.pages.get(noteId).system.deleted);
+    assert.equal(w.serverLayout.system.cards[noteId], undefined);
+    assertNoReservations(w);
+  } finally {
+    w.restore();
+  }
+});
+
+test("restore card-reuse retry holds its keyed claim against a competing delete", async () => {
+  const w = await setupWorld();
+  try {
+    const noteId = "RestoreDelete001";
+    await w.createServerPage({
+      _id: noteId,
+      name: `jn-note-${noteId}`,
+      type: `${MODULE_ID}.note`,
+      system: noteSystem({
+        body: "# Restore race",
+        deleted: {
+          at: w.clock.now, by: ALICE_ID, undoId: "RestoreRace00001",
+          lastCard: savedCard(100, 100, "a")
+        }
+      })
+    });
+    w.syncClients();
+    let failClear = true;
+    w.aliceClient.onPageWrite = async (changes, { write }) => {
+      if (failClear && Object.hasOwn(changes, "system.deleted")) {
+        failClear = false;
+        throw new Error("injected marker clear failure");
+      }
+      return write();
+    };
+    const partial = await w.startReply(w.aliceClient, { type: "restoreNote", noteId });
+    assert.equal(partial.type, "noteRestorePartial");
+    assert.ok(w.serverShared.pages.get(noteId).system.deleted);
+    assert.ok(w.serverLayout.system.cards[noteId]);
+    w.aliceClient.onPageWrite = null;
+    w.syncClients();
+
+    const entered = deferred();
+    const release = deferred();
+    w.aliceClient.onPageWrite = async (changes, { serverPage, write }) => {
+      if (serverPage.id === noteId && Object.hasOwn(changes, "system.deleted")) {
+        entered.resolve();
+        await release.promise;
+      }
+      return write();
+    };
+    const restoreTask = w.startReply(w.aliceClient, { type: "restoreNote", noteId });
+    await entered.promise;
+    const owned = Object.values(w.reservations()).filter(record => record.by === ALICE_ID);
+    assert.equal(owned.length, 1);
+    assert.deepEqual(owned[0].members, [{ kind: "cards", id: noteId }],
+      "card-reuse restore still holds the per-card claim");
+    const bobWrites = w.bobClient.layoutWrites.length;
+    const deleteTask = w.startReply(w.bobClient, { type: "deleteNote", noteId });
+    await waitFor(() => w.bobClient.layoutWrites.length > bobWrites,
+      "competing delete claim attempt");
+    release.resolve();
+    const [restored, removed] = await Promise.all([restoreTask, deleteTask]);
+    assert.equal(restored.type, "noteRestoreApplied");
+    assert.equal(removed.type, "noteDeleteRejected",
+      "the competing delete cannot remove the card after restore wins");
+    assert.equal(w.serverShared.pages.get(noteId).system.deleted, null);
+    assert.ok(w.serverLayout.system.cards[noteId],
+      "the restored live note keeps its card");
+    assertNoReservations(w);
+  } finally {
+    w.restore();
+  }
+});
+
+test("restoreNote keyed claim serializes against same-card history replay", async () => {
+  const w = await setupWorld();
+  try {
+    const noteId = "RestoreHistory01";
+    await w.createServerPage({
+      _id: noteId,
+      name: `jn-note-${noteId}`,
+      type: `${MODULE_ID}.note`,
+      system: noteSystem({ body: "# History restore race" })
+    });
+    w.serverLayout.system.cards[noteId] = savedCard(100, 100, "a");
+    w.syncClients();
+    clearDirectHistory({ userId: ALICE_ID, shared: w.aliceClient.shared });
+    const removed = await w.startReply(w.aliceClient, {
+      type: "deleteNote", noteId, undoId: "HistoryUndo00001"
+    });
+    assert.equal(removed.type, "noteDeleteApplied");
+    assert.equal(directHistoryState({
+      userId: ALICE_ID, shared: w.aliceClient.shared
+    }).canUndo, true);
+
+    const entered = deferred();
+    const release = deferred();
+    w.aliceClient.onLayoutWrite = async (changes, { write }) => {
+      if (Object.hasOwn(changes, `system.cards.${noteId}`)) {
+        entered.resolve();
+        await release.promise;
+      }
+      return write();
+    };
+    const restoreTask = w.startReply(w.aliceClient, { type: "restoreNote", noteId });
+    await entered.promise;
+    const owned = Object.values(w.reservations()).filter(record => record.by === ALICE_ID);
+    assert.equal(owned.length, 1);
+    assert.deepEqual(owned[0].members, [{ kind: "cards", id: noteId }]);
+    const writesBefore = w.aliceClient.layoutWrites.length;
+    const notices = [];
+    const historyTask = replayDirectHistory("undo", {
+      userId: ALICE_ID, shared: w.aliceClient.shared,
+      notify: message => notices.push(message)
+    });
+    await waitFor(() => w.aliceClient.layoutWrites.length > writesBefore,
+      "history claim attempt");
+    release.resolve();
+    const [restored, replayed] = await Promise.all([restoreTask, historyTask]);
+    assert.equal(restored.type, "noteRestoreApplied");
+    assert.equal(replayed, false, "competing history replay refuses while the claim is held");
+    assert.equal(w.serverShared.pages.get(noteId).system.deleted, null);
+    assert.ok(w.serverLayout.system.cards[noteId]);
+    assertNoReservations(w);
+    w.aliceClient.onLayoutWrite = null;
+  } finally {
+    w.restore();
+  }
+});
+
+test("deleteNote without undoId accepts Foundry-canonical null on the first write", async () => {
+  const w = await setupWorld();
+  try {
+    const noteId = "FoundryNullUndo1";
+    const page = await w.createServerPage({
+      _id: noteId,
+      name: `jn-note-${noteId}`,
+      type: `${MODULE_ID}.note`,
+      system: noteSystem({ body: "# Canonical trash marker" })
+    });
+    w.serverLayout.system.cards[noteId] = savedCard(100, 100, "a");
+    w.syncClients();
+    const originalUpdate = page.update.bind(page);
+    page.update = async (changes, options) => {
+      const result = await originalUpdate(changes, options);
+      if (result !== null && result !== false && page.system?.deleted
+          && !Object.hasOwn(page.system.deleted, "undoId")) {
+        page.system.deleted.undoId = null;
+      }
+      return result;
+    };
+    try {
+      const outcome = await w.startReply(w.aliceClient, { type: "deleteNote", noteId });
+      assert.equal(outcome.type, "noteDeleteApplied",
+        "the first write must not degrade to a partial conflict");
+      assert.equal(outcome.ok, true);
+      assert.equal(outcome.partial, false);
+      assert.deepEqual(outcome.applied, { page: true, card: true });
+      assert.equal(page.system.deleted.undoId, null);
+      assert.equal(w.serverLayout.system.cards[noteId], undefined);
+      assertNoReservations(w);
+    } finally {
+      page.update = originalUpdate;
+    }
+  } finally {
+    w.restore();
+  }
+});
+
+test("stale delete retry after a peer restore refuses and preserves the restored card", async () => {
+  const w = await setupWorld();
+  try {
+    const noteId = "RestoredDontDie1";
+    const page = await w.createServerPage({
+      _id: noteId,
+      name: `jn-note-${noteId}`,
+      type: `${MODULE_ID}.note`,
+      system: noteSystem({ body: "# Restore race" })
+    });
+    w.serverLayout.system.cards[noteId] = savedCard(100, 100, "a");
+    w.syncClients();
+
+    let failedCard = false;
+    w.aliceClient.onLayoutWrite = async (changes, { write }) => {
+      if (!failedCard && Object.hasOwn(changes, `system.cards.-=${noteId}`)) {
+        failedCard = true;
+        throw new Error("injected card removal failure");
+      }
+      return write();
+    };
+    const partial = await w.startReply(w.aliceClient, {
+      type: "deleteNote", noteId, undoId: "StaleDelete00001"
+    });
+    assert.equal(partial.type, "noteDeletePartial");
+    assert.ok(w.serverShared.pages.get(noteId).system.deleted);
+    assert.ok(w.serverLayout.system.cards[noteId]);
+    assert.ok(w.aliceClient.layout.system.cards[noteId],
+      "Alice's stale cache still has the failed-removal card");
+    assert.ok(w.serverShared.pages.get(noteId).system.deleted);
+    w.aliceClient.onLayoutWrite = null;
+
+    w.syncClient(w.bobClient);
+    const restored = await w.startReply(w.bobClient, { type: "restoreNote", noteId });
+    assert.equal(restored.type, "noteRestoreApplied");
+    assert.equal(w.serverShared.pages.get(noteId).system.deleted, null);
+    assert.ok(w.serverLayout.system.cards[noteId]);
+    assert.ok(w.aliceClient.shared.pages.get(noteId).system.deleted,
+      "Alice has not observed the peer restore");
+    clearDirectHistory({ userId: ALICE_ID, shared: w.aliceClient.shared });
+
+    const stale = await w.startReply(w.aliceClient, {
+      type: "deleteNote", noteId, undoId: "StaleDelete00001"
+    });
+    assert.equal(stale.type, "noteDeleteRejected",
+      "a stale delete retry must not remove a restored note's card");
+    assert.equal(w.serverShared.pages.get(noteId).system.deleted, null);
+    assert.ok(w.serverLayout.system.cards[noteId],
+      "the restored card is preserved");
+    assert.equal(page.system.deleted, null);
+    assert.equal(directHistoryState({
+      userId: ALICE_ID, shared: w.aliceClient.shared
+    }).canUndo, false, "the refused stale delete creates no phantom history step");
+    assertNoReservations(w);
+  } finally {
+    w.restore();
+  }
+});

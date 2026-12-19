@@ -10,8 +10,9 @@ import {
 import {
   BOARD_GEOMETRY_RESERVATIONS_KEY, BOARD_GEOMETRY_TTL_MS, BOARD_RESERVATION_MEMBERSHIP
 } from "../scripts/socket/direct-board-guard.mjs";
-import { buildClipboardTransfer } from "../scripts/private-transfer.mjs";
-import { sharedSourceExpectation } from "../scripts/clipboard-model.mjs";
+import { buildClipboardTransfer, importPrivateTransfer } from "../scripts/private-transfer.mjs";
+import { sharedSourceExpectation, stableHash } from "../scripts/clipboard-model.mjs";
+import { readLinks } from "../scripts/board/link-store.mjs";
 import { privateStore } from "../scripts/store/private-store.mjs";
 import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
 
@@ -1115,6 +1116,536 @@ test("direct publication replays from a stale independent cache after source edi
     assert.equal(staleAlice.pageWrites.length, 0);
     assert.equal(w.serverLayout.system.cards[pastedId].boardId !== undefined, true);
     assert.ok(w.serverLayout.system.subBoards[w.serverLayout.system.cards[pastedId].boardId]);
+    assert.deepEqual(Object.keys(w.reservations()), []);
+  } finally {
+    w.restore();
+  }
+});
+
+test("stale independent cache Cut refuses a private destination removed changed or reassigned", async () => {
+  for (const mode of ["removed", "changed", "reassigned"]) {
+    const w = await setupWorld();
+    try {
+      const sourceId = "ClipSourceNote01";
+      const expectation = sharedSourceExpectation(w.aliceClient.shared.pages,
+        w.aliceClient.layout.system, [sourceId], []);
+      const transfer = buildClipboardTransfer({
+        kind: "shared", pages: w.aliceClient.shared.pages, layout: w.aliceClient.layout.system
+      }, { noteIds: [sourceId], freePinIds: [], fromUserId: ALICE_ID });
+      game.user = w.alice;
+      const privatePage = await privateStore.createFor(w.alice);
+      const inspected = privateStore.inspectWorkspace(privatePage);
+      assert.equal(inspected.ok, true, String(inspected.reason));
+      const before = {
+        notes: new Set(Object.keys(inspected.workspace.notes ?? {})),
+        cards: new Set(Object.keys(inspected.workspace.layout?.cards ?? {})),
+        labels: new Set(Object.keys(inspected.workspace.layout?.labels ?? {})),
+        pins: new Set(Object.keys(inspected.workspace.layout?.pins ?? {})),
+        pinLinks: new Set(Object.keys(inspected.workspace.layout?.pinLinks ?? {}))
+      };
+      const imported = importPrivateTransfer(inspected.workspace, transfer, ALICE_ID);
+      const workspace = imported.workspace;
+      const hashes = { notes: {}, cards: {}, labels: {}, pins: {}, pinLinks: {} };
+      for (const id of imported.imported) {
+        hashes.notes[id] = stableHash(workspace.notes[id]);
+        hashes.cards[id] = stableHash(workspace.layout.cards[id]);
+      }
+      for (const kind of ["labels", "pins", "pinLinks"]) {
+        for (const [id, value] of Object.entries(workspace.layout[kind] ?? {})) {
+          if (!before[kind].has(id)) hashes[kind][id] = stableHash(value);
+        }
+      }
+      const suffix = mode === "removed" ? "Rem" : mode === "changed" ? "Chg" : "Own";
+      const destinationOperationId = `PrivateCutDst${suffix}01`;
+      const cleanupOperationId = `PrivateCutCln${suffix}01`;
+      workspace.clipboardReceipts = workspace.clipboardReceipts ?? {};
+      workspace.clipboardReceipts[destinationOperationId] = {
+        userId: ALICE_ID, sourceHash: stableHash(expectation),
+        noteIds: imported.imported.slice(), freePinIds: imported.importedFreePins.slice(),
+        hashes, at: Date.now()
+      };
+      await privateStore.save(privatePage, workspace, inspected.rev, { origin: "client" });
+      const container = w.env.journal.get(w.containers.ids.private);
+      const live = container.pages.get(privatePage.id);
+      const freshSnapshot = {
+        id: live.id, _id: live._id, name: live.name, type: live.type, parent: live.parent,
+        ownership: structuredClone(live.ownership ?? {}),
+        flags: structuredClone(live.flags ?? {}),
+        system: structuredClone(live.system ?? {})
+      };
+      const stale = new FakePage({
+        _id: live.id, name: live.name, type: live.type,
+        ownership: structuredClone(live.ownership ?? {}),
+        flags: structuredClone(live.flags ?? {}),
+        system: structuredClone(live.system ?? {})
+      }, container);
+      container.pages.set(privatePage.id, stale);
+      let hookResult;
+      if (mode === "removed") {
+        hookResult = [];
+      } else {
+        if (mode === "changed") {
+          const parsed = JSON.parse(freshSnapshot.flags[MODULE_ID].private.workspace);
+          parsed.notes[imported.imported[0]].body = "destination changed after receipt";
+          freshSnapshot.flags[MODULE_ID].private.workspace = JSON.stringify(parsed);
+        } else {
+          freshSnapshot.flags[MODULE_ID].private.ownerUserId = BOB_ID;
+          freshSnapshot.flags[MODULE_ID].private.pendingOwnerUserId = null;
+          freshSnapshot.ownership = { default: 0, [BOB_ID]: 3 };
+        }
+        hookResult = [freshSnapshot];
+      }
+      w.setDatabaseHook(id => id === privatePage.id ? hookResult : undefined);
+      const removed = await w.startReply(w.aliceClient, {
+        type: "clipboardRemoveShared", operationId: cleanupOperationId,
+        destinationOperationId, destinationPrivatePageId: privatePage.id,
+        noteIds: [sourceId], freePinIds: [], expectation
+      });
+      assert.equal(removed.type, "clipboardRejected", `${mode} private destination must refuse Cut`);
+      assert.equal(removed.reason, "destination-unconfirmed");
+      assert.equal(w.serverShared.pages.get(sourceId).system.deleted, null,
+        "shared source remains intact");
+      assert.ok(w.serverLayout.system.cards[sourceId]);
+      assert.ok(stale.flags?.[MODULE_ID]?.private?.workspace
+        ?.includes("clipboardReceipts"), "private cache was not mutated by Cut");
+      assert.deepEqual(Object.keys(w.reservations()), []);
+    } finally {
+      w.restore();
+    }
+  }
+});
+
+test("Cut recovers a lost final receipt ack and replays without writes", async () => {
+  const w = await setupWorld();
+  try {
+    const sourceId = "ClipSourceNote01";
+    const expectation = sharedSourceExpectation(w.aliceClient.shared.pages,
+      w.aliceClient.layout.system, [sourceId], []);
+    const transfer = buildClipboardTransfer({
+      kind: "shared", pages: w.aliceClient.shared.pages, layout: w.aliceClient.layout.system
+    }, { noteIds: [sourceId], freePinIds: [], fromUserId: ALICE_ID });
+    const destinationOperationId = "AckCutPaste00001";
+    const pasted = await w.startReply(w.aliceClient, pasteRequest(
+      destinationOperationId, transfer, 100, 100, {
+        sourceExpectation: expectation, sourceNoteIds: [sourceId], sourceFreePinIds: []
+      }
+    ));
+    assert.equal(pasted.type, "clipboardPasteApplied");
+    const operationId = "AckCutCleanup0001";
+    let lost = false;
+    w.aliceClient.onLayoutWrite = async (changes, { write }) => {
+      const result = await write();
+      const finalReceipt = Object.entries(changes).some(([key, value]) =>
+        key.includes("clipboardReceipts") && value?.type === "clipboardSourceRemoved");
+      if (!lost && finalReceipt) {
+        lost = true;
+        throw new Error("lost final Cut acknowledgement");
+      }
+      return result;
+    };
+    const request = {
+      type: "clipboardRemoveShared", operationId,
+      destinationOperationId, noteIds: [sourceId], freePinIds: [], expectation
+    };
+    const removed = await w.startReply(w.aliceClient, request);
+    assert.equal(lost, true);
+    assert.equal(removed.type, "clipboardSourceRemoved");
+    assert.equal(removed.recovered, true);
+    assert.ok(w.serverShared.pages.get(sourceId).system.deleted);
+    assert.equal(w.serverLayout.system.cards[sourceId], undefined);
+    assert.deepEqual(Object.keys(w.reservations()), []);
+    w.aliceClient.onLayoutWrite = null;
+    const writesBefore = w.aliceClient.layoutWrites.length;
+    const pageWritesBefore = w.aliceClient.pageWrites.length;
+    const replay = await w.startReply(w.aliceClient, request);
+    assert.equal(replay.type, "clipboardSourceRemoved");
+    assert.equal(replay.replayed, true);
+    assert.equal(w.aliceClient.layoutWrites.length, writesBefore,
+      "fresh completed replay writes no layout");
+    assert.equal(w.aliceClient.pageWrites.length, pageWritesBefore);
+  } finally {
+    w.restore();
+  }
+});
+
+test("Cut refuses disconnected reads and retries the same operation after recovery", async () => {
+  const w = await setupWorld();
+  try {
+    const sourceId = "ClipSourceNote01";
+    const expectation = sharedSourceExpectation(w.aliceClient.shared.pages,
+      w.aliceClient.layout.system, [sourceId], []);
+    const transfer = buildClipboardTransfer({
+      kind: "shared", pages: w.aliceClient.shared.pages, layout: w.aliceClient.layout.system
+    }, { noteIds: [sourceId], freePinIds: [], fromUserId: ALICE_ID });
+    const destinationOperationId = "DropCutPaste0001";
+    const pasted = await w.startReply(w.aliceClient, pasteRequest(
+      destinationOperationId, transfer, 100, 100, {
+        sourceExpectation: expectation, sourceNoteIds: [sourceId], sourceFreePinIds: []
+      }
+    ));
+    assert.equal(pasted.type, "clipboardPasteApplied");
+    const operationId = "DropCutCleanup001";
+    let disconnected = false;
+    w.setDatabaseHook(() => {
+      if (disconnected) throw new Error("synthetic disconnect");
+    });
+    w.aliceClient.onLayoutWrite = async (changes, { write }) => {
+      const result = await write();
+      if (!disconnected && Object.entries(changes).some(([key, value]) =>
+        key.includes("clipboardReceipts") && value?.type === "clipboardSourcePending")) {
+        disconnected = true;
+      }
+      return result;
+    };
+    const request = {
+      type: "clipboardRemoveShared", operationId,
+      destinationOperationId, noteIds: [sourceId], freePinIds: [], expectation
+    };
+    const dropped = await w.startReply(w.aliceClient, request);
+    assert.equal(disconnected, true);
+    assert.equal(dropped.type, "clipboardRejected");
+    assert.equal(dropped.reason, "partial-source");
+    assert.equal(w.serverShared.pages.get(sourceId).system.deleted, null,
+      "no destructive write occurs after the disconnected read");
+    assert.equal(w.serverLayout.system.cards[sourceId].x, 1500);
+    assert.deepEqual(Object.keys(w.reservations()), []);
+
+    disconnected = false;
+    w.aliceClient.onLayoutWrite = null;
+    const repaired = await w.startReply(w.aliceClient, request);
+    assert.equal(repaired.type, "clipboardSourceRemoved");
+    assert.ok(w.serverShared.pages.get(sourceId).system.deleted);
+    assert.equal(w.serverLayout.system.cards[sourceId], undefined);
+    assert.deepEqual(Object.keys(w.reservations()), []);
+  } finally {
+    w.restore();
+  }
+});
+
+test("cancelled Cut pending receipt writes nothing destructive and retries under the same operation", async () => {
+  const w = await setupWorld();
+  try {
+    const sourceId = "ClipSourceNote01";
+    const expectation = sharedSourceExpectation(w.aliceClient.shared.pages,
+      w.aliceClient.layout.system, [sourceId], []);
+    const transfer = buildClipboardTransfer({
+      kind: "shared", pages: w.aliceClient.shared.pages, layout: w.aliceClient.layout.system
+    }, { noteIds: [sourceId], freePinIds: [], fromUserId: ALICE_ID });
+    const destinationOperationId = "CancelCutPaste01";
+    const pasted = await w.startReply(w.aliceClient, pasteRequest(
+      destinationOperationId, transfer, 100, 100, {
+        sourceExpectation: expectation, sourceNoteIds: [sourceId], sourceFreePinIds: []
+      }
+    ));
+    assert.equal(pasted.type, "clipboardPasteApplied");
+    const operationId = "CancelCutClean0001";
+    let cancelled = false;
+    w.aliceClient.onLayoutWrite = async (changes, { write }) => {
+      if (!cancelled && Object.entries(changes).some(([key, value]) =>
+        key.includes("clipboardReceipts") && value?.type === "clipboardSourcePending")) {
+        cancelled = true;
+        return null;
+      }
+      return write();
+    };
+    const request = {
+      type: "clipboardRemoveShared", operationId,
+      destinationOperationId, noteIds: [sourceId], freePinIds: [], expectation
+    };
+    const refused = await w.startReply(w.aliceClient, request);
+    assert.equal(cancelled, true);
+    assert.equal(refused.type, "clipboardRejected");
+    assert.equal(refused.reason, "receipt-write-failed");
+    assert.equal(w.serverShared.pages.get(sourceId).system.deleted, null);
+    assert.equal(w.receipts()[`${ALICE_ID}_${operationId}`], undefined);
+    assert.deepEqual(Object.keys(w.reservations()), []);
+
+    w.aliceClient.onLayoutWrite = null;
+    const repaired = await w.startReply(w.aliceClient, request);
+    assert.equal(repaired.type, "clipboardSourceRemoved");
+    assert.ok(w.serverShared.pages.get(sourceId).system.deleted);
+    assert.equal(w.serverLayout.system.cards[sourceId], undefined);
+    assert.deepEqual(Object.keys(w.reservations()), []);
+  } finally {
+    w.restore();
+  }
+});
+
+test("Cut cleans one expired foreign claim and preserves a live disjoint claim", async () => {
+  const w = await setupWorld();
+  try {
+    const sourceId = "ClipSourceNote01";
+    const expectation = sharedSourceExpectation(w.aliceClient.shared.pages,
+      w.aliceClient.layout.system, [sourceId], []);
+    const transfer = buildClipboardTransfer({
+      kind: "shared", pages: w.aliceClient.shared.pages, layout: w.aliceClient.layout.system
+    }, { noteIds: [sourceId], freePinIds: [], fromUserId: ALICE_ID });
+    const destinationOperationId = "ExpireCutPaste01";
+    const pasted = await w.startReply(w.aliceClient, pasteRequest(
+      destinationOperationId, transfer, 100, 100, {
+        sourceExpectation: expectation, sourceNoteIds: [sourceId], sourceFreePinIds: []
+      }
+    ));
+    assert.equal(pasted.type, "clipboardPasteApplied");
+    const liveKey = "ForeignLive00001";
+    const expiredKey = "ForeignExpired1";
+    const live = {
+      kind: BOARD_RESERVATION_MEMBERSHIP, by: BOB_ID,
+      at: w.clock.now, expires: w.clock.now + BOARD_GEOMETRY_TTL_MS,
+      members: [{ kind: "labels", id: "ForeignLabel0001" }]
+    };
+    const expired = {
+      kind: BOARD_RESERVATION_MEMBERSHIP, by: BOB_ID,
+      at: w.clock.now - 2 * BOARD_GEOMETRY_TTL_MS,
+      expires: w.clock.now - BOARD_GEOMETRY_TTL_MS,
+      members: [{ kind: "labels", id: "OldLabel00000001" }]
+    };
+    await w.serverLayout.update({
+      [`flags.${MODULE_ID}.${BOARD_GEOMETRY_RESERVATIONS_KEY}.${liveKey}`]: live,
+      [`flags.${MODULE_ID}.${BOARD_GEOMETRY_RESERVATIONS_KEY}.${expiredKey}`]: expired
+    });
+    const removed = await w.startReply(w.aliceClient, {
+      type: "clipboardRemoveShared", operationId: "ExpireCutClean001",
+      destinationOperationId, noteIds: [sourceId], freePinIds: [], expectation
+    });
+    assert.equal(removed.type, "clipboardSourceRemoved");
+    assert.deepEqual(w.reservations(), { [liveKey]: live },
+      "expired foreign claim is cleaned and the live disjoint claim stays untouched");
+    assert.ok(w.serverShared.pages.get(sourceId).system.deleted);
+  } finally {
+    w.restore();
+  }
+});
+
+test("peer edit to an affected external link refuses Cut repair without clobbering it", async () => {
+  const w = await setupWorld({
+    notes: [
+      { id: "ClipSourceNote01", body: "clipboard source" },
+      { id: "PeerLinkNote0001", body: "peer link owner" }
+    ],
+    cards: {
+      ClipSourceNote01: card(1500, 100, "src"),
+      PeerLinkNote0001: card(1600, 300, "src")
+    }
+  });
+  try {
+    const sourceId = "ClipSourceNote01";
+    const peerId = "PeerLinkNote0001";
+    const linkBefore = {
+      id: "PeerCutLink00001", targetId: sourceId, sourceAnchorId: "main",
+      targetAnchorId: "main", label: "original", direction: "none", color: "",
+      lineStyle: "solid", origin: "drawn", edited: false, createdBy: ALICE_ID,
+      routeAnchors: [{ noteId: sourceId, anchorId: "main" }]
+    };
+    await w.serverShared.pages.get(peerId).update({ "system.links": [linkBefore] });
+    w.syncClients();
+    const expectation = sharedSourceExpectation(w.aliceClient.shared.pages,
+      w.aliceClient.layout.system, [sourceId], []);
+    const transfer = buildClipboardTransfer({
+      kind: "shared", pages: w.aliceClient.shared.pages, layout: w.aliceClient.layout.system
+    }, { noteIds: [sourceId], freePinIds: [], fromUserId: ALICE_ID });
+    const destinationOperationId = "PeerCutPaste001";
+    const pasted = await w.startReply(w.aliceClient, pasteRequest(
+      destinationOperationId, transfer, 100, 100, {
+        sourceExpectation: expectation, sourceNoteIds: [sourceId], sourceFreePinIds: []
+      }
+    ));
+    assert.equal(pasted.type, "clipboardPasteApplied");
+    let interrupted = false;
+    w.aliceClient.onPageWrite = async (changes, { serverPage, write }) => {
+      if (!interrupted && serverPage.id === peerId) {
+        interrupted = true;
+        throw new Error("interrupted link cleanup");
+      }
+      return write();
+    };
+    const request = {
+      type: "clipboardRemoveShared", operationId: "PeerCutCleanup01",
+      destinationOperationId, noteIds: [sourceId], freePinIds: [], expectation
+    };
+    const partial = await w.startReply(w.aliceClient, request);
+    assert.equal(interrupted, true);
+    assert.equal(partial.type, "clipboardRejected");
+    assert.equal(partial.reason, "partial-source");
+    assert.equal(w.serverShared.pages.get(sourceId).system.deleted, null);
+    w.aliceClient.onPageWrite = null;
+
+    const peerEdit = {
+      ...linkBefore,
+      label: "peer edited",
+      routeAnchors: [{ noteId: peerId, anchorId: "main" }]
+    };
+    await w.serverShared.pages.get(peerId).update({ "system.links": [peerEdit] });
+    const conflict = await w.startReply(w.aliceClient, request);
+    assert.equal(conflict.type, "clipboardRejected");
+    assert.equal(conflict.reason, "source-conflict");
+    assert.equal(w.serverShared.pages.get(sourceId).system.deleted, null,
+      "source stays intact while the graph changed");
+    assert.deepEqual(w.serverShared.pages.get(peerId).system.links, [peerEdit],
+      "the peer link edit is preserved");
+    assert.deepEqual(Object.keys(w.reservations()), []);
+
+    await w.serverShared.pages.get(peerId).update({ "system.links": [linkBefore] });
+    const repaired = await w.startReply(w.aliceClient, request);
+    assert.equal(repaired.type, "clipboardSourceRemoved");
+    assert.ok(w.serverShared.pages.get(sourceId).system.deleted);
+    assert.equal(w.serverLayout.system.cards[sourceId], undefined);
+    assert.deepEqual(readLinks(w.serverShared.pages.get(peerId))[0].routeAnchors, [],
+      "the original planned route cleanup still applies after the peer change is undone");
+  } finally {
+    w.restore();
+  }
+});
+
+test("stale independent cache Cut refuses a shared destination removed or changed after paste", async () => {
+  for (const mode of ["removed", "changed"]) {
+    const w = await setupWorld();
+    try {
+      const sourceId = "ClipSourceNote01";
+      const expectation = sharedSourceExpectation(w.aliceClient.shared.pages,
+        w.aliceClient.layout.system, [sourceId], []);
+      const transfer = buildClipboardTransfer({
+        kind: "shared", pages: w.aliceClient.shared.pages, layout: w.aliceClient.layout.system
+      }, { noteIds: [sourceId], freePinIds: [], fromUserId: ALICE_ID });
+      const destinationOperationId = `CutDestPaste${mode === "removed" ? "A" : "B"}001`;
+      const pasted = await w.startReply(w.aliceClient, pasteRequest(
+        destinationOperationId, transfer, 100, 100, {
+          sourceExpectation: expectation, sourceNoteIds: [sourceId], sourceFreePinIds: []
+        }
+      ));
+      assert.equal(pasted.type, "clipboardPasteApplied");
+      const destId = pasted.noteIds[0];
+      if (mode === "removed") {
+        await w.serverLayout.update({ [`system.cards.-=${destId}`]: null });
+      } else {
+        await w.serverLayout.update({ [`system.cards.${destId}.x`]: 250 });
+      }
+      assert.ok(w.aliceClient.layout.system.cards[destId],
+        "the stale cache still shows the original destination");
+      const cleanupOperationId = `CutDestCleanup${mode === "removed" ? "A" : "B"}1`;
+      const removed = await w.startReply(w.aliceClient, {
+        type: "clipboardRemoveShared", operationId: cleanupOperationId,
+        destinationOperationId, noteIds: [sourceId], freePinIds: [], expectation
+      });
+      assert.equal(removed.type, "clipboardRejected", `${mode} destination must refuse Cut`);
+      assert.equal(removed.reason, "destination-unconfirmed");
+      assert.equal(w.serverShared.pages.get(sourceId).system.deleted, null,
+        "the source remains intact after destination evidence changed");
+      assert.ok(w.serverLayout.system.cards[sourceId]);
+      assert.deepEqual(Object.keys(w.reservations()), []);
+    } finally {
+      w.restore();
+    }
+  }
+});
+
+test("multi-note Cut resumes after a marker interruption with bounded broad reads", async () => {
+  const ids = [
+    "ClipBatchNote001", "ClipBatchNote002", "ClipBatchNote003", "ClipBatchNote004"
+  ];
+  const w = await setupWorld({
+    notes: ids.map(id => ({ id, body: `cut batch ${id}` })),
+    cards: Object.fromEntries(ids.map((id, index) => [
+      id, card(1500 + index * 40, 100, "src")
+    ])),
+    databaseMode: "broad"
+  });
+  try {
+    const expectation = sharedSourceExpectation(w.aliceClient.shared.pages,
+      w.aliceClient.layout.system, ids, []);
+    const transfer = buildClipboardTransfer({
+      kind: "shared", pages: w.aliceClient.shared.pages, layout: w.aliceClient.layout.system
+    }, { noteIds: ids, freePinIds: [], fromUserId: ALICE_ID });
+    const destinationOperationId = "MultiCutPaste0001";
+    const pasted = await w.startReply(w.aliceClient, pasteRequest(
+      destinationOperationId, transfer, 100, 100, {
+        sourceExpectation: expectation, sourceNoteIds: ids, sourceFreePinIds: []
+      }
+    ));
+    assert.equal(pasted.type, "clipboardPasteApplied");
+    let reads = 0;
+    w.setDatabaseHook(() => { reads += 1; });
+    let failureAt = 0;
+    w.aliceClient.onPageWrite = async (changes, { serverPage, write }) => {
+      if (Object.hasOwn(changes, "system.deleted")
+          && serverPage.id === ids[1] && failureAt === 0) {
+        failureAt = 1;
+        throw new Error("injected second Cut marker interruption");
+      }
+      return write();
+    };
+    const operationId = "MultiCutCleanup001";
+    const request = {
+      type: "clipboardRemoveShared", operationId,
+      destinationOperationId, noteIds: ids, freePinIds: [], expectation
+    };
+    const partial = await w.startReply(w.aliceClient, request);
+    assert.equal(failureAt, 1);
+    assert.equal(partial.type, "clipboardRejected");
+    assert.equal(partial.reason, "partial-source");
+    assert.ok(w.serverShared.pages.get(ids[0]).system.deleted);
+    assert.equal(w.serverShared.pages.get(ids[1]).system.deleted, null);
+    for (const id of ids) {
+      assert.ok(w.serverLayout.system.cards[id], "cards wait for all markers");
+    }
+    assert.deepEqual(w.receipts()[`${ALICE_ID}_${operationId}`].markerNoteIds, [ids[0]]);
+    assert.deepEqual(Object.keys(w.reservations()), []);
+
+    w.aliceClient.onPageWrite = null;
+    const repaired = await w.startReply(w.aliceClient, request);
+    assert.equal(repaired.type, "clipboardSourceRemoved");
+    for (const id of ids) {
+      const marker = w.serverShared.pages.get(id).system.deleted;
+      assert.ok(marker);
+      assert.equal(marker.by, ALICE_ID);
+      assert.equal(marker.undoId, operationId.slice(0, 16));
+      assert.equal(w.serverLayout.system.cards[id], undefined);
+    }
+    assert.ok(reads <= 80, `multi-note Cut keeps broad reads bounded (got ${reads})`);
+    assert.deepEqual(Object.keys(w.reservations()), []);
+  } finally {
+    w.restore();
+  }
+});
+
+test("completed Cut replay refuses a restored source instead of reporting phantom success", async () => {
+  const w = await setupWorld();
+  try {
+    const sourceId = "ClipSourceNote01";
+    const expectation = sharedSourceExpectation(w.aliceClient.shared.pages,
+      w.aliceClient.layout.system, [sourceId], []);
+    const transfer = buildClipboardTransfer({
+      kind: "shared", pages: w.aliceClient.shared.pages, layout: w.aliceClient.layout.system
+    }, { noteIds: [sourceId], freePinIds: [], fromUserId: ALICE_ID });
+    const destinationOperationId = "RestoreCutPaste01";
+    const pasted = await w.startReply(w.aliceClient, pasteRequest(
+      destinationOperationId, transfer, 100, 100, {
+        sourceExpectation: expectation, sourceNoteIds: [sourceId], sourceFreePinIds: []
+      }
+    ));
+    assert.equal(pasted.type, "clipboardPasteApplied");
+    const request = {
+      type: "clipboardRemoveShared", operationId: "RestoreCutClean01",
+      destinationOperationId, noteIds: [sourceId], freePinIds: [], expectation
+    };
+    const removed = await w.startReply(w.aliceClient, request);
+    assert.equal(removed.type, "clipboardSourceRemoved");
+    w.syncClients();
+    const restored = await w.startReply(w.aliceClient, { type: "restoreNote", noteId: sourceId });
+    assert.equal(restored.type, "noteRestoreApplied");
+    assert.equal(w.serverShared.pages.get(sourceId).system.deleted, null);
+
+    const replay = await w.startReply(w.aliceClient, request);
+    assert.equal(replay.type, "clipboardRejected");
+    assert.equal(replay.reason, "source-conflict");
+    assert.equal(w.serverShared.pages.get(sourceId).system.deleted, null,
+      "the restored source stays live");
+    assert.ok(w.serverLayout.system.cards[sourceId],
+      "the restored source card stays present");
+    const status = await w.startReply(w.aliceClient, {
+      type: "clipboardStatus", operationId: "RestoreCutClean01"
+    });
+    assert.equal(status.found, false, "status does not report phantom applied state");
     assert.deepEqual(Object.keys(w.reservations()), []);
   } finally {
     w.restore();

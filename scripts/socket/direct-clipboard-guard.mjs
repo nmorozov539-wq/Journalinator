@@ -153,6 +153,7 @@ function createClipboardSnapshot({
     flags: layoutSnapshot.flags,
     complete: complete === true,
     fallback: fallback === true,
+    pageIds: [...rawIndex.keys()],
     ensurePages,
     get,
     mapFor

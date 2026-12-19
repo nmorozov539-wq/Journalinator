@@ -101,8 +101,11 @@ function failOn(document, path) {
 function countWrites(document) {
   const original = document.update.bind(document);
   const state = { count: 0 };
+  const reservationPrefix = `flags.${MODULE_ID}.boardGeometryReservations.`;
   document.update = async changes => {
-    state.count += 1;
+    const metadataOnly = Object.keys(changes).length > 0
+      && Object.keys(changes).every(key => key.startsWith(reservationPrefix));
+    if (!metadataOnly) state.count += 1;
     return original(changes);
   };
   state.restore = () => { document.update = original; };
@@ -269,6 +272,83 @@ test("a failed card removal leaves the note trashed and is repaired by a retry",
   assert.equal(layout.system.cards[note.id], undefined, "the retry removes only the stale card");
   assert.equal(note.system.deleted.at, storedAt, "trash metadata is not rewritten by the repair");
   assert.deepEqual(retry.applied, { page: true, card: true });
+});
+
+test("delete metadata keeps canonical null undoId and rejects actual marker mismatches", async () => {
+  const { shared, layout, alice } = await setup();
+  const normalizeDeleted = page => {
+    const original = page.update.bind(page);
+    page.update = async (changes, options) => {
+      const result = await original(changes, options);
+      if (result !== null && result !== false && page.system?.deleted
+          && !Object.hasOwn(page.system.deleted, "undoId")) {
+        page.system.deleted.undoId = null;
+      }
+      return result;
+    };
+    return () => { page.update = original; };
+  };
+
+  const withoutUndo = await makeNote(shared, layout, { body: "no undo id" });
+  const restoreWithout = normalizeDeleted(withoutUndo);
+  let noUndoOutcome;
+  try {
+    noUndoOutcome = await handleDirectDeleteNote(shared, { noteId: withoutUndo.id }, alice.id);
+  } finally {
+    restoreWithout();
+  }
+  assert.equal(noUndoOutcome.ok, true,
+    "Foundry's canonical undoId:null must match an omitted request undoId on the first write");
+  assert.equal(noUndoOutcome.type, "noteDeleteApplied");
+  assert.equal(noUndoOutcome.partial, false);
+  assert.deepEqual(noUndoOutcome.applied, { page: true, card: true });
+  assert.equal(withoutUndo.system.deleted.undoId, null);
+  assert.equal(layout.system.cards[withoutUndo.id], undefined);
+
+  const withUndo = await makeNote(shared, layout, { body: "normal undo id", x: 420, y: 50 });
+  const undoId = "UndoDeleteNote01";
+  const restoreWith = normalizeDeleted(withUndo);
+  let withUndoOutcome;
+  try {
+    withUndoOutcome = await handleDirectDeleteNote(
+      shared, { noteId: withUndo.id, undoId }, alice.id
+    );
+  } finally {
+    restoreWith();
+  }
+  assert.equal(withUndoOutcome.ok, true);
+  assert.equal(withUndoOutcome.type, "noteDeleteApplied");
+  assert.equal(withUndo.system.deleted.undoId, undoId);
+  assert.equal(layout.system.cards[withUndo.id], undefined);
+
+  const mismatch = await makeNote(shared, layout, { body: "marker mismatch", x: 760, y: 50 });
+  const original = mismatch.update.bind(mismatch);
+  let changed = false;
+  mismatch.update = async changes => {
+    const result = await original(changes);
+    if (!changed && Object.hasOwn(changes, "system.deleted")) {
+      changed = true;
+      mismatch.system.deleted = { ...mismatch.system.deleted, undoId: "PeerUndo00000001" };
+    }
+    return result;
+  };
+  let mismatchOutcome;
+  try {
+    mismatchOutcome = await handleDirectDeleteNote(
+      shared, { noteId: mismatch.id, undoId }, alice.id
+    );
+  } finally {
+    mismatch.update = original;
+  }
+  assert.equal(changed, true);
+  assert.equal(mismatchOutcome.ok, false);
+  assert.equal(mismatchOutcome.type, "noteDeletePartial");
+  assert.equal(mismatchOutcome.partial, true);
+  assert.deepEqual(mismatchOutcome.applied, { page: true, card: false });
+  assert.equal(mismatchOutcome.failed.reason, "conflict");
+  assert.equal(mismatch.system.deleted.undoId, "PeerUndo00000001",
+    "the mismatched stored marker is preserved");
+  assert.ok(layout.system.cards[mismatch.id], "the card is retained for repair");
 });
 
 test("restore writes the card first; a failed card write keeps the metadata and trashed state", async () => {

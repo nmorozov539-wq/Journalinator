@@ -23,7 +23,7 @@ import { notifyUser } from "../transport.mjs";
 import { t } from "../../i18n.mjs";
 import { placeNewMember, planLayoutMotion } from "../../visual-boards.mjs";
 import { isDirectWriteMode, sharedPageOwnership } from "../../store/write-mode.mjs";
-import { handleDirectDeleteNote } from "../direct-notes.mjs";
+import { deleteCutSourceNotes } from "../direct-notes.mjs";
 import { privateStore } from "../../store/private-store.mjs";
 import { assertUnlocked } from "../../edit-session.mjs";
 import {
@@ -407,6 +407,161 @@ async function completeFreshPasteDestination(shared, receipt, freshSystem, snaps
     complete: completePasteDestination(shared, receipt, freshSystem, freshPages.pages),
     pages: freshPages.pages
   };
+}
+
+async function freshNotePages(shared, snapshot) {
+  if (!snapshot || typeof snapshot.mapFor !== "function") {
+    return { ok: false, reason: "readFailed", pages: new Map() };
+  }
+  const ids = new Set([
+    ...allSharedNoteList(shared).map(page => page.id),
+    ...(Array.isArray(snapshot.pageIds) ? snapshot.pageIds : [])
+  ]);
+  const mapped = await snapshot.mapFor([...ids]);
+  if (!mapped.ok) return { ok: false, reason: mapped.reason ?? "readFailed", pages: new Map() };
+  const pages = new Map();
+  for (const [id, page] of mapped.pages) {
+    if (page?.type === `${MODULE_ID}.note`) pages.set(id, page);
+  }
+  return { ok: true, pages };
+}
+
+async function freshSharedCutDestination(shared, senderUserId, destinationOperationId, expectation, snapshot) {
+  if (!snapshot) return { ok: false, confirmed: false, reason: "readFailed" };
+  const key = durableKey(senderUserId, destinationOperationId);
+  const destination = receiptFromFlags(snapshot.flags ?? {}, key);
+  if (!isObject(destination) || destination.userId !== senderUserId
+      || destination.type !== "clipboardPasteApplied" || destination.verified !== true
+      || destination.sourceHash !== stableHash(expectation)) {
+    return { ok: true, confirmed: false };
+  }
+  const result = destination.result;
+  const noteIds = Array.isArray(result?.noteIds) ? result.noteIds : null;
+  const freePinIds = Array.isArray(result?.freePinIds) ? result.freePinIds : null;
+  if (!noteIds || !freePinIds
+      || noteIds.some(id => typeof id !== "string" || !id)
+      || freePinIds.some(id => typeof id !== "string" || !id)
+      || new Set(noteIds).size !== noteIds.length
+      || new Set(freePinIds).size !== freePinIds.length
+      || noteIds.length !== (expectation.notes?.length ?? 0)
+      || freePinIds.length !== (expectation.freePins?.length ?? 0)) {
+    return { ok: true, confirmed: false };
+  }
+  const complete = await completeFreshPasteDestination(
+    shared, destination, snapshot.system ?? {}, snapshot
+  );
+  if (!complete.ok) return { ok: false, confirmed: false, reason: complete.reason };
+  if (!complete.complete) return { ok: true, confirmed: false };
+  return { ok: true, confirmed: true, destination, noteIds, freePinIds };
+}
+
+async function readFreshPrivatePage(privatePageId) {
+  if (typeof privatePageId !== "string" || !privatePageId) {
+    return { ok: false, reason: "missing" };
+  }
+  const live = privateStore.findById(privatePageId);
+  const container = live?.parent ?? privateStore.container();
+  const DocumentClass = globalThis.JournalEntryPage;
+  const database = DocumentClass?.database;
+  if (typeof database?.get === "function" && container) {
+    try {
+      const result = await database.get(DocumentClass, {
+        parent: container, query: { _id: privatePageId }
+      }, globalThis.game?.user);
+      const pages = Array.from(result ?? []);
+      const fresh = pages.find(candidate =>
+        (candidate?.id ?? candidate?._id) === privatePageId) ?? null;
+      if (!fresh) return { ok: false, reason: "missing" };
+      return { ok: true, page: fresh };
+    } catch {
+      return { ok: false, reason: "readFailed" };
+    }
+  }
+  if (!live) return { ok: false, reason: "missing" };
+  return { ok: true, page: live };
+}
+
+async function freshPrivateCutDestination(senderUserId, privatePageId, destinationOperationId, expectation) {
+  const loaded = await readFreshPrivatePage(privatePageId);
+  if (!loaded.ok) return { ok: loaded.reason === "readFailed", confirmed: false, reason: loaded.reason };
+  const privatePage = loaded.page;
+  if (!privatePage || privateStore.ownerId(privatePage) !== senderUserId) {
+    return { ok: true, confirmed: false };
+  }
+  let problem = null;
+  try {
+    problem = privateStore.assignmentProblem(privatePage, senderUserId);
+  } catch {
+    problem = "permission";
+  }
+  if (problem) return { ok: true, confirmed: false };
+  const inspected = privateStore.inspectWorkspace(privatePage);
+  if (!inspected?.ok) return { ok: true, confirmed: false };
+  const marker = privatePage.flags?.[MODULE_ID]?.clipboardReceipts?.[destinationOperationId];
+  const workspaceReceipt = inspected.workspace?.clipboardReceipts?.[destinationOperationId];
+  const proof = workspaceReceipt ?? marker;
+  if (!isObject(proof)) return { ok: true, confirmed: false };
+  if (workspaceReceipt && workspaceReceipt.kind !== undefined
+      && workspaceReceipt.kind !== "import") {
+    return { ok: true, confirmed: false };
+  }
+  if (proof.userId !== senderUserId || proof.sourceHash !== stableHash(expectation)) {
+    return { ok: true, confirmed: false };
+  }
+  const noteIds = Array.isArray(proof.noteIds) ? proof.noteIds : null;
+  const rawFree = workspaceReceipt ? workspaceReceipt.freePinIds : marker?.freePinRefs;
+  const freePinIds = Array.isArray(rawFree)
+    ? (workspaceReceipt
+      ? rawFree
+      : rawFree.map(ref => typeof ref === "string" && ref.startsWith("p:") ? ref.slice(2) : null))
+    : null;
+  if (!noteIds || !freePinIds
+      || noteIds.some(id => typeof id !== "string" || !id)
+      || freePinIds.some(id => typeof id !== "string" || !id)
+      || new Set(noteIds).size !== noteIds.length
+      || new Set(freePinIds).size !== freePinIds.length
+      || noteIds.length !== (expectation.notes?.length ?? 0)
+      || freePinIds.length !== (expectation.freePins?.length ?? 0)) {
+    return { ok: true, confirmed: false };
+  }
+  const workspace = inspected.workspace;
+  const layout = isObject(workspace.layout) ? workspace.layout : {};
+  const expectedBodies = (expectation.notes ?? []).map(note => note.bodyHash).sort();
+  const destinationBodies = noteIds.map(id => stableHash(
+    typeof workspace.notes?.[id]?.body === "string" ? workspace.notes[id].body : ""
+  )).sort();
+  if (!sameCutValue(destinationBodies, expectedBodies)) {
+    return { ok: true, confirmed: false };
+  }
+  if (!noteIds.every(id => {
+    const card = layout.cards?.[id];
+    return !!workspace.notes?.[id] && !!card?.boardId
+      && placeNewMember(layout.subBoards, card, "cards", card.boardId) === card.boardId;
+  })) {
+    return { ok: true, confirmed: false };
+  }
+  if (!freePinIds.every(id => {
+    const pin = layout.pins?.[id];
+    return !!pin?.boardId
+      && placeNewMember(layout.subBoards, pin, "pins", pin.boardId) === pin.boardId;
+  })) {
+    return { ok: true, confirmed: false };
+  }
+  if (workspaceReceipt) {
+    const hashes = workspaceReceipt.hashes;
+    if (!isObject(hashes)
+        || !["notes", "cards", "labels", "pins", "pinLinks"]
+          .every(kind => isObject(hashes[kind]))
+        || Object.keys(hashes.notes).length !== noteIds.length
+        || Object.keys(hashes.cards).length !== noteIds.length
+        || !["notes", "cards", "labels", "pins", "pinLinks"].every(kind =>
+          Object.entries(hashes[kind] ?? {}).every(([id, hash]) =>
+            stableHash(kind === "notes"
+              ? workspace.notes?.[id] : layout?.[kind]?.[id]) === hash))) {
+      return { ok: true, confirmed: false };
+    }
+  }
+  return { ok: true, confirmed: true };
 }
 
 async function freshSharedExpectationValid(
@@ -1986,111 +2141,335 @@ export async function handleClipboardRemoveShared(shared, message, senderUserId)
   });
 }
 
-/** Snapshot only the graph entries a Cut must change. The receipt is the retry plan. */
-function directCutPlan(shared, noteIds, freePinIds) {
+const sameCutValue = (a, b) => {
+  try { return JSON.stringify(a) === JSON.stringify(b); } catch { return false; }
+};
+
+function validCutPlan(plan) {
+  if (!isObject(plan) || !Array.isArray(plan.pins)
+      || !Array.isArray(plan.pinLinks) || !Array.isArray(plan.links)
+      || plan.pins.length > 2000 || plan.pinLinks.length > 4096
+      || plan.links.length > 4096) return false;
+  const pinIds = new Set();
+  for (const pin of plan.pins) {
+    if (!isObject(pin) || !validAnchorId(pin.id) || !isObject(pin.before)
+        || pinIds.has(pin.id)) return false;
+    pinIds.add(pin.id);
+  }
+  const pinLinkIds = new Set();
+  for (const action of plan.pinLinks) {
+    if (!isObject(action) || !validAnchorId(action.id) || !isObject(action.before)
+        || pinLinkIds.has(action.id)) return false;
+    pinLinkIds.add(action.id);
+  }
+  const seenLinks = new Set();
+  for (const action of plan.links) {
+    if (!isObject(action) || typeof action.ownerId !== "string"
+        || !DOCUMENT_ID_RE.test(action.ownerId) || !validAnchorId(action.id)
+        || !isObject(action.before)
+        || !(action.after === null || isObject(action.after))) return false;
+    if (action.after && action.after.id !== action.id) return false;
+    const key = `${action.ownerId}:${action.id}`;
+    if (seenLinks.has(key)) return false;
+    seenLinks.add(key);
+  }
+  return true;
+}
+
+function expectedCutLinkAfter(link, ownerId, removedRefs, deletedIds) {
+  if (endpointRemoved(link, ownerId, removedRefs)) return null;
+  const routes = link.routeAnchors;
+  if (!Array.isArray(routes)) return link;
+  const kept = routes.filter(entry => !removedRefs.has(routePinRef(entry))
+    && !deletedIds.has(entry?.noteId));
+  return kept.length === routes.length ? link : { ...link, routeAnchors: kept };
+}
+
+/** Build the Cut graph plan only from one detached fresh shared snapshot. */
+function directCutPlanFromFresh(shared, layoutSystem, pagesById, noteIds, freePinIds) {
   const removedRefs = new Set(freePinIds.map(id => `p:${id}`));
   const deletedIds = new Set(noteIds);
-  const layout = layoutPage(shared);
   const pins = [];
   const pinLinks = [];
   for (const id of freePinIds) {
-    const pin = layout?.system?.pins?.[id];
+    const pin = layoutSystem?.pins?.[id];
     if (!pin || pin.noteId) return null;
     pins.push({ id, before: deepClone(pin) });
   }
-  for (const [id, link] of Object.entries(layout?.system?.pinLinks ?? {})) {
+  for (const [id, link] of Object.entries(layoutSystem?.pinLinks ?? {})) {
     if (removedRefs.has(link?.source) || removedRefs.has(link?.target)) {
       if (!validAnchorId(id)) return null;
       pinLinks.push({ id, before: deepClone(link) });
     }
   }
   const links = [];
-  for (const owner of allSharedNoteList(shared)) {
+  const ownerIds = [...new Set([...pagesById.keys()])].sort();
+  for (const ownerId of ownerIds) {
+    const owner = pagesById.get(ownerId);
+    if (!owner || owner.type !== `${MODULE_ID}.note`) continue;
     for (const link of readLinks(owner)) {
-      let after = link;
-      if (endpointRemoved(link, owner.id, removedRefs)) after = null;
-      else {
-        const routes = link.routeAnchors;
-        if (Array.isArray(routes)) {
-          const kept = routes.filter(entry => !removedRefs.has(routePinRef(entry))
-            && !deletedIds.has(entry?.noteId));
-          if (kept.length !== routes.length) after = { ...link, routeAnchors: kept };
-        }
-      }
-      if (after !== link) links.push({ ownerId: owner.id, id: link.id,
-        before: deepClone(link), after: after ? deepClone(after) : null });
+      const after = expectedCutLinkAfter(link, ownerId, removedRefs, deletedIds);
+      if (after === link) continue;
+      links.push({
+        ownerId, id: link.id,
+        before: deepClone(link), after: after ? deepClone(after) : null
+      });
     }
   }
   return { pins, pinLinks, links };
 }
 
-const sameCutValue = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+function pendingCutReceiptMatches(receipt, senderUserId, destinationOperationId,
+  sourceHash, noteIds, freePinIds) {
+  if (!isObject(receipt) || receipt.type !== "clipboardSourcePending"
+      || receipt.userId !== senderUserId
+      || receipt.destinationOperationId !== destinationOperationId
+      || receipt.sourceHash !== sourceHash
+      || !sameCutValue(receipt.noteIds, noteIds)
+      || !sameCutValue(receipt.freePinIds, freePinIds)
+      || !validCutPlan(receipt.plan)) return false;
+  if (receipt.markerNoteIds !== undefined) {
+    if (!Array.isArray(receipt.markerNoteIds)
+        || receipt.markerNoteIds.some(id => typeof id !== "string" || !noteIds.includes(id))
+        || new Set(receipt.markerNoteIds).size !== receipt.markerNoteIds.length) return false;
+  }
+  return true;
+}
 
-/** Apply one planned graph edit at a time; retries accept only this operation's own result. */
-async function applyDirectCutPlan(shared, plan, senderUserId, operationId) {
-  const layout = layoutPage(shared);
-  for (const action of plan.links) {
-    const owner = shared.pages.get(action.ownerId);
-    if (!owner || !unlockedOrReject(action.ownerId, senderUserId)) return "locked-source";
-    const current = readLinks(owner).find(link => link.id === action.id) ?? null;
-    if (action.after === null && current === null) {
-      const tombstone = owner.system.linkTombstones?.[action.id];
-      if (tombstone?.reason !== "cut" || tombstone?.by !== senderUserId) {
-        return "source-conflict";
-      }
+function completedCutReceiptMatches(receipt, senderUserId, operationId,
+  destinationOperationId, sourceHash, noteIds, freePinIds) {
+  if (!isObject(receipt) || receipt.type !== "clipboardSourceRemoved"
+      || receipt.userId !== senderUserId
+      || receipt.destinationOperationId !== destinationOperationId
+      || receipt.sourceHash !== sourceHash
+      || !isObject(receipt.result)
+      || receipt.result.type !== "clipboardSourceRemoved"
+      || receipt.result.operationId !== operationId
+      || receipt.result.forUserId !== senderUserId) return false;
+  return sameCutValue(receipt.result.noteIds, noteIds)
+    && sameCutValue(receipt.result.freePinIds, freePinIds);
+}
+
+function trashedNoteExpectation(page, deleted, layoutSystem) {
+  const fakeSystem = { ...(page.system ?? {}), deleted: null };
+  const fakePage = {
+    id: page.id, type: page.type, flags: page.flags, system: fakeSystem
+  };
+  const tempLayout = {
+    ...(layoutSystem ?? {}),
+    cards: { ...(layoutSystem?.cards ?? {}), [page.id]: deleted.lastCard ?? null }
+  };
+  return sharedSourceExpectation(
+    new Map([[page.id, fakePage]]), tempLayout, [page.id], []
+  )?.notes?.[0] ?? null;
+}
+
+function selectedNoteLinksMatchCaptured(page, captured, actions) {
+  const links = readLinks(page);
+  if (!actions.length) return stableHash(links) === captured.linksHash;
+  // Deleted link order cannot be reconstructed from the remaining array; individual plan checks
+  // still protect every affected external/selected link.
+  if (actions.some(action => action.after === null)) return true;
+  const byId = new Map(actions.map(action => [action.id, action]));
+  const original = [];
+  for (const link of links) {
+    const action = byId.get(link.id);
+    if (!action) {
+      original.push(link);
       continue;
     }
-    if (action.after && sameCutValue(current, action.after)) continue;
-    if (!sameCutValue(current, action.before)) return "source-conflict";
-    const at = Date.now();
-    const planned = action.after === null
-      ? planDeleteLink(owner, action.id,
-        { at, by: senderUserId, reason: "cut" }, { at, by: senderUserId })
-      : planPatchLink(owner, action.id,
-        { routeAnchors: action.after.routeAnchors }, { at, by: senderUserId });
-    if (!planned.ok) return planned.reason;
-    try {
-      const result = await owner.update(planned.changes);
-      if (result === null || result === false) return "partial-source";
-    } catch { return "partial-source"; }
+    if (sameCutValue(link, action.after)) {
+      original.push(deepClone(action.before));
+      continue;
+    }
+    if (sameCutValue(link, action.before)) {
+      original.push(link);
+      continue;
+    }
+    return false;
   }
-  const changes = {};
-  const refs = new Set(plan.pins.map(pin => `p:${pin.id}`));
-  const plannedLinkIds = new Set(plan.pinLinks.map(link => link.id));
-  for (const [id, link] of Object.entries(layout.system.pinLinks ?? {})) {
-    if ((refs.has(link?.source) || refs.has(link?.target)) && !plannedLinkIds.has(id)) {
+  for (const action of actions) {
+    if (!original.some(link => link.id === action.id)) return false;
+  }
+  return stableHash(original) === captured.linksHash;
+}
+
+function validatePartialCutState({
+  pages, layoutSystem, expectation, noteIds, freePinIds, plan, receipt,
+  senderUserId, undoId, completed = false
+}) {
+  const removedRefs = new Set(freePinIds.map(id => `p:${id}`));
+  const deletedIds = new Set(noteIds);
+  const capturedNotes = new Map((expectation.notes ?? []).map(note => [note.id, note]));
+  const capturedPins = new Map((expectation.freePins ?? []).map(pin => [pin.id, pin]));
+  if (plan.pins.length !== freePinIds.length) return "source-conflict";
+  const planPinById = new Map(plan.pins.map(pin => [pin.id, pin]));
+  for (const id of freePinIds) {
+    const captured = capturedPins.get(id);
+    const planned = planPinById.get(id);
+    if (!captured || !planned || stableHash(planned.before) !== captured.hash) {
       return "source-conflict";
     }
-  }
-  for (const action of plan.pinLinks) {
-    const current = layout.system.pinLinks?.[action.id];
+    const current = layoutSystem.pins?.[id];
     if (current === undefined) continue;
-    if (!sameCutValue(current, action.before)) return "source-conflict";
-    changes[`system.pinLinks.-=${action.id}`] = null;
+    if (!sameCutValue(current, planned.before)) return "source-conflict";
+    if (completed) return "source-conflict";
   }
-  for (const action of plan.pins) {
-    const current = layout.system.pins?.[action.id];
-    if (current === undefined) continue;
-    if (!sameCutValue(current, action.before)) return "source-conflict";
-    // A new note link could have appeared after the plan was recorded.
-    for (const owner of allSharedNoteList(shared)) for (const link of readLinks(owner)) {
-      if (endpointRemoved(link, owner.id, new Set([`p:${action.id}`]))
-          || link.routeAnchors?.some(entry => routePinRef(entry) === `p:${action.id}`)) {
+  const markerNoteIds = new Set(Array.isArray(receipt.markerNoteIds)
+    ? receipt.markerNoteIds : []);
+  for (const id of noteIds) {
+    const captured = capturedNotes.get(id);
+    const page = pages.get(id);
+    if (!captured) return "source-conflict";
+    if (!page) return "missing-source";
+    const deleted = page.system?.deleted;
+    if (deleted) {
+      if (deleted.by !== senderUserId || deleted.undoId !== undoId) return "source-conflict";
+      if (stableHash(deleted.lastCard ?? null) !== captured.cardHash) return "source-conflict";
+      const current = trashedNoteExpectation(page, deleted, layoutSystem);
+      const fields = ["revision", "bodyHash", "appearanceHash", "attachmentHash",
+        "pinsHash", "labelsHash"];
+      if (!current || fields.some(key => current[key] !== captured[key])) {
         return "source-conflict";
       }
+      if (!selectedNoteLinksMatchCaptured(
+        page, captured, plan.links.filter(action => action.ownerId === id)
+      )) return "source-conflict";
+      if (completed && layoutSystem.cards?.[id] !== undefined) return "source-conflict";
+    } else {
+      if (completed) return "source-conflict";
+      if (markerNoteIds.has(id)) return "source-conflict";
+      const current = sharedSourceExpectation(pages, layoutSystem, [id], [])?.notes?.[0];
+      const fields = ["id", "revision", "bodyHash", "cardHash", "appearanceHash",
+        "attachmentHash", "pinsHash", "labelsHash"];
+      if (!current) return "missing-source";
+      if (fields.some(key => current[key] !== captured[key])) return "source-conflict";
+      if (!selectedNoteLinksMatchCaptured(
+        page, captured, plan.links.filter(action => action.ownerId === id)
+      )) return "source-conflict";
     }
-    changes[`system.pins.-=${action.id}`] = null;
   }
-  if (Object.keys(changes).length) {
-    try {
-      const result = await layout.update(changes);
-      if (result === null || result === false) return "partial-source";
-    } catch { return "partial-source"; }
+  const planLinkKeys = new Set(plan.links.map(action => `${action.ownerId}:${action.id}`));
+  for (const action of plan.links) {
+    const owner = pages.get(action.ownerId);
+    if (!owner) return "source-conflict";
+    const expectedAfter = expectedCutLinkAfter(
+      action.before, action.ownerId, removedRefs, deletedIds
+    );
+    if (!sameCutValue(expectedAfter, action.after)) return "source-conflict";
+    if (expectedAfter === action.before) return "source-conflict";
+    const current = readLinks(owner).find(link => link.id === action.id) ?? null;
+    if (action.after === null) {
+      if (current === null) {
+        const tombstone = owner.system?.linkTombstones?.[action.id];
+        if (tombstone?.reason !== "cut" || tombstone?.by !== senderUserId) {
+          return "source-conflict";
+        }
+      } else if (!sameCutValue(current, action.before)) {
+        return "source-conflict";
+      } else if (completed) {
+        return "source-conflict";
+      }
+    } else if (sameCutValue(current, action.after)) {
+      // Done.
+    } else if (!completed && sameCutValue(current, action.before)) {
+      // Pending.
+    } else return "source-conflict";
+  }
+  for (const [ownerId, owner] of pages) {
+    for (const link of readLinks(owner)) {
+      const affected = endpointRemoved(link, ownerId, removedRefs)
+        || (Array.isArray(link.routeAnchors) && link.routeAnchors.some(entry =>
+          (removedRefs.size && removedRefs.has(routePinRef(entry)))
+          || (deletedIds.size && typeof entry?.noteId === "string"
+            && deletedIds.has(entry.noteId))));
+      if (!affected) continue;
+      if (!planLinkKeys.has(`${ownerId}:${link.id}`)) return "source-conflict";
+    }
+  }
+  const plannedPinLinks = new Set(plan.pinLinks.map(action => action.id));
+  for (const [id, link] of Object.entries(layoutSystem.pinLinks ?? {})) {
+    if ((removedRefs.has(link?.source) || removedRefs.has(link?.target))
+        && !plannedPinLinks.has(id)) return "source-conflict";
+  }
+  for (const action of plan.pinLinks) {
+    if (!(removedRefs.has(action.before?.source)
+        || removedRefs.has(action.before?.target))) return "source-conflict";
+    const current = layoutSystem.pinLinks?.[action.id];
+    if (current === undefined) continue;
+    if (!sameCutValue(current, action.before)) return "source-conflict";
+    if (completed) return "source-conflict";
+  }
+  if (completed && (layoutSystem.pinLinks !== undefined
+      && Object.entries(layoutSystem.pinLinks).some(([id, link]) => {
+        if (!plannedPinLinks.has(id)) return false;
+        return removedRefs.has(link?.source) || removedRefs.has(link?.target);
+      }))) return "source-conflict";
+  for (const action of plan.pins) {
+    const current = layoutSystem.pins?.[action.id];
+    if (current === undefined) continue;
+    if (!sameCutValue(current, action.before)) return "source-conflict";
+    if (completed) return "source-conflict";
   }
   return null;
 }
 
-/** Direct Cut cleanup requires a confirmed destination and durable, narrow retry plan. */
+function freshCutSourceRemoved(snapshot, pages, senderUserId, operationId, noteIds, freePinIds) {
+  const layoutSystem = snapshot?.system ?? {};
+  const undoId = operationId.slice(0, 16);
+  for (const noteId of noteIds) {
+    const page = pages.get(noteId) ?? null;
+    if (!page || page.type !== `${MODULE_ID}.note`) return false;
+    const marker = page.system?.deleted;
+    if (!marker || marker.by !== senderUserId || marker.undoId !== undoId) return false;
+    if (layoutSystem.cards?.[noteId] !== undefined) return false;
+  }
+  for (const id of freePinIds) {
+    if (layoutSystem.pins?.[id] !== undefined) return false;
+  }
+  const removedRefs = new Set(freePinIds.map(id => `p:${id}`));
+  const deletedIds = new Set(noteIds);
+  for (const [id, link] of Object.entries(layoutSystem.pinLinks ?? {})) {
+    if (removedRefs.has(link?.source) || removedRefs.has(link?.target)) return false;
+  }
+  for (const [ownerId, owner] of pages) {
+    for (const link of readLinks(owner)) {
+      if (endpointRemoved(link, ownerId, removedRefs)) return false;
+      if (Array.isArray(link.routeAnchors) && link.routeAnchors.some(entry =>
+        removedRefs.has(routePinRef(entry))
+        || (typeof entry?.noteId === "string" && deletedIds.has(entry.noteId)))) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function planCutLinkChanges(ownerSnapshot, actions, senderUserId, at) {
+  let projected = {
+    id: ownerSnapshot.id,
+    type: ownerSnapshot.type,
+    flags: ownerSnapshot.flags,
+    system: deepClone(ownerSnapshot.system ?? {})
+  };
+  const changes = {};
+  for (const action of actions) {
+    const planned = action.after === null
+      ? planDeleteLink(projected, action.id,
+        { at, by: senderUserId, reason: "cut" }, { at, by: senderUserId })
+      : planPatchLink(projected, action.id,
+        { routeAnchors: action.after.routeAnchors }, { at, by: senderUserId });
+    if (!planned.ok) return null;
+    Object.assign(changes, planned.changes);
+    projected = {
+      ...projected,
+      system: applyFoundryChanges(projected.system, planned.changes)
+    };
+  }
+  return changes;
+}
+
+/** Direct Cut cleanup requires fresh destination proof and one guarded, durable retry plan. */
 async function handleDirectClipboardRemoveShared(shared, message, senderUserId) {
   const operationId = safeOperationId(message.operationId);
   const destinationOperationId = safeOperationId(message.destinationOperationId);
@@ -2104,119 +2483,610 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
   if (directEditBlocked(noteIds)) {
     return reply(message, "clipboardRejected", { operationId, reason: "locked-source" });
   }
+  if (!sharedWorldWritable(shared)) {
+    return reply(message, "clipboardRejected", { operationId, reason: "incompatible" });
+  }
   const layout = layoutPage(shared);
-  let destinationConfirmed = false;
-  if (message.destinationPrivatePageId) {
-    const privatePage = privateStore.findById(message.destinationPrivatePageId);
-    if (privatePage && privateStore.ownerId(privatePage) === senderUserId) {
-      const marker = privatePage.flags?.[MODULE_ID]?.clipboardReceipts?.[destinationOperationId];
-      const inspected = privateStore.inspectWorkspace(privatePage);
-      const workspaceReceipt = inspected?.workspace?.clipboardReceipts?.[destinationOperationId];
-      const proof = workspaceReceipt ?? marker;
-      destinationConfirmed = proof?.userId === senderUserId
-        && (workspaceReceipt ? workspaceReceipt.kind === "import"
-          && workspaceReceipt.sourceHash === stableHash(expectation)
-          : marker?.sourceHash === stableHash(expectation))
-        && inspected?.ok === true
-        && Array.isArray(proof.noteIds)
-        && proof.noteIds.every(id => {
-          const card = inspected.workspace.layout?.cards?.[id];
-          return !!inspected.workspace.notes?.[id] && !!card?.boardId
-            && placeNewMember(inspected.workspace.layout.subBoards, card, "cards", card.boardId) === card.boardId;
-        })
-        && Array.isArray(workspaceReceipt?.freePinIds ?? marker?.freePinRefs)
-        && (workspaceReceipt?.freePinIds ?? marker?.freePinRefs.map(ref => ref.slice(2))).every(id => {
-          const pin = inspected.workspace.layout?.pins?.[id];
-          return !!pin?.boardId
-            && placeNewMember(inspected.workspace.layout.subBoards, pin, "pins", pin.boardId) === pin.boardId;
-        }) && (!workspaceReceipt?.hashes || ["notes", "cards", "labels", "pins", "pinLinks"]
-          .every(kind => Object.entries(workspaceReceipt.hashes[kind] ?? {})
-            .every(([id, hash]) => stableHash(kind === "notes"
-              ? inspected.workspace.notes?.[id] : inspected.workspace.layout?.[kind]?.[id]) === hash)));
+  if (!layout || typeof layout.update !== "function") {
+    return reply(message, "clipboardRejected", { operationId, reason: "invalid" });
+  }
+  const key = durableKey(senderUserId, operationId);
+  const sourceHash = stableHash(expectation);
+  const undoId = operationId.slice(0, 16);
+  const privateDestination = !!message.destinationPrivatePageId;
+
+  const confirmDestination = async snapshot => {
+    if (privateDestination) {
+      const result = await freshPrivateCutDestination(
+        senderUserId, message.destinationPrivatePageId, destinationOperationId, expectation
+      );
+      if (!result.ok || !result.confirmed) {
+        return { ok: false, reason: "destination-unconfirmed" };
+      }
+      return { ok: true, confirmed: true };
     }
+    const result = await freshSharedCutDestination(
+      shared, senderUserId, destinationOperationId, expectation, snapshot
+    );
+    if (!result.ok || !result.confirmed) {
+      return { ok: false, reason: "destination-unconfirmed" };
+    }
+    return result;
+  };
+
+  const preflightSnapshot = await readFreshClipboardSnapshot(shared, layout);
+  if (!preflightSnapshot.ok) {
+    return reply(message, "clipboardRejected", { operationId, reason: "partial-source" });
+  }
+  const preflightReceipt = receiptFromFlags(preflightSnapshot.flags ?? {}, key);
+  let preflightPending = null;
+  let preflightPlan = null;
+  let destination = null;
+  if (preflightReceipt) {
+    if (preflightReceipt.userId !== senderUserId) {
+      return reply(message, "clipboardRejected", { operationId, reason: "operation-conflict" });
+    }
+    if (preflightReceipt.type === "clipboardSourceRemoved") {
+      if (!completedCutReceiptMatches(preflightReceipt, senderUserId, operationId,
+        destinationOperationId, sourceHash, noteIds, freePinIds)) {
+        return reply(message, "clipboardRejected", { operationId, reason: "operation-conflict" });
+      }
+      destination = await confirmDestination(preflightSnapshot);
+      if (!destination.ok) {
+        return reply(message, "clipboardRejected", {
+          operationId, reason: "destination-unconfirmed"
+        });
+      }
+      const removedPages = await freshNotePages(shared, preflightSnapshot);
+      if (!removedPages.ok || !freshCutSourceRemoved(preflightSnapshot,
+        removedPages.pages, senderUserId, operationId, noteIds, freePinIds)) {
+        return reply(message, "clipboardRejected", {
+          operationId, reason: "source-conflict"
+        });
+      }
+      return { ...preflightReceipt.result, requestId: message.requestId, replayed: true };
+    }
+    if (!pendingCutReceiptMatches(preflightReceipt, senderUserId, destinationOperationId,
+      sourceHash, noteIds, freePinIds)) {
+      return reply(message, "clipboardRejected", { operationId, reason: "operation-conflict" });
+    }
+    preflightPending = preflightReceipt;
+    preflightPlan = preflightReceipt.plan;
   } else {
-    const destination = durableReceipt(shared, senderUserId, destinationOperationId);
-    destinationConfirmed = destination?.verified === true
-      && completePasteDestination(shared, destination)
-      && destination.sourceHash === stableHash(expectation);
-  }
-  if (!destinationConfirmed) {
-    return reply(message, "clipboardRejected", { operationId, reason: "destination-unconfirmed" });
-  }
-  const pending = durableReceipt(shared, senderUserId, operationId);
-  if (pending?.type === "clipboardSourceRemoved") {
-    return { ...pending.result, requestId: message.requestId, replayed: true };
-  }
-  if (pending && (pending.type !== "clipboardSourcePending"
-      || pending.destinationOperationId !== destinationOperationId
-      || pending.sourceHash !== stableHash(expectation))) {
-    return reply(message, "clipboardRejected", { operationId, reason: "operation-conflict" });
-  }
-  if (!pending) {
-    if (!sourceStillValid(shared, expectation, noteIds, freePinIds)) {
+    destination = await confirmDestination(preflightSnapshot);
+    if (!destination.ok) {
+      return reply(message, "clipboardRejected", {
+        operationId, reason: "destination-unconfirmed"
+      });
+    }
+    const pagesResult = await freshNotePages(shared, preflightSnapshot);
+    if (!pagesResult.ok) {
+      return reply(message, "clipboardRejected", { operationId, reason: "partial-source" });
+    }
+    const current = sharedSourceExpectation(
+      pagesResult.pages, preflightSnapshot.system ?? {}, noteIds, freePinIds
+    );
+    if (!sameExpectation(current, expectation)) {
       return reply(message, "clipboardRejected", { operationId, reason: "stale-source" });
     }
-    const plan = directCutPlan(shared, noteIds, freePinIds);
-    if (!plan) return reply(message, "clipboardRejected", { operationId, reason: "invalid-graph" });
-    const owners = [...new Set([...noteIds, ...plan.links.map(link => link.ownerId)])];
-    if (!unlockedOrReject(owners, senderUserId)) {
+    const plan = directCutPlanFromFresh(
+      shared, preflightSnapshot.system ?? {}, pagesResult.pages, noteIds, freePinIds
+    );
+    if (!plan || !validCutPlan(plan)) {
+      return reply(message, "clipboardRejected", { operationId, reason: "invalid-graph" });
+    }
+    const owners = [...new Set([...noteIds, ...plan.links.map(action => action.ownerId)])];
+    if (sourceLockBlocked(owners)) {
       return reply(message, "clipboardRejected", { operationId, reason: "locked-source" });
     }
-    const marked = await writeDurableReceipt(layout, senderUserId, operationId, {
-      type: "clipboardSourcePending", userId: senderUserId,
-      destinationOperationId, sourceHash: stableHash(expectation),
-      noteIds, freePinIds, plan, at: Date.now()
-    });
-    if (!marked) return reply(message, "clipboardRejected", {
-      operationId, reason: "receipt-write-failed"
-    });
+    preflightPlan = plan;
   }
-  const receipt = pending ?? durableReceipt(shared, senderUserId, operationId);
-  if (!sameCutValue(receipt?.noteIds, noteIds)
-      || !sameCutValue(receipt?.freePinIds, freePinIds) || !receipt?.plan) {
-    return reply(message, "clipboardRejected", { operationId, reason: "operation-conflict" });
-  }
-  const graphFailure = await applyDirectCutPlan(shared, receipt.plan, senderUserId, operationId);
-  if (graphFailure) return reply(message, "clipboardRejected", {
-    operationId, reason: graphFailure
-  });
-  const undoId = operationId.slice(0, 16);
-  for (const noteId of noteIds) {
-    const page = shared.pages.get(noteId);
-    if (!page) return reply(message, "clipboardRejected", { operationId, reason: "missing-source" });
-    if (page.system.deleted && (page.system.deleted.by !== senderUserId
-        || page.system.deleted.undoId !== undoId)) {
-      return reply(message, "clipboardRejected", { operationId, reason: "source-conflict" });
+  if (preflightPending) {
+    destination = await confirmDestination(preflightSnapshot);
+    if (!destination.ok) {
+      return reply(message, "clipboardRejected", {
+        operationId, reason: "destination-unconfirmed"
+      });
     }
-    if (!page.system.deleted) {
-      const current = sharedSourceExpectation(shared.pages, layout.system, [noteId], [])?.notes?.[0];
-      const captured = expectation.notes.find(note => note.id === noteId);
-      // The Cut itself may already have pruned this note's links and pin edges. Compare the
-      // fields it does not own here; affected graph entries were checked against the receipt.
-      const stableFields = ["id", "revision", "bodyHash", "cardHash", "appearanceHash",
-        "attachmentHash", "labelsHash"];
-      if (!current || !captured || stableFields.some(key => current[key] !== captured[key])) {
-        return reply(message, "clipboardRejected", { operationId, reason: "stale-source" });
-      }
-    }
-    const removed = await handleDirectDeleteNote(shared, { noteId, undoId }, senderUserId);
-    if (!removed.ok) return reply(message, "clipboardRejected", {
-      operationId, reason: "partial-source", detail: removed
-    });
   }
-  const result = {
-    type: "clipboardSourceRemoved", operationId, forUserId: senderUserId,
-    noteIds, freePinIds, count: noteIds.length + freePinIds.length,
-    sourceHash: stableHash({ noteIds, freePinIds })
+  destination = destination ?? { ok: true, confirmed: true };
+
+  const memberMap = new Map();
+  const addMember = (kind, id) => {
+    if (typeof id !== "string" || !id) return;
+    const memberKey = `${kind}:${id}`;
+    if (!memberMap.has(memberKey)) memberMap.set(memberKey, { kind, id });
   };
-  const recorded = await writeDurableReceipt(layout, senderUserId, operationId, {
-    type: "clipboardSourceRemoved", userId: senderUserId,
-    destinationOperationId, sourceHash: stableHash(expectation), at: Date.now(), result
+  for (const id of noteIds) addMember("cards", id);
+  for (const id of freePinIds) addMember("pins", id);
+  for (const action of preflightPlan.links) addMember("cards", action.ownerId);
+  if (!privateDestination && destination.confirmed) {
+    for (const id of destination.noteIds ?? []) addMember("cards", id);
+    for (const id of destination.freePinIds ?? []) addMember("pins", id);
+  }
+  const members = [...memberMap.values()];
+
+  const guarded = await runGuardedClipboardWrite({
+    shared, layout, actorId: senderUserId, members, operation: operationId,
+    validate: async ({ lease }) => {
+      if (!globalThis.game?.users?.get?.(senderUserId)) {
+        return { ok: false, reason: "partial-source" };
+      }
+      const snapshot = await readFreshClipboardSnapshot(shared, layout);
+      if (!snapshot.ok) return { ok: false, reason: "partial-source" };
+      if (!globalThis.game?.users?.get?.(senderUserId)) {
+        return { ok: false, reason: "partial-source" };
+      }
+      if (!verifyBoardReservationSnapshot(lease, snapshot).ok) {
+        return { ok: false, reason: "partial-source" };
+      }
+      const confirmed = await confirmDestination(snapshot);
+      if (!confirmed.ok) return { ok: false, reason: confirmed.reason };
+      if (!verifyBoardReservationSnapshot(lease, snapshot).ok) {
+        return { ok: false, reason: "partial-source" };
+      }
+      const freshReceipt = receiptFromFlags(snapshot.flags ?? {}, key);
+      if (freshReceipt) {
+        if (freshReceipt.userId !== senderUserId) {
+          return { ok: false, reason: "operation-conflict" };
+        }
+        if (freshReceipt.type === "clipboardSourceRemoved") {
+          if (!completedCutReceiptMatches(freshReceipt, senderUserId, operationId,
+            destinationOperationId, sourceHash, noteIds, freePinIds)) {
+            return { ok: false, reason: "operation-conflict" };
+          }
+          const removedPages = await freshNotePages(shared, snapshot);
+          if (!removedPages.ok || !freshCutSourceRemoved(snapshot,
+            removedPages.pages, senderUserId, operationId, noteIds, freePinIds)) {
+            return { ok: false, reason: "source-conflict" };
+          }
+          return { ok: true, noOp: true,
+            result: { ...freshReceipt.result, replayed: true } };
+        }
+        if (!pendingCutReceiptMatches(freshReceipt, senderUserId, destinationOperationId,
+          sourceHash, noteIds, freePinIds)) {
+          return { ok: false, reason: "operation-conflict" };
+        }
+        if (preflightPending && !sameCutValue(freshReceipt.plan, preflightPending.plan)) {
+          return { ok: false, reason: "operation-conflict" };
+        }
+        return {
+          ok: true,
+          plan: { plan: freshReceipt.plan, existingReceipt: freshReceipt,
+            destination: confirmed }
+        };
+      }
+      if (preflightPending) {
+        return { ok: false, reason: "operation-conflict" };
+      }
+      const pagesResult = await freshNotePages(shared, snapshot);
+      if (!pagesResult.ok) return { ok: false, reason: "stale-source" };
+      const current = sharedSourceExpectation(
+        pagesResult.pages, snapshot.system ?? {}, noteIds, freePinIds
+      );
+      if (!sameExpectation(current, expectation)) {
+        return { ok: false, reason: "stale-source" };
+      }
+      const freshPlan = directCutPlanFromFresh(
+        shared, snapshot.system ?? {}, pagesResult.pages, noteIds, freePinIds
+      );
+      if (!freshPlan || !validCutPlan(freshPlan)) {
+        return { ok: false, reason: "invalid-graph" };
+      }
+      if (!sameCutValue(freshPlan, preflightPlan)) {
+        return { ok: false, reason: "source-conflict" };
+      }
+      const owners = [
+        ...new Set([...noteIds, ...freshPlan.links.map(action => action.ownerId)])
+      ];
+      if (sourceLockBlocked(owners)) return { ok: false, reason: "locked-source" };
+      if (!verifyBoardReservationSnapshot(lease, snapshot).ok) {
+        return { ok: false, reason: "partial-source" };
+      }
+      return {
+        ok: true,
+        plan: { plan: freshPlan, existingReceipt: null, destination: confirmed }
+      };
+    },
+    apply: async ({ lease, plan: guardedPlan }) => {
+      let activePlan = guardedPlan.plan;
+      let pendingReceipt = guardedPlan.existingReceipt;
+
+      const readFreshPhase = async () => {
+        if (!globalThis.game?.users?.get?.(senderUserId)) {
+          return { ok: false, reason: "partial-source" };
+        }
+        const snapshot = await readFreshClipboardSnapshot(shared, layout);
+        if (!snapshot.ok) return { ok: false, reason: "partial-source" };
+        if (!globalThis.game?.users?.get?.(senderUserId)) {
+          return { ok: false, reason: "partial-source" };
+        }
+        if (!verifyBoardReservationSnapshot(lease, snapshot).ok) {
+          return { ok: false, reason: "partial-source" };
+        }
+        const confirmed = await confirmDestination(snapshot);
+        if (!confirmed.ok) return { ok: false, reason: confirmed.reason };
+        if (!verifyBoardReservationSnapshot(lease, snapshot).ok) {
+          return { ok: false, reason: "partial-source" };
+        }
+        return {
+          ok: true, snapshot, system: snapshot.system ?? {}, flags: snapshot.flags ?? {},
+          destination: confirmed
+        };
+      };
+
+      const readValidatedPhase = async ({ completed = false } = {}) => {
+        const phase = await readFreshPhase();
+        if (!phase.ok) return phase;
+        const pagesResult = await freshNotePages(shared, phase.snapshot);
+        if (!pagesResult.ok) {
+          return { ok: false, reason: "partial-source" };
+        }
+        const receiptNow = receiptFromFlags(phase.flags, key);
+        if (!receiptNow
+            || !pendingCutReceiptMatches(receiptNow, senderUserId, destinationOperationId,
+              sourceHash, noteIds, freePinIds)) {
+          return { ok: false, reason: "operation-conflict" };
+        }
+        if (!sameCutValue(receiptNow.plan, activePlan)) {
+          return { ok: false, reason: "source-conflict" };
+        }
+        pendingReceipt = receiptNow;
+        const failure = validatePartialCutState({
+          pages: pagesResult.pages, layoutSystem: phase.system, expectation,
+          noteIds, freePinIds, plan: activePlan, receipt: receiptNow,
+          senderUserId, undoId, completed
+        });
+        if (failure) return { ok: false, reason: failure };
+        const owners = [
+          ...new Set([...noteIds, ...activePlan.links.map(action => action.ownerId)])
+        ];
+        if (sourceLockBlocked(owners)) return { ok: false, reason: "locked-source" };
+        if (!verifyBoardReservationSnapshot(lease, phase.snapshot).ok) {
+          return { ok: false, reason: "partial-source" };
+        }
+        return { ...phase, pages: pagesResult.pages, receipt: receiptNow };
+      };
+
+      // Recheck the initial fresh state before persisting the pending intent receipt.
+      let phase = await readFreshPhase();
+      if (!phase.ok) return { ok: false, reason: phase.reason };
+      const receiptAtStart = receiptFromFlags(phase.flags, key);
+      if (receiptAtStart) {
+        if (!pendingCutReceiptMatches(receiptAtStart, senderUserId, destinationOperationId,
+          sourceHash, noteIds, freePinIds)) {
+          return { ok: false, reason: "operation-conflict" };
+        }
+        if (!sameCutValue(receiptAtStart.plan, activePlan)) {
+          return { ok: false, reason: "source-conflict" };
+        }
+        pendingReceipt = receiptAtStart;
+      } else if (pendingReceipt) {
+        return { ok: false, reason: "operation-conflict" };
+      } else {
+        const pagesResult = await freshNotePages(shared, phase.snapshot);
+        if (!pagesResult.ok) return { ok: false, reason: "partial-source" };
+        const current = sharedSourceExpectation(
+          pagesResult.pages, phase.system, noteIds, freePinIds
+        );
+        if (!sameExpectation(current, expectation)) {
+          return { ok: false, reason: "stale-source" };
+        }
+        const freshPlan = directCutPlanFromFresh(
+          shared, phase.system, pagesResult.pages, noteIds, freePinIds
+        );
+        if (!freshPlan || !sameCutValue(freshPlan, activePlan)) {
+          return { ok: false, reason: "source-conflict" };
+        }
+        const owners = [
+          ...new Set([...noteIds, ...freshPlan.links.map(action => action.ownerId)])
+        ];
+        if (sourceLockBlocked(owners)) return { ok: false, reason: "locked-source" };
+        if (!verifyBoardReservationSnapshot(lease, phase.snapshot).ok) {
+          return { ok: false, reason: "partial-source" };
+        }
+        const pendingRecord = {
+          type: "clipboardSourcePending", userId: senderUserId,
+          destinationOperationId, sourceHash,
+          noteIds: noteIds.slice(), freePinIds: freePinIds.slice(),
+          plan: activePlan, at: Date.now()
+        };
+        const pendingChanges = directReceiptChanges(
+          phase.flags, senderUserId, operationId, pendingRecord
+        );
+        const marked = await writeClipboardReceipt(layout, pendingChanges);
+        if (!marked) {
+          const after = await readFreshClipboardSnapshot(shared, layout).catch(() => null);
+          const landed = after?.ok ? receiptFromFlags(after.flags, key) : null;
+          if (!landed || !pendingCutReceiptMatches(landed, senderUserId,
+            destinationOperationId, sourceHash, noteIds, freePinIds)
+              || !sameCutValue(landed.plan, activePlan)) {
+            return { ok: false, reason: "receipt-write-failed" };
+          }
+        }
+        pendingReceipt = pendingRecord;
+      }
+      if (!pendingReceipt) return { ok: false, reason: "operation-conflict" };
+
+      // Phase 1: narrow link cleanup on affected note pages, then recheck before layout changes.
+      if (activePlan.links.length) {
+        const linkState = await readValidatedPhase();
+        if (!linkState.ok) return { ok: false, reason: linkState.reason };
+        const pendingByOwner = new Map();
+        for (const action of activePlan.links) {
+          const owner = linkState.pages.get(action.ownerId);
+          if (!owner) return { ok: false, reason: "source-conflict" };
+          const current = readLinks(owner).find(link => link.id === action.id) ?? null;
+          let alreadyDone;
+          if (action.after === null) alreadyDone = current === null;
+          else alreadyDone = sameCutValue(current, action.after);
+          if (alreadyDone) continue;
+          if (!sameCutValue(current, action.before)) {
+            return { ok: false, reason: "source-conflict" };
+          }
+          const actions = pendingByOwner.get(action.ownerId) ?? [];
+          actions.push(action);
+          pendingByOwner.set(action.ownerId, actions);
+        }
+        if (pendingByOwner.size) {
+          if (boardGeometryNow() >= lease.expires) {
+            return { ok: false, reason: "partial-source" };
+          }
+          const linkAt = Date.now();
+          for (const [ownerId, actions] of pendingByOwner) {
+            if (!unlockedOrReject(ownerId, senderUserId)
+                || (isDirectWriteMode() && directEditBlocked(ownerId))) {
+              return { ok: false, reason: "locked-source" };
+            }
+            const ownerSnapshot = linkState.pages.get(ownerId);
+            const changes = planCutLinkChanges(
+              ownerSnapshot, actions, senderUserId, linkAt
+            );
+            if (!changes) return { ok: false, reason: "source-conflict" };
+            const liveOwner = shared?.pages?.get?.(ownerId) ?? null;
+            if (!liveOwner || typeof liveOwner.update !== "function") {
+              return { ok: false, reason: "missing-source" };
+            }
+            let writeError = null;
+            let writeResult = null;
+            try {
+              writeResult = await liveOwner.update(changes);
+            } catch (error) {
+              writeError = error;
+            }
+            if (writeError || writeResult === null || writeResult === false) {
+              return { ok: false, reason: "partial-source" };
+            }
+          }
+        }
+      }
+
+      // Phase 2: layout pin/pinLink cleanup, with one fresh recheck before note deletion.
+      let phaseAfterPins = null;
+      if (activePlan.pinLinks.length || activePlan.pins.length) {
+        const pinState = await readValidatedPhase();
+        if (!pinState.ok) return { ok: false, reason: pinState.reason };
+        const changes = {};
+        for (const action of activePlan.pinLinks) {
+          const current = pinState.system.pinLinks?.[action.id];
+          if (current === undefined) continue;
+          if (!sameCutValue(current, action.before)) {
+            return { ok: false, reason: "source-conflict" };
+          }
+          changes[`system.pinLinks.-=${action.id}`] = null;
+        }
+        for (const action of activePlan.pins) {
+          const current = pinState.system.pins?.[action.id];
+          if (current === undefined) continue;
+          if (!sameCutValue(current, action.before)) {
+            return { ok: false, reason: "source-conflict" };
+          }
+          changes[`system.pins.-=${action.id}`] = null;
+        }
+        if (Object.keys(changes).length) {
+          if (boardGeometryNow() >= lease.expires) {
+            return { ok: false, reason: "partial-source" };
+          }
+          let writeError = null;
+          let writeResult = null;
+          try {
+            writeResult = await layout.update(changes);
+          } catch (error) {
+            writeError = error;
+          }
+          if (writeError || writeResult === null || writeResult === false) {
+            return { ok: false, reason: "partial-source" };
+          }
+        }
+        phaseAfterPins = await readValidatedPhase();
+        if (!phaseAfterPins.ok) return { ok: false, reason: phaseAfterPins.reason };
+        for (const action of activePlan.pinLinks) {
+          if (phaseAfterPins.system.pinLinks?.[action.id] !== undefined) {
+            return { ok: false, reason: "partial-source" };
+          }
+        }
+        for (const action of activePlan.pins) {
+          if (phaseAfterPins.system.pins?.[action.id] !== undefined) {
+            return { ok: false, reason: "partial-source" };
+          }
+        }
+      }
+
+      const validateCutDeletionPhase = async ({
+        phase: deletionPhase, snapshot, freshSystem, freshFlags
+      }) => {
+        if (!globalThis.game?.users?.get?.(senderUserId)) {
+          return { ok: false, reason: "partial-source" };
+        }
+        const confirmed = await confirmDestination(snapshot);
+        if (!confirmed.ok) return { ok: false, reason: confirmed.reason };
+        if (!globalThis.game?.users?.get?.(senderUserId)) {
+          return { ok: false, reason: "partial-source" };
+        }
+        if (!verifyBoardReservationSnapshot(lease, snapshot).ok) {
+          return { ok: false, reason: "partial-source" };
+        }
+        const pagesResult = await freshNotePages(shared, snapshot);
+        if (!pagesResult.ok) return { ok: false, reason: "partial-source" };
+        const receiptNow = receiptFromFlags(freshFlags, key);
+        if (!receiptNow
+            || !pendingCutReceiptMatches(receiptNow, senderUserId, destinationOperationId,
+              sourceHash, noteIds, freePinIds)) {
+          return { ok: false, reason: "operation-conflict" };
+        }
+        if (!sameCutValue(receiptNow.plan, activePlan)) {
+          return { ok: false, reason: "source-conflict" };
+        }
+        const failure = validatePartialCutState({
+          pages: pagesResult.pages, layoutSystem: freshSystem, expectation,
+          noteIds, freePinIds, plan: activePlan, receipt: receiptNow,
+          senderUserId, undoId, completed: false
+        });
+        if (failure) return { ok: false, reason: failure };
+        const owners = [
+          ...new Set([...noteIds, ...activePlan.links.map(action => action.ownerId)])
+        ];
+        if (sourceLockBlocked(owners)) return { ok: false, reason: "locked-source" };
+        if (!verifyBoardReservationSnapshot(lease, snapshot).ok) {
+          return { ok: false, reason: "partial-source" };
+        }
+        pendingReceipt = receiptNow;
+        if (deletionPhase === "cards") {
+          // Every selected note must still carry this Cut's own marker before card removal.
+          for (const id of noteIds) {
+            const page = pagesResult.pages.get(id);
+            const marker = page?.system?.deleted;
+            if (!marker || marker.by !== senderUserId || marker.undoId !== undoId) {
+              return { ok: false, reason: "source-conflict" };
+            }
+          }
+        }
+        return { ok: true };
+      };
+
+      const recordProgress = async markerIds => {
+        const snapshot = await readFreshClipboardSnapshot(shared, layout);
+        if (!snapshot.ok) return false;
+        if (!verifyBoardReservationSnapshot(lease, snapshot).ok) return false;
+        const current = receiptFromFlags(snapshot.flags ?? {}, key);
+        if (!current || !pendingCutReceiptMatches(current, senderUserId,
+          destinationOperationId, sourceHash, noteIds, freePinIds)
+            || !sameCutValue(current.plan, activePlan)) return false;
+        const merged = [...new Set([
+          ...(Array.isArray(current.markerNoteIds) ? current.markerNoteIds : []),
+          ...(Array.isArray(markerIds) ? markerIds : [])
+        ])].sort();
+        if (sameCutValue(merged, Array.isArray(current.markerNoteIds)
+          ? current.markerNoteIds : [])) {
+          pendingReceipt = current;
+          return true;
+        }
+        const next = { ...current, markerNoteIds: merged };
+        const changes = directReceiptChanges(
+          snapshot.flags ?? {}, senderUserId, operationId, next
+        );
+        if (!changes) return false;
+        let saved = false;
+        try {
+          const written = await layout.update(changes);
+          saved = written !== null && written !== false;
+        } catch {
+          saved = false;
+        }
+        if (!saved) {
+          const after = await readFreshClipboardSnapshot(shared, layout).catch(() => null);
+          const record = after?.ok ? receiptFromFlags(after.flags, key) : null;
+          saved = !!record && record.type === "clipboardSourcePending"
+            && sameCutValue(record.markerNoteIds ?? [], merged)
+            && sameCutValue(record.plan, activePlan);
+        }
+        if (saved) pendingReceipt = next;
+        return saved;
+      };
+
+      if (noteIds.length) {
+        const deleted = await deleteCutSourceNotes(shared, {
+          layout, lease, noteIds, senderUserId, undoId,
+          validatePhase: validateCutDeletionPhase,
+          recordProgress
+        });
+        if (!deleted.ok) return { ok: false, reason: deleted.reason };
+      }
+
+      // Final phase: fresh complete source/graph proof before recording the completed receipt.
+      const finalState = await readValidatedPhase({ completed: true });
+      if (!finalState.ok) return { ok: false, reason: finalState.reason };
+      if (boardGeometryNow() >= lease.expires) {
+        return { ok: false, reason: "partial-source" };
+      }
+      const result = {
+        type: "clipboardSourceRemoved", operationId, forUserId: senderUserId,
+        noteIds: noteIds.slice(), freePinIds: freePinIds.slice(),
+        count: noteIds.length + freePinIds.length,
+        sourceHash: stableHash({ noteIds, freePinIds })
+      };
+      const finalRecord = {
+        type: "clipboardSourceRemoved", userId: senderUserId,
+        destinationOperationId, sourceHash, at: Date.now(), result
+      };
+      const finalChanges = directReceiptChanges(
+        finalState.flags, senderUserId, operationId, finalRecord
+      ) ?? { [`flags.${MODULE_ID}.${DURABLE_RECEIPTS}.${key}`]: finalRecord };
+      finalChanges[lease.releasePath] = null;
+      let finalError = null;
+      let finalWritten = null;
+      try {
+        finalWritten = await layout.update(finalChanges);
+        if (finalWritten === null || finalWritten === false) {
+          finalError = new Error("clipboard cut receipt uncertain");
+        }
+      } catch (error) {
+        finalError = error;
+      }
+      const afterFinal = await readFreshClipboardSnapshot(shared, layout).catch(() => null);
+      const recorded = afterFinal?.ok ? receiptFromFlags(afterFinal.flags, key) : null;
+      if (!recorded || !completedCutReceiptMatches(recorded, senderUserId, operationId,
+        destinationOperationId, sourceHash, noteIds, freePinIds)
+          || !sameCutValue(recorded.result, result)) {
+        if (finalError) {
+          console.error("Journalinator: clipboard cut receipt failed", finalError);
+        }
+        return { ok: false, reason: "receipt-write-failed" };
+      }
+      return {
+        ok: true,
+        claimReleased: afterFinal.ok
+          ? !hasBoardReservation(afterFinal.flags, lease.key, lease.kind) : false,
+        result: { ...result, ...(finalError ? { recovered: true } : {}) }
+      };
+    }
   });
-  if (!recorded) return reply(message, "clipboardRejected", {
-    operationId, reason: "receipt-write-failed"
-  });
-  return { ...result, requestId: message.requestId };
+
+  if (!guarded.ok) {
+    const known = [
+      "operation-conflict", "locked-source", "stale-source", "invalid-graph",
+      "destination-unconfirmed", "source-conflict", "missing-source",
+      "partial-source", "receipt-write-failed", "incompatible", "unsupportedDirect"
+    ];
+    const reason = known.includes(guarded.reason) ? guarded.reason : "partial-source";
+    return reply(message, "clipboardRejected", { operationId, reason });
+  }
+  if (guarded.noOp) {
+    const result = guarded.result ?? {};
+    return { ...result, requestId: message.requestId };
+  }
+  const result = guarded.result ?? {};
+  const payload = {
+    type: "clipboardSourceRemoved", operationId, forUserId: senderUserId,
+    noteIds: result.noteIds ?? noteIds.slice(),
+    freePinIds: result.freePinIds ?? freePinIds.slice(),
+    count: result.count ?? (noteIds.length + freePinIds.length),
+    sourceHash: result.sourceHash ?? stableHash({ noteIds, freePinIds })
+  };
+  return {
+    ...payload, requestId: message.requestId,
+    ...(result.recovered === true ? { recovered: true } : {})
+  };
 }
 
 async function directClipboardStatus(shared, message, senderUserId) {
@@ -2236,6 +3106,36 @@ async function directClipboardStatus(shared, message, senderUserId) {
   }
   const durable = receiptFromFlags(fresh.flags, key);
   const freshSystem = fresh.system ?? {};
+  if (durable?.result && durable.type === "clipboardSourceRemoved") {
+    const result = durable.result;
+    const noteIds = Array.isArray(result.noteIds) ? result.noteIds : [];
+    const freePinIds = Array.isArray(result.freePinIds) ? result.freePinIds : [];
+    const pagesResult = await freshNotePages(shared, fresh);
+    let destinationStillValid = true;
+    const destinationReceipt = durable.destinationOperationId
+      ? receiptFromFlags(fresh.flags,
+        durableKey(senderUserId, durable.destinationOperationId)) : null;
+    if (destinationReceipt) {
+      if (destinationReceipt.verified !== true) {
+        destinationStillValid = false;
+      } else {
+        const complete = await completeFreshPasteDestination(
+          shared, destinationReceipt, freshSystem, fresh
+        );
+        destinationStillValid = complete.ok && complete.complete;
+      }
+    }
+    if (destinationStillValid && pagesResult.ok && freshCutSourceRemoved(
+      fresh, pagesResult.pages, senderUserId, operationId, noteIds, freePinIds
+    )) {
+      return reply(message, "clipboardStatusResult", {
+        operationId, found: true, status: "applied", result: deepClone(result)
+      });
+    }
+    return reply(message, "clipboardStatusResult", {
+      operationId, found: false, status: "unknown", result: null
+    });
+  }
   if (durable?.result && durable.type !== "clipboardPasteApplied"
       && durable.type !== "clipboardMoveApplied") {
     return reply(message, "clipboardStatusResult", {
