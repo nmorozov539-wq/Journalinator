@@ -696,7 +696,7 @@ test("direct trash replay verifies fresh state, retries partial writes and prese
     });
     const originalDatabase = JournalEntryPage.database;
     let calls = 0;
-    let failAt = 3;
+    let failAt = 5;
     JournalEntryPage.database = {
       async get(_DocumentClass, { query } = {}) {
         calls += 1;
@@ -709,6 +709,8 @@ test("direct trash replay verifies fresh state, retries partial writes and prese
       notices = [];
       const layoutWrites = [];
       const noteWrites = [];
+      const systemLayoutWrites = () => layoutWrites.filter(keys =>
+        keys.some(key => key.startsWith("system.")));
       const originalLayoutUpdate = layout().update;
       const originalPageUpdate = page.update;
       layout().update = async function (changes) {
@@ -723,7 +725,7 @@ test("direct trash replay verifies fresh state, retries partial writes and prese
         assert.equal(await undo(), false, "a fresh read failure is not proof of success");
         assert.equal(page.system.deleted, null, "both live writes landed in restore order");
         assert.ok(cards()[note], "the card restore was ordered before the marker clear");
-        assert.equal(layoutWrites.length, 1);
+        assert.equal(systemLayoutWrites().length, 1);
         assert.equal(noteWrites.length, 1);
         assert.equal(state().canUndo, true, "unverified history is retained");
         assert.ok(notices.some(message => /could not be restored/.test(message)));
@@ -731,7 +733,7 @@ test("direct trash replay verifies fresh state, retries partial writes and prese
         noteWrites.length = 0;
         failAt = -1;
         assert.equal(await undo(), true, "retry consumes the already-applied step");
-        assert.equal(layoutWrites.length, 0, "retry performs no duplicate layout mutation");
+        assert.equal(systemLayoutWrites().length, 0, "retry performs no duplicate layout mutation");
         assert.equal(noteWrites.length, 0, "retry performs no duplicate marker mutation");
         assert.equal(state().canUndo, false);
         assert.equal(state().canRedo, true);
@@ -743,14 +745,17 @@ test("direct trash replay verifies fresh state, retries partial writes and prese
         // removal, then retry without rewriting the marker.
         layout().update = async function (changes) {
           layoutWrites.push(Object.keys(changes));
-          throw new Error("card removal interrupted");
+          if (Object.keys(changes).some(key => key.startsWith("system."))) {
+            throw new Error("card removal interrupted");
+          }
+          return originalLayoutUpdate.call(this, changes);
         };
         notices = [];
         assert.equal(await redo(), false);
         assert.ok(page.system.deleted);
         assert.deepEqual(page.system.deleted, marker, "redo marker is written first");
         assert.ok(cards()[note], "the card remains until the layout removal lands");
-        assert.equal(layoutWrites.length, 1);
+        assert.equal(systemLayoutWrites().length, 1);
         assert.equal(noteWrites.length, 1, "marker write happened before the failed removal");
         assert.equal(state().canRedo, true);
         layoutWrites.length = 0;
@@ -764,7 +769,7 @@ test("direct trash replay verifies fresh state, retries partial writes and prese
         assert.deepEqual(page.system.deleted, marker);
         assert.equal(Object.hasOwn(cards(), note), false);
         assert.equal(noteWrites.length, 0, "retry never rewrites the landed trash marker");
-        assert.equal(layoutWrites.length, 1, "only the missing card removal is retried");
+        assert.equal(systemLayoutWrites().length, 1, "only the missing card removal is retried");
         assert.equal(page.system.body, "# Replay guard");
       } finally {
         layout().update = originalLayoutUpdate;

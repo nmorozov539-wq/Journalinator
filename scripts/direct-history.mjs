@@ -43,6 +43,10 @@ import {
   acquireBoardGeometryReservation, boardGeometryNow, historyTouchesBoardGeometry,
   releaseBoardGeometryReservation, waitBoardGeometryBackoff, BOARD_GEOMETRY_MAX_ATTEMPTS
 } from "./socket/direct-board-guard.mjs";
+import {
+  captureMembershipBase, commitGuardedMembership, historyAffectedBoardIds,
+  historyMemberIdentities
+} from "./socket/direct-membership.mjs";
 import { assertUnlocked } from "./edit-session.mjs";
 import { t } from "./i18n.mjs";
 
@@ -128,7 +132,7 @@ function probesFor(message, shared, userId) {
   switch (message.type) {
     case "moveCard": {
       if (!safeId(message.noteId)) return null;
-      return cardFields(message.noteId, "x", "y", "autoSizeOrigin");
+      return cardFields(message.noteId, "x", "y", "autoSizeOrigin", "boardId");
     }
     case "moveCards": {
       if (!Array.isArray(message.moves) || !message.moves.length
@@ -136,7 +140,7 @@ function probesFor(message, shared, userId) {
       const probes = [];
       for (const move of message.moves) {
         if (!safeId(move?.noteId)) return null;
-        probes.push(...cardFields(move.noteId, "x", "y", "autoSizeOrigin"));
+        probes.push(...cardFields(move.noteId, "x", "y", "autoSizeOrigin", "boardId"));
       }
       return probes;
     }
@@ -154,7 +158,7 @@ function probesFor(message, shared, userId) {
     }
     case "setCardSizing": {
       if (!safeId(message.noteId)) return null;
-      return cardFields(message.noteId, "sizing", "autoSizeOrigin", "x", "y");
+      return cardFields(message.noteId, "sizing", "autoSizeOrigin", "x", "y", "boardId");
     }
     case "setCardLayers": {
       if (!Array.isArray(message.entries) || !message.entries.length
@@ -915,8 +919,11 @@ export function replayDirectHistory(direction, { userId = globalThis.game?.user?
       }
     }
     const guarded = historyTouchesBoardGeometry(changes);
-    const preliminaryFresh = guarded ? null : await freshChangeSystems(shared, changes);
-    if (!guarded) {
+    const memberIdentities = guarded ? [] : historyMemberIdentities(changes);
+    const memberGuarded = !guarded && memberIdentities.length > 0;
+    const preliminaryFresh = (guarded || memberGuarded)
+      ? null : await freshChangeSystems(shared, changes);
+    if (!guarded && !memberGuarded) {
       if (!preliminaryFresh.ok) {
         notify(t(preliminaryFresh.missing ? "JN.History.Stale" : "JN.History.Failed"));
         return false;
@@ -942,6 +949,61 @@ export function replayDirectHistory(direction, { userId = globalThis.game?.user?
         notify(t("JN.History.Failed"));
         return false;
       }
+    }
+
+    if (memberGuarded) {
+      if (!globalThis.game?.users?.get?.(userId)) {
+        notify(t("JN.History.Failed"));
+        return false;
+      }
+      const freshBefore = await freshChangeSystems(shared, changes);
+      if (!freshBefore.ok) {
+        notify(t(freshBefore.missing ? "JN.History.Stale" : "JN.History.Failed"));
+        return false;
+      }
+      const beforeEvaluation = evaluateReplayFresh(shared, changes, forward, freshBefore);
+      if (!beforeEvaluation.ok) { notify(t(beforeEvaluation.notice)); return false; }
+      if (!beforeEvaluation.pendingChanges.length) return true;
+      const boardIds = historyAffectedBoardIds(freshBefore.layout, changes);
+      const base = captureMembershipBase(freshBefore.layout, memberIdentities, boardIds);
+      const affected = affectedNoteIds(changes);
+      let result;
+      try {
+        result = await commitGuardedMembership({
+          shared, layout, actorId: userId,
+          members: memberIdentities, boardIds, base, lockNoteIds: affected,
+          validate: async ({ freshSystem }) => {
+            const fresh = await freshChangeSystems(shared, changes, {
+              layoutSystem: freshSystem
+            });
+            if (!fresh.ok) return { ok: false, reason: fresh.missing ? "stale" : "failed" };
+            const evaluated = evaluateReplayFresh(shared, changes, forward, fresh);
+            if (!evaluated.ok) return { ok: false, reason: "stale" };
+            if (!evaluated.pendingChanges.length) return { ok: true, noOp: true };
+            return { ok: true, plan: { pendingChanges: evaluated.pendingChanges } };
+          },
+          apply: async ({ lease, plan }) => {
+            await applyChanges(shared, plan.pendingChanges, forward, {
+              reservationReleasePath: lease.releasePath
+            });
+            return true;
+          },
+          verify: async () => {
+            const verified = await freshChangeSystems(shared, changes);
+            return replayVerifies(verified, changes, forward);
+          }
+        });
+      } catch (error) {
+        console.error("Journalinator: direct canvas history write failed", error);
+        notify(t("JN.History.Failed"));
+        return false;
+      }
+      if (result.ok) return true;
+      if (result.reason === "locked") notify(t("JN.Socket.LockedByOther"));
+      else if (["stale", "expired", "missing"].includes(result.reason)) {
+        notify(t("JN.History.Stale"));
+      } else notify(t("JN.History.Failed"));
+      return false;
     }
 
     if (!globalThis.game?.users?.get?.(userId)) { notify(t("JN.History.Failed")); return false; }

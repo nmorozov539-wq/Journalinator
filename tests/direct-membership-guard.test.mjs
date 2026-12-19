@@ -875,6 +875,128 @@ test("failed membership write releases only its own key and preserves a foreign 
   }
 });
 
+test("keyed membership claims validate bounded member identities without writing on bad input", async () => {
+  const w = await setupWorld();
+  try {
+    const badMembers = [
+      "cards:n",
+      [],
+      Array.from({ length: 201 }, (_, index) => ({ kind: "cards", id: `m${index}` })),
+      [{ kind: "boards", id: "a" }],
+      [{ kind: "cards", id: "bad.id" }],
+      [{ kind: "cards", id: "n" }, { kind: "cards", id: "n" }],
+      [{ kind: "cards", id: "n", extra: true }],
+      [{ kind: "cards" }]
+    ];
+    for (const members of badMembers) {
+      const result = await acquireBoardReservation(
+        w.aliceClient.shared, w.aliceClient.layout, ALICE_ID,
+        { kind: BOARD_RESERVATION_MEMBERSHIP, members }
+      );
+      assert.equal(result.ok, false, JSON.stringify(members));
+      assert.equal(result.reason, "invalidMembers");
+    }
+    const geometryWithMembers = await acquireBoardReservation(
+      w.aliceClient.shared, w.aliceClient.layout, ALICE_ID,
+      { kind: BOARD_RESERVATION_GEOMETRY, members: [{ kind: "cards", id: "n" }] }
+    );
+    assert.equal(geometryWithMembers.ok, false);
+    assert.equal(geometryWithMembers.reason, "invalidMembers");
+    assert.equal(w.aliceClient.layoutWrites.length, 0,
+      "invalid member input refuses before publishing any reservation");
+    assertNoReservations(w);
+
+    const valid = await acquireBoardReservation(
+      w.aliceClient.shared, w.aliceClient.layout, ALICE_ID,
+      { kind: BOARD_RESERVATION_MEMBERSHIP,
+        members: [{ kind: "pins", id: "p2" }, { kind: "cards", id: "n1" }] }
+    );
+    assert.equal(valid.ok, true);
+    assert.deepEqual(w.reservations()[valid.key].members, [
+      { kind: "cards", id: "n1" }, { kind: "pins", id: "p2" }
+    ], "member identities live in the reservation record data with no member flag paths");
+    assert.ok(Object.keys(w.reservations()).every(key => key !== "cards:n1"));
+    assert.equal(await releaseBoardReservation(w.aliceClient.layout, valid.key), true);
+    assertNoReservations(w);
+  } finally {
+    w.restore();
+  }
+});
+
+test("keyed membership claims coexist for disjoint sets and conflict for overlapping sets", async () => {
+  const w = await setupWorld({
+    boards: { a: board(), b: board(1400, 0) }
+  });
+  try {
+    const keyed = {
+      kind: BOARD_RESERVATION_MEMBERSHIP,
+      by: BOB_ID, at: w.clock.now, expires: w.clock.now + BOARD_GEOMETRY_TTL_MS,
+      members: [{ kind: "cards", id: "n1" }]
+    };
+    w.serverLayout.flags = {
+      [MODULE_ID]: { [BOARD_GEOMETRY_RESERVATIONS_KEY]: { KeyedForeign0001: keyed } }
+    };
+    w.syncClients();
+
+    const beforeDisjoint = w.aliceClient.layoutWrites.length;
+    const disjoint = await acquireBoardReservation(
+      w.aliceClient.shared, w.aliceClient.layout, ALICE_ID,
+      { kind: BOARD_RESERVATION_MEMBERSHIP, members: [{ kind: "cards", id: "n2" }] }
+    );
+    assert.equal(disjoint.ok, true, "disjoint keyed membership reservations coexist");
+    assert.ok(w.aliceClient.layoutWrites.length > beforeDisjoint);
+    assert.ok(w.reservations()[disjoint.key]);
+    assert.ok(w.reservations().KeyedForeign0001);
+    assert.equal(await releaseBoardReservation(w.aliceClient.layout, disjoint.key), true);
+
+    const beforeOverlap = w.aliceClient.layoutWrites.length;
+    const overlap = await acquireBoardReservation(
+      w.aliceClient.shared, w.aliceClient.layout, ALICE_ID,
+      { kind: BOARD_RESERVATION_MEMBERSHIP, members: [{ kind: "cards", id: "n1" }],
+        preflight: true }
+    );
+    assert.equal(overlap.ok, false);
+    assert.equal(overlap.reason, "conflict");
+    assert.equal(w.aliceClient.layoutWrites.length, beforeOverlap,
+      "an overlapping preflight conflict publishes nothing");
+
+    const unkeyed = await acquireBoardReservation(
+      w.aliceClient.shared, w.aliceClient.layout, ALICE_ID,
+      { kind: BOARD_RESERVATION_MEMBERSHIP, preflight: true }
+    );
+    assert.equal(unkeyed.ok, true, "unkeyed create/restore claims remain compatible with keyed members");
+    assert.equal(await releaseBoardReservation(w.aliceClient.layout, unkeyed.key), true);
+
+    const geometryBefore = w.aliceClient.layoutWrites.length;
+    const geometry = await acquireBoardReservation(
+      w.aliceClient.shared, w.aliceClient.layout, ALICE_ID,
+      { kind: BOARD_RESERVATION_GEOMETRY, preflight: true }
+    );
+    assert.equal(geometry.ok, false);
+    assert.equal(geometry.reason, "conflict");
+    assert.equal(w.aliceClient.layoutWrites.length, geometryBefore,
+      "geometry conflicts with a live keyed membership claim");
+
+    const { members: _reservedMembers, ...unkeyedRecord } = keyed;
+    w.serverLayout.flags = {
+      [MODULE_ID]: { [BOARD_GEOMETRY_RESERVATIONS_KEY]: {
+        KeyedForeign0001: unkeyedRecord
+      } }
+    };
+    w.syncClients();
+    const keyedAgainstUnkeyed = await acquireBoardReservation(
+      w.aliceClient.shared, w.aliceClient.layout, ALICE_ID,
+      { kind: BOARD_RESERVATION_MEMBERSHIP, members: [{ kind: "cards", id: "n1" }],
+        preflight: true }
+    );
+    assert.equal(keyedAgainstUnkeyed.ok, true,
+      "a keyed claim coexists with an unkeyed membership claim");
+    assert.equal(await releaseBoardReservation(w.aliceClient.layout, keyedAgainstUnkeyed.key), true);
+  } finally {
+    w.restore();
+  }
+});
+
 test("live membership blocks board geometry history replay without consuming the step", async () => {
   const w = await setupWorld();
   try {

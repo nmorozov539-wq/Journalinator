@@ -5,6 +5,7 @@ import {
   hasBoardGeometryReservation, readFreshLayoutSnapshot, releaseBoardGeometryReservation,
   sameGuardValue, waitBoardGeometryBackoff, BOARD_GEOMETRY_MAX_ATTEMPTS
 } from "../direct-board-guard.mjs";
+import { commitGuardedMembership } from "../direct-membership.mjs";
 
 /**
  * Paths a board plan may write. Every entry targets one keyed member (or one field of it); no
@@ -71,6 +72,60 @@ export async function handleLayoutMotion(shared, message, senderUserId) {
   if (!changes) return false;
   await layout.update(changes);
   return true;
+}
+
+/**
+ * Direct guarded mixed drag/drop: one membership claim covers every card, loose pin and loose
+ * label identity in the gesture, conflicts with board geometry and overlapping gestures, and
+ * validates the intended placement on a fresh server snapshot before one narrow keyed update that
+ * also removes its own claim key. Relay callers keep using `handleLayoutMotion` unchanged.
+ */
+export async function handleDirectLayoutMotion(shared, message, senderUserId) {
+  const layout = layoutPage(shared);
+  if (!layout || !globalThis.game?.users?.get?.(senderUserId)) return false;
+  const motions = message?.motions;
+  const plan = planLayoutMotion(layout.system, motions);
+  if (!plan || (plan.noteIds.length && !unlockedOrReject(plan.noteIds, senderUserId))) {
+    return false;
+  }
+  for (const id of plan.noteIds) {
+    const note = shared.pages.get(id);
+    if (!note || note.type !== "fvtt-journalinator.note" || note.system.deleted) return false;
+  }
+  const changes = keyedBoardChanges(plan.patch);
+  if (!changes) return false;
+  const members = motions.map(motion => ({ kind: motion.kind, id: motion.id }));
+  const boardIds = [];
+  for (const motion of motions) {
+    const item = layout.system?.[motion.kind]?.[motion.id];
+    if (typeof item?.boardId === "string") boardIds.push(item.boardId);
+    const destination = plan.patch[`${motion.kind}.${motion.id}.boardId`]
+      ?? item?.boardId;
+    if (typeof destination === "string") boardIds.push(destination);
+  }
+  const result = await commitGuardedMembership({
+    shared, layout, actorId: senderUserId,
+    members, boardIds, lockNoteIds: plan.noteIds,
+    validate: async ({ freshSystem }) => {
+      const freshPlan = planLayoutMotion(freshSystem, motions);
+      if (!freshPlan || !sameGuardValue(freshPlan.patch, plan.patch)
+          || !sameGuardValue(freshPlan.noteIds, plan.noteIds)) {
+        return { ok: false, reason: "stale" };
+      }
+      for (const id of freshPlan.noteIds) {
+        const note = shared.pages.get(id);
+        if (!note || note.type !== "fvtt-journalinator.note" || note.system.deleted) {
+          return { ok: false, reason: "stale" };
+        }
+      }
+      const freshChanges = keyedBoardChanges(freshPlan.patch);
+      if (!freshChanges || !sameGuardValue(freshChanges, changes)) {
+        return { ok: false, reason: "stale" };
+      }
+      return { ok: true, changes: freshChanges, plan: { changes: freshChanges } };
+    }
+  });
+  return result.ok;
 }
 
 /**

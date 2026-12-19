@@ -16,11 +16,13 @@ import { isDirectWriteMode, sharedPageOwnership } from "../store/write-mode.mjs"
 import { deepClone, requestIdOf, sharedWorldWritable } from "./core.mjs";
 import { createV2NotePage } from "./handlers/notes.mjs";
 import {
-  handleMoveCard, handleMoveCards, handleSetCardLayers, handleSetCardSizing
+  handleDirectMoveCard, handleDirectMoveCards, handleDirectSetCardSizing, handleSetCardLayers
 } from "./handlers/cards.mjs";
 import { handleAddLabel, handleRemoveLabel, handleUpdateLabel } from "./handlers/labels.mjs";
 import { handleDeletePins, handleNormalizePins } from "./handlers/pins.mjs";
-import { handleDirectVisualBoard, handleLayoutMotion } from "./handlers/visual-boards.mjs";
+import {
+  handleDirectLayoutMotion, handleDirectVisualBoard
+} from "./handlers/visual-boards.mjs";
 import {
   handleClipboardMoveShared, handleClipboardPasteShared, handleClipboardStatus,
   handleClipboardRemoveShared, handleClipboardValidateSource
@@ -303,16 +305,16 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
       return createNoteDirect(shared, message, requestId);
 
     case "moveCard":
-      return handleMoveCard(shared, message, senderUserId);
+      return handleDirectMoveCard(shared, message, senderUserId);
 
     case "moveCards":
-      return handleMoveCards(shared, message, senderUserId);
+      return handleDirectMoveCards(shared, message, senderUserId);
 
     case "layoutMotion":
-      return handleLayoutMotion(shared, message, senderUserId);
+      return handleDirectLayoutMotion(shared, message, senderUserId);
 
     case "setCardSizing":
-      return handleSetCardSizing(shared, message, senderUserId);
+      return handleDirectSetCardSizing(shared, message, senderUserId);
 
     case "setCardLayers":
       return handleSetCardLayers(shared, message, senderUserId);

@@ -13,6 +13,7 @@ globalThis.showdown=showdown;
 const {installFoundry,makeContainers,makeUser,JournalEntryPage}=await import('./fake-foundry.mjs');
 const {reconcileDirectPermissions}=await import('../scripts/store/direct-permissions.mjs');
 const {MODULE_ID,WRITE_MODE_SETTING,WRITE_MODE_DIRECT}=await import('../scripts/store/write-mode.mjs');
+const {BOARD_GEOMETRY_RESERVATIONS_KEY,BOARD_GEOMETRY_TTL_MS,BOARD_RESERVATION_MEMBERSHIP}=await import('../scripts/socket/direct-board-guard.mjs');
 const gm=makeUser('MotionGestureGM01',{isGM:true});
 const player=makeUser('MotionGestureP001');
 const env=installFoundry({user:gm,users:[gm,player]});
@@ -53,6 +54,58 @@ async function mountApp(){
   const canvas=app._sharedCanvas();canvas.setView({x:0,y:0,k:1});
   return {app,host,canvas};
 }
+const claimPrefix=`flags.${MODULE_ID}.${BOARD_GEOMETRY_RESERVATIONS_KEY}.`;
+const claimKeyRe=new RegExp(`^flags\\.${MODULE_ID}\\.${BOARD_GEOMETRY_RESERVATIONS_KEY}\\.(?:-=)?[A-Za-z0-9_-]{1,64}$`);
+function assertGestureWrites(updates,{systemPattern,members}){
+  const systemUpdates=updates.filter(changes=>Object.keys(changes).some(key=>key.startsWith('system.')));
+  assert.equal(systemUpdates.length,1,'exactly one system mutation on release');
+  const mutation=systemUpdates[0];
+  const mutationSystemKeys=Object.keys(mutation).filter(key=>key.startsWith('system.'));
+  assert.ok(mutationSystemKeys.length>0);
+  assert.ok(mutationSystemKeys.every(key=>systemPattern.test(key)),
+    `unexpected member path: ${mutationSystemKeys.join(', ')}`);
+  const published=new Map();
+  const released=new Set();
+  const releaseKeysInMutation=[];
+  for(const changes of updates){
+    const keys=Object.keys(changes);
+    for(const key of keys){
+      if(key.startsWith('system.')) continue;
+      assert.match(key,claimKeyRe,`only scoped claim metadata: ${key}`);
+      const tail=key.slice(claimPrefix.length);
+      if(tail.startsWith('-=')){
+        const claimKey=tail.slice(2);
+        assert.equal(changes[key],null);
+        assert.ok(published.has(claimKey),'release follows its own publish');
+        assert.equal(released.has(claimKey),false,'own claim released exactly once');
+        released.add(claimKey);
+        if(changes===mutation) releaseKeysInMutation.push(claimKey);
+      }else{
+        assert.equal(published.has(tail),false,'one publish per claim key');
+        assert.deepEqual(keys,[key],'claim publish touches only its own metadata path');
+        const record=changes[key];
+        assert.deepEqual(Object.keys(record).sort(),['at','by','expires','kind','members'].sort());
+        assert.equal(record.kind,BOARD_RESERVATION_MEMBERSHIP);
+        assert.equal(record.by,player.id);
+        assert.ok(Number.isFinite(record.at)&&Number.isFinite(record.expires));
+        assert.ok(record.expires>record.at);
+        assert.ok(record.expires-record.at<=BOARD_GEOMETRY_TTL_MS);
+        assert.deepEqual(record.members,members);
+        published.set(tail,record);
+      }
+    }
+  }
+  assert.equal(published.size,1,'one bounded member claim for the gesture');
+  assert.deepEqual([...released],[...published.keys()],'the own claim is released');
+  assert.deepEqual(releaseKeysInMutation,[...published.keys()],
+    'the member mutation and own claim release share one narrow layout update');
+  assert.deepEqual(Object.keys(page.flags?.[MODULE_ID]?.[BOARD_GEOMETRY_RESERVATIONS_KEY]??{}),[],
+    'no reservation metadata remains after release');
+  const mutationKeys=Object.keys(mutation);
+  assert.deepEqual(mutationKeys.filter(key=>!key.startsWith('system.')),
+    [...releaseKeysInMutation].map(key=>`${claimPrefix}-=${key}`),
+    'the release update adds no other keys');
+}
 
 test('JournalApp gesture uses confirmed direct layoutMotion for a GM-offline mixed cross-board drop',async()=>{
   const app=new JournalApp(),host=document.createElement('div');document.body.append(host);
@@ -67,10 +120,13 @@ test('JournalApp gesture uses confirmed direct layoutMotion for a GM-offline mix
   try {
     event(card,'pointerdown',900,250);
     event(canvas.root,'pointermove',1000,250);
+    assert.equal(updates.length,0,'drag preview writes nothing');
     event(canvas.root,'pointerup',1250,250);
     assert.equal(await waitFor(()=>page.system.cards[note.id].boardId==='b'),true);
-    assert.equal(updates.length,1);
-    assert.ok(Object.keys(updates[0]).every(key=>/^system\.(cards|pins)\./.test(key)));
+    assertGestureWrites(updates,{
+      systemPattern:/^system\.(cards|pins)\./,
+      members:[{kind:'cards',id:note.id},{kind:'pins',id:'free'}]
+    });
     assert.deepEqual([page.system.cards[note.id].x,page.system.pins.free.x],[1200,1350]);
     assert.deepEqual(page.system.cards[note.id].autoSizeOrigin,{x:1300,y:200});
     assert.equal(page.system.pins.free.boardId,'b');
@@ -89,9 +145,13 @@ test('JournalApp card-led mixed drop uses one final world delta after zoom',asyn
     const card=canvas.cardEls.get(note.id);
     event(card,'pointerdown',450,125);
     event(canvas.root,'pointermove',500,125);
+    assert.equal(updates.length,0,'zoom preview writes nothing');
     event(canvas.root,'pointerup',625,125);
     assert.equal(await waitFor(()=>page.system.cards[note.id].boardId==='b'),true);
-    assert.equal(updates.length,1);
+    assertGestureWrites(updates,{
+      systemPattern:/^system\.(cards|pins)\./,
+      members:[{kind:'cards',id:note.id},{kind:'pins',id:'free'}]
+    });
     assert.deepEqual([page.system.cards[note.id].x,page.system.pins.free.x],[1200,1350]);
   } finally {page.update=original;canvas.disconnectGeometry();host.remove();}
 });
@@ -109,9 +169,13 @@ test('JournalApp pin-led group uses the final release delta, and a bad drop writ
     assert.equal(canvas.getSelectedPinRefs().length,2);
     event(main,'pointerdown',950,200);
     event(canvas.root,'pointermove',1050,200);
+    assert.equal(updates.length,0,'pin-led preview writes nothing');
     event(canvas.root,'pointerup',1300,200);
     assert.equal(await waitFor(()=>page.system.cards[note.id].boardId==='b'),true);
-    assert.equal(updates.length,1);
+    assertGestureWrites(updates,{
+      systemPattern:/^system\.(cards|pins)\./,
+      members:[{kind:'cards',id:note.id},{kind:'pins',id:'free'}]
+    });
     assert.deepEqual([page.system.cards[note.id].x,page.system.pins.free.x],[1200,1350]);
     assert.equal(page.system.pinLinks.keep.target,'p:free');
     canvas.update(notesStore.getAllNotes(),notesStore.getLayout());
@@ -136,11 +200,14 @@ test('JournalApp standalone loose pin drop uses layoutMotion, preserving its lin
     event(free,'pointerdown',1000,400);event(free,'pointerup',1000,400);
     event(free,'pointerdown',1000,400);
     event(canvas.root,'pointermove',1100,400);
+    assert.equal(updates.length,0,'loose pin preview writes nothing');
     event(canvas.root,'pointerup',1350,400);
     assert.equal(await waitFor(()=>page.system.pins.free.boardId==='b'),true);
     assert.equal(page.system.pins.free.x,1350);
-    assert.equal(updates.length,1);
-    assert.ok(Object.keys(updates[0]).every(key=>key.startsWith('system.pins.free.')));
+    assertGestureWrites(updates,{
+      systemPattern:/^system\.pins\.free\./,
+      members:[{kind:'pins',id:'free'}]
+    });
     assert.equal(page.system.pinLinks.keep.target,'p:free');
     canvas.update(notesStore.getAllNotes(),notesStore.getLayout());
     assert.equal(Number.parseFloat(canvas.pinLayer.querySelector('[data-pin-ref="p:free"]').style.left),1350);

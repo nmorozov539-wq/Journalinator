@@ -5,9 +5,11 @@
  * move, resize, delete and board-geometry history replay publish one short-lived, uniquely keyed
  * geometry reservation under `flags.fvtt-journalinator.<boardGeometryReservations>` on the shared
  * layout page, then read a fresh authoritative snapshot before entering the mutation. Note
- * creation (including creation-request recovery) and restore publish a membership reservation in
- * the same namespace. Multiple membership writers may coexist, while geometry and membership are
- * mutually exclusive. Legacy records without `kind` are geometry.
+ * creation (including creation-request recovery) and restore publish an unkeyed membership
+ * reservation in the same namespace. Keyed member reservations name bounded `{kind, id}` identities
+ * in the same layout-page flag map. Disjoint keyed member sets coexist, overlapping sets and all
+ * geometry claims conflict, and unkeyed create/restore claims remain compatible with membership
+ * claims. Legacy records without `kind` are geometry.
  *
  * Only the operation's own key is published or released. On simultaneous conflicting claims the
  * lowest key retains its pending claim briefly and re-reads the fresh snapshot; every other
@@ -28,6 +30,7 @@
  * The guard also never serializes unrelated note edits, drag previews or editor saves.
  */
 
+import { isSafeTargetId } from "../board/keys.mjs";
 import { MODULE_ID } from "./core.mjs";
 
 export const BOARD_GEOMETRY_RESERVATIONS_KEY = "boardGeometryReservations";
@@ -36,6 +39,7 @@ export const BOARD_GEOMETRY_MAX_ATTEMPTS = 4;
 export const BOARD_GEOMETRY_HOLD_SETTLE_MS = 1200;
 export const BOARD_GEOMETRY_RETRY_DELAYS_MS = Object.freeze([1500, 2000, 2500]);
 export const BOARD_GEOMETRY_RETRY_JITTER_MS = 120;
+export const BOARD_RESERVATION_MAX_MEMBERS = 200;
 
 const RESERVATIONS_PREFIX = `flags.${MODULE_ID}.${BOARD_GEOMETRY_RESERVATIONS_KEY}`;
 const RESERVATION_KEY_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -43,6 +47,8 @@ const FORBIDDEN_KEYS = new Set(["__proto__", "prototype", "constructor"]);
 const MAX_RESERVATION_ENTRIES = 64;
 const MAX_EXPIRED_CLEANUP = 32;
 const RESERVATION_KINDS = new Set(["geometry", "membership"]);
+const MEMBER_KINDS = new Set(["cards", "pins", "labels"]);
+const MEMBER_KEYS = new Set(["kind", "id"]);
 export const BOARD_RESERVATION_GEOMETRY = "geometry";
 export const BOARD_RESERVATION_MEMBERSHIP = "membership";
 
@@ -152,13 +158,56 @@ function waitMs(delay) {
   return new Promise(resolve => setTimeout(resolve, Math.max(0, delay)));
 }
 
+function memberKey(member) {
+  return `${member.kind}:${member.id}`;
+}
+
+/**
+ * Validate and canonically sort optional reserved member identities. A null/undefined value
+ * means an unkeyed claim (existing create/restore claims). Keyed claims are bounded, require
+ * plain `{kind, id}` entries and never become dynamic flag paths.
+ */
+export function normalizeReservationMembers(value) {
+  if (value === undefined || value === null) return { ok: true, members: null };
+  if (!Array.isArray(value) || !value.length
+      || value.length > BOARD_RESERVATION_MAX_MEMBERS) {
+    return { ok: false, reason: "invalidMembers" };
+  }
+  const seen = new Set();
+  const members = [];
+  for (const entry of value) {
+    if (!isPlainObject(entry) || Object.keys(entry).some(key => !MEMBER_KEYS.has(key))
+        || !Object.hasOwn(entry, "kind") || !Object.hasOwn(entry, "id")
+        || !MEMBER_KINDS.has(entry.kind) || !isSafeTargetId(entry.id)) {
+      return { ok: false, reason: "invalidMembers" };
+    }
+    const key = memberKey(entry);
+    if (seen.has(key)) return { ok: false, reason: "invalidMembers" };
+    seen.add(key);
+    members.push({ kind: entry.kind, id: entry.id });
+  }
+  members.sort((left, right) => {
+    if (left.kind !== right.kind) return left.kind < right.kind ? -1 : 1;
+    return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+  });
+  return { ok: true, members };
+}
+
+function membersOverlap(left, right) {
+  if (!left || !right) return false;
+  const keys = new Set(left.map(memberKey));
+  return right.some(member => keys.has(memberKey(member)));
+}
+
 function readReservationRecord(value) {
   if (!isPlainObject(value)) return null;
   const keys = Object.keys(value);
   const hasKind = Object.hasOwn(value, "kind");
-  if (keys.length !== (hasKind ? 4 : 3)) return null;
+  const hasMembers = Object.hasOwn(value, "members");
+  if (hasMembers && !hasKind) return null;
+  if (keys.length !== 3 + (hasKind ? 1 : 0) + (hasMembers ? 1 : 0)) return null;
   if (!keys.every(key => key === "by" || key === "at" || key === "expires"
-      || (hasKind && key === "kind"))) return null;
+      || (hasKind && key === "kind") || (hasMembers && key === "members"))) return null;
   if (hasKind && (typeof value.kind !== "string" || !RESERVATION_KINDS.has(value.kind))) {
     return null;
   }
@@ -166,12 +215,21 @@ function readReservationRecord(value) {
   if (!Number.isFinite(value.at) || !Number.isFinite(value.expires)) return null;
   if (value.expires <= value.at) return null;
   if (value.expires - value.at > BOARD_GEOMETRY_TTL_MS) return null;
+  const kind = hasKind ? value.kind : BOARD_RESERVATION_GEOMETRY;
+  let members = null;
+  if (hasMembers) {
+    if (kind !== BOARD_RESERVATION_MEMBERSHIP) return null;
+    const normalized = normalizeReservationMembers(value.members);
+    if (!normalized.ok || !normalized.members) return null;
+    members = normalized.members;
+  }
   // Records written before membership reservations existed carry no `kind` and are geometry.
   return {
-    kind: hasKind ? value.kind : BOARD_RESERVATION_GEOMETRY,
+    kind,
     by: value.by,
     at: value.at,
-    expires: value.expires
+    expires: value.expires,
+    ...(members ? { members } : {})
   };
 }
 
@@ -186,7 +244,9 @@ function reservationsFromFlags(flags) {
   return { ok: true, map };
 }
 
-function inspectReservations(map, ownKey, senderUserId, ownRecord, ownKind, now) {
+function inspectReservations(
+  map, ownKey, senderUserId, ownRecord, ownKind, now, ownMembers = null
+) {
   const result = {
     ownConfirmed: false,
     foreignLive: false,
@@ -200,6 +260,7 @@ function inspectReservations(map, ownKey, senderUserId, ownRecord, ownKind, now)
     result.foreignMalformed = true;
     return result;
   }
+  const ownMemberList = ownMembers ?? (ownRecord?.members ?? null);
   for (const [id, value] of entries) {
     const safeKey = RESERVATION_KEY_RE.test(id) && !FORBIDDEN_KEYS.has(id);
     const record = safeKey ? readReservationRecord(value) : null;
@@ -208,6 +269,7 @@ function inspectReservations(map, ownKey, senderUserId, ownRecord, ownKind, now)
       if (record && record.kind === ownKind
           && record.by === senderUserId
           && record.at === ownRecord.at && record.expires === ownRecord.expires
+          && sameGuardValue(record.members ?? null, ownRecord.members ?? null)
           && record.expires > now) {
         result.ownConfirmed = true;
       }
@@ -221,9 +283,15 @@ function inspectReservations(map, ownKey, senderUserId, ownRecord, ownKind, now)
       if (result.expiredKeys.length < MAX_EXPIRED_CLEANUP) result.expiredKeys.push(id);
       continue;
     }
-    // Membership writers coexist with each other; geometry conflicts with every live writer.
-    const incompatible = ownKind === BOARD_RESERVATION_GEOMETRY
-      || record.kind === BOARD_RESERVATION_GEOMETRY;
+    // Geometry conflicts with every live writer. Membership claims coexist when both are
+    // unkeyed (existing create/restore claims) or their reserved member sets are disjoint.
+    let incompatible;
+    if (ownKind === BOARD_RESERVATION_GEOMETRY
+        || record.kind === BOARD_RESERVATION_GEOMETRY) {
+      incompatible = true;
+    } else {
+      incompatible = membersOverlap(ownMemberList, record.members ?? null);
+    }
     if (incompatible) {
       result.foreignLive = true;
       result.liveKeys.push(id);
@@ -307,7 +375,8 @@ async function cleanupExpiredReservations(layout, keys) {
  * conflict with geometry; legacy records without `kind` are geometry.
  */
 export async function acquireBoardReservation(
-  shared, layout, senderUserId, { preflight = false, kind = BOARD_RESERVATION_GEOMETRY } = {}
+  shared, layout, senderUserId,
+  { preflight = false, kind = BOARD_RESERVATION_GEOMETRY, members = null } = {}
 ) {
   if (kind !== BOARD_RESERVATION_GEOMETRY && kind !== BOARD_RESERVATION_MEMBERSHIP) {
     return { ok: false, reason: "invalidKind", retryable: false };
@@ -318,6 +387,14 @@ export async function acquireBoardReservation(
   if (typeof senderUserId !== "string" || !senderUserId) {
     return { ok: false, reason: "missingActor", retryable: false };
   }
+  const normalizedMembers = normalizeReservationMembers(members);
+  if (!normalizedMembers.ok) {
+    return { ok: false, reason: "invalidMembers", retryable: false };
+  }
+  if (kind !== BOARD_RESERVATION_MEMBERSHIP && normalizedMembers.members) {
+    return { ok: false, reason: "invalidMembers", retryable: false };
+  }
+  const ownMembers = normalizedMembers.members;
   const localContainer = reservationsFromFlags(
     layout.flags === undefined ? {} : layout.flags
   );
@@ -337,7 +414,7 @@ export async function acquireBoardReservation(
       return { ok: false, reason: "malformedFlags", retryable: false };
     }
     const preflightInspection = inspectReservations(
-      preflightParsed.map, null, senderUserId, null, kind, boardGeometryNow()
+      preflightParsed.map, null, senderUserId, null, kind, boardGeometryNow(), ownMembers
     );
     if (preflightInspection.foreignMalformed) {
       return { ok: false, reason: "malformedFlags", retryable: false };
@@ -347,7 +424,10 @@ export async function acquireBoardReservation(
     }
   }
   const now = boardGeometryNow();
-  const record = { kind, by: senderUserId, at: now, expires: now + BOARD_GEOMETRY_TTL_MS };
+  const record = {
+    kind, by: senderUserId, at: now, expires: now + BOARD_GEOMETRY_TTL_MS,
+    ...(ownMembers ? { members: ownMembers } : {})
+  };
   const release = () => releaseBoardGeometryReservation(layout, key);
   const completeLease = async (snapshot, inspection) => {
     if (inspection.expiredKeys.length) {
@@ -389,7 +469,7 @@ export async function acquireBoardReservation(
     return { ok: false, reason: "malformedFlags", retryable: false };
   }
   const inspected = inspectReservations(
-    parsed.map, key, senderUserId, record, kind, boardGeometryNow()
+    parsed.map, key, senderUserId, record, kind, boardGeometryNow(), ownMembers
   );
   if (inspected.foreignMalformed) {
     await release();
@@ -420,7 +500,7 @@ export async function acquireBoardReservation(
       return { ok: false, reason: "malformedFlags", retryable: false };
     }
     const reinspected = inspectReservations(
-      renewedParsed.map, key, senderUserId, record, kind, boardGeometryNow()
+      renewedParsed.map, key, senderUserId, record, kind, boardGeometryNow(), ownMembers
     );
     if (reinspected.foreignMalformed) {
       await release();
@@ -458,14 +538,15 @@ export function acquireBoardMembershipReservation(shared, layout, senderUserId, 
  * publishing again so an active incompatible holder is never interrupted.
  */
 export async function acquireBoardReservationWithRetry(
-  shared, layout, senderUserId, { kind = BOARD_RESERVATION_GEOMETRY, maxAttempts } = {}
+  shared, layout, senderUserId,
+  { kind = BOARD_RESERVATION_GEOMETRY, maxAttempts, members = null } = {}
 ) {
   const limit = Number.isInteger(maxAttempts) && maxAttempts > 0
     ? Math.min(maxAttempts, BOARD_GEOMETRY_MAX_ATTEMPTS) : BOARD_GEOMETRY_MAX_ATTEMPTS;
   let last = { ok: false, reason: "conflict", retryable: true };
   for (let attempt = 0; attempt < limit; attempt += 1) {
     const lease = await acquireBoardReservation(shared, layout, senderUserId, {
-      kind, preflight: attempt > 0
+      kind, members, preflight: attempt > 0
     });
     if (lease.ok) return lease;
     last = lease;
@@ -517,6 +598,15 @@ export async function verifyBoardReservation(shared, layout, lease) {
   const kind = lease.kind ?? lease.record.kind ?? BOARD_RESERVATION_GEOMETRY;
   if (kind !== BOARD_RESERVATION_GEOMETRY && kind !== BOARD_RESERVATION_MEMBERSHIP) {
     return { ok: false, reason: "invalidKind", retryable: false };
+  }
+  if (kind !== BOARD_RESERVATION_MEMBERSHIP && lease.record.members !== undefined) {
+    return { ok: false, reason: "invalidMembers", retryable: false };
+  }
+  if (kind === BOARD_RESERVATION_MEMBERSHIP && lease.record.members !== undefined) {
+    const normalized = normalizeReservationMembers(lease.record.members);
+    if (!normalized.ok || !normalized.members) {
+      return { ok: false, reason: "invalidMembers", retryable: false };
+    }
   }
   if (boardGeometryNow() >= lease.expires) {
     return { ok: false, reason: "reservationExpired", retryable: true };
