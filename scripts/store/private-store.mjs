@@ -14,7 +14,7 @@ import { hasWriteAuthority } from "../socket/authority.mjs";
 import { isDirectWriteMode } from "./write-mode.mjs";
 import { recordPrivateCanvas } from "./private-store/canvas-history.mjs";
 import { getContainerIds } from "./containers.mjs";
-import { createOrFindPage } from "./page-creation.mjs";
+import { candidatePageId } from "./page-creation.mjs";
 import { isParticipatingPlayer } from "./write-mode.mjs";
 import { DEFAULT_BOARD_ID, DEFAULT_BOARD_SIZE, placeNewMember } from "../visual-boards.mjs";
 import { t } from "../i18n.mjs";
@@ -46,8 +46,12 @@ const TRANSFERS_FLAG = "transfers";
 const SENT_TRANSFERS_FLAG = "sentTransferReceipts";
 const ASSIGNMENTS_FLAG = "pendingAssignments";
 const PROVISION_FLAG = "privateProvisioning";
+const WORKSPACE_PROVISION_PENDING = "workspaceProvision";
+const OUTBOX_PROVISION_PENDING = "outboxProvision";
+const WORKSPACE_RELEASE_FIELD = "workspaceRelease";
 const OUTBOX_FLAG = "privateOutbox";
 const MAX_NAME_LENGTH = 100;
+const PROVISION_CANDIDATES = 16;
 
 /** Per-page serialization for every private workspace save, across tabs/widgets in this client. */
 const pageWriteTails = new Map();
@@ -142,7 +146,10 @@ async function updateOwnership(page, ownerId = null) {
   if (!page || typeof page.update !== "function") return;
   const desired = desiredOwnership(page, ownerId);
   if (sameOwnership(page.ownership, desired)) return;
-  await page.update({ ownership: desired }, { recursive: false });
+  const updated = await page.update({ ownership: desired }, { recursive: false });
+  if (updated === null || updated === false || !sameOwnership(page.ownership, desired)) {
+    throw new Error(t("JN.Private.InconsistentAssignment"));
+  }
 }
 
 class PrivateStore {
@@ -168,14 +175,498 @@ class PrivateStore {
     return this.container()?.flags?.[MODULE_ID]?.[PROVISION_FLAG]?.entries ?? {};
   }
 
-  async #bindProvision(userId, patch) {
+  #provisionError(user, key = "JN.Private.ProvisionBindingConflict") {
+    return new Error(t(key, { user: user?.name ?? user?.id ?? "" }));
+  }
+
+  #registryEntry(user) {
+    const entries = this.container()?.flags?.[MODULE_ID]?.[PROVISION_FLAG]?.entries;
+    if (entries !== undefined && (entries === null || typeof entries !== "object" || Array.isArray(entries))) {
+      throw this.#provisionError(user);
+    }
+    const entry = entries?.[user.id];
+    if (entry === undefined) return {};
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+      throw this.#provisionError(user);
+    }
+    return entry;
+  }
+
+  #registryBinding(entry, field, user) {
+    const value = entry[field];
+    if (value === undefined || value === null) return null;
+    if (typeof value !== "string" || !value) throw this.#provisionError(user);
+    return value;
+  }
+
+  #pendingProvision(entry, field, user, kind) {
+    if (!Object.hasOwn(entry, field)) return null;
+    const record = entry[field];
+    if (!record || typeof record !== "object" || Array.isArray(record)
+        || Object.keys(record).sort().join(",") !== "kind,pageId,userId"
+        || typeof record.pageId !== "string" || !record.pageId
+        || record.userId !== user.id || record.kind !== kind) {
+      throw this.#provisionError(user);
+    }
+    return record.pageId;
+  }
+
+  async #readPageFresh(container, id) {
+    const DocumentClass = globalThis.JournalEntryPage;
+    const database = DocumentClass?.database;
+    if (typeof database?.get !== "function") return container.pages.get(id) ?? null;
+    const pages = await database.get(DocumentClass, {
+      parent: container, query: { _id: id }
+    }, game.user);
+    return pages?.find(candidate => candidate.id === id) ?? null;
+  }
+
+  #pageKindProblem(page, userId, kind) {
+    if (!page || typeof page.id !== "string") return "missing";
+    if (page.type !== PRIVATE_TYPE) return "type";
+    const moduleFlags = page.flags?.[MODULE_ID];
+    if (!moduleFlags || typeof moduleFlags !== "object" || Array.isArray(moduleFlags)) return "kind";
+    if (kind === "workspace") {
+      if (Object.hasOwn(moduleFlags, OUTBOX_FLAG)) return "kind";
+      const flags = moduleFlags[FLAG];
+      if (!flags || typeof flags !== "object" || Array.isArray(flags)) return "kind";
+      if (flags.ownerUserId !== userId || flags.pendingOwnerUserId
+          || flags.state !== "active") return "kind";
+      if (typeof flags.workspace !== "string" || !flags.workspace) return "kind";
+      if (flags.provisioningState !== undefined && flags.provisioningState !== "initializing"
+          && flags.provisioningState !== "ready") return "kind";
+      return null;
+    }
+    if (kind === "outbox") {
+      if (Object.hasOwn(moduleFlags, FLAG)) return "kind";
+      const flags = moduleFlags[OUTBOX_FLAG];
+      if (!flags || typeof flags !== "object" || Array.isArray(flags)) return "kind";
+      if (flags.ownerUserId !== userId) return "kind";
+      if (flags.ready !== true && flags.ready !== false) return "kind";
+      return null;
+    }
+    return "kind";
+  }
+
+  /**
+   * Grants that an interrupted GM creation may legitimately have produced: the target user plus
+   * at most the creating GM's explicit OWNER entry. Anything else is damaged and is refused
+   * before any ownership write.
+   */
+  #pendingGrantProblem(page, userId) {
+    const ownership = page?.ownership;
+    if (!ownership || typeof ownership !== "object" || Array.isArray(ownership)) return "permission";
+    if (Object.hasOwn(ownership, "default") && Number(ownership.default) !== NONE()) return "permission";
+    let owns = false;
+    for (const [id, rawLevel] of Object.entries(ownership)) {
+      if (id === "default") continue;
+      const level = Number(rawLevel);
+      if (!Number.isFinite(level)) return "permission";
+      if (id === userId) {
+        if (level !== OWNER()) return "permission";
+        owns = true;
+        continue;
+      }
+      const user = game.users?.get?.(id);
+      const isGM = user?.isGM === true || (id === game.user?.id && game.user?.isGM === true);
+      if (!isGM || level !== OWNER()) return "permission";
+    }
+    return owns ? null : "permission";
+  }
+
+  #relatedProvisionPage(page, userId, kind) {
+    const flags = page?.flags?.[MODULE_ID];
+    if (!flags || typeof flags !== "object") return false;
+    if (kind === "workspace") {
+      const privateFlags = flags[FLAG];
+      return !!privateFlags && typeof privateFlags === "object"
+        && (privateFlags.ownerUserId === userId || privateFlags.pendingOwnerUserId === userId);
+    }
+    const outboxFlags = flags[OUTBOX_FLAG];
+    return !!outboxFlags && typeof outboxFlags === "object" && outboxFlags.ownerUserId === userId;
+  }
+
+  async #bindProvision(userId, patch, { clearReleasePageId = null } = {}) {
     const container = this.container();
     if (!container) throw new Error(t("JN.Private.ContainerMissing"));
-    await container.update({
+    const owner = game.users?.get?.(userId) ?? { id: userId, name: userId };
+    const changes = {
       [`flags.${MODULE_ID}.${PROVISION_FLAG}.version`]: 1,
       ...Object.fromEntries(Object.entries(patch).map(([key, value]) =>
         [`flags.${MODULE_ID}.${PROVISION_FLAG}.entries.${userId}.${key}`, value]))
+    };
+    let retiredRelease = false;
+    if (clearReleasePageId) {
+      const release = this.#releaseRecord(this.#registryEntry(owner), owner);
+      if (release?.pageId === clearReleasePageId) {
+        changes[`flags.${MODULE_ID}.${PROVISION_FLAG}.entries.${userId}.-=${WORKSPACE_RELEASE_FIELD}`] =
+          null;
+        retiredRelease = true;
+      }
+    }
+    const updated = await container.update(changes);
+    const stored = this.provisioningRegistry()[userId] ?? {};
+    if (updated === null || updated === false
+        || Object.entries(patch).some(([key, value]) => stored[key] !== value)
+        || (retiredRelease && stored && Object.hasOwn(stored, WORKSPACE_RELEASE_FIELD))) {
+      throw this.#provisionError(owner);
+    }
+  }
+
+  async #writeProvisionPending(user, field, pageId, kind) {
+    const container = this.container();
+    if (!container) throw new Error(t("JN.Private.ContainerMissing"));
+    const updated = await container.update({
+      [`flags.${MODULE_ID}.${PROVISION_FLAG}.version`]: 1,
+      [`flags.${MODULE_ID}.${PROVISION_FLAG}.entries.${user.id}.${field}`]:
+        { pageId, userId: user.id, kind }
     });
+    const stored = this.provisioningRegistry()[user.id]?.[field];
+    if (updated === null || updated === false || !stored
+        || stored.pageId !== pageId || stored.userId !== user.id || stored.kind !== kind) {
+      throw this.#provisionError(user);
+    }
+  }
+
+  async #clearProvisionPending(user, field) {
+    const container = this.container();
+    if (!container) throw new Error(t("JN.Private.ContainerMissing"));
+    const updated = await container.update({
+      [`flags.${MODULE_ID}.${PROVISION_FLAG}.entries.${user.id}.-=${field}`]: null
+    });
+    const entry = this.provisioningRegistry()[user.id];
+    if (updated === null || updated === false || (entry && Object.hasOwn(entry, field))) {
+      throw this.#provisionError(user);
+    }
+  }
+
+  async #finalizeProvision(user, bindingField, pageId, pendingField, bind = true) {
+    const container = this.container();
+    if (!container) throw new Error(t("JN.Private.ContainerMissing"));
+    const changes = {
+      [`flags.${MODULE_ID}.${PROVISION_FLAG}.version`]: 1,
+      [`flags.${MODULE_ID}.${PROVISION_FLAG}.entries.${user.id}.-=${pendingField}`]: null
+    };
+    if (bind) {
+      changes[`flags.${MODULE_ID}.${PROVISION_FLAG}.entries.${user.id}.${bindingField}`] = pageId;
+    }
+    const updated = await container.update(changes);
+    const entry = this.provisioningRegistry()[user.id];
+    if (updated === null || updated === false || (entry && Object.hasOwn(entry, pendingField))
+        || (bind && (!entry || entry[bindingField] !== pageId))) {
+      throw this.#provisionError(user);
+    }
+  }
+
+  #releaseRecord(entry, user) {
+    if (!Object.hasOwn(entry, WORKSPACE_RELEASE_FIELD)) return null;
+    const record = entry[WORKSPACE_RELEASE_FIELD];
+    if (!record || typeof record !== "object" || Array.isArray(record)
+        || Object.keys(record).sort().join(",") !== "action,pageId,userId"
+        || typeof record.pageId !== "string" || !record.pageId
+        || record.userId !== user.id
+        || (record.action !== "detach" && record.action !== "decline")) {
+      throw this.#provisionError(user);
+    }
+    return record;
+  }
+
+  #matchingReleaseUsers(pageId) {
+    const rawEntries = this.container()?.flags?.[MODULE_ID]?.[PROVISION_FLAG]?.entries;
+    if (rawEntries === undefined) return [];
+    if (rawEntries === null || typeof rawEntries !== "object" || Array.isArray(rawEntries)) {
+      throw this.#provisionError({ id: pageId, name: pageId });
+    }
+    const users = [];
+    for (const [userId, entry] of Object.entries(rawEntries)) {
+      if (entry === undefined) continue;
+      const user = { id: userId, name: game.users?.get?.(userId)?.name ?? userId };
+      if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+        throw this.#provisionError(user);
+      }
+      const release = this.#releaseRecord(entry, user);
+      if (release?.pageId === pageId) users.push(userId);
+    }
+    return users;
+  }
+
+  async #writeWorkspaceRelease(user, pageId, action) {
+    const container = this.container();
+    if (!container) throw new Error(t("JN.Private.ContainerMissing"));
+    const updated = await container.update({
+      [`flags.${MODULE_ID}.${PROVISION_FLAG}.version`]: 1,
+      [`flags.${MODULE_ID}.${PROVISION_FLAG}.entries.${user.id}.${WORKSPACE_RELEASE_FIELD}`]:
+        { pageId, userId: user.id, action }
+    });
+    const stored = this.provisioningRegistry()[user.id]?.[WORKSPACE_RELEASE_FIELD];
+    if (updated === null || updated === false || !stored
+        || Object.keys(stored).sort().join(",") !== "action,pageId,userId"
+        || stored.pageId !== pageId || stored.userId !== user.id || stored.action !== action) {
+      throw this.#provisionError(user);
+    }
+  }
+
+  async #finishWorkspaceRelease(user, pageId, { allPageBindings = false } = {}) {
+    const container = this.container();
+    if (!container) throw new Error(t("JN.Private.ContainerMissing"));
+    const rawEntries = container.flags?.[MODULE_ID]?.[PROVISION_FLAG]?.entries;
+    if (rawEntries !== undefined
+        && (rawEntries === null || typeof rawEntries !== "object" || Array.isArray(rawEntries))) {
+      throw this.#provisionError(user);
+    }
+    const entries = rawEntries ?? {};
+    const changes = {
+      [`flags.${MODULE_ID}.${PROVISION_FLAG}.entries.${user.id}.-=${WORKSPACE_RELEASE_FIELD}`]: null
+    };
+    const cleared = [];
+    for (const [userId, binding] of Object.entries(entries)) {
+      if (!allPageBindings && userId !== user.id) continue;
+      if (binding && typeof binding === "object" && binding.workspacePageId === pageId) {
+        changes[`flags.${MODULE_ID}.${PROVISION_FLAG}.entries.${userId}.workspacePageId`] = null;
+        cleared.push(userId);
+      }
+    }
+    const updated = await container.update(changes);
+    const after = this.provisioningRegistry() ?? {};
+    if (updated === null || updated === false
+        || (after?.[user.id] && Object.hasOwn(after[user.id], WORKSPACE_RELEASE_FIELD))
+        || cleared.some(userId => after?.[userId]?.workspacePageId === pageId)) {
+      throw this.#provisionError(user);
+    }
+    return cleared;
+  }
+
+  async #recoverWorkspaceRelease(user) {
+    const container = this.container();
+    if (!container) throw new Error(t("JN.Private.ContainerMissing"));
+    const entry = this.#registryEntry(user);
+    const release = this.#releaseRecord(entry, user);
+    if (!release) return false;
+    const page = container.pages.get(release.pageId) ?? null;
+    if (!page) {
+      throw this.#provisionError(user, "JN.Private.ProvisionWorkspaceMissing");
+    }
+    const pageFlags = page.flags?.[MODULE_ID];
+    const flags = pageFlags?.[FLAG];
+    const assignments = this.pendingAssignments()?.entries;
+    if (page.id !== release.pageId || page.type !== PRIVATE_TYPE
+        || !pageFlags || typeof pageFlags !== "object" || Array.isArray(pageFlags)
+        || Object.hasOwn(pageFlags, OUTBOX_FLAG)
+        || !flags || typeof flags !== "object" || Array.isArray(flags)
+        || typeof flags.workspace !== "string" || !flags.workspace
+        || !sameOwnership(page.ownership, desiredOwnership(page, null))
+        || (assignments && Object.hasOwn(assignments, page.id))) {
+      throw this.#provisionError(user);
+    }
+    if (flags.state === "orphaned") {
+      if (flags.ownerUserId || flags.pendingOwnerUserId) throw this.#provisionError(user);
+      await this.#finishWorkspaceRelease(user, page.id);
+      return true;
+    }
+    const activePartial = release.action === "detach"
+      && flags.state === "active" && flags.ownerUserId === release.userId
+      && !flags.pendingOwnerUserId;
+    const pendingPartial = (release.action === "detach" || release.action === "decline")
+      && flags.state === "pending" && flags.pendingOwnerUserId === release.userId
+      && !flags.ownerUserId;
+    if (!activePartial && !pendingPartial) throw this.#provisionError(user);
+    await this.#detachPage(page);
+    await this.#finishWorkspaceRelease(user, page.id);
+    return true;
+  }
+
+  #workspacePageData(user) {
+    const fresh = emptyWorkspace();
+    fresh.layout.subBoards = { [DEFAULT_BOARD_ID]: { x: 0, y: 0, ...DEFAULT_BOARD_SIZE,
+      name: t("JN.Board.DefaultName"), createdBy: user.id } };
+    return {
+      name: this.uniqueName(this.defaultName(user)).slice(0, MAX_NAME_LENGTH),
+      type: PRIVATE_TYPE,
+      system: {},
+      ownership: { default: NONE(), [user.id]: OWNER() },
+      flags: {
+        [MODULE_ID]: {
+          [FLAG]: {
+            ownerUserId: user.id, pendingOwnerUserId: null, state: "active", rev: 0,
+            provisioningState: "initializing",
+            workspace: JSON.stringify(fresh)
+          }
+        }
+      }
+    };
+  }
+
+  #outboxPageData(user) {
+    return {
+      name: `${user.name ?? user.id} Outbox`, type: PRIVATE_TYPE,
+      system: {}, ownership: { default: NONE(), [user.id]: OWNER() },
+      flags: { [MODULE_ID]: { [OUTBOX_FLAG]: { ownerUserId: user.id, version: 1, ready: false } } }
+    };
+  }
+
+  async #repairPendingOwnership(page, user) {
+    if (this.#pendingGrantProblem(page, user.id)) throw this.#provisionError(user);
+    if (!sameOwnership(page.ownership, desiredOwnership(page, user.id))) {
+      await updateOwnership(page, user.id);
+    }
+    if (!sameOwnership(page.ownership, desiredOwnership(page, user.id))) {
+      throw this.#provisionError(user);
+    }
+  }
+
+  async #readCreatedWinner(container, id) {
+    let winner = await this.#readPageFresh(container, id);
+    if (!winner) winner = await this.#readPageFresh(container, id);
+    return winner;
+  }
+
+  async #attemptProvisionCreate(user, container, pageId, pageData, kind) {
+    try {
+      const page = await JournalEntryPage.create({ ...pageData, _id: pageId },
+        { parent: container, keepId: true });
+      return { page };
+    } catch (error) {
+      const winner = await this.#readCreatedWinner(container, pageId);
+      if (!winner) throw error;
+      if (winner.id !== pageId || this.#pageKindProblem(winner, user.id, kind)) {
+        return { page: null, conflict: winner };
+      }
+      return { page: winner };
+    }
+  }
+
+  async #resumeProvisionedPage(user, container, kind, pageId, registeredId) {
+    if (registeredId && registeredId !== pageId) throw this.#provisionError(user);
+    const pendingField = kind === "workspace"
+      ? WORKSPACE_PROVISION_PENDING : OUTBOX_PROVISION_PENDING;
+    const pageData = kind === "workspace"
+      ? this.#workspacePageData(user) : this.#outboxPageData(user);
+    let page = container.pages.get(pageId) ?? null;
+    if (!page) {
+      await this.#writeProvisionPending(user, pendingField, pageId, kind);
+      const outcome = await this.#attemptProvisionCreate(user, container, pageId, pageData, kind);
+      if (!outcome.page) throw this.#provisionError(user);
+      page = outcome.page;
+    }
+    if (page.id !== pageId || this.#pageKindProblem(page, user.id, kind)) {
+      throw this.#provisionError(user);
+    }
+    if (kind === "workspace") {
+      const state = this.flags(page).provisioningState;
+      if (state !== "initializing" && state !== "ready") throw this.#provisionError(user);
+      await this.#repairPendingOwnership(page, user);
+      if (state === "initializing") {
+        await page.update({ [`flags.${MODULE_ID}.${FLAG}.provisioningState`]: "ready" });
+      }
+      if (this.flags(page).provisioningState !== "ready"
+          || this.assignmentProblem(page, user.id)
+          || !sameOwnership(page.ownership, desiredOwnership(page, user.id))) {
+        throw this.#provisionError(user);
+      }
+      await this.#finalizeProvision(user, "workspacePageId", page.id, pendingField,
+        isParticipatingPlayer(user));
+      return page;
+    }
+    await this.#repairPendingOwnership(page, user);
+    if (page.flags?.[MODULE_ID]?.[OUTBOX_FLAG]?.ready === false) {
+      await page.update({ [`flags.${MODULE_ID}.${OUTBOX_FLAG}.ready`]: true });
+    }
+    if (!sameOwnership(page.ownership, desiredOwnership(page, user.id))
+        || page.flags?.[MODULE_ID]?.[OUTBOX_FLAG]?.ready !== true) {
+      throw this.#provisionError(user);
+    }
+    await this.#finalizeProvision(user, "outboxPageId", page.id, pendingField);
+    return page;
+  }
+
+  async #createProvisionedPage(user, container, kind, { registeredId = null } = {}) {
+    const pendingField = kind === "workspace"
+      ? WORKSPACE_PROVISION_PENDING : OUTBOX_PROVISION_PENDING;
+    const pageData = kind === "workspace"
+      ? this.#workspacePageData(user) : this.#outboxPageData(user);
+    const resume = (pageId, fixedId = null) =>
+      this.#resumeProvisionedPage(user, container, kind, pageId, fixedId);
+    if (registeredId) {
+      await this.#writeProvisionPending(user, pendingField, registeredId, kind);
+      const outcome = await this.#attemptProvisionCreate(
+        user, container, registeredId, pageData, kind);
+      if (!outcome.page) throw this.#provisionError(user);
+      return resume(registeredId, registeredId);
+    }
+    const seed = kind === "workspace" ? user.id : `outbox:${user.id}`;
+    let pendingWritten = false;
+    for (let attempt = 0; attempt < PROVISION_CANDIDATES; attempt++) {
+      const id = candidatePageId(seed, attempt);
+      if (container.pages.get(id)) continue;
+      if (await this.#readPageFresh(container, id)) continue;
+      await this.#writeProvisionPending(user, pendingField, id, kind);
+      pendingWritten = true;
+      const outcome = await this.#attemptProvisionCreate(user, container, id, pageData, kind);
+      if (outcome.conflict) {
+        if (this.#relatedProvisionPage(outcome.conflict, user.id, kind)) {
+          throw this.#provisionError(user);
+        }
+        await this.#clearProvisionPending(user, pendingField);
+        pendingWritten = false;
+        continue;
+      }
+      if (!outcome.page) throw this.#provisionError(user);
+      return resume(id);
+    }
+    if (pendingWritten) await this.#clearProvisionPending(user, pendingField);
+    throw new Error("No unused page ID available");
+  }
+
+  async #ensureOutboxFor(user) {
+    const container = this.container();
+    if (!container) throw new Error(t("JN.Private.ContainerMissing"));
+    const entry = this.#registryEntry(user);
+    const registeredId = this.#registryBinding(entry, "outboxPageId", user);
+    const pendingId = this.#pendingProvision(
+      entry, OUTBOX_PROVISION_PENDING, user, "outbox");
+    if (registeredId && pendingId && registeredId !== pendingId) {
+      throw this.#provisionError(user);
+    }
+    const candidates = this.outboxes().filter(page =>
+      page.flags[MODULE_ID][OUTBOX_FLAG].ownerUserId === user.id);
+    if (candidates.length > 1
+        || (registeredId && candidates.some(page => page.id !== registeredId))
+        || (!registeredId && pendingId && candidates.some(page => page.id !== pendingId))) {
+      throw this.#provisionError(user);
+    }
+    let outbox = null;
+    if (registeredId) {
+      const existing = container.pages.get(registeredId) ?? null;
+      if (existing) {
+        if (this.#pageKindProblem(existing, user.id, "outbox")) throw this.#provisionError(user);
+        outbox = existing;
+      }
+    }
+    if (!outbox && pendingId) {
+      const existing = container.pages.get(pendingId) ?? null;
+      if (existing) {
+        if (this.#pageKindProblem(existing, user.id, "outbox")) throw this.#provisionError(user);
+        outbox = existing;
+      }
+    }
+    if (!outbox && !pendingId && candidates.length === 1) {
+      outbox = candidates[0];
+      if (this.#pageKindProblem(outbox, user.id, "outbox")) throw this.#provisionError(user);
+    }
+    if (pendingId) {
+      return this.#resumeProvisionedPage(user, container, "outbox", pendingId, registeredId);
+    }
+    if (outbox) {
+      if (outbox.flags?.[MODULE_ID]?.[OUTBOX_FLAG]?.ready !== true
+          || !sameOwnership(outbox.ownership, desiredOwnership(outbox, user.id))) {
+        throw this.#provisionError(user);
+      }
+      if (registeredId !== outbox.id) {
+        await this.#bindProvision(user.id, { outboxPageId: outbox.id });
+      }
+      return outbox;
+    }
+    return this.#createProvisionedPage(user, container, "outbox", { registeredId });
   }
 
   /** GM-only setup. A registered missing workspace is evidence to repair, never a new desk. */
@@ -200,82 +691,9 @@ class PrivateStore {
       throw new Error(t("JN.Private.ProvisionRequiresGM"));
     }
     if (!isParticipatingPlayer(user)) return null;
-    const registered = this.provisioningRegistry()[user.id] ?? {};
-    const assignedPages = this.pages().filter(page => {
-      const flags = this.flags(page);
-      return flags.ownerUserId === user.id || flags.pendingOwnerUserId === user.id;
-    });
-    if (assignedPages.length > 1) throw new Error(t("JN.Private.InconsistentAssignment"));
-    const initializing = this.pages().filter(page => {
-      const flags = this.flags(page);
-      return flags.ownerUserId === user.id && flags.state === "active"
-        && flags.provisioningState === "initializing";
-    });
-    if (initializing.length === 1) await this.createForOnce(user);
-    // Both accessors reject duplicate or contradictory assignments before creation.
-    const active = this.activeFor(user.id);
-    const pending = this.pendingFor(user.id);
-    const assigned = active ?? pending;
-    if (registered.workspacePageId && !this.findById(registered.workspacePageId)) {
-      throw new Error(t("JN.Private.ProvisionWorkspaceMissing", { user: user.name ?? user.id }));
-    }
-    if (registered.workspacePageId && assigned?.id !== registered.workspacePageId) {
-      throw new Error(t("JN.Private.ProvisionBindingConflict", { user: user.name ?? user.id }));
-    }
-    const workspace = assigned ?? await this.createFor(user);
-    if (!sameOwnership(workspace.ownership,
-      desiredOwnership(workspace, this.state(workspace) === "active" ? user.id : null))) {
-      throw new Error(t("JN.Private.ProvisionBindingConflict", { user: user.name ?? user.id }));
-    }
-    if (!registered.workspacePageId) await this.#bindProvision(user.id, { workspacePageId: workspace.id });
-
-    const candidates = this.outboxes().filter(page =>
-      page.flags[MODULE_ID][OUTBOX_FLAG].ownerUserId === user.id);
-    if (candidates.length > 1 || (registered.outboxPageId && candidates.some(page =>
-      page.id !== registered.outboxPageId))) {
-      throw new Error(t("JN.Private.ProvisionBindingConflict", { user: user.name ?? user.id }));
-    }
-    let outbox = registered.outboxPageId
-      ? this.container().pages.get(registered.outboxPageId) ?? null : candidates[0] ?? null;
-    if (outbox && (outbox.type !== PRIVATE_TYPE
-        || outbox.flags?.[MODULE_ID]?.[OUTBOX_FLAG]?.ownerUserId !== user.id)) {
-      throw new Error(t("JN.Private.ProvisionBindingConflict", { user: user.name ?? user.id }));
-    }
-    if (!outbox) {
-      const container = this.container();
-      const { page } = await createOrFindPage({
-        seed: registered.outboxPageId ?? `outbox:${user.id}`,
-        read: async (id, freshRead) => {
-          if (!freshRead) return container.pages.get(id) ?? null;
-          const database = JournalEntryPage.database;
-          if (typeof database?.get !== "function") return container.pages.get(id) ?? null;
-          const pages = await database.get(JournalEntryPage, {
-            parent: container, query: { _id: id }
-          }, game.user);
-          return pages.find(candidate => candidate.id === id) ?? null;
-        },
-        matches: page => page?.type === PRIVATE_TYPE
-          && page.flags?.[MODULE_ID]?.[OUTBOX_FLAG]?.ownerUserId === user.id,
-        create: id => JournalEntryPage.create({
-          _id: id, name: `${user.name ?? user.id} Outbox`, type: PRIVATE_TYPE,
-          system: {}, ownership: { default: NONE(), [user.id]: OWNER() },
-          flags: { [MODULE_ID]: { [OUTBOX_FLAG]: { ownerUserId: user.id, version: 1, ready: false } } }
-        }, { parent: container, keepId: true })
-      });
-      outbox = page;
-      if (registered.outboxPageId && outbox.id !== registered.outboxPageId) {
-        throw new Error(t("JN.Private.ProvisionBindingConflict", { user: user.name ?? user.id }));
-      }
-      await updateOwnership(outbox, user.id);
-    }
-    if (outbox.flags?.[MODULE_ID]?.[OUTBOX_FLAG]?.ready === false) {
-      await updateOwnership(outbox, user.id);
-      await outbox.update({ [`flags.${MODULE_ID}.${OUTBOX_FLAG}.ready`]: true });
-    }
-    if (!sameOwnership(outbox.ownership, desiredOwnership(outbox, user.id))) {
-      throw new Error(t("JN.Private.ProvisionBindingConflict", { user: user.name ?? user.id }));
-    }
-    if (registered.outboxPageId !== outbox.id) await this.#bindProvision(user.id, { outboxPageId: outbox.id });
+    await this.#recoverWorkspaceRelease(user);
+    const workspace = await this.createFor(user);
+    const outbox = await this.#ensureOutboxFor(user);
     return { workspace, outbox };
   }
 
@@ -336,7 +754,12 @@ class PrivateStore {
     const container = this.container();
     if (!container) throw new Error(t("JN.Private.ContainerMissing"));
     const key = `flags.${MODULE_ID}.${ASSIGNMENTS_FLAG}.entries.`;
-    await container.update({ [key + (userId ? pageId : `-=${pageId}`)]: userId });
+    const updated = await container.update({ [key + (userId ? pageId : `-=${pageId}`)]: userId });
+    const entries = this.pendingAssignments()?.entries ?? {};
+    const applied = userId ? entries[pageId] === userId : !Object.hasOwn(entries, pageId);
+    if (updated === null || updated === false || !applied) {
+      throw new Error(t("JN.Private.InconsistentAssignment"));
+    }
   }
 
   /**
@@ -776,71 +1199,71 @@ class PrivateStore {
 
   async createForOnce(user) {
     if (!user) throw new Error(t("JN.Private.UserMissing"));
-    const existing = this.findActive(user.id) ?? this.findPending(user.id);
-    if (existing) {
-      const flags = this.flags(existing);
-      if (flags.provisioningState === "initializing" && flags.state === "active"
-          && flags.ownerUserId === user.id && !flags.pendingOwnerUserId) {
-        await updateOwnership(existing, user.id);
-        await existing.update({ [`flags.${MODULE_ID}.${FLAG}.provisioningState`]: "ready" });
-      }
-      return existing;
-    }
     const container = this.container();
     if (!container) throw new Error(t("JN.Private.ContainerMissing"));
-    const name = this.uniqueName(this.defaultName(user)).slice(0, MAX_NAME_LENGTH);
-    const fresh = emptyWorkspace();
-    fresh.layout.subBoards = { [DEFAULT_BOARD_ID]: { x: 0, y: 0, ...DEFAULT_BOARD_SIZE,
-      name: t("JN.Board.DefaultName"), createdBy: user.id } };
-    const read = async (id, freshRead) => {
-      if (!freshRead) return container.pages.get(id) ?? null;
-      const database = JournalEntryPage.database;
-      if (typeof database?.get === "function") {
-        const pages = await database.get(JournalEntryPage, {
-          parent: container, query: { _id: id }
-        }, game.user);
-        return pages.find(page => page.id === id) ?? null;
-      }
-      return container.pages.get(id) ?? null;
-    };
-    const matches = page => {
-      const flags = page?.flags?.[MODULE_ID]?.[FLAG];
-      return !!flags && ((flags.state === "active" && flags.ownerUserId === user.id)
-        || (flags.state === "pending" && flags.pendingOwnerUserId === user.id));
-    };
-    const { page: created, created: wasCreated } = await createOrFindPage({
-      seed: user.id,
-      read,
-      matches,
-      create: id => JournalEntryPage.create({
-        _id: id,
-        name,
-        type: PRIVATE_TYPE,
-        system: {},
-        ownership: { default: NONE(), [user.id]: OWNER() },
-        flags: {
-          [MODULE_ID]: {
-            [FLAG]: {
-              ownerUserId: user.id, pendingOwnerUserId: null, state: "active", rev: 0,
-              provisioningState: "initializing",
-              workspace: JSON.stringify(fresh)
-            }
-          }
-        }
-      }, { parent: container, keepId: true })
+    const entry = this.#registryEntry(user);
+    const registeredId = this.#registryBinding(entry, "workspacePageId", user);
+    const pendingId = this.#pendingProvision(
+      entry, WORKSPACE_PROVISION_PENDING, user, "workspace");
+    if (registeredId && pendingId && registeredId !== pendingId) {
+      throw this.#provisionError(user);
+    }
+    if (registeredId && !container.pages.get(registeredId)) {
+      throw this.#provisionError(user, "JN.Private.ProvisionWorkspaceMissing");
+    }
+    if (pendingId) {
+      const assignedOthers = this.pages().filter(page => {
+        const flags = this.flags(page);
+        return page.id !== pendingId
+          && (flags.ownerUserId === user.id || flags.pendingOwnerUserId === user.id);
+      });
+      if (assignedOthers.length) throw new Error(t("JN.Private.InconsistentAssignment"));
+      return this.#resumeProvisionedPage(user, container, "workspace", pendingId, registeredId);
+    }
+    const initializing = this.pages().filter(page => {
+      const flags = this.flags(page);
+      return (flags.ownerUserId === user.id || flags.pendingOwnerUserId === user.id)
+        && flags.provisioningState === "initializing";
     });
-    if (!wasCreated && this.state(created) === "pending") return created;
-    // Foundry may add the creating GM as an explicit OWNER even when the requested ownership
-    // names only the player. A later GM-free direct save requires exactly one owner grant, so
-    // normalize the created page before anyone starts using it as an active workspace.
-    await updateOwnership(created, user.id);
-    if (this.flags(created).provisioningState === "initializing") {
-      await created.update({ [`flags.${MODULE_ID}.${FLAG}.provisioningState`]: "ready" });
+    if (initializing.length) throw this.#provisionError(user);
+    const active = this.activeFor(user.id);
+    const pending = this.pendingFor(user.id);
+    if (active && pending) throw new Error(t("JN.Private.InconsistentAssignment"));
+    const assigned = active ?? pending;
+    if (registeredId) {
+      if (!assigned || assigned.id !== registeredId) throw this.#provisionError(user);
+      if (active) {
+        if (this.#pageKindProblem(active, user.id, "workspace")
+            || !sameOwnership(active.ownership, desiredOwnership(active, user.id))) {
+          throw this.#provisionError(user);
+        }
+      } else if (pending.type !== PRIVATE_TYPE || !this.flags(pending).workspace
+          || !sameOwnership(pending.ownership, desiredOwnership(pending, null))) {
+        throw this.#provisionError(user);
+      }
+      return assigned;
     }
-    if (this.assignmentProblem(created, user.id)) {
-      throw new Error(t("JN.Private.NotOwner"));
+    if (active) {
+      if (this.#pageKindProblem(active, user.id, "workspace")
+          || !sameOwnership(active.ownership, desiredOwnership(active, user.id))) {
+        throw this.#provisionError(user);
+      }
+      if (isParticipatingPlayer(user)) {
+        await this.#bindProvision(user.id, { workspacePageId: active.id });
+      }
+      return active;
     }
-    return created;
+    if (pending) {
+      if (pending.type !== PRIVATE_TYPE || !this.flags(pending).workspace
+          || !sameOwnership(pending.ownership, desiredOwnership(pending, null))) {
+        throw this.#provisionError(user);
+      }
+      if (isParticipatingPlayer(user)) {
+        await this.#bindProvision(user.id, { workspacePageId: pending.id });
+      }
+      return pending;
+    }
+    return this.#createProvisionedPage(user, container, "workspace");
   }
 
   /**
@@ -937,24 +1360,77 @@ class PrivateStore {
     }));
   }
 
+  async #commitPendingAssignment(pageId, userId) {
+    const container = this.container();
+    if (!container) throw new Error(t("JN.Private.ContainerMissing"));
+    const retiredReleases = this.#matchingReleaseUsers(pageId);
+    const entries = this.provisioningRegistry() ?? {};
+    const changes = {
+      [`flags.${MODULE_ID}.${PROVISION_FLAG}.version`]: 1,
+      [`flags.${MODULE_ID}.${ASSIGNMENTS_FLAG}.entries.${pageId}`]: userId,
+      [`flags.${MODULE_ID}.${PROVISION_FLAG}.entries.${userId}.workspacePageId`]: pageId
+    };
+    const cleared = [];
+    for (const [otherId, binding] of Object.entries(entries)) {
+      if (otherId === userId) continue;
+      if (binding && typeof binding === "object" && binding.workspacePageId === pageId) {
+        changes[`flags.${MODULE_ID}.${PROVISION_FLAG}.entries.${otherId}.workspacePageId`] = null;
+        cleared.push(otherId);
+      }
+    }
+    for (const releaseUserId of retiredReleases) {
+      changes[`flags.${MODULE_ID}.${PROVISION_FLAG}.entries.${releaseUserId}.-=${WORKSPACE_RELEASE_FIELD}`] =
+        null;
+    }
+    const updated = await container.update(changes);
+    const after = this.provisioningRegistry() ?? {};
+    const owner = game.users?.get?.(userId) ?? { id: userId, name: userId };
+    if (updated === null || updated === false
+        || this.pendingAssignments()?.entries?.[pageId] !== userId
+        || after?.[userId]?.workspacePageId !== pageId
+        || cleared.some(otherId => after?.[otherId]?.workspacePageId === pageId)
+        || retiredReleases.some(releaseUserId =>
+          after?.[releaseUserId] && Object.hasOwn(after[releaseUserId], WORKSPACE_RELEASE_FIELD))) {
+      throw this.#provisionError(owner);
+    }
+  }
+
   async assign(page, userId) {
     return this.#editAssignment(page.id, async current => {
       if (this.state(current) === "active" || this.ownerId(current)) {
         throw new Error(t("JN.Private.DetachFirst"));
       }
-      if (!game.users.get(userId)) throw new Error(t("JN.Private.UserMissing"));
-      const other = this.findActive(userId) ?? this.findPending(userId);
-      if (other && other.id !== current.id) throw new Error(t("JN.Private.AlreadyHas"));
+      const target = game.users.get(userId);
+      if (!target) throw new Error(t("JN.Private.UserMissing"));
+      const targetEntry = this.#registryEntry(target);
+      const registeredId = this.#registryBinding(targetEntry, "workspacePageId", target);
+      if (registeredId && registeredId !== current.id) {
+        if (!this.container()?.pages?.get(registeredId)) {
+          throw this.#provisionError(target, "JN.Private.ProvisionWorkspaceMissing");
+        }
+        throw this.#provisionError(target);
+      }
+      this.#matchingReleaseUsers(current.id);
+      const other = this.pages().find(item => item.id !== current.id
+        && (this.ownerId(item) === userId
+          || this.flags(item).pendingOwnerUserId === userId));
+      if (other) throw new Error(t("JN.Private.AlreadyHas"));
       await this.initializePendingAssignments();
       await updateOwnership(current);
-      await current.update({
+      const updated = await current.update({
         [`flags.${MODULE_ID}.${FLAG}.ownerUserId`]: null,
         [`flags.${MODULE_ID}.${FLAG}.pendingOwnerUserId`]: userId,
         [`flags.${MODULE_ID}.${FLAG}.state`]: "pending"
       });
+      if (updated === null || updated === false
+          || this.state(current) !== "pending"
+          || this.flags(current).pendingOwnerUserId !== userId
+          || this.ownerId(current)
+          || !sameOwnership(current.ownership, desiredOwnership(current, null))) {
+        throw new Error(t("JN.Private.InconsistentAssignment"));
+      }
       // The parent journal is GM-owned. A mutable page flag alone cannot authorize an invite.
-      await this.#writePendingAssignment(current.id, userId);
-      await this.#bindProvision(userId, { workspacePageId: current.id });
+      await this.#commitPendingAssignment(current.id, userId);
     });
   }
 
@@ -963,20 +1439,31 @@ class PrivateStore {
     // Revoke page access before recording the orphaned state: a failed flag write must not leave
     // a removed/unassigned user able to read the workspace.
     await updateOwnership(page);
-    await page.update({
+    const updated = await page.update({
       [`flags.${MODULE_ID}.${FLAG}.ownerUserId`]: null,
       [`flags.${MODULE_ID}.${FLAG}.pendingOwnerUserId`]: null,
       [`flags.${MODULE_ID}.${FLAG}.state`]: "orphaned"
     });
+    if (updated === null || updated === false
+        || this.state(page) !== "orphaned"
+        || this.ownerId(page)
+        || this.flags(page).pendingOwnerUserId
+        || !sameOwnership(page.ownership, desiredOwnership(page, null))) {
+      throw new Error(t("JN.Private.InconsistentAssignment"));
+    }
   }
 
   async detach(page) {
     return this.#editAssignment(page.id, async current => {
       const ownerId = this.ownerId(current) ?? this.flags(current).pendingOwnerUserId;
-      await this.#detachPage(current);
-      if (ownerId && this.provisioningRegistry()[ownerId]?.workspacePageId === current.id) {
-        await this.#bindProvision(ownerId, { workspacePageId: null });
+      if (!ownerId) {
+        await this.#detachPage(current);
+        return;
       }
+      const user = game.users?.get?.(ownerId) ?? { id: ownerId, name: ownerId };
+      await this.#writeWorkspaceRelease(user, current.id, "detach");
+      await this.#detachPage(current);
+      await this.#finishWorkspaceRelease(user, current.id, { allPageBindings: true });
     });
   }
 
@@ -986,18 +1473,28 @@ class PrivateStore {
         throw new Error(t("JN.Private.NotYours"));
       }
       if (this.findActive(userId)) throw new Error(t("JN.Private.AlreadyHas"));
+      const owner = game.users?.get?.(userId) ?? { id: userId, name: userId };
+      this.#releaseRecord(this.#registryEntry(owner), owner);
       // Consume the trusted invitation before the page becomes mutable by an owner.
       await this.#writePendingAssignment(current.id, null);
       // Ownership is the security boundary; grant it before marking the page active, so a
       // failed flag write leaves an inaccessible pending page rather than an active page with
       // no explicit owner.
       await updateOwnership(current, userId);
-      await current.update({
+      const updated = await current.update({
         [`flags.${MODULE_ID}.${FLAG}.ownerUserId`]: userId,
         [`flags.${MODULE_ID}.${FLAG}.pendingOwnerUserId`]: null,
         [`flags.${MODULE_ID}.${FLAG}.state`]: "active"
       });
-      await this.#bindProvision(userId, { workspacePageId: current.id });
+      if (updated === null || updated === false
+          || this.state(current) !== "active"
+          || this.ownerId(current) !== userId
+          || this.flags(current).pendingOwnerUserId
+          || !sameOwnership(current.ownership, desiredOwnership(current, userId))) {
+        throw new Error(t("JN.Private.InconsistentAssignment"));
+      }
+      await this.#bindProvision(userId, { workspacePageId: current.id },
+        { clearReleasePageId: current.id });
     });
   }
 
@@ -1006,22 +1503,43 @@ class PrivateStore {
       if (this.assignmentProblem(current, userId, { pending: true })) {
         throw new Error(t("JN.Private.NotYours"));
       }
+      const user = game.users?.get?.(userId) ?? { id: userId, name: userId };
+      await this.#writeWorkspaceRelease(user, current.id, "decline");
       await this.#detachPage(current);
-      if (this.provisioningRegistry()[userId]?.workspacePageId === current.id) {
-        await this.#bindProvision(userId, { workspacePageId: null });
-      }
+      await this.#finishWorkspaceRelease(user, current.id);
     });
   }
 
   async remove(page) {
     return this.#editAssignment(page.id, async current => {
+      const container = this.container();
+      if (!container) throw new Error(t("JN.Private.ContainerMissing"));
+      const retiredReleases = this.#matchingReleaseUsers(current.id);
       if (this.pendingAssignments()?.entries?.[current.id]) {
         await this.#writePendingAssignment(current.id, null);
       }
       await current.delete();
+      const changes = {};
+      const cleared = [];
       for (const [userId, binding] of Object.entries(this.provisioningRegistry())) {
-        if (binding?.workspacePageId === current.id) {
-          await this.#bindProvision(userId, { workspacePageId: null });
+        if (binding && typeof binding === "object" && binding.workspacePageId === current.id) {
+          changes[`flags.${MODULE_ID}.${PROVISION_FLAG}.entries.${userId}.workspacePageId`] = null;
+          cleared.push(userId);
+        }
+      }
+      for (const releaseUserId of retiredReleases) {
+        changes[`flags.${MODULE_ID}.${PROVISION_FLAG}.entries.${releaseUserId}.-=${WORKSPACE_RELEASE_FIELD}`] =
+          null;
+      }
+      if (Object.keys(changes).length) {
+        changes[`flags.${MODULE_ID}.${PROVISION_FLAG}.version`] = 1;
+        const updated = await container.update(changes);
+        const after = this.provisioningRegistry() ?? {};
+        if (updated === null || updated === false
+            || cleared.some(userId => after?.[userId]?.workspacePageId === current.id)
+            || retiredReleases.some(userId =>
+              after?.[userId] && Object.hasOwn(after[userId], WORKSPACE_RELEASE_FIELD))) {
+          throw this.#provisionError({ id: current.id, name: current.name ?? current.id });
         }
       }
       try { globalThis.localStorage?.removeItem(workspaceLockName(current.id)); } catch { /* best effort */ }
