@@ -18,6 +18,7 @@
 
 import { assertUnlocked } from "../edit-session.mjs";
 import { isSafeTargetId } from "../board/keys.mjs";
+import { captureLayoutBinding, verifyLayoutBinding } from "../store/desk-binding.mjs";
 import { directEditBlocked } from "./direct-editor.mjs";
 import {
   BOARD_RESERVATION_GEOMETRY, BOARD_RESERVATION_MAX_MEMBERS, BOARD_RESERVATION_MEMBERSHIP,
@@ -264,7 +265,8 @@ function noteLocked(ids) {
  */
 export async function commitGuardedMembership({
   shared, layout, actorId, members, boardIds = [], base = null, lockNoteIds = [],
-  operation = null, validate, apply = null, verify = null, onLocked = null
+  operation = null, validate, apply = null, verify = null, onLocked = null,
+  binding: providedBinding = null
 } = {}) {
   if (!layout || typeof layout.update !== "function") {
     return { ok: false, reason: "missingLayout" };
@@ -292,6 +294,19 @@ export async function commitGuardedMembership({
     onLocked?.();
     return { ok: false, reason: "locked" };
   }
+  const actorUser = globalThis.game?.users?.get?.(actorId)
+    ?? (globalThis.game?.user?.id === actorId ? globalThis.game.user : null);
+  const bindingState = providedBinding
+    ?? captureLayoutBinding(shared, layout, { user: actorUser, requireWrite: true });
+  if (!bindingState.ok) {
+    return {
+      ok: false,
+      reason: bindingState.reason === "staleBinding" ? "stale" : (bindingState.reason ?? "invalidLayoutBinding")
+    };
+  }
+  if (!verifyLayoutBinding(bindingState, { shared, layout, requireWrite: true }).ok) {
+    return { ok: false, reason: "stale" };
+  }
   // Capture an immutable base before any await. Callers may pass a detached base captured
   // from an earlier fresh read (history replay); otherwise the live layout is the gesture base.
   const frozenBase = clone(base ?? captureMembershipBase(
@@ -301,6 +316,7 @@ export async function commitGuardedMembership({
     kind: exclusive ? BOARD_RESERVATION_GEOMETRY : BOARD_RESERVATION_MEMBERSHIP,
     members: exclusive ? null : normalized.members,
     operation,
+    binding: bindingState,
     // A fresh retry preflight that already sees the immutable base changed refuses without
     // publishing and releasing another reservation claim just to discover the same staleness.
     preflightCheck: ({ freshSystem }) => sameMembershipBase(frozenBase, freshSystem)
@@ -332,6 +348,9 @@ export async function commitGuardedMembership({
     });
     if (!validation || validation.ok !== true) {
       return { ok: false, reason: validation?.reason ?? "rejected" };
+    }
+    if (!verifyLayoutBinding(bindingState, { shared, layout, requireWrite: true }).ok) {
+      return { ok: false, reason: "stale" };
     }
     if (!globalThis.game?.users?.get?.(actorId)) {
       return { ok: false, reason: "missingActor" };
@@ -367,6 +386,9 @@ export async function commitGuardedMembership({
       // result reports claimReleased explicitly so multi-write operations can let finally release.
       if (!custom || custom.claimReleased === true) released = true;
       if (verify) {
+        if (!verifyLayoutBinding(bindingState, { shared, layout, requireWrite: true }).ok) {
+          return { ok: false, reason: "stale" };
+        }
         const verified = await verify({
           lease, plan: validation.plan ?? null, validation,
           freshSystem: lease.fresh.system ?? {}, shared
@@ -391,6 +413,9 @@ export async function commitGuardedMembership({
     // The narrow member commit carries removal of this operation's own claim key.
     released = true;
     if (verify) {
+      if (!verifyLayoutBinding(bindingState, { shared, layout, requireWrite: true }).ok) {
+        return { ok: false, reason: "stale" };
+      }
       const verified = await verify({
         lease, plan: validation.plan ?? null, validation,
         freshSystem: lease.fresh.system ?? {}, shared
@@ -398,7 +423,7 @@ export async function commitGuardedMembership({
       if (verified !== true) return { ok: false, reason: "unverified" };
       return { ok: true, changed: true, plan: validation.plan ?? null };
     }
-    const fresh = await readFreshLayoutSnapshot(shared, layout);
+    const fresh = await readFreshLayoutSnapshot(shared, layout, { binding: bindingState });
     if (!fresh.ok || !layoutChangesPersisted(fresh.system, changes)) {
       released = false;
       return { ok: false, reason: "unverified" };

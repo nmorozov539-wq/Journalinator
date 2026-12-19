@@ -5,7 +5,7 @@ import {
 } from "../canvas-history.mjs";
 import { getContainerIds } from "../store/containers.mjs";
 import { authorityEpoch, leaseFor, isLeaseValid } from "../edit-session.mjs";
-import { sharedWorldWritable } from "./core.mjs";
+import { layoutPage, sharedWorldWritable } from "./core.mjs";
 import { t } from "../i18n.mjs";
 
 const TYPES = new Set([
@@ -36,12 +36,16 @@ export function sharedCanvasSnapshot(shared = sharedEntry(), projection = null) 
   const wantsNote = id => !projection?.notes || projection.notes.has(id);
   const wantsLayout = projection?.layout !== false;
   for (const page of shared?.pages?.values?.() ?? []) {
-    const noteWanted = page.type === "fvtt-journalinator.note" && wantsNote(page.id);
-    const layoutWanted = wantsLayout && page.id === getContainerIds()?.layoutPage;
-    if (!noteWanted && !layoutWanted) continue;
+    if (page.type !== "fvtt-journalinator.note" || !wantsNote(page.id)) continue;
     const system = page.system?.toObject?.() ?? page.system;
-    if (noteWanted) result.notes[page.id] = canvasNote(system);
-    if (layoutWanted) result.layout = canvasLayout(system);
+    result.notes[page.id] = canvasNote(system);
+  }
+  if (wantsLayout) {
+    const layout = layoutPage(shared);
+    if (layout) {
+      const system = layout.system?.toObject?.() ?? layout.system;
+      result.layout = canvasLayout(system);
+    }
   }
   return result;
 }
@@ -126,7 +130,7 @@ async function replayShared(history, message, userId, notify) {
       const patch = documentHistoryPatch(raw, target);
       if (Object.keys(patch).length) writes.push({ page, raw, target, patch });
     }
-    const layout = shared.pages.get(getContainerIds().layoutPage);
+    const layout = layoutPage(shared);
     if (!layout) return false;
     const raw = cloneHistory(layout.system.toObject?.() ?? layout.system);
     const target = { ...restoreVisual(raw, next.layout), schemaVersion: raw.schemaVersion,
@@ -184,7 +188,7 @@ export async function withSharedCanvasHistory(message, userId, action, { acknowl
   // Creation is reversed by trashing the note, retaining its current text and stable id for Redo.
   if (!plan) for (const [id, note] of Object.entries(after.notes)) {
     if (!Object.hasOwn(before.notes, id)) before.notes[id] = {
-      ...cloneHistory(note), deleted: { at: Date.now(), by: userId, lastCard: cloneHistory(sharedEntry()?.pages.get(getContainerIds()?.layoutPage)?.system.cards?.[id] ?? {}), undoId: null }
+      ...cloneHistory(note), deleted: { at: Date.now(), by: userId, lastCard: cloneHistory(layoutPage(sharedEntry())?.system.cards?.[id] ?? {}), undoId: null }
     };
   }
   history.record(plan ? beforeScoped : before, plan ? afterScoped : after,

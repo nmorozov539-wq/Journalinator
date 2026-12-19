@@ -27,8 +27,99 @@ import {
   normalizeReservationMembers, normalizeReservationOperation, releaseBoardReservation
 } from "./direct-board-guard.mjs";
 import { readDirectSharedPages, resolveDirectPageFromRead } from "./direct-page-read.mjs";
+import {
+  LAYOUT_TYPE, canWriteLayoutPage, captureLayoutBinding, deskBindingDeclared,
+  verifyLayoutBinding
+} from "../store/desk-binding.mjs";
+import { getContainerIds } from "../store/containers.mjs";
 
 const MAX_GUARD_MEMBERS = 4096;
+const ACTIVITY_TYPE = `${MODULE_ID}.activity`;
+const NOTE_TYPE = `${MODULE_ID}.note`;
+const INVENTORY_PROBE_BASE = "0000000000000000";
+
+function documentParent(document) {
+  const ids = [];
+  let present = false;
+  for (const parent of [document?.parent, document?.entry]) {
+    if (parent === undefined || parent === null) continue;
+    present = true;
+    let id = null;
+    if (typeof parent === "string") id = parent || null;
+    else if (typeof parent === "object") {
+      const idValue = typeof parent.id === "string" && parent.id ? parent.id : null;
+      const raw = typeof parent._id === "string" && parent._id ? parent._id : null;
+      if (idValue && raw && idValue !== raw) return { present: true, id: null, valid: false };
+      id = idValue ?? raw;
+    }
+    if (!id) return { present: true, id: null, valid: false };
+    ids.push(id);
+  }
+  if (!present) return { present: false, id: null, valid: true };
+  if (!ids.length || !ids.every(id => id === ids[0])) {
+    return { present: true, id: null, valid: false };
+  }
+  return { present: true, id: ids[0], valid: true };
+}
+
+function parentMatches(document, expectedParentId) {
+  const parent = documentParent(document);
+  return parent.valid && (!parent.present || parent.id === expectedParentId);
+}
+
+function validOwnershipGrant(document) {
+  const ownership = document?.ownership;
+  if (ownership === undefined || ownership === null) return true;
+  if (!isObject(ownership)) return false;
+  const proto = Object.getPrototypeOf(ownership);
+  if (proto !== Object.prototype && proto !== null) return false;
+  return Object.values(ownership).every(value =>
+    typeof value === "number" && Number.isInteger(value)
+    && value >= -1 && value <= 3);
+}
+
+function validateInventoryEntry(id, raw, page, expectedParentId) {
+  if (!raw && !page) return { ok: false, reason: "malformedInventory" };
+  if (raw) {
+    if (raw._id !== id) return { ok: false, reason: "malformedInventory" };
+    if (raw.id !== undefined && raw.id !== id) return { ok: false, reason: "malformedInventory" };
+  }
+  if (page) {
+    const idValue = typeof page.id === "string" && page.id ? page.id : null;
+    const underscore = typeof page._id === "string" && page._id ? page._id : null;
+    if (idValue && underscore && idValue !== underscore) {
+      return { ok: false, reason: "malformedInventory" };
+    }
+    if ((idValue ?? underscore) !== id) return { ok: false, reason: "malformedInventory" };
+  }
+  const source = raw ?? page;
+  const type = source?.type;
+  if (typeof type !== "string" || !type) return { ok: false, reason: "malformedInventory" };
+  if (!validOwnershipGrant(source)) return { ok: false, reason: "malformedGrant" };
+  if (page && page !== source && !validOwnershipGrant(page)) {
+    return { ok: false, reason: "malformedGrant" };
+  }
+  if (!parentMatches(source, expectedParentId)) {
+    return { ok: false, reason: "malformedInventory" };
+  }
+  if (page && page !== source && !parentMatches(page, expectedParentId)) {
+    return { ok: false, reason: "malformedInventory" };
+  }
+  return { ok: true, type };
+}
+
+function probeInventoryId(ids, liveIds, returnedIds) {
+  const used = new Set([
+    ids.shared, ids.history, ids.private, ids.layoutPage, ids.activityPage, ids.historyPage,
+    ...liveIds, ...returnedIds
+  ]);
+  if (!used.has(INVENTORY_PROBE_BASE)) return INVENTORY_PROBE_BASE;
+  for (let index = 0; index < 256; index += 1) {
+    const candidate = `${INVENTORY_PROBE_BASE.slice(0, 15)}${String.fromCharCode(65 + (index % 26))}`;
+    if (!used.has(candidate)) return candidate;
+  }
+  return `JNProbeMissing${Date.now().toString(36)}`.slice(0, 32);
+}
 
 /**
  * True only for a raw note source whose link fields are provably empty defaults. Missing system
@@ -108,16 +199,17 @@ function snapshotPage(page, id) {
 }
 
 function createClipboardSnapshot({
-  layoutSnapshot, sources, complete, fallback, shared, layoutId
+  layoutSnapshot, sources, complete, fallback, shared, layoutId, split = false
 }) {
   const rawSources = sources?.raw instanceof Map ? sources.raw : new Map();
   const pageEntries = sources?.pages instanceof Map ? sources.pages : new Map();
   const resolved = new Map();
-  if (layoutId && layoutSnapshot) resolved.set(layoutId, layoutSnapshot);
+  if (layoutId && layoutSnapshot && !split) resolved.set(layoutId, layoutSnapshot);
   let backendComplete = complete === true;
   const noteType = `${MODULE_ID}.note`;
   const pageIds = [];
   for (const id of Array.isArray(sources?.ids) ? sources.ids : []) {
+    if (split && id === layoutId) continue;
     const raw = rawSources.get(id);
     const page = pageEntries.get(id);
     const type = raw?.type ?? page?.type;
@@ -125,7 +217,8 @@ function createClipboardSnapshot({
   }
 
   function resolveKnown(id) {
-    const target = resolveDirectPageFromRead(sources, id);
+    const target = resolveDirectPageFromRead(sources, id,
+      split ? { expectedType: noteType } : {});
     if (!target.ok) {
       if (target.reason === "missing") {
         resolved.set(id, null);
@@ -135,6 +228,11 @@ function createClipboardSnapshot({
         ok: false, reason: "readFailed",
         ...(target.error !== undefined ? { error: target.error } : {})
       };
+    }
+    if (split) {
+      if (!parentMatches(target.page, shared?.id) || !validOwnershipGrant(target.page)) {
+        return { ok: false, reason: "readFailed" };
+      }
     }
     resolved.set(id, snapshotPage(target.page, id));
     return { ok: true };
@@ -151,6 +249,10 @@ function createClipboardSnapshot({
     }
     const missing = [];
     for (const id of list) {
+      if (split && id === layoutId) {
+        resolved.set(id, null);
+        continue;
+      }
       if (resolved.has(id)) continue;
       if (fallback) {
         resolved.set(id, snapshotPage(shared?.pages?.get?.(id) ?? null, id));
@@ -250,7 +352,186 @@ function createClipboardSnapshot({
  * at most one bounded individual fallback per missing requested id and reuses it within this
  * phase.
  */
+function deskSnapshotFailure(reason, extra = {}) {
+  return { ok: false, reason, missing: false, ...extra };
+}
+
+/**
+ * Desk worlds keep the layout in the registered desk parent and notes/activity in the notes
+ * parent. Read the notes inventory with the real activity page as the sibling-query sentinel,
+ * validate that the answer is complete against both the cached live inventory and the returned
+ * identities/types, then read the desk layout separately and verify the binding again. A filtered
+ * or ambiguous answer fails closed; the desk read is never treated as a note inventory.
+ */
+async function readFreshDeskClipboardSnapshot(shared, layout) {
+  const ids = getContainerIds();
+  if (!deskBindingDeclared(ids)) return deskSnapshotFailure("missingDeskBinding");
+  const layoutId = layout?.id;
+  if (typeof layoutId !== "string" || !layoutId || layoutId !== ids.layoutPage) {
+    return deskSnapshotFailure("missingLayout", { missing: true });
+  }
+  if (typeof ids.shared !== "string" || !ids.shared
+      || typeof ids.activityPage !== "string" || !ids.activityPage) {
+    return deskSnapshotFailure("invalidContainers");
+  }
+  if (!shared || typeof shared !== "object" || shared.id !== ids.shared) {
+    return deskSnapshotFailure("staleBinding");
+  }
+  const user = globalThis.game?.user ?? null;
+  const binding = captureLayoutBinding(shared, layout, {
+    ids, user, requireWrite: true
+  });
+  if (!binding.ok) {
+    return deskSnapshotFailure(binding.reason ?? "invalidLayoutBinding");
+  }
+  if (binding.mode !== "desk" || binding.layout !== layout) {
+    return deskSnapshotFailure("staleBinding");
+  }
+  const liveActivity = shared.pages?.get?.(ids.activityPage) ?? null;
+  if (!liveActivity || typeof liveActivity !== "object") {
+    return deskSnapshotFailure("missingActivitySentinel");
+  }
+  const liveActivityId = liveActivity.id ?? liveActivity._id ?? null;
+  if (liveActivityId !== ids.activityPage || liveActivity.type !== ACTIVITY_TYPE
+      || !parentMatches(liveActivity, ids.shared) || !validOwnershipGrant(liveActivity)) {
+    return deskSnapshotFailure("malformedInventory");
+  }
+
+  const livePages = [...(shared.pages?.values?.() ?? [])];
+  const liveIds = new Map();
+  for (const live of livePages) {
+    const id = live?.id ?? live?._id ?? null;
+    if (typeof id !== "string" || !id) return deskSnapshotFailure("malformedInventory");
+    const idValue = typeof live.id === "string" ? live.id : null;
+    const underscore = typeof live._id === "string" ? live._id : null;
+    if (idValue && underscore && idValue !== underscore) {
+      return deskSnapshotFailure("malformedInventory");
+    }
+    if (liveIds.has(id)) return deskSnapshotFailure("ambiguousInventory");
+    if (typeof live.type !== "string" || !live.type) {
+      return deskSnapshotFailure("malformedInventory");
+    }
+    if (!parentMatches(live, ids.shared)) return deskSnapshotFailure("malformedInventory");
+    liveIds.set(id, live);
+  }
+  const liveIdsList = [...liveIds.keys()];
+
+  let notesRead = await readDirectSharedPages(shared, ids.activityPage);
+  if (!notesRead.ok) {
+    return deskSnapshotFailure("readFailed",
+      notesRead.error !== undefined ? { error: notesRead.error } : {});
+  }
+  if (!notesRead.database) return deskSnapshotFailure("readFailed");
+  if (notesRead.count !== notesRead.ids.length) {
+    return deskSnapshotFailure("ambiguousInventory");
+  }
+  const onlySentinel = notesRead.ids.length === 1
+    && notesRead.ids[0] === ids.activityPage;
+  if (onlySentinel) {
+    // A filter-honoring backend answers an activity-id query with exactly that page, which is
+    // indistinguishable from a genuinely empty notes parent without a second probe. A broad
+    // backend ignores the id filter, so a known-absent probe returns the same siblings and proves
+    // the empty inventory is complete rather than filtered.
+    const probeId = probeInventoryId(ids, liveIdsList, notesRead.ids);
+    const probeRead = await readDirectSharedPages(shared, probeId);
+    if (!probeRead.ok) {
+      return deskSnapshotFailure("readFailed",
+        probeRead.error !== undefined ? { error: probeRead.error } : {});
+    }
+    if (!probeRead.database || probeRead.count !== probeRead.ids.length
+        || !probeRead.ids.includes(ids.activityPage)) {
+      return deskSnapshotFailure("filteredInventory");
+    }
+    notesRead = probeRead;
+  }
+
+  const returned = new Map();
+  for (const id of notesRead.ids) {
+    if (typeof id !== "string" || !id || returned.has(id)) {
+      return deskSnapshotFailure("ambiguousInventory");
+    }
+    const raw = notesRead.raw.get(id) ?? null;
+    const page = notesRead.pages.get(id) ?? null;
+    const checked = validateInventoryEntry(id, raw, page, ids.shared);
+    if (!checked.ok) return deskSnapshotFailure(checked.reason);
+    returned.set(id, checked);
+  }
+  const sentinel = resolveDirectPageFromRead(notesRead, ids.activityPage, {
+    expectedType: ACTIVITY_TYPE
+  });
+  if (!sentinel.ok) {
+    return deskSnapshotFailure(sentinel.reason === "readFailed"
+      ? "readFailed" : "malformedInventory",
+    sentinel.error !== undefined ? { error: sentinel.error } : {});
+  }
+  const sentinelEntry = returned.get(ids.activityPage);
+  if (!sentinelEntry || sentinelEntry.type !== ACTIVITY_TYPE
+      || !parentMatches(sentinel.page, ids.shared)) {
+    return deskSnapshotFailure("malformedInventory");
+  }
+  for (const [id, live] of liveIds) {
+    const fresh = returned.get(id);
+    if (!fresh) return deskSnapshotFailure("incompleteInventory");
+    if (fresh.type !== live.type) return deskSnapshotFailure("ambiguousInventory");
+  }
+  const shadowEntry = returned.get(layoutId);
+  if (shadowEntry && shadowEntry.type !== LAYOUT_TYPE) {
+    return deskSnapshotFailure("malformedInventory");
+  }
+
+  const deskRead = await readDirectSharedPages(binding.layoutParent, layoutId);
+  if (!deskRead.ok) {
+    return deskSnapshotFailure("readFailed",
+      deskRead.error !== undefined ? { error: deskRead.error } : {});
+  }
+  if (!deskRead.database) return deskSnapshotFailure("readFailed");
+  if (deskRead.count !== deskRead.ids.length) {
+    return deskSnapshotFailure("ambiguousInventory");
+  }
+  const deskTarget = resolveDirectPageFromRead(deskRead, layoutId, {
+    expectedType: LAYOUT_TYPE
+  });
+  if (!deskTarget.ok) {
+    if (deskTarget.reason === "readFailed") {
+      return deskSnapshotFailure("readFailed",
+        deskTarget.error !== undefined ? { error: deskTarget.error } : {});
+    }
+    return deskSnapshotFailure(deskTarget.reason === "missing" ? "missing" : "malformedLayout",
+      { missing: deskTarget.reason === "missing" });
+  }
+  if (!parentMatches(deskTarget.page, binding.layoutParentId)
+      || !validOwnershipGrant(deskTarget.page)) {
+    return deskSnapshotFailure("malformedLayout");
+  }
+  if (!canWriteLayoutPage(deskTarget.page, binding.layoutParent, user)) {
+    return deskSnapshotFailure("notAuthorized");
+  }
+  if (!verifyLayoutBinding(binding, {
+    shared, layout, user, requireWrite: true
+  }).ok) {
+    return deskSnapshotFailure("staleBinding");
+  }
+
+  const filteredRead = {
+    ...notesRead,
+    ids: notesRead.ids.filter(id => id !== layoutId),
+    raw: new Map([...notesRead.raw].filter(([id]) => id !== layoutId)),
+    pages: new Map([...notesRead.pages].filter(([id]) => id !== layoutId))
+  };
+  const snapshot = createClipboardSnapshot({
+    layoutSnapshot: snapshotPage(deskTarget.page, layoutId),
+    sources: filteredRead,
+    complete: true,
+    fallback: false,
+    shared,
+    layoutId,
+    split: true
+  });
+  return Object.assign(snapshot, { ok: true, missing: false });
+}
+
 export async function readFreshClipboardSnapshot(shared, layout) {
+  if (deskBindingDeclared()) return readFreshDeskClipboardSnapshot(shared, layout);
   const layoutId = layout?.id;
   if (typeof layoutId !== "string" || !layoutId) {
     return { ok: false, reason: "missingLayout", missing: true };
@@ -305,6 +586,9 @@ function clipboardSnapshotForLayoutRead(shared, layoutId, read, page) {
  * cleanup; callers must then perform a fresh authoritative read as usual.
  */
 export function clipboardSnapshotFromLease(shared, layout, lease) {
+  // A desk lease's acquisition read targets the layout parent only. Never reuse it as if it were
+  // a combined note/layout snapshot; callers fall back to separate authoritative parent reads.
+  if (deskBindingDeclared()) return null;
   const layoutId = layout?.id;
   if (typeof layoutId !== "string" || !layoutId) return null;
   const acquired = consumeAcquiredLayoutRead(lease);

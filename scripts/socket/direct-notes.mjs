@@ -51,6 +51,7 @@ import {
 } from "./direct-board-guard.mjs";
 import { readFreshClipboardSnapshot } from "./direct-clipboard-guard.mjs";
 import { readDirectSharedPages, resolveDirectPageFromRead } from "./direct-page-read.mjs";
+import { deskBindingDeclared } from "../store/desk-binding.mjs";
 
 /** Commands this module owns once the controller wires the direct dispatcher. */
 export const DIRECT_TRASH_TYPES = Object.freeze(["deleteNote", "deleteNotes", "restoreNote"]);
@@ -651,7 +652,11 @@ async function restoreOne(shared, noteId, senderUserId, undoId, undoSpecified, d
       noteId, failed: { target: "layout", reason: "missing" }
     });
   }
-  const liveLayout = liveEmbeddedPage(shared, layout);
+  // A desk layout lives in the desk parent; never resolve it through shared.pages where a
+  // same-id shadow could be mistaken for the configured layout document.
+  const liveLayout = deskBindingDeclared()
+    ? (layout && typeof layout.update === "function" ? layout : null)
+    : liveEmbeddedPage(shared, layout);
   if (!liveLayout) {
     return rejected("noteRestore", {
       noteId, failed: { target: "layout", reason: "missing" }
@@ -706,7 +711,33 @@ async function restoreOne(shared, noteId, senderUserId, undoId, undoSpecified, d
     }
     let cardReused = localPlan.cardReused;
     let restoredCard = localPlan.restoredCard;
-    const freshSystem = lease.fresh.system ?? {};
+    let freshSystem;
+    if (deskBindingDeclared()) {
+      // In a split world the fresh note read above is a separate authoritative parent read.
+      // Recheck the exact unexpired layout claim and relevant board/card state after it.
+      const claimAfterRead = await verifyBoardReservation(shared, layout, lease);
+      if (!claimAfterRead.ok) {
+        if (claimAfterRead.missing || claimAfterRead.reason === "missing"
+            || claimAfterRead.reason === "missingLayout") {
+          return rejected("noteRestore", {
+            noteId, failed: { target: "layout", reason: "missing" }
+          });
+        }
+        if (["malformedFlags", "missingLease", "invalidKind", "invalidMembers", "invalidOperation"]
+          .includes(claimAfterRead.reason)) {
+          return rejected("noteRestore", {
+            noteId, failed: { target: "layout", reason: "invalid" }
+          });
+        }
+        return placementRejected(noteId, "conflict");
+      }
+      if (boardGeometryNow() >= lease.expires) {
+        return placementRejected(noteId, "conflict");
+      }
+      freshSystem = claimAfterRead.fresh?.system ?? {};
+    } else {
+      freshSystem = lease.fresh.system ?? {};
+    }
     const freshBoards = isPlainObject(freshSystem.subBoards) ? freshSystem.subBoards : {};
     const localBoard = layout.system?.subBoards?.[localPlan.targetBoardId] ?? null;
     const freshBoard = freshBoards[localPlan.targetBoardId] ?? null;
@@ -826,6 +857,24 @@ async function restoreOne(shared, noteId, senderUserId, undoId, undoSpecified, d
     }
     if (!finalPage.system?.deleted || !sameValue(finalPage.system.deleted, markerBefore)) {
       return refusedBeforeClear("page", "conflict");
+    }
+    if (deskBindingDeclared()) {
+      // The page read is another separate parent read in a split world; recheck the exact
+      // unexpired layout claim and restored card placement again after it before clearing marker.
+      const finalVerified = await verifyBoardReservation(shared, layout, lease);
+      if (!finalVerified.ok) {
+        const reason = ["malformedFlags", "missingLease", "invalidKind", "invalidMembers",
+          "invalidOperation"].includes(finalVerified.reason)
+          ? "invalid" : (finalVerified.missing || finalVerified.reason === "missing"
+            || finalVerified.reason === "missingLayout" ? "missing" : "conflict");
+        return refusedBeforeClear("layout", reason);
+      }
+      const lastCard = finalVerified.fresh?.system?.cards?.[noteId];
+      if (!isPlainObject(lastCard)) return refusedBeforeClear("layout", "missing");
+      const lastCardCheck = validateRestoredCardPlacement(
+        lastCard, finalVerified.fresh.system?.subBoards ?? {}
+      );
+      if (!lastCardCheck.ok) return refusedBeforeClear("layout", lastCardCheck.reason);
     }
     if (!globalThis.game?.users?.get?.(senderUserId)) {
       return refusedBeforeClear("page", "conflict");

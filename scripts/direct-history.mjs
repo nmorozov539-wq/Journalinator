@@ -36,13 +36,16 @@ import { preflightHistoryPlacement } from "./board/history-placement.mjs";
 import { readLinks } from "./board/link-store.mjs";
 import { endpointPinRef, routePinRef } from "./board/pin-merge.mjs";
 import { planBoardAction } from "./visual-boards.mjs";
-import { getContainerIds } from "./store/containers.mjs";
-import { sharedWorldWritable } from "./socket/core.mjs";
+import {
+  captureLayoutBinding, deskBindingDeclared, deskBindingIdentity, resolveLayoutContext,
+  verifyLayoutBinding
+} from "./store/desk-binding.mjs";
+import { layoutPage, sharedWorldWritable } from "./socket/core.mjs";
 import { directEditBlocked } from "./socket/direct-editor.mjs";
 import {
   acquireBoardGeometryReservation, boardGeometryNow, historyTouchesBoardGeometry,
   releaseBoardGeometryReservation, retryBoardReservationAfterConflict,
-  waitBoardGeometryBackoff, BOARD_GEOMETRY_MAX_ATTEMPTS
+  verifyBoardReservation, waitBoardGeometryBackoff, BOARD_GEOMETRY_MAX_ATTEMPTS
 } from "./socket/direct-board-guard.mjs";
 import {
   captureMembershipBase, commitGuardedMembership, historyAffectedBoardIds,
@@ -70,11 +73,6 @@ const MAX_HISTORY_MEMBERS = 50;
 const clone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 const safeId = value => isSafeObjectKey(value);
 const plainObject = value => !!value && typeof value === "object" && !Array.isArray(value);
-
-function layoutPage(shared) {
-  const id = getContainerIds()?.layoutPage;
-  return id ? shared?.pages?.get(id) ?? null : null;
-}
 
 function systemOf(shared, target, noteId) {
   if (target === "layout") return layoutPage(shared)?.system ?? null;
@@ -468,7 +466,7 @@ const subscribers = new Set();
 
 function historyKey(userId, shared) {
   const world = globalThis.game?.world?.id ?? "";
-  return `${world}:${userId ?? ""}:${shared?.id ?? ""}`;
+  return `${world}:${userId ?? ""}:${shared?.id ?? ""}:${deskBindingIdentity()}`;
 }
 
 function historyFor(userId, shared) {
@@ -596,9 +594,14 @@ function applyKeys(path, value) {
   return { [`system.${path}`]: clone(value) };
 }
 
-async function applyChanges(shared, changes, forward, { reservationReleasePath = null } = {}) {
+async function applyChanges(shared, changes, forward, {
+  reservationReleasePath = null, binding = null
+} = {}) {
   const layout = layoutPage(shared);
   if (!layout) throw new Error("missing layout");
+  if (binding && !verifyLayoutBinding(binding, { shared, layout, requireWrite: true }).ok) {
+    throw new Error("stale layout binding");
+  }
   const layoutKeys = {};
   const noteWrites = new Map();
   const noteMarkers = new Map();
@@ -636,6 +639,9 @@ async function applyChanges(shared, changes, forward, { reservationReleasePath =
   };
   const writeLayout = async () => {
     if (Object.keys(layoutKeys).length) {
+      if (binding && !verifyLayoutBinding(binding, { shared, layout, requireWrite: true }).ok) {
+        throw new Error("stale layout binding");
+      }
       const result = await layout.update(layoutKeys);
       if (result === null || result === false) throw new Error("uncertain layout history write");
     }
@@ -724,14 +730,44 @@ function snapshotSystem(system) {
  * objects; writes still target the live embedded pages. When no database reader is available
  * (the synthetic test surface), the live embedded page remains the only readable state.
  */
-async function freshPageSystem(shared, pageId) {
-  const live = shared?.pages?.get?.(pageId) ?? null;
+async function freshPageSystem(shared, pageId, {
+  targetKind = "note", layout = null, binding = null, pageRead = null
+} = {}) {
+  let live = null;
+  let parent = shared;
+  let context = null;
+  if (targetKind === "layout") {
+    context = resolveLayoutContext(shared, { binding, layout });
+    if (!context.ok) {
+      return {
+        ok: false, missing: false,
+        error: new Error(context.reason ?? "stale layout binding"),
+        live: null, system: null
+      };
+    }
+    if (context.mode === "desk") {
+      live = context.layout;
+      parent = context.layoutParent;
+    } else {
+      live = shared?.pages?.get?.(pageId) ?? null;
+    }
+  } else {
+    live = shared?.pages?.get?.(pageId) ?? null;
+  }
   if (!live) return { ok: false, missing: true, live: null, system: null };
-  const read = await readDirectSharedPages(shared, pageId);
+  const read = pageRead ?? await readDirectSharedPages(parent, pageId);
   if (!read.ok) {
     return {
       ok: false, missing: false,
       error: read.error ?? new Error("fresh history read failed"),
+      live, system: null
+    };
+  }
+  if (targetKind === "layout" && binding
+      && !verifyLayoutBinding(binding, { shared, layout, requireWrite: true }).ok) {
+    return {
+      ok: false, missing: false,
+      error: new Error("stale layout binding"),
       live, system: null
     };
   }
@@ -751,31 +787,99 @@ async function freshPageSystem(shared, pageId) {
     }
     return { ok: false, missing: true, live, system: null };
   }
+  if (targetKind === "layout" && context?.mode === "desk"
+      && target.page?.parent !== undefined && target.page?.parent !== null) {
+    const targetParent = target.page.parent;
+    const parentId = typeof targetParent === "string"
+      ? targetParent : (targetParent.id ?? targetParent._id ?? null);
+    if (parentId !== context.layoutParentId) {
+      return {
+        ok: false, missing: false,
+        error: new Error("stale layout binding"),
+        live, system: null
+      };
+    }
+  }
   return { ok: true, missing: false, live, system: snapshotSystem(target.page.system) };
 }
 
-async function freshChangeSystems(shared, changes, { layoutSystem = null } = {}) {
+async function freshNoteSystems(shared, ids) {
+  const notes = new Map();
+  if (!ids.length) return { ok: true, missing: false, notes };
+  // One broad embedded-parent answer can satisfy every requested note in this validation phase.
+  // A filter-honoring backend returns only the queried note, so absent ids are read individually.
+  const firstRead = await readDirectSharedPages(shared, ids[0]);
+  const resolve = async (id, read) => {
+    const fresh = await freshPageSystem(shared, id, { targetKind: "note", pageRead: read });
+    if (!fresh.ok) return { ...fresh, notes: new Map() };
+    notes.set(id, fresh.system);
+    return null;
+  };
+  const firstFailed = await resolve(ids[0], firstRead);
+  if (firstFailed) return firstFailed;
+  if (!firstRead.database) {
+    for (const id of ids.slice(1)) {
+      const failed = await resolve(id, firstRead);
+      if (failed) return failed;
+    }
+    return { ok: true, missing: false, notes };
+  }
+  const broad = firstRead.count > 1 || firstRead.ids.some(id => id !== ids[0]);
+  for (const id of ids.slice(1)) {
+    if (broad || firstRead.raw.has(id) || firstRead.pages.has(id)) {
+      const failed = await resolve(id, firstRead);
+      if (failed) return failed;
+      continue;
+    }
+    const read = await readDirectSharedPages(shared, id);
+    if (read.ok && !read.database) {
+      return {
+        ok: false, missing: false,
+        error: new Error("fresh history read failed"), notes: new Map()
+      };
+    }
+    const failed = await resolve(id, read);
+    if (failed) return failed;
+  }
+  return { ok: true, missing: false, notes };
+}
+
+async function freshChangeSystems(shared, changes, { layoutSystem = null, binding = null } = {}) {
   const layout = layoutPage(shared);
   if (!layout) {
     return { ok: false, missing: true, layout: null, notes: new Map() };
+  }
+  if (binding && !verifyLayoutBinding(binding, { shared, layout, requireWrite: true }).ok) {
+    return { ok: false, missing: true, layout: null, notes: new Map() };
+  }
+  // Desk notes and layout live in separate parent documents. Read note pages first so a later
+  // layout read (or an explicit lease recheck in guarded replay) observes layout state after the
+  // slower note reads rather than an earlier snapshot.
+  const noteIds = [...new Set(changes.filter(item => item.target === "note")
+    .map(item => item.noteId).filter(id => typeof id === "string"))];
+  for (const id of noteIds) {
+    if (!shared.pages.get(id)) {
+      return { ok: false, missing: true, layout: null, notes: new Map() };
+    }
+  }
+  let notes = new Map();
+  if (noteIds.length) {
+    const freshNotes = await freshNoteSystems(shared, noteIds);
+    if (!freshNotes.ok) return { ...freshNotes, layout: null, notes: new Map() };
+    notes = freshNotes.notes;
   }
   let layoutValue;
   if (layoutSystem !== null && layoutSystem !== undefined) {
     layoutValue = clone(layoutSystem);
   } else {
-    const freshLayout = await freshPageSystem(shared, layout.id);
+    const freshLayout = await freshPageSystem(shared, layout.id, {
+      targetKind: "layout", layout, binding
+    });
     if (!freshLayout.ok) return { ...freshLayout, layout: null, notes: new Map() };
     layoutValue = freshLayout.system;
   }
-  const notes = new Map();
-  for (const id of new Set(changes.filter(item => item.target === "note")
-    .map(item => item.noteId).filter(id => typeof id === "string"))) {
-    if (!shared.pages.get(id)) {
-      return { ok: false, missing: true, layout: null, notes: new Map() };
-    }
-    const fresh = await freshPageSystem(shared, id);
-    if (!fresh.ok) return { ...fresh, layout: null, notes: new Map() };
-    notes.set(id, fresh.system);
+  if (binding && !verifyLayoutBinding(binding, { shared, layout, requireWrite: true }).ok) {
+    return { ok: false, missing: true, layout: null, notes: new Map() };
   }
   return { ok: true, missing: false, layout: layoutValue, notes };
 }
@@ -937,6 +1041,15 @@ export function replayDirectHistory(direction, { userId = globalThis.game?.user?
     if (!sharedWorldWritable(shared)) { notify(t("JN.History.Failed")); return false; }
     const layout = layoutPage(shared);
     if (!layout) { notify(t("JN.History.Stale")); return false; }
+    const actor = globalThis.game?.users?.get?.(userId)
+      ?? (globalThis.game?.user?.id === userId ? globalThis.game.user : null);
+    const bindingState = captureLayoutBinding(shared, layout, {
+      user: actor, requireWrite: true
+    });
+    if (!bindingState.ok) { notify(t("JN.History.Stale")); return false; }
+    const freshSystems = (options = {}) => freshChangeSystems(shared, changes, {
+      binding: bindingState, ...options
+    });
     for (const item of changes) {
       if (item.target === "note" && !shared.pages.get(item.noteId)) {
         notify(t("JN.History.Stale")); return false;
@@ -946,7 +1059,7 @@ export function replayDirectHistory(direction, { userId = globalThis.game?.user?
     const memberIdentities = guarded ? [] : historyMemberIdentities(changes);
     const memberGuarded = !guarded && memberIdentities.length > 0;
     const preliminaryFresh = (guarded || memberGuarded)
-      ? null : await freshChangeSystems(shared, changes);
+      ? null : await freshSystems();
     if (!guarded && !memberGuarded) {
       if (!preliminaryFresh.ok) {
         notify(t(preliminaryFresh.missing ? "JN.History.Stale" : "JN.History.Failed"));
@@ -961,8 +1074,10 @@ export function replayDirectHistory(direction, { userId = globalThis.game?.user?
         return false;
       }
       try {
-        await applyChanges(shared, evaluated.pendingChanges, forward);
-        const verified = await freshChangeSystems(shared, changes);
+        await applyChanges(shared, evaluated.pendingChanges, forward, {
+          binding: bindingState
+        });
+        const verified = await freshSystems();
         if (!replayVerifies(verified, changes, forward)) {
           notify(t("JN.History.Failed"));
           return false;
@@ -980,7 +1095,7 @@ export function replayDirectHistory(direction, { userId = globalThis.game?.user?
         notify(t("JN.History.Failed"));
         return false;
       }
-      const freshBefore = await freshChangeSystems(shared, changes);
+      const freshBefore = await freshSystems();
       if (!freshBefore.ok) {
         notify(t(freshBefore.missing ? "JN.History.Stale" : "JN.History.Failed"));
         return false;
@@ -994,26 +1109,37 @@ export function replayDirectHistory(direction, { userId = globalThis.game?.user?
       let result;
       try {
         result = await commitGuardedMembership({
-          shared, layout, actorId: userId,
+          shared, layout, actorId: userId, binding: bindingState,
           members: memberIdentities, boardIds, base, lockNoteIds: affected,
-          validate: async ({ freshSystem }) => {
-            const fresh = await freshChangeSystems(shared, changes, {
+          validate: async ({ freshSystem, lease }) => {
+            const fresh = await freshSystems({
               layoutSystem: freshSystem
             });
             if (!fresh.ok) return { ok: false, reason: fresh.missing ? "stale" : "failed" };
-            const evaluated = evaluateReplayFresh(shared, changes, forward, fresh);
+            let replayLayout = fresh.layout;
+            if (deskBindingDeclared()) {
+              // Split-parent notes and layout reads are not atomic. Recheck this exact unexpired
+              // claim and re-evaluate against layout state read after those slow note reads.
+              const claim = await verifyBoardReservation(shared, layout, lease);
+              if (!claim.ok) return { ok: false, reason: "stale" };
+              replayLayout = claim.fresh?.system ?? {};
+            }
+            const evaluated = evaluateReplayFresh(shared, changes, forward, {
+              ...fresh,
+              layout: replayLayout
+            });
             if (!evaluated.ok) return { ok: false, reason: "stale" };
             if (!evaluated.pendingChanges.length) return { ok: true, noOp: true };
             return { ok: true, plan: { pendingChanges: evaluated.pendingChanges } };
           },
           apply: async ({ lease, plan }) => {
             await applyChanges(shared, plan.pendingChanges, forward, {
-              reservationReleasePath: lease.releasePath
+              reservationReleasePath: lease.releasePath, binding: bindingState
             });
             return true;
           },
           verify: async () => {
-            const verified = await freshChangeSystems(shared, changes);
+            const verified = await freshSystems();
             return replayVerifies(verified, changes, forward);
           }
         });
@@ -1031,7 +1157,7 @@ export function replayDirectHistory(direction, { userId = globalThis.game?.user?
     }
 
     if (!globalThis.game?.users?.get?.(userId)) { notify(t("JN.History.Failed")); return false; }
-    const freshBefore = await freshChangeSystems(shared, changes);
+    const freshBefore = await freshSystems();
     if (!freshBefore.ok) {
       notify(t(freshBefore.missing ? "JN.History.Stale" : "JN.History.Failed"));
       return false;
@@ -1049,7 +1175,7 @@ export function replayDirectHistory(direction, { userId = globalThis.game?.user?
       return evaluated.ok ? null : { ok: false, reason: "stale", retryable: false };
     };
     const acquire = options => acquireBoardGeometryReservation(shared, layout, userId, {
-      ...options, preflightCheck
+      ...options, binding: bindingState, preflightCheck
     });
     let nextLease = null;
     for (let attempt = 0; attempt < BOARD_GEOMETRY_MAX_ATTEMPTS; attempt += 1) {
@@ -1071,7 +1197,7 @@ export function replayDirectHistory(direction, { userId = globalThis.game?.user?
         notify(t("JN.History.Failed"));
         return false;
       }
-      const fresh = await freshChangeSystems(shared, changes, {
+      const fresh = await freshSystems({
         layoutSystem: lease.fresh.system
       });
       if (!fresh.ok) {
@@ -1079,7 +1205,20 @@ export function replayDirectHistory(direction, { userId = globalThis.game?.user?
         notify(t(fresh.missing ? "JN.History.Stale" : "JN.History.Failed"));
         return false;
       }
-      const evaluated = evaluateReplayFresh(shared, changes, forward, fresh);
+      let replayLayout = fresh.layout;
+      if (deskBindingDeclared()) {
+        const claim = await verifyBoardReservation(shared, layout, lease);
+        if (!claim.ok) {
+          await release();
+          notify(t("JN.History.Stale"));
+          return false;
+        }
+        replayLayout = claim.fresh?.system ?? {};
+      }
+      const evaluated = evaluateReplayFresh(shared, changes, forward, {
+        ...fresh,
+        layout: replayLayout
+      });
       if (!evaluated.ok) {
         await release();
         notify(t(evaluated.notice));
@@ -1107,9 +1246,9 @@ export function replayDirectHistory(direction, { userId = globalThis.game?.user?
       }
       try {
         await applyChanges(shared, evaluated.pendingChanges, forward, {
-          reservationReleasePath: lease.releasePath
+          reservationReleasePath: lease.releasePath, binding: bindingState
         });
-        const verified = await freshChangeSystems(shared, changes);
+        const verified = await freshSystems();
         if (!replayVerifies(verified, changes, forward)) {
           await release();
           notify(t("JN.History.Failed"));

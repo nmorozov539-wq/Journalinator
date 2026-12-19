@@ -27,6 +27,12 @@ import { createSelectionBar } from "./selection-bar.mjs";
 
 let canvasSequence = 0;
 
+function sameKeySet(keys, previous) {
+  if (keys.length !== previous.size) return false;
+  for (const key of keys) if (!previous.has(key)) return false;
+  return true;
+}
+
 
 /**
  * The note canvas: pan/zoom viewport, absolutely-positioned cards, free text labels, and now
@@ -116,6 +122,8 @@ export default class JournalCanvas {
     // pass per animation frame. Automatic results are never persisted.
     this.cardViews = new Map();
     this.cardRenderKeys = new Map();
+    // Membership snapshot for validating narrow position-only update hints without re-keying cards.
+    this.layoutMembershipSnapshot = null;
     this.boxMapCache = null;
     // Frozen per-pass box snapshot while refreshGeometry runs. Link/pin code invalidates
     // boxMapCache mid-pass; this keeps the settled geometry from being rebuilt twice.
@@ -535,7 +543,49 @@ export default class JournalCanvas {
     return this.viewport.setView(view);
   }
 
-  update(notes, layout, { dimMatch, deferGeometry = false } = {}) {
+  /**
+   * A narrow hint is only trusted on an already-settled board with unchanged note/layout
+   * membership and rendered cards. Anything stale or uncertain returns null for the full loop.
+   */
+  #resolveDirtyCardIds(dirtyCardIds, { notes, layout, firstRender, deferGeometry, previewReset, dimMatch }) {
+    if (dirtyCardIds === null || dirtyCardIds === undefined) return null;
+    if (firstRender || deferGeometry || dimMatch || !this.hasRenderedOnce) return null;
+    const source = dirtyCardIds instanceof Set ? [...dirtyCardIds]
+      : Array.isArray(dirtyCardIds) ? dirtyCardIds : null;
+    if (!source || !source.length) return null;
+    if (previewReset.size || this.unmeasuredCards.size) return null;
+    if (!this.layoutMembershipSnapshot) return null;
+    if (!Array.isArray(notes) || !notes.length) return null;
+    const hint = new Set();
+    for (const id of source) {
+      if (typeof id !== "string" || !id || hint.has(id)) return null;
+      hint.add(id);
+    }
+    if (notes.length !== this.notesById.size) return null;
+    const nextNoteIds = new Set();
+    for (const note of notes) {
+      const id = note?._id;
+      if (typeof id !== "string" || !id || nextNoteIds.has(id)) return null;
+      if (!this.notesById.has(id) || this.deferredCardNotes.has(id)) return null;
+      if (!this.cardEls.has(id) || !this.cardRenderKeys.has(id)) return null;
+      nextNoteIds.add(id);
+    }
+    for (const id of this.notesById.keys()) if (!nextNoteIds.has(id)) return null;
+    if (this.cardRenderKeys.size !== this.cardEls.size) return null;
+    const cards = layout?.cards ?? {};
+    const pins = layout?.pins ?? {};
+    const labels = layout?.labels ?? {};
+    if (!sameKeySet(Object.keys(cards), this.layoutMembershipSnapshot.cards)
+        || !sameKeySet(Object.keys(pins), this.layoutMembershipSnapshot.pins)
+        || !sameKeySet(Object.keys(labels), this.layoutMembershipSnapshot.labels)) return null;
+    for (const id of hint) {
+      if (!nextNoteIds.has(id) || !Object.hasOwn(cards, id)) return null;
+      if (!this.cardEls.has(id) || !this.cardRenderKeys.has(id)) return null;
+    }
+    return hint;
+  }
+
+  update(notes, layout, { dimMatch, deferGeometry = false, dirtyCardIds = null } = {}) {
     this.boxMapCache = null;
     this.geometryBoxes = null;
     // A document update is authoritative: drop local-only Auto/manual previews. If the write
@@ -545,9 +595,13 @@ export default class JournalCanvas {
     if (this.manualPreviewIds.size) this.manualPreviewIds.clear();
     const previouslyKnown = new Set(this.notesById.keys());
     const firstRender = !this.hasRenderedOnce;
+    const nextLayout = layout ?? { cards: {}, labels: {} };
+    const targetedCardIds = this.#resolveDirtyCardIds(dirtyCardIds, {
+      notes, layout: nextLayout, firstRender, deferGeometry, previewReset, dimMatch
+    });
     this.notes = notes;
     this.notesById = new Map(notes.map(note => [note._id, note]));
-    this.layout = layout ?? { cards: {}, labels: {} };
+    this.layout = nextLayout;
     this.visualBoards.update();
     if (this.pendingGroupPinMoves.size) {
       for (const [ref, target] of [...this.pendingGroupPinMoves]) {
@@ -629,6 +683,8 @@ export default class JournalCanvas {
         this.deferredCardNotes.delete(note._id);
       }
       seenCards.add(note._id);
+      // Confirmed position-only updates only need the expensive key/render work for moved cards.
+      if (targetedCardIds && !targetedCardIds.has(note._id)) continue;
       const stamp = attached.get(note._id) ?? null;
       const renderKey = this.cards.cardRenderKey(note, stamp, availableWidth, pinsByNote, labelsByNote);
       if (!deferGeometry && !previewReset.has(note._id) && this.cardEls.has(note._id)
@@ -691,7 +747,13 @@ export default class JournalCanvas {
       for (const id of this.cardEls.keys()) this.unmeasuredCards.add(id);
       this._syncFloatingToolbar();
     }
+    this.layoutMembershipSnapshot = {
+      cards: new Set(Object.keys(this.layout.cards ?? {})),
+      pins: new Set(Object.keys(this.layout.pins ?? {})),
+      labels: new Set(Object.keys(this.layout.labels ?? {}))
+    };
     this.hasRenderedOnce = true;
+    return targetedCardIds !== null;
   }
 
   refreshGeometry() {

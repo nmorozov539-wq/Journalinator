@@ -7,6 +7,7 @@
  */
 
 import { getContainerIds } from "../../store/containers.mjs";
+import { resolveLayoutPage } from "../../store/desk-binding.mjs";
 import { privateStore, inspectWorkspace } from "../../store/private-store.mjs";
 import { readLinks } from "../../board/link-store.mjs";
 import { currentUserId, isObject } from "./environment.mjs";
@@ -17,7 +18,7 @@ export function persistedAppearanceTargets(moduleId) {
   if (currentUserId()) targets.push({ kind: "viewer", userId: currentUserId() });
   const ids = getContainerIds();
   const sharedPage = ids ? globalThis.game?.journal?.get(ids.shared) ?? null : null;
-  const layout = ids ? sharedPage?.pages?.get(ids.layoutPage) ?? null : null;
+  const layout = ids ? resolveLayoutPage(sharedPage, { ids }) : null;
   for (const page of sharedPage?.pages ?? []) {
     if (page?.type !== `${moduleId}.note` || page.system?.deleted) continue;
     if (isObject(page.system?.appearance)) {

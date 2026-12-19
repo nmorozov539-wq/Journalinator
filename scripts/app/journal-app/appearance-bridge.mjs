@@ -17,6 +17,7 @@ import { requestEditReply, requestWrite } from "../../socket.mjs";
 import { notesStore } from "../../store/notes-store.mjs";
 import { privateStore } from "../../store/private-store.mjs";
 import { getContainerIds } from "../../store/containers.mjs";
+import { resolveLayoutPage } from "../../store/desk-binding.mjs";
 import { isSafeObjectKey, own } from "../../board/keys.mjs";
 import { readLinks } from "../../board/link-store.mjs";
 import { planPatchLink } from "../../board/link-write.mjs";
@@ -410,7 +411,7 @@ export function createAppearanceBridge(host) {
     try {
       const ids = getContainerIds();
       if (!ids?.shared) return null;
-      return globalThis.game?.journal?.get?.(ids.shared)?.pages?.get?.(ids.layoutPage) ?? null;
+      return resolveLayoutPage(null, { ids });
     } catch {
       return null;
     }

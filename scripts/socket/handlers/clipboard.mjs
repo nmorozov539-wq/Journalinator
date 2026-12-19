@@ -31,6 +31,7 @@ import {
   verifyBoardReservationSnapshot
 } from "../direct-board-guard.mjs";
 import { captureMembershipBase, sameMembershipBase } from "../direct-membership.mjs";
+import { deskBindingDeclared } from "../../store/desk-binding.mjs";
 import {
   rawNoteLinksClearlyEmpty, readFreshClipboardSnapshot, runGuardedClipboardWrite
 } from "../direct-clipboard-guard.mjs";
@@ -350,6 +351,40 @@ export function handleClipboardValidateSource(shared, message, senderUserId) {
   const freePinIds = normalizedPinIds(message.freePinIds);
   if (!expectation || !noteIds || !freePinIds) {
     return reply(message, "clipboardSourceValid", { valid: false, reason: "invalid" });
+  }
+  if (deskBindingDeclared()) {
+    return (async () => {
+      const layout = layoutPage(shared);
+      if (!layout) {
+        return reply(message, "clipboardSourceValid", {
+          valid: false, reason: "stale", noteIds, freePinIds
+        });
+      }
+      const snapshot = await readFreshClipboardSnapshot(shared, layout);
+      if (!snapshot.ok) {
+        return reply(message, "clipboardSourceValid", {
+          valid: false, reason: "stale", noteIds, freePinIds
+        });
+      }
+      const ids = new Set([
+        ...noteIds,
+        ...((expectation.notes ?? []).map(note => note?.id)
+          .filter(id => typeof id === "string" && id))
+      ]);
+      const mapped = await snapshot.mapFor([...ids]);
+      if (!mapped.ok) {
+        return reply(message, "clipboardSourceValid", {
+          valid: false, reason: "stale", noteIds, freePinIds
+        });
+      }
+      const current = sharedSourceExpectation(
+        mapped.pages, snapshot.system ?? {}, noteIds, freePinIds
+      );
+      const valid = sameExpectation(current, expectation);
+      return reply(message, "clipboardSourceValid", {
+        valid, reason: valid ? "" : "stale", noteIds, freePinIds
+      });
+    })();
   }
   const valid = sourceStillValid(shared, expectation, noteIds, freePinIds);
   return reply(message, "clipboardSourceValid", {
@@ -2526,7 +2561,30 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
     return result;
   };
 
-  const preflightSnapshot = await readFreshClipboardSnapshot(shared, layout);
+  // In a split desk world a private destination proof reads a different parent. Re-read the
+  // shared layout and confirm this operation's exact unexpired claim after that slow read before
+  // using any layout state. The unsplit path keeps its existing pre-2b verification.
+  const refreshAfterSlowConfirm = async (snapshot, lease) => {
+    if (!deskBindingDeclared() || !privateDestination) return { ok: true, snapshot };
+    const fresh = await readFreshClipboardSnapshot(shared, layout);
+    if (!fresh.ok) return { ok: false, reason: "partial-source" };
+    if (!globalThis.game?.users?.get?.(senderUserId)) {
+      return { ok: false, reason: "partial-source" };
+    }
+    if (!verifyBoardReservationSnapshot(lease, fresh).ok) {
+      return { ok: false, reason: "partial-source" };
+    }
+    return { ok: true, snapshot: fresh };
+  };
+
+  const refreshPrivatePreflight = async snapshot => {
+    if (!deskBindingDeclared() || !privateDestination) return { ok: true, snapshot };
+    const fresh = await readFreshClipboardSnapshot(shared, layout);
+    if (!fresh.ok) return { ok: false, reason: "partial-source" };
+    return { ok: true, snapshot: fresh };
+  };
+
+  let preflightSnapshot = await readFreshClipboardSnapshot(shared, layout);
   if (!preflightSnapshot.ok) {
     return reply(message, "clipboardRejected", { operationId, reason: "partial-source" });
   }
@@ -2549,6 +2607,19 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
           operationId, reason: "destination-unconfirmed"
         });
       }
+      const refreshed = await refreshPrivatePreflight(preflightSnapshot);
+      if (!refreshed.ok) {
+        return reply(message, "clipboardRejected", {
+          operationId, reason: refreshed.reason
+        });
+      }
+      preflightSnapshot = refreshed.snapshot;
+      const currentReceipt = receiptFromFlags(preflightSnapshot.flags ?? {}, key);
+      if (!currentReceipt || currentReceipt.type !== "clipboardSourceRemoved"
+          || !completedCutReceiptMatches(currentReceipt, senderUserId, operationId,
+            destinationOperationId, sourceHash, noteIds, freePinIds)) {
+        return reply(message, "clipboardRejected", { operationId, reason: "operation-conflict" });
+      }
       const removedPages = await freshNotePages(shared, preflightSnapshot, noteIds);
       if (!removedPages.ok || !freshCutSourceRemoved(preflightSnapshot,
         removedPages.pages, senderUserId, operationId, noteIds, freePinIds)) {
@@ -2556,7 +2627,7 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
           operationId, reason: "source-conflict"
         });
       }
-      return { ...preflightReceipt.result, requestId: message.requestId, replayed: true };
+      return { ...currentReceipt.result, requestId: message.requestId, replayed: true };
     }
     if (!pendingCutReceiptMatches(preflightReceipt, senderUserId, destinationOperationId,
       sourceHash, noteIds, freePinIds)) {
@@ -2571,6 +2642,11 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
         operationId, reason: "destination-unconfirmed"
       });
     }
+    const refreshed = await refreshPrivatePreflight(preflightSnapshot);
+    if (!refreshed.ok) {
+      return reply(message, "clipboardRejected", { operationId, reason: refreshed.reason });
+    }
+    preflightSnapshot = refreshed.snapshot;
     const pagesResult = await freshNotePages(shared, preflightSnapshot, noteIds);
     if (!pagesResult.ok) {
       return reply(message, "clipboardRejected", { operationId, reason: "partial-source" });
@@ -2626,7 +2702,7 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
       }
       // A private destination confirmation yields to a private read; do not reuse an earlier
       // shared acquisition snapshot across that read.
-      const snapshot = !privateDestination && initialSnapshot
+      let snapshot = !privateDestination && initialSnapshot
         ? initialSnapshot : await readFreshClipboardSnapshot(shared, layout);
       if (!snapshot.ok) return { ok: false, reason: "partial-source" };
       if (!globalThis.game?.users?.get?.(senderUserId)) {
@@ -2637,6 +2713,9 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
       }
       const confirmed = await confirmDestination(snapshot);
       if (!confirmed.ok) return { ok: false, reason: confirmed.reason };
+      const refreshed = await refreshAfterSlowConfirm(snapshot, lease);
+      if (!refreshed.ok) return { ok: false, reason: refreshed.reason };
+      snapshot = refreshed.snapshot;
       if (!verifyBoardReservationSnapshot(lease, snapshot).ok) {
         return { ok: false, reason: "partial-source" };
       }
@@ -2713,7 +2792,7 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
         if (!globalThis.game?.users?.get?.(senderUserId)) {
           return { ok: false, reason: "partial-source" };
         }
-        const snapshot = await readFreshClipboardSnapshot(shared, layout);
+        let snapshot = await readFreshClipboardSnapshot(shared, layout);
         if (!snapshot.ok) return { ok: false, reason: "partial-source" };
         if (!globalThis.game?.users?.get?.(senderUserId)) {
           return { ok: false, reason: "partial-source" };
@@ -2723,6 +2802,9 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
         }
         const confirmed = await confirmDestination(snapshot);
         if (!confirmed.ok) return { ok: false, reason: confirmed.reason };
+        const refreshed = await refreshAfterSlowConfirm(snapshot, lease);
+        if (!refreshed.ok) return { ok: false, reason: refreshed.reason };
+        snapshot = refreshed.snapshot;
         if (!verifyBoardReservationSnapshot(lease, snapshot).ok) {
           return { ok: false, reason: "partial-source" };
         }
@@ -2932,11 +3014,12 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
       }
 
       const validateCutDeletionPhase = async ({
-        phase: deletionPhase, snapshot, freshSystem, freshFlags
+        phase: deletionPhase, snapshot: initialSnapshot, freshSystem, freshFlags
       }) => {
         if (!globalThis.game?.users?.get?.(senderUserId)) {
           return { ok: false, reason: "partial-source" };
         }
+        let snapshot = initialSnapshot;
         const confirmed = await confirmDestination(snapshot);
         if (!confirmed.ok) return { ok: false, reason: confirmed.reason };
         if (!globalThis.game?.users?.get?.(senderUserId)) {
@@ -2945,10 +3028,16 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
         if (!verifyBoardReservationSnapshot(lease, snapshot).ok) {
           return { ok: false, reason: "partial-source" };
         }
+        const refreshed = await refreshAfterSlowConfirm(snapshot, lease);
+        if (!refreshed.ok) return { ok: false, reason: refreshed.reason };
+        snapshot = refreshed.snapshot;
+        if (!verifyBoardReservationSnapshot(lease, snapshot).ok) {
+          return { ok: false, reason: "partial-source" };
+        }
         const pagesResult = await freshNotePages(shared,
           snapshot, cutScanNoteIds(noteIds, activePlan));
         if (!pagesResult.ok) return { ok: false, reason: "partial-source" };
-        const receiptNow = receiptFromFlags(freshFlags, key);
+        const receiptNow = receiptFromFlags(snapshot.flags ?? freshFlags, key);
         if (!receiptNow
             || !pendingCutReceiptMatches(receiptNow, senderUserId, destinationOperationId,
               sourceHash, noteIds, freePinIds)) {
@@ -2958,7 +3047,7 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
           return { ok: false, reason: "source-conflict" };
         }
         const failure = validatePartialCutState({
-          pages: pagesResult.pages, layoutSystem: freshSystem, expectation,
+          pages: pagesResult.pages, layoutSystem: snapshot.system ?? freshSystem, expectation,
           noteIds, freePinIds, plan: activePlan, receipt: receiptNow,
           senderUserId, undoId, completed: false
         });

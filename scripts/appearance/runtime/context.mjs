@@ -7,13 +7,14 @@
  */
 
 import { getContainerIds } from "../../store/containers.mjs";
+import { resolveLayoutPage } from "../../store/desk-binding.mjs";
 import { privateStore, inspectWorkspace } from "../../store/private-store.mjs";
 import { normalizeHex } from "../schema.mjs";
 import { currentUserId } from "./environment.mjs";
 
 export function sharedLayoutPage() {
   const ids = getContainerIds();
-  return ids ? globalThis.game?.journal?.get(ids.shared)?.pages?.get(ids.layoutPage) ?? null : null;
+  return ids ? resolveLayoutPage(null, { ids }) : null;
 }
 
 export function sharedNotePage(noteId) {

@@ -10,7 +10,7 @@
  * other scopes/modules, malformed or ambiguous shapes and unrelated deletions take the normal
  * refresh path.
  */
-import { getContainerIds } from "./store/containers.mjs";
+import { configuredLayoutIdentity } from "./store/desk-binding.mjs";
 
 const MODULE_ID = "fvtt-journalinator";
 const LAYOUT_TYPE = `${MODULE_ID}.layout`;
@@ -59,13 +59,11 @@ function isConfiguredSharedLayout(page) {
   if (page.type !== LAYOUT_TYPE) return false;
   const pageId = objectId(page);
   if (!pageId) return false;
-  let ids;
-  try { ids = getContainerIds(); } catch { return false; }
-  if (!ids || typeof ids.shared !== "string" || !ids.shared
-      || typeof ids.layoutPage !== "string" || !ids.layoutPage) return false;
-  if (pageId !== ids.layoutPage) return false;
+  const identity = configuredLayoutIdentity();
+  if (!identity.ok) return false;
+  if (pageId !== identity.layoutId) return false;
   const parentId = parentIdOf(page);
-  return !!parentId && parentId === ids.shared;
+  return !!parentId && parentId === identity.layoutParentId;
 }
 
 function isOpaqueValue(value) {

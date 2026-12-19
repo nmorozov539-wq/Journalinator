@@ -9,6 +9,7 @@
 import { SETTINGS } from "../types.mjs";
 import { isNoteContentChange } from "../../note-content-change.mjs";
 import { isSharedLayoutMetadataChange } from "../../layout-metadata-change.mjs";
+import { isSharedLayoutPositionChange } from "../../layout-position-change.mjs";
 
 export function createHookBridge({
   hooks = null,
@@ -53,6 +54,7 @@ export function createHookBridge({
     });
     addHook("updateJournalEntryPage", (page, changes) => {
       if (isSharedLayoutMetadataChange(page, changes)
+          || isSharedLayoutPositionChange(page, changes)
           || isNoteContentChange(page, changes)) return;
       events.emit("settings", []);
       schedulePreload();

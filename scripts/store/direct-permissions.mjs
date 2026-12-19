@@ -34,6 +34,9 @@
 
 import { getContainerIds } from "./containers.mjs";
 import {
+  canWriteLayoutPage, deskBindingDeclared, resolveDeskBinding
+} from "./desk-binding.mjs";
+import {
   MODULE_ID, WRITE_MODE_DIRECT, gmUserIds, isDirectWriteMode, isParticipatingPlayer,
   ownershipLevel, participatingPlayerIds, readWriteMode
 } from "./write-mode.mjs";
@@ -59,6 +62,10 @@ const BACKUP_STATUSES = new Set([STATUS_ACTIVE, STATUS_RESTORING, STATUS_RESTORE
 
 const OWNER = 3;
 const OBSERVER = 2;
+const INHERIT = -1;
+
+/** Backup objects upgraded from v1, so strict v2 identity checks can preserve v1 compatibility. */
+const legacyUpgradedBackups = new WeakSet();
 
 function clone(value) {
   if (value == null) return value;
@@ -71,6 +78,308 @@ function clone(value) {
 
 function isObject(value) {
   return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function isPlainObject(value) {
+  if (!isObject(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function documentIdOf(value) {
+  if (typeof value === "string") return value || null;
+  if (!isObject(value)) return null;
+  const id = typeof value.id === "string" && value.id ? value.id : null;
+  const raw = typeof value._id === "string" && value._id ? value._id : null;
+  if (id && raw && id !== raw) return null;
+  return id ?? raw;
+}
+
+function pageIdOf(page) {
+  if (!isObject(page)) return null;
+  const id = typeof page.id === "string" && page.id ? page.id : null;
+  const raw = typeof page._id === "string" && page._id ? page._id : null;
+  if (id && raw && id !== raw) return null;
+  return id ?? raw;
+}
+
+function pageParentIdOf(page) {
+  const ids = [];
+  for (const parent of [page?.parent, page?.entry]) {
+    if (parent === undefined || parent === null) continue;
+    const id = documentIdOf(parent);
+    if (!id) return null;
+    ids.push(id);
+  }
+  return ids.length && ids.every(id => id === ids[0]) ? ids[0] : null;
+}
+
+function pageValues(entry) {
+  const pages = entry?.pages;
+  if (!pages) return null;
+  if (typeof pages.values === "function") return [...pages.values()];
+  if (typeof pages[Symbol.iterator] === "function") return [...pages];
+  return null;
+}
+
+function validOwnershipMap(ownership) {
+  if (ownership === undefined || ownership === null) return true;
+  if (!isPlainObject(ownership)) return false;
+  return Object.values(ownership).every(value =>
+    typeof value === "number" && Number.isInteger(value)
+    && value >= INHERIT && value <= OWNER);
+}
+
+function readRawBackup(game = globalThis.game) {
+  try {
+    return game?.settings?.get?.(MODULE_ID, DIRECT_BACKUP_SETTING) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function collectMembership(users) {
+  if (!users) return null;
+  let list;
+  try {
+    if (Array.isArray(users)) list = [...users];
+    else if (typeof users[Symbol.iterator] === "function") list = [...users];
+    else return null;
+  } catch {
+    return null;
+  }
+  if (!list.length) return null;
+  const ids = new Set();
+  const gms = new Set();
+  const players = new Set();
+  for (const user of list) {
+    if (!isObject(user)) return null;
+    if (typeof user.id !== "string" || !user.id) return null;
+    if (ids.has(user.id)) return null;
+    ids.add(user.id);
+    if (user.role !== undefined && !Number.isFinite(user.role)) return null;
+    if (user.isGM !== undefined && typeof user.isGM !== "boolean") return null;
+    if (user.isGM === true) gms.add(user.id);
+    else if (isParticipatingPlayer(user)) players.add(user.id);
+  }
+  if (!gms.size) return null;
+  return { ids, gms, players, list };
+}
+
+function ownershipMapOf(document) {
+  const ownership = document?.ownership ?? document?._source?.ownership;
+  return isPlainObject(ownership) ? ownership : {};
+}
+
+function ownershipEntries(ownership) {
+  return Object.entries(isPlainObject(ownership) ? ownership : {});
+}
+
+/**
+ * Strict validation for the opt-in split desk world before direct grants or rollback touches
+ * anything. Structural invariants are always required; fresh-state checks live separately so
+ * repeated reconciliation and rollback may observe grants recorded by a valid backup.
+ */
+function validateDeskGrantContext({ ids, shared, history, game, user }) {
+  const fail = detail => ({ ok: false, reason: "deskUnsupported", detail });
+  if (!isObject(ids) || !deskBindingDeclared(ids)) return fail("notDesk");
+  for (const key of ["shared", "history", "private"]) {
+    if (typeof ids[key] !== "string" || !ids[key]) return fail(`invalid${key}Container`);
+  }
+  for (const key of ["layoutPage", "activityPage", "historyPage"]) {
+    if (typeof ids[key] !== "string" || !ids[key]) return fail(`invalid${key}Id`);
+  }
+  if (!isPlainObject(ids.desk)) return fail("invalidDeskBinding");
+
+  const binding = resolveDeskBinding({ ids, game, user });
+  if (!binding.ok || binding.mode !== "desk") return fail(binding.reason ?? "invalidDeskBinding");
+  if (!shared || shared !== binding.notesParent) return fail("missingNotesParent");
+  const notesParent = binding.notesParent;
+  const deskParent = binding.deskParent;
+  const historyParent = game?.journal?.get?.(ids.history) ?? null;
+  if (!historyParent || documentIdOf(historyParent) !== ids.history) {
+    return fail("missingHistoryParent");
+  }
+  if (history && history !== historyParent) return fail("missingHistoryParent");
+  const privateParent = game?.journal?.get?.(ids.private) ?? null;
+  if (!privateParent || documentIdOf(privateParent) !== ids.private) {
+    return fail("missingPrivateParent");
+  }
+  if (!validOwnershipMap(notesParent.ownership)
+      || !validOwnershipMap(deskParent.ownership)
+      || !validOwnershipMap(historyParent.ownership)
+      || !validOwnershipMap(privateParent.ownership)) {
+    return fail("invalidGrant");
+  }
+
+  const containerIds = [ids.shared, ids.history, ids.private, binding.deskParentId];
+  if (new Set(containerIds).size !== containerIds.length) return fail("overlappingContainers");
+  if (new Set([notesParent, deskParent, historyParent, privateParent]).size !== 4) {
+    return fail("overlappingContainers");
+  }
+  const pageIds = [ids.layoutPage, ids.activityPage, ids.historyPage];
+  if (new Set(pageIds).size !== pageIds.length) return fail("overlappingPages");
+  if (pageIds.some(id => containerIds.includes(id))) return fail("overlappingPages");
+
+  const sharedPages = pageValues(notesParent);
+  const historyPages = pageValues(historyParent);
+  const deskPages = pageValues(deskParent);
+  if (!sharedPages || !historyPages || !deskPages) return fail("malformedPages");
+  if (typeof notesParent.pages?.get !== "function"
+      || typeof historyParent.pages?.get !== "function"
+      || typeof deskParent.pages?.get !== "function") {
+    return fail("malformedPages");
+  }
+  for (const page of sharedPages) {
+    if (pageParentIdOf(page) !== ids.shared) return fail("invalidSharedPageParent");
+  }
+  for (const page of historyPages) {
+    if (pageParentIdOf(page) !== ids.history) return fail("invalidHistoryPageParent");
+  }
+
+  const activity = notesParent.pages.get(ids.activityPage) ?? null;
+  if (!activity || pageIdOf(activity) !== ids.activityPage) return fail("missingActivity");
+  if (activity.type !== ACTIVITY_TYPE) return fail("invalidActivityType");
+  if (pageParentIdOf(activity) !== ids.shared) return fail("invalidActivityParent");
+  if (!validOwnershipMap(activity.ownership)) return fail("invalidActivityGrant");
+
+  const historyPage = historyParent.pages.get(ids.historyPage) ?? null;
+  if (!historyPage || pageIdOf(historyPage) !== ids.historyPage) return fail("missingHistory");
+  if (historyPage.type !== HISTORY_TYPE) return fail("invalidHistoryType");
+  if (pageParentIdOf(historyPage) !== ids.history) return fail("invalidHistoryParent");
+  if (!validOwnershipMap(historyPage.ownership)) return fail("invalidHistoryGrant");
+
+  const layout = binding.layout;
+  if (!layout) return fail("missingLayout");
+  if (deskPages.length !== 1 || deskPages[0] !== layout
+      || pageIdOf(layout) !== ids.layoutPage || layout.type !== LAYOUT_TYPE
+      || pageParentIdOf(layout) !== binding.deskParentId) {
+    return fail("invalidDeskPages");
+  }
+  if (!validOwnershipMap(layout.ownership)) return fail("invalidLayoutGrant");
+  const layoutOwnership = ownershipMapOf(layout);
+  if (Object.hasOwn(layoutOwnership, "default")
+      && Number(layoutOwnership.default) === OWNER) {
+    return fail("layoutDefaultOwner");
+  }
+
+  const members = collectMembership(game?.users);
+  if (!members) return fail("invalidMembership");
+  if (!isObject(user) || typeof user.id !== "string" || !user.id
+      || !members.ids.has(user.id) || !members.gms.has(user.id)) {
+    return fail("invalidMembership");
+  }
+
+  const deskOwnership = ownershipMapOf(deskParent);
+  if (!Object.hasOwn(deskOwnership, "default")
+      || Number(deskOwnership.default) !== OBSERVER) {
+    return fail("invalidDeskDefault");
+  }
+  let deskGmOwners = 0;
+  for (const [key, level] of ownershipEntries(deskOwnership)) {
+    if (key === "default") continue;
+    if (!members.gms.has(key)) return fail("deskParentPlayerOwnership");
+    if (Number(level) !== OWNER) return fail("invalidDeskGrant");
+    deskGmOwners += 1;
+  }
+  if (!deskGmOwners) return fail("deskParentNotGmControlled");
+
+  return {
+    ok: true,
+    binding,
+    notesParent,
+    deskParent,
+    historyParent,
+    privateParent,
+    activity,
+    historyPage,
+    layout,
+    members,
+    sharedPages,
+    historyPages,
+    deskPages
+  };
+}
+
+function validateFreshDeskGrants(state) {
+  const fail = detail => ({ ok: false, reason: "deskUnsupported", detail });
+  const { members, notesParent, layout, activity, historyPage, historyParent, privateParent } = state;
+
+  const notesOwnership = ownershipMapOf(notesParent);
+  if (Object.hasOwn(notesOwnership, "default") && Number(notesOwnership.default) === OWNER) {
+    return fail("sharedDefaultOwner");
+  }
+  for (const [key, level] of ownershipEntries(notesOwnership)) {
+    if (key === "default") continue;
+    if (!members.gms.has(key)) return fail("sharedParentPlayerOwnership");
+    if (Number(level) !== OWNER) return fail("invalidSharedGrant");
+  }
+
+  const layoutOwnership = ownershipMapOf(layout);
+  for (const [key, level] of ownershipEntries(layoutOwnership)) {
+    if (key === "default") continue;
+    if (members.gms.has(key)) {
+      if (Number(level) !== OWNER) return fail("invalidLayoutGrant");
+      continue;
+    }
+    if (!members.players.has(key) || Number(level) !== OWNER) {
+      return fail("invalidLayoutGrant");
+    }
+  }
+
+  for (const page of [activity, historyPage]) {
+    const ownership = ownershipMapOf(page);
+    if (Object.hasOwn(ownership, "default") && Number(ownership.default) === OWNER) {
+      return fail("protectedDefaultOwner");
+    }
+    for (const [key, level] of ownershipEntries(ownership)) {
+      if (key === "default" || members.gms.has(key)) continue;
+      if (Number(level) > OBSERVER) return fail("protectedPlayerGrant");
+    }
+  }
+  for (const parent of [historyParent, privateParent]) {
+    const ownership = ownershipMapOf(parent);
+    if (Object.hasOwn(ownership, "default") && Number(ownership.default) === OWNER) {
+      return fail("protectedDefaultOwner");
+    }
+    for (const [key, level] of ownershipEntries(ownership)) {
+      if (key === "default" || members.gms.has(key)) continue;
+      if (Number(level) > OBSERVER) return fail("protectedPlayerGrant");
+    }
+  }
+  return { ok: true };
+}
+
+function splitDocumentTargetValid(item, ctx) {
+  const binding = ctx?.binding;
+  if (!binding || binding.mode !== "desk" || !item?.document) return false;
+  const document = item.document;
+  if (item.key === "shared") return document === ctx.shared && documentIdOf(document) === ctx.ids.shared;
+  if (item.key === "layout") {
+    return document === ctx.layout && document === binding.layout
+      && pageIdOf(document) === ctx.ids.layoutPage
+      && document.type === LAYOUT_TYPE
+      && pageParentIdOf(document) === binding.deskParentId;
+  }
+  if (item.key === "history") {
+    return document === ctx.historyPage && pageIdOf(document) === ctx.ids.historyPage
+      && document.type === HISTORY_TYPE
+      && pageParentIdOf(document) === ctx.ids.history;
+  }
+  const parentId = pageParentIdOf(document);
+  if (item.type === ACTIVITY_TYPE) {
+    return document === ctx.activity && pageIdOf(document) === ctx.ids.activityPage
+      && document.type === ACTIVITY_TYPE && parentId === ctx.ids.shared;
+  }
+  if (item.type === HISTORY_TYPE) {
+    return document === ctx.historyPage && pageIdOf(document) === ctx.ids.historyPage
+      && parentId === ctx.ids.history;
+  }
+  if (item.type === NOTE_TYPE) {
+    return parentId === ctx.ids.shared
+      && ctx.shared?.pages?.get?.(documentIdOf(document)) === document;
+  }
+  return parentId === ctx.ids.shared || parentId === ctx.ids.history;
 }
 
 function ownershipOf(document) {
@@ -167,21 +476,94 @@ function userExists(userId, users) {
   return [...users].some(user => user?.id === userId);
 }
 
+/**
+ * Narrow O(1) split-mode write gate. It checks only raw backup version/status, identity fields
+ * against the configured container ids and world id, and the presence of the required records.
+ * It never clones or iterates backup notes and never reads hidden history pages or private data.
+ */
+function splitWritableBackupAllowsWrite(rawBackup, ids, game) {
+  if (!isObject(rawBackup)) return false;
+  if (rawBackup.version !== DIRECT_BACKUP_VERSION || rawBackup.status !== STATUS_ACTIVE) {
+    return false;
+  }
+  const identity = rawBackup.identity;
+  const desk = isPlainObject(ids?.desk) ? ids.desk : null;
+  if (!isObject(identity) || !desk) return false;
+  const worldId = game?.world?.id;
+  if (typeof worldId !== "string" || !worldId) return false;
+  for (const key of ["shared", "layoutPage", "activityPage", "history", "historyPage"]) {
+    if (typeof ids[key] !== "string" || !ids[key]) return false;
+  }
+  if (typeof desk.parentId !== "string" || !desk.parentId
+      || !Number.isSafeInteger(desk.generation) || desk.generation <= 0) {
+    return false;
+  }
+  if (identity.worldId !== worldId
+      || identity.sharedId !== ids.shared
+      || identity.layoutPageId !== ids.layoutPage
+      || identity.activityPageId !== ids.activityPage
+      || identity.historyId !== ids.history
+      || identity.historyPageId !== ids.historyPage
+      || identity.deskParentId !== desk.parentId
+      || identity.deskGeneration !== desk.generation) {
+    return false;
+  }
+  const documents = rawBackup.documents;
+  if (!isObject(documents) || !isObject(documents.pages)) return false;
+  const shared = documents.shared;
+  const layout = documents.layout;
+  const history = documents.history;
+  const activity = Object.hasOwn(documents.pages, ids.activityPage)
+    ? documents.pages[ids.activityPage] : null;
+  return isObject(shared) && shared.id === ids.shared && shared.type === "journal"
+    && isObject(layout) && layout.id === ids.layoutPage && layout.type === LAYOUT_TYPE
+    && isObject(history) && history.id === ids.historyPage && history.type === HISTORY_TYPE
+    && isObject(activity) && activity.id === ids.activityPage && activity.type === ACTIVITY_TYPE;
+}
+
 /** True when this client has enough ownership to create notes and update the shared board. */
 export function directModeWritable(user = null) {
   if (!isDirectWriteMode()) return false;
-  // While a rollback is persisted or incomplete, no client may perform shared direct writes.
-  const backup = readBackup();
-  if (backup && backup.status !== STATUS_ACTIVE) return false;
   const current = user ?? globalThis.game?.user;
   if (!current) return false;
-  if (current.isGM) return true;
-  let ids;
+  let ids = null;
   try {
     ids = getContainerIds();
   } catch {
+    ids = null;
+  }
+  let rawBackup;
+  try {
+    rawBackup = globalThis.game?.settings?.get?.(MODULE_ID, DIRECT_BACKUP_SETTING) ?? null;
+  } catch {
     return false;
   }
+  if (deskBindingDeclared(ids)) {
+    if (rawBackup !== null && rawBackup !== undefined
+        && !splitWritableBackupAllowsWrite(rawBackup, ids, globalThis.game)) {
+      return false;
+    }
+    const binding = resolveDeskBinding({ ids, game: globalThis.game, user: current });
+    if (!binding.ok) return false;
+    if (current.isGM) return true;
+    if (!isParticipatingPlayer(current)) return false;
+    const shared = globalThis.game?.journal?.get?.(ids.shared);
+    if (!shared) return false;
+    return ownershipLevel(ownershipOf(shared), current.id) >= OWNER
+      && canWriteLayoutPage(binding.layout, binding.layoutParent, current);
+  }
+  // While a rollback is persisted or incomplete, no client may perform shared direct writes.
+  let backup = null;
+  if (rawBackup !== null && rawBackup !== undefined) {
+    try {
+      backup = normalizeBackup(rawBackup);
+    } catch {
+      return false;
+    }
+  }
+  if (backup && backup.status !== STATUS_ACTIVE) return false;
+  if (current.isGM) return true;
+  if (!isParticipatingPlayer(current)) return false;
   if (!ids?.shared) return false;
   const shared = globalThis.game?.journal?.get?.(ids.shared);
   if (!shared) return false;
@@ -213,11 +595,34 @@ function documentRecord(id, type, prior) {
   };
 }
 
-function captureContext({ shared, history, ids, game = globalThis.game }) {
-  const layout = ids?.layoutPage ? shared?.pages?.get?.(ids.layoutPage) ?? null : null;
+function captureContext({ shared, history, ids, game = globalThis.game, user = game?.user }) {
+  let layout = null;
+  let binding = null;
+  if (ids?.layoutPage) {
+    if (deskBindingDeclared(ids)) {
+      binding = resolveDeskBinding({ ids, game, user });
+      layout = binding.ok ? binding.layout : null;
+    } else {
+      layout = shared?.pages?.get?.(ids.layoutPage) ?? null;
+    }
+  }
   const activity = ids?.activityPage ? shared?.pages?.get?.(ids.activityPage) ?? null : null;
   const historyPage = ids?.historyPage ? history?.pages?.get?.(ids.historyPage) ?? null : null;
-  return { game, shared, history, ids, layout, activity, historyPage };
+  return { game, shared, history, ids, layout, activity, historyPage, binding };
+}
+
+function identityDeskFields(ctx) {
+  const split = deskBindingDeclared(ctx?.ids);
+  if (!split) return { deskParentId: "", deskGeneration: null };
+  const binding = ctx?.binding?.ok ? ctx.binding : null;
+  const fallbackParent = typeof ctx?.ids?.desk?.parentId === "string"
+    ? ctx.ids.desk.parentId : "";
+  const fallbackGeneration = Number.isSafeInteger(ctx?.ids?.desk?.generation)
+    ? ctx.ids.desk.generation : null;
+  return {
+    deskParentId: binding?.deskParentId ?? fallbackParent,
+    deskGeneration: binding?.generation ?? fallbackGeneration
+  };
 }
 
 function captureIdentity(ctx) {
@@ -227,50 +632,114 @@ function captureIdentity(ctx) {
     layoutPageId: ctx.layout?.id ?? ctx.ids?.layoutPage ?? "",
     activityPageId: ctx.activity?.id ?? ctx.ids?.activityPage ?? "",
     historyId: ctx.history?.id ?? ctx.ids?.history ?? "",
-    historyPageId: ctx.historyPage?.id ?? ctx.ids?.historyPage ?? ""
+    historyPageId: ctx.historyPage?.id ?? ctx.ids?.historyPage ?? "",
+    ...identityDeskFields(ctx)
   };
 }
 
 function currentIdentity(ctx) {
+  const split = deskBindingDeclared(ctx?.ids);
+  const binding = split && ctx?.binding?.ok ? ctx.binding : null;
   return {
     worldId: ctx.game?.world?.id ?? "",
     sharedId: ctx.shared?.id ?? "",
     layoutPageId: ctx.layout?.id ?? "",
     activityPageId: ctx.activity?.id ?? "",
     historyId: ctx.history?.id ?? "",
-    historyPageId: ctx.historyPage?.id ?? ""
+    historyPageId: ctx.historyPage?.id ?? "",
+    deskParentId: split ? (binding?.deskParentId ?? "") : "",
+    deskGeneration: split ? (binding?.generation ?? null) : null
   };
 }
 
 /**
- * True when the recorded identity still describes this world's documents. An empty identity is
- * accepted for legacy v1 backups, which did not record one.
+ * Returns null when the recorded identity still describes this world's documents exactly,
+ * "unsupported" for legacy/partial/mode-less records that cannot authorize this mode, and
+ * "mismatch" when a complete identity describes different documents or a stale desk binding.
  */
-function backupIdentityMatches(backup, ctx) {
+function backupIdentityProblem(backup, ctx) {
+  const split = deskBindingDeclared(ctx?.ids);
   const recorded = backup?.identity;
-  if (!isObject(recorded) || !Object.keys(recorded).length) return true;
-  const actual = currentIdentity(ctx);
-  for (const key of ["worldId", "sharedId", "layoutPageId", "historyId", "historyPageId"]) {
-    const expected = recorded[key];
-    if (typeof expected !== "string" || !expected) continue;
-    if (actual[key] !== expected) return false;
+  if (!isObject(recorded)) return "unsupported";
+  if (!Object.keys(recorded).length) {
+    return !split && legacyUpgradedBackups.has(backup) ? null : "unsupported";
   }
-  return true;
+  const actual = currentIdentity(ctx);
+  for (const key of [
+    "worldId", "sharedId", "layoutPageId", "activityPageId", "historyId", "historyPageId"
+  ]) {
+    const expected = recorded[key];
+    if (typeof expected !== "string" || !expected) return "unsupported";
+    if (actual[key] !== expected) return "mismatch";
+  }
+  if (split) {
+    if (typeof recorded.deskParentId !== "string" || !recorded.deskParentId
+        || !Number.isSafeInteger(recorded.deskGeneration) || recorded.deskGeneration <= 0) {
+      return "unsupported";
+    }
+    if (recorded.deskParentId !== actual.deskParentId
+        || recorded.deskGeneration !== actual.deskGeneration) {
+      return "mismatch";
+    }
+    return null;
+  }
+  const deskParent = recorded.deskParentId;
+  const deskGeneration = recorded.deskGeneration;
+  if (deskParent !== undefined && deskParent !== null
+      && (typeof deskParent !== "string" || deskParent)) {
+    return "mismatch";
+  }
+  if (deskGeneration !== undefined && deskGeneration !== null && deskGeneration !== "") {
+    return Number.isSafeInteger(deskGeneration) ? "mismatch" : "unsupported";
+  }
+  return null;
+}
+
+function backupIdentityMatches(backup, ctx) {
+  return backupIdentityProblem(backup, ctx) === null;
+}
+
+/** A v2 backup must cover the exact shared/layout/history/activity records before it can restore. */
+function backupDocumentsComplete(backup, ctx) {
+  const documents = backup?.documents;
+  if (!isObject(documents) || !isObject(documents.pages)) return false;
+  const shared = documents.shared;
+  const layout = documents.layout;
+  const history = documents.history;
+  const activity = documents.pages[ctx.ids?.activityPage];
+  return isObject(shared) && shared.id === ctx.ids?.shared && shared.type === "journal"
+    && isObject(layout) && layout.id === ctx.ids?.layoutPage && layout.type === LAYOUT_TYPE
+    && isObject(history) && history.id === ctx.ids?.historyPage
+    && history.type === HISTORY_TYPE
+    && isObject(activity) && activity.id === ctx.ids?.activityPage
+    && activity.type === ACTIVITY_TYPE;
 }
 
 /** Record the current maps before direct mode changes anything. */
-export function captureDirectBackup({ shared, history, ids, players, gms, now = Date.now(), game = globalThis.game } = {}) {
-  const ctx = captureContext({ shared, history, ids, game });
+export function captureDirectBackup({
+  shared, history, ids, players, gms, now = Date.now(), game = globalThis.game, user = game?.user
+} = {}) {
+  const ctx = captureContext({ shared, history, ids, game, user });
   const documents = {};
 
   if (shared) documents.shared = documentRecord(shared.id, "journal", ownershipOf(shared));
 
   const pages = {};
-  for (const page of shared?.pages?.values?.() ?? []) {
-    const record = documentRecord(page.id, page.type, ownershipOf(page));
-    if (ctx.layout && page.id === ctx.layout.id) documents.layout = record;
-    else if (page.type === LAYOUT_TYPE && !documents.layout) documents.layout = record;
-    else pages[page.id] = record;
+  if (deskBindingDeclared(ids)) {
+    if (ctx.layout) {
+      documents.layout = documentRecord(ctx.layout.id, ctx.layout.type, ownershipOf(ctx.layout));
+    }
+    for (const page of shared?.pages?.values?.() ?? []) {
+      if (page.type === LAYOUT_TYPE) continue;
+      pages[page.id] = documentRecord(page.id, page.type, ownershipOf(page));
+    }
+  } else {
+    for (const page of shared?.pages?.values?.() ?? []) {
+      const record = documentRecord(page.id, page.type, ownershipOf(page));
+      if (ctx.layout && page.id === ctx.layout.id) documents.layout = record;
+      else if (page.type === LAYOUT_TYPE && !documents.layout) documents.layout = record;
+      else pages[page.id] = record;
+    }
   }
   documents.pages = pages;
 
@@ -414,7 +883,11 @@ function normalizeDocumentRecord(key, record) {
 
 function normalizeBackup(raw, ctx = null) {
   if (!isObject(raw)) return null;
-  if (raw.version === LEGACY_DIRECT_BACKUP_VERSION) return upgradeLegacyBackup(raw, ctx);
+  if (raw.version === LEGACY_DIRECT_BACKUP_VERSION) {
+    const upgraded = upgradeLegacyBackup(raw, ctx);
+    legacyUpgradedBackups.add(upgraded);
+    return upgraded;
+  }
   if (raw.version !== DIRECT_BACKUP_VERSION) return null;
 
   const documents = {};
@@ -433,7 +906,7 @@ function normalizeBackup(raw, ctx = null) {
   }
   documents.pages = pages;
 
-  return {
+  const normalized = {
     version: DIRECT_BACKUP_VERSION,
     status: BACKUP_STATUSES.has(raw.status) ? raw.status : STATUS_ACTIVE,
     at: Number(raw.at) || 0,
@@ -443,6 +916,8 @@ function normalizeBackup(raw, ctx = null) {
     gms: playersFromIds(raw.gms),
     documents
   };
+  if (legacyUpgradedBackups.has(raw)) legacyUpgradedBackups.add(normalized);
+  return normalized;
 }
 
 function readBackup(ctx = null) {
@@ -555,24 +1030,39 @@ async function applyMapSafe(document, desired) {
 async function applyPageBatch(parent, entries) {
   const results = new Map();
   if (!entries.length) return results;
+  const parentId = documentIdOf(parent);
+  const validEntries = [];
+  for (const entry of entries) {
+    const page = entry.page;
+    const pageParentId = pageParentIdOf(page);
+    if (!parent || !parentId || (pageParentId && pageParentId !== parentId)
+        || (parent.pages?.get?.(page.id) && parent.pages.get(page.id) !== page)) {
+      results.set(page?.id ?? "", {
+        changed: false, verified: false, error: "invalidParent"
+      });
+      continue;
+    }
+    validEntries.push(entry);
+  }
+  if (!validEntries.length) return results;
   if (typeof parent?.updateEmbeddedDocuments !== "function") {
-    for (const { page, desired } of entries) {
+    for (const { page, desired } of validEntries) {
       results.set(page.id, await applyMapSafe(page, desired));
     }
     return results;
   }
-  const before = new Map(entries.map(({ page }) => [page.id, ownershipOf(page)]));
+  const before = new Map(validEntries.map(({ page }) => [page.id, ownershipOf(page)]));
   let batchError = null;
   try {
     await parent.updateEmbeddedDocuments("JournalEntryPage",
-      entries.map(({ page, desired }) => ({ _id: page.id, ownership: clone(desired) })),
+      validEntries.map(({ page, desired }) => ({ _id: page.id, ownership: clone(desired) })),
       // `recursive:false` replaces the ownership ObjectField exactly, so a pruned user key is
       // deleted rather than merged back in. This is the same contract as applyMapSafe.
       { render: false, recursive: false });
   } catch (caught) {
     batchError = caught?.message ?? String(caught);
   }
-  for (const { page, desired } of entries) {
+  for (const { page, desired } of validEntries) {
     const live = parent.pages?.get?.(page.id) ?? page;
     const after = ownershipOf(live);
     results.set(page.id, {
@@ -595,9 +1085,13 @@ function documentItems(backup, ctx) {
     let document = null;
     if (key === "shared") document = ctx.shared;
     else if (key === "layout") {
-      document = ctx.shared?.pages?.get?.(record.id)
-        ?? ctx.shared?.pages?.get?.(ctx.ids?.layoutPage)
-        ?? ctx.layout;
+      if (deskBindingDeclared(ctx.ids)) {
+        document = ctx.layout?.id === record.id ? ctx.layout : null;
+      } else {
+        document = ctx.shared?.pages?.get?.(record.id)
+          ?? ctx.shared?.pages?.get?.(ctx.ids?.layoutPage)
+          ?? ctx.layout;
+      }
     } else if (key === "history") {
       document = ctx.history?.pages?.get?.(record.id)
         ?? ctx.history?.pages?.get?.(ctx.ids?.historyPage)
@@ -819,12 +1313,73 @@ function recordedPageIds(backup) {
  * `verified: true` only when every document reachable now matches its restored map.
  */
 export async function restoreFromBackup({ shared, history, ids, backup, game = globalThis.game } = {}) {
-  const ctx = captureContext({ shared, history, ids, game });
-  const normalized = normalizeBackup(backup, ctx);
-  if (!normalized) return { changed: 0, verified: false, failures: [{ reason: "invalidBackup" }] };
+  const configuredIds = getContainerIds();
+  const split = deskBindingDeclared(ids) || deskBindingDeclared(configuredIds);
+  let ctx;
+  let normalized;
+  if (split) {
+    if (!deskBindingDeclared(ids) || !isObject(ids)) {
+      return {
+        changed: 0, verified: false, reason: "deskUnsupported",
+        failures: [{ reason: "deskUnsupported" }]
+      };
+    }
+    const user = game?.user ?? globalThis.game?.user ?? null;
+    const sharedEntry = shared ?? game?.journal?.get?.(ids.shared) ?? null;
+    const historyEntry = history ?? game?.journal?.get?.(ids.history) ?? null;
+    const validation = validateDeskGrantContext({
+      ids, shared: sharedEntry, history: historyEntry, game, user
+    });
+    if (!validation.ok) {
+      return {
+        changed: 0, verified: false, reason: "deskUnsupported",
+        failures: [{ reason: "deskUnsupported" }]
+      };
+    }
+    if (!isObject(backup) || backup.version === LEGACY_DIRECT_BACKUP_VERSION
+        || backup.version !== DIRECT_BACKUP_VERSION) {
+      return {
+        changed: 0, verified: false, reason: "deskUnsupported",
+        failures: [{ reason: "deskUnsupported" }]
+      };
+    }
+    ctx = captureContext({ shared: sharedEntry, history: historyEntry, ids, game, user });
+    normalized = normalizeBackup(backup, ctx);
+    if (!normalized || !backupDocumentsComplete(normalized, ctx)) {
+      return {
+        changed: 0, verified: false, reason: "deskUnsupported",
+        failures: [{ reason: "deskUnsupported" }]
+      };
+    }
+    const problem = backupIdentityProblem(normalized, ctx);
+    if (problem) {
+      const reason = problem === "unsupported" ? "deskUnsupported" : "identityMismatch";
+      return {
+        changed: 0, verified: false, reason,
+        failures: [{ reason }]
+      };
+    }
+    const items = documentItems(normalized, ctx);
+    for (const item of items) {
+      if (!item.document) continue;
+      if (!splitDocumentTargetValid(item, ctx)) {
+        return {
+          changed: 0, verified: false, reason: "deskUnsupported",
+          failures: [{ reason: "deskUnsupported" }]
+        };
+      }
+    }
+  } else {
+    ctx = captureContext({ shared, history, ids, game });
+    normalized = normalizeBackup(backup, ctx);
+    if (!normalized) return { changed: 0, verified: false, failures: [{ reason: "invalidBackup" }] };
+    if (!legacyUpgradedBackups.has(normalized) && !backupDocumentsComplete(normalized, ctx)) {
+      return { changed: 0, verified: false, failures: [{ reason: "invalidBackup" }] };
+    }
 
-  if (!backupIdentityMatches(normalized, ctx)) {
-    return { changed: 0, verified: false, reason: "identityMismatch", failures: [{ reason: "identityMismatch" }] };
+    if (!backupIdentityMatches(normalized, ctx)) {
+      return { changed: 0, verified: false, reason: "identityMismatch", failures: [{ reason: "identityMismatch" }] };
+    }
   }
 
   const users = game?.users ?? null;
@@ -832,9 +1387,18 @@ export async function restoreFromBackup({ shared, history, ids, backup, game = g
   let changed = 0;
   const failures = [];
 
+  const splitNoteBatch = [];
   for (const item of documentItems(normalized, ctx)) {
     if (!item.document) continue; // deleted pages/containers are handled by identity checks
+    if (split && !splitDocumentTargetValid(item, ctx)) {
+      failures.push({ document: item.key, id: item.record.id ?? "", reason: "invalidParent" });
+      continue;
+    }
     const desired = restoreDocumentMap(ownershipOf(item.document), item.record, { users });
+    if (split && item.role === null && item.type === NOTE_TYPE) {
+      splitNoteBatch.push({ page: item.document, desired, plan: item });
+      continue;
+    }
     const result = await applyMapSafe(item.document, desired);
     if (result.changed) changed += 1;
     if (!result.verified) {
@@ -845,20 +1409,63 @@ export async function restoreFromBackup({ shared, history, ids, backup, game = g
       });
     }
   }
+  if (splitNoteBatch.length) {
+    const results = await applyPageBatch(ctx.shared, splitNoteBatch);
+    for (const entry of splitNoteBatch) {
+      const result = results.get(entry.page.id)
+        ?? { changed: false, verified: false, error: "missingBatchResult" };
+      if (result.changed) changed += 1;
+      if (!result.verified) {
+        failures.push({
+          document: entry.plan.key,
+          id: entry.plan.record.id ?? entry.page.id,
+          reason: result.error ?? "unverified"
+        });
+      }
+    }
+  }
 
   // Pages created while direct mode was active have no prior map.
   const recorded = recordedPageIds(normalized);
   const pages = new Map();
-  for (const page of shared?.pages?.values?.() ?? []) pages.set(page.id, page);
-  for (const page of history?.pages?.values?.() ?? []) pages.set(page.id, page);
+  for (const page of ctx.shared?.pages?.values?.() ?? []) pages.set(page.id, page);
+  for (const page of ctx.history?.pages?.values?.() ?? []) pages.set(page.id, page);
+  const splitNewNoteBatch = [];
   for (const [pageId, page] of pages) {
     if (recorded.has(pageId)) continue;
     if (page?.type !== NOTE_TYPE) continue;
+    if (split) {
+      const expectedParent = ctx.shared?.pages?.get?.(pageId) === page
+        ? ctx.ids.shared : (ctx.history?.pages?.get?.(pageId) === page ? ctx.ids.history : null);
+      if (!expectedParent || pageParentIdOf(page) !== expectedParent) {
+        failures.push({ document: `page:${pageId}`, id: pageId, reason: "invalidParent" });
+        continue;
+      }
+      if (expectedParent === ctx.ids.shared) {
+        splitNewNoteBatch.push({ page, desired: newPageOwnership(ownershipOf(page), gms) });
+        continue;
+      }
+    }
     const desired = newPageOwnership(ownershipOf(page), gms);
     const result = await applyMapSafe(page, desired);
     if (result.changed) changed += 1;
     if (!result.verified) {
       failures.push({ document: `page:${pageId}`, id: pageId, reason: result.error ?? "unverified" });
+    }
+  }
+  if (splitNewNoteBatch.length) {
+    const results = await applyPageBatch(ctx.shared, splitNewNoteBatch);
+    for (const entry of splitNewNoteBatch) {
+      const result = results.get(entry.page.id)
+        ?? { changed: false, verified: false, error: "missingBatchResult" };
+      if (result.changed) changed += 1;
+      if (!result.verified) {
+        failures.push({
+          document: `page:${entry.page.id}`,
+          id: entry.page.id,
+          reason: result.error ?? "unverified"
+        });
+      }
     }
   }
 
@@ -916,23 +1523,66 @@ export async function reconcileDirectPermissions({
 } = {}) {
   if (!user?.isGM) return { ok: false, reason: "notGM" };
   const ids = getContainerIds();
-  if (!ids?.shared) return { ok: false, reason: "missingContainers" };
-  const shared = game?.journal?.get?.(ids.shared);
-  if (!shared) return { ok: false, reason: "missingShared" };
-  const history = ids.history ? game?.journal?.get?.(ids.history) : null;
-  const ctx = captureContext({ shared, history, ids, game });
   const mode = readWriteMode(game?.settings);
-  let backup = readBackup(ctx);
-
-  if (backup && !backupIdentityMatches(backup, ctx)) {
-    return {
-      ok: false,
-      reason: "identityMismatch",
-      mode,
-      restored: false,
-      changed: 0,
-      backupKept: true
-    };
+  const split = deskBindingDeclared(ids);
+  if (!ids?.shared) return { ok: false, reason: "missingContainers" };
+  const shared = game?.journal?.get?.(ids.shared) ?? null;
+  if (!shared) return { ok: false, reason: "missingShared" };
+  const history = ids.history ? game?.journal?.get?.(ids.history) ?? null : null;
+  const rawBackup = readRawBackup(game);
+  const refusal = (reason, backupKept = rawBackup != null) => ({
+    ok: false,
+    reason,
+    mode,
+    restored: false,
+    changed: 0,
+    backupKept
+  });
+  let ctx;
+  let backup = null;
+  if (split) {
+    const validation = validateDeskGrantContext({ ids, shared, history, game, user });
+    if (!validation.ok) return refusal("deskUnsupported");
+    if (rawBackup !== null && rawBackup !== undefined) {
+      if (!isObject(rawBackup)
+          || rawBackup.version === LEGACY_DIRECT_BACKUP_VERSION
+          || rawBackup.version !== DIRECT_BACKUP_VERSION) {
+        return refusal("deskUnsupported", true);
+      }
+      ctx = captureContext({
+        shared: validation.notesParent, history: validation.historyParent, ids, game, user
+      });
+      backup = normalizeBackup(rawBackup, ctx);
+      if (!backup || !backupDocumentsComplete(backup, ctx)) {
+        return refusal("deskUnsupported", true);
+      }
+      const problem = backupIdentityProblem(backup, ctx);
+      if (problem === "unsupported") return refusal("deskUnsupported", true);
+      if (problem) return refusal("identityMismatch", true);
+    } else {
+      const fresh = validateFreshDeskGrants(validation);
+      if (!fresh.ok) return refusal("deskUnsupported", false);
+      ctx = captureContext({
+        shared: validation.notesParent, history: validation.historyParent, ids, game, user
+      });
+    }
+  } else {
+    if (rawBackup !== null && rawBackup !== undefined) {
+      if (!isObject(rawBackup)
+          || (rawBackup.version !== LEGACY_DIRECT_BACKUP_VERSION
+            && rawBackup.version !== DIRECT_BACKUP_VERSION)) {
+        return refusal("identityMismatch", true);
+      }
+    }
+    ctx = captureContext({ shared, history, ids, game, user });
+    backup = readBackup(ctx);
+    if (backup && !legacyUpgradedBackups.has(backup)
+        && !backupDocumentsComplete(backup, ctx)) {
+      return refusal("identityMismatch", true);
+    }
+    if (backup && !backupIdentityMatches(backup, ctx)) {
+      return refusal("identityMismatch", true);
+    }
   }
 
   // Finish an interrupted rollback before direct mode may be re-enabled or further writes applied.
@@ -985,15 +1635,30 @@ export async function reconcileDirectPermissions({
       ids,
       players,
       gms,
-      game
+      game,
+      user
     });
     // A second GM tab may have written its capture between our read and this point. The existing
     // backup wins so neither tab can replace the first-recorded prior state.
     const raced = readBackup(ctx);
+    if (split && raced) {
+      if (!backupDocumentsComplete(raced, ctx)) return refusal("deskUnsupported", true);
+      const problem = backupIdentityProblem(raced, ctx);
+      if (problem === "unsupported") return refusal("deskUnsupported", true);
+      if (problem) return refusal("identityMismatch", true);
+    }
     backup = raced ? mergeBackups(raced, captured) : captured;
   } else {
     backup.players = uniqueIds(backup.players, players);
     backup.gms = uniqueIds(backup.gms, gms);
+  }
+
+  if (split) {
+    for (const item of documentItems(backup, ctx)) {
+      if (item.document && !splitDocumentTargetValid(item, ctx)) {
+        return refusal("deskUnsupported", rawBackup != null);
+      }
+    }
   }
 
   let recordChanged = false;
@@ -1062,6 +1727,10 @@ export async function reconcileDirectPermissions({
   // Protected pages, the layout and any other singleton document first; the parent is granted
   // last. Note pages below are one embedded-document batch, not one round trip per note.
   for (const { item, desired, writes } of leadingPlans) {
+    if (split && !splitDocumentTargetValid(item, ctx)) {
+      failures.push({ document: item.key, id: item.record.id ?? "", reason: "invalidParent" });
+      continue;
+    }
     const result = await applyMapSafe(item.document, desired);
     if (result.changed) changed += 1;
     if (!result.verified) {
@@ -1077,6 +1746,10 @@ export async function reconcileDirectPermissions({
 
   const pageBatch = [];
   for (const plan of notePagePlans) {
+    if (split && !splitDocumentTargetValid(plan.item, ctx)) {
+      failures.push({ document: plan.item.key, id: plan.item.record.id ?? "", reason: "invalidParent" });
+      continue;
+    }
     if (sameOwnership(ownershipOf(plan.item.document), plan.desired)) {
       // No document write is needed; adopt any marker whose write already landed.
       recordWrites(plan.item, plan.writes);
@@ -1085,6 +1758,10 @@ export async function reconcileDirectPermissions({
     }
   }
   for (const { page, desired } of unrecordedPagePlans) {
+    if (split && pageParentIdOf(page) !== ids.shared) {
+      failures.push({ document: `page:${page.id}`, id: page.id, reason: "invalidParent" });
+      continue;
+    }
     pageBatch.push({ page, desired, plan: null });
   }
   if (pageBatch.length) {
@@ -1106,6 +1783,10 @@ export async function reconcileDirectPermissions({
   }
 
   for (const { item, desired, writes } of sharedPlans) {
+    if (split && !splitDocumentTargetValid(item, ctx)) {
+      failures.push({ document: item.key, id: item.record.id ?? "", reason: "invalidParent" });
+      continue;
+    }
     const result = await applyMapSafe(item.document, desired);
     if (result.changed) changed += 1;
     if (!result.verified) {

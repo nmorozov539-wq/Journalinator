@@ -33,6 +33,7 @@
 import { isSafeTargetId } from "../board/keys.mjs";
 import { MODULE_ID } from "./core.mjs";
 import { readDirectSharedPages, resolveDirectPageFromRead } from "./direct-page-read.mjs";
+import { captureLayoutBinding, verifyLayoutBinding } from "../store/desk-binding.mjs";
 
 export const BOARD_GEOMETRY_RESERVATIONS_KEY = "boardGeometryReservations";
 export const BOARD_GEOMETRY_TTL_MS = 12000;
@@ -48,6 +49,7 @@ export const BOARD_RESERVATION_MAX_OPERATION = 100;
 // returned to callers or persisted in replies.
 const freshSnapshotReads = new WeakMap();
 const acquiredLeaseReads = new WeakMap();
+const leaseBindingSnapshots = new WeakMap();
 
 const RESERVATIONS_PREFIX = `flags.${MODULE_ID}.${BOARD_GEOMETRY_RESERVATIONS_KEY}`;
 const RESERVATION_KEY_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -186,6 +188,14 @@ function layoutDocumentId(value) {
   return typeof id === "string" && id ? id : null;
 }
 
+function actorUserFor(userId) {
+  const users = globalThis.game?.users;
+  const byId = typeof users?.get === "function" ? users.get(userId) : null;
+  if (byId) return byId;
+  const current = globalThis.game?.user;
+  return current?.id === userId ? current : null;
+}
+
 function pageMatchesSharedParent(page, sharedId) {
   const parent = page?.parent;
   if (!parent) return false;
@@ -230,10 +240,10 @@ function claimsClearedOrOwnChanged(flags, foreignKeys, ownClaim, now) {
  * leave the original timer untouched; every exit removes the timer and listener.
  */
 function waitForReservationWake({
-  shared, layout, foreignKeys, ownClaim = null, delayMs, jitterMs = 0
+  shared, layout, foreignKeys, ownClaim = null, delayMs, jitterMs = 0, layoutParentId = null
 }) {
   const layoutId = layoutDocumentId(layout);
-  const sharedId = layoutDocumentId(shared);
+  const sharedId = layoutParentId ?? layoutDocumentId(shared);
   const hooks = globalThis.Hooks;
   const hookAvailable = !!hooks && typeof hooks.on === "function"
     && typeof hooks.off === "function";
@@ -495,18 +505,65 @@ function inspectReservations(
 }
 
 /** Read a fresh authoritative layout snapshot; writes still target the live embedded page. */
-export async function readFreshLayoutSnapshot(shared, liveLayout) {
-  const live = shared?.pages?.get?.(liveLayout?.id) ?? null;
-  if (!live || (liveLayout?.id && live.id !== liveLayout.id)) {
-    return { ok: false, reason: "missing", missing: true };
+export async function readFreshLayoutSnapshot(shared, liveLayout, options = {}) {
+  let binding = options.binding ?? null;
+  let context = null;
+  if (binding) {
+    const verified = verifyLayoutBinding(binding, {
+      ...options, shared, layout: liveLayout, requireWrite: true
+    });
+    if (!verified.ok) {
+      return {
+        ok: false,
+        reason: verified.reason ?? "staleBinding",
+        missing: verified.reason === "missing" || verified.reason === "missingLayout"
+      };
+    }
+    context = verified;
+  } else {
+    context = captureLayoutBinding(shared, liveLayout, {
+      ...options, layout: liveLayout, requireWrite: true
+    });
+    if (!context.ok) {
+      return {
+        ok: false,
+        reason: context.reason ?? "invalidLayoutBinding",
+        missing: context.reason === "missing" || context.reason === "missingLayout"
+      };
+    }
+    binding = context;
   }
-  const read = await readDirectSharedPages(shared, live.id);
+  const desk = context.mode === "desk";
+  let live;
+  let parent;
+  if (desk) {
+    live = context.layout;
+    parent = context.layoutParent;
+    if (!live || live !== liveLayout) {
+      return { ok: false, reason: "staleBinding", missing: false };
+    }
+  } else {
+    live = shared?.pages?.get?.(liveLayout?.id) ?? null;
+    if (!live || (liveLayout?.id && live.id !== liveLayout.id)) {
+      return { ok: false, reason: "missing", missing: true };
+    }
+    parent = shared;
+  }
+  const read = await readDirectSharedPages(parent, live.id);
   if (!read.ok) {
     return {
       ok: false,
       reason: read.reason ?? "readFailed",
       ...(read.error !== undefined ? { error: read.error } : {})
     };
+  }
+  if (desk) {
+    const still = verifyLayoutBinding(binding, {
+      ...options, shared, layout: liveLayout, requireWrite: true
+    });
+    if (!still.ok) {
+      return { ok: false, reason: still.reason ?? "staleBinding", missing: false };
+    }
   }
   if (!read.database) {
     return {
@@ -529,6 +586,13 @@ export async function readFreshLayoutSnapshot(shared, liveLayout) {
       };
     }
     return { ok: false, reason: "missing", missing: true };
+  }
+  if (desk && target.page?.parent !== undefined && target.page?.parent !== null) {
+    const parent = target.page.parent;
+    const parentId = typeof parent === "string" ? parent : (parent.id ?? parent._id ?? null);
+    if (parentId !== context.layoutParentId) {
+      return { ok: false, reason: "staleBinding", missing: false };
+    }
   }
   const snapshot = {
     ok: true,
@@ -593,7 +657,7 @@ export async function acquireBoardReservation(
   shared, layout, senderUserId,
   {
     preflight = false, kind = BOARD_RESERVATION_GEOMETRY, members = null, operation = null,
-    preflightCheck = null
+    preflightCheck = null, binding: providedBinding = null
   } = {}
 ) {
   if (kind !== BOARD_RESERVATION_GEOMETRY && kind !== BOARD_RESERVATION_MEMBERSHIP) {
@@ -618,6 +682,19 @@ export async function acquireBoardReservation(
   }
   const ownMembers = normalizedMembers.members;
   const ownOperation = normalizedOperation.operation;
+  const actorUser = actorUserFor(senderUserId);
+  const bindingState = providedBinding
+    ?? captureLayoutBinding(shared, layout, { user: actorUser, requireWrite: true });
+  if (!bindingState.ok) {
+    return {
+      ok: false,
+      reason: bindingState.reason === "staleBinding" ? "stale" : (bindingState.reason ?? "invalidLayoutBinding"),
+      retryable: false
+    };
+  }
+  if (!verifyLayoutBinding(bindingState, { shared, layout, requireWrite: true }).ok) {
+    return { ok: false, reason: "stale", retryable: false };
+  }
   const localContainer = reservationsFromFlags(
     layout.flags === undefined ? {} : layout.flags
   );
@@ -626,7 +703,7 @@ export async function acquireBoardReservation(
   }
   const key = newReservationKey();
   if (preflight) {
-    const preflightFresh = await readFreshLayoutSnapshot(shared, layout);
+    const preflightFresh = await readFreshLayoutSnapshot(shared, layout, { binding: bindingState });
     if (!preflightFresh.ok) {
       return { ok: false, reason: preflightFresh.reason ?? "freshReadFailed", retryable: false };
     }
@@ -663,6 +740,10 @@ export async function acquireBoardReservation(
   };
   const release = () => releaseBoardGeometryReservation(layout, key);
   const completeLease = async (snapshot, inspection) => {
+    if (!verifyLayoutBinding(bindingState, { shared, layout, requireWrite: true }).ok) {
+      await release();
+      return { ok: false, reason: "stale", retryable: false };
+    }
     let cleanupWrite = false;
     if (inspection.expiredKeys.length) {
       await cleanupExpiredReservations(layout, inspection.expiredKeys);
@@ -682,6 +763,7 @@ export async function acquireBoardReservation(
       expires: record.expires
     };
     const freshRead = freshSnapshotReads.get(snapshot);
+    leaseBindingSnapshots.set(lease, bindingState);
     if (!cleanupWrite && freshRead && freshRead.read && freshRead.page) {
       acquiredLeaseReads.set(lease, {
         lease, snapshot, read: freshRead.read, page: freshRead.page
@@ -689,6 +771,9 @@ export async function acquireBoardReservation(
     }
     return lease;
   };
+  if (!verifyLayoutBinding(bindingState, { shared, layout, requireWrite: true }).ok) {
+    return { ok: false, reason: "stale", retryable: false };
+  }
   let published;
   try {
     published = await layout.update({ [`${RESERVATIONS_PREFIX}.${key}`]: record });
@@ -700,7 +785,7 @@ export async function acquireBoardReservation(
     await release();
     return { ok: false, reason: "reservationRejected", retryable: false };
   }
-  const fresh = await readFreshLayoutSnapshot(shared, layout);
+  const fresh = await readFreshLayoutSnapshot(shared, layout, { binding: bindingState });
   if (!fresh.ok) {
     await release();
     return { ok: false, reason: fresh.reason ?? "freshReadFailed", retryable: false };
@@ -735,10 +820,12 @@ export async function acquireBoardReservation(
     const hold = await waitForReservationWake({
       shared, layout, foreignKeys,
       ownClaim: { key, senderUserId, record, kind },
-      delayMs: BOARD_GEOMETRY_HOLD_SETTLE_MS, jitterMs: 0
+      delayMs: BOARD_GEOMETRY_HOLD_SETTLE_MS, jitterMs: 0,
+      layoutParentId: bindingState.mode === "desk"
+        ? bindingState.layoutParentId : layoutDocumentId(shared)
     });
     const inspectRenewed = async () => {
-      const renewed = await readFreshLayoutSnapshot(shared, layout);
+      const renewed = await readFreshLayoutSnapshot(shared, layout, { binding: bindingState });
       if (!renewed.ok) {
         await release();
         return {
@@ -808,13 +895,13 @@ export async function acquireBoardReservationWithRetry(
   shared, layout, senderUserId,
   {
     kind = BOARD_RESERVATION_GEOMETRY, maxAttempts, members = null, operation = null,
-    preflightCheck = null
+    preflightCheck = null, binding = null
   } = {}
 ) {
   const limit = Number.isInteger(maxAttempts) && maxAttempts > 0
     ? Math.min(maxAttempts, BOARD_GEOMETRY_MAX_ATTEMPTS) : BOARD_GEOMETRY_MAX_ATTEMPTS;
   const acquire = options => acquireBoardReservation(shared, layout, senderUserId, {
-    ...options, kind, members, operation, preflightCheck
+    ...options, kind, members, operation, preflightCheck, binding
   });
   let lease = await acquire({ preflight: false });
   let attempt = 0;
@@ -854,8 +941,18 @@ export async function retryBoardReservationAfterConflict({
     ? conflictForeignKeys.get(failure) ?? null : null;
   let early = false;
   if (foreignKeys?.length) {
+    let layoutParentId = null;
+    try {
+      const context = captureLayoutBinding(shared, layout, { user: globalThis.game?.user });
+      if (context.ok) {
+        layoutParentId = context.mode === "desk" ? context.layoutParentId : layoutDocumentId(shared);
+      }
+    } catch {
+      layoutParentId = null;
+    }
     const wake = await waitForReservationWake({
-      shared, layout, foreignKeys, ownClaim: null, delayMs: delay, jitterMs: jitter
+      shared, layout, foreignKeys, ownClaim: null, delayMs: delay, jitterMs: jitter,
+      layoutParentId
     });
     early = wake.early;
   } else {
@@ -964,7 +1061,8 @@ export function verifyBoardReservationSnapshot(lease, fresh) {
 export async function verifyBoardReservation(shared, layout, lease) {
   const validated = validateLeaseRecord(lease);
   if (!validated.ok) return validated;
-  const fresh = await readFreshLayoutSnapshot(shared, layout);
+  const binding = leaseBindingSnapshots.get(lease) ?? null;
+  const fresh = await readFreshLayoutSnapshot(shared, layout, binding ? { binding } : {});
   if (!fresh.ok) {
     return {
       ok: false,

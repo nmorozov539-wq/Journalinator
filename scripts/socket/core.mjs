@@ -1,5 +1,8 @@
 import { getContainerIds } from "../store/containers.mjs";
 import {
+  deskBindingDeclared, resolveDeskBinding, resolveLayoutPage
+} from "../store/desk-binding.mjs";
+import {
   MAIN_ANCHOR_ID, canonicalizeMainAnchors, collectAnchorRefs, defaultMainAnchor,
   mergeNearbyMinorAnchors, promoteLegacyLinkAnchors, pruneAnchorRegistry, validAnchorId
 } from "../anchors.mjs";
@@ -505,7 +508,7 @@ export function clampCoordinate(value) {
 }
 export function layoutPage(shared) {
   const ids = getContainerIds();
-  return ids ? shared.pages.get(ids.layoutPage) : null;
+  return resolveLayoutPage(shared, { ids });
 }
 
 /**
@@ -516,6 +519,19 @@ export function layoutPage(shared) {
  * uninitialized fresh world, which `worldSchemaStatus` treats as compatible.
  */
 export function sharedWorldWritable(shared) {
+  const ids = getContainerIds();
+  if (deskBindingDeclared(ids)) {
+    const binding = resolveDeskBinding({
+      ids,
+      game: globalThis.game,
+      user: globalThis.game?.user
+    });
+    if (!binding.ok) return false;
+    return worldSchemaStatus({
+      notes: allSharedNoteList(shared),
+      layout: binding.layout
+    }).current;
+  }
   return worldSchemaStatus({
     notes: allSharedNoteList(shared),
     layout: layoutPage(shared)

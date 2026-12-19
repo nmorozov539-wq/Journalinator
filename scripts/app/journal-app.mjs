@@ -12,6 +12,7 @@ import { SCENE_THEME_ID, clearSceneThemeCache, sceneTheme } from "../scene-palet
 import { t } from "../i18n.mjs";
 import { getLinkPen, setLinkPen } from "../pen-store.mjs";
 import { getContainerIds } from "../store/containers.mjs";
+import { configuredLayoutIdentity, deskBindingDeclared } from "../store/desk-binding.mjs";
 import { directModeWritable } from "../store/direct-permissions.mjs";
 import { isDirectWriteMode } from "../store/write-mode.mjs";
 import { createPickerImageDialog } from "./image-dialog.mjs";
@@ -31,6 +32,7 @@ import { createClipboardController } from "./journal-app/clipboard.mjs";
 import { createActions } from "./journal-app/actions.mjs";
 import { isNoteContentChange } from "../note-content-change.mjs";
 import { isSharedLayoutMetadataChange } from "../layout-metadata-change.mjs";
+import { classifySharedLayoutPositionChange } from "../layout-position-change.mjs";
 
 // Public creation helpers live in the creation module; keep the stable journal-app exports.
 export {
@@ -141,6 +143,7 @@ export default class JournalApp extends ApplicationV2 {
   _viewMenuOpen = false;
   #renderScheduled = false;
   #boardFrame = null;
+  #boardDirtyCardIds = null;
   #shellRenderPending = false;
   #sharedCompatible = null;
   #closing = false;
@@ -552,9 +555,10 @@ export default class JournalApp extends ApplicationV2 {
   }
 
   /** Refresh the live canvas and dependent controls without rebuilding the app shell. */
-  #refreshBoard() {
+  #refreshBoard(dirtyCardIds = null) {
     if (this.#boardFrame !== null) window.cancelAnimationFrame(this.#boardFrame);
     this.#boardFrame = null;
+    this.#boardDirtyCardIds = null;
     if (this.#closing) return;
     if (this.#view === "private") {
       this.#private.refreshCanvas();
@@ -564,11 +568,38 @@ export default class JournalApp extends ApplicationV2 {
     }
     if (!this.#canvas?.root?.isConnected) return;
     const notes = notesStore.getAllNotes();
-    this.#canvas.update(notes, notesStore.getLayout());
+    const hint = dirtyCardIds instanceof Set && dirtyCardIds.size ? dirtyCardIds : null;
+    // A confirmed position-only hint stays narrow; any fallback recomputes the full board.
+    const targeted = hint
+      ? this.#canvas.update(notes, notesStore.getLayout(), { dirtyCardIds: hint }) === true
+      : (this.#canvas.update(notes, notesStore.getLayout()), false);
     this._search.updateFilterIndicator();
     if (this._switcherOpen) this._search.renderSwitcher(this.element, notes);
-    this._appearance.refreshBackground();
+    if (!targeted) this._appearance.refreshBackground();
     this._syncSelectionControls();
+  }
+
+  /** Coalesce board invalidations per frame; position-only card ids union, mixed updates fall back. */
+  #scheduleBoardRefresh(positionIds = null) {
+    const ids = Array.isArray(positionIds) && positionIds.length ? positionIds : null;
+    if (this.#boardFrame !== null) {
+      if (ids && this.#boardDirtyCardIds instanceof Set) {
+        for (const id of ids) this.#boardDirtyCardIds.add(id);
+      } else if (!ids) {
+        this.#boardDirtyCardIds = null;
+      }
+      return;
+    }
+    this.#boardDirtyCardIds = ids ? new Set(ids) : null;
+    this.#boardFrame = window.requestAnimationFrame(() => {
+      this.#boardFrame = null;
+      const hint = this.#boardDirtyCardIds;
+      this.#boardDirtyCardIds = null;
+      if (this.rendered && this.#view === "shared") {
+        if (hint instanceof Set && hint.size) this.#refreshBoard(hint);
+        else this.#refreshBoard();
+      }
+    });
   }
 
   /** Shared/private/history scope of a document, or null when it is another module's. */
@@ -580,6 +611,20 @@ export default class JournalApp extends ApplicationV2 {
       return owner && owner === game.user?.id ? "private" : null;
     }
     if (!entryId || !ids) return null;
+    if (deskBindingDeclared(ids)) {
+      const identity = configuredLayoutIdentity({ ids });
+      if (!identity.ok) return null;
+      if (entryId === ids.shared) {
+        if (document?.id === identity.layoutId) return null; // reject a same-id shadow in notes
+        return "shared";
+      }
+      if (entryId === identity.layoutParentId && document?.id === identity.layoutId) {
+        return "shared";
+      }
+      if (entryId === ids.history) return "history";
+      if (entryId === ids.private) return "private";
+      return null;
+    }
     if (entryId === ids.shared) return "shared";
     if (entryId === ids.history) return "history";
     if (entryId === ids.private) return "private";
@@ -639,6 +684,7 @@ export default class JournalApp extends ApplicationV2 {
     const wasCompatible = this.#sharedCompatible;
     this.#sharedCompatible = compatible;
     if (wasCompatible !== null && wasCompatible !== compatible) {
+      if (this.#boardFrame !== null) this.#boardDirtyCardIds = null;
       this.#scheduleShellRender();
       return;
     }
@@ -648,11 +694,10 @@ export default class JournalApp extends ApplicationV2 {
       this._search.updateFilterIndicator();
       return;
     }
-    if (this.#boardFrame !== null) return;
-    this.#boardFrame = window.requestAnimationFrame(() => {
-      this.#boardFrame = null;
-      if (this.rendered && this.#view === "shared") this.#refreshBoard();
-    });
+    const positionIds = kind === "update"
+      ? classifySharedLayoutPositionChange(document, changes, kind)?.cardIds ?? null
+      : null;
+    this.#scheduleBoardRefresh(positionIds);
   }
 
   /** One idempotent pin cleanup per app session, once an active GM can service the write. */
@@ -740,6 +785,7 @@ export default class JournalApp extends ApplicationV2 {
     this._creation.cancelCreationEdit();
     if (this.#boardFrame !== null) window.cancelAnimationFrame(this.#boardFrame);
     this.#boardFrame = null;
+    this.#boardDirtyCardIds = null;
     // Actual shutdown must disarm Cut and stop clipboard input synchronously, before editor or
     // private-workspace teardown can await. Otherwise a destination confirmation that lands
     // during teardown could still pass the live-intent check and remove its source.

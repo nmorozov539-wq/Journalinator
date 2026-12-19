@@ -1,6 +1,7 @@
 import { t } from "../i18n.mjs";
 import { createOrFindPage } from "./page-creation.mjs";
 import { DEFAULT_BOARD_ID, DEFAULT_BOARD_SIZE } from "../visual-boards.mjs";
+import { deskBindingDeclared } from "./desk-binding.mjs";
 
 const MODULE_ID = "fvtt-journalinator";
 const SETTING_KEY = "containerIds";
@@ -53,7 +54,11 @@ export function ensureContainers() {
 async function ensureContainersOnce() {
   if (!game.user.isGM) return;
 
-  const ids = getContainerIds() ?? {};
+  const storedIds = getContainerIds();
+  // Desk worlds are coordinator-provisioned. Creating/repairing pages here would recreate the
+  // layout in the notes parent (or move a split world) before the desk stage owns that repair.
+  if (deskBindingDeclared(storedIds)) return storedIds;
+  const ids = storedIds ?? {};
   const shared = await ensureContainer("shared", ids.shared);
   const history = await ensureContainer("history", ids.history);
   const privateJournal = await ensureContainer("private", ids.private);
@@ -141,7 +146,12 @@ export function registerSidebarHiding() {
     const el = element instanceof HTMLElement ? element : element[0];
     const ids = getContainerIds();
     if (!ids) return;
-    const hidden = new Set([ids.shared, ids.history, ids.private, ids.secrets].filter(Boolean));
+    const deskParentId = ids.desk && typeof ids.desk === "object" && !Array.isArray(ids.desk)
+      && typeof ids.desk.parentId === "string" && ids.desk.parentId
+      ? ids.desk.parentId : null;
+    const hidden = new Set([
+      ids.shared, ids.history, ids.private, ids.secrets, deskParentId
+    ].filter(Boolean));
     for (const id of hidden) {
       el.querySelector(`li[data-entry-id="${id}"]`)?.remove();
     }
