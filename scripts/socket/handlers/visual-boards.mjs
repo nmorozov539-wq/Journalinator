@@ -1,5 +1,10 @@
-import { planBoardAction, planLayoutMotion, validBoardName } from "../../visual-boards.mjs";
+import { membersOf, planBoardAction, planLayoutMotion, validBoardName } from "../../visual-boards.mjs";
 import { layoutPage, unlockedOrReject } from "../core.mjs";
+import {
+  acquireBoardGeometryReservation, boardGeometryNow, boardPatchPersisted,
+  hasBoardGeometryReservation, readFreshLayoutSnapshot, releaseBoardGeometryReservation,
+  sameGuardValue, waitBoardGeometryBackoff, BOARD_GEOMETRY_MAX_ATTEMPTS
+} from "../direct-board-guard.mjs";
 
 /**
  * Paths a board plan may write. Every entry targets one keyed member (or one field of it); no
@@ -69,13 +74,13 @@ export async function handleLayoutMotion(shared, message, senderUserId) {
 }
 
 /**
- * Applies one keyed board action. In direct mode every client runs this locally; no active GM is
- * required. Cross-client safety comes from keyed, merge-safe writes, not from a shared lock. A
- * move of a board and its members is one update for local ordering only; it is not an atomic
- * multi-card transaction and a concurrent same-card move is explicitly last-write-wins.
+ * Applies one keyed board action without cross-client geometry coordination. Relay callers and
+ * simple direct handler tests use this path; direct production dispatch routes geometry actions
+ * through `handleDirectVisualBoard`, which reserves the layout flag namespace and validates a
+ * fresh layout before mutating. A board move and its members remain one keyed update.
  *
  * The lease check is retained where an authority that actually knows about leases can protect the
- * same client (for example its own open editor). It is not a cross-client lock in direct mode.
+ * same client (for example its own open editor). It is not a cross-client lock on this path.
  */
 export async function handleVisualBoard(shared, message, senderUserId) {
   const actor = game.users.get(senderUserId);
@@ -88,4 +93,114 @@ export async function handleVisualBoard(shared, message, senderUserId) {
   const updated = await layout.update(changes);
   // A canceled/ignored Foundry update is not a confirmed board write and must not create history.
   return updated !== null && updated !== false;
+}
+
+function plainClone(value) {
+  return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+}
+
+function boardBaseState(layout, boardId) {
+  const members = membersOf(layout, boardId);
+  const placement = {};
+  for (const kind of ["cards", "pins", "labels"]) {
+    placement[kind] = members[kind]
+      .map(([id, item]) => [id, kind === "cards"
+        ? {
+          x: item.x, y: item.y, boardId: item.boardId,
+          autoSizeOrigin: item.autoSizeOrigin, rotation: item.rotation, sizing: item.sizing
+        }
+        : { x: item.x, y: item.y, boardId: item.boardId }])
+      .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0);
+  }
+  return { board: plainClone(layout?.subBoards?.[boardId]), members: placement };
+}
+
+function sameBoardBase(localSystem, freshSystem, boardId) {
+  return sameGuardValue(
+    boardBaseState(localSystem, boardId),
+    boardBaseState(freshSystem, boardId)
+  );
+}
+
+/**
+ * Direct-mode board mutation. Geometry actions reserve the shared board-geometry namespace on
+ * the layout page flags, validate a fresh authoritative layout while holding the reservation,
+ * then combine the keyed geometry update with removal of this operation's own reservation.
+ * Relay callers keep using `handleVisualBoard` unchanged.
+ */
+export async function handleDirectVisualBoard(shared, message, senderUserId) {
+  const actor = game.users.get(senderUserId);
+  const layout = layoutPage(shared);
+  if (!actor || !layout) return false;
+  const localSystem = plainClone(layout.system ?? {});
+  const plan = planBoardAction(localSystem, message, senderUserId, { isGM: actor.isGM });
+  if (!plan || (plan.noteIds.length && !unlockedOrReject(plan.noteIds, senderUserId))) return false;
+  const changes = keyedBoardChanges(plan.patch);
+  if (!changes) return false;
+  const guarded = ["create", "move", "resize", "delete"].includes(message?.action);
+  if (!guarded) {
+    const updated = await layout.update(changes);
+    return updated !== null && updated !== false;
+  }
+  for (let attempt = 0; attempt < BOARD_GEOMETRY_MAX_ATTEMPTS; attempt += 1) {
+    const lease = await acquireBoardGeometryReservation(shared, layout, senderUserId, {
+      preflight: attempt > 0
+    });
+    if (!lease.ok) {
+      if (!lease.retryable || attempt + 1 >= BOARD_GEOMETRY_MAX_ATTEMPTS) return false;
+      await waitBoardGeometryBackoff(attempt);
+      continue;
+    }
+    const release = () => releaseBoardGeometryReservation(layout, lease.key);
+    const freshActor = game.users.get(senderUserId);
+    if (!freshActor) {
+      await release();
+      return false;
+    }
+    const freshPlan = planBoardAction(
+      lease.fresh.system, message, senderUserId, { isGM: freshActor.isGM }
+    );
+    if (!freshPlan || !sameGuardValue(freshPlan.patch, plan.patch)
+        || !sameGuardValue(freshPlan.noteIds, plan.noteIds)
+        || !sameBoardBase(localSystem, lease.fresh.system, message.id)) {
+      await release();
+      return false;
+    }
+    const freshChanges = keyedBoardChanges(freshPlan.patch);
+    if (!freshChanges) {
+      await release();
+      return false;
+    }
+    if (freshPlan.noteIds.length && !unlockedOrReject(freshPlan.noteIds, senderUserId)) {
+      await release();
+      return false;
+    }
+    if (boardGeometryNow() >= lease.expires) {
+      await release();
+      if (attempt + 1 >= BOARD_GEOMETRY_MAX_ATTEMPTS) return false;
+      await waitBoardGeometryBackoff(attempt);
+      continue;
+    }
+    let updated;
+    try {
+      updated = await layout.update({ ...freshChanges, [lease.releasePath]: null });
+    } catch (error) {
+      await release();
+      throw error;
+    }
+    if (updated === null || updated === false) {
+      await release();
+      return false;
+    }
+    const verified = await readFreshLayoutSnapshot(shared, layout);
+    if (!verified.ok || !boardPatchPersisted(verified.system, freshPlan.patch)) {
+      await release();
+      return false;
+    }
+    if (hasBoardGeometryReservation(verified.flags, lease.key)) {
+      if (!await releaseBoardGeometryReservation(layout, lease.key)) return false;
+    }
+    return true;
+  }
+  return false;
 }

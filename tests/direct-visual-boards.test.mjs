@@ -598,7 +598,7 @@ test('board delete no-op retry verifies fresh state, refuses attached members an
     async update() { throw new Error('detached snapshot must not be updated'); }
   });
   let reads = 0;
-  let failReadAt = 2;
+  let failReadAt = 3;
   JournalEntryPage.database = {
     async get(_DocumentClass, { query } = {}) {
       reads += 1;
@@ -618,7 +618,8 @@ test('board delete no-op retry verifies fresh state, refuses attached members an
     assert.equal(await redoBoard(), false, 'fresh verification failure retains the step');
     assert.equal(page.system.subBoards.c, undefined, 'the live board deletion landed');
     assert.equal(boardState().canRedo, true);
-    assert.equal(writes.length, 1);
+    assert.equal(writes.filter(keys => keys.some(key => key.startsWith('system.'))).length, 1,
+      'one keyed geometry update; other writes only manage the reservation flag');
     assert.equal(historyNotices.some(message => /could not be restored/.test(message)), true);
 
     // Missing board no-op still fails closed while a record points at the absent board.

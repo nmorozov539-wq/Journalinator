@@ -20,7 +20,7 @@ import {
 } from "./handlers/cards.mjs";
 import { handleAddLabel, handleRemoveLabel, handleUpdateLabel } from "./handlers/labels.mjs";
 import { handleDeletePins, handleNormalizePins } from "./handlers/pins.mjs";
-import { handleVisualBoard, handleLayoutMotion } from "./handlers/visual-boards.mjs";
+import { handleDirectVisualBoard, handleLayoutMotion } from "./handlers/visual-boards.mjs";
 import {
   handleClipboardMoveShared, handleClipboardPasteShared, handleClipboardStatus,
   handleClipboardRemoveShared, handleClipboardValidateSource
@@ -317,7 +317,7 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
       return handleSetCardLayers(shared, message, senderUserId);
 
     case "visualBoard":
-      return handleVisualBoard(shared, message, senderUserId);
+      return handleDirectVisualBoard(shared, message, senderUserId);
 
     case "createLink":
       return handleCreateLink(shared, message, senderUserId);

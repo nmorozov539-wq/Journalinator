@@ -315,6 +315,52 @@ test("board moves refuse a reassigned recorded member and a member left behind i
   assert.equal(preflightHistoryPlacement(behind).reason, "boardTranslation");
 });
 
+test("fractional board movement accepts translated members but refuses reassigned peers", () => {
+  const current = layout({
+    subBoards: { a: board(0.3, 0), b: board(1400, 0) },
+    cards: {
+      n: card({
+        x: 1500.3, y: 100, boardId: "b",
+        autoSizeOrigin: { x: 1620.3, y: 100 }
+      })
+    }
+  });
+  const next = structuredClone(current);
+  next.subBoards.a = board(0.1, 0);
+  next.cards.n.x = 1500.1;
+  next.cards.n.autoSizeOrigin = { x: 1620.1, y: 100 };
+  const changes = [
+    change("subBoards.a.x", 0.1, 0.3),
+    change("cards.n.x", 1500.1, 1500.3),
+    change("cards.n.autoSizeOrigin", { x: 1620.1, y: 100 }, { x: 1620.3, y: 100 })
+  ];
+  assert.notEqual(0.3 - 0.1, 1500.3 - 1500.1, "the fractional deltas differ only by float noise");
+  assert.equal(preflightHistoryPlacement({ current, next, changes }).reason,
+    "membershipChanged", "a reassigned member must not be translated by a stale board move");
+
+  const ownCurrent = layout({
+    subBoards: { a: board(0.3, 0), b: board(1400, 0) },
+    cards: {
+      n: card({
+        x: 100.3, y: 100, boardId: "a",
+        autoSizeOrigin: { x: 220.3, y: 100 }
+      })
+    }
+  });
+  const ownNext = structuredClone(ownCurrent);
+  ownNext.subBoards.a = board(0.1, 0);
+  ownNext.cards.n.x = 100.1;
+  ownNext.cards.n.autoSizeOrigin = { x: 220.1, y: 100 };
+  const ownChanges = [
+    change("subBoards.a.x", 0.1, 0.3),
+    change("cards.n.x", 100.1, 100.3),
+    change("cards.n.autoSizeOrigin", { x: 220.1, y: 100 }, { x: 220.3, y: 100 })
+  ];
+  assert.equal(preflightHistoryPlacement({
+    current: ownCurrent, next: ownNext, changes: ownChanges
+  }).ok, true, "actual board members translate with the fractional delta");
+});
+
 test("resize-from-edge moves the board origin while member positions stay fixed", () => {
   const current = layout({
     subBoards: { a: board(200, 0, 1000, 900), b: board(1400, 0) },

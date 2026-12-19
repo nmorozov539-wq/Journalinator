@@ -227,17 +227,19 @@ function memberChangeDisplacement(info) {
   return { dx: dx ?? 0, dy: dy ?? 0 };
 }
 
-function matchesBoardMove(info, expectedDx, expectedDy) {
-  const member = memberChangeDisplacement(info);
-  if (expectedDx === 0 && member.dx !== 0) return false;
-  if (expectedDy === 0 && member.dy !== 0) return false;
-  if (expectedDx !== 0 && member.dx !== expectedDx) return false;
-  if (expectedDy !== 0 && member.dy !== expectedDy) return false;
-  return expectedDx !== 0 || expectedDy !== 0;
-}
-
 const EPSILON = 1e-9;
 const closeEnough = (left, right) => Math.abs(left - right) <= EPSILON;
+
+function matchesBoardMove(info, expectedDx, expectedDy) {
+  const member = memberChangeDisplacement(info);
+  const movedX = !closeEnough(expectedDx, 0);
+  const movedY = !closeEnough(expectedDy, 0);
+  if (!movedX && !closeEnough(member.dx, 0)) return false;
+  if (!movedY && !closeEnough(member.dy, 0)) return false;
+  if (movedX && !closeEnough(member.dx, expectedDx)) return false;
+  if (movedY && !closeEnough(member.dy, expectedDy)) return false;
+  return movedX || movedY;
+}
 
 /**
  * A board move must translate every stored member exactly once. Resize-from-edge can change

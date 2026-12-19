@@ -39,6 +39,10 @@ import { planBoardAction } from "./visual-boards.mjs";
 import { getContainerIds } from "./store/containers.mjs";
 import { sharedWorldWritable } from "./socket/core.mjs";
 import { directEditBlocked } from "./socket/direct-editor.mjs";
+import {
+  acquireBoardGeometryReservation, boardGeometryNow, historyTouchesBoardGeometry,
+  releaseBoardGeometryReservation, waitBoardGeometryBackoff, BOARD_GEOMETRY_MAX_ATTEMPTS
+} from "./socket/direct-board-guard.mjs";
 import { assertUnlocked } from "./edit-session.mjs";
 import { t } from "./i18n.mjs";
 
@@ -570,7 +574,7 @@ function applyKeys(path, value) {
   return { [`system.${path}`]: clone(value) };
 }
 
-async function applyChanges(shared, changes, forward) {
+async function applyChanges(shared, changes, forward, { reservationReleasePath = null } = {}) {
   const layout = layoutPage(shared);
   if (!layout) throw new Error("missing layout");
   const layoutKeys = {};
@@ -591,6 +595,7 @@ async function applyChanges(shared, changes, forward) {
       noteMarkers.set(page, desired ? "trash" : "restore");
     }
   }
+  if (reservationReleasePath) layoutKeys[reservationReleasePath] = null;
   const trashPages = [];
   const restorePages = [];
   const plainPages = [];
@@ -721,13 +726,19 @@ async function freshPageSystem(shared, pageId) {
   }
 }
 
-async function freshChangeSystems(shared, changes) {
+async function freshChangeSystems(shared, changes, { layoutSystem = null } = {}) {
   const layout = layoutPage(shared);
   if (!layout) {
     return { ok: false, missing: true, layout: null, notes: new Map() };
   }
-  const freshLayout = await freshPageSystem(shared, layout.id);
-  if (!freshLayout.ok) return { ...freshLayout, layout: null, notes: new Map() };
+  let layoutValue;
+  if (layoutSystem !== null && layoutSystem !== undefined) {
+    layoutValue = clone(layoutSystem);
+  } else {
+    const freshLayout = await freshPageSystem(shared, layout.id);
+    if (!freshLayout.ok) return { ...freshLayout, layout: null, notes: new Map() };
+    layoutValue = freshLayout.system;
+  }
   const notes = new Map();
   for (const id of new Set(changes.filter(item => item.target === "note")
     .map(item => item.noteId).filter(id => typeof id === "string"))) {
@@ -738,7 +749,7 @@ async function freshChangeSystems(shared, changes) {
     if (!fresh.ok) return { ...fresh, layout: null, notes: new Map() };
     notes.set(id, fresh.system);
   }
-  return { ok: true, missing: false, layout: freshLayout.system, notes };
+  return { ok: true, missing: false, layout: layoutValue, notes };
 }
 
 function applySnapshotPath(target, path, value) {
@@ -837,11 +848,57 @@ function hasLinkReferenceConflict(shared, layoutSystem, changes, forward) {
   return false;
 }
 
+function evaluateReplayFresh(shared, changes, forward, fresh) {
+  const pendingChanges = [];
+  for (const item of changes) {
+    // `forward` is true for redo, so the current document must still hold the recorded
+    // before-state; undo requires the recorded after-state.
+    const expected = forward ? item.before : item.after;
+    const desired = forward ? item.after : item.before;
+    const system = item.target === "layout" ? fresh.layout : fresh.notes.get(item.noteId);
+    const current = readPath(system, item.path);
+    if (sameHistory(current, desired)) continue; // An interrupted earlier replay landed this key.
+    if (!sameHistory(current, expected)) return { ok: false, notice: "JN.History.Stale" };
+    pendingChanges.push(item);
+  }
+
+  const layoutChanges = changes.filter(item => item.target === "layout")
+    .map(item => ({ path: item.path, before: item.before, after: item.after }));
+  const currentLayout = snapshotSystem(fresh.layout);
+  const projectedLayout = clone(currentLayout);
+  for (const item of changes) {
+    if (item.target !== "layout") continue;
+    applySnapshotPath(projectedLayout, item.path,
+      forward ? item.after : item.before);
+  }
+  const placement = preflightHistoryPlacement({
+    current: currentLayout, next: projectedLayout, changes: layoutChanges
+  });
+  if (!placement.ok) return { ok: false, notice: "JN.History.Stale" };
+
+  if (hasLinkReferenceConflict(shared, fresh.layout, changes, forward)) {
+    return { ok: false, notice: "JN.History.Stale" };
+  }
+  return { ok: true, pendingChanges };
+}
+
+function replayVerifies(verified, changes, forward) {
+  if (!verified.ok) return false;
+  for (const item of changes) {
+    const desired = forward ? item.after : item.before;
+    const system = item.target === "layout"
+      ? verified.layout : verified.notes.get(item.noteId);
+    if (!sameHistory(readPath(system, item.path), desired)) return false;
+  }
+  return true;
+}
+
 /**
  * Undo/redo the newest local step. Every affected key is compared with the recorded expected
  * state first; one mismatch refuses the whole step and leaves it available for retry. Placement
  * is preflighted on the projected layout, notes/layout are written through the live embedded
  * pages, and fresh persisted snapshots verify the desired state before the step is consumed.
+ * Board geometry replay uses the same short-lived layout flag guard as direct board commands.
  */
 export function replayDirectHistory(direction, { userId = globalThis.game?.user?.id, shared,
   notify = message => globalThis.ui?.notifications?.warn?.(message) } = {}) {
@@ -857,73 +914,116 @@ export function replayDirectHistory(direction, { userId = globalThis.game?.user?
         notify(t("JN.History.Stale")); return false;
       }
     }
-    const fresh = await freshChangeSystems(shared, changes);
-    if (!fresh.ok) {
-      notify(t(fresh.missing ? "JN.History.Stale" : "JN.History.Failed"));
-      return false;
-    }
-    const pendingChanges = [];
-    for (const item of changes) {
-      // `forward` is true for redo, so the current document must still hold the recorded
-      // before-state; undo requires the recorded after-state.
-      const expected = forward ? item.before : item.after;
-      const desired = forward ? item.after : item.before;
-      const system = item.target === "layout" ? fresh.layout : fresh.notes.get(item.noteId);
-      const current = readPath(system, item.path);
-      if (sameHistory(current, desired)) continue; // An interrupted earlier replay landed this key.
-      if (!sameHistory(current, expected)) {
-        notify(t("JN.History.Stale"));
+    const guarded = historyTouchesBoardGeometry(changes);
+    const preliminaryFresh = guarded ? null : await freshChangeSystems(shared, changes);
+    if (!guarded) {
+      if (!preliminaryFresh.ok) {
+        notify(t(preliminaryFresh.missing ? "JN.History.Stale" : "JN.History.Failed"));
         return false;
       }
-      pendingChanges.push(item);
-    }
-
-    const layoutChanges = changes.filter(item => item.target === "layout")
-      .map(item => ({ path: item.path, before: item.before, after: item.after }));
-    const currentLayout = snapshotSystem(fresh.layout);
-    const projectedLayout = clone(currentLayout);
-    for (const item of changes) {
-      if (item.target !== "layout") continue;
-      applySnapshotPath(projectedLayout, item.path,
-        forward ? item.after : item.before);
-    }
-    const placement = preflightHistoryPlacement({
-      current: currentLayout, next: projectedLayout, changes: layoutChanges
-    });
-    if (!placement.ok) { notify(t("JN.History.Stale")); return false; }
-
-    if (hasLinkReferenceConflict(shared, fresh.layout, changes, forward)) {
-      notify(t("JN.History.Stale"));
-      return false;
-    }
-
-    if (!pendingChanges.length) return true;
-    const affected = affectedNoteIds(changes);
-    if (affected.length && (!assertUnlocked(affected).ok || directEditBlocked(affected))) {
-      notify(t("JN.Socket.LockedByOther"));
-      return false;
-    }
-    try {
-      await applyChanges(shared, pendingChanges, forward);
-      const verified = await freshChangeSystems(shared, changes);
-      if (!verified.ok) {
-        notify(t("JN.History.Failed"));
+      const evaluated = evaluateReplayFresh(shared, changes, forward, preliminaryFresh);
+      if (!evaluated.ok) { notify(t(evaluated.notice)); return false; }
+      if (!evaluated.pendingChanges.length) return true;
+      const affected = affectedNoteIds(changes);
+      if (affected.length && (!assertUnlocked(affected).ok || directEditBlocked(affected))) {
+        notify(t("JN.Socket.LockedByOther"));
         return false;
       }
-      for (const item of changes) {
-        const desired = forward ? item.after : item.before;
-        const system = item.target === "layout"
-          ? verified.layout : verified.notes.get(item.noteId);
-        if (!sameHistory(readPath(system, item.path), desired)) {
+      try {
+        await applyChanges(shared, evaluated.pendingChanges, forward);
+        const verified = await freshChangeSystems(shared, changes);
+        if (!replayVerifies(verified, changes, forward)) {
           notify(t("JN.History.Failed"));
           return false;
         }
+        return true;
+      } catch (error) {
+        console.error("Journalinator: direct canvas history write failed", error);
+        notify(t("JN.History.Failed"));
+        return false;
       }
-      return true;
-    } catch (error) {
-      console.error("Journalinator: direct canvas history write failed", error);
-      notify(t("JN.History.Failed"));
+    }
+
+    if (!globalThis.game?.users?.get?.(userId)) { notify(t("JN.History.Failed")); return false; }
+    const freshBefore = await freshChangeSystems(shared, changes);
+    if (!freshBefore.ok) {
+      notify(t(freshBefore.missing ? "JN.History.Stale" : "JN.History.Failed"));
       return false;
     }
+    const beforeEvaluation = evaluateReplayFresh(shared, changes, forward, freshBefore);
+    if (!beforeEvaluation.ok) { notify(t(beforeEvaluation.notice)); return false; }
+    if (!beforeEvaluation.pendingChanges.length) return true;
+
+    for (let attempt = 0; attempt < BOARD_GEOMETRY_MAX_ATTEMPTS; attempt += 1) {
+      const lease = await acquireBoardGeometryReservation(shared, layout, userId, {
+        preflight: attempt > 0
+      });
+      if (!lease.ok) {
+        if (!lease.retryable || attempt + 1 >= BOARD_GEOMETRY_MAX_ATTEMPTS) {
+          notify(t("JN.History.Failed"));
+          return false;
+        }
+        await waitBoardGeometryBackoff(attempt);
+        continue;
+      }
+      const release = () => releaseBoardGeometryReservation(layout, lease.key);
+      if (!sharedWorldWritable(shared) || !globalThis.game?.users?.get?.(userId)) {
+        await release();
+        notify(t("JN.History.Failed"));
+        return false;
+      }
+      const fresh = await freshChangeSystems(shared, changes, {
+        layoutSystem: lease.fresh.system
+      });
+      if (!fresh.ok) {
+        await release();
+        notify(t(fresh.missing ? "JN.History.Stale" : "JN.History.Failed"));
+        return false;
+      }
+      const evaluated = evaluateReplayFresh(shared, changes, forward, fresh);
+      if (!evaluated.ok) {
+        await release();
+        notify(t(evaluated.notice));
+        return false;
+      }
+      if (!evaluated.pendingChanges.length) {
+        await release();
+        return true;
+      }
+      const affected = affectedNoteIds(changes);
+      if (affected.length && (!assertUnlocked(affected).ok || directEditBlocked(affected))) {
+        await release();
+        notify(t("JN.Socket.LockedByOther"));
+        return false;
+      }
+      if (boardGeometryNow() >= lease.expires) {
+        await release();
+        if (attempt + 1 >= BOARD_GEOMETRY_MAX_ATTEMPTS) {
+          notify(t("JN.History.Failed"));
+          return false;
+        }
+        await waitBoardGeometryBackoff(attempt);
+        continue;
+      }
+      try {
+        await applyChanges(shared, evaluated.pendingChanges, forward, {
+          reservationReleasePath: lease.releasePath
+        });
+        const verified = await freshChangeSystems(shared, changes);
+        if (!replayVerifies(verified, changes, forward)) {
+          await release();
+          notify(t("JN.History.Failed"));
+          return false;
+        }
+        return true;
+      } catch (error) {
+        await release();
+        console.error("Journalinator: direct canvas history write failed", error);
+        notify(t("JN.History.Failed"));
+        return false;
+      }
+    }
+    notify(t("JN.History.Failed"));
+    return false;
   });
 }
