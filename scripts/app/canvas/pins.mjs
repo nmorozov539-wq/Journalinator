@@ -45,6 +45,8 @@ export function createPinController(host) {
   // Stable node caches: a document refresh reconciles by id and only rebuilds/updates what
   // actually changed. Keeping identity also preserves hover/focus hit targets and drag state.
   const boardPinEls = new Map(); // pinId -> { el, artKey }
+  // Keyed by the card DOM element so removing a card drops its tracked pin array with the node.
+  const cardPinEls = new WeakMap(); // card element -> attached pin elements
   const pinLinkNodes = new Map(); // pinLinkId -> { group, signature, entry }
 
   /** Pins are an experimental world feature; an unset legacy setting still means enabled. */
@@ -208,7 +210,11 @@ export function createPinController(host) {
    * therefore rotate/resize with the card without any per-frame JavaScript.
    */
   function renderCardPins(el, note, cardData, attachment) {
-    for (const pin of host.pinLayer.querySelectorAll(`[data-note-id="${note._id}"][data-anchor-id]`)) pin.remove();
+    const previous = cardPinEls.get(el);
+    if (previous) {
+      for (const pin of previous) pin.remove();
+      cardPinEls.delete(el);
+    }
     const anchors = cardData?.anchors && typeof cardData.anchors === "object" ? cardData.anchors : {};
     const enabled = pinsOn();
     el.classList.toggle("jn-pins-disabled", !enabled);
@@ -278,7 +284,10 @@ export function createPinController(host) {
       if (pinAppearance) applyCanonicalPin(pin, pinAppearance, world);
       pins.push(pin);
     }
-    host.pinLayer.append(...pins);
+    if (pins.length) {
+      host.pinLayer.append(...pins);
+      cardPinEls.set(el, pins);
+    }
   }
 
   function renderBoardPins() {

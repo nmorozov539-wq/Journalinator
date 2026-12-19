@@ -62,6 +62,128 @@ export function createViewportController(host) {
     if (width > 0 && height > 0) return { left: 0, top: 0, width, height, right: width, bottom: height };
     return rect ?? area ?? { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 };
   };
+
+  // Wheel/trackpad zoom bursts repeatedly need the same root rectangle. Reading it after each
+  // transform forces a synchronous style/layout flush of every mounted card. Cache it for at
+  // most the current animation frame, invalidating on resize, captured scroll, pointer gestures
+  // and same-frame host style/class movement. No scroll geometry is read synchronously.
+  let zoomRectCache = null;
+  let zoomRectSignature = null;
+  let zoomRectFrame = null;
+  let zoomRectCancelFrame = null;
+  let zoomRectExpiryToken = 0;
+  const invalidationListeners = [];
+  function clearZoomRect() {
+    zoomRectCache = null;
+    zoomRectSignature = null;
+  }
+  function cancelZoomExpiry() {
+    zoomRectExpiryToken += 1;
+    if (zoomRectFrame === null) return;
+    const frame = zoomRectFrame;
+    const cancel = zoomRectCancelFrame;
+    zoomRectFrame = null;
+    zoomRectCancelFrame = null;
+    try { cancel?.(frame); } catch { /* best effort cancellation */ }
+  }
+  function invalidate() {
+    cancelZoomExpiry();
+    clearZoomRect();
+  }
+  function scheduleZoomExpiry() {
+    cancelZoomExpiry();
+    const view = host.root?.ownerDocument?.defaultView;
+    const request = view?.requestAnimationFrame?.bind(view)
+      ?? globalThis.requestAnimationFrame?.bind(globalThis);
+    if (typeof request !== "function") {
+      clearZoomRect();
+      return;
+    }
+    const cancel = view?.cancelAnimationFrame?.bind(view)
+      ?? globalThis.cancelAnimationFrame?.bind(globalThis);
+    const token = zoomRectExpiryToken;
+    zoomRectCancelFrame = typeof cancel === "function" ? cancel : null;
+    zoomRectFrame = request(() => {
+      if (zoomRectExpiryToken !== token) return;
+      zoomRectFrame = null;
+      zoomRectCancelFrame = null;
+      clearZoomRect();
+    });
+  }
+  function positionStyle(el) {
+    const style = el?.style;
+    if (!style) return "";
+    return [
+      style.left, style.top, style.right, style.bottom, style.inset,
+      style.width, style.height, style.minWidth, style.minHeight, style.maxWidth, style.maxHeight,
+      style.transform, style.translate, style.scale, style.zoom, style.position, style.display
+    ].map(value => value ?? "").join("|");
+  }
+  function ancestorSignature() {
+    const parts = [];
+    let element = host.root;
+    let depth = 0;
+    while (element && depth < 8) {
+      parts.push(positionStyle(element));
+      if (depth > 0) parts.push(typeof element.className === "string" ? element.className : "");
+      element = element.parentElement;
+      depth += 1;
+    }
+    return parts.join("~");
+  }
+  function viewportSignature() {
+    const surface = host.canvasViewport;
+    return {
+      rootGet: host.root?.getBoundingClientRect ?? null,
+      surfaceGet: surface?.getBoundingClientRect ?? null,
+      surfaceStyle: surface && surface !== host.root ? positionStyle(surface) : "",
+      surfaceClass: surface && surface !== host.root && typeof surface.className === "string"
+        ? surface.className : "",
+      ancestors: ancestorSignature()
+    };
+  }
+  function sameViewportSignature(left, right) {
+    if (!left || !right) return false;
+    for (const key of Object.keys(left)) {
+      if (left[key] !== right[key]) return false;
+    }
+    return true;
+  }
+  function zoomViewportRect() {
+    const signature = viewportSignature();
+    if (zoomRectCache && sameViewportSignature(signature, zoomRectSignature)) return zoomRectCache;
+    const rect = viewportRect();
+    zoomRectSignature = signature;
+    zoomRectCache = rect;
+    scheduleZoomExpiry();
+    return rect;
+  }
+  function bindInvalidation() {
+    const doc = host.root?.ownerDocument;
+    const view = doc?.defaultView;
+    if (!view?.addEventListener) return;
+    const add = (target, type, listener, options) => {
+      if (!target?.addEventListener) return;
+      target.addEventListener(type, listener, options);
+      invalidationListeners.push([target, type, listener, options]);
+    };
+    const onPointerMove = event => { if (event.buttons) invalidate(); };
+    add(view, "resize", invalidate);
+    add(host.root, "resize", invalidate);
+    add(view, "scroll", invalidate, true);
+    add(doc, "scroll", invalidate, true);
+    add(host.root, "scroll", invalidate, true);
+    add(view, "pointerdown", invalidate, true);
+    add(view, "pointermove", onPointerMove, true);
+    add(view, "pointerup", invalidate, true);
+  }
+  function dispose() {
+    invalidate();
+    for (const [target, type, listener, options] of invalidationListeners.splice(0)) {
+      target.removeEventListener(type, listener, options);
+    }
+  }
+  bindInvalidation();
   function applyTransform() {
     // Render adapters may supply view geometry directly. Apply camera policy at input
     // boundaries; only a display-density change revalidates an already open camera here.
@@ -230,7 +352,7 @@ export function createViewportController(host) {
     const current = host.view.k;
     const floor = current > 0 && current < nativeMin() ? current : nativeMin();
     k = clamp(k, floor, nativeMax());
-    const rect = viewportRect();
+    const rect = zoomViewportRect();
     const px = clientX - rect.left, py = clientY - rect.top;
     host.hasCentered = true;
     host.viewUserInitiated = true;
@@ -312,6 +434,6 @@ export function createViewportController(host) {
   return {
     measure: viewportRect, applyTransform, centerOnContent, cardBounds, fitBounds, fitNotes,
     setView, setTheme, toWorld, visibleWorldBounds, zoomAt, edgePanWanted, startEdgePan,
-    edgePanTick, stopEdgePan
+    edgePanTick, stopEdgePan, invalidate, dispose
   };
 }

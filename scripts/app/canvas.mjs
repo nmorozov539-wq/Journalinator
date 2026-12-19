@@ -673,32 +673,38 @@ export default class JournalCanvas {
       if (!labelsByNote.has(label.noteId)) labelsByNote.set(label.noteId, []);
       labelsByNote.get(label.noteId).push([id, label]);
     }
-    for (const note of notes) {
-      // A newly created page can arrive one document-hook before its layout card. Rendering it
-      // with the fallback x/y would flash the note at the world origin and then jump; defer only
-      // notes that first appear after the canvas has rendered, and keep existing/legacy notes
-      // that have no card on their historical fallback path.
-      if (!this.layout.cards?.[note._id]) {
-        if (!firstRender && !previouslyKnown.has(note._id)) this.deferredCardNotes.add(note._id);
-        if (this.deferredCardNotes.has(note._id)) continue;
-      } else {
-        this.deferredCardNotes.delete(note._id);
+    const batchedCards = typeof this.cards.beginBatch === "function";
+    if (batchedCards) this.cards.beginBatch();
+    try {
+      for (const note of notes) {
+        // A newly created page can arrive one document-hook before its layout card. Rendering it
+        // with the fallback x/y would flash the note at the world origin and then jump; defer only
+        // notes that first appear after the canvas has rendered, and keep existing/legacy notes
+        // that have no card on their historical fallback path.
+        if (!this.layout.cards?.[note._id]) {
+          if (!firstRender && !previouslyKnown.has(note._id)) this.deferredCardNotes.add(note._id);
+          if (this.deferredCardNotes.has(note._id)) continue;
+        } else {
+          this.deferredCardNotes.delete(note._id);
+        }
+        seenCards.add(note._id);
+        // Confirmed position-only updates only need the expensive key/render work for moved cards.
+        if (targetedCardIds && !targetedCardIds.has(note._id)) continue;
+        const stamp = attached.get(note._id) ?? null;
+        const renderKey = this.cards.cardRenderKey(note, stamp, availableWidth, pinsByNote, labelsByNote);
+        if (!deferGeometry && !previewReset.has(note._id) && this.cardEls.has(note._id)
+            && this.cardRenderKeys.get(note._id) === renderKey
+            && !this.unmeasuredCards.has(note._id)) {
+          continue;
+        }
+        for (const key of [...this.pinAliases.keys()]) {
+          if (key.startsWith(`${note._id}\u0000`)) this.pinAliases.delete(key);
+        }
+        this.cards.renderCard(note, stamp, availableWidth);
+        this.cardRenderKeys.set(note._id, renderKey);
       }
-      seenCards.add(note._id);
-      // Confirmed position-only updates only need the expensive key/render work for moved cards.
-      if (targetedCardIds && !targetedCardIds.has(note._id)) continue;
-      const stamp = attached.get(note._id) ?? null;
-      const renderKey = this.cards.cardRenderKey(note, stamp, availableWidth, pinsByNote, labelsByNote);
-      if (!deferGeometry && !previewReset.has(note._id) && this.cardEls.has(note._id)
-          && this.cardRenderKeys.get(note._id) === renderKey
-          && !this.unmeasuredCards.has(note._id)) {
-        continue;
-      }
-      for (const key of [...this.pinAliases.keys()]) {
-        if (key.startsWith(`${note._id}\u0000`)) this.pinAliases.delete(key);
-      }
-      this.cards.renderCard(note, stamp, availableWidth);
-      this.cardRenderKeys.set(note._id, renderKey);
+    } finally {
+      if (batchedCards) this.cards.endBatch();
     }
     for (const [id, el] of [...this.cardEls]) {
       if (!seenCards.has(id)) {
@@ -841,6 +847,7 @@ export default class JournalCanvas {
     const view = this.root.ownerDocument.defaultView;
     if (view && !this.windowResize) {
       this.windowResize = () => {
+        this.viewport.invalidate?.();
         if (!this.hasCentered) this.deskCamera.ensureInitialFrame();
         this.#repositionFloatingPopoverOnResize();
         this.background.paint();
@@ -849,6 +856,7 @@ export default class JournalCanvas {
     }
     if (!this.rootResizeObserver && typeof ResizeObserver === "function") {
       this.rootResizeObserver = new ResizeObserver(entries => {
+        this.viewport.invalidate?.();
         this.visualBoards.setViewportSize(entries[0]?.contentRect);
         if (!this.hasCentered) this.deskCamera.ensureInitialFrame();
         this.#repositionFloatingPopoverOnResize();
@@ -905,6 +913,7 @@ export default class JournalCanvas {
     this.threadFrame = this.threadTime = null;
     this.zoomFrame = null;
     this.viewport.stopEdgePan();
+    this.viewport.dispose?.();
     this.root.ownerDocument.defaultView?.clearTimeout(this.wheelHintTimer);
     if (this.wheelEdit?.timer) this.root.ownerDocument.defaultView?.clearTimeout(this.wheelEdit.timer);
     this.wheelEdit = null;
