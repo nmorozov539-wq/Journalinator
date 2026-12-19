@@ -4,9 +4,10 @@ import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
 import {
   TRANSFER_VERSION, NOTE_SCHEMA_VERSION, MAX_TRANSFER_NOTES, MAX_TRANSFER_TEXT,
   MAX_TRANSFER_BODY, MAX_TRANSFER_LABELS,
-  buildPrivateTransfer, importPrivateTransfer, countTransferDrops,
+  buildPrivateTransfer, buildClipboardTransfer, importPrivateTransfer, countTransferDrops,
   rotatedCardBounds, boundsOverlap, findFreeSpot
 } from "../scripts/private-transfer.mjs";
+import { placeNewMember, containsCorkPoint } from "../scripts/visual-boards.mjs";
 import { privateStore } from "../scripts/store/private-store.mjs";
 import { t } from "../scripts/i18n.mjs";
 import { getLayout } from "../scripts/layouts/registry.mjs";
@@ -576,4 +577,248 @@ test("A2/A9: untouched template metadata travels through private copy/transfer a
   });
   assert.deepEqual(parsed.placeholderSlots, { title: true, image: true, annotation: true });
   assert.equal(parsed.presentation, "profile");
+});
+
+test("automatic transfer import falls back to recipient cork near board centre for a far source", () => {
+  const source = emptyWorkspace();
+  source.layout.subBoards = {
+    distant: { x: 5000, y: 5000, width: 3000, height: 2000, name: "Distant" }
+  };
+  source.notes.far = note("far", "# Far\n\nTravels");
+  source.layout.cards.far = card(6500, 6300, {
+    sizing: { mode: "manual", width: 300, minHeight: 150 },
+    autoSizeOrigin: { x: 6650, y: 6300 }
+  });
+  source.layout.labels["label-far"] = {
+    text: "Attached far label", x: 1, y: 2, size: 16, color: "", stamp: "skull",
+    noteId: "far", corner: "bottom-left"
+  };
+  source.layout.pins.pinFar = { noteId: "far", x: 0.25, y: 0.75, isDefault: false };
+  source.layout.pinLinks.internal = { source: "n:far:main", target: "p:pinFar" };
+
+  const destination = emptyWorkspace();
+  const board = { x: 0, y: 0, width: 1200, height: 900, name: "Recipient" };
+  destination.layout.subBoards = { board };
+  destination.notes.existingA = note("existingA", "Existing A");
+  destination.layout.cards.existingA = card(120, 140, {
+    sizing: { mode: "manual", width: 240, minHeight: 120 },
+    autoSizeOrigin: { x: 240, y: 140 }
+  });
+  destination.notes.existingB = note("existingB", "Existing B");
+  destination.layout.cards.existingB = card(640, 180, {
+    sizing: { mode: "manual", width: 240, minHeight: 120 },
+    autoSizeOrigin: { x: 760, y: 180 }
+  });
+  const destinationBefore = JSON.stringify(destination);
+
+  const packed = buildPrivateTransfer(source, ["far"], {
+    fromUserId: sender.id, toUserId: recipient.id
+  });
+  packed.notes[0].card.boardId = "foreign";
+  const sourceBefore = JSON.stringify(source);
+  const imported = importPrivateTransfer(destination, packed, recipient.id);
+
+  assert.equal(imported.imported.length, 1);
+  const newId = imported.imported[0];
+  const placed = imported.workspace.layout.cards[newId];
+  assert.equal(placed.boardId, "board", "the destination board is selected, never a foreign board ID");
+  assert.equal(placeNewMember(imported.workspace.layout.subBoards, placed, "cards", placed.boardId),
+    "board");
+  assert.equal(containsCorkPoint(board, placed.autoSizeOrigin), true);
+  assert.deepEqual(placed.autoSizeOrigin, { x: 600, y: 450 },
+    "the main pin lands at the recipient board centre");
+  assert.equal(placed.rotation, 0);
+  assert.deepEqual(placed.sizing, { mode: "manual", width: 300, minHeight: 150 });
+  assert.equal(boundsOverlap(
+    rotatedCardBounds(placed, imported.workspace.notes[newId]),
+    rotatedCardBounds(imported.workspace.layout.cards.existingA,
+      imported.workspace.notes.existingA)
+  ), false);
+  assert.equal(boundsOverlap(
+    rotatedCardBounds(placed, imported.workspace.notes[newId]),
+    rotatedCardBounds(imported.workspace.layout.cards.existingB,
+      imported.workspace.notes.existingB)
+  ), false);
+  assert.deepEqual(imported.workspace.layout.cards.existingA,
+    destination.layout.cards.existingA, "existing cards never move");
+  assert.deepEqual(imported.workspace.layout.cards.existingB,
+    destination.layout.cards.existingB, "existing cards never move");
+  const label = Object.values(imported.workspace.layout.labels)
+    .find(entry => entry.noteId === newId);
+  assert.equal(label?.text, "Attached far label");
+  assert.equal(Object.keys(imported.workspace.layout.pins).length, 1,
+    "the referenced attached pin still travels");
+  assert.equal(Object.keys(imported.workspace.layout.pinLinks).length, 1);
+  assert.equal(JSON.stringify(destination), destinationBefore, "destination input is untouched");
+  assert.equal(JSON.stringify(source), sourceBefore, "source workspace is untouched");
+});
+
+test("automatic fallback handles negative boards, rotated translated origins and crowded cork", () => {
+  const source = emptyWorkspace();
+  source.layout.subBoards = {
+    far: { x: -9000, y: -9000, width: 3000, height: 2000, name: "Far" }
+  };
+  source.notes.turned = note("turned", "# Turned\n\nRotated");
+  source.layout.cards.turned = card(-7000, -6500, {
+    sizing: { mode: "manual", width: 260, minHeight: 110 },
+    rotation: 75,
+    autoSizeOrigin: { x: -6860, y: -6440 }
+  });
+  const packed = buildPrivateTransfer(source, ["turned"], {
+    fromUserId: sender.id, toUserId: recipient.id
+  });
+
+  const destination = emptyWorkspace();
+  const board = { x: -900, y: -700, width: 1200, height: 900, name: "Negative" };
+  destination.layout.subBoards = { neg: board };
+  destination.notes.center = note("center", "Existing centred blocker");
+  destination.layout.cards.center = card(-500, -330, {
+    sizing: { mode: "manual", width: 400, minHeight: 160 },
+    autoSizeOrigin: { x: -300, y: -330 }
+  });
+
+  const imported = importPrivateTransfer(destination, packed, recipient.id);
+  const newId = imported.imported[0];
+  const placed = imported.workspace.layout.cards[newId];
+  assert.equal(placed.boardId, "neg");
+  assert.equal(placed.rotation, 75);
+  assert.equal(placeNewMember(imported.workspace.layout.subBoards, placed, "cards", placed.boardId),
+    "neg");
+  assert.equal(containsCorkPoint(board, placed.autoSizeOrigin), true,
+    "the rotated translated main pin stays on the negative-origin board cork");
+  assert.ok(Math.abs((placed.autoSizeOrigin.x - placed.x) - 140) < 1e-6,
+    "the translated main-pin offset travels with the card");
+  assert.ok(Math.abs((placed.autoSizeOrigin.y - placed.y) - 60) < 1e-6,
+    "the translated main-pin offset travels with the card");
+  assert.equal(boundsOverlap(
+    rotatedCardBounds(placed, imported.workspace.notes[newId]),
+    rotatedCardBounds(imported.workspace.layout.cards.center,
+      imported.workspace.notes.center)
+  ), false, "the rotated fallback footprint avoids the crowded centre");
+  const dx = placed.autoSizeOrigin.x - (board.x + board.width / 2);
+  const dy = placed.autoSizeOrigin.y - (board.y + board.height / 2);
+  assert.ok(Math.sqrt(dx * dx + dy * dy) < 600,
+    "the fallback remains near the recipient board centre");
+});
+
+test("automatic fallback skips a crowded board and orders recipients by distance then ID", () => {
+  const source = emptyWorkspace();
+  source.notes.far = note("far", "# Ordering\n\nBody");
+  source.layout.cards.far = card(-110, 10000, {
+    sizing: { mode: "manual", width: 220, minHeight: 120 },
+    autoSizeOrigin: { x: 0, y: 10000 }
+  });
+  const packed = buildPrivateTransfer(source, ["far"], {
+    fromUserId: sender.id, toUserId: recipient.id
+  });
+
+  const destination = emptyWorkspace();
+  const nearBoard = { x: -600, y: -450, width: 1200, height: 900, name: "Near crowded" };
+  const leftBoard = { x: -4600, y: -450, width: 1200, height: 900, name: "A" };
+  const rightBoard = { x: 3400, y: -450, width: 1200, height: 900, name: "B" };
+  destination.layout.subBoards = { near: nearBoard, b: rightBoard, a: leftBoard };
+  for (let index = 0; index < 3; index++) {
+    const id = `blocker${index}`;
+    destination.notes[id] = note(id, "Blocker");
+    destination.layout.cards[id] = card(-1000 + index * 600, -500, {
+      sizing: { mode: "manual", width: 800, minHeight: 1600 },
+      autoSizeOrigin: { x: -600 + index * 600, y: -500 }
+    });
+  }
+  const blockersBefore = JSON.stringify(destination.layout.cards);
+
+  const imported = importPrivateTransfer(destination, packed, recipient.id);
+  const newId = imported.imported[0];
+  const placed = imported.workspace.layout.cards[newId];
+  assert.equal(placed.boardId, "a",
+    "closest crowded board is skipped, then equal-distance boards sort by stable ID");
+  assert.equal(placeNewMember(imported.workspace.layout.subBoards, placed, "cards", placed.boardId),
+    "a");
+  assert.equal(containsCorkPoint(leftBoard, placed.autoSizeOrigin), true);
+  assert.equal(containsCorkPoint(nearBoard, placed.autoSizeOrigin), false);
+  assert.equal(containsCorkPoint(rightBoard, placed.autoSizeOrigin), false);
+  for (const id of Object.keys(destination.notes)) {
+    assert.deepEqual(imported.workspace.layout.cards[id], destination.layout.cards[id],
+      "existing cards never move");
+  }
+  assert.equal(JSON.stringify(destination.layout.cards), blockersBefore);
+
+  const full = {
+    ...destination,
+    layout: { ...destination.layout, subBoards: { near: nearBoard } }
+  };
+  const fullBefore = JSON.stringify(full);
+  assert.throws(() => importPrivateTransfer(full, packed, recipient.id), /board.*cork/i,
+    "a board with no legal free placement remains refused");
+  assert.equal(JSON.stringify(full), fullBefore, "a refused multi-card import writes nothing");
+});
+
+test("automatic fallback permits paper overhang with only the main pin on cork", () => {
+  const source = emptyWorkspace();
+  source.layout.subBoards = {
+    distant: { x: 6000, y: 6000, width: 3000, height: 2000, name: "Distant" }
+  };
+  source.notes.overhang = note("overhang", "# Overhang\n\nWide rotated paper");
+  source.layout.cards.overhang = card(7000, 6500, {
+    sizing: { mode: "manual", width: 800, minHeight: 1600 },
+    rotation: 45,
+    autoSizeOrigin: { x: 7200, y: 6510 }
+  });
+  const packed = buildPrivateTransfer(source, ["overhang"], {
+    fromUserId: sender.id, toUserId: recipient.id
+  });
+  const destination = emptyWorkspace();
+  const board = { x: 0, y: 0, width: 480, height: 480, name: "Small board" };
+  destination.layout.subBoards = { small: board };
+  const imported = importPrivateTransfer(destination, packed, recipient.id);
+  const newId = imported.imported[0];
+  const placed = imported.workspace.layout.cards[newId];
+  assert.equal(placed.boardId, "small");
+  assert.equal(placeNewMember(imported.workspace.layout.subBoards, placed, "cards", placed.boardId),
+    "small");
+  assert.equal(containsCorkPoint(board, placed.autoSizeOrigin), true);
+  const bounds = rotatedCardBounds(placed, imported.workspace.notes[newId]);
+  assert.ok(bounds.left < board.x || bounds.top < board.y
+    || bounds.right > board.x + board.width || bounds.bottom > board.y + board.height,
+  "the card footprint overhangs the small board while membership stays valid");
+});
+
+test("automatic fallback never applies to clipboard imports or explicit placement", () => {
+  const source = emptyWorkspace();
+  source.layout.subBoards = {
+    distant: { x: 5000, y: 5000, width: 3000, height: 2000, name: "Distant" }
+  };
+  source.notes.far = note("far", "# Clipboard far\n\nBody");
+  source.layout.cards.far = card(6500, 6300, {
+    sizing: { mode: "manual", width: 260, minHeight: 130 },
+    autoSizeOrigin: { x: 6630, y: 6300 }
+  });
+  const destination = emptyWorkspace();
+  destination.layout.subBoards = {
+    board: { x: 0, y: 0, width: 1200, height: 900, name: "Recipient" }
+  };
+  const clipboard = buildClipboardTransfer({ kind: "private", workspace: source }, {
+    noteIds: ["far"], fromUserId: sender.id, toUserId: recipient.id
+  });
+  assert.throws(() => importPrivateTransfer(destination, clipboard, recipient.id, {
+    placement: null, preserveRelative: false
+  }), /board.*cork/i, "clipboard publication does not gain the automatic cork fallback");
+  assert.throws(() => importPrivateTransfer(destination, clipboard, recipient.id, {
+    placement: { x: 6500, y: 6300 }, preserveRelative: true
+  }), /board.*cork/i);
+
+  const transfer = buildPrivateTransfer(source, ["far"], {
+    fromUserId: sender.id, toUserId: recipient.id
+  });
+  assert.throws(() => importPrivateTransfer(destination, transfer, recipient.id, {
+    placement: { x: 5000, y: 5000 }
+  }), /board.*cork/i, "an explicit invalid target is rejected without fallback");
+  assert.throws(() => importPrivateTransfer(destination, transfer, recipient.id, {
+    placement: { x: Number.NaN, y: 450 }
+  }), /board.*cork/i, "a malformed explicit target is rejected without fallback");
+  const empty = emptyWorkspace();
+  empty.layout.subBoards = {};
+  assert.throws(() => importPrivateTransfer(empty, transfer, recipient.id), /board.*cork/i,
+    "an empty boards map has no fallback destination");
+  assert.deepEqual(empty.layout.cards, {}, "a refused import never moves or creates cards");
 });

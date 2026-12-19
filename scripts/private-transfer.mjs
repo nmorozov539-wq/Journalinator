@@ -34,9 +34,9 @@ import { normalizeTemplateMeta } from "./templates.mjs";
 import { normalizeCreationTypeId } from "./creation-provenance.mjs";
 import { CLIPBOARD_VERSION } from "./clipboard-model.mjs";
 import { t } from "./i18n.mjs";
-import { placeNewMember } from "./visual-boards.mjs";
+import { placeNewMember, validBoard } from "./visual-boards.mjs";
 import { freeSpotCandidates } from "./board/free-spot.mjs";
-import { originFromBox } from "./sizing/geometry.mjs";
+import { originFromBox, translateForAutoOrigin } from "./sizing/geometry.mjs";
 
 export const TRANSFER_VERSION = 2;
 export const NOTE_SCHEMA_VERSION = 2;
@@ -938,7 +938,8 @@ function importLabels(labels, { oldNoteId, newNoteId, usedLabelIds, allocate = f
   return imported;
 }
 
-function importCard(sourceCard, note, recipientId, cards, notes, subBoards, translation = null) {
+function importCard(sourceCard, note, recipientId, cards, notes, subBoards, translation = null,
+  allowBoardFallback = false) {
   const sizing = normalizeSizing(sourceCard?.sizing);
   const size = cardPlacementSize({ ...sourceCard, sizing }, note);
   const sourceX = finite(sourceCard?.x) ? sourceCard.x : 0;
@@ -952,9 +953,45 @@ function importCard(sourceCard, note, recipientId, cards, notes, subBoards, tran
     return { x: spot.x, y: spot.y, autoSizeOrigin: origin, rotation };
   };
   const accept = spot => !!placeNewMember(subBoards, candidateCard(spot));
-  const spot = translation
+  let spot = translation
     ? { x: sourceX + translation.x, y: sourceY + translation.y }
     : findFreeSpot(cards, size.width, size.height, sourceX, sourceY, rotation, { notes, accept });
+  if (!spot && allowBoardFallback && !translation) {
+    const sourceOrigin = sourceCard?.autoSizeOrigin;
+    const hasOrigin = finite(sourceOrigin?.x) && finite(sourceOrigin?.y);
+    const sourcePin = hasOrigin
+      ? { x: sourceOrigin.x, y: sourceOrigin.y }
+      : originFromBox({ x: sourceX, y: sourceY, w: size.width, h: size.height }, rotation);
+    const boardCenter = board => ({
+      x: board.x + board.width / 2,
+      y: board.y + board.height / 2
+    });
+    const boards = Object.entries(subBoards && typeof subBoards === "object" ? subBoards : {})
+      .filter(([id, board]) => typeof id === "string" && validBoard(board))
+      .sort(([aid, a], [bid, b]) => {
+        const ac = boardCenter(a);
+        const bc = boardCenter(b);
+        const ad = (ac.x - sourcePin.x) ** 2 + (ac.y - sourcePin.y) ** 2;
+        const bd = (bc.x - sourcePin.x) ** 2 + (bc.y - sourcePin.y) ** 2;
+        if (ad !== bd) return ad - bd;
+        return aid < bid ? -1 : aid > bid ? 1 : 0;
+      });
+    for (const [boardId, board] of boards) {
+      const pin = boardCenter(board);
+      const center = hasOrigin
+        ? {
+          x: pin.x - (sourceOrigin.x - sourceX),
+          y: pin.y - (sourceOrigin.y - sourceY)
+        }
+        : translateForAutoOrigin({ origin: pin, w: size.width, h: size.height, rotation });
+      spot = findFreeSpot(cards, size.width, size.height, center.x, center.y, rotation, {
+        notes,
+        accept: candidate => accept(candidate)
+          && placeNewMember(subBoards, candidateCard(candidate)) === boardId
+      });
+      if (spot) break;
+    }
+  }
   if (!spot || !accept(spot)) throw new Error(t("JN.Board.ChooseDestination"));
   const origin = candidateCard(spot).autoSizeOrigin;
   const boardId = placeNewMember(subBoards, candidateCard(spot));
@@ -1000,8 +1037,10 @@ function assertTransfer(transfer) {
  * Deep-copies a v2 transfer into `workspace`. Note, card, link, label, pin and pin-link ids are
  * regenerated; links and route waypoints are remapped only when their target note is part of the
  * transfer. Cards keep sizing/origin/rotation/anchors but are placed near their original positions
- * using rotated AABB footprints without overlapping destination cards. The recipient is the new
- * owner/author; the input workspace/transfer are never mutated.
+ * using rotated AABB footprints without overlapping destination cards. Automatic non-clipboard
+ * imports without an explicit target fall back to a bounded search near valid recipient board
+ * centres, ordered by distance then stable board ID. The recipient is the new owner/author; the
+ * input workspace/transfer are never mutated.
  *
  * Returns `{ workspace, imported, droppedLinks, droppedWaypoints }` where `imported` is the list
  * of new note ids. Revision/history/activity identities are fresh because none are carried in the
@@ -1015,6 +1054,10 @@ export function importPrivateTransfer(workspace, transfer, recipientId, {
     throw new Error(t("JN.Transfer.UserMissing"));
   }
   assertTransfer(transfer);
+  if (placement !== null && placement !== undefined
+      && !(Number.isFinite(placement?.x) && Number.isFinite(placement?.y))) {
+    throw new Error(t("JN.Board.ChooseDestination"));
+  }
 
   let totalText = 0;
   let labelCount = 0;
@@ -1109,6 +1152,7 @@ export function importPrivateTransfer(workspace, transfer, recipientId, {
   } else if (preserveRelative === true) {
     translation = { x: finite(offset?.x) ? offset.x : 0, y: finite(offset?.y) ? offset.y : 0 };
   }
+  const allowBoardFallback = translation === null && transfer.clipboardVersion === undefined;
 
   for (const entry of transfer.notes) {
     const sourceNote = entry.note;
@@ -1142,7 +1186,7 @@ export function importPrivateTransfer(workspace, transfer, recipientId, {
     droppedWaypoints += linkResult.droppedWaypoints;
 
     const card = importCard(entry.card, note, recipientId, result.layout.cards, result.notes,
-      result.layout.subBoards, translation);
+      result.layout.subBoards, translation, allowBoardFallback);
     result.notes[newId] = note;
     result.layout.cards[newId] = card;
     for (const [oldPinId, pin] of Object.entries(entry.pins ?? {})) {

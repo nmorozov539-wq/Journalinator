@@ -508,7 +508,7 @@
 }
 .jn-transfer-popover {
   position: absolute;
-  z-index: 40;
+  z-index: 46;
   top: 54px;
   right: 12px;
   width: min(340px, calc(100% - 24px));
@@ -531,8 +531,11 @@
 .jn-transfer-head h4 {
   flex: 1;
   margin: 0;
+  font-family: inherit;
   font-size: 13px;
   font-weight: 600;
+  color: var(--jn-text);
+  text-shadow: none;
 }
 .jn-transfer-close {
   flex: none;

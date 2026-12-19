@@ -26,6 +26,10 @@ import {
   applyTransferSummary, cleanTransferRecords, partitionExpiredTransfers, validateTransferRecord
 } from "./private-store/transfers.mjs";
 import {
+  activeProvisionedWorkspacePage, directTransferError, isDirectReceiptId
+} from "./private-store/direct-transfers.mjs";
+import { DirectDelivery } from "./private-store/direct-delivery.mjs";
+import {
   PrivateIncompatibleFormat, emptyWorkspace, inspectWorkspace, requireCurrentWorkspace
 } from "./private-store/workspace.mjs";
 import {
@@ -38,6 +42,12 @@ import {
   recordHistory as recordHistoryAdapter,
   recordPreRestore as recordPreRestoreAdapter
 } from "./private-store/history.mjs";
+import {
+  OUTBOX_FLAG, PROVISION_FLAG, OUTBOX_PROVISION_PENDING, WORKSPACE_PROVISION_PENDING,
+  desiredOutboxOwnership, outboxPageProblem, pendingOutboxGrantProblem,
+  trustedOutboxGrantProblem, scanProvisionRegistry, outboxSetupConflict,
+  lookupTrustedOutbox, lookupTrustedOutboxByPage, listEligibleOutboxRecipients
+} from "./private-store/outboxes.mjs";
 
 const MODULE_ID = "fvtt-journalinator";
 const PRIVATE_TYPE = "text";
@@ -45,11 +55,7 @@ const FLAG = "private";
 const TRANSFERS_FLAG = "transfers";
 const SENT_TRANSFERS_FLAG = "sentTransferReceipts";
 const ASSIGNMENTS_FLAG = "pendingAssignments";
-const PROVISION_FLAG = "privateProvisioning";
-const WORKSPACE_PROVISION_PENDING = "workspaceProvision";
-const OUTBOX_PROVISION_PENDING = "outboxProvision";
 const WORKSPACE_RELEASE_FIELD = "workspaceRelease";
-const OUTBOX_FLAG = "privateOutbox";
 const MAX_NAME_LENGTH = 100;
 const PROVISION_CANDIDATES = 16;
 
@@ -142,9 +148,9 @@ function sameOwnership(left, right) {
   return keys.every(key => Object.hasOwn(b, key) && Number(a[key]) === Number(b[key]));
 }
 
-async function updateOwnership(page, ownerId = null) {
+async function updateOwnership(page, ownerId = null, intended = null) {
   if (!page || typeof page.update !== "function") return;
-  const desired = desiredOwnership(page, ownerId);
+  const desired = intended ?? desiredOwnership(page, ownerId);
   if (sameOwnership(page.ownership, desired)) return;
   const updated = await page.update({ ownership: desired }, { recursive: false });
   if (updated === null || updated === false || !sameOwnership(page.ownership, desired)) {
@@ -152,7 +158,31 @@ async function updateOwnership(page, ownerId = null) {
   }
 }
 
+/** Fresh stored page read. Foundry returns a detached snapshot usable only for verification. */
+async function readPageFresh(container, id) {
+  const DocumentClass = globalThis.JournalEntryPage;
+  const database = DocumentClass?.database;
+  if (typeof database?.get !== "function") return container.pages.get(id) ?? null;
+  const pages = await database.get(DocumentClass, {
+    parent: container, query: { _id: id }
+  }, game.user);
+  return pages?.find(candidate => candidate.id === id) ?? null;
+}
+
 class PrivateStore {
+  #direct;
+
+  constructor() {
+    this.#direct = new DirectDelivery({
+      store: this,
+      readPageFresh,
+      queuePageWrite,
+      withWorkspaceLock,
+      importAccepted: (pageId, actorId, receiptId, transfer) =>
+        this.#importDirectAccepted(pageId, actorId, receiptId, transfer)
+    });
+  }
+
   /** The private journal container entry. Also hosts pending transfer flags. */
   container() {
     const ids = getContainerIds();
@@ -167,8 +197,15 @@ class PrivateStore {
   }
 
   outboxes() {
-    return [...(this.container()?.pages ?? [])].filter(page =>
-      page.flags?.[MODULE_ID]?.[OUTBOX_FLAG]?.ownerUserId);
+    const container = this.container();
+    if (!container) return [];
+    const scan = scanProvisionRegistry(container);
+    if (!scan.ok) return [];
+    const ids = new Set();
+    for (const entry of Object.values(scan.entries)) {
+      if (entry.outboxPageId) ids.add(entry.outboxPageId);
+    }
+    return [...(container.pages ?? [])].filter(page => ids.has(page.id));
   }
 
   provisioningRegistry() {
@@ -211,16 +248,6 @@ class PrivateStore {
     return record.pageId;
   }
 
-  async #readPageFresh(container, id) {
-    const DocumentClass = globalThis.JournalEntryPage;
-    const database = DocumentClass?.database;
-    if (typeof database?.get !== "function") return container.pages.get(id) ?? null;
-    const pages = await database.get(DocumentClass, {
-      parent: container, query: { _id: id }
-    }, game.user);
-    return pages?.find(candidate => candidate.id === id) ?? null;
-  }
-
   #pageKindProblem(page, userId, kind) {
     if (!page || typeof page.id !== "string") return "missing";
     if (page.type !== PRIVATE_TYPE) return "type";
@@ -238,12 +265,7 @@ class PrivateStore {
       return null;
     }
     if (kind === "outbox") {
-      if (Object.hasOwn(moduleFlags, FLAG)) return "kind";
-      const flags = moduleFlags[OUTBOX_FLAG];
-      if (!flags || typeof flags !== "object" || Array.isArray(flags)) return "kind";
-      if (flags.ownerUserId !== userId) return "kind";
-      if (flags.ready !== true && flags.ready !== false) return "kind";
-      return null;
+      return outboxPageProblem(page, userId, { requireReady: false });
     }
     return "kind";
   }
@@ -499,24 +521,30 @@ class PrivateStore {
   #outboxPageData(user) {
     return {
       name: `${user.name ?? user.id} Outbox`, type: PRIVATE_TYPE,
-      system: {}, ownership: { default: NONE(), [user.id]: OWNER() },
+      system: {}, ownership: desiredOutboxOwnership(user.id),
       flags: { [MODULE_ID]: { [OUTBOX_FLAG]: { ownerUserId: user.id, version: 1, ready: false } } }
     };
   }
 
-  async #repairPendingOwnership(page, user) {
-    if (this.#pendingGrantProblem(page, user.id)) throw this.#provisionError(user);
-    if (!sameOwnership(page.ownership, desiredOwnership(page, user.id))) {
-      await updateOwnership(page, user.id);
+  async #repairPendingOwnership(page, user, kind = "workspace") {
+    if (kind === "outbox") {
+      if (pendingOutboxGrantProblem(page, user.id)) throw this.#provisionError(user);
+    } else if (this.#pendingGrantProblem(page, user.id)) {
+      throw this.#provisionError(user);
     }
-    if (!sameOwnership(page.ownership, desiredOwnership(page, user.id))) {
+    const desired = kind === "outbox"
+      ? desiredOutboxOwnership(user.id) : desiredOwnership(page, user.id);
+    if (!sameOwnership(page.ownership, desired)) {
+      await updateOwnership(page, user.id, desired);
+    }
+    if (!sameOwnership(page.ownership, desired)) {
       throw this.#provisionError(user);
     }
   }
 
   async #readCreatedWinner(container, id) {
-    let winner = await this.#readPageFresh(container, id);
-    if (!winner) winner = await this.#readPageFresh(container, id);
+    let winner = await readPageFresh(container, id);
+    if (!winner) winner = await readPageFresh(container, id);
     return winner;
   }
 
@@ -567,11 +595,11 @@ class PrivateStore {
         isParticipatingPlayer(user));
       return page;
     }
-    await this.#repairPendingOwnership(page, user);
+    await this.#repairPendingOwnership(page, user, "outbox");
     if (page.flags?.[MODULE_ID]?.[OUTBOX_FLAG]?.ready === false) {
       await page.update({ [`flags.${MODULE_ID}.${OUTBOX_FLAG}.ready`]: true });
     }
-    if (!sameOwnership(page.ownership, desiredOwnership(page, user.id))
+    if (!sameOwnership(page.ownership, desiredOutboxOwnership(user.id))
         || page.flags?.[MODULE_ID]?.[OUTBOX_FLAG]?.ready !== true) {
       throw this.#provisionError(user);
     }
@@ -598,7 +626,7 @@ class PrivateStore {
     for (let attempt = 0; attempt < PROVISION_CANDIDATES; attempt++) {
       const id = candidatePageId(seed, attempt);
       if (container.pages.get(id)) continue;
-      if (await this.#readPageFresh(container, id)) continue;
+      if (await readPageFresh(container, id)) continue;
       await this.#writeProvisionPending(user, pendingField, id, kind);
       pendingWritten = true;
       const outcome = await this.#attemptProvisionCreate(user, container, id, pageData, kind);
@@ -620,6 +648,8 @@ class PrivateStore {
   async #ensureOutboxFor(user) {
     const container = this.container();
     if (!container) throw new Error(t("JN.Private.ContainerMissing"));
+    const scan = scanProvisionRegistry(container);
+    if (!scan.ok || outboxSetupConflict(scan, user.id)) throw this.#provisionError(user);
     const entry = this.#registryEntry(user);
     const registeredId = this.#registryBinding(entry, "outboxPageId", user);
     const pendingId = this.#pendingProvision(
@@ -627,13 +657,8 @@ class PrivateStore {
     if (registeredId && pendingId && registeredId !== pendingId) {
       throw this.#provisionError(user);
     }
-    const candidates = this.outboxes().filter(page =>
-      page.flags[MODULE_ID][OUTBOX_FLAG].ownerUserId === user.id);
-    if (candidates.length > 1
-        || (registeredId && candidates.some(page => page.id !== registeredId))
-        || (!registeredId && pendingId && candidates.some(page => page.id !== pendingId))) {
-      throw this.#provisionError(user);
-    }
+    // Resolve only parent-bound/pending page ids. Editable outbox-like page metadata never
+    // authorizes adoption or reader grants on its own.
     let outbox = null;
     if (registeredId) {
       const existing = container.pages.get(registeredId) ?? null;
@@ -649,20 +674,21 @@ class PrivateStore {
         outbox = existing;
       }
     }
-    if (!outbox && !pendingId && candidates.length === 1) {
-      outbox = candidates[0];
-      if (this.#pageKindProblem(outbox, user.id, "outbox")) throw this.#provisionError(user);
-    }
     if (pendingId) {
       return this.#resumeProvisionedPage(user, container, "outbox", pendingId, registeredId);
     }
     if (outbox) {
       if (outbox.flags?.[MODULE_ID]?.[OUTBOX_FLAG]?.ready !== true
-          || !sameOwnership(outbox.ownership, desiredOwnership(outbox, user.id))) {
+          || trustedOutboxGrantProblem(outbox, user.id)) {
         throw this.#provisionError(user);
       }
-      if (registeredId !== outbox.id) {
-        await this.#bindProvision(user.id, { outboxPageId: outbox.id });
+      const desired = desiredOutboxOwnership(user.id);
+      if (!sameOwnership(outbox.ownership, desired)) {
+        await updateOwnership(outbox, user.id, desired);
+      }
+      if (!sameOwnership(outbox.ownership, desired)
+          || outbox.flags?.[MODULE_ID]?.[OUTBOX_FLAG]?.ready !== true) {
+        throw this.#provisionError(user);
       }
       return outbox;
     }
@@ -734,6 +760,141 @@ class PrivateStore {
 
   pendingAssignments() {
     return this.container()?.flags?.[MODULE_ID]?.[ASSIGNMENTS_FLAG];
+  }
+
+  /** Validated outbox descriptor for later direct transport, or null on any refusal. */
+  trustedOutbox(userId, options = {}) {
+    return lookupTrustedOutbox(userId, { container: this.container(), ...options });
+  }
+
+  /** Validated outbox descriptor looked up by page id through the trusted parent binding. */
+  trustedOutboxByPage(pageId, options = {}) {
+    return lookupTrustedOutboxByPage(pageId, { container: this.container(), ...options });
+  }
+
+  /** Peer recipients with trusted outboxes and active bound workspaces, without workspace reads. */
+  eligibleOutboxRecipients(options = {}) {
+    return listEligibleOutboxRecipients({ container: this.container(), ...options });
+  }
+
+  /** Trusted active-workspace-bound outbox descriptor, or null on any refusal. */
+  directOutbox(userId = game.user?.id) {
+    return this.#direct.outbox(userId);
+  }
+
+  directOutboxOffer(senderId, operationId, options = {}) {
+    return this.#direct.outboxOffer(senderId, operationId, options);
+  }
+
+  addDirectOffer(senderId, rawOffer) {
+    return this.#direct.addOffer(senderId, rawOffer);
+  }
+
+  directInbox(viewerId = game.user?.id, options = {}) {
+    return this.#direct.inbox(viewerId, options);
+  }
+
+  directOutstandingOffers(userId = game.user?.id, options = {}) {
+    return this.#direct.outstandingOffers(userId, options);
+  }
+
+  directPendingOfferCounts(recipientId, options = {}) {
+    return this.#direct.pendingOfferCounts(recipientId, options);
+  }
+
+  acceptDirectTransfer(transferId, expectedFingerprint, actorId = game.user?.id) {
+    return this.#direct.accept(transferId, expectedFingerprint, actorId);
+  }
+
+  declineDirectTransfer(transferId, expectedFingerprint, actorId = game.user?.id) {
+    return this.#direct.decline(transferId, expectedFingerprint, actorId);
+  }
+
+  #liveEmbeddedWorkspacePage(pageId, freshPage, recipientId = null) {
+    const container = this.container();
+    if (!container || !freshPage) return null;
+    const live = container.pages?.get?.(pageId) ?? null;
+    if (!live || live.id !== pageId || live.id !== freshPage.id
+        || typeof live.update !== "function") return null;
+    if (live.type !== freshPage.type
+        || !sameOwnership(live.ownership, freshPage.ownership)) return null;
+    const liveFlags = this.flags(live);
+    const freshFlags = this.flags(freshPage);
+    for (const field of ["ownerUserId", "pendingOwnerUserId", "state", "provisioningState"]) {
+      if (liveFlags[field] !== freshFlags[field]) return null;
+    }
+    if (recipientId) {
+      let active = null;
+      try { active = this.activeFor(recipientId); } catch { active = null; }
+      if (!active || active.id !== pageId || this.assignmentProblem(live, recipientId)) {
+        return null;
+      }
+    }
+    return live;
+  }
+
+  async #verifyAcceptedPersisted(pageId, transferId, importedNoteIds, expectedRev, {
+    requireWorkspaceNotes = false
+  } = {}) {
+    const container = this.container();
+    if (!container) return null;
+    const fresh = await readPageFresh(container, pageId);
+    if (!fresh || fresh.id !== pageId) return null;
+    const rev = Number.isFinite(this.flags(fresh).rev) ? this.flags(fresh).rev : 0;
+    if (expectedRev !== null && rev !== expectedRev) return null;
+    if (!this.acceptedTransfers(fresh).includes(transferId)) return null;
+    const expectedIds = [...new Set((Array.isArray(importedNoteIds) ? importedNoteIds : [])
+      .filter(id => typeof id === "string" && id && id.length <= 64))];
+    const receiptNotes = this.acceptedTransferNoteIds(fresh, transferId);
+    if (receiptNotes.length !== expectedIds.length
+        || expectedIds.some(id => !receiptNotes.includes(id))) return null;
+    if (requireWorkspaceNotes && expectedIds.length) {
+      try {
+        if (!this.workspaceHasNotes(fresh, expectedIds)) return null;
+      } catch {
+        return null;
+      }
+    }
+    return fresh;
+  }
+
+  async #importDirectAccepted(pageId, actorId, receiptId, transfer) {
+    return queuePageWrite(pageId, () => withWorkspaceLock(pageId, async () => {
+      const container = this.container();
+      if (!container) throw directTransferError("noWorkspace", "JN.Transfer.NoPrivateSpace");
+      let active = null;
+      try { active = this.activeFor(actorId); } catch { active = null; }
+      if (!active || active.id !== pageId) {
+        throw directTransferError("noWorkspace", "JN.Transfer.NoPrivateSpace");
+      }
+      const stored = await readPageFresh(container, pageId);
+      if (!stored || stored.id !== pageId || this.assignmentProblem(stored, actorId)
+          || !activeProvisionedWorkspacePage(stored, actorId)) {
+        throw directTransferError("noWorkspace", "JN.Transfer.NoPrivateSpace");
+      }
+      if (this.acceptedTransfers(stored).includes(receiptId)) {
+        return { alreadyAccepted: true, count: 0 };
+      }
+      const rev = Number.isFinite(this.flags(stored).rev) ? this.flags(stored).rev : 0;
+      const workspace = this.read(stored);
+      let result;
+      try {
+        result = importPrivateTransfer(workspace, transfer, actorId);
+      } catch (error) {
+        if (error?.message === t("JN.Board.ChooseDestination")) error.reason = "noDestination";
+        throw error;
+      }
+      try {
+        await this.#saveAcceptedNow(pageId, result.workspace, rev, receiptId,
+          result.imported, actorId, { requireWorkspaceNotes: true });
+      } catch (error) {
+        const verified = await this.#verifyAcceptedPersisted(
+          pageId, receiptId, result.imported, rev + 1, { requireWorkspaceNotes: true });
+        if (!verified) throw error;
+        rememberWorkspaceRevision(pageId, rev + 1);
+      }
+      return { alreadyAccepted: false, count: result.imported.length };
+    }));
   }
 
   /** Migrate legacy pending invitations once, before accepting any socket requests. */
@@ -998,13 +1159,19 @@ class PrivateStore {
         this.#saveAcceptedNow(page.id, workspace, expectedRev, transferId, importedNoteIds, recipientId)));
   }
 
-  async #saveAcceptedNow(pageId, workspace, expectedRev, transferId, importedNoteIds, recipientId) {
-    const page = this.findById(pageId);
-    if (!page || (recipientId && this.activeFor(recipientId)?.id !== pageId)) {
-      throw new Error(t("JN.Private.NotYours"));
+  async #saveAcceptedNow(pageId, workspace, expectedRev, transferId, importedNoteIds, recipientId, options = {}) {
+    const container = this.container();
+    if (!container) throw new Error(t("JN.Private.ContainerMissing"));
+    let activeRecipient = null;
+    if (recipientId) {
+      try { activeRecipient = this.activeFor(recipientId); } catch { activeRecipient = null; }
+      if (!activeRecipient || activeRecipient.id !== pageId) {
+        throw new Error(t("JN.Private.NotYours"));
+      }
     }
-    const stored = await readWorkspacePage(page);
-    if (!stored || (recipientId && this.assignmentProblem(stored, recipientId))) {
+    const stored = await readPageFresh(container, pageId);
+    if (!stored || stored.id !== pageId
+        || (recipientId && this.assignmentProblem(stored, recipientId))) {
       throw new Error(t("JN.Private.NotYours"));
     }
     const current = this.flags(stored);
@@ -1013,19 +1180,31 @@ class PrivateStore {
       throw new Error(t("JN.Private.SaveConflict"));
     }
     const clean = requireCurrentWorkspace(workspace, { rev });
-    const receipts = this.acceptedTransfers(page).filter(id => id !== transferId);
+    const receipts = this.acceptedTransfers(stored).filter(id => id !== transferId);
     receipts.push(transferId);
-    // Keep an acceptance receipt until its offer is removed or expires. Ordinary historical
-    // receipts still age out, so failed offer cleanup cannot cause an import to run twice.
+    // Keep an acceptance receipt until its relay/direct offer is removed or expires. Historical
+    // receipts still age out, but live direct offers protect their receipt from cap rollover.
     const offers = this.transfers();
+    const receiptOwner = recipientId ?? this.ownerId(stored);
+    const now = Date.now();
+    const needsDirectCheck = receipts.some(id =>
+      isDirectReceiptId(id) && !Object.hasOwn(offers, id));
+    const liveReceipts = needsDirectCheck && receiptOwner
+      ? await this.#direct.liveReceiptSet(receiptOwner, now)
+      : null;
     let remainingHistory = MAX_ACCEPTED_TRANSFERS;
     const retained = receipts.reverse().filter(id => {
       if (Object.hasOwn(offers, id)) return true;
+      if (receiptOwner && isDirectReceiptId(id)) {
+        if (liveReceipts?.incomplete) return true;
+        if (liveReceipts?.live.has(id)) return true;
+      }
       if (!remainingHistory) return false;
       remainingHistory--;
       return true;
     }).reverse();
-    const notesByReceipt = this.acceptedTransferNotes(stored);
+    const existingNotes = this.acceptedTransferNotes(stored);
+    const notesByReceipt = structuredClone(existingNotes);
     for (const id of Object.keys(notesByReceipt)) {
       if (!retained.includes(id)) delete notesByReceipt[id];
     }
@@ -1039,11 +1218,19 @@ class PrivateStore {
     };
     // Like every nested Foundry update, the receipt-note object merges rather than replaces.
     // Remove entries for receipts that fell out of the capped ring explicitly.
-    for (const id of Object.keys(this.acceptedTransferNotes(stored))) {
+    for (const id of Object.keys(existingNotes)) {
       if (retained.includes(id)) continue;
       changes[`flags.${MODULE_ID}.${FLAG}.acceptedTransferNotes.-=${id}`] = null;
     }
-    await page.update(changes);
+    const livePage = this.#liveEmbeddedWorkspacePage(pageId, stored, recipientId);
+    if (!livePage) throw new Error(t("JN.Private.NotYours"));
+    const updated = await livePage.update(changes);
+    if (updated === null || updated === false) {
+      throw directTransferError("stale", "JN.Transfer.Stale");
+    }
+    const persisted = await this.#verifyAcceptedPersisted(
+      pageId, transferId, importedNoteIds, rev + 1, options);
+    if (!persisted) throw directTransferError("stale", "JN.Transfer.Stale");
     rememberWorkspaceRevision(pageId, rev + 1);
     return { workspace: clean, rev: rev + 1 };
   }
@@ -1175,6 +1362,15 @@ class PrivateStore {
       throw new Error(t("JN.Transfer.RemoveFailed"));
     }
     return expired.length;
+  }
+
+  /**
+   * Owner-scoped direct maintenance: repair a missing accepted acknowledgement from a durable
+   * workspace receipt without importing, then physically prune this actor's own valid expired
+   * offers and decisions. Never writes another user's page, imports, or changes provisioning.
+   */
+  async maintainDirectTransfers({ now = Date.now() } = {}) {
+    return this.#direct.maintain({ now });
   }
 
   defaultName(user) {
@@ -1562,13 +1758,61 @@ class PrivateStore {
         failures.push({ stage: "workspace", pageId: page.id, error });
       }
     }
-    for (const outbox of this.outboxes().filter(page =>
-      page.flags[MODULE_ID][OUTBOX_FLAG].ownerUserId === userId)) {
-      try {
-        await updateOwnership(outbox);
-        await outbox.update({ [`flags.${MODULE_ID}.${OUTBOX_FLAG}.ready`]: false });
-      } catch (error) {
-        failures.push({ stage: "outbox", pageId: outbox.id, error });
+    const container = this.container();
+    if (container) {
+      const scan = scanProvisionRegistry(container);
+      if (!scan.ok) {
+        failures.push({
+          stage: "outbox", pageId: "", error: this.#provisionError({ id: userId, name: userId })
+        });
+      } else {
+        const clearedPages = new Set();
+        for (const [boundUserId, entry] of Object.entries(scan.entries)) {
+          if (boundUserId !== userId || !entry.outboxPageId) continue;
+          if (clearedPages.has(entry.outboxPageId)) continue;
+          const outbox = container.pages.get(entry.outboxPageId) ?? null;
+          if (!outbox) continue;
+          clearedPages.add(outbox.id);
+          try {
+            if (outboxSetupConflict(scan, boundUserId)
+                || outboxPageProblem(outbox, boundUserId, { requireReady: false })) {
+              throw this.#provisionError({ id: userId, name: userId });
+            }
+            // Owner cleanup is retryable after a partial ownership or ready write.
+            const alreadyCleared = sameOwnership(outbox.ownership, desiredOwnership(outbox, null));
+            if (!alreadyCleared && trustedOutboxGrantProblem(outbox, boundUserId)) {
+              throw this.#provisionError({ id: userId, name: userId });
+            }
+            await updateOwnership(outbox);
+            if (outbox.flags?.[MODULE_ID]?.[OUTBOX_FLAG]?.ready !== false) {
+              await outbox.update({ [`flags.${MODULE_ID}.${OUTBOX_FLAG}.ready`]: false });
+            }
+          } catch (error) {
+            failures.push({ stage: "outbox", pageId: outbox.id, error });
+          }
+        }
+        const remainingUsers = [...(globalThis.game?.users ?? [])]
+          .filter(user => user?.id !== userId);
+        for (const [boundUserId, entry] of Object.entries(scan.entries)) {
+          if (boundUserId === userId || !entry.outboxPageId) continue;
+          const outbox = container.pages.get(entry.outboxPageId) ?? null;
+          if (!outbox || !outbox.ownership || !Object.hasOwn(outbox.ownership, userId)) continue;
+          try {
+            if (outboxSetupConflict(scan, boundUserId)
+                || outbox.flags?.[MODULE_ID]?.[OUTBOX_FLAG]?.ready !== true
+                || outboxPageProblem(outbox, boundUserId, { requireReady: true })
+                || trustedOutboxGrantProblem(outbox, boundUserId)) {
+              throw this.#provisionError({ id: userId, name: userId });
+            }
+            const desired = desiredOutboxOwnership(boundUserId, { users: remainingUsers });
+            await updateOwnership(outbox, boundUserId, desired);
+            if (!sameOwnership(outbox.ownership, desired)) {
+              throw this.#provisionError({ id: userId, name: userId });
+            }
+          } catch (error) {
+            failures.push({ stage: "outbox", pageId: outbox.id, error });
+          }
+        }
       }
     }
     // A removed user must not leave an undeliverable copy in someone's pending inbox. This is a
@@ -1598,9 +1842,14 @@ class PrivateStore {
       if (owner && !existing.has(owner)) missing.add(owner);
       if (pending && !existing.has(pending)) missing.add(pending);
     }
-    for (const outbox of this.outboxes()) {
-      const owner = outbox.flags[MODULE_ID][OUTBOX_FLAG].ownerUserId;
-      if (owner && !existing.has(owner)) missing.add(owner);
+    const container = this.container();
+    const scan = container ? scanProvisionRegistry(container) : null;
+    if (scan?.ok) {
+      for (const [userId, entry] of Object.entries(scan.entries)) {
+        if ((entry.outboxPageId || entry.outboxProvision) && !existing.has(userId)) {
+          missing.add(userId);
+        }
+      }
     }
     for (const record of Object.values(this.transfers())) {
       if (typeof record?.fromUserId === "string" && !existing.has(record.fromUserId)) {
@@ -1698,18 +1947,29 @@ export function setPrivateSaveTransport(handler) {
 }
 
 let transferExpiryTimer = null;
+let directMaintenanceTask = null;
 
 /**
- * Authority-side maintenance sweep. Expired offers are removed from persisted flags even when no
- * client opens the inbox and no new transfer is created. Only the active GM tab that holds the
- * profile write lock runs it, so same-account tabs do not race the same deletions.
+ * Startup and periodic maintenance. Relay expiry keeps its active-GM authority guard; direct
+ * owner maintenance runs for any local actor without requiring a GM, repairs only that actor's
+ * outbox state, and never overlaps a previous sweep. One module timer prevents duplicate sweeps.
  */
 export function startPrivateTransferExpiry({ intervalMs = 60 * 60 * 1000 } = {}) {
   if (transferExpiryTimer) return transferExpiryTimer;
   const sweep = () => {
-    if (!game.user?.isGM || game.users?.activeGM?.id !== game.user.id || !hasWriteAuthority()) return;
-    void privateStore.expireTransfers().catch(error =>
-      console.error("Journalinator: private transfer expiry failed", error));
+    if (!game.user) return;
+    if (game.user.isGM && game.users?.activeGM?.id === game.user.id && hasWriteAuthority()) {
+      void privateStore.expireTransfers().catch(error =>
+        console.error("Journalinator: private transfer expiry failed", error));
+    }
+    if (!isDirectWriteMode() || directMaintenanceTask) return;
+    let task = null;
+    task = privateStore.maintainDirectTransfers()
+      .catch(error => console.error("Journalinator: direct transfer maintenance failed", error))
+      .finally(() => {
+        if (directMaintenanceTask === task) directMaintenanceTask = null;
+      });
+    directMaintenanceTask = task;
   };
   sweep();
   transferExpiryTimer = setInterval(sweep, Math.max(60_000, intervalMs));
@@ -1726,3 +1986,6 @@ export {
   MAX_PENDING_TRANSFERS, MAX_PENDING_PER_SENDER, TRANSFER_TTL_MS, MAX_TRANSFER_STORAGE,
   MAX_ACCEPTED_TRANSFERS, partitionExpiredTransfers
 } from "./private-store/transfers.mjs";
+export {
+  lookupTrustedOutbox, lookupTrustedOutboxByPage, listEligibleOutboxRecipients
+} from "./private-store/outboxes.mjs";

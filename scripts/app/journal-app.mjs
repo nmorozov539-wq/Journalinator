@@ -263,13 +263,8 @@ export default class JournalApp extends ApplicationV2 {
     onChooseBackground: ids => this._appearance.chooseBackground(ids),
     onAutoSize: ids => this._editorHost.autoSizeNotes(ids),
     onHistory: id => this._undo.openHistory(id),
-    onSendNote: (id, trigger) => {
-      if (isDirectWriteMode()) {
-        ui.notifications?.warn(t("JN.Direct.Unavailable"));
-        return;
-      }
-      return this._transfers.openSendPanel(this.element, trigger, id, "shared");
-    },
+    onSendNote: (id, trigger) =>
+      this._transfers.openSendPanel(this.element, trigger, id, "shared"),
     onCopyNotes: ids => this._undo.copyNotes(ids),
     onDeleteNotes: ids => this._undo.deleteNotes(ids),
     resolveNoteAppearance: noteId => this._appearance.resolveNoteAppearance(noteId),
@@ -590,7 +585,21 @@ export default class JournalApp extends ApplicationV2 {
     return null;
   }
 
+  /** True only for outbox pages bound in the trusted GM-owned private parent registry. */
+  #isOutboxPage(document) {
+    const entryId = document?.parent?.id ?? document?.entry?.id ?? null;
+    const ids = getContainerIds();
+    if (!entryId || !ids?.private || entryId !== ids.private) return false;
+    const registry = privateStore.provisioningRegistry?.() ?? {};
+    return Object.values(registry).some(entry => entry?.outboxPageId === document?.id);
+  }
+
   #handlePageChange(document, kind, changes = null) {
+    if (this.#isOutboxPage(document)) {
+      // Badge/list refresh stays in place so an open editor is not rebuilt by unrelated offers.
+      if (this.#view === "private") this._transfers.refreshInbox?.();
+      return;
+    }
     const scope = this.#documentScope(document);
     if (!scope) return;
     if (this.#view === "private") {

@@ -45,6 +45,10 @@ import {
   handleDirectPreview, handleDirectResolveClaim, handleDirectSave, handleDirectState
 } from "./direct-editor.mjs";
 import { directEditBlocked } from "./direct-editor.mjs";
+import {
+  handleDirectAcceptTransfer, handleDirectDeclineTransfer, handleDirectPrivateSend,
+  handleDirectSharedSend
+} from "./direct-transfers.mjs";
 
 const DIRECT_SUPPORTED_WRITES = new Set([
   "moveCard", "moveCards", "layoutMotion", "setCardSizing", "setCardLayers",
@@ -68,6 +72,7 @@ const DIRECT_SUPPORTED_WRITES = new Set([
   "clipboardPasteShared", "clipboardMoveShared", "clipboardRemoveShared",
   "publishPrivateNotes",
   "sendSharedToPrivate",
+  "sendPrivateTransfer", "acceptPrivateTransfer", "declinePrivateTransfer",
   "clipboardStatus", "clipboardValidateSource",
   // Attachment fields are individual page keys. Main-pin disable stays refused in the handler.
   "setNoteAttachment",
@@ -382,16 +387,32 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
     case "publishPrivateNotes":
       return handlePublishPrivateMessage(message, senderUserId);
 
-    case "sendSharedToPrivate":
-      // The player owns their private page. Offers to other users still require a separately
-      // authorized inbox writer and are refused by this direct path.
+    case "sendSharedToPrivate": {
+      // Shared→own keeps the existing local import path. Peer offers use the sender's trusted
+      // outbox and never rely on an active GM or a cross-user container write.
+      if (["fromUserId", "actorId", "senderId", "userId", "ownerUserId"]
+        .some(field => message[field] !== undefined && message[field] !== senderUserId)) {
+        const rejection = {
+          type: "privateTransferRejected", ...replyBase(requestId), action: "sent",
+          reason: "forbidden", message: t("JN.Transfer.NotYours")
+        };
+        return expectReply ? rejection : false;
+      }
       if (message.toUserId !== senderUserId) {
-        return expectReply ? unsupportedReply(message, requestId, senderUserId) : false;
+        return handleDirectSharedSend(message, requestId, senderUserId);
       }
-      {
-        const applied = await handleSharedTransferMessage(message, senderUserId);
-        return applied ? { type: "privateTransferApplied", ...replyBase(requestId), ...applied } : false;
-      }
+      const applied = await handleSharedTransferMessage(message, senderUserId);
+      return applied ? { type: "privateTransferApplied", ...replyBase(requestId), ...applied } : false;
+    }
+
+    case "sendPrivateTransfer":
+      return handleDirectPrivateSend(message, requestId, senderUserId);
+
+    case "acceptPrivateTransfer":
+      return handleDirectAcceptTransfer(message, requestId, senderUserId);
+
+    case "declinePrivateTransfer":
+      return handleDirectDeclineTransfer(message, requestId, senderUserId);
 
     case "addLabel":
       if (!sharedWorldWritable(shared)) return refuseIncompatible(requestId, expectReply);

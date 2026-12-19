@@ -76,9 +76,11 @@ export function renderShellHTML({
   incomingCount,
   toolbarCollapsed = false
 }) {
-  // Shared direct mode remains fully writable without a GM; private transfers still need the GM
-  // relay until their own direct path is part of this slice.
-  const offline = privateView ? !context.gmOnline : !context.sharedWritable;
+  // Shared direct mode remains fully writable without a GM; direct private transfers also work
+  // without an active GM, while the frozen relay path still requires one.
+  const offline = privateView
+    ? (!context.gmOnline && context.directWrite !== true)
+    : !context.sharedWritable;
   const userBadge = renderUserBadge();
   const viewSwitch = renderViewSwitch({ privateView, viewMenuOpen });
   const canvasOverlay = "";
