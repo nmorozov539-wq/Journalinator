@@ -25,6 +25,8 @@ import {
 } from "../../editor/recovery.mjs";
 import { readStateEntry, readClaimResolution } from "../../editor/socket-transport.mjs";
 import { notesStore } from "../../store/notes-store.mjs";
+import { validBoard } from "../../visual-boards.mjs";
+import { getLayout } from "../../layouts/registry.mjs";
 
 /** How long a durable page-side resolution suppresses a claim locally (matches claim TTL). */
 export const CLAIM_RESOLUTION_TTL_MS = 14 * 24 * 60 * 60 * 1000;
@@ -491,11 +493,12 @@ export async function readRecoverySnapshot({
  */
 export async function saveClaimAsNewNote({
   body,
+  noteId = null,
   createNote = null,
   requestEditReply = null,
   clientSessionId = undefined,
-  x = 0,
-  y = 0
+  x = null,
+  y = null
 } = {}) {
   const text = typeof body === "string" ? body : "";
   if (!text) return { ok: false, reason: "empty" };
@@ -526,6 +529,16 @@ export async function saveClaimAsNewNote({
   } catch {
     return { ok: false, reason: "unavailable" };
   }
+  const layout = notesStore.getLayout();
+  const boards = layout?.subBoards ?? {};
+  const sourceBoardId = layout?.cards?.[noteId]?.boardId;
+  const boardId = [sourceBoardId, "default", ...Object.keys(boards)]
+    .find(id => typeof id === "string" && validBoard(boards[id]));
+  if (!boardId) return { ok: false, reason: "destination" };
+  const board = boards[boardId];
+  const width = getLayout(seed.layout).widths[0];
+  const placementX = Number.isFinite(x) ? x : board.x + board.width / 2 - width / 2;
+  const placementY = Number.isFinite(y) ? y : board.y + board.height / 2;
   let reply;
   try {
     reply = await send({
@@ -533,8 +546,9 @@ export async function saveClaimAsNewNote({
       body: text,
       layout: seed.layout,
       skin: seed.skin,
-      x: Number.isFinite(x) ? x : 0,
-      y: Number.isFinite(y) ? y : 0,
+      x: placementX,
+      y: placementY,
+      boardId,
       requestEdit: false,
       ...(typeof clientSessionId === "string" && clientSessionId
         ? { clientSessionId }
@@ -624,6 +638,7 @@ export async function recoverSaveClaims({
   const saveAsNote = async args => {
     const result = await saveClaimAsNewNote({
       ...args,
+      noteId,
       createNote,
       requestEditReply,
       clientSessionId

@@ -15,16 +15,19 @@
  *    writer's later change.
  * 4. A short post-write settle re-reads the replicated body. If another writer replaced it, the
  *    save is reported as a conflict and the editor keeps its local draft.
+ * 5. Ordinary saves use the local replicated page without a database read. Foundry has no
+ *    conditional update; uncertain handoffs require explicit recovery before another save.
  *
  * The existing NoteEditorSession still owns drafts, heartbeat timing and the conflict UI. This
  * module only implements its transport interface against Foundry documents.
  */
 
 import {
-  CHANNEL, MAX_NOTE_BODY_LENGTH, cleanGeometry, cleanNoteSkin, deepClone,
+  CHANNEL, MAX_NOTE_BODY_LENGTH, MODULE_ID, cleanGeometry, cleanNoteSkin, deepClone,
   geometryPatchChanges, layoutPage, notePageIn, senderIsGM, sessionIdOf, sharedWorldWritable
 } from "./core.mjs";
 import { commitDirectWrite } from "./direct-persistence.mjs";
+import { readDirectSharedPages, resolveDirectPageFromRead } from "./direct-page-read.mjs";
 import { noteSchemaProblem } from "../store/schema-guard.mjs";
 import { isLayout } from "../layouts/registry.mjs";
 import { applyLeaseChanged, noteBodyHash } from "../edit-session.mjs";
@@ -52,11 +55,15 @@ let claimLimits = { ...DEFAULT_CLAIM_LIMITS };
 
 let epoch = `direct-${randomToken()}`;
 let settleMs = 600;
+let connectionLost = false;
+let reconnectEpoch = 0;
+const checkedInEpoch = new Map();
 const leases = new Map();
 // One peer-visible owner per note. No heartbeat or intent is written to a Foundry document.
 const peers = new Map();
 const closedTokens = new Set();
 const peerTimers = new Map();
+const uncertainNotes = new Set();
 
 function schedulePeerExpiry(noteId) {
   clearTimeout(peerTimers.get(noteId));
@@ -108,6 +115,7 @@ function releasePeer(entry) {
 }
 /** Sender identity comes from Foundry's socket callback, never from the packet alone. */
 export function receiveDirectEditSession(message, senderUserId) {
+  if (connectionLost) return;
   if (message?.userId !== senderUserId || !globalThis.game?.users?.get?.(senderUserId)) return;
   if (typeof message.noteId !== "string" || !message.noteId
       || typeof message.clientSessionId !== "string" || !message.clientSessionId
@@ -137,7 +145,19 @@ export function receiveDirectEditSession(message, senderUserId) {
     return;
   }
   if (current?.phase === "active") {
-    if (current.userId === globalThis.game?.user?.id) publishPeer(current, "active");
+    if (incoming.phase === "active" && current.userId === globalThis.game?.user?.id) {
+      // Two established owners means the handoff is uncertain. Stop local writes without
+      // answering with another active announcement (which would form an echo loop).
+      leases.delete(leaseKey(noteId, current.session));
+      uncertainNotes.add(noteId);
+      peers.set(noteId, incoming);
+      schedulePeerExpiry(noteId);
+      mirrorPeer(noteId, incoming);
+      return;
+    }
+    if (current.userId === globalThis.game?.user?.id && incoming.phase === "pending") {
+      publishPeer(current, "active");
+    }
     return; // An established editor is never preempted by a late intent.
   }
   if (!current || incoming.phase === "active" || peerKey(incoming) < peerKey(current)) {
@@ -146,6 +166,23 @@ export function receiveDirectEditSession(message, senderUserId) {
     mirrorPeer(noteId, incoming);
   }
 }
+/** A disconnected socket cannot support a peer-visible direct lease. Keep drafts in the UI. */
+export function invalidateDirectEditSessions() {
+  if (!connectionLost) {
+    reconnectEpoch += 1;
+    checkedInEpoch.clear();
+  }
+  connectionLost = true;
+  leases.clear();
+  for (const [noteId, peer] of peers) {
+    if (peer.userId === globalThis.game?.user?.id) uncertainNotes.add(noteId);
+    mirrorPeer(noteId, null);
+  }
+  peers.clear();
+  for (const timer of peerTimers.values()) clearTimeout(timer);
+  peerTimers.clear();
+}
+export function restoreDirectEditConnection() { connectionLost = false; }
 export function directEditOwner(noteId) {
   const entry = livePeer(noteId);
   return entry?.phase === "active" ? { ...entry } : null;
@@ -231,6 +268,7 @@ function timerDelay(ms) {
 }
 
 function currentLease(message, noteId, senderUserId) {
+  if (connectionLost) return null;
   const lease = message?.lease;
   if (!lease || typeof lease !== "object") return null;
   if (lease.noteId !== noteId || lease.userId !== senderUserId) return null;
@@ -338,7 +376,9 @@ function storedClaimKey(store, claimId) {
 
 export async function handleDirectBegin(shared, message, requestId, senderUserId) {
   const noteId = message.noteId;
-  const { page, problem } = livePage(shared, noteId);
+  if (connectionLost) return denied(requestId, senderUserId, noteId, "offline");
+  const admissionEpoch = reconnectEpoch;
+  let { page, problem } = livePage(shared, noteId);
   if (problem) return denied(requestId, senderUserId, noteId, problem);
   const session = sessionIdOf(message.clientSessionId) ?? requestId;
   const key = leaseKey(noteId, session);
@@ -361,6 +401,7 @@ export async function handleDirectBegin(shared, message, requestId, senderUserId
     }
     publishPeer(candidate, "intent");
     await timerDelay(ACQUIRE_MS);
+    if (connectionLost) return denied(requestId, senderUserId, noteId, "offline");
     owner = livePeer(noteId);
     if (!owner || peerKey(owner) !== peerKey(candidate) || owner.phase === "active") {
       releasePeer(candidate);
@@ -373,6 +414,36 @@ export async function handleDirectBegin(shared, message, requestId, senderUserId
       releasePeer(candidate);
       return denied(requestId, senderUserId, noteId, updated.problem);
     }
+    if (uncertainNotes.has(noteId)
+        || (admissionEpoch > 0 && checkedInEpoch.get(noteId) !== admissionEpoch)) {
+      const read = await readDirectSharedPages(shared, noteId);
+      const fresh = read.ok && read.database
+        ? resolveDirectPageFromRead(read, noteId, { expectedType: `${MODULE_ID}.note` })
+        : null;
+      if (connectionLost || reconnectEpoch !== admissionEpoch
+          || !fresh?.ok || noteSchemaProblem(fresh.page)
+          || fresh.page.system?.deleted
+          || fresh.page.system?.revision !== updated.page.system?.revision
+          || fresh.page.system?.body !== updated.page.system?.body) {
+        releasePeer(candidate);
+        return denied(requestId, senderUserId, noteId, "uncertain");
+      }
+    }
+    const latest = livePage(shared, noteId);
+    if (latest.problem || latest.page?.system?.revision !== updated.page.system?.revision
+        || latest.page?.system?.body !== updated.page.system?.body) {
+      releasePeer(candidate);
+      return denied(requestId, senderUserId, noteId, "uncertain");
+    }
+    owner = livePeer(noteId);
+    if (connectionLost || !owner || peerKey(owner) !== peerKey(candidate)
+        || owner.phase === "active") {
+      releasePeer(candidate);
+      return denied(requestId, senderUserId, noteId, "locked");
+    }
+    page = latest.page;
+    uncertainNotes.delete(noteId);
+    if (admissionEpoch > 0) checkedInEpoch.set(noteId, admissionEpoch);
     entry.at = Date.now();
     leases.set(key, entry);
     owner.phase = "active";
@@ -481,10 +552,10 @@ export async function handleDirectSave(shared, message, requestId, senderUserId)
   const noteId = message.noteId;
   const active = currentLease(message, noteId, senderUserId);
   if (!active) return rejected(requestId, senderUserId, noteId, "leaseLost");
-  const { page, problem } = livePage(shared, noteId);
-  if (problem) return rejected(requestId, senderUserId, noteId, problem, page?.system?.revision ?? 0);
+  const { page: cachedPage, problem } = livePage(shared, noteId);
+  if (problem) return rejected(requestId, senderUserId, noteId, problem, cachedPage?.system?.revision ?? 0);
   if (!sharedWorldWritable(shared)) {
-    return rejected(requestId, senderUserId, noteId, "incompatible", page.system.revision ?? 0);
+    return rejected(requestId, senderUserId, noteId, "incompatible", cachedPage.system.revision ?? 0);
   }
   const sequence = message.sequence;
   const baseRevision = message.baseRevision;
@@ -492,25 +563,27 @@ export async function handleDirectSave(shared, message, requestId, senderUserId)
   if (!Number.isInteger(sequence) || sequence < 0
       || !Number.isInteger(baseRevision) || baseRevision < 0
       || typeof body !== "string") {
-    return rejected(requestId, senderUserId, noteId, "invalid", page.system.revision ?? 0);
+    return rejected(requestId, senderUserId, noteId, "invalid", cachedPage.system.revision ?? 0);
   }
   if (body.length > MAX_NOTE_BODY_LENGTH) {
-    return rejected(requestId, senderUserId, noteId, "tooLarge", page.system.revision ?? 0);
+    return rejected(requestId, senderUserId, noteId, "tooLarge", cachedPage.system.revision ?? 0);
   }
   const eventIds = cleanEventIds(message.eventIds);
   if (eventIds === null) {
-    return rejected(requestId, senderUserId, noteId, "invalid", page.system.revision ?? 0);
+    return rejected(requestId, senderUserId, noteId, "invalid", cachedPage.system.revision ?? 0);
   }
   const geometry = cleanGeometry(message.geometry);
   if (geometry === null) {
-    return rejected(requestId, senderUserId, noteId, "invalid", page.system.revision ?? 0);
+    return rejected(requestId, senderUserId, noteId, "invalid", cachedPage.system.revision ?? 0);
   }
   const layout = geometry ? layoutPage(shared) : null;
   if (geometry && (!layout || !layout.system.cards?.[noteId])) {
-    return rejected(requestId, senderUserId, noteId, "invalid", page.system.revision ?? 0);
+    return rejected(requestId, senderUserId, noteId, "invalid", cachedPage.system.revision ?? 0);
   }
+  const page = cachedPage;
+  const writePage = cachedPage;
 
-  const currentRevision = page.system.revision ?? 0;
+  const currentRevision = Number.isInteger(page.system?.revision) ? page.system.revision : 0;
   const previousBody = page.system.body ?? "";
   const bodyHash = noteBodyHash(body);
   const last = page.system.lastSave ?? null;
@@ -523,7 +596,8 @@ export async function handleDirectSave(shared, message, requestId, senderUserId)
       ...(last ? { receipt: deepClone(last) } : {})
     };
   }
-  if (baseRevision !== currentRevision) {
+  if (baseRevision !== currentRevision || (typeof message.baseBody === "string"
+      && message.baseBody !== previousBody)) {
     // Preserve the losing author's exact text even though this save cannot become the visible
     // body. The claim is a narrow path update, so it does not disturb the newer body/revision.
     const at = Date.now();
@@ -545,7 +619,7 @@ export async function handleDirectSave(shared, message, requestId, senderUserId)
     };
     const claimPlan = claimChanges(page, staleClaim, at);
     const claimOutcome = await commitDirectWrite({
-      pages: [[page, claimPlan.changes]]
+      pages: [[writePage, claimPlan.changes]]
     });
     if (!claimOutcome.ok) {
       console.error("Journalinator: stale body claim failed", claimOutcome.failed);
@@ -612,12 +686,12 @@ export async function handleDirectSave(shared, message, requestId, senderUserId)
   // repairs the geometry from current data; if it still fails the caller gets an explicit
   // partial acknowledgement so the pending card position can be repaired later.
   const writeOutcome = await commitDirectWrite({
-    pages: [[page, pageChanges]],
+    pages: [[writePage, pageChanges]],
     layout: geometry ? layout : null,
     layoutChanges: geometry ? geometryPatchChanges(noteId, geometry) : null,
     layoutAttempts: 2
   });
-  if (!writeOutcome.applied.pages.includes(page.id)) {
+  if (!writeOutcome.applied.pages.includes(writePage.id)) {
     const reason = writeOutcome.failed?.reason;
     return rejected(requestId, senderUserId, noteId,
       reason === "forbidden" || reason === "missing" || reason === "uncertain"
@@ -633,7 +707,7 @@ export async function handleDirectSave(shared, message, requestId, senderUserId)
 
   globalThis.Hooks?.callAll?.("journalinatorNoteSaved", {
     noteId,
-    page,
+    page: writePage,
     previousBody,
     body,
     previousRevision: currentRevision,
@@ -849,11 +923,15 @@ export function setDirectSaveClaimLimitsForTests({
 
 /** Test hook: discard local lease bookkeeping and retention overrides between test worlds. */
 export function resetDirectEditorForTests() {
+  connectionLost = false;
+  reconnectEpoch = 0;
+  checkedInEpoch.clear();
   leases.clear();
   peers.clear();
   for (const timer of peerTimers.values()) clearTimeout(timer);
   peerTimers.clear();
   closedTokens.clear();
+  uncertainNotes.clear();
   epoch = `direct-${randomToken()}`;
   settleMs = 600;
   claimLimits = { ...DEFAULT_CLAIM_LIMITS };

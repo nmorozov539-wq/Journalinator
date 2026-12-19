@@ -155,6 +155,7 @@ export default class JournalApp extends ApplicationV2 {
   _replacingHTML = false;
 
   #editor = new NoteEditor({
+    directShared: true,
     onClose: ({ noteId }) => this._editorHost.onEditorClosed(noteId),
     onRequestEdit: id => this._beginEditing(id),
     onNoteChanged: () => this._syncSelectionControls(),

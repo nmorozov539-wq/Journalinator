@@ -387,10 +387,190 @@ class PrivateStore {
         || Object.keys(record).sort().join(",") !== "action,pageId,userId"
         || typeof record.pageId !== "string" || !record.pageId
         || record.userId !== user.id
-        || (record.action !== "detach" && record.action !== "decline")) {
+        || (record.action !== "detach" && record.action !== "decline"
+          && record.action !== "remove")) {
       throw this.#provisionError(user);
     }
     return record;
+  }
+
+  #removalEvidenceUsers(pageId) {
+    const rawEntries = this.container()?.flags?.[MODULE_ID]?.[PROVISION_FLAG]?.entries;
+    if (rawEntries === undefined) return [];
+    if (rawEntries === null || typeof rawEntries !== "object" || Array.isArray(rawEntries)) {
+      throw this.#provisionError({ id: pageId, name: pageId });
+    }
+    const users = [];
+    for (const [userId, entry] of Object.entries(rawEntries)) {
+      if (entry === undefined) continue;
+      const user = { id: userId, name: game.users?.get?.(userId)?.name ?? userId };
+      if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+        throw this.#provisionError(user);
+      }
+      const release = this.#releaseRecord(entry, user);
+      if (release?.pageId === pageId && release.action === "remove") users.push(userId);
+    }
+    return users;
+  }
+
+  async #workspacePageExists(container, pageId) {
+    if (container?.pages?.get?.(pageId)) return true;
+    const fresh = await readPageFresh(container, pageId);
+    return !!fresh && fresh.id === pageId;
+  }
+
+  async #writeRemovalIntents(pageId, userIds) {
+    const container = this.container();
+    if (!container) throw new Error(t("JN.Private.ContainerMissing"));
+    const unique = [...new Set((userIds ?? []).filter(id => typeof id === "string" && id))];
+    if (!unique.length) return [];
+    const changes = { [`flags.${MODULE_ID}.${PROVISION_FLAG}.version`]: 1 };
+    for (const userId of unique) {
+      changes[`flags.${MODULE_ID}.${PROVISION_FLAG}.entries.${userId}.${WORKSPACE_RELEASE_FIELD}`] =
+        { pageId, userId, action: "remove" };
+    }
+    let writeError = null;
+    try {
+      await container.update(changes);
+    } catch (error) {
+      writeError = error;
+    }
+    const after = this.provisioningRegistry() ?? {};
+    const confirmed = unique.every(userId => {
+      const stored = after?.[userId]?.[WORKSPACE_RELEASE_FIELD];
+      return stored && typeof stored === "object" && !Array.isArray(stored)
+        && Object.keys(stored).sort().join(",") === "action,pageId,userId"
+        && stored.pageId === pageId && stored.userId === userId
+        && stored.action === "remove";
+    });
+    if (!confirmed) throw writeError ?? this.#provisionError({ id: pageId, name: pageId });
+    return unique;
+  }
+
+  async #cancelRemovalIntents(pageId, priorReleases) {
+    const container = this.container();
+    if (!container) throw new Error(t("JN.Private.ContainerMissing"));
+    const current = this.provisioningRegistry() ?? {};
+    const changes = {};
+    const expected = [];
+    for (const [userId, prior] of priorReleases) {
+      const stored = current?.[userId]?.workspaceRelease;
+      if (!stored || stored.pageId !== pageId || stored.userId !== userId
+          || stored.action !== "remove") continue;
+      if (prior) {
+        changes[`flags.${MODULE_ID}.${PROVISION_FLAG}.entries.${userId}.${WORKSPACE_RELEASE_FIELD}`] =
+          prior;
+      } else {
+        changes[`flags.${MODULE_ID}.${PROVISION_FLAG}.entries.${userId}.-=${WORKSPACE_RELEASE_FIELD}`] =
+          null;
+      }
+      expected.push([userId, prior]);
+    }
+    if (!Object.keys(changes).length) return true;
+    let writeError = null;
+    try {
+      await container.update(changes);
+    } catch (error) {
+      writeError = error;
+    }
+    const after = this.provisioningRegistry() ?? {};
+    const failed = expected.some(([userId, prior]) => {
+      const stored = after?.[userId]?.workspaceRelease;
+      if (!prior) return stored?.pageId === pageId && stored?.action === "remove";
+      return !stored || stored.action !== prior.action || stored.pageId !== prior.pageId
+        || stored.userId !== prior.userId;
+    });
+    if (failed) throw writeError ?? this.#provisionError({ id: pageId, name: pageId });
+    return true;
+  }
+
+  /**
+   * Finalizes trusted removal evidence after a workspace page is genuinely gone. Bindings and
+   * pending invitations may only be cleared when each affected user carries trusted parent
+   * removal intent; an existing page always refuses so a canceled delete keeps its assignment.
+   */
+  async #finishRemovedWorkspace(pageId) {
+    const container = this.container();
+    if (!container) throw new Error(t("JN.Private.ContainerMissing"));
+    const rawEntries = container.flags?.[MODULE_ID]?.[PROVISION_FLAG]?.entries;
+    if (rawEntries !== undefined
+        && (rawEntries === null || typeof rawEntries !== "object" || Array.isArray(rawEntries))) {
+      throw this.#provisionError({ id: pageId, name: pageId });
+    }
+    const entries = rawEntries ?? {};
+    const evidenceUsers = new Set();
+    const retireReleaseUsers = new Set();
+    const bindingUsers = [];
+    for (const [userId, entry] of Object.entries(entries)) {
+      if (entry === undefined) continue;
+      const user = { id: userId, name: game.users?.get?.(userId)?.name ?? userId };
+      if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+        throw this.#provisionError(user);
+      }
+      const release = this.#releaseRecord(entry, user);
+      if (release?.pageId === pageId) {
+        if (release.action === "remove") evidenceUsers.add(userId);
+        else retireReleaseUsers.add(userId);
+      }
+      if (entry.workspacePageId === pageId) bindingUsers.push(userId);
+      else if (entry.workspacePageId !== undefined && entry.workspacePageId !== null
+          && typeof entry.workspacePageId !== "string") {
+        throw this.#provisionError(user);
+      }
+    }
+    for (const userId of bindingUsers) {
+      if (!evidenceUsers.has(userId)) {
+        throw this.#provisionError(game.users?.get?.(userId) ?? { id: userId, name: userId });
+      }
+    }
+    const pending = this.pendingAssignments();
+    const rawPendingEntries = pending?.entries;
+    if (rawPendingEntries !== undefined
+        && (rawPendingEntries === null || typeof rawPendingEntries !== "object"
+          || Array.isArray(rawPendingEntries))) {
+      throw this.#provisionError({ id: pageId, name: pageId });
+    }
+    const pendingEntries = rawPendingEntries ?? {};
+    const hasPending = Object.hasOwn(pendingEntries, pageId);
+    const pendingUser = hasPending ? pendingEntries[pageId] : null;
+    if (hasPending && (typeof pendingUser !== "string" || !pendingUser
+        || !evidenceUsers.has(pendingUser))) {
+      throw this.#provisionError(game.users?.get?.(pendingUser) ?? { id: pageId, name: pageId });
+    }
+    if (await this.#workspacePageExists(container, pageId)) {
+      throw this.#provisionError({ id: pageId, name: pageId });
+    }
+    const changes = {};
+    for (const userId of bindingUsers) {
+      changes[`flags.${MODULE_ID}.${PROVISION_FLAG}.entries.${userId}.workspacePageId`] = null;
+    }
+    const releaseUsers = new Set([...evidenceUsers, ...retireReleaseUsers]);
+    for (const userId of releaseUsers) {
+      changes[`flags.${MODULE_ID}.${PROVISION_FLAG}.entries.${userId}.-=${WORKSPACE_RELEASE_FIELD}`] =
+        null;
+    }
+    if (hasPending) {
+      changes[`flags.${MODULE_ID}.${ASSIGNMENTS_FLAG}.entries.-=${pageId}`] = null;
+    }
+    if (!Object.keys(changes).length) {
+      return { cleared: [], released: [] };
+    }
+    let writeError = null;
+    try {
+      await container.update(changes);
+    } catch (error) {
+      writeError = error;
+    }
+    const after = this.provisioningRegistry() ?? {};
+    const afterPending = this.pendingAssignments()?.entries ?? {};
+    const failed = bindingUsers.some(userId => after?.[userId]?.workspacePageId === pageId)
+      || [...releaseUsers].some(userId => {
+        const release = after?.[userId]?.workspaceRelease;
+        return release?.pageId === pageId;
+      })
+      || (hasPending && Object.hasOwn(afterPending, pageId));
+    if (failed) throw writeError ?? this.#provisionError({ id: pageId, name: pageId });
+    return { cleared: bindingUsers, released: [...releaseUsers] };
   }
 
   #matchingReleaseUsers(pageId) {
@@ -458,12 +638,26 @@ class PrivateStore {
     return cleared;
   }
 
+  async #recoverRemovedRelease(user, entry) {
+    const release = this.#releaseRecord(entry, user);
+    if (!release || release.action !== "remove") return false;
+    const container = this.container();
+    if (!container) throw new Error(t("JN.Private.ContainerMissing"));
+    if (await this.#workspacePageExists(container, release.pageId)) {
+      // A canceled delete or interrupted intent leaves the page alive: preserve the assignment.
+      throw this.#provisionError(user);
+    }
+    await this.#finishRemovedWorkspace(release.pageId);
+    return true;
+  }
+
   async #recoverWorkspaceRelease(user) {
     const container = this.container();
     if (!container) throw new Error(t("JN.Private.ContainerMissing"));
     const entry = this.#registryEntry(user);
     const release = this.#releaseRecord(entry, user);
     if (!release) return false;
+    if (await this.#recoverRemovedRelease(user, entry)) return true;
     const page = container.pages.get(release.pageId) ?? null;
     if (!page) {
       throw this.#provisionError(user, "JN.Private.ProvisionWorkspaceMissing");
@@ -1192,6 +1386,16 @@ class PrivateStore {
     const liveReceipts = needsDirectCheck && receiptOwner
       ? await this.#direct.liveReceiptSet(receiptOwner, now)
       : null;
+    // liveReceiptSet performs asynchronous outbox reads. An independent profile can advance the
+    // workspace revision while they run, so re-confirm the exact revision before writing.
+    const latestStored = await readPageFresh(container, pageId);
+    if (!latestStored || latestStored.id !== pageId
+        || (recipientId && this.assignmentProblem(latestStored, recipientId))) {
+      throw new Error(t("JN.Private.NotYours"));
+    }
+    const latestCurrent = this.flags(latestStored);
+    const latestRev = Number.isFinite(latestCurrent.rev) ? latestCurrent.rev : 0;
+    if (latestRev !== rev) throw new Error(t("JN.Private.SaveConflict"));
     let remainingHistory = MAX_ACCEPTED_TRANSFERS;
     const retained = receipts.reverse().filter(id => {
       if (Object.hasOwn(offers, id)) return true;
@@ -1397,7 +1601,9 @@ class PrivateStore {
     if (!user) throw new Error(t("JN.Private.UserMissing"));
     const container = this.container();
     if (!container) throw new Error(t("JN.Private.ContainerMissing"));
-    const entry = this.#registryEntry(user);
+    let entry = this.#registryEntry(user);
+    await this.#recoverRemovedRelease(user, entry);
+    entry = this.#registryEntry(user);
     const registeredId = this.#registryBinding(entry, "workspacePageId", user);
     const pendingId = this.#pendingProvision(
       entry, WORKSPACE_PROVISION_PENDING, user, "workspace");
@@ -1525,6 +1731,18 @@ class PrivateStore {
       : this.inspectWorkspace(stored);
     const clean = requireCurrentWorkspace(workspace, { rev });
     const expectedWorkspace = JSON.stringify(clean);
+    // Re-read immediately before the write: an independent profile has no shared queue, so an
+    // earlier read can be stale by the time its delayed write would apply.
+    const latestContainer = this.container();
+    const latestStored = latestContainer
+      ? await readPageFresh(latestContainer, pageId) : page;
+    if (!latestStored || latestStored.id !== pageId
+        || (owner && this.assignmentProblem(latestStored, owner))) {
+      throw new Error(t("JN.Private.NotOwner"));
+    }
+    const latestRevRaw = this.flags(latestStored).rev;
+    const latestRev = Number.isFinite(latestRevRaw) ? latestRevRaw : 0;
+    if (latestRev !== rev) throw new Error(t("JN.Private.SaveConflict"));
     const updated = await page.update({
       [`flags.${MODULE_ID}.${FLAG}.workspace`]: expectedWorkspace,
       [`flags.${MODULE_ID}.${FLAG}.rev`]: rev + 1
@@ -1736,39 +1954,53 @@ class PrivateStore {
   }
 
   async remove(page) {
-    return this.#editAssignment(page.id, async current => {
+    const pageId = typeof page?.id === "string" ? page.id : null;
+    if (!pageId) throw new Error(t("JN.Private.NotOwner"));
+    return queuePageWrite(pageId, () => withWorkspaceLock(pageId, async () => {
       const container = this.container();
       if (!container) throw new Error(t("JN.Private.ContainerMissing"));
-      const retiredReleases = this.#matchingReleaseUsers(current.id);
-      if (this.pendingAssignments()?.entries?.[current.id]) {
-        await this.#writePendingAssignment(current.id, null);
+      const current = this.findById(pageId);
+      if (!current) {
+        // A retry after an interrupted parent cleanup requires trusted removal evidence.
+        const evidence = this.#removalEvidenceUsers(pageId);
+        if (!evidence.length) throw new Error(t("JN.Private.NotOwner"));
+        await this.#finishRemovedWorkspace(pageId);
+        try { globalThis.localStorage?.removeItem(workspaceLockName(pageId)); } catch { /* best effort */ }
+        return;
       }
-      await current.delete();
-      const changes = {};
-      const cleared = [];
-      for (const [userId, binding] of Object.entries(this.provisioningRegistry())) {
+      // Validate existing release records before writing any intent for this page.
+      this.#matchingReleaseUsers(current.id);
+      const pendingOwner = this.pendingAssignments()?.entries?.[current.id] ?? null;
+      const bindings = this.provisioningRegistry() ?? {};
+      const intentUsers = [];
+      for (const [userId, binding] of Object.entries(bindings)) {
         if (binding && typeof binding === "object" && binding.workspacePageId === current.id) {
-          changes[`flags.${MODULE_ID}.${PROVISION_FLAG}.entries.${userId}.workspacePageId`] = null;
-          cleared.push(userId);
+          intentUsers.push(userId);
         }
       }
-      for (const releaseUserId of retiredReleases) {
-        changes[`flags.${MODULE_ID}.${PROVISION_FLAG}.entries.${releaseUserId}.-=${WORKSPACE_RELEASE_FIELD}`] =
-          null;
+      if (typeof pendingOwner === "string" && pendingOwner) intentUsers.push(pendingOwner);
+      const priorReleases = new Map();
+      for (const userId of new Set(intentUsers)) {
+        const entry = bindings[userId];
+        priorReleases.set(userId, entry && Object.hasOwn(entry, WORKSPACE_RELEASE_FIELD)
+          ? structuredClone(entry[WORKSPACE_RELEASE_FIELD]) : null);
       }
-      if (Object.keys(changes).length) {
-        changes[`flags.${MODULE_ID}.${PROVISION_FLAG}.version`] = 1;
-        const updated = await container.update(changes);
-        const after = this.provisioningRegistry() ?? {};
-        if (updated === null || updated === false
-            || cleared.some(userId => after?.[userId]?.workspacePageId === current.id)
-            || retiredReleases.some(userId =>
-              after?.[userId] && Object.hasOwn(after[userId], WORKSPACE_RELEASE_FIELD))) {
-          throw this.#provisionError({ id: current.id, name: current.name ?? current.id });
-        }
+      if (intentUsers.length) await this.#writeRemovalIntents(current.id, intentUsers);
+      let deleteError = null;
+      try {
+        await current.delete();
+      } catch (error) {
+        deleteError = error;
       }
+      if (await this.#workspacePageExists(container, current.id)) {
+        // A canceled or failed delete keeps the page, its invitation and its trusted binding;
+        // retire only our uncommitted removal intent so restart sees the same live assignment.
+        await this.#cancelRemovalIntents(current.id, priorReleases);
+        throw deleteError ?? new Error(t("JN.Private.InconsistentAssignment"));
+      }
+      await this.#finishRemovedWorkspace(current.id);
       try { globalThis.localStorage?.removeItem(workspaceLockName(current.id)); } catch { /* best effort */ }
-    });
+    }));
   }
 
   /**

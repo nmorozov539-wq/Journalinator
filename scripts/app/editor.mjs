@@ -81,6 +81,7 @@ export default class NoteEditor {
    * @param {Object} [options] See the module header for the full option contract.
    */
   constructor(options = {}) {
+    this._directSharedEditor = options.directShared === true;
     this._transportOption = options.transport ?? null;
     this._transport = this._transportOption;
     this._transportPromise = null;
@@ -329,6 +330,7 @@ export default class NoteEditor {
       transport,
       drafts,
       clientSessionId: sessionId,
+      directShared: this._directSharedEditor && isDirectWriteMode(),
       now: this._now,
       onState: status => {
         if (this._session === session) this._handleSessionState(status);

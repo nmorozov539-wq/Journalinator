@@ -13,6 +13,7 @@ import {
   WRITE_MODE_DIRECT, WRITE_MODE_RELAY, WRITE_MODE_SETTING
 } from "./store/write-mode.mjs";
 import { installPrivateSaveTransport, registerSocket } from "./socket.mjs";
+import { invalidateDirectEditSessions, restoreDirectEditConnection } from "./socket/direct-editor.mjs";
 import { registerHistoryHooks } from "./history.mjs";
 import { registerActivityHooks } from "./activity.mjs";
 import {
@@ -216,6 +217,12 @@ Hooks.once("ready", async () => {
     game.socket?.on("disconnect", suspendWriteAuthority);
     game.socket?.on("connect", prepareAuthority);
   }
+  game.socket?.on("disconnect", () => {
+    if (game.settings?.get?.(MODULE_ID, WRITE_MODE_SETTING) === WRITE_MODE_DIRECT) {
+      invalidateDirectEditSessions();
+    }
+  });
+  game.socket?.on("connect", restoreDirectEditConnection);
   await authority.ready;
   authorityBootstrapped = true;
   const canConfigure = () => game.user.isGM && game.users?.activeGM?.id === game.user.id && hasWriteAuthority();

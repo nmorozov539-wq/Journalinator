@@ -9,14 +9,42 @@ for (const key of ["document", "window", "Node", "HTMLElement", "Event"]) {
 
 const {
   ClaimResolutionStore, recoverSaveClaims, selectPendingClaims, normalizeClaimResolution,
-  CLAIM_RESOLUTION_RETRY_MS, CLAIM_RESOLUTION_TTL_MS, isClaimResolved
+  CLAIM_RESOLUTION_RETRY_MS, CLAIM_RESOLUTION_TTL_MS, isClaimResolved,
+  saveClaimAsNewNote
 } = await import("../scripts/app/editor/claim-recovery.mjs");
+const { notesStore } = await import("../scripts/store/notes-store.mjs");
 const {
   createSocketTransport, readClaimResolution
 } = await import("../scripts/editor/socket-transport.mjs");
 
 const NOTE_ID = "Note000000000001";
 const NOW = 10_000_000;
+
+test("claim Save as new note uses a valid board and sends exact text once", async () => {
+  const original = notesStore.getLayout;
+  const messages = [];
+  notesStore.getLayout = () => ({
+    subBoards: { home: { x: 5000, y: 6000, width: 1200, height: 900 } },
+    cards: { [NOTE_ID]: { boardId: "home" } }
+  });
+  try {
+    const body = "# Exact recovered text\\nSecond line";
+    const send = async message => {
+      messages.push(message);
+      return { type: "noteCreated", noteId: "RecoveredNote001" };
+    };
+    const result = await saveClaimAsNewNote({ body, noteId: NOTE_ID, requestEditReply: send });
+    assert.equal(result.ok, true);
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0].body, body);
+    assert.equal(messages[0].boardId, "home");
+    assert.ok(messages[0].x > 5000 && messages[0].y > 6000);
+    notesStore.getLayout = () => ({ subBoards: {}, cards: {} });
+    const unavailable = await saveClaimAsNewNote({ body, noteId: NOTE_ID, requestEditReply: send });
+    assert.equal(unavailable.ok, false);
+    assert.equal(messages.length, 1);
+  } finally { notesStore.getLayout = original; }
+});
 
 const STRINGS = {
   "JN.Recovery.ClaimsTitle": "Recover another saved version?",

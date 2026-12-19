@@ -402,6 +402,7 @@ export function buildClaimsRecoveryDialog({
         id: "save-note",
         labelKey: "JN.Recovery.SaveAsNote",
         onClick: async () => {
+          if (section.dataset.saving === "true" || section.dataset.saved === "true") return;
           section.dataset.saving = "true";
           try {
             const result = await saveAsNote({ body: claim.body, claim });

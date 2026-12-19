@@ -13,6 +13,7 @@
  */
 
 import { normalizeClaimResolution as canonicalClaimResolution } from "./save-claims.mjs";
+import { isDirectWriteMode } from "../store/write-mode.mjs";
 
 function isObject(value) {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -215,13 +216,14 @@ export function createSocketTransport({
       }
     },
 
-    save({ noteId, lease, sequence, baseRevision, body, geometry, eventIds, template }) {
+    save({ noteId, lease, sequence, baseRevision, baseBody, body, geometry, eventIds, template }) {
       return requestEditReply({
         type: "saveNoteBody",
         noteId,
         lease,
         sequence,
         baseRevision,
+        ...(isDirectWriteMode() && typeof baseBody === "string" ? { baseBody } : {}),
         body,
         geometry,
         eventIds,
@@ -239,7 +241,7 @@ export function createSocketTransport({
       });
     },
 
-    end({ noteId, lease, sequence, body, baseRevision, geometry, eventIds, template }) {
+    end({ noteId, lease, sequence, body, baseRevision, baseBody, geometry, eventIds, template }) {
       const message = {
         type: "endNoteEdit",
         noteId,
@@ -253,6 +255,9 @@ export function createSocketTransport({
       // `body: undefined` means "release without a new write"; JSON socket payloads
       // drop the key, matching the GM handler's `message.body !== undefined` check.
       if (body !== undefined) message.body = body;
+      if (body !== undefined && isDirectWriteMode() && typeof baseBody === "string") {
+        message.baseBody = baseBody;
+      }
       return requestEditReply(message);
     },
 

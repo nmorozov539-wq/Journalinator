@@ -790,15 +790,19 @@ export class DirectDelivery {
       throw directTransferError("forbidden", "JN.Transfer.NotYours");
     }
     return this.withDecisionTurn(actorId, async () => {
-      const resolved = await this.resolveOfferForDecision(
+      let resolved = await this.resolveOfferForDecision(
         transferId, expectedFingerprint, actorId);
-      const summary = resolved.summary;
-      const droppedLinks = summary.droppedLinks ?? 0;
-      const droppedWaypoints = summary.droppedWaypoints ?? 0;
       const workspacePage = await this.freshActiveWorkspace(actorId, resolved.actorOutbox);
       if (!workspacePage) {
         throw directTransferError("noWorkspace", "JN.Transfer.NoPrivateSpace");
       }
+      // A competing decision or accept from an independent profile may have landed while the
+      // workspace read was pending. Revalidate before importing any notes.
+      resolved = await this.resolveOfferForDecision(
+        transferId, expectedFingerprint, actorId);
+      const summary = resolved.summary;
+      const droppedLinks = summary.droppedLinks ?? 0;
+      const droppedWaypoints = summary.droppedWaypoints ?? 0;
       const freshReceipt = this.#store.acceptedTransfers(workspacePage)
         .includes(resolved.fingerprint);
       if (resolved.decision) {

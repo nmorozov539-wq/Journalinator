@@ -1691,3 +1691,250 @@ test("injected stale release evidence after reassignment or on an intact invitat
     { pageId: inviteId, userId: bob.id, action: "decline" });
   assert.deepEqual(invite.ownership, { default: 0 });
 });
+
+test("canceled workspace deletion preserves the active assignment and provisioning binding", async () => {
+  const alice = makeUser("CancelRemoveA01", { name: "Cancel Remove Alice" });
+  const { containers } = await freshProvisioning([alice]);
+  const first = await privateStore.provisionFor(alice);
+  const page = first.workspace;
+  const originalDelete = page.delete.bind(page);
+  let canceled = 0;
+  page.delete = async () => {
+    canceled += 1;
+    return null;
+  };
+  try {
+    await assert.rejects(privateStore.remove(page));
+  } finally {
+    page.delete = originalDelete;
+  }
+  assert.equal(canceled, 1, "the canceled delete is exercised without a thrown error");
+  assert.equal(containers.private.pages.has(page.id), true, "the page survives the canceled delete");
+  assert.equal(privateStore.provisioningRegistry()[alice.id].workspacePageId, page.id);
+  assert.equal(privateStore.ownerId(page), alice.id);
+  assert.equal(privateStore.state(page), "active");
+  assert.deepEqual(page.ownership, { default: 0, [alice.id]: 3 });
+});
+
+test("canceled pending workspace deletion preserves the invitation, assignment and binding", async () => {
+  const bob = makeUser("CancelInviteB01", { name: "Cancel Invite Bob" });
+  const { containers } = await freshProvisioning([bob]);
+  const page = await privateStore.createFor(bob);
+  await privateStore.detach(page);
+  await privateStore.assign(page, bob.id);
+  const originalDelete = page.delete.bind(page);
+  page.delete = async () => false;
+  try {
+    await assert.rejects(privateStore.remove(page));
+  } finally {
+    page.delete = originalDelete;
+  }
+  assert.equal(containers.private.pages.has(page.id), true);
+  assert.equal(privateStore.state(page), "pending");
+  assert.equal(privateStore.flags(page).pendingOwnerUserId, bob.id);
+  assert.equal(privateStore.pendingAssignments().entries[page.id], bob.id);
+  assert.equal(privateStore.provisioningRegistry()[bob.id].workspacePageId, page.id);
+  assert.deepEqual(privateStore.provisioningRegistry()[bob.id].workspaceRelease, undefined);
+  assert.deepEqual(page.ownership, { default: 0 });
+});
+
+test("unapplied parent cleanup after deletion needs trusted removal intent and retries once", async () => {
+  const alice = makeUser("RetryRemoveA001", { name: "Retry Remove Alice" });
+  const { containers, localGm } = await freshProvisioning([alice]);
+  const first = await privateStore.provisionFor(alice);
+  const page = first.workspace;
+  const pageId = page.id;
+  const oldName = page.name;
+  let interrupted = false;
+  const restore = wrapMethod(containers.private, "update", original => async (changes, options) => {
+    if (!interrupted && Object.keys(changes).some(key =>
+      key.includes(`entries.${alice.id}.workspacePageId`))) {
+      interrupted = true;
+      return null;
+    }
+    return original(changes, options);
+  });
+  await assert.rejects(privateStore.remove(page));
+  restore();
+  assert.equal(interrupted, true);
+  assert.equal(containers.private.pages.has(pageId), false, "the page itself is gone");
+  assert.equal(privateStore.provisioningRegistry()[alice.id].workspacePageId, pageId);
+  assert.deepEqual(privateStore.provisioningRegistry()[alice.id].workspaceRelease,
+    { pageId, userId: alice.id, action: "remove" },
+    "trusted parent evidence records the explicit deletion");
+  const staleReference = page;
+  const sameName = await JournalEntryPage.create({
+    name: oldName, type: "text", ownership: { default: 0, [localGm.id]: 3 }
+  }, { parent: containers.private });
+  const pagesWithSameName = [...containers.private.pages.keys()].sort();
+
+  await privateStore.remove(staleReference);
+  assert.equal(privateStore.provisioningRegistry()[alice.id].workspacePageId, null);
+  assert.equal(privateStore.provisioningRegistry()[alice.id].workspaceRelease, undefined);
+  assert.equal(privateStore.activeFor(alice.id), null);
+  assert.equal(containers.private.pages.get(sameName.id).name, oldName,
+    "a same-name page is never adopted as the removed workspace");
+  await assert.rejects(privateStore.remove(staleReference), /no longer assigned/i);
+  assert.deepEqual([...containers.private.pages.keys()].sort(), pagesWithSameName);
+
+  const startup = await privateStore.provisionEligible();
+  assert.deepEqual(startup.failures, []);
+  const binding = privateStore.provisioningRegistry()[alice.id];
+  assert.equal(binding.workspacePageId, privateStore.activeFor(alice.id)?.id);
+  assert.notEqual(binding.workspacePageId, sameName.id, "provisioning creates a fresh page by ID");
+  assert.equal(privateStore.read(privateStore.activeFor(alice.id)).layout.subBoards.default.name,
+    "Board 1");
+  assert.ok(containers.private.pages.get(sameName.id), "the unrelated page stays untouched");
+  assert.equal(privateStore.provisioningRegistry()[alice.id].outboxPageId, first.outbox.id);
+});
+
+test("lost-reply deletion, removal intent and parent cleanup verify persisted state", async () => {
+  const alice = makeUser("LostReplyA00001", { name: "Lost Reply Alice" });
+  const { containers } = await freshProvisioning([alice]);
+  const first = await privateStore.provisionFor(alice);
+  const page = first.workspace;
+  const pageId = page.id;
+  const originalDelete = page.delete.bind(page);
+  page.delete = async () => {
+    await originalDelete();
+    throw new Error("lost delete acknowledgement");
+  };
+  let ackedIntent = false;
+  const restoreIntent = wrapMethod(containers.private, "update", original => async (changes, options) => {
+    const intent = Object.keys(changes).some(key =>
+      key.includes(`entries.${alice.id}.workspaceRelease`));
+    const result = await original(changes, options);
+    if (!ackedIntent && intent) {
+      ackedIntent = true;
+      throw new Error("lost removal intent acknowledgement");
+    }
+    return result;
+  });
+  let ackedCleanup = false;
+  const restoreCleanup = wrapMethod(containers.private, "update", original => async (changes, options) => {
+    const cleanup = Object.keys(changes).some(key =>
+      key.includes(`entries.${alice.id}.workspacePageId`));
+    const result = await original(changes, options);
+    if (!ackedCleanup && cleanup) {
+      ackedCleanup = true;
+      throw new Error("lost parent cleanup acknowledgement");
+    }
+    return result;
+  });
+  try {
+    await privateStore.remove(page);
+  } finally {
+    restoreIntent();
+    restoreCleanup();
+  }
+  assert.equal(ackedIntent, true);
+  assert.equal(ackedCleanup, true);
+  assert.equal(containers.private.pages.has(pageId), false);
+  assert.equal(privateStore.provisioningRegistry()[alice.id].workspacePageId, null);
+  assert.equal(privateStore.provisioningRegistry()[alice.id].workspaceRelease, undefined);
+  const startup = await privateStore.provisionEligible();
+  assert.deepEqual(startup.failures, []);
+  assert.equal(privateStore.activeFor(alice.id)?.id,
+    privateStore.provisioningRegistry()[alice.id].workspacePageId);
+  assert.equal(privateStore.provisioningRegistry()[alice.id].outboxPageId, first.outbox.id);
+});
+
+test("pending removal interrupted during parent cleanup restores a fresh offer on startup", async () => {
+  const bob = makeUser("InterruptInvB001", { name: "Interrupt Invite Bob" });
+  const { containers } = await freshProvisioning([bob]);
+  const page = await privateStore.createFor(bob);
+  const pageId = page.id;
+  const oldWorkspace = privateStore.read(page);
+  oldWorkspace.layout.subBoards.default.name = "Old pending invitation content";
+  await privateStore.save(page, oldWorkspace, 0);
+  await privateStore.detach(page);
+  await privateStore.assign(page, bob.id);
+  let interrupted = false;
+  const restore = wrapMethod(containers.private, "update", original => async (changes, options) => {
+    if (!interrupted && Object.keys(changes).some(key =>
+      key.includes(`pendingAssignments.entries`) && key.includes(pageId))) {
+      interrupted = true;
+      throw new Error("pending removal cleanup interrupted");
+    }
+    return original(changes, options);
+  });
+  await assert.rejects(privateStore.remove(page), /pending removal cleanup interrupted/);
+  restore();
+  assert.equal(interrupted, true);
+  assert.equal(containers.private.pages.has(pageId), false);
+  assert.equal(privateStore.pendingAssignments().entries[pageId], bob.id);
+  assert.equal(privateStore.provisioningRegistry()[bob.id].workspacePageId, pageId);
+  assert.deepEqual(privateStore.provisioningRegistry()[bob.id].workspaceRelease,
+    { pageId, userId: bob.id, action: "remove" });
+
+  const startup = await privateStore.provisionEligible();
+  assert.deepEqual(startup.failures, []);
+  assert.equal(privateStore.pendingAssignments().entries[pageId], undefined);
+  const active = privateStore.activeFor(bob.id);
+  assert.equal(privateStore.provisioningRegistry()[bob.id].workspacePageId, active.id);
+  assert.equal(privateStore.state(active), "active");
+  assert.equal(privateStore.provisioningRegistry()[bob.id].workspaceRelease, undefined);
+  assert.equal(privateStore.read(active).layout.subBoards.default.name, "Board 1",
+    "startup creates a fresh workspace instead of reviving the removed invitation content");
+  assert.equal(privateStore.pages().filter(item => privateStore.ownerId(item) === bob.id).length, 1);
+});
+
+test("missing pages are never repaired or adopted by name without trusted evidence", async () => {
+  const alice = makeUser("NoEvidenceA00001", { name: "No Evidence Alice" });
+  const { containers, localGm } = await freshProvisioning([alice]);
+  const first = await privateStore.provisionFor(alice);
+  const page = first.workspace;
+  const pageId = page.id;
+  const oldName = page.name;
+  const workspace = privateStore.read(page);
+  workspace.layout.subBoards.default.name = "Must not be resurrected";
+  await privateStore.save(page, workspace, 0);
+  await page.delete();
+  const sameName = await JournalEntryPage.create({
+    name: oldName, type: "text", ownership: { default: 0, [localGm.id]: 3 }
+  }, { parent: containers.private });
+  const pagesBefore = [...containers.private.pages.keys()].sort();
+
+  await assert.rejects(privateStore.remove(page), /no longer assigned/i);
+  assert.equal(privateStore.provisioningRegistry()[alice.id].workspacePageId, pageId);
+  assert.equal(privateStore.provisioningRegistry()[alice.id].workspaceRelease, undefined);
+  await assert.rejects(privateStore.createFor(alice), /registered private workspace is missing/);
+  const startup = await privateStore.provisionEligible();
+  assert.ok(startup.failures.some(entry => entry.userId === alice.id
+    && /registered private workspace is missing/.test(entry.error.message)));
+  assert.equal(privateStore.provisioningRegistry()[alice.id].workspacePageId, pageId);
+  assert.equal(privateStore.activeFor(alice.id), null);
+  assert.deepEqual([...containers.private.pages.keys()].sort(), pagesBefore);
+  assert.equal(containers.private.pages.get(sameName.id).name, oldName);
+  assert.equal(storedWorkspaceName(containers.private.pages.get(sameName.id)), null);
+});
+
+test("unapplied removal intent leaves a live page and its binding untouched", async () => {
+  const alice = makeUser("DeniedIntentA01", { name: "Denied Intent Alice" });
+  const { containers } = await freshProvisioning([alice]);
+  const first = await privateStore.provisionFor(alice);
+  const page = first.workspace;
+  const restore = wrapMethod(containers.private, "update", original => async (changes, options) => {
+    if (Object.keys(changes).some(key => key.includes(`entries.${alice.id}.workspaceRelease`))) {
+      return null;
+    }
+    return original(changes, options);
+  });
+  try {
+    await assert.rejects(privateStore.remove(page));
+  } finally {
+    restore();
+  }
+  assert.equal(containers.private.pages.has(page.id), true);
+  assert.equal(privateStore.provisioningRegistry()[alice.id].workspacePageId, page.id);
+  assert.equal(privateStore.provisioningRegistry()[alice.id].workspaceRelease, undefined);
+  assert.equal(privateStore.state(page), "active");
+  assert.equal(privateStore.ownerId(page), alice.id);
+});
+
+function storedWorkspaceName(page) {
+  const privateFlags = page?.flags?.[MODULE_ID]?.private;
+  if (!privateFlags || typeof privateFlags.workspace !== "string") return null;
+  try { return JSON.parse(privateFlags.workspace)?.layout?.subBoards?.default?.name ?? null; }
+  catch { return null; }
+}

@@ -261,6 +261,56 @@ function placementRejected(noteId, reason) {
 }
 
 /**
+ * A deliberate restore of a note carrying an interrupted Cut marker records that restored id in
+ * the matching pending Cut receipt's existing `markerNoteIds` evidence before clearing the trash
+ * marker. Retrying that older Cut then sees a live note whose marker was durably recorded and
+ * refuses with a conflict; unrelated Cut operations and never-marked retries are unaffected.
+ */
+async function recordRestoredCutMarkerEvidence(liveLayout, noteId, deleted) {
+  const receipts = liveLayout?.flags?.[MODULE_ID]?.clipboardReceipts;
+  if (!isPlainObject(receipts) || !isPlainObject(deleted)) return { ok: true };
+  const by = typeof deleted.by === "string" ? deleted.by : "";
+  const undoId = typeof deleted.undoId === "string" ? deleted.undoId : "";
+  if (!by || !undoId) return { ok: true };
+  const changes = {};
+  const keys = [];
+  for (const [key, receipt] of Object.entries(receipts)) {
+    if (!isPlainObject(receipt) || receipt.type !== "clipboardSourcePending") continue;
+    if (receipt.userId !== by) continue;
+    if (!Array.isArray(receipt.noteIds) || !receipt.noteIds.includes(noteId)) continue;
+    if (!key.startsWith(`${by}_`)) continue;
+    const operationId = key.slice(by.length + 1);
+    if (!operationId || operationId.slice(0, 16) !== undoId) continue;
+    const existing = Array.isArray(receipt.markerNoteIds) ? receipt.markerNoteIds : [];
+    if (existing.includes(noteId)) {
+      keys.push(key);
+      continue;
+    }
+    changes[`flags.${MODULE_ID}.clipboardReceipts.${key}`] = {
+      ...receipt,
+      markerNoteIds: [...new Set([...existing, noteId])].sort()
+    };
+    keys.push(key);
+  }
+  if (!Object.keys(changes).length) return { ok: true };
+  let writeError = null;
+  try {
+    const written = await liveLayout.update(changes);
+    if (written === null || written === false) {
+      writeError = new Error("restore evidence write uncertain");
+    }
+  } catch (error) {
+    writeError = error;
+  }
+  const after = liveLayout?.flags?.[MODULE_ID]?.clipboardReceipts;
+  const confirmed = keys.every(key => {
+    const markerNoteIds = after?.[key]?.markerNoteIds;
+    return Array.isArray(markerNoteIds) && markerNoteIds.includes(noteId);
+  });
+  return confirmed ? { ok: true } : { ok: false, error: writeError };
+}
+
+/**
  * Delete one live shared note under one keyed per-card membership claim.
  *
  * Validation reads a detached fresh layout+page snapshot; only live embedded documents are
@@ -763,6 +813,15 @@ async function restoreOne(shared, noteId, senderUserId, undoId, undoSpecified, d
     }
     cardReused = freshPlan.cardReused;
     restoredCard = freshPlan.restoredCard;
+    const restoreEvidence = await recordRestoredCutMarkerEvidence(
+      liveLayout, noteId, markerBefore
+    );
+    if (!restoreEvidence.ok) {
+      return rejected("noteRestore", {
+        noteId,
+        failed: { target: "layout", reason: "rejected" }
+      });
+    }
     if (boardGeometryNow() >= lease.expires) {
       return placementRejected(noteId, "conflict");
     }

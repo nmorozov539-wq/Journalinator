@@ -103,6 +103,7 @@ export class NoteEditorSession {
    * @param {NoteEditTransport} options.transport
    * @param {Object} [options.drafts]
    * @param {string} options.clientSessionId
+   * @param {boolean} [options.directShared] Enables guards for shared direct editors.
    * @param {() => number} [options.now]
    * @param {{setTimeout: Function, clearTimeout: Function}} [options.timers]
    * @param {(status: EditorStatus) => void} [options.onState]
@@ -116,6 +117,7 @@ export class NoteEditorSession {
     transport,
     drafts = null,
     clientSessionId = "default",
+    directShared = false,
     now,
     timers,
     onState,
@@ -134,6 +136,7 @@ export class NoteEditorSession {
     this.transport = transport;
     this.drafts = drafts;
     this.clientSessionId = String(clientSessionId ?? "default");
+    this._directShared = directShared === true;
 
     this._now = typeof now === "function"
       ? now
@@ -452,6 +455,7 @@ export class NoteEditorSession {
       lease: this._lease,
       sequence: this._nextSequence(),
       baseRevision: this._confirmedRevision,
+      ...(this._directShared ? { baseBody: this._confirmedBody } : {}),
       body: maySendBody ? this._body : undefined,
       geometry: this._geometry ?? null,
       eventIds: endEventIds,
@@ -700,9 +704,8 @@ export class NoteEditorSession {
   // --- Remote and appearance updates ----------------------------------------------------
 
   /**
-   * Conservative remote application. Local text is never replaced. Confirmed values move
-   * only when the session is clean and nothing is in flight; a dirty session keeps its
-   * base revision and only conflicts later if a save actually fails.
+   * Conservative remote application. Shared direct mode guards conflicting replicated bodies;
+   * other modes retain their save-time conflict check.
    */
   applyRemote({ body, revision, layout, skin, template } = {}, { adoptCleanBody = false } = {}) {
     if (this._state === "closed" || this._state === "disposed") return;
@@ -710,7 +713,17 @@ export class NoteEditorSession {
     if (nextRevision !== null && nextRevision < this._confirmedRevision) return;
 
     if (this._dirty || this._inFlight) {
-      if (nextRevision !== null && nextRevision > this._confirmedRevision) {
+      if (this._directShared && nextRevision !== null && nextRevision >= this._confirmedRevision
+          && typeof body === "string" && body !== this._confirmedBody) {
+        this._remoteRevision = nextRevision;
+        this._remoteBody = body;
+        // A delayed echo of our pending save is not a competing edit. Resolve it with the ack.
+        if (!this._inFlight || body !== this._inFlight.snapshot.body) {
+          this._draftUnresolved = true;
+          this._setState("conflict", "staleRevision");
+          this._writeDraftNow(null);
+        }
+      } else if (nextRevision !== null && nextRevision > this._confirmedRevision) {
         this._remoteRevision = nextRevision;
         if (typeof body === "string") this._remoteBody = body;
       }
@@ -722,6 +735,16 @@ export class NoteEditorSession {
     // body locally before adopting the peer's copy.
     if (typeof body === "string" && nextRevision !== null) {
       this._retainSupersededAccepted(body, nextRevision);
+      if (this._directShared && nextRevision === this._confirmedRevision
+          && body !== this._confirmedBody) {
+        // Equal revisions can diverge after independent clients write from stale replicas.
+        // Keep the accepted text and require explicit recovery before this client writes.
+        this._draftUnresolved = true;
+        this._setState("conflict", "staleRevision");
+        this._dirty = true;
+        this._writeDraftNow(null);
+        return;
+      }
     }
 
     if (nextRevision !== null) this._confirmedRevision = nextRevision;
@@ -864,7 +887,8 @@ export class NoteEditorSession {
   _retainSupersededAccepted(remoteBody, remoteRevision) {
     const accepted = this._lastAccepted;
     if (!accepted || typeof remoteBody !== "string" || remoteBody === accepted.body) return;
-    if (remoteRevision <= accepted.revision) return;
+    if (remoteRevision < accepted.revision
+        || (!this._directShared && remoteRevision === accepted.revision)) return;
     if (this._supersededAccepted
         && this._supersededAccepted.body === accepted.body
         && this._supersededAccepted.remoteRevision === remoteRevision) return;
@@ -904,6 +928,7 @@ export class NoteEditorSession {
     const snapshot = {
       body: this._body,
       baseRevision: this._confirmedRevision,
+      ...(this._directShared ? { baseBody: this._confirmedBody } : {}),
       sequence,
       bodyHash: noteBodyHash(this._body),
       requestId: `${this.clientSessionId}:${sequence}`,
@@ -928,6 +953,7 @@ export class NoteEditorSession {
           lease: this._lease,
           sequence: snapshot.sequence,
           baseRevision: snapshot.baseRevision,
+          baseBody: snapshot.baseBody,
           body: snapshot.body,
           geometry: this._geometry ?? null,
           eventIds: [...snapshot.eventIds],
@@ -995,6 +1021,16 @@ export class NoteEditorSession {
   }
 
   _handleSaveAck(reply, snapshot) {
+    if (this._directShared && this._remoteRevision !== null
+        && this._remoteRevision >= (reply.revision ?? snapshot.baseRevision)
+        && this._remoteBody !== null && this._remoteBody !== snapshot.body) {
+      this._retainSupersededAccepted(this._remoteBody, this._remoteRevision);
+      this._draftUnresolved = true;
+      this._dirty = true;
+      this._setState("conflict", "staleRevision");
+      this._writeDraftNow(null);
+      return { type: "noteSaveRejected", reason: "staleRevision", revision: this._remoteRevision };
+    }
     const ackHash = typeof reply.bodyHash === "string" ? reply.bodyHash : null;
     const currentHash = noteBodyHash(this._body);
     const sequenceMatches = reply.sequence === undefined || reply.sequence === snapshot.sequence;

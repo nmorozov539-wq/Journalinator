@@ -2934,12 +2934,36 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
             return { ok: false, reason: "partial-source" };
           }
           const linkAt = Date.now();
-          for (const [ownerId, actions] of pendingByOwner) {
+          for (const [ownerId] of pendingByOwner) {
+            if (boardGeometryNow() >= lease.expires) {
+              return { ok: false, reason: "partial-source" };
+            }
+            // Earlier owner writes in this loop are await points. Re-read the full guarded
+            // state before each owner so a peer link edit between validation and cleanup is
+            // refused instead of being overwritten by a stale migration or route patch.
+            const currentLinkState = await readValidatedPhase();
+            if (!currentLinkState.ok) {
+              return { ok: false, reason: currentLinkState.reason };
+            }
+            const ownerSnapshot = currentLinkState.pages.get(ownerId);
+            if (!ownerSnapshot) return { ok: false, reason: "source-conflict" };
+            const actions = [];
+            for (const action of activePlan.links) {
+              if (action.ownerId !== ownerId) continue;
+              const current = readLinks(ownerSnapshot).find(link => link.id === action.id) ?? null;
+              const alreadyDone = action.after === null
+                ? current === null : sameCutValue(current, action.after);
+              if (alreadyDone) continue;
+              if (!sameCutValue(current, action.before)) {
+                return { ok: false, reason: "source-conflict" };
+              }
+              actions.push(action);
+            }
+            if (!actions.length) continue;
             if (!unlockedOrReject(ownerId, senderUserId)
                 || (isDirectWriteMode() && directEditBlocked(ownerId))) {
               return { ok: false, reason: "locked-source" };
             }
-            const ownerSnapshot = linkState.pages.get(ownerId);
             const changes = planCutLinkChanges(
               ownerSnapshot, actions, senderUserId, linkAt
             );
