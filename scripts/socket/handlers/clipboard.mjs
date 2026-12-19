@@ -32,7 +32,7 @@ import {
 } from "../direct-board-guard.mjs";
 import { captureMembershipBase, sameMembershipBase } from "../direct-membership.mjs";
 import {
-  readFreshClipboardSnapshot, runGuardedClipboardWrite
+  rawNoteLinksClearlyEmpty, readFreshClipboardSnapshot, runGuardedClipboardWrite
 } from "../direct-clipboard-guard.mjs";
 
 const MAX_RECEIPTS = 200;
@@ -409,7 +409,15 @@ async function completeFreshPasteDestination(shared, receipt, freshSystem, snaps
   };
 }
 
-async function freshNotePages(shared, snapshot) {
+function cutScanNoteIds(noteIds, plan) {
+  const ids = new Set(Array.isArray(noteIds) ? noteIds : []);
+  for (const action of Array.isArray(plan?.links) ? plan.links : []) {
+    if (typeof action?.ownerId === "string" && action.ownerId) ids.add(action.ownerId);
+  }
+  return [...ids];
+}
+
+async function freshNotePages(shared, snapshot, requiredNoteIds = []) {
   if (!snapshot || typeof snapshot.mapFor !== "function") {
     return { ok: false, reason: "readFailed", pages: new Map() };
   }
@@ -417,7 +425,11 @@ async function freshNotePages(shared, snapshot) {
     ...allSharedNoteList(shared).map(page => page.id),
     ...(Array.isArray(snapshot.pageIds) ? snapshot.pageIds : [])
   ]);
-  const mapped = await snapshot.mapFor([...ids]);
+  const required = new Set(Array.isArray(requiredNoteIds) ? requiredNoteIds : []);
+  const rawPages = snapshot.rawPages instanceof Map ? snapshot.rawPages : null;
+  const requestIds = [...ids].filter(id =>
+    required.has(id) || !rawPages?.has(id) || !rawNoteLinksClearlyEmpty(rawPages.get(id)));
+  const mapped = await snapshot.mapFor(requestIds);
   if (!mapped.ok) return { ok: false, reason: mapped.reason ?? "readFailed", pages: new Map() };
   const pages = new Map();
   for (const [id, page] of mapped.pages) {
@@ -1086,8 +1098,8 @@ async function handleDirectClipboardPasteShared(shared, message, senderUserId) {
 
   const guarded = await runGuardedClipboardWrite({
     shared, layout, actorId: senderUserId, members, operation: operationId,
-    validate: async ({ lease }) => {
-      const snapshot = await readFreshClipboardSnapshot(shared, layout);
+    validate: async ({ lease, initialSnapshot }) => {
+      const snapshot = initialSnapshot ?? await readFreshClipboardSnapshot(shared, layout);
       if (!snapshot.ok) return { ok: false, reason: "destination-changed" };
       const validation = await validateFresh({
         freshSystem: snapshot.system ?? {}, freshFlags: snapshot.flags ?? {}, snapshot
@@ -1894,8 +1906,8 @@ async function handleDirectClipboardMoveShared(shared, message, senderUserId) {
 
   const guarded = await runGuardedClipboardWrite({
     shared, layout, actorId: senderUserId, members, operation: operationId,
-    validate: async ({ lease }) => {
-      const snapshot = await readFreshClipboardSnapshot(shared, layout);
+    validate: async ({ lease, initialSnapshot }) => {
+      const snapshot = initialSnapshot ?? await readFreshClipboardSnapshot(shared, layout);
       if (!snapshot.ok) return { ok: false, reason: "stale-source" };
       const validation = await validateMoveFresh({
         freshSystem: snapshot.system ?? {}, freshFlags: snapshot.flags ?? {}, snapshot
@@ -2537,7 +2549,7 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
           operationId, reason: "destination-unconfirmed"
         });
       }
-      const removedPages = await freshNotePages(shared, preflightSnapshot);
+      const removedPages = await freshNotePages(shared, preflightSnapshot, noteIds);
       if (!removedPages.ok || !freshCutSourceRemoved(preflightSnapshot,
         removedPages.pages, senderUserId, operationId, noteIds, freePinIds)) {
         return reply(message, "clipboardRejected", {
@@ -2559,7 +2571,7 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
         operationId, reason: "destination-unconfirmed"
       });
     }
-    const pagesResult = await freshNotePages(shared, preflightSnapshot);
+    const pagesResult = await freshNotePages(shared, preflightSnapshot, noteIds);
     if (!pagesResult.ok) {
       return reply(message, "clipboardRejected", { operationId, reason: "partial-source" });
     }
@@ -2608,11 +2620,14 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
 
   const guarded = await runGuardedClipboardWrite({
     shared, layout, actorId: senderUserId, members, operation: operationId,
-    validate: async ({ lease }) => {
+    validate: async ({ lease, initialSnapshot }) => {
       if (!globalThis.game?.users?.get?.(senderUserId)) {
         return { ok: false, reason: "partial-source" };
       }
-      const snapshot = await readFreshClipboardSnapshot(shared, layout);
+      // A private destination confirmation yields to a private read; do not reuse an earlier
+      // shared acquisition snapshot across that read.
+      const snapshot = !privateDestination && initialSnapshot
+        ? initialSnapshot : await readFreshClipboardSnapshot(shared, layout);
       if (!snapshot.ok) return { ok: false, reason: "partial-source" };
       if (!globalThis.game?.users?.get?.(senderUserId)) {
         return { ok: false, reason: "partial-source" };
@@ -2635,7 +2650,8 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
             destinationOperationId, sourceHash, noteIds, freePinIds)) {
             return { ok: false, reason: "operation-conflict" };
           }
-          const removedPages = await freshNotePages(shared, snapshot);
+          const removedPages = await freshNotePages(shared,
+            snapshot, cutScanNoteIds(noteIds, preflightPlan));
           if (!removedPages.ok || !freshCutSourceRemoved(snapshot,
             removedPages.pages, senderUserId, operationId, noteIds, freePinIds)) {
             return { ok: false, reason: "source-conflict" };
@@ -2659,7 +2675,8 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
       if (preflightPending) {
         return { ok: false, reason: "operation-conflict" };
       }
-      const pagesResult = await freshNotePages(shared, snapshot);
+      const pagesResult = await freshNotePages(shared,
+        snapshot, cutScanNoteIds(noteIds, preflightPlan));
       if (!pagesResult.ok) return { ok: false, reason: "stale-source" };
       const current = sharedSourceExpectation(
         pagesResult.pages, snapshot.system ?? {}, noteIds, freePinIds
@@ -2718,7 +2735,8 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
       const readValidatedPhase = async ({ completed = false } = {}) => {
         const phase = await readFreshPhase();
         if (!phase.ok) return phase;
-        const pagesResult = await freshNotePages(shared, phase.snapshot);
+        const pagesResult = await freshNotePages(shared,
+          phase.snapshot, cutScanNoteIds(noteIds, activePlan));
         if (!pagesResult.ok) {
           return { ok: false, reason: "partial-source" };
         }
@@ -2764,7 +2782,8 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
       } else if (pendingReceipt) {
         return { ok: false, reason: "operation-conflict" };
       } else {
-        const pagesResult = await freshNotePages(shared, phase.snapshot);
+        const pagesResult = await freshNotePages(shared,
+          phase.snapshot, cutScanNoteIds(noteIds, activePlan));
         if (!pagesResult.ok) return { ok: false, reason: "partial-source" };
         const current = sharedSourceExpectation(
           pagesResult.pages, phase.system, noteIds, freePinIds
@@ -2926,7 +2945,8 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
         if (!verifyBoardReservationSnapshot(lease, snapshot).ok) {
           return { ok: false, reason: "partial-source" };
         }
-        const pagesResult = await freshNotePages(shared, snapshot);
+        const pagesResult = await freshNotePages(shared,
+          snapshot, cutScanNoteIds(noteIds, activePlan));
         if (!pagesResult.ok) return { ok: false, reason: "partial-source" };
         const receiptNow = receiptFromFlags(freshFlags, key);
         if (!receiptNow
@@ -3110,7 +3130,7 @@ async function directClipboardStatus(shared, message, senderUserId) {
     const result = durable.result;
     const noteIds = Array.isArray(result.noteIds) ? result.noteIds : [];
     const freePinIds = Array.isArray(result.freePinIds) ? result.freePinIds : [];
-    const pagesResult = await freshNotePages(shared, fresh);
+    const pagesResult = await freshNotePages(shared, fresh, noteIds);
     let destinationStillValid = true;
     const destinationReceipt = durable.destinationOperationId
       ? receiptFromFlags(fresh.flags,

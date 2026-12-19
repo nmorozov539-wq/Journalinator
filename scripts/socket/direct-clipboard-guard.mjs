@@ -19,15 +19,50 @@
  * phase and never cached across operations or phases.
  */
 
-import { MODULE_ID } from "./core.mjs";
+import { LINK_STORAGE_FIELDS, LINK_STORAGE_VERSION } from "../board/link-store.mjs";
+import { MODULE_ID, isObject } from "./core.mjs";
 import {
   BOARD_RESERVATION_GEOMETRY, BOARD_RESERVATION_MEMBERSHIP, BOARD_RESERVATION_MAX_MEMBERS,
-  acquireBoardReservationWithRetry, boardGeometryNow, normalizeReservationMembers,
-  normalizeReservationOperation, releaseBoardReservation
+  acquireBoardReservationWithRetry, boardGeometryNow, consumeAcquiredLayoutRead,
+  normalizeReservationMembers, normalizeReservationOperation, releaseBoardReservation
 } from "./direct-board-guard.mjs";
 import { readDirectSharedPages, resolveDirectPageFromRead } from "./direct-page-read.mjs";
 
 const MAX_GUARD_MEMBERS = 4096;
+
+/**
+ * True only for a raw note source whose link fields are provably empty defaults. Missing system
+ * data, malformed fields, version 1 without a map, any link/map entry, any tombstone or migration
+ * are ambiguous and still hydrate.
+ */
+export function rawNoteLinksClearlyEmpty(raw) {
+  if (!isObject(raw) || Array.isArray(raw)) return false;
+  if (raw.type !== `${MODULE_ID}.note`) return false;
+  const system = raw.system;
+  if (!isObject(system) || Array.isArray(system)) return false;
+  const proto = Object.getPrototypeOf(system);
+  if (proto !== Object.prototype && proto !== null) return false;
+  const links = system.links;
+  if (links !== undefined && (!Array.isArray(links) || links.length > 0)) return false;
+  const version = system[LINK_STORAGE_FIELDS.version];
+  if (version !== undefined
+      && version !== LINK_STORAGE_VERSION.LEGACY
+      && version !== LINK_STORAGE_VERSION.KEYED) return false;
+  const map = system[LINK_STORAGE_FIELDS.map];
+  if (map !== undefined) {
+    if (!isObject(map) || Array.isArray(map) || Object.keys(map).length > 0) return false;
+  } else if (version === LINK_STORAGE_VERSION.KEYED) {
+    return false;
+  }
+  const tombstones = system[LINK_STORAGE_FIELDS.tombstones];
+  if (tombstones !== undefined) {
+    if (!isObject(tombstones) || Array.isArray(tombstones)
+        || Object.keys(tombstones).length > 0) return false;
+  }
+  const migration = system[LINK_STORAGE_FIELDS.migration];
+  if (migration !== undefined && migration !== null) return false;
+  return true;
+}
 
 function cloneJson(value) {
   if (value === undefined) return undefined;
@@ -252,12 +287,32 @@ export async function readFreshClipboardSnapshot(shared, layout) {
     }
     return { ok: false, reason: "missing", missing: true };
   }
+  return clipboardSnapshotForLayoutRead(shared, layoutId, read, layoutTarget.page);
+}
+
+function clipboardSnapshotForLayoutRead(shared, layoutId, read, page) {
   const broad = read.count > 1 || read.ids.some(id => id !== layoutId);
   const snapshot = createClipboardSnapshot({
-    layoutSnapshot: snapshotPage(layoutTarget.page, layoutId),
+    layoutSnapshot: snapshotPage(page, layoutId),
     sources: read, complete: broad, fallback: false, shared, layoutId
   });
   return Object.assign(snapshot, { ok: true, missing: false });
+}
+
+/**
+ * Build the immediate first validation snapshot from the exact lease's acquisition read.
+ * Returns null when that read is absent, already consumed, from a fallback, or followed by
+ * cleanup; callers must then perform a fresh authoritative read as usual.
+ */
+export function clipboardSnapshotFromLease(shared, layout, lease) {
+  const layoutId = layout?.id;
+  if (typeof layoutId !== "string" || !layoutId) return null;
+  const acquired = consumeAcquiredLayoutRead(lease);
+  if (!acquired) return null;
+  const { read, page } = acquired;
+  if (!read || !page || pageIdOf(page) !== layoutId) return null;
+  if (layout?.type && page.type && layout.type !== page.type) return null;
+  return clipboardSnapshotForLayoutRead(shared, layoutId, read, page);
 }
 
 /**
@@ -317,7 +372,8 @@ export async function runGuardedClipboardWrite({
       freshSystem: lease.fresh.system ?? {},
       freshFlags: lease.fresh.flags ?? {},
       shared,
-      actorId
+      actorId,
+      initialSnapshot: clipboardSnapshotFromLease(shared, layout, lease)
     });
     if (!validation || validation.ok !== true) {
       return { ok: false, reason: validation?.reason ?? "rejected", validation };

@@ -8,8 +8,12 @@ import {
   MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT
 } from "../scripts/store/write-mode.mjs";
 import {
-  BOARD_GEOMETRY_RESERVATIONS_KEY, BOARD_GEOMETRY_TTL_MS, BOARD_RESERVATION_MEMBERSHIP
+  BOARD_GEOMETRY_RESERVATIONS_KEY, BOARD_GEOMETRY_TTL_MS, BOARD_RESERVATION_MEMBERSHIP,
+  acquireBoardReservation, releaseBoardReservation, consumeAcquiredLayoutRead
 } from "../scripts/socket/direct-board-guard.mjs";
+import {
+  clipboardSnapshotFromLease, rawNoteLinksClearlyEmpty
+} from "../scripts/socket/direct-clipboard-guard.mjs";
 import { buildClipboardTransfer, importPrivateTransfer } from "../scripts/private-transfer.mjs";
 import { sharedSourceExpectation, stableHash } from "../scripts/clipboard-model.mjs";
 import { readLinks } from "../scripts/board/link-store.mjs";
@@ -1649,5 +1653,203 @@ test("completed Cut replay refuses a restored source instead of reporting phanto
     assert.deepEqual(Object.keys(w.reservations()), []);
   } finally {
     w.restore();
+  }
+});
+
+test("post-settle winner reuses only its renewed snapshot once while a conflict loser withdraws", async () => {
+  const w = await setupWorld();
+  let timer = null;
+  try {
+    game.user = w.alice;
+    const member = { kind: "cards", id: "ClipSourceNote01" };
+    const foreignRecord = () => ({
+      kind: BOARD_RESERVATION_MEMBERSHIP, by: BOB_ID,
+      at: w.clock.now, expires: w.clock.now + BOARD_GEOMETRY_TTL_MS,
+      members: [member]
+    });
+    const baseUpdate = w.aliceClient.layout.update;
+    let foreignKey = null;
+    const cleared = Promise.withResolvers();
+    w.aliceClient.layout.update = async function update(changes) {
+      const publishKey = w.reservationPublishKey(changes);
+      if (publishKey && foreignKey === null) {
+        const ownKey = publishKey.slice(publishKey.lastIndexOf(".") + 1);
+        // Lexicographically higher, so Alice retains the hold and wins after the peer withdraws.
+        foreignKey = `${ownKey}z`;
+        const next = {
+          ...changes,
+          [`flags.${MODULE_ID}.${BOARD_GEOMETRY_RESERVATIONS_KEY}.${foreignKey}`]: foreignRecord()
+        };
+        timer = setTimeout(async () => {
+          try {
+            await w.serverLayout.update({
+              [`flags.${MODULE_ID}.${BOARD_GEOMETRY_RESERVATIONS_KEY}.-=${foreignKey}`]: null,
+              [`flags.${MODULE_ID}.winnerMarker`]: "renewed"
+            });
+          } finally {
+            cleared.resolve();
+          }
+        }, 50);
+        return baseUpdate.call(this, next);
+      }
+      return baseUpdate.call(this, changes);
+    };
+    const lease = await acquireBoardReservation(
+      w.aliceClient.shared, w.aliceClient.layout, ALICE_ID,
+      { kind: BOARD_RESERVATION_MEMBERSHIP, members: [member] }
+    );
+    assert.equal(lease.ok, true, `post-settle winner should acquire: ${lease.reason}`);
+    await cleared.promise;
+    assert.equal(lease.fresh.flags?.[MODULE_ID]?.winnerMarker, "renewed",
+      "post-settle winner confirmed the renewed authoritative snapshot");
+    const changedLease = {
+      ...lease,
+      fresh: { ...lease.fresh, flags: structuredClone(lease.fresh.flags) }
+    };
+    assert.equal(clipboardSnapshotFromLease(
+      w.aliceClient.shared, w.aliceClient.layout, changedLease
+    ), null, "a changed lease object cannot reuse the acquisition snapshot");
+    const snapshot = clipboardSnapshotFromLease(
+      w.aliceClient.shared, w.aliceClient.layout, lease
+    );
+    assert.ok(snapshot?.ok, "the confirmed post-settle lease exposes its renewed snapshot");
+    assert.equal(snapshot.flags?.[MODULE_ID]?.winnerMarker, "renewed");
+    assert.equal(clipboardSnapshotFromLease(
+      w.aliceClient.shared, w.aliceClient.layout, lease
+    ), null, "the acquisition snapshot is reusable only once");
+    await releaseBoardReservation(w.aliceClient.layout, lease.key);
+    assert.deepEqual(Object.keys(w.reservations()), []);
+
+    w.aliceClient.layout.update = baseUpdate;
+    let loserForeignKey = null;
+    let loserInjected = false;
+    w.aliceClient.layout.update = async function update(changes) {
+      const publishKey = w.reservationPublishKey(changes);
+      if (publishKey && !loserInjected) {
+        loserInjected = true;
+        const ownKey = publishKey.slice(publishKey.lastIndexOf(".") + 1);
+        // Shorter prefix sorts lower, so Alice withdraws immediately instead of retaining.
+        loserForeignKey = ownKey.slice(0, -1);
+        return baseUpdate.call(this, {
+          ...changes,
+          [`flags.${MODULE_ID}.${BOARD_GEOMETRY_RESERVATIONS_KEY}.${loserForeignKey}`]:
+            foreignRecord()
+        });
+      }
+      return baseUpdate.call(this, changes);
+    };
+    const loser = await acquireBoardReservation(
+      w.aliceClient.shared, w.aliceClient.layout, ALICE_ID,
+      { kind: BOARD_RESERVATION_MEMBERSHIP, members: [member] }
+    );
+    assert.equal(loser.ok, false);
+    assert.equal(loser.reason, "conflict");
+    assert.ok(w.reservations()[loserForeignKey],
+      "the live lower-key foreign claim is preserved untouched");
+    assert.equal(Object.values(w.reservations())
+      .filter(record => record?.by === ALICE_ID).length, 0,
+    "the loser withdrew only its own claim");
+    assert.equal(consumeAcquiredLayoutRead(loser), null,
+      "a failed contender exposes no reusable acquisition snapshot");
+  } finally {
+    if (timer) clearTimeout(timer);
+    w.restore();
+  }
+});
+
+test("expired reservation cleanup invalidates acquisition snapshot before clipboard move validation", async () => {
+  const w = await setupWorld();
+  try {
+    const noteId = "ClipSourceNote01";
+    const expectation = sharedSourceExpectation(w.aliceClient.shared.pages,
+      w.aliceClient.layout.system, [noteId], []);
+    const expiredKey = "ForeignExpiredMove1";
+    const expired = {
+      kind: BOARD_RESERVATION_MEMBERSHIP, by: BOB_ID,
+      at: w.clock.now - 2 * BOARD_GEOMETRY_TTL_MS,
+      expires: w.clock.now - BOARD_GEOMETRY_TTL_MS,
+      members: [{ kind: "labels", id: "OldMoveLabel0001" }]
+    };
+    await w.serverLayout.update({
+      [`flags.${MODULE_ID}.${BOARD_GEOMETRY_RESERVATIONS_KEY}.${expiredKey}`]: expired
+    });
+    const originalX = w.serverLayout.system.cards[noteId].x;
+    let mutated = false;
+    w.aliceClient.onLayoutWrite = async (changes, { write }) => {
+      const result = await write();
+      if (!mutated && Object.hasOwn(changes,
+        `flags.${MODULE_ID}.${BOARD_GEOMETRY_RESERVATIONS_KEY}.-=${expiredKey}`)) {
+        mutated = true;
+        await w.serverLayout.update({ [`system.cards.${noteId}.x`]: originalX + 50 });
+      }
+      return result;
+    };
+    const reply = await w.startReply(w.aliceClient, {
+      type: "clipboardMoveShared", operationId: "ExpireMoveGuard01",
+      noteIds: [noteId], freePinIds: [], expectation, dx: 100, dy: 0
+    });
+    assert.equal(mutated, true, "expired-key cleanup performed a write after its fresh read");
+    assert.equal(reply.type, "clipboardRejected");
+    assert.equal(reply.reason, "stale-source",
+      "validation must read fresh state after the cleanup write");
+    assert.equal(w.serverLayout.system.cards[noteId].x, originalX + 50,
+      "the peer card change during cleanup is preserved");
+    assert.equal(w.reservations()[expiredKey], undefined);
+    assert.deepEqual(Object.keys(w.reservations()), []);
+  } finally {
+    w.restore();
+  }
+});
+
+test("fallback layout reads never register a reusable acquisition snapshot", async () => {
+  const w = await setupWorld();
+  const database = JournalEntryPage.database;
+  try {
+    game.user = w.alice;
+    delete JournalEntryPage.database;
+    const lease = await acquireBoardReservation(
+      w.aliceClient.shared, w.aliceClient.layout, ALICE_ID,
+      { kind: BOARD_RESERVATION_MEMBERSHIP, members: [{ kind: "cards", id: "ClipSourceNote01" }] }
+    );
+    assert.equal(lease.ok, true, `fallback acquisition should succeed: ${lease.reason}`);
+    assert.equal(lease.fresh.fallback, true);
+    assert.equal(clipboardSnapshotFromLease(
+      w.aliceClient.shared, w.aliceClient.layout, lease
+    ), null, "fallback reads are not authoritative and cannot be reused");
+    await releaseBoardReservation(w.aliceClient.layout, lease.key);
+  } finally {
+    JournalEntryPage.database = database;
+    w.restore();
+  }
+});
+
+test("raw link scan predicate skips only provably empty note link defaults", () => {
+  const note = system => ({ _id: "RawLinkNote00001", type: `${MODULE_ID}.note`, system });
+  assert.equal(rawNoteLinksClearlyEmpty(note({})), true);
+  assert.equal(rawNoteLinksClearlyEmpty(note({ links: [] })), true);
+  assert.equal(rawNoteLinksClearlyEmpty(note({
+    links: [], linkStorageVersion: 0, linkMap: {}, linkTombstones: {}, linkMigration: null
+  })), true);
+  assert.equal(rawNoteLinksClearlyEmpty(note({
+    links: [], linkStorageVersion: 1, linkMap: {}
+  })), true);
+
+  for (const [label, raw] of [
+    ["legacy link array", note({ links: [{ id: "LegacyLink000001" }] })],
+    ["keyed link map", note({
+      links: [], linkStorageVersion: 1, linkMap: { KeyedLink0000001: { id: "KeyedLink0000001" } }
+    })],
+    ["keyed version without map", note({ links: [], linkStorageVersion: 1 })],
+    ["tombstones", note({
+      links: [], linkTombstones: { TombstoneLink001: { reason: "cut", at: 1, by: ALICE_ID } }
+    })],
+    ["migration record", note({ links: [], linkMigration: { ids: [] } })],
+    ["malformed link array", note({ links: null })],
+    ["unsupported storage version", note({ links: [], linkStorageVersion: 2 })],
+    ["malformed link map", note({ links: [], linkMap: [] })],
+    ["missing system", { _id: "RawLinkNote00002", type: `${MODULE_ID}.note`, system: null }],
+    ["non-note page", { ...note({ links: [] }), type: `${MODULE_ID}.layout` }]
+  ]) {
+    assert.equal(rawNoteLinksClearlyEmpty(raw), false, `${label} must still hydrate`);
   }
 });

@@ -43,6 +43,12 @@ export const BOARD_GEOMETRY_RETRY_JITTER_MS = 120;
 export const BOARD_RESERVATION_MAX_MEMBERS = 200;
 export const BOARD_RESERVATION_MAX_OPERATION = 100;
 
+// Per-acquisition authoritative reads are scoped to the exact returned lease and never cached
+// across operations. `acquiredLeaseReads` is one-shot and deliberately not exposed on objects
+// returned to callers or persisted in replies.
+const freshSnapshotReads = new WeakMap();
+const acquiredLeaseReads = new WeakMap();
+
 const RESERVATIONS_PREFIX = `flags.${MODULE_ID}.${BOARD_GEOMETRY_RESERVATIONS_KEY}`;
 const RESERVATION_KEY_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const RESERVATION_OPERATION_RE = /^[A-Za-z0-9_-]{1,100}$/;
@@ -373,13 +379,29 @@ export async function readFreshLayoutSnapshot(shared, liveLayout) {
     }
     return { ok: false, reason: "missing", missing: true };
   }
-  return {
+  const snapshot = {
     ok: true,
     fallback: false,
     missing: false,
     system: snapshotSystem(target.page.system),
     flags: target.page.flags === undefined ? {} : cloneJson(target.page.flags)
   };
+  freshSnapshotReads.set(snapshot, { read, page: target.page });
+  return snapshot;
+}
+
+/**
+ * Take the one-shot per-read page source from an immediately acquired lease.
+ * Only the exact lease confirmed from that authoritative read can consume it; expired-key
+ * cleanup writes, fallback reads, retries and later validations never register one.
+ */
+export function consumeAcquiredLayoutRead(lease) {
+  if (!lease || typeof lease !== "object") return null;
+  const context = acquiredLeaseReads.get(lease);
+  if (!context) return null;
+  acquiredLeaseReads.delete(lease);
+  if (context.lease !== lease || context.snapshot !== lease.fresh) return null;
+  return { read: context.read, page: context.page };
 }
 
 /** Delete only this operation's exact reservation key. */
@@ -479,14 +501,16 @@ export async function acquireBoardReservation(
   };
   const release = () => releaseBoardGeometryReservation(layout, key);
   const completeLease = async (snapshot, inspection) => {
+    let cleanupWrite = false;
     if (inspection.expiredKeys.length) {
       await cleanupExpiredReservations(layout, inspection.expiredKeys);
+      cleanupWrite = true;
     }
     if (boardGeometryNow() >= record.expires) {
       await release();
       return { ok: false, reason: "reservationExpired", retryable: true };
     }
-    return {
+    const lease = {
       ok: true,
       kind,
       key,
@@ -495,6 +519,13 @@ export async function acquireBoardReservation(
       fresh: snapshot,
       expires: record.expires
     };
+    const freshRead = freshSnapshotReads.get(snapshot);
+    if (!cleanupWrite && freshRead && freshRead.read && freshRead.page) {
+      acquiredLeaseReads.set(lease, {
+        lease, snapshot, read: freshRead.read, page: freshRead.page
+      });
+    }
+    return lease;
   };
   let published;
   try {

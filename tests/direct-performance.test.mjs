@@ -1,6 +1,7 @@
 /**
- * Journalinator 12E.2 — permanent synthetic performance regression baseline for the current
- * direct shared dispatch (GM-less) with targeted raw page hydration. Tests only.
+ * Journalinator 12E.3 — permanent synthetic performance regression baseline for the current
+ * direct shared dispatch (GM-less) with targeted raw page hydration and lease snapshot reuse.
+ * Tests only.
  *
  * Run focused:
  *   node --test tests/direct-performance.test.mjs
@@ -32,16 +33,17 @@ import {
 import { JournalEntryPage } from "./fake-foundry.mjs";
 import { buildClipboardTransfer } from "../scripts/private-transfer.mjs";
 import { sharedSourceExpectation } from "../scripts/clipboard-model.mjs";
+import { readLinks } from "../scripts/board/link-store.mjs";
 import { ownershipLevel } from "../scripts/store/write-mode.mjs";
 
 const NOTE_TYPE = `${MODULE_ID}.note`;
 const READS = Object.freeze({
   drag: 2,
   save: 0,
-  paste: 7,
+  paste: 6,
   replay: 1,
-  move: 4,
-  cutCleanup: 10
+  move: 3,
+  cutCleanup: 9
 });
 const WRITES = Object.freeze({
   drag: 2,
@@ -389,11 +391,75 @@ test("simple shared Cut cleanup baseline", async t => {
   assertWriteBound(metrics, WRITES.cutCleanup, "Cut cleanup");
   const notePageCount = [...fx.shared.pages.values()]
     .filter(page => page.type === NOTE_TYPE).length;
-  // Cut link validation scans every shared note per phase; layout reads and the single
-  // destination receipt check hydrate only their requested pages.
-  const cutHydrationBound = READS.cutCleanup + 6 * notePageCount + 1;
+  assert.ok(notePageCount >= 500, "Cut fixture keeps a large unrelated note background");
+  // Layout hydrations follow the registered reads; the remaining bounded hydrations cover only
+  // the selected source, destination and affected graph documents across the six Cut scans.
+  // The 500 unrelated note pages are never hydrated just because their link fields are empty.
+  const cutHydrationBound = READS.cutCleanup + 2 * 6 + 1;
   assertHydrationBound(metrics, cutHydrationBound, "Cut cleanup");
   report(t, "cutCleanup notes=1", metrics, elapsedMs,
     `reads<=${READS.cutCleanup} hydrations<=${cutHydrationBound}`
-    + ` writes<=${WRITES.cutCleanup}`);
+    + ` writes<=${WRITES.cutCleanup} fixtureNotes=${notePageCount}`);
+});
+
+test("raw Cut link scan hydrates affected legacy and keyed link owners on a large fixture", async t => {
+  const fx = await createDirectFixture({ noteCount: 20 });
+  const sourceId = fx.noteIds[0];
+  const legacyId = fx.noteIds[1];
+  const keyedId = fx.noteIds[2];
+  const tombstoneId = fx.noteIds[3];
+  const link = id => ({
+    id, targetId: sourceId, sourceAnchorId: "main", targetAnchorId: "main",
+    label: "", direction: "none", color: "", lineStyle: "solid", origin: "drawn",
+    edited: false, createdBy: fx.alice.id,
+    routeAnchors: [{ noteId: sourceId, anchorId: "main" }]
+  });
+  await fx.shared.pages.get(legacyId).update({
+    "system.links": [link("PerfLegacyLink001")]
+  });
+  await fx.shared.pages.get(keyedId).update({
+    "system.linkStorageVersion": 1,
+    "system.linkMap": { PerfKeyedLink0001: link("PerfKeyedLink0001") }
+  });
+  await fx.shared.pages.get(tombstoneId).update({
+    "system.linkTombstones": {
+      PerfTombstone001: { at: 1, by: fx.alice.id, reason: "cut" }
+    }
+  });
+  const expectation = sharedSourceExpectation(fx.shared.pages, fx.layout.system, [sourceId], []);
+  assert.ok(expectation);
+  const transfer = sourceTransfer(fx, [sourceId]);
+  const destinationOperationId = "PerfLinkCutPaste1";
+  const pasted = await fx.editReply({
+    type: "clipboardPasteShared",
+    operationId: destinationOperationId,
+    transfer,
+    placement: { x: 320, y: 300 },
+    offset: { x: 0, y: 0 },
+    sourceExpectation: expectation,
+    sourceNoteIds: [sourceId],
+    sourceFreePinIds: []
+  });
+  assert.equal(pasted.type, "clipboardPasteApplied");
+  const { result: removed, metrics, elapsedMs } = await fx.measure(() => fx.editReply({
+    type: "clipboardRemoveShared",
+    operationId: "PerfLinkCutRemove1",
+    destinationOperationId,
+    noteIds: [sourceId],
+    freePinIds: [],
+    expectation
+  }));
+  assert.equal(removed.type, "clipboardSourceRemoved");
+  assert.equal(fx.shared.pages.get(sourceId).system.deleted.undoId,
+    "PerfLinkCutRemove1".slice(0, 16));
+  assert.deepEqual(readLinks(fx.shared.pages.get(legacyId))[0].routeAnchors, [],
+    "a legacy link owner with raw indexed data is hydrated and cleaned");
+  assert.deepEqual(readLinks(fx.shared.pages.get(keyedId))[0].routeAnchors, [],
+    "a keyed link-map owner with raw indexed data is hydrated and cleaned");
+  assert.equal(fx.shared.pages.get(keyedId).system.linkMap.PerfKeyedLink0001.routeAnchors.length, 0);
+  assert.ok(fx.shared.pages.get(tombstoneId).system.linkTombstones.PerfTombstone001,
+    "an unrelated tombstone-only page remains untouched");
+  assertNoLingeringClaims(fx);
+  report(t, "cutLinks notes=20", metrics, elapsedMs,
+    `affectedLegacy=1 affectedKeyed=1 hydrations=${metrics.hydrations}`);
 });
