@@ -1,27 +1,31 @@
 /**
- * Cooperative GM-less guard for shared board geometry writes.
+ * Cooperative GM-less guard for shared board geometry and board-membership writes.
  *
  * There is no server compare-and-set and no authoritative writer in direct mode. Board create,
- * move, resize, delete and board-geometry history replay therefore publish one short-lived,
- * uniquely keyed reservation under `flags.fvtt-journalinator.<boardGeometryReservations>` on
- * the shared layout page, then read a fresh authoritative snapshot before entering the mutation.
+ * move, resize, delete and board-geometry history replay publish one short-lived, uniquely keyed
+ * geometry reservation under `flags.fvtt-journalinator.<boardGeometryReservations>` on the shared
+ * layout page, then read a fresh authoritative snapshot before entering the mutation. Note
+ * creation (including creation-request recovery) and restore publish a membership reservation in
+ * the same namespace. Multiple membership writers may coexist, while geometry and membership are
+ * mutually exclusive. Legacy records without `kind` are geometry.
  *
  * Only the operation's own key is published or released. On simultaneous conflicting claims the
  * lowest key retains its pending claim briefly and re-reads the fresh snapshot; every other
- * contender withdraws immediately and retries after a bounded delay with a fresh preflight so it
- * does not add a claim while another holder is live. Retaining never grants entry: the retainer
- * must still confirm its own live, unexpired claim with no live foreign keys on an updated fresh
- * snapshot before entering. If the other claim is still live, it is respected untouched and the
- * retainer withdraws too. Expired, well-formed foreign keys are removed by exact key path;
- * malformed foreign data is never edited and blocks entry. Bounded retry delays include jitter
- * and leave room for real publish/read/release latency. The guard is a cooperative
- * collision-avoidance mechanism, not a lock server:
+ * incompatible contender withdraws immediately and retries after a bounded delay with a fresh
+ * preflight so it does not add a claim while another incompatible holder is live. Retaining never
+ * grants entry: the retainer must still confirm its own live, unexpired claim of its own kind
+ * with no incompatible live foreign keys on an updated fresh snapshot before entering. If the
+ * incompatible claim is still live, it is respected untouched and the retainer withdraws too.
+ * Expired, well-formed foreign keys are removed by exact key path; malformed foreign data is
+ * never edited and blocks entry. Bounded retry delays include jitter and leave room for real
+ * publish/read/release latency. The guard is a cooperative collision-avoidance mechanism, not a
+ * lock server:
  * - a client can stall or crash after its reservation expires; the TTL only bounds obstruction
  *   and cannot stop a stalled writer from still issuing its document update later;
  * - flags are owner-editable world document data, so a malicious or buggy client can ignore the
  *   protocol;
  * - the window between the fresh validation and the document update is not atomic.
- * The guard also never serializes note writes, drag previews or editor saves.
+ * The guard also never serializes unrelated note edits, drag previews or editor saves.
  */
 
 import { MODULE_ID } from "./core.mjs";
@@ -38,6 +42,9 @@ const RESERVATION_KEY_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const FORBIDDEN_KEYS = new Set(["__proto__", "prototype", "constructor"]);
 const MAX_RESERVATION_ENTRIES = 64;
 const MAX_EXPIRED_CLEANUP = 32;
+const RESERVATION_KINDS = new Set(["geometry", "membership"]);
+export const BOARD_RESERVATION_GEOMETRY = "geometry";
+export const BOARD_RESERVATION_MEMBERSHIP = "membership";
 
 function isPlainObject(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -148,13 +155,24 @@ function waitMs(delay) {
 function readReservationRecord(value) {
   if (!isPlainObject(value)) return null;
   const keys = Object.keys(value);
-  if (keys.length !== 3) return null;
-  if (!keys.every(key => key === "by" || key === "at" || key === "expires")) return null;
+  const hasKind = Object.hasOwn(value, "kind");
+  if (keys.length !== (hasKind ? 4 : 3)) return null;
+  if (!keys.every(key => key === "by" || key === "at" || key === "expires"
+      || (hasKind && key === "kind"))) return null;
+  if (hasKind && (typeof value.kind !== "string" || !RESERVATION_KINDS.has(value.kind))) {
+    return null;
+  }
   if (typeof value.by !== "string" || !value.by || value.by.length > 200) return null;
   if (!Number.isFinite(value.at) || !Number.isFinite(value.expires)) return null;
   if (value.expires <= value.at) return null;
   if (value.expires - value.at > BOARD_GEOMETRY_TTL_MS) return null;
-  return { by: value.by, at: value.at, expires: value.expires };
+  // Records written before membership reservations existed carry no `kind` and are geometry.
+  return {
+    kind: hasKind ? value.kind : BOARD_RESERVATION_GEOMETRY,
+    by: value.by,
+    at: value.at,
+    expires: value.expires
+  };
 }
 
 function reservationsFromFlags(flags) {
@@ -168,7 +186,7 @@ function reservationsFromFlags(flags) {
   return { ok: true, map };
 }
 
-function inspectReservations(map, ownKey, senderUserId, ownRecord, now) {
+function inspectReservations(map, ownKey, senderUserId, ownRecord, ownKind, now) {
   const result = {
     ownConfirmed: false,
     foreignLive: false,
@@ -186,8 +204,9 @@ function inspectReservations(map, ownKey, senderUserId, ownRecord, now) {
     const safeKey = RESERVATION_KEY_RE.test(id) && !FORBIDDEN_KEYS.has(id);
     const record = safeKey ? readReservationRecord(value) : null;
     if (ownKey !== null && id === ownKey) {
-      if (record && record.expires > now) result.liveKeys.push(id);
-      if (record && record.by === senderUserId
+      if (record && record.kind === ownKind && record.expires > now) result.liveKeys.push(id);
+      if (record && record.kind === ownKind
+          && record.by === senderUserId
           && record.at === ownRecord.at && record.expires === ownRecord.expires
           && record.expires > now) {
         result.ownConfirmed = true;
@@ -200,7 +219,12 @@ function inspectReservations(map, ownKey, senderUserId, ownRecord, now) {
     }
     if (record.expires <= now) {
       if (result.expiredKeys.length < MAX_EXPIRED_CLEANUP) result.expiredKeys.push(id);
-    } else {
+      continue;
+    }
+    // Membership writers coexist with each other; geometry conflicts with every live writer.
+    const incompatible = ownKind === BOARD_RESERVATION_GEOMETRY
+      || record.kind === BOARD_RESERVATION_GEOMETRY;
+    if (incompatible) {
       result.foreignLive = true;
       result.liveKeys.push(id);
     }
@@ -249,7 +273,7 @@ export async function readFreshLayoutSnapshot(shared, liveLayout) {
 }
 
 /** Delete only this operation's exact reservation key. */
-export async function releaseBoardGeometryReservation(layout, key) {
+export async function releaseBoardReservation(layout, key) {
   if (!layout || typeof layout.update !== "function"
       || typeof key !== "string" || !RESERVATION_KEY_RE.test(key)
       || FORBIDDEN_KEYS.has(key)) return false;
@@ -260,6 +284,9 @@ export async function releaseBoardGeometryReservation(layout, key) {
     return false;
   }
 }
+
+/** Geometry-named alias retained for existing board and history callers. */
+export const releaseBoardGeometryReservation = releaseBoardReservation;
 
 async function cleanupExpiredReservations(layout, keys) {
   const changes = {};
@@ -272,15 +299,19 @@ async function cleanupExpiredReservations(layout, keys) {
 }
 
 /**
- * Publish this operation's own flag only, then confirm it and absence of foreign live claims on a
- * fresh authoritative snapshot. Retry attempts first read a fresh preflight snapshot and skip
- * publishing while a foreign holder is live, so they do not interrupt that holder. On refusal
- * the own key is released; expired foreign keys are cleaned by exact key path only after this
- * operation's own live claim is confirmed.
+ * Publish this operation's own flag only, then confirm it and absence of incompatible live claims
+ * on a fresh authoritative snapshot. Retry attempts first read a fresh preflight snapshot and skip
+ * publishing while an incompatible holder is live, so they do not interrupt that holder. On
+ * refusal the own key is released; expired foreign keys are cleaned by exact key path only after
+ * this operation's own live claim is confirmed. Membership writers coexist with each other but
+ * conflict with geometry; legacy records without `kind` are geometry.
  */
-export async function acquireBoardGeometryReservation(
-  shared, layout, senderUserId, { preflight = false } = {}
+export async function acquireBoardReservation(
+  shared, layout, senderUserId, { preflight = false, kind = BOARD_RESERVATION_GEOMETRY } = {}
 ) {
+  if (kind !== BOARD_RESERVATION_GEOMETRY && kind !== BOARD_RESERVATION_MEMBERSHIP) {
+    return { ok: false, reason: "invalidKind", retryable: false };
+  }
   if (!layout || typeof layout.update !== "function") {
     return { ok: false, reason: "missingLayout", retryable: false };
   }
@@ -306,7 +337,7 @@ export async function acquireBoardGeometryReservation(
       return { ok: false, reason: "malformedFlags", retryable: false };
     }
     const preflightInspection = inspectReservations(
-      preflightParsed.map, null, senderUserId, null, boardGeometryNow()
+      preflightParsed.map, null, senderUserId, null, kind, boardGeometryNow()
     );
     if (preflightInspection.foreignMalformed) {
       return { ok: false, reason: "malformedFlags", retryable: false };
@@ -316,7 +347,7 @@ export async function acquireBoardGeometryReservation(
     }
   }
   const now = boardGeometryNow();
-  const record = { by: senderUserId, at: now, expires: now + BOARD_GEOMETRY_TTL_MS };
+  const record = { kind, by: senderUserId, at: now, expires: now + BOARD_GEOMETRY_TTL_MS };
   const release = () => releaseBoardGeometryReservation(layout, key);
   const completeLease = async (snapshot, inspection) => {
     if (inspection.expiredKeys.length) {
@@ -328,6 +359,7 @@ export async function acquireBoardGeometryReservation(
     }
     return {
       ok: true,
+      kind,
       key,
       releasePath: `${RESERVATIONS_PREFIX}.-=${key}`,
       record,
@@ -357,7 +389,7 @@ export async function acquireBoardGeometryReservation(
     return { ok: false, reason: "malformedFlags", retryable: false };
   }
   const inspected = inspectReservations(
-    parsed.map, key, senderUserId, record, boardGeometryNow()
+    parsed.map, key, senderUserId, record, kind, boardGeometryNow()
   );
   if (inspected.foreignMalformed) {
     await release();
@@ -388,7 +420,7 @@ export async function acquireBoardGeometryReservation(
       return { ok: false, reason: "malformedFlags", retryable: false };
     }
     const reinspected = inspectReservations(
-      renewedParsed.map, key, senderUserId, record, boardGeometryNow()
+      renewedParsed.map, key, senderUserId, record, kind, boardGeometryNow()
     );
     if (reinspected.foreignMalformed) {
       await release();
@@ -407,18 +439,115 @@ export async function acquireBoardGeometryReservation(
   return completeLease(fresh, inspected);
 }
 
+/** Geometry reservation wrapper kept for board and history callers. */
+export function acquireBoardGeometryReservation(shared, layout, senderUserId, options = {}) {
+  return acquireBoardReservation(shared, layout, senderUserId, {
+    ...options, kind: BOARD_RESERVATION_GEOMETRY
+  });
+}
+
+/** Membership reservation used by direct note creation and restore. */
+export function acquireBoardMembershipReservation(shared, layout, senderUserId, options = {}) {
+  return acquireBoardReservation(shared, layout, senderUserId, {
+    ...options, kind: BOARD_RESERVATION_MEMBERSHIP
+  });
+}
+
+/**
+ * Bounded common retry loop for both reservation kinds. Withdrawn attempts preflight before
+ * publishing again so an active incompatible holder is never interrupted.
+ */
+export async function acquireBoardReservationWithRetry(
+  shared, layout, senderUserId, { kind = BOARD_RESERVATION_GEOMETRY, maxAttempts } = {}
+) {
+  const limit = Number.isInteger(maxAttempts) && maxAttempts > 0
+    ? Math.min(maxAttempts, BOARD_GEOMETRY_MAX_ATTEMPTS) : BOARD_GEOMETRY_MAX_ATTEMPTS;
+  let last = { ok: false, reason: "conflict", retryable: true };
+  for (let attempt = 0; attempt < limit; attempt += 1) {
+    const lease = await acquireBoardReservation(shared, layout, senderUserId, {
+      kind, preflight: attempt > 0
+    });
+    if (lease.ok) return lease;
+    last = lease;
+    if (!lease.retryable || attempt + 1 >= limit) return lease;
+    await waitBoardGeometryBackoff(attempt);
+  }
+  return last;
+}
+
 /** Bounded contention backoff; jitter only spaces retries before a fresh preflight. */
 export async function waitBoardGeometryBackoff(attempt) {
   const delay = boardGeometryRetryDelay(attempt, randomRetryJitter());
   await waitMs(delay);
 }
 
-/** True when the fresh flags still carry this operation's exact key. */
-export function hasBoardGeometryReservation(flags, key) {
-  if (typeof key !== "string" || !RESERVATION_KEY_RE.test(key)) return false;
+/** True when the fresh flags still carry this operation's exact key of the requested kind. */
+export function hasBoardReservation(flags, key, kind = null) {
+  if (typeof key !== "string" || !RESERVATION_KEY_RE.test(key) || FORBIDDEN_KEYS.has(key)) {
+    return false;
+  }
   const parsed = reservationsFromFlags(flags === undefined ? {} : flags);
-  if (!parsed.ok || !parsed.map) return false;
-  return Object.hasOwn(parsed.map, key);
+  if (!parsed.ok || !parsed.map || !Object.hasOwn(parsed.map, key)) return false;
+  if (kind === null) return true;
+  const record = readReservationRecord(parsed.map[key]);
+  return !!record && record.kind === kind;
+}
+
+/** Geometry-named alias retained for existing board and history callers. */
+export function hasBoardGeometryReservation(flags, key) {
+  return hasBoardReservation(flags, key, BOARD_RESERVATION_GEOMETRY);
+}
+
+/** Membership-named alias. */
+export function hasBoardMembershipReservation(flags, key) {
+  return hasBoardReservation(flags, key, BOARD_RESERVATION_MEMBERSHIP);
+}
+
+/**
+ * Re-read a fresh snapshot and confirm this lease is still live and of the right kind before a
+ * later write. Expired or removed claims refuse. Late contenders that publish afterwards cannot
+ * enter while this key remains live, so the caller rechecks the authoritative destination/card.
+ */
+export async function verifyBoardReservation(shared, layout, lease) {
+  if (!lease || !isPlainObject(lease.record)
+      || typeof lease.key !== "string" || !RESERVATION_KEY_RE.test(lease.key)
+      || FORBIDDEN_KEYS.has(lease.key)) {
+    return { ok: false, reason: "missingLease", retryable: false };
+  }
+  const kind = lease.kind ?? lease.record.kind ?? BOARD_RESERVATION_GEOMETRY;
+  if (kind !== BOARD_RESERVATION_GEOMETRY && kind !== BOARD_RESERVATION_MEMBERSHIP) {
+    return { ok: false, reason: "invalidKind", retryable: false };
+  }
+  if (boardGeometryNow() >= lease.expires) {
+    return { ok: false, reason: "reservationExpired", retryable: true };
+  }
+  const fresh = await readFreshLayoutSnapshot(shared, layout);
+  if (!fresh.ok) {
+    return {
+      ok: false,
+      reason: fresh.reason ?? "freshReadFailed",
+      retryable: false,
+      missing: fresh.missing === true
+    };
+  }
+  const parsed = reservationsFromFlags(fresh.flags === undefined ? {} : fresh.flags);
+  if (!parsed.ok) return { ok: false, reason: "malformedFlags", retryable: false };
+  const inspected = inspectReservations(
+    parsed.map, lease.key, lease.record.by, lease.record, kind, boardGeometryNow()
+  );
+  if (inspected.foreignMalformed) {
+    return { ok: false, reason: "malformedFlags", retryable: false };
+  }
+  if (!inspected.ownConfirmed) {
+    return { ok: false, reason: "reservationNotConfirmed", retryable: true };
+  }
+  // A contender that publishes after this lease was confirmed cannot enter while our own key
+  // remains live; it withdraws (or waits out our claim). The holder keeps its confirmed lease
+  // and still rechecks the authoritative destination/card in the caller before writing.
+  if (boardGeometryNow() >= lease.expires) {
+    return { ok: false, reason: "reservationExpired", retryable: true };
+  }
+  return { ok: true, reason: null, fresh };
 }
 
 /** True when every keyed board-patch path has its planned value in the fresh system. */

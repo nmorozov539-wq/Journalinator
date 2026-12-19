@@ -45,6 +45,10 @@ import {
 } from "./core.mjs";
 import { commitDirectWrite } from "./direct-persistence.mjs";
 import { directEditBlocked } from "./direct-editor.mjs";
+import {
+  acquireBoardReservationWithRetry, boardGeometryNow, releaseBoardReservation,
+  sameGuardValue, verifyBoardReservation, BOARD_RESERVATION_MEMBERSHIP
+} from "./direct-board-guard.mjs";
 
 /** Commands this module owns once the controller wires the direct dispatcher. */
 export const DIRECT_TRASH_TYPES = Object.freeze(["deleteNote", "deleteNotes", "restoreNote"]);
@@ -270,10 +274,81 @@ async function deleteOne(shared, noteId, senderUserId, undoId) {
   });
 }
 
+function planRestoreAgainstLayout(layoutSystem, page, noteId, deleted, parsedDestination) {
+  const subBoards = isPlainObject(layoutSystem?.subBoards) ? layoutSystem.subBoards : {};
+  const destination = validateRestoreDestination(parsedDestination.destination, subBoards);
+  if (!destination.ok) return { ok: false, reason: destination.reason };
+  const cards = isPlainObject(layoutSystem?.cards) ? layoutSystem.cards : {};
+  const current = cards[noteId];
+  if (current !== undefined && current !== null && !isPlainObject(current)) {
+    return { ok: false, reason: "invalidCard" };
+  }
+  const currentFull = isPlainObject(current) && !isPartialCard(current, deleted.lastCard);
+  let cardReused = false;
+  let restoredCard = null;
+  if (currentFull) {
+    // A complete current card means a previous restore wrote it but failed to clear the marker.
+    // Keep a newer valid card exactly where it is; repair only an invalid target card.
+    const valid = validateRestoredCardPlacement(current, subBoards);
+    if (valid.ok) {
+      restoredCard = deepClone(current);
+      cardReused = true;
+    } else {
+      const plan = planRestorePlacement({
+        id: noteId,
+        card: current,
+        cards,
+        subBoards,
+        destination: destination.destination,
+        ignoreId: noteId
+      });
+      if (!plan.ok) return { ok: false, reason: plan.reason };
+      restoredCard = decorateRestoredCard(plan.card, page);
+    }
+  } else {
+    const stored = restoreSourceCard(deleted.lastCard, current);
+    if (!stored) return { ok: false, reason: "invalidCard" };
+    const plan = planRestorePlacement({
+      id: noteId,
+      card: stored,
+      cards,
+      subBoards,
+      destination: destination.destination,
+      ignoreId: noteId
+    });
+    if (!plan.ok) return { ok: false, reason: plan.reason };
+    restoredCard = decorateRestoredCard(plan.card, page);
+  }
+  return {
+    ok: true,
+    reason: null,
+    restoredCard,
+    cardReused,
+    targetBoardId: restoredCard?.boardId ?? null
+  };
+}
+
+function restoreGuardRejection(noteId, reason) {
+  if (reason === "missing" || reason === "missingLayout") {
+    return rejected("noteRestore", {
+      noteId, failed: { target: "layout", reason: "missing" }
+    });
+  }
+  if (reason === "malformedFlags" || reason === "missingActor"
+      || reason === "invalidKind" || reason === "reservationRejected") {
+    return rejected("noteRestore", {
+      noteId, failed: { target: "layout", reason: "invalid" }
+    });
+  }
+  return placementRejected(noteId, "conflict");
+}
+
 /**
  * Restore one trashed note. The card is written first and `system.deleted` is cleared second, so
  * a failed clear can never leave a live (untrashed) note without its card. Validation reads
- * fresh database snapshots; only live embedded pages are updated.
+ * fresh database snapshots; only live embedded pages are updated. A card write holds a direct
+ * membership reservation against board geometry changes, rechecks the fresh destination against
+ * the local cache, rechecks expiry before the card write and verifies the fresh lease after it.
  */
 async function restoreOne(shared, noteId, senderUserId, undoId, undoSpecified, destinationInput = null) {
   if (directEditBlocked(noteId)) return rejected("noteRestore", {
@@ -311,7 +386,7 @@ async function restoreOne(shared, noteId, senderUserId, undoId, undoSpecified, d
     });
   }
   const markerBefore = deepClone(deleted);
-  const layout = await freshLayoutPage(shared);
+  const layout = layoutPage(shared);
   if (!layout) {
     // A live note without a card is invisible; refuse instead of clearing the marker.
     return rejected("noteRestore", {
@@ -324,147 +399,208 @@ async function restoreOne(shared, noteId, senderUserId, undoId, undoSpecified, d
       noteId, failed: { target: "layout", reason: "missing" }
     });
   }
-  const subBoards = layout.system?.subBoards ?? {};
-  const destination = validateRestoreDestination(parsedDestination.destination, subBoards);
-  if (!destination.ok) return placementRejected(noteId, destination.reason);
-
-  const cards = isPlainObject(layout.system?.cards) ? layout.system.cards : {};
-  const current = cards[noteId];
-  if (current !== undefined && current !== null && !isPlainObject(current)) {
-    return placementRejected(noteId, "invalidCard");
-  }
-  const currentFull = isPlainObject(current) && !isPartialCard(current, deleted.lastCard);
-  let cardReused = false;
-  let restoredCard = null;
-  if (currentFull) {
-    // A complete current card means a previous restore wrote it but failed to clear the marker.
-    // Keep a newer valid card exactly where it is; repair only an invalid target card.
-    const valid = validateRestoredCardPlacement(current, subBoards);
-    if (valid.ok) {
-      restoredCard = deepClone(current);
-      cardReused = true;
-    } else {
-      const plan = planRestorePlacement({
-        id: noteId,
-        card: current,
-        cards,
-        subBoards,
-        destination: destination.destination,
-        ignoreId: noteId
-      });
-      if (!plan.ok) return placementRejected(noteId, plan.reason);
-      restoredCard = decorateRestoredCard(plan.card, page);
-    }
-  } else {
-    const stored = restoreSourceCard(deleted.lastCard, current);
-    if (!stored) return placementRejected(noteId, "invalidCard");
-    const plan = planRestorePlacement({
-      id: noteId,
-      card: stored,
-      cards,
-      subBoards,
-      destination: destination.destination,
-      ignoreId: noteId
-    });
-    if (!plan.ok) return placementRejected(noteId, plan.reason);
-    restoredCard = decorateRestoredCard(plan.card, page);
-  }
-
-  if (!cardReused) {
-    if (directEditBlocked(noteId)) {
-      return rejected("noteRestore", {
-        noteId, failed: { target: "page", reason: "locked" }
-      });
-    }
-    const cardWrite = await commitDirectWrite({
-      layout: liveLayout,
-      layoutChanges: { [`system.cards.${noteId}`]: restoredCard }
-    });
-    if (!cardWrite.ok) {
-      return makeResult("noteRestore", false, {
-        noteId,
-        partial: false,
-        applied: { card: false, page: false },
-        failed: cardWrite.failed ?? { target: "layout", reason: "rejected" }
-      });
-    }
-  }
-
-  const refusedBeforeClear = (target, reason) => makeResult("noteRestore", false, {
-    noteId,
-    partial: true,
-    applied: { card: true, page: false },
-    failed: { target, reason },
-    reason,
-    cardReused,
-    restoredCard
-  });
-
-  // Recheck the board membership, marker identity and locks against fresh snapshots before the
-  // second write. A concurrent board/marker change or editor lock leaves trash recoverable.
-  const layoutCheck = await freshLayoutPage(shared);
-  if (!layoutCheck) return refusedBeforeClear("layout", "missing");
-  const freshCard = layoutCheck.system?.cards?.[noteId];
-  if (!isPlainObject(freshCard)) {
-    // An update that resolved without its card is uncertain, not a durable card write.
-    return makeResult("noteRestore", false, {
-      noteId,
-      partial: false,
-      applied: { card: false, page: false },
-      failed: { target: "layout", reason: "missing" },
-      reason: "missing",
-      cardReused,
-      restoredCard
-    });
-  }
-  const cardCheck = validateRestoredCardPlacement(
-    freshCard, layoutCheck.system?.subBoards ?? {}
+  const localPlan = planRestoreAgainstLayout(
+    layout.system, page, noteId, deleted, parsedDestination
   );
-  if (!cardCheck.ok) return refusedBeforeClear("layout", cardCheck.reason);
-  if (directEditBlocked(noteId)) return refusedBeforeClear("page", "locked");
-  const pageCheck = await freshPage(shared, noteId);
-  if (!pageCheck || pageCheck.type !== `${MODULE_ID}.note`) {
-    return refusedBeforeClear("page", "missing");
-  }
-  if (!pageCheck.system?.deleted || !sameValue(pageCheck.system.deleted, markerBefore)) {
-    return refusedBeforeClear("page", "conflict");
-  }
-  const livePage = liveEmbeddedPage(shared, pageCheck);
-  if (!livePage) return refusedBeforeClear("page", "missing");
+  if (!localPlan.ok) return placementRejected(noteId, localPlan.reason);
 
-  const cleared = await commitDirectWrite({
-    pages: [[livePage, { "system.deleted": null }]]
-  });
-  if (!cleared.ok) {
-    return makeResult("noteRestore", false, {
-      noteId,
-      partial: true,
-      applied: { card: true, page: false },
-      failed: cleared.failed ?? { target: "page", reason: "rejected" },
-      reason: cleared.failed?.reason,
-      cardReused,
-      restoredCard
+  if (directEditBlocked(noteId)) {
+    return rejected("noteRestore", {
+      noteId, failed: { target: "page", reason: "locked" }
     });
   }
-  const after = await freshPage(shared, noteId);
-  if (!after || after.type !== `${MODULE_ID}.note` || after.system?.deleted) {
-    const reason = after?.system?.deleted ? "conflict" : "missing";
-    return makeResult("noteRestore", false, {
+
+  let lease = null;
+  let layoutCheck = null;
+  try {
+    let cardReused = localPlan.cardReused;
+    let restoredCard = localPlan.restoredCard;
+
+    if (!cardReused) {
+      const acquired = await acquireBoardReservationWithRetry(shared, layout, senderUserId, {
+        kind: BOARD_RESERVATION_MEMBERSHIP
+      });
+      if (!acquired.ok) return restoreGuardRejection(noteId, acquired.reason);
+      lease = acquired;
+      const freshSystem = lease.fresh.system ?? {};
+      const freshBoards = isPlainObject(freshSystem.subBoards) ? freshSystem.subBoards : {};
+      const localBoard = layout.system?.subBoards?.[localPlan.targetBoardId] ?? null;
+      const freshBoard = freshBoards[localPlan.targetBoardId] ?? null;
+      if (!freshBoard) return placementRejected(noteId, "missingBoard");
+      if (!sameGuardValue(localBoard, freshBoard)) {
+        return placementRejected(noteId, "conflict");
+      }
+      const localCard = layout.system?.cards?.[noteId] ?? null;
+      const freshCardBefore = freshSystem.cards?.[noteId] ?? null;
+      if (!sameGuardValue(localCard, freshCardBefore)) {
+        return placementRejected(noteId, "conflict");
+      }
+      const freshPlan = planRestoreAgainstLayout(
+        freshSystem, page, noteId, deleted, parsedDestination
+      );
+      if (!freshPlan.ok) return placementRejected(noteId, freshPlan.reason);
+      if (freshPlan.targetBoardId !== localPlan.targetBoardId) {
+        return placementRejected(noteId,
+          freshBoards[freshPlan.targetBoardId] ? "conflict" : "missingBoard");
+      }
+      if (freshPlan.cardReused !== localPlan.cardReused) {
+        return placementRejected(noteId, "conflict");
+      }
+      cardReused = freshPlan.cardReused;
+      restoredCard = freshPlan.restoredCard;
+      if (boardGeometryNow() >= lease.expires) {
+        return placementRejected(noteId, "conflict");
+      }
+      if (!cardReused) {
+        if (directEditBlocked(noteId)) {
+          return rejected("noteRestore", {
+            noteId, failed: { target: "page", reason: "locked" }
+          });
+        }
+        const cardWrite = await commitDirectWrite({
+          layout: liveLayout,
+          layoutChanges: { [`system.cards.${noteId}`]: restoredCard }
+        });
+        if (!cardWrite.ok) {
+          return makeResult("noteRestore", false, {
+            noteId,
+            partial: false,
+            applied: { card: false, page: false },
+            failed: cardWrite.failed ?? { target: "layout", reason: "rejected" }
+          });
+        }
+      }
+      const verified = await verifyBoardReservation(shared, layout, lease);
+      if (!verified.ok) {
+        if (verified.missing || verified.reason === "missing"
+            || verified.reason === "missingLayout") {
+          layoutCheck = null;
+        } else {
+          const reason = ["malformedFlags", "missingLease", "invalidKind"]
+            .includes(verified.reason) ? "invalid" : "conflict";
+          const refused = makeResult("noteRestore", false, {
+            noteId,
+            partial: true,
+            applied: { card: true, page: false },
+            failed: { target: "layout", reason },
+            reason,
+            cardReused,
+            restoredCard
+          });
+          return refused;
+        }
+      } else {
+        layoutCheck = verified.fresh;
+      }
+    } else {
+      layoutCheck = await freshLayoutPage(shared);
+      if (!layoutCheck) {
+        return rejected("noteRestore", {
+          noteId, failed: { target: "layout", reason: "missing" }
+        });
+      }
+      const freshBoards = isPlainObject(layoutCheck.system?.subBoards)
+        ? layoutCheck.system.subBoards : {};
+      const localBoard = layout.system?.subBoards?.[localPlan.targetBoardId] ?? null;
+      const freshBoard = freshBoards[localPlan.targetBoardId] ?? null;
+      if (!freshBoard) return placementRejected(noteId, "missingBoard");
+      if (!sameGuardValue(localBoard, freshBoard)) {
+        return placementRejected(noteId, "conflict");
+      }
+      const localCard = layout.system?.cards?.[noteId] ?? null;
+      const freshCardBefore = layoutCheck.system?.cards?.[noteId] ?? null;
+      if (!sameGuardValue(localCard, freshCardBefore)) {
+        return placementRejected(noteId, "conflict");
+      }
+      const freshPlan = planRestoreAgainstLayout(
+        layoutCheck.system, page, noteId, deleted, parsedDestination
+      );
+      if (!freshPlan.ok) return placementRejected(noteId, freshPlan.reason);
+      if (!freshPlan.cardReused) {
+        return placementRejected(noteId, "conflict");
+      }
+      if (freshPlan.targetBoardId !== localPlan.targetBoardId) {
+        return placementRejected(noteId, "conflict");
+      }
+      cardReused = true;
+      restoredCard = freshPlan.restoredCard;
+    }
+
+    const refusedBeforeClear = (target, reason) => makeResult("noteRestore", false, {
       noteId,
       partial: true,
       applied: { card: true, page: false },
-      failed: { target: "page", reason },
+      failed: { target, reason },
       reason,
       cardReused,
       restoredCard
     });
+
+    if (!layoutCheck) return refusedBeforeClear("layout", "missing");
+    const freshCard = layoutCheck.system?.cards?.[noteId];
+    if (!isPlainObject(freshCard)) {
+      // An update that resolved without its card is uncertain, not a durable card write.
+      return makeResult("noteRestore", false, {
+        noteId,
+        partial: false,
+        applied: { card: false, page: false },
+        failed: { target: "layout", reason: "missing" },
+        reason: "missing",
+        cardReused,
+        restoredCard
+      });
+    }
+    const cardCheck = validateRestoredCardPlacement(
+      freshCard, layoutCheck.system?.subBoards ?? {}
+    );
+    if (!cardCheck.ok) return refusedBeforeClear("layout", cardCheck.reason);
+    if (directEditBlocked(noteId)) return refusedBeforeClear("page", "locked");
+    const pageCheck = await freshPage(shared, noteId);
+    if (!pageCheck || pageCheck.type !== `${MODULE_ID}.note`) {
+      return refusedBeforeClear("page", "missing");
+    }
+    if (!pageCheck.system?.deleted || !sameValue(pageCheck.system.deleted, markerBefore)) {
+      return refusedBeforeClear("page", "conflict");
+    }
+    const livePage = liveEmbeddedPage(shared, pageCheck);
+    if (!livePage) return refusedBeforeClear("page", "missing");
+
+    const cleared = await commitDirectWrite({
+      pages: [[livePage, { "system.deleted": null }]]
+    });
+    if (!cleared.ok) {
+      return makeResult("noteRestore", false, {
+        noteId,
+        partial: true,
+        applied: { card: true, page: false },
+        failed: cleared.failed ?? { target: "page", reason: "rejected" },
+        reason: cleared.failed?.reason,
+        cardReused,
+        restoredCard
+      });
+    }
+    const after = await freshPage(shared, noteId);
+    if (!after || after.type !== `${MODULE_ID}.note` || after.system?.deleted) {
+      const reason = after?.system?.deleted ? "conflict" : "missing";
+      return makeResult("noteRestore", false, {
+        noteId,
+        partial: true,
+        applied: { card: true, page: false },
+        failed: { target: "page", reason },
+        reason,
+        cardReused,
+        restoredCard
+      });
+    }
+    return makeResult("noteRestore", true, {
+      noteId,
+      applied: { card: true, page: true },
+      cardReused,
+      restoredCard
+    });
+  } finally {
+    if (lease) await releaseBoardReservation(layout, lease.key);
   }
-  return makeResult("noteRestore", true, {
-    noteId,
-    applied: { card: true, page: true },
-    cardReused,
-    restoredCard
-  });
 }
 
 function aggregateResults(kind, noteIds, results, extra = {}) {

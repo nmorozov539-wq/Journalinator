@@ -236,7 +236,8 @@ async function createNoteDirect(shared, message, requestId) {
   }
   const created = await createV2NotePage(shared, message, globalThis.game.user.id, {
     requestId,
-    ownership: ownershipForNewNote()
+    ownership: ownershipForNewNote(),
+    directGuard: true
   });
   if (created.error) {
     notifyUnavailable("createNote");
