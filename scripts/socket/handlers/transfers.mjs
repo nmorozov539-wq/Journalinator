@@ -10,7 +10,9 @@ import {
 import { acknowledgeWriteApplied, notifyUser } from "../transport.mjs";
 import { t } from "../../i18n.mjs";
 import { stableHash } from "../../clipboard-model.mjs";
-import { handleClipboardPasteShared, handleClipboardStatus } from "./clipboard.mjs";
+import {
+  handleClipboardPasteShared, handleClipboardStatus, replayDirectPublicationReceipt
+} from "./clipboard.mjs";
 import { directEditBlocked } from "../direct-editor.mjs";
 import { isDirectWriteMode } from "../../store/write-mode.mjs";
 import { placeNewMember } from "../../visual-boards.mjs";
@@ -411,18 +413,30 @@ export async function handlePublishPrivateMessage(message, senderUserId) {
   const noteIds = Array.isArray(message.noteIds) ? message.noteIds :
     (typeof message.noteId === "string" ? [message.noteId] : []);
   if (!noteIds.length || noteIds.length > MAX_TRANSFER_NOTES) return;
-  const receipt = layoutPage(shared)?.flags?.[MODULE_ID]?.clipboardReceipts
-    ?.[`${senderUserId}_${operationId}`];
-  if (receipt?.type === "clipboardPasteApplied"
-      && receipt.userId === senderUserId
-      && receipt.sourceIdsHash === stableHash(noteIds)) {
-    const status = handleClipboardStatus(shared, { operationId, requestId: message.requestId },
-      senderUserId);
-    if (status?.found && status.result?.type === "clipboardPasteApplied") {
+  if (isDirectWriteMode()) {
+    const replayed = await replayDirectPublicationReceipt(shared, {
+      operationId, noteIds, requestId: message.requestId
+    }, senderUserId);
+    if (replayed) {
       acknowledgeWriteApplied(senderUserId, { kind: "publish", action: "published",
-        operationId, count: status.result.noteIds.length, noteIds: status.result.noteIds });
+        operationId, count: replayed.noteIds.length, noteIds: replayed.noteIds });
       return { type: "publishApplied", requestId: message.requestId, operationId,
-        count: status.result.noteIds.length, noteIds: status.result.noteIds, replayed: true };
+        count: replayed.noteIds.length, noteIds: replayed.noteIds, replayed: true };
+    }
+  } else {
+    const receipt = layoutPage(shared)?.flags?.[MODULE_ID]?.clipboardReceipts
+      ?.[`${senderUserId}_${operationId}`];
+    if (receipt?.type === "clipboardPasteApplied"
+        && receipt.userId === senderUserId
+        && receipt.sourceIdsHash === stableHash(noteIds)) {
+      const status = handleClipboardStatus(shared, { operationId, requestId: message.requestId },
+        senderUserId);
+      if (status?.found && status.result?.type === "clipboardPasteApplied") {
+        acknowledgeWriteApplied(senderUserId, { kind: "publish", action: "published",
+          operationId, count: status.result.noteIds.length, noteIds: status.result.noteIds });
+        return { type: "publishApplied", requestId: message.requestId, operationId,
+          count: status.result.noteIds.length, noteIds: status.result.noteIds, replayed: true };
+      }
     }
   }
   let page;

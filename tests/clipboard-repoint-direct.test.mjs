@@ -289,6 +289,16 @@ test("reload during a partial paste marks uncertainty before any reply", async (
     assert.equal(pending.uncertain, undefined);
     assert.equal(containers.shared.pages.filter(page =>
       page.flags?.[MODULE_ID]?.clipboardOperation?.operationId === pending.operationId).length, 1);
+    // The reloaded client has no live writer from the old tab; model its abandoned layout claim
+    // expiring so the recovered session can validate and repair the persisted partial paste.
+    const abandonedClaims = Object.keys(
+      layout.flags?.[MODULE_ID]?.boardGeometryReservations ?? {}
+    );
+    if (abandonedClaims.length) {
+      await originalUpdate(Object.fromEntries(abandonedClaims.map(claimKey => [
+        `flags.${MODULE_ID}.boardGeometryReservations.-=${claimKey}`, null
+      ])));
+    }
     const restoredModule = await import(`../scripts/clipboard-service.mjs?inflight-${Date.now()}`);
     const restoredService = restoredModule.clipboardService;
     assert.equal(restoredService.current.pendingPaste.operationId, pending.operationId);

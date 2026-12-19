@@ -40,9 +40,11 @@ export const BOARD_GEOMETRY_HOLD_SETTLE_MS = 1200;
 export const BOARD_GEOMETRY_RETRY_DELAYS_MS = Object.freeze([1500, 2000, 2500]);
 export const BOARD_GEOMETRY_RETRY_JITTER_MS = 120;
 export const BOARD_RESERVATION_MAX_MEMBERS = 200;
+export const BOARD_RESERVATION_MAX_OPERATION = 100;
 
 const RESERVATIONS_PREFIX = `flags.${MODULE_ID}.${BOARD_GEOMETRY_RESERVATIONS_KEY}`;
 const RESERVATION_KEY_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const RESERVATION_OPERATION_RE = /^[A-Za-z0-9_-]{1,100}$/;
 const FORBIDDEN_KEYS = new Set(["__proto__", "prototype", "constructor"]);
 const MAX_RESERVATION_ENTRIES = 64;
 const MAX_EXPIRED_CLEANUP = 32;
@@ -167,10 +169,11 @@ function memberKey(member) {
  * means an unkeyed claim (existing create/restore claims). Keyed claims are bounded, require
  * plain `{kind, id}` entries and never become dynamic flag paths.
  */
-export function normalizeReservationMembers(value) {
+export function normalizeReservationMembers(value, maxMembers = BOARD_RESERVATION_MAX_MEMBERS) {
+  const limit = Number.isInteger(maxMembers) && maxMembers > 0
+    ? maxMembers : BOARD_RESERVATION_MAX_MEMBERS;
   if (value === undefined || value === null) return { ok: true, members: null };
-  if (!Array.isArray(value) || !value.length
-      || value.length > BOARD_RESERVATION_MAX_MEMBERS) {
+  if (!Array.isArray(value) || !value.length || value.length > limit) {
     return { ok: false, reason: "invalidMembers" };
   }
   const seen = new Set();
@@ -193,6 +196,19 @@ export function normalizeReservationMembers(value) {
   return { ok: true, members };
 }
 
+/**
+ * Optional bounded logical operation identity carried as record data, never as a flag path.
+ * Clipboard paste/move use it to serialize same-operation writers whose member kinds are
+ * disjoint; unrelated operations keep their member/geometry compatibility rules.
+ */
+export function normalizeReservationOperation(value) {
+  if (value === undefined || value === null) return { ok: true, operation: null };
+  if (typeof value !== "string" || !RESERVATION_OPERATION_RE.test(value)) {
+    return { ok: false, reason: "invalidOperation" };
+  }
+  return { ok: true, operation: value };
+}
+
 function membersOverlap(left, right) {
   if (!left || !right) return false;
   const keys = new Set(left.map(memberKey));
@@ -204,10 +220,13 @@ function readReservationRecord(value) {
   const keys = Object.keys(value);
   const hasKind = Object.hasOwn(value, "kind");
   const hasMembers = Object.hasOwn(value, "members");
+  const hasOperation = Object.hasOwn(value, "operation");
   if (hasMembers && !hasKind) return null;
-  if (keys.length !== 3 + (hasKind ? 1 : 0) + (hasMembers ? 1 : 0)) return null;
+  if (keys.length !== 3 + (hasKind ? 1 : 0) + (hasMembers ? 1 : 0)
+      + (hasOperation ? 1 : 0)) return null;
   if (!keys.every(key => key === "by" || key === "at" || key === "expires"
-      || (hasKind && key === "kind") || (hasMembers && key === "members"))) return null;
+      || (hasKind && key === "kind") || (hasMembers && key === "members")
+      || (hasOperation && key === "operation"))) return null;
   if (hasKind && (typeof value.kind !== "string" || !RESERVATION_KINDS.has(value.kind))) {
     return null;
   }
@@ -223,13 +242,20 @@ function readReservationRecord(value) {
     if (!normalized.ok || !normalized.members) return null;
     members = normalized.members;
   }
+  let operation = null;
+  if (hasOperation) {
+    const normalized = normalizeReservationOperation(value.operation);
+    if (!normalized.ok || !normalized.operation) return null;
+    operation = normalized.operation;
+  }
   // Records written before membership reservations existed carry no `kind` and are geometry.
   return {
     kind,
     by: value.by,
     at: value.at,
     expires: value.expires,
-    ...(members ? { members } : {})
+    ...(members ? { members } : {}),
+    ...(operation ? { operation } : {})
   };
 }
 
@@ -245,7 +271,7 @@ function reservationsFromFlags(flags) {
 }
 
 function inspectReservations(
-  map, ownKey, senderUserId, ownRecord, ownKind, now, ownMembers = null
+  map, ownKey, senderUserId, ownRecord, ownKind, now, ownMembers = null, ownOperation = null
 ) {
   const result = {
     ownConfirmed: false,
@@ -261,6 +287,10 @@ function inspectReservations(
     return result;
   }
   const ownMemberList = ownMembers ?? (ownRecord?.members ?? null);
+  const normalizedOperation = normalizeReservationOperation(
+    ownOperation ?? ownRecord?.operation ?? null
+  );
+  const ownLogicalOperation = normalizedOperation.ok ? normalizedOperation.operation : null;
   for (const [id, value] of entries) {
     const safeKey = RESERVATION_KEY_RE.test(id) && !FORBIDDEN_KEYS.has(id);
     const record = safeKey ? readReservationRecord(value) : null;
@@ -270,6 +300,7 @@ function inspectReservations(
           && record.by === senderUserId
           && record.at === ownRecord.at && record.expires === ownRecord.expires
           && sameGuardValue(record.members ?? null, ownRecord.members ?? null)
+          && sameGuardValue(record.operation ?? null, ownRecord.operation ?? null)
           && record.expires > now) {
         result.ownConfirmed = true;
       }
@@ -284,13 +315,18 @@ function inspectReservations(
       continue;
     }
     // Geometry conflicts with every live writer. Membership claims coexist when both are
-    // unkeyed (existing create/restore claims) or their reserved member sets are disjoint.
+    // unkeyed (existing create/restore claims) or their reserved member sets are disjoint,
+    // except that one sender's same logical operation conflicts even across disjoint kinds.
     let incompatible;
     if (ownKind === BOARD_RESERVATION_GEOMETRY
         || record.kind === BOARD_RESERVATION_GEOMETRY) {
       incompatible = true;
     } else {
-      incompatible = membersOverlap(ownMemberList, record.members ?? null);
+      const sameLogicalOperation = ownLogicalOperation !== null
+        && record.operation === ownLogicalOperation
+        && record.by === senderUserId;
+      incompatible = sameLogicalOperation
+        || membersOverlap(ownMemberList, record.members ?? null);
     }
     if (incompatible) {
       result.foreignLive = true;
@@ -376,7 +412,7 @@ async function cleanupExpiredReservations(layout, keys) {
  */
 export async function acquireBoardReservation(
   shared, layout, senderUserId,
-  { preflight = false, kind = BOARD_RESERVATION_GEOMETRY, members = null } = {}
+  { preflight = false, kind = BOARD_RESERVATION_GEOMETRY, members = null, operation = null } = {}
 ) {
   if (kind !== BOARD_RESERVATION_GEOMETRY && kind !== BOARD_RESERVATION_MEMBERSHIP) {
     return { ok: false, reason: "invalidKind", retryable: false };
@@ -394,7 +430,12 @@ export async function acquireBoardReservation(
   if (kind !== BOARD_RESERVATION_MEMBERSHIP && normalizedMembers.members) {
     return { ok: false, reason: "invalidMembers", retryable: false };
   }
+  const normalizedOperation = normalizeReservationOperation(operation);
+  if (!normalizedOperation.ok) {
+    return { ok: false, reason: "invalidOperation", retryable: false };
+  }
   const ownMembers = normalizedMembers.members;
+  const ownOperation = normalizedOperation.operation;
   const localContainer = reservationsFromFlags(
     layout.flags === undefined ? {} : layout.flags
   );
@@ -414,7 +455,8 @@ export async function acquireBoardReservation(
       return { ok: false, reason: "malformedFlags", retryable: false };
     }
     const preflightInspection = inspectReservations(
-      preflightParsed.map, null, senderUserId, null, kind, boardGeometryNow(), ownMembers
+      preflightParsed.map, null, senderUserId, null, kind, boardGeometryNow(), ownMembers,
+      ownOperation
     );
     if (preflightInspection.foreignMalformed) {
       return { ok: false, reason: "malformedFlags", retryable: false };
@@ -426,7 +468,8 @@ export async function acquireBoardReservation(
   const now = boardGeometryNow();
   const record = {
     kind, by: senderUserId, at: now, expires: now + BOARD_GEOMETRY_TTL_MS,
-    ...(ownMembers ? { members: ownMembers } : {})
+    ...(ownMembers ? { members: ownMembers } : {}),
+    ...(ownOperation ? { operation: ownOperation } : {})
   };
   const release = () => releaseBoardGeometryReservation(layout, key);
   const completeLease = async (snapshot, inspection) => {
@@ -469,7 +512,7 @@ export async function acquireBoardReservation(
     return { ok: false, reason: "malformedFlags", retryable: false };
   }
   const inspected = inspectReservations(
-    parsed.map, key, senderUserId, record, kind, boardGeometryNow(), ownMembers
+    parsed.map, key, senderUserId, record, kind, boardGeometryNow(), ownMembers, ownOperation
   );
   if (inspected.foreignMalformed) {
     await release();
@@ -500,7 +543,8 @@ export async function acquireBoardReservation(
       return { ok: false, reason: "malformedFlags", retryable: false };
     }
     const reinspected = inspectReservations(
-      renewedParsed.map, key, senderUserId, record, kind, boardGeometryNow(), ownMembers
+      renewedParsed.map, key, senderUserId, record, kind, boardGeometryNow(), ownMembers,
+      ownOperation
     );
     if (reinspected.foreignMalformed) {
       await release();
@@ -539,14 +583,14 @@ export function acquireBoardMembershipReservation(shared, layout, senderUserId, 
  */
 export async function acquireBoardReservationWithRetry(
   shared, layout, senderUserId,
-  { kind = BOARD_RESERVATION_GEOMETRY, maxAttempts, members = null } = {}
+  { kind = BOARD_RESERVATION_GEOMETRY, maxAttempts, members = null, operation = null } = {}
 ) {
   const limit = Number.isInteger(maxAttempts) && maxAttempts > 0
     ? Math.min(maxAttempts, BOARD_GEOMETRY_MAX_ATTEMPTS) : BOARD_GEOMETRY_MAX_ATTEMPTS;
   let last = { ok: false, reason: "conflict", retryable: true };
   for (let attempt = 0; attempt < limit; attempt += 1) {
     const lease = await acquireBoardReservation(shared, layout, senderUserId, {
-      kind, members, preflight: attempt > 0
+      kind, members, operation, preflight: attempt > 0
     });
     if (lease.ok) return lease;
     last = lease;
@@ -589,7 +633,7 @@ export function hasBoardMembershipReservation(flags, key) {
  * later write. Expired or removed claims refuse. Late contenders that publish afterwards cannot
  * enter while this key remains live, so the caller rechecks the authoritative destination/card.
  */
-export async function verifyBoardReservation(shared, layout, lease) {
+function validateLeaseRecord(lease) {
   if (!lease || !isPlainObject(lease.record)
       || typeof lease.key !== "string" || !RESERVATION_KEY_RE.test(lease.key)
       || FORBIDDEN_KEYS.has(lease.key)) {
@@ -608,19 +652,25 @@ export async function verifyBoardReservation(shared, layout, lease) {
       return { ok: false, reason: "invalidMembers", retryable: false };
     }
   }
+  const operation = normalizeReservationOperation(lease.record.operation ?? null);
+  if (!operation.ok) {
+    return { ok: false, reason: "invalidOperation", retryable: false };
+  }
   if (boardGeometryNow() >= lease.expires) {
     return { ok: false, reason: "reservationExpired", retryable: true };
   }
-  const fresh = await readFreshLayoutSnapshot(shared, layout);
-  if (!fresh.ok) {
-    return {
-      ok: false,
-      reason: fresh.reason ?? "freshReadFailed",
-      retryable: false,
-      missing: fresh.missing === true
-    };
-  }
-  const parsed = reservationsFromFlags(fresh.flags === undefined ? {} : fresh.flags);
+  return { ok: true, kind };
+}
+
+/**
+ * Verify this lease against an already-fresh detached layout snapshot. This reuses one
+ * authoritative read per validation phase instead of issuing another full layout read.
+ */
+export function verifyBoardReservationSnapshot(lease, fresh) {
+  const validated = validateLeaseRecord(lease);
+  if (!validated.ok) return validated;
+  const kind = validated.kind;
+  const parsed = reservationsFromFlags(fresh?.flags === undefined ? {} : fresh.flags);
   if (!parsed.ok) return { ok: false, reason: "malformedFlags", retryable: false };
   const inspected = inspectReservations(
     parsed.map, lease.key, lease.record.by, lease.record, kind, boardGeometryNow()
@@ -638,6 +688,21 @@ export async function verifyBoardReservation(shared, layout, lease) {
     return { ok: false, reason: "reservationExpired", retryable: true };
   }
   return { ok: true, reason: null, fresh };
+}
+
+export async function verifyBoardReservation(shared, layout, lease) {
+  const validated = validateLeaseRecord(lease);
+  if (!validated.ok) return validated;
+  const fresh = await readFreshLayoutSnapshot(shared, layout);
+  if (!fresh.ok) {
+    return {
+      ok: false,
+      reason: fresh.reason ?? "freshReadFailed",
+      retryable: false,
+      missing: fresh.missing === true
+    };
+  }
+  return verifyBoardReservationSnapshot(lease, fresh);
 }
 
 /** True when every keyed board-patch path has its planned value in the fresh system. */
