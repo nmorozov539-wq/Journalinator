@@ -17,14 +17,16 @@
  */
 
 import { assertUnlocked } from "../edit-session.mjs";
+import { isSafeTargetId } from "../board/keys.mjs";
 import { directEditBlocked } from "./direct-editor.mjs";
 import {
-  BOARD_RESERVATION_MEMBERSHIP, acquireBoardReservationWithRetry, boardGeometryNow,
-  boardPatchPersisted, hasBoardReservation, normalizeReservationMembers,
-  readFreshLayoutSnapshot, releaseBoardReservation, sameGuardValue
+  BOARD_RESERVATION_GEOMETRY, BOARD_RESERVATION_MAX_MEMBERS, BOARD_RESERVATION_MEMBERSHIP,
+  acquireBoardReservationWithRetry, boardGeometryNow, boardPatchPersisted, hasBoardReservation,
+  normalizeReservationMembers, readFreshLayoutSnapshot, releaseBoardReservation, sameGuardValue
 } from "./direct-board-guard.mjs";
 
 const MEMBER_KINDS = new Set(["cards", "pins", "labels"]);
+const MAX_EXCLUSIVE_SNAPSHOT_MEMBERS = 4096;
 const CARD_PLACEMENT_FIELDS = new Set([
   "x", "y", "autoSizeOrigin", "sizing", "rotation", "width", "height", "boardId"
 ]);
@@ -140,6 +142,29 @@ export function sameMembershipBase(base, system) {
  * Whole-object changes compare placement fields so unrelated label text or card layers do not
  * become placement history; field changes only count when the field affects placement.
  */
+function pinRefMember(ref) {
+  if (typeof ref !== "string") return null;
+  if (ref.startsWith("p:")) {
+    const id = ref.slice(2);
+    return isSafeTargetId(id) ? { kind: "pins", id } : null;
+  }
+  if (ref.startsWith("n:")) {
+    const split = ref.indexOf(":", 2);
+    if (split <= 2) return null;
+    const id = ref.slice(2, split);
+    return isSafeTargetId(id) ? { kind: "cards", id } : null;
+  }
+  return null;
+}
+
+function addPinLinkEndpointMembers(found, value) {
+  if (!isPlainObject(value)) return;
+  for (const ref of [value.source, value.target]) {
+    const member = pinRefMember(ref);
+    if (member) found.set(`${member.kind}:${member.id}`, member);
+  }
+}
+
 export function historyMemberIdentities(changes) {
   if (!Array.isArray(changes)) return [];
   const found = new Map();
@@ -148,9 +173,20 @@ export function historyMemberIdentities(changes) {
     const parts = changePathParts(item.path);
     const kind = parts[0];
     const id = parts[1];
+    if (kind === "pinLinks") {
+      addPinLinkEndpointMembers(found, item.before);
+      addPinLinkEndpointMembers(found, item.after);
+      continue;
+    }
     if (!MEMBER_KINDS.has(kind) || typeof id !== "string" || !id) continue;
     let touches = false;
-    if (parts.length === 2) {
+    if (kind === "pins" || kind === "labels") {
+      // Pins and labels are guarded as whole member identities for any field mutation
+      // (text, color, appearance or placement), so overlapping CRUD/undo serialize.
+      touches = true;
+    } else if (parts.length >= 3 && parts[2] === "anchors") {
+      touches = true;
+    } else if (parts.length === 2) {
       touches = placementChanged(kind, item.before, item.after);
     } else if (parts.length >= 3) {
       touches = placementFields(kind).has(parts[2]);
@@ -211,7 +247,8 @@ function noteLocked(ids) {
  *
  * Options:
  * - `shared`, `layout`, `actorId`: shared container, live layout page and verified sender.
- * - `members`: bounded array of `{kind, id}` identities this write owns.
+ * - `members`: bounded array of `{kind, id}` identities this write owns. Above the keyed
+ *   membership limit (200), a bounded exclusive geometry claim is used for the same snapshot.
  * - `boardIds`: boards whose geometry participates in the intended placement.
  * - `base`: immutable base from `captureMembershipBase`; captured from the live layout at call
  *   entry when omitted (before the first await).
@@ -227,7 +264,7 @@ function noteLocked(ids) {
  */
 export async function commitGuardedMembership({
   shared, layout, actorId, members, boardIds = [], base = null, lockNoteIds = [],
-  validate, apply = null, verify = null, onLocked = null
+  operation = null, validate, apply = null, verify = null, onLocked = null
 } = {}) {
   if (!layout || typeof layout.update !== "function") {
     return { ok: false, reason: "missingLayout" };
@@ -235,7 +272,15 @@ export async function commitGuardedMembership({
   if (typeof actorId !== "string" || !actorId) {
     return { ok: false, reason: "missingActor" };
   }
-  const normalized = normalizeReservationMembers(members);
+  const requestedMembers = Array.isArray(members) ? members : null;
+  if (requestedMembers && requestedMembers.length > MAX_EXCLUSIVE_SNAPSHOT_MEMBERS) {
+    return { ok: false, reason: "invalidMembers" };
+  }
+  const exclusive = requestedMembers !== null
+    && requestedMembers.length > BOARD_RESERVATION_MAX_MEMBERS;
+  const normalized = normalizeReservationMembers(
+    members, exclusive ? requestedMembers.length : BOARD_RESERVATION_MAX_MEMBERS
+  );
   if (!normalized.ok || !normalized.members) {
     return { ok: false, reason: normalized.ok ? "invalidMembers" : normalized.reason };
   }
@@ -253,7 +298,9 @@ export async function commitGuardedMembership({
     layout.system ?? {}, normalized.members, boardIds
   ));
   const acquired = await acquireBoardReservationWithRetry(shared, layout, actorId, {
-    kind: BOARD_RESERVATION_MEMBERSHIP, members: normalized.members
+    kind: exclusive ? BOARD_RESERVATION_GEOMETRY : BOARD_RESERVATION_MEMBERSHIP,
+    members: exclusive ? null : normalized.members,
+    operation
   });
   if (!acquired.ok) return { ok: false, reason: acquired.reason };
   const lease = acquired;
@@ -300,9 +347,21 @@ export async function commitGuardedMembership({
         lease, plan: validation.plan ?? null, validation,
         freshSystem: lease.fresh.system ?? {}, shared
       });
-      if (applied !== true) return { ok: false, reason: "rejected" };
-      // A custom apply includes lease.releasePath in its own layout write.
-      released = true;
+      if (applied && typeof applied === "object" && applied.ok === false) {
+        return {
+          ok: false,
+          reason: applied.reason ?? "rejected",
+          result: applied.result ?? null,
+          details: applied.details ?? null
+        };
+      }
+      if (applied !== true && !(applied && typeof applied === "object" && applied.ok === true)) {
+        return { ok: false, reason: "rejected" };
+      }
+      const custom = applied && typeof applied === "object" ? applied : null;
+      // A boolean custom apply includes lease.releasePath in its own layout write; an object
+      // result reports claimReleased explicitly so multi-write operations can let finally release.
+      if (!custom || custom.claimReleased === true) released = true;
       if (verify) {
         const verified = await verify({
           lease, plan: validation.plan ?? null, validation,
@@ -310,7 +369,12 @@ export async function commitGuardedMembership({
         });
         if (verified !== true) return { ok: false, reason: "unverified" };
       }
-      return { ok: true, changed: true, plan: validation.plan ?? null };
+      return {
+        ok: true,
+        changed: custom ? custom.changed !== false : true,
+        plan: validation.plan ?? null,
+        result: custom?.result ?? null
+      };
     }
     const changes = validation.changes;
     if (!isPlainObject(changes) || !Object.keys(changes).length) {

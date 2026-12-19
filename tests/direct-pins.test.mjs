@@ -70,7 +70,10 @@ function trackWrites(layout) {
   const log = [];
   const original = layout.update.bind(layout);
   layout.update = async changes => {
-    log.push(structuredClone(changes));
+    const systemChanges = Object.fromEntries(
+      Object.entries(changes).filter(([key]) => key.startsWith("system."))
+    );
+    if (Object.keys(systemChanges).length) log.push(structuredClone(systemChanges));
     return original(changes);
   };
   return { log, restore() { layout.update = original; } };
@@ -265,7 +268,8 @@ test("loose board pin add/move/delete writes only keyed pin keys", async () => {
     assert.ok(added.pinId);
     assert.deepEqual(Object.keys(log.at(-1)), [`system.pins.${added.pinId}`]);
     assert.deepEqual(layout.system.pins[added.pinId], {
-      noteId: "", x: 120, y: 240, isDefault: false, createdBy: alice.id, boardId: "test"
+      boardId: "test", createdBy: alice.id, noteId: "", x: 120, y: 240,
+      isDefault: false, appearance: null
     });
 
     const moved = await movePin(shared, added.pinId, 150, 260, alice.id);
@@ -404,37 +408,22 @@ test("concurrent additions of different anchors and different pins all survive",
   }
 });
 
-test("same-key writes are last-write-wins without a rollback", async () => {
+test("overlapping same-key anchor moves serialize; one writer is refused", async () => {
   const { shared, layout, note, alice } = await setup();
   const anchor = await addAnchor(shared, note.id, 0.5, 0.5, alice.id);
-  const original = layout.update.bind(layout);
-  let release;
-  const gate = new Promise(resolve => { release = resolve; });
-  let delayed = false;
-  layout.update = async changes => {
-    if (!delayed && Object.keys(changes).some(key => key.endsWith(".x"))) {
-      delayed = true;
-      await gate;
-    }
-    return original(changes);
-  };
-  try {
-    const first = handleDirectMoveCardAnchor(shared, {
-      noteId: note.id, anchorId: anchor.anchorId, x: 0.2, y: 0.2
-    }, alice.id);
-    const second = handleDirectMoveCardAnchor(shared, {
-      noteId: note.id, anchorId: anchor.anchorId, x: 0.8, y: 0.8
-    }, alice.id);
-    assert.equal((await second).status, "applied");
-    assert.equal(layout.system.cards[note.id].anchors[anchor.anchorId].x, 0.8);
-    release();
-    assert.equal((await first).status, "applied");
-    assert.equal(layout.system.cards[note.id].anchors[anchor.anchorId].x, 0.2,
-      "the last applied update wins");
-    assert.equal(layout.system.cards[note.id].anchors[anchor.anchorId].y, 0.2);
-  } finally {
-    layout.update = original;
-  }
+  const first = handleDirectMoveCardAnchor(shared, {
+    noteId: note.id, anchorId: anchor.anchorId, x: 0.2, y: 0.2
+  }, alice.id);
+  const second = handleDirectMoveCardAnchor(shared, {
+    noteId: note.id, anchorId: anchor.anchorId, x: 0.8, y: 0.8
+  }, alice.id);
+  const results = await Promise.all([first, second]);
+  const applied = results.filter(result => result.status === "applied");
+  const rejected = results.filter(result => result.status === "rejected");
+  assert.equal(applied.length, 1);
+  assert.equal(rejected.length, 1);
+  const winnerX = applied[0] === results[0] ? 0.2 : 0.8;
+  assert.equal(layout.system.cards[note.id].anchors[anchor.anchorId].x, winnerX);
 });
 
 test("malformed, trashed and missing endpoints reject without writing", async () => {
@@ -536,9 +525,9 @@ test("partial multi-key failure is reported and leaves unrelated keys untouched"
   const original = layout.update.bind(layout);
   let calls = 0;
   layout.update = async changes => {
-    calls += 1;
     const entries = Object.entries(changes);
     if (entries.length > 1) {
+      calls += 1;
       // Simulate Foundry applying part of a multi-path update and then rejecting it.
       await original({ [entries[0][0]]: entries[0][1] });
       throw new Error("not authorized to update this document");

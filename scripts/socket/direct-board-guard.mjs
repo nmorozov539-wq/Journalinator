@@ -710,9 +710,13 @@ export function boardPatchPersisted(system, patch) {
   if (!isPlainObject(system) || !isPlainObject(patch)) return false;
   for (const [path, desired] of Object.entries(patch)) {
     const parts = path.split(".");
-    if (parts.length === 2 && parts[1].startsWith("-=")) {
-      const map = system[parts[0]];
-      const id = parts[1].slice(2);
+    const last = parts.at(-1) ?? "";
+    if (last.startsWith("-=")) {
+      const id = last.slice(2);
+      let map = system;
+      for (const part of parts.slice(0, -1)) {
+        map = isPlainObject(map) && Object.hasOwn(map, part) ? map[part] : undefined;
+      }
       if (!isPlainObject(map) || Object.hasOwn(map, id)) return false;
       continue;
     }

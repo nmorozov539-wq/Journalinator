@@ -18,8 +18,10 @@ import { createV2NotePage } from "./handlers/notes.mjs";
 import {
   handleDirectMoveCard, handleDirectMoveCards, handleDirectSetCardSizing, handleSetCardLayers
 } from "./handlers/cards.mjs";
-import { handleAddLabel, handleRemoveLabel, handleUpdateLabel } from "./handlers/labels.mjs";
-import { handleDeletePins, handleNormalizePins } from "./handlers/pins.mjs";
+import {
+  handleDirectAddLabel, handleDirectRemoveLabel, handleDirectUpdateLabel
+} from "./direct-objects.mjs";
+
 import {
   handleDirectLayoutMotion, handleDirectVisualBoard
 } from "./handlers/visual-boards.mjs";
@@ -38,8 +40,9 @@ import {
 } from "./direct-notes.mjs";
 import { handleDirectSetNoteAttachment } from "./direct-attachment.mjs";
 import {
-  handleDirectAddCardAnchor, handleDirectBoardPinAction, handleDirectMoveCardAnchor,
-  handleDirectRemoveCardAnchor, directPinCapabilities
+  handleDirectAddCardAnchor, handleDirectBoardPinAction, handleDirectDeletePins,
+  handleDirectMoveCardAnchor, handleDirectNormalizePins, handleDirectRemoveCardAnchor,
+  directPinCapabilities
 } from "./direct-pins.mjs";
 import { normalizeTemplateMeta } from "../templates.mjs";
 import {
@@ -364,10 +367,12 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
         message.type, requestId, expectReply);
 
     case "deletePins":
-      return handleDeletePins(shared, message, senderUserId);
+      return finishPinWrite(
+        await handleDirectDeletePins(shared, message, senderUserId),
+        message.type, requestId, expectReply);
 
     case "normalizePins":
-      return handleNormalizePins(shared, message, senderUserId);
+      return handleDirectNormalizePins(shared, message, senderUserId);
 
     case "setNoteAttachment":
       return handleDirectSetNoteAttachment(shared, message, senderUserId);
@@ -417,17 +422,23 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
     case "declinePrivateTransfer":
       return handleDirectDeclineTransfer(message, requestId, senderUserId);
 
-    case "addLabel":
+    case "addLabel": {
       if (!sharedWorldWritable(shared)) return refuseIncompatible(requestId, expectReply);
-      return handleAddLabel(shared, message, senderUserId);
+      const result = await handleDirectAddLabel(shared, message, senderUserId);
+      return result.ok || expectReply ? result : false;
+    }
 
-    case "updateLabel":
+    case "updateLabel": {
       if (!sharedWorldWritable(shared)) return refuseIncompatible(requestId, expectReply);
-      return handleUpdateLabel(shared, message, senderUserId);
+      const result = await handleDirectUpdateLabel(shared, message, senderUserId);
+      return result.ok || expectReply ? result : false;
+    }
 
-    case "removeLabel":
+    case "removeLabel": {
       if (!sharedWorldWritable(shared)) return refuseIncompatible(requestId, expectReply);
-      return handleRemoveLabel(shared, message, senderUserId);
+      const result = await handleDirectRemoveLabel(shared, message, senderUserId);
+      return result.ok || expectReply ? result : false;
+    }
 
     case "deleteNote":
       return handleDirectDeleteNote(shared, message, senderUserId);

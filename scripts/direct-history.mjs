@@ -398,8 +398,15 @@ function diffProbe(shared, probe, before, result = null, message = null) {
     const after = layoutPage(shared)?.system?.labels ?? {};
     const changes = [];
     const ids = new Set([...Object.keys(before.map), ...Object.keys(after)]);
+    const explicit = [
+      ...(typeof result?.labelId === "string" ? [result.labelId] : []),
+      ...(Array.isArray(result?.affectedLabelIds) ? result.affectedLabelIds : []),
+      ...(Array.isArray(result?.removedLabelIds) ? result.removedLabelIds : [])
+    ];
+    const allowed = explicit.length ? new Set(explicit) : null;
     for (const id of ids) {
       if (!safeId(id)) continue;
+      if (allowed && !allowed.has(id)) continue;
       const previous = before.map[id];
       const next = after[id];
       if (sameHistory(previous, next)) continue;
@@ -445,7 +452,7 @@ function confirmedWrite(result) {
   if (result === true || result === undefined) return true;
   if (typeof result === "string") return !/(Rejected|Denied|Partial|Unavailable)$/.test(result);
   if (result.ok === false) return false;
-  if (result.type === "pinWrite") return result.ok === true;
+  if (result.type === "pinWrite" || result.type === "labelWrite") return result.ok === true;
   if (typeof result.type === "string") return /Applied$/.test(result.type);
   return result.ok === true;
 }
@@ -510,6 +517,15 @@ function createDirectHistory() {
         .filter(item => item && typeof item.path === "string");
       if (!incoming.length) return false;
       const previous = past.at(-1);
+      if (!future.length && previous) {
+        const recordedKeys = new Map(previous.changes.map(item => [changeKey(item), item]));
+        if (incoming.every(item => {
+          const existing = recordedKeys.get(changeKey(item));
+          return existing
+            && sameHistory(existing.before, item.before)
+            && sameHistory(existing.after, item.after);
+        })) return true;
+      }
       if (group && previous?.group === group && !future.length) {
         const byKey = new Map(previous.changes.map(item => [changeKey(item), item]));
         let compatible = true;

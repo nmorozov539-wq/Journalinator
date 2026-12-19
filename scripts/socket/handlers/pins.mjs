@@ -155,7 +155,7 @@ function fieldChanges(before, after) {
  * storage in the same change object. Restoring an id that is tombstoned clears the tombstone in
  * the same change object so an undo is not permanently blocked by a delete-wins tombstone.
  */
-function planLinkArrayChanges(page, afterLinks, options = {}) {
+export function planLinkArrayChanges(page, afterLinks, options = {}) {
   if (!page) return { ok: false, reason: "missing-page" };
   const before = Array.isArray(options.before) ? options.before : readLinks(page);
   const afterById = new Map();
@@ -173,6 +173,9 @@ function planLinkArrayChanges(page, afterLinks, options = {}) {
       at: options.at ?? Date.now(),
       by: options.by ?? "",
       reason: options.reason ?? "pin-operation"
+    }, {
+      at: options.at ?? Date.now(),
+      by: options.by ?? ""
     });
     if (!plan.ok) return { ok: false, reason: plan.reason };
     Object.assign(changes, plan.changes);
@@ -611,72 +614,105 @@ export async function handleBoardPinAction(shared, message, senderUserId) {
       return;
 }
 
+/**
+ * Plan a pins-only batch deletion from one layout snapshot. Returns explicit rejection when any
+ * ref is invalid/main/missing or a dependent note-link plan fails; owners include pin owners and
+ * pages whose stored note links change, so the caller can recheck locks. Pure planning only:
+ * `pageEntries` holds live pages and keyed changes, and no document is written here.
+ */
+export function planPinDeletionBatch(shared, layout, refs, senderUserId, options = {}) {
+  if (!Array.isArray(refs) || !refs.length || refs.length > 2000) {
+    return { ok: false, reason: "invalidRefs" };
+  }
+  if (!layout?.system) return { ok: false, reason: "missingLayout" };
+  const at = Number.isFinite(options?.at) ? options.at : Date.now();
+  const cards = layout.system.cards ?? {};
+  const pins = layout.system.pins ?? {};
+  const pinLinks = layout.system.pinLinks ?? {};
+  const live = new Set(allSharedNoteList(shared).filter(isLiveSharedNotePage).map(page => page.id));
+  const seen = new Set();
+  const removals = [];
+  for (const ref of refs) {
+    if (typeof ref !== "string" || !ref || ref.length > 200 || seen.has(ref)) {
+      return { ok: false, reason: "invalidRefs" };
+    }
+    seen.add(ref);
+    if (ref.startsWith("p:")) {
+      const id = ref.slice(2);
+      const pin = pins[id];
+      if (!validAnchorId(id) || !pin || pin.isDefault) {
+        return { ok: false, reason: "invalidRefs" };
+      }
+      if (pin.noteId && !live.has(pin.noteId)) return { ok: false, reason: "invalidRefs" };
+      removals.push({ ref, kind: "p", id, ownerId: pin.noteId ?? "" });
+    } else if (ref.startsWith("n:")) {
+      const split = ref.indexOf(":", 2);
+      if (split < 0) return { ok: false, reason: "invalidRefs" };
+      const ownerId = ref.slice(2, split), anchorId = ref.slice(split + 1);
+      if (!DOCUMENT_ID_RE.test(ownerId) || !live.has(ownerId) || !validAnchorId(anchorId)) {
+        return { ok: false, reason: "invalidRefs" };
+      }
+      const anchor = cards[ownerId]?.anchors?.[anchorId];
+      // Main anchors are permanent: a batch naming one is invalid rather than a disable.
+      if (!anchor || anchor.kind !== "minor") return { ok: false, reason: "invalidRefs" };
+      removals.push({ ref, kind: "n", ownerId, anchorId });
+    } else return { ok: false, reason: "invalidRefs" };
+  }
+  const owners = [...new Set(removals.map(rem => rem.ownerId).filter(Boolean))];
+  const layoutChanges = {};
+  for (const rem of removals) {
+    if (rem.kind === "p") layoutChanges[`system.pins.-=${rem.id}`] = null;
+    else layoutChanges[`system.cards.${rem.ownerId}.anchors.-=${rem.anchorId}`] = null;
+  }
+  for (const [id, link] of Object.entries(pinLinks)) {
+    if (validAnchorId(id) && (seen.has(link.source) || seen.has(link.target))) {
+      layoutChanges[`system.pinLinks.-=${id}`] = null;
+    }
+  }
+  const pageEntries = new Map();
+  for (const owner of allSharedNoteList(shared)) {
+    const original = readLinks(owner);
+    const links = original.filter(link =>
+      !seen.has(endpointPinRef(link, owner.id, "source"))
+      && !seen.has(endpointPinRef(link, link.targetId, "target"))
+    ).map(link => removePinWaypoints(link, seen));
+    if (links.length !== original.length || links.some((link, index) => link !== original[index])) {
+      const planned = planLinkArrayChanges(owner, links, {
+        before: original, reason: "pin-delete", by: senderUserId, at
+      });
+      if (!planned.ok) return { ok: false, reason: planned.reason };
+      addPageChanges(pageEntries, owner, planned.changes);
+      owners.push(owner.id);
+    }
+  }
+  return {
+    ok: true,
+    removals,
+    owners: [...new Set(owners)],
+    layoutChanges,
+    pageEntries
+  };
+}
+
+function pagePlanSignature(pageEntries) {
+  return [...pageEntries.entries()].map(([id, [, changes]]) => [id, changes])
+    .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0);
+}
+
 export async function handleDeletePins(shared, message, senderUserId) {
       // Pins-only selection deletion is one transaction: validate every ref, ownership and lock
       // before the first write so an invalid/main/missing/locked ref rejects the whole batch.
       if (!pinsEnabled()) return;
-      const refs = message.refs;
-      if (!Array.isArray(refs) || !refs.length || refs.length > 2000) return;
       const layout = layoutPage(shared);
       if (!layout) return;
-      const cards = layout.system.cards ?? {};
-      const pins = layout.system.pins ?? {};
-      const pinLinks = layout.system.pinLinks ?? {};
-      const live = new Set(allSharedNoteList(shared).filter(isLiveSharedNotePage).map(page => page.id));
-      const seen = new Set();
-      const removals = [];
-      for (const ref of refs) {
-        if (typeof ref !== "string" || !ref || ref.length > 200 || seen.has(ref)) return;
-        seen.add(ref);
-        if (ref.startsWith("p:")) {
-          const id = ref.slice(2);
-          const pin = pins[id];
-          if (!validAnchorId(id) || !pin || pin.isDefault) return;
-          if (pin.noteId && !live.has(pin.noteId)) return;
-          removals.push({ ref, kind: "p", id, ownerId: pin.noteId ?? "" });
-        } else if (ref.startsWith("n:")) {
-          const split = ref.indexOf(":", 2);
-          if (split < 0) return;
-          const ownerId = ref.slice(2, split), anchorId = ref.slice(split + 1);
-          if (!DOCUMENT_ID_RE.test(ownerId) || !live.has(ownerId) || !validAnchorId(anchorId)) return;
-          const anchor = cards[ownerId]?.anchors?.[anchorId];
-          // Main anchors are permanent: a batch naming one is invalid rather than a disable.
-          if (!anchor || anchor.kind !== "minor") return;
-          removals.push({ ref, kind: "n", ownerId, anchorId });
-        } else return;
-      }
-      const owners = [...new Set(removals.map(rem => rem.ownerId).filter(Boolean))];
-      const updates = {};
-      for (const rem of removals) {
-        if (rem.kind === "p") updates[`system.pins.-=${rem.id}`] = null;
-        else updates[`system.cards.${rem.ownerId}.anchors.-=${rem.anchorId}`] = null;
-      }
-      for (const [id, link] of Object.entries(pinLinks)) {
-        if (validAnchorId(id) && (seen.has(link.source) || seen.has(link.target))) {
-          updates[`system.pinLinks.-=${id}`] = null;
-        }
-      }
-      const pageEntries = new Map();
-      for (const owner of allSharedNoteList(shared)) {
-        const original = readLinks(owner);
-        const links = original.filter(link =>
-          !seen.has(endpointPinRef(link, owner.id, "source"))
-          && !seen.has(endpointPinRef(link, link.targetId, "target"))
-        ).map(link => removePinWaypoints(link, seen));
-        if (links.length !== original.length || links.some((link, index) => link !== original[index])) {
-          const planned = planLinkArrayChanges(owner, links, {
-            before: original, reason: "pin-delete", by: senderUserId
-          });
-          if (!planned.ok) return;
-          addPageChanges(pageEntries, owner, planned.changes);
-          owners.push(owner.id);
-        }
-      }
+      const plan = planPinDeletionBatch(shared, layout, message.refs, senderUserId);
+      if (!plan.ok) return;
       // Every affected owner (pin owners and page owners whose links change) is checked before
       // the first write, so a locked endpoint rejects the whole transaction.
-      if (!unlockedOrReject([...new Set(owners)], senderUserId)) return;
+      if (!unlockedOrReject(plan.owners, senderUserId)) return;
       const applied = await commitPinWrites({
-        label: "pin deletion", layout, layoutChanges: updates, entries: pageEntries
+        label: "pin deletion", layout, layoutChanges: plan.layoutChanges,
+        entries: plan.pageEntries
       });
       if (!applied.ok) reportGraphFailure(senderUserId, applied);
       return;
@@ -712,14 +748,16 @@ function referencesLockedAddedAnchor(link, lockedAdded) {
   return false;
 }
 
-export async function handleNormalizePins(shared, message, senderUserId) {
-      // One-shot cleanup request from an opened canvas: folds duplicate/legacy anchors, promotes
-      // old point-only link endpoints, canonicalizes the main pin and drops invalid registry
-      // entries. Manually placed minor pins are persistent, as before. Idempotent; a no-op when
-      // the board is already clean.
-      if (!pinsEnabled()) return;
-      const layout = layoutPage(shared);
-      if (!layout) return;
+/**
+ * Pure pins normalization planning: folds duplicate/legacy anchors, promotes old point-only link
+ * endpoints, canonicalizes the main pin and drops invalid registry entries, while leaving locked
+ * notes untouched. Returns a clean no-op plan when the board is already normalized.
+ */
+export function planPinNormalization(
+  shared, layout, senderUserId, { canonicalAnchors = false, at = null } = {}
+) {
+      if (!layout?.system) return { ok: false, reason: "missingLayout" };
+      const changeAt = Number.isFinite(at) ? at : Date.now();
       const notes = allSharedNoteList(shared);
       const locked = new Set(notes.filter(note => !assertUnlocked([note.id]).ok).map(note => note.id));
       const originalCards = layout.system.cards ?? {};
@@ -775,10 +813,13 @@ export async function handleNormalizePins(shared, message, senderUserId) {
       };
 
       const layoutChanges = {};
+      const touchedNotes = new Set();
       for (const [noteId, anchors] of stagedAnchors) {
         if (locked.has(noteId)) continue;
-        Object.assign(layoutChanges, registryChanges(
-          noteId, originalCards[noteId]?.anchors ?? {}, anchors));
+        const changes = registryChanges(
+          noteId, originalCards[noteId]?.anchors ?? {}, anchors);
+        if (Object.keys(changes).length) touchedNotes.add(noteId);
+        Object.assign(layoutChanges, changes);
       }
       for (const { id, source, target } of merged.pinLinks ?? []) {
         if (!validAnchorId(id)) continue;
@@ -796,13 +837,46 @@ export async function handleNormalizePins(shared, message, senderUserId) {
         if (JSON.stringify(before) === JSON.stringify(after)) continue;
         if (after.some(link => referencesLockedAddedAnchor(link, lockedAdded))) continue;
         const planned = planLinkArrayChanges(note, after, {
-          before, reason: "anchor-normalize", by: senderUserId
+          before, reason: "anchor-normalize", by: senderUserId, at: changeAt
         });
-        if (!planned.ok) return;
+        if (!planned.ok) return { ok: false, reason: planned.reason ?? "invalid" };
         addPageChanges(pageEntries, note, planned.changes);
+        touchedNotes.add(note.id);
       }
+      if (canonicalAnchors) {
+        for (const [path, value] of Object.entries(layoutChanges)) {
+          const parts = path.split(".");
+          if (parts.length !== 5 || parts[0] !== "system" || parts[1] !== "cards"
+              || parts[3] !== "anchors" || parts[4].startsWith("-=")) continue;
+          if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+          layoutChanges[path] = {
+            kind: value.kind === "main" ? "main" : "minor",
+            x: value.x,
+            y: value.y,
+            createdBy: typeof value.createdBy === "string" ? value.createdBy : "",
+            appearance: Object.hasOwn(value, "appearance") ? deepClone(value.appearance) : null
+          };
+        }
+      }
+      return {
+        ok: true,
+        clean: Object.keys(layoutChanges).length === 0 && pageEntries.size === 0,
+        layoutChanges,
+        pageEntries,
+        owners: [...new Set([...touchedNotes, ...pageEntries.keys()])]
+      };
+}
+
+export async function handleNormalizePins(shared, message, senderUserId) {
+      // One-shot cleanup request from an opened canvas. Idempotent; a no-op when already clean.
+      if (!pinsEnabled()) return;
+      const layout = layoutPage(shared);
+      if (!layout) return;
+      const plan = planPinNormalization(shared, layout, senderUserId);
+      if (!plan.ok || plan.clean) return;
       const applied = await commitPinWrites({
-        label: "anchor normalization", layout, layoutChanges, entries: pageEntries
+        label: "anchor normalization", layout,
+        layoutChanges: plan.layoutChanges, entries: plan.pageEntries
       });
       if (!applied.ok) reportGraphFailure(senderUserId, applied);
       return;

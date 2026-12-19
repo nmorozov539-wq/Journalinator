@@ -31,11 +31,15 @@ import {
 import { validatedCreationAppearance } from "../appearance/creation-defaults.mjs";
 import { MAX_CARD_ANCHORS } from "../presentation.mjs";
 import {
-  MODULE_ID, allSharedNoteList, cardBox, deepClone, isLiveSharedNotePage, layoutPage, pinsEnabled,
-  sharedWorldWritable, unlockedOrReject
+  MODULE_ID, allSharedNoteList, cardBox, deepClone, isLiveSharedNotePage, layoutPage, pinRefNoteIds,
+  pinsEnabled, sharedWorldWritable, unlockedOrReject
 } from "./core.mjs";
 import { directFailureReason } from "./direct-persistence.mjs";
 import { commitDirectWrite } from "./direct-persistence.mjs";
+import { commitGuardedObjectWrite, objectRejected } from "./direct-objects.mjs";
+import { sameGuardValue, verifyBoardReservation } from "./direct-board-guard.mjs";
+import { commitGuardedMembership } from "./direct-membership.mjs";
+import { planPinDeletionBatch, planPinNormalization } from "./handlers/pins.mjs";
 
 const MAX_PINS = 2000;
 const MAX_PIN_LINKS = 4000;
@@ -242,7 +246,56 @@ async function applyMergeSource(shared, layout, source, senderUserId) {
   return (await writeLayout(layout, { [path]: null })).ok ? null : "partialWrite";
 }
 
-async function handleDirectMergePins(shared, layout, live, action, senderUserId) {
+function mergePlanFromLocal(shared, layoutSystem, live, action, senderUserId) {
+  if (!resolvePin(action.source, layoutSystem, boxesForSystem(live, layoutSystem))
+      || !resolvePin(action.target, layoutSystem, boxesForSystem(live, layoutSystem))) {
+    return { ok: false, reason: "invalidPinEndpoint" };
+  }
+  const notes = new Map(allSharedNoteList(shared).map(page => [page.id, readLinks(page)]));
+  const plan = planPinMerge({ layout: layoutSystem, live, notes,
+    source: action.source, target: action.target });
+  if (!plan || !unlockedOrReject(plan.owners, senderUserId)) {
+    return { ok: false, reason: "lockedNote" };
+  }
+  const compact = mergePinPlan(plan, layoutSystem, shared);
+  if (compact.links.length > 500 || compact.pinLinks.length > 500) {
+    return { ok: false, reason: "graphLimit" };
+  }
+  return { ok: true, plan, compact, owners: plan.owners };
+}
+
+async function leasedWriteAllowed(shared, layout, lease) {
+  const verified = await verifyBoardReservation(shared, layout, lease);
+  return verified.ok === true;
+}
+
+async function executePreparedMerge(shared, layout, receipt, senderUserId, leaseGuard = null) {
+  const operationId = receipt.operationId;
+  if (!unlockedOrReject(receipt.plan.owners, senderUserId)) return rejectedOutcome("lockedNote");
+  const leaseLost = () => rejectedOutcome("leaseLost", { operationId, partial: true });
+  if (leaseGuard && !(await leaseGuard())) return leaseLost();
+  for (const link of receipt.plan.links) {
+    const reason = await applyMergeLink(shared, link, senderUserId, receipt.at);
+    if (reason) return rejectedOutcome(reason, { operationId, partial: true });
+  }
+  if (receipt.plan.links.length && leaseGuard && !(await leaseGuard())) return leaseLost();
+  for (const link of receipt.plan.pinLinks) {
+    const reason = await applyMergePinLink(layout, link);
+    if (reason) return rejectedOutcome(reason, { operationId, partial: true });
+  }
+  if (receipt.plan.pinLinks.length && leaseGuard && !(await leaseGuard())) return leaseLost();
+  const sourceReason = await applyMergeSource(shared, layout, receipt.plan.source, senderUserId);
+  if (sourceReason) return rejectedOutcome(sourceReason, { operationId, partial: true });
+  if (leaseGuard && !(await leaseGuard())) return leaseLost();
+  receipt.status = "applied";
+  if (!await savePinOperation(layout, senderUserId, operationId, receipt)) {
+    return rejectedOutcome("receiptWriteFailed", { operationId, partial: true });
+  }
+  return appliedOutcome([], { operationId, merged: true,
+    historyChanges: mergeHistoryChanges(shared, layout, receipt.plan) });
+}
+
+async function runDirectMergePins(shared, layout, live, action, senderUserId, leaseGuard = null) {
   const operationId = action.undoId;
   if (!pinOperationKey(senderUserId, operationId)) return rejectedOutcome("invalidOperationId");
   let receipt = pinOperation(layout, senderUserId, operationId);
@@ -252,42 +305,189 @@ async function handleDirectMergePins(shared, layout, live, action, senderUserId)
   if (receipt?.status === "applied") return appliedOutcome([], { replayed: true, operationId,
     historyChanges: mergeHistoryChanges(shared, layout, receipt.plan) });
   if (!receipt) {
-    const cards = layout.system.cards ?? {};
-    const boxes = new Map([...live].filter(([id]) => cards[id])
-      .map(([id, page]) => [id, cardBox(page, cards[id])]));
-    if (!resolvePin(action.source, layout.system, boxes)
-        || !resolvePin(action.target, layout.system, boxes)) return rejectedOutcome("invalidPinEndpoint");
-    const notes = new Map(allSharedNoteList(shared).map(page => [page.id, readLinks(page)]));
-    const plan = planPinMerge({ layout: layout.system, live, notes,
-      source: action.source, target: action.target });
-    if (!plan || !unlockedOrReject(plan.owners, senderUserId)) return rejectedOutcome("lockedNote");
-    const compact = mergePinPlan(plan, layout, shared);
-    if (compact.links.length > 500 || compact.pinLinks.length > 500) {
-      return rejectedOutcome("graphLimit");
-    }
-    receipt = { kind: "merge", status: "pending", source: action.source,
-      target: action.target, userId: senderUserId, at: Date.now(), plan: compact };
+    const built = mergePlanFromLocal(shared, layout.system ?? {}, live, action, senderUserId);
+    if (!built.ok) return rejectedOutcome(built.reason);
+    receipt = { kind: "merge", status: "pending", operationId, source: action.source,
+      target: action.target, userId: senderUserId, at: Date.now(), plan: built.compact };
     if (!await savePinOperation(layout, senderUserId, operationId, receipt)) {
       return rejectedOutcome("receiptWriteFailed");
     }
+  } else {
+    receipt = { ...receipt, operationId };
   }
-  if (!unlockedOrReject(receipt.plan.owners, senderUserId)) return rejectedOutcome("lockedNote");
-  for (const link of receipt.plan.links) {
-    const reason = await applyMergeLink(shared, link, senderUserId, receipt.at);
-    if (reason) return rejectedOutcome(reason, { operationId, partial: true });
+  return executePreparedMerge(shared, layout, receipt, senderUserId, leaseGuard);
+}
+
+export async function handleDirectMergePins(shared, layout, live, action, senderUserId) {
+  const operationId = action.undoId;
+  if (!pinOperationKey(senderUserId, operationId)) return rejectedOutcome("invalidOperationId");
+  const localReceipt = pinOperation(layout, senderUserId, operationId);
+  if (localReceipt?.kind !== undefined
+      && (localReceipt.kind !== "merge" || localReceipt.source !== action.source
+        || localReceipt.target !== action.target)) return rejectedOutcome("operationConflict");
+  if (localReceipt?.status === "applied") {
+    return appliedOutcome([], { replayed: true, operationId,
+      historyChanges: mergeHistoryChanges(shared, layout, localReceipt.plan) });
   }
-  for (const link of receipt.plan.pinLinks) {
-    const reason = await applyMergePinLink(layout, link);
-    if (reason) return rejectedOutcome(reason, { operationId, partial: true });
+  let localPlan = null;
+  let localReceiptCandidate = null;
+  if (localReceipt) {
+    localReceiptCandidate = { ...localReceipt, operationId };
+  } else {
+    localPlan = mergePlanFromLocal(shared, layout.system ?? {}, live, action, senderUserId);
+    if (!localPlan.ok) return rejectedOutcome(localPlan.reason);
+    localReceiptCandidate = { kind: "merge", status: "pending", operationId,
+      source: action.source, target: action.target, userId: senderUserId, at: Date.now(),
+      plan: localPlan.compact };
   }
-  const sourceReason = await applyMergeSource(shared, layout, receipt.plan.source, senderUserId);
-  if (sourceReason) return rejectedOutcome(sourceReason, { operationId, partial: true });
-  receipt.status = "applied";
-  if (!await savePinOperation(layout, senderUserId, operationId, receipt)) {
-    return rejectedOutcome("receiptWriteFailed", { operationId, partial: true });
+  const members = endpointMembers([action.source, action.target]);
+  if (!members.length) return rejectedOutcome("invalidPinEndpoint");
+  const result = await commitGuardedObjectWrite({
+    shared, layout, actorId: senderUserId, members,
+    lockNoteIds: localReceiptCandidate.plan.owners,
+    validate: async ({ freshSystem, freshFlags }) => {
+      const freshReceipt = pinOperation({ flags: freshFlags ?? {} }, senderUserId, operationId);
+      if (localReceipt) {
+        if (!sameValue(freshReceipt, localReceipt)) return { ok: false, reason: "stale" };
+        const freshPlan = localReceipt.plan;
+        const currentSource = freshPlan.source.kind === "pin"
+          ? plainMap(freshSystem, "pins")[freshPlan.source.id]
+          : freshPlan.source.noteId
+            ? plainMap(plainMap(freshSystem, "cards")[freshPlan.source.noteId], "anchors")
+              [freshPlan.source.id]
+            : undefined;
+        if (currentSource !== undefined
+            && !sameValue(currentSource, freshPlan.source.before)) {
+          return { ok: false, reason: "sourceConflict" };
+        }
+        if (!readBoardPin(localReceipt.target, freshSystem ?? {}, live)) {
+          return { ok: false, reason: "invalidPinEndpoint" };
+        }
+        return { ok: true, plan: { receipt: localReceiptCandidate } };
+      }
+      const fresh = mergePlanFromLocal(
+        shared, freshSystem ?? {}, live, action, senderUserId
+      );
+      if (!fresh.ok) return fresh;
+      if (!sameGuardValue(fresh.compact, localPlan.compact)
+          || !sameGuardValue(fresh.owners, localPlan.owners)) {
+        return { ok: false, reason: "stale" };
+      }
+      return { ok: true, plan: { built: fresh, receipt: localReceiptCandidate } };
+    },
+    apply: async ({ lease, plan }) => {
+      const receipt = plan.receipt;
+      const leaseGuard = () => leasedWriteAllowed(shared, layout, lease);
+      if (!localReceipt) {
+        if (!await savePinOperation(layout, senderUserId, operationId, receipt)) {
+          return {
+            ok: false, reason: "receiptWriteFailed",
+            details: rejectedOutcome("receiptWriteFailed")
+          };
+        }
+      }
+      const outcome = await executePreparedMerge(
+        shared, layout, receipt, senderUserId, leaseGuard
+      );
+      if (!outcome.ok) {
+        return { ok: false, reason: outcome.reason ?? "rejected", details: outcome };
+      }
+      return { ok: true, claimReleased: false, result: outcome };
+    }
+  });
+  if (result.ok) return result.result ?? appliedOutcome([], { operationId, merged: true });
+  if (result.details && typeof result.details === "object") return result.details;
+  return rejectedOutcome(result.reason ?? "rejected");
+}
+
+function freshConvertedPinId(pins) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const id = foundry.utils.randomID();
+    if (validAnchorId(id) && !Object.hasOwn(pins ?? {}, id)) return id;
   }
-  return appliedOutcome([], { operationId, merged: true,
-    historyChanges: mergeHistoryChanges(shared, layout, receipt.plan) });
+  return null;
+}
+
+function convertTargetPathValue(system, receipt) {
+  const parts = receipt.path.split(".");
+  const targetId = parts.at(-1);
+  const current = receipt.target.startsWith("p:")
+    ? plainMap(system, "pins")[targetId]
+    : plainMap(plainMap(system, "cards")[receipt.noteId], "anchors")[targetId];
+  return { targetId, current };
+}
+
+function planConvertNew(shared, layoutSystem, live, action, senderUserId, forcedId = null) {
+  const address = pinAddress(action.ref);
+  if (!address) return { ok: false, reason: "invalidPinRef" };
+  const toNote = typeof action.noteId === "string" && action.noteId !== "";
+  if (toNote && address.noteId === action.noteId) {
+    return { ok: false, reason: "invalidConversion" };
+  }
+  if (address.anchorId === "main") return { ok: false, reason: "mainPinNotMovable" };
+  const source = readBoardPin(action.ref, layoutSystem, live);
+  if (!source || (source.pinId && (source.value?.isDefault || source.value?.noteId))) {
+    return { ok: false, reason: "invalidPinRef" };
+  }
+  const targetPage = toNote ? live.get(action.noteId) : null;
+  if (toNote && (!targetPage || !plainMap(layoutSystem, "cards")[action.noteId])) {
+    return { ok: false, reason: "missingCard" };
+  }
+  if (!validPinPosition(toNote ? action.noteId : "", action.x, action.y)) {
+    return { ok: false, reason: "invalidCoordinates" };
+  }
+  let targetRef, targetValue, path, targetId;
+  if (toNote) {
+    const anchors = plainMap(plainMap(layoutSystem, "cards")[action.noteId], "anchors");
+    if (Object.keys(anchors).length >= MAX_CARD_ANCHORS) {
+      return { ok: false, reason: "anchorCapacity" };
+    }
+    targetId = forcedId ?? freshAnchorId(anchors, () => foundry.utils.randomID());
+    if (!targetId || !validAnchorId(targetId) || Object.hasOwn(anchors, targetId)) {
+      return { ok: false, reason: "anchorIdUnavailable" };
+    }
+    targetRef = `n:${action.noteId}:${targetId}`;
+    targetValue = { kind: "minor", x: action.x, y: action.y,
+      createdBy: senderUserId, appearance: null };
+    path = `system.cards.${action.noteId}.anchors.${targetId}`;
+  } else {
+    const pins = plainMap(layoutSystem, "pins");
+    targetId = forcedId ?? freshConvertedPinId(pins);
+    if (!targetId || Object.hasOwn(pins, targetId)) {
+      return { ok: false, reason: "pinIdUnavailable" };
+    }
+    const boardId = placeNewMember(layoutSystem?.subBoards, action, "pins", action.boardId);
+    if (!boardId) return { ok: false, reason: "invalidDestination" };
+    targetRef = `p:${targetId}`;
+    targetValue = { noteId: "", x: action.x, y: action.y,
+      boardId, isDefault: false, createdBy: senderUserId, appearance: null };
+    path = `system.pins.${targetId}`;
+  }
+  return { ok: true, toNote, targetRef, targetValue, path, targetId };
+}
+
+function sourceValueForRef(system, ref) {
+  const address = pinAddress(ref);
+  if (address?.pinId) return plainMap(system, "pins")[address.pinId];
+  if (address?.noteId) {
+    return plainMap(plainMap(system, "cards")[address.noteId], "anchors")[address.anchorId];
+  }
+  return undefined;
+}
+
+function sourceMatchesLocal(freshSystem, ref, localValue) {
+  const freshValue = sourceValueForRef(freshSystem, ref);
+  if (localValue === undefined) return freshValue === undefined;
+  return sameValue(freshValue, localValue);
+}
+
+function sourceCurrentValue(system, sourcePlan) {
+  if (!sourcePlan) return undefined;
+  if (sourcePlan.kind === "pin") return plainMap(system, "pins")[sourcePlan.id];
+  if (sourcePlan.kind === "anchor" && sourcePlan.noteId) {
+    return plainMap(plainMap(system, "cards")[sourcePlan.noteId], "anchors")[sourcePlan.id];
+  }
+  return undefined;
 }
 
 /** Convert an anchor to a free pin, or a free pin to a note anchor, using merge's retry plan. */
@@ -299,88 +499,174 @@ async function handleDirectConvertPin(shared, layout, live, action, senderUserId
   const toNote = typeof action.noteId === "string" && action.noteId !== "";
   if (toNote && address.noteId === action.noteId) return rejectedOutcome("invalidConversion");
   if (address.anchorId === "main") return rejectedOutcome("mainPinNotMovable");
-  let receipt = pinOperation(layout, senderUserId, operationId);
-  if (receipt && (receipt.kind !== "convert" || receipt.source !== action.ref
-      || receipt.noteId !== (action.noteId ?? "")
-      || receipt.x !== action.x || receipt.y !== action.y)) {
+  const localReceiptRaw = pinOperation(layout, senderUserId, operationId);
+  if (localReceiptRaw && (localReceiptRaw.kind !== "convert"
+      || localReceiptRaw.source !== action.ref
+      || localReceiptRaw.noteId !== (action.noteId ?? "")
+      || localReceiptRaw.x !== action.x || localReceiptRaw.y !== action.y)) {
     return rejectedOutcome("operationConflict");
   }
-  if (receipt?.status === "applied") return appliedOutcome([], { replayed: true, operationId });
-  if (!receipt) {
-    const source = readBoardPin(action.ref, layout.system, live);
-    if (!source || (source.pinId && (source.value?.isDefault || source.value?.noteId))) {
-      return rejectedOutcome("invalidPinRef");
+  if (localReceiptRaw?.status === "applied") {
+    return appliedOutcome([], { replayed: true, operationId });
+  }
+  let localReceipt = localReceiptRaw;
+  let localPlan = null;
+  if (!localReceipt) {
+    localPlan = planConvertNew(shared, layout.system ?? {}, live, action, senderUserId);
+    if (!localPlan.ok) return rejectedOutcome(localPlan.reason);
+    if (toNote && !unlockedOrReject(action.noteId, senderUserId)) {
+      return rejectedOutcome("lockedNote");
     }
-    const targetPage = toNote ? live.get(action.noteId) : null;
-    if (toNote && (!targetPage || !layout.system.cards?.[action.noteId]
-        || !unlockedOrReject(action.noteId, senderUserId))) return rejectedOutcome("missingCard");
-    if (!validPinPosition(toNote ? action.noteId : "", action.x, action.y)) {
-      return rejectedOutcome("invalidCoordinates");
-    }
-    let targetRef, targetValue, path;
-    if (toNote) {
-      const anchors = layout.system.cards[action.noteId].anchors ?? {};
-      if (Object.keys(anchors).length >= MAX_CARD_ANCHORS) return rejectedOutcome("anchorCapacity");
-      const id = freshAnchorId(anchors, () => foundry.utils.randomID());
-      if (!id) return rejectedOutcome("anchorIdUnavailable");
-      targetRef = `n:${action.noteId}:${id}`;
-      targetValue = { kind: "minor", x: action.x, y: action.y,
-        createdBy: senderUserId, appearance: null };
-      path = `system.cards.${action.noteId}.anchors.${id}`;
-    } else {
-      const id = freshPinId(safePinMap(layout));
-      if (!id) return rejectedOutcome("pinIdUnavailable");
-      const boardId = placeNewMember(layout.system.subBoards, action, "pins", action.boardId);
-      if (!boardId) return rejectedOutcome("invalidDestination");
-      targetRef = `p:${id}`;
-      targetValue = { noteId: "", x: action.x, y: action.y,
-        boardId, isDefault: false, createdBy: senderUserId, appearance: null };
-      path = `system.pins.${id}`;
-    }
-    receipt = { kind: "convert", status: "pending", source: action.ref,
-      target: targetRef, noteId: action.noteId ?? "", x: action.x, y: action.y,
-      targetValue, path, userId: senderUserId, at: Date.now() };
-    if (!await savePinOperation(layout, senderUserId, operationId, receipt)) {
-      return rejectedOutcome("receiptWriteFailed");
+    localReceipt = {
+      kind: "convert", status: "pending", source: action.ref,
+      target: localPlan.targetRef, noteId: action.noteId ?? "", x: action.x, y: action.y,
+      targetValue: localPlan.targetValue, path: localPlan.path,
+      userId: senderUserId, at: Date.now()
+    };
+  } else {
+    localReceipt = { ...localReceipt };
+    const { current } = convertTargetPathValue(layout.system ?? {}, localReceipt);
+    if (current !== undefined && !sameValue(current, localReceipt.targetValue)) {
+      return rejectedOutcome("targetConflict", { operationId });
     }
   }
-  const path = receipt.path;
-  const parts = path.split(".");
-  const targetId = parts.at(-1);
-  const current = receipt.target.startsWith("p:")
-    ? layout.system.pins?.[targetId]
-    : layout.system.cards?.[receipt.noteId]?.anchors?.[targetId];
-  if (current !== undefined && !sameValue(current, receipt.targetValue)) {
-    return rejectedOutcome("targetConflict", { operationId });
+  const targetId = localReceipt.path.split(".").at(-1);
+  const targetMember = localReceipt.target.startsWith("p:")
+    ? { kind: "pins", id: targetId }
+    : { kind: "cards", id: localReceipt.noteId };
+  const members = endpointMembers([localReceipt.source, localReceipt.target]);
+  for (const member of [memberForPinRef(localReceipt.source), targetMember]) {
+    if (member) members.push(member);
   }
-  if (receipt.target.startsWith("p:")
-      && placeNewMember(layout.system.subBoards, receipt.targetValue, "pins",
-        receipt.targetValue.boardId) !== receipt.targetValue.boardId) {
-    return rejectedOutcome("invalidDestination", { operationId });
-  }
-  if (current === undefined) {
-    const created = await writeLayout(layout, { [path]: receipt.targetValue });
-    if (!created.ok) return rejectedOutcome("partialWrite", { operationId, partial: true });
-  }
+  const memberMap = new Map(members.map(member => [`${member.kind}:${member.id}`, member]));
+  const lockNoteIds = [...new Set([address.noteId, action.noteId].filter(Boolean))];
+  const boardIds = localReceipt.target.startsWith("p:")
+    ? uniqueBoardIds([localReceipt.targetValue.boardId]) : [];
   const mergeId = `${operationId}_merge`;
-  const merged = await handleDirectMergePins(shared, layout,
-    new Map(allSharedNoteList(shared).filter(isLiveSharedNotePage).map(page => [page.id, page])),
-    { type: "merge", source: receipt.source, target: receipt.target,
-      undoId: mergeId }, senderUserId);
-  if (!merged.ok) return rejectedOutcome(merged.reason, { operationId, partial: true });
-  receipt.status = "applied";
-  if (!await savePinOperation(layout, senderUserId, operationId, receipt)) {
-    return rejectedOutcome("receiptWriteFailed", { operationId, partial: true });
+  const localSourceSnapshot = sourceValueForRef(layout.system ?? {}, localReceipt.source);
+  const result = await commitGuardedObjectWrite({
+    shared, layout, actorId: senderUserId, members: [...memberMap.values()],
+    boardIds, lockNoteIds,
+    validate: async ({ freshSystem, freshFlags }) => {
+      const freshReceipt = pinOperation(
+        { flags: freshFlags ?? {} }, senderUserId, operationId
+      );
+      if (!sourceMatchesLocal(freshSystem ?? {}, localReceipt.source, localSourceSnapshot)) {
+        return { ok: false, reason: "sourceConflict" };
+      }
+      if (localReceiptRaw) {
+        if (!sameValue(freshReceipt, localReceiptRaw)) return { ok: false, reason: "stale" };
+        const targetState = convertTargetPathValue(freshSystem ?? {}, localReceipt);
+        if (targetState.current !== undefined
+            && !sameValue(targetState.current, localReceipt.targetValue)) {
+          return { ok: false, reason: "targetConflict" };
+        }
+        if (targetState.current === undefined) {
+          if (localReceipt.target.startsWith("p:")) {
+            if (placeNewMember(freshSystem?.subBoards, localReceipt.targetValue, "pins",
+              localReceipt.targetValue.boardId) !== localReceipt.targetValue.boardId) {
+              return { ok: false, reason: "invalidDestination" };
+            }
+          } else if (!plainMap(freshSystem, "cards")[localReceipt.noteId]) {
+            return { ok: false, reason: "missingCard" };
+          }
+        }
+        const mergeReceipt = pinOperation(
+          { flags: freshFlags ?? {} }, senderUserId, mergeId
+        );
+        if (mergeReceipt?.plan?.source) {
+          const source = sourceCurrentValue(freshSystem ?? {}, mergeReceipt.plan.source);
+          if (mergeReceipt.status === "applied") {
+            if (source !== undefined) return { ok: false, reason: "sourceConflict" };
+          } else if (source !== undefined
+              && !sameValue(source, mergeReceipt.plan.source.before)) {
+            return { ok: false, reason: "sourceConflict" };
+          }
+        } else if (mergeReceipt?.status === "applied" && freshReceipt) {
+          // A previously applied merge leaves its source removed.
+        }
+        return {
+          ok: true,
+          plan: { targetExists: targetState.current !== undefined, receipt: localReceipt }
+        };
+      }
+      if (freshReceipt) return { ok: false, reason: "stale" };
+      const freshPlan = planConvertNew(
+        shared, freshSystem ?? {}, live, action, senderUserId, localPlan.targetId
+      );
+      if (!freshPlan.ok) return freshPlan;
+      if (freshPlan.targetRef !== localReceipt.target
+          || freshPlan.path !== localReceipt.path
+          || !sameGuardValue(freshPlan.targetValue, localReceipt.targetValue)) {
+        return { ok: false, reason: "stale" };
+      }
+      return {
+        ok: true,
+        plan: { targetExists: false, receipt: localReceipt }
+      };
+    },
+    apply: async ({ lease, plan }) => {
+      const receipt = plan.receipt;
+      const leaseGuard = () => leasedWriteAllowed(shared, layout, lease);
+      const leaseLost = () => ({
+        ok: false, reason: "leaseLost",
+        details: rejectedOutcome("leaseLost", { operationId, partial: true })
+      });
+      if (!localReceiptRaw) {
+        if (!await savePinOperation(layout, senderUserId, operationId, receipt)) {
+          return {
+            ok: false, reason: "receiptWriteFailed",
+            details: rejectedOutcome("receiptWriteFailed")
+          };
+        }
+        if (!await leaseGuard()) return leaseLost();
+      }
+      if (!plan.targetExists) {
+        const created = await writeLayout(layout, { [receipt.path]: receipt.targetValue });
+        if (!created.ok) {
+          return {
+            ok: false, reason: "partialWrite",
+            details: rejectedOutcome("partialWrite", { operationId, partial: true })
+          };
+        }
+      }
+      const merged = await runDirectMergePins(shared, layout,
+        new Map(allSharedNoteList(shared).filter(isLiveSharedNotePage).map(page => [page.id, page])),
+        { type: "merge", source: receipt.source, target: receipt.target,
+          undoId: mergeId }, senderUserId, leaseGuard);
+      if (!merged.ok) {
+        return {
+          ok: false, reason: merged.reason ?? "rejected",
+          details: rejectedOutcome(merged.reason, { operationId, partial: true })
+        };
+      }
+      if (!await leaseGuard()) return leaseLost();
+      receipt.status = "applied";
+      if (!await savePinOperation(layout, senderUserId, operationId, receipt)) {
+        return {
+          ok: false, reason: "receiptWriteFailed",
+          details: rejectedOutcome("receiptWriteFailed", { operationId, partial: true })
+        };
+      }
+      const historyChanges = [
+        { target: "layout", noteId: null, path: receipt.path.slice("system.".length),
+          before: undefined,
+          after: deepClone(receipt.path.split(".").slice(1).reduce(
+            (value, key) => value?.[key], layout.system)) },
+        ...(merged.historyChanges ?? [])
+      ];
+      return {
+        ok: true, claimReleased: false,
+        result: appliedOutcome([], { operationId, converted: true,
+          targetRef: receipt.target, historyChanges })
+      };
+    }
+  });
+  if (result.ok) {
+    return result.result ?? appliedOutcome([], { operationId, converted: true });
   }
-  const historyChanges = [
-    { target: "layout", noteId: null, path: path.slice("system.".length),
-      before: undefined,
-      after: deepClone(path.split(".").slice(1).reduce(
-        (value, key) => value?.[key], layout.system)) },
-    ...(merged.historyChanges ?? [])
-  ];
-  return appliedOutcome([], { operationId, converted: true, targetRef: receipt.target,
-    historyChanges });
+  if (result.details && typeof result.details === "object") return result.details;
+  return rejectedOutcome(result.reason ?? "rejected");
 }
 
 /** Paths whose requested final state is not observable on the document. */
@@ -507,6 +793,33 @@ function pinEndpoints(layout, boxes, live, source, target) {
  * is written. The note-link point/side fallback is not refreshed here (link storage is a separate
  * ticket); anchor ids remain stable, so references stay valid.
  */
+function cardAnchorIds(cards, noteId) {
+  const card = cards?.[noteId];
+  return card && typeof card === "object" && card.anchors && typeof card.anchors === "object"
+    ? card.anchors : {};
+}
+
+function planAddCardAnchor(system, targetId, anchorId, x, y, appearance, senderUserId) {
+  const card = system?.cards?.[targetId];
+  if (!card || typeof card !== "object") return { ok: false, reason: "missingCard" };
+  const anchors = cardAnchorIds(system.cards, targetId);
+  if (Object.keys(anchors).length >= MAX_CARD_ANCHORS) {
+    return { ok: false, reason: "anchorLimit" };
+  }
+  if (Object.hasOwn(anchors, anchorId)) {
+    return { ok: false, reason: "anchorIdUnavailable" };
+  }
+  return {
+    ok: true,
+    changes: {
+      [`system.cards.${targetId}.${ANCHORS_SUFFIX}.${anchorId}`]: {
+        kind: "minor", x, y, createdBy: senderUserId,
+        appearance: appearance ?? null
+      }
+    }
+  };
+}
+
 export async function handleDirectAddCardAnchor(shared, message, senderUserId) {
   if (!pinsEnabled()) return rejectedOutcome("pinsDisabled");
   if (!sharedWorldWritable(shared)) return rejectedOutcome("incompatible");
@@ -536,16 +849,44 @@ export async function handleDirectAddCardAnchor(shared, message, senderUserId) {
   }
   const anchorId = freshAnchorId(anchors, () => foundry.utils.randomID());
   if (!validAnchorId(anchorId) || anchorId === "main") return rejectedOutcome("anchorIdUnavailable");
-  const changes = {
-    [`system.cards.${targetId}.${ANCHORS_SUFFIX}.${anchorId}`]: {
-      kind: "minor", x, y, createdBy: senderUserId,
-      ...(appearance ? { appearance } : {})
+  const localPlan = planAddCardAnchor(
+    layout.system ?? {}, targetId, anchorId, x, y, appearance, senderUserId
+  );
+  if (!localPlan.ok) return rejectedOutcome(localPlan.reason);
+  const result = await commitGuardedObjectWrite({
+    shared, layout, actorId: senderUserId,
+    members: [{ kind: "cards", id: targetId }],
+    boardIds: typeof card.boardId === "string" && card.boardId ? [card.boardId] : [],
+    lockNoteIds: [targetId],
+    validate: async ({ freshSystem }) => {
+      const freshPlan = planAddCardAnchor(
+        freshSystem ?? {}, targetId, anchorId, x, y, appearance, senderUserId
+      );
+      if (!freshPlan.ok) return freshPlan;
+      if (!sameGuardValue(freshPlan.changes, localPlan.changes)) {
+        return { ok: false, reason: "stale" };
+      }
+      return { ok: true, changes: freshPlan.changes, plan: { ...freshPlan, anchorId } };
+    }
+  });
+  return result.ok
+    ? { ...result, noteId: targetId, anchorId }
+    : { ...result, noteId: targetId };
+}
+
+function planMoveCardAnchor(system, targetId, anchorId, x, y) {
+  const card = system?.cards?.[targetId];
+  if (!card || typeof card !== "object") return { ok: false, reason: "missingCard" };
+  const anchor = cardAnchor(card, anchorId);
+  if (!anchor || anchor.kind !== "minor") return { ok: false, reason: "notMinorAnchor" };
+  return {
+    ok: true,
+    anchor: deepClone(anchor),
+    changes: {
+      [`system.cards.${targetId}.${ANCHORS_SUFFIX}.${anchorId}.x`]: x,
+      [`system.cards.${targetId}.${ANCHORS_SUFFIX}.${anchorId}.y`]: y
     }
   };
-  const write = await writeLayout(layout, changes);
-  return write.ok
-    ? { ...write, noteId: targetId, anchorId }
-    : { ...write, noteId: targetId };
 }
 
 export async function handleDirectMoveCardAnchor(shared, message, senderUserId) {
@@ -567,15 +908,44 @@ export async function handleDirectMoveCardAnchor(shared, message, senderUserId) 
   const { layout } = context;
   const card = layout.system.cards?.[targetId];
   if (!card) return rejectedOutcome("missingCard");
-  const anchor = cardAnchor(card, message.anchorId);
-  // The main pin is the note handle; moving it is card movement, not an anchor write.
-  if (!anchor || anchor.kind !== "minor") return rejectedOutcome("notMinorAnchor");
-  const changes = {
-    [`system.cards.${targetId}.${ANCHORS_SUFFIX}.${message.anchorId}.x`]: x,
-    [`system.cards.${targetId}.${ANCHORS_SUFFIX}.${message.anchorId}.y`]: y
+  const localPlan = planMoveCardAnchor(layout.system ?? {}, targetId, message.anchorId, x, y);
+  if (!localPlan.ok) return rejectedOutcome(localPlan.reason);
+  const result = await commitGuardedObjectWrite({
+    shared, layout, actorId: senderUserId,
+    members: [{ kind: "cards", id: targetId }],
+    boardIds: typeof card.boardId === "string" && card.boardId ? [card.boardId] : [],
+    lockNoteIds: [targetId],
+    validate: async ({ freshSystem }) => {
+      const freshPlan = planMoveCardAnchor(
+        freshSystem ?? {}, targetId, message.anchorId, x, y
+      );
+      if (!freshPlan.ok) return freshPlan;
+      if (!sameGuardValue(freshPlan.anchor, localPlan.anchor)
+          || !sameGuardValue(freshPlan.changes, localPlan.changes)) {
+        return { ok: false, reason: "stale" };
+      }
+      return { ok: true, changes: freshPlan.changes, plan: { ...freshPlan } };
+    }
+  });
+  return { ...result, noteId: targetId, anchorId: message.anchorId };
+}
+
+function planRemoveCardAnchor(system, targetId, anchorId) {
+  const card = system?.cards?.[targetId];
+  if (!card || typeof card !== "object") return { ok: false, reason: "missingCard" };
+  const anchor = cardAnchor(card, anchorId);
+  if (!anchor || anchor.kind !== "minor") return { ok: false, reason: "notMinorAnchor" };
+  const linkIds = pinLinkIdsFor({ system }, anchorRef(targetId, anchorId));
+  if (linkIds === null) return { ok: false, reason: "unsafePinLinkId" };
+  return {
+    ok: true,
+    anchor: deepClone(anchor),
+    linkIds,
+    changes: {
+      [`system.cards.${targetId}.${ANCHORS_SUFFIX}.-=${anchorId}`]: null,
+      ...Object.fromEntries(linkIds.map(id => [`system.pinLinks.-=${id}`, null]))
+    }
   };
-  const write = await writeLayout(layout, changes);
-  return { ...write, noteId: targetId, anchorId: message.anchorId };
 }
 
 export async function handleDirectRemoveCardAnchor(shared, message, senderUserId) {
@@ -595,20 +965,37 @@ export async function handleDirectRemoveCardAnchor(shared, message, senderUserId
   if (!card) return rejectedOutcome("missingCard");
   const anchor = cardAnchor(card, message.anchorId);
   if (!anchor || anchor.kind !== "minor") return rejectedOutcome("notMinorAnchor");
-  const ref = anchorRef(targetId, message.anchorId);
   // Note links are a separate ticket: removing an anchor they still name would leave a dangling
   // endpoint, so the relay owner of link storage must do that removal instead.
   if (anchorReferencedByNoteLink(shared, targetId, message.anchorId)) {
     return rejectedOutcome("anchorReferencedByNoteLink");
   }
-  const linkIds = pinLinkIdsFor(layout, ref);
-  if (linkIds === null) return rejectedOutcome("unsafePinLinkId");
-  const changes = {
-    [`system.cards.${targetId}.${ANCHORS_SUFFIX}.-=${message.anchorId}`]: null,
-    ...Object.fromEntries(linkIds.map(id => [`system.pinLinks.-=${id}`, null]))
+  const localPlan = planRemoveCardAnchor(layout.system ?? {}, targetId, message.anchorId);
+  if (!localPlan.ok) return rejectedOutcome(localPlan.reason);
+  const result = await commitGuardedObjectWrite({
+    shared, layout, actorId: senderUserId,
+    members: [{ kind: "cards", id: targetId }],
+    boardIds: typeof card.boardId === "string" && card.boardId ? [card.boardId] : [],
+    lockNoteIds: [targetId],
+    validate: async ({ freshSystem }) => {
+      if (anchorReferencedByNoteLink(shared, targetId, message.anchorId)) {
+        return { ok: false, reason: "anchorReferencedByNoteLink" };
+      }
+      const freshPlan = planRemoveCardAnchor(
+        freshSystem ?? {}, targetId, message.anchorId
+      );
+      if (!freshPlan.ok) return freshPlan;
+      if (!sameGuardValue(freshPlan.anchor, localPlan.anchor)
+          || !sameGuardValue(freshPlan.changes, localPlan.changes)) {
+        return { ok: false, reason: "stale" };
+      }
+      return { ok: true, changes: freshPlan.changes, plan: { ...freshPlan } };
+    }
+  });
+  return {
+    ...result, noteId: targetId, anchorId: message.anchorId,
+    removedPinLinkIds: localPlan.linkIds
   };
-  const write = await writeLayout(layout, changes);
-  return { ...write, noteId: targetId, anchorId: message.anchorId, removedPinLinkIds: linkIds };
 }
 
 /**
@@ -619,6 +1006,172 @@ export async function handleDirectRemoveCardAnchor(shared, message, senderUserId
  * note link array. A pin or anchor that a note link still references is refused so the relay link
  * path remains the single owner of that cleanup.
  */
+function plainMap(system, key) {
+  return system?.[key] && typeof system[key] === "object" && !Array.isArray(system[key])
+    ? system[key] : {};
+}
+
+function boxesForSystem(live, system) {
+  const cards = plainMap(system, "cards");
+  return new Map([...live].filter(([id]) => cards[id])
+    .map(([id, page]) => [id, cardBox(page, cards[id])]));
+}
+
+function memberForPinRef(ref) {
+  const address = pinAddress(ref);
+  if (address?.pinId) return { kind: "pins", id: address.pinId };
+  if (address?.noteId) return { kind: "cards", id: address.noteId };
+  return null;
+}
+
+function endpointMembers(refs) {
+  const map = new Map();
+  for (const ref of refs) {
+    const member = memberForPinRef(ref);
+    if (member) map.set(`${member.kind}:${member.id}`, member);
+  }
+  return [...map.values()];
+}
+
+function lockNotesForRefPairs(refs, system) {
+  const pins = plainMap(system, "pins");
+  const ids = new Set();
+  for (const ref of refs) {
+    for (const id of pinRefNoteIds(ref, pins)) if (id) ids.add(id);
+  }
+  return [...ids];
+}
+
+function uniqueBoardIds(values) {
+  return [...new Set(values.filter(id => typeof id === "string" && id))];
+}
+
+function planAddLoosePin(system, action, pinId, appearance, senderUserId) {
+  if (!validPinPosition("", action.x, action.y)) {
+    return { ok: false, reason: "invalidCoordinates" };
+  }
+  const pins = plainMap(system, "pins");
+  if (Object.keys(pins).length >= MAX_PINS) return { ok: false, reason: "pinLimit" };
+  if (Object.hasOwn(pins, pinId)) return { ok: false, reason: "pinIdUnavailable" };
+  const boardId = placeNewMember(system?.subBoards, action, "pins", action.boardId);
+  if (!boardId) return { ok: false, reason: "invalidDestination" };
+  return {
+    ok: true,
+    boardId,
+    boardIds: [boardId],
+    changes: {
+      [`system.pins.${pinId}`]: {
+        boardId,
+        createdBy: senderUserId,
+        noteId: "",
+        x: action.x,
+        y: action.y,
+        isDefault: false,
+        appearance: appearance ?? null
+      }
+    }
+  };
+}
+
+function planMoveLoosePin(system, pinId, action) {
+  const pins = plainMap(system, "pins");
+  const pin = Object.hasOwn(pins, pinId) ? pins[pinId] : null;
+  if (!pin) return { ok: false, reason: "missingPin" };
+  if (pin.isDefault) return { ok: false, reason: "defaultPinNotMovable" };
+  if (pin.noteId) return { ok: false, reason: "attachedPinUnsupported" };
+  if (!validPinPosition("", action.x, action.y)) {
+    return { ok: false, reason: "invalidCoordinates" };
+  }
+  let boardId = null;
+  if (pin.boardId) {
+    boardId = resolvePlacement(system?.subBoards, action, pin.boardId, action.boardId);
+    if (!boardId) return { ok: false, reason: "invalidDestination" };
+  }
+  // An intentionally unassigned pin remains unassigned when moved.
+  const changes = {
+    [`system.pins.${pinId}.x`]: action.x,
+    [`system.pins.${pinId}.y`]: action.y,
+    ...(boardId && boardId !== pin.boardId ? { [`system.pins.${pinId}.boardId`]: boardId } : {})
+  };
+  return {
+    ok: true, pin: deepClone(pin), boardId,
+    boardIds: uniqueBoardIds([pin.boardId, boardId]), changes
+  };
+}
+
+function planConnectPins(system, action, linkId, appearance, live) {
+  if (!pinEndpoints({ system }, boxesForSystem(live, system), live,
+    action.source, action.target)) {
+    return { ok: false, reason: "invalidPinEndpoint" };
+  }
+  const pinLinks = plainMap(system, "pinLinks");
+  if (Object.keys(pinLinks).length >= MAX_PIN_LINKS) {
+    return { ok: false, reason: "pinLinkLimit" };
+  }
+  const duplicate = Object.values(pinLinks).some(link =>
+    (link?.source === action.source && link?.target === action.target)
+    || (link?.source === action.target && link?.target === action.source));
+  if (duplicate) return { ok: false, reason: "duplicatePinLink" };
+  if (Object.hasOwn(pinLinks, linkId)) return { ok: false, reason: "pinLinkIdUnavailable" };
+  return {
+    ok: true,
+    changes: {
+      [`system.pinLinks.${linkId}`]: {
+        ...normalizePinLink({ source: action.source, target: action.target }, action.style),
+        appearance: appearance ?? null
+      }
+    }
+  };
+}
+
+function planUpdatePinLink(system, linkId, fields, live) {
+  const pinLinks = plainMap(system, "pinLinks");
+  if (!Object.hasOwn(pinLinks, linkId)) return { ok: false, reason: "missingPinLink" };
+  const link = pinLinks[linkId];
+  if (!link || typeof link !== "object") return { ok: false, reason: "invalidPinLink" };
+  if (!readBoardPin(link.source, system, live)
+      || !readBoardPin(link.target, system, live)
+      || !pinEndpoints({ system }, boxesForSystem(live, system), live,
+        link.source, link.target)) {
+    return { ok: false, reason: "invalidPinEndpoint" };
+  }
+  const next = normalizePinLink(link, fields);
+  const changes = {};
+  for (const key of PIN_LINK_UPDATE_FIELDS) {
+    if (!Object.hasOwn(next, key) || sameValue(next[key], link[key])) continue;
+    changes[`system.pinLinks.${linkId}.${key}`] = next[key];
+  }
+  return { ok: true, changes, link: deepClone(link) };
+}
+
+function planDeletePinLink(system, linkId) {
+  const pinLinks = plainMap(system, "pinLinks");
+  if (!Object.hasOwn(pinLinks, linkId)) return { ok: false, reason: "missingPinLink" };
+  return {
+    ok: true, changes: { [`system.pinLinks.-=${linkId}`]: null },
+    link: deepClone(pinLinks[linkId])
+  };
+}
+
+function planDeleteLoosePin(system, pinId) {
+  const pins = plainMap(system, "pins");
+  const pin = Object.hasOwn(pins, pinId) ? pins[pinId] : null;
+  if (!pin) return { ok: false, reason: "missingPin" };
+  if (pin.isDefault) return { ok: false, reason: "defaultPinUndeletable" };
+  if (pin.noteId) return { ok: false, reason: "attachedPinUnsupported" };
+  const linkIds = pinLinkIdsFor({ system }, `p:${pinId}`);
+  if (linkIds === null) return { ok: false, reason: "unsafePinLinkId" };
+  return {
+    ok: true,
+    pin: deepClone(pin),
+    linkIds,
+    changes: {
+      [`system.pins.-=${pinId}`]: null,
+      ...Object.fromEntries(linkIds.map(id => [`system.pinLinks.-=${id}`, null]))
+    }
+  };
+}
+
 export async function handleDirectBoardPinAction(shared, message, senderUserId) {
   if (!pinsEnabled()) return rejectedOutcome("pinsDisabled");
   if (!sharedWorldWritable(shared)) return rejectedOutcome("incompatible");
@@ -632,7 +1185,7 @@ export async function handleDirectBoardPinAction(shared, message, senderUserId) 
   }
   const context = layoutContext(shared);
   if (!context) return rejectedOutcome("missingLayout");
-  const { layout, live, boxes } = context;
+  const { layout, live } = context;
 
   if (type === "merge") {
     return handleDirectMergePins(shared, layout, live, action, senderUserId);
@@ -643,31 +1196,39 @@ export async function handleDirectBoardPinAction(shared, message, senderUserId) 
     // shape and overlaps anchor/card ownership, which this ticket deliberately does not take on.
     if (action.noteId) return rejectedOutcome("attachedPinUnsupported");
     if (!validPinPosition("", action.x, action.y)) return rejectedOutcome("invalidCoordinates");
-    const boardId = placeNewMember(layout.system.subBoards, action, "pins", action.boardId);
-    if (!boardId) return rejectedOutcome("invalidDestination");
-    const pins = safePinMap(layout);
-    if (Object.keys(pins).length >= MAX_PINS) return rejectedOutcome("pinLimit");
     let appearance;
     try {
       appearance = validatedCreationAppearance(action.appearance, { allowedCategories: ["pin"] });
     } catch {
       return rejectedOutcome("invalidAppearance");
     }
+    const pins = plainMap(layout.system, "pins");
+    if (Object.keys(pins).length >= MAX_PINS) return rejectedOutcome("pinLimit");
     const pinId = freshPinId(pins);
     if (!pinId) return rejectedOutcome("pinIdUnavailable");
-    const changes = {
-      [`system.pins.${pinId}`]: {
-        noteId: "", x: action.x, y: action.y, isDefault: false,
-        boardId,
-        createdBy: senderUserId, ...(appearance ? { appearance } : {})
+    const localPlan = planAddLoosePin(layout.system ?? {}, action, pinId, appearance, senderUserId);
+    if (!localPlan.ok) return rejectedOutcome(localPlan.reason);
+    const result = await commitGuardedObjectWrite({
+      shared, layout, actorId: senderUserId,
+      members: [{ kind: "pins", id: pinId }],
+      boardIds: localPlan.boardIds,
+      validate: async ({ freshSystem }) => {
+        const freshPlan = planAddLoosePin(
+          freshSystem ?? {}, action, pinId, appearance, senderUserId
+        );
+        if (!freshPlan.ok) return freshPlan;
+        if (!sameGuardValue(freshPlan.changes, localPlan.changes)) {
+          return { ok: false, reason: "stale" };
+        }
+        return { ok: true, changes: freshPlan.changes, plan: { ...freshPlan } };
       }
-    };
-    const write = await writeLayout(layout, changes);
-    return write.ok ? { ...write, pinId } : write;
+    });
+    return result.ok ? { ...result, pinId } : result;
   }
 
   if (type === "connect") {
-    if (!pinEndpoints(layout, boxes, live, action.source, action.target)) {
+    if (!pinEndpoints(layout, boxesForSystem(live, layout.system), live,
+      action.source, action.target)) {
       return rejectedOutcome("invalidPinEndpoint");
     }
     const pinLinks = safePinLinkMap(layout);
@@ -684,14 +1245,24 @@ export async function handleDirectBoardPinAction(shared, message, senderUserId) 
     }
     const linkId = freshPinLinkId(pinLinks);
     if (!linkId) return rejectedOutcome("pinLinkIdUnavailable");
-    const changes = {
-      [`system.pinLinks.${linkId}`]: {
-        ...normalizePinLink({ source: action.source, target: action.target }, action.style),
-        ...(appearance ? { appearance } : {})
+    const localPlan = planConnectPins(layout.system ?? {}, action, linkId, appearance, live);
+    if (!localPlan.ok) return rejectedOutcome(localPlan.reason);
+    const result = await commitGuardedObjectWrite({
+      shared, layout, actorId: senderUserId,
+      members: endpointMembers([action.source, action.target]),
+      lockNoteIds: lockNotesForRefPairs([action.source, action.target], layout.system),
+      validate: async ({ freshSystem }) => {
+        const freshPlan = planConnectPins(
+          freshSystem ?? {}, action, linkId, appearance, live
+        );
+        if (!freshPlan.ok) return freshPlan;
+        if (!sameGuardValue(freshPlan.changes, localPlan.changes)) {
+          return { ok: false, reason: "stale" };
+        }
+        return { ok: true, changes: freshPlan.changes, plan: { ...freshPlan } };
       }
-    };
-    const write = await writeLayout(layout, changes);
-    return write.ok ? { ...write, linkId } : write;
+    });
+    return result.ok ? { ...result, linkId } : result;
   }
 
   if (type === "updateLink") {
@@ -700,10 +1271,10 @@ export async function handleDirectBoardPinAction(shared, message, senderUserId) 
     if (!Object.hasOwn(pinLinks, action.linkId)) return rejectedOutcome("missingPinLink");
     const link = pinLinks[action.linkId];
     if (!link || typeof link !== "object") return rejectedOutcome("invalidPinLink");
-    // Both endpoints must still exist and be live before a cosmetic edit is accepted.
     if (!readBoardPin(link.source, layout.system, live)
         || !readBoardPin(link.target, layout.system, live)
-        || !pinEndpoints(layout, boxes, live, link.source, link.target)) {
+        || !pinEndpoints(layout, boxesForSystem(live, layout.system), live,
+          link.source, link.target)) {
       return rejectedOutcome("invalidPinEndpoint");
     }
     const fields = action.fields;
@@ -713,14 +1284,25 @@ export async function handleDirectBoardPinAction(shared, message, senderUserId) 
     if (Object.keys(fields).some(key => !PIN_LINK_UPDATE_FIELDS.has(key))) {
       return rejectedOutcome("invalidPinLinkFields");
     }
-    const next = normalizePinLink(link, fields);
-    const changes = {};
-    for (const key of PIN_LINK_UPDATE_FIELDS) {
-      if (!Object.hasOwn(next, key) || sameValue(next[key], link[key])) continue;
-      changes[`system.pinLinks.${action.linkId}.${key}`] = next[key];
-    }
-    const write = await writeLayout(layout, changes);
-    return write.ok ? { ...write, linkId: action.linkId } : write;
+    const localPlan = planUpdatePinLink(layout.system ?? {}, action.linkId, fields, live);
+    if (!localPlan.ok) return rejectedOutcome(localPlan.reason);
+    const result = await commitGuardedObjectWrite({
+      shared, layout, actorId: senderUserId,
+      members: endpointMembers([link.source, link.target]),
+      lockNoteIds: lockNotesForRefPairs([link.source, link.target], layout.system),
+      validate: async ({ freshSystem }) => {
+        const freshPlan = planUpdatePinLink(
+          freshSystem ?? {}, action.linkId, fields, live
+        );
+        if (!freshPlan.ok) return freshPlan;
+        if (!sameGuardValue(freshPlan.link, localPlan.link)
+            || !sameGuardValue(freshPlan.changes, localPlan.changes)) {
+          return { ok: false, reason: "stale" };
+        }
+        return { ok: true, changes: freshPlan.changes, plan: { ...freshPlan } };
+      }
+    });
+    return result.ok ? { ...result, linkId: action.linkId } : result;
   }
 
   if (type === "move") {
@@ -734,63 +1316,304 @@ export async function handleDirectBoardPinAction(shared, message, senderUserId) 
       return handleDirectConvertPin(shared, layout, live, action, senderUserId);
     }
     if (!address?.pinId) {
-      // Moving an `n:` anchor is handled by moveCardAnchor; converting it to a board pin rewrites
-      // note links and is not part of this ticket.
       return rejectedOutcome(action.ref?.startsWith("n:")
         ? "pinConversionUnsupported" : "invalidPinRef");
     }
     if (action.noteId) return rejectedOutcome("attachedPinUnsupported");
-    const pins = safePinMap(layout);
-    const pin = Object.hasOwn(pins, address.pinId) ? pins[address.pinId] : null;
-    if (!pin) return rejectedOutcome("missingPin");
-    if (pin.isDefault) return rejectedOutcome("defaultPinNotMovable");
-    if (pin.noteId) return rejectedOutcome("attachedPinUnsupported");
-    if (!validPinPosition("", action.x, action.y)) return rejectedOutcome("invalidCoordinates");
-    const boardId = resolvePlacement(layout.system.subBoards, action, pin.boardId, action.boardId);
-    if (!boardId) return rejectedOutcome("invalidDestination");
-    const changes = {
-      [`system.pins.${address.pinId}.x`]: action.x,
-      [`system.pins.${address.pinId}.y`]: action.y,
-      ...(boardId !== pin.boardId ? { [`system.pins.${address.pinId}.boardId`]: boardId } : {})
-    };
-    const write = await writeLayout(layout, changes);
-    return write.ok ? { ...write, pinId: address.pinId } : write;
+    const localPlan = planMoveLoosePin(layout.system ?? {}, address.pinId, action);
+    if (!localPlan.ok) return rejectedOutcome(localPlan.reason);
+    const result = await commitGuardedObjectWrite({
+      shared, layout, actorId: senderUserId,
+      members: [{ kind: "pins", id: address.pinId }],
+      boardIds: localPlan.boardIds,
+      validate: async ({ freshSystem }) => {
+        const freshPlan = planMoveLoosePin(
+          freshSystem ?? {}, address.pinId, action
+        );
+        if (!freshPlan.ok) return freshPlan;
+        if (!sameGuardValue(freshPlan.pin, localPlan.pin)
+            || !sameGuardValue(freshPlan.changes, localPlan.changes)) {
+          return { ok: false, reason: "stale" };
+        }
+        return { ok: true, changes: freshPlan.changes, plan: { ...freshPlan } };
+      }
+    });
+    return result.ok ? { ...result, pinId: address.pinId } : result;
   }
 
   if (type === "deleteLink") {
     if (!validAnchorId(action.linkId)) return rejectedOutcome("invalidPinLinkId");
-    if (!Object.hasOwn(safePinLinkMap(layout), action.linkId)) {
+    const pinLinks = safePinLinkMap(layout);
+    if (!Object.hasOwn(pinLinks, action.linkId)) {
       return rejectedOutcome("missingPinLink");
     }
-    // Deleting the key is safe cleanup even if an endpoint was removed earlier; requiring the
-    // endpoints to be live would make a dangling link impossible to remove.
-    const changes = { [`system.pinLinks.-=${action.linkId}`]: null };
-    const write = await writeLayout(layout, changes);
-    return write.ok ? { ...write, linkId: action.linkId } : write;
+    const link = pinLinks[action.linkId];
+    const refs = link && typeof link === "object" ? [link.source, link.target] : [];
+    const localPlan = planDeletePinLink(layout.system ?? {}, action.linkId);
+    if (!localPlan.ok) return rejectedOutcome(localPlan.reason);
+    const result = await commitGuardedObjectWrite({
+      shared, layout, actorId: senderUserId,
+      members: endpointMembers(refs),
+      lockNoteIds: lockNotesForRefPairs(refs, layout.system),
+      validate: async ({ freshSystem }) => {
+        const freshPlan = planDeletePinLink(freshSystem ?? {}, action.linkId);
+        if (!freshPlan.ok) return freshPlan;
+        if (!sameGuardValue(freshPlan.link, localPlan.link)
+            || !sameGuardValue(freshPlan.changes, localPlan.changes)) {
+          return { ok: false, reason: "stale" };
+        }
+        return { ok: true, changes: freshPlan.changes, plan: { ...freshPlan } };
+      }
+    });
+    return result.ok ? { ...result, linkId: action.linkId } : result;
   }
 
   // type === "delete"
   const ref = action.ref;
   const address = pinAddress(ref);
   if (!address?.pinId) {
-    // Removing an anchor is a separate direct handler; conversion `n:` -> `p:` rewrites note
-    // links and is not part of this ticket.
     return rejectedOutcome(ref?.startsWith("n:") ? "pinConversionUnsupported" : "invalidPinRef");
   }
-  const pins = safePinMap(layout);
-  const pin = Object.hasOwn(pins, address.pinId) ? pins[address.pinId] : null;
-  if (!pin) return rejectedOutcome("missingPin");
-  if (pin.isDefault) return rejectedOutcome("defaultPinUndeletable");
-  if (pin.noteId) return rejectedOutcome("attachedPinUnsupported");
   if (pinReferencedByNoteLink(shared, ref)) return rejectedOutcome("pinReferencedByNoteLink");
-  const linkIds = pinLinkIdsFor(layout, ref);
-  if (linkIds === null) return rejectedOutcome("unsafePinLinkId");
-  const changes = {
-    [`system.pins.-=${address.pinId}`]: null,
-    ...Object.fromEntries(linkIds.map(id => [`system.pinLinks.-=${id}`, null]))
+  const localPlan = planDeleteLoosePin(layout.system ?? {}, address.pinId);
+  if (!localPlan.ok) return rejectedOutcome(localPlan.reason);
+  const result = await commitGuardedObjectWrite({
+    shared, layout, actorId: senderUserId,
+    members: [{ kind: "pins", id: address.pinId }],
+    validate: async ({ freshSystem }) => {
+      if (pinReferencedByNoteLink(shared, ref)) {
+        return { ok: false, reason: "pinReferencedByNoteLink" };
+      }
+      const freshPlan = planDeleteLoosePin(freshSystem ?? {}, address.pinId);
+      if (!freshPlan.ok) return freshPlan;
+      if (!sameGuardValue(freshPlan.pin, localPlan.pin)
+          || !sameGuardValue(freshPlan.changes, localPlan.changes)) {
+        return { ok: false, reason: "stale" };
+      }
+      return { ok: true, changes: freshPlan.changes, plan: { ...freshPlan } };
+    }
+  });
+  return {
+    ...result, pinId: address.pinId,
+    removedPinLinkIds: localPlan.linkIds
   };
-  const write = await writeLayout(layout, changes);
-  return { ...write, pinId: address.pinId, removedPinLinkIds: linkIds };
+}
+
+function pagePlanSignature(pageEntries) {
+  return [...pageEntries.entries()].map(([id, [, changes]]) => [id, changes])
+    .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0);
+}
+
+function dedupedMembers(members) {
+  const map = new Map();
+  for (const member of members) map.set(`${member.kind}:${member.id}`, member);
+  return [...map.values()];
+}
+
+/**
+ * Direct guarded bulk pin/anchor deletion. Validates every ref as one transaction, claims each
+ * removed pin/anchor member (and lock owners), writes dependent keyed note-link page changes
+ * before one narrow layout update that also removes its own claim key. No snapshot rollback.
+ */
+export async function handleDirectDeletePins(shared, message, senderUserId) {
+  if (!pinsEnabled()) return rejectedOutcome("pinsDisabled");
+  if (!sharedWorldWritable(shared)) return rejectedOutcome("incompatible");
+  const layout = layoutPage(shared);
+  if (!layout) return rejectedOutcome("missingLayout");
+  const refs = message?.refs;
+  const at = Date.now();
+  const plan = planPinDeletionBatch(shared, layout, refs, senderUserId, { at });
+  if (!plan.ok) return rejectedOutcome(plan.reason);
+  const members = dedupedMembers(plan.removals.map(rem => rem.kind === "p"
+    ? { kind: "pins", id: rem.id }
+    : { kind: "cards", id: rem.ownerId }));
+  const localPageSignature = pagePlanSignature(plan.pageEntries);
+  const result = await commitGuardedMembership({
+    shared, layout, actorId: senderUserId, members,
+    lockNoteIds: plan.owners,
+    validate: async ({ freshSystem }) => {
+      const freshPlan = planPinDeletionBatch(
+        shared, { system: freshSystem ?? {} }, refs, senderUserId, { at }
+      );
+      if (!freshPlan.ok) return freshPlan;
+      if (!sameGuardValue(freshPlan.layoutChanges, plan.layoutChanges)
+          || !sameGuardValue(pagePlanSignature(freshPlan.pageEntries), localPageSignature)) {
+        return { ok: false, reason: "stale" };
+      }
+      return { ok: true, changes: freshPlan.layoutChanges, plan: freshPlan };
+    },
+    apply: async ({ lease, plan: freshPlan }) => {
+      for (const [, [page, changes]] of freshPlan.pageEntries) {
+        try {
+          const written = await page.update(changes);
+          if (written === null || written === false) {
+            return {
+              ok: false, reason: "partialWrite",
+              details: rejectedOutcome("partialWrite", {
+                failed: Object.keys(freshPlan.layoutChanges)
+              })
+            };
+          }
+        } catch (error) {
+          return {
+            ok: false, reason: directFailureReason(error),
+            details: rejectedOutcome(directFailureReason(error), {
+              failed: Object.keys(freshPlan.layoutChanges)
+            })
+          };
+        }
+      }
+      if (!await leasedWriteAllowed(shared, layout, lease)) {
+        return {
+          ok: false, reason: "leaseLost",
+          details: rejectedOutcome("leaseLost", {
+            failed: Object.keys(freshPlan.layoutChanges)
+          })
+        };
+      }
+      try {
+        const updated = await layout.update({
+          ...freshPlan.layoutChanges, [lease.releasePath]: null
+        });
+        if (updated === null || updated === false) {
+          return {
+            ok: false, reason: "uncertain",
+            details: rejectedOutcome("uncertain", {
+              failed: Object.keys(freshPlan.layoutChanges)
+            })
+          };
+        }
+      } catch (error) {
+        return {
+          ok: false, reason: directFailureReason(error),
+          details: rejectedOutcome(directFailureReason(error), {
+            failed: Object.keys(freshPlan.layoutChanges)
+          })
+        };
+      }
+      return {
+        ok: true, claimReleased: true,
+        result: appliedOutcome(Object.keys(freshPlan.layoutChanges), {
+          removedRefs: Array.isArray(refs) ? [...refs] : []
+        })
+      };
+    }
+  });
+  if (result.ok) return result.result;
+  if (result.details && typeof result.details === "object") return result.details;
+  return rejectedOutcome(result.reason ?? "rejected");
+}
+
+function normalizationMembers(layout, plan) {
+  const members = new Map();
+  const add = member => {
+    if (member) members.set(`${member.kind}:${member.id}`, member);
+  };
+  for (const [path, value] of Object.entries(plan.layoutChanges ?? {})) {
+    const parts = path.split(".");
+    if (parts[1] === "cards" && parts[3] === "anchors" && typeof parts[2] === "string") {
+      add({ kind: "cards", id: parts[2] });
+    } else if (parts[1] === "pinLinks" && typeof parts[2] === "string") {
+      const linkId = parts[2].startsWith("-=") ? parts[2].slice(2) : parts[2];
+      const current = plainMap(layout.system, "pinLinks")[linkId];
+      const refs = [current?.source, current?.target];
+      if (parts[3] === "source" || parts[3] === "target") refs.push(value);
+      for (const ref of refs) add(memberForPinRef(ref));
+    }
+  }
+  for (const ownerId of plan.pageEntries?.keys?.() ?? []) {
+    add({ kind: "cards", id: ownerId });
+  }
+  return [...members.values()];
+}
+
+/**
+ * Direct guarded pin/anchor normalization. A clean board returns immediately with no claim or
+ * write; only a genuinely dirty plan acquires a member claim, revalidates fresh, and writes
+ * dependent link pages before one narrow final layout update after rechecking the lease.
+ */
+export async function handleDirectNormalizePins(shared, message, senderUserId) {
+  if (!pinsEnabled()) return false;
+  if (!sharedWorldWritable(shared)) return false;
+  const layout = layoutPage(shared);
+  if (!layout) return false;
+  const at = Date.now();
+  const plan = planPinNormalization(
+    shared, layout, senderUserId, { canonicalAnchors: true, at }
+  );
+  if (!plan.ok) return false;
+  if (plan.clean) return true;
+  const members = normalizationMembers(layout, plan);
+  if (!members.length) return false;
+  const localPageSignature = pagePlanSignature(plan.pageEntries);
+  const result = await commitGuardedMembership({
+    shared, layout, actorId: senderUserId, members,
+    lockNoteIds: plan.owners,
+    validate: async ({ freshSystem }) => {
+      const freshPlan = planPinNormalization(
+        shared, { system: freshSystem ?? {} }, senderUserId, { canonicalAnchors: true, at }
+      );
+      if (!freshPlan.ok) return freshPlan;
+      if (freshPlan.clean
+          || !sameGuardValue(freshPlan.layoutChanges, plan.layoutChanges)
+          || !sameGuardValue(pagePlanSignature(freshPlan.pageEntries), localPageSignature)) {
+        return { ok: false, reason: "stale" };
+      }
+      return { ok: true, changes: freshPlan.layoutChanges, plan: freshPlan };
+    },
+    apply: async ({ lease, plan: freshPlan }) => {
+      for (const [, [page, changes]] of freshPlan.pageEntries) {
+        try {
+          const written = await page.update(changes);
+          if (written === null || written === false) {
+            return {
+              ok: false, reason: "partialWrite",
+              details: rejectedOutcome("partialWrite", {
+                failed: Object.keys(freshPlan.layoutChanges)
+              })
+            };
+          }
+        } catch (error) {
+          return {
+            ok: false, reason: directFailureReason(error),
+            details: rejectedOutcome(directFailureReason(error), {
+              failed: Object.keys(freshPlan.layoutChanges)
+            })
+          };
+        }
+      }
+      if (!await leasedWriteAllowed(shared, layout, lease)) {
+        return {
+          ok: false, reason: "leaseLost",
+          details: rejectedOutcome("leaseLost", {
+            failed: Object.keys(freshPlan.layoutChanges)
+          })
+        };
+      }
+      try {
+        const updated = await layout.update({
+          ...freshPlan.layoutChanges, [lease.releasePath]: null
+        });
+        if (updated === null || updated === false) {
+          return {
+            ok: false, reason: "uncertain",
+            details: rejectedOutcome("uncertain", {
+              failed: Object.keys(freshPlan.layoutChanges)
+            })
+          };
+        }
+      } catch (error) {
+        return {
+          ok: false, reason: directFailureReason(error),
+          details: rejectedOutcome(directFailureReason(error), {
+            failed: Object.keys(freshPlan.layoutChanges)
+          })
+        };
+      }
+      return { ok: true, claimReleased: true, result: true };
+    }
+  });
+  return result.ok && result.result === true;
 }
 
 /**
@@ -800,7 +1623,7 @@ export async function handleDirectBoardPinAction(shared, message, senderUserId) 
 export function directPinCapabilities() {
   return {
     supported: [
-      "addCardAnchor", "moveCardAnchor", "removeCardAnchor", "boardPinAction"
+      "addCardAnchor", "moveCardAnchor", "removeCardAnchor", "boardPinAction", "deletePins"
     ],
     refused: ["attachedPinUnsupported", "undoPinChange"]
   };
