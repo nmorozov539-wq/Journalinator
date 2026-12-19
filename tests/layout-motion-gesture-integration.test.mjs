@@ -230,3 +230,47 @@ test('JournalApp standalone loose pin refuses a frame drop with zero writes',asy
     assert.equal(page.system.pinLinks.keep.target,'p:free');
   } finally {page.update=original;canvas.disconnectGeometry();host.remove();}
 });
+test('JournalApp layoutMotion refreshes once across reservation publish and committed layout',async()=>{
+  await reset();
+  const {app,host,canvas}=await mountApp();
+  app.rendered=true;
+  const originalRaf=window.requestAnimationFrame;
+  const originalCancel=window.cancelAnimationFrame;
+  const pending=new Map();let nextFrame=1;
+  window.requestAnimationFrame=callback=>{const id=nextFrame++;pending.set(id,callback);return id;};
+  window.cancelAnimationFrame=id=>{pending.delete(id);};
+  const flush=()=>{
+    const callbacks=[...pending.values()];pending.clear();
+    for(const callback of callbacks) callback();
+  };
+  const originalCanvasUpdate=canvas.update;
+  let refreshes=0;
+  canvas.update=function(...args){refreshes+=1;return originalCanvasUpdate.apply(this,args);};
+  const originalPageUpdate=page.update;
+  const metadataUpdates=[];
+  page.update=async function(changes){
+    const hasSystem=Object.keys(changes).some(key=>key.startsWith('system.'));
+    const result=await originalPageUpdate.call(this,changes);
+    if(!hasSystem){metadataUpdates.push(changes);flush();}
+    return result;
+  };
+  try {
+    assert.ok(canvas.cardEls.get(note.id));
+    const card=canvas.cardEls.get(note.id);
+    event(card,'pointerdown',900,250);
+    event(canvas.root,'pointermove',1000,250);
+    event(canvas.root,'pointerup',1250,250);
+    assert.equal(await waitFor(()=>page.system.cards[note.id].boardId==='b'),true);
+    flush();
+    assert.ok(metadataUpdates.length>=1,'reservation metadata is written before the commit');
+    assert.equal(refreshes,1,
+      'the reservation publish adds no refresh; the committed layout update refreshes once');
+    assert.equal(canvas.cardEls.get(note.id)?.isConnected,true);
+  } finally {
+    page.update=originalPageUpdate;
+    canvas.update=originalCanvasUpdate;
+    canvas.disconnectGeometry();host.remove();
+    window.requestAnimationFrame=originalRaf;
+    window.cancelAnimationFrame=originalCancel;
+  }
+});

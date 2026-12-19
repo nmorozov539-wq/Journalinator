@@ -164,7 +164,8 @@ test("settings, document and definition invalidations reach subscribers and hook
 });
 
 test("Markdown saves do not invalidate global appearance or preload state", async () => {
-  fresh();
+  const env = fresh();
+  const containers = await makeContainers(env);
   const { startAppearanceRuntime, disposeAppearanceRuntime } =
     await import("../scripts/appearance/runtime.mjs");
   disposeAppearanceRuntime();
@@ -177,10 +178,90 @@ test("Markdown saves do not invalidate global appearance or preload state", asyn
       updatedAt: 123, lastSave: { at: 123 }, saveClaims: {}, directHistory: [] } });
   await new Promise(resolve => queueMicrotask(resolve));
   assert.equal(events.length, 0, "body-only updates need no global appearance refresh");
+  const layout = containers.shared.pages.get(containers.ids.layoutPage);
+  Hooks.callAll("updateJournalEntryPage", layout, {
+    _id: layout.id,
+    "flags.fvtt-journalinator.boardGeometryReservations.claim.kind": "geometry",
+    "flags.fvtt-journalinator.boardGeometryReservations.claim.by": gm.id,
+    "flags.fvtt-journalinator.boardGeometryReservations.claim.at": 100,
+    "flags.fvtt-journalinator.boardGeometryReservations.claim.expires": 12100,
+    "flags.fvtt-journalinator.boardGeometryReservations.claim.members":
+      [{ kind: "cards", id: "TestNote00000001" }],
+    "_stats.modifiedTime": 124,
+    "_stats.lastModifiedBy": gm.id
+  });
+  Hooks.callAll("updateJournalEntryPage", layout, {
+    _id: layout.id,
+    "flags.fvtt-journalinator.boardGeometryReservations.-=claim": null
+  });
+  await new Promise(resolve => queueMicrotask(resolve));
+  assert.equal(events.length, 0, "reservation metadata needs no global appearance refresh");
   Hooks.callAll("updateJournalEntryPage", note, { system: { appearance: { revision: 1 } } });
   await new Promise(resolve => queueMicrotask(resolve));
   assert.ok(events.some(event => event.types.includes("settings")));
   disposeAppearanceRuntime();
+});
+
+test("appearance hook wiring skips shared layout metadata before emitting settings or preload", async () => {
+  const env = fresh();
+  const containers = await makeContainers(env);
+  const { createHookBridge } = await import("../scripts/appearance/runtime/hooks.mjs");
+  const layout = containers.shared.pages.get(containers.ids.layoutPage);
+  const emitted = [];
+  let preloads = 0;
+  const bridge = createHookBridge({
+    moduleId: "fvtt-journalinator",
+    events: { emit: (type, payload) => emitted.push([type, payload]) },
+    refreshSources: () => {},
+    publishSharedInterface: () => Promise.resolve(),
+    schedulePreload: () => { preloads += 1; }
+  });
+  bridge.connect();
+  try {
+    Hooks.callAll("updateJournalEntryPage", layout, {
+      _id: layout.id,
+      "flags.fvtt-journalinator.boardGeometryReservations.claim.kind": "geometry",
+      "flags.fvtt-journalinator.boardGeometryReservations.claim.by": gm.id,
+      "flags.fvtt-journalinator.boardGeometryReservations.claim.at": 100,
+      "flags.fvtt-journalinator.boardGeometryReservations.claim.expires": 12100,
+      "_stats.modifiedTime": 125,
+      "_stats.lastModifiedBy": gm.id
+    });
+    Hooks.callAll("updateJournalEntryPage", layout, {
+      "flags.fvtt-journalinator.boardGeometryReservations.-=claim": null
+    });
+    Hooks.callAll("updateJournalEntryPage", layout, {
+      flags: {
+        "fvtt-journalinator": {
+          clipboardReceipts: { key_1: { type: "clipboardPasteApplied" } }
+        }
+      }
+    });
+    assert.equal(emitted.length, 0, "metadata-only shared layout updates emit no appearance event");
+    assert.equal(preloads, 0, "metadata-only shared layout updates schedule no preload");
+
+    Hooks.callAll("updateJournalEntryPage", layout, {
+      "system.cards.note.x": 10,
+      "flags.fvtt-journalinator.boardGeometryReservations.-=claim": null
+    });
+    assert.equal(emitted.length, 1);
+    assert.equal(emitted[0][0], "settings");
+    assert.equal(preloads, 1, "mixed system and claim release falls back to settings/preload");
+
+    Hooks.callAll("updateJournalEntryPage", layout, {
+      "flags.fvtt-journalinator.boardGeometryReservations.claim.unexpected": true
+    });
+    assert.equal(emitted.length, 2);
+    assert.equal(preloads, 2, "an unsupported metadata shape falls back to settings/preload");
+
+    Hooks.callAll("updateJournalEntryPage", { type: "fvtt-journalinator.note" }, {
+      system: { body: "# Still skipped" }
+    });
+    assert.equal(emitted.length, 2);
+    assert.equal(preloads, 2, "note content changes remain non-appearance updates");
+  } finally {
+    bridge.dispose();
+  }
 });
 
 test("late legacy theme registration bridges compatibility definitions", async () => {

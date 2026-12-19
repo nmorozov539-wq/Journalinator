@@ -43,7 +43,8 @@ const { default: JournalApp } = await import("../scripts/app/journal-app.mjs");
 const { privateStore } = await import("../scripts/store/private-store.mjs");
 const { notesStore } = await import("../scripts/store/notes-store.mjs");
 
-const NOTE_TYPE = "fvtt-journalinator.note";
+const MODULE_ID = "fvtt-journalinator";
+const NOTE_TYPE = `${MODULE_ID}.note`;
 let sequence = 0;
 
 async function makeNote(title, authorId = gm.id, layout = "plain") {
@@ -467,6 +468,127 @@ test("shared lease events do not rebuild an unrelated private board", async () =
     } finally {
       canvas.refreshNote = original;
     }
+  } finally {
+    await app._onClose();
+  }
+});
+
+test("shared layout reservation and receipt changes stay silent until one committed refresh", async () => {
+  await startAppearanceRuntime();
+  const note = await makeNote("Commit target", gm.id);
+  const layout = containers.shared.pages.get(containers.ids.layoutPage);
+  const originalRaf = window.requestAnimationFrame;
+  const originalCancel = window.cancelAnimationFrame;
+  const pending = new Map();
+  let nextFrame = 1;
+  window.requestAnimationFrame = callback => {
+    const id = nextFrame++;
+    pending.set(id, callback);
+    return id;
+  };
+  window.cancelAnimationFrame = id => { pending.delete(id); };
+  const flush = () => {
+    const callbacks = [...pending.values()];
+    pending.clear();
+    for (const callback of callbacks) callback();
+  };
+  const settle = async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+  const { app } = await mountApp();
+  app.rendered = true;
+  flush();
+  const canvas = app._sharedCanvas();
+  const originalUpdate = canvas.update;
+  const originalRefresh = app._appearance.refreshBackground;
+  let whole = 0;
+  let background = 0;
+  try {
+    canvas.update = function(...args) { whole += 1; return originalUpdate.apply(this, args); };
+    app._appearance.refreshBackground = function(...args) {
+      background += 1;
+      return originalRefresh.apply(this, args);
+    };
+    await layout.update({
+      [`flags.${MODULE_ID}.boardGeometryReservations.claim_1`]: {
+        kind: "geometry", by: player.id, at: 100, expires: 12100
+      }
+    });
+    await layout.update({
+      [`flags.${MODULE_ID}.clipboardReceipts.${player.id}_operation1`]: {
+        type: "clipboardPasteApplied", verified: true
+      }
+    });
+    await settle();
+    assert.equal(pending.size, 0, "two metadata-only updates schedule no board refresh");
+    assert.equal(whole, 0);
+    assert.equal(background, 0);
+    Hooks.callAll("updateJournalEntryPage", layout, {
+      _id: layout.id,
+      [`flags.${MODULE_ID}.boardGeometryReservations.claim_2.kind`]: "geometry",
+      [`flags.${MODULE_ID}.boardGeometryReservations.claim_2.by`]: player.id,
+      [`flags.${MODULE_ID}.boardGeometryReservations.claim_2.at`]: 100,
+      [`flags.${MODULE_ID}.boardGeometryReservations.claim_2.expires`]: 12100,
+      [`flags.${MODULE_ID}.boardGeometryReservations.claim_2.members`]:
+        [{ kind: "cards", id: note.id }],
+      "_stats.modifiedTime": 123,
+      "_stats.lastModifiedBy": player.id
+    });
+    Hooks.callAll("updateJournalEntryPage", layout, {
+      _id: layout.id,
+      [`flags.${MODULE_ID}.boardGeometryReservations.-=claim_2`]: null,
+      [`flags.${MODULE_ID}.directPinOperations.${player.id}_pinop1`]: { status: "applied" }
+    });
+    await settle();
+    assert.equal(pending.size, 0, "observed flattened additions and removals stay silent");
+    await layout.update({
+      [`system.cards.${note.id}.x`]: 100,
+      [`flags.${MODULE_ID}.boardGeometryReservations.-=claim_1`]: null,
+      "_stats": { modifiedTime: 456, lastModifiedBy: player.id }
+    });
+    await settle();
+    flush();
+    assert.equal(pending.size, 0);
+    assert.equal(whole, 1, "the reservation publish and commit produce one canvas refresh");
+    assert.equal(background, 1, "the committed update still refreshes appearance once");
+
+    Hooks.callAll("updateJournalEntryPage", layout, {
+      [`system.cards.${note.id}.x`]: 200,
+      [`flags.${MODULE_ID}.boardGeometryReservations.-=claim_3`]: null
+    });
+    await settle();
+    flush();
+    assert.equal(whole, 2, "mixed system and claim release is not skipped");
+    Hooks.callAll("updateJournalEntryPage", layout, {
+      [`flags.${MODULE_ID}.boardGeometryReservations.claim_4.unexpected`]: true
+    });
+    await settle();
+    flush();
+    assert.equal(whole, 3, "unsupported metadata shape falls back to refresh");
+  } finally {
+    canvas.update = originalUpdate;
+    app._appearance.refreshBackground = originalRefresh;
+    await app._onClose();
+    window.requestAnimationFrame = originalRaf;
+    window.cancelAnimationFrame = originalCancel;
+  }
+});
+
+test("a shared layout schema transition still rebuilds the shell beside metadata", async () => {
+  const { app, host } = await mountApp();
+  app.rendered = true;
+  const layout = containers.shared.pages.get(containers.ids.layoutPage);
+  try {
+    assert.equal(host.querySelector('[data-notice="incompatible"]'), null);
+    await layout.update({
+      "system.schemaVersion": 1,
+      [`flags.${MODULE_ID}.clipboardReceipts.${player.id}_operation1`]: { type: "x" }
+    });
+    assert.equal(await waitFor(() => !!host.querySelector('[data-notice="incompatible"]')), true,
+      "a layout schema transition is not hidden as metadata");
+    await layout.update({ "system.schemaVersion": 2 });
+    assert.equal(await waitFor(() => !host.querySelector('[data-notice="incompatible"]')), true);
   } finally {
     await app._onClose();
   }

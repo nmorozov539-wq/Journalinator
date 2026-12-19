@@ -30,6 +30,7 @@ import { createUndoController } from "./journal-app/undo.mjs";
 import { createClipboardController } from "./journal-app/clipboard.mjs";
 import { createActions } from "./journal-app/actions.mjs";
 import { isNoteContentChange } from "../note-content-change.mjs";
+import { isSharedLayoutMetadataChange } from "../layout-metadata-change.mjs";
 
 // Public creation helpers live in the creation module; keep the stable journal-app exports.
 export {
@@ -600,6 +601,7 @@ export default class JournalApp extends ApplicationV2 {
       if (this.#view === "private") this._transfers.refreshInbox?.();
       return;
     }
+    if (isSharedLayoutMetadataChange(document, changes, kind)) return;
     const scope = this.#documentScope(document);
     if (!scope) return;
     if (this.#view === "private") {
