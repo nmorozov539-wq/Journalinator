@@ -3,7 +3,8 @@ import { layoutPage, unlockedOrReject } from "../core.mjs";
 import {
   acquireBoardGeometryReservation, boardGeometryNow, boardPatchPersisted,
   hasBoardGeometryReservation, readFreshLayoutSnapshot, releaseBoardGeometryReservation,
-  sameGuardValue, waitBoardGeometryBackoff, BOARD_GEOMETRY_MAX_ATTEMPTS
+  retryBoardReservationAfterConflict, sameGuardValue, waitBoardGeometryBackoff,
+  BOARD_GEOMETRY_MAX_ATTEMPTS
 } from "../direct-board-guard.mjs";
 import { commitGuardedMembership } from "../direct-membership.mjs";
 
@@ -197,36 +198,45 @@ export async function handleDirectVisualBoard(shared, message, senderUserId) {
     const updated = await layout.update(changes);
     return updated !== null && updated !== false;
   }
-  for (let attempt = 0; attempt < BOARD_GEOMETRY_MAX_ATTEMPTS; attempt += 1) {
-    const lease = await acquireBoardGeometryReservation(shared, layout, senderUserId, {
-      preflight: attempt > 0
-    });
-    if (!lease.ok) {
-      if (!lease.retryable || attempt + 1 >= BOARD_GEOMETRY_MAX_ATTEMPTS) return false;
-      await waitBoardGeometryBackoff(attempt);
-      continue;
-    }
-    const release = () => releaseBoardGeometryReservation(layout, lease.key);
+  const evaluateFresh = freshSystem => {
     const freshActor = game.users.get(senderUserId);
-    if (!freshActor) {
-      await release();
-      return false;
-    }
+    if (!freshActor) return { ok: false, reason: "missingActor" };
     const freshPlan = planBoardAction(
-      lease.fresh.system, message, senderUserId, { isGM: freshActor.isGM }
+      freshSystem, message, senderUserId, { isGM: freshActor.isGM }
     );
     if (!freshPlan || !sameGuardValue(freshPlan.patch, plan.patch)
         || !sameGuardValue(freshPlan.noteIds, plan.noteIds)
-        || !sameBoardBase(localSystem, lease.fresh.system, message.id)) {
-      await release();
-      return false;
+        || !sameBoardBase(localSystem, freshSystem, message.id)) {
+      return { ok: false, reason: "stale" };
     }
     const freshChanges = keyedBoardChanges(freshPlan.patch);
-    if (!freshChanges) {
-      await release();
-      return false;
-    }
+    if (!freshChanges) return { ok: false, reason: "invalid" };
     if (freshPlan.noteIds.length && !unlockedOrReject(freshPlan.noteIds, senderUserId)) {
+      return { ok: false, reason: "locked" };
+    }
+    return { ok: true, freshPlan, freshChanges };
+  };
+  const preflightCheck = ({ freshSystem }) => {
+    const evaluated = evaluateFresh(freshSystem);
+    return evaluated.ok ? null : { ok: false, reason: evaluated.reason, retryable: false };
+  };
+  const acquire = options => acquireBoardGeometryReservation(shared, layout, senderUserId, {
+    ...options, preflightCheck
+  });
+  let nextLease = null;
+  for (let attempt = 0; attempt < BOARD_GEOMETRY_MAX_ATTEMPTS; attempt += 1) {
+    const lease = nextLease ?? await acquire({ preflight: attempt > 0 });
+    nextLease = null;
+    if (!lease.ok) {
+      if (!lease.retryable || attempt + 1 >= BOARD_GEOMETRY_MAX_ATTEMPTS) return false;
+      nextLease = await retryBoardReservationAfterConflict({
+        attempt, shared, layout, failure: lease, acquire
+      });
+      continue;
+    }
+    const release = () => releaseBoardGeometryReservation(layout, lease.key);
+    const evaluated = evaluateFresh(lease.fresh.system ?? {});
+    if (!evaluated.ok) {
       await release();
       return false;
     }
@@ -234,8 +244,10 @@ export async function handleDirectVisualBoard(shared, message, senderUserId) {
       await release();
       if (attempt + 1 >= BOARD_GEOMETRY_MAX_ATTEMPTS) return false;
       await waitBoardGeometryBackoff(attempt);
+      nextLease = await acquire({ preflight: true });
       continue;
     }
+    const { freshPlan, freshChanges } = evaluated;
     let updated;
     try {
       updated = await layout.update({ ...freshChanges, [lease.releasePath]: null });

@@ -41,7 +41,8 @@ import { sharedWorldWritable } from "./socket/core.mjs";
 import { directEditBlocked } from "./socket/direct-editor.mjs";
 import {
   acquireBoardGeometryReservation, boardGeometryNow, historyTouchesBoardGeometry,
-  releaseBoardGeometryReservation, waitBoardGeometryBackoff, BOARD_GEOMETRY_MAX_ATTEMPTS
+  releaseBoardGeometryReservation, retryBoardReservationAfterConflict,
+  waitBoardGeometryBackoff, BOARD_GEOMETRY_MAX_ATTEMPTS
 } from "./socket/direct-board-guard.mjs";
 import {
   captureMembershipBase, commitGuardedMembership, historyAffectedBoardIds,
@@ -1039,16 +1040,29 @@ export function replayDirectHistory(direction, { userId = globalThis.game?.user?
     if (!beforeEvaluation.ok) { notify(t(beforeEvaluation.notice)); return false; }
     if (!beforeEvaluation.pendingChanges.length) return true;
 
-    for (let attempt = 0; attempt < BOARD_GEOMETRY_MAX_ATTEMPTS; attempt += 1) {
-      const lease = await acquireBoardGeometryReservation(shared, layout, userId, {
-        preflight: attempt > 0
+    const preflightCheck = ({ freshSystem }) => {
+      // Layout-only deltas (board geometry replay) need no note reads to detect staleness.
+      if (changes.some(item => item.target !== "layout")) return null;
+      const evaluated = evaluateReplayFresh(shared, changes, forward, {
+        ok: true, layout: freshSystem ?? {}, notes: new Map()
       });
+      return evaluated.ok ? null : { ok: false, reason: "stale", retryable: false };
+    };
+    const acquire = options => acquireBoardGeometryReservation(shared, layout, userId, {
+      ...options, preflightCheck
+    });
+    let nextLease = null;
+    for (let attempt = 0; attempt < BOARD_GEOMETRY_MAX_ATTEMPTS; attempt += 1) {
+      const lease = nextLease ?? await acquire({ preflight: attempt > 0 });
+      nextLease = null;
       if (!lease.ok) {
         if (!lease.retryable || attempt + 1 >= BOARD_GEOMETRY_MAX_ATTEMPTS) {
-          notify(t("JN.History.Failed"));
+          notify(t(lease.reason === "stale" ? "JN.History.Stale" : "JN.History.Failed"));
           return false;
         }
-        await waitBoardGeometryBackoff(attempt);
+        nextLease = await retryBoardReservationAfterConflict({
+          attempt, shared, layout, failure: lease, acquire
+        });
         continue;
       }
       const release = () => releaseBoardGeometryReservation(layout, lease.key);
@@ -1088,6 +1102,7 @@ export function replayDirectHistory(direction, { userId = globalThis.game?.user?
           return false;
         }
         await waitBoardGeometryBackoff(attempt);
+        nextLease = await acquire({ preflight: true });
         continue;
       }
       try {

@@ -808,6 +808,9 @@ test("an unresponsive lower-key holder is respected after retaining the pending 
         await w.serverLayout.update({
           [`${publishPrefix}${foreignKey}`]: liveRecord
         });
+        // Model Foundry applying the peer document update to local flags so the recheck sees
+        // this still-live foreign claim instead of a stale absence.
+        await localUpdate({ [`${publishPrefix}${foreignKey}`]: liveRecord });
       }
       return result;
     };

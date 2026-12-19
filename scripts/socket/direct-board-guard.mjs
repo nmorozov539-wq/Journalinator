@@ -167,6 +167,157 @@ function waitMs(delay) {
   return new Promise(resolve => setTimeout(resolve, Math.max(0, delay)));
 }
 
+// Confirmed collision failures carry the incompatible foreign keys that were live on the fresh
+// read. This is only a wake hint for the next bounded wait; entry still requires a fresh read.
+const conflictForeignKeys = new WeakMap();
+
+function conflictResult(foreignKeys) {
+  const result = { ok: false, reason: "conflict", retryable: true };
+  const keys = Array.isArray(foreignKeys)
+    ? [...new Set(foreignKeys.filter(key =>
+      typeof key === "string" && RESERVATION_KEY_RE.test(key) && !FORBIDDEN_KEYS.has(key)))].sort()
+    : [];
+  if (keys.length) conflictForeignKeys.set(result, keys);
+  return result;
+}
+
+function layoutDocumentId(value) {
+  const id = value?.id ?? value?._id;
+  return typeof id === "string" && id ? id : null;
+}
+
+function pageMatchesSharedParent(page, sharedId) {
+  const parent = page?.parent;
+  if (!parent) return false;
+  if (typeof parent === "string") return parent === sharedId;
+  return layoutDocumentId(parent) === sharedId;
+}
+
+function claimsClearedOrOwnChanged(flags, foreignKeys, ownClaim, now) {
+  const parsed = reservationsFromFlags(flags === undefined ? {} : flags);
+  if (!parsed.ok) return false;
+  const map = parsed.map;
+  let foreignCleared = true;
+  for (const foreignKey of foreignKeys) {
+    if (!map || !Object.hasOwn(map, foreignKey)) continue;
+    const record = readReservationRecord(map[foreignKey]);
+    // A malformed or still-live known foreign claim keeps the original timer authoritative.
+    if (!record || record.expires > now) {
+      foreignCleared = false;
+      break;
+    }
+  }
+  if (foreignCleared) return true;
+  if (!ownClaim) return false;
+  // The retained holder wakes also if its own matching claim disappears or changes, so the
+  // mandatory fresh read can reject a lost/stale lease instead of holding until the timer.
+  if (!map || !Object.hasOwn(map, ownClaim.key)) return true;
+  const own = readReservationRecord(map[ownClaim.key]);
+  if (!own || own.kind !== ownClaim.kind || own.expires <= now) return true;
+  return own.by !== ownClaim.senderUserId
+    || own.at !== ownClaim.record.at
+    || own.expires !== ownClaim.record.expires
+    || !sameGuardValue(own.members ?? null, ownClaim.record.members ?? null)
+    || !sameGuardValue(own.operation ?? null, ownClaim.record.operation ?? null);
+}
+
+/**
+ * Wait for a bounded settle/backoff window while observing the exact shared layout document.
+ * Established only after a confirmed collision, so uncontended operations never subscribe. The
+ * event and local flags are only hints: callers still perform their authoritative fresh read.
+ * Resolves early once all known incompatible foreign claims have cleared (or a retained own claim
+ * changed), adding bounded jitter for withdrawn contenders. Missing/malformed hooks or events
+ * leave the original timer untouched; every exit removes the timer and listener.
+ */
+function waitForReservationWake({
+  shared, layout, foreignKeys, ownClaim = null, delayMs, jitterMs = 0
+}) {
+  const layoutId = layoutDocumentId(layout);
+  const sharedId = layoutDocumentId(shared);
+  const hooks = globalThis.Hooks;
+  const hookAvailable = !!hooks && typeof hooks.on === "function"
+    && typeof hooks.off === "function";
+  return new Promise(resolve => {
+    const startedAt = Date.now();
+    const deadlineAt = startedAt + Math.max(0, delayMs);
+    let settled = false;
+    let woke = false;
+    let timer = null;
+    let hookId = null;
+    let hookRegistered = false;
+    const cleanup = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (hookRegistered) {
+        hookRegistered = false;
+        try { hooks.off("updateJournalEntryPage", hookId); } catch { /* best-effort cleanup */ }
+      }
+    };
+    const finish = early => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve({ early, startedAt, deadlineAt });
+    };
+    const schedule = (early, ms) => {
+      if (settled) return;
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => finish(early), Math.max(0, ms));
+    };
+    const triggerWake = () => {
+      if (settled || woke) return;
+      woke = true;
+      if (jitterMs <= 0) {
+        schedule(true, 0);
+        return;
+      }
+      const remaining = deadlineAt - Date.now();
+      if (remaining <= 0 || remaining <= jitterMs) return; // let the original deadline timer win
+      schedule(true, jitterMs);
+    };
+    schedule(false, Math.max(0, delayMs));
+    if (!hookAvailable || !layoutId || !sharedId) return;
+    try {
+      const id = hooks.on("updateJournalEntryPage", (page, changes, options, userId) => {
+        if (settled) return;
+        try {
+          if (!page || typeof page !== "object") return;
+          const pageId = layoutDocumentId(page);
+          if (!pageId || pageId !== layoutId) return;
+          if (!pageMatchesSharedParent(page, sharedId)) return;
+          if (page.flags === undefined || !isPlainObject(page.flags)) return;
+          if (claimsClearedOrOwnChanged(page.flags, foreignKeys, ownClaim, boardGeometryNow())) {
+            triggerWake();
+          }
+        } catch {
+          // Malformed event payloads never wake early or crash the bounded wait.
+        }
+      });
+      if (id === null || id === undefined) throw new Error("malformed hook registration");
+      hookId = id;
+      hookRegistered = true;
+    } catch {
+      if (hookRegistered) {
+        hookRegistered = false;
+        try { hooks.off("updateJournalEntryPage", hookId); } catch { /* ignore */ }
+      }
+      hookId = null;
+      return; // hook registration unavailable -> original timer remains
+    }
+    // Cover a release applied locally between the confirmed collision read and this subscription.
+    try {
+      const localFlags = layout?.flags === undefined ? {} : layout.flags;
+      if (claimsClearedOrOwnChanged(localFlags, foreignKeys, ownClaim, boardGeometryNow())) {
+        triggerWake();
+      }
+    } catch {
+      // Malformed local flags keep the original timer.
+    }
+  });
+}
+
 function memberKey(member) {
   return `${member.kind}:${member.id}`;
 }
@@ -440,7 +591,10 @@ async function cleanupExpiredReservations(layout, keys) {
  */
 export async function acquireBoardReservation(
   shared, layout, senderUserId,
-  { preflight = false, kind = BOARD_RESERVATION_GEOMETRY, members = null, operation = null } = {}
+  {
+    preflight = false, kind = BOARD_RESERVATION_GEOMETRY, members = null, operation = null,
+    preflightCheck = null
+  } = {}
 ) {
   if (kind !== BOARD_RESERVATION_GEOMETRY && kind !== BOARD_RESERVATION_MEMBERSHIP) {
     return { ok: false, reason: "invalidKind", retryable: false };
@@ -490,7 +644,15 @@ export async function acquireBoardReservation(
       return { ok: false, reason: "malformedFlags", retryable: false };
     }
     if (preflightInspection.foreignLive) {
-      return { ok: false, reason: "conflict", retryable: true };
+      return conflictResult(preflightInspection.liveKeys);
+    }
+    if (typeof preflightCheck === "function") {
+      const blocked = await preflightCheck({
+        fresh: preflightFresh,
+        freshSystem: preflightFresh.system ?? {},
+        freshFlags: preflightFresh.flags ?? {}
+      });
+      if (blocked) return blocked;
     }
   }
   const now = boardGeometryNow();
@@ -563,39 +725,63 @@ export async function acquireBoardReservation(
     const lowestKey = [...inspected.liveKeys].sort()[0];
     if (lowestKey !== key) {
       await release();
-      return { ok: false, reason: "conflict", retryable: true };
+      return conflictResult(inspected.liveKeys.filter(id => id !== key));
     }
     // Keep the pending claim briefly without extending its TTL, then re-read for sole
-    // confirmed ownership after other contenders have had a chance to withdraw.
-    await waitMs(BOARD_GEOMETRY_HOLD_SETTLE_MS);
-    const renewed = await readFreshLayoutSnapshot(shared, layout);
-    if (!renewed.ok) {
-      await release();
-      return { ok: false, reason: renewed.reason ?? "freshReadFailed", retryable: false };
+    // confirmed ownership after other contenders have had a chance to withdraw. The settle
+    // timer wakes early only when the known incompatible foreign claims clear or this matching
+    // own claim changes; the renewed fresh read still decides ownership.
+    const foreignKeys = inspected.liveKeys.filter(id => id !== key);
+    const hold = await waitForReservationWake({
+      shared, layout, foreignKeys,
+      ownClaim: { key, senderUserId, record, kind },
+      delayMs: BOARD_GEOMETRY_HOLD_SETTLE_MS, jitterMs: 0
+    });
+    const inspectRenewed = async () => {
+      const renewed = await readFreshLayoutSnapshot(shared, layout);
+      if (!renewed.ok) {
+        await release();
+        return {
+          done: { ok: false, reason: renewed.reason ?? "freshReadFailed", retryable: false }
+        };
+      }
+      const renewedParsed = reservationsFromFlags(
+        renewed.flags === undefined ? {} : renewed.flags
+      );
+      if (!renewedParsed.ok) {
+        return { done: { ok: false, reason: "malformedFlags", retryable: false } };
+      }
+      const reinspected = inspectReservations(
+        renewedParsed.map, key, senderUserId, record, kind, boardGeometryNow(), ownMembers,
+        ownOperation
+      );
+      if (reinspected.foreignMalformed) {
+        await release();
+        return { done: { ok: false, reason: "malformedFlags", retryable: false } };
+      }
+      if (!reinspected.ownConfirmed) {
+        await release();
+        return { done: { ok: false, reason: "reservationNotConfirmed", retryable: true } };
+      }
+      return { renewed, reinspected };
+    };
+    let outcome = await inspectRenewed();
+    if (outcome.done) return outcome.done;
+    if (outcome.reinspected.foreignLive) {
+      if (hold.early) {
+        // A stale early wake still saw conflict. Do not issue further event-driven reads; wait
+        // out the original hold deadline, then perform the one normal fresh recheck.
+        const remaining = Math.max(0, hold.deadlineAt - Date.now());
+        if (remaining > 0) await waitMs(remaining);
+        outcome = await inspectRenewed();
+        if (outcome.done) return outcome.done;
+      }
+      if (outcome.reinspected.foreignLive) {
+        await release();
+        return conflictResult(outcome.reinspected.liveKeys.filter(id => id !== key));
+      }
     }
-    const renewedParsed = reservationsFromFlags(
-      renewed.flags === undefined ? {} : renewed.flags
-    );
-    if (!renewedParsed.ok) {
-      return { ok: false, reason: "malformedFlags", retryable: false };
-    }
-    const reinspected = inspectReservations(
-      renewedParsed.map, key, senderUserId, record, kind, boardGeometryNow(), ownMembers,
-      ownOperation
-    );
-    if (reinspected.foreignMalformed) {
-      await release();
-      return { ok: false, reason: "malformedFlags", retryable: false };
-    }
-    if (!reinspected.ownConfirmed) {
-      await release();
-      return { ok: false, reason: "reservationNotConfirmed", retryable: true };
-    }
-    if (reinspected.foreignLive) {
-      await release();
-      return { ok: false, reason: "conflict", retryable: true };
-    }
-    return completeLease(renewed, reinspected);
+    return completeLease(outcome.renewed, outcome.reinspected);
   }
   return completeLease(fresh, inspected);
 }
@@ -620,27 +806,75 @@ export function acquireBoardMembershipReservation(shared, layout, senderUserId, 
  */
 export async function acquireBoardReservationWithRetry(
   shared, layout, senderUserId,
-  { kind = BOARD_RESERVATION_GEOMETRY, maxAttempts, members = null, operation = null } = {}
+  {
+    kind = BOARD_RESERVATION_GEOMETRY, maxAttempts, members = null, operation = null,
+    preflightCheck = null
+  } = {}
 ) {
   const limit = Number.isInteger(maxAttempts) && maxAttempts > 0
     ? Math.min(maxAttempts, BOARD_GEOMETRY_MAX_ATTEMPTS) : BOARD_GEOMETRY_MAX_ATTEMPTS;
-  let last = { ok: false, reason: "conflict", retryable: true };
-  for (let attempt = 0; attempt < limit; attempt += 1) {
-    const lease = await acquireBoardReservation(shared, layout, senderUserId, {
-      kind, members, operation, preflight: attempt > 0
-    });
+  const acquire = options => acquireBoardReservation(shared, layout, senderUserId, {
+    ...options, kind, members, operation, preflightCheck
+  });
+  let lease = await acquire({ preflight: false });
+  let attempt = 0;
+  while (true) {
     if (lease.ok) return lease;
-    last = lease;
     if (!lease.retryable || attempt + 1 >= limit) return lease;
-    await waitBoardGeometryBackoff(attempt);
+    lease = await retryBoardReservationAfterConflict({
+      attempt, shared, layout, failure: lease, acquire
+    });
+    attempt += 1;
   }
-  return last;
 }
 
-/** Bounded contention backoff; jitter only spaces retries before a fresh preflight. */
+/**
+ * Bounded contention backoff; jitter only spaces retries before a fresh preflight.
+ * Kept for the expiry path and callers without a confirmed collision context.
+ */
 export async function waitBoardGeometryBackoff(attempt) {
   const delay = boardGeometryRetryDelay(attempt, randomRetryJitter());
   await waitMs(delay);
+}
+
+/**
+ * Wait one bounded backoff before the next preflighted attempt. Only a confirmed collision
+ * failure carries known incompatible foreign claims; those wait on the exact layout hook and
+ * wake early once every known claim clears, after the same bounded random jitter. A stale early
+ * wake probes once; if that fresh preflight still reports conflict, it falls back to the original
+ * wait deadline and then performs the normal preflighted retry without spending an extra retry.
+ */
+export async function retryBoardReservationAfterConflict({
+  attempt = 0, shared, layout, failure = null, acquire
+} = {}) {
+  const jitter = randomRetryJitter();
+  const delay = boardGeometryRetryDelay(attempt, jitter);
+  const deadlineAt = Date.now() + delay;
+  const foreignKeys = failure && typeof failure === "object"
+    ? conflictForeignKeys.get(failure) ?? null : null;
+  let early = false;
+  if (foreignKeys?.length) {
+    const wake = await waitForReservationWake({
+      shared, layout, foreignKeys, ownClaim: null, delayMs: delay, jitterMs: jitter
+    });
+    early = wake.early;
+  } else {
+    await waitMs(delay);
+  }
+  if (typeof acquire !== "function") {
+    return { ok: false, reason: "missingAcquire", retryable: false };
+  }
+  if (early) {
+    const probe = await acquire({ preflight: true });
+    if (probe?.ok === true || probe?.retryable !== true || probe?.reason !== "conflict") {
+      return probe;
+    }
+    // Stale event/local cache: wait out the original deadline with no further early reads, then
+    // let the normal preflighted retry below consume this attempt exactly once.
+    const remaining = Math.max(0, deadlineAt - Date.now());
+    if (remaining > 0) await waitMs(remaining);
+  }
+  return acquire({ preflight: true });
 }
 
 /** True when the fresh flags still carry this operation's exact key of the requested kind. */

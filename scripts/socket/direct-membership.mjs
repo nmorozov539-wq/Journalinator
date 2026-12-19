@@ -300,7 +300,11 @@ export async function commitGuardedMembership({
   const acquired = await acquireBoardReservationWithRetry(shared, layout, actorId, {
     kind: exclusive ? BOARD_RESERVATION_GEOMETRY : BOARD_RESERVATION_MEMBERSHIP,
     members: exclusive ? null : normalized.members,
-    operation
+    operation,
+    // A fresh retry preflight that already sees the immutable base changed refuses without
+    // publishing and releasing another reservation claim just to discover the same staleness.
+    preflightCheck: ({ freshSystem }) => sameMembershipBase(frozenBase, freshSystem)
+      ? null : { ok: false, reason: "stale", retryable: false }
   });
   if (!acquired.ok) return { ok: false, reason: acquired.reason };
   const lease = acquired;
