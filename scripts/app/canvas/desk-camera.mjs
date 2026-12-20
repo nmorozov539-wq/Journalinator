@@ -167,8 +167,10 @@ export function createDeskCamera(host) {
     if (typeof id !== "string" || !id) return false;
     const bounds = boardFitBounds(id);
     if (!bounds) return false;
+    // Like Fit Desk, framing one large board may legitimately dip below the ordinary wheel
+    // floor so every frame edge and the full margin remain inside the viewport.
     return host.viewport.fitBounds(bounds, {
-      padding: 0, margin: BOARD_FIT_MARGIN, notify
+      padding: 0, margin: BOARD_FIT_MARGIN, minZoom: 0, notify
     });
   }
 

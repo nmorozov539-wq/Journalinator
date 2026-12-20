@@ -101,6 +101,7 @@ foundry.applications = {
 };
 
 const { privateStore } = await import("../scripts/store/private-store.mjs");
+const { deskBindingIdentity } = await import("../scripts/store/desk-binding.mjs");
 const { findPrivateCoordinator, PrivateEditCoordinator } = await import("../scripts/private/private-session.mjs");
 const persistence = await import("../scripts/app/private-workspace/persistence.mjs");
 const { readCameraMemory, resetCameraMemory } = await import("../scripts/app/camera-memory.mjs");
@@ -1698,7 +1699,12 @@ test("shared JournalApp saves and loads local camera through its canvas callback
   game.user = user;
   const { app, host } = await mountJournalApp();
   let closed = false;
-  const identity = { worldId: game.world.id, userId: user.id, scope: "shared", workspaceId: "shared" };
+  const identity = {
+    worldId: game.world.id,
+    userId: user.id,
+    scope: "shared",
+    workspaceId: deskBindingIdentity(containers.ids)
+  };
   const layoutPage = game.journal.get(containers.ids.shared).pages.get(containers.ids.layoutPage);
   const canvas = app._sharedCanvas();
   try {

@@ -19,8 +19,8 @@
 .jn-board-selected { outline:2px solid #d7b175; outline-offset:3px; }
 .jn-board-hint { position:absolute; left:50%; bottom:12px; transform:translateX(-50%); z-index:10; padding:8px 12px; border-radius:6px; color:var(--jn-text,#e6d5bd); background:var(--jn-panel,#2f251c); pointer-events:none; }
 .jn-creating-board, .jn-creating-board .jn-world * { cursor:crosshair !important; }
-.jn-board-preview { position:absolute; outline:3px dashed #e2c18c; background:#d8b57626; pointer-events:none; }
+.jn-board-preview { position:absolute; z-index:5; outline:3px dashed #e2c18c; background:#d8b57626; pointer-events:none; }
 .jn-board-preview[hidden], .jn-board-hint[hidden] { display:none; }
 .jn-board-preview.jn-board-invalid { outline-color:#d54848; background:#d5484829; }
-.jn-board-name { position:absolute; top:var(--jn-frame-hit,40px); left:50%; transform:translateX(-50%); color:#f8efd9; background:#2b2014c9; padding:3px 8px; border-radius:3px; font:600 16px sans-serif; max-width:80%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; pointer-events:none; }
+.jn-board-name { position:absolute; top:var(--jn-frame-hit,40px); left:50%; transform:translateX(-50%); color:#f8efd9; background:#2b2014c9; padding:calc(2px / var(--jn-board-zoom,1)) calc(6px / var(--jn-board-zoom,1)); border-radius:calc(3px / var(--jn-board-zoom,1)); font-family:sans-serif; font-weight:600; font-size:calc(12px / var(--jn-board-zoom,1)); line-height:1.2; max-width:80%; box-sizing:border-box; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; pointer-events:auto; }
 .jn-visual-board.jn-board-invalid { outline:3px dashed #d54848; outline-offset:3px; }

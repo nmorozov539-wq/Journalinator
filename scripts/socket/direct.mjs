@@ -231,7 +231,6 @@ function unavailable(requestId, { expectReply = false } = {}) {
 
 async function createNoteDirect(shared, message, requestId) {
   if (!sharedWorldWritable(shared)) {
-    notifyUnavailable("createNote");
     return {
       type: "noteCreateRejected",
       ...replyBase(requestId),
@@ -245,7 +244,6 @@ async function createNoteDirect(shared, message, requestId) {
     directGuard: true
   });
   if (created.error) {
-    notifyUnavailable("createNote");
     return {
       type: "noteCreateRejected",
       ...replyBase(requestId),

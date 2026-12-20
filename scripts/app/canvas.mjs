@@ -393,8 +393,12 @@ export default class JournalCanvas {
   _applyCanonicalNotePaper(paper, view) {
     if (!paper) return;
     const rendererPaper = view?.paper ?? null;
+    const card = paper.closest?.(".jn-card");
     if (!rendererPaper) {
-      paper.closest?.('.jn-card')?.style.removeProperty('filter');
+      card?.style.removeProperty('filter');
+      for (const property of ["--jn-note-ink", "--jn-paper-ink", "--jn-paper-ink-soft"]) {
+        card?.style.removeProperty(property);
+      }
       paper.classList.remove("jn-ap-note-paper");
       paper.removeAttribute("data-jn-appearance-paper");
       paper.removeAttribute("style");
@@ -425,7 +429,6 @@ export default class JournalCanvas {
     const transform = rendererPaper.style.transform;
     const cardRotation = Number(view?.rotation) || 0;
     const tilt = /rotate\(\s*(-?[\d.]+)deg\s*\)/i.exec(transform ?? "");
-    const card = paper.closest?.(".jn-card");
     if (card && rendererPaper.dataset.jnAppearanceShadow) {
       card.style.filter = rendererPaper.dataset.jnAppearanceShadow;
       paper.style.boxShadow = 'none';
@@ -436,6 +439,24 @@ export default class JournalCanvas {
       card.style.setProperty("--jn-note-rotation", `${tilt[1]}deg`);
     }
     paper.style.removeProperty("transform");
+    if (card) {
+      // The in-place source is a sibling of the paper, so mirror the canonical ink/font
+      // custom properties onto the card root. The open editor then inherits the chosen
+      // theme while its textarea/selection/IME stay untouched.
+      const ink = paper.style.getPropertyValue("--jn-note-ink").trim();
+      const paperInk = paper.style.getPropertyValue("--jn-paper-ink").trim() || ink;
+      const softInk = paper.style.getPropertyValue("--jn-paper-ink-soft").trim() || paperInk;
+      const font = paper.style.getPropertyValue("--jn-note-font").trim();
+      for (const [property, value] of [
+        ["--jn-note-ink", ink],
+        ["--jn-paper-ink", paperInk],
+        ["--jn-paper-ink-soft", softInk],
+        ["--jn-note-font", font]
+      ]) {
+        if (value) card.style.setProperty(property, value);
+        else card.style.removeProperty(property);
+      }
+    }
 
     const body = paper.querySelector(":scope > .jn-note-body");
     const paintLayers = [...rendererPaper.children]
@@ -785,6 +806,11 @@ export default class JournalCanvas {
     if (!applied || connectionChanged
         || applied.x !== this.view.x || applied.y !== this.view.y || applied.k !== this.view.k) {
       this.viewport.applyTransform();
+    } else {
+      // A same-size shell remount can detach/reconnect without changing the applied view.
+      // Recheck board visibility so work created or resized during the detached update is
+      // acquired, while the artwork key cache keeps repeated geometry frames free of raster work.
+      this.visualBoards.refreshVisibility();
     }
     try {
       // Freeze the settled boxes once. The link/pin controllers still invalidate boxMapCache
@@ -1509,7 +1535,7 @@ export default class JournalCanvas {
     const el = this.cardEls.get(noteId);
     const box = el ? this._cardBox(noteId) : null;
     const w = box?.w || 220, h = box?.h || AUTO_MIN_HEIGHT;
-    const rect = this.root.getBoundingClientRect();
+    const rect = this.viewport.measure?.() ?? this.root.getBoundingClientRect();
     this.viewUserInitiated = true;
     this.view.x = rect.width / 2 - (card.x + w / 2) * this.view.k;
     this.view.y = rect.height / 2 - (card.y + h / 2) * this.view.k;

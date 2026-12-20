@@ -21,6 +21,7 @@ import { resolveLayoutPage } from "../../store/desk-binding.mjs";
 import { isSafeObjectKey, own } from "../../board/keys.mjs";
 import { readLinks } from "../../board/link-store.mjs";
 import { planPatchLink } from "../../board/link-write.mjs";
+import { readBoardPin } from "../../board/pin-merge.mjs";
 import { getTheme } from "../../styles/themes.mjs";
 import { resolveSkin } from "../../skins/registry.mjs";
 import { threadLayerSpecs } from "../../link-thread.mjs";
@@ -44,6 +45,10 @@ import { creationRegistry } from "./creation.mjs";
 import { appearanceFacade } from "./access.mjs";
 import { directModeWritable } from "../../store/direct-permissions.mjs";
 import { isDirectWriteMode } from "../../store/write-mode.mjs";
+
+export {
+  applyDirectSharedBackground, planDirectSharedBackground
+} from "../../appearance/direct-background.mjs";
 
 /**
  * Build and persist one personal note preset from the canonical STORED note appearance.
@@ -225,7 +230,7 @@ export async function applyDirectNoteAppearance(page, {
 
 /** Target kinds whose shared appearance lives on one keyed note/layout path. */
 const DIRECT_SHARED_APPEARANCE_KINDS = Object.freeze([
-  "note-link", "anchor-pin", "board-pin"
+  "note-link", "pin-link", "anchor-pin", "board-pin"
 ]);
 
 function directAppearancePlanReason(error) {
@@ -246,10 +251,60 @@ function directLinkWriteReason(reason) {
 }
 
 /**
+ * Validate one direct pin-link target against the live shared graph. Both endpoint references
+ * must resolve to a live note anchor (with its main pin enabled when applicable) or a live board
+ * pin; a deleted/trashed note, removed pin/anchor or removed pin-link is missing. The endpoint
+ * note ids are returned so callers can refuse locked notes before writing.
+ */
+function directPinLinkSource(page, target) {
+  if (!isSafeObjectKey(target.linkId)) return { ok: false, reason: "invalid" };
+  const link = own(page.system?.pinLinks, target.linkId);
+  if (!link || typeof link !== "object") return { ok: false, reason: "missing" };
+  if (typeof link.source !== "string" || typeof link.target !== "string"
+      || link.source === link.target) {
+    return { ok: false, reason: "missing" };
+  }
+  // Resolve only the referenced endpoint notes on demand instead of scanning every note
+  // for each pin-link control tick.
+  const liveCache = new Map();
+  const loadLive = noteId => {
+    if (typeof noteId !== "string" || !noteId) return null;
+    if (liveCache.has(noteId)) return liveCache.get(noteId);
+    let note = null;
+    try {
+      const page = notesStore.getNote(noteId);
+      note = page && page.system?.deleted == null ? page : null;
+    } catch {
+      note = null;
+    }
+    liveCache.set(noteId, note);
+    return note;
+  };
+  const live = {
+    has: noteId => Boolean(loadLive(noteId)),
+    get: noteId => loadLive(noteId) ?? undefined
+  };
+  const layout = {
+    pins: page.system?.pins && typeof page.system.pins === "object" ? page.system.pins : {},
+    cards: page.system?.cards && typeof page.system.cards === "object" ? page.system.cards : {}
+  };
+  const source = readBoardPin(link.source, layout, live);
+  const targetPin = readBoardPin(link.target, layout, live);
+  if (!source || !targetPin) return { ok: false, reason: "missing" };
+  return {
+    ok: true,
+    raw: link.appearance ?? null,
+    link,
+    noteIds: [...new Set([source.noteId, targetPin.noteId].filter(Boolean))]
+  };
+}
+
+/**
  * Locate the stored appearance envelope for one direct shared graph target.
  *
  * Links are read through `readLinks`, so a legacy page and a keyed page resolve the same link
- * and its appearance. Anchors and board pins are owned by the shared layout card/pin maps.
+ * and its appearance. Pin links have their own explicit layout branch and never fall through to
+ * board pins. Anchors and board pins are owned by the shared layout card/pin maps.
  * A mismatch between the target and the supplied page is an invalid target, never a write
  * against another page or object.
  */
@@ -263,7 +318,17 @@ function directSharedTargetSource(page, target) {
     if (page.system?.deleted != null) return { ok: false, reason: "missing" };
     const link = readLinks(page).find(entry => entry?.id === target.linkId) ?? null;
     if (!link || typeof link !== "object") return { ok: false, reason: "missing" };
-    return { ok: true, raw: link.appearance ?? null, link };
+    const noteIds = [
+      target.noteId,
+      link.targetId,
+      ...(Array.isArray(link.routeAnchors)
+        ? link.routeAnchors.map(anchor => anchor?.noteId) : [])
+    ].filter(noteId => typeof noteId === "string" && noteId);
+    return { ok: true, raw: link.appearance ?? null, link, noteIds: [...new Set(noteIds)] };
+  }
+  if (target.kind === "pin-link") {
+    if (page.type !== "fvtt-journalinator.layout") return { ok: false, reason: "invalid" };
+    return directPinLinkSource(page, target);
   }
   if (page.type !== "fvtt-journalinator.layout") return { ok: false, reason: "invalid" };
   if (target.kind === "anchor-pin") {
@@ -272,13 +337,18 @@ function directSharedTargetSource(page, target) {
     }
     const anchor = own(own(page.system?.cards, target.noteId)?.anchors, target.anchorId);
     if (!anchor || typeof anchor !== "object") return { ok: false, reason: "missing" };
-    return { ok: true, raw: anchor.appearance ?? null, anchor };
+    return { ok: true, raw: anchor.appearance ?? null, anchor, noteIds: [target.noteId] };
   }
   if (target.kind === "board-pin") {
     if (!isSafeObjectKey(target.pinId)) return { ok: false, reason: "invalid" };
     const pin = own(page.system?.pins, target.pinId);
     if (!pin || typeof pin !== "object") return { ok: false, reason: "missing" };
-    return { ok: true, raw: pin.appearance ?? null, pin };
+    return {
+      ok: true,
+      raw: pin.appearance ?? null,
+      pin,
+      noteIds: typeof pin.noteId === "string" && pin.noteId ? [pin.noteId] : []
+    };
   }
   return { ok: false, reason: "invalid" };
 }
@@ -292,10 +362,11 @@ function directSharedTargetSource(page, target) {
  *
  * - note-link: migration-aware `planPatchLink` changes, i.e. `system.linkMap.<linkId>.appearance`.
  *   A legacy page migrates in the same update; the legacy `system.links` array is never written.
+ * - pin-link: `system.pinLinks.<linkId>.appearance`.
  * - anchor-pin: `system.cards.<noteId>.anchors.<anchorId>.appearance`.
  * - board-pin: `system.pins.<pinId>.appearance`.
  *
- * No whole `links`, `linkMap`, `cards` or `pins` map is ever assigned.
+ * No whole `links`, `linkMap`, `cards`, `pins` or `pinLinks` map is ever assigned.
  */
 export function planDirectSharedAppearance({
   page, target, patch, expectedRevision = 0, actorId = null, requestId = "plan",
@@ -336,9 +407,12 @@ export function planDirectSharedAppearance({
       ok: true, changed: true, revision: envelope.revision, envelope, changes: linkPlan.changes
     };
   }
-  const path = target.kind === "anchor-pin"
-    ? `system.cards.${target.noteId}.anchors.${target.anchorId}.appearance`
-    : `system.pins.${target.pinId}.appearance`;
+  const path = target.kind === "pin-link"
+    ? `system.pinLinks.${target.linkId}.appearance`
+    : target.kind === "anchor-pin"
+      ? `system.cards.${target.noteId}.anchors.${target.anchorId}.appearance`
+      : target.kind === "board-pin" ? `system.pins.${target.pinId}.appearance` : null;
+  if (!path) return { ok: false, changed: false, reason: "invalid" };
   return {
     ok: true, changed: true, revision: envelope.revision, envelope, changes: { [path]: envelope }
   };
@@ -353,8 +427,17 @@ export function planDirectSharedAppearance({
  */
 export async function applyDirectSharedAppearance(page, {
   target, patch, expectedRevision = 0, actorId = null,
-  requestId = appearanceRequestId(), retryStale = true, at = Date.now()
+  requestId = appearanceRequestId(), retryStale = true, at = Date.now(),
+  isNoteLocked = null
 } = {}) {
+  const initialSource = directSharedTargetSource(page, target);
+  if (!initialSource.ok) {
+    return { ok: false, changed: false, reason: initialSource.reason };
+  }
+  if (typeof isNoteLocked === "function"
+      && (initialSource.noteIds ?? []).some(noteId => isNoteLocked(noteId) === true)) {
+    return { ok: false, changed: false, reason: "locked" };
+  }
   const planFor = revision => planDirectSharedAppearance({
     page, target, patch, expectedRevision: revision, actorId, requestId, at
   });
@@ -432,7 +515,11 @@ export function createAppearanceBridge(host) {
     if (!directModeWritable() || !notesStore.getSchemaStatus().current) {
       return { ok: false, changed: false, reason: "forbidden" };
     }
-    if ((read?.diagnostics ?? []).some(diagnostic => [
+    const diagnostics = read?.diagnostics ?? [];
+    if (diagnostics.some(diagnostic => diagnostic.code === "missing-target")) {
+      return { ok: false, changed: false, reason: "missing" };
+    }
+    if (diagnostics.some(diagnostic => [
       "forbidden", "unavailable", "invalid-input", "incompatible", "unsupported-version"
     ].includes(diagnostic.code))) {
       return { ok: false, changed: false, reason: "forbidden" };
@@ -443,7 +530,9 @@ export function createAppearanceBridge(host) {
       target,
       patch,
       expectedRevision: Number.isInteger(read?.revision) ? read.revision : 0,
-      actorId: globalThis.game?.user?.id ?? null
+      actorId: globalThis.game?.user?.id ?? null,
+      isNoteLocked: noteId => host._sharedCanvas?.()?.isNoteLocked?.(noteId) === true
+        || host._noteLocked?.(noteId) === true
     });
     if (result.ok === true) {
       for (const canvas of [host._sharedCanvas(), host._privateWorkspace()?.canvas]) {
@@ -724,11 +813,17 @@ export function createAppearanceBridge(host) {
   }
 
   async function applyStampCanonical(noteId, fields, {
-    private: isPrivate = false, lease = null, workspaceRevision = null
+    private: isPrivate = false, lease = null, workspaceRevision = null, historyGroup = null
   } = {}) {
     const appearance = appearanceFacade();
     const target = stampTarget(noteId);
     if (!appearance || !target) return false;
+    // Shared direct mode has no GM-side applyAppearance handler. A stamp shares the note's
+    // single `system.appearance` envelope, so reuse the leased direct note writer instead of
+    // routing through the rejected generic relay message. Private and relay paths stay intact.
+    if (!isPrivate && isDirectWriteMode() && target.board === "shared") {
+      return (await applyNoteCanonical(noteId, { stamp: fields }, { lease, historyGroup })) === true;
+    }
     const read = appearance.settings.read(target);
     const request = {
       target,
@@ -738,7 +833,7 @@ export function createAppearanceBridge(host) {
     };
     if (isPrivate) request.expectedWorkspaceRevision = workspaceRevision;
     try {
-      const result = await applyWithHistory(appearance, request);
+      const result = await applyWithHistory(appearance, request, historyGroup);
       return result?.ok === true;
     } catch {
       return false;
@@ -754,7 +849,9 @@ export function createAppearanceBridge(host) {
       result = await host._privateWorkspace().applyStampAppearance(noteId, fields, context);
     } else {
       result = await withAppearanceLease(noteId, lease =>
-        applyStampCanonical(noteId, fields, { lease })) === true;
+        applyStampCanonical(noteId, fields, {
+          lease, historyGroup: context?.historyGroup ?? null
+        })) === true;
     }
     if (result && context?.legacyLabelId) {
       const labelId = context.legacyLabelId;

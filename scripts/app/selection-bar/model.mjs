@@ -133,11 +133,15 @@ export function createSelectionSignature({ resolveNoteAppearance, getStoredAppea
         appearanceCacheRevision = definitionRev;
       }
       const appearanceSignature = notes.map(note => {
+        const appearance = note.system?.appearance;
         const noteKey = [
           note._id, note.system?.revision ?? 0, note.system?.layout ?? "",
           JSON.stringify(note.system?.skin ?? null),
           JSON.stringify(note.system?.template ?? null),
-          String(note.system?.body ?? "").length
+          String(note.system?.body ?? "").length,
+          appearance?.revision ?? 0,
+          appearance?.lastWrite?.requestId ?? "",
+          appearance?.lastWrite?.actorId ?? ""
         ].join("|");
         const cached = appearanceCache.get(note._id);
         if (cached && cached.noteKey === noteKey && cached.revision === definitionRev) {

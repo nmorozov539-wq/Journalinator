@@ -224,6 +224,10 @@ export function createCreationController(host) {
     if (result?.ok) pendingCreation = null;
     return result;
   }
+  function warnCreationFailure(result) {
+    ui.notifications?.warn(t(result?.reason === "offBoard"
+      ? "JN.Creation.OffBoard" : "JN.Creation.Failed"));
+  }
   host._creationSelection = Object.freeze(storedState.selection);
   host._creationDefaultEnabled = storedState.enabled;
 
@@ -453,7 +457,7 @@ export function createCreationController(host) {
     });
     finishCreation(result);
     if (!result.ok) {
-      ui.notifications?.warn(t("JN.Creation.Failed"));
+      warnCreationFailure(result);
       return null;
     }
     return result;
@@ -656,7 +660,7 @@ export function createCreationController(host) {
     });
     finishCreation(result);
     if (!result.ok) {
-      ui.notifications?.warn(t("JN.Creation.Failed"));
+      warnCreationFailure(result);
       return null;
     }
     return result;

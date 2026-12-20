@@ -1,14 +1,40 @@
 import { BOARD_TEXTURE_DATA as TEXTURES } from '../board-texture-data.mjs';
-import { boardRect, boardMembers, membersOf, resizeBoardEdge, normalizeBoards, validBoard, planBoardAction } from '../visual-boards.mjs';
+import { boardRect, boardMembers, membersOf, resizeBoardEdge, normalizeBoards, validBoard, planBoardAction, boardActionRejectionReason } from '../visual-boards.mjs';
 import { t } from '../i18n.mjs';
 import { boardArtworkCache, boardImageMarkup, boardRasterSupported, boardFrameScale, boardBeamScale, boardRasterSize } from '../board-raster.mjs';
 const sameRect=(a,b)=>a && b && ['x','y','width','height'].every(key=>Math.abs(a[key]-b[key])<1e-6);
+const BOARD_NAME_MAX=100;
+const escapeName=value=>{
+  const escape=globalThis.foundry?.utils?.escapeHTML;
+  if(typeof escape==='function') return escape(String(value??''));
+  return String(value??'').replace(/[&<>"']/g,char=>({
+    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+  })[char]);
+};
+async function promptBoardName(title,initial){
+  const DialogV2=globalThis.foundry?.applications?.api?.DialogV2;
+  if(typeof DialogV2?.prompt!=='function') return null;
+  try {
+    const value=await DialogV2.prompt({
+      window:{title},
+      content:`<input type="text" name="value" autofocus value="${escapeName(initial)}" maxlength="${BOARD_NAME_MAX}">`,
+      ok:{label:t('JN.Common.Save'),
+        callback:(event,button)=>button?.form?.elements?.value?.value?.trim()??''},
+      rejectClose:false
+    });
+    return typeof value==='string'?value.trim():'';
+  } catch {
+    return null;
+  }
+}
 
 export default class VisualBoardLayer {
   constructor(canvas) {
     this.canvas = canvas;
     this.armed = false;
     this.gesture = null;
+    this.naming = null;
+    this.namingToken = 0;
     this.pendingMoves = new Map();
     this.elements = new Map();
     this.artStates = new Map();
@@ -48,9 +74,9 @@ export default class VisualBoardLayer {
       const id=e.target.closest('[data-board-id]')?.dataset.boardId;
       const board=id && this.canvas.layout.subBoards?.[id];
       if (!board || !this.permitted(board)) return;
-      const name=globalThis.prompt?.(t('JN.Board.NamePrompt'), board.name || t('JN.Board.DefaultName'));
-      if (name?.trim()) void this.commit({ action:'rename', id, name:name.trim() });
       this.stop(e);
+      if (this.gesture) this.cancel();
+      void this.promptAndCommit('rename',{id});
     });
     canvas.root.addEventListener('contextmenu', e => {
       if (this.armed || this.gesture) { this.cancel(e); this.armed = false; this.syncTool(); }
@@ -72,9 +98,15 @@ export default class VisualBoardLayer {
     }
     return true;
   }
+  cancelNaming() {
+    if (!this.naming) return;
+    this.naming = null;
+    this.namingToken += 1;
+  }
   toggle() {
     if (this.canvas.readOnly) return;
     const active = !this.armed;
+    this.cancelNaming();
     this.cancel();
     this.canvas.cancelNotePlacement?.();
     this.canvas.input?.leavePinsSelectionMode?.();
@@ -83,12 +115,17 @@ export default class VisualBoardLayer {
     this.syncTool();
   }
   deactivate() {
+    this.cancelNaming();
     if (!this.armed && !this.gesture) return;
     this.cancel(); this.armed = false; this.syncTool();
   }
   point(event) {
-    const r = this.canvas.root.getBoundingClientRect(), v = this.canvas.view;
-    return { x: (event.clientX - r.left - v.x) / v.k, y: (event.clientY - r.top - v.y) / v.k };
+    const r = this.canvas.viewport?.measure?.() ?? this.canvas.root.getBoundingClientRect();
+    const v = this.canvas.view;
+    return {
+      x: ((event.clientX - r.left) / (r.scaleX || 1) - v.x) / v.k,
+      y: ((event.clientY - r.top) / (r.scaleY || 1) - v.y) / v.k
+    };
   }
   permitted(board) { return validBoard(board) && !this.canvas.readOnly; }
   update() {
@@ -106,7 +143,7 @@ export default class VisualBoardLayer {
       const current=boards[id];
       if (!current || sameRect(current,state.target) || !sameRect(current,state.board)) this.clearPending(id,false);
     }
-    if (this.canvas.readOnly) { this.armed = false; this.syncTool(); }
+    if (this.canvas.readOnly) { this.cancelNaming(); this.armed = false; this.syncTool(); }
     if (this.selectedId && !boards[this.selectedId]) this.selectedId = null;
     for (const [id, el] of this.elements) if (!boards[id]) { this.releaseArt(id); el.remove(); this.elements.delete(id); }
     for (const [id, board] of Object.entries(boards)) {
@@ -205,9 +242,13 @@ export default class VisualBoardLayer {
     if (!this.canRaster) return;
     const {x,y,k}=this.canvas.view;
     const viewport=this.canvas.root;
+    // A shell render briefly detaches the canvas while updating it. Keeping the active
+    // artwork lease avoids releasing/rebuilding the same bitmap on every remount; a real
+    // teardown releases through disconnect(), and the connected geometry pass rechecks
+    // visibility/zoom detail once the canvas is mounted again.
+    if (!viewport.isConnected) return;
     const width=this.viewportSize?.width ?? viewport.clientWidth;
     const height=this.viewportSize?.height ?? viewport.clientHeight;
-    const connected=viewport.isConnected;
     for (const [id,el] of this.elements) {
       const board=this.canvas.layout.subBoards?.[id];
       if (!board) continue;
@@ -215,7 +256,7 @@ export default class VisualBoardLayer {
       const visible=this.pendingMoves.has(id) || this.gesture?.id===id || !width || !height
         || (board.x*k+x+board.width*k >= -margin && board.y*k+y+board.height*k >= -margin
           && board.x*k+x <= width+margin && board.y*k+y <= height+margin);
-      if (!visible || !connected) { this.releaseArt(id); continue; }
+      if (!visible) { this.releaseArt(id); continue; }
       const raster=boardRasterSize(board.width,board.height,k,viewport.ownerDocument.defaultView?.devicePixelRatio??1);
       const native=raster.rasterWidth===Math.ceil(board.width)&&raster.rasterHeight===Math.ceil(board.height);
       const key=`${board.width}:${board.height}`+(native?'':`@${raster.rasterWidth}:${raster.rasterHeight}`);
@@ -262,6 +303,7 @@ export default class VisualBoardLayer {
     }
   }
   disconnect() {
+    this.cancelNaming();
     this.cancel();
     for (const id of [...this.pendingMoves.keys()]) this.clearPending(id);
     for (const id of [...this.artStates.keys()]) this.releaseArt(id);
@@ -363,13 +405,19 @@ export default class VisualBoardLayer {
     const g = this.gesture;
     if (!g || event.pointerId !== g.pointerId) return;
     this.stop(event);
-    const name = g.kind === 'create' && g.rect
-      ? globalThis.prompt?.(t('JN.Board.NamePrompt'), t('JN.Board.DefaultName')) : null;
-    const action = g.kind === 'create' && g.rect && name?.trim()
-      ? { action: 'create', id: foundry.utils.randomID(), board: { ...g.rect, name:name.trim() } } : g.action;
+    if (g.kind === 'create') {
+      // Release pointer capture and end the gesture before any asynchronous dialog.
+      const rect = g.rect ? { ...g.rect } : null;
+      this.cancel();
+      this.armed = false;
+      this.syncTool();
+      if (rect) void this.promptAndCommit('create', { rect });
+      return;
+    }
+    const action = g.action;
     if (action && !planBoardAction(this.canvas.layout,action,game.user.id,{isGM:game.user.isGM})) {
       this.cancel(); this.armed=false; this.syncTool();
-      ui.notifications?.warn(t('JN.Board.Rejected')); return;
+      this.warnRejected(action); return;
     }
     if (g.kind==='move' && action && (action.dx || action.dy)) {
       // Keep the drop where the user placed it until the authoritative layout
@@ -385,6 +433,46 @@ export default class VisualBoardLayer {
     }
     this.cancel(); this.armed = false; this.syncTool();
     if (action) void this.commit(action);
+  }
+  warnRejected(action) {
+    const reason=action
+      ? boardActionRejectionReason(this.canvas.layout,action,game.user?.id) : null;
+    ui.notifications?.warn(t(reason==='memberContainment'
+      ? 'JN.Board.MemberContainment' : 'JN.Board.Rejected'));
+  }
+  async promptAndCommit(kind, data) {
+    if (this.naming) return null;
+    const token = ++this.namingToken;
+    const startConnected = !!this.canvas.root.isConnected;
+    this.naming = { token, kind, id: data?.id ?? null };
+    try {
+      const title = kind === 'create' ? t('JN.Board.NamePrompt') : t('JN.Board.Rename');
+      const initial = kind === 'create'
+        ? t('JN.Board.DefaultName')
+        : (this.canvas.layout.subBoards?.[data?.id]?.name || t('JN.Board.DefaultName'));
+      const name = await promptBoardName(title, initial);
+      if (this.naming?.token !== token) return null;
+      if (!name || this.canvas.readOnly) return null;
+      if (startConnected && !this.canvas.root.isConnected) return null;
+      let action;
+      if (kind === 'create') {
+        if (!validBoard(data?.rect)) return null;
+        const id = foundry.utils.randomID();
+        action = { action: 'create', id, board: { ...data.rect, name } };
+      } else {
+        const board = this.canvas.layout.subBoards?.[data?.id];
+        if (!board || !this.permitted(board)) return null;
+        action = { action: 'rename', id: data.id, name };
+      }
+      if (!planBoardAction(this.canvas.layout, action, game.user.id, { isGM: game.user.isGM })) {
+        this.warnRejected(action);
+        return null;
+      }
+      await this.commit(action);
+      return action;
+    } finally {
+      if (this.naming?.token === token) this.naming = null;
+    }
   }
   cancel(event) {
     if (event) this.stop(event);

@@ -52,15 +52,86 @@ export function createViewportController(host) {
   const nativeMin=()=>Math.min(MIN_ZOOM,nativeMax());
   let displayLimit=nativeMax();
   host.view.k=clamp(host.view.k,nativeMin(),displayLimit);
+  const finiteNumber = (value, fallback = 0) => {
+    const number = Number(value);
+    return Number.isFinite(number) ? number : fallback;
+  };
+  const copyBounds = (rect, { width, height, scaleX = 1, scaleY = 1 } = {}) => {
+    // DOMRect exposes left/top/right/bottom as prototype getters; object spread drops them.
+    const rawWidth = finiteNumber(rect?.width);
+    const rawHeight = finiteNumber(rect?.height);
+    const left = finiteNumber(rect?.left);
+    const top = finiteNumber(rect?.top);
+    const nextWidth = width === undefined ? rawWidth : width;
+    const nextHeight = height === undefined ? rawHeight : height;
+    return {
+      left, top,
+      right: Number.isFinite(Number(rect?.right)) ? Number(rect.right) : left + rawWidth,
+      bottom: Number.isFinite(Number(rect?.bottom)) ? Number(rect.bottom) : top + rawHeight,
+      width: nextWidth,
+      height: nextHeight,
+      x: Number.isFinite(Number(rect?.x)) ? Number(rect.x) : left,
+      y: Number.isFinite(Number(rect?.y)) ? Number(rect.y) : top,
+      scaleX, scaleY
+    };
+  };
+  const localBounds = rect => {
+    // View state lives in the canvas's local CSS pixels. A CSS-scaled/Zoomed Foundry
+    // application reports a larger screen rect; convert dimensions back to local pixels so
+    // fitting includes the full frame/margin instead of overflowing the viewport.
+    const root = host.root;
+    const surface = host.canvasViewport;
+    const surfaceWidth = surface && surface !== root ? Number(surface.clientWidth) : 0;
+    const surfaceHeight = surface && surface !== root ? Number(surface.clientHeight) : 0;
+    const rootWidth = Number(root.clientWidth);
+    const rootHeight = Number(root.clientHeight);
+    const localWidth = surfaceWidth > 0 ? surfaceWidth : rootWidth > 0 ? rootWidth : 0;
+    const localHeight = surfaceHeight > 0 ? surfaceHeight : rootHeight > 0 ? rootHeight : 0;
+    const rawWidth = finiteNumber(rect?.width);
+    const rawHeight = finiteNumber(rect?.height);
+    const width = localWidth > 0 ? localWidth : rawWidth;
+    const height = localHeight > 0 ? localHeight : rawHeight;
+    return copyBounds(rect, {
+      width, height,
+      scaleX: rawWidth > 0 && width > 0 ? rawWidth / width : 1,
+      scaleY: rawHeight > 0 && height > 0 ? rawHeight / height : 1
+    });
+  };
+  const normalizedBounds = rect => {
+    if (rect && Number.isFinite(Number(rect.scaleX)) && Number.isFinite(Number(rect.scaleY))) {
+      return rect;
+    }
+    // Plain local rects already carry their own left/top props (and no CSS scale metadata).
+    // DOMRect-like objects expose getters on the prototype, so derive local/scale from the host.
+    if (rect && (Object.hasOwn(rect, "left") || Object.hasOwn(rect, "top"))) {
+      return copyBounds(rect);
+    }
+    return localBounds(rect);
+  };
+  const edgePanBounds = rect => {
+    const scaleX = rect.scaleX || 1;
+    const scaleY = rect.scaleY || 1;
+    const width = Math.max(0, rect.right - rect.left) || rect.width * scaleX;
+    const height = Math.max(0, rect.bottom - rect.top) || rect.height * scaleY;
+    return { left: rect.left, top: rect.top, right: rect.left + width, bottom: rect.top + height, width, height };
+  };
   const viewportRect = () => {
     const area = host.canvasViewport?.getBoundingClientRect();
-    if (area?.width > 0 && area?.height > 0) return area;
-    const rect = host.root.getBoundingClientRect?.();
-    if (rect?.width > 0 && rect?.height > 0) return rect;
+    let raw = null;
+    if (area?.width > 0 && area?.height > 0) raw = area;
+    else {
+      const rect = host.root.getBoundingClientRect?.();
+      if (rect?.width > 0 && rect?.height > 0) raw = rect;
+    }
+    if (raw) return localBounds(raw);
     // Some embedded/test hosts only expose the CSS box through clientWidth/clientHeight.
     const width = Number(host.root.clientWidth), height = Number(host.root.clientHeight);
-    if (width > 0 && height > 0) return { left: 0, top: 0, width, height, right: width, bottom: height };
-    return rect ?? area ?? { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 };
+    if (width > 0 && height > 0) {
+      return { left: 0, top: 0, width, height, right: width, bottom: height, x: 0, y: 0, scaleX: 1, scaleY: 1 };
+    }
+    const rect = host.root.getBoundingClientRect?.();
+    const fallback = rect ?? area ?? { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 };
+    return copyBounds(fallback);
   };
 
   // Wheel/trackpad zoom bursts repeatedly need the same root rectangle. Reading it after each
@@ -353,7 +424,8 @@ export function createViewportController(host) {
     const floor = current > 0 && current < nativeMin() ? current : nativeMin();
     k = clamp(k, floor, nativeMax());
     const rect = zoomViewportRect();
-    const px = clientX - rect.left, py = clientY - rect.top;
+    const px = (clientX - rect.left) / (rect.scaleX || 1);
+    const py = (clientY - rect.top) / (rect.scaleY || 1);
     host.hasCentered = true;
     host.viewUserInitiated = true;
     host.view.x = px - (px - host.view.x) * k / host.view.k;
@@ -364,10 +436,10 @@ export function createViewportController(host) {
   }
 
   function toWorld(clientX, clientY, rect = null) {
-    const bounds = rect ?? viewportRect();
+    const bounds = rect ? normalizedBounds(rect) : viewportRect();
     return {
-      x: (clientX - bounds.left - host.view.x) / host.view.k,
-      y: (clientY - bounds.top - host.view.y) / host.view.k
+      x: ((clientX - bounds.left) / (bounds.scaleX || 1) - host.view.x) / host.view.k,
+      y: ((clientY - bounds.top) / (bounds.scaleY || 1) - host.view.y) / host.view.k
     };
   }
 
@@ -377,7 +449,7 @@ export function createViewportController(host) {
    * sub-board implementation can use this for membership culling without reading view math.
    */
   function visibleWorldBounds({ rect = null, margin = 0 } = {}) {
-    const bounds = rect ?? viewportRect();
+    const bounds = rect ? normalizedBounds(rect) : viewportRect();
     const k = host.view.k || 1;
     const pad = Number.isFinite(Number(margin)) ? Math.max(0, Number(margin)) : 0;
     return {
@@ -402,7 +474,7 @@ export function createViewportController(host) {
     const win = host.root.ownerDocument.defaultView;
     if (!win?.requestAnimationFrame || !edgePanWanted() || !host.lastPointer) return;
     const rect = viewportRect();
-    const velocity = edgePanVelocity(host.lastPointer.x, host.lastPointer.y, rect);
+    const velocity = edgePanVelocity(host.lastPointer.x, host.lastPointer.y, edgePanBounds(rect));
     if (!velocity.x && !velocity.y) return;
     host.edgePanFrame = win.requestAnimationFrame(() => edgePanTick());
   }
@@ -412,12 +484,12 @@ export function createViewportController(host) {
     // A detached canvas must never keep scrolling a camera nobody can see.
     if (!host.root.isConnected || !edgePanWanted() || !host.lastPointer) return;
     const rect = viewportRect();
-    const velocity = edgePanVelocity(host.lastPointer.x, host.lastPointer.y, rect);
+    const velocity = edgePanVelocity(host.lastPointer.x, host.lastPointer.y, edgePanBounds(rect));
     if (!velocity.x && !velocity.y) return;
     // Velocity already points the way the world should slide (opposite the pointer).
     host.viewUserInitiated = true;
-    host.view.x += velocity.x;
-    host.view.y += velocity.y;
+    host.view.x += velocity.x / (rect.scaleX || 1);
+    host.view.y += velocity.y / (rect.scaleY || 1);
     applyTransform();
     // The pointer has not moved but the world under it has: redraw the drag from the same
     // screen point so the thread (or pin) follows the camera.

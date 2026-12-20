@@ -133,54 +133,59 @@ export function planLayoutMotion(layout, motions) {
   }
   return { patch, noteIds };
 }
-export function planBoardAction(layout,action,actorId) {
-  if(!action || !boardIdValid(action.id)) return null;
+function evaluateBoardAction(layout,action,actorId) {
+  const reject=reason=>({reason,plan:null});
+  if(!action || !boardIdValid(action.id)) return reject('invalid');
   const boards=layout?.subBoards ?? {}, old=Object.hasOwn(boards,action.id)?boards[action.id]:null;
   if (action.expected) {
     if (!old || ['x','y','width','height','name','createdBy'].some(k =>
-      old[k] !== action.expected.board?.[k])) return null;
+      old[k] !== action.expected.board?.[k])) return reject('stale');
     const now = membersOf(layout, action.id);
     for (const kind of Object.keys(now)) {
       const expected = action.expected.members?.[kind];
       if (!Array.isArray(expected) || expected.length !== now[kind].length
-          || expected.some(id => !now[kind].some(([current]) => current === id))) return null;
+          || expected.some(id => !now[kind].some(([current]) => current === id))) return reject('stale');
       for (const [memberId, item] of now[kind]) {
         const start = action.expected.positions?.[kind]?.[memberId];
         if (start && (item.x !== start.x || item.y !== start.y
             || item.boardId !== start.boardId
             || (kind === 'cards' && JSON.stringify(item.autoSizeOrigin ?? null)
-              !== JSON.stringify(start.origin ?? null)))) return null;
+              !== JSON.stringify(start.origin ?? null)))) return reject('stale');
       }
     }
   }
   if(action.action==='create') {
     const b=action.board;
     if(old || Object.keys(boards).length>=MAX_VISUAL_BOARDS || !validBoard(b)
-      || (b.name !== undefined && !validBoardName(b.name)) || collidesWithBoards(boards,b)) return null;
-    return {noteIds:[],patch:{
+      || (b.name !== undefined && !validBoardName(b.name))) return reject('invalid');
+    if(collidesWithBoards(boards,b)) return reject('overlap');
+    return {reason:null,plan:{noteIds:[],patch:{
       [`subBoards.${action.id}.x`]:b.x,[`subBoards.${action.id}.y`]:b.y,
       [`subBoards.${action.id}.width`]:b.width,[`subBoards.${action.id}.height`]:b.height,
       [`subBoards.${action.id}.name`]:b.name?.trim() || 'Board',[`subBoards.${action.id}.createdBy`]:actorId
-    }};
+    }}};
   }
-  if(!old || !validBoard(old)) return null;
+  if(!old || !validBoard(old)) return reject('invalid');
   const members=membersOf(layout,action.id), noteIds=members.cards.map(([id])=>id);
   if(action.action==='rename') return validBoardName(action.name)
-    ? {noteIds:[],patch:{[`subBoards.${action.id}.name`]:action.name.trim()}} : null;
-  if(action.action==='delete') return Object.values(members).some(list=>list.length) ? null
-    : {noteIds:[],patch:{[`subBoards.-=${action.id}`]:null}};
+    ? {reason:null,plan:{noteIds:[],patch:{[`subBoards.${action.id}.name`]:action.name.trim()}}}
+    : reject('invalid');
+  if(action.action==='delete') return Object.values(members).some(list=>list.length)
+    ? reject('occupied')
+    : {reason:null,plan:{noteIds:[],patch:{[`subBoards.-=${action.id}`]:null}}};
   let board;
   if(action.action==='resize') board={...old,width:action.width,height:action.height,
     x:action.x===undefined?old.x:action.x,y:action.y===undefined?old.y:action.y};
   else if(action.action==='move' && Number.isFinite(action.dx) && Number.isFinite(action.dy))
     board={...old,x:old.x+action.dx,y:old.y+action.dy};
-  else return null;
-  if(!validBoard(board) || collidesWithBoards(boards,board,action.id)) return null;
+  else return reject('invalid');
+  if(!validBoard(board)) return reject('invalid');
+  if(collidesWithBoards(boards,board,action.id)) return reject('overlap');
   const patch={},dx=board.x-old.x,dy=board.y-old.y;
   if(action.action==='resize') {
     for(const kind of Object.keys(members)) for(const [id,item] of members[kind]) {
       const point=kind==='cards'?cardBoardPoint(item):item;
-      if(!isSafeTargetId(id) || !containsCorkPoint(board,point)) return null;
+      if(!isSafeTargetId(id) || !containsCorkPoint(board,point)) return reject('memberContainment');
     }
     for(const key of ['x','y','width','height']) patch[`subBoards.${action.id}.${key}`]=board[key];
   } else {
@@ -189,11 +194,17 @@ export function planBoardAction(layout,action,actorId) {
       const point=kind==='cards'?cardBoardPoint(item):item;
       const next={x:point?.x+dx,y:point?.y+dy};
       if(!isSafeTargetId(id) || !supportedPoint(next) || !containsCorkPoint(board,next)
-        || !supportedPoint({x:item.x+dx,y:item.y+dy})) return null;
+        || !supportedPoint({x:item.x+dx,y:item.y+dy})) return reject('memberContainment');
       patch[`${kind}.${id}.x`]=item.x+dx;patch[`${kind}.${id}.y`]=item.y+dy;
       if(kind==='cards' && item.autoSizeOrigin && supportedPoint(item.autoSizeOrigin))
         patch[`cards.${id}.autoSizeOrigin`]={x:item.autoSizeOrigin.x+dx,y:item.autoSizeOrigin.y+dy};
     }
   }
-  return {noteIds,patch};
+  return {reason:null,plan:{noteIds,patch}};
+}
+export function planBoardAction(layout,action,actorId) {
+  return evaluateBoardAction(layout,action,actorId).plan;
+}
+export function boardActionRejectionReason(layout,action,actorId) {
+  return evaluateBoardAction(layout,action,actorId).reason;
 }

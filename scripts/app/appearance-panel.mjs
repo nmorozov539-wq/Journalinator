@@ -1443,27 +1443,308 @@ export class AppearancePanel extends AppearancePanelCore {
     this.render();
   }
 
+  themeFailure(error) {
+    if (error && typeof error === "object") {
+      return {
+        code: typeof error.code === "string" && error.code ? error.code : "save-failed",
+        message: typeof error.message === "string" && error.message
+          ? error.message : String(error.message ?? error)
+      };
+    }
+    return { code: "save-failed", message: String(error ?? "theme could not be saved") };
+  }
+
+  themeErrorMessage(error) {
+    return this.writeErrorText(this.themeFailure(error));
+  }
+
+  sameThemeTarget(left, right) {
+    if (!left || !right) return false;
+    try { return JSON.stringify(left) === JSON.stringify(right); } catch { return false; }
+  }
+
+  sameThemeValue(left, right) {
+    try { return JSON.stringify(left) === JSON.stringify(right); } catch { return false; }
+  }
+
+  /** Persisted category before a theme write; absent categories are restored by unsetting. */
+  themePreviousCategory(read, key) {
+    const stored = read?.stored;
+    if (stored && typeof stored === "object" && Object.hasOwn(stored, key)) {
+      return { present: true, value: clone(stored[key]) };
+    }
+    const effective = read?.effectiveInput;
+    const fallback = effective && typeof effective === "object" && Object.hasOwn(effective, key)
+      ? clone(effective[key]) : undefined;
+    return { present: false, value: null, ...(fallback !== undefined ? { fallback } : {}) };
+  }
+
+  themeCurrentCategory(read, key) {
+    const stored = read?.stored;
+    if (stored && typeof stored === "object" && Object.hasOwn(stored, key)) return stored[key];
+    const effective = read?.effectiveInput;
+    if (effective && typeof effective === "object" && Object.hasOwn(effective, key)) {
+      return effective[key];
+    }
+    return undefined;
+  }
+
+  /** Validate one theme write (permissions, schema, revision and patch) without writing. */
+  async preflightThemeRequest({ target, patch }) {
+    let read;
+    try {
+      read = this.appearance.settings.read(target) ?? {};
+    } catch (error) {
+      return { ok: false, error: this.themeFailure(error) };
+    }
+    const blocking = new Set([
+      "forbidden", "unavailable", "invalid-input", "incompatible", "unsupported-version",
+      "missing-target"
+    ]);
+    const diagnostic = (Array.isArray(read.diagnostics) ? read.diagnostics : [])
+      .find(entry => entry && blocking.has(entry.code));
+    if (diagnostic) {
+      return {
+        ok: false,
+        error: {
+          code: diagnostic.code,
+          message: diagnostic.message ?? "appearance target is not writable"
+        }
+      };
+    }
+    const fallbackRevision = this.sameThemeTarget(target, this.target)
+      ? Number(this.baseRevision) || 0
+      : Number(this.canvasPanel?.baseRevision) || 0;
+    const expectedRevision = Number.isInteger(read.revision) ? read.revision : fallbackRevision;
+    const expectedWorkspaceRevision = Number.isInteger(read.workspaceRevision)
+      ? read.workspaceRevision : null;
+    const previous = {};
+    for (const key of Object.keys(patch?.set ?? {})) {
+      previous[key] = this.themePreviousCategory(read, key);
+    }
+    if (typeof this.appearance.settings.plan === "function") {
+      let planned;
+      try {
+        planned = await this.appearance.settings.plan({
+          target,
+          patch,
+          expectedRevision,
+          ...(expectedWorkspaceRevision !== null ? { expectedWorkspaceRevision } : {})
+        });
+      } catch (error) {
+        return { ok: false, error: this.themeFailure(error) };
+      }
+      if (planned && planned.ok === false) {
+        return { ok: false, error: this.themeFailure(planned.error) };
+      }
+    }
+    return {
+      ok: true,
+      request: {
+        target,
+        patch,
+        expectedRevision,
+        ...(expectedWorkspaceRevision !== null ? { expectedWorkspaceRevision } : {}),
+        previous
+      }
+    };
+  }
+
+  /** Undo only categories that still hold exactly what this theme write stored. */
+  async rollbackThemeWrites(entries) {
+    for (const entry of [...entries].reverse()) {
+      let read;
+      try {
+        read = this.appearance.settings.read(entry.target) ?? {};
+      } catch {
+        continue;
+      }
+      // If any newer edit landed after our write, do not roll anything back.
+      if (Number.isInteger(entry.revision) && Number.isInteger(read.revision)
+          && read.revision !== entry.revision) {
+        continue;
+      }
+      if (Number.isInteger(entry.workspaceRevision)
+          && Number.isInteger(read.workspaceRevision)
+          && read.workspaceRevision !== entry.workspaceRevision) {
+        continue;
+      }
+      const expectedRevision = Number.isInteger(read.revision)
+        ? read.revision
+        : (Number.isInteger(entry.revision) ? entry.revision : entry.expectedRevision);
+      const expectedWorkspaceRevision = Number.isInteger(read.workspaceRevision)
+        ? read.workspaceRevision : null;
+      const set = {};
+      const unset = [];
+      const fallbacks = [];
+      for (const key of Object.keys(entry.patch?.set ?? {})) {
+        const writtenValue = entry.patch.set[key];
+        if (!this.sameThemeValue(this.themeCurrentCategory(read, key), writtenValue)) {
+          // A newer edit replaced this category; never overwrite it with our old value.
+          continue;
+        }
+        const previous = entry.previous?.[key];
+        if (previous?.present) set[key] = clone(previous.value);
+        else {
+          unset.push(`/${key}`);
+          if (previous?.fallback !== undefined) fallbacks.push([key, previous.fallback, writtenValue]);
+        }
+      }
+      if (!Object.keys(set).length && !unset.length) continue;
+      try {
+        await this.appearance.settings.apply({
+          target: entry.target,
+          expectedRevision,
+          ...(expectedWorkspaceRevision !== null ? { expectedWorkspaceRevision } : {}),
+          patch: { set, unset }
+        });
+      } catch {
+        // Best effort; persisted state is reloaded below so the UI agrees with storage.
+      }
+      // A nested document merge can leave an absent category in place after an unset. When we
+      // captured a legacy fallback, restore that value only if our written value is still there.
+      for (const [key, fallback, writtenValue] of fallbacks) {
+        let after;
+        try { after = this.appearance.settings.read(entry.target) ?? {}; } catch { continue; }
+        if (!this.sameThemeValue(this.themeCurrentCategory(after, key), writtenValue)) continue;
+        const afterRevision = Number.isInteger(after.revision)
+          ? after.revision : (expectedRevision ?? 0);
+        const afterWorkspaceRevision = Number.isInteger(after.workspaceRevision)
+          ? after.workspaceRevision : null;
+        try {
+          await this.appearance.settings.apply({
+            target: entry.target,
+            expectedRevision: afterRevision,
+            ...(afterWorkspaceRevision !== null
+              ? { expectedWorkspaceRevision: afterWorkspaceRevision } : {}),
+            patch: { set: { [key]: clone(fallback) }, unset: [] }
+          });
+        } catch {
+          // Best effort; persisted state is reloaded below.
+        }
+      }
+    }
+  }
+
+  async synchronizeThemePanels() {
+    if (this.destroyed) return;
+    this.loadState();
+    const child = this.ensureCanvasPanel();
+    if (child) {
+      child.loadState();
+      child.preview();
+    }
+    this.preview();
+    this.render();
+  }
+
   async selectTheme(id) {
     if (this.themeChanging || !['fantasy', 'standard'].includes(id) || (!this.isGM && this.following)) return;
     this.themeChanging = true;
+    this.error = "";
+    this.failedRetry = null;
     this.render();
+    const written = [];
+    let keepWrites = false;
     try {
       await this.canvasPanel?.waitForIdle();
       await this.waitForIdle();
-      this.selectPreset(id === 'standard' ? 'builtin:standard' : 'builtin:dark');
-      await this.waitForIdle();
-      if (this.error || this.destroyed) return;
+      if (this.destroyed) return;
+      const interfaceBuiltin = this.builtins.find(entry =>
+        entry.id === (id === 'standard' ? 'builtin:standard' : 'builtin:dark'));
+      if (!interfaceBuiltin) {
+        throw { code: "missing-definition", message: `theme interface preset ${id} is unavailable` };
+      }
+      const interfaceValues = clone(interfaceBuiltin.values);
+      if (this.sceneOn && this.draft?.values?.live) {
+        interfaceValues.live = clone(this.draft.values.live);
+      } else {
+        interfaceValues.live = null;
+      }
       const child = this.ensureCanvasPanel();
-      child?.loadState();
-      child?.selectPreset(id === 'standard' ? 'builtin:canvas-dark' : 'journalinator:background-stylized');
-      await child?.waitForIdle();
-      if (child?.error || this.destroyed) return;
-      await setVisualTheme(id, this.doc);
-      this.render();
+      const groups = [];
+      if (child) {
+        const backgroundBuiltin = child.builtins.find(entry =>
+          entry.id === (id === 'standard' ? 'builtin:canvas-dark' : 'journalinator:background-stylized'));
+        if (!backgroundBuiltin) {
+          throw { code: "missing-definition", message: `theme background preset ${id} is unavailable` };
+        }
+        const backgroundValues = clone(backgroundBuiltin.values);
+        const frame = child.draft?.values?.frame;
+        if (frame !== undefined) backgroundValues.frame = clone(frame);
+        const backgroundSet = { [child.root]: clone(backgroundValues) };
+        if (child.modePersonal) backgroundSet.backgroundMode = "personal";
+        const interfaceSet = { interface: clone(interfaceValues) };
+        if (this.sameThemeTarget(this.target, child.target)) {
+          groups.push({
+            target: this.target,
+            patch: { set: { ...interfaceSet, ...backgroundSet }, unset: [] }
+          });
+        } else {
+          groups.push({ target: this.target, patch: { set: interfaceSet, unset: [] } });
+          groups.push({ target: child.target, patch: { set: backgroundSet, unset: [] } });
+        }
+      } else {
+        groups.push({
+          target: this.target,
+          patch: { set: { interface: clone(interfaceValues) }, unset: [] }
+        });
+      }
+      const prepared = [];
+      for (const group of groups) {
+        const preflight = await this.preflightThemeRequest(group);
+        if (!preflight.ok) throw preflight.error;
+        prepared.push(preflight.request);
+      }
+      for (const request of prepared) {
+        const result = await this.appearance.settings.apply(request);
+        if (!result?.ok) {
+          throw result?.error ?? { code: "save-failed", message: "theme could not be saved" };
+        }
+        if (result.changed !== false) {
+          written.push({
+            target: request.target,
+            patch: request.patch,
+            previous: request.previous,
+            expectedRevision: request.expectedRevision,
+            revision: Number.isInteger(result.revision) ? result.revision : null,
+            workspaceRevision: Number.isInteger(result.workspaceRev)
+              ? result.workspaceRev
+              : (Number.isInteger(result.workspaceRevision) ? result.workspaceRevision : null)
+          });
+        }
+      }
+      try {
+        await setVisualTheme(id, this.doc);
+      } catch (error) {
+        if (readVisualStyle() === id) keepWrites = true;
+        throw error;
+      }
+      await this.synchronizeThemePanels();
+      this.error = "";
+      this.failedRetry = null;
+      this.preview();
     } catch (error) {
-      this.error = String(error.message ?? error);
-      this.render();
-    } finally { this.themeChanging = false; this.render(); }
+      if (!keepWrites && written.length && !this.destroyed) {
+        await this.rollbackThemeWrites(written);
+      }
+      if (!this.destroyed) {
+        try {
+          await this.synchronizeThemePanels();
+        } catch {
+          // Reloading persisted panel state is best effort; show the failure regardless.
+        }
+        if (!this.destroyed) {
+          this.error = this.themeErrorMessage(error);
+          this.failedRetry = () => { void this.selectTheme(id); };
+          this.render();
+          this.preview();
+        }
+      }
+    } finally {
+      this.themeChanging = false;
+      if (!this.destroyed) this.render();
+    }
   }
 
   handleChange(event) {

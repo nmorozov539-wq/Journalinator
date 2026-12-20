@@ -245,3 +245,85 @@ test('maximum camera zoom is native 1:1 for wheel, restored views and explicit f
     canvas.fitBounds({x:0,y:0,w:10,h:10},{padding:0,maxZoom:10});assert.equal(canvas.view.k,1);
   } finally {canvas.disconnectGeometry();canvas.root.remove();}
 });
+
+test('viewport bounds copy DOMRect getters for wheel zoom, coordinates and fallback',()=>{
+  const canvas=mountCanvas([],{cards:{},labels:{},pins:{},pinLinks:{}});
+  try {
+    const rect=new dom.window.DOMRect(40,20,1000,600);
+    assert.equal(Object.hasOwn(rect,'left'),false,'jsdom DOMRect exposes left/top/right/bottom via prototype getters');
+    assert.equal(Object.hasOwn(rect,'top'),false);
+    canvas.canvasViewport.getBoundingClientRect=()=>new dom.window.DOMRect(0,0,0,0);
+    canvas.root.getBoundingClientRect=()=>rect;
+    Object.defineProperties(canvas.root,{
+      clientWidth:{value:0,configurable:true},clientHeight:{value:0,configurable:true}
+    });
+    canvas.setView({x:0,y:0,k:0.5});
+    const measured=canvas.viewport.measure();
+    assert.equal(measured.left,40);
+    assert.equal(measured.top,20);
+    assert.equal(measured.right,1040);
+    assert.equal(measured.bottom,620);
+    assert.equal(measured.width,1000);
+    assert.equal(measured.height,600);
+    canvas.viewport.zoomAt(300,250,0.8);
+    assert.ok(Number.isFinite(canvas.view.x)&&Number.isFinite(canvas.view.y),'wheel zoom keeps finite pan');
+    assert.ok(Math.abs(canvas.view.x-(-156))<1e-9,`zoom x ${canvas.view.x}`);
+    assert.ok(Math.abs(canvas.view.y-(-138))<1e-9,`zoom y ${canvas.view.y}`);
+    assert.ok(Math.abs(canvas.view.k-0.8)<1e-12);
+    assert.equal(canvas.world.style.transform,
+      `translate(${canvas.view.x}px, ${canvas.view.y}px) scale(0.8)`);
+    const world=canvas.viewport.toWorld(300,250);
+    assert.ok(Math.abs(world.x-520)<1e-6&&Math.abs(world.y-460)<1e-6,`toWorld ${JSON.stringify(world)}`);
+    const visible=canvas.viewport.visibleWorldBounds();
+    assert.ok(Math.abs(visible.x-195)<1e-6&&Math.abs(visible.y-172.5)<1e-6);
+    assert.ok(Math.abs(visible.w-1250)<1e-6&&Math.abs(visible.h-750)<1e-6);
+
+    const fallbackRect=new dom.window.DOMRect(40,20,0,0);
+    canvas.root.getBoundingClientRect=()=>fallbackRect;
+    const fallback=canvas.viewport.measure();
+    assert.equal(fallback.left,40);
+    assert.equal(fallback.top,20);
+    assert.equal(fallback.right,40);
+    assert.equal(fallback.bottom,20);
+    assert.equal(fallback.width,0);
+    assert.equal(fallback.height,0);
+  } finally {canvas.disconnectGeometry();canvas.root.remove();}
+});
+
+test('scaled viewport bounds preserve DOMRect coordinates and zoom anchors',()=>{
+  const canvas=mountCanvas([],{cards:{},labels:{},pins:{},pinLinks:{}});
+  try {
+    const scale=1.5;
+    const local={width:1000,height:600};
+    const scaled=new dom.window.DOMRect(40,20,local.width*scale,local.height*scale);
+    canvas.canvasViewport.getBoundingClientRect=()=>scaled;
+    canvas.root.getBoundingClientRect=()=>scaled;
+    Object.defineProperties(canvas.root,{
+      clientWidth:{value:local.width,configurable:true},
+      clientHeight:{value:local.height,configurable:true}
+    });
+    const measured=canvas.viewport.measure();
+    assert.equal(measured.left,40);
+    assert.equal(measured.top,20);
+    assert.equal(measured.width,local.width);
+    assert.equal(measured.height,local.height);
+    assert.equal(measured.scaleX,scale);
+    assert.equal(measured.scaleY,scale);
+    canvas.setView({x:10,y:20,k:0.5});
+    const clientX=40+500*scale, clientY=20+300*scale;
+    const before=canvas.viewport.toWorld(clientX,clientY);
+    const beforeRaw=canvas.viewport.toWorld(clientX,clientY,scaled);
+    assert.ok(Math.abs(beforeRaw.x-before.x)<1e-9&&Math.abs(beforeRaw.y-before.y)<1e-9,
+      'toWorld normalizes a raw scaled DOMRect passed by a cached drag');
+    canvas.viewport.zoomAt(clientX,clientY,0.8);
+    assert.ok(Number.isFinite(canvas.view.x)&&Number.isFinite(canvas.view.y));
+    const after=canvas.viewport.toWorld(clientX,clientY);
+    assert.ok(Math.abs(after.x-before.x)<1e-6,`scaled anchor x ${after.x} vs ${before.x}`);
+    assert.ok(Math.abs(after.y-before.y)<1e-6,`scaled anchor y ${after.y} vs ${before.y}`);
+    const visible=canvas.viewport.visibleWorldBounds();
+    assert.ok(Math.abs(visible.w-local.width/canvas.view.k)<1e-6);
+    assert.ok(Math.abs(visible.h-local.height/canvas.view.k)<1e-6);
+    const rawVisible=canvas.viewport.visibleWorldBounds({rect:scaled});
+    assert.ok(Math.abs(rawVisible.w-visible.w)<1e-9&&Math.abs(rawVisible.h-visible.h)<1e-9);
+  } finally {canvas.disconnectGeometry();canvas.root.remove();}
+});

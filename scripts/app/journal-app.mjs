@@ -12,13 +12,11 @@ import { SCENE_THEME_ID, clearSceneThemeCache, sceneTheme } from "../scene-palet
 import { t } from "../i18n.mjs";
 import { getLinkPen, setLinkPen } from "../pen-store.mjs";
 import { getContainerIds } from "../store/containers.mjs";
-import { configuredLayoutIdentity, deskBindingDeclared } from "../store/desk-binding.mjs";
+import { configuredLayoutIdentity, deskBindingDeclared, deskBindingIdentity } from "../store/desk-binding.mjs";
 import { directModeWritable } from "../store/direct-permissions.mjs";
 import { isDirectWriteMode } from "../store/write-mode.mjs";
 import { createPickerImageDialog } from "./image-dialog.mjs";
-import {
-  CameraMemory, SHARED_WORKSPACE_ID, measureCameraViewport
-} from "./camera-memory.mjs";
+import { CameraMemory, measureCameraViewport } from "./camera-memory.mjs";
 import { appearanceFacade } from "./journal-app/access.mjs";
 import {
   createAppearanceBridge, pickAppearanceImage
@@ -396,16 +394,22 @@ export default class JournalApp extends ApplicationV2 {
   #sharedCameraMemory() {
     const worldId = globalThis.game?.world?.id ?? "";
     const userId = globalThis.game?.user?.id ?? "";
+    let workspaceId = "none";
+    try {
+      workspaceId = deskBindingIdentity(getContainerIds()) || "none";
+    } catch {
+      workspaceId = "none";
+    }
     const existing = this.#sharedCamera;
     if (existing?.workspace?.worldId === worldId
         && existing.workspace.userId === userId
         && existing.workspace.scope === "shared"
-        && existing.workspace.workspaceId === SHARED_WORKSPACE_ID) {
+        && existing.workspace.workspaceId === workspaceId) {
       return existing;
     }
     existing?.flush?.();
     this.#sharedCamera = new CameraMemory({
-      scope: "shared", workspaceId: SHARED_WORKSPACE_ID, worldId, userId
+      scope: "shared", workspaceId, worldId, userId
     });
     return this.#sharedCamera;
   }
@@ -431,6 +435,8 @@ export default class JournalApp extends ApplicationV2 {
   _setView(view) {
     if (view !== this.#view) {
       this._creation.cancelCreationEdit();
+      this.#canvas.visualBoards?.cancelNaming?.();
+      this.#private?.canvas?.visualBoards?.cancelNaming?.();
       if (this.#view === "shared") this.#flushSharedCamera();
       else this.#private?.flushCamera?.();
     }

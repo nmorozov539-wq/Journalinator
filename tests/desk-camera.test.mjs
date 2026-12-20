@@ -694,6 +694,121 @@ test("below-floor overview wheel, pan and resize interactions remain usable", ()
   }
 });
 
+test("fitBoard frames extreme aspect ratios with margin on all sides and may use a below-floor overview", () => {
+  const rect = { width: 320, height: 240 };
+  const cases = [
+    { id: "wide", board: board(-150, -75, 8192, 480, "Wide") },
+    { id: "tall", board: board(200, 400, 480, 8192, "Tall") },
+    { id: "max", board: board(0, 0, 8192, 8192, "Max") }
+  ];
+  for (const { id, board: entry } of cases) {
+    const { canvas, cleanup } = mount({ layout: baseLayout({ [id]: entry }), rect });
+    try {
+      assert.equal(canvas.fitBoard(id), true);
+      const expected = expectedFit(
+        { x: entry.x, y: entry.y, w: entry.width, h: entry.height }, rect, { minZoom: 0 }
+      );
+      assertViewNear(canvas.view, expected, `fitBoard ${id}`);
+      assert.ok(canvas.view.k < MIN_ZOOM, `${id} fit may dip below the wheel floor`);
+      const left = canvas.view.x + entry.x * canvas.view.k;
+      const top = canvas.view.y + entry.y * canvas.view.k;
+      const right = left + entry.width * canvas.view.k;
+      const bottom = top + entry.height * canvas.view.k;
+      assert.ok(left >= BOARD_FIT_MARGIN - 1e-6, `${id} left margin: ${left}`);
+      assert.ok(top >= BOARD_FIT_MARGIN - 1e-6, `${id} top margin: ${top}`);
+      assert.ok(right <= rect.width - BOARD_FIT_MARGIN + 1e-6, `${id} right margin: ${right}`);
+      assert.ok(bottom <= rect.height - BOARD_FIT_MARGIN + 1e-6, `${id} bottom margin: ${bottom}`);
+      const snugHorizontal = Math.abs(left - BOARD_FIT_MARGIN) < 1e-6
+        && Math.abs(right - (rect.width - BOARD_FIT_MARGIN)) < 1e-6;
+      const snugVertical = Math.abs(top - BOARD_FIT_MARGIN) < 1e-6
+        && Math.abs(bottom - (rect.height - BOARD_FIT_MARGIN)) < 1e-6;
+      assert.ok(snugHorizontal || snugVertical, `${id} touches the margin on its constrained axis`);
+    } finally {
+      cleanup();
+    }
+  }
+});
+
+test("opening and saved views frame a huge board below the wheel floor and restore on the same-size desk", () => {
+  const layout = baseLayout({
+    default: board(0, 0, 8192, 8192, "Huge")
+  });
+  const rect = { width: 320, height: 240 };
+  let stored = null;
+  {
+    const { canvas, cleanup } = mount({
+      layout, rect,
+      callbacks: { onViewChange: view => { stored = { ...view, width: rect.width, height: rect.height }; } }
+    });
+    try {
+      assert.equal(canvas.hasCentered, true);
+      const expected = expectedFit({ x: 0, y: 0, w: 8192, h: 8192 }, rect, { minZoom: 0 });
+      assertViewNear(canvas.view, expected, "opening huge board");
+      assert.ok(canvas.view.k < MIN_ZOOM);
+      assert.equal(canvas.fitBoard("default"), true);
+      assert.ok(stored && stored.k < MIN_ZOOM);
+    } finally {
+      cleanup();
+    }
+  }
+  {
+    const { canvas, cleanup } = mount({
+      layout, rect,
+      callbacks: { loadCamera: () => stored }
+    });
+    try {
+      assertViewNear(canvas.view, stored,
+        "same-size saved Fit Board overview restores below the wheel floor", 1e-6);
+      assert.ok(canvas.view.k < MIN_ZOOM);
+      const visible = canvas.visibleWorldBounds();
+      assert.ok(visible.x <= 0 && visible.y <= 0);
+      assert.ok(visible.x + visible.w >= 8192 && visible.y + visible.h >= 8192);
+    } finally {
+      cleanup();
+    }
+  }
+});
+
+test("fitBoard uses local CSS viewport pixels when the application is CSS-scaled", () => {
+  const entry = board(0, 0, 1200, 900, "Scaled");
+  const { canvas, cleanup } = mount({
+    layout: baseLayout({ a: entry }),
+    rect: { width: 1000, height: 600 }
+  });
+  try {
+    const local = { width: 1000, height: 600 };
+    const scale = 1.5;
+    const scaledRect = () => new dom.window.DOMRect(
+      40, 20, local.width * scale, local.height * scale
+    );
+    canvas.canvasViewport.getBoundingClientRect = scaledRect;
+    canvas.root.getBoundingClientRect = scaledRect;
+    Object.defineProperties(canvas.root, {
+      clientWidth: { value: local.width, configurable: true },
+      clientHeight: { value: local.height, configurable: true }
+    });
+    assert.equal(canvas.fitBoard("a"), true);
+    const expected = expectedFit({ x: 0, y: 0, w: 1200, h: 900 }, local);
+    assertViewNear(canvas.view, expected, "CSS-scaled fitBoard");
+    const screenLeft = 40 + (canvas.view.x + entry.x * canvas.view.k) * scale;
+    const screenTop = 20 + (canvas.view.y + entry.y * canvas.view.k) * scale;
+    const screenRight = screenLeft + entry.width * canvas.view.k * scale;
+    const screenBottom = screenTop + entry.height * canvas.view.k * scale;
+    assert.ok(screenLeft >= 40 + BOARD_FIT_MARGIN * scale - 1e-6);
+    assert.ok(screenTop >= 20 + BOARD_FIT_MARGIN * scale - 1e-6);
+    assert.ok(screenRight <= 40 + local.width * scale - BOARD_FIT_MARGIN * scale + 1e-6);
+    assert.ok(screenBottom <= 20 + local.height * scale - BOARD_FIT_MARGIN * scale + 1e-6);
+    const screenX = 40 + 500 * scale, screenY = 20 + 300 * scale;
+    const before = canvas.viewport.toWorld(screenX, screenY);
+    canvas.viewport.zoomAt(screenX, screenY, 0.8);
+    const after = canvas.viewport.toWorld(screenX, screenY);
+    near(after.x, before.x, "CSS-scaled zoom anchor x", 1e-6);
+    near(after.y, before.y, "CSS-scaled zoom anchor y", 1e-6);
+  } finally {
+    cleanup();
+  }
+});
+
 test("an explicit hasCentered reset reopens framing and asks loadCamera again", () => {
   const layout = baseLayout({ default: board(0, 0) });
   let loads = 0;

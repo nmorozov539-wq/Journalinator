@@ -1,6 +1,7 @@
 import {BOARD_TEXTURE_DATA as TEXTURES} from '../scripts/board-texture-data.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {JSDOM} from 'jsdom';
 import {VisualBoardLayerDummy} from './visual-board-ui-fixture.mjs';
 import VisualBoardLayer from '../scripts/app/visual-board-layer.mjs';
@@ -51,6 +52,7 @@ test('creation under zoom, resize, cancel and move use isolated pointer gestures
   const layer=new VisualBoardLayer(canvas);layer.update();
   layer.toggle();
   event(canvas.root,'pointerdown',100,80);event(canvas.root,'pointermove',600,430);event(canvas.root,'pointerup',600,430);
+  await new Promise(resolve=>setTimeout(resolve,0));
   assert.deepEqual(actions[0].board,{x:0,y:0,width:1000,height:700,name:'Board 1'});
   canvas.layout.subBoards={a:{...actions[0].board,createdBy:'u'}};layer.update();
   const frame=layer.elements.get('a').querySelector('[data-board-move]');
@@ -266,4 +268,164 @@ test('a noncreator can use frame move, rename and empty delete controls',()=>{
   layer.selectedId='a';
   assert.equal(layer.deleteSelectedForShortcut(),true);
   assert.deepEqual(actions.at(-1),{action:'delete',id:'a'});
+});
+
+const settleBoardDialog=()=>new Promise(resolve=>setTimeout(resolve,0));
+
+test('board naming uses localized Foundry DialogV2 for create and rename without native prompt',async()=>{
+  const {canvas,actions,dialog,event}=VisualBoardLayerDummy();
+  globalThis.prompt=()=>{throw new Error('native prompt must not be used');};
+  const order=[];
+  canvas.root.setPointerCapture=()=>order.push('capture');
+  canvas.root.hasPointerCapture=()=>true;
+  canvas.root.releasePointerCapture=()=>order.push('release');
+  dialog.next=options=>{
+    order.push(`dialog:${options.window.title}`);
+    return options.window.title==='JN.Board.NamePrompt'?'Draft <Board>':'Renamed';
+  };
+  const layer=new VisualBoardLayer(canvas);layer.update();
+  layer.toggle();
+  event(canvas.root,'pointerdown',100,80);event(canvas.root,'pointermove',600,430);event(canvas.root,'pointerup',600,430);
+  assert.deepEqual(order,['capture','release','dialog:JN.Board.NamePrompt'],
+    'pointer capture is released before the asynchronous dialog opens');
+  await settleBoardDialog();
+  assert.equal(actions.length,1);
+  assert.equal(actions[0].action,'create');
+  assert.equal(actions[0].board.name,'Draft <Board>');
+  const prompt=dialog.calls[0];
+  assert.equal(prompt.ok.label,'JN.Common.Save');
+  assert.match(prompt.content,/name="value"/);
+  assert.match(prompt.content,/value="(?:Board 1|JN\.Board\.DefaultName)"/);
+  canvas.layout.subBoards={a:{...actions[0].board,createdBy:'u'}};
+  layer.update();
+  const nameEl=layer.elements.get('a').querySelector('.jn-board-name');
+  assert.equal(nameEl.title,'JN.Board.Rename');
+  delete globalThis.prompt;
+  event(nameEl,'dblclick',120,120);
+  await settleBoardDialog();
+  assert.equal(actions.length,2);
+  assert.deepEqual(actions[1],{action:'rename',id:'a',name:'Renamed'});
+  assert.equal(dialog.calls[1].window.title,'JN.Board.Rename');
+  assert.match(dialog.calls[1].content,/value="Draft &lt;Board&gt;"/);
+  layer.disconnect();
+});
+
+test('board naming handles cancel close blank workspace switch and revalidates once',async()=>{
+  const {canvas,actions,dialog,warnings,event}=VisualBoardLayerDummy();
+  dialog.next=null;
+  const layer=new VisualBoardLayer(canvas);layer.update();
+  layer.toggle();
+  for(const outcome of [null,undefined,'','   ']){
+    dialog.next=outcome;
+    event(canvas.root,'pointerdown',100,80);event(canvas.root,'pointermove',600,430);event(canvas.root,'pointerup',600,430);
+    await settleBoardDialog();
+    layer.toggle();
+  }
+  assert.equal(actions.length,0,'cancel, close and blank names never commit a board');
+  assert.equal(dialog.calls.length,4);
+  canvas.layout.subBoards={a:{x:0,y:0,width:1200,height:900,name:'Original',createdBy:'u'}};
+  layer.update();
+  for(const outcome of [null,'', '   ']){
+    dialog.next=outcome;
+    event(layer.elements.get('a').querySelector('[data-board-move]'),'dblclick',120,120);
+    await settleBoardDialog();
+  }
+  assert.equal(actions.length,0,'cancel and blank rename never commit');
+  let resolveDialog;
+  dialog.next=()=>new Promise(resolve=>{resolveDialog=resolve;});
+  const callsBefore=dialog.calls.length;
+  event(layer.elements.get('a').querySelector('[data-board-move]'),'dblclick',120,120);
+  event(layer.elements.get('a').querySelector('[data-board-move]'),'dblclick',120,120);
+  assert.equal(dialog.calls.length,callsBefore+1,'a repeated double-click does not open a second dialog');
+  layer.deactivate();
+  resolveDialog('AfterSwitch');
+  await settleBoardDialog();
+  assert.equal(actions.length,0,'a rename cannot commit after a workspace switch');
+  dialog.next='Applied';
+  event(layer.elements.get('a').querySelector('[data-board-move]'),'dblclick',120,120);
+  await settleBoardDialog();
+  assert.deepEqual(actions,[{action:'rename',id:'a',name:'Applied'}]);
+  assert.equal(dialog.calls.length,callsBefore+2);
+  layer.disconnect();
+});
+
+test('member containment rejection has its own localized explanation while other reasons stay generic',()=>{
+  const {canvas,actions,warnings,event}=VisualBoardLayerDummy();
+  canvas.layout.subBoards={a:{x:0,y:0,width:1200,height:900,name:'A',createdBy:'u'}};
+  canvas.layout.cards={n:{x:1000,y:300,autoSizeOrigin:{x:1100,y:300},boardId:'a'}};
+  const layer=new VisualBoardLayer(canvas);layer.update();
+  const resize=layer.elements.get('a').querySelector('[data-board-resize="bottom-right"]');
+  event(resize,'pointerdown',300,300);
+  event(canvas.root,'pointermove',200,300);
+  event(canvas.root,'pointerup',200,300);
+  assert.equal(actions.length,0);
+  assert.equal(warnings.at(-1)[0],'JN.Board.MemberContainment',
+    'shrinking past a member explains the cork containment refusal');
+  layer.disconnect();
+
+  const overlap=VisualBoardLayerDummy();
+  overlap.canvas.layout.subBoards={
+    a:{x:0,y:0,width:1200,height:900,name:'A',createdBy:'u'},
+    b:{x:1000,y:0,width:1200,height:900,name:'B',createdBy:'u'}
+  };
+  const overlapLayer=new VisualBoardLayer(overlap.canvas);overlapLayer.update();overlapLayer.paintMoves();
+  const frame=overlapLayer.elements.get('a').querySelector('[data-board-move]');
+  overlap.event(frame,'pointerdown',110,90);
+  overlap.event(overlap.canvas.root,'pointermove',210,90);
+  overlap.event(overlap.canvas.root,'pointerup',210,90);
+  assert.equal(overlap.actions.length,0);
+  assert.equal(overlap.warnings.at(-1)[0],'JN.Board.Rejected',
+    'overlap keeps the existing generic rejection message');
+  overlapLayer.disconnect();
+});
+
+test('naming revalidates overlap and access after the dialog before committing',async()=>{
+  const {canvas,actions,dialog,warnings,event}=VisualBoardLayerDummy();
+  let resolveDialog;
+  dialog.next=()=>new Promise(resolve=>{resolveDialog=resolve;});
+  const layer=new VisualBoardLayer(canvas);layer.update();layer.toggle();
+  event(canvas.root,'pointerdown',100,80);event(canvas.root,'pointermove',600,430);event(canvas.root,'pointerup',600,430);
+  assert.equal(dialog.calls.length,1);
+  canvas.layout.subBoards.other={x:0,y:0,width:1200,height:900,name:'Peer',createdBy:'u'};
+  resolveDialog('Overlap');
+  await settleBoardDialog();
+  assert.equal(actions.length,0,'a newly overlapping board is not created');
+  assert.equal(warnings.at(-1)[0],'JN.Board.Rejected');
+  layer.disconnect();
+
+  const access=VisualBoardLayerDummy();
+  let resolveRename;
+  access.dialog.next=()=>new Promise(resolve=>{resolveRename=resolve;});
+  access.canvas.layout.subBoards={a:{x:0,y:0,width:1200,height:900,name:'Original',createdBy:'u'}};
+  const accessLayer=new VisualBoardLayer(access.canvas);accessLayer.update();
+  event(accessLayer.elements.get('a').querySelector('[data-board-move]'),'dblclick',120,120);
+  access.canvas.readOnly=true;
+  resolveRename('Denied');
+  await settleBoardDialog();
+  assert.equal(access.actions.length,0,'a read-only/access change blocks the commit');
+  accessLayer.disconnect();
+});
+
+test('board label stays screen-sized and double-clickable, and resize preview paints above boards',()=>{
+  const css=readFileSync(new URL('../styles/visual-boards.css',import.meta.url),'utf8');
+  const rule=selector=>{
+    const escaped=selector.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+    const match=new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(css);
+    assert.ok(match,`${selector} rule exists`);
+    return match[1];
+  };
+  const name=rule('.jn-board-name');
+  assert.match(name,/font-size:\s*calc\([^;]*var\(--jn-board-zoom/,
+    'label font size compensates the world zoom so it stays readable at fit zoom');
+  assert.match(name,/padding:\s*calc\([^;]*var\(--jn-board-zoom/,
+    'label padding stays restrained on screen');
+  assert.match(name,/pointer-events:\s*auto/,
+    'the label can receive the double-click rename target');
+  const preview=rule('.jn-board-preview');
+  assert.match(preview,/pointer-events:\s*none/,'resize preview stays click-through');
+  const zIndex=Number(/z-index:\s*(-?\d+)/.exec(preview)?.[1]??0);
+  assert.ok(zIndex>0,'resize preview has a positive stacking z-index above existing boards');
+  const boardRule=rule('.jn-visual-board');
+  const boardZ=Number(/z-index:\s*(-?\d+)/.exec(boardRule)?.[1]??0);
+  assert.ok(zIndex>boardZ,'resize preview paints above the board layer');
 });

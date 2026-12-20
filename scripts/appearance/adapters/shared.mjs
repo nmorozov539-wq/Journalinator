@@ -11,6 +11,7 @@ import { cloneJson, readEnvelope, validateTarget } from "../schema.mjs";
 import { own } from "../../board/keys.mjs";
 import { readLinks } from "../../board/link-store.mjs";
 import { projectLegacyBackground, projectLegacyLink, projectLegacyNote, projectLegacyPin, projectLegacyStamp } from "../legacy.mjs";
+import { applyDirectSharedBackground } from "../direct-background.mjs";
 
 function ok(value) { return { ok: true, ...value }; }
 function fail(error) { return { ok: false, error }; }
@@ -39,9 +40,15 @@ function noteLink(page, linkId) {
 export function createSharedAdapter(deps) {
   const {
     getLayoutPage, getNotePage, getTheme, legacyThemeId, requestEditReply,
-    currentUserId, isGM, hasActiveGM, randomID
+    currentUserId, isGM, hasActiveGM, randomID,
+    isDirectWriteMode, directModeWritable, isSharedSchemaCurrent, isBoundLayoutPage
   } = deps;
   let queue = Promise.resolve();
+
+  function inDirectWriteMode() {
+    return typeof isDirectWriteMode === "function"
+      ? isDirectWriteMode() === true : isDirectWriteMode === true;
+  }
 
   function serialize(task) {
     const run = queue.then(task, task);
@@ -280,16 +287,51 @@ export function createSharedAdapter(deps) {
   }
 
   function permissionError(target, source) {
-    if (!hasActiveGM?.()) {
+    const gm = isGM?.() === true;
+    // A GM's own direct-mode background write targets the configured layout page directly;
+    // it does not need a separate online/active GM to relay it. Every other write keeps the
+    // existing active-GM requirement.
+    const directBackground = target.kind === "shared-background"
+      && inDirectWriteMode() && gm;
+    if (!directBackground && !hasActiveGM?.()) {
       return { code: "no-active-gm", message: "no active GM is available" };
     }
-    if (target.kind === "shared-background" && !isGM?.()) {
+    if (target.kind === "shared-background" && !gm) {
       return { code: "forbidden", message: "shared background writes require a GM" };
     }
     if (targetForbidden(target, source)) {
       return { code: "forbidden", message: "appearance target is not visible to this user" };
     }
     return null;
+  }
+
+  function directBackgroundGuard() {
+    if (isGM?.() !== true) {
+      return { ok: false, error: { code: "forbidden", message: "shared background writes require a GM" } };
+    }
+    if (typeof directModeWritable === "function" && directModeWritable() !== true) {
+      return {
+        ok: false,
+        error: { code: "forbidden", message: "shared background writes are unavailable in this state" }
+      };
+    }
+    if (typeof isSharedSchemaCurrent === "function" && isSharedSchemaCurrent() !== true) {
+      return {
+        ok: false,
+        error: { code: "incompatible", message: "shared layout schema is incompatible" }
+      };
+    }
+    const page = getLayoutPage?.() ?? null;
+    if (!page) {
+      return { ok: false, error: { code: "missing-target", message: "appearance target does not exist" } };
+    }
+    if (typeof isBoundLayoutPage !== "function" || isBoundLayoutPage(page) !== true) {
+      return {
+        ok: false,
+        error: { code: "forbidden", message: "layout page is not the configured shared layout" }
+      };
+    }
+    return { ok: true, page };
   }
 
   function plan(rawTarget, request) {
@@ -302,6 +344,10 @@ export function createSharedAdapter(deps) {
     }
     const permission = permissionError(target, source);
     if (permission) return fail(permission);
+    if (target.kind === "shared-background" && inDirectWriteMode() && isGM?.() === true) {
+      const guard = directBackgroundGuard();
+      if (!guard.ok) return fail(guard.error);
+    }
     if (target.kind === "note" && !request?.lease) {
       return fail({ code: "leaseLost", message: "shared note appearance requires an existing edit lease" });
     }
@@ -339,6 +385,49 @@ export function createSharedAdapter(deps) {
       return { ok: false, changed: false, error: { code: "leaseLost", message: "existing edit lease required" } };
     }
     const requestId = request?.requestId ?? randomID();
+    if (target.kind === "shared-background" && inDirectWriteMode()) {
+      return serialize(async () => {
+        const guard = directBackgroundGuard();
+        if (!guard.ok) {
+          return {
+            ok: false, changed: false, error: guard.error, diagnostics: [], revision: 0
+          };
+        }
+        const result = await applyDirectSharedBackground(guard.page, {
+          target,
+          patch: request?.patch ?? { set: {}, unset: [] },
+          expectedRevision: request?.expectedRevision === null
+            ? null : (request?.expectedRevision ?? 0),
+          actorId: currentUserId?.() ?? null,
+          requestId,
+          isGM: true,
+          isBoundLayoutPage: typeof isBoundLayoutPage === "function" ? isBoundLayoutPage : null
+        });
+        if (result?.ok === true) {
+          return {
+            ok: true,
+            changed: result.changed !== false,
+            revision: result.revision ?? 0,
+            diagnostics: [],
+            target,
+            requestId
+          };
+        }
+        const reason = result?.reason ?? "storage-failed";
+        const code = reason === "missing" ? "missing-target"
+          : reason === "uncertain" ? "storage-failed"
+            : ["staleRevision", "unsupported-version", "forbidden", "invalid", "incompatible",
+              "locked", "leaseLost", "storage-failed"].includes(reason)
+              ? reason : "storage-failed";
+        return {
+          ok: false,
+          changed: false,
+          error: { code, message: reason },
+          diagnostics: [],
+          revision: result?.revision ?? 0
+        };
+      });
+    }
     return serialize(async () => {
       const reply = await requestEditReply({
         type: "applyAppearance",

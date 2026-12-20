@@ -340,11 +340,18 @@ export function createPrivateAdapter(deps = {}) {
   function read(rawTarget) {
     const context = contextFor(rawTarget);
     if (!context.ok) return unavailableSnapshot(context.error);
-    return readSettingsSnapshot({
+    const snapshot = readSettingsSnapshot({
       target: context.target,
       rawEnvelope: context.source.raw,
       legacy: legacyFor(context.target, context.source, context.workspace)
     });
+    // The owner-bound context above is the trusted workspace read. Expose its
+    // revision so panels can carry it into plan/apply without re-reading or
+    // silently rebasing a stale request at write time.
+    if (Number.isInteger(context.status?.rev)) {
+      snapshot.workspaceRevision = context.status.rev;
+    }
+    return snapshot;
   }
 
   function plan(rawTarget, request = {}) {

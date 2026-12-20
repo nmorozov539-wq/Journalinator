@@ -26,6 +26,9 @@ import { SETTINGS } from "./types.mjs";
 import { getContainerIds } from "../store/containers.mjs";
 import { resolveLayoutPage } from "../store/desk-binding.mjs";
 import { privateStore, inspectWorkspace } from "../store/private-store.mjs";
+import { notesStore } from "../store/notes-store.mjs";
+import { directModeWritable } from "../store/direct-permissions.mjs";
+import { isDirectWriteMode } from "../store/write-mode.mjs";
 import { requestEditReply } from "../socket.mjs";
 import { authorityEpoch } from "../edit-session.mjs";
 import { findPrivateCoordinator } from "../private/private-session.mjs";
@@ -137,11 +140,18 @@ export function createAppearanceRuntime({
       return projectLegacyViewer(getTheme(themeId), themeId);
     }
   });
+  const resolvedLayoutPage = () => {
+    const ids = getContainerIds();
+    return ids ? resolveLayoutPage(null, { ids }) : null;
+  };
+  const isBoundLayoutPage = page => {
+    if (!page || page.type !== "fvtt-journalinator.layout") return false;
+    const ids = getContainerIds();
+    if (!ids?.layoutPage || page.id !== ids.layoutPage) return false;
+    return resolvedLayoutPage() === page;
+  };
   const shared = createSharedAdapter({
-    getLayoutPage: () => {
-      const ids = getContainerIds();
-      return ids ? resolveLayoutPage(null, { ids }) : null;
-    },
+    getLayoutPage: resolvedLayoutPage,
     getNotePage: id => {
       const ids = getContainerIds();
       return ids ? globalThis.game?.journal?.get(ids.shared)?.pages?.get(id) ?? null : null;
@@ -152,7 +162,11 @@ export function createAppearanceRuntime({
     currentUserId,
     isGM,
     hasActiveGM,
-    randomID
+    randomID,
+    isDirectWriteMode,
+    directModeWritable,
+    isSharedSchemaCurrent: () => notesStore.getSchemaStatus().current,
+    isBoundLayoutPage
   });
   const privateAdapter = createPrivateAdapter({
     getWorkspacePage: workspaceId => privateStore.findById(workspaceId) ?? null,

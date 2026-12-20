@@ -332,7 +332,9 @@ export async function createV2NotePage(shared, fields, senderUserId, {
   const seeded = seededSkin(skin, id);
   const card = buildInitialCard(fields, seeded, senderUserId);
   const localBoardId = placeNewMember(layout.system.subBoards, card, "cards", requestedBoardId);
-  if (!localBoardId) return { error: "destination" };
+  // The initial point is not on any board's cork (or not on the explicitly requested board).
+  // Report that distinctly from a later destination/race failure so the UI can explain it.
+  if (!localBoardId) return { error: "offBoard" };
   card.boardId = localBoardId;
 
   let createdAt = 0;
