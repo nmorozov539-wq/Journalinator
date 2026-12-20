@@ -15,6 +15,7 @@ import {
 import { installPrivateSaveTransport, registerSocket } from "./socket.mjs";
 import { invalidateDirectEditSessions, restoreDirectEditConnection } from "./socket/direct-editor.mjs";
 import { registerHistoryHooks } from "./history.mjs";
+import { applyVisualThemeSettingChange } from "./app/visual-style.mjs";
 import { registerActivityHooks } from "./activity.mjs";
 import {
   broadcastAuthorityReset, initializeAuthority, startEditExpiry, startEditResync
@@ -23,7 +24,6 @@ import {
   authorityLockName, hasWriteAuthority, startWriteAuthority, suspendWriteAuthority
 } from "./socket/authority.mjs";
 import JournalApp, { isRestoringSceneControl } from "./app/journal-app.mjs";
-import { applyDefaultWood, WOOD_DEFAULT_SETTING } from './appearance/default-background.mjs';
 import { shouldOpenSceneControl } from "./app/scene-control.mjs";
 import { privateStore, startPrivateTransferExpiry } from "./store/private-store.mjs";
 import { t } from "./i18n.mjs";
@@ -86,8 +86,17 @@ Hooks.once("init", () => {
     [`${MODULE_ID}.history`]: HistoryModel
   });
   registerContainerSettings();
+  // Foundry localizes the name and choice keys when rendering client settings.
   game.settings.register(MODULE_ID, "visualStyle", {
-    scope: "client", config: false, type: String, default: "fantasy"
+    name: "JN.VisualStyle.BoardNoteStyle",
+    scope: "client", config: true, type: String, default: "fantasy",
+    choices: {
+      fantasy: "JN.VisualStyle.Fantasy",
+      standard: "JN.VisualStyle.Standard"
+    },
+    onChange: value => {
+      applyVisualThemeSettingChange(value, globalThis.document);
+    }
   });
   game.settings.register(MODULE_ID, "canvasGrid", {
     scope: "client", config: false, type: Boolean, default: true
@@ -98,7 +107,6 @@ Hooks.once("init", () => {
   game.settings.register(MODULE_ID, "boardTheme", {
     scope: "client", config: false, type: String, default: "dark-wood"
   });
-  game.settings.register(MODULE_ID,WOOD_DEFAULT_SETTING,{scope:'client',config:false,type:Boolean,default:false});
   // The viewer's one note-creation default, shared by the shared and private canvases.
   game.settings.register(MODULE_ID, "noteCreation", {
     scope: "client", config: false, type: Object, default: {}
@@ -311,10 +319,6 @@ Hooks.once("ready", async () => {
   startPrivateTransferExpiry();
   Hooks.callAll("journalinatorRegisterThemes", game.journalinator?.themes);
   await startAppearanceRuntime();
-  try {
-    await applyDefaultWood({settings:game.settings,user:game.user,activeGM:game.users.activeGM,
-      appearance:game.journalinator?.appearance});
-  } catch(error) { console.warn('Journalinator: default background could not be applied',error); }
   // Catch changes that raced the first reconcile before the user listeners were installed.
   if (game.users?.activeGM?.id === game.user.id && hasWriteAuthority()) {
     try {

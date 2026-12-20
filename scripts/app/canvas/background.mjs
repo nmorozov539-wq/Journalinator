@@ -12,6 +12,8 @@
  * `selectionBar` so the selected-note toolbar receives the same facade.
  */
 import { paintBackground } from "../background-painter.mjs";
+import { isDeskBackground } from "../../appearance/desk-surfaces.mjs";
+import { createDeskSurfaceController } from "./desk-surface.mjs";
 
 export function createBackgroundController(host) {
   host.backgroundPainter = null;
@@ -21,6 +23,12 @@ export function createBackgroundController(host) {
   host.backgroundAppearance = null;
   host.backgroundAppearanceSignature = null;
   host.backgroundRenderer = null;
+  host.deskSurface = null;
+
+  function disposeDeskSurface() {
+    host.deskSurface?.dispose?.();
+    host.deskSurface = null;
+  }
 
   /**
    * Connects or disconnects the canonical appearance paint path. The host supplies the
@@ -28,24 +36,43 @@ export function createBackgroundController(host) {
    * a target or reads a setting itself. Passing null/undefined restores the legacy CSS board.
    */
   function setAppearance(appearance = null, backgroundResolved = null) {
+    const marker = isDeskBackground(backgroundResolved);
     const signature = backgroundResolved ? JSON.stringify(backgroundResolved) : null;
-    if (host.appearance === appearance && host.backgroundAppearanceSignature === signature
-        && host.backgroundRenderer === appearance?.renderers?.renderBackground && host.backgroundPaint) return host;
+    const renderer = marker ? null : (appearance?.renderers?.renderBackground ?? null);
+    if (marker) {
+      if (host.appearance === appearance && host.backgroundAppearanceSignature === signature
+          && host.backgroundRenderer === null && host.deskSurface) return host;
+    } else if (host.appearance === appearance && host.backgroundAppearanceSignature === signature
+        && host.backgroundRenderer === appearance?.renderers?.renderBackground && host.backgroundPaint) {
+      return host;
+    }
     host.appearance = appearance ?? null;
     host.backgroundAppearance = backgroundResolved ?? null;
     host.backgroundAppearanceSignature = signature;
-    host.backgroundRenderer = appearance?.renderers?.renderBackground ?? null;
+    host.backgroundRenderer = renderer;
     host.backgroundPaint = null;
     host.backgroundPaintKey = null;
     host.backgroundPaintFor = null;
     host.selectionBar?.setAppearance?.(host.appearance);
-    if (host.appearance && host.backgroundAppearance) {
+    if (marker) {
+      host.backgroundPainter?.dispose?.();
+      host.backgroundPainter = null;
       // CSS uses this attribute to hide the legacy ::before/::after board layers.
       host.root.dataset.jnAppearance = "on";
+      if (!host.deskSurface && host.backgroundLayer) {
+        host.deskSurface = createDeskSurfaceController(host.backgroundLayer);
+      }
+      host.deskSurface?.setMarker?.(host.backgroundAppearance);
       paint();
     } else {
-      delete host.root.dataset.jnAppearance;
-      dispose();
+      disposeDeskSurface();
+      if (host.appearance && host.backgroundAppearance) {
+        host.root.dataset.jnAppearance = "on";
+        paint();
+      } else {
+        delete host.root.dataset.jnAppearance;
+        dispose();
+      }
     }
     return host;
   }
@@ -82,7 +109,13 @@ export function createBackgroundController(host) {
   }
 
   /** Paint the resolved commands into the dedicated screen-space layer. */
-  function paint(knownViewport = null) {
+  function paint(knownViewport = null, options = {}) {
+    const travel = options === true || options?.travel === true || options?.transient === true;
+    if (isDeskBackground(host.backgroundAppearance)) {
+      if (!host.backgroundLayer || !host.deskSurface) return;
+      host.deskSurface.paint(backgroundViewport(knownViewport), { travel });
+      return;
+    }
     if (!host.appearance || !host.backgroundAppearance || !host.backgroundLayer) return;
     const render = host.appearance.renderers?.renderBackground;
     if (typeof render !== "function") return;
@@ -139,6 +172,7 @@ export function createBackgroundController(host) {
     host.backgroundPaint = null;
     host.backgroundPaintKey = null;
     host.backgroundPaintFor = null;
+    disposeDeskSurface();
   }
 
   return { setAppearance, backgroundViewport, paint, panPaint, dispose };

@@ -712,26 +712,10 @@ test("a malformed ready snapshot resolves as a diagnosed fallback instead of a p
   assert.notEqual(resolved.value.interface.roles.base, "#101010");
 });
 
-test("the shared-interface target and publication resolve live values from the world palette", async () => {
+test("the shared-interface target and publication fall back from retired live bindings to stored roles", async () => {
   const gm = makeUser("GMWorldPalette000001", { isGM: true });
   const env = installFoundry({ user: gm, users: [gm] });
   const api = await startAppearanceRuntime();
-  const runtime = getAppearanceRuntime();
-
-  const viewerPalette = {
-    version: 1,
-    swatches: [{ id: "s0", color: "#111111", weight: 1 }],
-    roles: { canvas: "#000000", surface: "#111111", accent: "#222222" },
-    extractionVersion: 1
-  };
-  const worldPalette = {
-    version: 1,
-    swatches: [{ id: "s0", color: "#eeeeee", weight: 1 }],
-    roles: { canvas: "#ffffff", surface: "#eeeeee", accent: "#dddddd" },
-    extractionVersion: 1
-  };
-  runtime.sceneService.getViewerState = () => ({ status: "ready", palette: viewerPalette });
-  runtime.sceneService.getWorldState = () => ({ status: "ready", palette: worldPalette });
 
   setSetting(env, SETTINGS.sharedInterface, {
     version: 1,
@@ -745,23 +729,26 @@ test("the shared-interface target and publication resolve live values from the w
     },
     lastWrite: null
   });
+  Hooks.callAll("updateSetting", { key: `${MODULE_ID}.${SETTINGS.sharedInterface}` });
+  await flush();
 
   const resolved = api.resolve({ target: sharedInterfaceTarget });
-  assert.equal(resolved.value.tokens.base, "#eeeeee",
-    "the shared interface resolves the world surface, not the GM view");
-  assert.notEqual(resolved.value.tokens.base, "#111111");
-
-  runtime.events.emit("palette", []);
-  await flush();
+  assert.equal(resolved.value.tokens.base, "#112233",
+    "stored manual role remains effective without an automatically extracted scene palette");
+  assert.ok(resolved.diagnostics.some(diagnostic =>
+    diagnostic.code === "live-fallback" && /\/live$/.test(diagnostic.path ?? "")));
   const published = setting(env, SETTINGS.interfaceSnapshot);
   assert.deepEqual(published.interface, resolved.value);
-  assert.equal(published.interface.tokens.base, "#eeeeee");
+  assert.equal(published.interface.tokens.base, "#112233");
+  assert.equal(env.settings.has(`${MODULE_ID}.${SETTINGS.sceneSnapshot}`), false,
+    "shared-interface publication never writes scene snapshots");
 });
 
 test("viewer-target subscribers receive the broadcast settings event after a shared-interface publication", async () => {
   const gm = makeUser("GMSubscribe00000001", { isGM: true });
   const env = installFoundry({ user: gm, users: [gm] });
   const api = await startAppearanceRuntime();
+  const runtime = getAppearanceRuntime();
 
   setSetting(env, SETTINGS.sharedInterface, {
     version: 1,
@@ -775,7 +762,7 @@ test("viewer-target subscribers receive the broadcast settings event after a sha
     { target: { kind: "viewer", userId: gm.id } },
     event => events.push(event)
   );
-  Hooks.callAll("canvasReady");
+  runtime.events.emit("palette", []);
   await flush();
   unsubscribe();
 
@@ -951,54 +938,30 @@ test("missing swatch and palette color references publish their stored fallbacks
   assert.equal(snapshot.interface.roles.accent, "#fedcba");
 });
 
-test("definition registration during startup does not publish before the world palette refresh", async () => {
+test("startup publishes one shared-interface frame from stored manual values without scene snapshot writes", async () => {
   const gm = makeUser("GMStartupSources0001", { isGM: true });
   const env = installFoundry({ user: gm, users: [gm] });
   disposeAppearanceRuntime();
-  const runtime = installAppearanceRuntime();
-
-  const worldPalette = {
-    version: 1,
-    swatches: [{ id: "s0", color: "#eeeeee", weight: 1 }],
-    roles: { canvas: "#ffffff", surface: "#eeeeee", accent: "#dddddd" },
-    extractionVersion: 1
-  };
-  let refreshed = false;
-  let releaseRefresh;
-  let markRefreshStarted;
-  const refreshStarted = new Promise(resolve => { markRefreshStarted = resolve; });
-  const refreshReleased = new Promise(resolve => { releaseRefresh = resolve; });
-  runtime.sceneService.getViewerState = () => ({
-    status: refreshed ? "ready" : "idle",
-    palette: refreshed ? worldPalette : null
+  const runtime = installAppearanceRuntime({
+    createImage: () => { throw new Error("startup must not load scene images"); }
   });
-  runtime.sceneService.getWorldState = () => ({
-    status: refreshed ? "ready" : "idle",
-    palette: refreshed ? worldPalette : null
-  });
-  runtime.sceneService.refresh = () => {
-    markRefreshStarted();
-    return refreshReleased;
-  };
 
   setSetting(env, SETTINGS.sharedInterface, {
     version: 1,
     revision: 0,
-    values: {
-      interface: {
-        mode: "dark",
-        live: { source: "viewer", surfaceRole: "surface", accentRole: "accent" },
-        roles: { base: literal("#112233") }
-      }
-    },
+    values: { interface: { definitionId: "runtime-test:startup-interface" } },
     lastWrite: null
   });
 
   const writes = [];
+  const sceneWrites = [];
   const originalSet = game.settings.set;
   game.settings.set = async (mod, key, value) => {
     if (mod === MODULE_ID && key === SETTINGS.interfaceSnapshot) {
       writes.push(structuredClone(value));
+    }
+    if (mod === MODULE_ID && key === SETTINGS.sceneSnapshot) {
+      sceneWrites.push(structuredClone(value));
     }
     return originalSet(mod, key, value);
   };
@@ -1017,20 +980,15 @@ test("definition registration during startup does not publish before the world p
   });
 
   try {
-    const beginning = runtime.begin();
-    await refreshStarted;
+    await runtime.begin();
     await flush();
-    assert.deepEqual(writes, [],
-      "definition events must not publish a pre-refresh snapshot frame");
 
-    refreshed = true;
-    releaseRefresh([]);
-    await beginning;
-
-    assert.equal(writes.length, 1, "startup publishes exactly one post-refresh frame");
-    assert.equal(writes[0].interface.tokens.base, "#eeeeee",
-      "the startup frame uses the post-refresh world palette");
-    assert.notEqual(writes[0].interface.tokens.base, "#112233");
+    assert.equal(writes.length, 1, "startup publishes exactly one frame");
+    assert.equal(writes[0].interface.definitionId, "runtime-test:startup-interface");
+    assert.equal(writes[0].interface.tokens.base, "#abcdef",
+      "the startup frame uses the stored definition's manual color");
+    assert.equal(sceneWrites.length, 0, "startup never writes scene snapshots");
+    assert.equal(env.settings.has(`${MODULE_ID}.${SETTINGS.sceneSnapshot}`), false);
   } finally {
     game.settings.set = originalSet;
   }
@@ -1128,50 +1086,36 @@ test("a snapshot holding only the old 13-token subset is a diagnosed fallback", 
   assert.notEqual(resolved.value.interface.roles.base, "#123456");
 });
 
-test("a shared-interface apply before the source refresh cannot publish a pre-refresh frame", async () => {
+test("a shared-interface apply publishes manual values without any scene source refresh", async () => {
   const gm = makeUser("GMPrerefreshApply01", { isGM: true });
-  installFoundry({ user: gm, users: [gm] });
+  const env = installFoundry({ user: gm, users: [gm] });
   disposeAppearanceRuntime();
-  const runtime = installAppearanceRuntime();
-
-  const worldPalette = {
-    version: 1,
-    swatches: [{ id: "s0", color: "#eeeeee", weight: 1 }],
-    roles: { canvas: "#ffffff", surface: "#eeeeee", accent: "#dddddd" },
-    extractionVersion: 1
-  };
-  let refreshed = false;
-  let releaseRefresh;
-  let markRefreshStarted;
-  const refreshStarted = new Promise(resolve => { markRefreshStarted = resolve; });
-  const refreshReleased = new Promise(resolve => { releaseRefresh = resolve; });
-  runtime.sceneService.getViewerState = () => ({
-    status: refreshed ? "ready" : "idle",
-    palette: refreshed ? worldPalette : null
+  const runtime = installAppearanceRuntime({
+    createImage: () => { throw new Error("apply must not load scene images"); }
   });
-  runtime.sceneService.getWorldState = () => ({
-    status: refreshed ? "ready" : "idle",
-    palette: refreshed ? worldPalette : null
-  });
-  runtime.sceneService.refresh = () => {
-    markRefreshStarted();
-    return refreshReleased;
-  };
 
   const writes = [];
+  const sceneWrites = [];
   const originalSet = game.settings.set;
   game.settings.set = async (mod, key, value) => {
     if (mod === MODULE_ID && key === SETTINGS.interfaceSnapshot) {
       writes.push(structuredClone(value));
     }
+    if (mod === MODULE_ID && key === SETTINGS.sceneSnapshot) {
+      sceneWrites.push(structuredClone(value));
+    }
     return originalSet(mod, key, value);
   };
 
-  let applyPromise = null;
-  Hooks.on("journalinatorRegisterAppearance", api => {
-    applyPromise = api.settings.apply({
+  try {
+    const api = await runtime.begin();
+    await flush();
+    assert.equal(writes.length, 1, "startup publishes its one initial frame");
+    const beforeRevision = writes[0].revision;
+
+    const applied = await api.settings.apply({
       target: sharedInterfaceTarget,
-      expectedRevision: 0,
+      expectedRevision: api.settings.read(sharedInterfaceTarget).revision,
       patch: {
         set: {
           interface: {
@@ -1183,26 +1127,15 @@ test("a shared-interface apply before the source refresh cannot publish a pre-re
         unset: []
       }
     });
-  });
-
-  try {
-    const beginning = runtime.begin();
-    await refreshStarted;
-    assert.ok(applyPromise, "the registration hook started a shared-interface apply");
-    const applied = await applyPromise;
     assert.equal(applied.ok, true, applied.error?.message);
     await flush();
-    assert.deepEqual(writes, [],
-      "a direct apply before the source refresh must not publish a fallback frame");
 
-    refreshed = true;
-    releaseRefresh([]);
-    await beginning;
-
-    assert.equal(writes.length, 1, "only the post-refresh publication writes");
-    assert.equal(writes[0].revision, 1, "no pre-refresh revision was consumed");
-    assert.equal(writes[0].interface.tokens.base, "#eeeeee",
-      "the final frame uses the post-refresh world palette");
+    assert.equal(writes.length, 2, "only the applied manual frame is published after startup");
+    assert.ok(writes[1].revision > beforeRevision);
+    assert.equal(writes[1].interface.tokens.base, "#13579b",
+      "retired live binding falls back to the stored manual role");
+    assert.equal(sceneWrites.length, 0, "apply never writes scene snapshots");
+    assert.equal(env.settings.has(`${MODULE_ID}.${SETTINGS.sceneSnapshot}`), false);
   } finally {
     game.settings.set = originalSet;
   }

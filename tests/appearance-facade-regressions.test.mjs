@@ -135,46 +135,52 @@ test("saved palette references resolve, update, remove and restore through the f
   runtimeModule.disposeAppearanceRuntime();
 });
 
-test("player clients consume the active GM's persisted world palette", async () => {
+test("legacy persisted scene snapshots are ignored by viewer resolution and left intact", async () => {
   const player = makeUser("WorldPlayer00001", { name: "Player" });
   const gm = makeUser("WorldGM000000001", { isGM: true, name: "GM" });
-  const snapshot = (revision, sceneId, canvas) => ({
+  const env = installFoundry({ user: player, users: [player, gm] });
+  await makeContainers(env);
+  const legacySnapshot = {
     version: 1,
-    revision,
-    sceneId,
-    sourceKey: `hash-${sceneId}`,
+    revision: 3,
+    sceneId: "world-a",
+    sourceKey: "hash-world-a",
     publisherId: gm.id,
     authorityEpoch: "epoch-1",
     status: "ready",
-    palette: palette([["s0", canvas]], { canvas, surface: "#222222", accent: "#abcdef" })
-  });
-  const env = installFoundry({ user: player, users: [player, gm] });
-  await makeContainers(env);
-  await game.settings.set(MODULE_ID, "appearanceSceneSnapshot", snapshot(1, "world-a", "#112233"));
+    palette: palette([["s0", "#112233"]], { canvas: "#112233", surface: "#222222", accent: "#abcdef" })
+  };
+  await game.settings.set(MODULE_ID, "appearanceSceneSnapshot", structuredClone(legacySnapshot));
   const runtimeModule = await import("../scripts/appearance/runtime.mjs");
   runtimeModule.disposeAppearanceRuntime();
-  const api = await runtimeModule.startAppearanceRuntime({ createImage: () => { throw new Error("followers must not load images"); } });
+  const api = await runtimeModule.startAppearanceRuntime({ createImage: () => { throw new Error("clients must not load scene images"); } });
   const runtime = runtimeModule.getAppearanceRuntime();
   await flush();
-  const initial = runtime.sceneService.getWorldState();
-  assert.equal(initial.status, "ready");
-  assert.equal(initial.sourceKey, "hash-world-a");
-  assert.equal(initial.palette.roles.canvas, "#112233");
+  assert.equal(runtime.sceneService, undefined, "no viewer/world extraction service exists");
+  assert.equal(runtime.publisher, undefined, "no scene snapshot publisher exists");
+  assert.deepEqual(game.settings.get(MODULE_ID, "appearanceSceneSnapshot"), legacySnapshot,
+    "legacy snapshot data is preserved untouched");
 
-  await game.settings.set(MODULE_ID, "appearanceSceneSnapshot", snapshot(2, "world-b", "#445566"));
+  const target = { kind: "viewer", userId: player.id };
+  const applied = await api.settings.apply({
+    target,
+    expectedRevision: api.settings.read(target).revision,
+    patch: {
+      set: {
+        backgroundMode: "personal",
+        personalBackground: { color: literal("#445566") }
+      },
+      unset: []
+    }
+  });
+  assert.equal(applied.ok, true, applied.error?.message);
+  assert.equal(api.resolve({ target }).value.background.color, "#445566",
+    "viewer resolution uses stored manual color, not the legacy scene snapshot");
   Hooks.callAll("updateSetting", { key: "appearanceSceneSnapshot" });
   await flush(12);
-  const updated = runtime.sceneService.getWorldState();
-  assert.equal(updated.sourceKey, "hash-world-b");
-  assert.equal(updated.palette.roles.canvas, "#445566");
-
-  gm.active = false;
-  Hooks.callAll("updateSetting", { key: "appearanceSceneSnapshot" });
-  await flush(12);
-  const noGM = runtime.sceneService.getWorldState();
-  assert.equal(noGM.palette.roles.canvas, "#445566", "last-good snapshot survives without an active GM");
+  assert.deepEqual(game.settings.get(MODULE_ID, "appearanceSceneSnapshot"), legacySnapshot,
+    "legacy snapshot updates are ignored and never rewritten");
   runtimeModule.disposeAppearanceRuntime();
-  void api;
 });
 
 test("runtime resolves explicit, creator, note-author and neutral pin colours", async () => {

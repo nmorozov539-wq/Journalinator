@@ -838,91 +838,24 @@ test("rerender preserves the expanded row, focus and scroll offset", () => {
   assert.equal(host.querySelector(".jn-ap-canvas-editor").scrollTop, 24);
 });
 
-test("parent keeps the Canvas content below fixed tabs and utilities", async () => {
+test("the desk Appearance parent no longer mounts Canvas, picture-picker or scene controls", () => {
   const facade = createFacade();
   const { panel, host } = mountParent(facade);
-  panel.requestTab("canvas");
-  const child = panel.canvasPanel;
-  assert.ok(child);
-  assert.equal(host.querySelectorAll(".jn-ap-canvas-editor").length, 1);
-  assert.ok(host.querySelector(".jn-ap-tabs"));
-  assert.ok(host.querySelector(".jn-ap-utilities"));
-  assert.ok(host.querySelector(".jn-ap-content .jn-ap-canvas-editor"));
-  assert.equal(host.querySelector('[data-ap-action="new"]'), null,
-    "the Canvas tab has no New background workflow");
-  assert.ok(host.querySelector('[data-ap-action="scene"]'));
+  assert.equal(panel.canvasPanel, undefined);
+  assert.equal(host.querySelector(".jn-ap-canvas-editor"), null);
+  assert.equal(host.querySelector(".jn-ap-tabs"), null);
+  assert.equal(host.querySelector(".jn-ap-utilities"), null);
+  assert.equal(host.querySelector('[data-ap-action="scene"]'), null);
+  assert.equal(host.querySelector('[data-ap-action="new"]'), null);
+  assert.equal(host.querySelector('[data-ap-canvas-preset]'), null);
+  assert.equal(host.querySelectorAll("[data-ap-desk-surface]").length, 10);
+  assert.equal(host.querySelector('[data-ap-desk-surface="night"]').getAttribute("aria-pressed"), "true");
 
   panel.render();
-  assert.equal(panel.canvasPanel, child);
-  assert.equal(host.querySelectorAll(".jn-ap-canvas-editor").length, 1);
-
-  panel.requestTab("interface");
-  assert.equal(host.querySelectorAll(".jn-ap-canvas-editor").length, 0);
-  panel.requestTab("canvas");
-  assert.equal(panel.canvasPanel, child);
-});
-
-test("parent retargets only the Canvas child and preserves an unrelated Interface state", () => {
-  const facade = createFacade();
-  const { panel } = mountParent(facade);
-  const changed = panel.setBackgroundContext({
-    target: PRIVATE_TARGET, root: "background", modePersonal: false
-  });
-  assert.equal(changed, true);
-  assert.equal(panel.canvasPanel, null);
-  panel.requestTab("canvas");
-  assert.deepEqual(panel.canvasPanel.target, PRIVATE_TARGET);
-});
-
-test("Canvas without a background target renders the compact unavailable state", async () => {
-  const facade = createFacade();
-  const { panel, host } = mountParent(facade, { backgroundTarget: null });
-  panel.requestTab("canvas");
-
-  assert.equal(panel.canvasPanel, null);
-  assert.ok(host.querySelector(".jn-ap-canvas-disabled"));
-  assert.match(host.querySelector(".jn-ap-canvas-disabled").textContent, /unavailable/);
-  assert.equal(panel.isDirty(), false);
-  assert.equal(host.querySelector('[data-ap-action="notices"]'), null,
-    "the unavailable state is plain text, not a notice popover");
-});
-
-test("the shared utility row drives the Canvas scene toggle", async () => {
-  const facade = createFacade({
-    scenario: { palettes: { world: { roles: { canvas: "#336699" } } } }
-  });
-  const { panel, host, backgroundPreviews } = mountParent(facade);
-  panel.requestTab("canvas");
-
-  const toggle = host.querySelector('[data-ap-action="scene"]');
-  assert.equal(toggle.getAttribute("role"), "switch");
-  assert.equal(toggle.getAttribute("aria-checked"), "false");
-  click(toggle);
-  await panel.save();
-
-  assert.equal(panel.canvasPanel.sceneOn, true);
-  assert.equal(host.querySelector('[data-ap-action="scene"]').getAttribute("aria-checked"), "true");
-  assert.deepEqual(facade.state.applies.at(-1).patch.set.background.live, { source: "world", role: "canvas" });
-  assert.equal(backgroundPreviews.at(-1).color, "#336699");
-
-  click(host.querySelector('[data-ap-action="scene"]'));
-  await panel.save();
-  assert.equal(panel.canvasPanel.sceneOn, false);
-  assert.equal(facade.state.applies.at(-1).patch.set.background.live, null);
-});
-
-test("parent notices show Canvas diagnostics inline with Dismiss", () => {
-  const facade = createFacade({ shared: backgroundValues({
-    texture: { enabled: true, definitionId: "test:texture-missing" }
-  }) });
-  const { panel, host } = mountParent(facade);
-  panel.requestTab("canvas");
-
-  const banner = host.querySelector(".jn-ap-notices");
-  assert.ok(banner && !banner.hidden, "the notice is an inline banner");
-  assert.match(banner.textContent, /test:texture-missing/);
-  const dismiss = banner.querySelector('[data-ap-action="notices-close"]');
-  assert.ok(dismiss);
-  click(dismiss);
-  assert.equal(host.querySelector(".jn-ap-notices").hidden, true);
+  assert.equal(host.querySelector(".jn-ap-canvas-editor"), null);
+  assert.equal(host.querySelector("[data-ap-theme]"), null);
+  assert.equal(host.querySelector("select"), null);
+  panel.destroy();
+  panel.destroy();
+  host.remove();
 });

@@ -35,7 +35,8 @@ import { personalPresetId } from "../../appearance/presets.mjs";
 import { normalizeTemplateMeta } from "../../templates.mjs";
 import { creationTypeForNote } from "../creation-registry.mjs";
 import { AppearancePanel } from "../appearance-panel.mjs";
-import { bindAppearanceRoot } from "../appearance-roots.mjs";
+import { bindOwnedAppearanceRoot } from "../appearance-roots.mjs";
+import { currentDeskBackground, subscribeDeskAppearance } from "./desk-appearance.mjs";
 import {
   ensureLinkPenDefault, persistLinkPenDefault, waitForLinkPenDefault
 } from "../../appearance/link-creation.mjs";
@@ -97,12 +98,7 @@ function notePresetLocalId() {
   return `note-${Date.now().toString(36)}-${random}`.toLowerCase().slice(0, 80);
 }
 
-/** Current scene label for the scene-palette status line. */
-function appearanceSceneName() {
-  return globalThis.canvas?.scene?.name ?? game.scenes?.active?.name ?? "";
-}
-
-/** Foundry FilePicker bridge for Canvas texture/picture/frame and quick note-image assets. */
+/** Foundry FilePicker bridge for quick note-image assets. */
 export function pickAppearanceImage() {
   return pickImagePath();
 }
@@ -546,12 +542,31 @@ export function createAppearanceBridge(host) {
   let appearancePanel = null;
   let appearanceBinding = null;
   let appearanceOpen = false;
-  let appearanceContext = null;
   let appearanceChangeUnsubscribe = null;
   let linkPenDefaultUnsubscribe = null;
   let lastAppliedTheme = null;
   let onToolbarPointerDown = null;
   let toolbarPointerTarget = null;
+  let deskAppearanceUnsubscribe = null;
+
+  /** Repaint both retained canvases from the viewer's local desk preference. */
+  function applyDeskBackground() {
+    const appearance = appearanceFacade();
+    const background = appearance ? currentDeskBackground() : null;
+    for (const canvas of [host._sharedCanvas?.(), host._privateWorkspace?.()?.canvas]) {
+      if (!canvas?.setAppearance) continue;
+      try { canvas.setAppearance(appearance, background); } catch { /* keep previous paint */ }
+    }
+  }
+
+  function ensureDeskAppearanceSubscription() {
+    if (typeof deskAppearanceUnsubscribe === "function") return;
+    try {
+      deskAppearanceUnsubscribe = subscribeDeskAppearance(() => applyDeskBackground());
+    } catch {
+      deskAppearanceUnsubscribe = null;
+    }
+  }
 
   function penTheme() {
     return getTheme(game.settings.get("fvtt-journalinator", "boardTheme") ?? "stylized");
@@ -1307,39 +1322,22 @@ export function createAppearanceBridge(host) {
     return true;
   }
 
-  /** Repaint the live board when an appearance change arrives during in-place editing. */
+  /** Repaint the live board from the viewer's local desk preference during refreshes. */
   function refreshBackground() {
-    const appearance = appearanceFacade();
-    const target = appearanceContext?.backgroundTarget;
-    if (!appearance || !target) return;
-    try {
-      const resolved = appearance.resolve({ target });
-      const value = resolved?.value ?? null;
-      const background = value?.background ?? value ?? null;
-      const canvas = host._currentView() === "private"
-        ? host._privateWorkspace().canvas : host._sharedCanvas();
-      canvas?.setAppearance?.(appearance, background);
-    } catch {
-      // A transiently unavailable background keeps the previous paint.
-    }
+    applyDeskBackground();
   }
 
-  /** Bind the live appearance root and record the render's appearance context. */
+  /** Bind the live appearance root to the local desk interface. */
   function bindRoot(root, context) {
-    const appearanceAvailable = Boolean(context.appearanceAvailable);
+    const appearance = appearanceFacade();
+    const appearanceAvailable = Boolean(context.appearanceAvailable && appearance);
     appearanceBinding?.dispose();
     appearanceBinding = appearanceAvailable
-      ? bindAppearanceRoot(appearanceFacade(), root, context.appearanceInterface)
+      ? bindOwnedAppearanceRoot(appearance, root, game.user)
       : null;
-    appearanceContext = {
-      boardOptions: context.themeList,
-      selectedBoard: context.themeChoice,
-      backgroundTarget: context.appearanceBackgroundTarget,
-      backgroundRoot: context.appearanceBackgroundRoot,
-      backgroundModePersonal: context.appearanceModePersonal
-    };
-    // Announce only real changes: a re-render of the same theme (including the cached scene
-    // theme) must not spam the hook, but a scene palette regeneration must.
+    ensureDeskAppearanceSubscription();
+    applyDeskBackground();
+    // Announce only real changes: a re-render of the same theme must not spam the hook.
     if (themeApplicationChanged(lastAppliedTheme, context.themeObj)) {
       lastAppliedTheme = { id: context.themeObj.id, theme: context.themeObj };
       Hooks.callAll("journalinatorThemeChanged", context.themeObj.id, context.themeObj);
@@ -1456,75 +1454,32 @@ export function createAppearanceBridge(host) {
     appearanceOpen = false;
     if (typeof appearanceChangeUnsubscribe === "function") appearanceChangeUnsubscribe();
     appearanceChangeUnsubscribe = null;
+    if (typeof deskAppearanceUnsubscribe === "function") deskAppearanceUnsubscribe();
+    deskAppearanceUnsubscribe = null;
   }
 
   function ensureAppearancePanel(hostElement, details) {
     if (!hostElement) return null;
-    const appearance = appearanceFacade();
-    if (!appearance) return null;
+    if (!appearanceFacade()) return null;
     if (!appearancePanel) {
       appearancePanel = new AppearancePanel({
-        appearance,
-        user: game.user,
         t,
         escape: foundry.utils.escapeHTML,
-        selectedBoard: appearanceContext?.selectedBoard ?? null,
-        backgroundTarget: appearanceContext?.backgroundTarget ?? null,
-        backgroundRoot: appearanceContext?.backgroundRoot ?? "background",
-        backgroundModePersonal: Boolean(appearanceContext?.backgroundModePersonal),
-        pickImage: pickAppearanceImage,
-        onPreview: value => appearanceBinding?.update(value),
-        onPreviewBackground: value => {
-          const canvas = host._currentView() === "private"
-            ? host._privateWorkspace().canvas : host._sharedCanvas();
-          canvas.setAppearance(appearanceFacade(), value);
-        },
-        onCanvasAfterSave: () => {
-          const current = host.element?.querySelector?.(".journalinator-appearance") ?? details;
-          appearanceOpen = false;
-          if (current) current.open = false;
-          appearancePanel?.destroy();
-          appearancePanel = null;
-          host.render();
-        },
-        onAfterSave: () => {
-          const current = host.element?.querySelector?.(".journalinator-appearance") ?? details;
-          appearanceOpen = false;
-          if (current) current.open = false;
-          appearancePanel?.destroy();
-          appearancePanel = null;
-          host.render();
-        },
         onRequestClose: () => {
           const current = host.element?.querySelector?.(".journalinator-appearance") ?? details;
           appearanceOpen = false;
           if (current) current.open = false;
           appearancePanel?.destroy();
           appearancePanel = null;
-        },
-        getSceneName: appearanceSceneName
+        }
       });
       appearancePanel.mount(hostElement);
       return appearancePanel;
     }
-    const context = appearanceContext ?? {};
-    // A private workspace removal/acceptance changes the Canvas target while
-    // the dropdown may still be open. Retarget only the Canvas child so an
-    // unrelated dirty Interface draft survives.
-    appearancePanel.setBackgroundContext({
-      target: context.backgroundTarget ?? null,
-      root: context.backgroundRoot ?? "background",
-      modePersonal: Boolean(context.backgroundModePersonal)
-    });
-    appearancePanel.boardOptions = context.boardOptions ?? appearancePanel.boardOptions;
-    appearancePanel.selectedBoard = context.selectedBoard
-      ?? appearancePanel.selectedBoard;
     if (appearancePanel.panel && appearancePanel.panel.parentElement !== hostElement) {
       hostElement.append(appearancePanel.panel);
     }
-    appearancePanel.refreshIfStale();
-    // A re-render creates a new app root and binding; repaint the draft preview.
-    appearancePanel.preview();
+    appearancePanel.refresh();
     return appearancePanel;
   }
 
@@ -1536,10 +1491,9 @@ export function createAppearanceBridge(host) {
       onToolbarPointerDown = ev => {
         for (const dropdown of toolbarPointerTarget?.querySelectorAll(".jn-toolbar-dropdown") ?? []) {
           if (dropdown.contains(ev.target)) continue;
-          if (dropdown.classList.contains("journalinator-appearance") && appearancePanel?.isDirty()) {
-            // A dirty Appearance draft blocks outside-click dismissal; the panel
-            // shows its own Discard / Keep editing confirmation instead.
+          if (dropdown.classList.contains("journalinator-appearance") && appearancePanel) {
             appearancePanel.requestClose();
+            dropdown.open = false;
             continue;
           }
           dropdown.open = false;
@@ -1555,10 +1509,8 @@ export function createAppearanceBridge(host) {
         if (dropdown.classList.contains("journalinator-appearance") && appearancePanel) {
           event.stopPropagation();
           appearancePanel.requestClose();
-          if (!appearancePanel.isDirty()) {
-            dropdown.open = false;
-            dropdown.querySelector("summary").focus();
-          }
+          dropdown.open = false;
+          dropdown.querySelector("summary").focus();
           return;
         }
         event.stopPropagation();
@@ -1572,13 +1524,8 @@ export function createAppearanceBridge(host) {
         appearanceOpen = appearanceDetails.open;
         if (appearanceDetails.open) {
           ensureAppearancePanel(appearanceDetails.querySelector(".jn-ap-host"), appearanceDetails);
-        } else if (appearancePanel?.isDirty()) {
-          // Native details toggling cannot discard a draft: reopen and ask.
-          appearanceDetails.open = true;
-          appearanceOpen = true;
-          appearancePanel.requestClose();
         } else if (appearancePanel) {
-          appearancePanel.requestClose({ force: true });
+          appearancePanel.requestClose();
         }
       });
       if (appearanceOpen) {

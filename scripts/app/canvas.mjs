@@ -1467,7 +1467,7 @@ export default class JournalCanvas {
     const known = viewportSize && Number(viewportSize.width) > 0 && Number(viewportSize.height) > 0
       ? { width: Number(viewportSize.width), height: Number(viewportSize.height) }
       : null;
-    this.background.paint(known);
+    this.background.paint(known, { travel: true });
   }
 
   /**

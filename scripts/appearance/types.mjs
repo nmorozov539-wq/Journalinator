@@ -11,6 +11,7 @@ export const SCHEMA_VERSION = 1;
 export const ENVELOPE_VERSION = 1;
 export const PRESET_VERSION = 1;
 export const PALETTE_VERSION = 1;
+/** Retained for stored palette schema compatibility; automatic extraction is retired. */
 export const EXTRACTION_VERSION = 1;
 
 /** The six appearance domains. `viewer` is an aggregate target, not a domain. */
@@ -66,6 +67,7 @@ export const TARGET_CATEGORIES = Object.freeze({
 export const SETTINGS = Object.freeze({
   preferences: "appearancePreferences",
   library: "appearanceLibrary",
+  // Retained for stored-data compatibility; extraction is retired and this key is never written.
   sceneSnapshot: "appearanceSceneSnapshot",
   sharedInterface: "appearanceSharedInterface",
   interfaceSnapshot: "appearanceInterfaceSnapshot"

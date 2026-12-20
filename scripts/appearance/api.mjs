@@ -397,13 +397,14 @@ export function createAppearanceApi(deps) {
   });
 
   const palettes = palettesService ?? Object.freeze({
-    extract: () => Promise.resolve({ palette: null, diagnostics: [{ code: "unavailable", message: "palette service is unavailable" }] }),
     save: () => Promise.resolve({ ok: false }),
     get: () => null,
     list: () => [],
     remove: () => Promise.resolve({ ok: false }),
-    refresh: () => Promise.resolve({ ok: false }),
-    status: () => ({ viewer: null, world: null })
+    status: () => ({
+      viewer: { status: "retired", hasPalette: false },
+      world: { status: "retired", hasPalette: false }
+    })
   });
 
   const renderers = Object.freeze({

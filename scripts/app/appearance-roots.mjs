@@ -3,25 +3,19 @@
  *
  * The appearance API never discovers roots. This adapter only binds the roots
  * the application hands it: the JournalApp window content and our own dialogs,
- * popovers and menus. It never touches `document.body`, Foundry-native windows
- * or another module's DOM.
+ * popovers and menus. Tokens come from the viewer's local desk preference, and
+ * owned roots subscribe only to local desk changes so legacy shared/viewer
+ * interface updates can never resurrect an old palette.
  */
-import { appearanceTargetFor } from "./appearance-panel.mjs";
 import { applyVisualStyle } from "./visual-style.mjs";
+import {
+  currentDeskInterface, subscribeDeskAppearance
+} from "./journal-app/desk-appearance.mjs";
 
 const NOOP = Object.freeze({ update() {}, dispose() {} });
 
-/** Resolves the interface value for one target, or null when unavailable. */
-function resolveInterfaceFor(appearance, target) {
-  if (!appearance || !target) return null;
-  try {
-    const resolved = appearance.resolve({ target });
-    const value = resolved?.value;
-    if (!value) return null;
-    return value.interface ?? value;
-  } catch {
-    return null;
-  }
+function preferenceOptions(user) {
+  return user?.id ? { userId: user.id } : {};
 }
 
 /**
@@ -40,27 +34,28 @@ export function bindAppearanceRoot(appearance, root, resolvedInterface) {
 
 /**
  * One-shot binding for an owned root whose lifecycle is managed by a native
- * Foundry dialog (private administration). It paints the resolved interface but
- * does not subscribe; the root is expected to be short-lived and single-render.
+ * Foundry dialog (private administration). The desk interface is current at
+ * paint time; no stale interface subscription is installed.
  */
 export function bindCurrentAppearanceRoot(appearance, root, user) {
-  if (!appearance || !root || !user) return NOOP;
-  return bindAppearanceRoot(appearance, root, resolveInterfaceFor(appearance, appearanceTargetFor(user)));
+  if (!appearance || !root) return NOOP;
+  return bindAppearanceRoot(appearance, root, currentDeskInterface(preferenceOptions(user)));
 }
 
 /**
- * Binds a root to the current viewer/GM interface and keeps it live until the
- * returned binding is disposed. The root must be owned by Journalinator.
+ * Binds a root to the current viewer desk interface and keeps it live until the
+ * returned binding is disposed. Only local desk changes update the root.
  */
 export function bindOwnedAppearanceRoot(appearance, root, user) {
-  if (!appearance || !root || !user) return NOOP;
-  const target = appearanceTargetFor(user);
-  let binding = bindAppearanceRoot(appearance, root, resolveInterfaceFor(appearance, target));
+  if (!appearance || !root) return NOOP;
+  const options = preferenceOptions(user);
+  const binding = bindAppearanceRoot(appearance, root, currentDeskInterface(options));
   let unsubscribe = null;
   try {
-    unsubscribe = appearance.subscribe({ target }, () => {
-      binding.update(resolveInterfaceFor(appearance, target));
-    });
+    unsubscribe = subscribeDeskAppearance(event => {
+      if (!event.surfaceChanged) return;
+      try { binding.update(event.interface); } catch { /* binding may be disposed */ }
+    }, options);
   } catch {
     unsubscribe = null;
   }

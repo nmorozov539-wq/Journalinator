@@ -2,11 +2,14 @@
  * Runtime assembly for the appearance API.
  *
  * All Foundry/global access lives here or in the adapters and the extracted runtime
- * modules: `runtime/environment.mjs` (identity, scene reads, image loading),
- * `runtime/context.mjs` (stored resolution inputs), `runtime/palette-service.mjs`,
- * `runtime/legacy-bridge.mjs`, `runtime/preload.mjs` (target inventory and cache warming)
- * and `runtime/hooks.mjs` (Foundry hook wiring). Pure registry, resolver and render modules
- * stay importable in bare Node. This file remains the composition root and lifecycle owner.
+ * modules: `runtime/environment.mjs` (identity and route helpers),
+ * `runtime/context.mjs` (stored resolution inputs), `runtime/palette-service.mjs`
+ * (saved/manual palette library), `runtime/legacy-bridge.mjs`, `runtime/preload.mjs`
+ * (target inventory and cache warming) and `runtime/hooks.mjs` (Foundry hook wiring).
+ * Automatic scene colour extraction is retired: no scene images are sampled, no
+ * viewer/world palettes are derived and no scene snapshots are published. Pure registry,
+ * resolver and render modules stay importable in bare Node. This file remains the
+ * composition root and lifecycle owner.
  */
 import { createEventHub } from "./events.mjs";
 import { createRegistry, definitionRegistry } from "./registry.mjs";
@@ -17,7 +20,6 @@ import { createSharedAdapter } from "./adapters/shared.mjs";
 import { createPrivateAdapter } from "./adapters/private.mjs";
 import { createSharedInterfaceAdapter } from "./adapters/shared-interface.mjs";
 import { createPresets } from "./presets.mjs";
-import { createSceneService, createWorldSnapshotPublisher, WORLD_STREAM } from "./scene-service.mjs";
 import { createSharedInterfacePublisher, readPublishedInterface } from "./shared-interface.mjs";
 import { createAppearanceApi } from "./api.mjs";
 import { getTheme, listThemes } from "../styles/themes.mjs";
@@ -33,7 +35,7 @@ import { requestEditReply } from "../socket.mjs";
 import { authorityEpoch } from "../edit-session.mjs";
 import { findPrivateCoordinator } from "../private/private-session.mjs";
 import {
-  createSceneLoader, currentUserId, getRoute, hasActiveGM, isActiveGM, isGM, randomID, sceneReader
+  currentUserId, getRoute, hasActiveGM, isActiveGM, isGM, randomID
 } from "./runtime/environment.mjs";
 import {
   playerColorFor, privateWorkspaceSnapshot, sharedNotePage, targetPinPlayers
@@ -75,16 +77,6 @@ function diagnosticsKey(diagnostics) {
 }
 
 let runtime = null;
-
-function setupWorldPublisher(settings) {
-  return createWorldSnapshotPublisher({
-    readSnapshot: () => settings.get(SETTINGS.sceneSnapshot),
-    writeSnapshot: value => settings.set(SETTINGS.sceneSnapshot, value),
-    isActiveGM: () => isGM() && globalThis.game?.users?.activeGM?.id === currentUserId(),
-    getPublisherId: currentUserId,
-    getAuthorityEpoch: () => authorityEpoch?.() ?? null
-  });
-}
 
 function fallbackSettings() {
   return {
@@ -202,17 +194,8 @@ export function createAppearanceRuntime({
     onChanged: () => { void publishSharedInterface(); }
   });
 
-  const publisher = setupWorldPublisher(settings);
-  const sceneService = createSceneService({
-    sourceReader: stream => sceneReader(stream, WORLD_STREAM),
-    loader: createSceneLoader(createImage),
-    snapshotPublisher: publisher
-  });
-
   const palettesService = createPaletteService({
     library: preferences,
-    sceneService,
-    loadPixels: createSceneLoader(createImage),
     onChange: () => eventHub.emit("palette", [])
   });
 
@@ -282,8 +265,9 @@ export function createAppearanceRuntime({
     isReady: () => runtime?.ready === true,
     getContext: target => {
       const values = {};
-      const viewerPalette = sceneService.getViewerState().palette;
-      const worldPalette = sceneService.getWorldState().palette;
+      // Automatic scene palettes are retired; any stored live binding falls back
+      // to its explicit literal/manual color or saved swatch/fallback.
+      values.livePalettes = { viewer: null, world: null };
       if (target?.kind === "viewer") {
         const sharedRead = shared.read({ kind: "shared-background" });
         values.sharedBackground = sharedRead?.effectiveInput?.background ?? {};
@@ -295,7 +279,7 @@ export function createAppearanceRuntime({
           published = readPublishedInterface(settings.get(SETTINGS.interfaceSnapshot));
           snapshotDiagnostics = published?.diagnostics ?? [];
         } catch {
-          // A settings read failure must degrade to the normal live fallback,
+          // A settings read failure must degrade to the normal fallback,
           // never break viewer resolution.
           snapshotDiagnostics = [{
             code: "invalid-input",
@@ -313,13 +297,6 @@ export function createAppearanceRuntime({
         // the resolver had to use built-in defaults.
         values.sharedInterfaceDiagnostics = snapshotDiagnostics;
         values.sharedInterfaceDiagnosticsKey = diagnosticsKey(snapshotDiagnostics);
-        values.livePalettes = { viewer: viewerPalette, world: worldPalette };
-      } else if (target?.kind === "shared-interface") {
-        // The active GM publishes the shared interface; it must resolve from
-        // the world palette, never the palette that GM happens to view locally.
-        values.livePalettes = { viewer: worldPalette, world: worldPalette };
-      } else {
-        values.livePalettes = { viewer: viewerPalette, world: worldPalette };
       }
       values.legacyThemeId = globalThis.game?.settings?.get?.(MODULE_ID, "boardTheme") ?? "stylized";
       values.playerColorFor = playerColorFor;
@@ -349,25 +326,13 @@ export function createAppearanceRuntime({
   const hooks = createHookBridge({
     moduleId: MODULE_ID,
     events: eventHub,
-    refreshSources,
     publishSharedInterface,
     schedulePreload: preload.schedule
   });
 
-  async function refreshSources() {
-    if (!ready || disposed) return;
-    // Every client owns a world stream: a GM publishes, followers consume the
-    // durable snapshot. Players must never skip this and get stuck on idle.
-    await sceneService.refresh({ viewer: true, world: true });
-    if (disposed) return;
-    sourcesReady = true;
-    eventHub.emit("palette", []);
-    await publishSharedInterface();
-  }
-
   /**
-   * Resolves the shared interface against the world palette and publishes it as
-   * the active GM. Never throws: a failed publication leaves the last durable
+   * Resolves the shared interface from stored manual/literal colors and publishes
+   * it as the active GM. Never throws: a failed publication leaves the last durable
    * snapshot authoritative and runtime startup intact.
    */
   async function publishSharedInterface() {
@@ -375,11 +340,7 @@ export function createAppearanceRuntime({
     if (!interfacePublisher.isActiveGM()) return null;
     let resolved;
     try {
-      const worldPalette = sceneService.getWorldState().palette;
-      resolved = api.resolve({
-        target: { kind: "shared-interface" },
-        context: { livePalettes: { viewer: worldPalette, world: worldPalette } }
-      });
+      resolved = api.resolve({ target: { kind: "shared-interface" } });
     } catch (error) {
       console.warn("Journalinator: shared interface resolution failed", error);
       return null;
@@ -423,11 +384,9 @@ export function createAppearanceRuntime({
     registry,
     assets: assetService,
     events: eventHub,
-    sceneService,
     presets: presetsService,
     palettes: palettesService,
     adapters: { shared, private: privateAdapter, preferences, sharedInterface },
-    publisher,
     get ready() { return ready; },
     async begin() {
       if (ready || disposed) return api;
@@ -441,7 +400,6 @@ export function createAppearanceRuntime({
       } catch (err) {
         console.error("Journalinator: appearance registration hook failed", err);
       }
-      await sceneService.refresh({ viewer: true, world: true });
       if (disposed) return api;
       sourcesReady = true;
       await publishSharedInterface();
@@ -455,7 +413,6 @@ export function createAppearanceRuntime({
       ready = false;
       hooks.dispose();
       assetService.dispose();
-      sceneService.dispose();
       eventHub.dispose();
       if (globalThis.game?.journalinator?.appearance === api) {
         delete globalThis.game.journalinator.appearance;
@@ -486,6 +443,7 @@ export function installAppearanceRuntime(options = {}) {
       scope: "client", config: false, type: Object,
       default: { version: 1, users: {} }
     });
+    // Retained so previously stored scene snapshots stay registered and untouched.
     game.settings.register(MODULE_ID, SETTINGS.sceneSnapshot, {
       scope: "world", config: false, type: Object, default: null
     });

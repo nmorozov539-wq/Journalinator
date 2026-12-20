@@ -11,7 +11,6 @@
 import { t } from "../../i18n.mjs";
 import { primaryLabel } from "../actions/keybindings.mjs";
 import { privateStore } from "../../store/private-store.mjs";
-import { BOARD_BACKGROUND_IDS } from "../../styles/themes.mjs";
 import { openPrivateAdmin } from "../private-admin.mjs";
 import { mountLinkPenPanel } from "../link-pen-panel.mjs";
 import { createBoardNavigationController } from "./board-navigation.mjs";
@@ -332,8 +331,7 @@ export function createTopbarController(host) {
     const rail = root.querySelector('.journalinator-toolrail');
     if (!rail) return;
     const view = rail.ownerDocument.defaultView;
-    const place = (panel, anchor) => {
-      if (!panel || !anchor) return;
+    const measurePlacement = anchor => {
       const bounds = anchor.getBoundingClientRect();
       const railBounds = rail.getBoundingClientRect();
       const appBounds = (root.querySelector('.journalinator-root') ?? root).getBoundingClientRect?.() ?? {};
@@ -343,6 +341,22 @@ export function createTopbarController(host) {
       const appTop = appHeight > 0 ? Number(appBounds.top) || 0 : 0;
       const vw = appWidth > 0 ? appWidth : (view.innerWidth || 1200);
       const vh = appHeight > 0 ? appHeight : (view.innerHeight || 750);
+      return { bounds, railBounds, appBounds, appWidth, appHeight, appLeft, appTop, vw, vh };
+    };
+    const constrainedPlacement = (rect, metrics) => {
+      const left = Math.max(metrics.appLeft+8,Math.min(metrics.railBounds.right+8,
+        metrics.appLeft+metrics.vw-(rect.width||300)-8));
+      const top = Math.max(metrics.appTop+8,Math.min(metrics.bounds.top,
+        metrics.appTop+metrics.vh-(rect.height||320)-8));
+      return {
+        left, top,
+        minTop: metrics.appTop+8,
+        maxBottom: metrics.appTop+metrics.vh-8
+      };
+    };
+    const place = (panel, anchor) => {
+      if (!panel || !anchor) return;
+      const metrics = measurePlacement(anchor);
       panel.style.position = 'fixed';
       panel.style.right = 'auto';
       panel.style.bottom = 'auto';
@@ -353,16 +367,97 @@ export function createTopbarController(host) {
       const initial = panel.getBoundingClientRect();
       const sx = panel.offsetWidth > 0 && initial.width > 0 ? initial.width/panel.offsetWidth : 1;
       const sy = panel.offsetHeight > 0 && initial.height > 0 ? initial.height/panel.offsetHeight : 1;
-      panel.style.maxWidth = `${Math.max(0, appWidth > 0
-        ? appBounds.right - railBounds.right - 16 : vw - railBounds.right - 16)/sx}px`;
-      panel.style.maxHeight = `${Math.max(0,vh-16)/sy}px`;
+      panel.style.maxWidth = `${Math.max(0, metrics.appWidth > 0
+        ? metrics.appBounds.right - metrics.railBounds.right - 16
+        : metrics.vw - metrics.railBounds.right - 16)/sx}px`;
+      panel.style.maxHeight = `${Math.max(0,metrics.vh-16)/sy}px`;
       const rect = panel.getBoundingClientRect();
-      const left = Math.max(appLeft+8,Math.min(railBounds.right+8,
-        appLeft+vw-(rect.width||300)-8));
-      const top = Math.max(appTop+8,Math.min(bounds.top,
-        appTop+vh-(rect.height||320)-8));
+      const { left, top } = constrainedPlacement(rect, metrics);
       panel.style.left = `${(left-rect.left)/sx}px`;
       panel.style.top = `${(top-rect.top)/sy}px`;
+    };
+    const appearanceChecks = {
+      timers: new Set(),
+      frame: null,
+      frameRaf: false,
+      disposed: false
+    };
+    const appearancePointers = new Set();
+    const setViewTimeout = (fn, delay) => view.setTimeout
+      ? view.setTimeout(fn, delay) : setTimeout(fn, delay);
+    const clearViewTimeout = id => view.clearTimeout
+      ? view.clearTimeout(id) : clearTimeout(id);
+    const clearAppearanceTimers = () => {
+      for (const id of appearanceChecks.timers) clearViewTimeout(id);
+      appearanceChecks.timers.clear();
+    };
+    const cancelAppearanceFrame = () => {
+      if (appearanceChecks.frame === null) return;
+      if (appearanceChecks.frameRaf) view.cancelAnimationFrame?.(appearanceChecks.frame);
+      else clearViewTimeout(appearanceChecks.frame);
+      appearanceChecks.frame = null;
+      appearanceChecks.frameRaf = false;
+    };
+    const clearAppearanceChecks = () => {
+      clearAppearanceTimers();
+      cancelAppearanceFrame();
+      appearancePointers.clear();
+    };
+    const openAppearance = () => {
+      if (appearanceChecks.disposed) return null;
+      const details = rail.querySelector('.journalinator-appearance');
+      if (!details?.open || !details.isConnected) return null;
+      const panel = details.querySelector(':scope > .jn-toolbar-panel, :scope > .jn-view-panel, :scope > .journalinator-search-wrap');
+      if (!panel?.isConnected) return null;
+      return { details, panel };
+    };
+    // A fixed panel can change containing block after opening (for example when a scene
+    // transform ends). Recheck only this flyout, without clicking or looping indefinitely.
+    const checkAppearanceGeometry = () => {
+      if (appearanceChecks.disposed || appearancePointers.size > 0) return;
+      const open = openAppearance();
+      if (!open) return;
+      const { details, panel } = open;
+      const metrics = measurePlacement(details);
+      const rect = panel.getBoundingClientRect();
+      const expected = constrainedPlacement(rect, metrics);
+      const tolerance = 1;
+      const leftDrift = Math.abs(rect.left - expected.left) > tolerance;
+      const verticalOut = rect.top < expected.minTop - tolerance
+        || rect.top > expected.maxBottom + tolerance
+        || rect.bottom > expected.maxBottom + tolerance;
+      if (leftDrift || verticalOut) place(panel, details);
+    };
+    const scheduleAppearanceFrameCheck = () => {
+      if (appearanceChecks.disposed || appearanceChecks.frame !== null) return;
+      const run = () => {
+        appearanceChecks.frame = null;
+        appearanceChecks.frameRaf = false;
+        checkAppearanceGeometry();
+      };
+      if (typeof view.requestAnimationFrame === 'function') {
+        appearanceChecks.frameRaf = true;
+        appearanceChecks.frame = view.requestAnimationFrame(run);
+      } else {
+        appearanceChecks.frameRaf = false;
+        appearanceChecks.frame = setViewTimeout(run, 0);
+      }
+    };
+    const scheduleAppearanceOpenChecks = () => {
+      if (appearanceChecks.disposed) return;
+      clearAppearanceTimers();
+      for (const delay of [250, 750]) {
+        const id = setViewTimeout(() => {
+          appearanceChecks.timers.delete(id);
+          checkAppearanceGeometry();
+        }, delay);
+        appearanceChecks.timers.add(id);
+      }
+    };
+    const syncAppearanceChecks = details => {
+      if (!details?.classList?.contains('journalinator-appearance')) return;
+      if (details.open) scheduleAppearanceOpenChecks();
+      else clearAppearanceChecks();
     };
     const sync = () => {
       rail.querySelectorAll('details[open]').forEach(details => {
@@ -379,6 +474,7 @@ export function createTopbarController(host) {
       if (details.open && details.classList.contains('journalinator-find')) {
         details.querySelector('.journalinator-search')?.focus?.({ preventScroll: true });
       }
+      syncAppearanceChecks(details);
       schedule();
     }));
     rail.querySelectorAll('details > summary').forEach(summary => {
@@ -391,13 +487,40 @@ export function createTopbarController(host) {
         if (open && details.classList.contains('journalinator-find')) {
           details.querySelector('.journalinator-search')?.focus?.({ preventScroll: true });
         }
+        syncAppearanceChecks(details);
         schedule();
         syncRailState();
       });
     });
     rail.addEventListener('scroll',sync);
     rail.querySelector('.jn-rail-groups')?.addEventListener('scroll',sync);
-    rail.addEventListener('focusin',schedule);
+    rail.addEventListener('focusin', event => {
+      const target = event.target;
+      const appearance = target?.closest?.('.journalinator-appearance');
+      if (appearance?.open) {
+        scheduleAppearanceFrameCheck();
+        return;
+      }
+      const desk = target?.closest?.('.jn-ap-desk');
+      if (desk?.closest?.('details')?.open) return;
+      schedule();
+    });
+    const onAppearancePointerDown = event => {
+      const appearance = event.target?.closest?.('.journalinator-appearance');
+      if (!appearance?.open) return;
+      const panel = appearance.querySelector(':scope > .jn-toolbar-panel, :scope > .jn-view-panel, :scope > .journalinator-search-wrap');
+      if (!panel?.contains?.(event.target)) return;
+      appearancePointers.add(event.pointerId ?? 1);
+    };
+    const onAppearancePointerRelease = event => {
+      const id = event.pointerId ?? 1;
+      appearancePointers.delete(id);
+      if (event.type !== 'pointerup') return;
+      const swatch = event.target?.closest?.('[data-ap-desk-surface]');
+      const appearance = swatch?.closest?.('.journalinator-appearance');
+      if (appearance?.open && rail.contains(appearance)) scheduleAppearanceFrameCheck();
+    };
+    rail.addEventListener('pointerdown', onAppearancePointerDown, true);
     // Outside pointer-down dismisses a flyout without moving focus itself.
     const outside = event => {
       const open = [...rail.querySelectorAll('details[open]')];
@@ -406,6 +529,7 @@ export function createTopbarController(host) {
       for (const details of open) {
         details.open = false;
         details.querySelector(':scope > summary')?.setAttribute('aria-expanded', 'false');
+        syncAppearanceChecks(details);
       }
       syncRailState();
     };
@@ -418,15 +542,25 @@ export function createTopbarController(host) {
       details.open = false;
       details.querySelector(':scope > summary')?.setAttribute('aria-expanded', 'false');
       details.querySelector(':scope > summary')?.focus?.({ preventScroll: true });
+      syncAppearanceChecks(details);
       syncRailState();
     };
     const doc = rail.ownerDocument;
     doc.addEventListener('pointerdown', outside, true);
     doc.addEventListener('keydown', onKeyDown, true);
+    doc.addEventListener('pointerup', onAppearancePointerRelease, true);
+    doc.addEventListener('pointercancel', onAppearancePointerRelease, true);
+    doc.addEventListener('lostpointercapture', onAppearancePointerRelease, true);
     host._toolrailDocCleanup?.();
     host._toolrailDocCleanup = () => {
+      appearanceChecks.disposed = true;
+      clearAppearanceChecks();
+      rail.removeEventListener('pointerdown', onAppearancePointerDown, true);
       doc.removeEventListener('pointerdown', outside, true);
       doc.removeEventListener('keydown', onKeyDown, true);
+      doc.removeEventListener('pointerup', onAppearancePointerRelease, true);
+      doc.removeEventListener('pointercancel', onAppearancePointerRelease, true);
+      doc.removeEventListener('lostpointercapture', onAppearancePointerRelease, true);
     };
     // Lifecycle-owned observers follow the retained app window and disconnect on replacement/close.
     host._toolrailResizeObserver?.disconnect();
@@ -460,7 +594,7 @@ export function createTopbarController(host) {
       sub: board,
       laser,
       find: root.querySelector('.journalinator-find')?.open === true,
-      appearance: root.querySelector('.journalinator-appearance, .journalinator-theme')?.open === true
+      appearance: root.querySelector('.journalinator-appearance')?.open === true
     };
     for (const [tool, active] of Object.entries(states)) {
       const button = root.querySelector(`[data-tool="${tool}"]`);
@@ -484,19 +618,6 @@ export function createTopbarController(host) {
     const find = root.querySelector('.journalinator-find');
     const dot = find?.querySelector('.jn-rail-dot');
     if (dot) dot.hidden = !(host._query?.trim() || host._layoutFilter !== null || host._filterAuthors?.size);
-  }
-
-  function bindThemePicker(root) {
-    root.querySelectorAll(".journalinator-theme [data-theme-id]").forEach(option => {
-      option.addEventListener("click", async () => {
-        const id = option.dataset.themeId;
-        option.closest("details")?.removeAttribute("open");
-        if (!BOARD_BACKGROUND_IDS.includes(id)) return;
-        if (game.settings.get("fvtt-journalinator", "boardTheme") === id) return;
-        await game.settings.set("fvtt-journalinator", "boardTheme", id);
-        host.render();
-      });
-    });
   }
 
   function syncBoardTool(active) {
@@ -749,7 +870,6 @@ export function createTopbarController(host) {
     syncBoardTool,
     syncRailState,
     bindShellControls,
-    bindThemePicker,
     bindCreation,
     bindLabelsAndPins,
     bindSelectionMode,

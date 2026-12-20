@@ -46,6 +46,7 @@ socket.registerSocket();
 const {
   default: JournalApp, registerCreationEntry, unregisterCreationEntry, listCreationEntries
 } = await import("../scripts/app/journal-app.mjs");
+const { setVisualTheme } = await import("../scripts/app/visual-style.mjs");
 const { createNoteFromEntry, creationPlacementForEntry } = await import("../scripts/app/creation-menu.mjs");
 const { mainPinWorld } = await import("../scripts/sizing/geometry.mjs");
 const { notesStore } = await import("../scripts/store/notes-store.mjs");
@@ -84,7 +85,7 @@ async function waitFor(check, timeout = 5000) {
   return false;
 }
 
-test('one Appearance menu owns themes and all canvas backgrounds', async () => {
+test('the Appearance menu owns only desk swatches and Vignette while structural style stays independent', async () => {
   await startAppearanceRuntime();
   const created=await socket.requestEditReply({type:'createNote',body:'# Theme test',layout:'plain',
     skin:{paper:'amber',font:'default',torn:false,backgroundImage:null,tiltSeed:0},x:50,y:50,requestEdit:false});
@@ -95,24 +96,28 @@ test('one Appearance menu owns themes and all canvas backgrounds', async () => {
       assert.equal(host.querySelector(selector),null);
     const details=host.querySelector('.journalinator-appearance');
     details.open=true;details.dispatchEvent(new Event('toggle'));
-    details.querySelector('[data-ap-tab="canvas"]').click();
-    assert.equal(details.querySelector('[data-ap-canvas-grid]').closest('label').hidden,true,
-      'Fantasy hides the whole grid control');
-    details.querySelector('[data-ap-tab="interface"]').click();
-    const theme=details.querySelector('[data-ap-theme]');assert.ok(theme);
-    theme.value='standard';theme.dispatchEvent(new Event('change',{bubbles:true}));
-    assert.ok(await waitFor(()=>game.settings.get('fvtt-journalinator','visualStyle')==='standard'));
-    assert.ok(await waitFor(()=>host.querySelector(`[data-id="${created.noteId}"] .jn-card-paper`)?.style.backgroundColor==='rgb(43, 45, 53)'),
-      'switching themes repaints existing default notes without replacing the canvas');
-    details.querySelector('[data-ap-tab="canvas"]').click();
-    assert.ok(await waitFor(()=>details.querySelector('[data-ap-canvas-preset="builtin:canvas-blue"]')));
-    details.querySelector('[data-ap-canvas-preset="builtin:canvas-blue"]').click();
-    assert.ok(await waitFor(()=>notesStore.getLayout().appearance?.values?.background?.color?.value==='#151e2f'));
+    const panel=details.querySelector('.jn-ap-panel');
+    assert.equal(panel.querySelectorAll('.jn-ap-swatch-grid').length,2);
+    assert.equal(panel.querySelectorAll('[data-ap-desk-surface]').length,10);
+    assert.equal(panel.querySelector('[data-ap-desk-surface="night"]').getAttribute('aria-pressed'),'true');
+    assert.equal(panel.querySelector('[data-ap-vignette-output]').textContent,'0%');
+    for (const retired of ['[data-ap-theme]','[data-ap-tab="canvas"]','[data-ap-tab="interface"]',
+      '[data-ap-canvas-preset]','[data-ap-canvas-grid]','.jn-ap-utilities','[data-ap-action="scene"]'])
+      assert.equal(panel.querySelector(retired),null,`${retired} is retired`);
+    panel.querySelector('[data-ap-desk-surface="kraft"]').click();
+    assert.equal(panel.querySelector('[data-ap-desk-surface="kraft"]').getAttribute('aria-pressed'),'true');
+    assert.equal(panel.querySelector('[data-ap-vignette-output]').textContent,'50%');
+    assert.equal(notesStore.getLayout().appearance ?? null,null,'desk selection writes no shared background');
     const canvas=host.querySelector('.jn-canvas');
-    assert.notEqual(canvas.querySelector('.jn-background').style.display,'none');
-    const grid=details.querySelector('[data-ap-canvas-grid]');assert.ok(grid);
-    grid.checked=false;grid.dispatchEvent(new Event('change',{bubbles:true}));
-    assert.ok(await waitFor(()=>canvas.dataset.jnCanvasGrid==='false'));
+    await setVisualTheme('standard',document);
+    assert.equal(game.settings.get('fvtt-journalinator','visualStyle'),'standard');
+    assert.ok(await waitFor(()=>host.querySelector(`[data-id="${created.noteId}"] .jn-card-paper`)?.style.backgroundColor==='rgb(43, 45, 53)'),
+      'switching structural style repaints existing default notes without replacing the canvas');
+    assert.equal(host.querySelector('.jn-canvas'),canvas,'canvas subtree survives the style switch');
+    assert.equal(canvas.dataset.jnVisualStyle,'standard');
+    assert.ok(canvas.querySelector('.jn-background .jn-desk-surface'),'curated desk layer stays painted');
+    await setVisualTheme('fantasy',document);
+    assert.equal(game.settings.get('fvtt-journalinator','visualStyle'),'fantasy');
   } finally {await app._onClose();await game.settings.set('fvtt-journalinator','visualStyle','fantasy');}
 });
 

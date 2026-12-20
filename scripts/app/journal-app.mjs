@@ -7,8 +7,7 @@ import { privateStore } from "../store/private-store.mjs";
 import { isIncompatibleStatus } from "./notices.mjs";
 import { defaultControlTarget } from "./scene-control.mjs";
 import { BOARD_BACKGROUND_IDS, applyTheme, getTheme, listThemes } from "../styles/themes.mjs";
-import { appearanceTargetFor } from "./appearance-panel.mjs";
-import { SCENE_THEME_ID, clearSceneThemeCache, sceneTheme } from "../scene-palette.mjs";
+import { applyVisualStyle } from "./visual-style.mjs";
 import { t } from "../i18n.mjs";
 import { getLinkPen, setLinkPen } from "../pen-store.mjs";
 import { getContainerIds } from "../store/containers.mjs";
@@ -21,6 +20,7 @@ import { appearanceFacade } from "./journal-app/access.mjs";
 import {
   createAppearanceBridge, pickAppearanceImage
 } from "./journal-app/appearance-bridge.mjs";
+import { currentDeskBackground, currentDeskInterface } from "./journal-app/desk-appearance.mjs";
 import { createCreationController } from "./journal-app/creation.mjs";
 import { createEditorHost } from "./journal-app/editor-host.mjs";
 import { createSearchController } from "./journal-app/search.mjs";
@@ -49,12 +49,6 @@ export {
   activeClipboardEntries, clipboardEntryForNote, clipboardPasteMessage, collectCopyableNotes,
   isTextEntryTarget, trashRowModel
 } from "./journal-app/undo.mjs";
-
-/** The saved theme choice, resolved to a registered theme. `scene` is generated on demand. */
-async function resolveThemeChoice(id) {
-  if (id === SCENE_THEME_ID) return (await sceneTheme()) ?? getTheme("stylized");
-  return getTheme(id);
-}
 
 const { ApplicationV2 } = foundry.applications.api;
 
@@ -821,17 +815,6 @@ export default class JournalApp extends ApplicationV2 {
         return;
       }
     })]);
-    const rerenderForScene = () => {
-      if ((game.settings.get("fvtt-journalinator", "boardTheme") ?? "stylized") !== SCENE_THEME_ID) return;
-      clearSceneThemeCache();
-      rerender();
-    };
-    this.#hookIds.push(["canvasReady", Hooks.on("canvasReady", rerenderForScene)]);
-    this.#hookIds.push(["updateScene", Hooks.on("updateScene", (scene, changes) => {
-      if ("background" in changes || "img" in changes || "backgroundColor" in changes
-        || "levels" in changes || "initialLevel" in changes) rerenderForScene();
-    })]);
-
     this.#hookIds.push(["journalinatorCanvasHistoryChanged", Hooks.on("journalinatorCanvasHistoryChanged", () => this._undo.syncButtons())]);
     this._actions.bind();
     this._clipboard.bind();
@@ -926,48 +909,13 @@ export default class JournalApp extends ApplicationV2 {
       : [...new Map(notes.map(n => [n.system.authorId, game.users.get(n.system.authorId)])).entries()]
         .filter(([, u]) => u);
     const themeChoice = game.settings.get("fvtt-journalinator", "boardTheme") ?? "stylized";
-    const theme = await resolveThemeChoice(themeChoice);
+    const theme = getTheme(themeChoice);
     const gmOnline = !!game.users.activeGM;
     const directWrite = isDirectWriteMode();
     const directWritable = directWrite && directModeWritable();
     const appearance = appearanceFacade();
-    const appearanceTarget = appearance ? appearanceTargetFor(game.user) : null;
-    let appearanceInterface = null;
-    if (appearance && appearanceTarget) {
-      try {
-        const resolved = appearance.resolve({ target: appearanceTarget });
-        const value = resolved?.value ?? null;
-        appearanceInterface = value?.interface ?? value ?? null;
-      } catch {
-        appearanceInterface = null;
-      }
-    }
-    let appearanceBackground = null;
-    let appearanceBackgroundTarget = null;
-    let appearanceBackgroundRoot = "background";
-    let appearanceModePersonal = false;
-    if (appearance) {
-      if (isPrivate) {
-        if (privatePage) {
-          appearanceBackgroundTarget = { kind: "private-background", workspaceId: privatePage.id };
-        }
-      } else if (game.user.isGM) {
-        appearanceBackgroundTarget = { kind: "shared-background" };
-      } else {
-        appearanceBackgroundTarget = { kind: "viewer", userId: game.user.id };
-        appearanceBackgroundRoot = "personalBackground";
-        appearanceModePersonal = true;
-      }
-      if (appearanceBackgroundTarget) {
-        try {
-          const resolved = appearance.resolve({ target: appearanceBackgroundTarget });
-          const value = resolved?.value ?? null;
-          appearanceBackground = value?.background ?? value ?? null;
-        } catch {
-          appearanceBackground = null;
-        }
-      }
-    }
+    const appearanceInterface = appearance ? currentDeskInterface() : null;
+    const appearanceBackground = appearance ? currentDeskBackground() : null;
     return {
       view,
       allNotes: notes,
@@ -988,14 +936,13 @@ export default class JournalApp extends ApplicationV2 {
       themeObj: theme,
       themeChoice,
       appearanceAvailable: Boolean(appearance && appearanceInterface),
-      appearanceTarget,
+      appearanceTarget: null,
       appearanceInterface,
       appearanceBackground,
-      appearanceBackgroundTarget,
-      appearanceBackgroundRoot,
-      appearanceModePersonal,
-      // The picker is a board *background* chooser: the original procedural cork plus the photo
-      // boards. Older saved choices (classic, scene, ...) still render, they just aren't offered.
+      appearanceBackgroundTarget: null,
+      appearanceBackgroundRoot: "background",
+      appearanceModePersonal: false,
+      // Underlying note/card/link theme choices remain independent of the local desk surface.
       themeList: BOARD_BACKGROUND_IDS
         .map(id => listThemes().find(item => item.id === id))
         .filter(Boolean)
@@ -1053,6 +1000,7 @@ export default class JournalApp extends ApplicationV2 {
             this._creation.applyPrivateContext();
             this.#private.canvas.setTheme(context.themeObj);
             this.#private.canvas.setAppearance(appearanceFacade(), context.appearanceBackground);
+            applyVisualStyle(this.#private.canvas.root);
             this.#private.canvas.pinsEnabled = this.#pinsEnabled();
             if (document.activeElement === this.#private.canvas.root) this.#focusedCanvasRenders.add(root);
             this.#private.renderInto(
@@ -1082,6 +1030,7 @@ export default class JournalApp extends ApplicationV2 {
       this.#canvas.pinsEnabled = this.#pinsEnabled();
       this.#canvas.setTheme(context.themeObj);
       this.#canvas.setAppearance(appearanceFacade(), context.appearanceBackground);
+      applyVisualStyle(this.#canvas.root);
       this.#canvas.mount(root.querySelector(".journalinator-canvas-slot"));
       this.#canvas.selectedNoteId = this._selectedNoteId;
       this.#canvas.gmMode = false;
@@ -1154,8 +1103,6 @@ export default class JournalApp extends ApplicationV2 {
     this._laser.bind(root);
     this.#normalizePinsOnce();
     this._appearance.bindPanel(root);
-    // Board background picker: store the choice per client and re-render with the new theme.
-    this._topbar.bindThemePicker(root);
     this._search.bind(root);
     this._shell.bindViewSwitch(root);
     this._topbar.bindCreation(root);
