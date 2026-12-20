@@ -117,23 +117,37 @@ function definitions(host) {
     }),
     def("view.fitDesk", "JN.TopBar.FitDesk", category, () => {
       const canvas = currentCanvas(host);
-      if (!canvas || typeof canvas.fitDesk !== "function") return false;
-      return canvas.fitDesk() === true;
+      if (!canvas) return false;
+      if (typeof canvas.navigateDesk === "function") return canvas.navigateDesk() === true;
+      if (typeof canvas.fitDesk === "function") return canvas.fitDesk() === true;
+      return false;
     }, {
-      available: () => typeof currentCanvas(host)?.fitDesk === "function"
+      available: () => {
+        const canvas = currentCanvas(host);
+        return typeof canvas?.navigateDesk === "function"
+          || typeof canvas?.fitDesk === "function";
+      }
     }),
     def("view.fitBoard", "JN.TopBar.NavigateBoards", category, context => {
       const canvas = currentCanvas(host);
       const boardId = typeof context?.boardId === "string" ? context.boardId : "";
-      if (!canvas || !boardId || typeof canvas.fitBoard !== "function") return false;
+      if (!canvas || !boardId) return false;
+      const canNavigate = typeof canvas.navigateBoard === "function";
+      const canFit = typeof canvas.fitBoard === "function";
+      if (!canNavigate && !canFit) return false;
       if (typeof canvas.listBoards === "function") {
         let boards;
         try { boards = canvas.listBoards(); } catch { return false; }
         if (!Array.isArray(boards) || !boards.some(board => board?.id === boardId)) return false;
       }
+      if (canNavigate) return canvas.navigateBoard(boardId) === true;
       return canvas.fitBoard(boardId) === true;
     }, {
-      available: () => typeof currentCanvas(host)?.fitBoard === "function"
+      available: () => {
+        const canvas = currentCanvas(host);
+        return typeof canvas?.navigateBoard === "function"
+          || typeof canvas?.fitBoard === "function";
+      }
     }),
     def("trash.open", "JN.Actions.Trash", category, () => {
       if (host._currentView() === "private") {

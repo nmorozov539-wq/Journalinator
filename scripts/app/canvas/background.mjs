@@ -53,14 +53,21 @@ export function createBackgroundController(host) {
   /**
    * The renderer takes screen pixels, so the viewport is the canvas's own client box. Detached
    * or zero-sized roots fall back to their border box and finally to 1px, never to a guess.
+   * Callers that already know the measured local viewport size can pass `{width,height}` (or
+   * `{viewport:{width,height}}`) to avoid a layout read after DOM writes.
    */
-  function backgroundViewport() {
-    let width = Number(host.root.clientWidth) || 0;
-    let height = Number(host.root.clientHeight) || 0;
+  function backgroundViewport(known = null) {
+    const hint = known?.viewport ?? known;
+    let width = Number(hint?.width) || 0;
+    let height = Number(hint?.height) || 0;
     if (!(width > 0) || !(height > 0)) {
-      const rect = host.root.getBoundingClientRect?.();
-      if (!(width > 0)) width = Number(rect?.width) || 0;
-      if (!(height > 0)) height = Number(rect?.height) || 0;
+      width = Number(host.root.clientWidth) || 0;
+      height = Number(host.root.clientHeight) || 0;
+      if (!(width > 0) || !(height > 0)) {
+        const rect = host.root.getBoundingClientRect?.();
+        if (!(width > 0)) width = Number(rect?.width) || 0;
+        if (!(height > 0)) height = Number(rect?.height) || 0;
+      }
     }
     const zoom = host.view.k || 1;
     return {
@@ -75,11 +82,11 @@ export function createBackgroundController(host) {
   }
 
   /** Paint the resolved commands into the dedicated screen-space layer. */
-  function paint() {
+  function paint(knownViewport = null) {
     if (!host.appearance || !host.backgroundAppearance || !host.backgroundLayer) return;
     const render = host.appearance.renderers?.renderBackground;
     if (typeof render !== "function") return;
-    const viewport = backgroundViewport();
+    const viewport = backgroundViewport(knownViewport);
     const key = `${viewport.width}|${viewport.height}|${viewport.zoom}`;
     if (host.backgroundPaint && host.backgroundPaintKey === key
         && host.backgroundPaintFor === host.backgroundAppearance

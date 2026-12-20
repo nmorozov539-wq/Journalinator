@@ -16,6 +16,7 @@ import {
 } from "../notices.mjs";
 import { renderSearchBox } from "./search.mjs";
 import { renderToolbar, renderUserBadge, renderViewSwitch, tooltipAttrs } from "./topbar.mjs";
+import { renderBoardMapHTML } from "./board-navigation.mjs";
 
 function privateBodyHTML(context, overlay) {
   if (context.privateIncompatible) {
@@ -159,6 +160,7 @@ export function renderShellHTML({
     ${privateView ? privateBodyHTML(context, canvasOverlay) : `<div class="journalinator-body">
       <div class="journalinator-canvas-slot">${canvasOverlay}</div>
     </div>`}
+    ${privateView && !context.privatePage ? "" : renderBoardMapHTML()}
     <div class="jn-transfer-popover journalinator-transfer-send" role="dialog"
       aria-labelledby="jn-transfer-send-title" hidden></div>
     ${privateView ? `

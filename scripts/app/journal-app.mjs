@@ -437,8 +437,13 @@ export default class JournalApp extends ApplicationV2 {
       this._creation.cancelCreationEdit();
       this.#canvas.visualBoards?.cancelNaming?.();
       this.#private?.canvas?.visualBoards?.cancelNaming?.();
-      if (this.#view === "shared") this.#flushSharedCamera();
-      else this.#private?.flushCamera?.();
+      if (this.#view === "shared") {
+        this.#canvas.cancelCameraTravel?.({ commit: true, reason: "workspace" });
+        this.#flushSharedCamera();
+      } else {
+        this.#private?.canvas?.cancelCameraTravel?.({ commit: true, reason: "workspace" });
+        this.#private?.flushCamera?.();
+      }
     }
     this.#view = view;
   }
@@ -522,6 +527,7 @@ export default class JournalApp extends ApplicationV2 {
 
   /** Internal seam: open the shared in-place editor. */
   _beginEditing(noteId, point = null, noteOverride = null, focus = null, slot = null, canOpen = null) {
+    this.#canvas.cancelCameraTravel?.({ commit: true, reason: "editing" });
     return this._editorHost.beginEditing(noteId, point, noteOverride, focus, slot, canOpen);
   }
 
@@ -832,6 +838,8 @@ export default class JournalApp extends ApplicationV2 {
   }
 
   async _onClose() {
+    this.#canvas.cancelCameraTravel?.({ commit: true, reason: "close" });
+    this.#private?.canvas?.cancelCameraTravel?.({ commit: true, reason: "close" });
     this.#closing = true;
     this._creation.cancelCreationEdit();
     if (this.#boardFrame !== null) window.cancelAnimationFrame(this.#boardFrame);

@@ -23,6 +23,7 @@ import { createSizingController } from "./canvas/sizing.mjs";
 import { createStampController } from "./canvas/stamps.mjs";
 import { createViewportController } from "./canvas/viewport.mjs";
 import { createDeskCamera } from "./canvas/desk-camera.mjs";
+import { createCameraTravel } from "./canvas/camera-travel.mjs";
 import { createInputController } from "./canvas/input.mjs";
 import { createSelectionBar } from "./selection-bar.mjs";
 import { flushAmberThreads } from "../appearance/render/amber-art.mjs";
@@ -59,6 +60,7 @@ export default class JournalCanvas {
     this.notes = [];
     this.notesById = new Map();
     this.layout = { cards: {}, labels: {}, viewport: null };
+    this.boardMapSignature = null;
     this.hasRenderedOnce = false;
     // Notes that arrived a document-hook before their layout card. They stay unrendered until
     // the card exists so a new note cannot flash at the world origin and then jump.
@@ -292,6 +294,7 @@ export default class JournalCanvas {
 
     this.viewport = createViewportController(this);
     this.deskCamera = createDeskCamera(this);
+    this.cameraTravel = createCameraTravel(this);
     this.background = createBackgroundController(this);
     this.cards = createCardController(this);
     this.sizing = createSizingController(this);
@@ -626,6 +629,12 @@ export default class JournalCanvas {
     this.notes = notes;
     this.notesById = new Map(notes.map(note => [note._id, note]));
     this.layout = nextLayout;
+    const boardMapSignature = JSON.stringify(this.listBoardRects().map(board => [
+      board.id, board.name, board.rect.x, board.rect.y, board.rect.w, board.rect.h
+    ]));
+    const boardMapChanged = this.boardMapSignature !== null
+      && boardMapSignature !== this.boardMapSignature;
+    this.boardMapSignature = boardMapSignature;
     this.visualBoards.update();
     if (this.pendingGroupPinMoves.size) {
       for (const [ref, target] of [...this.pendingGroupPinMoves]) {
@@ -783,6 +792,16 @@ export default class JournalCanvas {
       labels: new Set(Object.keys(this.layout.labels ?? {}))
     };
     this.hasRenderedOnce = true;
+    this.cameraTravel?.revalidate?.();
+    if (boardMapChanged && typeof this.root.dispatchEvent === "function") {
+      try {
+        const view = this.root.ownerDocument?.defaultView;
+        const EventCtor = view?.CustomEvent ?? globalThis.CustomEvent;
+        if (typeof EventCtor === "function") {
+          this.root.dispatchEvent(new EventCtor("journalinatorboardschange", { bubbles: true }));
+        }
+      } catch { /* board map refresh is best-effort */ }
+    }
     return targetedCardIds !== null;
   }
 
@@ -883,11 +902,19 @@ export default class JournalCanvas {
     }
     if (!this.rootResizeObserver && typeof ResizeObserver === "function") {
       this.rootResizeObserver = new ResizeObserver(entries => {
+        const rect = entries[0]?.contentRect;
+        const measured = Number(rect?.width) > 0 && Number(rect?.height) > 0
+          ? rect
+          : this.viewport.measure?.();
         this.viewport.invalidate?.();
-        this.visualBoards.setViewportSize(entries[0]?.contentRect);
+        this.visualBoards.setViewportSize(measured);
         if (!this.hasCentered) this.deskCamera.ensureInitialFrame();
+        this.cameraTravel?.viewportResized?.(measured);
         this.#repositionFloatingPopoverOnResize();
-        this.background.paint();
+        const known = Number(measured?.width) > 0 && Number(measured?.height) > 0
+          ? { width: Number(measured.width), height: Number(measured.height) }
+          : null;
+        this.background.paint(known);
       });
       this.rootResizeObserver.observe(this.root, { box: "border-box" });
     }
@@ -916,6 +943,7 @@ export default class JournalCanvas {
   }
 
   disconnectGeometry() {
+    this.cancelCameraTravel?.({ commit: false, reason: "dispose" });
     this.rightInspector?.destroy();
     this.visualBoards.disconnect();
     this.dispose();
@@ -960,6 +988,7 @@ export default class JournalCanvas {
 
   /** Releases canvas-owned appearance paint nodes; safe to call more than once. */
   dispose() {
+    this.cancelCameraTravel?.({ commit: false, reason: "dispose" });
     this.background.dispose();
     this.pinPopoverController.close();
   }
@@ -1147,6 +1176,7 @@ export default class JournalCanvas {
     if (this.readOnly) return this._warnReadOnly();
     if (!id) return;
     if (this.#isLocked(id)) return this._warnLocked();
+    this.cancelCameraTravel?.({ commit: true, reason: "editing" });
     this.selection.setSelection([id], id);
     this.callbacks.onEditNote?.(id, point, options ?? undefined);
   }
@@ -1156,6 +1186,7 @@ export default class JournalCanvas {
    * the editor DOM and the read body untouched; only position/appearance chrome is refreshed.
    */
   setEditingNote(noteId) {
+    if (noteId) this.cancelCameraTravel?.({ commit: true, reason: "editing" });
     const previous = this.editingNoteId;
     this.editingNoteId = noteId ?? null;
     for (const id of [previous, this.editingNoteId]) {
@@ -1302,6 +1333,11 @@ export default class JournalCanvas {
     return this.deskCamera.listBoards();
   }
 
+  /** Stable [{id, name, rect}] snapshot for the compact spatial board map. */
+  listBoardRects() {
+    return this.deskCamera.listBoardRects?.() ?? [];
+  }
+
   /** Fits one named board frame, its rotated overhanging cards and its loose items. */
   fitBoard(id) {
     return this.deskCamera.fitBoard(id);
@@ -1310,6 +1346,43 @@ export default class JournalCanvas {
   /** Fits all board frames, cards and loose items; permits a temporary overview below wheel min. */
   fitDesk() {
     return this.deskCamera.fitDesk();
+  }
+
+  /** Explicit animated navigation command for one named board; false for unknown/empty targets. */
+  navigateBoard(id) {
+    const descriptor = this.deskCamera.boardNavigationTarget?.(id);
+    if (!descriptor) return false;
+    return this.cameraTravel.navigate(descriptor) === true;
+  }
+
+  /** Explicit animated navigation command for the entire desk; false on an empty desk. */
+  navigateDesk() {
+    const descriptor = this.deskCamera.deskNavigationTarget?.();
+    if (!descriptor) return false;
+    return this.cameraTravel.navigate(descriptor) === true;
+  }
+
+  /** Cancels an active navigation travel, optionally recording the interrupted displayed pose. */
+  cancelCameraTravel(options = {}) {
+    const cancelled = this.cameraTravel?.cancel(options) === true;
+    if (cancelled && options?.reason !== "retarget") {
+      this._noteCameraIntervention(options?.reason ?? "cancel");
+    }
+    return cancelled;
+  }
+
+  /** Broadcast a manual/non-map camera takeover so the board map can clear a stale target. */
+  _noteCameraIntervention(reason = "") {
+    if (typeof this.root?.dispatchEvent !== "function") return;
+    try {
+      const view = this.root.ownerDocument?.defaultView;
+      const EventCtor = view?.CustomEvent ?? globalThis.CustomEvent;
+      if (typeof EventCtor !== "function") return;
+      this.root.dispatchEvent(new EventCtor("journalinatorcameraintervene", {
+        bubbles: true,
+        detail: { reason }
+      }));
+    } catch { /* camera map indicator refresh is best-effort */ }
   }
 
   /**
@@ -1332,10 +1405,25 @@ export default class JournalCanvas {
   }
 
   /**
+   * Live camera variables are scoped to the two small layers that consume them. Rewriting
+   * inherited root custom properties would restyle every mounted note card each travel frame.
+   */
+  _syncScopedCameraCss() {
+    const k = this.view.k || 1;
+    const names = this.visualBoards?.nameLayer?.style;
+    if (names) names.setProperty("--jn-board-zoom", String(k));
+    const background = this.backgroundLayer?.style;
+    if (background) {
+      background.setProperty("--jn-board-zoom", String(k));
+      background.setProperty("--jn-board-pattern-pos", `${this.view.x}px ${this.view.y}px`);
+    }
+  }
+
+  /**
    * Post-transform integration for the viewport controller: repaint the background, refresh
    * zoom-compensated pin chrome, keep the selection toolbar aligned and notify the host.
    */
-  _afterViewTransform() {
+  _afterViewTransform(options = {}) {
     this.lastAppliedView = { x: this.view.x, y: this.view.y, k: this.view.k };
     this.lastAppliedConnection = this.root.isConnected;
     const compact=this.root.classList.contains('jn-compact-zoom');
@@ -1344,14 +1432,42 @@ export default class JournalCanvas {
       this.scheduleGeometry();
     }
     this._compactArtwork=compact;
+    this._syncScopedCameraCss();
     this.visualBoards.refreshVisibility();
-    this.background.paint();
+    const size = options?.viewportSize;
+    const known = size && Number(size.width) > 0 && Number(size.height) > 0
+      ? { width: Number(size.width), height: Number(size.height) }
+      : null;
+    this.background.paint(known);
     this._syncZoomComp();
     this.selection.syncSelectionBar();
     if (this.viewUserInitiated) {
       this.viewUserInitiated = false;
       this.callbacks.onViewChange?.({ x: this.view.x, y: this.view.y, k: this.view.k });
     }
+  }
+
+  /**
+   * Lightweight post-transform work for one travel frame: keep zoom-tier artwork and the
+   * dedicated background layer live using the measured viewport size, without inherited root
+   * variable fanout, pin mass sizing, overlay layout reads or geometry rebuilds. The final pose
+   * or a displayed interruption settles everything through _afterViewTransform() once.
+   */
+  _afterCameraTravelFrame(viewportSize = null) {
+    this.lastAppliedView = { x: this.view.x, y: this.view.y, k: this.view.k };
+    this.lastAppliedConnection = this.root.isConnected;
+    const compact = this.root.classList.contains("jn-compact-zoom");
+    if (this._compactArtwork && !compact) {
+      flushAmberThreads(this.root);
+      this.scheduleGeometry();
+    }
+    this._compactArtwork = compact;
+    this._syncScopedCameraCss();
+    this.visualBoards.refreshVisibility();
+    const known = viewportSize && Number(viewportSize.width) > 0 && Number(viewportSize.height) > 0
+      ? { width: Number(viewportSize.width), height: Number(viewportSize.height) }
+      : null;
+    this.background.paint(known);
   }
 
   /**
@@ -1536,6 +1652,7 @@ export default class JournalCanvas {
   focusNote(noteId) {
     const card = this.layout.cards?.[noteId];
     if (!card) return;
+    this.cancelCameraTravel?.({ commit: false, reason: "focus" });
     const el = this.cardEls.get(noteId);
     const box = el ? this._cardBox(noteId) : null;
     const w = box?.w || 220, h = box?.h || AUTO_MIN_HEIGHT;

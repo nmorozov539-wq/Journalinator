@@ -16,19 +16,33 @@ const TEXT_ENTRY_SELECTOR = [
   "prose-mirror", ".ProseMirror", ".editor-content"
 ].join(", ");
 
-const BOARD_NAV_ACTIVATION_SELECTOR = [
-  ".journalinator-board-nav > summary",
-  ".journalinator-board-nav .jn-board-nav-panel button"
-].join(", ");
+const BOARD_MAP_SELECTOR = ".jn-board-map";
+const BOARD_MAP_CONTROL_SELECTOR = ".jn-board-map-core, .jn-board-map-tile";
+const BOARD_MAP_NAV_KEYS = new Set([
+  "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"
+]);
 
-function isBoardNavigationActivation(event) {
-  if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return false;
-  const enter = event.key === "Enter" || event.key === "NumpadEnter"
-    || event.code === "Enter" || event.code === "NumpadEnter";
-  const space = event.key === " " || event.key === "Spacebar" || event.key === "Space"
-    || event.code === "Space";
-  if (!enter && !space) return false;
-  return !!event.target?.closest?.(BOARD_NAV_ACTIVATION_SELECTOR);
+function isBoardMapTarget(target) {
+  return !!target?.closest?.(BOARD_MAP_SELECTOR);
+}
+
+function isBoardMapKey(event) {
+  const map = event.target?.closest?.(BOARD_MAP_SELECTOR);
+  if (!map) return false;
+  if (event.ctrlKey || event.metaKey || event.altKey) return false;
+  if (event.key === "Escape" || event.key === "Alt") return true;
+  if (event.key === "Enter" || event.key === "NumpadEnter"
+      || event.code === "Enter" || event.code === "NumpadEnter"
+      || event.key === " " || event.key === "Spacebar" || event.key === "Space"
+      || event.code === "Space") {
+    return !!event.target?.closest?.(BOARD_MAP_CONTROL_SELECTOR);
+  }
+  if (BOARD_MAP_NAV_KEYS.has(event.key)) return true;
+  // Digits are local board-map shortcuts only while the open map holds focus.
+  if (!event.shiftKey && /^[0-9]$/.test(event.key)) {
+    return map.classList?.contains("open") === true;
+  }
+  return false;
 }
 
 export function isTypingTarget(target) {
@@ -109,6 +123,8 @@ export function createActionDispatcher({
 
     if (event.key === "Escape") {
       if (isTypingTarget(event.target)) return ACTION_RESULT.NOT_APPLICABLE;
+      // The board map owns Escape/focus return while focus is inside its overlay.
+      if (isBoardMapTarget(event.target)) return ACTION_RESULT.NOT_APPLICABLE;
       if (typeof onEscape !== "function") return ACTION_RESULT.NOT_APPLICABLE;
       // Escape must be consumed before the async editor close completes, or Foundry could close
       // the foreground window on the same press.
@@ -122,10 +138,9 @@ export function createActionDispatcher({
       return ACTION_RESULT.NOT_APPLICABLE;
     }
 
-    // Board navigation owns plain Enter/NumpadEnter/Space activation on its disclosure and
-    // menu buttons; let those keys reach the focused control without exempting shortcuts or
-    // other targets from the dispatcher.
-    if (isBoardNavigationActivation(event)) return ACTION_RESULT.NOT_APPLICABLE;
+    // The scoped board map owns its activation, navigation, digit and Alt keys while focus is
+    // inside the overlay; other targets keep the same dispatcher behavior.
+    if (isBoardMapKey(event)) return ACTION_RESULT.NOT_APPLICABLE;
 
     const typing = isTypingTarget(event.target);
     for (const { action } of candidatesFor(event)) {

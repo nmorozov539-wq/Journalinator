@@ -131,11 +131,14 @@ export default class PrivateWorkspace {
   }
 
   setPage(page) {
-    persistence.flushViewport(this);
     const nextPage = page ?? null;
+    const changed = this.page?.id !== nextPage?.id;
+    if (changed) {
+      this.canvas.cancelCameraTravel?.({ commit: true, reason: "workspace" });
+    }
+    persistence.flushViewport(this);
     // Read first: an incompatible workspace must leave the previous page/workspace pair intact.
     const nextWorkspace = nextPage ? privateStore.read(nextPage) : null;
-    const changed = this.page?.id !== nextPage?.id;
     this.page = nextPage;
     this.workspace = nextWorkspace;
     if (changed) {
@@ -246,6 +249,7 @@ export default class PrivateWorkspace {
    */
   handlePageRemoved(pageId = null) {
     if (pageId && pageId !== this.page?.id) return false;
+    this.canvas.cancelCameraTravel?.({ commit: false, reason: "workspace" });
     if (this.editor?.isEditing) {
       // Preserve the local draft; do not attempt a save against the removed page.
       try { this.editor.editor?._session?.dispose?.(); } catch { /* best effort */ }
@@ -416,6 +420,7 @@ export default class PrivateWorkspace {
 
   async beginEditing(noteId, point = null, focus = null, noteOverride = null, slot = null) {
     if (!noteId || !this.page) return { ok: false };
+    this.canvas.cancelCameraTravel?.({ commit: true, reason: "editing" });
     if (this.editor.isEditing) {
       if (this.editor.noteId === noteId) {
         if (slot) this.editor.editor?.selectPlaceholder?.(slot);
@@ -640,6 +645,7 @@ export default class PrivateWorkspace {
   async destroy() {
     // Keep the final editor save first, then flush the local camera while the canvas is still
     // mounted. Local camera memory never writes the workspace or touches editor revisions.
+    this.canvas.cancelCameraTravel?.({ commit: true, reason: "close" });
     try {
       await this.editor.destroy();
     } catch (error) {

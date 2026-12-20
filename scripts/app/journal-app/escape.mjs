@@ -18,6 +18,7 @@ const LOCAL_ESCAPE_SELECTOR = [
   ".jn-context-menu",
   ".jn-transfer-popover",
   ".jn-history-overlay",
+  ".jn-board-map",
   ".jn-note-editor",
   ".jn-source"
 ].join(", ");

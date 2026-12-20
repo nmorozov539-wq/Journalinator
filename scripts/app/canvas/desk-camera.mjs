@@ -42,6 +42,20 @@ function unionRects(rects) {
   return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
 }
 
+function sameRect(a, b) {
+  return !!a && !!b && ['x', 'y', 'w', 'h'].every(key => {
+    const left = Number(a[key]);
+    const right = Number(b[key]);
+    return Number.isFinite(left) && Number.isFinite(right)
+      && Math.abs(left - right) <= 1e-6;
+  });
+}
+
+function stableEntries(object) {
+  return Object.entries(object ?? {}).sort(([left], [right]) =>
+    left < right ? -1 : left > right ? 1 : 0);
+}
+
 export function createDeskCamera(host) {
   function boards() {
     const normalized = normalizeBoards(host.layout?.subBoards);
@@ -56,6 +70,39 @@ export function createDeskCamera(host) {
 
   function listBoards() {
     return boards().map(({ id, name }) => ({ id, name }));
+  }
+
+  /** Stable [{id, name, rect}] snapshot for the compact spatial board map. */
+  function listBoardRects() {
+    return boards().map(({ id, name, rect }) => ({ id, name, rect: { ...rect } }));
+  }
+
+  function boardRectById(id) {
+    if (typeof id !== "string" || !id) return null;
+    const board = normalizeBoards(host.layout?.subBoards)[id];
+    if (!board) return null;
+    return { x: board.x, y: board.y, w: board.width, h: board.height };
+  }
+
+  /** Geometry-only signature for a desk overview; unrelated text/name edits stay stable. */
+  function deskGeometrySignature() {
+    const geometry = {
+      boards: stableEntries(host.layout?.subBoards).map(([id, board]) => [
+        id, board?.x, board?.y, board?.width, board?.height
+      ]),
+      cards: stableEntries(host.layout?.cards).map(([id, card]) => [
+        id, card?.x, card?.y, card?.rotation, card?.boardId,
+        card?.sizing?.mode, card?.sizing?.width, card?.sizing?.minHeight, card?.autoSizeOrigin ?? null
+      ]),
+      labels: stableEntries(host.layout?.labels).map(([id, label]) => [
+        id, label?.x, label?.y, label?.size, label?.text ?? "", label?.stamp ?? null,
+        label?.boardId, label?.noteId, label?.hidden
+      ]),
+      pins: stableEntries(host.layout?.pins).map(([id, pin]) => [
+        id, pin?.x, pin?.y, pin?.boardId, pin?.noteId
+      ])
+    };
+    return JSON.stringify(geometry);
   }
 
   /** Rotated world-space AABB for one rendered/stored card, matching fitNotes(). */
@@ -200,6 +247,48 @@ export function createDeskCamera(host) {
     });
   }
 
+  /** Pure camera target for an explicit board navigation command. */
+  function boardNavigationTarget(id) {
+    if (typeof id !== "string" || !id) return null;
+    const board = boardRectById(id);
+    if (!board) return null;
+    const bounds = boardFitBounds(id);
+    if (!bounds) return null;
+    const target = host.viewport.fitBoundsTarget?.(bounds, {
+      padding: 0, margin: BOARD_FIT_MARGIN, minZoom: 0
+    });
+    if (!target) return null;
+    return { kind: "board", id, target, bounds, boardRect: board };
+  }
+
+  /** Pure camera target for an explicit desk-overview navigation command. */
+  function deskNavigationTarget() {
+    const bounds = deskFitBounds();
+    if (!bounds) return null;
+    const target = host.viewport.fitBoundsTarget?.(bounds, {
+      padding: 0, margin: BOARD_FIT_MARGIN, minZoom: 0
+    });
+    if (!target) return null;
+    return { kind: "desk", target, bounds, signature: deskGeometrySignature() };
+  }
+
+  /**
+   * Descriptor validity after document updates: only the target frame/desk geometry matters.
+   * Unrelated notes, other boards and renames keep an active travel alive.
+   */
+  function navigationTargetValid(descriptor) {
+    if (!descriptor || typeof descriptor !== "object") return false;
+    if (descriptor.kind === "board") {
+      const current = boardRectById(descriptor.id);
+      return !!current && sameRect(current, descriptor.boardRect);
+    }
+    if (descriptor.kind === "desk") {
+      return typeof descriptor.signature === "string"
+        && descriptor.signature === deskGeometrySignature();
+    }
+    return false;
+  }
+
   function measuredViewport() {
     const rect = host.viewport.measure?.() ?? host.root?.getBoundingClientRect?.();
     if (!rect) return null;
@@ -315,7 +404,8 @@ export function createDeskCamera(host) {
   }
 
   return {
-    listBoards, fitBoard, fitDesk, boardFitBounds, deskRegions,
+    listBoards, listBoardRects, fitBoard, fitDesk, boardFitBounds, deskRegions,
+    boardNavigationTarget, deskNavigationTarget, navigationTargetValid,
     restoreStoredView, ensureInitialFrame
   };
 }

@@ -47,6 +47,51 @@ function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
 }
 
+/**
+ * Pure fit target shared by synchronous fitBounds() and animated navigation. `rect` is the
+ * measured local CSS viewport box; `minLimit`/`maxLimit` carry the DPR-derived native bounds.
+ * Returns null when the rectangle or bounds cannot be fitted, leaving all behavior to callers.
+ */
+export function computeFitBoundsTarget(bounds, rect, {
+  padding = FIT_PADDING, maxZoom = FIT_MAX_ZOOM, margin = 0, minZoom = null,
+  minLimit = MIN_ZOOM, maxLimit = MAX_ZOOM
+} = {}) {
+  if (!(Number(rect?.width) > 0) || !(Number(rect?.height) > 0)) return null;
+  const width = Number(rect.width);
+  const height = Number(rect.height);
+  const x = Number(bounds?.x);
+  const y = Number(bounds?.y);
+  const boundWidth = Number(bounds?.w ?? bounds?.width);
+  const boundHeight = Number(bounds?.h ?? bounds?.height);
+  if (!Number.isFinite(x) || !Number.isFinite(y)
+      || !(boundWidth > 0) || !(boundHeight > 0)) return null;
+  const pad = Number.isFinite(Number(padding)) ? Math.max(0, Number(padding)) : FIT_PADDING;
+  const lower = Number.isFinite(Number(minLimit)) ? Number(minLimit) : MIN_ZOOM;
+  const upper = Number.isFinite(Number(maxLimit)) ? Number(maxLimit) : MAX_ZOOM;
+  const max = Number.isFinite(Number(maxZoom))
+    ? clamp(Number(maxZoom), lower, upper)
+    : Math.min(FIT_MAX_ZOOM, upper);
+  const min = minZoom === null || minZoom === undefined
+    ? lower
+    : (Number.isFinite(Number(minZoom)) ? Math.max(0, Number(minZoom)) : lower);
+  const screenMargin = Number.isFinite(Number(margin)) ? Math.max(0, Number(margin)) : 0;
+  const marginX = Math.min(screenMargin, Math.max(0, (width - 1) / 2));
+  const marginY = Math.min(screenMargin, Math.max(0, (height - 1) / 2));
+  const usableWidth = Math.max(Number.EPSILON, width - marginX * 2);
+  const usableHeight = Math.max(Number.EPSILON, height - marginY * 2);
+  const x0 = x - pad;
+  const y0 = y - pad;
+  const framedWidth = boundWidth + pad * 2;
+  const framedHeight = boundHeight + pad * 2;
+  const raw = Math.min(usableWidth / framedWidth, usableHeight / framedHeight);
+  const k = Math.min(max, Math.max(Math.min(min, max), raw));
+  return {
+    x: (width - framedWidth * k) / 2 - x0 * k,
+    y: (height - framedHeight * k) / 2 - y0 * k,
+    k
+  };
+}
+
 export function createViewportController(host) {
   const nativeMax=()=>nativeZoomLimit(host.root.ownerDocument?.defaultView?.devicePixelRatio??1);
   const nativeMin=()=>Math.min(MIN_ZOOM,nativeMax());
@@ -238,24 +283,49 @@ export function createViewportController(host) {
       target.addEventListener(type, listener, options);
       invalidationListeners.push([target, type, listener, options]);
     };
-    const onPointerMove = event => { if (event.buttons) invalidate(); };
-    add(view, "resize", invalidate);
-    add(host.root, "resize", invalidate);
+    const insideCanvas = event => {
+      const root = host.root;
+      const target = event?.target;
+      return !!root && !!target && (target === root || root.contains?.(target) === true);
+    };
+    const onResize = () => {
+      invalidate();
+      host.cancelCameraTravel?.({ commit: true, reason: "resize" });
+    };
+    const onPointerDown = event => {
+      invalidate();
+      if (insideCanvas(event)) host.cancelCameraTravel?.({ commit: true, reason: "pointer" });
+    };
+    const onPointerMove = event => {
+      if (!event.buttons) return;
+      invalidate();
+      if (insideCanvas(event)) host.cancelCameraTravel?.({ commit: true, reason: "pointer" });
+    };
+    const onPointerUp = () => invalidate();
+    add(view, "resize", onResize);
+    add(host.root, "resize", onResize);
     add(view, "scroll", invalidate, true);
     add(doc, "scroll", invalidate, true);
     add(host.root, "scroll", invalidate, true);
-    add(view, "pointerdown", invalidate, true);
+    add(view, "pointerdown", onPointerDown, true);
     add(view, "pointermove", onPointerMove, true);
-    add(view, "pointerup", invalidate, true);
+    add(view, "pointerup", onPointerUp, true);
   }
   function dispose() {
+    host.cancelCameraTravel?.({ commit: false, reason: "dispose" });
     invalidate();
     for (const [target, type, listener, options] of invalidationListeners.splice(0)) {
       target.removeEventListener(type, listener, options);
     }
   }
   bindInvalidation();
-  function applyTransform() {
+  function applyZoomTiers(k) {
+    const pixelZoom = k / nativeMax();
+    host.root.classList.toggle("jn-far-zoom", pixelZoom < FAR_ZOOM);
+    host.root.classList.toggle("jn-compact-zoom", pixelZoom < COMPACT_ZOOM);
+    host.root.classList.toggle("jn-marker-zoom", pixelZoom < MARKER_ZOOM);
+  }
+  function applyTransform(options = {}) {
     // Render adapters may supply view geometry directly. Apply camera policy at input
     // boundaries; only a display-density change revalidates an already open camera here.
     const limit=nativeMax();
@@ -269,16 +339,27 @@ export function createViewportController(host) {
     host.root.style.setProperty("--jn-board-cork-size", `${cork}px`);
     host.root.style.setProperty("--jn-board-zoom", String(k));
     host.root.style.setProperty("--jn-board-pattern-pos", `${host.view.x}px ${host.view.y}px`);
-    const pixelZoom=k/nativeMax();
-    host.root.classList.toggle("jn-far-zoom", pixelZoom < FAR_ZOOM);
-    host.root.classList.toggle("jn-compact-zoom", pixelZoom < COMPACT_ZOOM);
-    host.root.classList.toggle("jn-marker-zoom", pixelZoom < MARKER_ZOOM);
-    host._afterViewTransform();
+    applyZoomTiers(k);
+    host._afterViewTransform(options);
+  }
+
+  /**
+   * Lean compositor-friendly camera paint for one travel frame. It never rewrites inherited
+   * root CSS variables (which would restyle every note); only the dedicated names/background
+   * layers receive scoped live updates through the host callback. Pin sizing, overlay layout
+   * sync and full settlement stay on the final applyTransform().
+   */
+  function applyTravelFrame(viewportSize = null) {
+    const k = host.view.k;
+    host.world.style.transform = `translate3d(${host.view.x}px, ${host.view.y}px, 0) scale(${k})`;
+    applyZoomTiers(k);
+    host._afterCameraTravelFrame?.(viewportSize);
   }
 
   function centerOnContent() {
     const positions = Object.values(host.layout.cards ?? {});
     if (!positions.length) return;
+    host.cancelCameraTravel?.({ commit: false, reason: "center" });
     const xs = positions.map(p => p.x), ys = positions.map(p => p.y);
     const x0 = Math.min(...xs), y0 = Math.min(...ys);
     const x1 = Math.max(...xs) + 220, y1 = Math.max(...ys) + 150;
@@ -320,6 +401,15 @@ export function createViewportController(host) {
     return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
   }
 
+  /** Pure target for fitBounds without mutating the camera or notifying the host. */
+  function fitBoundsTarget(bounds, options = {}) {
+    return computeFitBoundsTarget(bounds, viewportRect(), {
+      ...options,
+      minLimit: nativeMin(),
+      maxLimit: nativeMax()
+    });
+  }
+
   /**
    * Fits an arbitrary world-space rectangle into the viewport.
    *
@@ -328,39 +418,24 @@ export function createViewportController(host) {
    * is world-space breathing room around the rectangle; `maxZoom` defaults to 1 so fitting a
    * single small object does not magnify it to fill the screen.
    */
-  function fitBounds(bounds, {
-    padding = FIT_PADDING, maxZoom = FIT_MAX_ZOOM, margin = 0, minZoom = null, notify = true
-  } = {}) {
-    const rect = viewportRect();
-    if (!(rect.width > 0) || !(rect.height > 0)) return false;
-    const x = Number(bounds?.x);
-    const y = Number(bounds?.y);
-    const width = Number(bounds?.w ?? bounds?.width);
-    const height = Number(bounds?.h ?? bounds?.height);
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !(width > 0) || !(height > 0)) return false;
-    const pad = Number.isFinite(Number(padding)) ? Math.max(0, Number(padding)) : FIT_PADDING;
-    const max = Number.isFinite(Number(maxZoom))
-      ? clamp(Number(maxZoom), nativeMin(), nativeMax())
-      : Math.min(FIT_MAX_ZOOM,nativeMax());
-    const min = minZoom === null || minZoom === undefined
-      ? nativeMin()
-      : (Number.isFinite(Number(minZoom)) ? Math.max(0, Number(minZoom)) : nativeMin());
-    const screenMargin = Number.isFinite(Number(margin)) ? Math.max(0, Number(margin)) : 0;
-    const marginX = Math.min(screenMargin, Math.max(0, (rect.width - 1) / 2));
-    const marginY = Math.min(screenMargin, Math.max(0, (rect.height - 1) / 2));
-    const usableWidth = Math.max(Number.EPSILON, rect.width - marginX * 2);
-    const usableHeight = Math.max(Number.EPSILON, rect.height - marginY * 2);
-    const x0 = x - pad;
-    const y0 = y - pad;
-    const framedWidth = width + pad * 2;
-    const framedHeight = height + pad * 2;
-    const raw = Math.min(usableWidth / framedWidth, usableHeight / framedHeight);
+  function fitBounds(bounds, options = {}) {
+    const {
+      notify = true
+    } = options ?? {};
+    const target = computeFitBoundsTarget(bounds, viewportRect(), {
+      ...options,
+      minLimit: nativeMin(),
+      maxLimit: nativeMax()
+    });
+    if (!target) return false;
+    host.cancelCameraTravel?.({ commit: false, reason: "fit" });
     if (notify) host.viewUserInitiated = true;
-    host.view.k = Math.min(max, Math.max(Math.min(min, max), raw));
-    host.view.x = (rect.width - framedWidth * host.view.k) / 2 - x0 * host.view.k;
-    host.view.y = (rect.height - framedHeight * host.view.k) / 2 - y0 * host.view.k;
+    host.view.k = target.k;
+    host.view.x = target.x;
+    host.view.y = target.y;
     host.hasCentered = true;
     applyTransform();
+    host._noteCameraIntervention?.("fit");
     host._syncFloatingToolbar();
     return true;
   }
@@ -390,10 +465,12 @@ export function createViewportController(host) {
     const min = Number.isFinite(requestedMin)
       ? Math.min(requestedMin, nativeMax())
       : nativeMin();
+    host.cancelCameraTravel?.({ commit: false, reason: "setView" });
     host.view = { x, y, k: clamp(k, min, nativeMax()) };
     host.hasCentered = true;
     host.viewUserInitiated = true;
     applyTransform();
+    host._noteCameraIntervention?.("setView");
     return { ...host.view };
   }
 
@@ -416,6 +493,7 @@ export function createViewportController(host) {
   }
 
   function zoomAt(clientX, clientY, k) {
+    host.cancelCameraTravel?.({ commit: false, reason: "zoom" });
     // From a temporary below-floor overview, a zoom-out request must not pull the camera up
     // to the ordinary wheel floor. Keep the current zoom as the local floor there; zooming in
     // is still allowed and remains anchored under the pointer. Once at or above the ordinary
@@ -432,6 +510,7 @@ export function createViewportController(host) {
     host.view.y = py - (py - host.view.y) * k / host.view.k;
     host.view.k = k;
     applyTransform();
+    host._noteCameraIntervention?.("zoom");
     host._syncFloatingToolbar();
   }
 
@@ -491,6 +570,7 @@ export function createViewportController(host) {
     host.view.x += velocity.x / (rect.scaleX || 1);
     host.view.y += velocity.y / (rect.scaleY || 1);
     applyTransform();
+    host._noteCameraIntervention?.("edge-pan");
     // The pointer has not moved but the world under it has: redraw the drag from the same
     // screen point so the thread (or pin) follows the camera.
     host._updatePinInteraction({ clientX: host.lastPointer.x, clientY: host.lastPointer.y });
@@ -504,7 +584,8 @@ export function createViewportController(host) {
   }
 
   return {
-    measure: viewportRect, applyTransform, centerOnContent, cardBounds, fitBounds, fitNotes,
+    measure: viewportRect, applyTransform, applyTravelFrame, centerOnContent, cardBounds,
+    fitBounds, fitBoundsTarget, fitNotes,
     setView, setTheme, toWorld, visibleWorldBounds, zoomAt, edgePanWanted, startEdgePan,
     edgePanTick, stopEdgePan, invalidate, dispose
   };

@@ -67,6 +67,7 @@ const PROTECTED_UI_SELECTOR = [
   ".jn-pin-popover",
   ".jn-selection-bar",
   ".jn-board-name",
+  ".jn-board-map",
   ".jn-lock-unlock"
 ].join(", ");
 
@@ -1115,6 +1116,7 @@ export function createInputController(host) {
       // note owns Ctrl+wheel only when no thread is selected; plain wheel zooms.
       const wheelTarget = wheelStyleTarget(ev);
       if (wheelTarget) {
+        host.cancelCameraTravel?.({ commit: true, reason: "wheel" });
         ev.preventDefault();
         wheelStyle(ev, wheelTarget);
         return;
@@ -1124,6 +1126,7 @@ export function createInputController(host) {
         const selected=host.getSelectedNoteIds();
         const ids=hovered&&!selected.includes(hovered)?[hovered]:selected;
         if(ids.length) {
+          host.cancelCameraTravel?.({ commit: true, reason: "wheel" });
           ev.preventDefault();
           if(ids.some(id=>host.isNoteLocked(id)))return;
           const entries=host.layers.adjust(ids,wheelSteps(ev));
@@ -1131,6 +1134,9 @@ export function createInputController(host) {
           return;
         }
       }
+      // zoomAt() takes over and records the resulting interaction pose; no duplicate interrupt
+      // callback is needed here.
+      host.cancelCameraTravel?.({ commit: false, reason: "wheel" });
       ev.preventDefault();
       closeContextMenu();
       const { x, y } = host.view;
@@ -1144,6 +1150,7 @@ export function createInputController(host) {
 
     host.root.addEventListener("pointerdown", ev => {
       lastPointerId = ev.pointerId;
+      host.cancelCameraTravel?.({ commit: true, reason: "pointer" });
       // The in-place editor, dialogs and floating toolbars live inside this root. Returning
       // before any gesture/capture keeps their real clicks, double-clicks, text selection and
       // caret placement intact instead of retargeting them to `.jn-canvas`.
@@ -1461,6 +1468,7 @@ export function createInputController(host) {
 
     host.root.addEventListener("pointermove", ev => {
       host.lastPointer = { x: ev.clientX, y: ev.clientY };
+      if (ev.buttons) host.cancelCameraTravel?.({ commit: true, reason: "pointer" });
       if (host.pinInteraction) host.viewport.startEdgePan();
       if (host.pinInteraction) {
         // Do not call elementFromPoint during a pin drag: it can force a synchronous layout
@@ -1601,6 +1609,7 @@ export function createInputController(host) {
         host.view.x = drag.vx + dx;
         host.view.y = drag.vy + dy;
         host.viewport.applyTransform();
+        host._noteCameraIntervention?.("pan");
         host._syncFloatingToolbar();
       } else if (drag.type === "selection") {
         host.selection.showSelectionBox(drag.sx, drag.sy, ev.clientX, ev.clientY);
