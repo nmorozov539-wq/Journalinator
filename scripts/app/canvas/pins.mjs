@@ -25,8 +25,8 @@ import { updateAmberThreads } from "../../appearance/render/amber-art.mjs";
 import { boardPinRef, pinRef, resolvePin } from "../../board-pins.mjs";
 import { pinnedThreadPath, threadLayerSpecs } from "../../link-thread.mjs";
 import { t } from "../../i18n.mjs";
-import { planLayoutMotion } from "../../visual-boards.mjs";
-import { beginLayoutMotionPreview, reconcileLayoutMotion } from './motion-preview.mjs';
+import { layoutMotionPlacementValid, planLayoutMotion } from "../../visual-boards.mjs";
+import { beginLayoutMotionPreview, reconcileLayoutMotion, setMotionInvalidCards } from './motion-preview.mjs';
 import { threadClasses, threadStrokes, threadStyle, updateThreadTails } from "../../thread-render.mjs";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -480,6 +480,20 @@ export function createPinController(host) {
     };
   }
 
+  function groupMotions(drag, dx, dy) {
+    const motions = [];
+    for (const [id, origin] of drag.origins) {
+      motions.push({ kind: 'cards', id, x: origin.storedX + dx, y: origin.storedY + dy,
+        expected: { x: origin.storedX, y: origin.storedY,
+          boardId: origin.boardId, origin: origin.origin } });
+    }
+    for (const [ref, origin] of drag.freeOrigins) {
+      motions.push({ kind: 'pins', id: ref.slice(2), x: origin.x + dx, y: origin.y + dy,
+        expected: { x: origin.x, y: origin.y, boardId: origin.boardId } });
+    }
+    return motions;
+  }
+
   function previewGroupDrag(drag, ev) {
     if (!drag || drag.locked) return;
     const dx = (ev.clientX - drag.sx) / host.view.k;
@@ -495,11 +509,14 @@ export function createPinController(host) {
         ref, { x: origin.x + dx, y: origin.y + dy, nx: 0, ny: 0, movable: true }
       ]));
     }
+    setMotionInvalidCards(host, [...drag.origins.keys()],
+      !layoutMotionPlacementValid(host.layout, groupMotions(drag, dx, dy)));
     host.links.queueLinkDraw();
   }
 
   function restoreGroupDrag(drag) {
     if (!drag) return;
+    setMotionInvalidCards(host, [...drag.origins.keys()], false);
     const changed=[];
     for (const [id,start] of drag.origins) {
       const current=host.layout.cards?.[id],el=host.cardEls.get(id);
@@ -524,6 +541,7 @@ export function createPinController(host) {
    */
   async function commitGroupDrag(drag, ev) {
     if (!drag) return false;
+    setMotionInvalidCards(host, [...drag.origins.keys()], false);
     if (host.readOnly) {
       restoreGroupDrag(drag);
       host._warnReadOnly();
@@ -561,6 +579,7 @@ export function createPinController(host) {
         expected: { x: start.x, y: start.y, boardId: start.boardId } });
     }
     if (!planLayoutMotion(host.layout, motions)) {
+      setMotionInvalidCards(host, [...drag.origins.keys()], false);
       reconcileLayoutMotion(host,motions,null,{allowActive:true});
       ui.notifications?.warn(t('JN.Pin.MoveRejected'));
       return false;

@@ -1203,3 +1203,113 @@ test('picking up a selected main pin merges on another main pin, including a rel
     } finally {canvas.disconnectGeometry();canvas.root.remove();}
   }
 });
+
+test('rapid loose pin drops retire superseded ghosts and keep the newer preview under delayed replies',async()=>{
+  const settle=()=>new Promise(resolve=>setTimeout(resolve,0));
+  const makeHarness=()=>{
+    const noteId='ghostDropNote0001';
+    const note={_id:noteId,name:'Ghost drop note',system:{style:'sticky',authorId:user.id,blocks:[],links:[],
+      attachment:{mainPinEnabled:true,pinStyle:'enamel'}}};
+    const layout={cards:{[noteId]:{x:100,y:100,width:200,height:100,rotation:0,
+      anchors:{main:{kind:'main',x:0.5,y:0,createdBy:user.id}}}},labels:{},
+      pins:{a:{noteId:'',x:200,y:150,isDefault:false},b:{noteId:'',x:400,y:150,isDefault:false}},pinLinks:{}};
+    const writes=[];
+    const canvas=new JournalCanvas({onSelectNote(){},onBoardPinAction:action=>new Promise((resolve,reject)=>{
+      writes.push({action,resolve,reject});
+    })});
+    document.body.append(canvas.root);canvas.pinsEnabled=true;
+    canvas.update([note],structuredClone(layout));
+    canvas.hasCentered=true;canvas.view={x:0,y:0,k:1};canvas.refreshGeometry();
+    return {canvas,writes,note,layout};
+  };
+  const dragDrop=(canvas,ref,x,y)=>{
+    const pin=canvas.pinLayer.querySelector(`[data-pin-ref="p:${ref}"]`);
+    event(pin,'pointerdown',0,0);event(pin,'pointerup',0,0);
+    event(pin,'pointerdown',0,0);event(canvas.root,'pointermove',x,y);event(canvas.root,'pointerup',x,y);
+    return pin;
+  };
+  // Old completion arrives while the newer drop preview is still pending.
+  {
+    const {canvas,writes}=makeHarness();
+    try {
+      const a=canvas.pinLayer.querySelector('[data-pin-ref="p:a"]');
+      const b=canvas.pinLayer.querySelector('[data-pin-ref="p:b"]');
+      dragDrop(canvas,'a',50,300);dragDrop(canvas,'b',50,500);
+      assert.equal(writes.length,2);
+      assert.equal(canvas.root.querySelectorAll('.jn-moving-pin').length,1,
+        'the superseded ghost is removed when the second loose drop becomes pending');
+      assert.equal(a.style.visibility,'', 'the older hidden source is restored after supersession');
+      assert.equal(b.style.visibility,'hidden');
+      assert.equal(canvas.pinOverride?.ref,'p:b');
+      writes[0].resolve(true);await settle();
+      assert.equal(canvas.pendingPinDrop?.ref,'p:b','an old success cannot clear the newer pending preview');
+      assert.equal(canvas.root.querySelectorAll('.jn-moving-pin').length,1);
+      assert.equal(canvas.pinOverride?.ref,'p:b');
+      assert.equal(b.style.visibility,'hidden');
+      writes[1].resolve(false);await settle();
+      assert.equal(canvas.pendingPinDrop,null);
+      assert.equal(canvas.root.querySelectorAll('.jn-moving-pin').length,0);
+      assert.equal(canvas.pinOverride,null);
+      assert.equal(a.style.visibility,'');assert.equal(b.style.visibility,'');
+    } finally {canvas.disconnectGeometry();canvas.root.remove();}
+  }
+  // Newer completion arrives first; the old reply that follows must not resurrect anything.
+  {
+    const {canvas,writes}=makeHarness();
+    try {
+      const a=canvas.pinLayer.querySelector('[data-pin-ref="p:a"]');
+      const b=canvas.pinLayer.querySelector('[data-pin-ref="p:b"]');
+      dragDrop(canvas,'a',50,300);dragDrop(canvas,'b',50,500);
+      writes[1].reject(new Error('new refusal'));await settle();
+      assert.equal(canvas.pendingPinDrop,null);
+      assert.equal(canvas.root.querySelectorAll('.jn-moving-pin').length,0);
+      assert.equal(canvas.pinOverride,null);
+      assert.equal(a.style.visibility,'');assert.equal(b.style.visibility,'');
+      writes[0].reject(new Error('old refusal'));await settle();
+      assert.equal(canvas.root.querySelectorAll('.jn-moving-pin').length,0,'an old rejection leaves no stranded ghost');
+      assert.equal(canvas.pinOverride,null);
+      assert.equal(a.style.visibility,'');assert.equal(b.style.visibility,'');
+    } finally {canvas.disconnectGeometry();canvas.root.remove();}
+  }
+  // Old rejection while the newer preview is still pending preserves that preview.
+  {
+    const {canvas,writes}=makeHarness();
+    try {
+      const a=canvas.pinLayer.querySelector('[data-pin-ref="p:a"]');
+      const b=canvas.pinLayer.querySelector('[data-pin-ref="p:b"]');
+      dragDrop(canvas,'a',50,300);dragDrop(canvas,'b',50,500);
+      writes[0].reject(new Error('old refusal'));await settle();
+      assert.equal(canvas.pendingPinDrop?.ref,'p:b');
+      assert.equal(canvas.root.querySelectorAll('.jn-moving-pin').length,1);
+      assert.equal(canvas.pinOverride?.ref,'p:b');
+      assert.equal(b.style.visibility,'hidden');assert.equal(a.style.visibility,'');
+      writes[1].resolve(false);await settle();
+      assert.equal(canvas.root.querySelectorAll('.jn-moving-pin').length,0);
+      assert.equal(a.style.visibility,'');assert.equal(b.style.visibility,'');
+    } finally {canvas.disconnectGeometry();canvas.root.remove();}
+  }
+  // Cancelling a second drag keeps the first pending preview, then its reply clears cleanly.
+  {
+    const {canvas,writes}=makeHarness();
+    try {
+      const a=canvas.pinLayer.querySelector('[data-pin-ref="p:a"]');
+      const b=canvas.pinLayer.querySelector('[data-pin-ref="p:b"]');
+      dragDrop(canvas,'a',50,300);
+      event(b,'pointerdown',0,0);event(b,'pointerup',0,0);
+      event(b,'pointerdown',0,0);event(canvas.root,'pointermove',50,500);
+      assert.equal(canvas.root.querySelectorAll('.jn-moving-pin').length,2,
+        'the unresolved drop and active drag each own one ghost');
+      canvas.root.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+      assert.equal(canvas.root.querySelectorAll('.jn-moving-pin').length,1,
+        'cancelling the active drag removes only its ghost');
+      assert.equal(canvas.pendingPinDrop?.ref,'p:a');
+      assert.equal(canvas.pinOverride?.ref,'p:a','the older pending preview keeps its live override');
+      assert.equal(a.style.visibility,'hidden');assert.equal(b.style.visibility,'');
+      writes[0].reject(new Error('refused'));await settle();
+      assert.equal(canvas.pendingPinDrop,null);
+      assert.equal(canvas.root.querySelectorAll('.jn-moving-pin').length,0);
+      assert.equal(canvas.pinOverride,null);
+      assert.equal(a.style.visibility,'');assert.equal(b.style.visibility,'');
+    } finally {canvas.disconnectGeometry();canvas.root.remove();}
+  }
+});

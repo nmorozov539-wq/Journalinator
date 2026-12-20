@@ -372,3 +372,56 @@ test('Amber texture follows pin-link movement and the live drawing preview',()=>
     event(canvas.root,'pointercancel',550,420);
   } finally {cleanup(canvas);}
 });
+
+test('compact zoom keeps the latest deferred Amber paths and flushes links, pin links and previews on exit',async()=>{
+  const a=makeNote('CompactNoteA','# A'),b=makeNote('CompactNoteB','# B'),c=makeNote('CompactNoteC','# C');
+  a.system.links=[{id:'l1',targetId:b._id,color:'',secondaryColor:'',material:'linen',thickness:2.6,
+    slack:.09,pattern:'continuous',ends:'standard',pins:[{x:260,y:180}],
+    routeAnchors:[{noteId:c._id,anchorId:'main'}],appearance:linkSettings({})}];
+  const notes=[a,b,c];
+  const layout=layoutFor(notes,{pinLinks:{p1:pinLink(a._id,b._id)}});
+  const canvas=makeCanvas();
+  canvas.update(notes,layout);
+  const ropePath=group=>group.querySelector('.jn-amber-rope').dataset.path;
+  const layerPath=group=>group.querySelector('.jn-ap-link-layer').getAttribute('d');
+  try {
+    canvas.setView({x:0,y:0,k:.738});
+    assert.equal(canvas.root.classList.contains('jn-compact-zoom'),false);
+    canvas.setView({x:0,y:0,k:.165});
+    assert.equal(canvas.root.classList.contains('jn-compact-zoom'),true);
+    const card=canvas.cardEls.get(c._id);
+    const initial=ropePath(noteGroup(canvas));
+    const beforeLeft=card.style.left;
+    event(card,'pointerdown',0,0);
+    for(const x of [60,90,130]) {
+      event(canvas.root,'pointermove',x,0);
+      await new Promise(resolve=>dom.window.requestAnimationFrame(resolve));
+    }
+    assert.notEqual(card.style.left,beforeLeft,'the dragged route note moved');
+    event(canvas.root,'pointerup',130,0);
+    await Promise.resolve();
+    assert.equal(ropePath(noteGroup(canvas)),initial,
+      'compact zoom defers heavy Amber texture updates while the hit geometry moves');
+    const hit=canvas.linkHits.querySelector('[data-id="l1"]').getAttribute('d');
+    assert.notEqual(layerPath(noteGroup(canvas)),initial,'the authoritative path moved while compact');
+    assert.notEqual(ropePath(noteGroup(canvas)),hit,'the deferred paint is genuinely stale while compact');
+    const sourcePin=canvas.root.querySelector(`[data-pin-ref="n:${a._id}:main"]`);
+    event(sourcePin,'pointerdown',200,100);
+    event(canvas.root,'pointermove',420,310);
+    const preview=canvas.root.querySelector('.jn-link-preview');
+    assert.ok(preview.querySelector('.jn-amber-rope'));
+    canvas.setView({x:0,y:0,k:.738});
+    assert.equal(canvas.root.classList.contains('jn-compact-zoom'),false);
+    assert.equal(layerPath(noteGroup(canvas)),hit);
+    assert.equal(ropePath(noteGroup(canvas)),hit,
+      'ordinary routed link texture catches up immediately on compact exit');
+    assert.equal(layerPath(pinGroup(canvas)),
+      canvas.pinLinkHits.querySelector('[data-id="p1"]').getAttribute('d'));
+    assert.equal(ropePath(pinGroup(canvas)),layerPath(pinGroup(canvas)),
+      'pin link texture catches up immediately on compact exit');
+    assert.equal(preview.querySelector('.jn-amber-rope').dataset.path,
+      preview.querySelector('.jn-ap-link-layer').getAttribute('d'),
+      'an active drawing preview flushes its latest deferred path on compact exit');
+    event(canvas.root,'pointercancel',420,310);
+  } finally {cleanup(canvas);}
+});

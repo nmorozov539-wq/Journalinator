@@ -374,3 +374,47 @@ test("the first document update keeps a camera already zoomed on an empty board"
     canvas.root.remove();
   }
 });
+
+test("inline board name editing swallows canvas pointer gestures and shortcuts while preserving drafts", () => {
+  const writes = [];
+  const { canvas } = mount({ onVisualBoard: action => { writes.push(action); return true; } });
+  try {
+    const layout = structuredClone(notesStore.getLayout());
+    layout.subBoards = { a: { x: 0, y: 0, width: 1200, height: 900, name: "Board", createdBy: gm.id } };
+    layout.cards[note.id] = { ...layout.cards[note.id], boardId: "a", x: 100, y: 100 };
+    canvas.view = { x: 0, y: 0, k: 1 };
+    canvas.hasCentered = true;
+    canvas.update(notesStore.getAllNotes(), layout);
+    const name = canvas.world.querySelector(".jn-board-names .jn-board-name");
+    assert.ok(name);
+    const beforeView = { ...canvas.view };
+    pointer(name, "dblclick", 120, 120);
+    const input = name.querySelector("input");
+    assert.ok(input);
+    assert.equal(input.value, "Board");
+    pointer(input, "pointerdown", 120, 120);
+    pointer(canvas.root, "pointermove", 200, 200);
+    pointer(canvas.root, "pointerup", 200, 200);
+    assert.equal(canvas.input.hasActiveGesture(), false);
+    assert.deepEqual(canvas.view, beforeView, "pointer interactions in the editor never pan or drag the canvas");
+    assert.equal(name.querySelector("input"), input, "the editor remains active after pointer input");
+    input.value = "Draft";
+    input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Delete", bubbles: true, cancelable: true }));
+    input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true }));
+    assert.equal(input.value, "Draft");
+    assert.equal(writes.length, 0, "canvas shortcuts do not act while editing the name");
+    const cardEl = canvas.cardEls.get(note.id);
+    const beforeLeft = cardEl.style.left;
+    pointer(cardEl, "pointerdown", 120, 120);
+    pointer(canvas.root, "pointermove", 300, 300);
+    pointer(canvas.root, "pointerup", 300, 300);
+    assert.equal(writes.length, 1);
+    assert.deepEqual(writes[0], { action: "rename", id: "a", name: "Draft" });
+    assert.equal(canvas.input.hasActiveGesture(), false);
+    assert.equal(cardEl.style.left, beforeLeft, "the click that ends editing does not start a drag");
+    assert.equal(name.querySelector("input"), null);
+  } finally {
+    canvas.disconnectGeometry();
+    canvas.root.remove();
+  }
+});

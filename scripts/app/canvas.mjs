@@ -25,6 +25,7 @@ import { createViewportController } from "./canvas/viewport.mjs";
 import { createDeskCamera } from "./canvas/desk-camera.mjs";
 import { createInputController } from "./canvas/input.mjs";
 import { createSelectionBar } from "./selection-bar.mjs";
+import { flushAmberThreads } from "../appearance/render/amber-art.mjs";
 
 let canvasSequence = 0;
 
@@ -1338,7 +1339,10 @@ export default class JournalCanvas {
     this.lastAppliedView = { x: this.view.x, y: this.view.y, k: this.view.k };
     this.lastAppliedConnection = this.root.isConnected;
     const compact=this.root.classList.contains('jn-compact-zoom');
-    if(this._compactArtwork && !compact) this.scheduleGeometry();
+    if(this._compactArtwork && !compact) {
+      flushAmberThreads(this.root);
+      this.scheduleGeometry();
+    }
     this._compactArtwork=compact;
     this.visualBoards.refreshVisibility();
     this.background.paint();

@@ -1,5 +1,7 @@
 /* One cropped cached image per board. No full-size SVG textures or live alpha filter. */
 .jn-visual-boards { position:absolute; left:0; top:0; z-index:0; pointer-events:none; }
+/* Keyed transparent world overlay above the highest card layers; only labels receive input. */
+.jn-board-names { position:absolute; left:0; top:0; width:0; height:0; overflow:visible; z-index:32; pointer-events:none; }
 .jn-visual-board { position:absolute; pointer-events:none; isolation:isolate; box-shadow:var(--jn-board-shadow,0 6px 12px #0008,4px 16px 28px #0005); }
 .jn-visual-board::before { content:""; position:absolute; inset:var(--jn-frame-inset,56px); box-shadow:0 6px 12px #0009; pointer-events:none; }
 .jn-board-art { position:absolute; left:0; top:0; max-width:none; max-height:none; overflow:hidden !important; contain:paint; pointer-events:none; }
@@ -22,5 +24,8 @@
 .jn-board-preview { position:absolute; z-index:5; outline:3px dashed #e2c18c; background:#d8b57626; pointer-events:none; }
 .jn-board-preview[hidden], .jn-board-hint[hidden] { display:none; }
 .jn-board-preview.jn-board-invalid { outline-color:#d54848; background:#d5484829; }
-.jn-board-name { position:absolute; top:var(--jn-frame-hit,40px); left:50%; transform:translateX(-50%); color:#f8efd9; background:#2b2014c9; padding:calc(2px / var(--jn-board-zoom,1)) calc(6px / var(--jn-board-zoom,1)); border-radius:calc(3px / var(--jn-board-zoom,1)); font-family:sans-serif; font-weight:600; font-size:calc(12px / var(--jn-board-zoom,1)); line-height:1.2; max-width:80%; box-sizing:border-box; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; pointer-events:auto; }
-.jn-visual-board.jn-board-invalid { outline:3px dashed #d54848; outline-offset:3px; }
+.jn-board-name { position:absolute; transform:translateX(-50%); color:#f8efd9; background:#2b2014c9; padding:calc(2px / var(--jn-board-zoom,1)) calc(6px / var(--jn-board-zoom,1)); border-radius:calc(3px / var(--jn-board-zoom,1)); font-family:sans-serif; font-weight:600; font-size:calc(12px / var(--jn-board-zoom,1)); line-height:1.2; max-width:80%; box-sizing:border-box; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; pointer-events:auto; }
+.jn-board-name-editing { overflow:visible; text-overflow:clip; }
+.jn-board-name-input { display:block; width:12em; min-width:4em; max-width:100%; box-sizing:border-box; margin:0; padding:0; border:1px solid #d7b175; border-radius:inherit; background:#2b2014; color:inherit; font:inherit; line-height:inherit; text-align:center; outline:none; pointer-events:auto; }
+.jn-visual-board.jn-board-invalid,
+.jn-card.jn-board-invalid { outline:3px dashed #d54848; outline-offset:3px; }

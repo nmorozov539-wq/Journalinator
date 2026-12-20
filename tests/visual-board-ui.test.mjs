@@ -272,7 +272,7 @@ test('a noncreator can use frame move, rename and empty delete controls',()=>{
 
 const settleBoardDialog=()=>new Promise(resolve=>setTimeout(resolve,0));
 
-test('board naming uses localized Foundry DialogV2 for create and rename without native prompt',async()=>{
+test('board naming uses localized Foundry DialogV2 for creation and inline raw-name editing for rename',async()=>{
   const {canvas,actions,dialog,event}=VisualBoardLayerDummy();
   globalThis.prompt=()=>{throw new Error('native prompt must not be used');};
   const order=[];
@@ -281,7 +281,7 @@ test('board naming uses localized Foundry DialogV2 for create and rename without
   canvas.root.releasePointerCapture=()=>order.push('release');
   dialog.next=options=>{
     order.push(`dialog:${options.window.title}`);
-    return options.window.title==='JN.Board.NamePrompt'?'Draft <Board>':'Renamed';
+    return 'Draft <Board>';
   };
   const layer=new VisualBoardLayer(canvas);layer.update();
   layer.toggle();
@@ -298,15 +298,21 @@ test('board naming uses localized Foundry DialogV2 for create and rename without
   assert.match(prompt.content,/value="(?:Board 1|JN\.Board\.DefaultName)"/);
   canvas.layout.subBoards={a:{...actions[0].board,createdBy:'u'}};
   layer.update();
-  const nameEl=layer.elements.get('a').querySelector('.jn-board-name');
+  const nameEl=layer.nameLayer.querySelector('.jn-board-name');
   assert.equal(nameEl.title,'JN.Board.Rename');
   delete globalThis.prompt;
   event(nameEl,'dblclick',120,120);
+  const input=nameEl.querySelector('input');
+  assert.ok(input,'rename edits directly in place without another dialog');
+  assert.equal(input.value,'Draft <Board>','the editor starts with the raw stored name');
+  assert.equal(dialog.calls.length,1,'rename does not open DialogV2');
+  input.value='Renamed';
+  input.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+  input.dispatchEvent(new window.Event('blur',{bubbles:true}));
   await settleBoardDialog();
   assert.equal(actions.length,2);
   assert.deepEqual(actions[1],{action:'rename',id:'a',name:'Renamed'});
-  assert.equal(dialog.calls[1].window.title,'JN.Board.Rename');
-  assert.match(dialog.calls[1].content,/value="Draft &lt;Board&gt;"/);
+  assert.equal(dialog.calls.length,1);
   layer.disconnect();
 });
 
@@ -325,27 +331,35 @@ test('board naming handles cancel close blank workspace switch and revalidates o
   assert.equal(dialog.calls.length,4);
   canvas.layout.subBoards={a:{x:0,y:0,width:1200,height:900,name:'Original',createdBy:'u'}};
   layer.update();
-  for(const outcome of [null,'', '   ']){
-    dialog.next=outcome;
-    event(layer.elements.get('a').querySelector('[data-board-move]'),'dblclick',120,120);
+  const frame=layer.elements.get('a').querySelector('[data-board-move]');
+  for(const outcome of ['', '   ']){
+    event(frame,'dblclick',120,120);
+    const input=layer.nameLayer.querySelector('.jn-board-name input');
+    assert.ok(input);
+    input.value=outcome;
+    input.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
     await settleBoardDialog();
   }
-  assert.equal(actions.length,0,'cancel and blank rename never commit');
-  let resolveDialog;
-  dialog.next=()=>new Promise(resolve=>{resolveDialog=resolve;});
-  const callsBefore=dialog.calls.length;
-  event(layer.elements.get('a').querySelector('[data-board-move]'),'dblclick',120,120);
-  event(layer.elements.get('a').querySelector('[data-board-move]'),'dblclick',120,120);
-  assert.equal(dialog.calls.length,callsBefore+1,'a repeated double-click does not open a second dialog');
+  assert.equal(actions.length,0,'blank rename never commits');
+  event(frame,'dblclick',120,120);
+  const firstInput=layer.nameLayer.querySelector('.jn-board-name input');
+  event(frame,'dblclick',120,120);
+  assert.equal(layer.nameLayer.querySelector('.jn-board-name input'),firstInput,
+    'a repeated double-click does not start a second inline editor');
+  firstInput.value='AfterSwitch';
   layer.deactivate();
-  resolveDialog('AfterSwitch');
+  assert.equal(layer.nameLayer.querySelector('.jn-board-name input'),null,'workspace switch removes the editor');
+  firstInput.dispatchEvent(new window.Event('blur',{bubbles:true}));
+  firstInput.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
   await settleBoardDialog();
   assert.equal(actions.length,0,'a rename cannot commit after a workspace switch');
-  dialog.next='Applied';
-  event(layer.elements.get('a').querySelector('[data-board-move]'),'dblclick',120,120);
+  event(frame,'dblclick',120,120);
+  const input=layer.nameLayer.querySelector('.jn-board-name input');
+  input.value='Applied';
+  input.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
   await settleBoardDialog();
   assert.deepEqual(actions,[{action:'rename',id:'a',name:'Applied'}]);
-  assert.equal(dialog.calls.length,callsBefore+2);
+  assert.equal(dialog.calls.length,4,'inline rename never used the creation dialog');
   layer.disconnect();
 });
 
@@ -394,15 +408,17 @@ test('naming revalidates overlap and access after the dialog before committing',
   layer.disconnect();
 
   const access=VisualBoardLayerDummy();
-  let resolveRename;
-  access.dialog.next=()=>new Promise(resolve=>{resolveRename=resolve;});
   access.canvas.layout.subBoards={a:{x:0,y:0,width:1200,height:900,name:'Original',createdBy:'u'}};
   const accessLayer=new VisualBoardLayer(access.canvas);accessLayer.update();
   event(accessLayer.elements.get('a').querySelector('[data-board-move]'),'dblclick',120,120);
+  const accessInput=accessLayer.nameLayer.querySelector('.jn-board-name input');
+  assert.ok(accessInput);
+  accessInput.value='Denied';
   access.canvas.readOnly=true;
-  resolveRename('Denied');
+  accessInput.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
   await settleBoardDialog();
   assert.equal(access.actions.length,0,'a read-only/access change blocks the commit');
+  assert.equal(accessLayer.nameLayer.querySelector('.jn-board-name input'),null,'the editor closes without committing');
   accessLayer.disconnect();
 });
 
@@ -428,4 +444,156 @@ test('board label stays screen-sized and double-clickable, and resize preview pa
   const boardRule=rule('.jn-visual-board');
   const boardZ=Number(/z-index:\s*(-?\d+)/.exec(boardRule)?.[1]??0);
   assert.ok(zIndex>boardZ,'resize preview paints above the board layer');
+  const overlay=rule('.jn-board-names');
+  assert.match(overlay,/pointer-events:\s*none/,'the transparent world name overlay never blocks cards');
+  const overlayZ=Number(/z-index:\s*(-?\d+)/.exec(overlay)?.[1]??0);
+  assert.ok(overlayZ>boardZ+25,'the name overlay paints above even the highest card layer and pin layer');
+});
+
+test('board names live in a keyed transparent overlay above cards, and edit in place with raw names',async()=>{
+  const {canvas,actions,dialog,event}=VisualBoardLayerDummy();
+  canvas.layout.subBoards={
+    a:{x:0,y:0,width:1200,height:900,name:'Shared',createdBy:'u'},
+    b:{x:1400,y:0,width:1200,height:900,name:'Shared',createdBy:'u'}
+  };
+  const layer=new VisualBoardLayer(canvas);layer.update();
+  const overlay=canvas.world.querySelector('.jn-board-names');
+  assert.ok(overlay,'a world-space name overlay exists');
+  assert.equal(overlay.parentElement,canvas.world);
+  assert.notEqual(overlay,canvas.world.querySelector('.jn-visual-boards'));
+  const names=[...overlay.querySelectorAll('.jn-board-name')];
+  assert.deepEqual(names.map(el=>el.dataset.boardId),['a','b']);
+  assert.equal(canvas.world.querySelector('.jn-visual-board .jn-board-name'),null,
+    'names are not trapped behind the board art under note cards');
+  assert.match(names[0].textContent,/Shared · a$/,'the displayed duplicate suffix remains available');
+  const before=names[0].textContent;
+  event(names[0],'dblclick',120,120);
+  assert.equal(dialog.calls.length,0,'direct rename does not open the creation dialog');
+  const input=names[0].querySelector('input');
+  assert.ok(input);
+  assert.equal(input.value,'Shared','editing starts from the raw board name, not the duplicate suffix');
+  input.value='Quests';
+  input.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+  input.dispatchEvent(new window.Event('blur',{bubbles:true}));
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.deepEqual(actions,[{action:'rename',id:'a',name:'Quests'}]);
+  assert.equal(names[0].textContent,before,'the label waits for the authoritative layout update');
+  // The next layout update shows the new display name while the keyed label stays put.
+  canvas.layout.subBoards.a.name='Quests';layer.update();
+  assert.equal(overlay.querySelector('[data-board-id="a"]'),names[0]);
+  assert.equal(names[0].textContent,'Quests');
+  layer.disconnect();
+});
+
+test('board names stay keyed and synchronized through movement, rollback, resize, deletion and remount',()=>{
+  const {canvas,actions,event}=VisualBoardLayerDummy();
+  document.body.append(canvas.root);
+  canvas.layout.subBoards={a:{x:0,y:0,width:1200,height:900,name:'A',createdBy:'u'}};
+  const layer=new VisualBoardLayer(canvas);layer.update();layer.paintMoves();
+  const name=layer.nameLayer.querySelector('.jn-board-name');
+  assert.equal(name.dataset.boardId,'a');
+  const left=()=>Number.parseFloat(name.style.left),top=()=>Number.parseFloat(name.style.top);
+  const initialLeft=left(),initialTop=top();
+  const frame=layer.elements.get('a').querySelector('[data-board-move]');
+  event(frame,'pointerdown',110,90);
+  event(canvas.root,'pointermove',160,140);
+  assert.ok(left()>initialLeft && top()>initialTop,'the name follows a live board move preview');
+  event(canvas.root,'pointercancel',160,140);
+  assert.equal(left(),initialLeft);assert.equal(top(),initialTop);
+  const initialWidth=name.style.maxWidth;
+  const resize=layer.elements.get('a').querySelector('[data-board-resize="bottom-right"]');
+  event(resize,'pointerdown',600,430);
+  event(canvas.root,'pointermove',500,380);
+  assert.notEqual(name.style.maxWidth,initialWidth,'the name follows a resize preview');
+  event(canvas.root,'pointercancel',500,380);
+  assert.equal(name.style.maxWidth,initialWidth);
+  layer.elements.get('a').classList.add('jn-board-selected');
+  const parent=name.parentElement;
+  canvas.view={x:10,y:20,k:.15};
+  canvas.root.style.setProperty('--jn-board-zoom','0.15');
+  canvas.root.remove();document.body.append(canvas.root);layer.update();
+  assert.equal(layer.nameLayer.querySelector('.jn-board-name'),name);
+  assert.equal(name.parentElement,parent);
+  assert.equal(parent,canvas.world.querySelector('.jn-board-names'));
+  canvas.layout.subBoards={};layer.update();
+  assert.equal(layer.nameLayer.querySelector('.jn-board-name'),null);
+  assert.equal(layer.nameEls.size,0);
+  assert.equal(actions.length,0,'sync gestures that were cancelled emit no write');
+  layer.disconnect();
+});
+
+test('inline board rename honors Escape, IME, blur, draft preservation and invalid or read-only input',async()=>{
+  const {canvas,actions,warnings,event}=VisualBoardLayerDummy();
+  canvas.layout.subBoards={a:{x:0,y:0,width:1200,height:900,name:'Original',createdBy:'u'}};
+  const layer=new VisualBoardLayer(canvas);layer.update();
+  const frame=layer.elements.get('a').querySelector('[data-board-move]');
+  const name=()=>layer.nameLayer.querySelector('.jn-board-name');
+  const open=()=>{event(frame,'dblclick',120,120);return name().querySelector('input');};
+  let input=open();
+  assert.ok(input);
+  input.value='Discard';
+  input.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+  assert.equal(name().querySelector('input'),null);
+  assert.equal(name().textContent,'Original');
+  assert.equal(actions.length,0,'Escape cancels without a write');
+
+  input=open();
+  input.value='IME Name';
+  input.dispatchEvent(new window.Event('compositionstart',{bubbles:true}));
+  input.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+  assert.equal(name().querySelector('input'),input,'Enter during composition is ignored');
+  assert.equal(actions.length,0);
+  input.dispatchEvent(new window.Event('compositionend',{bubbles:true}));
+  input.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+  await settleBoardDialog();
+  assert.deepEqual(actions.at(-1),{action:'rename',id:'a',name:'IME Name'});
+
+  // Shortcuts inside the editor do not delete the selected board or start a gesture.
+  layer.selectedId='a';
+  input=open();
+  input.value='Draft <Board>';
+  input.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Backspace',bubbles:true,cancelable:true}));
+  input.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Delete',bubbles:true,cancelable:true}));
+  assert.equal(actions.length,1,'typing Backspace/Delete never triggers board deletion');
+  const countBefore=actions.length;
+  canvas.layout.cards={n:{x:400,y:400}};
+  layer.update();
+  assert.equal(name().querySelector('input'),input,'unrelated document updates keep the live editor');
+  assert.equal(input.value,'Draft <Board>','unrelated updates preserve the draft value');
+  input.dispatchEvent(new window.Event('blur',{bubbles:true}));
+  await settleBoardDialog();
+  assert.equal(actions.length,countBefore+1);
+  assert.deepEqual(actions.at(-1),{action:'rename',id:'a',name:'Draft <Board>'});
+
+  input=open();
+  input.value='   ';
+  input.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+  await settleBoardDialog();
+  assert.equal(actions.length,countBefore+1,'invalid blank names never commit');
+  assert.equal(name().querySelector('input'),null);
+  assert.equal(name().textContent,'Original');
+
+  canvas.callbacks.onVisualBoard=()=>false;
+  const writes=actions.length;
+  input=open();
+  input.value='Rejected';
+  input.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+  await settleBoardDialog();
+  assert.equal(name().querySelector('input'),null,'a rejected write closes the editor cleanly');
+  assert.equal(name().textContent,'Original');
+  assert.equal(actions.length,writes);
+  canvas.callbacks.onVisualBoard=a=>actions.push(a);
+
+  input=open();
+  input.value='Readonly';
+  canvas.readOnly=true;
+  layer.update();
+  assert.equal(name().querySelector('input'),null,'becoming read-only cancels the editor');
+  input.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+  await settleBoardDialog();
+  assert.equal(actions.length,writes,'read-only commits no write');
+  canvas.readOnly=false;layer.update();
+  event(frame,'dblclick',120,120);
+  assert.equal(name().querySelector('input'),null,'read-only boards never open the editor');
+  layer.disconnect();
 });

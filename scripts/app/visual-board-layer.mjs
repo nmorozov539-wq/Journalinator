@@ -1,9 +1,10 @@
 import { BOARD_TEXTURE_DATA as TEXTURES } from '../board-texture-data.mjs';
-import { boardRect, boardMembers, membersOf, resizeBoardEdge, normalizeBoards, validBoard, planBoardAction, boardActionRejectionReason } from '../visual-boards.mjs';
+import { boardRect, boardMembers, membersOf, resizeBoardEdge, normalizeBoards, validBoard, validBoardName, planBoardAction, boardActionRejectionReason } from '../visual-boards.mjs';
 import { t } from '../i18n.mjs';
 import { boardArtworkCache, boardImageMarkup, boardRasterSupported, boardFrameScale, boardBeamScale, boardRasterSize } from '../board-raster.mjs';
 const sameRect=(a,b)=>a && b && ['x','y','width','height'].every(key=>Math.abs(a[key]-b[key])<1e-6);
 const BOARD_NAME_MAX=100;
+const rawBoardName=board=>typeof board?.name==='string'?board.name:'';
 const escapeName=value=>{
   const escape=globalThis.foundry?.utils?.escapeHTML;
   if(typeof escape==='function') return escape(String(value??''));
@@ -34,9 +35,11 @@ export default class VisualBoardLayer {
     this.armed = false;
     this.gesture = null;
     this.naming = null;
+    this.editing = null;
     this.namingToken = 0;
     this.pendingMoves = new Map();
     this.elements = new Map();
+    this.nameEls = new Map();
     this.artStates = new Map();
     this.viewportSize = null;
     this.artCache = canvas.callbacks.boardArtworkCache ?? boardArtworkCache;
@@ -44,6 +47,9 @@ export default class VisualBoardLayer {
     this.layer = document.createElement('div');
     this.layer.className = 'jn-visual-boards';
     canvas.world.prepend(this.layer);
+    this.nameLayer = document.createElement('div');
+    this.nameLayer.className = 'jn-board-names';
+    canvas.world.append(this.nameLayer);
     this.hint = document.createElement('div');
     this.hint.className = 'jn-board-hint';
     this.hint.textContent = t('JN.Board.Hint');
@@ -61,6 +67,7 @@ export default class VisualBoardLayer {
     }, true);
     canvas.root.addEventListener('lostpointercapture', e => { if (this.gesture) this.cancel(e); }, true);
     canvas.root.addEventListener('keydown', e => {
+      if (e.target?.closest?.('.jn-board-name')) return;
       if ((e.key === 'Delete' || e.key === 'Backspace') && this.selectedId
           && !e.isComposing && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey
           && !e.target.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"])')
@@ -70,14 +77,22 @@ export default class VisualBoardLayer {
       }
       if (e.key === 'Escape' && (this.armed || this.gesture)) { this.cancel(e); this.armed = false; this.syncTool(); }
     }, true);
-    this.layer.addEventListener('dblclick', e => {
-      const id=e.target.closest('[data-board-id]')?.dataset.boardId;
+    const beginRenameFromEvent = e => {
+      if (e.target?.closest?.('input, .jn-board-name-input')) return;
+      const id=e.target?.closest?.('[data-board-id]')?.dataset.boardId
+        ?? e.target?.closest?.('.jn-board-name')?.dataset.boardId;
       const board=id && this.canvas.layout.subBoards?.[id];
       if (!board || !this.permitted(board)) return;
       this.stop(e);
       if (this.gesture) this.cancel();
-      void this.promptAndCommit('rename',{id});
-    });
+      if (this.editing) {
+        if (this.editing.id === id) return;
+        void this.finishRename(this.editing, true);
+      }
+      this.beginRename(id);
+    };
+    this.layer.addEventListener('dblclick', beginRenameFromEvent);
+    this.nameLayer.addEventListener('dblclick', beginRenameFromEvent);
     canvas.root.addEventListener('contextmenu', e => {
       if (this.armed || this.gesture) { this.cancel(e); this.armed = false; this.syncTool(); }
     }, true);
@@ -87,7 +102,7 @@ export default class VisualBoardLayer {
     this.hint.hidden = !this.armed;
     this.canvas.callbacks.onBoardToolChange?.(this.armed);
   }
-  get isInteracting() { return !!this.gesture || this.pendingMoves.size>0; }
+  get isInteracting() { return !!this.gesture || !!this.editing || this.pendingMoves.size>0; }
   deleteSelectedForShortcut({repeat=false}={}) {
     const id=this.selectedId;
     const board=this.canvas.layout.subBoards?.[id];
@@ -99,9 +114,102 @@ export default class VisualBoardLayer {
     return true;
   }
   cancelNaming() {
-    if (!this.naming) return;
-    this.naming = null;
-    this.namingToken += 1;
+    if (this.naming) {
+      this.naming = null;
+      this.namingToken += 1;
+    }
+    if (this.editing) {
+      const state=this.editing;
+      this.namingToken += 1;
+      void this.finishRename(state, false);
+    }
+  }
+  refreshNameText(id) {
+    const label=this.nameEls.get(id);
+    if (!label || label.querySelector('.jn-board-name-input')) return;
+    const boards=normalizeBoards(this.canvas.layout.subBoards);
+    const board=boards[id];
+    if (!board) return;
+    const counts=new Map();
+    for (const item of Object.values(boards)) counts.set(item.name,(counts.get(item.name)??0)+1);
+    label.textContent=(board.name || t('JN.Board.DefaultName'))
+      + ((counts.get(board.name)??0)>1 ? ` · ${id.slice(0,6)}` : '');
+    label.title=t('JN.Board.Rename');
+  }
+  beginRename(id) {
+    if (this.naming || this.editing || this.canvas.readOnly) return false;
+    const board=this.canvas.layout.subBoards?.[id];
+    if (!board || !this.permitted(board)) return false;
+    const label=this.nameEls.get(id);
+    if (!label || label.classList.contains('jn-board-name-editing')) return false;
+    if (this.gesture) this.cancel();
+    const token=++this.namingToken;
+    const input=document.createElement('input');
+    input.type='text';
+    input.className='jn-board-name-input';
+    input.value=rawBoardName(board);
+    input.maxLength=BOARD_NAME_MAX;
+    input.spellcheck=false;
+    input.setAttribute('aria-label',t('JN.Board.Rename'));
+    const state={ token, id, input, label,
+      startConnected:!!this.canvas.root.isConnected, done:false, composing:false };
+    this.editing=state;
+    label.textContent='';
+    label.classList.add('jn-board-name-editing');
+    label.append(input);
+    const finish=commit=>this.finishRename(state,commit);
+    input.addEventListener('compositionstart',()=>{ state.composing=true; });
+    input.addEventListener('compositionend',()=>{ state.composing=false; });
+    input.addEventListener('keydown',event=>{
+      event.stopPropagation();
+      if (state.composing || event.isComposing || event.keyCode===229) return;
+      if (event.key==='Enter' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+        event.preventDefault();
+        void finish(true);
+      } else if (event.key==='Escape' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+        event.preventDefault();
+        void finish(false);
+      }
+    });
+    input.addEventListener('keyup',event=>event.stopPropagation());
+    input.addEventListener('blur',()=>{ if (!state.done) void finish(true); });
+    input.addEventListener('pointerdown',event=>event.stopPropagation());
+    input.addEventListener('dblclick',event=>event.stopPropagation());
+    try { input.focus({preventScroll:true}); input.select?.(); } catch { /* synthetic host */ }
+    return true;
+  }
+  async finishRename(state, commit) {
+    if (!state || state.done) return null;
+    state.done=true;
+    const { id, input, label, token }=state;
+    const value=input.value;
+    if (this.editing===state) this.editing=null;
+    label.classList.remove('jn-board-name-editing');
+    input.remove();
+    if (this.nameEls.get(id)===label) this.refreshNameText(id);
+    if (!commit) return null;
+    const name=String(value ?? '').trim();
+    if (!validBoardName(name)) return null;
+    if (this.canvas.readOnly || this.namingToken!==token) return null;
+    if (state.startConnected && !this.canvas.root.isConnected) return null;
+    const board=this.canvas.layout.subBoards?.[id];
+    if (!board || !this.permitted(board)) return null;
+    const action={ action:'rename', id, name };
+    if (!planBoardAction(this.canvas.layout,action,game.user?.id,{ isGM:game.user?.isGM })) {
+      this.warnRejected(action);
+      return null;
+    }
+    const result=await this.commit(action);
+    if (result === false) ui.notifications?.warn(t('JN.Board.Rejected'));
+    return action;
+  }
+  positionName(id, board) {
+    const label=this.nameEls.get(id);
+    if (!label || !board) return;
+    const inset=TEXTURES.beam.hitWidth*boardBeamScale(board.width,board.height);
+    label.style.left=`${board.x+board.width/2}px`;
+    label.style.top=`${board.y+inset}px`;
+    label.style.maxWidth=`${Math.max(0,board.width*0.8)}px`;
   }
   toggle() {
     if (this.canvas.readOnly) return;
@@ -144,13 +252,24 @@ export default class VisualBoardLayer {
       if (!current || sameRect(current,state.target) || !sameRect(current,state.board)) this.clearPending(id,false);
     }
     if (this.canvas.readOnly) { this.cancelNaming(); this.armed = false; this.syncTool(); }
+    if (this.editing && (!boards[this.editing.id] || !this.permitted(boards[this.editing.id]))) {
+      this.cancelNaming();
+    }
     if (this.selectedId && !boards[this.selectedId]) this.selectedId = null;
-    for (const [id, el] of this.elements) if (!boards[id]) { this.releaseArt(id); el.remove(); this.elements.delete(id); }
+    for (const [id, el] of this.elements) if (!boards[id]) {
+      this.releaseArt(id); el.remove(); this.elements.delete(id);
+      this.nameEls.get(id)?.remove(); this.nameEls.delete(id);
+    }
     for (const [id, board] of Object.entries(boards)) {
       let el = this.elements.get(id);
       if (!el) {
         el = document.createElement('div'); el.className = 'jn-visual-board'; el.dataset.boardId = id;
         this.elements.set(id, el); this.layer.append(el);
+      }
+      let label=this.nameEls.get(id);
+      if (!label) {
+        label=document.createElement('div'); label.className='jn-board-name'; label.dataset.boardId=id;
+        this.nameEls.set(id,label); this.nameLayer.append(label);
       }
       const signature = `${board.width}:${board.height}:${this.permitted(board)}`;
       if (el.dataset.art !== signature) {
@@ -164,10 +283,13 @@ export default class VisualBoardLayer {
           ${['top-left','top-right','bottom-left','bottom-right'].map(edge=>`<div class="jn-board-resize jn-board-resize-${edge}" data-board-resize="${edge}" title="${t('JN.Board.Resize')}"></div>`).join('')}` : '');
       }
       this.position(el, board);
-      let label=el.querySelector('.jn-board-name');
-      if (!label) { label=document.createElement('div'); label.className='jn-board-name'; el.append(label); }
-      label.textContent=(board.name || t('JN.Board.DefaultName'))
-        + ((nameCounts.get(board.name) ?? 0)>1 ? ` · ${id.slice(0,6)}` : '');
+      const editingThis=this.editing?.id===id && this.editing.label===label
+        && label.contains(this.editing.input);
+      if (!editingThis) {
+        label.classList.remove('jn-board-name-editing');
+        label.textContent=(board.name || t('JN.Board.DefaultName'))
+          + ((nameCounts.get(board.name) ?? 0)>1 ? ` · ${id.slice(0,6)}` : '');
+      }
       label.title=t('JN.Board.Rename');
       el.classList.toggle('jn-board-selected', id === this.selectedId);
     }
@@ -316,6 +438,7 @@ export default class VisualBoardLayer {
     el.style.setProperty('--jn-frame-hit',`${TEXTURES.beam.hitWidth*boardBeamScale(board.width,board.height)}px`);
     el.style.setProperty('--jn-corner-inset',`${TEXTURES.corner.x*scale}px`);
     el.style.setProperty('--jn-corner-hit',`${TEXTURES.corner.width*scale}px`);
+    if (el.dataset?.boardId) this.positionName(el.dataset.boardId, board);
   }
   stop(event) { event?.preventDefault(); event?.stopImmediatePropagation(); }
   clearSelection() {
@@ -324,6 +447,13 @@ export default class VisualBoardLayer {
   }
   down(event) {
     if (event.target.closest('.jn-right-inspector')) return;
+    if (this.editing) {
+      if (event.target.closest('.jn-board-name')) return;
+      this.stop(event);
+      if (event.type === 'pointerdown') void this.finishRename(this.editing, true);
+      return;
+    }
+    if (event.target.closest('.jn-board-name')) return;
     if (event.button !== 0 || this.canvas.readOnly || this.gesture) return;
     const target = event.target.closest('[data-board-move], [data-board-resize]');
     if (!this.armed && !target) {
@@ -389,6 +519,7 @@ export default class VisualBoardLayer {
       // Only a lightweight outline follows the pointer. The native artwork is
       // composed once when the final size is saved, never on a pointermove.
       this.position(this.preview,rect); this.preview.hidden=false;
+      this.positionName(g.id,rect);
       this.preview.classList.toggle('jn-board-invalid', !planBoardAction(this.canvas.layout,g.action,game.user.id,{isGM:game.user.isGM}));
     } else {
       g.action = { action: 'move', id: g.id, dx, dy, expected:g.expected };
@@ -441,7 +572,7 @@ export default class VisualBoardLayer {
       ? 'JN.Board.MemberContainment' : 'JN.Board.Rejected'));
   }
   async promptAndCommit(kind, data) {
-    if (this.naming) return null;
+    if (this.naming || this.editing) return null;
     const token = ++this.namingToken;
     const startConnected = !!this.canvas.root.isConnected;
     this.naming = { token, kind, id: data?.id ?? null };

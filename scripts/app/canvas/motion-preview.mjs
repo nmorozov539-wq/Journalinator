@@ -1,3 +1,9 @@
+/** Immediate lightweight invalid-drop outline for the cards in an active drag. */
+export function setMotionInvalidCards(host, ids, invalid) {
+  for (const id of ids ?? []) {
+    host.cardEls?.get?.(id)?.classList.toggle('jn-board-invalid', !!invalid);
+  }
+}
 /** Reconcile only the participants of a settled gesture against the latest canvas layout.
  * A newer local gesture owns its own preview and must not be repainted by an older reply. */
 export function beginLayoutMotionPreview(host, motions) {

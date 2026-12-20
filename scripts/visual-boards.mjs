@@ -90,11 +90,29 @@ export function membersOf(layout,boardId) {
 export function boardMembers(layout,boardId) { return membersOf(layout,boardId).cards.map(([id])=>id); }
 const supportedPoint = p => p && Number.isFinite(p.x) && Number.isFinite(p.y)
   && Math.abs(p.x)<=100000 && Math.abs(p.y)<=100000;
-/** Plan a whole drag from stored coordinates. Expected values are supplied by the gesture's
- * starting snapshot, so a queued or delayed drop cannot replay over a known newer move. */
-export function planLayoutMotion(layout, motions) {
+/**
+ * Shared placement rule for one layout motion: destination comes from the stored record's
+ * real attachment point (a card's stored main pin) plus the stored-coordinate delta, never
+ * from the mouse position or a measured bounding rect. Unassigned legacy records stay
+ * unassigned; assigned records must land on a valid cork destination.
+ */
+export function resolveLayoutMotionPlacement(layout, kind, item, x, y, requestedId = null) {
+  if (!['cards','pins','labels'].includes(kind) || !item
+      || (kind !== 'cards' && item.noteId) || !supportedPoint(item)
+      || !Number.isFinite(x) || !Number.isFinite(y)
+      || !supportedPoint({ x, y })) return null;
+  const dx = x - item.x, dy = y - item.y;
+  const point = kind === 'cards' ? cardBoardPoint(item) : item;
+  const nextPoint = { x: point?.x + dx, y: point?.y + dy };
+  if (!supportedPoint(nextPoint)) return null;
+  const destination = !item.boardId ? null
+    : resolvePlacement(layout?.subBoards, nextPoint, item.boardId, requestedId);
+  if (item.boardId && !destination) return null;
+  return { dx, dy, nextPoint, destination };
+}
+function evaluateLayoutMotion(layout, motions, buildPatch) {
   if (!Array.isArray(motions) || !motions.length || motions.length > 200) return null;
-  const patch = {}, noteIds = [], seen = new Set();
+  const patch = buildPatch ? {} : null, noteIds = buildPatch ? [] : null, seen = new Set();
   for (const motion of motions) {
     const { kind, id } = motion ?? {};
     if (!['cards','pins','labels'].includes(kind) || !isSafeTargetId(id)
@@ -110,28 +128,33 @@ export function planLayoutMotion(layout, motions) {
       const current = item.autoSizeOrigin ?? null, expected = motion.expected.origin;
       if (JSON.stringify(current) !== JSON.stringify(expected)) return null;
     }
-    const dx = motion.x - item.x, dy = motion.y - item.y;
-    const point = kind === 'cards' ? cardBoardPoint(item) : item;
-    const nextPoint = { x: point?.x + dx, y: point?.y + dy };
-    if (!supportedPoint(nextPoint)) return null;
-    // Writers for creation and repair are converted in 12B–D. An existing unassigned record
-    // remains unassigned here; a gesture never silently claims a board for it.
-    const destination = !item.boardId ? null
-      : resolvePlacement(layout.subBoards, nextPoint, item.boardId, motion.boardId);
-    if (item.boardId && !destination) return null;
+    const placement = resolveLayoutMotionPlacement(layout, kind, item, motion.x, motion.y, motion.boardId);
+    if (!placement) return null;
+    if (!buildPatch) continue;
     patch[`${kind}.${id}.x`] = motion.x;
     patch[`${kind}.${id}.y`] = motion.y;
-    if (destination && destination !== item.boardId) patch[`${kind}.${id}.boardId`] = destination;
+    if (placement.destination && placement.destination !== item.boardId) {
+      patch[`${kind}.${id}.boardId`] = placement.destination;
+    }
     if (kind === 'cards') {
       noteIds.push(id);
       if (item.autoSizeOrigin) {
-        const origin = { x: item.autoSizeOrigin.x + dx, y: item.autoSizeOrigin.y + dy };
+        const origin = { x: item.autoSizeOrigin.x + placement.dx, y: item.autoSizeOrigin.y + placement.dy };
         if (!supportedPoint(origin)) return null;
         patch[`cards.${id}.autoSizeOrigin`] = origin;
       }
     }
   }
-  return { patch, noteIds };
+  return buildPatch ? { patch, noteIds } : true;
+}
+/** Plan a whole drag from stored coordinates. Expected values are supplied by the gesture's
+ * starting snapshot, so a queued or delayed drop cannot replay over a known newer move. */
+export function planLayoutMotion(layout, motions) {
+  return evaluateLayoutMotion(layout, motions, true);
+}
+/** Lightweight placement preflight for live drag previews; shares the exact drop rule. */
+export function layoutMotionPlacementValid(layout, motions) {
+  return evaluateLayoutMotion(layout, motions, false) === true;
 }
 function evaluateBoardAction(layout,action,actorId) {
   const reject=reason=>({reason,plan:null});

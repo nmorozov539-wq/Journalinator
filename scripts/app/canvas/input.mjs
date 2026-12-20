@@ -35,8 +35,8 @@ import { pinnedThreadPath, threadLayerSpecs } from "../../link-thread.mjs";
 import { threadClasses, threadStrokes, threadStyle, updateThreadTails } from "../../thread-render.mjs";
 import { penCreateFields, updatePenStyle, wheelAdjust, wheelSteps } from "../../link-pen.mjs";
 import { t } from "../../i18n.mjs";
-import { planLayoutMotion } from "../../visual-boards.mjs";
-import { beginLayoutMotionPreview, reconcileLayoutMotion } from './motion-preview.mjs';
+import { layoutMotionPlacementValid, planLayoutMotion } from "../../visual-boards.mjs";
+import { beginLayoutMotionPreview, reconcileLayoutMotion, setMotionInvalidCards } from './motion-preview.mjs';
 import { resolveAttachment, resolveLinkCosmetics } from "../../presentation.mjs";
 import { stampUrl } from "../../stamps.mjs";
 import { clampManualSizing } from "../../sizing/measure.mjs";
@@ -66,6 +66,7 @@ const PROTECTED_UI_SELECTOR = [
   ".jn-floating-popover",
   ".jn-pin-popover",
   ".jn-selection-bar",
+  ".jn-board-name",
   ".jn-lock-unlock"
 ].join(", ");
 
@@ -388,12 +389,30 @@ export function createInputController(host) {
     return true;
   }
 
+  function restorePinPreviewState() {
+    const active = host.pinInteraction?.ghost ? host.pinInteraction : null;
+    const pending = host.pendingPinDrop;
+    if (active) {
+      // The live drag owns its override while its ghost exists.
+    } else if (pending?.override) {
+      host.pinOverride = pending.override;
+    } else {
+      host.pinOverride = null;
+    }
+    const hidden = new Set();
+    if (active?.sourceRef) hidden.add(active.sourceRef);
+    if (pending?.ref) hidden.add(pending.ref);
+    for (const pin of host.root.querySelectorAll("[data-pin-ref]")) {
+      pin.style.visibility = hidden.has(pin.dataset.pinRef) ? "hidden" : "";
+    }
+  }
+
   function clearPendingPinDrop() {
-    if (!host.pendingPinDrop) return;
-    host.pendingPinDrop.ghost?.remove();
+    const pending = host.pendingPinDrop;
+    if (!pending) return;
+    pending.ghost?.remove();
     host.pendingPinDrop = null;
-    host.pinOverride = null;
-    for (const pin of host.root.querySelectorAll("[data-pin-ref]")) pin.style.visibility = "";
+    restorePinPreviewState();
   }
 
   let mergeHighlight = null;
@@ -464,14 +483,16 @@ export function createInputController(host) {
     if (!host.pinInteraction) return;
     host.pins.cancelDragFrame();
     host.viewport.stopEdgePan();
+    const groupDrag = host.pinInteraction.groupDrag;
     const ghost = host.pinInteraction.ghost;
     host.pinInteraction = null;
-    if (!pending) host.pinOverride = null;
+    if (groupDrag) setMotionInvalidCards(host, [...groupDrag.origins.keys()], false);
+    // `pending` is only a hand-off from finishPinMove: keep the one ghost the newly
+    // installed pending drop owns; every cancellation still removes its own ghost.
+    const keepGhost = pending && ghost && host.pendingPinDrop?.ghost === ghost;
     endLinkPreview();
-    if (!pending) {
-      ghost?.remove();
-      for (const pin of host.root.querySelectorAll("[data-pin-ref]")) pin.style.visibility = "";
-    }
+    if (!keepGhost) ghost?.remove();
+    restorePinPreviewState();
     host.links.flushLinkDraw();
   }
 
@@ -593,8 +614,11 @@ export function createInputController(host) {
         noteId, x: local.x, y: local.y,
         ...(converting ? { undoId: foundry.utils.randomID() } : {}) });
     } catch (error) { write = Promise.reject(error); }
+    // A newer loose drop supersedes the older pending preview: retire its ghost now so
+    // its eventual reply can never leave a stranded ghost or clear this newer preview.
+    host.pendingPinDrop?.ghost?.remove();
     const pending = { ref: state.sourceRef, noteId, x: local.x, y: local.y,
-      ghost: state.ghost };
+      override: host.pinOverride, ghost: state.ghost };
     host.pendingPinDrop = pending;
     cancelPinInteraction({ pending: true });
     Promise.resolve(write).then(result => {
@@ -866,6 +890,22 @@ export function createInputController(host) {
     return true;
   }
 
+  function cardDragMotions(state, worldDx, worldDy) {
+    const motions = [];
+    for (const id of state.ids ?? []) {
+      const start = state.origins?.get(id);
+      if (!start) continue;
+      motions.push({ kind: 'cards', id, x: start.storedX + worldDx, y: start.storedY + worldDy,
+        expected: { x: start.storedX, y: start.storedY,
+          boardId: start.boardId, origin: start.origin } });
+    }
+    for (const [ref, start] of state.pinOrigins ?? []) {
+      motions.push({ kind: 'pins', id: ref.slice(2), x: start.x + worldDx, y: start.y + worldDy,
+        expected: { x: start.x, y: start.y, boardId: start.boardId } });
+    }
+    return motions;
+  }
+
   /** Cancel the ordinary pointer gesture and restore every uncommitted preview. */
   function cancelActiveGesture() {
     const state = drag;
@@ -880,6 +920,7 @@ export function createInputController(host) {
     }
     try { host.viewport.stopEdgePan?.(); } catch { /* already stopped */ }
     if (state.type === "card") {
+      setMotionInvalidCards(host, state.ids, false);
       reconcileLayoutMotion(host,[...(state.ids ?? []).map(id=>({kind:'cards',id})),
         ...[...(state.pinOrigins ?? [])].map(([ref])=>({kind:'pins',id:ref.slice(2)}))]);
       host.pendingGroupPinMoves?.clear?.();
@@ -1511,18 +1552,21 @@ export function createInputController(host) {
         }
       } else if (drag.type === "card") {
         if (drag.readOnly) return;
+        const worldDx = dx / host.view.k, worldDy = dy / host.view.k;
         for (const id of drag.ids) {
           const el = host.cardEls.get(id);
           const origin = drag.origins.get(id);
-          el.style.left = `${origin.x + dx / host.view.k}px`;
-          el.style.top = `${origin.y + dy / host.view.k}px`;
+          el.style.left = `${origin.x + worldDx}px`;
+          el.style.top = `${origin.y + worldDy}px`;
         }
         if (drag.pinOrigins?.size) {
           host.groupPinOverrides = new Map([...drag.pinOrigins].map(([ref, origin]) => [
-            ref, { x: origin.x + dx / host.view.k, y: origin.y + dy / host.view.k,
+            ref, { x: origin.x + worldDx, y: origin.y + worldDy,
               nx: 0, ny: 0, movable: true }
           ]));
         }
+        setMotionInvalidCards(host, drag.ids,
+          !layoutMotionPlacementValid(host.layout, cardDragMotions(drag, worldDx, worldDy)));
         // This redraw is deliberately local-only. The write is sent after pointerup, so
         // other clients see one final movement while the dragging client gets a fluid preview.
         host.links.queueLinkDraw();
@@ -1596,6 +1640,7 @@ export function createInputController(host) {
       if (ev.type !== "pointerup") {
         return cancelActiveGesture();
       }
+      if (drag.type === "card") setMotionInvalidCards(host, drag.ids, false);
       const wasClick = drag.moved <= DRAG_THRESHOLD;
       if ((drag.type === "card" || drag.type === "resize") && !wasClick) host.links.flushLinkDraw();
 
@@ -1657,18 +1702,7 @@ export function createInputController(host) {
             const start=drag.origins.get(id);
             return {noteId:id,x:start.storedX+worldDx,y:start.storedY+worldDy};
           });
-          const motions = moves.map(move => {
-            const start = drag.origins.get(move.noteId);
-            return { kind: 'cards', id: move.noteId, x: move.x, y: move.y,
-              expected: { x: start.storedX, y: start.storedY,
-                boardId: start.boardId, origin: start.origin } };
-          });
-          const pinDx = worldDx;
-          const pinDy = worldDy;
-          for (const [ref, start] of drag.pinOrigins ?? []) motions.push({
-            kind: 'pins', id: ref.slice(2), x: start.x + pinDx, y: start.y + pinDy,
-            expected: { x: start.x, y: start.y, boardId: start.boardId }
-          });
+          const motions = cardDragMotions(drag, worldDx, worldDy);
           if (!planLayoutMotion(host.layout, motions)) {
             cancelActiveGesture();
             ui.notifications?.warn(t('JN.Board.Rejected'));

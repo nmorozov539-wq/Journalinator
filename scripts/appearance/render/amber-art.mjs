@@ -83,7 +83,13 @@ function piecesForPath(d,width) {
 }
 export function updateAmberThreads(root,d) {
   if(!root) return;
-  if(root.closest?.('.jn-compact-zoom')) return;
+  // Compact zoom skips the expensive texture-piece math. Remember only the latest path on
+  // this paint host; the next non-compact update or compact-exit flush applies it in place.
+  if(root.closest?.('.jn-compact-zoom')) {
+    if(root.dataset && root.dataset.amberPending!==d) root.dataset.amberPending=d;
+    return;
+  }
+  if(root.dataset && root.dataset.amberPending!==undefined) delete root.dataset.amberPending;
   for(const group of root.querySelectorAll('.jn-amber-rope')) {
     if(group.dataset.path===d) continue;
     const width=Number(group.dataset.width),pieces=piecesForPath(d,width);
@@ -100,6 +106,19 @@ export function updateAmberThreads(root,d) {
       if(!nodes[i]) group.append(rect);
     }
     nodes.slice(pieces.length).forEach(node=>node.remove());
+  }
+}
+/** Apply only deferred Amber paths after leaving compact zoom; geometry elsewhere is untouched. */
+export function flushAmberThreads(root) {
+  if(!root) return;
+  const pending=[];
+  if(root.matches?.('[data-amber-pending]')) pending.push(root);
+  for(const host of root.querySelectorAll?.('[data-amber-pending]') ?? []) pending.push(host);
+  for(const host of pending) {
+    const d=host.dataset?.amberPending;
+    if(d===undefined) continue;
+    delete host.dataset.amberPending;
+    updateAmberThreads(host,d);
   }
 }
 export function appendAmberThread(group,appearance,d,document) {
