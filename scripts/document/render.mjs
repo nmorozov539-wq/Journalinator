@@ -193,16 +193,22 @@ function prepareRenderLines(parsed, lineStarts) {
     }) });
   }
 
-  return originalLines.map((line, index) => {
+  const lineForOperations = index => {
     const lineStart = lineStarts[index];
-    const lineEnd = lineStart + line.length;
+    const lineEnd = lineStart + originalLines[index].length;
     const operations = [];
-    for (const image of wrappedImages) {
-      if (image.end <= lineStart || image.start > lineEnd) continue;
-      operations.push([Math.max(0, image.start - lineStart), Math.min(line.length, image.end - lineStart),
-        image.start >= lineStart ? image.replacement : '']);
+    while (imageCursor < wrappedImages.length && wrappedImages[imageCursor].end <= lineStart) {
+      imageCursor += 1;
+    }
+    for (let cursor = imageCursor;
+      cursor < wrappedImages.length && wrappedImages[cursor].start <= lineEnd; cursor += 1) {
+      const image = wrappedImages[cursor];
+      if (image.end <= lineStart) continue;
+      operations.push([Math.max(0, image.start - lineStart), Math.min(lineEnd, image.end) - lineStart,
+        image.start >= lineStart ? image.replacement : ""]);
     }
 
+    const line = originalLines[index];
     REFERENCE_IMAGE_RE.lastIndex = 0;
     let match;
     while ((match = REFERENCE_IMAGE_RE.exec(line))) {
@@ -217,8 +223,14 @@ function prepareRenderLines(parsed, lineStarts) {
       operations.push([match.index, match.index + match[0].length, inlineImageSyntax(match[1] ?? "", definition)]);
     }
 
-    for (const [start, end] of commentRanges) {
-      if (end <= lineStart || start >= lineEnd) continue;
+    while (commentCursor < commentRanges.length
+        && commentRanges[commentCursor][1] <= lineStart) {
+      commentCursor += 1;
+    }
+    for (let cursor = commentCursor;
+      cursor < commentRanges.length && commentRanges[cursor][0] <= lineEnd; cursor += 1) {
+      const [start, end] = commentRanges[cursor];
+      if (end <= lineStart) continue;
       operations.push([
         Math.max(start, lineStart) - lineStart,
         Math.min(end, lineEnd) - lineStart,
@@ -232,7 +244,10 @@ function prepareRenderLines(parsed, lineStarts) {
       result = result.slice(0, start) + replacement + result.slice(end);
     }
     return result;
-  });
+  };
+  let imageCursor = 0;
+  let commentCursor = 0;
+  return originalLines.map((_, index) => lineForOperations(index));
 }
 
 /**
@@ -686,7 +701,7 @@ export function renderDocument(parsed, {
   if (!parsed) return "";
   const converter = getConverter();
   const sections = converter && !usesLegacyProfile(parsed)
-    ? imageSections(parsed.body ?? "")
+    ? imageSections(parsed.body ?? "", { parsed })
     : [];
   let html;
   let converted = false;

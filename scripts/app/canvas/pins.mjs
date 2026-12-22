@@ -41,6 +41,115 @@ export const PIN_APPEARANCE_STYLE = `.jn-canvas .jn-pin.jn-pin-appearance::befor
   + ` background: none !important; border-color: transparent !important;`
   + ` box-shadow: none !important; }`;
 
+/**
+ * Prepare one card's exact rotated rectangle for point containment. The extent values are the
+ * exact world-space AABB half-extents of the rotated rectangle, used only as a broadphase.
+ */
+export function occlusionShape(box) {
+  if (!box || !(box.w > 0) || !(box.h > 0)) return null;
+  const angle = -(box.rotation ?? 0) * Math.PI / 180;
+  const halfW = box.w / 2;
+  const halfH = box.h / 2;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  return {
+    cx: box.x + halfW,
+    cy: box.y + halfH,
+    halfW,
+    halfH,
+    cos,
+    sin,
+    extentX: halfW * Math.abs(cos) + halfH * Math.abs(sin),
+    extentY: halfW * Math.abs(sin) + halfH * Math.abs(cos)
+  };
+}
+
+/** Exact strict rotated-rectangle containment matching the historical occlusion test. */
+export function cardCoversPoint(shape, x, y) {
+  const dx = x - shape.cx;
+  const dy = y - shape.cy;
+  if (Math.abs(dx) > shape.extentX || Math.abs(dy) > shape.extentY) return false;
+  const localX = dx * shape.cos - dy * shape.sin;
+  const localY = dx * shape.sin + dy * shape.cos;
+  return Math.abs(localX) < shape.halfW && Math.abs(localY) < shape.halfH;
+}
+
+/**
+ * Hash-cell broadphase for pin occlusion. Only occupied cells are stored and each card is
+ * capped to a small number of cells (large cards go to one always-checked overflow list), so
+ * sparse or huge boards never allocate or iterate a dense grid. Cards stay rank-ascending in
+ * every bucket, letting a query stop as soon as it drops to or below the pin owner's z rank.
+ */
+export function createOcclusionIndex(cards) {
+  const MAX_CELLS_PER_CARD = 16;
+  const shapes = [];
+  for (const card of cards ?? []) {
+    const shape = occlusionShape(card?.box);
+    if (!shape) continue;
+    const rank = Number(card.rank);
+    shapes.push({ id: card.id, rank: Number.isFinite(rank) ? rank : 0, ...shape });
+  }
+  shapes.sort((left, right) => left.rank - right.rank);
+  let cellSize = 256;
+  if (shapes.length) {
+    const average = shapes.reduce((sum, shape) =>
+      sum + Math.max(shape.extentX * 2, shape.extentY * 2), 0) / shapes.length;
+    cellSize = Math.min(512, Math.max(64, Math.round(average || 256)));
+  }
+  const grid = new Map();
+  const overflow = [];
+  const cellKey = (gx, gy) => `${gx},${gy}`;
+  for (const shape of shapes) {
+    const gx0 = Math.floor((shape.cx - shape.extentX) / cellSize);
+    const gx1 = Math.floor((shape.cx + shape.extentX) / cellSize);
+    const gy0 = Math.floor((shape.cy - shape.extentY) / cellSize);
+    const gy1 = Math.floor((shape.cy + shape.extentY) / cellSize);
+    // Extreme / non-integer coordinates can round to numbers where ++ no longer advances.
+    // Keep those cards in the always-checked overflow list instead of entering a stuck loop.
+    if (!Number.isSafeInteger(gx0) || !Number.isSafeInteger(gx1)
+        || !Number.isSafeInteger(gy0) || !Number.isSafeInteger(gy1)) {
+      overflow.push(shape);
+      continue;
+    }
+    const cells = (gx1 - gx0 + 1) * (gy1 - gy0 + 1);
+    if (!Number.isFinite(cells) || cells <= 0 || cells > MAX_CELLS_PER_CARD) {
+      overflow.push(shape);
+      continue;
+    }
+    for (let gy = gy0; gy <= gy1; gy++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const key = cellKey(gx, gy);
+        const bucket = grid.get(key);
+        if (bucket) bucket.push(shape);
+        else grid.set(key, [shape]);
+      }
+    }
+  }
+  function candidatesAt(x, y, minRank = -Infinity) {
+    const out = [];
+    const visit = list => {
+      if (!list) return;
+      for (let index = list.length - 1; index >= 0; index--) {
+        const shape = list[index];
+        if (shape.rank <= minRank) break;
+        if (Math.abs(x - shape.cx) > shape.extentX
+            || Math.abs(y - shape.cy) > shape.extentY) continue;
+        out.push(shape);
+      }
+    };
+    visit(overflow);
+    if (Number.isFinite(x) && Number.isFinite(y)) {
+      const gx = Math.floor(x / cellSize);
+      const gy = Math.floor(y / cellSize);
+      if (Number.isSafeInteger(gx) && Number.isSafeInteger(gy)) {
+        visit(grid.get(cellKey(gx, gy)));
+      }
+    }
+    return out;
+  }
+  return { cellSize, size: shapes.length, candidatesAt };
+}
+
 export function createPinController(host) {
   // Stable node caches: a document refresh reconciles by id and only rebuilds/updates what
   // actually changed. Keeping identity also preserves hover/focus hit targets and drag state.
@@ -740,25 +849,54 @@ export function createPinController(host) {
       .map((el, order) => ({ id: el.dataset.id, order, z: Number(el.style.zIndex) || 0 }))
       .sort((a, b) => a.z - b.z || a.order - b.order);
     const ranks = new Map(stack.map((card, index) => [card.id, index]));
+    const cards = [];
+    for (let rank = 0; rank < stack.length; rank++) {
+      const box = boxes.get(stack[rank].id);
+      if (!box || !(box.w > 0) || !(box.h > 0)) continue;
+      cards.push({ id: stack[rank].id, rank, box });
+    }
+    const pins = [];
     for (const pin of host.pinLayer.querySelectorAll("[data-pin-ref]")) {
       const point_ = point(pin.dataset.pinRef, boxes);
       if (!point_) continue;
-      pin.style.left = `${point_.x}px`;
-      pin.style.top = `${point_.y}px`;
+      const left = `${point_.x}px`;
+      const top = `${point_.y}px`;
+      if (pin.style.left !== left) pin.style.left = left;
+      if (pin.style.top !== top) pin.style.top = top;
       const ownerRank = ranks.get(pin.dataset.noteId);
+      pins.push({
+        pin,
+        point: point_,
+        ownerRank,
+        check: ownerRank !== undefined && !pin.classList.contains('jn-moving-pin')
+      });
+    }
+    const needingOcclusion = pins.reduce((count, entry) => count + Number(entry.check), 0);
+    // Small boards are cheaper to scan directly; only large pin × card pairs pay for the
+    // spatial index. Both paths use the same exact rotated test and z-rank ordering.
+    const useIndex = cards.length * needingOcclusion > 512;
+    const index = useIndex ? createOcclusionIndex(cards) : null;
+    const direct = useIndex ? null : cards.map(card => ({
+      id: card.id, rank: card.rank, ...occlusionShape(card.box)
+    }));
+    for (const { pin, point: point_, ownerRank, check } of pins) {
       let covered = false;
-      if (ownerRank !== undefined && !pin.classList.contains('jn-moving-pin')) {
-        for (let index = stack.length - 1; index > ownerRank; index--) {
-          const box = boxes.get(stack[index].id);
-          if (!box || !(box.w > 0) || !(box.h > 0)) continue;
-          const angle = -(box.rotation ?? 0) * Math.PI / 180;
-          const dx = point_.x - box.x - box.w / 2, dy = point_.y - box.y - box.h / 2;
-          const x = dx * Math.cos(angle) - dy * Math.sin(angle);
-          const y = dx * Math.sin(angle) + dy * Math.cos(angle);
-          if (Math.abs(x) < box.w / 2 && Math.abs(y) < box.h / 2) { covered = true; break; }
+      if (check) {
+        if (index) {
+          for (const card of index.candidatesAt(point_.x, point_.y, ownerRank)) {
+            if (cardCoversPoint(card, point_.x, point_.y)) { covered = true; break; }
+          }
+        } else {
+          for (let index = direct.length - 1; index >= 0; index--) {
+            const card = direct[index];
+            if (card.rank <= ownerRank) break;
+            if (cardCoversPoint(card, point_.x, point_.y)) { covered = true; break; }
+          }
         }
       }
-      pin.classList.toggle('jn-pin-occluded', covered);
+      if (pin.classList.contains('jn-pin-occluded') !== covered) {
+        pin.classList.toggle('jn-pin-occluded', covered);
+      }
     }
   }
 
@@ -775,8 +913,8 @@ export function createPinController(host) {
   }
 
   /** Board pins whose world point changed since the previous geometry pass. */
-  function dirtyPinRefs(boxes, previous) {
-    const current = pointSnapshot(boxes);
+  function dirtyPinRefs(boxes, previous, currentSnapshot = null) {
+    const current = currentSnapshot ?? pointSnapshot(boxes);
     const dirty = new Set();
     for (const [ref, at] of current) {
       const before = previous?.get(ref);

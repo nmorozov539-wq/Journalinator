@@ -1529,3 +1529,36 @@ test("direct send scans only validated outboxes with bounded parallel round trip
     "one unavailable sender does not abort reads for its peers");
   assert.equal(failedIds.includes(outboxPage(extras[extras.length - 1]).id), true);
 });
+
+test("inbox sender index fails closed instead of using a partial scan after an exception", async () => {
+  const { alice, bob } = await setupDirect();
+  const sourceId = await seedPrivateNote(alice, "# Partial index\n\nMust not leak");
+  game.user = alice;
+  const sent = await socket.requestEditReply({
+    type: "sendPrivateTransfer", toUserId: bob.id, noteIds: [sourceId],
+    operationId: "PartialIndex001"
+  });
+  assert.equal(sent.type, "privateTransferApplied");
+  game.user = bob;
+  assert.equal(privateStore.directInbox().length, 1);
+
+  const senderPage = workspacePage(alice);
+  let calls = 0;
+  const restorePages = wrapMethod(privateStore, "pages", original => function (...args) {
+    calls += 1;
+    if (calls === 1) return original(...args);
+    return (function* partialPageScan() {
+      yield senderPage;
+      throw new Error("private page scan interrupted");
+    })();
+  });
+  let inbox;
+  try {
+    inbox = privateStore.directInbox();
+  } finally {
+    restorePages();
+  }
+  assert.deepEqual(inbox, [],
+    "a failed scan returns no sender entries rather than the already-yielded prefix");
+  assert.equal(privateStore.directInbox().length, 1, "healthy reads resume after the exception");
+});

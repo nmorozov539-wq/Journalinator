@@ -822,3 +822,47 @@ test("automatic fallback never applies to clipboard imports or explicit placemen
     "an empty boards map has no fallback destination");
   assert.deepEqual(empty.layout.cards, {}, "a refused import never moves or creates cards");
 });
+
+test("pending transfer reads validate only relevant records and stay fresh after nested mutation", async () => {
+  const otherRecipient = "UnrelatedRecip01";
+  const source = workspace();
+  const packed = buildPrivateTransfer(source, ["alpha"], {
+    fromUserId: sender.id, toUserId: recipient.id
+  });
+  const otherPacked = buildPrivateTransfer(source, ["alpha"], {
+    fromUserId: sender.id, toUserId: otherRecipient
+  });
+  const targetId = "SelectiveReadT01";
+  const otherId = "SelectiveReadO01";
+  await privateStore.addTransfer({ id: targetId, ...packed });
+  await privateStore.addTransfer({ id: otherId, ...otherPacked });
+
+  const stored = privateStore.rawTransfers();
+  const unrelatedNote = stored[otherId].notes[0].note;
+  const unrelatedDescriptor = Object.getOwnPropertyDescriptor(unrelatedNote, "body");
+  let unrelatedReads = 0;
+  Object.defineProperty(unrelatedNote, "body", {
+    enumerable: true, configurable: true,
+    get() { unrelatedReads += 1; return "# Unrelated body"; }
+  });
+  const targetNote = stored[targetId].notes[0].note;
+  const originalBody = targetNote.body;
+  try {
+    assert.deepEqual(privateStore.pendingTransfers(recipient.id).map(record => record.id),
+      [targetId]);
+    assert.equal(unrelatedReads, 0, "inbox reads do not rehash unrelated transfer payloads");
+    assert.equal(privateStore.transfer(targetId).id, targetId);
+    assert.equal(unrelatedReads, 0, "single-transfer lookup validates only that record");
+
+    // In-place nested mutation must be observed immediately, never served from a stale cache.
+    targetNote.body = "# In-place tampered";
+    assert.equal(privateStore.transfer(targetId), null);
+    assert.deepEqual(privateStore.pendingTransfers(recipient.id), []);
+    targetNote.body = originalBody;
+    assert.deepEqual(privateStore.pendingTransfers(recipient.id).map(record => record.id),
+      [targetId]);
+  } finally {
+    targetNote.body = originalBody;
+    Object.defineProperty(unrelatedNote, "body", unrelatedDescriptor);
+  }
+});

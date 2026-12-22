@@ -44,33 +44,38 @@ export function clampThreadSlack(value) {
 
 /*
  * Layer recipes measured from the approved thread configurator. A recipe is pure geometry and
- * paint metadata; colours stay in CSS so one theme token drives every layer.
+ * paint metadata; colours stay in CSS so one theme token drives every layer. Both the canvas
+ * geometry helper and the appearance built-ins/fallbacks read these canonical recipes.
  *
  * L3 waxed linen: k = width / 3.4, five layers (shadow, dark edge, core, highlight, fine).
  * L6 double strand: k = width / 3.9, six layers (shadow, dark core, two strands, two highlights).
  */
-const LINEN_RECIPE = Object.freeze({
-  base: 3.4,
-  layers: Object.freeze([
-    Object.freeze({ role: "shadow", widthFactor: 4.3, opacity: 0.5, dx: 0.7, dy: 1.5 }),
-    Object.freeze({ role: "dark", widthFactor: 3.4, opacity: 1, dx: 0, dy: 0 }),
-    Object.freeze({ role: "core", widthFactor: 2.55, opacity: 1, dx: 0, dy: 0 }),
-    Object.freeze({ role: "highlight", widthFactor: 1, opacity: 0.74, dx: 0, dy: -0.65 }),
-    Object.freeze({ role: "fine", widthFactor: 0.38, opacity: 0.7, dx: 0, dy: -0.9 })
-  ])
+export const THREAD_MATERIAL_RECIPES = Object.freeze({
+  linen: Object.freeze({
+    base: 3.4,
+    layers: Object.freeze([
+      Object.freeze({ role: "shadow", widthFactor: 4.3, opacity: 0.5, dx: 0.7, dy: 1.5, dash: null, dashOffset: 0, color: "shadow" }),
+      Object.freeze({ role: "dark", widthFactor: 3.4, opacity: 1, dx: 0, dy: 0, dash: null, dashOffset: 0, color: "primary" }),
+      Object.freeze({ role: "core", widthFactor: 2.55, opacity: 1, dx: 0, dy: 0, dash: null, dashOffset: 0, color: "primary" }),
+      Object.freeze({ role: "highlight", widthFactor: 1, opacity: 0.74, dx: 0, dy: -0.65, dash: null, dashOffset: 0, color: "highlight" }),
+      Object.freeze({ role: "fine", widthFactor: 0.38, opacity: 0.7, dx: 0, dy: -0.9, dash: null, dashOffset: 0, color: "highlight" })
+    ])
+  }),
+  double: Object.freeze({
+    base: 3.9,
+    layers: Object.freeze([
+      Object.freeze({ role: "shadow", widthFactor: 4.9, opacity: 0.55, dx: 0.8, dy: 1.6, dash: null, dashOffset: 0, color: "shadow" }),
+      Object.freeze({ role: "dark", widthFactor: 3.9, opacity: 1, dx: 0, dy: 0, dash: null, dashOffset: 0, color: "primary" }),
+      Object.freeze({ role: "strandA", widthFactor: 1.55, opacity: 1, dx: 0, dy: -0.65, dash: null, dashOffset: 0, color: "primary" }),
+      Object.freeze({ role: "strandB", widthFactor: 1.55, opacity: 0.94, dx: 0, dy: 0.65, dash: null, dashOffset: 0, color: "primary" }),
+      Object.freeze({ role: "highlightA", widthFactor: 0.8, opacity: 0.65, dx: 0, dy: -0.8, dash: Object.freeze([1.5, 2]), dashOffset: 0, color: "highlight" }),
+      Object.freeze({ role: "highlightB", widthFactor: 0.65, opacity: 0.45, dx: 0, dy: 0.6, dash: Object.freeze([1.5, 2]), dashOffset: 1.75, color: "highlight" })
+    ])
+  })
 });
 
-const DOUBLE_RECIPE = Object.freeze({
-  base: 3.9,
-  layers: Object.freeze([
-    Object.freeze({ role: "shadow", widthFactor: 4.9, opacity: 0.55, dx: 0.8, dy: 1.6 }),
-    Object.freeze({ role: "dark", widthFactor: 3.9, opacity: 1, dx: 0, dy: 0 }),
-    Object.freeze({ role: "strandA", widthFactor: 1.55, opacity: 1, dx: 0, dy: -0.65 }),
-    Object.freeze({ role: "strandB", widthFactor: 1.55, opacity: 0.94, dx: 0, dy: 0.65 }),
-    Object.freeze({ role: "highlightA", widthFactor: 0.8, opacity: 0.65, dx: 0, dy: -0.8, dash: Object.freeze([1.5, 2]), dashOffset: 0 }),
-    Object.freeze({ role: "highlightB", widthFactor: 0.65, opacity: 0.45, dx: 0, dy: 0.6, dash: Object.freeze([1.5, 2]), dashOffset: 1.75 })
-  ])
-});
+const LINEN_RECIPE = THREAD_MATERIAL_RECIPES.linen;
+const DOUBLE_RECIPE = THREAD_MATERIAL_RECIPES.double;
 
 /**
  * Resolved layer stack for one thread. Widths and offsets are in world units at 1x; the canvas

@@ -160,3 +160,24 @@ test("the note editor keeps its own local Escape handling", async () => {
   event.target = input;
   assert.equal(await createEscapeController(host).handle(event), false);
 });
+
+test("recovery and image dialogs keep their own Escape handling outside the app root", async () => {
+  const { host, canvas, event } = harness();
+  host._sharedEditor = () => ({ isEditing: () => false });
+  canvas.selectedNoteId = "note";
+  canvas.selectedNoteIds.add("note");
+  const controller = createEscapeController(host);
+  for (const className of ["jn-recovery", "jn-image-dialog"]) {
+    const dialog = doc.createElement("div");
+    dialog.className = className;
+    doc.body.append(dialog);
+    try {
+      const localEvent = { ...event, target: dialog };
+      assert.equal(controller.hasPending(localEvent), false, className);
+      assert.equal(await controller.handle(localEvent), false, className);
+      assert.equal(canvas.selectedNoteId, "note", "canvas selection is untouched");
+    } finally {
+      dialog.remove();
+    }
+  }
+});

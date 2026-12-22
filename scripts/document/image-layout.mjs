@@ -130,10 +130,12 @@ function indexLines(parsed, lines) {
  *   captionStart: number, captionEnd: number, caption: string
  * }>}
  */
-export function imageSections(body) {
+export function imageSections(body, { parsed: supplied = null } = {}) {
   const source = normalizeNewlines(body);
   if (!source.includes("![")) return [];
-  const parsed = parseDocument(source, { selectedLayout: "plain" });
+  const parsed = supplied?.body === source
+    ? supplied
+    : parseDocument(source, { selectedLayout: "plain" });
   const lines = buildLines(source);
   const definitions = new Map((parsed.definitions ?? []).map(definition => [
     definition.label, definition

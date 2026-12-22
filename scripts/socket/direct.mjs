@@ -87,6 +87,8 @@ const DIRECT_SUPPORTED_WRITES = new Set([
 
 let lastUnavailableAt = 0;
 let lastUnavailableType = "";
+/** In-flight create/paste request ids, preventing concurrent duplicate direct document creation. */
+const directInflightCreates = new Map();
 
 function notifyUnavailable(type = "") {
   const now = Date.now();
@@ -259,6 +261,21 @@ async function createNoteDirect(shared, message, requestId) {
  * Callers must only invoke this while `isDirectWriteMode()` is true.
  */
 export async function dispatchDirect(message, { expectReply = false } = {}) {
+  const rawRequestId = requestIdOf(message?.requestId);
+  const key = (message?.type === "createNote" || message?.type === "pasteNote") && rawRequestId
+    ? `${globalThis.game?.user?.id ?? ""}:${message.type}:${rawRequestId}` : null;
+  if (key && directInflightCreates.has(key)) return directInflightCreates.get(key);
+  const run = dispatchDirectOnce(message, { expectReply });
+  if (!key) return run;
+  directInflightCreates.set(key, run);
+  try {
+    return await run;
+  } finally {
+    if (directInflightCreates.get(key) === run) directInflightCreates.delete(key);
+  }
+}
+
+async function dispatchDirectOnce(message, { expectReply = false } = {}) {
   if (!message || typeof message !== "object" || typeof message.type !== "string") {
     return expectReply ? timeoutReply(null) : false;
   }
@@ -292,7 +309,8 @@ export async function dispatchDirect(message, { expectReply = false } = {}) {
   // read-only gate to the direct layout writes that would otherwise bypass the router.
   if (["moveCard", "moveCards", "layoutMotion", "visualBoard", "setCardSizing", "setCardLayers",
     "createLink", "updateLink", "deleteLink", "routeNoteOnLink", "undoRouteSplit",
-    "detachRouteNote", "clearThreadPins", "deletePins", "normalizePins"].includes(message.type)
+    "detachRouteNote", "clearThreadPins", "deletePins", "normalizePins",
+    "beginNoteEdit", "saveNoteAppearance"].includes(message.type)
       && !sharedWorldWritable(shared)) {
     return refuseIncompatible(requestId, expectReply);
   }

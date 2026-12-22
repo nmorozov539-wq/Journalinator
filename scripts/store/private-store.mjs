@@ -141,6 +141,19 @@ function desiredOwnership(page, ownerId = null) {
   return next;
 }
 
+function isActiveGMWithAuthority() {
+  return !!(game.user?.isGM && game.users?.activeGM?.id === game.user.id && hasWriteAuthority());
+}
+
+function userById(users, userId) {
+  if (!users || typeof userId !== "string" || !userId) return null;
+  if (typeof users.get === "function") {
+    const user = users.get(userId);
+    if (user) return user;
+  }
+  return [...(users ?? [])].find(user => user?.id === userId) ?? null;
+}
+
 function sameOwnership(left, right) {
   const a = left && typeof left === "object" ? left : {};
   const b = right && typeof right === "object" ? right : {};
@@ -917,6 +930,82 @@ class PrivateStore {
     return run;
   }
 
+  /**
+   * Mode-change reader reconciliation for already trusted, ready, parent-bound outboxes only.
+   * Serializes with provisioning, reads the current write mode, never creates pages/workspaces,
+   * and leaves damaged bindings, offers, decisions and expiry untouched.
+   */
+  async reconcileOutboxReaders() {
+    const run = provisionTail.then(() => this.#reconcileOutboxReadersOnce());
+    provisionTail = run.catch(() => {});
+    return run;
+  }
+
+  async #reconcileOutboxReadersOnce() {
+    if (!isActiveGMWithAuthority()) {
+      return { ok: false, reason: "notActiveGM", changed: 0, failures: [] };
+    }
+    const container = this.container();
+    if (!container) {
+      return { ok: false, reason: "missingContainer", changed: 0, failures: [] };
+    }
+    const scan = scanProvisionRegistry(container);
+    if (!scan.ok) {
+      return {
+        ok: false,
+        reason: "registry",
+        changed: 0,
+        failures: [{
+          stage: "outbox",
+          pageId: "",
+          error: this.#provisionError({ id: "", name: "" })
+        }]
+      };
+    }
+    const direct = isDirectWriteMode();
+    const failures = [];
+    let changed = 0;
+    for (const [userId, entry] of Object.entries(scan.entries)) {
+      if (isDirectWriteMode() !== direct) {
+        return { ok: false, reason: "modeChanged", changed, failures };
+      }
+      if (!isActiveGMWithAuthority()) {
+        return { ok: false, reason: "notActiveGM", changed, failures };
+      }
+      if (!entry.outboxPageId) continue;
+      const user = userById(game.users, userId);
+      if (!user || !isParticipatingPlayer(user)) continue;
+      const page = container.pages.get(entry.outboxPageId) ?? null;
+      const error = this.#provisionError(user);
+      if (outboxSetupConflict(scan, userId) || entry.outboxProvision || entry.workspaceProvision
+          || !page || outboxPageProblem(page, userId, { requireReady: true })
+          || trustedOutboxGrantProblem(page, userId)) {
+        failures.push({ stage: "outbox", pageId: entry.outboxPageId, error });
+        continue;
+      }
+      const desired = desiredOutboxOwnership(userId, { direct });
+      if (sameOwnership(page.ownership, desired)) continue;
+      try {
+        await updateOwnership(page, userId, desired);
+      } catch (failure) {
+        failures.push({ stage: "outbox", pageId: page.id, error: failure });
+        continue;
+      }
+      if (!sameOwnership(page.ownership, desired)) {
+        failures.push({ stage: "outbox", pageId: page.id, error });
+        continue;
+      }
+      changed += 1;
+      if (isDirectWriteMode() !== direct) {
+        return { ok: false, reason: "modeChanged", changed, failures };
+      }
+      if (!isActiveGMWithAuthority()) {
+        return { ok: false, reason: "notActiveGM", changed, failures };
+      }
+    }
+    return { ok: failures.length === 0, changed, failures };
+  }
+
   async #provisionEligibleOnce() {
     if (!game.user?.isGM || game.users?.activeGM?.id !== game.user.id || !hasWriteAuthority()) return { failures: [] };
     const failures = [];
@@ -1139,6 +1228,24 @@ class PrivateStore {
   }
 
   /**
+   * Pending pages may hold either the clean pre-accept grants (`default: NONE` only) or the
+   * exact result of an interrupted ownership grant (the invitee's own OWNER entry, nothing else).
+   */
+  #pendingOwnershipState(page, userId) {
+    const ownership = page?.ownership;
+    if (!ownership || typeof ownership !== "object" || Array.isArray(ownership)) return null;
+    if (!Object.hasOwn(ownership, "default") || Number(ownership.default) !== NONE()) return null;
+    let hasOwnerGrant = false;
+    for (const [id, rawLevel] of Object.entries(ownership)) {
+      if (id === "default") continue;
+      const level = Number(rawLevel);
+      if (!Number.isFinite(level) || id !== userId || level !== OWNER()) return null;
+      hasOwnerGrant = true;
+    }
+    return { hasOwnerGrant };
+  }
+
+  /**
    * Why a stored assignment cannot safely be used as a destination. Active pages must name one
    * active owner and grant that user OWNER; pending pages must have no active owner yet.
    */
@@ -1146,15 +1253,32 @@ class PrivateStore {
     if (!page || typeof userId !== "string" || !userId) return "missing";
     const flags = this.flags(page);
     if (game.user?.id !== userId && !game.users.get(userId)) return "user";
-    const grants = Object.keys(page.ownership ?? {}).filter(id =>
-      id !== "default" && ownershipLevel(page, id) >= OWNER());
-    if (ownershipLevel(page, "default") >= OWNER()) return "permission";
     if (pending) {
       if (flags.state !== "pending" || flags.pendingOwnerUserId !== userId
           || flags.ownerUserId) return "pending";
-      if (grants.length || this.pendingAssignments()?.entries?.[page.id] !== userId) return "permission";
-      return null;
+      const ownershipState = this.#pendingOwnershipState(page, userId);
+      if (!ownershipState) return "permission";
+      // The GM-owned parent is the invitation authority. Both its pending-assignment record
+      // and its provisioning registry must be well formed before any retry is considered.
+      const assignmentFlag = this.pendingAssignments();
+      if (!assignmentFlag || typeof assignmentFlag !== "object" || Array.isArray(assignmentFlag)
+          || assignmentFlag.version !== 1
+          || !assignmentFlag.entries || typeof assignmentFlag.entries !== "object"
+          || Array.isArray(assignmentFlag.entries)) return "permission";
+      const scan = scanProvisionRegistry(this.container());
+      if (!scan.ok) return "permission";
+      const assignment = assignmentFlag.entries[page.id];
+      if (assignment !== undefined) return assignment === userId ? null : "permission";
+      // An interrupted accept may already have consumed the assignment entry and granted only
+      // this invitee OWNER. That recovery is trusted only while the parent still binds the page
+      // to the invitee's provisioning slot; otherwise fail closed for GM recovery.
+      if (!ownershipState.hasOwnerGrant) return "permission";
+      const entry = scan.entries[userId];
+      return entry?.workspacePageId === page.id ? null : "permission";
     }
+    const grants = Object.keys(page.ownership ?? {}).filter(id =>
+      id !== "default" && ownershipLevel(page, id) >= OWNER());
+    if (ownershipLevel(page, "default") >= OWNER()) return "permission";
     if (flags.state !== "active" || flags.ownerUserId !== userId
         || flags.pendingOwnerUserId) return "active";
     return grants.length === 1 && grants[0] === userId ? null : "permission";
@@ -1202,6 +1326,46 @@ class PrivateStore {
     return status.workspace;
   }
 
+  #verifiedTransfers(records) {
+    const valid = {};
+    for (const [id, record] of Object.entries(records)) {
+      if (!record || typeof record !== "object" || Array.isArray(record)) continue;
+      const receipt = this.sentTransferReceipt(id);
+      if (receipt?.verified !== true
+          || receipt.fromUserId !== record.fromUserId
+          || receipt.toUserId !== record.toUserId
+          || !Array.isArray(record.notes)) continue;
+      let sourceIdsHash;
+      let payloadHash;
+      try {
+        sourceIdsHash = stableHash(record.notes.map(entry => entry?.note?.id));
+        payloadHash = stableHash({
+          notes: record.notes, pinLinks: record.pinLinks,
+          fromUserId: record.fromUserId, toUserId: record.toUserId
+        });
+      } catch {
+        continue;
+      }
+      if (receipt.sourceIdsHash !== sourceIdsHash
+          || receipt.payloadHash !== payloadHash) continue;
+      valid[id] = record;
+    }
+    return valid;
+  }
+
+  /** Fresh verified records after optional cheap selection, so inbox reads hash only candidates. */
+  #freshVerifiedTransfers(select = null) {
+    const { fresh } = partitionExpiredTransfers(this.rawTransfers());
+    if (!select) return this.#verifiedTransfers(fresh);
+    const candidates = {};
+    for (const [id, record] of Object.entries(fresh)) {
+      if (record && typeof record === "object" && !Array.isArray(record) && select(id, record)) {
+        candidates[id] = record;
+      }
+    }
+    return this.#verifiedTransfers(candidates);
+  }
+
   /**
    * Pending private-to-private copies, stored on the private container so they travel with the
    * journal data. Foundry sends journal flags to every client; private data here is plaintext and
@@ -1209,17 +1373,7 @@ class PrivateStore {
    * journal or the secrets vault.
    */
   transfers() {
-    const fresh = partitionExpiredTransfers(this.rawTransfers()).fresh;
-    return Object.fromEntries(Object.entries(fresh).filter(([id, record]) => {
-      const receipt = this.sentTransferReceipt(id);
-      return receipt?.verified === true
-        && receipt.fromUserId === record.fromUserId
-        && receipt.toUserId === record.toUserId
-        && receipt.sourceIdsHash === stableHash(record.notes.map(entry => entry.note.id))
-        && receipt.payloadHash === stableHash({ notes: record.notes,
-          pinLinks: record.pinLinks, fromUserId: record.fromUserId,
-          toUserId: record.toUserId });
-    }));
+    return this.#freshVerifiedTransfers();
   }
 
   /** Valid transfer records before TTL filtering, so add/remove can physically drop old keys. */
@@ -1234,15 +1388,19 @@ class PrivateStore {
 
   pendingTransfers(userId) {
     if (typeof userId !== "string" || !userId) return [];
-    return Object.values(this.transfers())
+    const valid = this.#freshVerifiedTransfers((_id, record) => record.toUserId === userId);
+    return Object.values(valid)
       .filter(record => record && typeof record === "object" && record.toUserId === userId)
       .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
   }
 
   transfer(id) {
     if (typeof id !== "string" || !TRANSFER_ID_RE.test(id)) return null;
-    const all = this.transfers();
-    return Object.hasOwn(all, id) ? all[id] : null;
+    const raw = this.rawTransfers();
+    if (!Object.hasOwn(raw, id)) return null;
+    const { fresh } = partitionExpiredTransfers({ [id]: raw[id] });
+    if (!Object.hasOwn(fresh, id)) return null;
+    return this.#verifiedTransfers(fresh)[id] ?? null;
   }
 
   /** Stores one already-built transfer, enforcing the per-recipient pending cap and size bounds. */
@@ -1401,7 +1559,8 @@ class PrivateStore {
     receipts.push(transferId);
     // Keep an acceptance receipt until its relay/direct offer is removed or expires. Historical
     // receipts still age out, but live direct offers protect their receipt from cap rollover.
-    const offers = this.transfers();
+    const receiptIds = new Set(receipts);
+    const offers = this.#freshVerifiedTransfers(id => receiptIds.has(id));
     const receiptOwner = recipientId ?? this.ownerId(stored);
     const now = Date.now();
     const needsDirectCheck = receipts.some(id =>
@@ -2005,12 +2164,13 @@ class PrivateStore {
       } else if (releaseRecord) {
         this.#releaseRecord(this.#registryEntry(owner), owner);
       }
-      // Consume the trusted invitation before the page becomes mutable by an owner.
-      await this.#writePendingAssignment(current.id, null);
-      // Ownership is the security boundary; grant it before marking the page active, so a
-      // failed flag write leaves an inaccessible pending page rather than an active page with
-      // no explicit owner.
+      // Ownership is the security boundary. Grant it before consuming the invitation or marking
+      // the page active, then bind the trusted parent to this page as the durable retry witness.
       await updateOwnership(current, userId);
+      await this.#bindProvision(userId, { workspacePageId: current.id },
+        { clearReleasePageId: current.id });
+      const assignment = this.pendingAssignments()?.entries?.[current.id];
+      if (assignment !== undefined) await this.#writePendingAssignment(current.id, null);
       const updated = await current.update({
         [`flags.${MODULE_ID}.${FLAG}.ownerUserId`]: userId,
         [`flags.${MODULE_ID}.${FLAG}.pendingOwnerUserId`]: null,
@@ -2023,8 +2183,6 @@ class PrivateStore {
           || !sameOwnership(current.ownership, desiredOwnership(current, userId))) {
         throw new Error(t("JN.Private.InconsistentAssignment"));
       }
-      await this.#bindProvision(userId, { workspacePageId: current.id },
-        { clearReleasePageId: current.id });
     });
   }
 

@@ -2,20 +2,12 @@
  * Detached link adapter. Note links, pin links and previews can share this
  * output. Endpoint identity, hit paths, routes and undo remain host-owned.
  */
-import { looseTails } from "../../link-thread.mjs";
+import { looseTails, THREAD_MATERIAL_RECIPES } from "../../link-thread.mjs";
 import { appendAmberThread } from "./amber-art.mjs";
 import { mixHex } from "../color.mjs";
 import { cloneJson, deepFreeze } from "../schema.mjs";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
-
-const FALLBACK_LAYERS = Object.freeze([
-  { role: "shadow", widthFactor: 4.3, opacity: 0.5, dx: 0.7, dy: 1.5, dash: null, dashOffset: 0, color: "shadow" },
-  { role: "dark", widthFactor: 3.4, opacity: 1, dx: 0, dy: 0, dash: null, dashOffset: 0, color: "primary" },
-  { role: "core", widthFactor: 2.55, opacity: 1, dx: 0, dy: 0, dash: null, dashOffset: 0, color: "primary" },
-  { role: "highlight", widthFactor: 1, opacity: 0.74, dx: 0, dy: -0.65, dash: null, dashOffset: 0, color: "highlight" },
-  { role: "fine", widthFactor: 0.38, opacity: 0.7, dx: 0, dy: -0.9, dash: null, dashOffset: 0, color: "highlight" }
-]);
 
 function pathData(input) {
   if (typeof input === "string") return input;
@@ -39,10 +31,12 @@ export function renderLink({ appearance, path, start, end, document }) {
   const diagnostics = [];
   const d = pathData(path);
   if (!d) throw new Error("Journalinator: renderLink requires path data");
-  const material = appearance?.material ?? { base: 3.4, layers: FALLBACK_LAYERS };
+  const fallback = THREAD_MATERIAL_RECIPES.linen;
+  const material = appearance?.material ?? fallback;
   const base = Number(material.base) || 3.4;
   const k = (Number(appearance?.thickness) || 7) / base;
-  const layers = Array.isArray(material.layers) && material.layers.length ? material.layers : FALLBACK_LAYERS;
+  const layers = Array.isArray(material.layers) && material.layers.length
+    ? material.layers : fallback.layers;
   const group = document.createElementNS(SVG_NS, "g");
   group.setAttribute("class", "jn-ap-link");
   group.setAttribute("data-jn-appearance-link", appearance?.materialId ?? "journalinator:link-linen");

@@ -354,6 +354,270 @@ test("wheel zoom keeps its cursor anchor while a pan is in progress", () => {
   }
 });
 
+test("manual pan coalesces background paint to the latest view per frame and settles on end or cancel", () => {
+  const { canvas } = mount();
+  const win = canvas.root.ownerDocument.defaultView;
+  const originalRaf = win.requestAnimationFrame;
+  const originalCancel = win.cancelAnimationFrame;
+  let nextFrame = 0;
+  const frames = new Map();
+  const cancelled = [];
+  win.requestAnimationFrame = callback => {
+    const id = ++nextFrame;
+    frames.set(id, callback);
+    return id;
+  };
+  win.cancelAnimationFrame = id => { cancelled.push(id); frames.delete(id); };
+  const flushFrame = () => {
+    const callbacks = [...frames.values()];
+    frames.clear();
+    for (const callback of callbacks) callback(16);
+  };
+  const paints = [];
+  const originalPaint = canvas.background.paint.bind(canvas.background);
+  canvas.background.paint = (...args) => {
+    paints.push({ view: { ...canvas.view }, args });
+    return originalPaint(...args);
+  };
+  try {
+    flushFrame();
+    paints.length = 0;
+    const rightDrag = { button: 2, buttons: 2, pointerId: 1 };
+    pointer(canvas.root, "pointerdown", 100, 100, rightDrag);
+    pointer(canvas.root, "pointermove", 130, 120, rightDrag);
+    pointer(canvas.root, "pointermove", 180, 140, rightDrag);
+    pointer(canvas.root, "pointermove", 240, 190, rightDrag);
+    assert.equal(canvas.view.x, 140, "pan updates the live camera synchronously");
+    assert.equal(canvas.view.y, 90);
+    assert.equal(canvas.world.style.transform,
+      `translate(${canvas.view.x}px, ${canvas.view.y}px) scale(${canvas.view.k})`,
+      "world transform stays responsive without waiting for a background frame");
+    assert.equal(paints.length, 0, "pointer moves never paint the background synchronously");
+    assert.ok(frames.size >= 1, "one animation frame is scheduled for the pan");
+
+    flushFrame();
+    assert.equal(paints.length, 1, "multiple pointer moves coalesce into one paint");
+    assert.deepEqual(paints[0].view, canvas.view, "the frame paints the latest view");
+    assert.equal(paints[0].args[1]?.travel, true, "pan frames use reduced travel backing");
+
+    pointer(canvas.root, "pointermove", 280, 210, rightDrag);
+    assert.equal(paints.length, 1, "new movement waits for the next frame");
+    pointer(canvas.root, "pointermove", 300, 230, rightDrag);
+    assert.equal(paints.length, 1, "still at most one pending paint");
+    pointer(canvas.root, "pointerup", 300, 230, { button: 2, pointerId: 1 });
+    assert.equal(paints.length, 2, "pan end settles the full background immediately");
+    assert.notEqual(paints[1].args[1]?.travel, true, "settlement restores full resolution");
+    assert.deepEqual(paints[1].view, canvas.view);
+    assert.equal(frames.size, 0, "pan end cancels the pending transient paint");
+    flushFrame();
+    assert.equal(paints.length, 2, "a canceled pan frame never repaints after settle");
+
+    paints.length = 0;
+    pointer(canvas.root, "pointerdown", 300, 230, rightDrag);
+    pointer(canvas.root, "pointermove", 350, 270, rightDrag);
+    assert.equal(paints.length, 0);
+    pointer(canvas.root, "pointercancel", 350, 270, { button: 2, pointerId: 1 });
+    assert.equal(paints.length, 1, "pointercancel settles the displayed pan once");
+    assert.notEqual(paints[0].args[1]?.travel, true);
+    assert.equal(canvas.input.hasActiveGesture(), false);
+    flushFrame();
+    assert.equal(paints.length, 1, "cancel leaves no stale scheduled paint");
+    assert.ok(cancelled.length >= 1, "pending pan frame was cancelled");
+  } finally {
+    canvas.background.paint = originalPaint;
+    win.requestAnimationFrame = originalRaf;
+    win.cancelAnimationFrame = originalCancel;
+    canvas.disconnectGeometry();
+    canvas.root.remove();
+  }
+});
+
+test("pending manual pan paint cancels cleanly on travel and teardown", () => {
+  const { canvas } = mount();
+  const win = canvas.root.ownerDocument.defaultView;
+  const originalRaf = win.requestAnimationFrame;
+  const originalCancel = win.cancelAnimationFrame;
+  let nextFrame = 0;
+  const frames = new Map();
+  const cancelled = [];
+  win.requestAnimationFrame = callback => {
+    const id = ++nextFrame;
+    frames.set(id, callback);
+    return id;
+  };
+  win.cancelAnimationFrame = id => { cancelled.push(id); frames.delete(id); };
+  const flushFrame = () => {
+    const callbacks = [...frames.values()];
+    frames.clear();
+    for (const callback of callbacks) callback(16);
+  };
+  const paints = [];
+  const originalPaint = canvas.background.paint.bind(canvas.background);
+  canvas.background.paint = (...args) => {
+    paints.push({ view: { ...canvas.view }, args });
+    return originalPaint(...args);
+  };
+  try {
+    flushFrame();
+    paints.length = 0;
+    const rightDrag = { button: 2, buttons: 2, pointerId: 1 };
+    pointer(canvas.root, "pointerdown", 100, 100, rightDrag);
+    pointer(canvas.root, "pointermove", 180, 150, rightDrag);
+    const pendingPan = [...frames.keys()];
+    assert.ok(pendingPan.length >= 1, "pan queued a transient paint");
+    canvas.viewport.applyTravelFrame({ width: 1000, height: 600 });
+    assert.equal(paints.length, 1, "a travel frame owns the background paint");
+    assert.equal(paints[0].args[1]?.travel, true);
+    assert.ok(pendingPan.every(id => cancelled.includes(id)),
+      "travel cancels the queued manual pan paint");
+    flushFrame();
+    assert.equal(paints.length, 1, "the stale pan frame cannot repaint over travel");
+    pointer(canvas.root, "pointerup", 180, 150, { button: 2, pointerId: 1 });
+
+    paints.length = 0;
+    pointer(canvas.root, "pointerdown", 100, 100, rightDrag);
+    pointer(canvas.root, "pointermove", 190, 170, rightDrag);
+    assert.ok(frames.size >= 1);
+    canvas.disconnectGeometry();
+    flushFrame();
+    assert.equal(paints.length, 0, "teardown cancels pending pan paint without repainting");
+  } finally {
+    canvas.background.paint = originalPaint;
+    win.requestAnimationFrame = originalRaf;
+    win.cancelAnimationFrame = originalCancel;
+    canvas.root.remove();
+  }
+});
+
+test("manual pan and resize avoid synchronous hover hit tests and restore hover cleanly", () => {
+  const { canvas } = mount();
+  const doc = canvas.root.ownerDocument;
+  const originalHit = doc.elementFromPoint;
+  let hitCalls = 0;
+  let hitTarget = null;
+  doc.elementFromPoint = () => {
+    hitCalls += 1;
+    return hitTarget;
+  };
+  try {
+    const pinEl = canvas.pinLayer.querySelector('[data-pin-ref="p:freePin"]');
+    assert.ok(pinEl);
+    hitTarget = pinEl;
+    pointer(canvas.root, "pointermove", 600, 400);
+    assert.equal(canvas.hoverPinRef, "p:freePin", "idle hover still uses the hit test");
+    assert.equal(hitCalls, 1);
+
+    hitCalls = 0;
+    const rightDrag = { button: 2, buttons: 2, pointerId: 1 };
+    pointer(canvas.root, "pointerdown", 100, 100, rightDrag);
+    pointer(canvas.root, "pointermove", 120, 120, rightDrag);
+    pointer(canvas.root, "pointermove", 160, 150, rightDrag);
+    pointer(canvas.root, "pointermove", 200, 180, rightDrag);
+    assert.equal(hitCalls, 0, "pan moves never call elementFromPoint");
+    assert.equal(canvas.hoverPinRef, null, "hover clears while panning");
+    hitTarget = pinEl;
+    pointer(canvas.root, "pointerup", 200, 180, { button: 2, pointerId: 1 });
+    assert.equal(hitCalls, 1, "pan end restores hover with one hit test");
+    assert.equal(canvas.hoverPinRef, "p:freePin");
+
+    hitCalls = 0;
+    hitTarget = pinEl;
+    pointer(canvas.root, "pointerdown", 100, 100, rightDrag);
+    pointer(canvas.root, "pointermove", 150, 140, rightDrag);
+    assert.equal(canvas.hoverPinRef, null);
+    hitTarget = null;
+    pointer(canvas.root, "pointerup", 150, 140, { button: 2, pointerId: 1 });
+    assert.equal(hitCalls, 1);
+    assert.equal(canvas.hoverPinRef, null, "pan ending over empty space leaves no stale hover");
+
+    const cardEl = canvas.cardEls.get(note.id);
+    const resize = cardEl.querySelector(".jn-card-resize");
+    hitTarget = pinEl;
+    hitCalls = 0;
+    pointer(canvas.root, "pointermove", 600, 400);
+    assert.equal(canvas.hoverPinRef, "p:freePin");
+    hitCalls = 0;
+    pointer(resize, "pointerdown", 220, 140);
+    pointer(canvas.root, "pointermove", 240, 150);
+    pointer(canvas.root, "pointermove", 260, 170);
+    assert.equal(hitCalls, 0, "resize moves never call elementFromPoint");
+    assert.equal(canvas.hoverPinRef, null, "hover clears while resizing");
+    hitTarget = pinEl;
+    pointer(canvas.root, "pointerup", 260, 170);
+    assert.equal(hitCalls, 1, "resize end restores hover once");
+    assert.equal(canvas.hoverPinRef, "p:freePin");
+
+    hitCalls = 0;
+    pointer(resize, "pointerdown", 220, 140);
+    pointer(canvas.root, "pointermove", 230, 150);
+    assert.equal(hitCalls, 0);
+    hitTarget = pinEl;
+    pointer(canvas.root, "pointercancel", 230, 150);
+    assert.equal(canvas.hoverPinRef, null, "canceled resize leaves no stale hover");
+  } finally {
+    if (originalHit) doc.elementFromPoint = originalHit;
+    else delete doc.elementFromPoint;
+    canvas.disconnectGeometry();
+    canvas.root.remove();
+  }
+});
+
+test("manual pan keeps inherited root phase stable while scoped CSS tracks grid and settles at end", () => {
+  const { canvas } = mount();
+  const win = canvas.root.ownerDocument.defaultView;
+  const originalRaf = win.requestAnimationFrame;
+  const originalCancel = win.cancelAnimationFrame;
+  const frames = new Map();
+  let nextFrame = 0;
+  win.requestAnimationFrame = callback => {
+    const frame = ++nextFrame;
+    frames.set(frame, callback);
+    return frame;
+  };
+  win.cancelAnimationFrame = frame => { frames.delete(frame); };
+  const flush = () => {
+    const callbacks = [...frames.values()];
+    frames.clear();
+    for (const callback of callbacks) callback(16);
+  };
+  try {
+    canvas.root.dataset.jnAppearance = "on";
+    canvas.setView({ x: 10, y: 20, k: 1 });
+    const rootBefore = canvas.root.style.getPropertyValue("--jn-board-pattern-pos");
+    const zoomBefore = canvas.root.style.getPropertyValue("--jn-board-zoom");
+    assert.equal(rootBefore, "10px 20px");
+    const rightDrag = { button: 2, buttons: 2, pointerId: 1 };
+    pointer(canvas.root, "pointerdown", 100, 100, rightDrag);
+    pointer(canvas.root, "pointermove", 130, 120, rightDrag);
+    assert.equal(canvas.root.style.getPropertyValue("--jn-board-pattern-pos"), rootBefore,
+      "manual pan does not rewrite the inherited root pattern phase");
+    assert.equal(canvas.root.style.getPropertyValue("--jn-board-zoom"), zoomBefore);
+    assert.equal(canvas.backgroundLayer.style.getPropertyValue("--jn-board-pattern-pos"),
+      "40px 40px", "the scoped background layer tracks the live pan phase");
+    pointer(canvas.root, "pointermove", 180, 150, rightDrag);
+    assert.equal(canvas.root.style.getPropertyValue("--jn-board-pattern-pos"), rootBefore);
+    assert.equal(canvas.backgroundLayer.style.getPropertyValue("--jn-board-pattern-pos"),
+      "90px 70px", "scoped grid motion keeps advancing each move");
+    pointer(canvas.root, "pointerup", 180, 150, { button: 2, pointerId: 1 });
+    assert.equal(canvas.root.style.getPropertyValue("--jn-board-pattern-pos"),
+      "90px 70px", "pan end settles the inherited root phase");
+    flush();
+
+    delete canvas.root.dataset.jnAppearance;
+    canvas.setView({ x: 0, y: 0, k: 1 });
+    pointer(canvas.root, "pointerdown", 100, 100, rightDrag);
+    pointer(canvas.root, "pointermove", 150, 140, rightDrag);
+    assert.equal(canvas.root.style.getPropertyValue("--jn-board-pattern-pos"),
+      "50px 40px", "legacy unscoped board keeps live root motion");
+    pointer(canvas.root, "pointerup", 150, 140, { button: 2, pointerId: 1 });
+  } finally {
+    win.requestAnimationFrame = originalRaf;
+    win.cancelAnimationFrame = originalCancel;
+    canvas.disconnectGeometry();
+    canvas.root.remove();
+  }
+});
+
 test("the first document update keeps a camera already zoomed on an empty board", () => {
   const { canvas } = mount();
   try {

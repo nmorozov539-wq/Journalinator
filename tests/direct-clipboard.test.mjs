@@ -625,3 +625,129 @@ test("an unverified applied receipt repairs a missing card after reload", async 
     assert.equal(layout.flags[MODULE_ID].clipboardReceipts[`${alice.id}_${operationId}`].verified, true);
   } finally { layout.update = originalUpdate; }
 });
+
+test("direct paste replay still succeeds in an incompatible journal while fresh paste is refused", async () => {
+  const source = await note("incompatible paste replay source", 180);
+  const transfer = buildClipboardTransfer({
+    kind: "shared", pages: containers.shared.pages, layout: layoutPage().system
+  }, { noteIds: [source.id], freePinIds: [], fromUserId: alice.id });
+  const request = {
+    type: "clipboardPasteShared", operationId: "IncompatPaste001", transfer,
+    placement: { x: 900, y: 300 }, offset: { x: 0, y: 0 }
+  };
+  const applied = await socket.requestEditReply(request);
+  assert.equal(applied.type, "clipboardPasteApplied");
+  const bad = await JournalEntryPage.create({
+    name: "incompatible paste gate",
+    type: `${MODULE_ID}.note`,
+    system: { schemaVersion: 1, body: "legacy", revision: 0 }
+  }, { parent: containers.shared });
+  try {
+    const pagesBefore = containers.shared.pages.size;
+    const replayed = await socket.requestEditReply(request);
+    assert.equal(replayed.type, "clipboardPasteApplied");
+    assert.equal(replayed.replayed, true);
+    assert.deepEqual(replayed.noteIds, applied.noteIds);
+    assert.equal(containers.shared.pages.size, pagesBefore, "replay creates no duplicate pages");
+
+    const freshOperationId = "IncompatPaste002";
+    const refused = await socket.requestEditReply({
+      ...request, operationId: freshOperationId, placement: { x: 1050, y: 350 }
+    });
+    assert.equal(refused.type, "clipboardRejected");
+    assert.equal(refused.reason, "incompatible");
+    assert.equal(refused.operationId, freshOperationId);
+    assert.equal(containers.shared.pages.size, pagesBefore, "refused paste creates no pages");
+  } finally {
+    await bad.delete();
+  }
+});
+
+test("direct move replay still succeeds in an incompatible journal while fresh move is refused", async () => {
+  const source = await note("incompatible move replay source", 120);
+  const initialX = layoutPage().system.cards[source.id].x;
+  const expectation = sharedSourceExpectation(containers.shared.pages,
+    layoutPage().system, [source.id], []);
+  const request = {
+    type: "clipboardMoveShared", operationId: "IncompatMove00001",
+    noteIds: [source.id], freePinIds: [], expectation, dx: 40, dy: 5
+  };
+  const applied = await socket.requestEditReply(request);
+  assert.equal(applied.type, "clipboardMoveApplied");
+  const movedCard = structuredClone(layoutPage().system.cards[source.id]);
+  assert.equal(movedCard.x, initialX + 40);
+  const bad = await JournalEntryPage.create({
+    name: "incompatible move gate",
+    type: `${MODULE_ID}.note`,
+    system: { schemaVersion: 1, body: "legacy", revision: 0 }
+  }, { parent: containers.shared });
+  try {
+    const replayed = await socket.requestEditReply(request);
+    assert.equal(replayed.type, "clipboardMoveApplied");
+    assert.equal(replayed.replayed, true);
+    assert.deepEqual(layoutPage().system.cards[source.id], movedCard,
+      "replay does not move the card a second time");
+
+    const freshExpectation = sharedSourceExpectation(containers.shared.pages,
+      layoutPage().system, [source.id], []);
+    const freshOperationId = "IncompatMove00002";
+    const refused = await socket.requestEditReply({
+      ...request, operationId: freshOperationId, expectation: freshExpectation, dx: 5, dy: 0
+    });
+    assert.equal(refused.type, "clipboardRejected");
+    assert.equal(refused.reason, "incompatible");
+    assert.equal(refused.operationId, freshOperationId);
+    assert.deepEqual(layoutPage().system.cards[source.id], movedCard,
+      "refused move leaves the card where it was");
+  } finally {
+    await bad.delete();
+  }
+});
+
+test("direct cut-removal replay still succeeds in an incompatible journal while fresh removal is refused", async () => {
+  const source = await note("incompatible remove replay source", 140);
+  const expectation = sharedSourceExpectation(containers.shared.pages,
+    layoutPage().system, [source.id], []);
+  const transfer = buildClipboardTransfer({
+    kind: "shared", pages: containers.shared.pages, layout: layoutPage().system
+  }, { noteIds: [source.id], freePinIds: [], fromUserId: alice.id });
+  const destinationOperationId = "IncompatDestPaste01";
+  const pasted = await socket.requestEditReply({
+    type: "clipboardPasteShared", operationId: destinationOperationId, transfer,
+    placement: { x: 810, y: 220 }, offset: { x: 0, y: 0 },
+    sourceExpectation: expectation, sourceNoteIds: [source.id], sourceFreePinIds: []
+  });
+  assert.equal(pasted.type, "clipboardPasteApplied");
+  const request = {
+    type: "clipboardRemoveShared", operationId: "IncompatRemove01",
+    destinationOperationId, noteIds: [source.id], freePinIds: [], expectation
+  };
+  const removed = await socket.requestEditReply(request);
+  assert.equal(removed.type, "clipboardSourceRemoved");
+  assert.ok(containers.shared.pages.get(source.id).system.deleted);
+  assert.equal(layoutPage().system.cards[source.id], undefined);
+  const bad = await JournalEntryPage.create({
+    name: "incompatible remove gate",
+    type: `${MODULE_ID}.note`,
+    system: { schemaVersion: 1, body: "legacy", revision: 0 }
+  }, { parent: containers.shared });
+  try {
+    const replayed = await socket.requestEditReply(request);
+    assert.equal(replayed.type, "clipboardSourceRemoved");
+    assert.equal(replayed.replayed, true);
+    assert.ok(containers.shared.pages.get(source.id).system.deleted);
+    assert.equal(layoutPage().system.cards[source.id], undefined);
+
+    const freshOperationId = "IncompatRemove02";
+    const refused = await socket.requestEditReply({
+      ...request, operationId: freshOperationId
+    });
+    assert.equal(refused.type, "clipboardRejected");
+    assert.equal(refused.reason, "incompatible");
+    assert.equal(refused.operationId, freshOperationId);
+    assert.ok(containers.shared.pages.get(source.id).system.deleted,
+      "refused fresh removal changes nothing");
+  } finally {
+    await bad.delete();
+  }
+});

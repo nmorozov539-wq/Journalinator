@@ -167,7 +167,7 @@ function buildPaper(document, html, measurement, appearance) {
   style.push(`width: ${width}px`);
   if (measured) {
     style.push(`height: ${height}px`);
-    style.push(`clip-path: ${silhouetteCss(silhouette)}`);
+    if (silhouette.shape !== "rectangle") style.push(`clip-path: ${silhouetteCss(silhouette)}`);
   } else {
     // Without a real measurement, never trap readable content in a guessed
     // fixed-height clipping box. A CSS min-height still gives the paper a floor.
@@ -193,6 +193,7 @@ function buildPaper(document, html, measurement, appearance) {
     `drop-shadow(${clampNumber(layer?.x,-32,32,0)}px ${clampNumber(layer?.y,-32,32,0)}px `
       + `${clampNumber(layer?.blur,0,64,0)/2}px ${rgba(layer?.color,layer?.opacity)})`).join(' ');
   paper.dataset.jnAppearanceShadow = shadowFilter || 'none';
+  paper.dataset.jnAppearanceShadowScope = silhouette.shape === "rectangle" ? "paper" : "host";
 
   paper.setAttribute("style", style.join("; "));
   appendPaintLayers(document, paper, material);

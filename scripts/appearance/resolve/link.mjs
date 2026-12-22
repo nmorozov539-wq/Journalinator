@@ -5,20 +5,10 @@
  */
 import { LINK_DEFAULTS } from "../defaults.mjs";
 import { cloneJson, deepFreeze } from "../schema.mjs";
+import { THREAD_MATERIAL_RECIPES } from "../../link-thread.mjs";
 import {
   collectDefinitionDependency, deepMerge, findDefinition, resolveColor
 } from "./shared.mjs";
-
-const LINEN_FALLBACK = Object.freeze({
-  base: 3.4,
-  layers: Object.freeze([
-    { role: "shadow", widthFactor: 4.3, opacity: 0.5, dx: 0.7, dy: 1.5, dash: null, dashOffset: 0, color: "shadow" },
-    { role: "dark", widthFactor: 3.4, opacity: 1, dx: 0, dy: 0, dash: null, dashOffset: 0, color: "primary" },
-    { role: "core", widthFactor: 2.55, opacity: 1, dx: 0, dy: 0, dash: null, dashOffset: 0, color: "primary" },
-    { role: "highlight", widthFactor: 1, opacity: 0.74, dx: 0, dy: -0.65, dash: null, dashOffset: 0, color: "highlight" },
-    { role: "fine", widthFactor: 0.38, opacity: 0.7, dx: 0, dy: -0.9, dash: null, dashOffset: 0, color: "highlight" }
-  ])
-});
 
 export function resolveLink(values = {}, context = {}) {
   const diagnostics = [];
@@ -39,7 +29,10 @@ export function resolveLink(values = {}, context = {}) {
     material.definitionId = requestedMaterialId;
     collectDefinitionDependency(dependencies, "link-material", requestedMaterialId);
   } else {
-    material = { ...cloneJson(LINEN_FALLBACK), definitionId: "journalinator:link-linen" };
+    material = {
+      ...cloneJson(THREAD_MATERIAL_RECIPES.linen),
+      definitionId: "journalinator:link-linen"
+    };
     collectDefinitionDependency(dependencies, "link-material", "journalinator:link-linen");
   }
 

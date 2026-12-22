@@ -15,7 +15,6 @@ import { isOffsetInCodeOrComment, parseDocument } from "../document/parse.mjs";
 import { noteImagePath, standaloneImageLineInsertion } from "../image-url.mjs";
 import {
   finishCaption,
-  imageCaptionAt,
   removeImageKeepCaption,
   rejoinFollowingParagraph,
   setImageCaption,
@@ -99,10 +98,18 @@ export function standaloneImageInsertionInText(text, start, end, markdown) {
 }
 
 function autoResize(textarea) {
-  if (!textarea || !textarea.style) return;
+  if (!textarea || !textarea.style) return false;
+  const previous = textarea.style.height;
   textarea.style.height = "auto";
   const height = textarea.scrollHeight;
-  if (Number.isFinite(height) && height > 0) textarea.style.height = `${height}px`;
+  if (Number.isFinite(height) && height > 0) {
+    textarea.style.height = `${height}px`;
+    return true;
+  }
+  // Hidden/zero-layout fields cannot be measured; keep the previous style and report failure so
+  // callers do not clear their pending resize flag.
+  textarea.style.height = previous;
+  return false;
 }
 
 function appendInlineMarkdown(parent, text) {
@@ -229,6 +236,32 @@ export class ImageEditor {
     this._root = document.createElement("div");
     this._root.className = "jn-visual-editor";
     this._root.dataset.jnVisualEditor = "true";
+    this._destroyed = false;
+    this._resizing = false;
+    this._resizeObserver = null;
+    this._lastWidth = this._rootWidth();
+    this._onWindowResize = () => {
+      if (this._destroyed) return;
+      this._remeasureAll();
+    };
+    this._onRootResize = entries => {
+      if (this._destroyed) return;
+      const entry = Array.isArray(entries) ? entries[0] : null;
+      const width = Number.isFinite(entry?.contentRect?.width)
+        ? entry.contentRect.width : this._rootWidth();
+      this._syncResizeWidth(width);
+    };
+    const ResizeObserverCtor = globalThis.ResizeObserver
+      ?? globalThis.window?.ResizeObserver;
+    if (typeof ResizeObserverCtor === "function") {
+      try {
+        this._resizeObserver = new ResizeObserverCtor(this._onRootResize);
+        this._resizeObserver.observe(this._root);
+      } catch {
+        this._resizeObserver = null;
+      }
+    }
+    globalThis.window?.addEventListener?.("resize", this._onWindowResize);
   }
 
   get root() {
@@ -248,7 +281,52 @@ export class ImageEditor {
   }
 
   setVisible(visible) {
-    this._root.hidden = !visible;
+    const nextHidden = !visible;
+    if (this._destroyed) {
+      this._root.hidden = nextHidden;
+      return;
+    }
+    const wasHidden = this._root.hidden;
+    this._root.hidden = nextHidden;
+    if (nextHidden) return;
+    if (wasHidden || this._gaps.some(gap => gap.needsResize)
+        || this._blocks.some(block => block.needsResize)) {
+      this._remeasureAll();
+    }
+  }
+
+  _rootWidth() {
+    const rect = this._root?.getBoundingClientRect?.();
+    if (rect && Number.isFinite(rect.width) && rect.width > 0) return rect.width;
+    const clientWidth = this._root?.clientWidth;
+    if (Number.isFinite(clientWidth) && clientWidth > 0) return clientWidth;
+    return Number.isFinite(rect?.width) ? rect.width : 0;
+  }
+
+  _sameWidth(a, b) {
+    return Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) < 0.5;
+  }
+
+  _syncResizeWidth(width = this._rootWidth()) {
+    if (this._destroyed || this._root?.hidden || this._resizing) return;
+    if (!Number.isFinite(width) || this._sameWidth(this._lastWidth, width)) return;
+    this._remeasureAll(width);
+  }
+
+  _remeasureAll(width = this._rootWidth()) {
+    if (this._destroyed || this._root?.hidden || this._resizing) return;
+    this._resizing = true;
+    try {
+      this._lastWidth = width;
+      for (const gap of this._gaps) {
+        gap.needsResize = !autoResize(gap.element);
+      }
+      for (const block of this._blocks) {
+        block.needsResize = !autoResize(block.input);
+      }
+    } finally {
+      this._resizing = false;
+    }
   }
 
   setReadOnly(readOnly) {
@@ -262,6 +340,16 @@ export class ImageEditor {
   }
 
   destroy() {
+    this._destroyed = true;
+    try {
+      this._resizeObserver?.disconnect?.();
+    } catch {
+      // Constrained environments may not implement disconnect.
+    }
+    this._resizeObserver = null;
+    globalThis.window?.removeEventListener?.("resize", this._onWindowResize);
+    this._resizing = false;
+    this._lastWidth = null;
     this._root.replaceChildren();
     this._gaps = [];
     this._blocks = [];
@@ -269,6 +357,9 @@ export class ImageEditor {
     this._sections = [];
     this._hasImages = false;
     this._hasEditableImages = false;
+    this._composing = false;
+    this._composingElement = null;
+    this._selectedImage = null;
   }
 
   // --- Synchronisation -------------------------------------------------------------------
@@ -278,9 +369,9 @@ export class ImageEditor {
    * caret and IME stay with the same element; only a changed image count rebuilds the tree.
    * Returns whether the body contains at least one standalone image section.
    */
-  update(body, { readOnly = this._readOnly, focus = null } = {}) {
+  update(body, { readOnly = this._readOnly, focus = null, parsed = null } = {}) {
     const next = String(body ?? "");
-    const sections = imageSections(next);
+    const sections = imageSections(next, { parsed });
     this._body = next;
     this._sections = sections;
     this._hasImages = sections.length > 0;
@@ -310,6 +401,7 @@ export class ImageEditor {
     this.setReadOnly(this._readOnly);
     if (focus) this._focusDescriptor(focus);
     else if (active) this._focusDescriptor(active);
+    this._syncResizeWidth();
     return true;
   }
 
@@ -395,14 +487,18 @@ export class ImageEditor {
         entry.separatorPrefix = data.separatorPrefix;
         entry.separatorSuffix = data.separatorSuffix;
       }
+      let valueChanged = false;
       if (!pendingTrailingNewlines && !pendingLeadingNewlines
           && entry.element.value !== data.display) {
         entry.element.value = data.display;
+        valueChanged = true;
       }
       entry.element.dataset.gapIndex = String(index);
       entry.element.dataset.start = String(data.start);
       entry.element.dataset.end = String(data.end);
-      autoResize(entry.element);
+      if (valueChanged || entry.needsResize || active === entry.element) {
+        entry.needsResize = !autoResize(entry.element);
+      }
     }
   }
 
@@ -428,17 +524,24 @@ export class ImageEditor {
         block.img.alt = alt;
       }
 
-      const caption = imageCaptionAt(body, index);
+      const caption = section.captionEnd > section.captionStart
+        ? body.slice(section.captionStart, section.captionEnd) : "";
       const captionChanged = caption !== block.captionText;
       block.captionText = caption;
       const active = typeof document !== "undefined" ? document.activeElement : null;
       const pendingSoftLine = active === block.input
         && block.input.value !== caption
         && block.input.value.replace(/\n+$/g, "") === caption;
-      if (block.input.value !== caption && !pendingSoftLine) block.input.value = caption;
+      let valueChanged = false;
+      if (block.input.value !== caption && !pendingSoftLine) {
+        block.input.value = caption;
+        valueChanged = true;
+      }
       if (captionChanged) block.preview.replaceChildren(buildCaptionPreview(caption));
       this._refreshCaptionView(block, this._isEditingCaption(block));
-      autoResize(block.input);
+      if (captionChanged || valueChanged || block.needsResize || active === block.input) {
+        block.needsResize = !autoResize(block.input);
+      }
     }
   }
 
@@ -503,7 +606,8 @@ export class ImageEditor {
       suffix: data.suffix,
       separatorPrefix: data.separatorPrefix,
       separatorSuffix: data.separatorSuffix,
-      display: data.display
+      display: data.display,
+      needsResize: true
     };
   }
 
@@ -601,6 +705,7 @@ export class ImageEditor {
       layoutButtons,
       captionText: "",
       src: src ?? "",
+      needsResize: true,
       hover: false,
       focus: false
     };
@@ -853,7 +958,7 @@ export class ImageEditor {
 
   _syncCaption(index, input, { fromInput = false } = {}) {
     if (this._readOnly) {
-      const expected = imageCaptionAt(this._body, index);
+      const expected = this._sections[index]?.caption ?? "";
       if (input.value !== expected) input.value = expected;
       return;
     }

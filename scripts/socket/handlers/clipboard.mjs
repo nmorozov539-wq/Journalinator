@@ -936,10 +936,6 @@ async function handleDirectClipboardPasteShared(shared, message, senderUserId) {
   if (!key) {
     return reply(message, "clipboardRejected", { operationId, reason: "invalid-operation" });
   }
-  if (!sharedWorldWritable(shared)) {
-    notifyUser(senderUserId, t("JN.Notices.IncompatibleData"));
-    return reply(message, "clipboardRejected", { operationId, reason: "incompatible" });
-  }
   const transfer = message.transfer;
   const freePins = isObject(transfer?.freePins) ? transfer.freePins : {};
   const freePinEntries = Object.entries(freePins);
@@ -1010,6 +1006,10 @@ async function handleDirectClipboardPasteShared(shared, message, senderUserId) {
         }
       }
     }
+  }
+  if (!sharedWorldWritable(shared)) {
+    notifyUser(senderUserId, t("JN.Notices.IncompatibleData"));
+    return reply(message, "clipboardRejected", { operationId, reason: "incompatible" });
   }
   if (sourceContext) {
     const current = sharedSourceExpectation(shared.pages, localSystem,
@@ -1866,6 +1866,10 @@ async function handleDirectClipboardMoveShared(shared, message, senderUserId) {
       return { ...prior.result, requestId: message.requestId, replayed: true };
     }
   }
+  if (!sharedWorldWritable(shared)) {
+    notifyUser(senderUserId, t("JN.Notices.IncompatibleData"));
+    return reply(message, "clipboardRejected", { operationId, reason: "incompatible" });
+  }
   const currentSource = sharedSourceExpectation(shared.pages, localSystem,
     noteIds, freePinIds);
   if (!sameExpectation(currentSource, expectation)) {
@@ -2049,6 +2053,10 @@ export async function handleClipboardMoveShared(shared, message, senderUserId) {
   if (existing && !priorMove) {
     return { ...existing, requestId: message.requestId, replayed: true };
   }
+  if (!sharedWorldWritable(shared)) {
+    notifyUser(senderUserId, t("JN.Notices.IncompatibleData"));
+    return reply(message, "clipboardRejected", { operationId, reason: "incompatible" });
+  }
   const noteIds = normalizedIds(message.noteIds, MAX_TRANSFER_NOTES);
   const freePinIds = normalizedPinIds(message.freePinIds);
   const expectation = expectationFields(message.expectation);
@@ -2120,6 +2128,10 @@ export async function handleClipboardRemoveShared(shared, message, senderUserId)
   const operationId = safeOperationId(message.operationId);
   const existing = replay(senderUserId, operationId);
   if (existing) return { ...existing, requestId: message.requestId, replayed: true };
+  if (!sharedWorldWritable(shared)) {
+    notifyUser(senderUserId, t("JN.Notices.IncompatibleData"));
+    return reply(message, "clipboardRejected", { operationId, reason: "incompatible" });
+  }
   const noteIds = normalizedIds(message.noteIds, MAX_TRANSFER_NOTES);
   const freePinIds = normalizedPinIds(message.freePinIds);
   const expectation = expectationFields(message.expectation);
@@ -2530,9 +2542,6 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
   if (directEditBlocked(noteIds)) {
     return reply(message, "clipboardRejected", { operationId, reason: "locked-source" });
   }
-  if (!sharedWorldWritable(shared)) {
-    return reply(message, "clipboardRejected", { operationId, reason: "incompatible" });
-  }
   const layout = layoutPage(shared);
   if (!layout || typeof layout.update !== "function") {
     return reply(message, "clipboardRejected", { operationId, reason: "invalid" });
@@ -2629,6 +2638,12 @@ async function handleDirectClipboardRemoveShared(shared, message, senderUserId) 
       }
       return { ...currentReceipt.result, requestId: message.requestId, replayed: true };
     }
+  }
+  if (!sharedWorldWritable(shared)) {
+    notifyUser(senderUserId, t("JN.Notices.IncompatibleData"));
+    return reply(message, "clipboardRejected", { operationId, reason: "incompatible" });
+  }
+  if (preflightReceipt) {
     if (!pendingCutReceiptMatches(preflightReceipt, senderUserId, destinationOperationId,
       sourceHash, noteIds, freePinIds)) {
       return reply(message, "clipboardRejected", { operationId, reason: "operation-conflict" });

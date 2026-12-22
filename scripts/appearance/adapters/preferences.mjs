@@ -339,7 +339,7 @@ export function createPreferencesAdapter(dependencies) {
 
   // --- personal library ---------------------------------------------------------------------
 
-  function readLibraryInternal() {
+  function readLibraryInternal(cloneValues = true) {
     const userId = userIdFrom(deps);
     if (!userId) {
       return {
@@ -395,14 +395,19 @@ export function createPreferencesAdapter(dependencies) {
       ok: true,
       unknownVersion: false,
       revision: section.revision,
-      presets: cloneJson(section.presets),
-      palettes: cloneJson(section.palettes)
+      presets: cloneValues ? cloneJson(section.presets) : section.presets,
+      palettes: cloneValues ? cloneJson(section.palettes) : section.palettes
     };
   }
 
   /** Synchronous read of only the current user's library section. */
   function readLibrary() {
     return readLibraryInternal();
+  }
+
+  /** Cheap revision probe for resolution cache keys; never clones preset/palette arrays. */
+  function libraryRevision() {
+    return readLibraryInternal(false).revision;
   }
 
   function validateLibrarySection(section) {
@@ -526,6 +531,7 @@ export function createPreferencesAdapter(dependencies) {
     apply,
     applyGroup,
     readLibrary,
+    libraryRevision,
     updateLibrary,
     upsertPreset,
     removePreset

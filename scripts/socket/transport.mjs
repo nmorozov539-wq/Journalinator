@@ -112,7 +112,7 @@ export function enqueueWrite(message, senderUserId) {
       currentWrite = { authority, senderUserId, message };
       try {
         const reply = await withSharedCanvasHistory(message, senderUserId, dispatch, {
-          acknowledge: acknowledgeWriteApplied, publishState: sendApplied, notify: notifyUser
+          acknowledge: acknowledgeWriteApplied, publishState: publishCanvasHistoryState, notify: notifyUser
         });
         if (writeAuthority() !== authority || !hasWriteAuthority()
             || game.users.activeGM?.id !== game.user.id) return null;
@@ -129,7 +129,9 @@ export function enqueueWrite(message, senderUserId) {
   if (key) {
     recentCommands.set(key, { promise: task });
     void task.then(result => {
-      if ((result === null || result === false) && recentCommands.get(key)?.promise === task) {
+      const rejected = typeof result?.type === "string" && /(?:Rejected|Denied)$/.test(result.type);
+      if ((result === null || result === false || rejected)
+          && recentCommands.get(key)?.promise === task) {
         recentCommands.delete(key);
       }
     });
@@ -192,6 +194,27 @@ function sendApplied(userId, payload) {
     return;
   }
   game.socket.emit(CHANNEL, message, { recipients: [userId] });
+}
+
+/**
+ * Canvas-history state is not an acknowledgement: the leader tab must also apply it locally
+ * while same-account follower tabs receive the updated stacks. Normal sendApplied would treat
+ * the leader's own user as local-only and never emit to the follower.
+ */
+function publishCanvasHistoryState(userId, payload) {
+  if (isDirectWriteMode()) return;
+  if (!userId || !hasWriteAuthority() || game.users?.activeGM?.id !== game.user.id) return;
+  if (currentWrite && writeAuthority() !== currentWrite.authority) return;
+  const origin = currentWrite?.senderUserId === userId
+    ? currentWrite.message?.originClientSessionId : null;
+  if (userId === game.user.id && origin && origin !== clientSessionId) {
+    const message = { type: "writeApplied", forUserId: userId, ...payload };
+    resolvePendingApplied(message);
+    Hooks.callAll("journalinatorWriteApplied", message);
+    game.socket?.emit?.(CHANNEL, { ...message, forClientSessionId: origin }, { recipients: [userId] });
+    return;
+  }
+  sendApplied(userId, payload);
 }
 export function registerSocket() {
   game.socket.on(CHANNEL, (message, senderUserId) => {

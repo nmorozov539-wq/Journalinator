@@ -99,14 +99,14 @@ function uniqueAssets(list) {
  * @param {{
  *   registry:Object, assets:Object, palettesService:Object, presetsService:Object,
  *   events:Object, adapters:{shared:Object,private:Object,preferences:Object,sharedInterface?:Object},
- *   getContext?:Function, currentUserId?:Function, isReady?:Function,
- *   randomID?:Function
+ *   getContext?:Function, getContextKey?:Function, currentUserId?:Function,
+ *   isReady?:Function, randomID?:Function
  * }} deps
  */
 export function createAppearanceApi(deps) {
   const {
     registry, assets, palettesService, presetsService, events,
-    adapters = {}, getContext, currentUserId = () => null,
+    adapters = {}, getContext, getContextKey, currentUserId = () => null,
     isReady = () => true, randomID = () => `${Date.now()}`
   } = deps;
   const cache = lru();
@@ -178,7 +178,7 @@ export function createAppearanceApi(deps) {
       ? adapter.apply({ ...request, target: checked.target })
       : adapter.apply(checked.target, request ?? {});
     return Promise.resolve(write).then(result => {
-      if (result?.ok && result.changed) events.emit("settings", [checked.target]);
+      if (result?.ok && result.changed) events.emit("change", [checked.target]);
       return result;
     });
   }
@@ -238,28 +238,56 @@ export function createAppearanceApi(deps) {
         const patch = validatePatch(draft, { allowedRoots: rootsForTarget(target) });
         if (patch.ok) effective = applyPatchToValues(effective, patch.value);
       }
-      const baseContext = typeof getContext === "function" ? getContext(target) : {};
-      const mergedContext = { ...baseContext, ...context };
-      const lookup = snapshot.diagnostics?.length ? null : (() => {
+      const revisions = {
+        revision: snapshot.revision ?? 0,
+        registry: registry?.revision ?? 0,
+        palettes: (typeof palettesService?.revisionFor === "function"
+          ? palettesService.revisionFor("") : palettesService?.revision) ?? 0,
+        assets: assets?.revision ?? 0
+      };
+      const makeLookup = value => {
         try {
-          return `appearance|${stableStringify(cacheable({
-            target,
-            effective,
-            context: mergedContext,
-            revision: snapshot.revision ?? 0,
-            registry: registry?.revision ?? 0,
-            palettes: (typeof palettesService?.revisionFor === "function"
-              ? palettesService.revisionFor("") : palettesService?.revision) ?? 0,
-            assets: assets?.revision ?? 0
-          }))}`;
+          return `appearance|${stableStringify(cacheable(value))}`;
         } catch {
           // Cache-key serialization is best effort; resolution still works uncached.
           return null;
         }
-      })();
-      if (lookup) {
-        const cached = cache.get(lookup);
-        if (cached) return cached;
+      };
+      let lookup = null;
+      if (!snapshot.diagnostics?.length && typeof getContextKey === "function") {
+        let runtimeContextKey = null;
+        try {
+          runtimeContextKey = getContextKey(target);
+        } catch {
+          runtimeContextKey = null;
+        }
+        if (typeof runtimeContextKey === "string") {
+          lookup = makeLookup({
+            contextKey: runtimeContextKey,
+            target,
+            effective,
+            context,
+            ...revisions
+          });
+          if (lookup) {
+            const cached = cache.get(lookup);
+            if (cached) return cached;
+          }
+        }
+      }
+      const baseContext = typeof getContext === "function" ? getContext(target) : {};
+      const mergedContext = { ...baseContext, ...context };
+      if (!snapshot.diagnostics?.length && !lookup) {
+        lookup = makeLookup({
+          target,
+          effective,
+          context: mergedContext,
+          ...revisions
+        });
+        if (lookup) {
+          const cached = cache.get(lookup);
+          if (cached) return cached;
+        }
       }
       const result = resolveAppearance({
         target,

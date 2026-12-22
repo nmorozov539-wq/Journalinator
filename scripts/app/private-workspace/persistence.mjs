@@ -118,6 +118,7 @@ async function persistWorkspaceNow(ws, mutator, { silent = false, expectedRev = 
       return { ok: false, reason: "pageChanged", rev: result.rev };
     }
     ws.workspace = result.workspace;
+    try { ws.editor?.transport?.refreshWorkspaceRevision?.(); } catch { /* best effort */ }
     if (!silent) ws.onChange();
     return { ok: true, workspace: result.workspace, rev: result.rev };
   } catch (err) {

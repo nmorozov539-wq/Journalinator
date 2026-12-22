@@ -151,6 +151,9 @@ test("settings, document and definition invalidations reach subscribers and hook
     target, expectedRevision: api.settings.read(target).revision,
     patch: { set: { backgroundMode: "personal" }, unset: [] }
   });
+  await new Promise(resolve => queueMicrotask(resolve));
+  assert.ok(events.some(event => event.types.includes("change") && event.targets.length === 1),
+    "a targeted write emits a targeted change, not a global settings invalidation");
   Hooks.callAll("updateJournalEntryPage", {});
   api.definitions.register({
     schemaVersion: 1, id: "runtime-test:late-swatch", provider: "runtime-test", kind: "swatch",
@@ -285,6 +288,105 @@ test("late legacy theme registration bridges compatibility definitions", async (
   disposeAppearanceRuntime();
 });
 
+test("resolve reuses a cached context for an unchanged key while live context changes re-resolve", async () => {
+  const { createAppearanceApi } = await import("../scripts/appearance/api.mjs");
+  const { createRegistry } = await import("../scripts/appearance/registry.mjs");
+  let contextBuilds = 0;
+  let contextKey = "theme:stylized|players:red";
+  let adapterReads = 0;
+  const api = createAppearanceApi({
+    registry: createRegistry(),
+    assets: { revision: 0, get: () => null },
+    palettesService: { revision: 0, get: () => null },
+    presetsService: { list: () => [] },
+    events: { emit() {}, subscribe() { return () => {}; } },
+    adapters: {
+      shared: {
+        read: () => {
+          adapterReads += 1;
+          return { stored: null, effectiveInput: {}, revision: 0, diagnostics: [] };
+        },
+        plan() {},
+        apply() {}
+      }
+    },
+    getContext: () => {
+      contextBuilds += 1;
+      return { legacyThemeId: contextKey };
+    },
+    getContextKey: () => contextKey,
+    currentUserId: () => "Player0000000001"
+  });
+  const target = { kind: "shared-background" };
+  const first = api.resolve({ target });
+  assert.equal(contextBuilds, 1);
+  const second = api.resolve({ target });
+  assert.equal(second, first, "an unchanged cached result is returned by identity");
+  assert.equal(contextBuilds, 1,
+    "the cache hit validates the cheap context key without rebuilding full context");
+  assert.equal(adapterReads, 2, "the stored target is still re-read for revisions and diagnostics");
+
+  contextKey = "theme:classic|players:red";
+  const third = api.resolve({ target });
+  assert.equal(contextBuilds, 2, "a live context change rebuilds context and misses the cache");
+  assert.notEqual(third, first);
+});
+
+test("private resolution shares one normalized workspace read across target reads and context", async () => {
+  const env = installFoundry({ user: gm, users: [gm] });
+  const containers = await makeContainers(env);
+  const { JournalEntryPage } = await import("./fake-foundry.mjs");
+  const { privateStore, emptyWorkspace } = await import("../scripts/store/private-store.mjs");
+  const { startAppearanceRuntime, disposeAppearanceRuntime } =
+    await import("../scripts/appearance/runtime.mjs");
+  disposeAppearanceRuntime();
+  const workspace = emptyWorkspace();
+  workspace.notes["private-note"] = {
+    id: "private-note", body: "", revision: 0, layout: "plain",
+    skin: { paper: "amber", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 },
+    template: null,
+    attachment: { mainPinEnabled: true, mainSnapRadius: 24, minorSnapRadius: 6, pinStyle: "default" },
+    links: [], authorId: gm.id, createdAt: 1, updatedAt: 1, schemaVersion: 2,
+    deleted: null, lastSave: null
+  };
+  const page = await JournalEntryPage.create({
+    name: "Private workspace", type: "fvtt-journalinator.private",
+    ownership: { [gm.id]: 3 },
+    flags: {
+      "fvtt-journalinator": {
+        private: {
+          ownerUserId: gm.id, state: "active", rev: 0,
+          workspace: JSON.stringify(workspace)
+        }
+      }
+    }
+  }, { parent: containers.private });
+  const api = await startAppearanceRuntime();
+
+  const originalInspect = privateStore.inspectWorkspace;
+  let inspections = 0;
+  privateStore.inspectWorkspace = function inspected(...args) {
+    inspections += 1;
+    return originalInspect.apply(this, args);
+  };
+  try {
+    const target = {
+      kind: "note", board: "private", workspaceId: page.id, noteId: "private-note"
+    };
+    const first = api.resolve({ target });
+    assert.ok(first.value?.note);
+    assert.equal(inspections, 1,
+      "the target snapshot and runtime context share one normalized workspace read");
+    const second = api.resolve({ target });
+    assert.equal(second, first, "an unchanged cached result is returned by identity");
+    assert.equal(inspections, 1,
+      "a cached resolve checks context without re-inspecting the stored workspace");
+  } finally {
+    privateStore.inspectWorkspace = originalInspect;
+    disposeAppearanceRuntime();
+  }
+});
+
 test("unrelated setting hooks do not refresh or notify appearance subscribers", async () => {
   fresh();
   const { startAppearanceRuntime, disposeAppearanceRuntime } =
@@ -306,7 +408,12 @@ test("unrelated setting hooks do not refresh or notify appearance subscribers", 
 
     Hooks.callAll("updateSetting", { key: "fvtt-journalinator.appearancePreferences" });
     for (let turn = 0; turn < 20; turn++) await Promise.resolve();
-    assert.ok(events.length > before, "this module's setting still invalidates appearance");
+    const afterOwnSetting = events.length;
+    assert.ok(afterOwnSetting > before, "this module's setting still invalidates appearance");
+    Hooks.callAll("updateSetting", { key: "fvtt-journalinator.boardTheme" });
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+    assert.ok(events.length > afterOwnSetting,
+      "qualified boardTheme updates invalidate appearance resolution");
   } finally {
     unsubscribe();
     disposeAppearanceRuntime();

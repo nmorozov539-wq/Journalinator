@@ -167,11 +167,11 @@
   bottom: 0;
   font-size: 8px;
 }
-.jn-canvas.jn-marker-zoom .jn-card .jn-card-image-add { display: none; }
+.jn-canvas.jn-marker-zoom .jn-card.selected .jn-card-image-add { display: none; }
 
 /* Overview tiers simplify decoration only. Keep all note text and its line metrics at any zoom. */
 .jn-canvas.jn-marker-zoom .jn-card .jn-card-paper { box-shadow: none; }
-.jn-canvas.jn-marker-zoom .jn-card .jn-card-resize { display: none; }
+.jn-canvas.jn-marker-zoom .jn-card.selected .jn-card-resize { display: none; }
 
 
 /* Laser pointer */

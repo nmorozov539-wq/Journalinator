@@ -11,7 +11,7 @@ import { isTombstoned, readLinks } from "../../board/link-store.mjs";
 import { planAddLink, planDeleteLink, planPatchLink } from "../../board/link-write.mjs";
 import {
   allSharedNoteList, cardBox, deepClone, fireThreadCreated, isLiveSharedNotePage, layoutPage,
-  pinsEnabled, sanitizeLinkFields, unlockedOrReject
+  pinsEnabled, sanitizeLinkFields, unlockedOrReject, updateOrThrow
 } from "../core.mjs";
 
 /**
@@ -42,7 +42,7 @@ async function pruneOrphanAnchors(shared, layout) {
     .map(note => note.id)
     .filter(noteId => !assertUnlocked([noteId]).ok));
   const changes = planAnchorPrune(notes, layout, { skipNoteIds });
-  if (Object.keys(changes).length) await layout.update(changes);
+  if (Object.keys(changes).length) await updateOrThrow(layout, changes, "anchor prune");
 }
 
 function pageTimestamp() {
@@ -130,7 +130,7 @@ export async function handleCreateLink(shared, message, senderUserId) {
       let anchorsWritten = false;
       if (Object.keys(layoutChanges).length) {
         try {
-          await layout.update(layoutChanges);
+          await updateOrThrow(layout, layoutChanges, "link anchor write");
           anchorsWritten = true;
         } catch (err) {
           console.error("Journalinator: link anchor write failed", err);
@@ -138,7 +138,7 @@ export async function handleCreateLink(shared, message, senderUserId) {
         }
       }
       try {
-        await page.update(linkPlan.changes);
+        await updateOrThrow(page, linkPlan.changes, "link write");
       } catch (err) {
         // Only the newly added anchor keys are removed. Existing anchors on either card are never
         // restored from a stale snapshot.
@@ -208,7 +208,7 @@ export async function handleUpdateLink(shared, message, senderUserId) {
         at: pageTimestamp(), by: senderUserId
       });
       if (!plan.ok) return false;
-      await page.update(plan.changes);
+      await updateOrThrow(page, plan.changes, "link update");
       // Clearing or moving an endpoint may orphan a minor pin; never remove a main pin here.
       if ("sourceAnchorId" in fields || "targetAnchorId" in fields) {
         await pruneOrphanAnchors(shared, layout);
@@ -230,7 +230,7 @@ export async function handleDeleteLink(shared, message, senderUserId) {
         at, by: senderUserId, reason: "deleted"
       }, { at, by: senderUserId });
       if (!plan.ok) return false;
-      await page.update(plan.changes);
+      await updateOrThrow(page, plan.changes, "link delete");
       await pruneOrphanAnchors(shared, layoutPage(shared));
       return true;
 }

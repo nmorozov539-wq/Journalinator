@@ -447,6 +447,24 @@ test("end records the final snapshot, releases the lock and keeps it on failure"
   second.coordinator.dispose();
 });
 
+test("a stale no-edit close still releases the local editor lock", async () => {
+  const { page, user, noteId } = await makePrivateNote();
+  const clock = makeClock();
+  const { transport, coordinator } = makeTransport({ page, user, noteId, clock });
+  const grant = await transport.begin({ noteId });
+  assert.equal(coordinator.isHeldBy(coordinator.sessionId), true);
+  // Another tab saves anywhere in the workspace, advancing the workspace revision.
+  const rev = privateStore.flags(page).rev;
+  await privateStore.save(page, privateStore.read(page), rev);
+  const ended = await transport.end({ noteId, lease: grant.lease });
+  assert.equal(ended.type, "noteSaveRejected");
+  assert.equal(ended.reason, "staleRevision");
+  assert.equal(ended.released, true);
+  assert.equal(coordinator.isHeldBy(coordinator.sessionId), false,
+    "a stale final checkpoint must not leave the note locked");
+  coordinator.dispose();
+});
+
 test("two tabs cannot both save; the second tab can begin after release", async () => {
   const { page, user, noteId } = await makePrivateNote();
   const clock = makeClock();

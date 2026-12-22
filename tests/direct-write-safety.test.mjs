@@ -18,6 +18,8 @@ import assert from "node:assert/strict";
 import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
 import { commitSharedGraph } from "../scripts/socket/core.mjs";
 import { commitDirectWrite } from "../scripts/socket/direct-persistence.mjs";
+import { applyFoundryChanges, readLinks } from "../scripts/board/link-store.mjs";
+import { planDeleteLink } from "../scripts/board/link-write.mjs";
 import {
   handleDirectBegin, handleDirectEnd, handleDirectSave, handleDirectState, resetDirectEditorForTests,
   setDirectSaveSettleMsForTests
@@ -102,10 +104,10 @@ function canonicalClaims(page) {
     .filter(([key, value]) => value && typeof value === "object" && (value.id ?? key) === key);
 }
 
-test("broad commitSharedGraph rollback destroys a competing later card move", async () => {
-  // Proof of the old behaviour this ticket removes. Kept as a regression witness: if someone
-  // reintroduces snapshot rollback on the direct path this scenario becomes reachable again.
-  const { shared, layout, note, other, alice } = await setup();
+test("broad commitSharedGraph rollback preserves a competing later card move", async () => {
+  // A failed multi-write must compensate only its own layout path and never restore a whole
+  // layout snapshot over another writer's later move.
+  const { layout, note, other } = await setup();
   const original = note.update.bind(note);
   let firstWrite = true;
   note.update = async changes => {
@@ -123,15 +125,236 @@ test("broad commitSharedGraph rollback destroys a competing later card move", as
       pages: [note]
     });
     assert.equal(applied.ok, false);
-    assert.equal(applied.rolledBack, true, "the old rollback reported success");
-    assert.equal(layout.system.cards[other.id].x, 2,
-      "the snapshot rollback reverted another writer's later move");
-    assert.equal(note.system.body, "base", "and our own body never landed");
+    assert.equal(applied.rolledBack, true);
+    assert.equal(layout.system.cards[other.id].x, 99,
+      "the competing later move survives compensation");
+    assert.equal(layout.system.cards[note.id].x, 5,
+      "only this operation's applied layout path is restored");
+    assert.equal(note.system.body, "base", "the failed page write never landed");
   } finally {
     note.update = original;
   }
-  assert.ok(shared);
-  assert.ok(alice);
+});
+
+test("a failed body write does not rewrite unrelated keyed link state", async () => {
+  const { layout, note } = await setup();
+  note.system.linkStorageVersion = 1;
+  note.system.linkMap = { kept: { id: "kept", targetId: "T1" } };
+  note.system.linkTombstones = { old: { at: 1, by: "", reason: "deleted" } };
+  note.system.linkMigration = { version: 1, from: 0, at: 1, by: "", count: 1, ids: ["kept"] };
+  const original = note.update.bind(note);
+  let firstWrite = true;
+  note.update = async changes => {
+    if (!firstWrite) return original(changes);
+    firstWrite = false;
+    note.system.linkMap = { leaked: { id: "leaked", targetId: "T2" } };
+    note.system.linkTombstones = { ...note.system.linkTombstones, leakedOld: { at: 2, by: "", reason: "deleted" } };
+    throw new Error("page write rejected");
+  };
+  try {
+    const applied = await commitSharedGraph({
+      label: "keyed rollback test",
+      layout,
+      layoutChanges: { [`system.cards.${note.id}.x`]: 30 },
+      pageWrites: [[note, { "system.body": "unused" }]],
+      pages: [note]
+    });
+    assert.equal(applied.ok, false);
+    assert.equal(applied.rolledBack, true);
+    assert.deepEqual(Object.keys(note.system.linkMap), ["leaked"],
+      "the failed page write's unrelated keyed state is not restored from a snapshot");
+    assert.equal(note.system.linkTombstones.leakedOld?.reason, "deleted");
+    assert.equal(note.system.linkTombstones.old?.at, 1);
+    assert.equal(note.system.linkStorageVersion, 1);
+    assert.equal(layout.system.cards[note.id].x, 5,
+      "the successfully applied layout path is still compensated");
+  } finally {
+    note.update = original;
+  }
+});
+
+test("a failed page write compensates only cut-shaped keyed link removals and tombstones", async () => {
+  const { layout, note, other } = await setup();
+  note.system.linkStorageVersion = 1;
+  note.system.linkMap = {
+    cutLink: { id: "cutLink", targetId: other.id, sourceAnchorId: "main", targetAnchorId: "main", routeAnchors: [] },
+    keepLink: { id: "keepLink", targetId: other.id, sourceAnchorId: "main", targetAnchorId: "main", routeAnchors: [] }
+  };
+  note.system.linkTombstones = { oldTomb: { at: 1, by: "peer", reason: "deleted" } };
+  note.system.linkMigration = {
+    version: 1, from: 0, at: 1, by: "", count: 2, ids: ["cutLink", "keepLink"]
+  };
+  const cut = planDeleteLink(note, "cutLink",
+    { at: 100, by: "alice", reason: "cut" }, { at: 100, by: "alice" });
+  assert.equal(cut.ok, true);
+  const originalOtherUpdate = other.update.bind(other);
+  other.update = async () => {
+    await layout.update({ [`system.cards.${other.id}.x`]: 77 });
+    await note.update({
+      "system.linkMap.competingLink": { id: "competingLink", targetId: other.id },
+      "system.linkTombstones.competingTomb": { at: 200, by: "bob", reason: "cut" }
+    });
+    throw new Error("injected page failure");
+  };
+  try {
+    const applied = await commitSharedGraph({
+      label: "cut-shaped rollback",
+      layout,
+      layoutChanges: { [`system.cards.${note.id}.x`]: 30 },
+      pageWrites: [[note, cut.changes], [other, { "system.body": "must not land" }]],
+      pages: [note, other]
+    });
+    assert.equal(applied.ok, false);
+    assert.equal(applied.rolledBack, true);
+  } finally {
+    other.update = originalOtherUpdate;
+  }
+  const links = readLinks(note);
+  assert.ok(links.some(link => link.id === "cutLink"), "the cut link is restored");
+  assert.ok(links.some(link => link.id === "keepLink"), "the untouched link survives");
+  assert.ok(links.some(link => link.id === "competingLink"),
+    "another writer's interleaved link survives");
+  assert.equal(note.system.linkTombstones.cutLink, undefined,
+    "the operation's cut tombstone is removed");
+  assert.equal(note.system.linkTombstones.oldTomb?.at, 1);
+  assert.equal(note.system.linkTombstones.competingTomb?.by, "bob",
+    "another writer's interleaved tombstone survives");
+  assert.equal(layout.system.cards[note.id].x, 5, "its own card path is restored");
+  assert.equal(layout.system.cards[other.id].x, 77,
+    "the interleaved card write survives");
+  assert.equal(other.system.body, "other", "the failed page write never landed");
+});
+
+test("a refused first layout write performs no rollback write", async () => {
+  for (const refusal of [null, false]) {
+    const { layout, note, other } = await setup();
+    const original = layout.update.bind(layout);
+    let calls = 0;
+    layout.update = async () => {
+      calls += 1;
+      competingMove(layout, other.id);
+      return refusal;
+    };
+    try {
+      const applied = await commitSharedGraph({
+        label: "rejected layout test",
+        layout,
+        layoutChanges: { [`system.cards.${note.id}.x`]: 30 },
+        pageWrites: [[note, { "system.body": "writer A text" }]],
+        pages: [note]
+      });
+      assert.equal(applied.ok, false);
+      assert.equal(applied.rolledBack, true, "nothing applied needs no compensation");
+    } finally {
+      layout.update = original;
+    }
+    assert.equal(calls, 1, `a ${refusal} layout refusal must not trigger a rollback write`);
+    assert.equal(note.system.body, "base");
+    assert.equal(layout.system.cards[note.id].x, 5);
+    assert.equal(layout.system.cards[other.id].x, 99, "competing change survives refusal");
+  }
+});
+
+test("a rollback conflict is reported honestly instead of overwriting competition", async () => {
+  const { layout, note, other } = await setup();
+  const original = note.update.bind(note);
+  note.update = async () => {
+    layout.system.cards[note.id].x = 99;
+    await layout.update({ [`system.cards.${other.id}.x`]: 77 });
+    throw new Error("injected page failure");
+  };
+  try {
+    const applied = await commitSharedGraph({
+      label: "conflicting rollback test",
+      layout,
+      layoutChanges: { [`system.cards.${note.id}.x`]: 30 },
+      pageWrites: [[note, { "system.body": "writer A text" }]],
+      pages: [note]
+    });
+    assert.equal(applied.ok, false);
+    assert.equal(applied.rolledBack, false, "the conflicting path makes rollback incomplete");
+  } finally {
+    note.update = original;
+  }
+  assert.equal(layout.system.cards[note.id].x, 99,
+    "a competing change on the applied path is never overwritten");
+  assert.equal(layout.system.cards[other.id].x, 77);
+  assert.equal(note.system.body, "base");
+});
+
+test("a class TypeDataModel layout system compensates through detached plain snapshots", async () => {
+  const { layout, note, other } = await setup();
+  const originalDeepClone = foundry.utils.deepClone;
+  const isPlain = value => {
+    if (!value || typeof value !== "object") return false;
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  };
+  foundry.utils.deepClone = value => isPlain(value) || Array.isArray(value)
+    ? structuredClone(value) : value;
+  class SyntheticTypeDataModel {
+    constructor(data) { Object.assign(this, data); }
+    toObject() { return structuredClone({ ...this }); }
+  }
+  layout.system = new SyntheticTypeDataModel(layout.system);
+  layout.system.cards[note.id].x = 1;
+  layout.system.cards[other.id].y = 2;
+  const originalLayoutUpdate = layout.update.bind(layout);
+  layout.update = async changes => {
+    // Model Foundry's in-place model update: cloneValue leaves the class instance aliased.
+    applyFoundryChanges(layout.system, changes);
+    return layout;
+  };
+  const originalNoteUpdate = note.update.bind(note);
+  note.update = async () => {
+    layout.system.cards[other.id].y = 21;
+    throw new Error("injected page refusal");
+  };
+  try {
+    const applied = await commitSharedGraph({
+      label: "class model rollback",
+      layout,
+      layoutChanges: { [`system.cards.${note.id}.x`]: 7 },
+      pageWrites: [[note, { "system.body": "never lands" }]],
+      pages: [note]
+    });
+    assert.equal(applied.ok, false);
+    assert.equal(applied.rolledBack, true);
+  } finally {
+    layout.update = originalLayoutUpdate;
+    note.update = originalNoteUpdate;
+    foundry.utils.deepClone = originalDeepClone;
+  }
+  assert.equal(layout.system.cards[note.id].x, 1,
+    "the applied class-model path is restored from plain snapshots");
+  assert.equal(layout.system.cards[other.id].y, 21,
+    "the competing class-model write survives");
+  assert.equal(note.system.body, "base");
+});
+
+test("rollback does not recreate a card-map ancestor removed by a competing write", async () => {
+  const { layout, note } = await setup();
+  const original = note.update.bind(note);
+  note.update = async () => {
+    delete layout.system.cards;
+    throw new Error("injected page refusal");
+  };
+  try {
+    const applied = await commitSharedGraph({
+      label: "missing ancestor rollback",
+      layout,
+      layoutChanges: { [`system.cards.-=${note.id}`]: null },
+      pageWrites: [[note, { "system.body": "never lands" }]],
+      pages: [note]
+    });
+    assert.equal(applied.ok, false);
+    assert.equal(applied.rolledBack, false, "the vanished ancestor is a rollback conflict");
+  } finally {
+    note.update = original;
+  }
+  assert.equal(Object.hasOwn(layout.system, "cards"), false,
+    "compensation never recreates a partial card map after its ancestor vanished");
+  assert.equal(note.system.body, "base");
 });
 
 test("a failed direct note write leaves a competing card move and reports a rejection", async () => {

@@ -13,7 +13,8 @@ const containers = await makeContainers(env);
 const { notesStore } = await import("../scripts/store/notes-store.mjs");
 const {
   NOTE_SCHEMA_VERSION, LAYOUT_SCHEMA_VERSION, HISTORY_SCHEMA_VERSION, ACTIVITY_SCHEMA_VERSION,
-  isCurrentNoteSystem, noteSchemaProblem, layoutSchemaProblem, worldSchemaStatus, requireWritable
+  isCurrentNoteSystem, noteSchemaProblem, layoutSchemaProblem, worldSchemaStatus, requireWritable,
+  worldWritable
 } = await import("../scripts/store/schema-guard.mjs");
 
 const live = await JournalEntryPage.create({
@@ -239,4 +240,40 @@ test("the schema guard is pure and bounded", () => {
   assert.deepEqual(incompatible.incompatible.map(entry => entry.kind), ["note", "layout"]);
   assert.deepEqual(requireWritable(incompatible), { ok: false, reason: "incompatible-data" });
   assert.deepEqual(requireWritable(null), { ok: false, reason: "incompatible-data" });
+});
+
+test("sharedWorldWritable observes in-place schema edits and skips note scans for bad layout", async () => {
+  const { sharedWorldWritable } = await import("../scripts/socket/core.mjs");
+  const ids = containers.ids;
+  const layoutSystem = { schemaVersion: 2, cards: {} };
+  const layout = { id: ids.layoutPage, type: `${MODULE_ID}.layout`, system: layoutSystem };
+  const noteSystem = {
+    schemaVersion: 2, body: "", revision: 0, layout: "plain",
+    skin: { paper: "amber", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 },
+    attachment: {
+      mainPinEnabled: true, mainSnapRadius: 24, minorSnapRadius: 6, pinStyle: "default"
+    },
+    authorId: gmUser.id, createdAt: 1, updatedAt: 1
+  };
+  let noteTouches = 0;
+  const note = {
+    id: "CurrentNote00001", type: NOTE_TYPE,
+    get system() { noteTouches += 1; return noteSystem; }
+  };
+  const shared = { pages: new Map([[ids.layoutPage, layout], [note.id, note]]) };
+  assert.equal(sharedWorldWritable(shared), true);
+  assert.ok(noteTouches > 0);
+  noteSystem.schemaVersion = 1;
+  assert.equal(sharedWorldWritable(shared), false, "an in-place schema edit is never cached as valid");
+  noteSystem.schemaVersion = 2;
+  assert.equal(sharedWorldWritable(shared), true);
+
+  layoutSystem.schemaVersion = 1;
+  noteTouches = 0;
+  assert.equal(sharedWorldWritable(shared), false);
+  assert.equal(noteTouches, 0, "an incompatible layout rejects before scanning notes");
+  assert.equal(worldWritable({
+    notes: { [Symbol.iterator]() { throw new Error("notes must not be scanned"); } },
+    layout: { system: { schemaVersion: 1 } }
+  }), false, "the shared predicate also rejects an incompatible layout before note iteration");
 });

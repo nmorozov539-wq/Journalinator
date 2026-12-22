@@ -138,3 +138,18 @@ extensions and future UI; this is not a bug list.
 - **Legacy compatibility:** `scripts/appearance/legacy.mjs`, `scripts/skins/registry.mjs` and
   theme projections remain because settings, documents and renderers still read stored legacy
   fields. Do not remove them just because a newer UI path is dormant.
+
+## Modules kept for reference · 22 December 2026
+
+The code-health review found no active imports of the five modules below in the
+module entry points or runtime scripts. Keep the files in place so their tests and
+existing import paths remain usable. Removing them would save no work during a
+normal canvas redraw.
+
+| Module | What remains |
+| --- | --- |
+| `scripts/markdown-edit.mjs` | Markdown autocomplete examples exercised by `markdown.test.mjs`. |
+| `scripts/appearance/default-background.mjs` | Earlier one-time wood background setup. Its tests still cover the distinction between an unset background and a saved choice. |
+| `scripts/snapshots.mjs` | Historical block-based snapshots. The comment in `board/graph-ops.mjs` is a reference only. |
+| `scripts/app/note-dialog.mjs` | Deprecated creation helpers and re-exports. Active creation uses the menu and template registry. |
+| `scripts/app/canvas-appearance-panel.mjs` | Earlier appearance panel retained for panel tests. The desk uses its own controls. |

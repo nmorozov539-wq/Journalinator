@@ -68,6 +68,29 @@ test("Links filter box-selects a thread without selecting its endpoint notes", (
   } finally { cleanup(canvas); }
 });
 
+test("removed links are pruned from a multi-link selection", () => {
+  const b = makeNote("SelectLiveB00000001", "# B");
+  const c = makeNote("SelectLiveC00000001", "# C");
+  const first = { id: "multi-select-1", targetId: b._id };
+  const second = { id: "multi-select-2", targetId: c._id };
+  const a = makeNote("SelectLiveA00000001", "# A", { links: [first, second] });
+  const notes = [a, b, c];
+  const canvas = mount(notes, layoutFor(notes));
+  try {
+    canvas.selection.setSelection([], null, [], [], [first.id, second.id]);
+    assert.deepEqual([...canvas.selectedLinkIds].sort(), [first.id, second.id]);
+
+    const oneLeft = { ...a, system: { ...a.system, links: [second] } };
+    canvas.update([oneLeft, b, c], layoutFor(notes));
+    assert.deepEqual([...canvas.selectedLinkIds], [second.id]);
+
+    const noneLeft = { ...a, system: { ...a.system, links: [] } };
+    canvas.update([noneLeft, b, c], layoutFor(notes));
+    assert.deepEqual([...canvas.selectedLinkIds], []);
+    assert.equal(canvas.selectedLinkId, null);
+  } finally { cleanup(canvas); }
+});
+
 test("a geometry-only link update keeps the signature and reuses the thread nodes", () => {
   const b = makeNote("CharLinkNoteB0001", "# B");
   const a = makeNote("CharLinkNoteA0001", "# A", {

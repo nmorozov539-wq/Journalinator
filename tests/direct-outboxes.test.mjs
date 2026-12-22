@@ -522,3 +522,262 @@ test("trusted lookup and recipient discovery deny damaged grants, pending provis
   assert.equal(privateStore.trustedOutbox(bob.id), null);
   assert.deepEqual(privateStore.eligibleOutboxRecipients(), []);
 });
+
+test("mode-change outbox reader reconciliation applies direct policy in both directions, preserves data and is idempotent", async () => {
+  const alice = makeUser("ModeAlice000001", { name: "Mode Alice" });
+  const bob = makeUser("ModeBob00000001", { name: "Mode Bob" });
+  const carol = makeUser("ModeCarol00001", { name: "Mode Carol" });
+  const { containers } = await freshDirect([alice, bob, carol]);
+  assert.deepEqual((await privateStore.provisionEligible()).failures, []);
+  const aliceOutbox = ownOutbox(alice.id);
+  const bobOutbox = ownOutbox(bob.id);
+  const carolOutbox = ownOutbox(carol.id);
+  const aliceBinding = privateStore.provisioningRegistry()[alice.id];
+  const aliceWorkspace = containers.private.pages.get(aliceBinding.workspacePageId);
+
+  await aliceOutbox.update({ name: "Alice kept", system: { kept: "contents" } });
+  await containers.private.update({
+    [`flags.${MODULE_ID}.transfers`]: { pending: ["offer-1"] },
+    [`flags.${MODULE_ID}.directDecisions`]: { "offer-1": "accepted" }
+  });
+  const unknown = await JournalEntryPage.create({
+    name: "Unregistered outbox-like page",
+    type: "text",
+    ownership: { default: 0, [bob.id]: 2 },
+    flags: {
+      [MODULE_ID]: { privateOutbox: { ownerUserId: bob.id, version: 1, ready: true } }
+    }
+  }, { parent: containers.private });
+  const unknownOwnership = structuredClone(unknown.ownership);
+  const preserved = structuredClone({
+    outboxName: aliceOutbox.name,
+    outboxSystem: aliceOutbox.system,
+    outboxFlags: aliceOutbox.flags,
+    workspace: {
+      name: aliceWorkspace.name,
+      system: aliceWorkspace.system,
+      ownership: aliceWorkspace.ownership,
+      flags: aliceWorkspace.flags
+    },
+    privateFlags: containers.private.flags,
+    pageIds: [...containers.private.pages.keys()].sort()
+  });
+
+  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, "gm-relay");
+  const reduced = await privateStore.reconcileOutboxReaders();
+  assert.equal(reduced.ok, true);
+  assert.deepEqual(reduced.failures, []);
+  assert.equal(reduced.changed, 3);
+  for (const [owner, outbox] of [[alice, aliceOutbox], [bob, bobOutbox], [carol, carolOutbox]]) {
+    assert.deepEqual(outbox.ownership, { default: 0, [owner.id]: 3 });
+  }
+  assert.equal(aliceOutbox.name, preserved.outboxName);
+  assert.deepEqual(aliceOutbox.system, preserved.outboxSystem);
+  assert.deepEqual(aliceOutbox.flags, preserved.outboxFlags);
+  assert.deepEqual({
+    name: aliceWorkspace.name,
+    system: aliceWorkspace.system,
+    ownership: aliceWorkspace.ownership,
+    flags: aliceWorkspace.flags
+  }, preserved.workspace);
+  assert.deepEqual(containers.private.flags, preserved.privateFlags,
+    "offers, decisions and transfer expiry flags are never deleted or rewritten");
+  assert.deepEqual(unknown.ownership, unknownOwnership,
+    "unregistered outbox-like pages are never commandeered");
+  assert.deepEqual([...containers.private.pages.keys()].sort(), preserved.pageIds,
+    "reconciliation creates no workspaces or outboxes");
+
+  const tracked = trackWrites(containers.private);
+  try {
+    const repeated = await privateStore.reconcileOutboxReaders();
+    assert.equal(repeated.ok, true);
+    assert.equal(repeated.changed, 0);
+  } finally {
+    tracked.restore();
+  }
+  assert.equal(tracked.count, 0, "repeated mode reconciliation performs no writes");
+
+  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, "direct");
+  const expanded = await privateStore.reconcileOutboxReaders();
+  assert.equal(expanded.ok, true);
+  assert.deepEqual(expanded.failures, []);
+  assert.equal(expanded.changed, 3);
+  assert.deepEqual(aliceOutbox.ownership, {
+    default: 0, [alice.id]: 3, [bob.id]: 2, [carol.id]: 2
+  });
+  assert.deepEqual(bobOutbox.ownership, {
+    default: 0, [bob.id]: 3, [alice.id]: 2, [carol.id]: 2
+  });
+  assert.deepEqual(carolOutbox.ownership, {
+    default: 0, [carol.id]: 3, [alice.id]: 2, [bob.id]: 2
+  });
+  assert.deepEqual([...containers.private.pages.keys()].sort(), preserved.pageIds);
+
+  const trackedAgain = trackWrites(containers.private);
+  try {
+    const settled = await privateStore.reconcileOutboxReaders();
+    assert.equal(settled.ok, true);
+    assert.equal(settled.changed, 0);
+  } finally {
+    trackedAgain.restore();
+  }
+  assert.equal(trackedAgain.count, 0);
+});
+
+test("mode-change outbox reconciliation refuses malformed bindings and damaged grants without mutating them", async () => {
+  const alice = makeUser("BadBindAlice001", { name: "Bad Bind Alice" });
+  const bob = makeUser("BadBindBob00001", { name: "Bad Bind Bob" });
+  const carol = makeUser("BadBindCarol001", { name: "Bad Bind Carol" });
+  const { containers } = await freshDirect([alice, bob, carol]);
+  assert.deepEqual((await privateStore.provisionEligible()).failures, []);
+  const aliceOutbox = ownOutbox(alice.id);
+  const bobOutbox = ownOutbox(bob.id);
+  const bobBinding = privateStore.provisioningRegistry()[bob.id];
+  const bobWorkspace = containers.private.pages.get(bobBinding.workspacePageId);
+
+  // Extra writer on alice's outbox is damaged state, never normalized away.
+  await aliceOutbox.update({
+    ownership: { default: 0, [alice.id]: 3, [bob.id]: 3, [carol.id]: 2 }
+  }, { recursive: false });
+  const damagedOwnership = structuredClone(aliceOutbox.ownership);
+  // Cross-kind binding: bob's outbox slot names his workspace page.
+  await containers.private.update({
+    [`flags.${MODULE_ID}.privateProvisioning.entries.${bob.id}.outboxPageId`]: bobWorkspace.id
+  });
+  const bobOutboxBefore = structuredClone({
+    ownership: bobOutbox.ownership, flags: bobOutbox.flags,
+    name: bobOutbox.name, system: bobOutbox.system
+  });
+  const bobWorkspaceBefore = structuredClone({
+    ownership: bobWorkspace.ownership, flags: bobWorkspace.flags,
+    name: bobWorkspace.name, system: bobWorkspace.system
+  });
+
+  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, "gm-relay");
+  const result = await privateStore.reconcileOutboxReaders();
+  assert.equal(result.ok, false);
+  assert.ok(result.failures.length >= 2, "damaged grant and malformed binding are failures");
+  assert.deepEqual(aliceOutbox.ownership, damagedOwnership);
+  assert.deepEqual({
+    ownership: bobOutbox.ownership, flags: bobOutbox.flags,
+    name: bobOutbox.name, system: bobOutbox.system
+  }, bobOutboxBefore);
+  assert.deepEqual({
+    ownership: bobWorkspace.ownership, flags: bobWorkspace.flags,
+    name: bobWorkspace.name, system: bobWorkspace.system
+  }, bobWorkspaceBefore, "a workspace named as an outbox is never normalized");
+  assert.equal(result.changed, 1);
+  assert.deepEqual(ownOutbox(carol.id).ownership, { default: 0, [carol.id]: 3 },
+    "the remaining trusted outbox is still reconciled");
+
+  // A malformed registry fails the whole pass before any trusted outbox is rewritten.
+  const carolOutbox = ownOutbox(carol.id);
+  await carolOutbox.update({
+    ownership: { default: 0, [carol.id]: 3, [alice.id]: 2 }
+  }, { recursive: false });
+  await containers.private.update({
+    [`flags.${MODULE_ID}.privateProvisioning.entries.${bob.id}.outboxPageId`]: 42
+  });
+  const staleCarol = structuredClone(carolOutbox.ownership);
+  const badRegistry = await privateStore.reconcileOutboxReaders();
+  assert.equal(badRegistry.ok, false);
+  assert.equal(badRegistry.changed, 0);
+  assert.ok(badRegistry.failures.length >= 1);
+  assert.deepEqual(carolOutbox.ownership, staleCarol);
+});
+
+test("mode-change outbox reconciliation reports a failed page, keeps processing others and retries idempotently", async () => {
+  const alice = makeUser("FailAlice0000001", { name: "Fail Alice" });
+  const bob = makeUser("FailBob000000001", { name: "Fail Bob" });
+  const carol = makeUser("FailCarol000001", { name: "Fail Carol" });
+  const { containers } = await freshDirect([alice, bob, carol]);
+  assert.deepEqual((await privateStore.provisionEligible()).failures, []);
+  const aliceOutbox = ownOutbox(alice.id);
+  const bobOutbox = ownOutbox(bob.id);
+  const carolOutbox = ownOutbox(carol.id);
+  const bobOwnership = structuredClone(bobOutbox.ownership);
+  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, "gm-relay");
+
+  const restore = wrapMethod(bobOutbox, "update", original => async (changes, options) => {
+    if (Object.hasOwn(changes, "ownership")) throw new Error("outbox reader write failed");
+    return original(changes, options);
+  });
+  let failed;
+  try {
+    failed = await privateStore.reconcileOutboxReaders();
+  } finally {
+    restore();
+  }
+  assert.equal(failed.ok, false);
+  assert.equal(failed.failures.length, 1);
+  assert.equal(failed.failures[0].pageId, bobOutbox.id);
+  assert.match(failed.failures[0].error.message, /outbox reader write failed/);
+  assert.deepEqual(bobOutbox.ownership, bobOwnership);
+  assert.deepEqual(aliceOutbox.ownership, { default: 0, [alice.id]: 3 });
+  assert.deepEqual(carolOutbox.ownership, { default: 0, [carol.id]: 3 },
+    "one failed outbox does not skip the remaining pages");
+
+  const retried = await privateStore.reconcileOutboxReaders();
+  assert.equal(retried.ok, true);
+  assert.deepEqual(retried.failures, []);
+  assert.equal(retried.changed, 1);
+  assert.deepEqual(bobOutbox.ownership, { default: 0, [bob.id]: 3 });
+  const tracked = trackWrites(containers.private);
+  try {
+    assert.equal((await privateStore.reconcileOutboxReaders()).changed, 0);
+  } finally {
+    tracked.restore();
+  }
+  assert.equal(tracked.count, 0);
+});
+
+test("mode-change outbox reconciliation requires active GM authority and stops when the mode races", async () => {
+  const alice = makeUser("RaceAlice000001", { name: "Race Alice" });
+  const bob = makeUser("RaceBob00000001", { name: "Race Bob" });
+  const { gm, containers } = await freshDirect([alice, bob]);
+  assert.deepEqual((await privateStore.provisionEligible()).failures, []);
+  const aliceOutbox = ownOutbox(alice.id);
+  const bobOutbox = ownOutbox(bob.id);
+
+  // Non-GM and inactive-GM callers do no writes even in direct mode.
+  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, "gm-relay");
+  const before = structuredClone(aliceOutbox.ownership);
+  game.user = alice;
+  const nonGm = await privateStore.reconcileOutboxReaders();
+  assert.equal(nonGm.ok, false);
+  assert.equal(nonGm.changed, 0);
+  assert.deepEqual(aliceOutbox.ownership, before);
+  game.user = gm;
+  gm.active = false;
+  const inactiveGm = await privateStore.reconcileOutboxReaders();
+  assert.equal(inactiveGm.ok, false);
+  assert.equal(inactiveGm.changed, 0);
+  assert.deepEqual(aliceOutbox.ownership, before);
+  gm.active = true;
+
+  // If the mode flips during the first write, the stale policy is not applied to later pages.
+  const restore = wrapMethod(aliceOutbox, "update", original => async (...args) => {
+    const result = await original(...args);
+    await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, "direct");
+    return result;
+  });
+  let raced;
+  try {
+    raced = await privateStore.reconcileOutboxReaders();
+  } finally {
+    restore();
+  }
+  assert.equal(raced.ok, false);
+  assert.equal(raced.reason, "modeChanged");
+  assert.equal(raced.changed, 1);
+  assert.deepEqual(aliceOutbox.ownership, { default: 0, [alice.id]: 3 });
+  assert.deepEqual(bobOutbox.ownership, {
+    default: 0, [bob.id]: 3, [alice.id]: 2
+  }, "the stopped pass did not apply the stale relay policy to bob");
+
+  const settled = await privateStore.reconcileOutboxReaders();
+  assert.equal(settled.ok, true);
+  assert.deepEqual(settled.failures, []);
+  assert.deepEqual(aliceOutbox.ownership, { default: 0, [alice.id]: 3, [bob.id]: 2 });
+  assert.deepEqual(bobOutbox.ownership, { default: 0, [bob.id]: 3, [alice.id]: 2 });
+});

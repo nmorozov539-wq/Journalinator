@@ -9,7 +9,7 @@
 import { getContainerIds } from "../../store/containers.mjs";
 import { resolveLayoutPage } from "../../store/desk-binding.mjs";
 import { privateStore, inspectWorkspace } from "../../store/private-store.mjs";
-import { normalizeHex } from "../schema.mjs";
+import { deepFreeze, normalizeHex } from "../schema.mjs";
 import { currentUserId } from "./environment.mjs";
 
 export function sharedLayoutPage() {
@@ -22,6 +22,57 @@ export function sharedNotePage(noteId) {
   return ids ? globalThis.game?.journal?.get(ids.shared)?.pages?.get(noteId) ?? null : null;
 }
 
+const workspaceSnapshots = new WeakMap();
+
+function workspaceCacheFor(store) {
+  let cache = workspaceSnapshots.get(store);
+  if (!cache) {
+    cache = new WeakMap();
+    workspaceSnapshots.set(store, cache);
+  }
+  return cache;
+}
+
+function privateFlagsFor(page, store) {
+  if (typeof store?.flags === "function") return store.flags(page) ?? {};
+  return page?.flags?.["fvtt-journalinator"]?.private ?? {};
+}
+
+/**
+ * Normalizes one private workspace page at most once for an unchanged immutable
+ * stored JSON string. Ownership/authorization belongs to the caller and must be
+ * rechecked before every use. Object-backed workspace values are never cached or
+ * aliased, and cached normalized workspaces are deeply frozen so callers cannot
+ * mutate shared state or a pending write.
+ */
+export function inspectPrivateWorkspace(page, store = privateStore) {
+  if (!page) {
+    return { ok: false, reason: "invalid-workspace", format: null, rev: 0, workspace: null };
+  }
+  const flags = privateFlagsFor(page, store);
+  const raw = flags.workspace ?? page?.system?.workspace;
+  const rev = Number.isFinite(flags.rev) ? flags.rev : 0;
+  const cacheOwner = store ?? privateStore;
+  if (typeof raw === "string") {
+    const cache = workspaceSnapshots.get(cacheOwner);
+    const cached = cache?.get(page);
+    if (cached && cached.raw === raw && cached.rev === rev) return cached.status;
+  }
+  const status = typeof store?.inspectWorkspace === "function"
+    ? store.inspectWorkspace(page)
+    : inspectWorkspace(page);
+  if (typeof raw === "string" && status?.ok && status.workspace
+      && typeof status.workspace === "object") {
+    const immutableStatus = Object.freeze({
+      ...status,
+      workspace: deepFreeze(status.workspace)
+    });
+    workspaceCacheFor(cacheOwner).set(page, { raw, rev, status: immutableStatus });
+    return immutableStatus;
+  }
+  return status;
+}
+
 export function privateWorkspaceSnapshot(workspaceId) {
   if (!workspaceId) return null;
   const page = privateStore.findById(workspaceId);
@@ -29,7 +80,7 @@ export function privateWorkspaceSnapshot(workspaceId) {
   const flags = privateStore.flags?.(page) ?? {};
   if (flags.ownerUserId !== currentUserId()) return null;
   if ((flags.state ?? "orphaned") !== "active") return null;
-  const status = inspectWorkspace(page);
+  const status = inspectPrivateWorkspace(page, privateStore);
   return status?.ok ? status.workspace : null;
 }
 

@@ -27,7 +27,7 @@ import { projectLegacyViewer } from "./legacy.mjs";
 import { SETTINGS } from "./types.mjs";
 import { getContainerIds } from "../store/containers.mjs";
 import { resolveLayoutPage } from "../store/desk-binding.mjs";
-import { privateStore, inspectWorkspace } from "../store/private-store.mjs";
+import { privateStore } from "../store/private-store.mjs";
 import { notesStore } from "../store/notes-store.mjs";
 import { directModeWritable } from "../store/direct-permissions.mjs";
 import { isDirectWriteMode } from "../store/write-mode.mjs";
@@ -74,6 +74,48 @@ function diagnosticsKey(diagnostics) {
   const entries = [...new Set(diagnostics.map(diagnostic =>
     `${diagnostic?.code ?? ""}:${diagnostic?.path ?? ""}`))].sort();
   return entries.length ? entries.join("|") : null;
+}
+
+function boardThemeSetting() {
+  return globalThis.game?.settings?.get?.(MODULE_ID, "boardTheme") ?? "stylized";
+}
+
+function playerColorsSnapshot() {
+  return Object.fromEntries(
+    [...(globalThis.game?.users ?? [])].map(user => [user.id, user.color ?? null])
+  );
+}
+
+function selectedLayoutFor(target) {
+  if (!target?.noteId) return undefined;
+  const note = target.board === "private"
+    ? privateWorkspaceSnapshot(target.workspaceId)?.notes?.[target.noteId] ?? null
+    : sharedNotePage(target.noteId);
+  return note?.system?.layout ?? note?.layout ?? "plain";
+}
+
+/**
+ * Cheap signature of the runtime-supplied context fields that participate in
+ * resolution and its cache key. Viewer context reads shared background and the
+ * published interface snapshot, so it keeps the full path; every other target
+ * only depends on the theme id, player colours, pin identities and selected
+ * note layout, all of which are validated live before a cache hit.
+ */
+function runtimeContextKey(target) {
+  if (!target || target.kind === "viewer") return null;
+  const users = [];
+  for (const user of globalThis.game?.users ?? []) {
+    users.push(user?.id ?? null, user?.color ?? null);
+  }
+  const pinPlayers = targetPinPlayers(target);
+  const layout = selectedLayoutFor(target);
+  return JSON.stringify([
+    boardThemeSetting(),
+    users,
+    pinPlayers.creatorPlayerId ?? null,
+    pinPlayers.noteAuthorId ?? null,
+    layout === undefined ? null : layout
+  ]);
 }
 
 let runtime = null;
@@ -162,12 +204,6 @@ export function createAppearanceRuntime({
   });
   const privateAdapter = createPrivateAdapter({
     getWorkspacePage: workspaceId => privateStore.findById(workspaceId) ?? null,
-    getWorkspace: workspaceId => {
-      const page = privateStore.findById(workspaceId) ?? null;
-      if (!page) return null;
-      const status = inspectWorkspace(page);
-      return status.ok ? { workspace: status.workspace, page } : null;
-    },
     currentUserId,
     isGM,
     randomID,
@@ -263,6 +299,7 @@ export function createAppearanceRuntime({
     currentUserId,
     randomID,
     isReady: () => runtime?.ready === true,
+    getContextKey: runtimeContextKey,
     getContext: target => {
       const values = {};
       // Automatic scene palettes are retired; any stored live binding falls back
@@ -298,18 +335,12 @@ export function createAppearanceRuntime({
         values.sharedInterfaceDiagnostics = snapshotDiagnostics;
         values.sharedInterfaceDiagnosticsKey = diagnosticsKey(snapshotDiagnostics);
       }
-      values.legacyThemeId = globalThis.game?.settings?.get?.(MODULE_ID, "boardTheme") ?? "stylized";
+      values.legacyThemeId = boardThemeSetting();
       values.playerColorFor = playerColorFor;
-      values.playerColors = Object.fromEntries(
-        [...(globalThis.game?.users ?? [])].map(user => [user.id, user.color ?? null])
-      );
+      values.playerColors = playerColorsSnapshot();
       Object.assign(values, targetPinPlayers(target));
-      if (target?.noteId) {
-        const note = target.board === "private"
-          ? privateWorkspaceSnapshot(target.workspaceId)?.notes?.[target.noteId] ?? null
-          : sharedNotePage(target.noteId);
-        values.legacySelectedLayout = note?.system?.layout ?? note?.layout ?? "plain";
-      }
+      const layout = selectedLayoutFor(target);
+      if (layout !== undefined) values.legacySelectedLayout = layout;
       return values;
     }
   });

@@ -109,7 +109,7 @@ export function createBackgroundController(host) {
   }
 
   /** Paint the resolved commands into the dedicated screen-space layer. */
-  function paint(knownViewport = null, options = {}) {
+  function paintNow(knownViewport = null, options = {}) {
     const travel = options === true || options?.travel === true || options?.transient === true;
     if (isDeskBackground(host.backgroundAppearance)) {
       if (!host.backgroundLayer || !host.deskSurface) return;
@@ -166,7 +166,73 @@ export function createBackgroundController(host) {
     return { ...host.backgroundPaint, commands };
   }
 
+  // Manual pan asks for a transient paint on every pointermove. Keep only the latest viewport
+  // per animation frame so multiple moves coalesce into one paint, and cancel or settle the
+  // pending callback when an immediate paint, travel frame or teardown takes ownership.
+  let scheduledFrame = null;
+  let scheduledCancel = null;
+  let scheduledViewport = null;
+  let scheduledOptions = null;
+  let scheduledToken = 0;
+
+  function cancelScheduledPaint() {
+    scheduledToken += 1;
+    if (scheduledFrame !== null) {
+      const frame = scheduledFrame;
+      scheduledFrame = null;
+      try { scheduledCancel?.(frame); } catch { /* best effort cancellation */ }
+    }
+    scheduledCancel = null;
+    scheduledViewport = null;
+    scheduledOptions = null;
+  }
+
+  function paint(knownViewport = null, options = {}) {
+    cancelScheduledPaint();
+    return paintNow(knownViewport, options);
+  }
+
+  /** Coalesce manual-pan background work to the latest view, at most once per animation frame. */
+  function schedulePaint(knownViewport = null, options = {}) {
+    scheduledViewport = knownViewport;
+    scheduledOptions = options ?? {};
+    if (scheduledFrame !== null) return true;
+    const view = host.root?.ownerDocument?.defaultView;
+    const request = view?.requestAnimationFrame?.bind(view)
+      ?? globalThis.requestAnimationFrame?.bind(globalThis);
+    if (typeof request !== "function") {
+      const viewport = scheduledViewport;
+      const pendingOptions = scheduledOptions;
+      scheduledViewport = null;
+      scheduledOptions = null;
+      paintNow(viewport, pendingOptions);
+      return false;
+    }
+    const cancel = view?.cancelAnimationFrame?.bind(view)
+      ?? globalThis.cancelAnimationFrame?.bind(globalThis);
+    const token = ++scheduledToken;
+    scheduledCancel = typeof cancel === "function" ? cancel : null;
+    scheduledFrame = request(() => {
+      if (token !== scheduledToken) return;
+      scheduledFrame = null;
+      scheduledCancel = null;
+      const viewport = scheduledViewport;
+      const pendingOptions = scheduledOptions;
+      scheduledViewport = null;
+      scheduledOptions = null;
+      controller.paint(viewport, pendingOptions);
+    });
+    return true;
+  }
+
+  /** Finish a manual pan with one immediate full-resolution paint of the settled view. */
+  function settle(knownViewport = null) {
+    cancelScheduledPaint();
+    return controller.paint(knownViewport, {});
+  }
+
   function dispose() {
+    cancelScheduledPaint();
     host.backgroundPainter?.dispose?.();
     host.backgroundPainter = null;
     host.backgroundPaint = null;
@@ -175,5 +241,9 @@ export function createBackgroundController(host) {
     disposeDeskSurface();
   }
 
-  return { setAppearance, backgroundViewport, paint, panPaint, dispose };
+  const controller = {
+    setAppearance, backgroundViewport, paint, schedulePaint, settle, panPaint, dispose,
+    cancelScheduledPaint
+  };
+  return controller;
 }

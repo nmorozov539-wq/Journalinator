@@ -3,18 +3,13 @@
  * endpoints; a missing definition falls back to the standard enamel pin at the
  * exact same logical point.
  */
-import { PIN_DEFAULTS } from "../defaults.mjs";
+import { FALLBACK_PIN_RECIPE, PIN_DEFAULTS } from "../defaults.mjs";
 import { cloneJson, deepFreeze, normalizeHex } from "../schema.mjs";
 import {
   assetStatus, collectAssetDependency, collectDefinitionDependency, deepMerge, findDefinition
 } from "./shared.mjs";
 
 const NEUTRAL_PLAYER = "#8d8d97";
-const FALLBACK_PIN = Object.freeze({
-  artwork: { type: "builtin", style: "enamel" },
-  size: { width: 56, height: 56 },
-  attachment: { x: 0.5, y: 0.5 }
-});
 
 export function resolvePin(values = {}, context = {}) {
   const diagnostics = [];
@@ -29,8 +24,8 @@ export function resolvePin(values = {}, context = {}) {
     diagnostics, "/definitionId", requestedIds
   );
   const effectiveDefinitionId = definition ? requestedDefinitionId : "journalinator:pin-enamel";
-  const defaults = definition ? definition.defaults : FALLBACK_PIN;
-  let recipe = deepMerge(FALLBACK_PIN, defaults, diagnostics);
+  const defaults = definition ? definition.defaults : FALLBACK_PIN_RECIPE;
+  let recipe = deepMerge(FALLBACK_PIN_RECIPE, defaults, diagnostics);
   const artworkRefs = [];
   const art = recipe.artwork ?? {};
   if (art.type === "silhouette") artworkRefs.push(art.asset);

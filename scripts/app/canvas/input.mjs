@@ -99,6 +99,89 @@ export function createInputController(host) {
   let hoverIntentTimer = null;
   let hoverIntentView = null;
   let hoverIntentNoteId = null;
+
+  function finishPanGesture() {
+    host._settlePanBackground?.();
+    host.callbacks.onPanEnd?.();
+  }
+
+  function hoverPinFromEvent(ev, { hitTest = true } = {}) {
+    if (!ev) return null;
+    const pointedPin = (hitTest
+      ? host.root.ownerDocument.elementFromPoint?.(ev.clientX, ev.clientY)
+        ?.closest?.("[data-pin-ref]")
+      : null)
+      ?? ev.target?.closest?.("[data-pin-ref]")
+      ?? null;
+    if (!pointedPin || !host.root.contains?.(pointedPin)) return null;
+    return pointedPin;
+  }
+
+  function restoreHoverAfterGesture(gesture, point = null) {
+    if (!gesture || (gesture.type !== "pan" && gesture.type !== "resize")) return;
+    const pin = point ? hoverPinFromEvent(point) : null;
+    host.hoverPinRef = pin?.dataset.pinRef ?? null;
+  }
+
+  function cancelResizeFrame(state) {
+    if (!state || state.frame === null || state.frame === undefined) return false;
+    state.frameToken = (state.frameToken ?? 0) + 1;
+    const frame = state.frame;
+    state.frame = null;
+    const cancel = state.cancelFrame;
+    state.cancelFrame = null;
+    try { cancel?.(frame); } catch { /* best effort frame cancellation */ }
+    return true;
+  }
+
+  /** One read/write pass for the previewed card; keeps its real content height for the pin origin. */
+  function measureResizePreview(state) {
+    const el = host.cardEls.get(state.id);
+    const card = host.layout.cards?.[state.id];
+    if (!el || !card) return false;
+    const width = el.offsetWidth || state.width || state.ow;
+    const height = el.offsetHeight || state.minHeight || state.oh;
+    host.sizing.positionCard(el, card, width, height, card.rotation);
+    if (el.isConnected) {
+      host.cardSizes.set(state.id, { w: width, h: height });
+      host.unmeasuredCards.delete(state.id);
+    } else {
+      host.cardSizes.delete(state.id);
+    }
+    host.boxMapCache = null;
+    return true;
+  }
+
+  function scheduleResizePreview(state) {
+    if (state.frame !== null && state.frame !== undefined) return;
+    const win = host.root.ownerDocument.defaultView;
+    const request = win?.requestAnimationFrame?.bind(win);
+    if (typeof request !== "function") {
+      measureResizePreview(state);
+      return;
+    }
+    const cancel = win.cancelAnimationFrame?.bind(win);
+    const token = (state.frameToken ?? 0) + 1;
+    state.frameToken = token;
+    const handle = request(() => {
+      if (state.frameToken !== token) return;
+      state.frameToken += 1;
+      state.frame = null;
+      state.cancelFrame = null;
+      if (drag !== state) return;
+      measureResizePreview(state);
+    });
+    if (state.frameToken === token) {
+      state.frame = handle;
+      state.cancelFrame = typeof cancel === "function" ? cancel : null;
+    }
+  }
+
+  function flushResizePreview(state = drag) {
+    if (!state || state.type !== "resize") return false;
+    if (!cancelResizeFrame(state)) return false;
+    return measureResizePreview(state);
+  }
   function clearHoverTimer() {
     if (hoverIntentTimer === null) return;
     hoverIntentView?.clearTimeout?.(hoverIntentTimer);
@@ -724,7 +807,7 @@ export function createInputController(host) {
   function linkAnchorAt(card, world, directPin = null) {
     if (!card || !host.pins.pinsOn()) return null;
     const id = card.dataset.id;
-    const note = host.notes.find(item => item._id === id);
+    const note = host.notesById?.get?.(id) ?? host.notes.find(item => item._id === id);
     if (!note) return null;
     const attachment = resolveAttachment(note);
     const box = host._cardBox(id);
@@ -855,11 +938,13 @@ export function createInputController(host) {
 
 
   /** Live link-tool magnet preview: an existing pin or the proposed new minor point. */
-  function updateLinkTargetPreview(ev, world) {
+  function updateLinkTargetPreview(ev, world, precomputed = null) {
     if (!host.linkPlacement || !host.pinTarget) return;
-    const card = cardAtPointer(host, ev);
-    const anchorHit = linkAnchorAt(card, world, ev.target.closest?.(".jn-pin"));
-    const edge = anchorHit ? null : linkEdgeAt(card, world);
+    const card = precomputed?.card ?? cardAtPointer(host, ev);
+    const anchorHit = precomputed
+      ? precomputed.anchorHit
+      : linkAnchorAt(card, world, ev.target.closest?.(".jn-pin"));
+    const edge = precomputed ? precomputed.edge : (anchorHit ? null : linkEdgeAt(card, world));
     const reusable = edge ? reusableEdgeAnchor(edge) : null;
     if (!anchorHit && !edge) {
       host.pinTarget.style.display = "none";
@@ -945,6 +1030,7 @@ export function createInputController(host) {
       host.routes.clearRouteDrop?.();
       host.links.queueLinkDraw();
     } else if (state.type === "resize") {
+      cancelResizeFrame(state);
       host.manualPreviewIds.delete(state.id);
       host.cardSizes.delete(state.id);
       host.sizing.applyCardSizing(host.notesById.get(state.id), host.layout.cards?.[state.id],
@@ -977,7 +1063,8 @@ export function createInputController(host) {
       showPinMerge(null);
     }
     host.links.flushLinkDraw?.();
-    if (state.type === "pan") host.callbacks.onPanEnd?.();
+    if (state.type === "pan" || state.type === "resize") restoreHoverAfterGesture(state);
+    if (state.type === "pan") finishPanGesture();
     return true;
   }
 
@@ -1500,10 +1587,12 @@ export function createInputController(host) {
         }));
         if (!host.selectedNoteIds.has(id)) {
           host.selectedNoteIds = new Set([id]);
+          host.selectedNoteId = id;
           host.selectedPinRefs.clear();
           host.pins.syncSelection();
           for (const [noteId, el] of host.cardEls) el.classList.toggle("selected", noteId === id);
           host.selection.syncSelectionBar();
+          host.callbacks.onSelectNote?.(id);
         }
         // Free pins selected with this note group move by the same world delta. Attached pins
         // already follow their card and are never tracked as independent pin selections.
@@ -1573,12 +1662,17 @@ export function createInputController(host) {
         updatePinInteraction(ev);
         return;
       }
-      const pointedPin = host.root.ownerDocument.elementFromPoint?.(ev.clientX, ev.clientY)
-        ?.closest?.("[data-pin-ref]") ?? ev.target.closest?.("[data-pin-ref]");
+      // Manual pan and resize move geometry under a stationary pointer; a synchronous
+      // elementFromPoint here would force layout on every pointermove. Clear/keep the captured
+      // target hover while moving and restore it once from the final pointer on release.
+      const movingViewOrResize = drag?.type === "pan" || drag?.type === "resize";
+      const pointedPin = hoverPinFromEvent(ev, { hitTest: !movingViewOrResize });
       host.hoverPinRef = pointedPin?.dataset.pinRef ?? null;
       if (host.linkPlacement) {
         const world = host.viewport.toWorld(ev.clientX, ev.clientY);
         const card = cardAtPointer(host, ev);
+        const directPin = ev.target.closest?.(".jn-pin");
+        const anchorHit = linkAnchorAt(card, world, directPin);
         const edge = linkEdgeAt(card, world);
         host.edgePin.style.display = edge ? "" : "none";
         if (edge) {
@@ -1587,13 +1681,14 @@ export function createInputController(host) {
           host.edgePin.setAttribute("cy", y);
         }
         if (host.linkPlacement.source) {
-          const anchorHit = linkAnchorAt(card, world, ev.target.closest?.(".jn-pin"));
           let end = { ...world, nx: 0, ny: 0 };
           if (anchorHit) end = host._anchorWorldAttachment(anchorHit.box, anchorHit.anchor) ?? end;
           else if (edge) end = threadAttachment(edge.box, edge.point);
           updateFreeLinkPreview(end);
         }
-        updateLinkTargetPreview(ev, world);
+        updateLinkTargetPreview(ev, world, {
+          card, anchorHit, edge: anchorHit ? null : edge
+        });
       }
       if (!drag) return;
       if (drag.pointerId != null && ev.pointerId != null && ev.pointerId !== drag.pointerId) return;
@@ -1601,8 +1696,10 @@ export function createInputController(host) {
         if (ev.pointerId !== drag.pointerId) return;
         // A release outside the canvas can be missed if capture never took or was interrupted.
         if (!(ev.buttons & drag.buttonMask)) {
+          const gesture = drag;
           drag = null;
-          host.callbacks.onPanEnd?.();
+          finishPanGesture();
+          restoreHoverAfterGesture(gesture, ev);
           return;
         }
       }
@@ -1610,7 +1707,7 @@ export function createInputController(host) {
       drag.moved = Math.max(drag.moved, Math.abs(dx) + Math.abs(dy));
       // Primary-button gestures wait until the pointer moves. Capturing on press would
       // retarget native clicks and double-clicks to the canvas root.
-      if (drag.moved > DRAG_THRESHOLD && !drag.captured) {
+      if (drag.moved > DRAG_THRESHOLD && !drag.captured && !drag.readOnly) {
         capturePointer(ev);
         drag.captured = true;
       }
@@ -1628,10 +1725,10 @@ export function createInputController(host) {
         el.style.width = `${sizing.width}px`;
         el.style.minHeight = `${sizing.minHeight}px`;
         el.classList.add("jn-sized");
-        const card = host.layout.cards[drag.id];
-        host.sizing.positionCard(el, card, el.offsetWidth || sizing.width,
-          el.offsetHeight || sizing.minHeight, card.rotation);
-        host.cardSizes.delete(drag.id);
+        // Write styles synchronously, then measure the actual paper box once in the frame.
+        // That keeps content taller than minHeight from drifting the main pin without forcing
+        // layout on every pointermove.
+        scheduleResizePreview(drag);
         host.links.queueLinkDraw();
       } else if (drag.type === "pin-selection") {
         if (drag.moved > DRAG_THRESHOLD) {
@@ -1691,9 +1788,8 @@ export function createInputController(host) {
         host.viewUserInitiated = true;
         host.view.x = drag.vx + dx;
         host.view.y = drag.vy + dy;
-        host.viewport.applyTransform();
+        host.viewport.applyTransform({ pan: true });
         host._noteCameraIntervention?.("pan");
-        host._syncFloatingToolbar();
       } else if (drag.type === "selection") {
         host.selection.showSelectionBox(drag.sx, drag.sy, ev.clientX, ev.clientY);
       }
@@ -1733,6 +1829,7 @@ export function createInputController(host) {
         return cancelActiveGesture();
       }
       if (drag.type === "card") setMotionInvalidCards(host, drag.ids, false);
+      if (drag.type === "resize") flushResizePreview(drag);
       const wasClick = drag.moved <= DRAG_THRESHOLD;
       if ((drag.type === "card" || drag.type === "resize") && !wasClick) host.links.flushLinkDraw();
 
@@ -1787,7 +1884,11 @@ export function createInputController(host) {
             host.selection.setSelection([drag.id], drag.id);
           }
         } else {
-          if (drag.readOnly) return;
+          if (drag.readOnly) {
+            drag = null;
+            host.routes.clearRouteDrop?.();
+            return;
+          }
           const worldDx=(ev.clientX-drag.sx)/host.view.k;
           const worldDy=(ev.clientY-drag.sy)/host.view.k;
           const moves = drag.ids.map(id => {
@@ -1917,7 +2018,6 @@ export function createInputController(host) {
           host.selectedLinkId = null;
           host.selectedLinkIds.clear();
           host.selection.syncLinkSelection();
-          host._syncFloatingToolbar();
         } else {
           host.selection.highlightLabels([]);
           host.lastLinkClick = { id: drag.id, at: now };
@@ -1941,8 +2041,12 @@ export function createInputController(host) {
         } else lastBoardClick = null;
       }
       if (ev.type !== "pointerup") host.routes.clearRouteDrop();
+      const finishedGesture = drag;
       drag = null;
-      if (wasPan) host.callbacks.onPanEnd?.();
+      if (finishedGesture.type === "pan" || finishedGesture.type === "resize") {
+        restoreHoverAfterGesture(finishedGesture, ev);
+      }
+      if (wasPan) finishPanGesture();
     };
     host.root.addEventListener("pointerup", finishDrag);
     host.root.addEventListener("pointercancel", finishDrag);
@@ -2039,6 +2143,8 @@ export function createInputController(host) {
     enterPinsSelectionMode,
     leavePinsSelectionMode,
     cancelActiveGesture,
+    flushResizePreview: () => flushResizePreview(drag),
+    cancelPendingResize: () => drag?.type === "resize" ? cancelResizeFrame(drag) : false,
     cancelHoverIntent,
     hasActiveGesture,
     activeMotionKeys,

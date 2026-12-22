@@ -20,7 +20,9 @@ const LOCAL_ESCAPE_SELECTOR = [
   ".jn-history-overlay",
   ".jn-board-map",
   ".jn-note-editor",
-  ".jn-source"
+  ".jn-source",
+  ".jn-recovery",
+  ".jn-image-dialog"
 ].join(", ");
 
 export function createEscapeController(host) {

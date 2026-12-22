@@ -24,7 +24,6 @@ export function createSelectionController(host) {
     host.selectedLinkId = null;
     host.selectedLinkIds.clear();
     syncLinkSelection();
-    host._syncFloatingToolbar();
     if (!restoreFocus) return;
     const card = link?.sourceId ? host.cardEls.get(link.sourceId) : null;
     const target = card?.querySelector("[data-card-text]:not([hidden])") ?? host.root;
@@ -37,12 +36,12 @@ export function createSelectionController(host) {
   }
 
   /** Selection is a class toggle, so clicking a thread never forces a full SVG rebuild. */
-  function syncLinkSelection() {
+  function syncLinkSelection({ syncToolbar = true } = {}) {
     for (const group of host.root.querySelectorAll(".jn-links g[data-id], .jn-pin-links g[data-pin-link]")) {
       const id = group.dataset.id ?? group.dataset.pinLink;
       group.classList.toggle("jn-link-selected", id === host.selectedLinkId || host.selectedLinkIds.has(id));
     }
-    host._syncFloatingToolbar();
+    if (syncToolbar) host._syncFloatingToolbar();
   }
 
   /**
@@ -100,7 +99,8 @@ export function createSelectionController(host) {
       host.selectedLinkId = [...host.selectedLinkIds][0];
     }
     host.pins.syncSelection();
-    syncLinkSelection();
+    // The single toolbar sync below folds the link and card class changes into one final state.
+    syncLinkSelection({ syncToolbar: false });
     // Only the old and new selection can change; avoid touching every off-screen card.
     for (const id of new Set([...previousNoteIds, ...host.selectedNoteIds])) {
       const selected = host.selectedNoteIds.has(id);

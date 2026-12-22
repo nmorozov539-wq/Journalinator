@@ -151,3 +151,22 @@ test("stripInlineSyntax leaves no markers or URL destinations", () => {
   assert.equal(stripInlineSyntax("<!-- x --> visible"), "visible");
   assert.equal(stripInlineSyntax("## Heading"), "Heading");
 });
+
+test("unmatched backtick runs and multiline code do not hide later visible text", () => {
+  const body = [
+    "# Ada",
+    "",
+    "`unmatched open",
+    "![hidden](https://example.test/hidden.png)",
+    "`",
+    "",
+    "Visible **bold** text and `inline code`.",
+    "",
+    "<!-- hidden comment -->"
+  ].join("\n");
+  const parsed = parseDocument(body);
+  assert.deepEqual(parsed.imageSources, []);
+  assert.equal(plainVisibleText(parsed), "Visible bold text and .");
+  assert.equal(deriveExcerpt(parsed), "Visible bold text and .");
+  assert.equal(deriveTitle(parsed), "Ada");
+});

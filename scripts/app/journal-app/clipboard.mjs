@@ -496,6 +496,16 @@ export function createClipboardController(host, {
     for (const [id, link] of Object.entries(data.layout?.pinLinks ?? {})) {
       if (removedRefs.has(link?.source) || removedRefs.has(link?.target)) delete data.layout.pinLinks[id];
     }
+    if (removedRefs.size) {
+      for (const note of Object.values(data.notes ?? {})) {
+        if (!Array.isArray(note.links)) continue;
+        note.links = note.links.filter(link =>
+          !removedRefs.has(link?.sourcePinRef) && !removedRefs.has(link?.targetPinRef))
+          .map(link => Array.isArray(link.routeAnchors)
+            ? { ...link, routeAnchors: link.routeAnchors.filter(route => !removedRefs.has(route?.pinRef)) }
+            : link);
+      }
+    }
     if (cleanupOperationId) {
       data.clipboardReceipts ??= {};
       data.clipboardReceipts[cleanupOperationId] = { kind: "cleanup",

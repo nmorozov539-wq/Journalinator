@@ -206,6 +206,30 @@ test("desk interfaces resolve the eight literal roles via resolveInterface witho
   assert.deepEqual(resolveDeskInterface("missing"), resolveDeskInterface("night"));
 });
 
+test("desk interface resolution is canonical, cached and immutable across callers", () => {
+  const night = resolveDeskInterface("night");
+  assert.equal(resolveDeskInterface("night"), night, "a repeated id reuses the resolved interface");
+  assert.equal(resolveDeskInterface("missing"), night,
+    "unknown ids canonicalize to Night before cache lookup");
+  assert.equal(resolveDeskInterface(""), night);
+  const kraft = resolveDeskInterface("kraft");
+  assert.notEqual(kraft, night);
+  assert.ok(Object.isFrozen(kraft));
+  assert.ok(Object.isFrozen(kraft.tokens));
+  assert.ok(Object.isFrozen(kraft.tokens.surfaceText));
+  assert.throws(() => { kraft.tokens.base = "#000000"; });
+  assert.throws(() => { kraft.tokens.surfaceText.base = "#000000"; });
+  assert.equal(resolveDeskInterface("kraft").tokens.base, "#eee0cc",
+    "callers cannot leak mutations into the cached interface");
+
+  const byId = new Map(DESK_SURFACES.map(surface => [surface.id, resolveDeskInterface(surface.id)]));
+  for (const surface of DESK_SURFACES) {
+    assert.equal(resolveDeskInterface(surface.id), byId.get(surface.id), surface.id);
+  }
+  assert.equal(new Set(byId.values()).size, DESK_SURFACES.length,
+    "the bounded cache holds one canonical value per fixed surface");
+});
+
 test("texture geometry follows reference zoom response, colours, phase continuity and edge coverage", () => {
   assert.equal(DESK_TILE_SIZE, 512);
   for (const zoom of [0.05, 0.54, 1, 2, 3]) {

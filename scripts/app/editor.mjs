@@ -740,7 +740,7 @@ export default class NoteEditor {
     this._parsed = parseDocument(body, { selectedLayout, template });
     this._source.updateParsed(this._parsed);
     if (this._imageEditor && !this._pendingImageEdit) {
-      this._imageEditor.update(body, { readOnly: this._readOnly });
+      this._imageEditor.update(body, { readOnly: this._readOnly, parsed: this._parsed });
     }
     this._syncImageMode();
     // Publishes the same parse the editor uses for placeholder/title state. The sizing reader

@@ -325,6 +325,29 @@ export function createViewportController(host) {
     host.root.classList.toggle("jn-compact-zoom", pixelZoom < COMPACT_ZOOM);
     host.root.classList.toggle("jn-marker-zoom", pixelZoom < MARKER_ZOOM);
   }
+  function writeRootCameraCss({ skipPattern = false } = {}) {
+    // Cork tile size is world-anchored: the base size is set once, CSS scales it by zoom, and
+    // the tile origin follows pan. That keeps the texture locked to the board instead of
+    // drifting or shimmering behind the cards.
+    const cork = host.patternSize || 320;
+    // Keep unchanged inherited variables untouched on pan frames; only zoom or pan deltas
+    // need a root style write.
+    const corkValue = `${cork}px`;
+    const zoomValue = String(host.view.k);
+    const patternValue = `${host.view.x}px ${host.view.y}px`;
+    const rootStyle = host.root.style;
+    const styleValue = name => typeof rootStyle.getPropertyValue === "function"
+      ? rootStyle.getPropertyValue(name) : null;
+    if (styleValue("--jn-board-cork-size") !== corkValue) {
+      rootStyle.setProperty("--jn-board-cork-size", corkValue);
+    }
+    if (styleValue("--jn-board-zoom") !== zoomValue) {
+      rootStyle.setProperty("--jn-board-zoom", zoomValue);
+    }
+    if (!skipPattern && styleValue("--jn-board-pattern-pos") !== patternValue) {
+      rootStyle.setProperty("--jn-board-pattern-pos", patternValue);
+    }
+  }
   function applyTransform(options = {}) {
     // Render adapters may supply view geometry directly. Apply camera policy at input
     // boundaries; only a display-density change revalidates an already open camera here.
@@ -332,15 +355,18 @@ export function createViewportController(host) {
     if(limit!==displayLimit) { host.view.k=clamp(host.view.k,nativeMin(),limit);displayLimit=limit; }
     const k = host.view.k;
     host.world.style.transform = `translate(${host.view.x}px, ${host.view.y}px) scale(${k})`;
-    // Cork tile size is world-anchored: the base size is set once, CSS scales it by zoom, and
-    // the tile origin follows pan. That keeps the texture locked to the board instead of
-    // drifting or shimmering behind the cards.
-    const cork = host.patternSize || 320;
-    host.root.style.setProperty("--jn-board-cork-size", `${cork}px`);
-    host.root.style.setProperty("--jn-board-zoom", String(k));
-    host.root.style.setProperty("--jn-board-pattern-pos", `${host.view.x}px ${host.view.y}px`);
+    // Canonical boards paint their material in the dedicated background layer, which already
+    // receives scoped live camera CSS. During manual pan avoid restyling the inherited root
+    // pattern variable every move; settle it once when the pan ends. Legacy CSS boards still
+    // need the root phase live because their pseudo-element has no scoped override.
+    const scopedBoard = host.root.dataset?.jnAppearance === "on";
+    writeRootCameraCss({ skipPattern: options?.pan === true && scopedBoard });
     applyZoomTiers(k);
     host._afterViewTransform(options);
+  }
+  /** Write the settled root camera variables after a manual pan without rebuilding geometry. */
+  function settlePan() {
+    writeRootCameraCss();
   }
 
   /**
@@ -584,7 +610,7 @@ export function createViewportController(host) {
   }
 
   return {
-    measure: viewportRect, applyTransform, applyTravelFrame, centerOnContent, cardBounds,
+    measure: viewportRect, applyTransform, applyTravelFrame, settlePan, centerOnContent, cardBounds,
     fitBounds, fitBoundsTarget, fitNotes,
     setView, setTheme, toWorld, visibleWorldBounds, zoomAt, edgePanWanted, startEdgePan,
     edgePanTick, stopEdgePan, invalidate, dispose

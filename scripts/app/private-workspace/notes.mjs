@@ -381,7 +381,7 @@ export async function emptyTrash(ws) {
       if (pruned.changed) note.links = pruned.links;
     }
     data.trash = [];
-    const result = deletePrivateHistory(data, [...noteIds]);
+    const result = deletePrivateHistory(data, [...noteIds], { mutate: true });
     data.history = result.workspace.history;
   });
   ws.onChange();

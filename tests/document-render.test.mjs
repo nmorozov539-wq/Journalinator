@@ -324,6 +324,36 @@ test("single-column tables render as tables", () => {
   assert.match(html, /<th>A<\/th>/);
 });
 
+test("mixed comments, fences, inline code and unmatched runs keep inert images inert", () => {
+  const body = [
+    "# Ada",
+    "",
+    "Visible before.",
+    "",
+    "`![code](https://example.test/code.png)`",
+    "",
+    "<!-- ![comment](https://example.test/comment.png) -->",
+    "",
+    "```md",
+    "![fence](https://example.test/fence.png)",
+    "```",
+    "",
+    "![shown](https://example.test/shown.png)",
+    "",
+    "Unmatched ` and `` runs stay text."
+  ].join("\n");
+  const { parsed, html } = renderNoteBody(body);
+  assert.deepEqual(parsed.imageSources, ["https://example.test/shown.png"]);
+  assert.equal(count(html, "<img"), 1);
+  assert.match(html, /src="https:\/\/example\.test\/shown\.png"/);
+  assert.doesNotMatch(html, /src="https:\/\/example\.test\/(?:code|comment|fence)\.png"/);
+  assert.doesNotMatch(html, /comment\.png/);
+  assert.match(html, /<code>!\[code\]/);
+  assert.match(html, /<pre><code[^>]*>!\[fence\]/);
+  assert.match(html, /Visible before\./);
+  assert.match(html, /Unmatched/);
+});
+
 test("Showdown absence falls back to escaped plain text with line breaks", () => {
   const savedShowdown = globalThis.showdown;
   globalThis.showdown = undefined;

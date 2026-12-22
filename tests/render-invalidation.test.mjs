@@ -43,9 +43,9 @@ test('bitmap composition returns painted pixels without invoking PNG export', as
   } finally { if (old) globalThis.createImageBitmap=old; else delete globalThis.createImageBitmap; }
 });
 
-test('selection updates only changed cards and performs one toolbar sync', async () => {
+test('selection updates only changed cards and syncs toolbar once with final state', async () => {
   const { createSelectionController } = await import('../scripts/app/canvas/selection.mjs');
-  const dom = new JSDOM('<div id="root"></div>');
+  const dom = new JSDOM('<div id="root"><svg class="jn-links"><g data-id="old"></g><g data-id="new"></g></svg></div>');
   const root = dom.window.document.querySelector('#root');
   const cardEls = new Map(['a','b','c'].map(id => [id, dom.window.document.createElement('div')]));
   const toggles = new Map();
@@ -54,16 +54,46 @@ test('selection updates only changed cards and performs one toolbar sync', async
     el.classList.toggle = (...args) => { toggles.set(id, (toggles.get(id) ?? 0) + 1); return toggle(...args); };
   }
   let toolbar = 0;
-  const host = { root, cardEls, selectedNoteIds:new Set(['a']), selectedLabelIds:new Set(),
-    selectedLinkIds:new Set(), selectedPinRefs:new Set(), pins:{syncSelection(){}},
-    _syncFloatingToolbar(){toolbar++;},callbacks:{onSelectNote(){} } };
+  let pinSyncs = 0;
+  const selected = [];
+  const host = { root, cardEls, linksById:new Map(),
+    selectedNoteIds:new Set(['a']), selectedLabelIds:new Set(),
+    selectedLinkId:'old', selectedLinkIds:new Set(['old']), selectedPinRefs:new Set(),
+    pins:{syncSelection(){ pinSyncs += 1; }},
+    _syncFloatingToolbar(){toolbar++;},callbacks:{onSelectNote(id){selected.push(id);} } };
   const selection=createSelectionController(host);
+  const oldLink = root.querySelector('[data-id="old"]');
+  const newLink = root.querySelector('[data-id="new"]');
+  selection.syncLinkSelection();
+  assert.equal(toolbar, 1, 'direct link sync owns one toolbar sync');
+  toolbar = 0;
   selection.setSelection(['b'],'b');
   assert.deepEqual([...toggles], [['a',1],['b',1]]);
-  assert.equal(toolbar,2,'link selection and card selection each sync once');
+  assert.equal(toolbar,1,'card selection and cleared link selection share one toolbar sync');
+  assert.equal(pinSyncs,1,'pin selection still syncs once');
+  assert.equal(host.selectedNoteId,'b');
+  assert.deepEqual([...host.selectedNoteIds],['b']);
+  assert.equal(host.selectedLinkId,null);
+  assert.equal(oldLink.classList.contains('jn-link-selected'),false);
+  assert.equal(newLink.classList.contains('jn-link-selected'),false);
+  assert.deepEqual(selected,['b']);
   toggles.clear();
+  toolbar = 0;
   selection.setSelection(['b'],'b');
   assert.deepEqual([...toggles], [], 'reselecting the same card does no card DOM work');
+  assert.equal(toolbar,1,'a repeated selection still performs exactly one toolbar sync');
+  assert.equal(selected.length,2);
+  toolbar = 0;
+  selection.setSelection([],null,[],[],['new']);
+  assert.equal(host.selectedLinkId,'new');
+  assert.equal(oldLink.classList.contains('jn-link-selected'),false);
+  assert.equal(newLink.classList.contains('jn-link-selected'),true);
+  assert.equal(toolbar,1,'link selection alone still syncs the toolbar once');
+  toolbar = 0;
+  selection.closeLinkToolbar();
+  assert.equal(host.selectedLinkId,null);
+  assert.equal(newLink.classList.contains('jn-link-selected'),false);
+  assert.equal(toolbar,1,'closing the link toolbar syncs it once');
   dom.window.close();
 });
 

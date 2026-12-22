@@ -474,6 +474,58 @@ test("group drag uses moveCards and the direct Delete sends one deleteNotes requ
   } finally { cleanup(canvas); }
 });
 
+test("dragging an unselected card promotes it to the primary selection", async () => {
+  const a = await createNote({ body: "# A", x: 10, y: 20 });
+  const b = await createNote({ body: "# B", x: 300, y: 20 });
+  const selected = [];
+  const canvas = mountCanvas([a, b], notesStore.getLayout(), {
+    onSelectNote: id => selected.push(id),
+    onLayoutMotion: () => true
+  });
+  try {
+    click(canvas.cardEls.get(a._id));
+    assert.equal(canvas.selectedNoteId, a._id);
+    const cardB = canvas.cardEls.get(b._id);
+    cardB.dispatchEvent(new MouseEvent("pointerdown", {
+      bubbles: true, cancelable: true, clientX: 320, clientY: 30, button: 0
+    }));
+    canvas.root.dispatchEvent(new MouseEvent("pointermove", {
+      bubbles: true, cancelable: true, clientX: 355, clientY: 45, button: 0
+    }));
+    canvas.root.dispatchEvent(new MouseEvent("pointerup", {
+      bubbles: true, cancelable: true, clientX: 355, clientY: 45, button: 0
+    }));
+    assert.deepEqual([...canvas.selectedNoteIds], [b._id]);
+    assert.equal(canvas.selectedNoteId, b._id);
+    assert.equal(selected.at(-1), b._id);
+  } finally { cleanup(canvas); }
+});
+
+test("a read-only card drag clears its gesture without capturing the pointer", async () => {
+  const note = await createNote({ body: "# Read only", x: 10, y: 20 });
+  const canvas = mountCanvas([note], notesStore.getLayout(), {
+    onMoveCards: () => { throw new Error("read-only drag must not write"); }
+  });
+  try {
+    canvas.readOnly = true;
+    let captures = 0;
+    canvas.root.setPointerCapture = () => { captures += 1; };
+    const card = canvas.cardEls.get(note._id);
+    card.dispatchEvent(new MouseEvent("pointerdown", {
+      bubbles: true, cancelable: true, clientX: 30, clientY: 30, button: 0
+    }));
+    canvas.root.dispatchEvent(new MouseEvent("pointermove", {
+      bubbles: true, cancelable: true, clientX: 90, clientY: 65, button: 0
+    }));
+    assert.equal(canvas.input.hasActiveGesture(), true);
+    canvas.root.dispatchEvent(new MouseEvent("pointerup", {
+      bubbles: true, cancelable: true, clientX: 90, clientY: 65, button: 0
+    }));
+    assert.equal(canvas.input.hasActiveGesture(), false);
+    assert.equal(captures, 0);
+  } finally { cleanup(canvas); }
+});
+
 test("double-click requests editing at the text point", async () => {
   const note = await createNote({ body: "# Edit me" });
   const requested = [];

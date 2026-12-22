@@ -10,10 +10,10 @@ import { isLinkColor, normalizeLinkColor } from "../link-colors.mjs";
 import { noteImagePath } from "../image-url.mjs";
 import { isSafeObjectKey } from "../board/keys.mjs";
 import { cardBox as sharedCardBox } from "../board/geometry.mjs";
-import { readLinks } from "../board/link-store.mjs";
+import { applyFoundryChanges, readLinks } from "../board/link-store.mjs";
 import { planAnchorPrune } from "../board/link-anchors.mjs";
 import { isFont, isPaper } from "../skins/registry.mjs";
-import { worldSchemaStatus } from "../store/schema-guard.mjs";
+import { layoutSchemaProblem, noteSchemaProblem } from "../store/schema-guard.mjs";
 import { assertUnlocked, isLeaseValid } from "../edit-session.mjs";
 import { t } from "../i18n.mjs";
 import { MAX_ROUTE_ANCHORS, removeRouteWaypointsFor } from "../route-notes.mjs";
@@ -520,6 +520,7 @@ export function layoutPage(shared) {
  */
 export function sharedWorldWritable(shared) {
   const ids = getContainerIds();
+  let layout = null;
   if (deskBindingDeclared(ids)) {
     const binding = resolveDeskBinding({
       ids,
@@ -527,15 +528,19 @@ export function sharedWorldWritable(shared) {
       user: globalThis.game?.user
     });
     if (!binding.ok) return false;
-    return worldSchemaStatus({
-      notes: allSharedNoteList(shared),
-      layout: binding.layout
-    }).current;
+    layout = binding.layout;
+  } else {
+    layout = resolveLayoutPage(shared, { ids });
   }
-  return worldSchemaStatus({
-    notes: allSharedNoteList(shared),
-    layout: layoutPage(shared)
-  }).current;
+  // Validate the single layout first so an incompatible board never walks every note page.
+  if (layoutSchemaProblem(layout) !== null) return false;
+  const pages = shared?.pages?.values?.();
+  if (!pages) return true;
+  for (const page of pages) {
+    if (page?.type !== `${MODULE_ID}.note`) continue;
+    if (noteSchemaProblem(page)) return false;
+  }
+  return true;
 }
 
 /** Rejects a shared structural mutation with the localized lock message. */
@@ -710,88 +715,257 @@ export function geometryPatchChanges(noteId, geometry) {
   return changes;
 }
 
-export async function applyGeometryPatch(layout, noteId, geometry) {
-  const changes = geometryPatchChanges(noteId, geometry);
-  if (Object.keys(changes).length) await layout.update(changes);
-}
-/** Snapshot the graph documents a multi-write command may touch. */
-function snapshotSharedGraph(layout, pages = []) {
-  return {
-    layoutDoc: layout,
-    layout: layout ? deepClone(layout.system) : null,
-    pages: [...new Set(pages)].filter(Boolean).map(page => ({
-      page,
-      // Keyed pages keep links in linkMap. The legacy array is a dormant snapshot and must not be
-      // written back over it; callers that need link changes use link-write.mjs instead.
-      keyedLinks: Number(page?.system?.linkStorageVersion) >= 1,
-      links: deepClone(readLinks(page)),
-      ...rawAttachmentState(page),
-      ...rawDeletedState(page)
-    }))
-  };
+/** Apply a document update and treat a resolved falsey result as an unapplied write. */
+export async function updateOrThrow(document, changes, label = "shared write") {
+  if (!document || typeof document.update !== "function") {
+    throw new Error(`Journalinator: ${label} target cannot be updated`);
+  }
+  const result = await document.update(changes);
+  if (result === null || result === false) {
+    throw new Error(`Journalinator: ${label} was not applied`);
+  }
+  return result;
 }
 
-async function restoreSharedGraph(snapshot) {
-  let rollbackFailed = false;
-  if (snapshot?.layoutDoc && snapshot.layout) {
-    const before = snapshot.layout;
-    const current = snapshot.layoutDoc.system;
+export async function applyGeometryPatch(layout, noteId, geometry) {
+  const changes = geometryPatchChanges(noteId, geometry);
+  if (Object.keys(changes).length) await updateOrThrow(layout, changes, "geometry patch");
+}
+function sameRollbackValue(aPresent, a, bPresent, b) {
+  if (aPresent !== bPresent) return false;
+  if (!aPresent) return true;
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) {
+    return a.length === b.length && a.every((value, index) =>
+      sameRollbackValue(true, value, true, b[index]));
+  }
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  return aKeys.length === bKeys.length
+    && aKeys.every(key => Object.hasOwn(b, key)
+      && sameRollbackValue(true, a[key], true, b[key]));
+}
+
+/** Recursively collect only the value paths a successful write actually changed. */
+function collectRollbackLeaves(beforePresent, before, afterPresent, after, segments, leaves) {
+  if (beforePresent && afterPresent && isObject(before) && isObject(after)) {
+    const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+    for (const key of keys) {
+      collectRollbackLeaves(
+        Object.hasOwn(before, key), before[key],
+        Object.hasOwn(after, key), after[key],
+        [...segments, key], leaves
+      );
+    }
+    return;
+  }
+  if (sameRollbackValue(beforePresent, before, afterPresent, after)) return;
+  leaves.push({
+    segments,
+    path: segments.join("."),
+    beforePresent,
+    beforeValue: beforePresent ? deepClone(before) : undefined,
+    afterPresent,
+    afterValue: afterPresent ? deepClone(after) : undefined
+  });
+}
+
+function plainSystemValue(value) {
+  if (Array.isArray(value)) return value.map(plainSystemValue);
+  if (!value || typeof value !== "object") return value;
+  if (typeof value.toObject === "function") {
     try {
-      // objectRestoreChanges emits `-=` markers for path-safe keys added by the failed write, so
-      // recursive merge cannot leave a new pin/label/anchor behind.
-      const anchorDeletions = {};
-      for (const [noteId, card] of Object.entries(before.cards ?? {})) {
-        const anchors = current?.cards?.[noteId]?.anchors;
-        if (!isSafeObjectKey(noteId) || !anchors) continue;
-        for (const id of Object.keys(anchors)) {
-          if (isSafeObjectKey(id) && !Object.hasOwn(card?.anchors ?? {}, id)) {
-            anchorDeletions[`system.cards.${noteId}.anchors.-=${id}`] = null;
-          }
-        }
+      const plain = value.toObject();
+      if (plain && plain !== value && typeof plain === "object" && !Array.isArray(plain)) {
+        return plainSystemValue(plain);
       }
-      await snapshot.layoutDoc.update({
-        ...objectRestoreChanges("system.cards", current?.cards, before.cards ?? {}),
-        ...anchorDeletions,
-        ...objectRestoreChanges("system.labels", current?.labels, before.labels ?? {}),
-        ...objectRestoreChanges("system.pins", current?.pins, before.pins ?? {}),
-        ...objectRestoreChanges("system.pinLinks", current?.pinLinks, before.pinLinks ?? {})
-      });
-    } catch (err) {
-      rollbackFailed = true;
-      console.error("Journalinator: layout rollback failed", err);
+    } catch {
+      // Fall through to own enumerable properties.
     }
   }
-  for (const state of snapshot?.pages ?? []) {
-    try {
-      await state.page.update({
-        ...(state.keyedLinks ? {} : { "system.links": deepClone(state.links) }),
-        ...attachmentRestoreChanges(state, state.page.system.attachment),
-        ...deletedRestoreChanges(state, state.page.system.deleted)
-      });
-    } catch (err) {
-      rollbackFailed = true;
-      console.error("Journalinator: page rollback failed", err);
-    }
+  const plain = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (entry !== undefined) plain[key] = plainSystemValue(entry);
   }
-  return !rollbackFailed;
+  return plain;
+}
+
+/** Detached plain snapshot even when a document exposes a class TypeDataModel system. */
+function plainSharedSystem(document) {
+  const system = document?.system;
+  if (!system || typeof system !== "object" || Array.isArray(system)) return {};
+  return plainSystemValue(system);
+}
+
+function rollbackTargetSegments(path) {
+  if (typeof path !== "string") return null;
+  const parts = path.split(".");
+  if (parts.length < 2 || parts[0] !== "system") return null;
+  for (let index = 1; index < parts.length - 1; index += 1) {
+    if (parts[index].startsWith("-=") || !isSafeObjectKey(parts[index])) return null;
+  }
+  const last = parts[parts.length - 1];
+  if (last.startsWith("-=")) {
+    const key = last.slice(2);
+    return isSafeObjectKey(key) ? [...parts.slice(0, -1), key] : null;
+  }
+  return isSafeObjectKey(last) ? parts : null;
+}
+
+function insertRollbackTarget(projection, system, segments) {
+  let source = system;
+  let projected = projection;
+  for (let index = 1; index < segments.length; index += 1) {
+    const key = segments[index];
+    const last = index === segments.length - 1;
+    if (!isObject(source)) return;
+    if (last) {
+      if (!Object.hasOwn(source, key)) return;
+      projected[key] = plainSystemValue(source[key]);
+      return;
+    }
+    if (!Object.hasOwn(source, key)) return;
+    const actual = source[key];
+    if (!isObject(actual)) {
+      // An array/scalar ancestor is replaced by a nested child write; keep its real prior value.
+      if (!Object.hasOwn(projected, key)) projected[key] = plainSystemValue(actual);
+      return;
+    }
+    if (!isObject(projected[key])) projected[key] = {};
+    source = actual;
+    projected = projected[key];
+  }
+}
+
+function projectRollbackBefore(system, changes) {
+  const projection = {};
+  for (const path of Object.keys(changes ?? {})) {
+    const segments = rollbackTargetSegments(path);
+    if (!segments) continue;
+    insertRollbackTarget(projection, system, segments);
+  }
+  return projection;
+}
+
+function readRollbackValue(root, segments) {
+  if (!segments.length || segments[0] !== "system") return { present: false };
+  let value = root;
+  for (let index = 1; index < segments.length; index += 1) {
+    const key = segments[index];
+    if (!value || typeof value !== "object" || Array.isArray(value)
+        || !Object.hasOwn(value, key)) return { present: false };
+    value = value[key];
+  }
+  return { present: true, value };
+}
+
+function rollbackAncestorsPresent(root, segments) {
+  if (!segments.length || segments[0] !== "system" || !isObject(root)) return false;
+  let value = root;
+  for (let index = 1; index < segments.length - 1; index += 1) {
+    const key = segments[index];
+    if (!isObject(value) || !Object.hasOwn(value, key)) return false;
+    value = value[key];
+  }
+  return isObject(value);
+}
+
+function rollbackDeletePath(segments) {
+  if (segments.length < 2 || !segments.every(isSafeObjectKey)) return null;
+  const last = segments[segments.length - 1];
+  return [...segments.slice(0, -1), `-=${last}`].join(".");
+}
+
+async function applyTrackedSharedWrite(records, document, changes, label) {
+  const before = plainSharedSystem(document);
+  const projection = projectRollbackBefore(before, changes);
+  const after = applyFoundryChanges({ system: projection }, changes);
+  const leaves = [];
+  collectRollbackLeaves(true, projection, true, after, ["system"], leaves);
+  // Plan leaves before awaiting the write; record only if that write actually succeeded.
+  await updateOrThrow(document, changes, label);
+  if (leaves.length) records.push({ document, leaves });
 }
 
 /**
- * Apply one shared graph mutation with a complete pre-write snapshot. A failure restores every
- * touched document and reports whether rollback itself succeeded.
+ * Undo only the paths of successfully applied writes. Each leaf is checked against the value our
+ * write left first; a path changed by someone else is a conflict and is left alone, and any
+ * conflict or failed compensation write reports the rollback as incomplete.
+ */
+async function compensateSharedGraph(records) {
+  let complete = true;
+  for (let index = records.length - 1; index >= 0; index -= 1) {
+    const record = records[index];
+    const current = plainSharedSystem(record.document);
+    const changes = {};
+    let pending = false;
+    for (const leaf of record.leaves) {
+      if (!rollbackAncestorsPresent(current, leaf.segments)) {
+        // Never recreate a vanished ancestor as a partial card/map during compensation.
+        complete = false;
+        continue;
+      }
+      const now = readRollbackValue(current, leaf.segments);
+      if (sameRollbackValue(now.present, now.value, leaf.afterPresent, leaf.afterValue)) {
+        if (leaf.beforePresent) {
+          if (!leaf.segments.every(isSafeObjectKey)) {
+            complete = false;
+            continue;
+          }
+          changes[leaf.path] = deepClone(leaf.beforeValue);
+          pending = true;
+          continue;
+        }
+        const deletePath = rollbackDeletePath(leaf.segments);
+        if (!deletePath) {
+          complete = false;
+          continue;
+        }
+        changes[deletePath] = null;
+        pending = true;
+        continue;
+      }
+      // Someone else already restored this path to its pre-write value: nothing to do.
+      if (!sameRollbackValue(now.present, now.value, leaf.beforePresent, leaf.beforeValue)) {
+        complete = false;
+      }
+    }
+    if (!pending) continue;
+    try {
+      await updateOrThrow(record.document, changes, "rollback");
+    } catch (err) {
+      complete = false;
+      console.error("Journalinator: rollback write failed", err);
+    }
+  }
+  return complete;
+}
+
+/**
+ * Apply one shared graph mutation and, on failure, compensate only successfully applied writes
+ * on the paths they actually changed. Unrelated or competing changes are never restored.
  */
 export async function commitSharedGraph({
-  label, layout = null, layoutChanges = null, pageWrites = [], pages = []
+  label, layout = null, layoutChanges = null, pageWrites = []
 }) {
-  const snapshot = snapshotSharedGraph(layout, pages);
+  const writes = [];
+  if (layout && layoutChanges && Object.keys(layoutChanges).length) {
+    writes.push([layout, layoutChanges]);
+  }
+  for (const [page, changes] of pageWrites) writes.push([page, changes]);
+  const appliedWrites = [];
   try {
-    if (layout && layoutChanges && Object.keys(layoutChanges).length) {
-      await layout.update(layoutChanges);
+    for (let index = 0; index < writes.length; index += 1) {
+      const [document, changes] = writes[index];
+      // The final write has no later operation to fail, so it needs no compensation record.
+      if (index === writes.length - 1) await updateOrThrow(document, changes, label);
+      else await applyTrackedSharedWrite(appliedWrites, document, changes, label);
     }
-    for (const [page, changes] of pageWrites) await page.update(changes);
     return { ok: true };
   } catch (err) {
-    const rolledBack = await restoreSharedGraph(snapshot);
+    const rolledBack = await compensateSharedGraph(appliedWrites);
     console.error(
       `Journalinator: ${label} failed${rolledBack ? "" : " and rollback did not fully complete"}`,
       err

@@ -116,6 +116,8 @@ const DEFINITIONS = [
 
 /** Ten fixed desk materials in exact dark-then-light order. */
 export const DESK_SURFACES = freeze(DEFINITIONS.map(entry => freeze({ ...entry })));
+const INTERFACE_CACHE = new Map();
+const INTERFACE_CACHE_LIMIT = DESK_SURFACES.length;
 const SURFACES_BY_ID = new Map(DESK_SURFACES.map(surface => [surface.id, surface]));
 
 export const DESK_BACKGROUND_TYPE = "desk-surface";
@@ -144,10 +146,18 @@ export function clampDeskVignette(value, fallback = 0) {
  */
 export function resolveDeskInterface(id) {
   const surface = deskSurface(id);
+  const cached = INTERFACE_CACHE.get(surface.id);
+  if (cached) return cached;
   const source = ROLE_VALUES[surface.id];
   const roles = {};
   for (const role of ROLE_KEYS) roles[role] = literal(source[role]);
-  return resolveInterface({ mode: surface.mode, roles, live: null }, { registry: null }).value;
+  const value = resolveInterface({ mode: surface.mode, roles, live: null }, { registry: null }).value;
+  if (INTERFACE_CACHE.size >= INTERFACE_CACHE_LIMIT) {
+    const oldest = INTERFACE_CACHE.keys().next().value;
+    if (oldest !== undefined) INTERFACE_CACHE.delete(oldest);
+  }
+  INTERFACE_CACHE.set(surface.id, value);
+  return value;
 }
 
 /** JSON-safe canvas background marker for one desk surface and vignette. */

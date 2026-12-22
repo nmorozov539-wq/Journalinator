@@ -553,15 +553,14 @@ export function directModeWritable(user = null) {
       && canWriteLayoutPage(binding.layout, binding.layoutParent, current);
   }
   // While a rollback is persisted or incomplete, no client may perform shared direct writes.
-  let backup = null;
+  // Validate the persisted backup header without deep-cloning its document records; rollback
+  // restoration performs the full normalization when it actually needs the snapshot.
   if (rawBackup !== null && rawBackup !== undefined) {
-    try {
-      backup = normalizeBackup(rawBackup);
-    } catch {
-      return false;
-    }
+    if (!isObject(rawBackup)) return false;
+    if (rawBackup.version !== LEGACY_DIRECT_BACKUP_VERSION
+        && (rawBackup.version !== DIRECT_BACKUP_VERSION
+          || rawBackup.status !== STATUS_ACTIVE)) return false;
   }
-  if (backup && backup.status !== STATUS_ACTIVE) return false;
   if (current.isGM) return true;
   if (!isParticipatingPlayer(current)) return false;
   if (!ids?.shared) return false;

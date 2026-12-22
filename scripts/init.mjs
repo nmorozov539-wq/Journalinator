@@ -131,13 +131,34 @@ Hooks.once("init", () => {
     onChange: () => {
       if (initializingWriteMode || !game.user?.isGM || game.users?.activeGM?.id !== game.user.id
           || !hasWriteAuthority()) return;
-      void reconcileDirectPermissions().then(result => {
-        if (result?.restored) ui.notifications?.info(t("JN.Direct.PermissionsRestored"));
-        else if (result?.ok) ui.notifications?.info(t("JN.Direct.PermissionsReady"));
-        else ui.notifications?.error(t("JN.Direct.PermissionsFailed"));
-      }).catch(error => {
-        console.error("Journalinator: direct-mode permission setup failed", error);
-        ui.notifications?.error(t("JN.Direct.PermissionsFailed"));
+      // Run both independently: stale outbox reader grants must still be reduced when shared
+      // setup or rollback fails. Never report success while either reconciliation failed.
+      void Promise.allSettled([
+        reconcileDirectPermissions(),
+        privateStore.reconcileOutboxReaders()
+      ]).then(([shared, outbox]) => {
+        const sharedOk = shared.status === "fulfilled" && shared.value?.ok === true;
+        if (!sharedOk) {
+          console.error("Journalinator: direct-mode permission setup failed",
+            shared.status === "rejected" ? shared.reason
+              : (shared.value?.failures ?? shared.value?.reason));
+        }
+        const outboxFailures = outbox.status === "rejected"
+          ? [outbox.reason]
+          : (outbox.value?.failures?.length
+            ? outbox.value.failures : [outbox.value?.reason].filter(Boolean));
+        const outboxOk = outbox.status === "fulfilled"
+          && outbox.value?.ok !== false && outboxFailures.length === 0;
+        if (!outboxOk) {
+          console.error("Journalinator: direct-mode outbox reconciliation failed", outboxFailures);
+        }
+        if (sharedOk && outboxOk) {
+          if (shared.value?.restored) ui.notifications?.info(t("JN.Direct.PermissionsRestored"));
+          else ui.notifications?.info(t("JN.Direct.PermissionsReady"));
+          return;
+        }
+        if (!sharedOk) ui.notifications?.error(t("JN.Direct.PermissionsFailed"));
+        if (!outboxOk) ui.notifications?.error(t("JN.Private.ProvisionPartial"));
       });
     }
   });

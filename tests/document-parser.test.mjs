@@ -560,3 +560,149 @@ test("isOffsetInCodeOrComment handles fenced, indented, inline code and comments
   assert.equal(isOffsetInCodeOrComment(parsed, -1), false);
   assert.equal(isOffsetInCodeOrComment(parsed, undefined), false);
 });
+
+test("inline code: exact-length runs skip unmatched runs on one line and across lines", () => {
+  const lineCases = [
+    ["`a``b`", [[0, 6]]],
+    ["``a```b``", [[0, 9]]],
+    ["```a`b`", [[4, 7]]],
+    ["`a``b", []],
+    ["```a```b`", [[0, 7]]]
+  ];
+  for (const [body, expected] of lineCases) {
+    assert.deepEqual(parseDocument(body).codeRanges, expected, body);
+  }
+
+  const multiline = "`a\nb`";
+  assert.deepEqual(parseDocument(multiline).codeRanges, [[0, multiline.length]]);
+
+  const multilineImage = "`open\n![hidden](https://example.test/hidden.png)\n`";
+  const parsed = parseDocument(multilineImage);
+  assert.deepEqual(parsed.codeRanges, [[0, multilineImage.length]]);
+  assert.deepEqual(parsed.imageSources, []);
+});
+
+test("comments ignore inline code spans on the same line but not across unmatched runs", () => {
+  const inlineComment = parseDocument("`<!-- a -->` `open <!-- b -->");
+  assert.deepEqual(
+    inlineComment.commentRanges.map(([start, end]) => inlineComment.body.slice(start, end)),
+    ["<!-- b -->"]
+  );
+  const multilineComment = parseDocument("`open\n<!-- kept -->\n`");
+  assert.deepEqual(
+    multilineComment.commentRanges.map(([start, end]) => multilineComment.body.slice(start, end)),
+    ["<!-- kept -->"]
+  );
+});
+
+test("mixed comments, fences, inline code, images and unmatched runs keep source semantics", () => {
+  const body = [
+    "# Ada",
+    "",
+    "Top ![top][pic].",
+    "",
+    "<!-- comment with `run and ![commented](https://example.test/comment.png) -->",
+    "`inline ![inline](https://example.test/inline.png)`",
+    "`unmatched open",
+    "![multiline](https://example.test/multiline.png)",
+    "`",
+    "`code`![after](https://example.test/after.png)",
+    "`` ```unmatched",
+    "```md",
+    "<!-- fenced comment -->",
+    "![fenced](https://example.test/fenced.png)",
+    "```",
+    "![ref][pic]",
+    "",
+    "[pic]: https://example.test/ref.png"
+  ].join("\n");
+  const parsed = parseDocument(body);
+  assert.equal(parsed.title.text, "Ada");
+  assert.deepEqual(parsed.imageSources, [
+    "https://example.test/ref.png",
+    "https://example.test/after.png",
+    "https://example.test/ref.png"
+  ]);
+  assert.equal(parsed.commentRanges.length, 1);
+  assert.equal(
+    body.slice(...parsed.commentRanges[0]),
+    "<!-- comment with `run and ![commented](https://example.test/comment.png) -->"
+  );
+  assert.equal(parsed.codeRanges.length, 4);
+
+  const inlineOffset = body.indexOf("inline ![inline]");
+  const multilineOffset = body.indexOf("multiline");
+  const afterOffset = body.indexOf("![after]");
+  const commentOffset = body.indexOf("commented");
+  const fencedOffset = body.indexOf("fenced");
+  const refOffset = body.indexOf("![ref]");
+  assert.equal(isOffsetInCodeOrComment(parsed, inlineOffset), true);
+  assert.equal(isOffsetInCodeOrComment(parsed, multilineOffset), true);
+  assert.equal(isOffsetInCodeOrComment(parsed, afterOffset - 1), true, "closing backtick is in code");
+  assert.equal(isOffsetInCodeOrComment(parsed, afterOffset), false, "offset at range end is outside");
+  assert.equal(isOffsetInCodeOrComment(parsed, commentOffset), true);
+  assert.equal(isOffsetInCodeOrComment(parsed, fencedOffset), true);
+  assert.equal(isOffsetInCodeOrComment(parsed, refOffset), false);
+});
+
+test("overlapping code and comment ranges still exclude images at exact boundaries", () => {
+  const body = [
+    "> ```",
+    "> <!-- open",
+    "> ```",
+    "close --> ![shown][pic]",
+    "",
+    "[pic]: https://example.test/shown.png"
+  ].join("\n");
+  const parsed = parseDocument(body);
+  assert.equal(parsed.codeRanges.length, 1);
+  assert.equal(parsed.commentRanges.length, 1);
+  assert.ok(parsed.commentRanges[0][0] < parsed.codeRanges[0][1], "ranges overlap");
+  const shownOffset = body.indexOf("![shown]");
+  assert.equal(shownOffset, parsed.commentRanges[0][1] + 1);
+  assert.deepEqual(parsed.imageSources, ["https://example.test/shown.png"]);
+  assert.equal(isOffsetInCodeOrComment(parsed, shownOffset), false);
+  assert.equal(isOffsetInCodeOrComment(parsed, parsed.commentRanges[0][1] - 1), true);
+  assert.equal(isOffsetInCodeOrComment(parsed, parsed.commentRanges[0][1]), false);
+});
+
+test("unmatched backtick runs scale linearly on one line and across lines", () => {
+  const count = 1400;
+  const backticks = length => "`".repeat(length);
+  const distinctRuns = Array.from({ length: count }, (_, index) => (
+    `${backticks(index + 1)}x`
+  )).join("");
+  const closingTail = backticks(count + 1);
+  const singleLine = `${distinctRuns}${closingTail}a${closingTail}`;
+  const single = parseDocument(singleLine);
+  assert.equal(single.codeRanges.length, 1);
+  assert.deepEqual(single.codeRanges[0], [
+    singleLine.length - (closingTail.length * 2) - 1,
+    singleLine.length
+  ]);
+
+  const multiline = [
+    ...Array.from({ length: count }, (_, index) => `x${backticks(index + 1)}x`),
+    `x${closingTail}`,
+    "a",
+    `x${closingTail}`
+  ].join("\n");
+  const multi = parseDocument(multiline);
+  assert.equal(multi.codeRanges.length, 1);
+  assert.deepEqual(multi.codeRanges[0], [
+    multiline.indexOf(closingTail),
+    multiline.lastIndexOf(closingTail) + closingTail.length
+  ]);
+});
+
+test("protected range membership scales with many reference images and code ranges", () => {
+  const count = 20000;
+  const code = "`x` ".repeat(count);
+  const refs = "![a][r] ".repeat(count);
+  const body = `${code}\n\n${refs}\n\n[r]: https://example.test/i.png`;
+  const parsed = parseDocument(body);
+  assert.equal(parsed.codeRanges.length, count);
+  assert.equal(parsed.imageSources.length, count);
+  assert.equal(parsed.imageSources[0], "https://example.test/i.png");
+  assert.equal(parsed.imageSources.at(-1), "https://example.test/i.png");
+});

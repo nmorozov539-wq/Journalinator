@@ -377,6 +377,7 @@ function storedClaimKey(store, claimId) {
 export async function handleDirectBegin(shared, message, requestId, senderUserId) {
   const noteId = message.noteId;
   if (connectionLost) return denied(requestId, senderUserId, noteId, "offline");
+  if (!sharedWorldWritable(shared)) return denied(requestId, senderUserId, noteId, "incompatible");
   const admissionEpoch = reconnectEpoch;
   let { page, problem } = livePage(shared, noteId);
   if (problem) return denied(requestId, senderUserId, noteId, problem);
@@ -743,6 +744,9 @@ export async function handleDirectSave(shared, message, requestId, senderUserId)
 
 export async function handleDirectAppearance(shared, message, requestId, senderUserId) {
   const noteId = message.noteId;
+  if (!sharedWorldWritable(shared)) {
+    return { type: "noteAppearanceRejected", ...reply(requestId, senderUserId), noteId, reason: "incompatible" };
+  }
   const active = currentLease(message, noteId, senderUserId);
   if (!active) {
     return { type: "noteAppearanceRejected", ...reply(requestId, senderUserId), noteId, reason: "leaseLost" };

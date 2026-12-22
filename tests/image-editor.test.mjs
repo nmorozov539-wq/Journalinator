@@ -11,6 +11,7 @@ for (const key of [
 }
 
 const { default: NoteEditor } = await import("../scripts/app/editor.mjs");
+const { ImageEditor } = await import("../scripts/editor/image-editor.mjs");
 const { noteBodyHash } = await import("../scripts/editor/session.mjs");
 const { imageSections } = await import("../scripts/document/image-layout.mjs");
 const captionOps = await import("../scripts/editor/image-caption.mjs");
@@ -756,5 +757,218 @@ test("visual caption markup and CSS keep photos borderless and tooltips/tints no
     assert.match(manifestCss, /\.jn-image-tools\s*\{[^}]*flex-wrap:\s*wrap/s);
   } finally {
     await closeEditor(env);
+  }
+});
+
+function defineScrollHeight(element, read) {
+  let reads = 0;
+  Object.defineProperty(element, "scrollHeight", {
+    configurable: true,
+    get() {
+      reads += 1;
+      return read(element);
+    }
+  });
+  return () => reads;
+}
+
+test("hidden image fields keep their resize need and remeasure on reveal including captions", () => {
+  document.body.replaceChildren();
+  const editor = new ImageEditor({ t });
+  document.body.appendChild(editor.root);
+  try {
+    editor.setVisible(false);
+    editor.update("Intro\n\n![](worlds/w/a.webp)\nCaption\n\nBody text");
+    const gap = editor.root.querySelector(".jn-image-text");
+    const caption = editor.root.querySelector(".jn-image-caption-input");
+    assert.ok(gap);
+    assert.equal(caption.value, "Caption");
+    assert.equal(editor._gaps[0].needsResize, true, "zero hidden measurement keeps gap pending");
+    assert.equal(editor._blocks[0].needsResize, true, "zero hidden measurement keeps caption pending");
+    const gapReads = defineScrollHeight(gap, () => editor.root.hidden ? 0 : 72);
+    const captionReads = defineScrollHeight(caption, () => editor.root.hidden ? 0 : 54);
+    gap.value = "Intro";
+    gap.setSelectionRange(2, 4);
+    caption.setSelectionRange(1, 3);
+    gap.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+    assert.equal(editor.isComposing(), true);
+
+    editor.setVisible(true);
+    assert.equal(gap.style.height, "72px");
+    assert.equal(caption.style.height, "54px");
+    assert.equal(editor._gaps[0].needsResize, false);
+    assert.equal(editor._blocks[0].needsResize, false);
+    assert.equal(gap.value, "Intro");
+    assert.equal(gap.selectionStart, 2);
+    assert.equal(gap.selectionEnd, 4);
+    assert.equal(caption.value, "Caption");
+    assert.equal(caption.selectionStart, 1);
+    assert.equal(caption.selectionEnd, 3);
+    assert.equal(editor.isComposing(), true, "reveal does not cancel IME composition");
+    assert.ok(gapReads() > 0 && captionReads() > 0);
+    gap.dispatchEvent(new Event("compositionend", { bubbles: true }));
+    assert.equal(editor.isComposing(), false);
+  } finally {
+    editor.destroy();
+    document.body.replaceChildren();
+  }
+});
+
+test("image fields remeasure once on width change, preserve selection/IME and clean up on destroy", () => {
+  const previousObserver = globalThis.ResizeObserver;
+  const observers = [];
+  class FakeResizeObserver {
+    constructor(callback) {
+      this.callback = callback;
+      this.targets = [];
+      this.disconnected = false;
+      observers.push(this);
+    }
+    observe(target) { this.targets.push(target); }
+    disconnect() { this.disconnected = true; }
+    trigger(width, height = 100) {
+      this.callback([{ target: this.targets[0], contentRect: { width, height } }]);
+    }
+  }
+  globalThis.ResizeObserver = FakeResizeObserver;
+  document.body.replaceChildren();
+  const editor = new ImageEditor({ t });
+  document.body.appendChild(editor.root);
+  try {
+    let rootWidth = 400;
+    let gapHeight = 64;
+    let captionHeight = 40;
+    editor.root.getBoundingClientRect = () => ({
+      width: rootWidth, height: 100, top: 0, left: 0, right: rootWidth, bottom: 100
+    });
+    editor.setVisible(false);
+    editor.update("Intro\n\n![](worlds/w/a.webp)\nCaption\n\nBody text");
+    const gap = editor.root.querySelector(".jn-image-text");
+    const caption = editor.root.querySelector(".jn-image-caption-input");
+    let gapReads = 0;
+    let captionReads = 0;
+    defineScrollHeight(gap, () => { gapReads += 1; return editor.root.hidden ? 0 : gapHeight; });
+    defineScrollHeight(caption, () => { captionReads += 1; return editor.root.hidden ? 0 : captionHeight; });
+    editor.setVisible(true);
+    assert.equal(gap.style.height, "64px");
+    assert.equal(caption.style.height, "40px");
+    assert.equal(observers.length, 1);
+    const observer = observers[0];
+    assert.equal(observer.targets[0], editor.root);
+
+    caption.focus();
+    caption.setSelectionRange(1, 3);
+    caption.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+    gapReads = 0;
+    captionReads = 0;
+    observer.trigger(400);
+    assert.equal(gapReads + captionReads, 0, "same width does not start a resize loop");
+
+    rootWidth = 320;
+    gapHeight = 96;
+    captionHeight = 58;
+    observer.trigger(320);
+    assert.equal(gap.style.height, "96px");
+    assert.equal(caption.style.height, "58px");
+    assert.ok(gapReads > 0 && captionReads > 0);
+    assert.equal(caption.value, "Caption");
+    assert.equal(caption.selectionStart, 1);
+    assert.equal(caption.selectionEnd, 3);
+    assert.equal(editor.isComposing(), true, "width remeasure does not disturb composition");
+    assert.equal(editor.root.querySelector(".jn-image-caption-input"), caption);
+
+    const settledReads = gapReads + captionReads;
+    observer.trigger(320);
+    assert.equal(gapReads + captionReads, settledReads,
+      "height-driven observer notifications at the same width are ignored");
+
+    rootWidth = 280;
+    gapHeight = 50;
+    captionHeight = 30;
+    window.dispatchEvent(new window.Event("resize"));
+    assert.equal(gap.style.height, "50px");
+    assert.equal(caption.style.height, "30px");
+
+    const readsAtDestroy = gapReads + captionReads;
+    editor.destroy();
+    assert.equal(observer.disconnected, true);
+    assert.equal(editor.root.childElementCount, 0);
+    assert.equal(editor.isComposing(), false);
+    observer.trigger(200);
+    window.dispatchEvent(new window.Event("resize"));
+    assert.equal(gapReads + captionReads, readsAtDestroy,
+      "destroy disconnects resize observation and window listeners");
+    assert.doesNotThrow(() => editor.setVisible(true));
+  } finally {
+    editor.destroy();
+    if (previousObserver === undefined) delete globalThis.ResizeObserver;
+    else globalThis.ResizeObserver = previousObserver;
+    document.body.replaceChildren();
+  }
+});
+
+test("typing resizes the active image field only and keeps caret, IME state and element identity", () => {
+  document.body.replaceChildren();
+  const editor = new ImageEditor({ t });
+  document.body.appendChild(editor.root);
+  try {
+    editor.setVisible(false);
+    editor.update("Intro\n\n![](worlds/w/a.webp)\nCaption\n\nBody text");
+    const gapBefore = editor.root.querySelector('.jn-image-text[data-gap-index="0"]');
+    const gapAfter = editor.root.querySelector('.jn-image-text[data-gap-index="1"]');
+    const caption = editor.root.querySelector(".jn-image-caption-input");
+    let beforeReads = 0;
+    let afterReads = 0;
+    let captionReads = 0;
+    defineScrollHeight(gapBefore, element => {
+      beforeReads += 1;
+      return editor.root.hidden ? 0 : 30 + element.value.length;
+    });
+    defineScrollHeight(gapAfter, element => {
+      afterReads += 1;
+      return editor.root.hidden ? 0 : 30 + element.value.length;
+    });
+    defineScrollHeight(caption, element => {
+      captionReads += 1;
+      return editor.root.hidden ? 0 : 30 + element.value.length;
+    });
+    editor.setVisible(true);
+    beforeReads = 0;
+    afterReads = 0;
+    captionReads = 0;
+
+    gapBefore.focus();
+    gapBefore.value = "Intro!";
+    gapBefore.setSelectionRange(6, 6);
+    gapBefore.dispatchEvent(new Event("input", { bubbles: true }));
+    assert.equal(editor._body, "Intro!\n\n![](worlds/w/a.webp)\nCaption\n\nBody text");
+    assert.equal(editor.root.querySelector('.jn-image-text[data-gap-index="0"]'), gapBefore);
+    assert.equal(editor.root.querySelector('.jn-image-text[data-gap-index="1"]'), gapAfter);
+    assert.equal(document.activeElement, gapBefore);
+    assert.equal(gapBefore.selectionStart, 6);
+    assert.equal(gapBefore.selectionEnd, 6);
+    assert.ok(beforeReads > 0, "the edited gap remeasures");
+    assert.equal(afterReads, 0, "an unchanged inactive gap is not remeasured");
+    assert.equal(captionReads, 0, "an unchanged caption is not remeasured");
+
+    beforeReads = 0;
+    afterReads = 0;
+    captionReads = 0;
+    caption.focus();
+    caption.value = "Caption!";
+    caption.setSelectionRange(8, 8);
+    caption.dispatchEvent(new Event("input", { bubbles: true }));
+    assert.equal(editor._body, "Intro!\n\n![](worlds/w/a.webp)\nCaption!\n\nBody text");
+    assert.equal(editor.root.querySelector(".jn-image-caption-input"), caption);
+    assert.equal(document.activeElement, caption);
+    assert.equal(caption.value, "Caption!");
+    assert.equal(caption.selectionStart, 8);
+    assert.equal(caption.selectionEnd, 8);
+    assert.ok(captionReads > 0, "the edited caption remeasures");
+    assert.equal(beforeReads, 0, "the unchanged gap is not remeasured");
+    assert.equal(afterReads, 0, "the other unchanged gap is not remeasured");
+  } finally {
+    editor.destroy();
+    document.body.replaceChildren();
   }
 });

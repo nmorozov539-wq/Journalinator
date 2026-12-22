@@ -25,6 +25,7 @@ export function createPaletteService({ library, onChange = null }) {
 
   return Object.freeze({
     revisionFor() {
+      if (typeof library?.libraryRevision === "function") return library.libraryRevision();
       return library?.readLibrary?.()?.revision ?? 0;
     },
     /** Slim read-only DTO kept for existing Appearance status consumers. */

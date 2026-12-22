@@ -1939,3 +1939,142 @@ function storedWorkspaceName(page) {
   try { return JSON.parse(privateFlags.workspace)?.layout?.subBoards?.default?.name ?? null; }
   catch { return null; }
 }
+
+test("owner-only accept retry requires exact grants and trusted parent evidence", async () => {
+  const owner = makeUser("AcceptTrustOwner", { name: "Accept Owner" });
+  const receiver = makeUser("AcceptTrustRecv1", { name: "Accept Receiver" });
+  const foreign = makeUser("AcceptTrustOther", { name: "Foreign Player" });
+  const { containers } = await freshProvisioning([owner, receiver, foreign]);
+  const page = await privateStore.createFor(owner);
+  await privateStore.detach(page);
+  await privateStore.initializePendingAssignments();
+  await privateStore.assign(page, receiver.id);
+  const pageId = page.id;
+
+  // Simulate an interrupted accept after its ownership grant and invitation consumption:
+  // the trusted parent still binds this page to the receiver's provisioning slot.
+  await page.update({ ownership: { default: 0, [receiver.id]: 3 } }, { recursive: false });
+  await containers.private.update({
+    [`flags.${MODULE_ID}.pendingAssignments.entries.-=${pageId}`]: null
+  });
+  assert.equal(privateStore.pendingFor(receiver.id)?.id, pageId);
+
+  let writes = 0;
+  const restorePage = wrapMethod(page, "update", original => async (...args) => {
+    writes += 1;
+    return original(...args);
+  });
+  const restoreParent = wrapMethod(containers.private, "update", original => async (...args) => {
+    writes += 1;
+    return original(...args);
+  });
+  try {
+    for (const badOwnership of [
+      { default: 0, [receiver.id]: 3, [foreign.id]: 2 },
+      { default: 0, [receiver.id]: 3, [foreign.id]: 3 },
+      { default: 2, [receiver.id]: 3 }
+    ]) {
+      await page.update({ ownership: badOwnership }, { recursive: false });
+      const before = structuredClone(page.ownership);
+      writes = 0;
+      assert.throws(() => privateStore.pendingFor(receiver.id), /inconsistent/i);
+      await assert.rejects(privateStore.accept(page, receiver.id), /not assigned/i);
+      assert.deepEqual(page.ownership, before, "foreign or default grants are never normalized");
+      assert.equal(writes, 0, "a refused retry writes nothing");
+      assert.equal(privateStore.state(page), "pending");
+    }
+
+    await page.update({ ownership: { default: 0, [receiver.id]: 3 } }, { recursive: false });
+    const binding = privateStore.provisioningRegistry()[receiver.id].workspacePageId;
+    await containers.private.update({
+      [`flags.${MODULE_ID}.privateProvisioning.entries.${receiver.id}.workspacePageId`]:
+        "UnrelatedDesk01"
+    });
+    writes = 0;
+    assert.throws(() => privateStore.pendingFor(receiver.id), /inconsistent/i);
+    await assert.rejects(privateStore.accept(page, receiver.id), /not assigned/i);
+    assert.deepEqual(page.ownership, { default: 0, [receiver.id]: 3 });
+    assert.equal(writes, 0, "a mismatched trusted binding fails closed without mutating");
+    await containers.private.update({
+      [`flags.${MODULE_ID}.privateProvisioning.entries.${receiver.id}.workspacePageId`]: binding
+    });
+
+    await containers.private.update({
+      [`flags.${MODULE_ID}.pendingAssignments.entries`]: []
+    });
+    writes = 0;
+    assert.throws(() => privateStore.pendingFor(receiver.id), /inconsistent/i);
+    await assert.rejects(privateStore.accept(page, receiver.id), /not assigned/i);
+    assert.deepEqual(page.ownership, { default: 0, [receiver.id]: 3 });
+    assert.equal(writes, 0, "malformed parent metadata fails closed without mutating");
+    await containers.private.update({
+      [`flags.${MODULE_ID}.pendingAssignments.entries`]: {}
+    });
+    assert.equal(privateStore.pendingFor(receiver.id)?.id, pageId);
+
+    const registryEntry = structuredClone(privateStore.provisioningRegistry()[receiver.id]);
+    await containers.private.update({
+      [`flags.${MODULE_ID}.privateProvisioning.entries.${receiver.id}`]: []
+    });
+    writes = 0;
+    assert.throws(() => privateStore.pendingFor(receiver.id), /inconsistent/i);
+    await assert.rejects(privateStore.accept(page, receiver.id), /not assigned/i);
+    assert.deepEqual(page.ownership, { default: 0, [receiver.id]: 3 });
+    assert.equal(writes, 0, "malformed provisioning metadata fails closed without mutating");
+    await containers.private.update({
+      [`flags.${MODULE_ID}.privateProvisioning.entries.${receiver.id}`]: registryEntry
+    });
+    assert.equal(privateStore.pendingFor(receiver.id)?.id, pageId);
+  } finally {
+    restorePage();
+    restoreParent();
+  }
+
+  await privateStore.accept(page, receiver.id);
+  assert.equal(privateStore.activeFor(receiver.id)?.id, pageId);
+  assert.deepEqual(page.ownership, { default: 0, [receiver.id]: 3 });
+  assert.equal(privateStore.pendingAssignments().entries[pageId], undefined);
+  assert.equal(privateStore.provisioningRegistry()[receiver.id].workspacePageId, pageId);
+});
+
+test("interrupted replacement acceptance keeps a trusted retry path without losing the old desk", async () => {
+  const receiver = makeUser("AcceptReplaceR01", { name: "Replace Receiver" });
+  const donor = makeUser("AcceptReplaceD01", { name: "Replace Donor" });
+  const { containers } = await freshProvisioning([receiver, donor]);
+  const oldDesk = await privateStore.createFor(receiver);
+  const oldWorkspace = privateStore.read(oldDesk);
+  oldWorkspace.layout.subBoards.default.name = "Keep old desk";
+  await privateStore.save(oldDesk, oldWorkspace, 0);
+  const offerDesk = await privateStore.createFor(donor);
+  const offerWorkspace = privateStore.read(offerDesk);
+  offerWorkspace.layout.subBoards.default.name = "Replacement desk";
+  await privateStore.save(offerDesk, offerWorkspace, 0);
+  await privateStore.detach(offerDesk);
+  await privateStore.assign(offerDesk, receiver.id);
+
+  let interrupted = false;
+  const restore = wrapMethod(offerDesk, "update", original => async (changes, options) => {
+    if (!interrupted && changes[`flags.${MODULE_ID}.private.state`] === "active") {
+      interrupted = true;
+      throw new Error("accept activation interrupted");
+    }
+    return original(changes, options);
+  });
+  await assert.rejects(privateStore.accept(offerDesk, receiver.id), /activation interrupted/);
+  restore();
+  assert.equal(interrupted, true);
+  assert.equal(privateStore.state(offerDesk), "pending");
+  assert.equal(privateStore.ownerId(offerDesk), null);
+  assert.deepEqual(offerDesk.ownership, { default: 0, [receiver.id]: 3 });
+  assert.equal(privateStore.pendingFor(receiver.id)?.id, offerDesk.id,
+    "the interrupted replacement remains retryable from trusted parent state");
+  assert.ok(containers.private.pages.get(oldDesk.id), "activation failure never deletes the old desk");
+  assert.equal(storedWorkspaceName(oldDesk), "Keep old desk");
+
+  await privateStore.accept(offerDesk, receiver.id);
+  assert.equal(privateStore.activeFor(receiver.id)?.id, offerDesk.id);
+  assert.equal(privateStore.pendingAssignments().entries[offerDesk.id], undefined);
+  assert.equal(privateStore.provisioningRegistry()[receiver.id].workspacePageId, offerDesk.id);
+  assert.equal(privateStore.state(oldDesk), "orphaned");
+  assert.equal(storedWorkspaceName(oldDesk), "Keep old desk", "the previous desk survives in storage");
+});

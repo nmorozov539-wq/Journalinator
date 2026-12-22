@@ -155,6 +155,15 @@ export function layoutSchemaProblem(page) {
   return null;
 }
 
+/** Fast write-gate predicate: stops at the first incompatible page and allocates no report. */
+export function worldWritable({ notes = [], layout = null } = {}) {
+  if (layoutSchemaProblem(layout) !== null) return false;
+  for (const page of notes ?? []) {
+    if (noteSchemaProblem(page)) return false;
+  }
+  return true;
+}
+
 /**
  * Summarizes the shared note pages plus the layout page for the UI guard.
  * `legacyCount` counts incompatible note pages (all entries of kind "note");

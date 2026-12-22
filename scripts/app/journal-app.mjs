@@ -815,9 +815,9 @@ export default class JournalApp extends ApplicationV2 {
         this._undo.onHistoryState(message);
         return;
       }
-      if (message.kind === "privateTransfer") {
-        // Private copies are cross-user and intentionally not undoable; show the notice only
-        // after the active GM confirmed the operation actually landed.
+      if (message.kind === "privateTransfer" || message.kind === "publish") {
+        // Private copies and publications are not undoable; show the notice only after the
+        // active GM confirmed the operation actually landed.
         this._transfers.onPrivateTransferApplied(message);
         return;
       }

@@ -140,7 +140,7 @@ export function createSearchController(host) {
       .map(([id, user]) => ({ id, name: user.name, color: user.color }));
   }
 
-  function renderFindPanel(root, allNotes) {
+  function renderFindPanel(root, allNotes, matchingCount = null) {
     const panel = root.querySelector(".journalinator-search-wrap");
     if (!panel) return;
     const active = panel.ownerDocument.activeElement;
@@ -170,7 +170,8 @@ export function createSearchController(host) {
     }
     const footer = panel.querySelector(".jn-find-count");
     const q = host._query.trim().toLowerCase();
-    const matching = allNotes.filter(note => matchesQuery(note, q) && matchesFilters(note)).length;
+    const matching = Number.isInteger(matchingCount) ? matchingCount
+      : allNotes.filter(note => matchesQuery(note, q) && matchesFilters(note)).length;
     if (footer) footer.textContent = t("JN.Find.Shown", { visible: matching, total: allNotes.length });
     panel.querySelector(".jn-find-clear")?.toggleAttribute("hidden",
       !(host._query.trim() || host._layoutFilter !== null
@@ -183,8 +184,9 @@ export function createSearchController(host) {
 
   function renderSwitcher(root, allNotes) {
     const q = host._query.trim();
-    const list = switcherList(allNotes).slice(0, RESULT_LIMIT);
-    const totalMatches = switcherList(allNotes).length;
+    const matching = switcherList(allNotes);
+    const list = matching.slice(0, RESULT_LIMIT);
+    const totalMatches = matching.length;
     const offerCreate = host._creation.canQuickCreate();
     const count = list.length + (offerCreate ? 1 : 0);
     host._switcherHighlight = Math.max(0, Math.min(host._switcherHighlight, Math.max(0, count - 1)));
@@ -221,7 +223,7 @@ export function createSearchController(host) {
       el.innerHTML = `<div class="jn-find-empty">${t("JN.Find.NoResults")}</div>`;
     }
     el.style.display = "block";
-    renderFindPanel(root, allNotes);
+    renderFindPanel(root, allNotes, totalMatches);
 
     el.querySelectorAll(".jn-switcher-item").forEach(item => {
       item.addEventListener("click", ev => {

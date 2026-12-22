@@ -312,6 +312,20 @@ test("a partly failed setup grants no parent access and can be retried cleanly",
   assert.equal(ownershipLevel(ownershipOf(world.containers.shared), world.alice.id), 3);
 });
 
+test("a corrupt persisted rollback backup fails closed for direct writes", async () => {
+  const world = await makeWorld();
+  await enableDirect(world);
+  for (const corrupt of [
+    { version: 999, status: "active" },
+    { version: DIRECT_BACKUP_VERSION, status: "unknown" },
+    "not-a-backup"
+  ]) {
+    await game.settings.set(MODULE_ID, DIRECT_BACKUP_SETTING, corrupt);
+    assert.equal(directModeWritable(world.alice), false,
+      "an unreadable backup cannot authorize shared direct writes");
+  }
+});
+
 test("an interrupted rollback is persisted and completed on the next GM reconcile", async () => {
   const world = await makeWorld();
   world.containers.shared.ownership = { default: 0 };

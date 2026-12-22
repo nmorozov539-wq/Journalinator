@@ -141,6 +141,7 @@ export default class JournalCanvas {
     this.geometryBoxesSnapshot = new Map();
     this.pinPointSnapshot = new Map();
     this.lastAppliedView = null;
+    this._zoomCompViewK = null;
     this.lastAppliedConnection = null;
     this.autoSizes = new Map();
     this.sizingDirty = new Set();
@@ -442,8 +443,12 @@ export default class JournalCanvas {
     const cardRotation = Number(view?.rotation) || 0;
     const tilt = /rotate\(\s*(-?[\d.]+)deg\s*\)/i.exec(transform ?? "");
     if (card && rendererPaper.dataset.jnAppearanceShadow) {
-      card.style.filter = rendererPaper.dataset.jnAppearanceShadow;
-      paper.style.boxShadow = 'none';
+      if (rendererPaper.dataset.jnAppearanceShadowScope === "paper") {
+        card.style.filter = "";
+      } else {
+        card.style.filter = rendererPaper.dataset.jnAppearanceShadow;
+        paper.style.boxShadow = "none";
+      }
     }
     if (!cardRotation && tilt && card) {
       // Rotate the root, not the paper: selection outline, hit area and resize
@@ -814,6 +819,7 @@ export default class JournalCanvas {
   }
 
   refreshGeometry() {
+    this.input?.flushResizePreview?.();
     this.boxMapCache = null;
     // A deferred render (the app builds the canvas detached, then reconnects it) must measure
     // the finished cards on the connected pass. Do not let a detached fallback or a stale cache
@@ -846,12 +852,13 @@ export default class JournalCanvas {
       // rebuilding a second full card-box map.
       this.geometryBoxes = this.cards.boxMap();
       const dirtyCards = this.#dirtyGeometryCards(this.geometryBoxes);
-      const dirtyPins = this.pins.dirtyPinRefs(this.geometryBoxes, this.pinPointSnapshot);
+      const pinSnapshot = this.pins.pointSnapshot(this.geometryBoxes);
+      const dirtyPins = this.pins.dirtyPinRefs(this.geometryBoxes, this.pinPointSnapshot, pinSnapshot);
       this.links.flushLinkDraw({ dirtyCards, dirtyPins });
       this.geometryBoxesSnapshot = new Map(
         [...this.geometryBoxes].map(([id, box]) => [id, { ...box }])
       );
-      this.pinPointSnapshot = this.pins.pointSnapshot(this.geometryBoxes);
+      this.pinPointSnapshot = pinSnapshot;
     } finally {
       this.geometryBoxes = null;
     }
@@ -983,6 +990,7 @@ export default class JournalCanvas {
     this.threads.clear();
     this.pinDrag = null;
     this.pins.cancelDragFrame();
+    this.input.cancelPendingResize?.();
     this.input.cancelPinInteraction();
     this.input.clearPendingPinDrop();
     this.input.cancelHoverIntent?.();
@@ -1373,6 +1381,7 @@ export default class JournalCanvas {
   navigateBoard(id) {
     const descriptor = this.deskCamera.boardNavigationTarget?.(id);
     if (!descriptor) return false;
+    this.background.cancelScheduledPaint?.();
     return this.cameraTravel.navigate(descriptor) === true;
   }
 
@@ -1380,6 +1389,7 @@ export default class JournalCanvas {
   navigateDesk() {
     const descriptor = this.deskCamera.deskNavigationTarget?.();
     if (!descriptor) return false;
+    this.background.cancelScheduledPaint?.();
     return this.cameraTravel.navigate(descriptor) === true;
   }
 
@@ -1445,6 +1455,7 @@ export default class JournalCanvas {
    * zoom-compensated pin chrome, keep the selection toolbar aligned and notify the host.
    */
   _afterViewTransform(options = {}) {
+    const zoomChanged = this._zoomCompViewK !== this.view.k;
     this.lastAppliedView = { x: this.view.x, y: this.view.y, k: this.view.k };
     this.lastAppliedConnection = this.root.isConnected;
     const compact=this.root.classList.contains('jn-compact-zoom');
@@ -1459,13 +1470,26 @@ export default class JournalCanvas {
     const known = size && Number(size.width) > 0 && Number(size.height) > 0
       ? { width: Number(size.width), height: Number(size.height) }
       : null;
-    this.background.paint(known);
-    this._syncZoomComp();
+    if (options?.pan === true) {
+      // Manual pan keeps the world transform responsive and coalesces the expensive background
+      // paint to the latest view once per frame; pan end settles with a full-resolution paint.
+      this.background.schedulePaint(known, { travel: true });
+    } else {
+      this.background.paint(known);
+    }
+    if (zoomChanged) this._syncZoomComp();
+    else if (this.pinPopover) this.pinPopoverController.reposition(this.pinPopover.anchor);
     this.selection.syncSelectionBar();
     if (this.viewUserInitiated) {
       this.viewUserInitiated = false;
       this.callbacks.onViewChange?.({ x: this.view.x, y: this.view.y, k: this.view.k });
     }
+  }
+
+  /** Finish a manual pan with one settled background paint and cancel any pending frame. */
+  _settlePanBackground() {
+    this.viewport.settlePan?.();
+    return this.background.settle();
   }
 
   /**
@@ -1498,6 +1522,7 @@ export default class JournalCanvas {
    */
   _syncZoomComp() {
     const k = this.view.k || 1;
+    this._zoomCompViewK = k;
     const comp = 1 / k;
     this.root.style.setProperty("--jn-zoom-comp", String(comp));
     this.root.style.setProperty("--jn-main-pin-size", `${PIN_WORLD_SIZE}px`);

@@ -247,10 +247,14 @@ export function createLinkController(host) {
     // part of `links`. Keep a selected one while it still exists: a style write re-renders the
     // board and must not close the inspector between two edits. Only a removed link deselects.
     const pinLinks = host.layout.pinLinks ?? {};
-    const selectedPinLinkExists = !!host.selectedLinkId
-      && Object.hasOwn(pinLinks, host.selectedLinkId) && !!pinLinks[host.selectedLinkId];
-    if (host.selectedLinkId && !selectedPinLinkExists
-        && !links.some(({ link }) => link.id === host.selectedLinkId)) host.selectedLinkId = null;
+    const liveLinkIds = new Set(links.map(({ link }) => link.id));
+    for (const [id, link] of Object.entries(pinLinks)) {
+      if (link) liveLinkIds.add(id);
+    }
+    for (const id of [...host.selectedLinkIds]) {
+      if (!liveLinkIds.has(id)) host.selectedLinkIds.delete(id);
+    }
+    if (host.selectedLinkId && !liveLinkIds.has(host.selectedLinkId)) host.selectedLinkId = null;
 
     const animate = host.root.isConnected && !host.root.ownerDocument.defaultView.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     const dimmedIds = new Set(host.notes.filter(n => !host.dimMatch(n)).map(n => n._id));

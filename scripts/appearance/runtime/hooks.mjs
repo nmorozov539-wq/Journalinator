@@ -43,7 +43,7 @@ export function createHookBridge({
       const ownKeys = [...Object.values(SETTINGS), "boardTheme"];
       const ours = key.startsWith(`${moduleId}.`) || ownKeys.includes(key);
       if (!ours) return;
-      if (key.includes("appearance") || key === "boardTheme") {
+      if (key.includes("appearance") || matches("boardTheme")) {
         events.emit("settings", []);
       }
       if (matches(SETTINGS.sharedInterface)) void publishSharedInterface();

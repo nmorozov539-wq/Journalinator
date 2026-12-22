@@ -26,7 +26,8 @@ import {
   maintainDirectOutbox, scanFreshDirectOffers
 } from "./direct-maintenance.mjs";
 import {
-  desiredOutboxOwnership, outboxPageProblem, sameOwnershipMap, trustedOutboxGrantProblem
+  desiredOutboxOwnership, outboxPageProblem, sameOwnershipMap,
+  scanProvisionRegistry, trustedOutboxGrantProblem
 } from "./outboxes.mjs";
 import {
   MAX_PENDING_PER_SENDER, MAX_PENDING_TRANSFERS
@@ -467,15 +468,55 @@ export class DirectDelivery {
     return { existing: false, ...stored };
   }
 
+  /**
+   * One scan of the provisioning registry and private-page metadata for an all-sender inbox
+   * pass. Per-sender outboxes reuse both indexes instead of rescanning every user/page pair.
+   */
+  #allOutboxLookup() {
+    const container = this.#store.container?.();
+    if (!container) return () => null;
+    const scan = scanProvisionRegistry(container);
+    if (!scan.ok) return () => null;
+    const pagesByOwner = new Map();
+    const duplicateOwners = new Set();
+    try {
+      for (const page of this.#store.pages()) {
+        const owner = this.#store.flags(page)?.ownerUserId;
+        if (typeof owner !== "string" || !owner) continue;
+        if (pagesByOwner.has(owner)) duplicateOwners.add(owner);
+        else pagesByOwner.set(owner, page);
+      }
+    } catch { return () => null; }
+    const cache = new Map();
+    return senderId => {
+      if (cache.has(senderId)) return cache.get(senderId);
+      let result = null;
+      if (!duplicateOwners.has(senderId)) {
+        try {
+          const senderUser = globalThis.game?.users?.get?.(senderId);
+          const descriptor = senderUser?.isGM ? null : this.#store.trustedOutbox(senderId, { scan });
+          const page = pagesByOwner.get(senderId);
+          if (descriptor && page
+              && !this.#store.assignmentProblem(page, senderId)
+              && activeProvisionedWorkspacePage(page, senderId, descriptor)) {
+            result = descriptor;
+          }
+        } catch { result = null; }
+      }
+      cache.set(senderId, result);
+      return result;
+    };
+  }
+
   #iterateOffers({
     senderIds, expectedRecipient = null, now = Date.now(),
-    decisionsFor = null, skipDecided = true, onOffer
+    decisionsFor = null, skipDecided = true, onOffer, outboxFor = null
   }) {
     const sharedId = this.#sharedId();
     for (const senderId of senderIds) {
       if (expectedRecipient !== null && senderId === expectedRecipient) continue;
       try {
-        const senderOutbox = this.outbox(senderId);
+        const senderOutbox = outboxFor ? outboxFor(senderId) : this.outbox(senderId);
         if (!senderOutbox) continue;
         const state = readDirectOutbox(senderOutbox.page);
         if (!state.ok || !state.offersRecord) continue;
@@ -541,6 +582,7 @@ export class DirectDelivery {
       senderIds: uniqueUserIds(allGameUsers()),
       expectedRecipient: viewerId,
       now,
+      outboxFor: this.#allOutboxLookup(),
       decisionsFor: () => decisions,
       onOffer: ({ senderId, offerId, handle, offer, summary, fingerprint }) => {
         items.push({
@@ -629,6 +671,7 @@ export class DirectDelivery {
       senderIds: uniqueUserIds(allGameUsers()),
       expectedRecipient: recipientId,
       now,
+      outboxFor: this.#allOutboxLookup(),
       decisionsFor: () => recipientDecisions,
       onOffer: ({ senderId }) => {
         counts.total += 1;

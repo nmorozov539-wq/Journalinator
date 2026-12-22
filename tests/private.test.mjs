@@ -615,6 +615,25 @@ test("pending flags and absence of an owner do not authorize an invitation on th
   assert.equal(privateStore.pendingAssignments().entries[page.id], undefined);
 });
 
+test("an interrupted accept after its ownership grant can be retried by the invitee", async () => {
+  const owner = freshUser("Partial accept owner");
+  const receiver = freshUser("Partial accept receiver");
+  const page = await privateStore.createFor(owner);
+  await privateStore.detach(page);
+  await privateStore.initializePendingAssignments();
+  await privateStore.assign(page, receiver.id);
+  // Simulate the failure point between granting OWNER and activating the page flags:
+  // the transfer consumed the assignment entry but the page is still pending.
+  await page.update({ ownership: { default: 0, [receiver.id]: 3 } }, { recursive: false });
+  await privateStore.container().update({
+    [`flags.fvtt-journalinator.pendingAssignments.entries.-=${page.id}`]: null
+  });
+  assert.equal(privateStore.pendingFor(receiver.id)?.id, page.id);
+  await privateStore.accept(page, receiver.id);
+  assert.equal(privateStore.activeFor(receiver.id)?.id, page.id);
+  assert.equal(privateStore.pendingAssignments().entries[page.id], undefined);
+});
+
 test("an offline save rejects a stale local workspace after reading the server revision", async () => {
   const player = freshUser("Offline owner");
   const page = await privateStore.createFor(player);

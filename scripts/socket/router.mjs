@@ -72,6 +72,8 @@ export async function handleMessage(message, senderUserId) {
   if (message.type === "clipboardValidateSource") {
     return handleClipboardValidateSource(shared, message, senderUserId);
   }
+  // Clipboard mutations own their writable check inside the handler after safe receipt replay,
+  // so an incompatible shared journal can still report an already-applied operation.
   if (message.type === "clipboardPasteShared") {
     return handleClipboardPasteShared(shared, message, senderUserId);
   }

@@ -17,7 +17,7 @@ import {
   allSharedNoteList, clampCoordinate, cleanIncomingAppearance, cleanNoteSkin,
   commitSharedGraph, deepClone, isObject, layoutPage, liveSharedNotePages,
   notePageName, reportGraphFailure, requestIdOf, sanitizeAttachmentFields, sharedWorldWritable,
-  unlockedOrReject
+  unlockedOrReject, updateOrThrow
 } from "../core.mjs";
 import { acknowledgeWriteApplied, notifyUser } from "../transport.mjs";
 import { t } from "../../i18n.mjs";
@@ -144,7 +144,7 @@ function linkCleanupEntries(shared, noteIds, {
 async function applyNarrowGraphWrites({ label, layout, layoutChanges, layoutRollback, entries }) {
   if (layout && layoutChanges && Object.keys(layoutChanges).length) {
     try {
-      await layout.update(layoutChanges);
+      await updateOrThrow(layout, layoutChanges, label);
     } catch (err) {
       console.error(`Journalinator: ${label} failed`, err);
       return { ok: false, rolledBack: true };
@@ -153,7 +153,7 @@ async function applyNarrowGraphWrites({ label, layout, layoutChanges, layoutRoll
   const applied = [];
   for (const entry of entries) {
     try {
-      await entry.page.update(entry.changes);
+      await updateOrThrow(entry.page, entry.changes, label);
       applied.push(entry);
     } catch (err) {
       console.error(`Journalinator: ${label} failed`, err);
@@ -759,7 +759,7 @@ export async function handleEmptyTrash(shared, message, senderUserId) {
       let failedSurvivors = 0;
       for (const entry of survivors.entries) {
         try {
-          await entry.page.update(entry.changes);
+          await updateOrThrow(entry.page, entry.changes, "permanent trash cleanup");
           appliedSurvivors += 1;
         } catch (err) {
           failedSurvivors += 1;
@@ -774,7 +774,7 @@ export async function handleEmptyTrash(shared, message, senderUserId) {
         const updates = layoutRemovalUpdates(dependencies, trashedIds);
         if (Object.keys(updates).length) {
           try {
-            await layout.update(updates);
+            await updateOrThrow(layout, updates, "permanent trash layout cleanup");
           } catch (err) {
             console.error("Journalinator: permanent trash layout cleanup failed", err);
             if (appliedSurvivors) notifyUser(senderUserId, t("JN.Notices.RollbackFailed"));
