@@ -89,6 +89,8 @@
   color: inherit;
   overflow-wrap: anywhere;
   min-width: 0;
+  container-type: inline-size;
+  container-name: jn-note;
   transition: none !important;
 }
 .jn-note-body > :first-child { margin-top: 0; }
@@ -181,6 +183,114 @@
   height: auto;
   object-fit: contain;
   border-radius: 4px;
+}
+
+/* Content-owned image sections: full-width natural Inline by default, optional
+   side layouts with the caption in the same grid row, and a narrow stack. */
+.jn-note-body .jn-image {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 100%;
+  margin: .65em 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.jn-note-body .jn-image-photo {
+  display: block;
+  align-self: start;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  object-fit: contain;
+}
+.jn-note-body .jn-image-left,
+.jn-note-body .jn-image-right {
+  display: grid;
+  column-gap: 18px;
+  align-items: stretch;
+  grid-template-columns: 42% minmax(0, 1fr);
+}
+.jn-note-body .jn-image-right {
+  grid-template-columns: minmax(0, 1fr) 42%;
+}
+.jn-note-body .jn-image-left .jn-image-photo {
+  grid-column: 1;
+  grid-row: 1;
+}
+.jn-note-body .jn-image-left .jn-image-caption {
+  grid-column: 2;
+  grid-row: 1;
+}
+.jn-note-body .jn-image-right .jn-image-photo {
+  grid-column: 2;
+  grid-row: 1;
+}
+.jn-note-body .jn-image-right .jn-image-caption {
+  grid-column: 1;
+  grid-row: 1;
+}
+.jn-note-body .jn-image-caption {
+  align-self: stretch;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: color-mix(in srgb, currentColor 80%, transparent);
+  font-family: inherit;
+  font-size: .84em;
+  font-style: normal;
+  font-weight: 400;
+  line-height: 1.45;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.jn-note-body .jn-image-inline .jn-image-caption {
+  margin-top: .35em;
+}
+.jn-note-body .jn-image-caption :is(p, h1, h2, h3, h4, h5, h6) {
+  margin: 0 0 .35em;
+  padding: 0;
+  color: inherit;
+  font-family: inherit;
+  font-size: 1em;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: left;
+}
+.jn-note-body .jn-image-caption > :last-child {
+  margin-bottom: 0;
+}
+@container jn-note (max-width: 299.98px) {
+  .jn-note-body .jn-image-left,
+  .jn-note-body .jn-image-right {
+    grid-template-columns: minmax(0, 1fr);
+    column-gap: 0;
+    row-gap: .35em;
+  }
+  .jn-note-body .jn-image-left .jn-image-photo,
+  .jn-note-body .jn-image-right .jn-image-photo {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .jn-note-body .jn-image-left .jn-image-caption,
+  .jn-note-body .jn-image-right .jn-image-caption {
+    grid-column: 1;
+    grid-row: 2;
+  }
 }
 .jn-card-profile .jn-note-body img.jn-profile-portrait {
   margin: 0 auto;

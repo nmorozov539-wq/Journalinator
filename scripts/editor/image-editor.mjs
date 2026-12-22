@@ -1,0 +1,998 @@
+/**
+ * Visual photo/caption layer for the in-place note editor.
+ *
+ * This is deliberately not a second document state engine: the Markdown textarea in
+ * `SourceSurface` remains the one source of truth, and every visual edit is translated by
+ * `image-caption.mjs` into a minimal replacement applied through `SourceSurface`. Autosave,
+ * drafts, leases, recovery, paste and the raw Markdown escape hatch stay owned by the
+ * existing editor/session path. Images are plain Markdown sections from
+ * `document/image-layout.mjs`; normal text between them stays editable in place and is never
+ * rewritten by photo/caption operations.
+ */
+
+import { imageSections } from "../document/image-layout.mjs";
+import { noteImagePath } from "../image-url.mjs";
+import {
+  finishCaption,
+  imageCaptionAt,
+  removeImageKeepCaption,
+  rejoinFollowingParagraph,
+  setImageCaption,
+  setImageLayout
+} from "./image-caption.mjs";
+
+const FALLBACKS = Object.freeze({
+  "JN.Image.Inline": "Inline",
+  "JN.Image.Left": "Left",
+  "JN.Image.Right": "Right",
+  "JN.Image.Layout": "Layout",
+  "JN.Image.Caption": "Write a caption…",
+  "JN.Image.CaptionHint": "This line becomes the image caption",
+  "JN.Image.Remove": "Remove image",
+  "JN.Image.Source": "Markdown",
+  "JN.Image.Edit": "Edit caption",
+  "JN.Image.Done": "Done"
+});
+
+const LAYOUT_KEYS = Object.freeze({
+  inline: "JN.Image.Inline",
+  left: "JN.Image.Left",
+  right: "JN.Image.Right"
+});
+
+let sequence = 0;
+
+function label(t, key) {
+  let value = null;
+  try {
+    value = typeof t === "function" ? t(key) : null;
+  } catch {
+    value = null;
+  }
+  if (typeof value !== "string" || !value || value === key) return FALLBACKS[key] ?? key;
+  return value;
+}
+
+function hasCaption(section) {
+  return Boolean(section)
+    && section.captionStart > section.end
+    && section.captionEnd > section.captionStart;
+}
+
+function contentEndOf(section, body) {
+  if (hasCaption(section)) return Math.min(section.captionEnd, body.length);
+  return Math.min(section.end, body.length);
+}
+
+function altFromBody(body, section) {
+  const line = String(body ?? "").slice(section.start, section.end);
+  const match = /^!\[((?:\\.|[^\]\\])*)\]/.exec(line);
+  if (!match) return "";
+  return match[1]
+    .replace(/\\([\\[\]])/g, "$1")
+    .replace(/&quot;/g, "\"")
+    .replace(/&amp;/g, "&");
+}
+
+function safeSource(src) {
+  const value = String(src ?? "").trim();
+  if (!value || value === "image-link-here") return null;
+  return noteImagePath(value);
+}
+
+function autoResize(textarea) {
+  if (!textarea || !textarea.style) return;
+  textarea.style.height = "auto";
+  const height = textarea.scrollHeight;
+  if (Number.isFinite(height) && height > 0) textarea.style.height = `${height}px`;
+}
+
+function appendInlineMarkdown(parent, text) {
+  const pattern = /\*([^*\n]+)\*/g;
+  let last = 0;
+  let match = pattern.exec(text);
+  while (match) {
+    if (match.index > last) {
+      parent.appendChild(document.createTextNode(text.slice(last, match.index)));
+    }
+    const open = document.createElement("span");
+    open.className = "jn-image-caption-mark";
+    open.textContent = "*";
+    const em = document.createElement("em");
+    em.textContent = match[1];
+    const close = document.createElement("span");
+    close.className = "jn-image-caption-mark";
+    close.textContent = "*";
+    parent.append(open, em, close);
+    last = pattern.lastIndex;
+    match = pattern.exec(text);
+  }
+  if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
+}
+
+function buildCaptionPreview(text) {
+  const fragment = document.createDocumentFragment();
+  if (!text) return fragment;
+  const lines = String(text).split("\n");
+  for (let index = 0; index < lines.length; index += 1) {
+    if (index > 0) fragment.appendChild(document.createTextNode("\n"));
+    const line = lines[index];
+    const heading = /^( {0,3})(#{1,6})([ \t]+)(.*)$/.exec(line);
+    if (heading) {
+      const mark = document.createElement("span");
+      mark.className = "jn-image-caption-mark";
+      mark.textContent = `${heading[1]}${heading[2]}${heading[3]}`;
+      const head = document.createElement("span");
+      head.className = "jn-image-caption-heading";
+      head.dataset.level = String(heading[2].length);
+      appendInlineMarkdown(head, heading[4]);
+      fragment.append(mark, head);
+    } else {
+      appendInlineMarkdown(fragment, line);
+    }
+  }
+  return fragment;
+}
+
+function makeGap(raw, { start, end, hasPrev, hasNext }) {
+  const hasContent = /[^\n]/.test(raw);
+  if (!hasContent) {
+    return {
+      start,
+      end,
+      raw,
+      hasContent: false,
+      prefix: raw,
+      suffix: "",
+      separatorPrefix: hasPrev ? "\n\n" : "",
+      separatorSuffix: hasNext ? "\n\n" : "",
+      display: ""
+    };
+  }
+  const leading = (raw.match(/^\n*/) ?? [""])[0];
+  const rest = raw.slice(leading.length);
+  const trailing = (rest.match(/\n*$/) ?? [""])[0];
+  const display = rest.slice(0, rest.length - trailing.length);
+  return {
+    start,
+    end,
+    raw,
+    hasContent: true,
+    prefix: leading,
+    suffix: trailing,
+    separatorPrefix: leading,
+    separatorSuffix: trailing,
+    display
+  };
+}
+
+function splitGaps(body, sections) {
+  const gaps = [];
+  let cursor = 0;
+  for (let index = 0; index < sections.length; index += 1) {
+    const section = sections[index];
+    const start = Math.min(cursor, body.length);
+    const end = Math.max(start, Math.min(section.start, body.length));
+    gaps.push(makeGap(body.slice(start, end), {
+      start, end, hasPrev: index > 0, hasNext: true
+    }));
+    cursor = Math.max(end, contentEndOf(section, body));
+  }
+  const start = Math.min(cursor, body.length);
+  gaps.push(makeGap(body.slice(start), {
+    start, end: body.length, hasPrev: sections.length > 0, hasNext: false
+  }));
+  return gaps;
+}
+
+export class ImageEditor {
+  constructor({ t, onBodyChange } = {}) {
+    this._t = typeof t === "function" ? t : null;
+    this._onBodyChange = typeof onBodyChange === "function" ? onBodyChange : null;
+    this._body = "";
+    this._sections = [];
+    this._gaps = [];
+    this._blocks = [];
+    this._readOnly = false;
+    this._composing = false;
+    this._composingElement = null;
+    this._selectedImage = null;
+    this._hasImages = false;
+    this._hasEditableImages = false;
+    sequence += 1;
+    this._idPrefix = `jn-image-${sequence}`;
+    this._root = document.createElement("div");
+    this._root.className = "jn-visual-editor";
+    this._root.dataset.jnVisualEditor = "true";
+  }
+
+  get root() {
+    return this._root;
+  }
+
+  get hasImages() {
+    return this._hasImages;
+  }
+
+  get hasEditableImages() {
+    return this._hasEditableImages;
+  }
+
+  isComposing() {
+    return this._composing;
+  }
+
+  setVisible(visible) {
+    this._root.hidden = !visible;
+  }
+
+  setReadOnly(readOnly) {
+    this._readOnly = readOnly === true;
+    for (const gap of this._gaps) gap.element.readOnly = this._readOnly;
+    for (const block of this._blocks) {
+      block.input.readOnly = this._readOnly;
+      block.captionButton.disabled = this._readOnly;
+      block.removeButton.disabled = this._readOnly;
+      for (const button of block.layoutButtons.values()) button.disabled = this._readOnly;
+    }
+  }
+
+  destroy() {
+    this._root.replaceChildren();
+    this._gaps = [];
+    this._blocks = [];
+    this._body = "";
+    this._sections = [];
+    this._hasImages = false;
+    this._hasEditableImages = false;
+  }
+
+  // --- Synchronisation -------------------------------------------------------------------
+
+  /**
+   * Applies the latest Markdown body. Existing controls are patched in place so typing,
+   * caret and IME stay with the same element; only a changed image count rebuilds the tree.
+   * Returns whether the body contains at least one standalone image section.
+   */
+  update(body, { readOnly = this._readOnly, focus = null } = {}) {
+    const next = String(body ?? "");
+    const sections = imageSections(next);
+    this._body = next;
+    this._sections = sections;
+    this._hasImages = sections.length > 0;
+    this._hasEditableImages = sections.some(section => safeSource(section.src) !== null);
+    this._readOnly = readOnly === true;
+
+    if (!sections.length) {
+      this._root.replaceChildren();
+      this._gaps = [];
+      this._blocks = [];
+      return false;
+    }
+
+    const gaps = splitGaps(next, sections);
+    const structureChanged = sections.length !== this._blocks.length
+      || this._gaps.length !== gaps.length
+      || !this._root.childElementCount;
+    const active = focus ? null : this._activeDescriptor();
+
+    if (structureChanged) {
+      this._rebuild(next, sections, gaps);
+    } else {
+      this._patchGaps(gaps);
+      this._patchBlocks(next, sections);
+    }
+
+    this.setReadOnly(this._readOnly);
+    if (focus) this._focusDescriptor(focus);
+    else if (active) this._focusDescriptor(active);
+    return true;
+  }
+
+  _activeDescriptor() {
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    if (!active) return null;
+    for (let index = 0; index < this._gaps.length; index += 1) {
+      const gap = this._gaps[index];
+      if (gap.element === active) {
+        return { kind: "gap", index, offset: active.selectionStart ?? 0 };
+      }
+    }
+    for (let index = 0; index < this._blocks.length; index += 1) {
+      const block = this._blocks[index];
+      if (block.input === active) {
+        return { kind: "caption", index, offset: active.selectionStart ?? 0 };
+      }
+      if (block.figure === active) return { kind: "image", index };
+    }
+    return null;
+  }
+
+  _patchGaps(gaps) {
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    for (let index = 0; index < gaps.length; index += 1) {
+      const data = gaps[index];
+      const entry = this._gaps[index];
+      const pendingTrailingNewlines = active === entry.element
+        && entry.element.value !== data.display
+        && entry.element.value.replace(/\n+$/g, "") === data.display;
+      const pendingLeadingNewlines = active === entry.element
+        && entry.element.value !== data.display
+        && entry.element.value.startsWith("\n")
+        && entry.element.value.replace(/^\n+/g, "") === data.display;
+      entry.start = data.start;
+      entry.end = data.end;
+      entry.raw = data.raw;
+      entry.hasContent = data.hasContent;
+      entry.display = data.display;
+      if (!pendingTrailingNewlines) {
+        entry.prefix = data.prefix;
+        entry.suffix = data.suffix;
+        entry.separatorPrefix = data.separatorPrefix;
+        entry.separatorSuffix = data.separatorSuffix;
+      }
+      if (!pendingTrailingNewlines && !pendingLeadingNewlines
+          && entry.element.value !== data.display) {
+        entry.element.value = data.display;
+      }
+      entry.element.dataset.gapIndex = String(index);
+      entry.element.dataset.start = String(data.start);
+      entry.element.dataset.end = String(data.end);
+      autoResize(entry.element);
+    }
+  }
+
+  _patchBlocks(body, sections) {
+    for (let index = 0; index < sections.length; index += 1) {
+      const section = sections[index];
+      const block = this._blocks[index];
+      const layout = section.layout ?? "inline";
+      block.root.dataset.layout = layout;
+      block.root.classList.remove("layout-inline", "layout-left", "layout-right");
+      block.root.classList.add(`layout-${layout}`);
+      for (const [name, button] of block.layoutButtons) {
+        button.setAttribute("aria-pressed", String(name === layout));
+        button.classList.toggle("is-active", name === layout);
+      }
+
+      const src = safeSource(section.src);
+      const alt = altFromBody(body, section);
+      if (block.src !== (src ?? "")) {
+        block.src = src ?? "";
+        this._fillPhoto(block, src, alt);
+      } else if (block.img && block.img.alt !== alt) {
+        block.img.alt = alt;
+      }
+
+      const caption = imageCaptionAt(body, index);
+      const captionChanged = caption !== block.captionText;
+      block.captionText = caption;
+      const active = typeof document !== "undefined" ? document.activeElement : null;
+      const pendingSoftLine = active === block.input
+        && block.input.value !== caption
+        && block.input.value.replace(/\n+$/g, "") === caption;
+      if (block.input.value !== caption && !pendingSoftLine) block.input.value = caption;
+      if (captionChanged) block.preview.replaceChildren(buildCaptionPreview(caption));
+      this._refreshCaptionView(block, this._isEditingCaption(block));
+      autoResize(block.input);
+    }
+  }
+
+  _rebuild(body, sections, gaps) {
+    this._root.replaceChildren();
+    this._gaps = [];
+    this._blocks = [];
+    this._selectedImage = null;
+    for (let index = 0; index < gaps.length; index += 1) {
+      const data = gaps[index];
+      if (index < sections.length) {
+        const gap = this._createGap(index, data);
+        this._root.appendChild(gap.wrapper);
+        this._gaps.push(gap);
+        const section = sections[index];
+        const block = this._createBlock(index, section, body);
+        this._root.appendChild(block.root);
+        this._blocks.push(block);
+      } else {
+        const gap = this._createGap(index, data);
+        this._root.appendChild(gap.wrapper);
+        this._gaps.push(gap);
+      }
+    }
+    this.setReadOnly(this._readOnly);
+    this._patchGaps(gaps);
+    this._patchBlocks(body, sections);
+  }
+
+  _createGap(index, data) {
+    const wrapper = document.createElement("div");
+    wrapper.className = "jn-image-text-wrap";
+    const element = document.createElement("textarea");
+    element.className = "jn-image-text";
+    element.rows = 1;
+    element.spellcheck = true;
+    element.setAttribute("wrap", "soft");
+    element.setAttribute("aria-label", "Note text");
+    element.dataset.gapIndex = String(index);
+    element.value = data.display;
+    element.addEventListener("input", () => {
+      if (this._composing) return;
+      this._syncGap(index, element);
+    });
+    element.addEventListener("keydown", event => this._onGapKeydown(index, element, event));
+    element.addEventListener("compositionstart", () => this._beginComposition(element));
+    element.addEventListener("compositionend", () => {
+      this._endComposition(element);
+      this._syncGap(index, element);
+    });
+    element.addEventListener("blur", () => this._onGapBlur(index, element));
+    wrapper.appendChild(element);
+    return {
+      wrapper,
+      element,
+      start: data.start,
+      end: data.end,
+      raw: data.raw,
+      hasContent: data.hasContent,
+      prefix: data.prefix,
+      suffix: data.suffix,
+      separatorPrefix: data.separatorPrefix,
+      separatorSuffix: data.separatorSuffix,
+      display: data.display
+    };
+  }
+
+  _createBlock(index, section, body) {
+    const root = document.createElement("div");
+    const layout = section.layout ?? "inline";
+    root.className = `jn-image-media layout-${layout}`;
+    root.dataset.imageIndex = String(index);
+    root.dataset.layout = layout;
+
+    const figure = document.createElement("figure");
+    figure.className = "jn-image-frame";
+    figure.dataset.jnImageFigure = "true";
+    figure.dataset.selected = "false";
+    figure.tabIndex = 0;
+    figure.setAttribute("role", "group");
+
+    const img = document.createElement("img");
+    img.className = "jn-image-photo";
+    img.draggable = false;
+    img.setAttribute("draggable", "false");
+    const src = safeSource(section.src);
+    const alt = altFromBody(body, section);
+    figure.setAttribute("aria-label", alt || label(this._t, "JN.Image.Edit"));
+
+    const captionWrap = document.createElement("div");
+    captionWrap.className = "jn-image-caption";
+    captionWrap.dataset.view = "edit";
+    const tipId = `${this._idPrefix}-caption-tip-${index}`;
+    captionWrap.setAttribute("aria-describedby", tipId);
+
+    const tooltip = document.createElement("p");
+    tooltip.className = "jn-image-caption-tip";
+    tooltip.id = tipId;
+    tooltip.setAttribute("role", "tooltip");
+    tooltip.setAttribute("aria-hidden", "true");
+    tooltip.textContent = label(this._t, "JN.Image.CaptionHint");
+
+    const preview = document.createElement("div");
+    preview.className = "jn-image-caption-preview";
+    preview.setAttribute("aria-hidden", "true");
+
+    const input = document.createElement("textarea");
+    input.className = "jn-image-caption-input";
+    input.rows = 1;
+    input.spellcheck = true;
+    input.setAttribute("wrap", "soft");
+    input.placeholder = label(this._t, "JN.Image.Caption");
+    input.setAttribute("aria-label", label(this._t, "JN.Image.Caption"));
+    input.setAttribute("aria-describedby", tipId);
+    captionWrap.append(tooltip, preview, input);
+
+    const tools = document.createElement("div");
+    tools.className = "jn-image-tools";
+
+    const layoutGroup = document.createElement("div");
+    layoutGroup.className = "jn-image-layout";
+    layoutGroup.setAttribute("role", "group");
+    layoutGroup.setAttribute("aria-label", label(this._t, "JN.Image.Layout"));
+    const layoutButtons = new Map();
+    for (const name of ["inline", "left", "right"]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "jn-image-layout-btn";
+      button.dataset.layout = name;
+      button.dataset.jnImageAction = `layout-${name}`;
+      button.textContent = label(this._t, LAYOUT_KEYS[name]);
+      button.setAttribute("aria-pressed", String(name === layout));
+      button.addEventListener("mousedown", event => event.preventDefault());
+      button.addEventListener("click", () => this._applyLayout(index, name));
+      layoutButtons.set(name, button);
+      layoutGroup.appendChild(button);
+    }
+
+    const captionButton = document.createElement("button");
+    captionButton.type = "button";
+    captionButton.className = "jn-image-caption-btn";
+    captionButton.dataset.jnImageAction = "caption";
+    captionButton.setAttribute("aria-pressed", "false");
+    captionButton.addEventListener("mousedown", event => event.preventDefault());
+    captionButton.addEventListener("click", () => this._toggleCaption(index));
+
+    const removeButton = document.createElement("button");
+    removeButton.type = "button";
+    removeButton.className = "jn-image-remove-btn";
+    removeButton.dataset.jnImageAction = "remove";
+    removeButton.textContent = label(this._t, "JN.Image.Remove");
+    removeButton.addEventListener("click", () => this._removeImage(index));
+
+    tools.append(layoutGroup, captionButton, removeButton);
+    root.append(figure, captionWrap, tools);
+
+    const block = {
+      root,
+      figure,
+      img,
+      placeholder: null,
+      captionWrap,
+      preview,
+      input,
+      tooltip,
+      captionButton,
+      removeButton,
+      layoutButtons,
+      captionText: "",
+      src: src ?? "",
+      hover: false,
+      focus: false
+    };
+    this._fillPhoto(block, src, alt);
+    this._bindBlock(index, block);
+    return block;
+  }
+
+  _fillPhoto(block, src, alt) {
+    const existing = block.figure.querySelector(".jn-image-photo, .jn-image-placeholder");
+    existing?.remove();
+    if (src) {
+      const img = document.createElement("img");
+      img.className = "jn-image-photo";
+      img.draggable = false;
+      img.setAttribute("draggable", "false");
+      img.alt = alt;
+      img.src = src;
+      block.img = img;
+      block.placeholder = null;
+      block.figure.appendChild(img);
+    } else {
+      const placeholder = document.createElement("div");
+      placeholder.className = "jn-image-placeholder";
+      placeholder.setAttribute("role", "img");
+      placeholder.textContent = alt || "Image";
+      block.img = null;
+      block.placeholder = placeholder;
+      block.figure.appendChild(placeholder);
+    }
+  }
+
+  _bindBlock(index, block) {
+    const { figure, root, captionWrap, input, preview, captionButton } = block;
+    figure.addEventListener("keydown", event => {
+      if (event.isComposing || this._composing || this._readOnly) return;
+      if (event.key === "Delete") {
+        event.preventDefault();
+        this._removeImage(index);
+      } else if (event.key === "Backspace") {
+        event.preventDefault();
+      }
+    });
+    figure.addEventListener("click", event => {
+      event.stopPropagation();
+      this._selectImage(index);
+    });
+
+    captionWrap.addEventListener("mouseenter", () => {
+      block.hover = true;
+      this._updateTooltip(block);
+    });
+    captionWrap.addEventListener("mouseleave", () => {
+      block.hover = false;
+      this._updateTooltip(block);
+    });
+    captionWrap.addEventListener("focusin", () => {
+      block.focus = true;
+      this._setCaptionEditing(block, true);
+      this._updateTooltip(block);
+    });
+    captionWrap.addEventListener("focusout", event => {
+      if (event.relatedTarget && captionWrap.contains(event.relatedTarget)) return;
+      block.focus = false;
+      this._setCaptionEditing(block, false);
+      this._updateTooltip(block);
+    });
+    captionWrap.addEventListener("click", event => {
+      if (event.target === input) return;
+      if (event.target.closest?.("button, a, input, select, textarea")) return;
+      this.focusCaption(index, input.value.length);
+    });
+    preview.addEventListener("click", event => {
+      event.stopPropagation();
+      this.focusCaption(index, input.value.length);
+    });
+
+    input.addEventListener("input", () => {
+      if (this._composing) return;
+      this._syncCaption(index, input, { fromInput: true });
+    });
+    input.addEventListener("keydown", event => this._onCaptionKeydown(index, input, event));
+    input.addEventListener("compositionstart", () => this._beginComposition(input));
+    input.addEventListener("compositionend", () => {
+      this._endComposition(input);
+      this._syncCaption(index, input, { fromInput: true });
+    });
+    captionButton.addEventListener("click", () => this._toggleCaption(index));
+
+    root.addEventListener("click", event => {
+      if (event.defaultPrevented) return;
+      if (event.target.closest?.("button, textarea, input, a, select, label, .jn-image-frame")) return;
+      if (root.dataset.layout === "left" || root.dataset.layout === "right") {
+        this.focusCaption(index, input.value.length);
+      }
+    });
+  }
+
+  _isEditingCaption(block) {
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    return active === block.input || block.captionWrap.classList.contains("is-editing");
+  }
+
+  _refreshCaptionView(block, editing) {
+    const editingNow = editing === true;
+    block.captionWrap.classList.toggle("is-editing", editingNow);
+    const showEdit = editingNow || !block.captionText;
+    block.captionWrap.dataset.view = showEdit ? "edit" : "preview";
+    block.captionButton.textContent = label(
+      this._t,
+      editingNow ? "JN.Image.Done" : "JN.Image.Edit"
+    );
+    block.captionButton.setAttribute("aria-pressed", String(editingNow));
+  }
+
+  _setCaptionEditing(block, editing) {
+    if (!editing
+        && block.input.value !== block.captionText
+        && block.input.value.replace(/\n+$/g, "") === block.captionText) {
+      block.input.value = block.captionText;
+    }
+    this._refreshCaptionView(block, editing);
+    if (editing) autoResize(block.input);
+  }
+
+  _updateTooltip(block) {
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    const show = block.hover || block.focus || active === block.input;
+    block.tooltip.classList.toggle("is-visible", show);
+    block.tooltip.setAttribute("aria-hidden", show ? "false" : "true");
+  }
+
+  _selectImage(index) {
+    this._selectedImage = index;
+    for (let cursor = 0; cursor < this._blocks.length; cursor += 1) {
+      const block = this._blocks[cursor];
+      const selected = cursor === index;
+      block.figure.classList.toggle("selected", selected);
+      block.figure.dataset.selected = String(selected);
+    }
+    const block = this._blocks[index];
+    if (!block) return;
+    try {
+      block.figure.focus({ preventScroll: true });
+    } catch {
+      try { block.figure.focus(); } catch { /* detached or constrained */ }
+    }
+  }
+
+  focusCaption(index, offset = null) {
+    const block = this._blocks[index];
+    if (!block) return false;
+    block.focus = true;
+    this._setCaptionEditing(block, true);
+    try {
+      block.input.focus({ preventScroll: true });
+    } catch {
+      try { block.input.focus(); } catch { /* constrained */ }
+    }
+    const length = block.input.value.length;
+    const at = Number.isFinite(offset) ? Math.max(0, Math.min(length, offset)) : length;
+    try { block.input.setSelectionRange(at, at); } catch { /* constrained */ }
+    autoResize(block.input);
+    this._updateTooltip(block);
+    return true;
+  }
+
+  // --- Body changes ----------------------------------------------------------------------
+
+  _apply(nextBody, focus = null) {
+    if (typeof nextBody !== "string" || nextBody === this._body) {
+      if (focus) this._focusDescriptor(focus);
+      return false;
+    }
+    let applied = false;
+    if (this._onBodyChange) {
+      applied = this._onBodyChange({ body: nextBody, focus }) === true;
+    }
+    if (!applied) this.update(nextBody, { readOnly: this._readOnly, focus });
+    return true;
+  }
+
+  _onGapBlur(index, element) {
+    const gap = this._gaps[index];
+    if (!gap) return;
+    if (element.value.startsWith("\n")
+        && element.value !== gap.display
+        && element.value.replace(/^\n+/g, "") === gap.display) {
+      element.value = gap.display;
+      autoResize(element);
+    }
+  }
+
+  _syncGap(index, element) {
+    const gap = this._gaps[index];
+    if (!gap) return;
+    if (this._readOnly) {
+      if (element.value !== gap.display) element.value = gap.display;
+      return;
+    }
+    let rawNext;
+    if (gap.hasContent) {
+      rawNext = gap.prefix + element.value + gap.suffix;
+    } else if (element.value === "") {
+      rawNext = gap.raw;
+    } else {
+      rawNext = gap.separatorPrefix + element.value + gap.separatorSuffix;
+    }
+    const next = this._body.slice(0, gap.start) + rawNext + this._body.slice(gap.end);
+    if (next === this._body) {
+      autoResize(element);
+      return;
+    }
+    this._apply(next, null);
+    autoResize(element);
+  }
+
+  _syncCaption(index, input, { fromInput = false } = {}) {
+    if (this._readOnly) {
+      const expected = imageCaptionAt(this._body, index);
+      if (input.value !== expected) input.value = expected;
+      return;
+    }
+    // Trailing soft lines are a UI caret state: Markdown's caption stops at the
+    // following blank line, so the pending newline stays in the textarea until text
+    // is actually typed on that line, and the body is only changed for real content.
+    const bodyText = input.value.replace(/\n+$/g, "");
+    const next = setImageCaption(this._body, index, bodyText);
+    if (next === this._body) {
+      if (fromInput) autoResize(input);
+      return;
+    }
+    this._apply(next, null);
+    autoResize(input);
+  }
+
+  _applyLayout(index, layout) {
+    if (this._readOnly) return;
+    const next = setImageLayout(this._body, index, layout);
+    if (next === this._body) return;
+    this._apply(next, null);
+  }
+
+  _removeImage(index) {
+    if (this._readOnly) return;
+    const next = removeImageKeepCaption(this._body, index);
+    if (next === this._body) return;
+    this._apply(next, null);
+  }
+
+  _toggleCaption(index) {
+    const block = this._blocks[index];
+    if (!block || this._readOnly) return;
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    if (active === block.input) {
+      block.input.blur();
+      block.focus = false;
+      this._setCaptionEditing(block, false);
+      this._updateTooltip(block);
+      return;
+    }
+    this.focusCaption(index, block.input.value.length);
+  }
+
+  // --- Keyboard and composition ----------------------------------------------------------
+
+  _onGapKeydown(index, element, event) {
+    if (event.isComposing || this._composing || this._readOnly) return;
+    if (event.key !== "Backspace" || event.ctrlKey || event.metaKey || event.altKey) return;
+    const start = element.selectionStart ?? 0;
+    const end = element.selectionEnd ?? start;
+    if (start !== end || start >= element.value.length || index === 0) return;
+    const gap = this._gaps[index];
+    if (!gap) return;
+    const before = element.value.slice(0, start);
+    const structural = (gap.hasContent ? gap.prefix : "") + before;
+    const newlines = (structural.match(/\n/g) ?? []).length;
+    if (newlines < 2 || !/^\s*$/.test(structural)) return;
+    const paragraphStart = gap.start + (gap.hasContent ? gap.prefix.length : 0) + start;
+    const result = rejoinFollowingParagraph(this._body, index - 1, paragraphStart);
+    if (!result || result.body === this._body) return;
+    event.preventDefault();
+    this._apply(result.body, { kind: "body", offset: result.caret });
+  }
+
+  _onCaptionKeydown(index, input, event) {
+    if (event.isComposing || this._composing || this._readOnly) return;
+    const selectionStart = input.selectionStart ?? 0;
+    const selectionEnd = input.selectionEnd ?? selectionStart;
+
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (event.shiftKey) {
+        if (input.value === "") return;
+        const nextUiValue = input.value.slice(0, selectionStart)
+          + "\n"
+          + input.value.slice(selectionEnd);
+        const caretOffset = selectionStart + 1;
+        const bodyText = nextUiValue.replace(/\n+$/g, "");
+        const nextBody = setImageCaption(this._body, index, bodyText);
+        input.value = nextUiValue;
+        const block = this._blocks[index];
+        if (block) {
+          this._setCaptionEditing(block, true);
+          this._updateTooltip(block);
+        }
+        try { input.setSelectionRange(caretOffset, caretOffset); } catch { /* constrained */ }
+        autoResize(input);
+        if (nextBody !== this._body) {
+          this._apply(nextBody, { kind: "caption", index, offset: caretOffset });
+        } else {
+          this.update(this._body, { readOnly: this._readOnly, focus: null });
+        }
+        return;
+      }
+      const atCaptionEnd = selectionStart === selectionEnd && selectionEnd >= input.value.length;
+      const result = finishCaption(this._body, index, selectionStart, selectionEnd);
+      if (result.body !== this._body) {
+        this._apply(result.body, result.caret === null
+          ? null
+          : { kind: "body", offset: result.caret });
+      } else if (atCaptionEnd && input.value.trim() !== "" && this._hasFollowingParagraph(index)) {
+        // Note03: Enter at the end of a caption starts a fresh paragraph before any
+        // existing body. The existing body is not rewritten; the empty paragraph exists
+        // as a pending UI line until the first character is typed.
+        this._startFreshParagraph(index);
+      } else if (result.caret !== null) {
+        this._focusDescriptor({ kind: "body", offset: result.caret });
+      }
+      return;
+    }
+
+    if (event.key === "Backspace"
+        && selectionStart === 0 && selectionEnd === 0
+        && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault();
+      this._selectImage(index);
+    }
+  }
+
+  _hasFollowingParagraph(index) {
+    const section = this._sections[index];
+    if (!section || !hasCaption(section)) return false;
+    const rest = this._body.slice(section.captionEnd);
+    const leading = (rest.match(/^\n+/) ?? [""])[0];
+    return leading.length >= 2 && /\S/.test(rest.slice(leading.length));
+  }
+
+  _startFreshParagraph(index) {
+    const gap = this._gaps[index + 1];
+    if (!gap) return false;
+    const baseline = gap.display;
+    gap.element.value = "\n\n" + baseline;
+    try { gap.element.focus({ preventScroll: true }); }
+    catch { try { gap.element.focus(); } catch { /* constrained */ } }
+    try { gap.element.setSelectionRange(0, 0); } catch { /* constrained */ }
+    autoResize(gap.element);
+    return true;
+  }
+
+  _beginComposition(element) {
+    this._composing = true;
+    this._composingElement = element;
+  }
+
+  _endComposition(element) {
+    this._composing = false;
+    if (this._composingElement === element) this._composingElement = null;
+  }
+
+  // --- Focus mapping ---------------------------------------------------------------------
+
+  _focusDescriptor(focus) {
+    if (!focus || typeof focus !== "object") return;
+    if (focus.kind === "caption") {
+      this.focusCaption(focus.index, focus.offset);
+      return;
+    }
+    if (focus.kind === "gap") {
+      const gap = this._gaps[focus.index];
+      if (!gap) return;
+      const length = gap.element.value.length;
+      const at = Number.isFinite(focus.offset)
+        ? Math.max(0, Math.min(length, focus.offset))
+        : length;
+      try { gap.element.focus({ preventScroll: true }); }
+      catch { try { gap.element.focus(); } catch { /* constrained */ } }
+      try { gap.element.setSelectionRange(at, at); } catch { /* constrained */ }
+      autoResize(gap.element);
+      return;
+    }
+    if (focus.kind === "image") {
+      this._selectImage(focus.index);
+      return;
+    }
+    if (focus.kind === "body" && Number.isFinite(focus.offset)) {
+      const offset = Math.max(0, Math.min(this._body.length, focus.offset));
+      for (let index = 0; index < this._blocks.length; index += 1) {
+        const section = this._sections[index];
+        if (!section || !hasCaption(section)) continue;
+        if (offset >= section.captionStart && offset <= section.captionEnd) {
+          this.focusCaption(index, offset - section.captionStart);
+          return;
+        }
+      }
+      for (let index = 0; index < this._gaps.length; index += 1) {
+        const gap = this._gaps[index];
+        if (offset >= gap.start && offset <= gap.end) {
+          const prefixLength = gap.hasContent ? gap.prefix.length : 0;
+          const local = Math.max(0, offset - gap.start - prefixLength);
+          this._focusDescriptor({ kind: "gap", index, offset: local });
+          return;
+        }
+      }
+      const last = this._gaps.length - 1;
+      if (last >= 0) this._focusDescriptor({ kind: "gap", index: last, offset: this._gaps[last].element.value.length });
+    }
+  }
+
+  focusAtPoint(clientX, clientY) {
+    if (!this._hasImages || typeof document === "undefined") return false;
+    const candidates = [];
+    for (const gap of this._gaps) candidates.push({ kind: "gap", element: gap.element });
+    for (const block of this._blocks) {
+      candidates.push({ kind: "caption", element: block.input });
+    }
+    let best = null;
+    for (const candidate of candidates) {
+      const rect = candidate.element.getBoundingClientRect?.();
+      if (!rect || (!rect.width && !rect.height)) continue;
+      const distance = clientY < rect.top
+        ? rect.top - clientY
+        : clientY > rect.bottom ? clientY - rect.bottom : 0;
+      if (!best || distance < best.distance) best = { ...candidate, distance };
+    }
+    if (!best) return false;
+    const element = best.element;
+    const length = element.value.length;
+    const rect = element.getBoundingClientRect();
+    const ratio = rect.width > 0 ? Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)) : 0;
+    const at = Math.round(length * ratio);
+    if (best.kind === "caption") {
+      const index = this._blocks.findIndex(block => block.input === element);
+      this.focusCaption(index, at);
+    } else {
+      const index = this._gaps.findIndex(gap => gap.element === element);
+      this._focusDescriptor({ kind: "gap", index, offset: at });
+    }
+    return true;
+  }
+}

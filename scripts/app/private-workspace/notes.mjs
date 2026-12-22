@@ -51,7 +51,9 @@ export async function createFromSelection(ws, selection, { x = 0, y = 0 } = {}) 
     return null;
   }
   return ws.createFromEntry(resolved.entry, {
-    x, y, appearance: resolved.appearance ?? null
+    x, y,
+    appearance: resolved.appearance ?? null,
+    bodyOverride: resolved.preset?.content ?? null
   });
 }
 

@@ -33,10 +33,6 @@ export function renderSearchBox({
       <span class="jn-find-author-dot" style="background:${escape(user.color ?? "transparent")}"></span>
       <span>${escape(user.name)}</span></button>`;
   }));
-  const layoutChips = chips([["", "JN.Filter.All"], ["plain", "JN.Layout.Plain"], ["profile", "JN.Layout.Profile"]]
-    .map(([id, key]) => `<button type="button" class="jn-find-chip" data-find-chip="layout:${escape(id)}"
-      data-kind="layout" data-value="${escape(id)}"
-      aria-pressed="${(layoutFilter ?? "") === id}">${t(key)}</button>`));
   return `<div class="journalinator-search-wrap">
     <input type="text" inputmode="search" autocomplete="off" class="journalinator-search"
       aria-label="${label}" placeholder="${t("JN.Find.Placeholder")}"
@@ -44,10 +40,6 @@ export function renderSearchBox({
     <div class="jn-find-section jn-find-authors-section"${privateView ? " hidden" : ""}>
       <div class="jn-find-label">${t("JN.Find.Authors")}</div>
       <div class="jn-find-chips jn-find-authors" role="group" aria-label="${t("JN.Find.Authors")}">${authorChips}</div>
-    </div>
-    <div class="jn-find-section">
-      <div class="jn-find-label">${t("JN.Find.Layouts")}</div>
-      <div class="jn-find-chips jn-find-layouts" role="group" aria-label="${t("JN.Find.Layouts")}">${layoutChips}</div>
     </div>
     <div class="jn-find-section">
       <div class="jn-find-label">${t("JN.Find.Notes")}</div>
@@ -155,7 +147,6 @@ export function createSearchController(host) {
     const focusKey = active?.closest?.("[data-find-chip]")?.dataset.findChip ?? null;
     const authorsSection = panel.querySelector(".jn-find-authors-section");
     const authorHost = panel.querySelector(".jn-find-authors");
-    const layoutHost = panel.querySelector(".jn-find-layouts");
     const privateView = host._currentView() === "private";
     if (authorsSection) authorsSection.hidden = privateView;
     if (authorHost) {
@@ -175,20 +166,6 @@ export function createSearchController(host) {
         name.textContent = author.name;
         chip.append(dot, name);
         authorHost.append(chip);
-      }
-    }
-    if (layoutHost) {
-      layoutHost.replaceChildren();
-      for (const [id, labelKey] of [["", "JN.Filter.All"], ["plain", "JN.Layout.Plain"], ["profile", "JN.Layout.Profile"]]) {
-        const chip = panel.ownerDocument.createElement("button");
-        chip.type = "button";
-        chip.className = "jn-find-chip";
-        chip.dataset.findChip = `layout:${id}`;
-        chip.dataset.kind = "layout";
-        chip.dataset.value = id;
-        chip.setAttribute("aria-pressed", String((host._layoutFilter ?? "") === id));
-        chip.textContent = t(labelKey);
-        layoutHost.append(chip);
       }
     }
     const footer = panel.querySelector(".jn-find-count");

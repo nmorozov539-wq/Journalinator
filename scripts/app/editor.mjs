@@ -32,6 +32,7 @@ import { registerEditorDocument, unregisterEditorDocument } from "../edit-sessio
 import { NoteEditorSession } from "../editor/session.mjs";
 import { DraftStore } from "../editor/drafts.mjs";
 import { SourceSurface } from "../editor/source-surface.mjs";
+import { ImageEditor } from "../editor/image-editor.mjs";
 import { createSecondaryRow } from "../editor/toolbar.mjs";
 import { copyToClipboard } from "../editor/recovery.mjs";
 import { createSocketTransport } from "../editor/socket-transport.mjs";
@@ -102,6 +103,11 @@ export default class NoteEditor {
     this._t = typeof options.t === "function" ? options.t : defaultT;
     this._now = typeof options.now === "function" ? options.now : () => Date.now();
     this._imageDialogFactory = typeof options.imageDialog === "function" ? options.imageDialog : null;
+    this._imageLabel = (key, fallback) => {
+      let value = null;
+      try { value = this._t(key); } catch { value = null; }
+      return typeof value === "string" && value && value !== key ? value : fallback;
+    };
 
     this.root = document.createElement("div");
     this.root.className = "jn-note-editor";
@@ -110,6 +116,10 @@ export default class NoteEditor {
     this._session = null;
     this._sessionId = null;
     this._source = null;
+    this._imageEditor = null;
+    this._imageSourceMode = false;
+    this._pendingImageEdit = null;
+    this._pendingImageInsert = false;
     this._ui = null;
     this._parsed = null;
     this._selectedLayout = "plain";
@@ -493,6 +503,10 @@ export default class NoteEditor {
    * other editor behaviour changes.
    */
   focusAtPoint(clientX, clientY) {
+    if (this.root.dataset.editorMode === "visual"
+        && this._imageEditor?.focusAtPoint?.(clientX, clientY)) {
+      return true;
+    }
     if (!this._source || typeof this._source.caretOffsetFromPoint !== "function") return false;
     const offset = this._source.caretOffsetFromPoint(clientX, clientY);
     this._source.focusRange(offset, offset);
@@ -531,7 +545,7 @@ export default class NoteEditor {
     this._onPointerDownOutside = event => {
       if (!this._session || this._closing) return;
       if (event.button !== 0) return;
-      if (this._source?.isComposing()) return;
+      if (this._source?.isComposing() || this._imageEditor?.isComposing()) return;
       if (this._isOwnUi(event.target)) return;
       void this.close({ reason: "outside" });
     };
@@ -586,6 +600,16 @@ export default class NoteEditor {
     hint.setAttribute("role", "note");
     hint.hidden = true;
 
+    const imageChrome = document.createElement("div");
+    imageChrome.className = "jn-image-chrome";
+    imageChrome.hidden = true;
+    const sourceToggle = document.createElement("button");
+    sourceToggle.type = "button";
+    sourceToggle.className = "jn-image-source-toggle";
+    sourceToggle.dataset.jnImageAction = "source";
+    sourceToggle.addEventListener("click", () => this.toggleImageSource());
+    imageChrome.appendChild(sourceToggle);
+
     const surfaceHost = document.createElement("div");
     surfaceHost.className = "jn-editor-surface-host";
     surfaceHost.style.position = "relative";
@@ -615,25 +639,45 @@ export default class NoteEditor {
       else Promise.resolve().then(() => this.selectPlaceholderAtCaret());
     });
 
+    const imageEditor = new ImageEditor({
+      t: this._t,
+      onBodyChange: ({ body, focus }) => this._applyVisualBody(body, focus)
+    });
+    imageEditor.root.addEventListener("keydown", event => this._handleKeydown(event));
+    surfaceHost.appendChild(imageEditor.root);
+
     this.root.replaceChildren(
       secondary.element,
       hint,
+      imageChrome,
       surfaceHost
     );
     this.root.dataset.noteId = this.noteId ?? "";
     this.root.classList.add("jn-note-editor-root");
 
     this._source = source;
-    this._ui = { secondary, hint, surfaceHost };
+    this._imageEditor = imageEditor;
+    this._ui = { secondary, hint, imageChrome, sourceToggle, surfaceHost, imageEditor: imageEditor.root };
   }
 
   // --- Input and document state ----------------------------------------------------------
 
   _handleInput(event) {
     if (!this._session) return;
+    const hadEditableImages = this._imageEditor?.hasEditableImages === true;
     this._session.setBody(event.value, { composing: event.composing });
     this._template = this._session.template;
     this._updateDocumentState();
+    if (!hadEditableImages
+        && this._imageEditor?.hasEditableImages
+        && !this._pendingImageEdit
+        && !this._pendingImageInsert
+        && !this._imageSourceMode) {
+      // A photo typed directly into the raw Markdown escape hatch keeps the source view
+      // open; the Markdown/Done toggle switches to the visual photo surface explicitly.
+      this._imageSourceMode = true;
+      this._syncImageMode();
+    }
     this._clearHint();
     if (!event.composing) this._flushPasteEvents();
   }
@@ -655,6 +699,10 @@ export default class NoteEditor {
     const body = this._source.getValue();
     this._parsed = parseDocument(body, { selectedLayout, template });
     this._source.updateParsed(this._parsed);
+    if (this._imageEditor && !this._pendingImageEdit) {
+      this._imageEditor.update(body, { readOnly: this._readOnly });
+    }
+    this._syncImageMode();
     // Publishes the same parse the editor uses for placeholder/title state. The sizing reader
     // validates body/layout/template and the mounted element before reusing it.
     if (this.noteId) {
@@ -665,6 +713,77 @@ export default class NoteEditor {
         parsed: this._parsed
       });
     }
+  }
+
+  // --- Visual photo/caption mode ---------------------------------------------------------
+
+  _applyVisualBody(nextBody, focus = null) {
+    if (!this._source || !this._imageEditor || !this._session) return false;
+    if (this._readOnly) return false;
+    const body = this._source.getValue();
+    if (nextBody === body) {
+      if (focus) this._imageEditor._focusDescriptor?.(focus);
+      return true;
+    }
+    let prefix = 0;
+    const limit = Math.min(body.length, nextBody.length);
+    while (prefix < limit && body[prefix] === nextBody[prefix]) prefix += 1;
+    let suffix = 0;
+    while (suffix < limit - prefix
+      && body[body.length - 1 - suffix] === nextBody[nextBody.length - 1 - suffix]) {
+      suffix += 1;
+    }
+    const start = prefix;
+    const end = body.length - suffix;
+    const text = nextBody.slice(prefix, nextBody.length - suffix);
+    this._pendingImageEdit = { focus };
+    try {
+      this._source.replaceRange(start, end, text);
+    } finally {
+      this._pendingImageEdit = null;
+    }
+    if (!this._source || !this._imageEditor) return false;
+    const current = this._source.getValue();
+    this._imageEditor.update(current, { readOnly: this._readOnly, focus });
+    this._syncImageMode();
+    this._clearHint();
+    return true;
+  }
+
+  _syncImageMode() {
+    if (!this._ui || !this._imageEditor) return;
+    const hasImages = this._imageEditor.hasEditableImages;
+    const visual = hasImages && !this._imageSourceMode;
+    this.root.dataset.editorMode = visual ? "visual" : "source";
+    this.root.classList.toggle("jn-image-visual", visual);
+    this._imageEditor.setVisible(visual);
+    this._ui.imageChrome.hidden = !hasImages;
+    const toggle = this._ui.sourceToggle;
+    toggle.textContent = visual
+      ? this._imageLabel("JN.Image.Source", "Markdown")
+      : this._imageLabel("JN.Image.Edit", "Edit caption");
+    toggle.setAttribute("aria-pressed", String(!visual));
+    toggle.title = toggle.textContent;
+    if (hasImages) {
+      if (visual) this._source.root.setAttribute("aria-hidden", "true");
+      else this._source.root.removeAttribute("aria-hidden");
+    } else {
+      this._source.root.removeAttribute("aria-hidden");
+    }
+  }
+
+  toggleImageSource() {
+    if (!this._source || !this._imageEditor) return this;
+    const hasImages = this._imageEditor.hasEditableImages;
+    if (!hasImages) return this;
+    this._imageSourceMode = !this._imageSourceMode;
+    this._syncImageMode();
+    if (this._imageSourceMode) {
+      this._source.focus();
+    } else {
+      try { this._source.textarea.blur(); } catch { /* constrained */ }
+    }
+    return this;
   }
 
   _setHint(text) {
@@ -769,14 +888,20 @@ export default class NoteEditor {
     if (!this._source || !this._session || !this.isEditing()) return false;
     const value = String(markdown ?? "");
     if (!value) return false;
-    if (slot) {
-      this._source.replaceRange(slot.start, slot.end, value);
-      this._focusFollowing(slot.start + value.length);
-    } else {
-      this._source.replaceRange(selection.start, selection.end, value);
-      const caret = selection.start + value.length;
-      this._source.focusRange(caret, caret);
+    this._pendingImageInsert = true;
+    try {
+      if (slot) {
+        this._source.replaceRange(slot.start, slot.end, value);
+        this._focusFollowing(slot.start + value.length);
+      } else {
+        this._source.replaceRange(selection.start, selection.end, value);
+        const caret = selection.start + value.length;
+        this._source.focusRange(caret, caret);
+      }
+    } finally {
+      this._pendingImageInsert = false;
     }
+    if (this._imageEditor?.hasEditableImages) this._imageSourceMode = false;
     this._clearHint();
     this._updateDocumentState();
     return true;
@@ -850,7 +975,7 @@ export default class NoteEditor {
   _handleKeydown(event) {
     // Board shortcuts never see textarea keystrokes, regardless of which key it is.
     event.stopPropagation();
-    if (event.isComposing || this._source?.isComposing()) return;
+    if (event.isComposing || this._source?.isComposing() || this._imageEditor?.isComposing()) return;
 
     if ((event.ctrlKey || event.metaKey) && String(event.key).toLowerCase() === "s") {
       event.preventDefault();
@@ -969,6 +1094,7 @@ export default class NoteEditor {
 
     this._readOnly = view.readOnly;
     if (this._source) this._source.textarea.readOnly = view.readOnly;
+    this._imageEditor?.setReadOnly(view.readOnly);
     this.root.dataset.state = visualState;
   }
 
@@ -1095,7 +1221,12 @@ export default class NoteEditor {
     if (noteId) unregisterEditorDocument(noteId, this.root);
     this._removeOutsideDismiss();
     this._source?.destroy();
+    this._imageEditor?.destroy();
     this._source = null;
+    this._imageEditor = null;
+    this._imageSourceMode = false;
+    this._pendingImageEdit = null;
+    this._pendingImageInsert = false;
     this._ui = null;
     this._parsed = null;
     this._template = null;

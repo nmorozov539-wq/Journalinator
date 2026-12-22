@@ -184,25 +184,21 @@ const controls = bar => [...bar.element.querySelectorAll(
   ":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control"
 )].map(button => button.dataset.action);
 
-test("toolbar has the direct control order and Add image moved to the card", () => {
+test("stock notes hide Auto/Type while keeping the direct visual control order", () => {
   const item = note("ControlsOrder");
   const { bar } = makeBar({ notes: [item] });
   assert.deepEqual(controls(bar), [
-    "auto", "type", "material", "text", "effects", "layer", "preset", "stamp", "send", "history", "delete"
+    "material", "text", "effects", "layer", "preset", "stamp", "send", "history", "delete"
   ]);
-  for (const gone of ["edit", "appearance", "more", "copy", "image"]) {
-    assert.equal(bar.element.querySelector(`[data-action="${gone}"]`), null, `${gone} is not in the column`);
+  for (const gone of ["auto", "type", "edit", "appearance", "more", "copy", "image"]) {
+    assert.equal(bar.element.querySelector(`[data-action="${gone}"]`), null,
+      `${gone} is not in the column`);
   }
   assert.equal(bar.element.querySelector(".jn-selection-appearance"), null);
   assert.equal(bar.element.querySelector(".jn-selection-more"), null);
   assert.equal(bar.element.querySelector(".jn-note-default-editor"), null, "no detached studio");
   assert.equal(bar.element.querySelector(".jn-ap-note-type-card"), null, "no renderer type grid");
 
-  const auto = q(bar, '[data-action="auto"]');
-  assert.equal(auto.getAttribute("aria-pressed"), "true", "Auto on is exposed to AT");
-  assert.match(auto.getAttribute("aria-label"), /Auto on/);
-  assert.ok(auto.querySelector("i.fa-bolt"), "Auto is a bolt button in the column");
-  assert.equal(q(bar, '[data-action="type"]').getAttribute("aria-haspopup"), "dialog");
   assert.equal(q(bar, '[data-action="layer"]').getAttribute("aria-haspopup"), "dialog");
   for (const button of bar.element.querySelectorAll(".jn-note-control")) {
     assert.ok(button.getAttribute("aria-label"), "every control has an accessible name");
@@ -214,14 +210,37 @@ test("toolbar has the direct control order and Add image moved to the card", () 
   bar.element.remove();
 });
 
-test("Auto on writes canonical auto for every note; off freezes each effective renderer per note", async () => {
+test("custom renderer notes keep Auto and Type controls", () => {
+  const item = note("ControlsCustomRenderer");
+  const values = new Map([[item._id, appearance({ rendererId: "ext:custom-renderer" })]]);
+  const { bar } = makeBar({ notes: [item], values, effective: () => "ext:custom-renderer" });
+  try {
+    assert.deepEqual(controls(bar), [
+      "auto", "type", "material", "text", "effects", "layer", "preset",
+      "stamp", "send", "history", "delete"
+    ]);
+    const auto = q(bar, '[data-action="auto"]');
+    assert.equal(auto.getAttribute("aria-pressed"), "false", "manual custom renderer turns Auto off");
+    assert.ok(auto.querySelector("i.fa-bolt"), "Auto is a bolt button in the column");
+    assert.equal(q(bar, '[data-action="type"]').getAttribute("aria-haspopup"), "dialog");
+    click(q(bar, '[data-action="type"]'));
+    assert.ok(q(bar, '.jn-note-type-choice[data-renderer-id="ext:custom-renderer"]'));
+    assert.ok(q(bar, '.jn-note-type-choice[data-renderer-id="journalinator:plain"]'));
+    assert.equal(q(bar, '.jn-note-type-choice[data-renderer-id="journalinator:document"]'), null);
+    assert.equal(q(bar, '.jn-note-type-choice[data-renderer-id="journalinator:profile"]'), null);
+  } finally { bar.element.remove(); }
+});
+
+test("Auto on writes canonical auto for custom notes; off freezes each effective renderer per note", async () => {
   const a = note("ControlsAutoA");
   const b = note("ControlsAutoB");
   const values = new Map([
-    [a._id, appearance({ rendererId: "journalinator:document" })],
-    [b._id, appearance({ rendererId: "journalinator:plain" })]
+    [a._id, appearance({ rendererId: "ext:custom-renderer" })],
+    [b._id, appearance({ rendererId: "ext:custom-renderer" })]
   ]);
-  const { bar, rendererBatches, calls } = makeBar({ notes: [a, b], values });
+  const { bar, rendererBatches, calls } = makeBar({
+    notes: [a, b], values, effective: () => "ext:custom-renderer"
+  });
   const auto = q(bar, '[data-action="auto"]');
   assert.equal(auto.getAttribute("aria-pressed"), "false", "all explicit renderers is off");
   assert.equal(auto.dataset.mixed, "false");
@@ -241,7 +260,7 @@ test("Auto on writes canonical auto for every note; off freezes each effective r
   assert.equal(auto.getAttribute("aria-pressed"), "true");
 
   // Freeze is per note: each effective renderer comes from the canonical render callback.
-  const frozen = new Map([[a._id, "journalinator:profile"], [b._id, "journalinator:document"]]);
+  const frozen = new Map([[a._id, "ext:custom-renderer"], [b._id, "journalinator:plain"]]);
   const next = makeBar({
     notes: [a, b],
     values,
@@ -250,8 +269,8 @@ test("Auto on writes canonical auto for every note; off freezes each effective r
   click(q(next.bar, '[data-action="auto"]'));
   await tick();
   assert.deepEqual(next.rendererBatches.at(-1), [
-    { noteId: a._id, rendererId: "journalinator:profile" },
-    { noteId: b._id, rendererId: "journalinator:document" }
+    { noteId: a._id, rendererId: "ext:custom-renderer" },
+    { noteId: b._id, rendererId: "journalinator:plain" }
   ], "Auto off freezes each note's current effective renderer");
   assert.equal(next.calls.length, 0);
   next.bar.element.remove();
@@ -263,7 +282,7 @@ test("mixed Auto is explicit and a mixed selection turns Auto on for all notes",
   const b = note("ControlsAutoMixedB");
   const values = new Map([
     [a._id, appearance({ rendererId: "journalinator:auto" })],
-    [b._id, appearance({ rendererId: "journalinator:document" })]
+    [b._id, appearance({ rendererId: "ext:custom-renderer" })]
   ]);
   const { bar, rendererBatches } = makeBar({ notes: [a, b], values });
   const auto = q(bar, '[data-action="auto"]');
@@ -433,7 +452,8 @@ test("single-note actions disable on multi-selection while Delete keeps the batc
     assert.match(q(bar, `[data-action="${action}"]`).getAttribute("title"), /Select one note/);
   }
   assert.equal(q(bar, '[data-action="delete"]').disabled, false);
-  assert.equal(q(bar, '[data-action="auto"]').disabled, false);
+  assert.equal(q(bar, '[data-action="auto"]'), null);
+  assert.equal(q(bar, '[data-action="type"]'), null);
   assert.equal(q(bar, '[data-action="material"]').disabled, false);
   assert.equal(q(bar, '[data-action="text"]').disabled, false);
   assert.equal(q(bar, '[data-action="effects"]').disabled, false);
@@ -453,10 +473,12 @@ test("a locked note blocks the whole cosmetic batch and all direct actions", () 
   const before = calls.length;
 
   bar.update({ notes: [a, b], lockedIds: [b._id] });
-  for (const action of ["auto", "type", "text", "material", "effects", "preset", "stamp", "send", "history", "delete"]) {
+  for (const action of ["text", "material", "effects", "preset", "stamp", "send", "history", "delete"]) {
     assert.equal(q(bar, `[data-action="${action}"]`).disabled, true, `${action} is blocked`);
     assert.match(q(bar, `[data-action="${action}"]`).getAttribute("title"), /being edited/);
   }
+  assert.equal(q(bar, '[data-action="auto"]'), null);
+  assert.equal(q(bar, '[data-action="type"]'), null);
   assert.equal(q(bar, ".jn-selection-notice").hidden, false);
   click(parchment);
   assert.equal(calls.length, before, "the unlocked note is not styled alone");
@@ -530,41 +552,53 @@ test("without canonical callbacks the cosmetic controls stay disabled with a rea
   document.body.append(bar.element);
   bar.update({ notes: [item] });
   assert.deepEqual(controls(bar), [
-    "auto", "type", "material", "text", "effects", "preset", "stamp", "send", "history", "delete"
+    "material", "text", "effects", "preset", "stamp", "send", "history", "delete"
   ]);
-  for (const action of ["auto", "type", "material", "text", "effects"]) {
+  for (const action of ["material", "text", "effects"]) {
     assert.equal(q(bar, `[data-action="${action}"]`).disabled, true);
     assert.match(q(bar, `[data-action="${action}"]`).getAttribute("title"), /Appearance is unavailable/);
   }
+  assert.equal(q(bar, '[data-action="auto"]'), null);
+  assert.equal(q(bar, '[data-action="type"]'), null);
   bar.element.remove();
 });
 
-test("manual types disable Auto, persist when controls reopen, and never write Markdown", () => {
+test("manual custom renderer choices persist and never write Markdown", () => {
   const item = note("RenderingPersistent");
   item.system.body = "# Exact  \n\n![portrait](portrait.png)\n\n- [ ] **raw**\n";
   const original = item.system.body;
-  const values = new Map([[item._id, appearance()]]);
-  const first = makeBar({ notes: [item], values, effective: () => "journalinator:profile" });
+  let rendered = "ext:custom-renderer";
+  const values = new Map([[item._id, appearance({ rendererId: "journalinator:auto" })]]);
+  const first = makeBar({ notes: [item], values, effective: () => rendered });
   try {
-    assert.match(q(first.bar, ".jn-renderer-status").textContent, /Profile/);
+    assert.match(q(first.bar, ".jn-renderer-status").textContent, /Custom card/);
     click(q(first.bar, '[data-action="type"]'));
     assert.ok(q(first.bar, ".jn-note-type-panel").hidden === false);
     assert.equal(q(first.bar, '[data-action="auto"]').querySelector("i.fa-bolt") !== null, true,
       "Auto stays a separate bolt toggle");
-    for (const id of ["journalinator:plain", "journalinator:document", "journalinator:profile"]) {
-      click(q(first.bar, `[data-renderer-id="${id}"]`));
-      first.bar.invalidateAppearance().update({ notes: [item] });
-      assert.equal(q(first.bar, '[data-action="auto"]').getAttribute("aria-pressed"), "false");
-      assert.equal(values.get(item._id).rendererId, id);
-      assert.equal(item.system.body, original);
-      assert.equal(q(first.bar, `[data-renderer-id="${id}"]`).getAttribute("aria-checked"), "true");
-    }
+    click(q(first.bar, '[data-renderer-id="ext:custom-renderer"]'));
+    rendered = "ext:custom-renderer";
+    first.bar.invalidateAppearance().update({ notes: [item] });
+    assert.equal(values.get(item._id).rendererId, "ext:custom-renderer");
+    assert.equal(item.system.body, original);
+    assert.equal(q(first.bar, '[data-action="auto"]').getAttribute("aria-pressed"), "false");
+    assert.equal(q(first.bar, '[data-renderer-id="ext:custom-renderer"]').getAttribute("aria-checked"), "true");
+    click(q(first.bar, '[data-renderer-id="journalinator:plain"]'));
+    rendered = "journalinator:plain";
+    first.bar.invalidateAppearance().update({ notes: [item] });
+    assert.equal(values.get(item._id).rendererId, "journalinator:plain");
+    assert.equal(item.system.body, original);
+    assert.equal(q(first.bar, '[data-action="auto"]'), null,
+      "switching back to a stock renderer retires Auto/Type");
+    assert.equal(q(first.bar, '[data-action="type"]'), null);
     assert.ok(first.calls.every(call => Object.keys(call.patch.note).join() === "rendererId"));
   } finally { first.bar.element.remove(); }
-  const reopened = makeBar({ notes: [item], values });
+  values.set(item._id, appearance({ rendererId: "ext:custom-renderer" }));
+  rendered = "ext:custom-renderer";
+  const reopened = makeBar({ notes: [item], values, effective: () => rendered });
   try {
     click(q(reopened.bar, '[data-action="type"]'));
-    assert.equal(q(reopened.bar, '[data-renderer-id="journalinator:profile"]').getAttribute("aria-checked"), "true");
+    assert.equal(q(reopened.bar, '[data-renderer-id="ext:custom-renderer"]').getAttribute("aria-checked"), "true");
     assert.equal(q(reopened.bar, '[data-action="auto"]').getAttribute("aria-pressed"), "false");
     assert.equal(item.system.body, original);
   } finally { reopened.bar.element.remove(); }
@@ -620,28 +654,30 @@ test("Effects warning belongs only to its openable menu and opening changes no d
   bar.element.remove();
 });
 
-test("Type shows the common effective renderer, keeps Mixed truthful, and never duplicates Auto", () => {
+test("Type shows the common effective custom renderer, keeps Mixed truthful, and never duplicates Auto", () => {
   const a = note("TypeEffectiveA");
   const b = note("TypeEffectiveB");
   const values = new Map([
     [a._id, appearance({ rendererId: "journalinator:auto" })],
     [b._id, appearance({ rendererId: "journalinator:auto" })]
   ]);
-  const effective = new Map([[a._id, "journalinator:profile"], [b._id, "journalinator:profile"]]);
+  const effective = new Map([
+    [a._id, "ext:custom-renderer"], [b._id, "ext:custom-renderer"]
+  ]);
   const { bar } = makeBar({ notes: [a, b], values, effective: id => effective.get(id) });
   const type = q(bar, '[data-action="type"]');
   const auto = q(bar, '[data-action="auto"]');
   try {
     assert.equal(auto.getAttribute("aria-pressed"), "true");
-    assert.match(type.getAttribute("aria-label"), /Profile/);
-    assert.equal(q(bar, ".jn-note-type-choice[data-renderer-id='journalinator:profile']")
+    assert.match(type.getAttribute("aria-label"), /Custom card/);
+    assert.equal(q(bar, ".jn-note-type-choice[data-renderer-id='ext:custom-renderer']")
       .getAttribute("aria-checked"), "true");
-    assert.ok(q(bar, ".jn-note-type-choice[data-renderer-id='journalinator:profile'] .jn-note-type-auto"),
+    assert.ok(q(bar, ".jn-note-type-choice[data-renderer-id='ext:custom-renderer'] .jn-note-type-auto"),
       "the effective row is tagged as Auto, not duplicated as an Auto option");
     assert.equal(q(bar, '.jn-note-type-choice[data-renderer-id="journalinator:auto"]'), null,
       "Auto is controlled only by its direct toggle");
 
-    effective.set(b._id, "journalinator:document");
+    effective.set(b._id, "journalinator:plain");
     bar.setAppearance(facade);
     assert.match(type.getAttribute("aria-label"), /Mixed/);
     assert.equal(type.classList.contains("is-mixed"), true);
@@ -659,7 +695,7 @@ test("freezing Auto fails atomically when any effective renderer is unresolved",
     [a._id, appearance({ rendererId: "journalinator:auto" })],
     [b._id, appearance({ rendererId: "journalinator:auto" })]
   ]);
-  const effective = new Map([[a._id, "journalinator:profile"], [b._id, null]]);
+  const effective = new Map([[a._id, "ext:custom-renderer"], [b._id, null]]);
   const { bar, rendererBatches, calls } = makeBar({
     notes: [a, b], values, effective: id => effective.get(id)
   });

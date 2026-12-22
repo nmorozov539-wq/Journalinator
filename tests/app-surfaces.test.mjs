@@ -387,9 +387,9 @@ test("stats, vault, secret and location controls are absent from the app", async
       assert.equal(host.querySelector(selector), null, `${selector} is removed`);
     }
     assert.equal(host.querySelector(".journalinator-root").classList.contains("jn-gm-view"), false);
-    const layoutValues = [...host.querySelectorAll('.jn-find-layouts [data-find-chip]')]
-      .map(chip => chip.dataset.value);
-    assert.deepEqual(layoutValues, ["", "plain", "profile"]);
+    assert.equal(host.querySelector(".jn-find-layouts"), null,
+      "obsolete Plain/Profile search chips are removed");
+    assert.equal(host.querySelector('[data-find-chip^="layout:"]'), null);
     assert.equal(host.querySelector('.journalinator-filters input[value="location"]'), null);
     assert.equal(host.querySelector('.journalinator-filters input[value="memo"]'), null);
     assert.equal(host.querySelectorAll('.journalinator-filters input[data-kind]').length, 0,

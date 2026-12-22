@@ -13,8 +13,9 @@ import { requestEditReply } from "../../socket.mjs";
 import { clientSessionId } from "../../edit-session.mjs";
 import {
   creationEntryLabel, creationPlacementForEntry, createNoteFromEntry, createNoteFromMenu,
-  openCreationPicker, personalNotePresets, resolveCreationSelection
-} from "../note-dialog.mjs";
+  isBuiltinCreationEntry, isBuiltinCreationId, openCreationPicker, ordinaryCreationEntry,
+  personalNotePresets, resolveCreationSelection
+} from "../creation-menu.mjs";
 import { createNoteFromQuery } from "../../templates.mjs";
 import { normalizeCreationTypeId } from "../../creation-provenance.mjs";
 import {
@@ -29,7 +30,8 @@ import { boardForPoint } from "../../visual-boards.mjs";
 
 const MODULE_ID = "fvtt-journalinator";
 const NOTE_CREATION_SETTING = "noteCreation";
-const DEFAULT_CREATION_SELECTION = Object.freeze({ type: "entry", id: "blank", label: "Blank" });
+const ORDINARY_CREATION_SELECTION = Object.freeze({ type: "entry", id: "blank" });
+const DEFAULT_CREATION_SELECTION = ORDINARY_CREATION_SELECTION;
 export const CARD_ARRIVAL_TIMEOUT_MS = 2000;
 
 /**
@@ -65,6 +67,10 @@ export function waitForCreationCard(canvas, noteId, {
 function normalizeStoredSelection(value) {
   if (!value || (value.type !== "entry" && value.type !== "preset")) return null;
   if (typeof value.id !== "string" || !value.id) return null;
+  // Stale stored defaults naming the retired starter templates collapse to the ordinary note.
+  if (value.type === "entry" && isBuiltinCreationId(value.id)) {
+    return { ...ORDINARY_CREATION_SELECTION };
+  }
   return {
     type: value.type,
     id: value.id,
@@ -254,24 +260,39 @@ export function createCreationController(host) {
 
   function selectionName(data = selectionData()) {
     if (data.resolved.ok) {
-      return data.resolved.preset
-        ? data.resolved.preset.label
-        : creationEntryLabel(data.resolved.entry, t);
+      if (data.resolved.preset) return data.resolved.preset.label;
+      if (isBuiltinCreationEntry(data.resolved.entry)) return t("JN.Creation.NewNoteButton");
+      return creationEntryLabel(data.resolved.entry, t);
     }
     return host._creationSelection?.label
       ?? host._creationSelection?.id
       ?? "";
   }
 
+  function ordinaryEntry() {
+    return ordinaryCreationEntry(entries());
+  }
+
+  function ordinaryChoice() {
+    const entry = ordinaryEntry();
+    return entry ? { entry, appearance: null, bodyOverride: null } : null;
+  }
+
   /** Publishes the current entries/presets/selection to the private workspace tooling. */
   function applyPrivateContext() {
+    // Private double-click always creates the effective choice directly: the ordinary note
+    // when nothing personal is starred, or the starred look/custom entry when applicable.
+    const selection = host._creationDefaultEnabled
+      ? host._creationSelection
+      : ORDINARY_CREATION_SELECTION;
     host._privateWorkspace()?.setCreationContext?.({
       entries: entries(),
       presets: presets(),
-      selection: host._creationSelection,
-      defaultEnabled: host._creationDefaultEnabled,
+      selection,
+      defaultEnabled: true,
       onDefaultChange: (enabled, selection) => {
         if (selection) setSelection(selection);
+        else if (!enabled) setSelection(ORDINARY_CREATION_SELECTION);
         setDefaultEnabled(enabled);
       },
       onSelect: next => setSelection(next)
@@ -280,15 +301,19 @@ export function createCreationController(host) {
 
   function setSelection(selection, { persist = true } = {}) {
     if (!selection || (selection.type !== "entry" && selection.type !== "preset")) return;
-    const id = selection.type === "preset"
+    let id = selection.type === "preset"
       ? String(selection.id ?? "")
       : normalizeCreationTypeId(selection.id);
     if (!id) return;
-    host._creationSelection = Object.freeze({
-      type: selection.type,
-      id,
-      ...(selection.label ? { label: String(selection.label) } : {})
-    });
+    if (selection.type === "entry" && isBuiltinCreationId(id)) {
+      host._creationSelection = Object.freeze({ ...ORDINARY_CREATION_SELECTION });
+    } else {
+      host._creationSelection = Object.freeze({
+        type: selection.type,
+        id,
+        ...(selection.label ? { label: String(selection.label) } : {})
+      });
+    }
     if (persist) writeCreationState(host);
     applyPrivateContext();
     updateLabels();
@@ -307,7 +332,10 @@ export function createCreationController(host) {
   /** Keeps the New-note main button's accessible name in step with the current default. */
   function updateLabels() {
     const data = selectionData();
-    const label = host._creationDefaultEnabled && data.resolved.ok
+    const resolved = data.resolved;
+    const personalized = host._creationDefaultEnabled && resolved.ok
+      && !(resolved.kind === "entry" && isBuiltinCreationEntry(resolved.entry));
+    const label = personalized
       ? t("JN.Creation.CreateEntry", { name: selectionName(data) })
       : t("JN.Creation.NewNoteButton");
     for (const selector of [".journalinator-new", ".journalinator-private-new"]) {
@@ -362,6 +390,10 @@ export function createCreationController(host) {
         anchor?.setAttribute?.("aria-expanded", "false");
       }
     });
+    if (!menu) {
+      anchor?.setAttribute?.("aria-expanded", "false");
+      return null;
+    }
     anchor?.setAttribute?.("aria-expanded", "true");
     activeMenu = menu;
     const close = menu?.close;
@@ -409,20 +441,14 @@ export function createCreationController(host) {
     };
   }
 
-  function blankEntry() {
-    const list = entries();
-    return list.find(entry => entry.id === "blank") ?? list[0] ?? null;
-  }
-
-  /** Default on: the stored choice. Default off: the built-in Blank note. */
+  /** Default on: the stored personal/custom choice. Default off: the one ordinary note. */
   function toolbarChoice() {
     if (shortcutChoice) return shortcutChoice;
     if (host._creationDefaultEnabled) {
       const data = selectionData();
       return data.resolved.ok ? choiceFromResolved(data.resolved) : null;
     }
-    const entry = blankEntry();
-    return entry ? { entry, appearance: null, bodyOverride: null } : null;
+    return ordinaryChoice();
   }
 
   async function createChoiceAt(choice, { x, y }) {
@@ -480,18 +506,19 @@ export function createCreationController(host) {
     return placeChoiceAt(choiceFromResolved(resolved), point);
   }
 
-  /** Board double-click creates the starred default, otherwise opens the type chooser. */
+  /** Board double-click creates the starred look/custom entry or the ordinary note directly. */
   function openMenuAt(x, y, { clientX, clientY } = {}) {
     if (!host._sharedWritable()) {
       if (!game.users?.activeGM) ui.notifications?.warn(t("JN.Notices.NoGM"));
       else host._warnIncompatible();
       return null;
     }
-    const data = selectionData();
-    if (host._creationDefaultEnabled && data.resolved.ok) {
-      void placeChoiceAt(choiceFromResolved(data.resolved), { x, y });
+    const choice = toolbarChoice();
+    if (choice) {
+      void placeChoiceAt(choice, { x, y });
       return null;
     }
+    // A vanished custom default keeps its recovery picker; stock starters are gone.
     const canvas = host._sharedCanvas();
     const root = canvas.root;
     const rect = root.getBoundingClientRect?.() ?? { left: 0, top: 0 };
@@ -563,9 +590,8 @@ export function createCreationController(host) {
   }
 
   /**
-   * Ctrl/Cmd+N begins creation with one-shot placement. A configured default arms directly;
-   * otherwise the existing type chooser opens anchored to the Note control. The stored default
-   * is never changed by this choice.
+   * Ctrl/Cmd+N begins one-shot placement directly with the starred look/custom entry or the
+   * ordinary note. Only a vanished custom default falls back to the recovery picker.
    */
   function beginShortcutPlacement() {
     const current = activeCanvas();
@@ -578,12 +604,11 @@ export function createCreationController(host) {
       else host._warnIncompatible();
       return false;
     }
+    const choice = toolbarChoice();
+    if (choice) return armShortcutChoice(choice);
     const data = selectionData();
-    if (host._creationDefaultEnabled && data.resolved.ok) {
-      return armShortcutChoice(choiceFromResolved(data.resolved));
-    }
     shortcutChoice = null;
-    return openPicker(noteButton(), {
+    const menu = openPicker(noteButton(), {
       createOnSelect: true,
       persistSelection: false,
       createSelection: selection => {
@@ -597,6 +622,8 @@ export function createCreationController(host) {
         return armShortcutChoice(choiceFromResolved(resolved));
       }
     });
+    if (!menu) ui.notifications?.warn(t("JN.Creation.UnavailableNotice"));
+    return menu;
   }
 
   async function createToolbarNoteAt(x, y) {
@@ -666,32 +693,32 @@ export function createCreationController(host) {
     return result;
   }
 
-  /** Creates the viewer's chosen entry at the existing viewport-centered spot. */
+  /** Creates the effective default (ordinary note unless a personal look is starred). */
   async function createSelectedNote(position = null) {
-    const data = selectionData();
-    if (!data.resolved.ok) {
+    const choice = toolbarChoice();
+    if (!choice?.entry) {
       ui.notifications?.warn(t("JN.Creation.UnavailableNotice"));
       return null;
     }
     const spot = position ?? host._sharedCanvas().newCardPosition(220, 120);
-    return createChoiceAt(choiceFromResolved(data.resolved), spot);
+    return createChoiceAt(choice, spot);
   }
 
   async function createSelectedPrivateNote() {
     const workspace = host._privateWorkspace();
     if (!workspace.page) return null;
-    const data = selectionData();
-    if (!data.resolved.ok) {
+    const choice = toolbarChoice();
+    if (!choice?.entry) {
       ui.notifications?.warn(t("JN.Creation.UnavailableNotice"));
       return null;
     }
     applyPrivateContext();
     const position = workspace.canvas.newCardPosition();
-    return workspace.createFromEntry(data.resolved.entry, {
+    return workspace.createFromEntry(choice.entry, {
       x: position.x,
       y: position.y,
-      appearance: data.resolved.appearance ?? null,
-      bodyOverride: data.resolved.preset?.content ?? null
+      appearance: choice.appearance ?? null,
+      bodyOverride: choice.bodyOverride ?? null
     });
   }
 

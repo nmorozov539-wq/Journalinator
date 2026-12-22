@@ -1078,9 +1078,10 @@ export class NoteEditorSession {
       };
     }
 
-    // The server accepted older text; newer typing remains dirty and keeps its draft.
+    // The server accepted older text; newer typing remains an ordinary dirty draft for the
+    // queued autosave. It is not a lost save (the live body differs from acknowledgedBody), so
+    // it must not become an unresolved recovery copy while keystrokes are still arriving.
     this._dirty = true;
-    this._draftUnresolved = true;
     this._rememberAccepted(snapshot.body, this._confirmedRevision, ackHash ?? snapshot.bodyHash);
     if (this._dirtySince == null) this._dirtySince = this._now();
     this._writeDraftNow(null);

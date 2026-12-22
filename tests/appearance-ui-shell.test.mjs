@@ -48,7 +48,7 @@ const { default: JournalApp, pickAppearanceImage } = await import("../scripts/ap
 const { notesStore } = await import("../scripts/store/notes-store.mjs");
 const { bindOwnedAppearanceRoot } = await import("../scripts/app/appearance-roots.mjs");
 const { applyTheme, getTheme } = await import("../scripts/styles/themes.mjs");
-const { openCreationMenu } = await import("../scripts/app/creation-menu.mjs");
+const { openCreationPicker } = await import("../scripts/app/creation-menu.mjs");
 const { buildImageDialog } = await import("../scripts/app/image-dialog.mjs");
 const { createHistoryDialog } = await import("../scripts/app/history-dialog.mjs");
 
@@ -147,7 +147,7 @@ test("the Appearance button opens the curated desk panel and binds --jn-ap-* tok
   }
 });
 
-test("New note is a main create button with a small type-menu chevron", async () => {
+test("New note is a direct create button and its chevron suppresses an empty stock menu", async () => {
   await startAppearanceRuntime();
   const { app, host, redraw } = await mountApp();
   try {
@@ -171,26 +171,15 @@ test("New note is a main create button with a small type-menu chevron", async ()
     }));
     await new Promise(resolve => setTimeout(resolve, 50));
     assert.equal(notesStore.getAllNotes().length, before + 1);
-    assert.equal(notesStore.getAllNotes().at(-1).system.creationTypeId, "blank");
+    const created = notesStore.getAllNotes().at(-1);
+    assert.equal(created.system.creationTypeId, "blank");
+    assert.equal(created.system.body, "", "the main button creates an ordinary note");
     assert.equal(host.querySelector(".journalinator-new").getAttribute("aria-pressed"), "false");
 
     host.querySelector(".journalinator-new-menu").click();
-    const menu = document.querySelector(".jn-creation-picker");
-    assert.ok(menu, "the chevron opens the creation picker");
-    assert.equal(host.querySelector(".journalinator-new-menu").getAttribute("aria-expanded"), "true");
-    assert.deepEqual(
-      [...menu.querySelectorAll("[data-creation-entry]")].map(row => row.dataset.creationEntry),
-      ["blank", "document", "profile"]
-    );
-    assert.ok(menu.querySelector('[data-creation-entry="document"] .jn-note-preview'));
-    assert.ok(menu.querySelector(".jn-default-star"), "the default star is present");
-
-    const count = notesStore.getAllNotes().length;
-    menu.querySelector('[data-creation-entry="document"]').click();
-    await new Promise(resolve => setTimeout(resolve, 20));
-    assert.equal(notesStore.getAllNotes().length, count,
-      "choosing from the chevron menu only stores the type");
-    assert.equal(document.querySelector(".jn-creation-picker"), null);
+    assert.equal(document.querySelector(".jn-creation-picker"), null,
+      "no saved looks or custom entries means no pointless chevron menu");
+    assert.equal(host.querySelector(".journalinator-new-menu").getAttribute("aria-expanded"), "false");
     await redraw();
     assert.ok(host.querySelector(".journalinator-new"), "the note tool survives a rerender");
     assert.ok(host.querySelector(".journalinator-new-menu"));
@@ -372,11 +361,20 @@ test("owned dialog roots receive tokens and dispose only their own values", asyn
 
 test("body-mounted creation and image dialogs bind and dispose their own appearance root", async () => {
   await startAppearanceRuntime();
-  const menu = openCreationMenu({ anchor: document.body, onChoose() {}, t: key => key });
-  assert.match(menu.element.style.getPropertyValue("--jn-ap-base"), /^#[0-9a-f]{6}$/i);
-  menu.close();
-  assert.equal(menu.element.style.getPropertyValue("--jn-ap-base"), "",
-    "creation menu restores its owned properties on close");
+  const picker = openCreationPicker({
+    entries: [{
+      id: "ext:shell-note", label: "Shell note", description: "", rendererId: "journalinator:auto",
+      seed: { body: "", layout: "plain", template: null },
+      preview: { variant: "custom", heading: false, lines: 0, image: false }
+    }],
+    selection: null,
+    t: key => key
+  });
+  assert.ok(picker);
+  assert.match(picker.element.style.getPropertyValue("--jn-ap-base"), /^#[0-9a-f]{6}$/i);
+  picker.close({ restoreFocus: false });
+  assert.equal(picker.element.style.getPropertyValue("--jn-ap-base"), "",
+    "creation picker restores its owned properties on close");
 
   const dialog = buildImageDialog({ t: key => key });
   assert.match(dialog.element.style.getPropertyValue("--jn-ap-base"), /^#[0-9a-f]{6}$/i);

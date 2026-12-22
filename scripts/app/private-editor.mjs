@@ -181,7 +181,8 @@ export default class PrivateNoteEditor {
   }
 
   focusDestination(focus) {
-    const textarea = this.editor?.root?.querySelector?.("textarea.jn-source-input");
+    const root = this.editor?.root;
+    const textarea = root?.querySelector?.("textarea.jn-source-input");
     if (!textarea) return false;
     const value = textarea.value ?? "";
     let caret = 0;
@@ -190,6 +191,10 @@ export default class PrivateNoteEditor {
       const first = end < 0 ? value : value.slice(0, end);
       const match = /^( {0,3}#{1,6})(?:[ \t]+)?/.exec(first);
       caret = match ? Math.min(match[0].length, value.length) : 0;
+    }
+    if (root?.dataset?.editorMode === "visual" && this.editor?._imageEditor?._focusDescriptor) {
+      this.editor._imageEditor._focusDescriptor({ kind: "body", offset: caret });
+      return true;
     }
     try {
       textarea.focus({ preventScroll: true });

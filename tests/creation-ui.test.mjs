@@ -10,7 +10,7 @@ for (const key of ["document", "window", "Node", "HTMLElement", "Event", "Keyboa
 const {
   CREATION_CHOICES, buildCreationPayload, buildCreationPayloadFromEntry, createNoteFromMenu,
   createNoteFromEntry, openCreationMenu, openCreationPicker, getCreationChoice,
-  creationSeedForEntry
+  creationSeedForEntry, personalNotePresets, resolveCreationSelection
 } = await import("../scripts/app/creation-menu.mjs");
 const { createNoteFromTemplate, DOCUMENT_SEED, PROFILE_SEED } =
   await import("../scripts/templates.mjs");
@@ -61,32 +61,14 @@ test("the three templates carry the exact initial body, layout, skin and focus",
   });
 });
 
-test("Enter activates the first choice and Escape closes without creating", () => {
+test("the legacy starter chooser immediately chooses the ordinary note and mounts no menu", () => {
+  document.body.innerHTML = "";
   const chosen = [];
-  const first = openCreationMenu({ clientX: 20, clientY: 30, onChoose: id => chosen.push(id), t });
-  const items = [...first.element.querySelectorAll(".jn-creation-choice")];
-  assert.equal(items.length, 3);
-  assert.equal(document.activeElement, items[0], "first choice is focused");
-  items[0].dispatchEvent(new KeyboardEvent("keydown", {
-    key: "Enter", bubbles: true, cancelable: true
-  }));
+  const menu = openCreationMenu({ clientX: 20, clientY: 30, onChoose: id => chosen.push(id), t });
+  assert.equal(menu, null);
   assert.deepEqual(chosen, ["blank"]);
-  assert.equal(first.element.isConnected, false);
-
-  const second = openCreationMenu({ clientX: 20, clientY: 30, onChoose: id => chosen.push(id), t });
-  second.element.dispatchEvent(new KeyboardEvent("keydown", {
-    key: "Escape", bubbles: true, cancelable: true
-  }));
-  assert.equal(second.element.isConnected, false);
-  assert.deepEqual(chosen, ["blank"], "Escape creates nothing");
-});
-
-test("clicking a menu choice reports that template", () => {
-  const chosen = [];
-  const menu = openCreationMenu({ clientX: 10, clientY: 10, onChoose: id => chosen.push(id), t });
-  menu.element.querySelector('[data-template="document"]').click();
-  assert.deepEqual(chosen, ["document"]);
-  assert.equal(menu.element.isConnected, false);
+  assert.equal(document.querySelector(".jn-creation-menu"), null,
+    "no stock Blank/Document/Profile menu is mounted");
 });
 
 test("creation payload is one createNote message (Blank requests no creation-time lease)", () => {
@@ -309,14 +291,26 @@ test("createNoteFromEntry sends one atomic message and never adds a post-create 
   assert.equal(result.note.creationTypeId, "provider-doc");
 });
 
-test("openCreationPicker renders safe structural previews and grouped presets", () => {
+const providerEntry = Object.freeze({
+  id: "provider-doc",
+  label: "Provider document",
+  description: "Provider seed",
+  rendererId: "journalinator:document",
+  seed: { body: "# Provider\n\nSeeded", layout: "plain", template: null },
+  preview: { variant: "custom", heading: true, lines: 3, image: false }
+});
+
+test("openCreationPicker hides stock starters and renders custom entries plus grouped presets", () => {
+  document.body.innerHTML = "";
   const preset = {
     id: "user-test:blue", label: "Blue Document", creationTypeId: "document",
     values: { note: structuredClone(NOTE_DEFAULTS) }
   };
   const entries = [
     { id: "blank", label: "Blank", description: "", preview: { variant: "blank", heading: false, lines: 0, image: false } },
-    { id: "document", label: "Document", description: "", preview: { variant: "document", heading: true, lines: 4, image: false } }
+    { id: "document", label: "Document", description: "", preview: { variant: "document", heading: true, lines: 4, image: false } },
+    { id: "profile", label: "Profile", description: "", preview: { variant: "profile", heading: true, lines: 2, image: true } },
+    providerEntry
   ];
   const picked = [];
   const menu = openCreationPicker({
@@ -326,14 +320,85 @@ test("openCreationPicker renders safe structural previews and grouped presets", 
     onSelect: selection => picked.push(selection),
     t: (key, data) => data ? `${key}:${data.name}` : key
   });
-  assert.equal(menu.element.querySelector(".jn-preview-row[aria-checked='true']")?.dataset.creationEntry, "blank");
-  assert.equal(menu.element.querySelectorAll('[role="menuitemradio"]').length, 3);
+  assert.ok(menu);
+  for (const id of ["blank", "document", "profile"]) {
+    assert.equal(menu.element.querySelector(`[data-creation-entry="${id}"]`), null,
+      `stock starter ${id} is not offered`);
+  }
+  assert.equal(menu.element.querySelectorAll('[role="menuitemradio"]').length, 2,
+    "one custom tile plus one preset chip, no stock tiles");
+  assert.ok(menu.element.querySelector('[data-creation-entry="provider-doc"] .jn-note-preview'));
   assert.ok(menu.element.querySelector('[data-creation-preset="user-test:blue"] .jn-preset-chip-swatch'));
+  assert.equal(menu.element.querySelector('[data-creation-preset="user-test:blue"] .jn-preview-hint'), null,
+    "preset chips do not advertise retired stock types");
   assert.equal(menu.element.textContent.includes("<script"), false);
 
-  menu.rows.find(row => row.dataset.creationEntry === "document").click();
-  assert.deepEqual(picked.map(item => item.id), ["document"]);
+  menu.rows.find(row => row.dataset.creationEntry === "provider-doc").click();
+  assert.deepEqual(picked.map(item => item.id), ["provider-doc"]);
   assert.equal(menu.element.isConnected, false);
+});
+
+test("a picker with only stock entries or no choices never mounts a pointless empty menu", () => {
+  document.body.innerHTML = "";
+  const stock = [
+    { id: "blank", label: "Blank", description: "" },
+    { id: "document", label: "Document", description: "" },
+    { id: "profile", label: "Profile", description: "" }
+  ];
+  assert.equal(openCreationPicker({
+    entries: stock, selection: { type: "entry", id: "blank" }, flatPresets: true, t: key => key
+  }), null);
+  assert.equal(openCreationPicker({
+    entries: stock, presets: [], selection: { type: "entry", id: "document" },
+    showDefaultToggle: true, defaultEnabled: true, t: key => key
+  }), null);
+  assert.equal(document.querySelector(".jn-creation-picker"), null);
+});
+
+test("stale built-in selections and starred personal looks resolve to one ordinary note", () => {
+  const entries = [
+    { id: "blank", label: "Blank" },
+    { id: "document", label: "Document" },
+    { id: "profile", label: "Profile" },
+    providerEntry
+  ];
+  const documentPreset = {
+    id: "user-test:blue", label: "Blue Document", creationTypeId: "document",
+    values: { note: structuredClone(NOTE_DEFAULTS) }
+  };
+  for (const id of ["blank", "document", "profile"]) {
+    const resolved = resolveCreationSelection({ type: "entry", id }, { entries });
+    assert.equal(resolved.ok, true);
+    assert.equal(resolved.entry.id, "blank", `${id} defaults to the ordinary note`);
+    assert.equal(creationSeedForEntry(resolved.entry).body, "");
+  }
+  const presetResult = resolveCreationSelection(
+    { type: "preset", id: documentPreset.id }, { entries, presets: [documentPreset] }
+  );
+  assert.equal(presetResult.ok, true);
+  assert.equal(presetResult.entry.id, "blank", "starred personal look uses the ordinary note base");
+  const seed = creationSeedForEntry(presetResult.entry);
+  assert.equal(seed.body, "", "no legacy Document starter body");
+  assert.equal(seed.layout, "plain");
+  assert.equal(seed.template, null);
+  assert.equal(presetResult.creationTypeId, "blank");
+  assert.ok(presetResult.appearance, "the personal look is still copied");
+
+  const listed = personalNotePresets({
+    presets: { list: () => [{ ...documentPreset, creationTypeId: undefined }] }
+  }, "test");
+  assert.equal(listed.length, 1, "a type-less personal note look stays accessible");
+  assert.equal(listed[0].creationTypeId, "blank");
+
+  const customPreset = {
+    id: "user-test:custom", label: "Provider look", creationTypeId: "provider-doc",
+    values: { note: structuredClone(NOTE_DEFAULTS) }
+  };
+  const custom = resolveCreationSelection(
+    { type: "preset", id: customPreset.id }, { entries, presets: [customPreset] }
+  );
+  assert.equal(custom.ok, true);
+  assert.equal(custom.entry.id, "provider-doc", "custom entries remain reachable");
 });
 
 test("the creation picker supports roving arrows, Escape focus restore and outside click", () => {
@@ -342,13 +407,13 @@ test("the creation picker supports roving arrows, Escape focus restore and outsi
   anchor.textContent = "chevron";
   document.body.append(anchor);
   const entries = [
-    { id: "blank", label: "Blank", preview: { variant: "blank", heading: false, lines: 0, image: false } },
-    { id: "document", label: "Document", preview: { variant: "document", heading: true, lines: 2, image: false } }
+    { ...providerEntry, id: "provider-one", label: "Provider one" },
+    { ...providerEntry, id: "provider-two", label: "Provider two" }
   ];
   const menu = openCreationPicker({
     anchor,
     entries,
-    selection: { type: "entry", id: "blank" },
+    selection: { type: "entry", id: "provider-one" },
     t: key => key
   });
   const [first, second] = menu.rows;
@@ -366,30 +431,36 @@ test("the creation picker supports roving arrows, Escape focus restore and outsi
   const outsideMenu = openCreationPicker({
     anchor,
     entries,
-    selection: { type: "entry", id: "blank" },
+    selection: { type: "entry", id: "provider-one" },
     t: key => key
   });
   document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
   assert.equal(outsideMenu.element.isConnected, false, "outside click closes the picker");
 });
 
-test("the Profile preview uses the real wide image band and always-visible default star", () => {
-  const entries = [
-    { id: "blank", label: "Blank", description: "Empty", preview: { variant: "blank" } },
-    { id: "document", label: "Document", description: "Title", seed: { layout: "plain" }, preview: { variant: "document" } },
-    { id: "profile", label: "Profile", description: "Title and portrait", seed: { layout: "profile" }, preview: { variant: "profile" } }
-  ];
+test("custom previews keep the wide image band and always-visible default star", () => {
+  const profileEntry = {
+    id: "provider-profile", label: "Profile preview", description: "Title and portrait",
+    rendererId: "journalinator:profile",
+    seed: { body: "", layout: "profile", template: null },
+    preview: { variant: "profile", heading: true, lines: 2, image: true }
+  };
   const menu = openCreationPicker({
-    entries,
-    selection: { type: "entry", id: "blank" },
+    entries: [
+      { id: "profile", label: "Profile", description: "Title and portrait", seed: { layout: "profile" }, preview: { variant: "profile" } },
+      profileEntry
+    ],
+    selection: { type: "entry", id: "provider-profile" },
     showDefaultToggle: true,
     defaultEnabled: true,
     t: key => key
   });
   try {
-    const profile = menu.element.querySelector('[data-creation-entry="profile"]');
+    assert.equal(menu.element.querySelector('[data-creation-entry="profile"]'), null,
+      "the stock Profile entry is suppressed");
+    const profile = menu.element.querySelector('[data-creation-entry="provider-profile"]');
     assert.ok(profile.querySelector(".jn-note-preview-image"),
-      "the preview shows Profile's wide image band under the title");
+      "the preview shows the wide image band under the title");
     assert.ok(profile.querySelector(".jn-note-preview-title"));
     const preview = profile.querySelector(".jn-note-preview");
     assert.match(preview.style.getPropertyValue("--jn-preview-paper"), /--jn-sc-paper-/,

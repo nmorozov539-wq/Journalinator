@@ -211,16 +211,27 @@ test('stamp panel belongs to the compact inspector and Escape restores its trigg
 });
 
 test("right-side popovers are exclusive and close on outside pointer-down or Escape", () => {
-  const canvas = makeCanvas();
+  const canvas = new JournalCanvas({
+    onSelectNote() {},
+    resolveNoteAppearance: () => ({ rendererId: "ext:inspector-custom" })
+  });
+  document.body.append(canvas.root);
+  canvas.root.getBoundingClientRect = () => fakeRect(1000, 800);
+  canvas.update([note], layout);
   const outside = document.createElement("div");
   document.body.append(outside);
   try {
-    canvas.callbacks.resolveNoteAppearance = () => ({ rendererId: "journalinator:auto" });
-    canvas.selectionBar.setAppearance({ definitions: { list: () => [] } });
+    const customRenderer = { id: "ext:inspector-custom", label: "Inspector custom", labelKey: null };
+    canvas.selectionBar.setAppearance({
+      definitions: {
+        list: options => options?.kind === "note-renderer" ? [customRenderer] : []
+      }
+    });
     canvas.selection.setSelection([note._id], note._id);
     const bar = canvas.selectionBar.element;
     const materialTrigger = bar.querySelector('[data-action="material"]');
     const typeTrigger = bar.querySelector('[data-action="type"]');
+    assert.ok(typeTrigger, "explicit custom renderer fixture keeps the Type control available");
     materialTrigger.disabled = false;
     typeTrigger.disabled = false;
     materialTrigger.click();

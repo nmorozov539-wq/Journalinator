@@ -1357,6 +1357,112 @@
   text-align: center;
 }
 
+/* Note03 content-owned images: plain borderless photos with a quiet caption in
+   the same side-layout grid row; side layouts stack at narrow usable widths. */
+.jn-canvas .jn-card .jn-note-body .jn-image {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  margin: .65em 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.jn-canvas .jn-card .jn-note-body .jn-image-left,
+.jn-canvas .jn-card .jn-note-body .jn-image-right {
+  display: grid;
+  column-gap: 18px;
+  align-items: stretch;
+  grid-template-columns: 42% minmax(0, 1fr);
+}
+.jn-canvas .jn-card .jn-note-body .jn-image-right {
+  grid-template-columns: minmax(0, 1fr) 42%;
+}
+.jn-canvas .jn-card .jn-note-body .jn-image-left .jn-image-photo {
+  grid-column: 1;
+  grid-row: 1;
+}
+.jn-canvas .jn-card .jn-note-body .jn-image-left .jn-image-caption {
+  grid-column: 2;
+  grid-row: 1;
+}
+.jn-canvas .jn-card .jn-note-body .jn-image-right .jn-image-photo {
+  grid-column: 2;
+  grid-row: 1;
+}
+.jn-canvas .jn-card .jn-note-body .jn-image-right .jn-image-caption {
+  grid-column: 1;
+  grid-row: 1;
+}
+.jn-canvas .jn-card .jn-note-body .jn-image-photo {
+  display: block;
+  align-self: start;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  object-fit: contain;
+}
+.jn-canvas .jn-card .jn-note-body .jn-image-caption {
+  align-self: stretch;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: color-mix(in srgb, currentColor 80%, transparent);
+  font-family: inherit;
+  font-size: .84em;
+  font-style: normal;
+  font-weight: 400;
+  line-height: 1.45;
+  text-align: left;
+}
+.jn-canvas .jn-card .jn-note-body .jn-image-inline .jn-image-caption {
+  margin-top: .35em;
+}
+.jn-canvas .jn-card .jn-note-body .jn-image-caption :is(p, h1, h2, h3, h4, h5, h6) {
+  margin: 0 0 .35em;
+  padding: 0;
+  color: inherit;
+  font-family: inherit;
+  font-size: 1em;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: left;
+}
+.jn-canvas .jn-card .jn-note-body .jn-image-caption > :last-child {
+  margin-bottom: 0;
+}
+@container jn-note (max-width: 299.98px) {
+  .jn-canvas .jn-card .jn-note-body .jn-image-left,
+  .jn-canvas .jn-card .jn-note-body .jn-image-right {
+    grid-template-columns: minmax(0, 1fr);
+    column-gap: 0;
+    row-gap: .35em;
+  }
+  .jn-canvas .jn-card .jn-note-body .jn-image-left .jn-image-photo,
+  .jn-canvas .jn-card .jn-note-body .jn-image-right .jn-image-photo {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .jn-canvas .jn-card .jn-note-body .jn-image-left .jn-image-caption,
+  .jn-canvas .jn-card .jn-note-body .jn-image-right .jn-image-caption {
+    grid-column: 1;
+    grid-row: 2;
+  }
+}
+
 /* --- Stamps: rubber-stamp ink ----------------------------------------------------------------
  * Stamps are big, flat ink impressions rather than wax discs. The bundled glyph supplies only
  * the shape (its alpha); colour comes from the stamp's stored colour, deepened toward a dark ink,

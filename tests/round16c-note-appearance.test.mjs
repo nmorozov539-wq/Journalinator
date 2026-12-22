@@ -28,6 +28,22 @@ const t = key => key;
 const literal = value => ({ type: "literal", value });
 const registry = createRegistry();
 installGeneratedBuiltins(registry);
+registry.register({
+  schemaVersion: 1,
+  id: "ext:round16c-custom",
+  provider: "ext",
+  kind: "note-renderer",
+  label: "Round16c custom",
+  labelKey: null,
+  preview: null,
+  defaults: { sizing: { widths: [240, 320], minHeight: 130, padding: 20 } },
+  renderer: {
+    apiVersion: 1,
+    supports: () => true,
+    detect: () => true,
+    render: ({ renderMarkdown }) => ({ html: renderMarkdown("round16c"), measureKey: "round16c" })
+  }
+});
 const facade = {
   definitions: {
     list: options => registry.list(options),
@@ -125,6 +141,7 @@ test("nonstamp note controls refresh from the appearance envelope without a body
       for (const entry of entries) commit({ note: { rendererId: entry.rendererId } });
       return true;
     },
+    resolveEffectiveRendererId: () => "ext:round16c-custom",
     onSaveNotePreset: async () => ({ ok: true }),
     hasStoredNoteAppearance: () => true
   });
@@ -172,11 +189,11 @@ test("nonstamp note controls refresh from the appearance envelope without a body
     assert.equal(bar.element.querySelector(".jn-ap-note-torn-enabled").checked, true);
 
     click(bar.element.querySelector('[data-action="type"]'));
-    click(bar.element.querySelector('.jn-note-type-choice[data-renderer-id="journalinator:document"]'));
+    click(bar.element.querySelector('.jn-note-type-choice[data-renderer-id="ext:round16c-custom"]'));
     await tick();
     bar.update({ notes: [note] });
     assert.equal(bar.element.querySelector(
-      '.jn-note-type-choice[data-renderer-id="journalinator:document"]').getAttribute("aria-checked"), "true");
+      '.jn-note-type-choice[data-renderer-id="ext:round16c-custom"]').getAttribute("aria-checked"), "true");
 
     click(bar.element.querySelector('[data-action="auto"]'));
     await tick();
@@ -232,6 +249,42 @@ test("direct Foundry GM note controls render repeated font, ink, paper, effects 
   const { startAppearanceRuntime, disposeAppearanceRuntime } =
     await import("../scripts/appearance/runtime.mjs");
   await startAppearanceRuntime();
+  const registerRound16cRenderer = id => {
+    game.journalinator.appearance.definitions.register({
+      schemaVersion: 1,
+      id,
+      provider: "ext",
+      kind: "note-renderer",
+      label: id === "ext:round16c-alt" ? "Round16c alt" : "Round16c custom",
+      labelKey: null,
+      preview: null,
+      defaults: { sizing: { widths: [240, 320], minHeight: 130, padding: 20 } },
+      renderer: {
+        apiVersion: 1,
+        supports: () => true,
+        detect: () => true,
+        render: ({ renderMarkdown }) => ({ html: renderMarkdown("round16c"), measureKey: "round16c" })
+      }
+    });
+  };
+  for (const id of ["ext:round16c-custom", "ext:round16c-alt"]) {
+    if (!game.journalinator.appearance.definitions.get("note-renderer", id)) {
+      registerRound16cRenderer(id);
+    }
+  }
+  const { NOTE_DEFAULTS } = await import("../scripts/appearance/defaults.mjs");
+  const customAppearance = {
+    version: 1,
+    revision: 0,
+    lastWrite: null,
+    values: {
+      note: {
+        ...structuredClone(NOTE_DEFAULTS),
+        rendererId: "ext:round16c-custom",
+        autoRenderers: ["ext:round16c-custom", "journalinator:plain"]
+      }
+    }
+  };
   const { default: JournalCanvas } = await import("../scripts/app/canvas.mjs");
   const { createAppearanceBridge } = await import("../scripts/app/journal-app/appearance-bridge.mjs");
   const { notesStore } = await import("../scripts/store/notes-store.mjs");
@@ -248,6 +301,7 @@ test("direct Foundry GM note controls render repeated font, ink, paper, effects 
       body: "# Fresh note\n\nBody text",
       layout: "plain",
       skin: { paper: "amber", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 },
+      appearance: customAppearance,
       x: 40, y: 60, requestEdit: false
     });
     assert.equal(created.type, "noteCreated");
@@ -373,13 +427,13 @@ test("direct Foundry GM note controls render repeated font, ink, paper, effects 
 
     bar.querySelector('[data-action="type"]').dispatchEvent(
       new MouseEvent("click", { bubbles: true, cancelable: true }));
-    bar.querySelector('.jn-note-type-choice[data-renderer-id="journalinator:document"]').dispatchEvent(
+    bar.querySelector('.jn-note-type-choice[data-renderer-id="ext:round16c-alt"]').dispatchEvent(
       new MouseEvent("click", { bubbles: true, cancelable: true }));
     assert.equal(await waitFor(() => page.system.appearance?.revision === 6), true);
     await flush();
     assert.equal(page.system.appearance.revision, 6);
-    assert.equal(page.system.appearance.values.note.rendererId, "journalinator:document");
-    assert.equal(card.dataset.jnRenderer, "journalinator:document");
+    assert.equal(page.system.appearance.values.note.rendererId, "ext:round16c-alt");
+    assert.equal(card.dataset.jnRenderer, "ext:round16c-alt");
 
     bar.querySelector('[data-action="auto"]').dispatchEvent(
       new MouseEvent("click", { bubbles: true, cancelable: true }));
@@ -387,6 +441,7 @@ test("direct Foundry GM note controls render repeated font, ink, paper, effects 
     await flush();
     assert.equal(page.system.appearance.revision, 7);
     assert.equal(page.system.appearance.values.note.rendererId, "journalinator:auto");
+    assert.equal(card.dataset.jnRenderer, "ext:round16c-custom");
     assert.equal(bar.querySelector('[data-action="auto"]').getAttribute("aria-pressed"), "true");
     assert.equal(page.system.revision, revisionBefore, "appearance writes never bump body revision");
     assert.equal(page.system.body, bodyBefore, "appearance writes never persist theme in note text");

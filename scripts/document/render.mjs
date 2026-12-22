@@ -24,6 +24,7 @@ import {
   PLACEHOLDER_DEFAULT_TEXT,
   PLACEHOLDER_LABEL_KEYS
 } from "../templates.mjs";
+import { imageSections } from "./image-layout.mjs";
 
 const OPTIONS = Object.freeze({
   tasklists: true,
@@ -47,9 +48,14 @@ const UNDERLINE_TITLE_MARKER = "<!--JN_UNDERLINE_TITLE-->";
 const UNDERLINE_HEADING_MARKER = "<!--JN_UNDERLINE_HEADING-->";
 const CAPTION_MARKER = "<!--JN_CAPTION-->";
 const TITLE_TOKEN = "\u0000JN_TITLE\u0000";
+const IMAGE_SECTION_TOKEN_PREFIX = "JNIMAGESECTIONTOKEN";
+const IMAGE_SECTION_TOKEN_SUFFIX = "X7F3A";
+const IMAGE_LAYOUT_MARKER_RE = /[ \t]*<!--jn-image:(?:left|right)-->[ \t]*$/;
 const REFERENCE_IMAGE_RE = /!\[((?:\\.|[^\]\\])*)\]\[((?:\\.|[^\]\\])*)\]/g;
 // Match the parser's inline-image destinations, including whitespace before the closing ')'.
 const INLINE_IMAGE_RE = /!\[((?:\\.|[^\]\\])*)\]\(\s*(<(?:\\.|[^>\\])*>|(?:[^\s()\\]|\\.|\([^\s()\\]*\))*)?(?:\s+(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|\(((?:\\.|[^)\\])*)\)))?\s*\)/g;
+const INLINE_IMAGE_EXACT_RE = /^!\[((?:\\.|[^\]\\])*)\]\(\s*(<(?:\\.|[^>\\])*>|(?:[^\s()\\]|\\.|\([^\s()\\]*\))*)?(?:\s+(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|\(((?:\\.|[^)\\])*)\)))?\s*\)$/;
+const REFERENCE_IMAGE_EXACT_RE = /^!\[((?:\\.|[^\]\\])*)\]\[((?:\\.|[^\]\\])*)\]$/;
 
 /**
  * Plain-text tokens survive Showdown and Foundry's sanitizer. They are replaced
@@ -98,6 +104,16 @@ function blockIsEmpty(block) {
   return block.type === "title"
     ? block.empty || !String(block.text ?? "").trim()
     : !String(block.text ?? "").trim();
+}
+
+/**
+ * Only an explicitly stored legacy Profile (or its untouched creation template)
+ * keeps the old centred portrait/caption formatting. An ordinary note with a
+ * title and image is rendered through the content-owned image sections instead.
+ */
+function usesLegacyProfile(parsed) {
+  return parsed?.effectiveLayout === "profile"
+    && (parsed.selectedLayout === "profile" || parsed.template?.id === "profile");
 }
 
 function quoteFenceOpens(text) {
@@ -223,7 +239,7 @@ function prepareRenderLines(parsed, lineStarts) {
  * Builds the temporary Markdown passed to Showdown. Stored source is never
  * modified; this string only exists for one render pass.
  */
-function buildRenderSource(parsed) {
+function buildRenderSource(parsed, sections = []) {
   const originalLines = (parsed.body ?? "").split("\n");
   const lineStarts = [];
   let offset = 0;
@@ -240,7 +256,7 @@ function buildRenderSource(parsed) {
     [...(parsed.codeRanges ?? []), ...(parsed.commentRanges ?? [])],
     definitionRanges
   );
-  const captionStart = parsed.effectiveLayout === "profile" ? parsed.profile?.caption?.start : null;
+  const captionStart = usesLegacyProfile(parsed) ? parsed.profile?.caption?.start : null;
   const markersAfter = new Map();
   const lineAtOffset = value => {
     let line = 0;
@@ -376,6 +392,18 @@ function buildRenderSource(parsed) {
 
   for (const [line, marker] of markersAfter) {
     lines[line] = `${lines[line]}\n${marker}`;
+  }
+
+  // Standalone images and their captions become one trusted figure after the
+  // normal Showdown + sanitizer pass. Only the temporary source changes.
+  for (const [index, section] of sections.entries()) {
+    const imageLine = lineAtOffset(section.start);
+    lines[imageLine] = `${IMAGE_SECTION_TOKEN_PREFIX}${index}${IMAGE_SECTION_TOKEN_SUFFIX}`;
+    if (section.captionEnd > section.captionStart) {
+      const firstCaption = lineAtOffset(section.captionStart);
+      const lastCaption = lineAtOffset(section.captionEnd - 1);
+      for (let line = firstCaption; line <= lastCaption; line += 1) lines[line] = "";
+    }
   }
   return lines.join("\n");
 }
@@ -557,6 +585,61 @@ function applyPlaceholders(html, parsed, options) {
   return result;
 }
 
+function unescapeImageText(value) {
+  return String(value ?? "").replace(/\\([\\`*_{}\[\]()#+\-.!~<>])/g, "$1");
+}
+
+function imageSectionAttributes(parsed, section) {
+  const raw = String(parsed.body ?? "").slice(section.start, section.end)
+    .replace(IMAGE_LAYOUT_MARKER_RE, "")
+    .trim();
+  const inline = INLINE_IMAGE_EXACT_RE.exec(raw);
+  if (inline) {
+    return {
+      src: section.src,
+      alt: unescapeImageText(inline[1] ?? ""),
+      title: inline[3] ?? inline[4] ?? inline[5] ?? null
+    };
+  }
+  const reference = REFERENCE_IMAGE_EXACT_RE.exec(raw);
+  if (reference) {
+    const alt = unescapeImageText(reference[1] ?? "");
+    const rawLabel = reference[2] ?? "";
+    const label = normalizeLabel(rawLabel.length ? rawLabel : alt);
+    const definition = (parsed.definitions ?? []).find(entry => entry.label === label);
+    return { src: section.src, alt, title: definition?.title ?? null };
+  }
+  return { src: section.src, alt: "", title: null };
+}
+
+function renderImageCaption(caption, { converter }) {
+  if (!String(caption ?? "").trim()) return "";
+  return converter.makeHtml(String(caption));
+}
+
+function applyImageSections(html, sections, parsed, { converter }) {
+  let result = String(html);
+  for (const [index, section] of sections.entries()) {
+    const attributes = imageSectionAttributes(parsed, section);
+    const captionHtml = renderImageCaption(section.caption, { converter });
+    const title = attributes.title == null
+      ? ""
+      : ` title="${escapeText(attributes.title)}"`;
+    const caption = captionHtml
+      ? `<figcaption class="jn-image-caption">${captionHtml}</figcaption>`
+      : "";
+    const figure = `<figure class="jn-image jn-image-${section.layout}"`
+      + ` data-jn-image-layout="${section.layout}" data-jn-image-index="${index}">`
+      + `<img class="jn-image-photo" src="${escapeText(attributes.src)}"`
+      + ` alt="${escapeText(attributes.alt)}"${title}>${caption}</figure>`;
+    const token = `${IMAGE_SECTION_TOKEN_PREFIX}${index}${IMAGE_SECTION_TOKEN_SUFFIX}`;
+    const paragraph = new RegExp(`<p\\b[^>]*>\\s*${token}\\s*</p>`, "i");
+    if (paragraph.test(result)) result = result.replace(paragraph, () => figure);
+    else result = result.replace(token, () => figure);
+  }
+  return result;
+}
+
 function defaultSanitizer() {
   const clean = globalThis.foundry?.utils?.cleanHTML;
   return typeof clean === "function" ? clean : failClosedSanitizer();
@@ -602,20 +685,30 @@ export function renderDocument(parsed, {
 } = {}) {
   if (!parsed) return "";
   const converter = getConverter();
+  const sections = converter && !usesLegacyProfile(parsed)
+    ? imageSections(parsed.body ?? "")
+    : [];
   let html;
   let converted = false;
+  let clean = null;
 
   if (!converter) {
-    html = escapePlainText(parsed.body ?? "");
+    const plainBody = String(parsed.body ?? "")
+      .replace(IMAGE_LAYOUT_MARKER_RE, "");
+    html = escapePlainText(plainBody.replace(/[ \t]*<!--jn-image:(?:left|right)-->[ \t]*$/gm, ""));
   } else {
     converted = true;
-    html = finaliseHeadings(resolveMarkers(converter.makeHtml(buildRenderSource(parsed))), parsed);
+    html = finaliseHeadings(
+      resolveMarkers(converter.makeHtml(buildRenderSource(parsed, sections))),
+      parsed
+    );
+    if (sections.length) html = applyImageSections(html, sections, parsed, { converter });
   }
 
   // When the converter is missing the string is already escaped plain text; running the
   // fail-closed HTML escaper over it would turn entities into visible `&amp;...` text.
   if (converted) {
-    const clean = typeof sanitizer === "function" ? sanitizer : defaultSanitizer();
+    clean = typeof sanitizer === "function" ? sanitizer : defaultSanitizer();
     html = typeof clean === "function" ? String(clean(html)) : String(html);
   }
   html = polishTaskCheckboxes(html, interactiveTasks);

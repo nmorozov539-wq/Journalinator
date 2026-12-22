@@ -7,6 +7,7 @@ export {
 } from "./parse.mjs";
 export { deriveTitle, deriveExcerpt, plainVisibleText, stripInlineSyntax } from "./text.mjs";
 export { renderDocument, renderNoteBody } from "./render.mjs";
+export { imageSections, withImageLayout } from "./image-layout.mjs";
 export {
   DOCUMENT_SEED,
   PROFILE_SEED,

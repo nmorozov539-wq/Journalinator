@@ -145,7 +145,8 @@ test("explicit document, profile and plain selections use the requested current 
     document: document(),
     sanitizer: identity
   });
-  assert.equal(profileResult.html, renderCurrent(profileBody, { selectedLayout: "plain" }));
+  assert.equal(profileResult.html, renderCurrent(profileBody, { selectedLayout: "profile" }),
+    "explicit legacy Profile keeps its readable centered portrait/caption path");
   assert.equal(profileResult.effectiveRendererId, "journalinator:profile");
   assert.match(profileResult.html, /jn-profile-caption/);
 
@@ -558,7 +559,7 @@ test("measurement uses the effective layout, clamps narrow viewports and bounds 
   assert.notEqual(base, withTitle, "title structure is part of the measurement key");
 });
 
-test("Auto discovers registered detectors in stable priority order, then Profile, Document and Blank", async () => {
+test("Auto discovers registered detectors in stable priority order, then Document and Blank; explicit Profile stays readable", async () => {
   const { createRegistry } = await import("../scripts/appearance/registry.mjs");
   const { builtinDefinitions } = await import("../scripts/appearance/builtins.mjs");
   const registry = createRegistry();
@@ -567,7 +568,12 @@ test("Auto discovers registered detectors in stable priority order, then Profile
     registry, document: document(), sanitizer: identity });
   assert.equal(render("No matching pattern").effectiveRendererId, "journalinator:plain");
   assert.equal(render(documentBody).effectiveRendererId, "journalinator:document");
-  assert.equal(render(profileBody).effectiveRendererId, "journalinator:profile");
+  assert.equal(render(profileBody).effectiveRendererId, "journalinator:document",
+    "ordinary title+image notes no longer auto-promote to Profile");
+  const legacyProfile = render(profileBody, { rendererId: "journalinator:profile" });
+  assert.equal(legacyProfile.effectiveRendererId, "journalinator:profile",
+    "explicit legacy Profile selection remains readable");
+  assert.match(legacyProfile.html, /jn-profile-caption/);
   for (const id of ["ext:z", "ext:a"]) registry.register({
     schemaVersion: 1, id, provider: "ext", kind: "note-renderer", label: id, labelKey: null, preview: null,
     defaults: { sizing: { widths: [240, 320], minHeight: 130, padding: 20 } },

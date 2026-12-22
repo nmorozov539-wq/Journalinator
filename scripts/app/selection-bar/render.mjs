@@ -23,6 +23,10 @@ const TYPE_ICONS = Object.freeze({
   "journalinator:profile": "fa-id-card"
 });
 const typeIcon = id => TYPE_ICONS[id] ?? "fa-file";
+const STOCK_RENDERER_IDS = new Set([
+  "journalinator:auto", "journalinator:plain", "journalinator:document", "journalinator:profile"
+]);
+const isStockRendererId = id => typeof id === "string" && STOCK_RENDERER_IDS.has(id);
 
 function cssUrl(value) {
   return `url("${String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/[\r\n\f]/g, " ")}")`;
@@ -366,10 +370,10 @@ export function createSelectionView({
     };
   }
 
+  const rendererDivider = divider();
+  // Auto/Type are only mounted for non-stock custom renderers; ordinary notes keep the
+  // visual controls (material/text/effects/layer/preset/actions) without a renderer picker.
   element.append(
-    auto,
-    type.wrap,
-    divider(),
     material.wrap,
     text.wrap,
     effects.wrap,
@@ -437,15 +441,13 @@ export function createSelectionView({
 
   const rendererChoices = () => {
     const stock = [
-      ["journalinator:plain", "JN.Template.Blank", "Blank"],
-      ["journalinator:document", "JN.Template.Document", "Document"],
-      ["journalinator:profile", "JN.Template.Profile", "Profile"]
+      ["journalinator:plain", "JN.Layout.Plain", "Plain"]
     ];
     const choices = new Map(stock.map(([id, key, fallback]) => [id, {
       label: textFor(key, fallback), icon: typeIcon(id), unavailable: false
     }]));
     for (const definition of rendererDefinitions()) {
-      if (!definition?.id || definition.id === "journalinator:auto" || choices.has(definition.id)) continue;
+      if (!definition?.id || isStockRendererId(definition.id) || choices.has(definition.id)) continue;
       const label = definition.labelKey ? t(definition.labelKey) : definition.label;
       choices.set(definition.id, {
         label: label && label !== definition.labelKey ? label : (definition.label ?? definition.id),
@@ -817,9 +819,35 @@ export function createSelectionView({
     effects.button.setAttribute("title", title);
   };
 
+  const hasNonStockRenderer = appearances => {
+    const current = appearances.map(value => value?.rendererId).filter(Boolean);
+    const effective = getState().ids.map(id => {
+      try { return effectiveRenderer(id) ?? null; } catch { return null; }
+    });
+    return [...current, ...effective]
+      .some(id => typeof id === "string" && id && !isStockRendererId(id));
+  };
+
+  const setRendererControlsVisible = visible => {
+    if (visible) {
+      if (auto.parentElement !== element) {
+        element.insertBefore(rendererDivider, material.wrap);
+        element.insertBefore(type.wrap, rendererDivider);
+        element.insertBefore(auto, type.wrap);
+      }
+      return;
+    }
+    if (popover.openName() === "type") setOpen(null);
+    auto.remove();
+    type.wrap.remove();
+    rendererDivider.remove();
+  };
+
   const renderCanonical = () => {
     const appearances = resolveNotes();
-    renderType(appearances);
+    const showRendererControls = hasNonStockRenderer(appearances);
+    setRendererControlsVisible(showRendererControls);
+    if (showRendererControls) renderType(appearances);
     layerController?.updateControl?.();
     if (!canonicalAvailable()) {
       materialList.replaceChildren(makeElement("div", "jn-note-popover-empty",

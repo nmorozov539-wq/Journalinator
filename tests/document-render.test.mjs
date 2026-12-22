@@ -271,12 +271,12 @@ test("resolvable reference images render inline, including spaced and forward de
     "",
     "[pic]: https://example.test/p.png \"T\""
   ].join("\n")).html;
-  assert.match(normal, /<img src="https:\/\/example\.test\/p\.png" alt="Alt" title="T" \/>/);
+  assert.match(normal, /<img class="jn-image-photo" src="https:\/\/example\.test\/p\.png" alt="Alt" title="T">/);
   assert.doesNotMatch(normal, /!\[Alt\]\[pic\]/);
   assert.doesNotMatch(normal, /\[pic\]:/);
 
   const spaced = renderNoteBody("![alt][id]\n\n[id]: <https://x/y z.png> \"T\"").html;
-  assert.match(spaced, /<img src="https:\/\/x\/y z\.png" alt="alt" title="T" \/>/);
+  assert.match(spaced, /<img class="jn-image-photo" src="https:\/\/x\/y z\.png" alt="alt" title="T">/);
   assert.doesNotMatch(spaced, /!\[alt\]\[id\]/);
   assert.doesNotMatch(spaced, /\[id\]:/);
 
@@ -287,7 +287,7 @@ test("resolvable reference images render inline, including spaced and forward de
     "",
     "A [link][later] in text."
   ].join("\n")).html;
-  assert.match(forward, /<img src="https:\/\/example\.test\/later\.png" alt="one" \/>/);
+  assert.match(forward, /<img class="jn-image-photo" src="https:\/\/example\.test\/later\.png" alt="one">/);
   assert.match(forward, /<a href="https:\/\/example\.test\/later\.png"[^>]*>link<\/a>/);
   assert.doesNotMatch(forward, /!\[one\]\[later\]/);
   assert.doesNotMatch(forward, /\[later\]:/);
@@ -406,7 +406,7 @@ test("notes without template metadata render matching text as authored content",
   const result = renderNoteBody(profileSeed);
   assert.equal(result.parsed.template, null);
   assert.doesNotMatch(result.html, /data-jn-placeholder|jn-placeholder/);
-  assert.match(result.html, /<img src="image-link-here"/);
+  assert.match(result.html, /<img[^>]* src="image-link-here"/);
 });
 
 test("renderDocument returns a string and renderNoteBody returns parsed plus html", () => {

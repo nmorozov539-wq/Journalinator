@@ -42,6 +42,7 @@ socket.registerSocket();
 const { default: JournalApp } = await import("../scripts/app/journal-app.mjs");
 const { privateStore } = await import("../scripts/store/private-store.mjs");
 const { notesStore } = await import("../scripts/store/notes-store.mjs");
+const { NOTE_DEFAULTS } = await import("../scripts/appearance/defaults.mjs");
 
 const MODULE_ID = "fvtt-journalinator";
 const NOTE_TYPE = `${MODULE_ID}.note`;
@@ -112,12 +113,11 @@ test("Find keeps independent query and filters per canvas and hides Authors on P
     input(search, "harbor");
     const authorChip = host.querySelector(".jn-find-authors [data-find-chip]");
     assert.ok(authorChip, "shared notes expose author chips");
+    assert.equal(host.querySelector(".jn-find-layouts"), null,
+      "obsolete Plain/Profile layout chips are absent");
+    assert.equal(host.querySelector('[data-find-chip^="layout:"]'), null);
     authorChip.click();
-    const profileChip = [...host.querySelectorAll(".jn-find-layouts [data-find-chip]")]
-      .find(chip => chip.dataset.value === "profile");
-    profileChip.click();
     assert.equal(app._query, "harbor");
-    assert.equal(app._layoutFilter, "profile");
     assert.equal(app._filterAuthors.size, 1);
     assert.equal(host.querySelector(".jn-filter-indicator").hidden, false);
     assert.ok(host.querySelector(".jn-rail-dot"));
@@ -136,15 +136,12 @@ test("Find keeps independent query and filters per canvas and hides Authors on P
     assert.equal(await waitFor(() => host.querySelector(".journalinator-search")?.value === "harbor"), true);
     assert.equal(host.querySelector(".journalinator-search").value, "harbor",
       "switching back restores the shared query");
-    assert.equal(app._layoutFilter, "profile");
     assert.equal(app._filterAuthors.size, 1);
-    assert.equal(host.querySelector(`.jn-find-layouts [data-value="profile"]`).getAttribute("aria-pressed"), "true");
     assert.equal(host.querySelector(`.jn-find-authors [data-value="${authorChip.dataset.value}"]`)
       .getAttribute("aria-pressed"), "true");
 
     host.querySelector(".jn-find-clear").click();
     assert.equal(app._query, "");
-    assert.equal(app._layoutFilter, null);
     assert.equal(app._filterAuthors.size, 0);
     assert.equal(host.querySelector(".journalinator-search").value, "");
     assert.equal(host.querySelector(".jn-filter-indicator").hidden, true);
@@ -221,21 +218,30 @@ test("rail popovers dismiss before the armed tool and restore trigger focus on E
   }
 });
 
-test("note default stars never arm placement or create a note", async () => {
-  await startAppearanceRuntime();
+test("personal look default stars never arm placement or create a note", async () => {
+  const api = await startAppearanceRuntime();
+  await api.presets.register({
+    version: 1,
+    id: `user-${gm.id.toLowerCase()}:ui-look`,
+    label: "UI look",
+    creationTypeId: "document",
+    values: { note: structuredClone(NOTE_DEFAULTS) }
+  }, { persist: true });
   const { app, host } = await mountApp();
   try {
     const before = notesStore.getAllNotes().length;
     host.querySelector(".journalinator-new-menu").click();
     const menu = document.querySelector(".jn-creation-picker");
-    assert.ok(menu, "the chevron opens the note picker");
+    assert.ok(menu, "the chevron opens the saved-look picker");
+    assert.equal(menu.querySelectorAll("[data-creation-entry]").length, 0,
+      "no stock Starter tiles are listed");
     host.querySelector(".journalinator-new-menu").click();
     assert.equal(document.querySelector(".jn-creation-picker"), null,
       "clicking the owning note chevron again dismisses the picker");
     host.querySelector(".journalinator-new-menu").click();
     const reopened = document.querySelector(".jn-creation-picker");
-    const star = reopened.querySelector('[data-creation-entry="document"]')
-      .closest(".jn-note-tile").querySelector(".jn-default-star");
+    const star = reopened.querySelector('[data-creation-preset^="user-"]')
+      .closest(".jn-note-preset-chip").querySelector(".jn-default-star");
     assert.equal(star.getAttribute("aria-pressed"), "false");
     star.click();
     assert.equal(star.getAttribute("aria-pressed"), "true");

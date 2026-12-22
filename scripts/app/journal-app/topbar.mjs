@@ -162,8 +162,13 @@ export function renderToolbar({
   const noteButton = ({ isPrivate, disabled }) => {
     const mainClass = isPrivate ? "journalinator-private-new" : "journalinator-new";
     const menuClass = isPrivate ? "journalinator-private-new-menu" : "journalinator-new-menu";
-    const mainLabel = creationName
-      ? `${t("JN.Creation.NewNoteButton")} · ${creationName}`
+    const stockSelection = !creationSelectionId
+      || creationSelectionId === "blank"
+      || creationSelectionId === "document"
+      || creationSelectionId === "profile";
+    const noteLabel = creationName && !stockSelection ? creationName : "";
+    const mainLabel = noteLabel
+      ? `${t("JN.Creation.NewNoteButton")} · ${noteLabel}`
       : t("JN.Creation.NewNoteButton");
     const menuLabel = t("JN.Creation.ChooseType");
     return railSplit({
@@ -610,8 +615,9 @@ export function createTopbarController(host) {
       const active = note && canvas;
       chip.hidden = !active;
       if (active) {
+        const name = host._creation?.selectionName?.();
         chip.querySelector('.jn-placement-chip-text').textContent = t("JN.Creation.Placing", {
-          name: host._creation?.selectionName?.() ?? t("JN.Creation.NewNoteButton")
+          name: name && name !== t("JN.Template.Blank") ? name : t("JN.Creation.NewNoteButton")
         });
       }
     }

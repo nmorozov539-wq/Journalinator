@@ -246,40 +246,29 @@ test("private cards use the shared v2 card view with derived labels and Plain/Pr
   }
 });
 
-test("+ Note and empty double-click open the shared Blank/Document/Profile menu", async () => {
+test("+ Note and empty double-click create one ordinary note directly without a stock menu", async () => {
   const user = freshUser();
   const page = await createPageFor(user);
   const { workspace, slot } = await mountWorkspace(page);
   try {
     const point = { x: 200, y: 200 };
     const menu = workspace.openCreationMenuAt(point);
-    assert.ok(menu?.element?.isConnected);
-    assert.deepEqual(
-      [...menu.element.querySelectorAll("[data-template]")].map(item => item.dataset.template),
-      ["blank", "document", "profile"]
-    );
-    menu.element.querySelector('[data-template="profile"]').click();
+    assert.equal(menu, null);
+    assert.equal(document.querySelector(".jn-creation-menu"), null,
+      "no stock Blank/Document/Profile menu is mounted");
 
     const opened = await waitFor(() => workspace.editor.isEditing);
     assert.equal(opened, true);
     const notes = workspace.notes();
     assert.equal(notes.length, 1);
-    assert.equal(notes[0].system.body, "# Your cool title\n\n![](image-link-here)\n\n## Your cool annotation");
-    assert.equal(notes[0].system.layout, "profile");
-    assert.equal(notes[0].system.skin.paper, "parchment");
-    assert.deepEqual(notes[0].system.template, {
-      id: "profile", slots: { title: true, image: true, annotation: true }
-    });
+    assert.equal(notes[0].system.body, "");
+    assert.equal(notes[0].system.layout, "plain");
+    assert.equal(notes[0].system.skin.paper, "amber");
+    assert.equal(notes[0].system.template ?? null, null);
 
     const textarea = workspace.editor.editor.root.querySelector("textarea.jn-source-input");
-    assert.equal(textarea.value, notes[0].system.body);
-    assert.equal(textarea.selectionStart, 2, "the selection starts after the title marker");
-    assert.equal(textarea.selectionEnd, 17);
-    assert.equal(
-      textarea.value.slice(textarea.selectionStart, textarea.selectionEnd),
-      "Your cool title",
-      "the untouched title placeholder is selected for replacement"
-    );
+    assert.equal(textarea.value, "");
+    assert.equal(textarea.selectionStart, 0);
     assert.equal(document.activeElement, textarea);
 
     assert.equal(workspace.editor.editor.root.querySelector(".jn-editor-toolbar"), null);
@@ -288,8 +277,7 @@ test("+ Note and empty double-click open the shared Blank/Document/Profile menu"
     assert.equal(workspace.editor.editor.root.querySelector('[data-action="layout"]'), null);
 
     await workspace.editor.close();
-    // The old fixed click point is inside the enlarged Profile paper in 0.11.6.
-    // Place this gesture beyond its rotated bounds so it still tests empty canvas.
+    // Place the double-click beyond the created card so it lands on empty canvas.
     const box = workspace.canvas.cardBox(notes[0].id ?? notes[0]._id);
     const rect = workspace.canvas.root.getBoundingClientRect();
     const view = workspace.canvas.view;
@@ -298,18 +286,14 @@ test("+ Note and empty double-click open the shared Blank/Document/Profile menu"
       clientX: rect.left + view.x + (box.x + Math.hypot(box.w, box.h) + 100) * view.k,
       clientY: rect.top + view.y + box.y * view.k
     }));
-    const boardMenu = document.querySelector(".jn-creation-menu");
-    assert.ok(boardMenu, "an empty-board double-click opens the same anchored menu");
-    assert.deepEqual(
-      [...boardMenu.querySelectorAll("[data-template]")].map(item => item.dataset.template),
-      ["blank", "document", "profile"]
-    );
-    boardMenu.querySelector('[data-template="blank"]').click();
+    assert.equal(document.querySelector(".jn-creation-menu"), null,
+      "an empty-board double-click creates directly");
     assert.equal(await waitFor(() => workspace.notes().length === 2), true);
     assert.equal(await waitFor(() => workspace.editor.isEditing), true,
-      "Blank creation opens the in-place editor immediately");
+      "ordinary creation opens the in-place editor immediately");
     assert.equal(workspace.getSelectedNoteIds().length, 1);
-    assert.equal(workspace.notes().find(note => note.system.body === "").system.skin.paper, "amber");
+    assert.equal(workspace.notes().filter(note => note.system.body === "").length, 2);
+    assert.equal(workspace.notes().at(-1).system.skin.paper, "amber");
     const blankTextarea = workspace.editor.editor.root.querySelector("textarea.jn-source-input");
     assert.equal(blankTextarea.value, "");
     assert.equal(blankTextarea.selectionStart, 0);
@@ -330,8 +314,7 @@ test("private context creation keeps the clicked board when its final pin lands 
     await privateStore.save(page, data, privateStore.flags(page).rev);
     workspace.reloadWorkspace();
     const menu = workspace.openCreationMenuAt({ x: 1150, y: 200 });
-    assert.ok(menu?.element?.isConnected);
-    menu.element.querySelector('[data-template="blank"]').click();
+    assert.equal(menu, null);
     await persistence.waitForWrites(workspace);
     assert.equal(Object.keys(privateStore.read(page).notes).length, 0);
   } finally {
@@ -484,10 +467,10 @@ test("private selection uses the direct shared right-side controls and History o
       ":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control"
     )].map(button => button.querySelector(".jn-note-control-label").textContent);
     assert.deepEqual(order, [
-      "Auto rendering off", "Type", "Material", "Text", "Effects", "Layer",
+      "Material", "Text", "Effects", "Layer",
       "Save as preset", "Stamp", "Send to…", "History", "Delete"
     ]);
-    for (const removed of ["edit", "appearance", "more", "copy", "layout"]) {
+    for (const removed of ["auto", "type", "edit", "appearance", "more", "copy", "layout"]) {
       assert.equal(bar.querySelector(`[data-action="${removed}"]`), null, `${removed} is not in the column`);
     }
     assert.equal(bar.querySelector(".jn-lock-badge"), null, "private selection has no shared lock badge");

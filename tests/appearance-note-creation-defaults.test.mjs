@@ -185,15 +185,8 @@ function fakeAppearance({ storedNote = STORED_NOTE, applyCalls = [] } = {}) {
   };
 }
 
-function chooseCreation(host, entryId, { private: isPrivate = false } = {}) {
-  const menuSelector = isPrivate ? ".journalinator-private-new-menu" : ".journalinator-new-menu";
+function chooseCreation(host, _entryId, { private: isPrivate = false } = {}) {
   const mainSelector = isPrivate ? ".journalinator-private-new" : ".journalinator-new";
-  host.querySelector(menuSelector).click();
-  const menu = document.querySelector(".jn-creation-picker");
-  const star = menu?.querySelector(`[data-creation-entry="${entryId}"]`)
-    ?.closest(".jn-note-tile")?.querySelector(".jn-default-star");
-  if (star && star.getAttribute("aria-pressed") !== "true") star.click();
-  menu.querySelector(`[data-creation-entry="${entryId}"]`).click();
   host.querySelector(mainSelector).click();
   const canvas = isPrivate
     ? host.querySelector(".journalinator-canvas-slot .jn-canvas")
@@ -541,11 +534,13 @@ test("JournalApp shared menu and quick creation copy stored defaults once withou
   const beganId = Hooks.on("journalinatorNoteEditBegan", event => leaseEvents.push(["began", event.noteId]));
   const endedId = Hooks.on("journalinatorNoteEditEnded", event => leaseEvents.push(["ended", event.noteId]));
   try {
+    const pagesBefore = new Set(containers.shared.pages.keys());
     chooseCreation(host, "document");
     assert.equal(await waitFor(() => host.querySelector(".jn-editing textarea.jn-source-input")), true);
     const menuNote = [...containers.shared.pages.values()].find(page =>
-      page.type === NOTE_TYPE && page.system.body === "# Your cool title");
+      page.type === NOTE_TYPE && !pagesBefore.has(page.id));
     assert.ok(menuNote);
+    assert.equal(menuNote.system.body, "", "direct creation makes the one ordinary note");
     assert.deepEqual(menuNote.system.appearance, creationEnvelope());
     assert.deepEqual(leaseEvents.filter(([, id]) => id === menuNote.id), [["began", menuNote.id]],
       "the creation grant continues directly into the editor");

@@ -33,6 +33,43 @@ export function getCreationChoice(id) {
   return CREATION_CHOICES.find(choice => choice.id === id) ?? CREATION_CHOICES[0];
 }
 
+const BUILTIN_ENTRY_IDS = Object.freeze(["blank", "document", "profile"]);
+
+/** True for the legacy stock starter ids, which are no longer offered as user-facing types. */
+export function isBuiltinCreationId(id) {
+  const normalized = normalizeCreationTypeId(id);
+  return normalized !== null && BUILTIN_ENTRY_IDS.includes(normalized);
+}
+
+export function isBuiltinCreationEntry(entry) {
+  return isBuiltinCreationId(entry?.id);
+}
+
+/**
+ * The one ordinary note used by every default creation path. Built-in starter entries are
+ * kept in the public registry and payload builders for stored data, but never surface in
+ * pickers or defaults.
+ */
+export const ORDINARY_CREATION_ENTRY = Object.freeze({
+  id: "blank",
+  label: "Note",
+  description: "",
+  rendererId: "journalinator:auto",
+  seed: Object.freeze({ body: "", layout: "plain", template: null }),
+  preview: Object.freeze({ variant: "blank", heading: false, lines: 0, image: false })
+});
+
+export function ordinaryCreationEntry(entries = []) {
+  const list = Array.isArray(entries) ? entries : [];
+  return list.find(entry => normalizeCreationTypeId(entry?.id) === "blank")
+    ?? ORDINARY_CREATION_ENTRY;
+}
+
+export function visibleCreationEntries(entries = []) {
+  return (Array.isArray(entries) ? entries : [])
+    .filter(entry => entry && !isBuiltinCreationEntry(entry));
+}
+
 /**
  * Card top-left that puts the unrotated top-centre main pin on `point`. Rotation is seeded
  * server-side from the permanent note id, so creation uses the unrotated top-centre approximation.
@@ -256,11 +293,11 @@ export function personalNotePresets(appearance, userId) {
   return (Array.isArray(presets) ? presets : [])
     .filter(preset => preset && typeof preset.id === "string"
       && preset.id.startsWith(prefix)
-      && preset.values?.note
-      && normalizeCreationTypeId(preset.creationTypeId))
+      && preset.values?.note)
     .map(preset => ({
       ...preset,
-      creationTypeId: normalizeCreationTypeId(preset.creationTypeId),
+      // Legacy or type-less personal looks create the one ordinary note.
+      creationTypeId: normalizeCreationTypeId(preset.creationTypeId) ?? "blank",
       label: String(preset.label ?? preset.id)
     }))
     .sort((a, b) => (a.label < b.label ? -1 : a.label > b.label ? 1 : a.id < b.id ? -1 : 1));
@@ -277,7 +314,12 @@ export function resolveCreationSelection(selection, { entries = [], presets = []
   if (selection.type === "preset") {
     const preset = presets.find(candidate => candidate.id === selection.id) ?? null;
     if (!preset) return { ok: false, reason: "preset-missing", selection };
-    const entry = entries.find(candidate => candidate.id === preset.creationTypeId) ?? null;
+    const presetType = normalizeCreationTypeId(preset.creationTypeId);
+    // Starred personal looks may carry a legacy built-in type or none at all. They keep
+    // their saved appearance and content but always default to the ordinary note shape.
+    const entry = !presetType || isBuiltinCreationId(presetType)
+      ? ordinaryCreationEntry(entries)
+      : (entries.find(candidate => candidate.id === presetType) ?? null);
     if (!entry) return { ok: false, reason: "entry-missing", selection, preset };
     try {
       const appearance = creationAppearanceFromPreset(preset);
@@ -287,7 +329,15 @@ export function resolveCreationSelection(selection, { entries = [], presets = []
       return { ok: false, reason: "preset-invalid", selection, entry, preset };
     }
   }
-  const entry = entries.find(candidate => candidate.id === selection.id) ?? null;
+  const requestedId = normalizeCreationTypeId(selection.id);
+  if (!requestedId) return { ok: false, reason: "entry-missing", selection };
+  // Stale defaults/selections naming a stock starter collapse to the ordinary note instead
+  // of resurrecting the retired Blank/Document/Profile snippets.
+  if (isBuiltinCreationId(requestedId)) {
+    const entry = ordinaryCreationEntry(entries);
+    return { ok: true, kind: "entry", entry, preset: null, appearance: null, creationTypeId: entry.id };
+  }
+  const entry = entries.find(candidate => candidate.id === requestedId) ?? null;
   if (!entry) return { ok: false, reason: "entry-missing", selection };
   return { ok: true, kind: "entry", entry, preset: null, appearance: null, creationTypeId: entry.id };
 }
@@ -388,7 +438,7 @@ function notePreviewNode(doc, { entry, preset = null }) {
 
 function previewHint(entry, preset, defaulted, t) {
   const base = preset
-    ? creationEntryLabel(entry, t)
+    ? (entry && !isBuiltinCreationEntry(entry) ? creationEntryLabel(entry, t) : preset.label)
     : creationEntryDescription(entry, t);
   return defaulted ? `${base} · ${t("JN.Creation.DefaultType")}` : base;
 }
@@ -416,7 +466,8 @@ function previewRow(doc, {
   row.setAttribute("role", "menuitemradio");
   row.setAttribute("aria-checked", selected ? "true" : "false");
   row.tabIndex = selected ? 0 : -1;
-  row.dataset.creationType = entry?.id ?? preset?.creationTypeId ?? "";
+  const rowType = entry?.id ?? preset?.creationTypeId ?? "";
+  row.dataset.creationType = isBuiltinCreationId(rowType) ? "blank" : rowType;
   if (type === "entry" && id) row.dataset.creationEntry = id;
   if (type === "preset" && id) row.dataset.creationPreset = id;
   if (unavailable) {
@@ -435,7 +486,9 @@ function previewRow(doc, {
   const title = doc.createElement("span");
   title.className = "jn-preview-title";
   const label = preset ? preset.label : creationEntryLabel(entry, t);
-  const description = preset ? creationEntryLabel(entry, t) : creationEntryDescription(entry, t);
+  const description = preset
+    ? (entry && !isBuiltinCreationEntry(entry) ? creationEntryLabel(entry, t) : "")
+    : creationEntryDescription(entry, t);
   const name = doc.createElement("span");
   name.className = "jn-preview-name";
   name.textContent = unavailable ? t("JN.Creation.UnavailableSelected", { name: label }) : label;
@@ -471,6 +524,14 @@ export function openCreationPicker({
   onClose,
   t = key => key
 } = {}) {
+  const allEntries = Array.isArray(entries) ? entries.filter(Boolean) : [];
+  const displayEntries = visibleCreationEntries(allEntries);
+  const presetList = (Array.isArray(presets) ? presets : []).filter(Boolean);
+  const resolved = resolveCreationSelection(selection, { entries: allEntries, presets: presetList });
+  const unavailableSelection = Boolean(selection) && !resolved.ok
+    && !(selection.type === "entry" && isBuiltinCreationId(selection.id));
+  // No stock starter tiles, no presets and no custom entries: never mount a pointless menu.
+  if (!unavailableSelection && !displayEntries.length && !presetList.length) return null;
   const doc = anchor?.ownerDocument ?? globalThis.document;
   const element = doc.createElement("div");
   element.className = "jn-creation-picker";
@@ -502,15 +563,12 @@ export function openCreationPicker({
     return candidate.type === defaultSelection.type && candidate.id === defaultSelection.id;
   };
 
-  const resolved = resolveCreationSelection(selection, { entries, presets });
-
   const tiles = doc.createElement("div");
   tiles.className = "jn-creation-tiles";
   tiles.setAttribute("role", "group");
   tiles.setAttribute("aria-label", t("JN.Creation.NoteTypes"));
-  element.appendChild(tiles);
 
-  if (!resolved.ok && selection) {
+  if (unavailableSelection) {
     const unavailable = doc.createElement("div");
     unavailable.className = "jn-creation-unavailable";
     unavailable.setAttribute("role", "status");
@@ -544,7 +602,7 @@ export function openCreationPicker({
   };
   const wire = (holder, row, star, candidate, entry) => {
     const setHint = (text = null) => {
-      hint.textContent = text ?? previewHint(entry, candidate.type === "preset" ? presets.find(p => p.id === candidate.id) : null,
+      hint.textContent = text ?? previewHint(entry, candidate.type === "preset" ? presetList.find(p => p.id === candidate.id) : null,
         defaultMatches(candidate), t);
     };
     if (showDefaultToggle) {
@@ -565,7 +623,7 @@ export function openCreationPicker({
         onDefaultChange?.(Boolean(nextDefault), nextDefault);
         for (const item of items) decorateStar(item.star, item.candidate);
         hint.textContent = previewHint(entry,
-          candidate.type === "preset" ? presets.find(p => p.id === candidate.id) : null,
+          candidate.type === "preset" ? presetList.find(p => p.id === candidate.id) : null,
           Boolean(defaultSelection), t);
       });
       const starHint = () => {
@@ -589,7 +647,7 @@ export function openCreationPicker({
     return star;
   };
 
-  for (const entry of entries) {
+  for (const entry of displayEntries) {
     const candidate = { type: "entry", id: entry.id };
     const tile = doc.createElement("div");
     tile.className = "jn-note-tile";
@@ -602,8 +660,8 @@ export function openCreationPicker({
     tiles.appendChild(tile);
     wire(tile, row, star, candidate, entry);
   }
+  if (tiles.childElementCount) element.appendChild(tiles);
 
-  const presetList = presets.filter(Boolean);
   if (presetList.length) {
     const label = doc.createElement("div");
     label.className = "jn-creation-section-label";
@@ -614,7 +672,10 @@ export function openCreationPicker({
     chips.setAttribute("aria-label", t("JN.Creation.MyPresets"));
     element.append(label, chips);
     for (const preset of presetList) {
-      const entry = entries.find(candidate => candidate.id === preset.creationTypeId) ?? null;
+      const presetType = normalizeCreationTypeId(preset.creationTypeId);
+      const entry = !presetType || isBuiltinCreationId(presetType)
+        ? ordinaryCreationEntry(allEntries)
+        : (allEntries.find(candidate => candidate.id === presetType) ?? null);
       const candidate = { type: "preset", id: preset.id };
       const holder = doc.createElement("div");
       holder.className = "jn-note-preset-chip";
@@ -628,11 +689,6 @@ export function openCreationPicker({
       chips.appendChild(holder);
       wire(holder, row, star, candidate, entry);
     }
-  } else if (flatPresets) {
-    const empty = doc.createElement("div");
-    empty.className = "jn-creation-preset-empty";
-    empty.textContent = t("JN.Creation.NoPresets");
-    element.appendChild(empty);
   }
 
   const rows = [...element.querySelectorAll(".jn-preview-row")];
@@ -822,119 +878,10 @@ function closeOnOutside(element, close, anchor = null) {
  * @param {(id: string) => void} [options.onChoose]
  * @param {(key: string) => string} [options.t]
  */
-export function openCreationMenu({
-  anchor = null,
-  clientX = 0,
-  clientY = 0,
-  onChoose,
-  t = key => key
-} = {}) {
-  const doc = anchor?.ownerDocument ?? globalThis.document;
-  const element = doc.createElement("div");
-  element.className = "jn-creation-menu";
-  element.setAttribute("role", "menu");
-  element.setAttribute("aria-label", t("JN.Creation.MenuTitle"));
-  const appearanceBinding = bindOwnedAppearanceRoot(
-    globalThis.game?.journalinator?.appearance,
-    element,
-    globalThis.game?.user
-  );
-
-  const items = CREATION_CHOICES.map(choice => {
-    const item = doc.createElement("button");
-    item.type = "button";
-    item.className = "jn-creation-choice";
-    item.dataset.template = choice.id;
-    item.setAttribute("role", "menuitem");
-    const label = doc.createElement("span");
-    label.className = "jn-creation-choice-label";
-    label.textContent = t(choice.labelKey);
-    const hint = doc.createElement("small");
-    hint.className = "jn-creation-choice-hint";
-    hint.textContent = t(choice.descriptionKey);
-    item.append(label, hint);
-    element.appendChild(item);
-    return item;
-  });
-
-  let closed = false;
-  let removeOutside = null;
-  const close = ({ restoreFocus = true } = {}) => {
-    if (closed) return;
-    closed = true;
-    removeOutside?.();
-    appearanceBinding.dispose();
-    removeOwnedPopup(element);
-    doc.removeEventListener("keydown", onKeydown, true);
-    if (restoreFocus) anchor?.focus?.({ preventScroll: true });
-  };
-
-  const choose = item => {
-    if (closed) return;
-    const id = item?.dataset?.template;
-    close({ restoreFocus: false });
-    if (id) onChoose?.(id);
-  };
-
-  const focusItem = index => {
-    const bounded = Math.max(0, Math.min(items.length - 1, index));
-    items[bounded]?.focus({ preventScroll: true });
-  };
-
-  const onKeydown = event => {
-    if (event.isComposing) return;
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      close();
-      return;
-    }
-    if (event.key === "Enter") {
-      const active = doc.activeElement?.closest?.(".jn-creation-choice");
-      if (!active || !element.contains(active)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      choose(active);
-      return;
-    }
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      const current = items.indexOf(doc.activeElement?.closest?.(".jn-creation-choice"));
-      const delta = event.key === "ArrowDown" ? 1 : -1;
-      focusItem(current < 0 ? (delta > 0 ? 0 : items.length - 1) : current + delta);
-    }
-  };
-
-  for (const item of items) {
-    item.addEventListener("click", event => {
-      event.preventDefault();
-      event.stopPropagation();
-      choose(item);
-    });
-  }
-  element.addEventListener("keydown", onKeydown);
-  doc.addEventListener("keydown", onKeydown, true);
-
-  mountOwnedPopup(element, doc.body ?? anchor?.parentElement);
-  const rect = anchor?.getBoundingClientRect?.();
-  const left = Number.isFinite(clientX) && clientX ? clientX : (rect?.left ?? 0);
-  const top = Number.isFinite(clientY) && clientY ? clientY : (rect?.bottom ?? 0);
-  element.style.left = `${Math.max(8, left)}px`;
-  element.style.top = `${Math.max(8, top)}px`;
-  removeOutside = closeOnOutside(element, () => close(), anchor);
-
-  // Keep the menu inside the viewport (8 px inset) after its intrinsic size is known.
-  const view = doc.defaultView;
-  const rectBox = element.getBoundingClientRect?.();
-  if (view && rectBox) {
-    const maxLeft = Math.max(8, (view.innerWidth ?? 0) - (rectBox.width ?? 0) - 8);
-    const maxTop = Math.max(8, (view.innerHeight ?? 0) - (rectBox.height ?? 0) - 8);
-    element.style.left = `${Math.max(8, Math.min(left, maxLeft))}px`;
-    element.style.top = `${Math.max(8, Math.min(top, maxTop))}px`;
-  }
-
-  focusItem(0);
-  return { element, items, close, choose };
+export function openCreationMenu({ onChoose } = {}) {
+  // The retired starter chooser is gone: every direct trigger creates the one ordinary note.
+  if (typeof onChoose === "function") onChoose("blank");
+  return null;
 }
 
 export default openCreationMenu;
