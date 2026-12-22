@@ -194,6 +194,11 @@
   box-shadow: var(--jn-laser-rings);
 }
 
+/* `.jn-canvas .jn-card` resets box-shadow later in the cascade; keep note highlights visible. */
+.journalinator-root .jn-card.jn-laser-highlight {
+  box-shadow: var(--jn-laser-rings);
+}
+
 .journalinator-root .jn-visual-board.jn-laser-highlight {
   box-shadow: var(--jn-laser-rings),
     var(--jn-board-shadow, 0 6px 12px #0008, 4px 16px 28px #0005);

@@ -4,6 +4,7 @@ import { JSDOM } from "jsdom";
 import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
 import { createLaserController } from "../scripts/app/journal-app/laser.mjs";
 import { registerSocket } from "../scripts/socket/transport.mjs";
+import { manifestCss } from "./style-files.mjs";
 
 test("the laser shares board and visible control targets without activating them", async () => {
   const local = makeUser("local");
@@ -199,4 +200,11 @@ test("the laser shares board and visible control targets without activating them
     controller.dispose();
     window.close();
   }
+});
+
+test("note laser highlights override the card's later box-shadow reset", () => {
+  assert.match(
+    manifestCss,
+    /\.journalinator-root \.jn-card\.jn-laser-highlight\s*\{[^}]*box-shadow:\s*var\(--jn-laser-rings\)/s
+  );
 });
