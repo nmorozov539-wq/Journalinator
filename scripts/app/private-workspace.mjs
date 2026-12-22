@@ -33,7 +33,7 @@ export default class PrivateWorkspace {
     onChange, onSelectionChange, onSend, onStamp, onPinToolChange, onBoardToolChange, onCopy,
     onStampAppearance, resolveNoteAppearance, resolveNoteCreationAppearance,
     resolveCreationAppearance, onUpdateNoteAppearance, onSelectionModeChange, onDeletePins,
-    onPlaceNoteAt, onNotePlacementChange, onPanEnd
+    onPlaceNoteAt, onNotePlacementChange, onPanEnd, pickTokenArt
   } = {}) {
     this.onChange = onChange ?? (() => {});
     this.onSelectionChange = onSelectionChange ?? (() => {});
@@ -52,6 +52,7 @@ export default class PrivateWorkspace {
       ? resolveNoteCreationAppearance : null;
     this.resolveCreationAppearance = typeof resolveCreationAppearance === "function"
       ? resolveCreationAppearance : null;
+    this.pickTokenArt = typeof pickTokenArt === "function" ? pickTokenArt : null;
     this.page = null;
     this.workspace = null;
     this.historyDialog = null;

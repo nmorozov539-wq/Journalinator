@@ -146,7 +146,12 @@ export function createCardController(host) {
       const imageAdd = el.querySelector(".jn-card-image-add");
       imageAdd.addEventListener("pointerdown", event => {
         // The card root starts selection/drag on pointerdown; the quick action owns its click.
+        // Prevent the button from stealing focus from an active editor field before the picker.
+        event.preventDefault();
         event.stopPropagation();
+      });
+      imageAdd.addEventListener("mousedown", event => {
+        event.preventDefault();
       });
       imageAdd.addEventListener("click", event => {
         event.preventDefault();

@@ -15,7 +15,6 @@ import { clientSessionId, getNoteEditor, nextSaveSequence } from "../../edit-ses
 import { normalizeTemplateMeta } from "../../templates.mjs";
 import { toggleTaskListItem } from "../../markdown.mjs";
 import { imageInsertionForBody, pickImageAsset } from "../image-dialog.mjs";
-import { pickAppearanceImage } from "./appearance-bridge.mjs";
 import { directModeWritable } from "../../store/direct-permissions.mjs";
 import { isDirectWriteMode } from "../../store/write-mode.mjs";
 
@@ -292,14 +291,30 @@ export function createEditorHost(host) {
     return Promise.allSettled(writes);
   }
 
-  /** Camera+ outside editing: append a paragraph or replace an untouched profile image slot. */
+  /** Camera+ token-art picker seam; unavailable hosts fail closed without FilePicker fallback. */
+  async function pickCameraArt() {
+    if (typeof host._pickTokenArt !== "function") return null;
+    try {
+      const picked = await host._pickTokenArt();
+      return typeof picked === "string" && picked.trim() ? picked : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Camera+ : pick one visible token's verified art path, then use the normal image path. */
   async function addImageNote(ids) {
     const noteId = Array.isArray(ids) ? ids[0] : ids;
     if (!noteId) return false;
     const editor = host._sharedEditor();
     if (editor.isEditing() && editor.noteId === noteId) {
-      const asset = await pickImageAsset({ pick: pickAppearanceImage });
-      if (!asset) return false;
+      const asset = await pickImageAsset({ pick: pickCameraArt });
+      if (!asset?.src) return false;
+      // The asynchronous scene picker must not insert into a closed/switched/replaced editor
+      // or into a session that lost write authority while the picker was open.
+      if (host._currentView?.() !== "shared" || !sharedWritable()
+          || host._sharedEditor?.() !== editor
+          || !editor.isEditing() || editor.noteId !== noteId) return false;
       return editor.insertImageAsset(asset.src);
     }
     if (!notesStore.getSchemaStatus().current) {
@@ -311,34 +326,56 @@ export function createEditorHost(host) {
       warnLocked();
       return false;
     }
-    const note = noteFor(noteId);
-    if (!note) return false;
-    const template = normalizeTemplateMeta(note.system?.template);
-    const selectedLayout = note.system?.layout === "profile" ? "profile" : "plain";
-    const body = typeof note.system?.body === "string" ? note.system.body : "";
-    const asset = await pickImageAsset({ pick: pickAppearanceImage });
+    if (!noteFor(noteId)) return false;
+    const asset = await pickImageAsset({ pick: pickCameraArt });
     if (!asset?.src) return false;
-    const insertion = imageInsertionForBody(body, asset.markdown, { selectedLayout, template });
-    if (!insertion || insertion.body === body) return false;
-    const reply = await withShortLease(noteId, (lease, grant) => requestEditReply({
-      type: "saveNoteBody",
-      noteId,
-      lease,
-      sequence: nextSaveSequence(grant),
-      baseRevision: Number.isInteger(grant?.revision)
-        ? grant.revision : (note.system?.revision ?? 0),
-      body: insertion.body,
-      geometry: null,
-      eventIds: [],
-      template
-    }));
-    if (reply?.type === "noteSaveAck") {
+    // Revalidate after the picker can wait indefinitely; the lease grant supplies the fresh
+    // body/layout/template/revision used for insertion so a peer edit cannot be overwritten
+    // with a snapshot captured before the picker opened.
+    if (host._currentView?.() !== "shared" || !sharedWritable()) return false;
+    if (!notesStore.getSchemaStatus().current) {
+      warnIncompatible();
+      return false;
+    }
+    if (host._sharedCanvas().readOnly) return false;
+    if (!noteFor(noteId)) return false;
+    let attempted = false;
+    let saved = false;
+    await withShortLease(noteId, async (lease, grant) => {
+      const current = noteFor(noteId);
+      const body = typeof grant?.body === "string"
+        ? grant.body
+        : (typeof current?.system?.body === "string" ? current.system.body : "");
+      const selectedLayout = (grant?.layout ?? current?.system?.layout) === "profile"
+        ? "profile" : "plain";
+      const template = normalizeTemplateMeta(grant?.template ?? current?.system?.template);
+      const insertion = imageInsertionForBody(body, asset.markdown, {
+        selectedLayout, template
+      });
+      if (!insertion || insertion.body === body) return null;
+      attempted = true;
+      const reply = await requestEditReply({
+        type: "saveNoteBody",
+        noteId,
+        lease,
+        sequence: nextSaveSequence(grant),
+        baseRevision: Number.isInteger(grant?.revision)
+          ? grant.revision : (current?.system?.revision ?? 0),
+        body: insertion.body,
+        geometry: null,
+        eventIds: [],
+        template
+      });
+      saved = reply?.type === "noteSaveAck";
+      return reply;
+    });
+    if (saved) {
       if (host._currentView() === "shared" && host._sharedCanvas().root.isConnected) {
         host._sharedCanvas().update(notesStore.getAllNotes(), notesStore.getLayout());
       }
       return true;
     }
-    ui.notifications?.warn(t("JN.Editor.Status.SaveFailed"));
+    if (attempted) ui.notifications?.warn(t("JN.Editor.Status.SaveFailed"));
     return false;
   }
 

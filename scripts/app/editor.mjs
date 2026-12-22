@@ -32,14 +32,14 @@ import { registerEditorDocument, unregisterEditorDocument } from "../edit-sessio
 import { NoteEditorSession } from "../editor/session.mjs";
 import { DraftStore } from "../editor/drafts.mjs";
 import { SourceSurface } from "../editor/source-surface.mjs";
-import { ImageEditor } from "../editor/image-editor.mjs";
+import { ImageEditor, standaloneImageInsertionInText } from "../editor/image-editor.mjs";
 import { createSecondaryRow } from "../editor/toolbar.mjs";
 import { copyToClipboard } from "../editor/recovery.mjs";
 import { createSocketTransport } from "../editor/socket-transport.mjs";
 import { parseDocument } from "../document/parse.mjs";
 import { imageSections } from "../document/image-layout.mjs";
 import { normalizeTemplateMeta } from "../templates.mjs";
-import { buildImageDialog, buildImageMarkdown, validateImageSource } from "./image-dialog.mjs";
+import { buildImageDialog, buildImageMarkdown, imageInsertionForBody, validateImageSource } from "./image-dialog.mjs";
 import { directPastedImageUrl } from "../image-url.mjs";
 import { resolveSkin } from "../skins/registry.mjs";
 import { t as defaultT } from "../i18n.mjs";
@@ -589,12 +589,17 @@ export default class NoteEditor {
     if (controls) {
       return !controls.dataset.noteId || controls.dataset.noteId === this.noteId;
     }
+    const imageAdd = target.closest?.(".jn-card-image-add");
+    if (imageAdd) {
+      const card = imageAdd.closest?.(".jn-card");
+      return !card?.dataset?.id || card.dataset.id === this.noteId;
+    }
     const popover = target.closest?.(".jn-note-popover");
     if (popover) {
       return !popover.dataset.noteId || popover.dataset.noteId === this.noteId;
     }
     return Boolean(target.closest?.(
-      ".jn-image-dialog, #file-picker, .file-picker, .filepicker, "
+      ".jn-token-pick-overlay, .jn-image-dialog, #file-picker, .file-picker, .filepicker, "
       + ".jn-recovery, .jn-history-overlay, .jn-history-dialog, "
       + ".jn-lock-unlock, .journalinator-transfer, .jn-transfer-panel"
     ));
@@ -1020,22 +1025,109 @@ export default class NoteEditor {
     const selection = this._source.getSelection();
     const parsed = this._currentParse();
     const slot = parsed.placeholderSlots?.image ? parsed.placeholderRanges?.image : null;
-    return this.#insertImageMarkdown(buildImageMarkdown({ src: validation.src }), selection, slot);
+    return this.#insertImageMarkdown(buildImageMarkdown({ src: validation.src }), selection, slot,
+      { standalone: true });
   }
 
-  #insertImageMarkdown(markdown, selection, slot) {
+  #recordImageHistory(before, after, beforeFocus, afterFocus) {
+    if (typeof before !== "string" || typeof after !== "string" || before === after) return;
+    this._imagePasteUndo.push({
+      before,
+      after,
+      beforeFocus: beforeFocus ?? null,
+      afterFocus: afterFocus ?? null
+    });
+    this._imagePasteRedo = [];
+  }
+
+  #insertImageMarkdown(markdown, selection, slot, { standalone = false } = {}) {
     if (!this._source || !this._session || !this.isEditing()) return false;
     const value = String(markdown ?? "");
     if (!value) return false;
+    const before = this._source.getValue();
+    const visual = this.root.dataset.editorMode === "visual"
+      && this._imageEditor && !this._imageSourceMode;
+    const visualFocus = visual ? (this._imageEditor.activeFocus?.() ?? null) : null;
+    const sourceFocus = { kind: "source", start: selection.start, end: selection.end };
+    const beforeFocus = visual ? visualFocus : sourceFocus;
+
+    if (!slot && visual) {
+      // Visual mode owns unsaved gap/caption text in the same Markdown source. Insert into
+      // the active gap caret when known; otherwise append a standalone paragraph. Never
+      // reuse a stale hidden-source selection, and retain caption/layout content.
+      const gapInsertion = this._imageEditor.insertStandaloneImageAtActiveGap?.(value) ?? null;
+      let nextBody = null;
+      if (gapInsertion?.body) {
+        nextBody = gapInsertion.body;
+      } else {
+        const insertion = imageInsertionForBody(before, value, {
+          selectedLayout: this._selectedLayout ?? this._session?.layout ?? "plain",
+          template: this._template ?? this._session?.template ?? null
+        });
+        if (!insertion || insertion.body === before) return false;
+        nextBody = insertion.body;
+      }
+      this._pendingImageInsert = true;
+      try {
+        if (!this._applyVisualBody(nextBody, null)) return false;
+      } finally {
+        this._pendingImageInsert = false;
+      }
+      const after = this._source.getValue();
+      if (after === before) return false;
+      let afterFocus = visualFocus;
+      if (gapInsertion) {
+        const target = gapInsertion.focus;
+        if (target?.kind === "body") this._imageEditor._focusDescriptor?.(target);
+        else if (target) this._focusImagePasteTarget(target);
+        afterFocus = this._imageEditor.activeFocus?.() ?? target ?? visualFocus;
+      } else if (!afterFocus) {
+        const sections = imageSections(after);
+        const markdownStart = nextBody.lastIndexOf(value);
+        let index = sections.findIndex(section => section.start === markdownStart);
+        if (index < 0) index = Math.max(0, sections.length - 1);
+        afterFocus = { kind: "gap", index: index + 1, offset: 0 };
+        this._focusImagePasteTarget(afterFocus);
+      }
+      this._imageSourceMode = false;
+      this._clearHint();
+      this._updateDocumentState();
+      this.#recordImageHistory(before, after, beforeFocus, afterFocus);
+      return true;
+    }
+
+    let afterFocus = sourceFocus;
+    let standaloneSource = false;
     this._pendingImageInsert = true;
     try {
       if (slot) {
         this._source.replaceRange(slot.start, slot.end, value);
         this._focusFollowing(slot.start + value.length);
+        const current = this._source.getSelection();
+        afterFocus = { kind: "source", start: current.start, end: current.end };
+      } else if (standalone) {
+        const selectionStart = Math.max(0, Math.min(before.length, selection.start));
+        const selectionEnd = Math.max(selectionStart, Math.min(before.length, selection.end));
+        const nextBody = standaloneImageInsertionInText(before, selectionStart, selectionEnd, value);
+        if (!nextBody || nextBody === before) return false;
+        let prefix = 0;
+        const limit = Math.min(before.length, nextBody.length);
+        while (prefix < limit && before[prefix] === nextBody[prefix]) prefix += 1;
+        let suffix = 0;
+        while (suffix < limit - prefix
+          && before[before.length - 1 - suffix] === nextBody[nextBody.length - 1 - suffix]) {
+          suffix += 1;
+        }
+        this._source.replaceRange(prefix, before.length - suffix,
+          nextBody.slice(prefix, nextBody.length - suffix));
+        afterFocus = { kind: "source", start: selectionStart, end: selectionEnd };
+        standaloneSource = true;
       } else {
         this._source.replaceRange(selection.start, selection.end, value);
         const caret = selection.start + value.length;
         this._source.focusRange(caret, caret);
+        const current = this._source.getSelection();
+        afterFocus = { kind: "source", start: current.start, end: current.end };
       }
     } finally {
       this._pendingImageInsert = false;
@@ -1043,6 +1135,27 @@ export default class NoteEditor {
     if (this._imageEditor?.hasEditableImages) this._imageSourceMode = false;
     this._clearHint();
     this._updateDocumentState();
+    const after = this._source.getValue();
+    let finalFocus = afterFocus;
+    if (standaloneSource && this.root.dataset.editorMode === "visual") {
+      this._imageEditor._focusDescriptor?.({ kind: "body", offset: afterFocus.start });
+      finalFocus = this._imageEditor.activeFocus?.() ?? sourceFocus;
+    } else if (standaloneSource) {
+      this._source.focusRange(afterFocus.start, afterFocus.end);
+      finalFocus = sourceFocus;
+    } else if (this.root.dataset.editorMode === "visual") {
+      const sections = imageSections(after);
+      if (sections.length) {
+        const markdownStart = slot ? slot.start : selection.start;
+        let index = sections.findIndex(section =>
+          section.start === markdownStart
+          || (section.start <= markdownStart && markdownStart <= section.end));
+        if (index < 0) index = sections.length - 1;
+        finalFocus = { kind: "gap", index: index + 1, offset: 0 };
+        this._focusImagePasteTarget(finalFocus);
+      }
+    }
+    this.#recordImageHistory(before, after, beforeFocus, finalFocus);
     return true;
   }
 

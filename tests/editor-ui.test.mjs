@@ -434,6 +434,34 @@ test("R4: note controls, popovers and the image picker are not outside clicks", 
   assert.equal(editor.isEditing(), false);
 });
 
+test("R25: camera button on the active card and token picker overlay are not outside clicks", async () => {
+  const { editor } = await openEditor();
+  const ownCard = document.createElement("div");
+  ownCard.className = "jn-card";
+  ownCard.dataset.id = NOTE_ID;
+  const ownCamera = document.createElement("button");
+  ownCamera.className = "jn-card-image-add";
+  ownCard.append(ownCamera);
+  const overlay = document.createElement("div");
+  overlay.className = "jn-token-pick-overlay";
+  const otherCard = document.createElement("div");
+  otherCard.className = "jn-card";
+  otherCard.dataset.id = "Note000000000099";
+  const otherCamera = document.createElement("button");
+  otherCamera.className = "jn-card-image-add";
+  otherCard.append(otherCamera);
+  document.body.append(ownCard, overlay, otherCard);
+
+  ownCamera.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+  overlay.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+  await settle();
+  assert.equal(editor.isEditing(), true, "own camera and picker overlay never dismiss the editor");
+
+  otherCamera.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+  await settle();
+  assert.equal(editor.isEditing(), false, "another note's camera is still outside this editor");
+});
+
 test("R4: an outside click during IME composition is ignored, never prematurely committed", async () => {
   const { editor, fake } = await openEditor({ body: "# Title\nBody" });
   const textarea = textareaOf(editor);

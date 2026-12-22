@@ -918,5 +918,8 @@
   "JN.Recovery.UnknownAuthor": "Unknown author",
   "JN.Recovery.LocalRetention": "Local drafts stay on this device for {days} days. Shared recovery copies stay with the note for {sharedDays} days.",
   "JN.Direct.TrashPartial": "Some notes could not be trashed. The others are already in the trash; retry the affected notes.",
-  "JN.Direct.RestorePartial": "The note card was restored, but the note is still marked as trashed. Retry Restore."
+  "JN.Direct.RestorePartial": "The note card was restored, but the note is still marked as trashed. Retry Restore.",
+  "JN.TokenPicker.Hint": "Click a token to add its artwork · Esc to cancel",
+  "JN.TokenPicker.Ineligible": "That token's artwork can't be added.",
+  "JN.TokenPicker.NoCanvas": "Open a scene to pick token artwork."
 }

@@ -342,3 +342,73 @@
   opacity: 0.4;
   cursor: not-allowed;
 }
+
+/* Token artwork picker: hide only Journalinator while the scene is live. */
+.jn-token-picking {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+.jn-token-pick-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10080;
+  cursor: crosshair;
+  background: transparent;
+}
+.jn-token-pick-outline {
+  position: fixed;
+  z-index: 10081;
+  box-sizing: border-box;
+  pointer-events: none;
+  border: 1px solid color-mix(in srgb, var(--jn-acc, #a393f2) 82%, transparent);
+  border-radius: 6px;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--jn-shadow, #000) 36%, transparent),
+    0 0 10px color-mix(in srgb, var(--jn-acc, #a393f2) 16%, transparent);
+}
+.jn-token-pick-hint {
+  position: fixed;
+  z-index: 10082;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
+  padding: 6px 8px 6px 12px;
+  border: 1px solid rgba(255, 255, 255, .16);
+  border-radius: 8px;
+  background: rgba(20, 20, 23, .78);
+  color: rgba(240, 240, 244, .88);
+  font: 12px/1.35 var(--jn-ui-font, system-ui, sans-serif);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .34);
+  backdrop-filter: blur(6px);
+  cursor: default;
+}
+.jn-token-pick-hint.is-error {
+  border-color: rgba(220, 130, 130, .48);
+  color: #f1c7c7;
+}
+.jn-token-pick-hint-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.jn-token-pick-cancel {
+  flex: none;
+  min-height: 0;
+  margin: 0;
+  padding: 3px 8px;
+  border: 1px solid rgba(255, 255, 255, .22);
+  border-radius: 5px;
+  background: rgba(255, 255, 255, .08);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.jn-token-pick-cancel:hover,
+.jn-token-pick-cancel:focus-visible {
+  border-color: rgba(255, 255, 255, .48);
+  background: rgba(255, 255, 255, .16);
+  outline: none;
+}

@@ -80,6 +80,24 @@ function safeSource(src) {
   return noteImagePath(value);
 }
 
+/**
+ * Insert standalone image Markdown around a text selection/caret without deleting any text.
+ * Surrounding paragraphs keep their exact characters; blank-line separators make the image
+ * its own Markdown block.
+ */
+export function standaloneImageInsertionInText(text, start, end, markdown) {
+  const value = String(text ?? "");
+  const image = String(markdown ?? "");
+  if (!image) return null;
+  const from = Math.max(0, Math.min(value.length, Number.isFinite(start) ? Math.floor(start) : 0));
+  const to = Math.max(from, Math.min(value.length, Number.isFinite(end) ? Math.floor(end) : from));
+  const left = value.slice(0, to);
+  const right = value.slice(to);
+  const beforeBreak = !left ? "" : left.endsWith("\n\n") ? "" : left.endsWith("\n") ? "\n" : "\n\n";
+  const afterBreak = !right ? "" : right.startsWith("\n\n") ? "" : right.startsWith("\n") ? "\n" : "\n\n";
+  return left + beforeBreak + image + afterBreak + right;
+}
+
 function autoResize(textarea) {
   if (!textarea || !textarea.style) return;
   textarea.style.height = "auto";
@@ -312,6 +330,46 @@ export class ImageEditor {
       if (block.figure === active) return { kind: "image", index };
     }
     return null;
+  }
+
+  /** Snapshot the focused visual gap/caption/image for scoped editor history. */
+  activeFocus() {
+    return this._activeDescriptor();
+  }
+
+  /**
+   * Plan a standalone image insertion at the active visual gap caret while keeping the
+   * gap's surrounding text and all captions/images intact. Returns null when focus is not
+   * a gap; callers may then use their normal append fallback.
+   */
+  insertStandaloneImageAtActiveGap(markdown) {
+    if (this._readOnly) return null;
+    const desc = this._activeDescriptor();
+    if (!desc || desc.kind !== "gap") return null;
+    const gap = this._gaps[desc.index];
+    const element = gap?.element;
+    if (!gap || !element) return null;
+    const value = String(element.value ?? "");
+    const start = Number.isFinite(element.selectionStart) ? element.selectionStart : desc.offset;
+    const end = Number.isFinite(element.selectionEnd) ? element.selectionEnd : start;
+    const nextValue = standaloneImageInsertionInText(value, start, end, markdown);
+    if (!nextValue || nextValue === value) return null;
+    let rawNext;
+    if (gap.hasContent) rawNext = gap.prefix + nextValue + gap.suffix;
+    else if (nextValue === "") rawNext = gap.raw;
+    else rawNext = gap.separatorPrefix + nextValue + gap.separatorSuffix;
+    const nextBody = this._body.slice(0, gap.start) + rawNext + this._body.slice(gap.end);
+    if (nextBody === this._body) return null;
+    const safeEnd = Math.max(0, Math.min(value.length,
+      Number.isFinite(end) ? Math.floor(end) : Math.max(0, Math.floor(start))));
+    const leftText = value.slice(0, safeEnd);
+    const focus = leftText.trim() !== ""
+      ? {
+          kind: "body",
+          offset: gap.hasContent ? gap.start + gap.prefix.length + safeEnd : gap.start
+        }
+      : { kind: "gap", index: desc.index + 1, offset: 0 };
+    return { body: nextBody, focus };
   }
 
   _patchGaps(gaps) {

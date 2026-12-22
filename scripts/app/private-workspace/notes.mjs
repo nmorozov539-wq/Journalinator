@@ -773,30 +773,61 @@ export async function toggleTask(ws, noteId, index) {
   return false;
 }
 
+async function pickCameraArt(ws) {
+  if (typeof ws.pickTokenArt !== "function") return null;
+  try {
+    const picked = await ws.pickTokenArt();
+    return typeof picked === "string" && picked.trim() ? picked : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function addImageNote(ws, ids) {
   const noteId = Array.isArray(ids) ? ids[0] : ids;
   if (!noteId) return false;
   if (ws.editor.isEditing && ws.editor.noteId === noteId) {
-    const asset = await pickImageAsset();
-    if (!asset) return false;
-    return ws.editor.editor?.insertImageAsset(asset.src) ?? false;
+    const editor = ws.editor;
+    const editorInstance = editor.editor;
+    const pageId = ws.page?.id ?? null;
+    const coordinator = editor.coordinator;
+    const transport = editor.transport;
+    const asset = await pickImageAsset({ pick: () => pickCameraArt(ws) });
+    if (!asset?.src) return false;
+    // Revalidate the exact private editor/page after the asynchronous scene picker.
+    if (ws.page?.id !== pageId || ws.editor !== editor || !editor.isEditing
+        || editor.noteId !== noteId || editor.editor !== editorInstance
+        || editor.coordinator !== coordinator || editor.transport !== transport
+        || !editorInstance?.isEditing?.()) return false;
+    return editorInstance.insertImageAsset(asset.src) ?? false;
   }
-  const note = ws.workspace?.notes?.[noteId];
-  if (!note || !ws.page) return false;
-  const selectedLayout = note.layout === "profile" ? "profile" : "plain";
-  const template = note.template ?? null;
-  const asset = await pickImageAsset();
+  const pageId = ws.page?.id ?? null;
+  if (!ws.page || !ws.workspace?.notes?.[noteId]) return false;
+  const asset = await pickImageAsset({ pick: () => pickCameraArt(ws) });
   if (!asset?.src) return false;
-  const insertion = imageInsertionForBody(note.body, asset.markdown, {
-    selectedLayout, template
-  });
-  if (!insertion || insertion.body === note.body) return false;
+  if (ws.page?.id !== pageId || !ws.page || !ws.workspace?.notes?.[noteId]) return false;
+  let attempted = false;
   let saved = false;
   await withLease(ws, noteId, async (transport, grant) => {
+    if (ws.page?.id !== pageId) return;
+    const current = ws.workspace?.notes?.[noteId];
+    const body = typeof grant?.body === "string"
+      ? grant.body
+      : (typeof current?.body === "string" ? current.body : "");
+    const selectedLayout = (grant?.layout ?? current?.layout) === "profile" ? "profile" : "plain";
+    const template = normalizeTemplateMeta(grant?.template ?? current?.template ?? null);
+    // The grant's fresh body/revision prevent stale-overwriting text typed or saved while
+    // the picker was open; existing text, images, captions and layouts are preserved.
+    const insertion = imageInsertionForBody(body, asset.markdown, {
+      selectedLayout, template
+    });
+    if (!insertion || insertion.body === body) return;
+    attempted = true;
     const reply = await transport.save({
       noteId,
       sequence: 1,
-      baseRevision: Number.isInteger(grant?.revision) ? grant.revision : note.revision,
+      baseRevision: Number.isInteger(grant?.revision)
+        ? grant.revision : (current?.revision ?? 0),
       body: insertion.body,
       template
     });
@@ -805,7 +836,7 @@ export async function addImageNote(ws, ids) {
   if (saved) {
     ws.reloadWorkspace();
     ws.onChange();
-  } else {
+  } else if (attempted) {
     ui.notifications?.warn(t("JN.Editor.Status.SaveFailed"));
   }
   return saved;

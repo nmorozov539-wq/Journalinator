@@ -15,6 +15,7 @@ import { configuredLayoutIdentity, deskBindingDeclared, deskBindingIdentity } fr
 import { directModeWritable } from "../store/direct-permissions.mjs";
 import { isDirectWriteMode } from "../store/write-mode.mjs";
 import { createPickerImageDialog } from "./image-dialog.mjs";
+import { pickTokenArt } from "../token-picker.mjs";
 import { CameraMemory, measureCameraViewport } from "./camera-memory.mjs";
 import { appearanceFacade } from "./journal-app/access.mjs";
 import {
@@ -143,6 +144,7 @@ export default class JournalApp extends ApplicationV2 {
   #sharedCompatible = null;
   #closing = false;
   #sharedCamera = null;
+  #tokenPickCancel = null;
   /** Internal seam: true while _replaceHTML swaps the shell, so search blur ignores teardown. */
   _replacingHTML = false;
 
@@ -314,7 +316,8 @@ export default class JournalApp extends ApplicationV2 {
     resolveCreationAppearance: category => category === "link"
       ? this._appearance.linkCreationAppearance() : this._creation.appearance(category),
     onUpdateNoteAppearance: (noteId, patch, context) =>
-      this._appearance.applyNoteCanonical(noteId, patch, { ...context, private: true })
+      this._appearance.applyNoteCanonical(noteId, patch, { ...context, private: true }),
+    pickTokenArt: () => this._pickTokenArt()
   });
 
   _editorHost = createEditorHost(this);
@@ -820,7 +823,25 @@ export default class JournalApp extends ApplicationV2 {
     this._clipboard.bind();
   }
 
+  /** Camera token picker for shared GM-free and private note cards. */
+  _pickTokenArt() {
+    if (typeof this.#tokenPickCancel === "function") {
+      try { this.#tokenPickCancel(); } catch { /* best effort */ }
+      this.#tokenPickCancel = null;
+    }
+    const pending = pickTokenArt({ hideElement: this.element });
+    const cancel = typeof pending?.cancel === "function" ? () => pending.cancel() : null;
+    this.#tokenPickCancel = cancel;
+    return Promise.resolve(pending).finally(() => {
+      if (this.#tokenPickCancel === cancel) this.#tokenPickCancel = null;
+    });
+  }
+
   async _onClose() {
+    if (typeof this.#tokenPickCancel === "function") {
+      try { this.#tokenPickCancel(); } catch { /* best effort */ }
+    }
+    this.#tokenPickCancel = null;
     this.#canvas.cancelCameraTravel?.({ commit: true, reason: "close" });
     this.#private?.canvas?.cancelCameraTravel?.({ commit: true, reason: "close" });
     this.#closing = true;

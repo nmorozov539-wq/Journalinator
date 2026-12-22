@@ -67,23 +67,6 @@ game.i18n.localize = (key, data) => {
   const value = STRINGS[key] ?? localize(key, data);
   return data ? String(value).replace(/\{(\w+)\}/g, (_, name) => String(data[name] ?? "")) : value;
 };
-function withDirectPicker(path) {
-  const apps = foundry.applications.apps ?? (foundry.applications.apps = {});
-  const previous = apps.FilePicker;
-  let options = null;
-  apps.FilePicker = class {
-    constructor(config) { options = config; }
-    browse() { options.callback(path); }
-  };
-  return {
-    get options() { return options; },
-    restore() {
-      if (previous === undefined) delete apps.FilePicker;
-      else apps.FilePicker = previous;
-    }
-  };
-}
-
 const dialogs = [];
 foundry.applications = {
   api: {
@@ -519,22 +502,19 @@ test("private trash uses derived labels/excerpts and never internal page or note
 test("A7: private camera+ appends an image outside editing through the local lease path", async () => {
   const user = freshUser();
   const page = await createPageFor(user);
-  const { workspace, slot } = await mountWorkspace(page);
+  let picks = 0;
+  const { workspace, slot } = await mountWorkspace(page, {
+    pickTokenArt: async () => { picks += 1; return "worlds/w/added.webp"; }
+  });
   try {
     const { note } = addNote(workspace, "# Selected\n\nBody");
     await persist(workspace, page);
     workspace.reloadWorkspace();
 
-    const picker = withDirectPicker("worlds/w/added.webp");
-    try {
-      const pending = workspace.addImageNote([note.id]);
-      assert.equal(await pending, true);
-      assert.equal(picker.options.type, "image", "the quick action opens FilePicker directly");
-      assert.equal(document.querySelector(".jn-image-dialog"), null,
-        "no intermediate URL/alt form is shown");
-    } finally {
-      picker.restore();
-    }
+    assert.equal(await workspace.addImageNote([note.id]), true);
+    assert.equal(picks, 1, "the camera uses the injected token picker directly");
+    assert.equal(document.querySelector(".jn-image-dialog"), null,
+      "no intermediate URL/alt form is shown");
 
     const stored = privateStore.read(page).notes[note.id];
     assert.equal(stored.body, "# Selected\n\nBody\n\n![](worlds/w/added.webp)");
@@ -549,7 +529,9 @@ test("A7: private camera+ appends an image outside editing through the local lea
 test("A7: a denied private image write warns and leaves the stored body intact", async () => {
   const user = freshUser();
   const page = await createPageFor(user);
-  const { workspace, slot } = await mountWorkspace(page);
+  const { workspace, slot } = await mountWorkspace(page, {
+    pickTokenArt: async () => "worlds/w/denied.webp"
+  });
   const originalSave = privateStore.save.bind(privateStore);
   try {
     const { note } = addNote(workspace, "# Denied\n\nBody");
@@ -558,12 +540,7 @@ test("A7: a denied private image write warns and leaves the stored body intact",
     const before = privateStore.read(page).notes[note.id].body;
 
     privateStore.save = async () => { throw new Error("permission denied"); };
-    const picker = withDirectPicker("worlds/w/denied.webp");
-    try {
-      assert.equal(await workspace.addImageNote([note.id]), false);
-    } finally {
-      picker.restore();
-    }
+    assert.equal(await workspace.addImageNote([note.id]), false);
     assert.equal(privateStore.read(page).notes[note.id].body, before);
     assert.equal(document.querySelector(".jn-image-dialog"), null);
   } finally {
@@ -572,11 +549,12 @@ test("A7: a denied private image write warns and leaves the stored body intact",
   }
 });
 
-test("A7: cancelling the private direct picker writes nothing and opens no form", async () => {
+test("A7: cancelling the private token picker writes nothing and opens no form", async () => {
   const user = freshUser();
   const page = await createPageFor(user);
-  const { workspace, slot } = await mountWorkspace(page);
-  const picker = withDirectPicker(null);
+  const { workspace, slot } = await mountWorkspace(page, {
+    pickTokenArt: async () => null
+  });
   try {
     const { note } = addNote(workspace, "# Cancel\n\nBody");
     await persist(workspace, page);
@@ -587,7 +565,56 @@ test("A7: cancelling the private direct picker writes nothing and opens no form"
     assert.equal(document.querySelector(".jn-image-dialog"), null);
     assert.equal(privateStore.read(page).notes[note.id].body, before);
   } finally {
-    picker.restore();
+    await discard(workspace, slot);
+  }
+});
+
+test("A7/R25: private camera revalidates the fresh grant body after the async picker", async () => {
+  const user = freshUser();
+  const page = await createPageFor(user);
+  let release;
+  const picked = new Promise(resolve => { release = resolve; });
+  const { workspace, slot } = await mountWorkspace(page, {
+    pickTokenArt: () => picked
+  });
+  try {
+    const { note } = addNote(workspace, "# Selected\n\nOld");
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+
+    const pending = workspace.addImageNote([note.id]);
+    const current = privateStore.findById(page.id);
+    const status = privateStore.inspectWorkspace(current);
+    assert.equal(status.ok, true);
+    const next = status.workspace;
+    next.notes[note.id].body = "# Selected\n\nNewer";
+    await privateStore.save(current, next, status.rev);
+
+    release("worlds/w/fresh.webp");
+    assert.equal(await pending, true);
+    assert.equal(privateStore.read(page).notes[note.id].body,
+      "# Selected\n\nNewer\n\n![](worlds/w/fresh.webp)",
+      "the post-picker grant body is used instead of a pre-picker snapshot");
+  } finally {
+    release?.(null);
+    await discard(workspace, slot);
+  }
+});
+
+test("A7/R25: a rejecting private token picker writes nothing", async () => {
+  const user = freshUser();
+  const page = await createPageFor(user);
+  const { workspace, slot } = await mountWorkspace(page, {
+    pickTokenArt: async () => { throw new Error("unsupported"); }
+  });
+  try {
+    const { note } = addNote(workspace, "# Reject\n\nBody");
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    const before = privateStore.read(page).notes[note.id].body;
+    assert.equal(await workspace.addImageNote([note.id]), false);
+    assert.equal(privateStore.read(page).notes[note.id].body, before);
+  } finally {
     await discard(workspace, slot);
   }
 });
