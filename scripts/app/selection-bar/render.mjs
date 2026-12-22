@@ -370,16 +370,16 @@ export function createSelectionView({
     };
   }
 
+  // Appearance Effects and Save-as-preset are hibernated: their controls and popovers remain
+  // built and wired under the hood for later customization, but are never mounted in the rail.
   const rendererDivider = divider();
   // Auto/Type are only mounted for non-stock custom renderers; ordinary notes keep the
-  // visual controls (material/text/effects/layer/preset/actions) without a renderer picker.
+  // visible visual controls (material/text/layer/actions) without the dormant effects/preset UI.
   element.append(
     material.wrap,
     text.wrap,
-    effects.wrap,
     ...(layer ? [layer.wrap] : []),
     divider(),
-    presetPanel.wrap,
     stamp,
     send,
     history,
@@ -398,11 +398,9 @@ export function createSelectionView({
     groupControls(textFor("JN.NoteAppearance.Font", "Font"), fontList));
 
   const popovers = {
-    preset: { ...presetPanel, scroll: () => presetPanel.popover },
     type: { ...type, scroll: () => type.popover },
     material: { ...material, scroll: () => material.popover },
-    text: { ...text, scroll: () => text.popover },
-    effects: { ...effects, scroll: () => effectsBody }
+    text: { ...text, scroll: () => text.popover }
   };
   if (layer) popovers.layer = layer;
 

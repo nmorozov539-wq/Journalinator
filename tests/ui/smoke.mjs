@@ -170,16 +170,16 @@ test("empty-board double-click creates one ordinary note directly and mounts the
   }
 });
 
-test("the New note button creates directly and its chevron suppresses an empty stock menu", async () => {
+test("the New note button is one direct create control without a chevron menu", async () => {
   const before = notesStore.getAllNotes().length;
   const { app, host } = await mountApp();
   try {
-    assert.ok(host.querySelector(".jn-note-split"));
-    assert.ok(host.querySelector(".journalinator-new-menu"));
+    assert.equal(host.querySelector(".jn-note-split"), null);
+    assert.equal(host.querySelector(".journalinator-new-menu"), null);
 
     host.querySelector(".journalinator-new").click();
     assert.equal(document.querySelector(".jn-creation-picker"), null,
-      "the main button arms placement without opening a menu");
+      "the button arms placement without opening a menu");
     const canvas = host.querySelector(".jn-canvas");
     assert.equal(canvas.dataset.placingNote, "true");
     canvas.dispatchEvent(new MouseEvent("pointerdown", {
@@ -191,10 +191,11 @@ test("the New note button creates directly and its chevron suppresses an empty s
     assert.equal(created.system.body, "");
     assert.equal(host.querySelector(".journalinator-new").getAttribute("aria-pressed"), "false");
 
-    host.querySelector(".journalinator-new-menu").click();
+    host.querySelector(".journalinator-new").dispatchEvent(new MouseEvent("contextmenu", {
+      bubbles: true, cancelable: true
+    }));
     assert.equal(document.querySelector(".jn-creation-picker"), null,
-      "with no saved looks or custom entries the chevron mounts no stock menu");
-    assert.equal(host.querySelector(".journalinator-new-menu").getAttribute("aria-expanded"), "false");
+      "right-clicking the note button opens no creation menu");
     const count = notesStore.getAllNotes().length;
     await sleep(20);
     assert.equal(notesStore.getAllNotes().length, count);
@@ -283,8 +284,10 @@ test("selecting a card exposes the direct right-edge controls and History opens 
     const actions = [...bar.querySelectorAll(":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control")]
       .map(button => button.dataset.action);
     assert.deepEqual(actions, [
-      "material", "text", "effects", "layer", "preset", "stamp", "send", "history", "delete"
+      "material", "text", "layer", "stamp", "send", "history", "delete"
     ]);
+    assert.equal(bar.querySelector('[data-action="effects"]'), null);
+    assert.equal(bar.querySelector('[data-action="preset"]'), null);
     assert.equal(bar.querySelector('[data-action="auto"]'), null);
     assert.equal(bar.querySelector('[data-action="type"]'), null);
     assert.equal(bar.querySelector('[data-action="layout"]'), null);

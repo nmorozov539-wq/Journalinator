@@ -340,9 +340,11 @@ instance, across selection changes and shared/private shell refreshes; reopening
 with all sections closed. Sections also reset on a new selection. Opening or resizing
 may pan just enough to expose the selected object; zoom and stored geometry stay intact.
 
-Note sections are Rendering, Text, Material and Effects, followed by existing actions.
-Link sections are Presets, Color, Shape (thickness, hang, pattern, ends), Material and
-existing actions. New-link pen defaults are labelled separately. Preset selection is
+Note sections expose Material, Text, Layer and direct actions; Auto and Type appear only for
+registered custom renderers. Effects and Save as preset remain implemented under the hood but
+are hibernated from the right inspector until customization returns. Add image lives on the
+card itself. Link sections are Presets, Color, Shape (thickness, hang, pattern, ends), Material
+and existing actions. New-link pen defaults are labelled separately. Preset selection is
 computed from the complete appearance; deviations show Custom. Appearance writes copy
 preset values and never rewrite a saved preset. Saving and renaming remain explicit.
 

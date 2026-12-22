@@ -176,38 +176,28 @@ const previewFill = canvas => selectedStyle(canvas)
     ?.querySelector('.jn-amber-pin-gem')?.dataset.playerColor
     ?? selectedStyle(canvas)?.querySelector(".jn-ap-pin feFlood")?.getAttribute("flood-color");
 
-test('right-click opens appearance for a free pin, a note pin and the note body; right-drag still pans',async()=>{
+test('right-click never opens pin appearance for a free pin, a note pin or the note body; right-drag still pans',async()=>{
   const {canvas,writes,actions}=makeCanvas({attached:true});
   const secondary=(target,type,x=700,y=300)=>target.dispatchEvent(new MouseEvent(type,
     {button:type === "pointermove" ? -1 : 2, buttons:type === "pointermove" ? 2 : 0,
       clientX:x,clientY:y,bubbles:true,cancelable:true}));
   try {
     const targets=[
-      [pinEl(canvas,'p:free1'),'p:free1',false],
-      [pinEl(canvas,pinRef(note._id)),pinRef(note._id),true],
-      [canvas.cardEls.get(note._id).querySelector('.jn-note-body'),pinRef(note._id),true]
+      pinEl(canvas,'p:free1'),
+      pinEl(canvas,pinRef(note._id)),
+      canvas.cardEls.get(note._id).querySelector('.jn-note-body')
     ];
-    for (const [target,ref,attached] of targets) {
+    for (const target of targets) {
       secondary(target,'pointerdown');secondary(target,'pointerup');secondary(target,'contextmenu');
-      assert.equal(isOpen(canvas),true);
-      assert.equal(canvas.pinPopover.ref,ref);
-      assert.equal(canvas.getLastContext().attached,attached);
-      canvas.closePinPopover();
+      assert.equal(isOpen(canvas),false, "right-click opens no pin appearance or menu");
     }
     const free=pinEl(canvas,'p:free1');
-    secondary(free,'pointerdown');secondary(free,'pointerup');
-    popover(canvas).querySelector('[data-definition-id="journalinator:pin-iron"]').click();
-    // The existing picker write path is used; opening it never creates or reconnects anything.
-    await tick();
-    assert.equal(writes.length,1);
-    assert.deepEqual(writes[0].fields,{definitionId:'journalinator:pin-iron'});
-    assert.equal(writes[0].context.pinId,'free1');
-    assert.deepEqual(actions,[]);
-    canvas.closePinPopover();
     const before={...canvas.view};
     secondary(free,'pointerdown');secondary(canvas.root,'pointermove',750,330);secondary(canvas.root,'pointerup',750,330);
     assert.equal(isOpen(canvas),false);
     assert.equal(canvas.view.x-before.x,50);assert.equal(canvas.view.y-before.y,30);
+    assert.deepEqual(writes,[]);
+    assert.deepEqual(actions,[]);
   } finally {cleanup(canvas);}
 });
 

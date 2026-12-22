@@ -126,7 +126,9 @@ test("contextual inspector has no header controls and resets sections across sel
     canvas.selection.setSelection([note._id], note._id);
     assert.equal(panel.hidden, false);
     const effects = canvas.selectionBar.element.querySelector('[data-action="effects"]');
-    effects.disabled = false; effects.click();
+    assert.equal(effects, null, "Effects are hibernated");
+    const material = canvas.selectionBar.element.querySelector('[data-action="material"]');
+    material.disabled = false; material.click();
     assert.equal(canvas.selectionBar.isOpen(), true);
     canvas.selection.setSelection([second._id], second._id);
     assert.equal(canvas.selectionBar.isOpen(), false);

@@ -180,13 +180,9 @@ test("nonstamp note controls refresh from the appearance envelope without a body
     assert.equal(bar.element.querySelector(
       '[data-material-id="journalinator:paper-parchment"]').getAttribute("aria-checked"), "true");
 
-    click(bar.element.querySelector('[data-action="effects"]'));
-    const torn = bar.element.querySelector(".jn-ap-note-torn-enabled");
-    torn.checked = true;
-    torn.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
-    await tick();
-    bar.update({ notes: [note] });
-    assert.equal(bar.element.querySelector(".jn-ap-note-torn-enabled").checked, true);
+    assert.equal(bar.element.querySelector('[data-action="effects"]'), null,
+      "Effects controls are not exposed in the note column");
+    assert.equal(bar.element.querySelector(".jn-ap-note-torn-enabled"), null);
 
     click(bar.element.querySelector('[data-action="type"]'));
     click(bar.element.querySelector('.jn-note-type-choice[data-renderer-id="ext:round16c-custom"]'));
@@ -206,7 +202,7 @@ test("nonstamp note controls refresh from the appearance envelope without a body
     bar.update({ notes: [note] });
     assert.deepEqual(selectedFont(), ["display"]);
     assert.equal(note.system.revision, 0);
-    assert.ok(calls.length >= 6);
+    assert.ok(calls.length >= 4);
   } finally {
     bar.element.remove();
   }
@@ -413,33 +409,23 @@ test("direct Foundry GM note controls render repeated font, ink, paper, effects 
       "journalinator:paper-parchment");
     assert.match(paper.getAttribute("style"), /background-color/i);
 
-    bar.querySelector('[data-action="effects"]').dispatchEvent(
-      new MouseEvent("click", { bubbles: true, cancelable: true }));
-    const torn = bar.querySelector(".jn-ap-note-torn-enabled");
-    torn.checked = true;
-    torn.dispatchEvent(new Event("change", { bubbles: true, cancelable: true }));
-    assert.equal(await waitFor(() => page.system.appearance?.revision === 5), true);
-    await flush();
-    assert.equal(page.system.appearance.revision, 5);
-    assert.equal(page.system.appearance.values.note.effects.edge.definitionId,
-      "journalinator:edge-torn");
-    assert.match(paper.getAttribute("style"), /clip-path/i);
-
+    assert.equal(bar.querySelector('[data-action="effects"]'), null,
+      "Effects controls are hibernated");
     bar.querySelector('[data-action="type"]').dispatchEvent(
       new MouseEvent("click", { bubbles: true, cancelable: true }));
     bar.querySelector('.jn-note-type-choice[data-renderer-id="ext:round16c-alt"]').dispatchEvent(
       new MouseEvent("click", { bubbles: true, cancelable: true }));
-    assert.equal(await waitFor(() => page.system.appearance?.revision === 6), true);
+    assert.equal(await waitFor(() => page.system.appearance?.revision === 5), true);
     await flush();
-    assert.equal(page.system.appearance.revision, 6);
+    assert.equal(page.system.appearance.revision, 5);
     assert.equal(page.system.appearance.values.note.rendererId, "ext:round16c-alt");
     assert.equal(card.dataset.jnRenderer, "ext:round16c-alt");
 
     bar.querySelector('[data-action="auto"]').dispatchEvent(
       new MouseEvent("click", { bubbles: true, cancelable: true }));
-    assert.equal(await waitFor(() => page.system.appearance?.revision === 7), true);
+    assert.equal(await waitFor(() => page.system.appearance?.revision === 6), true);
     await flush();
-    assert.equal(page.system.appearance.revision, 7);
+    assert.equal(page.system.appearance.revision, 6);
     assert.equal(page.system.appearance.values.note.rendererId, "journalinator:auto");
     assert.equal(card.dataset.jnRenderer, "ext:round16c-custom");
     assert.equal(bar.querySelector('[data-action="auto"]').getAttribute("aria-pressed"), "true");
@@ -476,7 +462,7 @@ test("direct Foundry GM note controls render repeated font, ink, paper, effects 
       new MouseEvent("click", { bubbles: true, cancelable: true }));
     bar.querySelector('.jn-ap-note-font-choice[data-font="display"]').dispatchEvent(
       new MouseEvent("click", { bubbles: true, cancelable: true }));
-    assert.equal(await waitFor(() => page.system.appearance?.revision === 8), true,
+    assert.equal(await waitFor(() => page.system.appearance?.revision === 7), true,
       "styling during editing reaches the stored envelope");
     await flush();
     assert.equal(page.system.appearance.values.note.material.font, "display");

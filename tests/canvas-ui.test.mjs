@@ -169,13 +169,13 @@ test("note controls are a right-edge direct column without Edit, Appearance or M
     const controls = [...bar.querySelectorAll(":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control")];
     assert.deepEqual(
       controls.map(button => button.dataset.action),
-      ["material", "text", "effects", "layer", "preset", "stamp", "send", "history", "delete"]
+      ["material", "text", "layer", "stamp", "send", "history", "delete"]
     );
     assert.deepEqual(
       controls.map(button => button.querySelector(".jn-note-control-label").textContent),
-      ["Material", "Text", "Effects", "Layer", "Save as preset", "Stamp", "Send to…", "History", "Delete"]
+      ["Material", "Text", "Layer", "Stamp", "Send to…", "History", "Delete"]
     );
-    for (const removed of ["auto", "type", "edit", "appearance", "more", "copy", "size", "layout"]) {
+    for (const removed of ["auto", "type", "edit", "appearance", "more", "copy", "size", "layout", "effects", "preset"]) {
       assert.equal(bar.querySelector(`[data-action="${removed}"]`), null, `${removed} is not a note control`);
     }
 
@@ -430,12 +430,14 @@ test("a mixed selection with a locked note disables every mutating group action"
     canvas.update([a, b], notesStore.getLayout());
     const bar = canvas.root.querySelector(".jn-note-controls");
     for (const action of [
-      "material", "text", "effects", "layer", "preset", "stamp", "send", "history", "delete"
+      "material", "text", "layer", "stamp", "send", "history", "delete"
     ]) {
       assert.equal(bar.querySelector(`[data-action="${action}"]`).disabled, true, `${action} disabled`);
     }
     assert.equal(bar.querySelector('[data-action="auto"]'), null);
     assert.equal(bar.querySelector('[data-action="type"]'), null);
+    assert.equal(bar.querySelector('[data-action="effects"]'), null);
+    assert.equal(bar.querySelector('[data-action="preset"]'), null);
     assert.equal(bar.querySelector(".jn-selection-notice").hidden, false);
     assert.match(bar.querySelector(".jn-selection-notice").textContent, /being edited|locked/i);
   } finally { cleanup(canvas); }

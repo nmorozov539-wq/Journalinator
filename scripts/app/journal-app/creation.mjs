@@ -329,15 +329,9 @@ export function createCreationController(host) {
     updateLabels();
   }
 
-  /** Keeps the New-note main button's accessible name in step with the current default. */
+  /** Keeps the New-note button's accessible name stable while creation presets are dormant. */
   function updateLabels() {
-    const data = selectionData();
-    const resolved = data.resolved;
-    const personalized = host._creationDefaultEnabled && resolved.ok
-      && !(resolved.kind === "entry" && isBuiltinCreationEntry(resolved.entry));
-    const label = personalized
-      ? t("JN.Creation.CreateEntry", { name: selectionName(data) })
-      : t("JN.Creation.NewNoteButton");
+    const label = t("JN.Creation.NewNoteButton");
     for (const selector of [".journalinator-new", ".journalinator-private-new"]) {
       const button = host.element?.querySelector?.(selector);
       if (!button) continue;
@@ -441,13 +435,12 @@ export function createCreationController(host) {
     };
   }
 
-  /** Default on: the stored personal/custom choice. Default off: the one ordinary note. */
+  /**
+   * The toolbar creation presets are hibernated: every explicit creation path now uses one
+   * ordinary note, regardless of any stored default preference from older builds.
+   */
   function toolbarChoice() {
     if (shortcutChoice) return shortcutChoice;
-    if (host._creationDefaultEnabled) {
-      const data = selectionData();
-      return data.resolved.ok ? choiceFromResolved(data.resolved) : null;
-    }
     return ordinaryChoice();
   }
 
@@ -547,7 +540,6 @@ export function createCreationController(host) {
     const choice = toolbarChoice();
     if (!choice) {
       ui.notifications?.warn(t("JN.Creation.UnavailableNotice"));
-      openSelectionMenu(host.element?.querySelector?.(".journalinator-new-menu"));
       return false;
     }
     return host._sharedCanvas().beginNotePlacement();
@@ -559,7 +551,6 @@ export function createCreationController(host) {
     const choice = toolbarChoice();
     if (!choice) {
       ui.notifications?.warn(t("JN.Creation.UnavailableNotice"));
-      openSelectionMenu(host.element?.querySelector?.(".journalinator-private-new-menu"));
       return false;
     }
     return workspace.canvas.beginNotePlacement();

@@ -1240,19 +1240,11 @@ export function createInputController(host) {
           return;
         }
         cancelPinInteraction();
-        const hit=hitCanvas(ev);
-        const label=ev.target.closest('.jn-label');
-        const card=ev.target.closest('.jn-card');
-        const main=card ? [...host.pinLayer.querySelectorAll('[data-anchor-kind="main"]')]
-          .find(pin=>pin.dataset.noteId===card.dataset.id) : null;
-        // A secondary *click* on a free label opens its context menu; a secondary *drag* still
-        // pans from anywhere. Decide on release so right-drag on a label keeps working.
-        const contextTarget = !host.readOnly && label ? { labelId: label.dataset.id } : null;
+        // Right-click has only two canvas jobs: dragging pans the camera and a plain press
+        // cancels/deactivates an armed instrument. It never opens a menu or appearance editor.
         capturePointer(ev);
         drag = { type: "pan", pointerId: ev.pointerId, buttonMask: 2, captured: true,
-          sx: ev.clientX, sy: ev.clientY, vx: host.view.x, vy: host.view.y, moved: 0,
-          appearanceRef: hit.directPin ? hit.ref : main?.dataset.pinRef ?? null,
-          contextTarget };
+          sx: ev.clientX, sy: ev.clientY, vx: host.view.x, vy: host.view.y, moved: 0 };
         return;
       }
       if (ev.button === 0 && !ev.target.closest(".jn-floating-toolbar, .jn-floating-popover, .jn-route-chooser")) {
@@ -1895,16 +1887,6 @@ export function createInputController(host) {
           host.selection.setSelection(drag.toggle ? [...host.selectedNoteIds] : [], null,
             [], drag.toggle ? [...host.selectedPinRefs] : [], [...links]);
         }
-      } else if (drag.type === 'pan' && wasClick && ev.type === 'pointerup' && drag.appearanceRef) {
-        const ref=drag.appearanceRef;
-        const owner=host.pins.ownerNoteId(ref);
-        if (owner && host.isNoteLocked(owner)) host._warnLocked();
-        else {
-          host.pins.setSelected(ref);
-          host.openPinAppearance(ref);
-        }
-      } else if (drag.type === 'pan' && wasClick && ev.type === 'pointerup' && drag.contextTarget) {
-        host._openContextMenu(ev.clientX, ev.clientY, drag.contextTarget);
       } else if (drag.type === "selection") {
         host.selection.finishSelection(drag, ev.clientX, ev.clientY);
         // Pointer capture can retarget native dblclick. Count consecutive empty-board clicks

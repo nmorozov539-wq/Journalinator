@@ -218,7 +218,7 @@ test("rail popovers dismiss before the armed tool and restore trigger focus on E
   }
 });
 
-test("personal look default stars never arm placement or create a note", async () => {
+test("personal look presets stay dormant and the Note button has no menu", async () => {
   const api = await startAppearanceRuntime();
   await api.presets.register({
     version: 1,
@@ -230,26 +230,20 @@ test("personal look default stars never arm placement or create a note", async (
   const { app, host } = await mountApp();
   try {
     const before = notesStore.getAllNotes().length;
-    host.querySelector(".journalinator-new-menu").click();
-    const menu = document.querySelector(".jn-creation-picker");
-    assert.ok(menu, "the chevron opens the saved-look picker");
-    assert.equal(menu.querySelectorAll("[data-creation-entry]").length, 0,
-      "no stock Starter tiles are listed");
-    host.querySelector(".journalinator-new-menu").click();
+    assert.equal(host.querySelector(".journalinator-new-menu"), null,
+      "the personal-look chevron is retired");
+    assert.equal(document.querySelector(".jn-creation-picker"), null);
+    const main = host.querySelector(".journalinator-new");
+    main.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
     assert.equal(document.querySelector(".jn-creation-picker"), null,
-      "clicking the owning note chevron again dismisses the picker");
-    host.querySelector(".journalinator-new-menu").click();
-    const reopened = document.querySelector(".jn-creation-picker");
-    const star = reopened.querySelector('[data-creation-preset^="user-"]')
-      .closest(".jn-note-preset-chip").querySelector(".jn-default-star");
-    assert.equal(star.getAttribute("aria-pressed"), "false");
-    star.click();
-    assert.equal(star.getAttribute("aria-pressed"), "true");
+      "right-clicking the Note button opens no saved-look picker");
+    app._creation.setSelection({ type: "preset", id: `user-${gm.id.toLowerCase()}:ui-look` });
+    app._creation.setDefaultEnabled(true);
+    assert.equal(host.querySelector(".journalinator-new").getAttribute("aria-label"), "New note");
     assert.equal(host.querySelector(".jn-canvas").dataset.placingNote, undefined,
-      "changing a default does not arm placement");
+      "a dormant stored default does not arm placement");
     assert.equal(notesStore.getAllNotes().length, before,
-      "changing a default creates nothing");
-    star.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      "dormant presets create nothing");
   } finally {
     app._onClose();
   }

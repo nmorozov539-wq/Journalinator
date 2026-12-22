@@ -147,22 +147,22 @@ test("the Appearance button opens the curated desk panel and binds --jn-ap-* tok
   }
 });
 
-test("New note is a direct create button and its chevron suppresses an empty stock menu", async () => {
+test("New note is a single direct create button with no chevron or menu", async () => {
   await startAppearanceRuntime();
   const { app, host, redraw } = await mountApp();
   try {
     const main = host.querySelector(".journalinator-new");
-    const chevron = host.querySelector(".journalinator-new-menu");
-    assert.ok(host.querySelector(".jn-note-split"));
     assert.ok(main?.classList.contains("jn-toolbar-icon"));
-    assert.ok(chevron?.classList.contains("jn-split-more"));
+    assert.equal(host.querySelector(".jn-note-split"), null, "no split note tool remains");
+    assert.equal(host.querySelector(".journalinator-new-menu"), null,
+      "the chevron menu is retired");
     assert.equal(host.querySelector(".journalinator-new-defaults"), null,
       "the separate default-appearance toolbar button is gone");
 
     const before = notesStore.getAllNotes().length;
     main.click();
     assert.equal(document.querySelector(".jn-creation-picker"), null,
-      "the main button arms placement without opening a menu");
+      "the button arms placement without opening a menu");
     assert.equal(main.getAttribute("aria-pressed"), "true");
     const canvas = host.querySelector(".jn-canvas");
     assert.equal(canvas.dataset.placingNote, "true");
@@ -173,16 +173,17 @@ test("New note is a direct create button and its chevron suppresses an empty sto
     assert.equal(notesStore.getAllNotes().length, before + 1);
     const created = notesStore.getAllNotes().at(-1);
     assert.equal(created.system.creationTypeId, "blank");
-    assert.equal(created.system.body, "", "the main button creates an ordinary note");
+    assert.equal(created.system.body, "", "the button creates an ordinary note");
     assert.equal(host.querySelector(".journalinator-new").getAttribute("aria-pressed"), "false");
 
-    host.querySelector(".journalinator-new-menu").click();
+    host.querySelector(".journalinator-new").dispatchEvent(new MouseEvent("contextmenu", {
+      bubbles: true, cancelable: true
+    }));
     assert.equal(document.querySelector(".jn-creation-picker"), null,
-      "no saved looks or custom entries means no pointless chevron menu");
-    assert.equal(host.querySelector(".journalinator-new-menu").getAttribute("aria-expanded"), "false");
+      "right-clicking the note button opens nothing");
     await redraw();
     assert.ok(host.querySelector(".journalinator-new"), "the note tool survives a rerender");
-    assert.ok(host.querySelector(".journalinator-new-menu"));
+    assert.equal(host.querySelector(".journalinator-new-menu"), null);
     app._onClose();
   } finally {
     disposeAppearanceRuntime();

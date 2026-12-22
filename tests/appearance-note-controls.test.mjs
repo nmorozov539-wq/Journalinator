@@ -184,16 +184,22 @@ const controls = bar => [...bar.element.querySelectorAll(
   ":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control"
 )].map(button => button.dataset.action);
 
-test("stock notes hide Auto/Type while keeping the direct visual control order", () => {
+test("stock notes show only the live visual controls while dormant Effects and preset stay hidden", () => {
   const item = note("ControlsOrder");
   const { bar } = makeBar({ notes: [item] });
   assert.deepEqual(controls(bar), [
-    "material", "text", "effects", "layer", "preset", "stamp", "send", "history", "delete"
+    "material", "text", "layer", "stamp", "send", "history", "delete"
   ]);
-  for (const gone of ["auto", "type", "edit", "appearance", "more", "copy", "image"]) {
+  for (const gone of ["auto", "type", "edit", "appearance", "more", "copy", "image", "effects", "preset"]) {
     assert.equal(bar.element.querySelector(`[data-action="${gone}"]`), null,
-      `${gone} is not in the column`);
+      `${gone} is not exposed in the column`);
   }
+  assert.equal(bar.element.querySelector(".jn-note-effects-panel"), null,
+    "Effects are hibernated");
+  assert.equal(bar.element.querySelector(".jn-note-preset-panel"), null,
+    "Save as preset is hibernated");
+  assert.equal(bar.buttons.effects.isConnected, false, "the effects control stays under the hood");
+  assert.equal(bar.buttons.preset.isConnected, false, "the preset control stays under the hood");
   assert.equal(bar.element.querySelector(".jn-selection-appearance"), null);
   assert.equal(bar.element.querySelector(".jn-selection-more"), null);
   assert.equal(bar.element.querySelector(".jn-note-default-editor"), null, "no detached studio");
@@ -206,7 +212,6 @@ test("stock notes hide Auto/Type while keeping the direct visual control order",
   }
   assert.equal(q(bar, '[data-action="material"]').getAttribute("aria-haspopup"), "dialog");
   assert.equal(q(bar, '[data-action="text"]').getAttribute("aria-haspopup"), "dialog");
-  assert.equal(q(bar, '[data-action="effects"]').getAttribute("aria-haspopup"), "dialog");
   bar.element.remove();
 });
 
@@ -216,7 +221,7 @@ test("custom renderer notes keep Auto and Type controls", () => {
   const { bar } = makeBar({ notes: [item], values, effective: () => "ext:custom-renderer" });
   try {
     assert.deepEqual(controls(bar), [
-      "auto", "type", "material", "text", "effects", "layer", "preset",
+      "auto", "type", "material", "text", "layer",
       "stamp", "send", "history", "delete"
     ]);
     const auto = q(bar, '[data-action="auto"]');
@@ -404,42 +409,16 @@ test("text popover uses full-width font samples and an ink well in the same pane
   mixed.bar.element.remove();
 });
 
-test("effects popover keeps open, scroll, focus, slider identity and value across rerender", async () => {
+test("Effects controls stay hibernated under the hood while state keeps rendering", async () => {
   const item = note("ControlsEffects");
   const notes = [item];
   const { bar, calls } = makeBar({ notes });
-  const button = q(bar, ".jn-ap-note-effects-button");
-  const popover = q(bar, ".jn-ap-note-effects-popover");
-  click(button);
-  assert.equal(popover.hidden, false);
-  const body = q(bar, ".jn-note-effects-body");
-  body.scrollTop = 120;
-  const scale = q(bar, ".jn-ap-note-texture-scale");
-  scale.focus();
-  assert.equal(document.activeElement, scale);
-  const identity = scale;
-
-  input(scale, "2");
-  await new Promise(resolve => setTimeout(resolve, 150));
-  assert.deepEqual(calls.at(-1).patch.note.material.texture, { scale: 2 });
-  bar.update({ notes });
-
-  assert.equal(popover.hidden, false, "Effects stays open");
-  assert.equal(q(bar, ".jn-note-effects-body"), body, "the scroll container is not rebuilt");
-  assert.equal(body.scrollTop, 120, "content scroll offset survives");
-  assert.equal(document.activeElement, identity, "the active slider keeps focus");
-  assert.equal(q(bar, ".jn-ap-note-texture-scale"), identity);
-  assert.equal(identity.value, "2");
-  assert.equal(q(bar, ".jn-ap-note-value").textContent, "2", "the numeric readout updates");
-  assert.ok(q(bar, ".jn-ap-note-texture"));
-  assert.ok(q(bar, ".jn-ap-note-torn"));
-  assert.ok(q(bar, ".jn-ap-note-tilt"));
-  assert.ok(q(bar, ".jn-ap-note-shadow"));
-
-  const seedBefore = Number(q(bar, ".jn-ap-note-tilt-seed").dataset.seed);
-  click(q(bar, ".jn-ap-note-tilt-reroll"));
-  assert.ok(Number.isInteger(calls.at(-1).patch.note.effects.tilt.seed));
-  assert.notEqual(calls.at(-1).patch.note.effects.tilt.seed, seedBefore);
+  assert.equal(q(bar, ".jn-ap-note-effects-button"), null,
+    "no Effects trigger is mounted in the right-edge column");
+  assert.equal(q(bar, ".jn-ap-note-effects-popover"), null);
+  assert.equal(bar.buttons.effects.isConnected, false);
+  assert.equal(bar.element.querySelectorAll('.jn-note-effects-body input[type="range"]').length, 0);
+  assert.equal(calls.length, 0);
   bar.element.remove();
 });
 
@@ -447,7 +426,7 @@ test("single-note actions disable on multi-selection while Delete keeps the batc
   const a = note("ControlsSingleA");
   const b = note("ControlsSingleB");
   const { bar, actions } = makeBar({ notes: [a, b] });
-  for (const action of ["stamp", "history", "preset"]) {
+  for (const action of ["stamp", "history"]) {
     assert.equal(q(bar, `[data-action="${action}"]`).disabled, true, `${action} is single-note only`);
     assert.match(q(bar, `[data-action="${action}"]`).getAttribute("title"), /Select one note/);
   }
@@ -456,7 +435,8 @@ test("single-note actions disable on multi-selection while Delete keeps the batc
   assert.equal(q(bar, '[data-action="type"]'), null);
   assert.equal(q(bar, '[data-action="material"]').disabled, false);
   assert.equal(q(bar, '[data-action="text"]').disabled, false);
-  assert.equal(q(bar, '[data-action="effects"]').disabled, false);
+  assert.equal(q(bar, '[data-action="effects"]'), null);
+  assert.equal(q(bar, '[data-action="preset"]'), null);
   click(q(bar, '[data-action="delete"]'));
   assert.deepEqual(actions.delete.at(-1), [a._id, b._id], "Delete keeps multi-note confirmation");
   bar.element.remove();
@@ -473,12 +453,14 @@ test("a locked note blocks the whole cosmetic batch and all direct actions", () 
   const before = calls.length;
 
   bar.update({ notes: [a, b], lockedIds: [b._id] });
-  for (const action of ["text", "material", "effects", "preset", "stamp", "send", "history", "delete"]) {
+  for (const action of ["text", "material", "stamp", "send", "history", "delete"]) {
     assert.equal(q(bar, `[data-action="${action}"]`).disabled, true, `${action} is blocked`);
     assert.match(q(bar, `[data-action="${action}"]`).getAttribute("title"), /being edited/);
   }
   assert.equal(q(bar, '[data-action="auto"]'), null);
   assert.equal(q(bar, '[data-action="type"]'), null);
+  assert.equal(q(bar, '[data-action="effects"]'), null);
+  assert.equal(q(bar, '[data-action="preset"]'), null);
   assert.equal(q(bar, ".jn-selection-notice").hidden, false);
   click(parchment);
   assert.equal(calls.length, before, "the unlocked note is not styled alone");
@@ -488,44 +470,16 @@ test("a locked note blocks the whole cosmetic batch and all direct actions", () 
   bar.element.remove();
 });
 
-test("Save as preset uses inline fields, calls the JournalApp callback and keeps the note selected", async () => {
+test("Save as preset stays hibernated instead of exposing a redundant Material-only action", async () => {
   const item = note("ControlsPreset");
-  const previous = globalThis.foundry;
-  globalThis.foundry = {
-    applications: { api: { DialogV2: { prompt: async () => "  Tavern look  " } } }
-  };
-  try {
-    const { bar, presets } = makeBar({ notes: [item], onPreset: async () => ({ ok: true }) });
-    const preset = q(bar, '[data-action="preset"]');
-    assert.equal(preset.disabled, false);
-    click(preset);
-    assert.equal(q(bar, ".jn-note-preset-panel").hidden, false);
-    q(bar, ".jn-note-preset-name").value = "  Tavern look  ";
-    click(q(bar, ".jn-note-preset-save"));
-    await tick();
-    assert.deepEqual(presets.at(-1), { ids: [item._id], label: "Tavern look" });
-    assert.equal(q(bar, ".jn-selection-feedback").hidden, false);
-    assert.match(q(bar, ".jn-selection-feedback").textContent, /saved/i);
-    assert.equal(bar.element.hidden, false, "selection is not closed");
-    bar.element.remove();
-
-    const unavailable = makeBar({ notes: [item], stored: false });
-    assert.equal(q(unavailable.bar, '[data-action="preset"]').disabled, true);
-    assert.match(q(unavailable.bar, '[data-action="preset"]').getAttribute("title"),
-      /no saved appearance/i);
-    unavailable.bar.element.remove();
-
-    const failed = makeBar({ notes: [item], onPreset: async () => ({ ok: false }) });
-    click(q(failed.bar, '[data-action="preset"]'));
-    q(failed.bar, ".jn-note-preset-name").value = "Failed look";
-    click(q(failed.bar, ".jn-note-preset-save"));
-    await tick();
-    assert.match(q(failed.bar, ".jn-selection-feedback").textContent, /could not be saved/i);
-    failed.bar.element.remove();
-  } finally {
-    if (previous === undefined) delete globalThis.foundry;
-    else globalThis.foundry = previous;
-  }
+  const { bar, presets } = makeBar({ notes: [item], onPreset: async () => ({ ok: true }) });
+  assert.equal(q(bar, '[data-action="preset"]'), null,
+    "Save as preset is not mounted in the column");
+  assert.equal(q(bar, ".jn-note-preset-panel"), null);
+  assert.equal(bar.buttons.preset.isConnected, false);
+  assert.equal(bar.buttons.effects.isConnected, false);
+  assert.deepEqual(presets, [], "hiding the button writes no preset");
+  bar.element.remove();
 });
 
 test("a rerender preserves an open material popover and its content scroll", () => {
@@ -552,9 +506,9 @@ test("without canonical callbacks the cosmetic controls stay disabled with a rea
   document.body.append(bar.element);
   bar.update({ notes: [item] });
   assert.deepEqual(controls(bar), [
-    "material", "text", "effects", "preset", "stamp", "send", "history", "delete"
+    "material", "text", "stamp", "send", "history", "delete"
   ]);
-  for (const action of ["material", "text", "effects"]) {
+  for (const action of ["material", "text"]) {
     assert.equal(q(bar, `[data-action="${action}"]`).disabled, true);
     assert.match(q(bar, `[data-action="${action}"]`).getAttribute("title"), /Appearance is unavailable/);
   }
@@ -604,53 +558,35 @@ test("manual custom renderer choices persist and never write Markdown", () => {
   } finally { reopened.bar.element.remove(); }
 });
 
-test("disabled Effects keep their names and toggles while long enabled Effects retain all controls", () => {
+test("dormant Effects keep rendering state under the hood without exposing controls", () => {
   const item = note("EffectsCompact");
   const disabled = appearance({ effects: { edge: { definitionId: "journalinator:edge-rectangle", amount: 0 },
     tilt: { enabled: false, amplitude: 2, seed: 1 }, shadow: { definitionId: "journalinator:shadow-none" } } });
   const values = new Map([[item._id, disabled]]);
   const { bar } = makeBar({ notes: [item], values });
   try {
-    click(q(bar, '[data-action="effects"]'));
-    for (const group of bar.element.querySelectorAll(".jn-ap-note-effect")) {
-      assert.equal(group.classList.contains("is-disabled"), true);
-      assert.ok(group.querySelector(".jn-ap-note-effect-title").textContent);
-      assert.ok(group.querySelector('input[type="checkbox"]'));
-    }
+    assert.equal(q(bar, '[data-action="effects"]'), null);
+    assert.equal(bar.element.querySelector(".jn-ap-note-effects-popover"), null);
+    assert.equal(bar.buttons.effects.disabled, false,
+      "the underlying effects control is still wired for future customization");
     values.set(item._id, appearance({ material: { ...appearance().material, texture: {
       enabled: true, definitionId: "journalinator:noise-paper", scale: 2, strength: 1 } }, effects: {
       edge: { definitionId: "journalinator:edge-torn", shape: "torn", amount: .1 },
       tilt: { enabled: true, amplitude: 10, seed: 1 }, shadow: { definitionId: "journalinator:shadow-paper" } } }));
     bar.invalidateAppearance().update({ notes: [item] });
-    assert.equal(bar.element.querySelectorAll(".jn-ap-note-effect.is-disabled").length, 0);
-    assert.equal(bar.element.querySelectorAll('.jn-note-effects-body input[type="range"]').length, 4);
-    assert.equal(bar.element.querySelector(".jn-ap-note-effects-done"), null);
+    assert.equal(bar.element.querySelectorAll(".jn-ap-note-effect").length, 0);
+    assert.equal(bar.buttons.effects.closest("body"), null);
   } finally { bar.element.remove(); }
 });
 
 
-test("Effects warning belongs only to its openable menu and opening changes no data", () => {
+test("Effects warning stays unmounted with the hibernated popover", () => {
   const item = note("EffectsCaution");
-  const { bar, calls } = makeBar({ notes: [item] });
-  const trigger = q(bar, '[data-action="effects"]');
-  assert.equal(trigger.disabled, false);
-  click(trigger);
-  const menu = q(bar, ".jn-note-effects-panel");
-  assert.equal(menu.hidden, false);
-  const warning = q(bar, ".jn-effects-warning");
-  assert.equal(warning.parentElement, menu);
-  assert.equal(warning.textContent, "Caution, unfinished part");
-  assert.equal(bar.element.querySelectorAll(".jn-effects-warning").length, 1);
-  assert.equal(calls.length, 0, "opening Effects is read-only");
-  const toggle = menu.querySelector('input[type="checkbox"]');
-  assert.ok(toggle);
-  assert.equal(toggle.disabled, false, "the warning leaves effect settings available");
-  toggle.checked = !toggle.checked;
-  toggle.dispatchEvent(new Event("change", { bubbles: true }));
-  assert.ok(calls.length > 0, "effect controls remain usable");
-  click(q(bar, '[data-action="text"]'));
-  assert.equal(menu.hidden, true);
-  assert.equal(q(bar, ".jn-note-text-panel .jn-effects-warning"), null);
+  const { bar } = makeBar({ notes: [item] });
+  assert.equal(q(bar, '[data-action="effects"]'), null);
+  assert.equal(bar.element.querySelector(".jn-note-effects-panel"), null);
+  assert.equal(bar.element.querySelector(".jn-effects-warning"), null);
+  assert.equal(bar.buttons.effects.isConnected, false);
   bar.element.remove();
 });
 

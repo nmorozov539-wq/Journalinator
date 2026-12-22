@@ -22,10 +22,9 @@ Every other registered toolbar action starts unbound. 0.11.9 does not add single
 hotkeys. A versioned binding editor exists behind `createBindingEditor()` for future work but is
 not mounted, exposed in Foundry Settings, or reachable from a toolbar control.
 
-Ctrl/Cmd+N does not create a note at the pointer immediately. With a configured creation
-default it arms the normal one-shot placement cursor. Without a default it opens the existing
-type/preset chooser anchored to the Note control; choosing an entry arms placement. The stored
-default is not changed by that one-off choice. Repeated presses keep the same pending placement.
+Ctrl/Cmd+N arms ordinary note placement directly with no chooser; the Note toolbar button and
+empty-board double-click use the same ordinary note path. The old creation type/preset menus are
+dormant.
 
 ## Universal deletion
 

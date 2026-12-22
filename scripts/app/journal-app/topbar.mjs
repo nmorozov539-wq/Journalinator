@@ -161,20 +161,7 @@ export function renderToolbar({
   };
   const noteButton = ({ isPrivate, disabled }) => {
     const mainClass = isPrivate ? "journalinator-private-new" : "journalinator-new";
-    const menuClass = isPrivate ? "journalinator-private-new-menu" : "journalinator-new-menu";
-    const stockSelection = !creationSelectionId
-      || creationSelectionId === "blank"
-      || creationSelectionId === "document"
-      || creationSelectionId === "profile";
-    const noteLabel = creationName && !stockSelection ? creationName : "";
-    const mainLabel = noteLabel
-      ? `${t("JN.Creation.NewNoteButton")} · ${noteLabel}`
-      : t("JN.Creation.NewNoteButton");
-    const menuLabel = t("JN.Creation.ChooseType");
-    return railSplit({
-      className: "jn-note-split", mainClass, menuClass, icon: "fa-note-sticky",
-      mainLabel, menuLabel, disabled, pressed: false
-    });
+    return toolbarButton(mainClass, "fa-note-sticky", t("JN.Creation.NewNoteButton"), disabled);
   };
   const selectionModeMarkup = ({ isPrivate }) => {
     const pins = selectionMode === "pins";
@@ -655,11 +642,10 @@ export function createTopbarController(host) {
       });
     }
     syncBoardTool();
-    const bindNoteTool = ({ mainSelector, menuSelector, canvas, ready, begin }) => {
+    const bindNoteTool = ({ mainSelector, canvas, ready, begin }) => {
       const main = root.querySelector(mainSelector);
-      const menu = root.querySelector(menuSelector);
       if (!main) return;
-      const blocked = () => main.disabled || menu?.disabled;
+      const blocked = () => main.disabled;
       const syncPressed = () => {
         const active = canvas?.notePlacement === true;
         main.classList.toggle("on", active);
@@ -680,29 +666,11 @@ export function createTopbarController(host) {
         syncPressed();
         syncRailState();
       });
-      const openMenu = event => {
-        if (event) {
-          event.preventDefault();
-          event.stopPropagation();
-        }
-        if (blocked()) return;
-        // The owning chevron toggles the picker; it never changes which tool is armed.
-        if (host._creation.closeActiveMenu?.()) {
-          syncRailState();
-          return;
-        }
-        host._creation.openSelectionMenu(menu ?? main);
-        syncRailState();
-      };
-      main.addEventListener("contextmenu", openMenu);
-      menu?.addEventListener("click", openMenu);
-      menu?.addEventListener("contextmenu", openMenu);
       syncPressed();
     };
 
     bindNoteTool({
       mainSelector: ".journalinator-private-new",
-      menuSelector: ".journalinator-private-new-menu",
       canvas: host._privateWorkspace()?.canvas,
       ready: () => {
         host._privateWorkspace()?.canvas.deactivatePinTool();
@@ -712,7 +680,6 @@ export function createTopbarController(host) {
     });
     bindNoteTool({
       mainSelector: ".journalinator-new",
-      menuSelector: ".journalinator-new-menu",
       canvas: host._sharedCanvas(),
       ready: () => {
         host._sharedCanvas().deactivatePinTool();

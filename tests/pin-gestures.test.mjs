@@ -631,13 +631,13 @@ test("right drag pans over notes and pins; only text and empty-board double clic
   assert.equal(canvas.root.querySelector(".jn-context-menu")?.style.display, "none");
 
   assert.ok(label, "the test label did not render");
+  pan(label);
   event(label, "pointerdown", 500, 500, 2);
   event(label, "pointerup", 500, 500, 2);
-  assert.notEqual(canvas.contextMenu.style.display, "none",
-    "a secondary click on a free label opens its context menu");
-  assert.ok(canvas.contextMenu.querySelector('[data-action="remove-label"]'),
-    "the label context menu offers removal");
-  canvas.contextMenuController.close();
+  event(label, "contextmenu", 500, 500, 2);
+  assert.notEqual(canvas.contextMenu.style.display, "flex",
+    "a secondary click on a free label opens no context menu");
+  assert.equal(canvas.contextMenu.querySelector('[data-action="remove-label"]'), null);
 
   event(pin, "dblclick", 40, 40);
   assert.equal(calls.filter(call => call[0] === "create").length, 0);

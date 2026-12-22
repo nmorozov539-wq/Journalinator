@@ -81,9 +81,7 @@
 /* Combined Delete hides the whole selection immediately while its writes are in flight. */
 .jn-optimistic-deleting { visibility: hidden !important; }
 
-/* Note tool: main action plus a small type-menu chevron. Right-click and the chevron open the
-   same menu; the main button creates the default or a Blank note. */
-.jn-note-split,
+/* Note tool: one direct placement button with no type/preset chevron. */
 .jn-pin-split { grid-template-columns: 32px 16px; min-height: 30px; }
 .journalinator-topbar .jn-pin-split .jn-toolbar-icon { height: 30px; min-width: 0; }
 .journalinator-topbar .jn-pin-split .jn-split-main {
@@ -115,23 +113,6 @@
 .jn-pin-popover .jn-pin-preview-tile { width: 32px; height: 32px; }
 .jn-pin-popover .jn-pin-style-preview { width: 28px; height: 28px; }
 .jn-pin-popover .jn-pin-preset-more { width: 26px; height: 28px; font-size: 15px; }
-.journalinator-topbar .jn-note-split .jn-toolbar-icon { height: 30px; min-width: 0; }
-.journalinator-topbar .jn-note-split .jn-split-main {
-  border-start-end-radius: 0;
-  border-end-end-radius: 0;
-  border-start-start-radius: 6px;
-  border-end-start-radius: 6px;
-}
-.journalinator-topbar .jn-note-split .jn-split-more {
-  width: 16px;
-  min-width: 16px;
-  padding: 0;
-  border-start-start-radius: 0;
-  border-end-start-radius: 0;
-  border-start-end-radius: 6px;
-  border-end-end-radius: 6px;
-  font-size: 9px;
-}
 /* One-shot note placement: the cursor is a small note with its hotspot at the main pin. */
 .jn-canvas[data-placing-note="true"],
 .jn-canvas[data-placing-note="true"] .jn-world * {
