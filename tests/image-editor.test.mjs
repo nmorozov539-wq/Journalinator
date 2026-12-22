@@ -244,6 +244,47 @@ test("opening a note with a real image shows the visual photo editor by default"
   }
 });
 
+test("per-image tools omit the caption toggle while empty and filled captions stay click-editable", async () => {
+  const body = "![](worlds/w/a.webp)\n\nIntro\n\n![](worlds/w/b.webp)\nFilled *caption*";
+  const env = await openEditor(body);
+  try {
+    const { editor } = env;
+    for (const index of [0, 1]) {
+      const media = mediaOf(editor, index);
+      const tools = media.querySelector(".jn-image-tools");
+      const buttons = [...tools.querySelectorAll("button")];
+      assert.deepEqual(buttons.map(button => button.textContent),
+        ["Inline", "Left", "Right", "Remove image"],
+        `image ${index} keeps only layout and remove controls visible`);
+      assert.equal(media.querySelector(".jn-image-caption-btn"), null);
+      assert.equal(media.querySelector('[data-jn-image-action="caption"]'), null);
+    }
+    assert.doesNotMatch(manifestCss, /\.jn-image-caption-btn\b/,
+      "removed caption toggle leaves no dead button styles");
+
+    const emptyCaption = captionOf(editor, 0);
+    const emptyWrap = mediaOf(editor, 0).querySelector(".jn-image-caption");
+    assert.equal(emptyCaption.value, "");
+    assert.equal(emptyCaption.placeholder, "Write a caption…");
+    emptyWrap.click();
+    assert.equal(document.activeElement, emptyCaption,
+      "clicking an empty caption still focuses its textarea");
+    assert.equal(emptyWrap.classList.contains("is-editing"), true);
+
+    const filledCaption = captionOf(editor, 1);
+    const filledWrap = mediaOf(editor, 1).querySelector(".jn-image-caption");
+    assert.equal(filledCaption.value, "Filled *caption*");
+    assert.equal(filledCaption.placeholder, "Write a caption…");
+    filledWrap.querySelector(".jn-image-caption-preview").click();
+    assert.equal(document.activeElement, filledCaption,
+      "clicking a filled caption preview still focuses its textarea");
+    assert.equal(filledWrap.classList.contains("is-editing"), true);
+    assert.equal(sourceOf(editor).value, body, "focus clicks do not rewrite the stored body");
+  } finally {
+    await closeEditor(env);
+  }
+});
+
 test("caption, layout and photo actions flow through the session body and save flow", async () => {
   const env = await openEditor("![](worlds/w/a.webp)\n\nBody text");
   try {
@@ -711,7 +752,7 @@ test("visual caption markup and CSS keep photos borderless and tooltips/tints no
     assert.match(manifestCss, /@container jn-editor-note \(max-width:\s*299\.98px\)/s);
     assert.match(manifestCss, /\.jn-image-photo\s*\{[^}]*border:\s*0/s);
     assert.match(manifestCss, /\.jn-image-tools\s*\{[^}]*font-size:\s*14px/s);
-    assert.match(manifestCss, /\.jn-image-layout-btn,\s*\.jn-note-editor \.jn-image-caption-btn,\s*\.jn-note-editor \.jn-image-remove-btn\s*\{[^}]*min-height:\s*28px[^}]*color:\s*color-mix\(in srgb,\s*var\(--jn-paper-ink,\s*#3c2b19\)\s*90%/s);
+    assert.match(manifestCss, /\.jn-image-layout-btn,\s*\.jn-note-editor \.jn-image-remove-btn\s*\{[^}]*min-height:\s*28px[^}]*color:\s*color-mix\(in srgb,\s*var\(--jn-paper-ink,\s*#3c2b19\)\s*90%/s);
     assert.match(manifestCss, /\.jn-image-tools\s*\{[^}]*flex-wrap:\s*wrap/s);
   } finally {
     await closeEditor(env);

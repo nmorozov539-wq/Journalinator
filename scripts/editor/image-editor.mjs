@@ -31,8 +31,7 @@ const FALLBACKS = Object.freeze({
   "JN.Image.CaptionHint": "This line becomes the image caption",
   "JN.Image.Remove": "Remove image",
   "JN.Image.Source": "Markdown",
-  "JN.Image.Edit": "Edit caption",
-  "JN.Image.Done": "Done"
+  "JN.Image.Edit": "Edit caption"
 });
 
 const LAYOUT_KEYS = Object.freeze({
@@ -239,7 +238,6 @@ export class ImageEditor {
     for (const gap of this._gaps) gap.element.readOnly = this._readOnly;
     for (const block of this._blocks) {
       block.input.readOnly = this._readOnly;
-      block.captionButton.disabled = this._readOnly;
       block.removeButton.disabled = this._readOnly;
       for (const button of block.layoutButtons.values()) button.disabled = this._readOnly;
     }
@@ -522,14 +520,6 @@ export class ImageEditor {
       layoutGroup.appendChild(button);
     }
 
-    const captionButton = document.createElement("button");
-    captionButton.type = "button";
-    captionButton.className = "jn-image-caption-btn";
-    captionButton.dataset.jnImageAction = "caption";
-    captionButton.setAttribute("aria-pressed", "false");
-    captionButton.addEventListener("mousedown", event => event.preventDefault());
-    captionButton.addEventListener("click", () => this._toggleCaption(index));
-
     const removeButton = document.createElement("button");
     removeButton.type = "button";
     removeButton.className = "jn-image-remove-btn";
@@ -537,7 +527,7 @@ export class ImageEditor {
     removeButton.textContent = label(this._t, "JN.Image.Remove");
     removeButton.addEventListener("click", () => this._removeImage(index));
 
-    tools.append(layoutGroup, captionButton, removeButton);
+    tools.append(layoutGroup, removeButton);
     root.append(figure, captionWrap, tools);
 
     const block = {
@@ -549,7 +539,6 @@ export class ImageEditor {
       preview,
       input,
       tooltip,
-      captionButton,
       removeButton,
       layoutButtons,
       captionText: "",
@@ -587,7 +576,7 @@ export class ImageEditor {
   }
 
   _bindBlock(index, block) {
-    const { figure, root, captionWrap, input, preview, captionButton } = block;
+    const { figure, root, captionWrap, input, preview } = block;
     figure.addEventListener("keydown", event => {
       if (event.isComposing || this._composing || this._readOnly) return;
       if (event.key === "Delete") {
@@ -641,7 +630,6 @@ export class ImageEditor {
       this._endComposition(input);
       this._syncCaption(index, input, { fromInput: true });
     });
-    captionButton.addEventListener("click", () => this._toggleCaption(index));
 
     root.addEventListener("click", event => {
       if (event.defaultPrevented) return;
@@ -662,11 +650,6 @@ export class ImageEditor {
     block.captionWrap.classList.toggle("is-editing", editingNow);
     const showEdit = editingNow || !block.captionText;
     block.captionWrap.dataset.view = showEdit ? "edit" : "preview";
-    block.captionButton.textContent = label(
-      this._t,
-      editingNow ? "JN.Image.Done" : "JN.Image.Edit"
-    );
-    block.captionButton.setAttribute("aria-pressed", String(editingNow));
   }
 
   _setCaptionEditing(block, editing) {
@@ -841,20 +824,6 @@ export class ImageEditor {
     const next = removeImageKeepCaption(this._body, index);
     if (next === this._body) return;
     this._apply(next, null);
-  }
-
-  _toggleCaption(index) {
-    const block = this._blocks[index];
-    if (!block || this._readOnly) return;
-    const active = typeof document !== "undefined" ? document.activeElement : null;
-    if (active === block.input) {
-      block.input.blur();
-      block.focus = false;
-      this._setCaptionEditing(block, false);
-      this._updateTooltip(block);
-      return;
-    }
-    this.focusCaption(index, block.input.value.length);
   }
 
   // --- Keyboard and composition ----------------------------------------------------------

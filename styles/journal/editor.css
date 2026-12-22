@@ -521,7 +521,6 @@
 }
 
 .jn-note-editor .jn-image-layout-btn,
-.jn-note-editor .jn-image-caption-btn,
 .jn-note-editor .jn-image-remove-btn {
   min-height: 28px;
   padding: 2px 6px;
@@ -535,24 +534,20 @@
 }
 
 .jn-note-editor .jn-image-layout-btn:hover,
-.jn-note-editor .jn-image-caption-btn:hover,
 .jn-note-editor .jn-image-remove-btn:hover,
 .jn-note-editor .jn-image-layout-btn:focus-visible,
-.jn-note-editor .jn-image-caption-btn:focus-visible,
 .jn-note-editor .jn-image-remove-btn:focus-visible {
   background: color-mix(in srgb, var(--jn-acc, #a393f2) 14%, transparent);
   color: var(--jn-paper-ink, #3c2b19);
   outline: none;
 }
 
-.jn-note-editor .jn-image-layout-btn[aria-pressed="true"],
-.jn-note-editor .jn-image-caption-btn[aria-pressed="true"] {
+.jn-note-editor .jn-image-layout-btn[aria-pressed="true"] {
   background: color-mix(in srgb, var(--jn-acc, #a393f2) 18%, transparent);
   color: var(--jn-paper-ink, #3c2b19);
 }
 
 .jn-note-editor .jn-image-layout-btn:disabled,
-.jn-note-editor .jn-image-caption-btn:disabled,
 .jn-note-editor .jn-image-remove-btn:disabled {
   opacity: .5;
   cursor: default;
