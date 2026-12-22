@@ -25,7 +25,21 @@ function privateBodyHTML(context, overlay) {
     }</div>`;
   }
   if (context.privatePage) {
+    const offer = context.pendingPage
+      ? `<div class="jn-private-offer" role="region" aria-label="${t("JN.Private.PendingTitle")}">
+          <i class="fa-solid fa-hourglass-half" aria-hidden="true"></i>
+          <div class="jn-private-offer-copy">
+            <strong>${t("JN.Private.PendingTitle")}</strong>
+            <span>${t("JN.Private.PendingBody", { name: foundry.utils.escapeHTML(context.pendingPage.name) })}</span>
+          </div>
+          <div class="jn-private-offer-actions">
+            <button type="button" class="jn-private-accept"${context.gmOnline ? "" : " disabled"}>${t("JN.Private.Accept")}</button>
+            <button type="button" class="jn-private-decline"${context.gmOnline ? "" : " disabled"}>${t("JN.Private.Decline")}</button>
+          </div>
+        </div>`
+      : "";
     return `<div class="journalinator-body jn-private-body">
+      ${offer}
       <div class="journalinator-canvas-slot">${overlay}</div>
       <aside class="journalinator-editor"></aside>
     </div>`;
@@ -251,8 +265,17 @@ export function createShellController(host) {
       if (!game.users.activeGM) return ui.notifications?.warn(t("JN.Private.NeedGM"));
       requestWrite({ type: "privateCreate" });
     });
-    root.querySelector(".jn-private-accept")?.addEventListener("click", () => {
+    root.querySelector(".jn-private-accept")?.addEventListener("click", async () => {
       if (!game.users.activeGM) return ui.notifications?.warn(t("JN.Private.NeedGM"));
+      const editor = host._privateEditor?.();
+      if (editor?.isEditing) {
+        try {
+          await editor.close();
+        } catch (error) {
+          console.error("Journalinator: private editor did not close before accepting the desk offer", error);
+        }
+        if (editor.isEditing) return;
+      }
       requestWrite({ type: "privateAccept" });
     });
     root.querySelector(".jn-private-decline")?.addEventListener("click", () => {

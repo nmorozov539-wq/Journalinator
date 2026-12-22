@@ -86,7 +86,7 @@ test('private free-pin creators survive save, reload, moving and anchor conversi
     const pins=Object.values(privateStore.read(page).layout.pins);
     assert.equal(pins.length,2);
     assert.ok(pins.every(pin=>pin.createdBy===gm.id));
-  } finally { await workspace.destroy();containers.private.pages.delete(page.id); }
+  } finally { await workspace.destroy(); await privateStore.remove(page).catch(() => {}); }
 });
 
 test('future-pin previews use the placing player color without freezing the stored player override',async()=>{

@@ -3,6 +3,13 @@ import { boardRect, boardMembers, membersOf, resizeBoardEdge, normalizeBoards, v
 import { t } from '../i18n.mjs';
 import { boardArtworkCache, boardImageMarkup, boardRasterSupported, boardFrameScale, boardBeamScale, boardRasterSize } from '../board-raster.mjs';
 const sameRect=(a,b)=>a && b && ['x','y','width','height'].every(key=>Math.abs(a[key]-b[key])<1e-6);
+const BOARD_REJECTION_KEYS={
+  memberContainment:'JN.Board.MemberContainment',
+  overlap:'JN.Board.Overlap',
+  stale:'JN.Board.Stale',
+  occupied:'JN.Board.Occupied',
+  invalid:'JN.Board.Invalid'
+};
 const BOARD_NAME_MAX=100;
 const rawBoardName=board=>typeof board?.name==='string'?board.name:'';
 const escapeName=value=>{
@@ -568,8 +575,7 @@ export default class VisualBoardLayer {
   warnRejected(action) {
     const reason=action
       ? boardActionRejectionReason(this.canvas.layout,action,game.user?.id) : null;
-    ui.notifications?.warn(t(reason==='memberContainment'
-      ? 'JN.Board.MemberContainment' : 'JN.Board.Rejected'));
+    ui.notifications?.warn(t(BOARD_REJECTION_KEYS[reason] ?? 'JN.Board.Rejected'));
   }
   async promptAndCommit(kind, data) {
     if (this.naming || this.editing) return null;

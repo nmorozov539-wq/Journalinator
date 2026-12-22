@@ -779,7 +779,7 @@ test("member history undo retry after an unverified write consumes no duplicate 
     assert.equal(directHistoryState({
       userId: w.alice.id, shared: w.aliceClient.shared
     }).canUndo, true, "unverified history stays available");
-    assert.ok(notices.some(message => /could not be restored/.test(message)));
+    assert.ok(notices.some(message => /Undo\/Redo failed/.test(message)));
     const afterFailure = w.aliceClient.layoutWrites
       .filter(changes => systemKeys(changes).length).length;
     assert.equal(afterFailure, before + 1);

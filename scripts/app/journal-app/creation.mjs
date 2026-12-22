@@ -617,30 +617,36 @@ export function createCreationController(host) {
     return menu;
   }
 
-  async function createToolbarNoteAt(x, y) {
+  function createToolbarNoteAt(x, y) {
+    const canvas = host._sharedCanvas();
+    const boardId = boardForPoint(canvas?.layout?.subBoards, { x, y });
+    if (!boardId) {
+      ui.notifications?.warn(t("JN.Creation.OffBoard"));
+      return false;
+    }
     const choice = toolbarChoice();
-    shortcutChoice = null;
     if (!choice) {
       ui.notifications?.warn(t("JN.Creation.UnavailableNotice"));
-      return null;
+      return false;
     }
+    shortcutChoice = null;
     return placeChoiceAt(choice, { x, y });
   }
 
-  async function createToolbarPrivateNoteAt(x, y) {
+  function createToolbarPrivateNoteAt(x, y) {
     const workspace = host._privateWorkspace();
-    if (!workspace?.page) return null;
-    const choice = toolbarChoice();
-    shortcutChoice = null;
-    if (!choice) {
-      ui.notifications?.warn(t("JN.Creation.UnavailableNotice"));
-      return null;
-    }
+    if (!workspace?.page) return false;
     const boardId = boardForPoint(workspace.workspace?.layout?.subBoards, { x, y });
     if (!boardId) {
-      ui.notifications?.warn(t("JN.Board.ChooseDestination"));
-      return null;
+      ui.notifications?.warn(t("JN.Creation.OffBoard"));
+      return false;
     }
+    const choice = toolbarChoice();
+    if (!choice) {
+      ui.notifications?.warn(t("JN.Creation.UnavailableNotice"));
+      return false;
+    }
+    shortcutChoice = null;
     const topLeft = creationPlacementForEntry(choice.entry, { x, y });
     return workspace.createFromEntry(choice.entry, {
       x: topLeft.x,

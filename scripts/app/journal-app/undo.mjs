@@ -224,7 +224,7 @@ export function createUndoController(host) {
     }
     if (!clipboard.length) return false;
     if (isDirectWriteMode()) {
-      ui.notifications?.warn(t("JN.Direct.Unavailable"));
+      ui.notifications?.warn(t("JN.Clipboard.DirectUnavailable"));
       return false;
     }
     if (!host._sharedWritable()) {
@@ -585,11 +585,11 @@ export function createUndoController(host) {
       return true;
     }
     if (boardIds.some(id => !canvas.visualBoards?.permitted?.(canvas.layout.subBoards?.[id]))) {
-      ui.notifications?.warn(t("JN.Board.Rejected"));
+      ui.notifications?.warn(t("JN.Board.DeleteRejected"));
       return true;
     }
     if (boardIds.some(id => !planBoardAction(canvas.layout, { action: 'delete', id }, game.user.id))) {
-      ui.notifications?.warn(t('JN.Board.Rejected'));
+      ui.notifications?.warn(t('JN.Board.DeleteRejected'));
       return true;
     }
 
@@ -650,11 +650,11 @@ export function createUndoController(host) {
     }
     if (plan?.main?.length) ui.notifications?.warn(t("JN.Pin.MainUndeletable"));
     if (boardIds.some(id => !canvas.visualBoards?.permitted?.(canvas.layout.subBoards?.[id]))) {
-      ui.notifications?.warn(t("JN.Board.Rejected"));
+      ui.notifications?.warn(t("JN.Board.DeleteRejected"));
       return true;
     }
     if (boardIds.some(id => !planBoardAction(canvas.layout, { action: 'delete', id }, game.user.id))) {
-      ui.notifications?.warn(t('JN.Board.Rejected'));
+      ui.notifications?.warn(t('JN.Board.DeleteRejected'));
       return true;
     }
     canvas.beginOptimisticDeleteSelection({

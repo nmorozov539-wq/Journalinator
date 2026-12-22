@@ -60,7 +60,7 @@ function definitions(host) {
           : host._creation.beginToolbarPlacement();
       }
       return host._creation.beginShortcutPlacement();
-    }, { available: () => !!host._creation && canWrite(host, currentCanvas(host)) }),
+    }, { scope: "global", available: () => !!host._creation && canWrite(host, currentCanvas(host)) }),
     def("pin.toggle", "JN.Actions.PinToggle", creationCategory, () => {
       const canvas = currentCanvas(host);
       if (!canvas) return false;

@@ -388,8 +388,8 @@ test('member containment rejection has its own localized explanation while other
   overlap.event(overlap.canvas.root,'pointermove',210,90);
   overlap.event(overlap.canvas.root,'pointerup',210,90);
   assert.equal(overlap.actions.length,0);
-  assert.equal(overlap.warnings.at(-1)[0],'JN.Board.Rejected',
-    'overlap keeps the existing generic rejection message');
+  assert.equal(overlap.warnings.at(-1)[0],'JN.Board.Overlap',
+    'overlap explains the board collision');
   overlapLayer.disconnect();
 });
 
@@ -404,7 +404,7 @@ test('naming revalidates overlap and access after the dialog before committing',
   resolveDialog('Overlap');
   await settleBoardDialog();
   assert.equal(actions.length,0,'a newly overlapping board is not created');
-  assert.equal(warnings.at(-1)[0],'JN.Board.Rejected');
+  assert.equal(warnings.at(-1)[0],'JN.Board.Overlap');
   layer.disconnect();
 
   const access=VisualBoardLayerDummy();

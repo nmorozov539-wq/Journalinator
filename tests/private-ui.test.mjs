@@ -2927,3 +2927,59 @@ test("private board delete no-op convergence after a lost acknowledgement does n
     } finally { privateStore.save = originalSave; }
   });
 });
+
+test("pending desk offer stays beside the active private desk and switches after acceptance", async () => {
+  const user = freshUser();
+  const previousUser = game.user;
+  game.user = user;
+  const active = await createPageFor(user);
+  let offer = null;
+  let second = null;
+  const { app, host, redraw } = await mountJournalApp();
+  try {
+    app.rendered = true;
+    app._setView("private");
+    await redraw();
+    assert.ok(host.querySelector(".jn-private-body .jn-canvas"), "the active desk is mounted");
+    assert.equal(host.querySelector(".jn-private-offer"), null);
+
+    offer = await privateStore.createStored();
+    await privateStore.assign(offer, user.id);
+    assert.equal(await waitFor(() => Boolean(host.querySelector(".jn-private-offer"))), true,
+      "the pending offer appears without replacing the active desk");
+    assert.equal(app._privateWorkspace().page?.id, active.id);
+    assert.ok(host.querySelector(".jn-private-body .jn-canvas"),
+      "the player keeps using the active desk while deciding");
+    assert.equal(host.querySelector(".jn-private-gate"), null,
+      "an active desk is not replaced by the pending-only gate");
+    assert.ok(host.querySelector(".jn-private-offer .jn-private-accept"));
+    assert.ok(host.querySelector(".jn-private-offer .jn-private-decline"));
+    assert.match(host.querySelector(".jn-private-offer").textContent, /Private desk offer/);
+    assert.ok(host.querySelector(".jn-private-offer").textContent.includes(offer.name));
+
+    await privateStore.decline(offer, user.id);
+    assert.equal(await waitFor(() => !host.querySelector(".jn-private-offer")), true,
+      "declining removes the offer");
+    assert.equal(app._privateWorkspace().page?.id, active.id);
+    assert.equal(privateStore.isStored(offer), true);
+
+    second = await privateStore.createStored();
+    await privateStore.assign(second, user.id);
+    assert.equal(await waitFor(() => Boolean(host.querySelector(".jn-private-offer"))), true);
+    await privateStore.accept(second, user.id);
+    assert.equal(await waitFor(() => app._privateWorkspace().page?.id === second.id
+      && !host.querySelector(".jn-private-offer")), true,
+      "accepting activates the offered desk and clears the offer");
+    assert.equal(privateStore.isStored(active), true,
+      "the replaced active desk returns to storage");
+  } finally {
+    await app._onClose?.();
+    game.user = previousUser;
+    host.remove();
+    for (const page of [active, offer, second]) {
+      if (page && privateStore.findById(page.id)) {
+        await privateStore.remove(page).catch(() => {});
+      }
+    }
+  }
+});

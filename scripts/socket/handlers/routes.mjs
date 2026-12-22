@@ -387,7 +387,7 @@ export async function handleRouteNoteOnLink(shared, message, senderUserId) {
         // Route A is a visual waypoint through the note's MAIN pin. It requires the experiment to
         // be on, this note's pin enabled, and a real canonical main anchor on the layout card.
         if (!pinsEnabled()) {
-          notifyUser(senderUserId, t("JN.Route.PinOff"));
+          notifyUser(senderUserId, t("JN.Route.PinsDisabled"));
           return;
         }
         if (resolveAttachment(notePage).mainPinEnabled === false) {

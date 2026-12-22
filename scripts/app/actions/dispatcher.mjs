@@ -55,6 +55,11 @@ export function hasNativeTextSelection(target, windowLike = globalThis) {
   return !!selection && selection.rangeCount > 0 && !selection.isCollapsed;
 }
 
+function appIsOpen(host) {
+  const root = host?.element;
+  return !!(root && root.isConnected === true);
+}
+
 function focusInsideApp(host, target) {
   const root = host?.element;
   if (!root?.isConnected && !root?.contains) return false;
@@ -119,9 +124,10 @@ export function createActionDispatcher({
 
   async function dispatch(event, { source = "keyboard" } = {}) {
     if (!event || event.defaultPrevented || event.isComposing) return ACTION_RESULT.NOT_APPLICABLE;
-    if (!focusInsideApp(host, event.target)) return ACTION_RESULT.NOT_APPLICABLE;
+    const insideApp = focusInsideApp(host, event.target);
 
     if (event.key === "Escape") {
+      if (!insideApp) return ACTION_RESULT.NOT_APPLICABLE;
       if (isTypingTarget(event.target)) return ACTION_RESULT.NOT_APPLICABLE;
       // The board map owns Escape/focus return while focus is inside its overlay.
       if (isBoardMapTarget(event.target)) return ACTION_RESULT.NOT_APPLICABLE;
@@ -140,7 +146,7 @@ export function createActionDispatcher({
 
     // The scoped board map owns its activation, navigation, digit and Alt keys while focus is
     // inside the overlay; other targets keep the same dispatcher behavior.
-    if (isBoardMapKey(event)) return ACTION_RESULT.NOT_APPLICABLE;
+    if (insideApp && isBoardMapKey(event)) return ACTION_RESULT.NOT_APPLICABLE;
 
     const typing = isTypingTarget(event.target);
     for (const { action } of candidatesFor(event)) {
@@ -149,7 +155,13 @@ export function createActionDispatcher({
       // Clipboard object commands are driven by native copy/cut/paste events, not keydown.
       if (action.nativeClipboard) continue;
       if (event.repeat && !action.allowRepeat) continue;
-      if (action.scope !== "global" && !focusInsideApp(host, event.target)) continue;
+      if (action.scope === "global") {
+        // Global actions (for example Ctrl/Cmd+N) stay available while the app window is open
+        // even when focus is on the Foundry scene or another non-input surface.
+        if (!appIsOpen(host)) continue;
+      } else if (!insideApp) {
+        continue;
+      }
       // Consume synchronously: the command may be async, and a later preventDefault would let
       // the browser's default action run for this same key press.
       event.preventDefault();

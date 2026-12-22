@@ -22,6 +22,7 @@ async function freshProvisioning(players) {
   const localGm = makeUser("ProvisionGM00001", { isGM: true, name: "Provision GM" });
   const env = installFoundry({ user: localGm, users: [localGm, ...players] });
   const containers = await makeContainers(env);
+  await privateStore.provisionFor(localGm);
   return { env, containers, localGm };
 }
 
@@ -88,7 +89,7 @@ test("missing outbox is repaired under its registered ID; missing workspace is r
   assert.equal(repaired.outbox.id, binding.outboxPageId);
   assert.deepEqual(repaired.outbox.ownership, { default: 0, [alice.id]: 3 });
   await privateStore.findById(binding.workspacePageId).delete();
-  await assert.rejects(privateStore.provisionFor(alice), /registered private workspace is missing/);
+  await assert.rejects(privateStore.provisionFor(alice), /registered private desk is missing/);
   assert.equal(privateStore.findActive(alice.id), null);
 });
 
@@ -196,11 +197,11 @@ test("creation boundary refuses missing or conflicting registered workspaces acr
   await first.workspace.delete();
   const pagesBefore = [...containers.private.pages.keys()].sort();
 
-  await assert.rejects(privateStore.provisionFor(alice), /registered private workspace is missing/);
+  await assert.rejects(privateStore.provisionFor(alice), /registered private desk is missing/);
   assert.deepEqual(privateStore.provisioningRegistry()[alice.id], binding);
   assert.deepEqual([...containers.private.pages.keys()].sort(), pagesBefore);
 
-  await assert.rejects(privateStore.createFor(alice), /registered private workspace is missing/);
+  await assert.rejects(privateStore.createFor(alice), /registered private desk is missing/);
   assert.deepEqual(privateStore.provisioningRegistry()[alice.id], binding);
   assert.deepEqual([...containers.private.pages.keys()].sort(), pagesBefore);
 
@@ -209,7 +210,7 @@ test("creation boundary refuses missing or conflicting registered workspaces acr
   await handlePrivateCreate({}, {}, alice.id);
   assert.equal(env.socketLog.length, emitsBefore + 1);
   assert.equal(env.socketLog.at(-1).message.type, "writeRejected");
-  assert.match(env.socketLog.at(-1).message.reason, /registered private workspace is missing/);
+  assert.match(env.socketLog.at(-1).message.reason, /registered private desk is missing/);
   assert.deepEqual(privateStore.provisioningRegistry()[alice.id], binding);
   assert.deepEqual([...containers.private.pages.keys()].sort(), pagesBefore);
 
@@ -218,7 +219,7 @@ test("creation boundary refuses missing or conflicting registered workspaces acr
     name: "Conflicting replacement"
   }, { parent: containers.private });
   try {
-    await assert.rejects(privateStore.createFor(alice), /registered private workspace is missing/);
+    await assert.rejects(privateStore.createFor(alice), /registered private desk is missing/);
     assert.deepEqual(privateStore.provisioningRegistry()[alice.id], binding);
     assert.equal(replacement.name, "Conflicting replacement");
     assert.deepEqual(replacement.ownership, { default: 0, [alice.id]: 3 });
@@ -244,7 +245,7 @@ test("creation boundary refuses missing or conflicting registered workspaces acr
   await privateStore.addTransfer(transfer);
   const pagesWithOffer = [...containers.private.pages.keys()].sort();
   await assert.rejects(privateStore.acceptTransfer(transfer.id, alice.id),
-    /registered private workspace is missing/);
+    /registered private desk is missing/);
   assert.ok(privateStore.transfer(transfer.id), "the offer remains for a later valid destination");
   assert.deepEqual(privateStore.provisioningRegistry()[alice.id], binding);
   assert.deepEqual([...containers.private.pages.keys()].sort(), pagesWithOffer);
@@ -1204,7 +1205,7 @@ test("startup rejects missing release pages, unrelated grants and malformed evid
   const pagesAfterDelete = [...containers.private.pages.keys()].sort();
   startup = await privateStore.provisionEligible();
   assert.ok(startup.failures.some(entry => entry.userId === alice.id
-    && /registered private workspace is missing/.test(entry.error.message)));
+    && /registered private desk is missing/.test(entry.error.message)));
   assert.equal(privateStore.provisioningRegistry()[alice.id].workspacePageId, oldPage.id);
   assert.deepEqual(privateStore.provisioningRegistry()[alice.id].workspaceRelease,
     { pageId: oldPage.id, userId: alice.id, action: "detach" });
@@ -1624,7 +1625,7 @@ test("GM assign refuses to redirect into another user's missing registered works
   const workspaceBefore = privateStore.flags(orphan).workspace;
 
   await assert.rejects(privateStore.assign(orphan, alice.id),
-    /registered private workspace is missing/);
+    /registered private desk is missing/);
   assert.equal(privateStore.provisioningRegistry()[alice.id].workspacePageId, aliceMissingId);
   assert.equal(privateStore.provisioningRegistry()[alice.id].outboxPageId, aliceOutboxId);
   assert.equal(privateStore.provisioningRegistry()[bob.id].workspacePageId, null);
@@ -1898,10 +1899,10 @@ test("missing pages are never repaired or adopted by name without trusted eviden
   await assert.rejects(privateStore.remove(page), /no longer assigned/i);
   assert.equal(privateStore.provisioningRegistry()[alice.id].workspacePageId, pageId);
   assert.equal(privateStore.provisioningRegistry()[alice.id].workspaceRelease, undefined);
-  await assert.rejects(privateStore.createFor(alice), /registered private workspace is missing/);
+  await assert.rejects(privateStore.createFor(alice), /registered private desk is missing/);
   const startup = await privateStore.provisionEligible();
   assert.ok(startup.failures.some(entry => entry.userId === alice.id
-    && /registered private workspace is missing/.test(entry.error.message)));
+    && /registered private desk is missing/.test(entry.error.message)));
   assert.equal(privateStore.provisioningRegistry()[alice.id].workspacePageId, pageId);
   assert.equal(privateStore.activeFor(alice.id), null);
   assert.deepEqual([...containers.private.pages.keys()].sort(), pagesBefore);

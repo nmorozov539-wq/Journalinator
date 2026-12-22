@@ -1217,14 +1217,17 @@ export function createInputController(host) {
         }
         if (ev.button !== 0) return;
         const point = host.viewport.toWorld(ev.clientX, ev.clientY);
-          lastBoardClick = null;
-          drag = null;
-          rememberBoardGesture(ev);
-        host.cancelNotePlacement();
-        host.callbacks.onPlaceNoteAt?.(point.x, point.y, {
+        // Keep placement armed when the clicked point is rejected synchronously (for example
+        // outside every board), so the next valid click can create the note immediately.
+        const pending = host.callbacks.onPlaceNoteAt?.(point.x, point.y, {
           clientX: ev.clientX,
           clientY: ev.clientY
         });
+        if (pending === false) return;
+        lastBoardClick = null;
+        drag = null;
+        rememberBoardGesture(ev);
+        host.cancelNotePlacement();
         return;
       }
       // Secondary drag pans. A plain secondary click on a pin/note opens its pin appearance.
@@ -1757,7 +1760,7 @@ export function createInputController(host) {
           const motions = cardDragMotions(drag, worldDx, worldDy);
           if (!planLayoutMotion(host.layout, motions)) {
             cancelActiveGesture();
-            ui.notifications?.warn(t('JN.Board.Rejected'));
+            ui.notifications?.warn(t('JN.Note.MoveRejected'));
             return;
           }
           for (const [id,start] of drag.origins) {
@@ -1796,7 +1799,7 @@ export function createInputController(host) {
               host.routes.openRouteChooser(route);
           }).catch(() => {
             reconcileLayoutMotion(host,motions,previewToken);
-            ui.notifications?.warn(t('JN.Board.Rejected'));
+            ui.notifications?.warn(t('JN.Note.MoveRejected'));
           });
           host.routes.clearRouteDrop();
         }
@@ -1839,7 +1842,7 @@ export function createInputController(host) {
             expected: { x: drag.ox, y: drag.oy, boardId: drag.boardId } }];
           if (!planLayoutMotion(host.layout, motions)) {
             reconcileLayoutMotion(host,motions,null,{allowActive:true});
-            ui.notifications?.warn(t('JN.Board.Rejected'));
+            ui.notifications?.warn(t('JN.Label.MoveRejected'));
           } else {
             el.style.left=`${motions[0].x}px`;el.style.top=`${motions[0].y}px`;
             const previewToken=beginLayoutMotionPreview(host,motions);

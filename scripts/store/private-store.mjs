@@ -15,7 +15,8 @@ import { isDirectWriteMode } from "./write-mode.mjs";
 import { recordPrivateCanvas } from "./private-store/canvas-history.mjs";
 import { getContainerIds } from "./containers.mjs";
 import { candidatePageId } from "./page-creation.mjs";
-import { isParticipatingPlayer } from "./write-mode.mjs";
+import { isParticipatingPlayer, isPrivateDeskUser } from "./write-mode.mjs";
+import { randomDeskName } from "../private-desk-names.mjs";
 import { DEFAULT_BOARD_ID, DEFAULT_BOARD_SIZE, placeNewMember } from "../visual-boards.mjs";
 import { t } from "../i18n.mjs";
 import { stableHash } from "../clipboard-model.mjs";
@@ -696,7 +697,7 @@ class PrivateStore {
     fresh.layout.subBoards = { [DEFAULT_BOARD_ID]: { x: 0, y: 0, ...DEFAULT_BOARD_SIZE,
       name: t("JN.Board.DefaultName"), createdBy: user.id } };
     return {
-      name: this.uniqueName(this.defaultName(user)).slice(0, MAX_NAME_LENGTH),
+      name: this.uniqueName(this.defaultName()).slice(0, MAX_NAME_LENGTH),
       type: PRIVATE_TYPE,
       system: {},
       ownership: { default: NONE(), [user.id]: OWNER() },
@@ -705,6 +706,26 @@ class PrivateStore {
           [FLAG]: {
             ownerUserId: user.id, pendingOwnerUserId: null, state: "active", rev: 0,
             provisioningState: "initializing",
+            workspace: JSON.stringify(fresh)
+          }
+        }
+      }
+    };
+  }
+
+  #storedWorkspacePageData(creatorId = "") {
+    const fresh = emptyWorkspace();
+    fresh.layout.subBoards = { [DEFAULT_BOARD_ID]: { x: 0, y: 0, ...DEFAULT_BOARD_SIZE,
+      name: t("JN.Board.DefaultName"), createdBy: typeof creatorId === "string" ? creatorId : "" } };
+    return {
+      name: this.uniqueName(this.defaultName()).slice(0, MAX_NAME_LENGTH),
+      type: PRIVATE_TYPE,
+      system: {},
+      ownership: desiredOwnership(null, null),
+      flags: {
+        [MODULE_ID]: {
+          [FLAG]: {
+            ownerUserId: null, pendingOwnerUserId: null, state: "orphaned", rev: 0,
             workspace: JSON.stringify(fresh)
           }
         }
@@ -786,7 +807,7 @@ class PrivateStore {
         throw this.#provisionError(user);
       }
       await this.#finalizeProvision(user, "workspacePageId", page.id, pendingField,
-        isParticipatingPlayer(user));
+        isPrivateDeskUser(user));
       return page;
     }
     await this.#repairPendingOwnership(page, user, "outbox");
@@ -899,7 +920,7 @@ class PrivateStore {
   async #provisionEligibleOnce() {
     if (!game.user?.isGM || game.users?.activeGM?.id !== game.user.id || !hasWriteAuthority()) return { failures: [] };
     const failures = [];
-    for (const user of [...game.users].filter(isParticipatingPlayer)) {
+    for (const user of [...game.users].filter(user => isPrivateDeskUser(user))) {
       try { await this.provisionFor(user); }
       catch (error) { failures.push({ userId: user.id, error }); }
     }
@@ -910,10 +931,10 @@ class PrivateStore {
     if (!game.user?.isGM || game.users?.activeGM?.id !== game.user.id || !hasWriteAuthority()) {
       throw new Error(t("JN.Private.ProvisionRequiresGM"));
     }
-    if (!isParticipatingPlayer(user)) return null;
+    if (!isPrivateDeskUser(user)) return null;
     await this.#recoverWorkspaceRelease(user);
     const workspace = await this.createFor(user);
-    const outbox = await this.#ensureOutboxFor(user);
+    const outbox = isParticipatingPlayer(user) ? await this.#ensureOutboxFor(user) : null;
     return { workspace, outbox };
   }
 
@@ -1143,7 +1164,9 @@ class PrivateStore {
   #assignedFor(userId, pending) {
     const pages = this.pages().filter(page => {
       const flags = this.flags(page);
-      return flags.ownerUserId === userId || flags.pendingOwnerUserId === userId;
+      return pending
+        ? flags.pendingOwnerUserId === userId
+        : flags.ownerUserId === userId;
     });
     if (pages.length > 1) throw new Error(t("JN.Private.InconsistentAssignment"));
     const [page] = pages;
@@ -1577,12 +1600,14 @@ class PrivateStore {
     return this.#direct.maintain({ now });
   }
 
-  defaultName(user) {
-    return t("JN.Private.DefaultName", { name: user?.name ?? t("JN.Common.Unknown") });
+  /** Random silly names are stored once at creation; collisions get the usual numeric suffix. */
+  defaultName() {
+    const language = globalThis.game?.i18n?.lang ?? globalThis.game?.i18n?.language ?? "en";
+    return randomDeskName({ language });
   }
 
   uniqueName(base, excludeId = null) {
-    const clean = String(base ?? "").trim() || t("JN.Private.DefaultName", { name: t("JN.Common.Unknown") });
+    const clean = String(base ?? "").trim() || this.defaultName();
     const names = new Set(this.pages()
       .filter(page => page.id !== excludeId)
       .map(page => page.name.trim().toLowerCase()));
@@ -1595,6 +1620,38 @@ class PrivateStore {
   async createFor(user) {
     if (!user) throw new Error(t("JN.Private.UserMissing"));
     return queuePageWrite(`create:${user.id}`, () => this.createForOnce(user));
+  }
+
+  /** Create one empty stored desk for the GM-managed pool; it is not assigned to anyone. */
+  async createStored() {
+    return queuePageWrite("create:stored", async () => {
+      const container = this.container();
+      if (!container) throw new Error(t("JN.Private.ContainerMissing"));
+      const creator = globalThis.game?.user?.id ?? "";
+      for (let attempt = 0; attempt < 64; attempt += 1) {
+        const id = candidatePageId(`stored:${creator}`, attempt);
+        if (container.pages.get(id)) continue;
+        if (await readPageFresh(container, id)) continue;
+        try {
+          const page = await JournalEntryPage.create({
+            ...this.#storedWorkspacePageData(creator), _id: id
+          }, { parent: container, keepId: true });
+          if (page) return page;
+        } catch (error) {
+          const winner = await this.#readCreatedWinner(container, id);
+          if (!winner) throw error;
+          if (winner.id === id && this.state(winner) === "orphaned"
+              && !this.ownerId(winner) && !this.flags(winner).pendingOwnerUserId) return winner;
+        }
+      }
+      throw new Error("No unused page ID available");
+    });
+  }
+
+  /** True when a desk is in the unassigned storage pool (not owned and not offered). */
+  isStored(page) {
+    return !!page && !this.ownerId(page) && !this.flags(page).pendingOwnerUserId
+      && this.state(page) === "orphaned";
   }
 
   async createForOnce(user) {
@@ -1630,9 +1687,8 @@ class PrivateStore {
     if (initializing.length) throw this.#provisionError(user);
     const active = this.activeFor(user.id);
     const pending = this.pendingFor(user.id);
-    if (active && pending) throw new Error(t("JN.Private.InconsistentAssignment"));
-    const assigned = active ?? pending;
     if (registeredId) {
+      const assigned = active ?? pending;
       if (!assigned || assigned.id !== registeredId) throw this.#provisionError(user);
       if (active) {
         if (this.#pageKindProblem(active, user.id, "workspace")
@@ -1650,7 +1706,7 @@ class PrivateStore {
           || !sameOwnership(active.ownership, desiredOwnership(active, user.id))) {
         throw this.#provisionError(user);
       }
-      if (isParticipatingPlayer(user)) {
+      if (isPrivateDeskUser(user)) {
         await this.#bindProvision(user.id, { workspacePageId: active.id });
       }
       return active;
@@ -1660,7 +1716,7 @@ class PrivateStore {
           || !sameOwnership(pending.ownership, desiredOwnership(pending, null))) {
         throw this.#provisionError(user);
       }
-      if (isParticipatingPlayer(user)) {
+      if (isPrivateDeskUser(user)) {
         await this.#bindProvision(user.id, { workspacePageId: pending.id });
       }
       return pending;
@@ -1787,6 +1843,12 @@ class PrivateStore {
     const clean = String(name ?? "").trim();
     if (!clean) throw new Error(t("JN.Private.NameEmpty"));
     if (clean.length > MAX_NAME_LENGTH) throw new Error(t("JN.Private.NameTooLong", { max: MAX_NAME_LENGTH }));
+    const owner = this.ownerId(page);
+    const pendingOwner = this.flags(page).pendingOwnerUserId;
+    const actorId = globalThis.game?.user?.id ?? null;
+    if ((owner && owner !== actorId) || pendingOwner) {
+      throw new Error(t("JN.Private.RenameAssigned"));
+    }
     if (this.pages().some(other => other.id !== page.id
         && other.name.trim().toLowerCase() === clean.toLowerCase())) {
       throw new Error(t("JN.Private.NameTaken"));
@@ -1803,16 +1865,19 @@ class PrivateStore {
     }));
   }
 
-  async #commitPendingAssignment(pageId, userId) {
+  async #commitPendingAssignment(pageId, userId,
+    { bindTarget = true, expectedBinding = pageId } = {}) {
     const container = this.container();
     if (!container) throw new Error(t("JN.Private.ContainerMissing"));
     const retiredReleases = this.#matchingReleaseUsers(pageId);
     const entries = this.provisioningRegistry() ?? {};
     const changes = {
       [`flags.${MODULE_ID}.${PROVISION_FLAG}.version`]: 1,
-      [`flags.${MODULE_ID}.${ASSIGNMENTS_FLAG}.entries.${pageId}`]: userId,
-      [`flags.${MODULE_ID}.${PROVISION_FLAG}.entries.${userId}.workspacePageId`]: pageId
+      [`flags.${MODULE_ID}.${ASSIGNMENTS_FLAG}.entries.${pageId}`]: userId
     };
+    if (bindTarget) {
+      changes[`flags.${MODULE_ID}.${PROVISION_FLAG}.entries.${userId}.workspacePageId`] = pageId;
+    }
     const cleared = [];
     for (const [otherId, binding] of Object.entries(entries)) {
       if (otherId === userId) continue;
@@ -1830,7 +1895,7 @@ class PrivateStore {
     const owner = game.users?.get?.(userId) ?? { id: userId, name: userId };
     if (updated === null || updated === false
         || this.pendingAssignments()?.entries?.[pageId] !== userId
-        || after?.[userId]?.workspacePageId !== pageId
+        || (after?.[userId]?.workspacePageId ?? null) !== (expectedBinding ?? null)
         || cleared.some(otherId => after?.[otherId]?.workspacePageId === pageId)
         || retiredReleases.some(releaseUserId =>
           after?.[releaseUserId] && Object.hasOwn(after[releaseUserId], WORKSPACE_RELEASE_FIELD))) {
@@ -1845,19 +1910,29 @@ class PrivateStore {
       }
       const target = game.users.get(userId);
       if (!target) throw new Error(t("JN.Private.UserMissing"));
+      if (!isPrivateDeskUser(target)) throw new Error(t("JN.Private.UserMissing"));
       const targetEntry = this.#registryEntry(target);
       const registeredId = this.#registryBinding(targetEntry, "workspacePageId", target);
+      const targetActive = this.activeFor(userId);
+      const targetPending = this.pages().find(page => page.id !== current.id
+        && this.flags(page).pendingOwnerUserId === userId) ?? null;
       if (registeredId && registeredId !== current.id) {
         if (!this.container()?.pages?.get(registeredId)) {
           throw this.#provisionError(target, "JN.Private.ProvisionWorkspaceMissing");
         }
-        throw this.#provisionError(target);
+        const boundActive = targetActive?.id === registeredId;
+        // With no active desk, the registry binds the pending offer it provisioned or sent.
+        // That offer may be replaced; an unrelated page must still fail closed.
+        const boundPending = !targetActive && targetPending?.id === registeredId;
+        if (!boundActive && !boundPending) {
+          throw this.#provisionError(target);
+        }
+      }
+      if (targetPending && targetPending.id !== current.id) {
+        // One pending offer per player: a newer offer returns the old offer to storage.
+        await this.#detachPage(targetPending);
       }
       this.#matchingReleaseUsers(current.id);
-      const other = this.pages().find(item => item.id !== current.id
-        && (this.ownerId(item) === userId
-          || this.flags(item).pendingOwnerUserId === userId));
-      if (other) throw new Error(t("JN.Private.AlreadyHas"));
       await this.initializePendingAssignments();
       await updateOwnership(current);
       const updated = await current.update({
@@ -1873,7 +1948,10 @@ class PrivateStore {
         throw new Error(t("JN.Private.InconsistentAssignment"));
       }
       // The parent journal is GM-owned. A mutable page flag alone cannot authorize an invite.
-      await this.#commitPendingAssignment(current.id, userId);
+      // An active desk keeps its provisioning binding while a replacement waits for confirmation.
+      await this.#commitPendingAssignment(current.id, userId, targetActive
+        ? { bindTarget: false, expectedBinding: registeredId ?? null }
+        : { bindTarget: true, expectedBinding: current.id });
     });
   }
 
@@ -1915,9 +1993,18 @@ class PrivateStore {
       if (this.assignmentProblem(current, userId, { pending: true })) {
         throw new Error(t("JN.Private.NotYours"));
       }
-      if (this.findActive(userId)) throw new Error(t("JN.Private.AlreadyHas"));
       const owner = game.users?.get?.(userId) ?? { id: userId, name: userId };
-      this.#releaseRecord(this.#registryEntry(owner), owner);
+      const previousActive = this.activeFor(userId);
+      const releaseRecord = this.#releaseRecord(this.#registryEntry(owner), owner);
+      if (previousActive && previousActive.id !== current.id) {
+        // Confirmed replacement: store the old desk before granting the offered one. It moves
+        // back to the stored pool with its notes intact, never into deletion.
+        await this.#writeWorkspaceRelease(owner, previousActive.id, "detach");
+        await this.#detachPage(previousActive);
+        await this.#finishWorkspaceRelease(owner, previousActive.id);
+      } else if (releaseRecord) {
+        this.#releaseRecord(this.#registryEntry(owner), owner);
+      }
       // Consume the trusted invitation before the page becomes mutable by an owner.
       await this.#writePendingAssignment(current.id, null);
       // Ownership is the security boundary; grant it before marking the page active, so a

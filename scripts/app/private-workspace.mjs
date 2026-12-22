@@ -46,6 +46,7 @@ export default class PrivateWorkspace {
     this.onNotePlacementChange = typeof onNotePlacementChange === "function"
       ? onNotePlacementChange : (() => {});
     this.onCopy = onCopy ?? (() => {});
+    this.onPanEnd = typeof onPanEnd === "function" ? onPanEnd : (() => {});
     this.onStampAppearance = typeof onStampAppearance === "function" ? onStampAppearance : null;
     this.onNoteAppearance = typeof onUpdateNoteAppearance === "function" ? onUpdateNoteAppearance : null;
     this.resolveNoteCreationAppearance = typeof resolveNoteCreationAppearance === "function"
@@ -470,6 +471,7 @@ export default class PrivateWorkspace {
     this.canvas.cardEls.get(noteId)?.classList.remove("jn-editing");
     try { this.reloadWorkspace(); } catch { /* incompatible reload is handled by the app */ }
     this.onSelectionChange(this.getSelectedNoteIds());
+    this.onPanEnd();
   }
 
   updateNote(id, patch) {

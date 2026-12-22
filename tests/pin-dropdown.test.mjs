@@ -286,7 +286,7 @@ test("one or many selected pins apply atomically through the batch callback and 
       "a locked member rejects the whole batch");
     assert.deepEqual(h.stored.get(boardPinRef("free1")), before.free);
     assert.match(popover(h.canvas).querySelector(".jn-pin-menu-status").textContent,
-      /Nothing was changed/);
+      /wasn't changed/);
   } finally {
     cleanup(h.canvas, anchor);
   }

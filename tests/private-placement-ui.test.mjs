@@ -80,14 +80,16 @@ test('private toolbar and keyboard placement keep the clicked cork destination',
       if (args[0]?.id === page.id) saves++;
       return oldSave.apply(privateStore, args);
     };
+    armToolbar();
     for (const [x, y] of [[-100, 200], [5, 200], [1190, 200]]) {
-      armToolbar();
       click(x, y);
+      assert.equal(canvas.notePlacement, true,
+        'an invalid click keeps note placement armed');
       assert.equal(Object.keys(privateStore.read(page).notes).length, 0);
       assert.equal(saves, 0, 'invalid explicit clicks make no workspace write');
     }
-    armToolbar();
     click(200, 200);
+    assert.equal(canvas.notePlacement, false, 'a valid click consumes placement');
     assert.equal(await waitFor(() => Object.keys(privateStore.read(page).notes).length === 1), true);
     let data = privateStore.read(page);
     let card = Object.values(data.layout.cards)[0];

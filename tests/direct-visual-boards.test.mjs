@@ -356,7 +356,7 @@ test('board motion translates members once and refuses to strand a new member on
   assert.equal(page.system.cards.n.x, 1000);
   assert.equal(page.system.cards.newcomer.x, 1500, 'new member is never pulled along');
   assert.equal(boardState().canUndo, true, 'refused step stays available');
-  assert.ok(historyNotices.some(message => /changed elsewhere/.test(message)));
+  assert.ok(historyNotices.some(message => /Undo\/Redo skipped/.test(message)));
   delete page.system.cards.newcomer;
   assert.equal(await undoBoard(), true);
   assert.deepEqual(
@@ -422,7 +422,7 @@ test('failed, canceled, locked, overlapping and occupied board writes create no 
     assert.equal(page.system.subBoards.a.x, 20);
     assert.equal(page.system.cards.n.x, 120);
     assert.equal(boardState().canUndo, true);
-    assert.equal(historyNotices.some(message => /editing/.test(message)), true);
+    assert.equal(historyNotices.some(message => /editing/i.test(message)), true);
   } finally { edit.releaseLease(held.lease); }
   assert.equal(await undoBoard(), true);
   assert.equal(page.system.subBoards.a.x, 0);
@@ -507,7 +507,7 @@ test('small board move undo refuses new members inside overlapping corks and ret
     assert.equal(page.system.cards.n.rotation, 17);
     assert.equal(page.system.labels.l.text, 'Keep');
     assert.equal(page.system.subBoards.a.name, 'Characters');
-    assert.ok(historyNotices.some(message => /changed elsewhere/.test(message)));
+    assert.ok(historyNotices.some(message => /Undo\/Redo skipped/.test(message)));
     assert.equal(boardState().canUndo, true);
     delete page.system[kind][id];
   }
@@ -620,7 +620,7 @@ test('board delete no-op retry verifies fresh state, refuses attached members an
     assert.equal(boardState().canRedo, true);
     assert.equal(writes.filter(keys => keys.some(key => key.startsWith('system.'))).length, 1,
       'one keyed geometry update; other writes only manage the reservation flag');
-    assert.equal(historyNotices.some(message => /could not be restored/.test(message)), true);
+    assert.equal(historyNotices.some(message => /Undo\/Redo failed/.test(message)), true);
 
     // Missing board no-op still fails closed while a record points at the absent board.
     failReadAt = -1;
@@ -632,7 +632,7 @@ test('board delete no-op retry verifies fresh state, refuses attached members an
     assert.equal(await redoBoard(), false);
     assert.equal(boardState().canRedo, true);
     assert.ok(page.system.cards.orphan);
-    assert.ok(historyNotices.some(message => /changed elsewhere/.test(message)));
+    assert.ok(historyNotices.some(message => /Undo\/Redo skipped/.test(message)));
     await originalLayoutUpdate.call(page, { 'system.cards.-=orphan': null });
 
     writes.length = 0;
@@ -650,7 +650,7 @@ test('board delete no-op retry verifies fresh state, refuses attached members an
       assert.equal(await redoBoard(), false, 'a canceled board write consumes no history');
       assert.equal(boardState().canRedo, true);
       assert.ok(page.system.subBoards.c, 'canceled write leaves the board present');
-      assert.ok(historyNotices.some(message => /could not be restored/.test(message)));
+      assert.ok(historyNotices.some(message => /Undo\/Redo failed/.test(message)));
     } finally { page.update = originalRestoreUpdate; }
     assert.equal(await redoBoard(), true);
     assert.equal(page.system.subBoards.c, undefined);

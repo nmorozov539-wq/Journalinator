@@ -81,7 +81,7 @@ async function privateSource({ x = 100, y = 100 } = {}) {
 
 async function cleanupPage(page) {
   clipboardService.clear();
-  if (page) await page.delete().catch(() => {});
+  if (page) await privateStore.remove(page).catch(() => {});
 }
 
 test("R1 closing the app during destination persistence keeps the original source", async () => {

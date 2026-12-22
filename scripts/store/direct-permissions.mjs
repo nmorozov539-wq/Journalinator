@@ -1854,11 +1854,11 @@ export function directModeSetupStatus({ users = globalThis.game?.users, roles = 
     playerCount: players.length,
     text: {
       en: {
-        warning: "Warning: every participating player can edit or delete the ENTIRE shared journal, including notes they did not create and the journal entry itself. Only enable direct writes in a world you can restore from a backup.",
+        warning: "Warning: every participating player can edit or delete the ENTIRE Main desk, including notes they did not create. Only enable direct writes in a world you can restore from a backup.",
         participants: "Included: players with role Player or higher ({count}). Role 0 users and GMs are not included."
       },
       ru: {
-        warning: "Внимание: каждый участвующий игрок может редактировать или удалить ВЕСЬ общий журнал, включая заметки, созданные не им, и сам элемент журнала. Включайте прямую запись только в мире, который можно восстановить из резервной копии.",
+        warning: "Внимание: каждый участвующий игрок может редактировать или удалить ВЕСЬ общий стол, включая заметки, созданные не им. Включайте прямую запись только в мире, который можно восстановить из резервной копии.",
         participants: "Включены: игроки с ролью «Игрок» и выше ({count}). Пользователи с ролью 0 и ведущие не включаются."
       }
     }

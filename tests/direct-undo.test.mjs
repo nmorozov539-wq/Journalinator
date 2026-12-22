@@ -174,7 +174,7 @@ test("group move is one gesture and refuses the whole undo when any card conflic
   assert.equal(await undo(), false);
   assert.equal(cards()[a].x, 999, "the peer value is preserved");
   assert.equal(cards()[b].x, 300, "the other card is not half-undone");
-  assert.ok(notices.some(message => /changed elsewhere/.test(message)), "an explicit stale notice is shown");
+  assert.ok(notices.some(message => /Undo\/Redo skipped/.test(message)), "an explicit stale notice is shown");
   assert.equal(state().canUndo, true, "the refused step stays available");
 
   // Restore the peer value and the same gesture undoes both cards together.
@@ -281,7 +281,7 @@ test("a peer change to the same link field refuses the undo and is preserved", a
   assert.equal(await undo(), false);
   assert.equal(readLinks(page)[0].label, "Peer");
   assert.equal(state().canUndo, true);
-  assert.ok(notices.some(message => /changed elsewhere/.test(message)));
+  assert.ok(notices.some(message => /Undo\/Redo skipped/.test(message)));
 });
 
 test("trash delete and restore undo/redo with the saved card and marker", async () => {
@@ -468,7 +468,7 @@ test("a peer label edit refuses the whole label undo", async () => {
   assert.equal(await undo(), false);
   assert.equal(layout().system.labels[labelId].text, "Peer");
   assert.equal(state().canUndo, true);
-  assert.ok(notices.some(message => /changed elsewhere/.test(message)));
+  assert.ok(notices.some(message => /Undo\/Redo skipped/.test(message)));
 });
 
 test("refused, partial, unchanged and thrown writes never enter the stack", async () => {
@@ -597,7 +597,7 @@ test("direct card history refuses a missing or resized board and preserves unrel
     assert.equal(cards()[note].layer, 4);
     assert.equal(cards().damagedUnrelated.boardId, "gone", "unrelated damaged data survives");
     assert.equal(state().canUndo, true, "the refused step stays on the stack");
-    assert.ok(notices.some(message => /changed elsewhere/.test(message)));
+    assert.ok(notices.some(message => /Undo\/Redo skipped/.test(message)));
 
     await layout().update({ "system.subBoards.a.width": 1200 });
     assert.equal(await undo(), true);
@@ -638,7 +638,7 @@ test("direct loose pin history redo refuses stale board placement and converges 
     assert.equal(await redo(), false, "a resized board must not accept the stale pin assignment");
     assert.equal(layout().system.pins[added.pinId], undefined);
     assert.equal(state().canRedo, true);
-    assert.ok(notices.some(message => /changed elsewhere/.test(message)));
+    assert.ok(notices.some(message => /Undo\/Redo skipped/.test(message)));
     await layout().update({ "system.subBoards.a.width": 1200 });
     assert.equal(await redo(), true);
     assert.equal(layout().system.pins[added.pinId].x, 1150);
@@ -664,7 +664,7 @@ test("direct trash undo refuses a moved board and preserves the trashed graph un
     assert.deepEqual(page.system.deleted, marker);
     assert.equal(Object.hasOwn(cards(), note), false);
     assert.equal(state().canUndo, true);
-    assert.ok(notices.some(message => /changed elsewhere/.test(message)));
+    assert.ok(notices.some(message => /Undo\/Redo skipped/.test(message)));
     await layout().update({ "system.subBoards.a": smallBoard() });
     assert.equal(await undo(), true);
     assert.equal(page.system.deleted, null);
@@ -728,7 +728,7 @@ test("direct trash replay verifies fresh state, retries partial writes and prese
         assert.equal(systemLayoutWrites().length, 1);
         assert.equal(noteWrites.length, 1);
         assert.equal(state().canUndo, true, "unverified history is retained");
-        assert.ok(notices.some(message => /could not be restored/.test(message)));
+        assert.ok(notices.some(message => /Undo\/Redo failed/.test(message)));
         layoutWrites.length = 0;
         noteWrites.length = 0;
         failAt = -1;
@@ -823,7 +823,7 @@ test("direct replay uses fresh persisted state as truth and never overwrites a p
       assert.equal(layoutWrites, 0, "refused replay writes nothing");
       assert.equal(cards()[note].x, 100, "live value is also not partially overwritten");
       assert.equal(state().canUndo, true);
-      assert.ok(notices.some(message => /changed elsewhere/.test(message)));
+      assert.ok(notices.some(message => /Undo\/Redo skipped/.test(message)));
     } finally {
       layout().update = originalLayoutUpdate;
       if (originalDatabase === undefined) delete JournalEntryPage.database;
@@ -850,7 +850,7 @@ test("direct replay refuses a locked note and keeps the step available", async (
     assert.equal(await undo(), false);
     assert.equal(cards()[note].x, 400);
     assert.equal(state().canUndo, true);
-    assert.ok(notices.some(message => /editing/.test(message)));
+    assert.ok(notices.some(message => /editing/i.test(message)));
   } finally { edit.releaseLease(held.lease); }
   const { receiveDirectEditSession } = await import("../scripts/socket/direct-editor.mjs");
   const token = "a".repeat(32);

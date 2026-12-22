@@ -932,10 +932,10 @@ test("the setup status helper names the risk and excludes role 0", async () => {
   assert.deepEqual(status.playerIds, [alice.id, trusted.id]);
   assert.deepEqual(status.excludedUserIds, [bob.id]);
   assert.equal(status.playerCount, 2);
-  assert.match(status.text.en.warning, /ENTIRE shared journal/);
+  assert.match(status.text.en.warning, /ENTIRE Main desk/);
   assert.match(status.text.en.participants, /role Player or higher/);
   assert.match(status.text.en.participants, /not included/);
-  assert.match(status.text.ru.warning, /ВЕСЬ общий журнал/);
+  assert.match(status.text.ru.warning, /ВЕСЬ общий стол/);
   assert.match(status.text.ru.participants, /«Игрок»/);
   assert.match(status.text.ru.participants, /не включаются/);
 });

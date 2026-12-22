@@ -141,6 +141,7 @@ export default class JournalApp extends ApplicationV2 {
   #boardFrame = null;
   #boardDirtyCardIds = null;
   #shellRenderPending = false;
+  #renderedPrivatePendingId = null;
   #sharedCompatible = null;
   #closing = false;
   #sharedCamera = null;
@@ -660,10 +661,7 @@ export default class JournalApp extends ApplicationV2 {
   #documentScope(document) {
     const entryId = document?.parent?.id ?? document?.entry?.id ?? null;
     const ids = getContainerIds();
-    if (document?.flags?.["fvtt-journalinator"]?.private) {
-      const owner = document.flags["fvtt-journalinator"].private.ownerUserId;
-      return owner && owner === game.user?.id ? "private" : null;
-    }
+    if (document?.flags?.["fvtt-journalinator"]?.private) return "private";
     if (!entryId || !ids) return null;
     if (deskBindingDeclared(ids)) {
       const identity = configuredLayoutIdentity({ ids });
@@ -705,9 +703,26 @@ export default class JournalApp extends ApplicationV2 {
     if (!scope) return;
     if (this.#view === "private") {
       if (scope !== "private") return;
+      const currentId = this.#private.page?.id ?? null;
+      const nextActiveId = privateStore.findActive(game.user.id)?.id ?? null;
+      const nextPendingId = privateStore.findPending(game.user.id)?.id ?? null;
+      // Active replacement and pending offers change the shell even when they happen on a
+      // different page than the one currently mounted. A player keeps their current desk
+      // until acceptance, so the offer is rendered beside it instead of replacing it.
+      if (nextActiveId !== currentId) {
+        if (kind === "delete" && document?.id === currentId) {
+          this.#private.handlePageRemoved(currentId);
+        }
+        this.#scheduleShellRender();
+        return;
+      }
+      if (nextPendingId !== this.#renderedPrivatePendingId) {
+        this.#scheduleShellRender();
+        return;
+      }
       // Only this board's confirmed page may refresh it. Another owner's/page's update is
       // unrelated and must never rebuild the active canvas (or drop its editor state).
-      if (!document?.id || document.id !== this.#private.page?.id) return;
+      if (!document?.id || document.id !== currentId) return;
       if (kind === "delete") {
         this.#private.handlePageRemoved(document.id);
         this.#scheduleShellRender();
@@ -991,6 +1006,7 @@ export default class JournalApp extends ApplicationV2 {
     root.className = `journalinator-root${privateView ? " jn-private-view" : ""}`;
     applyTheme(root, context.themeObj, { interfaceColors: !appearanceAvailable });
     this._appearance.bindRoot(root, context);
+    this.#renderedPrivatePendingId = privateView ? (context.pendingPage?.id ?? null) : null;
     const privatePage = context.privatePage;
     const incomingCount = privateView ? this._transfers.pendingIncoming().length : 0;
     root.innerHTML = renderShellHTML({

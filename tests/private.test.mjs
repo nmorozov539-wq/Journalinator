@@ -61,12 +61,22 @@ test("workspace names are unique and assign/accept preserves the owner permissio
   const owner = freshUser("Owner");
   const recipient = freshUser("Recipient");
   const page = await privateStore.createFor(owner);
-  await privateStore.rename(page, "Field notes");
-  assert.equal(page.name, "Field notes");
-  await assert.rejects(privateStore.rename(page, ""), /empty/);
-
   const other = await privateStore.createFor(recipient);
-  await assert.rejects(privateStore.rename(other, "field notes"), /already/);
+  const previousUser = game.user;
+  try {
+    game.user = owner;
+    await privateStore.rename(page, "Field notes");
+    assert.equal(page.name, "Field notes");
+    await assert.rejects(privateStore.rename(page, ""), /empty/);
+
+    game.user = recipient;
+    await assert.rejects(privateStore.rename(other, "field notes"), /already/);
+    game.user = gm;
+    await assert.rejects(privateStore.rename(page, "GM hijack"), /assigned|renamed/i,
+      "GM cannot rename an assigned player desk");
+  } finally {
+    game.user = previousUser;
+  }
   await privateStore.detach(page);
   assert.equal(privateStore.findActive(owner.id), null);
 

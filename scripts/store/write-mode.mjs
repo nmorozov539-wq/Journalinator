@@ -65,6 +65,14 @@ export function isParticipatingPlayer(user, roles = null) {
   return Number.isFinite(user.role) ? user.role >= minimum : true;
 }
 
+/** True for private desk recipients: every non-observer user, including GMs. */
+export function isPrivateDeskUser(user, roles = null) {
+  if (!user || !user.id) return false;
+  if (user.isGM === true) return true;
+  const minimum = rolesOf(roles)?.PLAYER ?? 1;
+  return Number.isFinite(user.role) ? user.role >= minimum : true;
+}
+
 /** Every non-GM user who should receive shared-note write grants. */
 export function participatingPlayers(users = null, roles = null) {
   return [...usersOf(users)].filter(user => isParticipatingPlayer(user, roles));

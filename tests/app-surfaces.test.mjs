@@ -365,7 +365,7 @@ test("publishing private notes to the Main Canvas sends one batch request, not c
     game.user = previousUser;
     app._onClose();
     host.remove();
-    containers.private.pages.delete(privatePage.id);
+    await privateStore.remove(privatePage).catch(() => {});
   }
 });
 
@@ -438,7 +438,7 @@ test("board creation lives in the shared and private top toolbars and switches c
     assert.equal(privateButton.getAttribute('aria-pressed'),'false');
   } finally {
     closeApp(app,host);
-    containers.private.pages.delete(privatePage.id);
+    await privateStore.remove(privatePage).catch(() => {});
   }
 });
 
@@ -527,7 +527,7 @@ for (const view of ['shared','private']) test(`${view} board Backspace reaches d
   } finally {
     closeApp(app,host);layout.system.subBoards=savedBoards;
     if(view==='shared')containers.shared.pages.delete(note.id);
-    if(page)containers.private.pages.delete(page.id);
+    if (page) await privateStore.remove(page).catch(() => {});
   }
 });
 
@@ -589,7 +589,7 @@ for (const view of ['shared','private']) test(`${view} board drag survives the n
     closeApp(app,host);
     Object.assign(layoutPage.system,previous);
     if (note) containers.shared.pages.delete(note.id);
-    if (page) containers.private.pages.delete(page.id);
+    if (page) await privateStore.remove(page).catch(() => {});
   }
 });
 

@@ -183,8 +183,8 @@ test("private chip copy and transfer heading readability keep both locales and C
   const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
   const en = JSON.parse(read("../lang/en.json"));
   const ru = JSON.parse(read("../lang/ru.json"));
-  assert.equal(en["JN.Private.Chip"], "Private canvas");
-  assert.equal(ru["JN.Private.Chip"], "Приватный холст");
+  assert.equal(en["JN.Private.Chip"], "Private desk");
+  assert.equal(ru["JN.Private.Chip"], "Личный стол");
   assert.equal(en["JN.Transfer.PeerVisibility"],
     "Only the recipient sees this offer in Journalinator. Other players can inspect the copy through Foundry.");
   assert.equal(ru["JN.Transfer.PeerVisibility"],
@@ -349,7 +349,7 @@ test("shared Send toolbar click submits peer and self copies without GM", async 
       game.i18n.localize("JN.Transfer.SharedCopyOnly"));
     panel.querySelector(".jn-transfer-confirm").click();
     assert.equal(await waitFor(() => world.env.notifications.some(([level, message]) =>
-      level === "info" && /Copied 1 note\(s\) into your private canvas\./.test(message))), true);
+      level === "info" && /Copied 1 note\(s\) into your private desk\./.test(message))), true);
     assert.equal(await waitFor(() => Object.keys(
       privateStore.read(privateStore.activeFor(world.alice.id)).notes).length === beforePrivate + 1),
     true);
@@ -406,7 +406,7 @@ test("peer visibility hint follows direct peer selection and never appears for s
   const { app, host } = await mountApp(world.alice);
   try {
     assert.match(host.querySelector(".jn-private-chip")?.textContent ?? "",
-      /Private canvas/);
+      /Private desk/);
     let panel = openPrivateSend(app, host, noteId);
     const hints = () => [...panel.querySelectorAll(".jn-transfer-hint")];
     assert.equal(hints().length, 2);

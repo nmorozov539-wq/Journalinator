@@ -154,7 +154,7 @@ test("route availability and world points keep their rules and enablement reason
       "a disabled pin feature never draws a route waypoint");
     const off = canvas.routes.routeAvailability(c, link);
     assert.equal(off.routeDisabled, true);
-    assert.equal(off.routeReason, "JN.Route.PinOff");
+    assert.equal(off.routeReason, "JN.Route.PinsDisabled");
 
     canvas.pinsEnabled = true;
     link.origin = "typed";
