@@ -2,7 +2,7 @@
 
 19 December 2026 · Round 13 camera and navigation reviewed · Next up is **Round 14, rendering and responsiveness**.
 
-Read the [design concept](DESIGN-CONCEPT.md) for product decisions. The [archived Round 11–12 handoff](archive/2026-12-18-round-12-roadmap.md) preserves implementation notes and superseded plans. This page tracks what remains before design work with Riv.
+Read the [design concept](DESIGN-CONCEPT.md) for product decisions. The [Round 11–12 handoff](2026-12-18-round-12-roadmap.md) preserves implementation notes and superseded plans. This page tracks what remains before design work with Riv.
 
 ## What we have
 

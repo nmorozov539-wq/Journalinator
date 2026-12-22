@@ -125,8 +125,13 @@ test("creating an isolated note keeps existing cards and threads mounted", () =>
     const shape = canvas.svg.querySelector(`.jn-thread-mask-shape[data-note-id="${added._id}"]`);
     assert.ok(shape, "the shared mask gains the isolated card without rebuilding the thread");
     assert.equal(shape.closest("mask"), canvas.svg.querySelector("mask"));
-    assert.equal(group.querySelector(".jn-link-strokes").getAttribute("mask"),
-      `url(#${canvas.threadMaskId})`);
+    const strokes = group.querySelector(".jn-link-strokes");
+    assert.equal(strokes.getAttribute("mask"), null,
+      "inactive links remain outside the shared fade mask");
+    canvas.focusedNoteId = a._id;
+    canvas.links.syncMaskState();
+    assert.equal(strokes.getAttribute("mask"), null,
+      "a link that does not cover the active note keeps no fade mask");
     assert.equal(canvas.linkHits.querySelector("[mask]"), null);
   } finally { cleanup(canvas); }
 });

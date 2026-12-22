@@ -40,8 +40,157 @@ import { normalizeLinkColor } from "../../link-colors.mjs";
 import { resolveLinkCosmetics } from "../../presentation.mjs";
 import { resolveSilhouette, silhouetteWorldPoints } from "../../appearance/render/silhouette.mjs";
 
+function polygonBounds(points) {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const point of points ?? []) {
+    minX = Math.min(minX, point.x);
+    minY = Math.min(minY, point.y);
+    maxX = Math.max(maxX, point.x);
+    maxY = Math.max(maxY, point.y);
+  }
+  return Number.isFinite(minX) ? { minX, minY, maxX, maxY } : null;
+}
+
+function boundsOverlap(a, b) {
+  return !!a && !!b && a.minX <= b.maxX && a.maxX >= b.minX
+    && a.minY <= b.maxY && a.maxY >= b.minY;
+}
+
+/** Parses the M/Q path data produced by pinnedThreadPath into curves plus a conservative box. */
+function parseThreadPath(d) {
+  const tokens = String(d ?? "").match(/[a-z]|-?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/gi) ?? [];
+  const curves = [];
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  let index = 0, command = "", current = null;
+  const number = () => {
+    const value = Number(tokens[index++]);
+    return Number.isFinite(value) ? value : null;
+  };
+  const include = point => {
+    if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return;
+    minX = Math.min(minX, point.x);
+    maxX = Math.max(maxX, point.x);
+    minY = Math.min(minY, point.y);
+    maxY = Math.max(maxY, point.y);
+  };
+  let guard = tokens.length * 2 + 4;
+  while (index < tokens.length && guard-- > 0) {
+    const token = tokens[index];
+    if (/^[a-z]$/i.test(token)) {
+      if (token !== token.toUpperCase()) return null;
+      command = token;
+      index += 1;
+      continue;
+    }
+    if (command === "M") {
+      const x = number(), y = number();
+      if (x === null || y === null) return null;
+      current = { x, y };
+      include(current);
+      command = "L";
+      continue;
+    }
+    if (command === "L") {
+      const x = number(), y = number();
+      if (!current || x === null || y === null) return null;
+      const to = { x, y };
+      curves.push({ from: current, control: null, to });
+      include(to);
+      current = to;
+      continue;
+    }
+    if (command === "Q") {
+      const cx = number(), cy = number(), x = number(), y = number();
+      if (!current || cx === null || cy === null || x === null || y === null) return null;
+      const control = { x: cx, y: cy }, to = { x, y };
+      curves.push({ from: current, control, to });
+      include(control);
+      include(to);
+      current = to;
+      continue;
+    }
+    return null;
+  }
+  if (!Number.isFinite(minX) || !curves.length) return null;
+  return { curves, bounds: { minX, minY, maxX, maxY } };
+}
+
+function pointInPolygon(point, polygon) {
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const a = polygon[i], b = polygon[j];
+    if ((a.y > point.y) !== (b.y > point.y)
+        && point.x < (b.x - a.x) * (point.y - a.y) / (b.y - a.y) + a.x) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function orientation(a, b, c) {
+  return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+}
+
+function onSegment(a, b, point) {
+  const epsilon = 1e-9;
+  return point.x >= Math.min(a.x, b.x) - epsilon && point.x <= Math.max(a.x, b.x) + epsilon
+    && point.y >= Math.min(a.y, b.y) - epsilon && point.y <= Math.max(a.y, b.y) + epsilon;
+}
+
+function segmentsIntersect(a, b, c, d) {
+  const epsilon = 1e-9;
+  const o1 = orientation(a, b, c), o2 = orientation(a, b, d);
+  const o3 = orientation(c, d, a), o4 = orientation(c, d, b);
+  if (((o1 > epsilon && o2 < -epsilon) || (o1 < -epsilon && o2 > epsilon))
+      && ((o3 > epsilon && o4 < -epsilon) || (o3 < -epsilon && o4 > epsilon))) return true;
+  if (Math.abs(o1) <= epsilon && onSegment(a, b, c)) return true;
+  if (Math.abs(o2) <= epsilon && onSegment(a, b, d)) return true;
+  if (Math.abs(o3) <= epsilon && onSegment(c, d, a)) return true;
+  if (Math.abs(o4) <= epsilon && onSegment(c, d, b)) return true;
+  return false;
+}
+
+function segmentTouchesPolygon(a, b, polygon) {
+  if (pointInPolygon(a, polygon) || pointInPolygon(b, polygon)) return true;
+  for (let i = 0; i < polygon.length; i++) {
+    const c = polygon[i], d = polygon[(i + 1) % polygon.length];
+    if (segmentsIntersect(a, b, c, d)) return true;
+  }
+  return false;
+}
+
+function curveTouchesPolygon(curve, polygon) {
+  if (!curve.control) return segmentTouchesPolygon(curve.from, curve.to, polygon);
+  const { from, control, to } = curve;
+  const length = Math.hypot(control.x - from.x, control.y - from.y)
+    + Math.hypot(to.x - control.x, to.y - control.y);
+  const steps = Math.max(4, Math.min(32, Math.ceil(length / 24)));
+  let previous = from;
+  for (let step = 1; step <= steps; step++) {
+    const t = step / steps, u = 1 - t;
+    const point = {
+      x: u * u * from.x + 2 * u * t * control.x + t * t * to.x,
+      y: u * u * from.y + 2 * u * t * control.y + t * t * to.y
+    };
+    if (segmentTouchesPolygon(previous, point, polygon)) return true;
+    previous = point;
+  }
+  return false;
+}
+
+function pathTouchesPolygon(geometry, polygon) {
+  if (!geometry || !polygon?.length) return false;
+  const box = polygonBounds(polygon);
+  if (!boundsOverlap(geometry.bounds, box)) return false;
+  return geometry.curves.some(curve => curveTouchesPolygon(curve, polygon));
+}
+
 
 export function createLinkController(host) {
+  let activeMaskIds = new Set();
+  let maskedLinkStrokes = new Set();
+  const pathGeometry = new WeakMap();
+
   /** Canonical links keep the legacy hit/tail update behaviour without rebuilding the group. */
   function applyCanonicalGeometry(thread, path, start, end) {
     if (!thread) return;
@@ -180,7 +329,7 @@ export function createLinkController(host) {
         ]
       });
       const strokes = threadStrokes({
-        d, cosmetics, start, end, hidden: !!link.hidden, maskId: host.threadMaskId
+        d, cosmetics, start, end, hidden: !!link.hidden
       });
       // Threads carry no text. Notes placed next to a thread say what it means; a hinted
       // thread keeps only its spark so GM hints stay findable.
@@ -196,7 +345,7 @@ export function createLinkController(host) {
         canonicalMounts.push({
           id: link.id,
           appearance: link.hidden ? { ...canonical, pattern: "continuous" } : canonical,
-          d, start, end, fallback: strokes, maskId: host.threadMaskId
+          d, start, end, fallback: strokes
         });
       }
 
@@ -213,7 +362,7 @@ export function createLinkController(host) {
     for (const mount of canonicalMounts) {
       const group = host.linkGroupEls.get(String(mount.id));
       host._mountCanonicalLink(group, mount.appearance, mount.d, mount.start, mount.end,
-        { maskId: mount.maskId, fallback: mount.fallback });
+        { fallback: mount.fallback });
     }
     for (const [id, thread] of threads) {
       const key = String(id);
@@ -594,8 +743,9 @@ export function createLinkController(host) {
   /**
    * One stable fade mask per canvas instance. The background is white so threads draw; every
    * card silhouette is white (no fade) by default, and hovering, focusing, locking or editing
-   * a note flips only that polygon to the theme's fade luminance. The mask is applied to
-   * `.jn-link-strokes` only, so pins, labels and hit paths never fade.
+   * a note flips only that polygon to the theme's fade luminance. The mask is attached only
+   * to `.jn-link-strokes` elements of links that actually cross an active note, so unrelated
+   * links, pins, labels and hit paths never repaint or fade.
    */
   function threadMask(boxes, threads) {
     let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
@@ -635,6 +785,57 @@ export function createLinkController(host) {
     return updated;
   }
 
+  function linkMaskStrokes(group) {
+    return group?.querySelector?.(".jn-link-strokes") ?? null;
+  }
+
+  /** Only links whose strokes touch an active note receive the shared fade mask. */
+  function syncLinkMasks(active) {
+    const maskRef = host.threadMaskId ? `url(#${host.threadMaskId})` : null;
+    const polygons = [];
+    if (maskRef && active.size) {
+      for (const id of active) {
+        const key = String(id);
+        let polygon = host.maskShapePoints?.get?.(key);
+        if (!polygon) {
+          const box = host._cardBox?.(key);
+          if (box) polygon = cardSilhouette(key, box);
+        }
+        if (polygon?.length) polygons.push(polygon);
+      }
+    }
+    const nextMasked = new Set();
+    const update = (group, hit) => {
+      const strokes = linkMaskStrokes(group);
+      if (!strokes) return;
+      let relevant = false;
+      if (polygons.length) {
+        const d = hit?.getAttribute?.("d") ?? "";
+        let cached = hit ? pathGeometry.get(hit) : null;
+        if (!cached || cached.d !== d) {
+          cached = { d, geometry: d ? parseThreadPath(d) : null };
+          if (hit) pathGeometry.set(hit, cached);
+        }
+        relevant = polygons.some(polygon =>
+          cached.geometry ? pathTouchesPolygon(cached.geometry, polygon) : true);
+      }
+      if (relevant) {
+        nextMasked.add(strokes);
+        if (strokes.getAttribute("mask") !== maskRef) strokes.setAttribute("mask", maskRef);
+      } else if (strokes.hasAttribute("mask")) {
+        strokes.removeAttribute("mask");
+      }
+    };
+    for (const thread of host.threads.values()) update(thread.group, thread.hit);
+    for (const entry of host.pinLinkEls?.values?.() ?? []) update(entry.group, entry.hit);
+    for (const strokes of maskedLinkStrokes) {
+      if (!nextMasked.has(strokes) && strokes.hasAttribute("mask")) {
+        strokes.removeAttribute("mask");
+      }
+    }
+    maskedLinkStrokes = nextMasked;
+  }
+
   /** Class-only fade sync: hover/focus/editing never rebuilds the SVG or thread paths. */
   function syncMaskState() {
     const active = new Set();
@@ -646,10 +847,32 @@ export function createLinkController(host) {
         active.add(String(id));
       }
     }
-    for (const shape of host.svg.querySelectorAll(".jn-thread-mask-shape")) {
-      shape.classList.toggle("jn-thread-mask-active",
-        active.has(String(shape.dataset.noteId ?? "")));
+    const shapes = host.maskShapeEls instanceof Map && host.maskShapeEls.size
+      ? host.maskShapeEls
+      : new Map([...host.svg.querySelectorAll(".jn-thread-mask-shape")]
+        .map(shape => [String(shape.dataset.noteId ?? ""), shape]));
+    for (const id of activeMaskIds) {
+      if (active.has(id)) continue;
+      const shape = shapes.get(id);
+      if (shape?.classList.contains("jn-thread-mask-active")) {
+        shape.classList.remove("jn-thread-mask-active");
+      }
     }
+    for (const id of active) {
+      const shape = shapes.get(id);
+      if (shape && !shape.classList.contains("jn-thread-mask-active")) {
+        shape.classList.add("jn-thread-mask-active");
+      }
+    }
+    if (active.size) {
+      syncLinkMasks(active);
+    } else if (maskedLinkStrokes.size) {
+      for (const strokes of maskedLinkStrokes) {
+        if (strokes.hasAttribute("mask")) strokes.removeAttribute("mask");
+      }
+      maskedLinkStrokes = new Set();
+    }
+    activeMaskIds = active;
   }
 
   /** Grow the stable fade mask only when the dragged pin approaches its clipped bounds. */
@@ -711,6 +934,7 @@ export function createLinkController(host) {
     host._syncPinPositions();
     drawLinks({ dirtyCards, dirtyPins, syncToolbar: false });
     host._drawPinLinks();
+    syncMaskState();
     host._syncFloatingToolbar();
   }
 

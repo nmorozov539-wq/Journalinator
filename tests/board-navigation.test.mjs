@@ -291,7 +291,8 @@ test("shell renders one floating map sibling outside the canvas instead of a rai
   const privateMount = mountShell(privateHost, createTopbarController(privateHost),
     { privateView: true, privatePage: true });
   try {
-    assert.ok(privateMount.rail.querySelector(".journalinator-private-fit"), "private Fit remains");
+    assert.equal(privateMount.rail.querySelector(".journalinator-private-fit"), null,
+      "Fit is retired from the private rail");
     assert.equal(privateMount.rail.querySelector(".journalinator-board-nav"), null);
     const parts = mapParts(privateMount.root);
     assert.equal(parts.tiles.length, 1);

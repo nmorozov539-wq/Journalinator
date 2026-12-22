@@ -8,7 +8,7 @@ consumed once and never also reaches an old handler.
 
 | Shortcut | Action |
 | --- | --- |
-| Ctrl/Cmd+N | Begin a new note with one-shot placement |
+| Ctrl/Cmd+N | Create a new note under the pointer (when over a board) |
 | Ctrl/Cmd+K | Search/jump on the active canvas |
 | Ctrl/Cmd+C / X / V | Object clipboard on a focused canvas; native text editing in a field |
 | Ctrl/Cmd+Z | Active canvas Undo |
@@ -22,9 +22,10 @@ Every other registered toolbar action starts unbound. 0.11.9 does not add single
 hotkeys. A versioned binding editor exists behind `createBindingEditor()` for future work but is
 not mounted, exposed in Foundry Settings, or reachable from a toolbar control.
 
-Ctrl/Cmd+N arms ordinary note placement directly with no chooser; the Note toolbar button and
-empty-board double-click use the same ordinary note path. The old creation type/preset menus are
-dormant.
+Ctrl/Cmd+N creates an ordinary note immediately under the pointer when the pointer is over a
+board; it never arms placement or opens a chooser. Off-board pointers show the board rule and
+create nothing. The Note toolbar button and empty-board double-click use the same ordinary note
+path. The old creation type/preset menus are dormant.
 
 ## Universal deletion
 
@@ -47,7 +48,8 @@ One Escape press performs at most one action:
 6. Leave the press to Foundry, which may close the foreground Journalinator window.
 
 The note editor keeps its own save/cancel handling. Selection filters such as Pins only are a
-resting mode and are not turned off by Escape.
+resting mode and are not turned off by Escape. Armed tools and open menus consume Escape even
+when DOM focus has drifted outside the app; with nothing pending, Escape still reaches Foundry.
 
 ## Clipboard
 

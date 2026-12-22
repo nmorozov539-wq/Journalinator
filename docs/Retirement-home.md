@@ -1,0 +1,140 @@
+# Retirement home
+
+A register of features that were retired from the visible UI, hidden behind the hood, or left
+dormant in code. This is an inventory, not an instruction to delete: some entries still have
+storage, hooks, APIs, tests, or partial UI paths that other parts of Journalinator depend on.
+
+When reviving, hiding, or actually cutting one of these, update this file.
+
+## Fit view / Fit button
+
+- **What was retired:** The shared and private Fit buttons in the left rail (Dec 2026).
+- **Why:** The board-map circle already handles the overview / fit-all role, and Fit's remaining
+  selection-only behavior had lost a distinct identity.
+- **Still in the code:**
+  - `view.fit` action in `scripts/app/journal-app/actions.mjs`
+  - `bindFit` in `scripts/app/journal-app/topbar.mjs`
+  - selection-label synchronization in `scripts/app/journal-app/transfers.mjs`
+  - `fitNotes`, `fitDesk`, `fitBoard` and navigation methods on the canvas
+  - `JN.TopBar.FitAll`, `JN.TopBar.FitSelection`, `JN.Actions.Fit` strings
+- **Notes:** The action still fits selected notes when present, otherwise all notes. It is just
+  no longer rendered or bound to a toolbar control.
+
+## Free labels and label editing UI
+
+- **What was retired:** The toolbar/context-menu path for creating and editing free labels, and
+  ordinary canvas right-click menus.
+- **Still in the code:**
+  - Label storage in `layout.labels`, `scripts/board/labels.mjs`
+  - Socket/direct handlers for `addLabel`, `updateLabel`, `removeLabel`
+  - `scripts/app/journal-app/actions.mjs`: `label.add`
+  - `scripts/app/canvas/cards.mjs`: `renderLabel` and stamp artwork on labels
+  - `scripts/app/canvas/input.mjs`: label drag, selection and double-click edit path
+  - `scripts/app/canvas/context-menu.mjs`: legacy label menu branches
+  - `scripts/app/canvas.mjs`: `addLabelButton`, `labelEls`, `selectedLabelIds`
+  - private-workspace label APIs in `scripts/app/private-workspace/layout.mjs`
+- **Notes:** Stored free labels still render and can be dragged/selected when they already exist.
+  Attached stamp labels remain an active feature. The old label creation/edit UI and legacy
+  context menu are what stay dormant; label API/data support was not cut.
+
+## Note Effects customization
+
+- **What was retired:** The Effects popover in the selected-note rail.
+- **Why:** Marked as unfinished/experimental (“Caution, unfinished part”); hibernated while note
+  customization is revisited.
+- **Still in the code:**
+  - Effects builder, controls, handlers and warning in `scripts/app/selection-bar/render.mjs`
+  - `updateNote` effect patches in `scripts/app/selection-bar/index.mjs`
+  - Resolved/stored `effects` values in the appearance schema and resolvers
+  - `JN.NoteControls.Effects*` strings and `effects` button references
+- **Notes:** The controls are still constructed and wired in tests, but their wrappers are not
+  appended to the visible rail. Stored effect values still render and participate in undo.
+
+## Save note as preset
+
+- **What was retired:** The selected-note **Save as preset** action and its inline preset-name /
+  include-content panel.
+- **Still in the code:**
+  - `presetPanel` / `presetSave` wiring in `scripts/app/selection-bar/render.mjs` and `index.mjs`
+  - `onSaveNotePreset` callback plumbing through `scripts/app/canvas.mjs` and
+    `scripts/app/journal-app/appearance-bridge.mjs`
+  - `saveNotePreset` and the general `appearance.presets` API
+  - `JN.NoteControls.SavePreset*`, `PresetName`, `PresetSaved`, `PresetFailed` strings
+- **Notes:** Link/pen presets remain visible in their own UI. This retirement is specifically the
+  selected-note personal preset saver.
+
+## Creation presets, type chooser and stored default chooser
+
+- **What was retired:** The Note toolbar chevron/menu, creation type/preset picker flow and
+  stored-default chooser UI.
+- **Still in the code:**
+  - `scripts/app/journal-app/creation.mjs`: `openPicker`, `openSelectionMenu`,
+    `selectionData`, stored `noteCreation` state and preset resolution
+  - `scripts/app/creation-menu.mjs`, `scripts/app/creation-registry.mjs`,
+    `scripts/appearance/creation-defaults.mjs`
+  - private creation context plumbing in `scripts/app/private-workspace.mjs`
+  - old `JN.Creation.*` strings
+- **Notes:** The visible Note button now arms an ordinary-note placement path; `toolbarChoice()`
+  resolves the ordinary entry. The old chooser and preset menus remain available to internal
+  APIs/tests but are not mounted.
+
+## Pin customization and context menus
+
+- **What was retired:** Ordinary canvas right-click menus, including right-click pin appearance
+  editing, and the direct “tap a pin to edit it” path.
+- **Still in the code:**
+  - `scripts/app/canvas/pin-popover.mjs`: pin style/color/default editors, native color picker,
+    saved color lists and preset-related copy
+  - `JournalCanvas.openPinAppearance()` / `openPinSelectionAppearance()` in
+    `scripts/app/canvas.mjs`
+  - `openPinDefaults()` path from the Pin button chevron in `scripts/app/journal-app/topbar.mjs`
+  - `scripts/app/canvas/context-menu.mjs`: legacy note/label/pin branches; now reached in
+    practice for the stamp picker flow
+  - pin appearance fields in `layout.pins` / `layout.pinLinks` and the appearance API
+- **Notes:** Placed pins no longer have the old right-click appearance route. The Pin dropdown
+  still opens default/future-pin styling, or selected-pin styling when pin refs are selected
+  through the Pins selection mode. Preserve the data and API even if the ordinary edit path is
+  revisited.
+
+## Hidden stats / activity tracking
+
+- **What was retired:** The statistics window/rankings UI and the old `statsPage` container.
+- **Still in the code:**
+  - `scripts/activity.mjs`: hidden activity page hooks, counter diffing, duplicate guard and
+    `recordActivityEvent` / `mergeCounters`, registered from `scripts/init.mjs`
+  - `scripts/data/activity-model.mjs`: hidden `fvtt-journalinator.activity` document schema
+  - `containers.mjs`: creates/repairs the hidden `activityPage` on shared journals
+  - `scripts/stats.mjs`: legacy aggregation/session helpers (`recordActivity`,
+    `selectLiveSharedNotes`, `computeJournalStats`, `deriveSessions`) used by tests but with no
+    production UI callers; `recordActivity` references the retired `statsPage` id
+  - permission/snapshot handling for the hidden activity page
+- **Notes:** Activity hooks only write when the active client is an active GM and the shared
+  write mode is not direct (`isActiveGM()` returns false in direct mode). The schema stores
+  counters only, never note text. Expect old data/helpers to stay for compatibility until a
+  deliberate cleanup.
+
+## Appearance API surface beyond the UI
+
+The Appearance API is intentionally broader than the current interface. Keep it available for
+extensions and future UI; this is not a bug list.
+
+- **Targets:** viewer, shared/private background, shared interface, note, note-link, pin-link,
+  anchor-pin and board-pin targets can all be read/planned/written through adapters when the
+  caller has authority. The UI only exposes the controls currently mounted in the Appearance
+  panel, selected-note rail, selected-link rail and Pin dropdown.
+- **Definitions:** swatches, interface, background/frame, note renderer, note material,
+  note effect, link material, pin and stamp definitions can be registered through
+  `journalinatorRegisterAppearance`. The UI does not offer a general definition browser/editor.
+- **Renderers:** detached `renderNote`, `renderLink`, `renderPin`, `renderStamp` and
+  `renderBackground` are available to hosts/extension code even where the corresponding visual
+  customization UI is hibernated.
+- **Presets:** full personal/session preset storage, preflight, group apply, rename/delete and
+  placement defaults are available; the visible note-preset and creation-preset UIs are retired,
+  while link/pen presets remain exposed.
+- **Palettes:** palette extraction, saved palette storage and palette references are part of the
+  API; they have much less UI than the data model supports.
+- **Retired storage:** `background.frame` / `frame` definitions remain read-compatible and can
+  still render old data, but Frame has no visible editor.
+- **Legacy compatibility:** `scripts/appearance/legacy.mjs`, `scripts/skins/registry.mjs` and
+  theme projections remain because settings, documents and renderers still read stored legacy
+  fields. Do not remove them just because a newer UI path is dormant.

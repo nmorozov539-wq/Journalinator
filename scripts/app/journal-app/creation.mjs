@@ -32,6 +32,24 @@ const MODULE_ID = "fvtt-journalinator";
 const NOTE_CREATION_SETTING = "noteCreation";
 const ORDINARY_CREATION_SELECTION = Object.freeze({ type: "entry", id: "blank" });
 const DEFAULT_CREATION_SELECTION = ORDINARY_CREATION_SELECTION;
+const SHORTCUT_UI_SELECTOR = [
+  ".journalinator-toolrail",
+  ".jn-floating-toolbar",
+  ".jn-floating-popover",
+  ".jn-note-controls",
+  ".jn-note-popover",
+  ".jn-note-editor",
+  ".jn-selection-bar",
+  ".jn-pin-popover",
+  ".jn-route-chooser",
+  ".jn-context-menu",
+  ".jn-right-inspector",
+  ".jn-history-overlay",
+  ".jn-board-map",
+  ".jn-creation-picker",
+  ".jn-creation-menu",
+  ".jn-transfer-popover"
+].join(", ");
 export const CARD_ARRIVAL_TIMEOUT_MS = 2000;
 
 /**
@@ -219,9 +237,32 @@ export function listCreationEntries() {
 
 export function createCreationController(host) {
   const storedState = readCreationState();
-  let shortcutChoice = null;
   let activeMenu = null;
   let pendingCreation = null;
+  let lastPointer = null;
+  let pointerDocument = null;
+
+  function trackPointer(event) {
+    lastPointer = { clientX: event.clientX, clientY: event.clientY };
+  }
+
+  function bind() {
+    if (pointerDocument) return;
+    const doc = host.element?.ownerDocument ?? globalThis.document;
+    if (!doc?.addEventListener) return;
+    pointerDocument = doc;
+    doc.addEventListener("pointermove", trackPointer, true);
+    doc.addEventListener("pointerdown", trackPointer, true);
+  }
+
+  function dispose() {
+    if (pointerDocument) {
+      pointerDocument.removeEventListener("pointermove", trackPointer, true);
+      pointerDocument.removeEventListener("pointerdown", trackPointer, true);
+    }
+    pointerDocument = null;
+    lastPointer = null;
+  }
   function creationRequestId(key) {
     if (pendingCreation?.key !== key) pendingCreation = { key, id: foundry.utils.randomID() };
     return pendingCreation.id;
@@ -440,7 +481,6 @@ export function createCreationController(host) {
    * ordinary note, regardless of any stored default preference from older builds.
    */
   function toolbarChoice() {
-    if (shortcutChoice) return shortcutChoice;
     return ordinaryChoice();
   }
 
@@ -562,31 +602,33 @@ export function createCreationController(host) {
       : host._sharedCanvas();
   }
 
-  function noteButton() {
-    return host.element?.querySelector?.(host._currentView() === "private"
-      ? ".journalinator-private-new" : ".journalinator-new") ?? null;
-  }
-
   function cancelShortcutPlacement() {
-    shortcutChoice = null;
+    return false;
   }
 
-  function armShortcutChoice(choice) {
-    if (!choice?.entry) return null;
-    shortcutChoice = choice;
-    const canvas = activeCanvas();
-    if (!canvas) return null;
-    canvas.beginNotePlacement();
-    return true;
+  function shortcutPointer(canvas) {
+    if (!lastPointer || !canvas?.root) return null;
+    const rect = canvas.root.getBoundingClientRect?.();
+    if (rect && rect.width > 0 && rect.height > 0
+        && (lastPointer.clientX < rect.left || lastPointer.clientX > rect.right
+          || lastPointer.clientY < rect.top || lastPointer.clientY > rect.bottom)) return null;
+    const hit = canvas.root.ownerDocument?.elementFromPoint?.(lastPointer.clientX, lastPointer.clientY);
+    if (hit && (!canvas.root.contains(hit) || hit.closest?.(SHORTCUT_UI_SELECTOR))) return null;
+    return canvas.viewport.toWorld(lastPointer.clientX, lastPointer.clientY);
   }
 
   /**
-   * Ctrl/Cmd+N begins one-shot placement directly with the starred look/custom entry or the
-   * ordinary note. Only a vanished custom default falls back to the recovery picker.
+   * Ctrl/Cmd+N creates directly at the pointer when the pointer is over a board. It never arms
+   * the note-placement tool or opens a chooser; an off-board pointer just reports the board rule.
    */
-  function beginShortcutPlacement() {
-    const current = activeCanvas();
-    if (current?.notePlacement) return true;
+  async function createShortcutNote() {
+    const canvas = activeCanvas();
+    if (!canvas?.root) return false;
+    const point = shortcutPointer(canvas);
+    if (!point) {
+      ui.notifications?.warn(t("JN.Creation.OffBoard"));
+      return false;
+    }
     const privateView = host._currentView() === "private";
     if (privateView) {
       if (!host._privateWorkspace()?.page) return false;
@@ -595,26 +637,11 @@ export function createCreationController(host) {
       else host._warnIncompatible();
       return false;
     }
-    const choice = toolbarChoice();
-    if (choice) return armShortcutChoice(choice);
-    const data = selectionData();
-    shortcutChoice = null;
-    const menu = openPicker(noteButton(), {
-      createOnSelect: true,
-      persistSelection: false,
-      createSelection: selection => {
-        const resolved = resolveCreationSelection(selection, {
-          entries: data.entries, presets: data.presets
-        });
-        if (!resolved.ok) {
-          ui.notifications?.warn(t("JN.Creation.UnavailableNotice"));
-          return null;
-        }
-        return armShortcutChoice(choiceFromResolved(resolved));
-      }
-    });
-    if (!menu) ui.notifications?.warn(t("JN.Creation.UnavailableNotice"));
-    return menu;
+    canvas.cancelNotePlacement?.();
+    const result = privateView
+      ? createToolbarPrivateNoteAt(point.x, point.y)
+      : createToolbarNoteAt(point.x, point.y);
+    return result === false ? false : result;
   }
 
   function createToolbarNoteAt(x, y) {
@@ -629,7 +656,6 @@ export function createCreationController(host) {
       ui.notifications?.warn(t("JN.Creation.UnavailableNotice"));
       return false;
     }
-    shortcutChoice = null;
     return placeChoiceAt(choice, { x, y });
   }
 
@@ -646,7 +672,6 @@ export function createCreationController(host) {
       ui.notifications?.warn(t("JN.Creation.UnavailableNotice"));
       return false;
     }
-    shortcutChoice = null;
     const topLeft = creationPlacementForEntry(choice.entry, { x, y });
     return workspace.createFromEntry(choice.entry, {
       x: topLeft.x,
@@ -790,9 +815,11 @@ export function createCreationController(host) {
     canQuickCreate,
     openMenuAt,
     createFromTemplate,
+    bind,
+    dispose,
     beginToolbarPlacement,
     beginToolbarPrivatePlacement,
-    beginShortcutPlacement,
+    createShortcutNote,
     cancelShortcutPlacement,
     createToolbarNoteAt,
     createToolbarPrivateNoteAt,

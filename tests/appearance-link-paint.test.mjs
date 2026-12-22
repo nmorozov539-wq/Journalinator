@@ -298,7 +298,15 @@ test("hit paths, pins, classes and routes are unchanged by the canonical rendere
     assert.ok(mask, "shared fade mask is present for canonical and legacy strokes");
     assert.equal(mask.id, canvas.threadMaskId);
     const group = canvas.linkGroupEls.get("l1");
-    assert.equal(group.querySelector(".jn-link-strokes").getAttribute("mask"), `url(#${mask.id})`);
+    const strokes = group.querySelector(".jn-link-strokes");
+    assert.equal(strokes.getAttribute("mask"), null, "inactive threads stay unmasked");
+    canvas.cardEls.get(a._id).dispatchEvent(new Event("focusin", { bubbles: true }));
+    assert.equal(strokes.getAttribute("mask"), `url(#${mask.id})`,
+      "focused crossing threads use the shared fade mask");
+    assert.equal(canvas.pinLinkEls.get("p1").group.querySelector(".jn-link-strokes").getAttribute("mask"),
+      `url(#${mask.id})`, "crossing pin links use the same shared fade mask");
+    canvas.cardEls.get(a._id).dispatchEvent(new Event("focusout", { bubbles: true }));
+    assert.equal(strokes.getAttribute("mask"), null);
     assert.equal(canvas.linkHits.querySelector("[mask]"), null, "hit targets are never masked");
   }
 

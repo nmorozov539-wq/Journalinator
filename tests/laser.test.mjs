@@ -20,6 +20,12 @@ test("the laser shares board and visible control targets without activating them
       <div class="jn-world">
         <article class="jn-card" data-id="note1"><div class="jn-note-body">Note <input type="checkbox"></div></article>
         <div class="jn-pin" data-anchor-id="main" data-note-id="note1"></div>
+        <div class="jn-visual-boards">
+          <div class="jn-visual-board" data-board-id="board1"></div>
+        </div>
+        <div class="jn-board-names">
+          <div class="jn-board-name" data-board-id="board1">Board One</div>
+        </div>
       </div>
       <div class="jn-note-controls"><button data-action="send">Send</button></div>
     </div>
@@ -30,9 +36,11 @@ test("the laser shares board and visible control targets without activating them
   const card = root.querySelector(".jn-card");
   const checkbox = card.querySelector("input");
   const pin = root.querySelector(".jn-pin");
+  const boardEl = root.querySelector(".jn-visual-board");
+  const boardName = root.querySelector(".jn-board-name");
   const button = root.querySelector("[data-action='send']");
   const laser = root.querySelector(".journalinator-laser");
-  let hit, frame, now = 0, activated = 0;
+  let hit, frame, now = 0, activated = 0, curveCount = 0;
   let view = "shared";
   let selected = ["note1"];
   let lineCount = 0;
@@ -40,7 +48,7 @@ test("the laser shares board and visible control targets without activating them
   Object.defineProperties(canvas, { clientWidth: { value: 500 }, clientHeight: { value: 400 } });
   window.HTMLCanvasElement.prototype.getContext = () => ({
     setTransform() {}, clearRect() {}, beginPath() {}, moveTo() {}, arc() {}, fill() {}, stroke() {},
-    lineTo() { lineCount++; }
+    lineTo() { lineCount++; }, quadraticCurveTo() { curveCount++; }
   });
   const tick = time => {
     now = time;
@@ -51,7 +59,7 @@ test("the laser shares board and visible control targets without activating them
   window.requestAnimationFrame = run => { frame = run; return 1; };
   window.cancelAnimationFrame = () => { frame = null; };
   Object.defineProperty(window.performance, "now", { value: () => now });
-  for (const element of [card, button]) {
+  for (const element of [card, boardEl, boardName, button]) {
     element.style.visibility = "visible";
     element.getClientRects = () => element.hidden ? [] : [{}];
   }
@@ -60,7 +68,13 @@ test("the laser shares board and visible control targets without activating them
     root: canvas, world: canvas.querySelector(".jn-world"), cardEls: new Map([["note1", card]]),
     view: { x: 80, y: 0, k: 2 },
     viewport: { toWorld: (x, y) => ({ x: (x - 80) / 2, y: y / 2 }) },
-    getSelectedNoteIds: () => selected
+    getSelectedNoteIds: () => selected,
+    layout: { subBoards: { board1: { x: 0, y: 0, width: 300, height: 300, name: "Board One" } } },
+    visualBoards: {
+      deactivate() {},
+      elements: new Map([["board1", boardEl]]),
+      nameEls: new Map([["board1", boardName]])
+    }
   };
   const controller = createLaserController({
     _currentView: () => view, _sharedCanvas: () => board, _privateWorkspace: () => ({ canvas: board })
@@ -87,9 +101,11 @@ test("the laser shares board and visible control targets without activating them
     assert.ok(dispatch("pointerdown", checkbox).defaultPrevented);
     tick(10);
     assert.ok(card.classList.contains("jn-laser-highlight"));
-    assert.equal(card.style.getPropertyValue("--jn-laser-color"), local.color);
-    assert.ok(card.style.getPropertyValue("--jn-laser-rings").includes("2px"));
+    assert.ok(card.style.getPropertyValue("--jn-laser-rings").includes("2.5px"));
+    assert.ok(card.style.getPropertyValue("--jn-laser-rings").includes(local.color));
+    const noteRings = card.style.getPropertyValue("--jn-laser-rings");
     assert.equal(checkbox.classList.contains("jn-laser-highlight"), false);
+    assert.equal(boardEl.classList.contains("jn-laser-highlight"), false);
     assert.deepEqual(env.socketLog.at(-1), {
       channel: "module.fvtt-journalinator",
       message: { type: "laserPointer", boardId: shared.id, target: { kind: "board", x: 10, y: 20, noteId: "note1" } },
@@ -100,6 +116,10 @@ test("the laser shares board and visible control targets without activating them
     assert.ok(lineCount > 0);
     assert.equal(env.socketLog.at(-1).message.target.noteId, "note1");
     assert.ok(card.classList.contains("jn-laser-highlight"));
+    dispatch("pointermove", pin, { x: 140 });
+    tick(56);
+    assert.ok(curveCount > 0);
+    assert.equal(env.socketLog.at(-1).message.target.noteId, "note1");
     dispatch("pointerup", card, { buttons: 0 });
     tick(60);
     assert.equal(card.classList.contains("jn-laser-highlight"), false);
@@ -108,6 +128,16 @@ test("the laser shares board and visible control targets without activating them
     assert.equal(env.socketLog.at(-1).message.target, null);
     tick(560);
     assert.equal(canvas.querySelector(".jn-laser-layer"), null);
+
+    dispatch("pointerdown", canvas);
+    tick(562);
+    assert.ok(boardEl.classList.contains("jn-laser-highlight"));
+    assert.equal(boardEl.style.getPropertyValue("--jn-laser-rings"), noteRings);
+    assert.ok(boardName.classList.contains("jn-laser-highlight"));
+    dispatch("pointerup", canvas, { buttons: 0 });
+    tick(564);
+    assert.equal(boardEl.classList.contains("jn-laser-highlight"), false);
+    assert.equal(boardName.classList.contains("jn-laser-highlight"), false);
 
     dispatch("pointerdown", button);
     tick(570);
@@ -139,6 +169,19 @@ test("the laser shares board and visible control targets without activating them
     selected = ["note1"];
     tick(630);
     assert.ok(button.classList.contains("jn-laser-highlight"));
+    env.deliver({
+      type: "laserPointer",
+      boardId: shared.id,
+      target: { kind: "board", x: 10, y: 20, noteId: null }
+    }, remote.id);
+    tick(640);
+    assert.ok(boardEl.classList.contains("jn-laser-highlight"));
+    assert.ok(boardEl.style.getPropertyValue("--jn-laser-rings").includes(remote.color));
+    assert.ok(boardName.classList.contains("jn-laser-highlight"));
+    env.deliver({ type: "laserPointer", boardId: shared.id, target: null }, remote.id);
+    tick(650);
+    assert.equal(boardEl.classList.contains("jn-laser-highlight"), false);
+    assert.equal(boardName.classList.contains("jn-laser-highlight"), false);
     tick(1200);
     assert.equal(button.classList.contains("jn-laser-highlight"), false);
 

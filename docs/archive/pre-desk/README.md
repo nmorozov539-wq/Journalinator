@@ -1,4 +1,4 @@
-> Historical index for the previous development cycle. See the [current roadmap](../../ROADMAP.md) for active work.
+> Historical index for the previous development cycle. The [desk design concept](../DESIGN-CONCEPT.md) and [roadmap](../ROADMAP.md) are archived planning records; see the main [README](../../../README.md) and [documentation references](../../reference/) for current material.
 
 # Journalinator documentation
 

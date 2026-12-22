@@ -201,7 +201,6 @@ export function renderToolbar({
     </summary>
     ${searchPanel}
   </details>`;
-  const fitLabel = privateView ? t("JN.TopBar.FitAll") : t("JN.TopBar.FitAll");
   const incomingLabel = incomingCount
     ? t("JN.Transfer.InboxCount", { count: incomingCount }) : t("JN.Transfer.Inbox");
   const inboxButton = `<button type="button" class="jn-toolbar-icon jn-rail-button journalinator-private-inbox${offline ? " disabled" : ""}"
@@ -225,11 +224,12 @@ export function renderToolbar({
         ${penMenuMarkup(privateView ? "journalinator-private-pen-menu" : "journalinator-pen-menu", graphDisabled)}
         ${toolbarButton("journalinator-sub-board", "fa-object-group", t("JN.Board.Tool"), privateView ? !privatePage : offline, null, false, "sub")}
       </div>`;
+  // Fit (all notes / selection) is intentionally retired from the rail for now. The board-map
+  // circle already owns fit-all navigation, and the remaining selection-only case lost its
+  // distinct identity. The action, canvas fit methods and bindFit wiring stay dormant below so
+  // it can return without rewriting the navigation stack.
   const viewGroup = `<div class="jn-toolbar-group jn-rail-group">
       ${findMarkup}
-      ${privateView
-        ? (privatePage ? toolbarButton("journalinator-private-fit", "fa-expand", fitLabel) : "")
-        : toolbarButton("journalinator-fit", "fa-expand", fitLabel)}
     </div>`;
   const bottomGroup = `<div class="jn-rail-bottom">
       ${privateView && privatePage ? inboxButton : ""}
@@ -762,6 +762,7 @@ export function createTopbarController(host) {
     });
   }
 
+  /** Dormant while Fit is retired from the rail; kept for the action and future re-mount. */
   function bindFit(root) {
     root.querySelector(".journalinator-private-fit")?.addEventListener("click", () => {
       if (host._actions) host._actions.invoke("view.fit", { source: "toolbar" });

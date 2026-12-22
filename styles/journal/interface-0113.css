@@ -190,25 +190,13 @@
   pointer-events: none;
 }
 
-.journalinator-root .jn-laser-highlight:not(.jn-card) {
+.journalinator-root .jn-laser-highlight {
   box-shadow: var(--jn-laser-rings);
 }
 
-.journalinator-root .jn-card.jn-laser-highlight {
-  opacity: 1;
-}
-
-.jn-card.jn-laser-highlight::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 9;
-  border-radius: inherit;
-  background: color-mix(in srgb, var(--jn-laser-color) 20%, transparent);
+.journalinator-root .jn-visual-board.jn-laser-highlight {
   box-shadow: var(--jn-laser-rings),
-    0 0 calc(16px / var(--jn-board-zoom, 1)) calc(6px / var(--jn-board-zoom, 1))
-      color-mix(in srgb, var(--jn-laser-color) 75%, transparent);
-  pointer-events: none;
+    var(--jn-board-shadow, 0 6px 12px #0008, 4px 16px 28px #0005);
 }
 
 .jn-canvas .jn-pin-layer .jn-pin.jn-pin-merge-target::after {

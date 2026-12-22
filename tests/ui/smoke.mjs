@@ -233,7 +233,8 @@ test("the rail groups tools in order with appearance and trash pinned at the bot
     assert.match(labels[0], /journalinator-sub-board/);
     assert.match(labels[1], /journalinator-laser/);
     assert.match(labels[2], /jn-search-trigger/);
-    assert.match(labels[2], /journalinator-fit/);
+    assert.doesNotMatch(labels[2], /journalinator-fit/);
+    assert.equal(host.querySelector(".journalinator-fit, .journalinator-private-fit"), null);
     const bottom = host.querySelector(".jn-rail-bottom");
     assert.ok(bottom.querySelector(".journalinator-appearance, .journalinator-theme"));
     assert.ok(bottom.querySelector(".journalinator-trash"));

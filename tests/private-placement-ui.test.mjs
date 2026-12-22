@@ -97,19 +97,26 @@ test('private toolbar and keyboard placement keep the clicked cork destination',
     assert.equal(placeNewMember(data.layout.subBoards, card, 'cards', 'default'), 'default');
     await workspace.editor.close();
 
+    const pointer = (x, y) => {
+      const rect = canvas.root.getBoundingClientRect();
+      canvas.root.dispatchEvent(new MouseEvent('pointermove', { bubbles: true,
+        clientX: rect.left + canvas.view.x + x * canvas.view.k,
+        clientY: rect.top + canvas.view.y + y * canvas.view.k }));
+    };
     const key = () => canvas.root.dispatchEvent(new KeyboardEvent('keydown', {
       key: 'n', code: 'KeyN', ctrlKey: true, bubbles: true, cancelable: true
     }));
+    const savesBeforeKeyboard = saves;
+    pointer(1190, 200);
     key();
-    assert.equal(canvas.notePlacement, true);
-    click(1190, 200);
-    assert.equal(Object.keys(privateStore.read(page).notes).length, 1);
-    const afterInvalid = saves;
+    assert.equal(canvas.notePlacement, false, 'Ctrl/Cmd+N never arms placement');
+    assert.equal(Object.keys(privateStore.read(page).notes).length, 1,
+      'an off-board shortcut pointer creates nothing');
+    pointer(1500, 200);
     key();
-    assert.equal(canvas.notePlacement, true);
-    click(1500, 200);
+    assert.equal(canvas.notePlacement, false);
     assert.equal(await waitFor(() => Object.keys(privateStore.read(page).notes).length === 2), true);
-    assert.equal(saves, afterInvalid + 1);
+    assert.equal(saves, savesBeforeKeyboard + 1);
     data = privateStore.read(page);
     card = Object.values(data.layout.cards).find(item => item.boardId === 'second');
     assert.ok(card);

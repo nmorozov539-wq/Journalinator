@@ -405,7 +405,7 @@ test("shared graph tool actions are available in direct and private modes", asyn
     _privateWorkspace: () => ({ page: { id: "private-page" }, canvas }),
     _sharedWritable: () => true,
     _topbar: { prepareTool() {}, syncRailState() {}, syncBoardTool() {} },
-    _creation: { beginToolbarPlacement() {}, beginShortcutPlacement() {} },
+    _creation: { beginToolbarPlacement() {}, createShortcutNote() {} },
     _laser: { toggle() {} },
     _undo: null,
     _clipboard: null

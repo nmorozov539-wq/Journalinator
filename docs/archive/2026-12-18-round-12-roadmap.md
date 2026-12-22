@@ -1,6 +1,6 @@
 # Journalinator · Coordinator handoff
 
-**18 December 2026 · Round 12B.3.1 integration corrections under coordinator review.** Read the [design concept](../DESIGN-CONCEPT.md) first. It records the product decisions. This roadmap proposes how to deliver them. Keep these two files current as work lands.
+**18 December 2026 · Round 12B.3.1 integration corrections under coordinator review.** Read the [design concept](DESIGN-CONCEPT.md) first. It records the product decisions. This roadmap proposes how to deliver them. Keep these two files current as work lands.
 
 ## Start here
 

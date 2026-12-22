@@ -29,6 +29,7 @@ const socket = await import("../scripts/socket.mjs");
 socket.registerSocket();
 const { notesStore } = await import("../scripts/store/notes-store.mjs");
 const { default: JournalCanvas } = await import("../scripts/app/canvas.mjs");
+const { NOTE_HOVER_DELAY_MS } = await import("../scripts/app/canvas/input.mjs");
 const { default: NoteEditor } = await import("../scripts/app/editor.mjs");
 const { noteBodyHash } = await import("../scripts/editor/session.mjs");
 const { directPastedImageUrl } = await import("../scripts/image-url.mjs");
@@ -71,6 +72,9 @@ function cleanupCanvas(canvas) {
   canvas.disconnectGeometry();
   canvas.root.remove();
 }
+
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+const waitForHover = () => wait(NOTE_HOVER_DELAY_MS + 40);
 
 class FakeTransport {
   constructor(noteId, body = "") {
@@ -764,7 +768,12 @@ test("shared SVG mask fades only link strokes; pins, labels and hit targets stay
     const group = canvas.linkGroupEls.get("mask-link");
     const strokes = group.querySelector(".jn-link-strokes");
     assert.ok(strokes);
-    assert.equal(strokes.getAttribute("mask"), `url(#${mask.id})`);
+    assert.equal(strokes.getAttribute("mask"), null,
+      "links stay unmasked until a note is actually active");
+    canvas.cardEls.get(a._id).dispatchEvent(new MouseEvent("pointerover", { bubbles: true }));
+    await waitForHover();
+    assert.equal(strokes.getAttribute("mask"), `url(#${mask.id})`,
+      "only active crossing threads receive the shared fade mask");
     assert.equal(group.hasAttribute("mask"), false, "the outer group is never masked");
     const endpoint = group.querySelector(".jn-thread-pin");
     const pinMarker = group.querySelector(".jn-board-pin");
@@ -789,6 +798,7 @@ test("hover, focus and editing toggle mask shape classes without rebuilding path
   try {
     const mask = canvas.svg.querySelector("mask");
     const group = canvas.linkGroupEls.get("mask-link");
+    const strokes = group.querySelector(".jn-link-strokes");
     const path = group.querySelector(".jn-thread-layer");
     const initialD = path.getAttribute("d");
     const cardA = canvas.cardEls.get(a._id);
@@ -796,41 +806,65 @@ test("hover, focus and editing toggle mask shape classes without rebuilding path
     const shapeA = maskShapeOf(canvas, a._id);
     const shapeB = maskShapeOf(canvas, b._id);
     const active = id => maskShapeOf(canvas, id).classList.contains("jn-thread-mask-active");
+    const masked = () => strokes.getAttribute("mask") === `url(#${mask.id})`;
 
     cardA.dispatchEvent(new MouseEvent("pointerover", { bubbles: true }));
+    await wait(40);
+    cardA.dispatchEvent(relatedEvent("pointerout", canvas.root));
+    await waitForHover();
+    assert.equal(canvas.hoverNoteId, null, "a quick fly-over never activates the fade");
+    assert.equal(active(a._id), false);
+    assert.equal(masked(), false);
+
+    cardA.dispatchEvent(new MouseEvent("pointerover", { bubbles: true }));
+    assert.equal(canvas.hoverNoteId, null, "hover waits before fading crossing threads");
+    assert.equal(active(a._id), false);
+    await waitForHover();
     assert.equal(canvas.hoverNoteId, a._id);
-    assert.equal(active(a._id), true, "hovered paper fades crossing strokes");
+    assert.equal(active(a._id), true, "dwelling on paper fades crossing strokes");
     assert.equal(active(b._id), false);
+    assert.equal(masked(), true, "the crossing thread receives the shared fade mask");
     assert.equal(canvas.svg.querySelector("mask"), mask, "hover reuses the mask node");
     assert.equal(canvas.linkGroupEls.get("mask-link"), group, "hover reuses the thread group");
     assert.equal(path.getAttribute("d"), initialD, "hover never rebuilds the path");
 
     cardB.dispatchEvent(relatedEvent("pointerover", cardA));
+    assert.equal(canvas.hoverNoteId, null, "moving onto another paper restarts the dwell");
     assert.equal(active(a._id), false);
-    assert.equal(active(b._id), true, "moving onto another paper moves the fade");
+    assert.equal(active(b._id), false);
+    await waitForHover();
+    assert.equal(active(a._id), false);
+    assert.equal(active(b._id), true, "dwelling on another paper moves the fade");
+    assert.equal(masked(), true);
 
     cardB.querySelector(".jn-card-paper").dispatchEvent(relatedEvent("pointerout", cardB));
     assert.equal(active(b._id), true, "moving within the same paper keeps the fade");
     cardB.dispatchEvent(relatedEvent("pointerout", canvas.root));
     assert.equal(canvas.hoverNoteId, null);
     assert.equal(active(b._id), false, "leaving the paper clears the hover fade");
+    assert.equal(masked(), false, "leaving the paper releases the thread mask");
 
     cardA.dispatchEvent(new Event("focusin", { bubbles: true }));
     assert.equal(canvas.focusedNoteId, a._id);
     assert.equal(active(a._id), true, "focused paper fades crossing strokes");
+    assert.equal(masked(), true);
     cardA.querySelector(".jn-card-paper").dispatchEvent(relatedEvent("focusout", cardA));
     assert.equal(active(a._id), true, "focus moving within the same paper keeps the fade");
     cardA.dispatchEvent(relatedEvent("focusout", document.body));
     assert.equal(canvas.focusedNoteId, null);
     assert.equal(active(a._id), false, "focus leaving the paper clears the focus fade");
+    assert.equal(masked(), false);
 
     canvas.setEditingNote(a._id);
     assert.equal(active(a._id), true, "the editing paper is faded");
     cardA.dispatchEvent(new MouseEvent("pointerover", { bubbles: true }));
+    await waitForHover();
+    assert.equal(canvas.hoverNoteId, a._id);
     canvas.setEditingNote(null);
     assert.equal(active(a._id), true, "hover survives ending the edit state");
     cardA.dispatchEvent(relatedEvent("pointerout", canvas.root));
     assert.equal(active(a._id), false);
+    assert.equal(masked(), false);
 
     cardA.classList.add("jn-being-edited");
     canvas.links.syncMaskState();
@@ -841,6 +875,52 @@ test("hover, focus and editing toggle mask shape classes without rebuilding path
     assert.equal(canvas.svg.querySelector("mask"), mask);
     assert.equal(canvas.linkGroupEls.get("mask-link"), group);
     assert.equal(path.getAttribute("d"), initialD);
+  } finally {
+    cleanupCanvas(canvas);
+  }
+});
+
+test("dwelling on a note leaves unrelated threads untouched and keeps path nodes stable", async () => {
+  const { a, notes, layout } = await linkedFixture();
+  const c = await createNote({ body: "# C", x: 520, y: 350 });
+  const d = await createNote({ body: "# D", x: 520, y: 600 });
+  c.system.links = [{
+    id: "far-link",
+    targetId: d._id,
+    sourceAnchorId: MAIN_ANCHOR_ID,
+    targetAnchorId: MAIN_ANCHOR_ID
+  }];
+  const expanded = structuredClone(notesStore.getLayout());
+  for (const note of [...notes, c, d]) {
+    expanded.cards[note._id].sizing = { mode: "manual", width: 220, minHeight: 120 };
+    delete expanded.cards[note._id].autoSizeOrigin;
+  }
+  const canvas = mountCanvas([...notes, c, d], expanded);
+  try {
+    const mask = canvas.svg.querySelector("mask");
+    const nearGroup = canvas.linkGroupEls.get("mask-link");
+    const farGroup = canvas.linkGroupEls.get("far-link");
+    const nearStrokes = nearGroup.querySelector(".jn-link-strokes");
+    const farStrokes = farGroup.querySelector(".jn-link-strokes");
+    const nearPath = nearGroup.querySelector(".jn-thread-layer");
+    const farPath = farGroup.querySelector(".jn-thread-layer");
+    const nearD = nearPath.getAttribute("d");
+    const farD = farPath.getAttribute("d");
+
+    canvas.cardEls.get(a._id).dispatchEvent(new MouseEvent("pointerover", { bubbles: true }));
+    await waitForHover();
+
+    assert.equal(nearStrokes.getAttribute("mask"), `url(#${mask.id})`,
+      "the thread crossing the hovered note gets the fade mask");
+    assert.equal(farStrokes.getAttribute("mask"), null,
+      "an unrelated thread never joins the fade mask");
+    assert.equal(canvas.svg.querySelector("mask"), mask);
+    assert.equal(canvas.linkGroupEls.get("mask-link"), nearGroup);
+    assert.equal(canvas.linkGroupEls.get("far-link"), farGroup);
+    assert.equal(nearPath.getAttribute("d"), nearD, "hover never rebuilds a path");
+    assert.equal(farPath.getAttribute("d"), farD, "hover never touches unrelated paths");
+    assert.equal(nearStrokes, nearGroup.querySelector(".jn-link-strokes"));
+    assert.equal(farStrokes, farGroup.querySelector(".jn-link-strokes"));
   } finally {
     cleanupCanvas(canvas);
   }
@@ -863,6 +943,8 @@ test("visual editor hover, focus and editing keep its paper faded, then clear", 
     const visual = editor.element.querySelector(".jn-visual-editor");
     const caption = editor.element.querySelector(".jn-image-caption-input");
     visual.dispatchEvent(new MouseEvent("pointerover", { bubbles: true }));
+    assert.equal(canvas.hoverNoteId, null, "editor hover also waits before activating");
+    await waitForHover();
     assert.equal(canvas.hoverNoteId, a._id, "pointer over the visual editor is paper hover");
     assert.equal(active(a._id), true);
     visual.dispatchEvent(relatedEvent("pointerout", canvas.root));

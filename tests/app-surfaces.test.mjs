@@ -605,9 +605,10 @@ test('all shell tools are in a vertical left rail, with no top header or canvas 
     assert.equal(host.querySelector('.jn-canvas-view-switch'),null);
     for (const selector of ['.journalinator-new','.journalinator-add-pin','.journalinator-sub-board',
       '.journalinator-laser','.journalinator-filters','.journalinator-selection-mode',
-        '.jn-search-trigger','.journalinator-fit','.journalinator-trash','.jn-view-menu']) {
+        '.jn-search-trigger','.journalinator-trash','.jn-view-menu']) {
       assert.ok(rail.querySelector(selector),selector);
     }
+    assert.equal(rail.querySelector('.journalinator-fit'),null,'Fit is retired from the rail');
     assert.equal(host.querySelectorAll('.jn-canvas-history-actions').length,1);
       assert.equal(rail.querySelector('.jn-canvas-history-actions'),null);
       assert.ok(host.querySelector('.journalinator-root > .jn-canvas-history-actions .jn-canvas-undo'));

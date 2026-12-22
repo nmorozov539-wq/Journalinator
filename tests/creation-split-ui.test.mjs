@@ -565,7 +565,7 @@ test(`${view}: a real double-click saves exactly one ordinary note (starred=${st
 });
 
 for (const view of ['shared', 'private'])
-test(`${view}: Ctrl/Cmd+N arms ordinary placement without a chooser`, async () => {
+test(`${view}: Ctrl/Cmd+N creates an ordinary note at the pointer without arming placement`, async () => {
   await startAppearanceRuntime();
   const page = view === 'private' ? await privateStore.createFor(gm) : null;
   const { app, host, redraw } = await mountApp();
@@ -576,17 +576,79 @@ test(`${view}: Ctrl/Cmd+N arms ordinary placement without a chooser`, async () =
       app._setView('private');
       await redraw();
     }
-    const armed = app._creation.beginShortcutPlacement();
-    assert.equal(armed, true);
+    const root = host.querySelector('.jn-canvas');
+    const canvas = view === 'private' ? app._privateWorkspace().canvas : app._sharedCanvas();
+    const point = { x: 500, y: 300 };
+    const clientX = canvas.view.x + point.x * canvas.view.k;
+    const clientY = canvas.view.y + point.y * canvas.view.k;
+    root.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX, clientY }));
+    const before = view === 'shared'
+      ? notesStore.getAllNotes().length
+      : Object.keys(privateStore.read(page).notes).length;
+    const event = new KeyboardEvent('keydown', {
+      key: 'n', code: 'KeyN', ctrlKey: true, bubbles: true, cancelable: true
+    });
+    root.focus();
+    root.dispatchEvent(event);
+    assert.equal(event.defaultPrevented, true, 'the shortcut is consumed');
+    assert.equal(await waitFor(() => (view === 'shared'
+      ? notesStore.getAllNotes().length
+      : Object.keys(privateStore.read(page).notes).length) === before + 1), true,
+    'Ctrl/Cmd+N creates immediately');
+    assert.equal(root.dataset.placingNote, undefined,
+      'the note placement tool stays disarmed');
+    assert.equal(host.querySelector(view === 'private' ? '.journalinator-private-new' : '.journalinator-new')
+      .getAttribute('aria-pressed'), 'false');
     assert.equal(document.querySelectorAll('.jn-creation-picker').length, 0,
       'no chooser opens for Ctrl/Cmd+N');
-    assert.equal(host.querySelector('.jn-canvas').dataset.placingNote, 'true');
-    assert.equal(page?.id ?? null, view === 'private' ? privateStore.findActive(gm.id).id : null);
+    const expected = creationPlacementForEntry(
+      listCreationEntries().find(entry => entry.id === 'blank'), point);
+    const card = view === 'shared'
+      ? notesStore.getLayout().cards[notesStore.getAllNotes().at(-1).id]
+      : privateStore.read(page).layout.cards[Object.keys(privateStore.read(page).notes).at(-1)];
+    assert.equal(card.x, expected.x, 'the note lands at the pointer x');
+    assert.equal(card.y, expected.y, 'the note lands at the pointer y');
   } finally { await app._onClose(); }
 });
 
 for (const view of ['shared', 'private'])
-test(`${view}: Ctrl/Cmd+N keyboard event reaches the dispatcher and arms note placement`, async () => {
+test(`${view}: Ctrl/Cmd+N off the board warns and creates nothing`, async () => {
+  await startAppearanceRuntime();
+  const page = view === 'private' ? await privateStore.createFor(gm) : null;
+  const { app, host, redraw } = await mountApp();
+  try {
+    if (view === 'private') {
+      app._setView('private');
+      await redraw();
+    }
+    const root = host.querySelector('.jn-canvas');
+    const canvas = view === 'private' ? app._privateWorkspace().canvas : app._sharedCanvas();
+    const point = { x: 20000, y: 20000 };
+    const clientX = canvas.view.x + point.x * canvas.view.k;
+    const clientY = canvas.view.y + point.y * canvas.view.k;
+    root.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX, clientY }));
+    const before = view === 'shared'
+      ? notesStore.getAllNotes().length
+      : Object.keys(privateStore.read(page).notes).length;
+    const warnings = env.notifications.length;
+    const event = new KeyboardEvent('keydown', {
+      key: 'n', code: 'KeyN', ctrlKey: true, bubbles: true, cancelable: true
+    });
+    root.focus();
+    root.dispatchEvent(event);
+    assert.equal(event.defaultPrevented, true);
+    assert.equal(view === 'shared'
+      ? notesStore.getAllNotes().length
+      : Object.keys(privateStore.read(page).notes).length, before);
+    assert.equal(root.dataset.placingNote, undefined);
+    assert.deepEqual(env.notifications.slice(warnings)
+      .filter(([level]) => level === 'warn').map(([, text]) => text),
+    ['Notes can only be created on a board.']);
+  } finally { await app._onClose(); }
+});
+
+for (const view of ['shared', 'private'])
+test(`${view}: Ctrl/Cmd+N reaches the dispatcher from outside app focus`, async () => {
   await startAppearanceRuntime();
   await privateStore.createFor(gm);
   const { app, host, redraw } = await mountApp();
@@ -596,24 +658,23 @@ test(`${view}: Ctrl/Cmd+N keyboard event reaches the dispatcher and arms note pl
       await redraw();
     }
     const root = host.querySelector('.jn-canvas');
-    root.focus();
-    const event = new KeyboardEvent('keydown', {
-      key: 'n', code: 'KeyN', ctrlKey: true, bubbles: true, cancelable: true
-    });
-    root.dispatchEvent(event);
-    assert.equal(event.defaultPrevented, true, 'the shortcut is consumed');
-    assert.equal(root.dataset.placingNote, 'true', 'note placement is armed');
-
-    app._creation.cancelShortcutPlacement();
-    app._privateWorkspace()?.canvas?.cancelNotePlacement?.();
-    app._sharedCanvas().cancelNotePlacement?.();
+    const canvas = view === 'private' ? app._privateWorkspace().canvas : app._sharedCanvas();
+    const point = { x: 500, y: 300 };
+    const clientX = canvas.view.x + point.x * canvas.view.k;
+    const clientY = canvas.view.y + point.y * canvas.view.k;
+    root.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX, clientY }));
+    const before = view === 'shared'
+      ? notesStore.getAllNotes().length
+      : Object.keys(privateStore.read(privateStore.findActive(gm.id)).notes).length;
     const outside = new KeyboardEvent('keydown', {
       key: 'n', code: 'KeyN', ctrlKey: true, bubbles: true, cancelable: true
     });
     document.body.dispatchEvent(outside);
     assert.equal(outside.defaultPrevented, true,
       'Ctrl/Cmd+N also works while focus is outside the app window');
-    assert.equal(root.dataset.placingNote, 'true',
-      'the global shortcut still arms the active canvas note placement');
+    assert.equal(await waitFor(() => (view === 'shared'
+      ? notesStore.getAllNotes().length
+      : Object.keys(privateStore.read(privateStore.findActive(gm.id)).notes).length) === before + 1), true);
+    assert.equal(root.dataset.placingNote, undefined);
   } finally { await app._onClose(); }
 });

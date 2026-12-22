@@ -321,6 +321,41 @@ for (const view of ['shared', 'private']) test(`${view}: async shell preparation
   } finally {await app._onClose();}
 });
 
+test("Escape disarms each armed canvas tool before Foundry can close the app", async () => {
+  await startAppearanceRuntime();
+  await makeNote("First");
+  const { app, host } = await mountApp();
+  try {
+    const canvas = host.querySelector(".jn-canvas");
+    const tools = [
+      [".journalinator-laser", () => app._laser.isArmed()],
+      [".journalinator-add-pin", () => app._sharedCanvas().pinTool],
+      [".journalinator-sub-board", () => app._sharedCanvas().visualBoards.armed],
+      [".journalinator-new", () => app._sharedCanvas().notePlacement]
+    ];
+    for (const [selector, armed] of tools) {
+      host.querySelector(selector).click();
+      assert.equal(armed(), true, `${selector} arms`);
+      assert.equal(document.activeElement, canvas, `${selector} moves focus to the canvas`);
+      canvas.blur();
+      const escape = new KeyboardEvent("keydown", {
+        key: "Escape", bubbles: true, cancelable: true
+      });
+      document.body.dispatchEvent(escape);
+      assert.equal(escape.defaultPrevented, true, `${selector} consumes Escape`);
+      assert.equal(armed(), false, `${selector} disarms instead of closing the app`);
+    }
+    const passive = new KeyboardEvent("keydown", {
+      key: "Escape", bubbles: true, cancelable: true
+    });
+    document.body.dispatchEvent(passive);
+    assert.equal(passive.defaultPrevented, false,
+      "with no pending state Escape is left to Foundry");
+  } finally {
+    app._onClose();
+  }
+});
+
 test("inspector Send shares exclusivity, Escape focus and outside dismissal with note panels", async () => {
   await startAppearanceRuntime();
   const note = await makeNote("Send menu selection");

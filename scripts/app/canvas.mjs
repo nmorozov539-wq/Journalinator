@@ -176,8 +176,8 @@ export default class JournalCanvas {
     this.routeChooserReturnFocus = null;
     this.routePreview = null;
     this.routePreviewPin = null;
-    // Thread fade is a class toggle on the existing mask silhouettes: hover/focus/editing
-    // never rebuilds paths or the SVG.
+    // Thread fade is a delayed hover/class toggle on the existing mask silhouettes: only
+    // links crossing an active note receive the mask, and paths/SVG nodes stay in place.
     this.hoverNoteId = null;
     this.focusedNoteId = null;
     this.dimMatch = () => true; // (note) => does it match the active search/filters?
@@ -985,6 +985,7 @@ export default class JournalCanvas {
     this.pins.cancelDragFrame();
     this.input.cancelPinInteraction();
     this.input.clearPendingPinDrop();
+    this.input.cancelHoverIntent?.();
     this.pinTarget = null;
     this.snappedPinEl = null;
     this.movingThreads.clear();

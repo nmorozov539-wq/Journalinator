@@ -228,6 +228,7 @@ export default class VisualBoardLayer {
     this.canvas.deactivatePinTool(); this.canvas.cancelLinkTool();
     this.armed = active;
     this.syncTool();
+    if (active) this.canvas.root.focus({ preventScroll: true });
   }
   deactivate() {
     this.cancelNaming();

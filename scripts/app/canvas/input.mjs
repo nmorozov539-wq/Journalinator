@@ -44,6 +44,9 @@ import { PIN_SCREEN_HIT_RADIUS, PIN_WORLD_SIZE } from "./pins.mjs";
 import {layerLabel} from '../../card-layers.mjs';
 
 const DRAG_THRESHOLD = 5;
+// A passing pointer must dwell on a note before its crossing threads fade out. This keeps a
+// fast fly-over from flashing every thread that happens to pass under the cursor.
+export const NOTE_HOVER_DELAY_MS = 250;
 // A pin pick-up and move is a double press, so the browser also emits a native dblclick at the
 // release point. That point can look like empty canvas once the pin has moved or been hidden.
 // Board menus are ignored for a short window after any pin gesture.
@@ -93,6 +96,19 @@ export function createInputController(host) {
   let pointerPressCount = 0;
   let drag = null;
   let lastPointerId = null;
+  let hoverIntentTimer = null;
+  let hoverIntentView = null;
+  let hoverIntentNoteId = null;
+  function clearHoverTimer() {
+    if (hoverIntentTimer === null) return;
+    hoverIntentView?.clearTimeout?.(hoverIntentTimer);
+    hoverIntentTimer = null;
+    hoverIntentView = null;
+  }
+  function cancelHoverIntent() {
+    clearHoverTimer();
+    hoverIntentNoteId = null;
+  }
   function rememberBoardGesture(ev) {
     completedBoardGesture = { at: Date.now(), x: ev.clientX, y: ev.clientY, press: pointerPressCount };
   }
@@ -301,6 +317,7 @@ export function createInputController(host) {
     host.root.classList.toggle("jn-placing-pin", host.pinTool);
     host.callbacks.onPinToolChange?.(host.pinTool);
     if (!host.pinTool) cancelPinInteraction();
+    else host.root.focus({ preventScroll: true });
     // With the tool armed and nothing selected the right panel edits the pen.
     host._syncFloatingToolbar();
   }
@@ -1004,6 +1021,26 @@ export function createInputController(host) {
       host.hoverNoteId = next;
       host.links.syncMaskState();
     };
+    const setHoverTarget = id => {
+      const next = id ?? null;
+      if (hoverIntentNoteId === next) return;
+      hoverIntentNoteId = next;
+      clearHoverTimer();
+      if (!next) {
+        setHoverNoteId(null);
+        return;
+      }
+      if (host.hoverNoteId && host.hoverNoteId !== next) setHoverNoteId(null);
+      const view = host.root.ownerDocument.defaultView;
+      const schedule = view?.setTimeout?.bind(view) ?? setTimeout;
+      hoverIntentView = view ?? globalThis;
+      hoverIntentTimer = schedule(() => {
+        hoverIntentTimer = null;
+        hoverIntentView = null;
+        if (hoverIntentNoteId !== next || !host.root.isConnected) return;
+        setHoverNoteId(next);
+      }, NOTE_HOVER_DELAY_MS);
+    };
     const setFocusedNoteId = id => {
       const next = id ?? null;
       if (host.focusedNoteId === next) return;
@@ -1012,7 +1049,7 @@ export function createInputController(host) {
     };
     for (const type of ["pointerover", "mouseover"]) {
       host.root.addEventListener(type, ev => {
-        setHoverNoteId(cardForTarget(ev.target)?.dataset?.id ?? null);
+        setHoverTarget(cardForTarget(ev.target)?.dataset?.id ?? null);
       });
     }
     for (const type of ["pointerout", "mouseout"]) {
@@ -1020,13 +1057,13 @@ export function createInputController(host) {
         const from = cardForTarget(ev.target);
         const to = cardForTarget(ev.relatedTarget);
         if (from && from === to) return;
-        setHoverNoteId(to?.dataset?.id ?? null);
+        setHoverTarget(to?.dataset?.id ?? null);
       });
     }
     // Enter/leave do not bubble; capture sees them without affecting target listeners.
     for (const type of ["pointerenter", "mouseenter"]) {
       host.root.addEventListener(type, ev => {
-        setHoverNoteId(cardForTarget(ev.target)?.dataset?.id ?? null);
+        setHoverTarget(cardForTarget(ev.target)?.dataset?.id ?? null);
       }, true);
     }
     for (const type of ["pointerleave", "mouseleave"]) {
@@ -1034,7 +1071,7 @@ export function createInputController(host) {
         const from = cardForTarget(ev.target);
         const to = cardForTarget(ev.relatedTarget);
         if (from && from === to) return;
-        setHoverNoteId(to?.dataset?.id ?? null);
+        setHoverTarget(to?.dataset?.id ?? null);
       }, true);
     }
     host.root.addEventListener("focusin", ev => {
@@ -2002,6 +2039,7 @@ export function createInputController(host) {
     enterPinsSelectionMode,
     leavePinsSelectionMode,
     cancelActiveGesture,
+    cancelHoverIntent,
     hasActiveGesture,
     activeMotionKeys,
     isPanning: () => drag?.type === "pan"

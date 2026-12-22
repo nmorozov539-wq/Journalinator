@@ -836,6 +836,7 @@ export default class JournalApp extends ApplicationV2 {
     this.#hookIds.push(["journalinatorCanvasHistoryChanged", Hooks.on("journalinatorCanvasHistoryChanged", () => this._undo.syncButtons())]);
     this._actions.bind();
     this._clipboard.bind();
+    this._creation.bind?.();
   }
 
   /** Camera token picker for shared GM-free and private note cards. */
@@ -895,6 +896,7 @@ export default class JournalApp extends ApplicationV2 {
     this.#hookIds = [];
     this._undo.disposeKeydown();
     this._actions.dispose();
+    this._creation.dispose?.();
     this._appearance.disposeDropdownDismissal();
     // Leaving the Journalinator control active after the window closes is what made the next
     // SceneControls deactivation bounce the app open again. Return to tokens before announcing
