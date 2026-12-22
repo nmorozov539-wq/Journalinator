@@ -685,6 +685,73 @@ test("closed-map digits never reopen or consume hotbar input; mouse auto-dismiss
   }
 });
 
+test("hover-open map handles digits and arrows before Foundry without moving focus", async () => {
+  const shared = canvasDouble({
+    boards: [rectBoard("b", "Bee", 1600, 0), rectBoard("a", "Ay", 0, 0),
+      rectBoard("c", "Cee", 3200, 0)]
+  });
+  const host = hostDouble({ shared });
+  const mount = mountShell(host);
+  const foundryKeys = [];
+  const onWindowKey = event => foundryKeys.push(event.key);
+  dom.window.addEventListener("keydown", onWindowKey);
+  try {
+    const parts = mapParts(mount.root);
+    const outside = doc.createElement("button");
+    const input = doc.createElement("input");
+    mount.root.append(outside, input);
+    outside.focus();
+
+    pointer(parts.core, "pointerenter");
+    assert.equal(parts.nav.classList.contains("open"), true);
+    assert.equal(doc.activeElement, outside, "hover reveals the map without stealing focus");
+
+    const one = key(outside, "1");
+    assert.equal(one.defaultPrevented, true);
+    assert.deepEqual(callsNamed(shared, "navigateBoard"), [["navigateBoard", "a"]]);
+    const two = key(doc.body, "2");
+    assert.equal(two.defaultPrevented, true);
+    assert.deepEqual(callsNamed(shared, "navigateBoard"), [
+      ["navigateBoard", "a"], ["navigateBoard", "b"]
+    ]);
+    const zero = key(outside, "0");
+    assert.equal(zero.defaultPrevented, true);
+    assert.deepEqual(callsNamed(shared, "navigateDesk"), [["navigateDesk"]]);
+    assert.equal(foundryKeys.length, 0, "Foundry's window keybindings never see consumed map keys");
+    assert.equal(doc.activeElement, outside, "digit navigation leaves existing focus alone");
+
+    const down = key(outside, "ArrowDown");
+    assert.equal(down.defaultPrevented, true);
+    assert.equal(doc.activeElement, parts.tiles[0], "an arrow enters spatial tile focus");
+    key(parts.tiles[0], "ArrowRight");
+    assert.equal(doc.activeElement, parts.tiles[1]);
+    assert.equal(parts.nav.classList.contains("open"), true);
+
+    outside.focus();
+    const ctrlTwo = key(outside, "2", { ctrlKey: true });
+    assert.equal(ctrlTwo.defaultPrevented, false);
+    assert.deepEqual(foundryKeys, ["2"], "modified chords stay outside the map scope");
+
+    input.focus();
+    const typed = key(input, "3");
+    assert.equal(typed.defaultPrevented, false);
+    assert.deepEqual(foundryKeys, ["2", "3"], "typing fields keep their digits");
+    assert.equal(callsNamed(shared, "navigateBoard").length, 2, "no board jumped while typing");
+
+    outside.focus();
+    pointer(parts.nav, "pointerleave");
+    await sleep(BOARD_MAP_LEAVE_GRACE_MS + 60);
+    assert.equal(parts.nav.classList.contains("open"), false);
+    const afterLeave = key(outside, "1");
+    assert.equal(afterLeave.defaultPrevented, false);
+    assert.deepEqual(foundryKeys, ["2", "3", "1"], "closed map returns digits to Foundry");
+    assert.equal(callsNamed(shared, "navigateBoard").length, 2);
+  } finally {
+    dom.window.removeEventListener("keydown", onWindowKey);
+    cleanup(host, mount.root);
+  }
+});
+
 test("shortcut assignments stay stable per workspace across rename, reorder, delete, refill and rerender", () => {
   const shared = canvasDouble({
     boards: [rectBoard("b", "Bee"), rectBoard("a", "Ay", 0, 1000), rectBoard("c", "Cee", 1400, 0)]

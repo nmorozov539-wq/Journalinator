@@ -602,11 +602,17 @@ export function createBoardNavigationController(host) {
     updateModifierClasses(entry);
   }
 
-  function onKeyDown(entry, event) {
+  function onKeyDown(entry, event, { allowPointerHover = false } = {}) {
     if (!entry || entry.disposed) return;
     const target = event.target;
     if (isEditableTarget(target)) return;
     if (entry.nav.isConnected === false) return;
+    const active = entry.ownerDocument.activeElement;
+    const focusInside = entry.nav.contains(active) || entry.nav.contains(target);
+    // A hover-opened map is visibly available even though hovering never moves DOM focus.
+    // Accept its navigation shortcuts while the pointer stays over the map.
+    const hoverScope = allowPointerHover && entry.open && entry.pointerInside;
+    if (!focusInside && !hoverScope) return;
     entry.keyboardModality = true;
     entry.pointerFocus = false;
     if (event.key === "Alt") {
@@ -616,9 +622,6 @@ export function createBoardNavigationController(host) {
       }
       return;
     }
-    const active = entry.ownerDocument.activeElement;
-    const focusInside = entry.nav.contains(active) || entry.nav.contains(target);
-    if (!focusInside) return;
     entry.keyboardBrowsing = true;
     updateModifierClasses(entry);
     if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -677,7 +680,7 @@ export function createBoardNavigationController(host) {
       return;
     }
     if (/^[1-9]$/.test(key)) {
-      // Digits belong to the map only while it is open and focus is inside; a closed
+      // Digits belong to the map only while it is open and hovered/focused; a closed
       // pointer- or Escape-focused core leaves number keys to the Foundry hotbar.
       if (!entry.open) return;
       event.preventDefault();
@@ -812,6 +815,17 @@ export function createBoardNavigationController(host) {
       if (entry.open) scheduleClose(entry);
     });
     listen(nav, "keydown", event => onKeyDown(entry, event));
+    // Hover opens the map without moving focus into it. Capture the map's navigation keys
+    // before Foundry's window-level keybindings can run while the pointer remains over it.
+    listen(ownerDocument, "keydown", event => {
+      if (!entry.open || !entry.pointerInside || event.defaultPrevented || event.isComposing) return;
+      if (entry.nav.contains(event.target)
+          || entry.nav.contains(entry.ownerDocument.activeElement)) return;
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      const key = event.key;
+      if (!(ARROW_KEYS.has(key) || key === "Home" || key === "End" || /^[0-9]$/.test(key))) return;
+      onKeyDown(entry, event, { allowPointerHover: true });
+    }, true);
     listen(nav, "keyup", event => onKeyUp(entry, event));
     listen(view, "blur", () => {
       entry.altHeld = false;
