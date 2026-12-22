@@ -410,7 +410,7 @@ test("picker hides only Journalinator, shows the hint and captures full click/re
   assert.deepEqual([textarea.selectionStart, textarea.selectionEnd], [2, 5]);
 });
 
-test("ineligible hits stay picking with generic feedback; Esc, contextmenu and Cancel clean up", async () => {
+test("ineligible hits stay picking with generic feedback; Esc and Cancel clean up", async () => {
   document.body.replaceChildren();
   const textarea = document.createElement("textarea");
   textarea.value = "keyboard draft";
@@ -451,12 +451,91 @@ test("ineligible hits stay picking with generic feedback; Esc, contextmenu and C
   const rightPending = pickTokenArt({
     canvas, hideElement: hide, getTexture: world.getTexture, baseHref: BASE
   });
-  window.dispatchEvent(new MouseEvent("contextmenu", {
+  const contextMenu = new MouseEvent("contextmenu", {
     bubbles: true, cancelable: true, button: 2, clientX: 110, clientY: 110
+  });
+  window.dispatchEvent(contextMenu);
+  assert.equal(contextMenu.defaultPrevented, true, "browser context menu is suppressed");
+  assert.ok(document.querySelector(".jn-token-pick-overlay"),
+    "right click no longer cancels the picker");
+  window.dispatchEvent(new KeyboardEvent("keydown", {
+    key: "Escape", bubbles: true, cancelable: true
   }));
   assert.equal(await rightPending, null);
   assert.equal(document.querySelector(".jn-token-pick-overlay"), null);
   assert.equal(document.activeElement, textarea);
+});
+
+test("right-button drag passes through to the Foundry canvas for camera panning without canceling", async () => {
+  document.body.replaceChildren();
+  const textarea = document.createElement("textarea");
+  textarea.value = "panning draft";
+  textarea.setSelectionRange(1, 3);
+  document.body.append(textarea);
+  textarea.focus();
+  const hide = document.createElement("div");
+  document.body.append(hide);
+
+  const world = makeToken({ docSrc: "tokens/pan.webp" });
+  const canvas = canvasFor([world]);
+  const canvasElement = document.createElement("canvas");
+  const canvasSeen = [];
+  for (const type of ["pointerdown", "mousedown", "pointermove", "mousemove",
+    "pointerup", "mouseup"]) {
+    canvasElement.addEventListener(type, () => canvasSeen.push(type));
+  }
+  document.body.append(canvasElement);
+
+  const pending = pickTokenArt({
+    canvas, hideElement: hide, doc: document, win: window,
+    getTexture: world.getTexture, baseHref: BASE
+  });
+  const outline = document.querySelector(".jn-token-pick-outline");
+
+  const rightDragEvents = [
+    new MouseEvent("pointerdown", {
+      bubbles: true, cancelable: true, button: 2, buttons: 2, clientX: 110, clientY: 110
+    }),
+    new MouseEvent("mousedown", {
+      bubbles: true, cancelable: true, button: 2, buttons: 2, clientX: 110, clientY: 110
+    }),
+    new MouseEvent("pointermove", {
+      bubbles: true, cancelable: true, buttons: 2, clientX: 130, clientY: 140
+    }),
+    new MouseEvent("mousemove", {
+      bubbles: true, cancelable: true, buttons: 2, clientX: 150, clientY: 160
+    }),
+    new MouseEvent("pointerup", {
+      bubbles: true, cancelable: true, button: 2, buttons: 0, clientX: 150, clientY: 160
+    }),
+    new MouseEvent("mouseup", {
+      bubbles: true, cancelable: true, button: 2, buttons: 0, clientX: 150, clientY: 160
+    }),
+    new MouseEvent("contextmenu", {
+      bubbles: true, cancelable: true, button: 2, buttons: 0, clientX: 150, clientY: 160
+    })
+  ];
+  for (const event of rightDragEvents) {
+    canvasElement.dispatchEvent(event);
+  }
+  assert.deepEqual(canvasSeen, [
+    "pointerdown", "mousedown", "pointermove", "mousemove", "pointerup", "mouseup"
+  ], "Foundry's canvas receives the full right-button camera gesture");
+  assert.equal(rightDragEvents.some(event => event.defaultPrevented), true,
+    "only the context menu is suppressed");
+  assert.equal(rightDragEvents.slice(0, -1).some(event => event.defaultPrevented), false,
+    "pan events are not blocked");
+  assert.equal(outline.hidden, true, "the hover outline hides during camera panning");
+  assert.ok(document.querySelector(".jn-token-pick-overlay"),
+    "the picker stays open after right-click camera movement");
+  assert.equal(document.activeElement, textarea);
+
+  window.dispatchEvent(new MouseEvent("click", {
+    bubbles: true, cancelable: true, button: 0, clientX: 110, clientY: 110
+  }));
+  assert.equal(await pending, "tokens/pan.webp");
+  assert.equal(hide.classList.contains("jn-token-picking"), false);
+  assert.equal(document.querySelector(".jn-token-pick-overlay"), null);
 });
 
 test("foreground DOM UI blocks token hover and click-through until the board canvas is first below overlay", async () => {

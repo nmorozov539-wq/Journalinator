@@ -550,6 +550,7 @@ export function pickTokenArt({
   let rafId = 0;
   let feedbackTimer = 0;
   let lastPoint = null;
+  let rightButtonDown = false;
   const listeners = [];
   const scheduleFrame = typeof win.requestAnimationFrame === "function"
     ? callback => win.requestAnimationFrame(callback)
@@ -680,7 +681,24 @@ export function pickTokenArt({
 
     // Keep the active editor textarea/selection untouched while intercepting every
     // pointer/keyboard gesture before Foundry's canvas or document-capture handlers.
+    // Right-button drags stay unblocked so Foundry's own camera pan keeps working.
+    const rightButtonHeld = event => rightButtonDown
+      || ((Number(event.buttons) & 2) === 2);
+    const stopRightCameraGesture = event => {
+      if (insideHint(event.target)) {
+        block(event);
+        lastPoint = null;
+        hideOutline();
+        return;
+      }
+      lastPoint = null;
+      hideOutline();
+    };
     listen(win, "pointermove", event => {
+      if (rightButtonHeld(event)) {
+        stopRightCameraGesture(event);
+        return;
+      }
       if (insideHint(event.target)) {
         block(event);
         lastPoint = null;
@@ -691,6 +709,10 @@ export function pickTokenArt({
       queueHover(event.clientX, event.clientY);
     });
     listen(win, "mousemove", event => {
+      if (rightButtonHeld(event)) {
+        stopRightCameraGesture(event);
+        return;
+      }
       if (insideHint(event.target)) {
         block(event);
         lastPoint = null;
@@ -705,6 +727,18 @@ export function pickTokenArt({
         // The explicit Cancel button keeps its native press/click sequence; its click is
         // still intercepted below before it can reach any Foundry/Journalinator handler.
         if (insideCancel(event.target)) return;
+        if (event.button === 2) {
+          // Right mouse is Foundry's camera-pan gesture on the scene. Never cancel, block
+          // or hide the canvas gesture; just drop any pending hover highlight.
+          if (insideHint(event.target)) {
+            block(event);
+            return;
+          }
+          rightButtonDown = type === "pointerdown" || type === "mousedown";
+          lastPoint = null;
+          hideOutline();
+          return;
+        }
         block(event);
       });
     }
@@ -713,6 +747,7 @@ export function pickTokenArt({
     }
     listen(win, "click", event => {
       block(event);
+      if (event.button !== 0) return;
       if (insideCancel(event.target)) {
         cancel();
         return;
@@ -730,8 +765,8 @@ export function pickTokenArt({
       showIneligible();
     });
     listen(win, "contextmenu", event => {
+      // Suppress the browser/Foundry context menu without canceling the picker.
       block(event);
-      cancel();
     });
     listen(win, "wheel", event => block(event), { capture: true, passive: false });
     listen(win, "keydown", event => {

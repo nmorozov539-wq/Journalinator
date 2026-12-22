@@ -352,7 +352,7 @@
   position: fixed;
   inset: 0;
   z-index: 10080;
-  cursor: crosshair;
+  pointer-events: none;
   background: transparent;
 }
 .jn-token-pick-outline {
@@ -368,6 +368,7 @@
 .jn-token-pick-hint {
   position: fixed;
   z-index: 10082;
+  pointer-events: auto;
   left: 50%;
   bottom: 16px;
   transform: translateX(-50%);
