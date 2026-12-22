@@ -37,8 +37,10 @@ import { createSecondaryRow } from "../editor/toolbar.mjs";
 import { copyToClipboard } from "../editor/recovery.mjs";
 import { createSocketTransport } from "../editor/socket-transport.mjs";
 import { parseDocument } from "../document/parse.mjs";
+import { imageSections } from "../document/image-layout.mjs";
 import { normalizeTemplateMeta } from "../templates.mjs";
 import { buildImageDialog, buildImageMarkdown, validateImageSource } from "./image-dialog.mjs";
+import { directPastedImageUrl } from "../image-url.mjs";
 import { resolveSkin } from "../skins/registry.mjs";
 import { t as defaultT } from "../i18n.mjs";
 import { getTabSessionId, randomId } from "./editor/session-id.mjs";
@@ -69,6 +71,15 @@ function normalizeNote(noteId, raw) {
 function isNonEmptyTitle(parsed) {
   return Boolean(parsed?.title?.present && parsed.title.empty !== true
     && typeof parsed.title.text === "string" && parsed.title.text.trim().length > 0);
+}
+
+/** A pasted single direct image URL becomes standalone Markdown via the existing builder. */
+function pastedImageMarkdown(text) {
+  const src = directPastedImageUrl(text);
+  if (!src) return null;
+  const validation = validateImageSource(src);
+  if (!validation.ok || !validation.src) return null;
+  return buildImageMarkdown({ src: validation.src });
 }
 
 const TERMINAL_STATES = new Set(["closed", "disposed"]);
@@ -120,6 +131,10 @@ export default class NoteEditor {
     this._imageSourceMode = false;
     this._pendingImageEdit = null;
     this._pendingImageInsert = false;
+    this._pendingImagePaste = null;
+    this._imagePasteUndo = [];
+    this._imagePasteRedo = [];
+    this._applyingImagePasteHistory = false;
     this._ui = null;
     this._parsed = null;
     this._selectedLayout = "plain";
@@ -408,6 +423,7 @@ export default class NoteEditor {
   /** Re-parses local source and applies any clean remote body/appearance updates. */
   refresh() {
     if (!this._session) return this;
+    const previousBody = this._source?.getValue() ?? this._session.body;
     const noteId = this.noteId ?? this._session.noteId;
     let raw = null;
     try {
@@ -433,6 +449,9 @@ export default class NoteEditor {
     if (this._source && !this._source.isComposing()
         && this._source.getValue() !== this._session.body) {
       this._source.setValue(this._session.body, { preserveSelection: true });
+    }
+    if ((this._source?.getValue() ?? this._session.body) !== previousBody) {
+      this._resetImagePasteHistory();
     }
     this._updateDocumentState();
     this._renderStatus(this._session.status());
@@ -628,7 +647,11 @@ export default class NoteEditor {
         if (!event?.id) return;
         this._session?.addEventIds([event.id]);
         this._pasteFlushPending = true;
-      }
+      },
+      allowImagePaste: () => this.root.dataset.editorMode !== "visual" && !this._imageSourceMode,
+      pasteImageMarkdown: text => pastedImageMarkdown(text),
+      beforeImagePaste: context => this._beforeImagePaste(context),
+      afterImagePaste: context => this._afterImagePaste(context)
     });
     source.mount(surfaceHost);
     source.textarea.addEventListener("keydown", event => this._handleKeydown(event));
@@ -641,7 +664,10 @@ export default class NoteEditor {
 
     const imageEditor = new ImageEditor({
       t: this._t,
-      onBodyChange: ({ body, focus }) => this._applyVisualBody(body, focus)
+      onBodyChange: ({ body, focus }) => this._applyVisualBody(body, focus),
+      pasteImageMarkdown: text => pastedImageMarkdown(text),
+      beforeImagePaste: context => this._beforeImagePaste(context),
+      afterImagePaste: context => this._afterImagePaste(context)
     });
     imageEditor.root.addEventListener("keydown", event => this._handleKeydown(event));
     surfaceHost.appendChild(imageEditor.root);
@@ -665,6 +691,8 @@ export default class NoteEditor {
   _handleInput(event) {
     if (!this._session) return;
     const hadEditableImages = this._imageEditor?.hasEditableImages === true;
+    const paste = this._pendingImagePaste;
+    const automaticPaste = Boolean(paste && !this._applyingImagePasteHistory);
     this._session.setBody(event.value, { composing: event.composing });
     this._template = this._session.template;
     this._updateDocumentState();
@@ -672,11 +700,18 @@ export default class NoteEditor {
         && this._imageEditor?.hasEditableImages
         && !this._pendingImageEdit
         && !this._pendingImageInsert
+        && !this._pendingImagePaste
         && !this._imageSourceMode) {
       // A photo typed directly into the raw Markdown escape hatch keeps the source view
       // open; the Markdown/Done toggle switches to the visual photo surface explicitly.
       this._imageSourceMode = true;
       this._syncImageMode();
+    }
+    if (!this._applyingImagePasteHistory && !automaticPaste) {
+      this._resetImagePasteHistory();
+    }
+    if (automaticPaste && paste.origin === "source") {
+      this._finishImagePaste(paste, this._source.getValue());
     }
     this._clearHint();
     if (!event.composing) this._flushPasteEvents();
@@ -746,6 +781,10 @@ export default class NoteEditor {
     const current = this._source.getValue();
     this._imageEditor.update(current, { readOnly: this._readOnly, focus });
     this._syncImageMode();
+    const paste = this._pendingImagePaste;
+    if (paste?.origin === "visual" && !this._applyingImagePasteHistory) {
+      this._finishImagePaste(paste, current);
+    }
     this._clearHint();
     return true;
   }
@@ -784,6 +823,106 @@ export default class NoteEditor {
       try { this._source.textarea.blur(); } catch { /* constrained */ }
     }
     return this;
+  }
+
+  // --- Automatic image-paste state and scoped undo/redo --------------------------------
+
+  _beforeImagePaste(context) {
+    this._pendingImagePaste = context;
+  }
+
+  _afterImagePaste(context) {
+    if (this._pendingImagePaste === context) this._pendingImagePaste = null;
+  }
+
+  _resetImagePasteHistory() {
+    this._imagePasteUndo = [];
+    this._imagePasteRedo = [];
+  }
+
+  _imagePasteAfterFocus(context, afterBody) {
+    if (context.afterFocus) return context.afterFocus;
+    const markdownStart = Number.isFinite(context.markdownStart) ? context.markdownStart : -1;
+    const sections = imageSections(afterBody);
+    let index = sections.findIndex(section => section.start === markdownStart);
+    if (index < 0) index = Math.max(0, sections.length - 1);
+    return { kind: "gap", index: index + 1, offset: 0 };
+  }
+
+  _focusImagePasteTarget(focus) {
+    if (!focus) return;
+    if (focus.kind === "source") {
+      const start = Number.isFinite(focus.start) ? focus.start : 0;
+      const end = Number.isFinite(focus.end) ? focus.end : start;
+      this._source?.focusRange(start, end);
+      return;
+    }
+    if (focus.kind === "gap") {
+      this._imageEditor?._focusDescriptor?.(focus);
+    }
+  }
+
+  _finishImagePaste(context, afterBody) {
+    if (this._pendingImagePaste === context) this._pendingImagePaste = null;
+    if (!context || typeof afterBody !== "string" || afterBody === context.before) return;
+    if (context.origin === "source") {
+      // Automatic conversion behaves like camera insertion: enter the visible photo editor
+      // immediately instead of treating the new picture as raw-typed Markdown.
+      this._imageSourceMode = false;
+      this._syncImageMode();
+    }
+    const afterFocus = this._imagePasteAfterFocus(context, afterBody);
+    this._focusImagePasteTarget(afterFocus);
+    this._imagePasteUndo.push({
+      before: context.before,
+      after: afterBody,
+      beforeFocus: context.beforeFocus ?? null,
+      afterFocus
+    });
+    this._imagePasteRedo = [];
+  }
+
+  _applyImagePasteHistoryEntry(entry, direction) {
+    if (!this._source || !this._session || !this._imageEditor || !this.isEditing()) return false;
+    const current = this._source.getValue();
+    const expected = direction === "undo" ? entry.after : entry.before;
+    if (current !== expected) return false;
+    const target = direction === "undo" ? entry.before : entry.after;
+    const focus = direction === "undo" ? entry.beforeFocus : entry.afterFocus;
+    this._applyingImagePasteHistory = true;
+    try {
+      this._imageSourceMode = false;
+      if (current !== target && !this._applyVisualBody(target, null)) return false;
+      this._syncImageMode();
+      this._focusImagePasteTarget(focus);
+      return true;
+    } finally {
+      this._applyingImagePasteHistory = false;
+    }
+  }
+
+  _handleImagePasteHistoryKey(event) {
+    const key = String(event.key ?? "").toLowerCase();
+    if (!(event.ctrlKey || event.metaKey) || event.altKey) return false;
+    const redo = (key === "z" && event.shiftKey) || (key === "y" && !event.shiftKey);
+    const undo = key === "z" && !event.shiftKey;
+    if (!undo && !redo) return false;
+    if (this._source?.isComposing() || this._imageEditor?.isComposing()) return false;
+    if (!this._source || !this._session || !this.isEditing()) return false;
+    const stack = undo ? this._imagePasteUndo : this._imagePasteRedo;
+    const entry = stack.at(-1);
+    if (!entry) return false;
+    const current = this._source.getValue();
+    const expected = undo ? entry.after : entry.before;
+    if (current !== expected) {
+      this._resetImagePasteHistory();
+      return false;
+    }
+    if (!this._applyImagePasteHistoryEntry(entry, undo ? "undo" : "redo")) return false;
+    stack.pop();
+    (undo ? this._imagePasteRedo : this._imagePasteUndo).push(entry);
+    event.preventDefault();
+    return true;
   }
 
   _setHint(text) {
@@ -976,6 +1115,7 @@ export default class NoteEditor {
     // Board shortcuts never see textarea keystrokes, regardless of which key it is.
     event.stopPropagation();
     if (event.isComposing || this._source?.isComposing() || this._imageEditor?.isComposing()) return;
+    if (this._handleImagePasteHistoryKey(event)) return;
 
     if ((event.ctrlKey || event.metaKey) && String(event.key).toLowerCase() === "s") {
       event.preventDefault();
@@ -1227,6 +1367,10 @@ export default class NoteEditor {
     this._imageSourceMode = false;
     this._pendingImageEdit = null;
     this._pendingImageInsert = false;
+    this._pendingImagePaste = null;
+    this._imagePasteUndo = [];
+    this._imagePasteRedo = [];
+    this._applyingImagePasteHistory = false;
     this._ui = null;
     this._parsed = null;
     this._template = null;

@@ -195,6 +195,10 @@ export function createCardController(host) {
       delete el.dataset.tearSeed;
     }
 
+    // Card classes/appearance feed the shared mask silhouette; invalidate this card's cached
+    // polygon so the next link draw updates it in place without rebuilding paths.
+    host.maskShapePoints?.delete?.(String(note._id));
+
     // Any render can change the paper's intrinsic size, so the next geometry pass re-measures.
     host.cardSizes.delete(note._id);
     host.cardViews.set(note._id, view);

@@ -470,7 +470,7 @@ test("moving and resizing an isolated card preserve unrelated thread geometry", 
     canvas.update(notes, layout);
     assert.equal(canvas.linkGroupEls.get("IsoLink000000001"), link);
     assert.equal(path.getAttribute("d"), d);
-    assert.equal(canvas.svg.querySelector("mask"), null);
+    assert.ok(canvas.svg.querySelector("mask"), "the shared fade mask remains mounted");
   } finally {
     canvas.disconnectGeometry();
     canvas.root.remove();

@@ -294,7 +294,12 @@ test("hit paths, pins, classes and routes are unchanged by the canonical rendere
   assert.deepEqual(markers(canonicalHost), markers(legacyHost), "board-pin markers are unchanged");
 
   for (const canvas of [canonical, legacy]) {
-    assert.equal(canvas.svg.querySelector("mask, [mask]"), null);
+    const mask = canvas.svg.querySelector("mask");
+    assert.ok(mask, "shared fade mask is present for canonical and legacy strokes");
+    assert.equal(mask.id, canvas.threadMaskId);
+    const group = canvas.linkGroupEls.get("l1");
+    assert.equal(group.querySelector(".jn-link-strokes").getAttribute("mask"), `url(#${mask.id})`);
+    assert.equal(canvas.linkHits.querySelector("[mask]"), null, "hit targets are never masked");
   }
 
   assert.equal(canonicalHost.getAttribute("data-id"), "l1");

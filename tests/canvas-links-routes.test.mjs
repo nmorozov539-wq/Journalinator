@@ -84,7 +84,8 @@ test("a geometry-only link update keeps the signature and reuses the thread node
     const path = group.querySelector(".jn-thread-layer").getAttribute("d");
     const signature = canvas.linkSignature;
     assert.ok(group && path, "the link controller drew the thread");
-    assert.equal(canvas.svg.querySelector("mask"), null);
+    const mask = canvas.svg.querySelector("mask");
+    assert.ok(mask, "the shared fade mask is mounted with the thread");
 
     const moved = structuredClone(layout);
     moved.cards[b._id].x += 120;
@@ -92,6 +93,7 @@ test("a geometry-only link update keeps the signature and reuses the thread node
     const after = canvas.svg.querySelector('g[data-id="char-link"]');
     assert.equal(after, group, "the fast path reuses the same group node");
     assert.equal(canvas.linkSignature, signature, "a pure move does not change the link signature");
+    assert.equal(canvas.svg.querySelector("mask"), mask, "the pure move keeps the mask node");
     assert.ok(after.querySelector(".jn-thread-layer").getAttribute("d") !== path,
       "the in-place geometry update still moved the path");
   } finally { cleanup(canvas); }
@@ -120,7 +122,12 @@ test("creating an isolated note keeps existing cards and threads mounted", () =>
     assert.deepEqual(rendered, [added._id]);
     assert.equal(canvas.cardEls.get(a._id), card);
     assert.equal(canvas.linkGroupEls.get("mask-link"), group);
-    assert.equal(canvas.svg.querySelector("[mask]"), null);
+    const shape = canvas.svg.querySelector(`.jn-thread-mask-shape[data-note-id="${added._id}"]`);
+    assert.ok(shape, "the shared mask gains the isolated card without rebuilding the thread");
+    assert.equal(shape.closest("mask"), canvas.svg.querySelector("mask"));
+    assert.equal(group.querySelector(".jn-link-strokes").getAttribute("mask"),
+      `url(#${canvas.threadMaskId})`);
+    assert.equal(canvas.linkHits.querySelector("[mask]"), null);
   } finally { cleanup(canvas); }
 });
 

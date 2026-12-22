@@ -997,6 +997,56 @@ export function createInputController(host) {
       try { host.root.setPointerCapture(ev.pointerId); } catch { /* synthetic pointer */ }
     };
 
+    const cardForTarget = target => target?.closest?.(".jn-card") ?? null;
+    const setHoverNoteId = id => {
+      const next = id ?? null;
+      if (host.hoverNoteId === next) return;
+      host.hoverNoteId = next;
+      host.links.syncMaskState();
+    };
+    const setFocusedNoteId = id => {
+      const next = id ?? null;
+      if (host.focusedNoteId === next) return;
+      host.focusedNoteId = next;
+      host.links.syncMaskState();
+    };
+    for (const type of ["pointerover", "mouseover"]) {
+      host.root.addEventListener(type, ev => {
+        setHoverNoteId(cardForTarget(ev.target)?.dataset?.id ?? null);
+      });
+    }
+    for (const type of ["pointerout", "mouseout"]) {
+      host.root.addEventListener(type, ev => {
+        const from = cardForTarget(ev.target);
+        const to = cardForTarget(ev.relatedTarget);
+        if (from && from === to) return;
+        setHoverNoteId(to?.dataset?.id ?? null);
+      });
+    }
+    // Enter/leave do not bubble; capture sees them without affecting target listeners.
+    for (const type of ["pointerenter", "mouseenter"]) {
+      host.root.addEventListener(type, ev => {
+        setHoverNoteId(cardForTarget(ev.target)?.dataset?.id ?? null);
+      }, true);
+    }
+    for (const type of ["pointerleave", "mouseleave"]) {
+      host.root.addEventListener(type, ev => {
+        const from = cardForTarget(ev.target);
+        const to = cardForTarget(ev.relatedTarget);
+        if (from && from === to) return;
+        setHoverNoteId(to?.dataset?.id ?? null);
+      }, true);
+    }
+    host.root.addEventListener("focusin", ev => {
+      setFocusedNoteId(cardForTarget(ev.target)?.dataset?.id ?? null);
+    });
+    host.root.addEventListener("focusout", ev => {
+      const from = cardForTarget(ev.target);
+      const to = cardForTarget(ev.relatedTarget);
+      if (from && from === to) return;
+      setFocusedNoteId(to?.dataset?.id ?? null);
+    });
+
     host.root.addEventListener("click", ev => {
       if (isProtectedUiTarget(ev.target)) return;
       if (ev.button !== 0 || ev.target.closest(`.jn-context-menu, .jn-floating-toolbar, .jn-floating-popover, .jn-note-controls, .jn-note-popover, .jn-selection-bar, .jn-route-chooser, ${PATCH_NOTES_SELECTOR}, input, textarea`)) return;
@@ -1593,6 +1643,7 @@ export function createInputController(host) {
         if (!pins) return;
         host.pinDrag = move;
         thread.pins = pins;
+        host.links.ensureThreadMaskContains(move, host._boxMap());
         host.links.paintThread(drag.id, thread);
       } else if (drag.type === "link" && !drag.readOnly && drag.moved > DRAG_THRESHOLD) {
         const thread = host.threads.get(drag.id);

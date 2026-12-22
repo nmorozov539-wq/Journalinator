@@ -76,6 +76,8 @@
   z-index: 6;
   pointer-events: none;
 }
+/* Mask luminance, not paint: white keeps the thread, the card silhouette cuts it out. */
+.jn-thread-mask-bg { fill: #fff; }
 
 .jn-selection-box {
   display: none;

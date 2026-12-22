@@ -11,7 +11,8 @@
  */
 
 import { imageSections } from "../document/image-layout.mjs";
-import { noteImagePath } from "../image-url.mjs";
+import { isOffsetInCodeOrComment, parseDocument } from "../document/parse.mjs";
+import { noteImagePath, standaloneImageLineInsertion } from "../image-url.mjs";
 import {
   finishCaption,
   imageCaptionAt,
@@ -186,9 +187,16 @@ function splitGaps(body, sections) {
 }
 
 export class ImageEditor {
-  constructor({ t, onBodyChange } = {}) {
+  constructor({
+    t, onBodyChange, pasteImageMarkdown = null,
+    beforeImagePaste = null, afterImagePaste = null
+  } = {}) {
     this._t = typeof t === "function" ? t : null;
     this._onBodyChange = typeof onBodyChange === "function" ? onBodyChange : null;
+    this._pasteImageMarkdown = typeof pasteImageMarkdown === "function"
+      ? pasteImageMarkdown : null;
+    this._beforeImagePaste = typeof beforeImagePaste === "function" ? beforeImagePaste : null;
+    this._afterImagePaste = typeof afterImagePaste === "function" ? afterImagePaste : null;
     this._body = "";
     this._sections = [];
     this._gaps = [];
@@ -420,6 +428,7 @@ export class ImageEditor {
       this._syncGap(index, element);
     });
     element.addEventListener("keydown", event => this._onGapKeydown(index, element, event));
+    element.addEventListener("paste", event => this._onGapPaste(index, element, event));
     element.addEventListener("compositionstart", () => this._beginComposition(element));
     element.addEventListener("compositionend", () => {
       this._endComposition(element);
@@ -738,7 +747,7 @@ export class ImageEditor {
     }
   }
 
-  _syncGap(index, element) {
+  _syncGap(index, element, focus = null) {
     const gap = this._gaps[index];
     if (!gap) return;
     if (this._readOnly) {
@@ -758,8 +767,47 @@ export class ImageEditor {
       autoResize(element);
       return;
     }
-    this._apply(next, null);
+    this._apply(next, focus);
     autoResize(element);
+  }
+
+  /** Converts a pasted direct image URL on an empty visual text line before native insertion. */
+  _onGapPaste(index, element, event) {
+    if (this._readOnly || this._composing || event?.isComposing || event?.defaultPrevented) return;
+    if (!this._pasteImageMarkdown) return;
+    let text = "";
+    try {
+      text = event?.clipboardData?.getData?.("text/plain") ?? "";
+    } catch {
+      text = "";
+    }
+    if (!text) return;
+    const markdown = this._pasteImageMarkdown(text);
+    if (!markdown) return;
+    const value = element.value;
+    const start = element.selectionStart ?? 0;
+    const end = element.selectionEnd ?? start;
+    const insertion = standaloneImageLineInsertion(value, start, markdown);
+    if (!insertion) return;
+    if (isOffsetInCodeOrComment(parseDocument(value), start)) return;
+    const afterFocus = { kind: "gap", index: index + 1, offset: 0 };
+    const context = {
+      origin: "visual",
+      before: this._body,
+      beforeFocus: { kind: "gap", index, offset: start },
+      afterFocus
+    };
+    event.preventDefault();
+    this._beforeImagePaste?.(context);
+    try {
+      // The editor's scoped paste history owns undo/redo for automatic conversion; do not
+      // create a second native browser history entry for this insertion.
+      element.setRangeText(insertion, start, end, "end");
+      // The new image occupies this gap's position; keep the caret after it in the next text gap.
+      this._syncGap(index, element, afterFocus);
+    } finally {
+      this._afterImagePaste?.(context);
+    }
   }
 
   _syncCaption(index, input, { fromInput = false } = {}) {

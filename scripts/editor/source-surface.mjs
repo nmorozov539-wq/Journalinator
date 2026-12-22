@@ -10,7 +10,8 @@
  * nodes only. The surface never measures or resizes the card; T8/T10 own sizing.
  */
 
-import { parseAtxHeading } from "../document/parse.mjs";
+import { isOffsetInCodeOrComment, parseAtxHeading, parseDocument } from "../document/parse.mjs";
+import { standaloneImageLineInsertion } from "../image-url.mjs";
 import { LinkFolds } from "./link-fold.mjs";
 
 const MAX_MIRROR_LINES = 20000;
@@ -65,6 +66,10 @@ export class SourceSurface {
    * @param {() => void} [options.onCompositionStart]
    * @param {(value: string) => void} [options.onCompositionEnd]
    * @param {(event: {id: string, length: number}) => void} [options.onPaste]
+   * @param {() => boolean} [options.allowImagePaste]
+   * @param {(text: string) => string|null} [options.pasteImageMarkdown]
+   * @param {(context: Object) => void} [options.beforeImagePaste]
+   * @param {(context: Object) => void} [options.afterImagePaste]
    */
   constructor(options = {}) {
     this._options = options;
@@ -284,16 +289,16 @@ export class SourceSurface {
    * native undo step. `selectStart`/`selectEnd` are absolute offsets applied afterwards.
    *
    * @param {string} text
-   * @param {{selectStart?: number, selectEnd?: number}} [options]
+   * @param {{selectStart?: number, selectEnd?: number, native?: boolean}} [options]
    */
-  insertText(text, { selectStart, selectEnd } = {}) {
+  insertText(text, { selectStart, selectEnd, native = true } = {}) {
     const value = String(text ?? "");
     const before = this.textarea.value;
     const start = this.textarea.selectionStart ?? 0;
     const end = this.textarea.selectionEnd ?? start;
 
     let inserted = false;
-    if (this.isFocused() && typeof document.execCommand === "function") {
+    if (native && this.isFocused() && typeof document.execCommand === "function") {
       try {
         inserted = document.execCommand("insertText", false, value) === true;
       } catch {
@@ -540,6 +545,7 @@ export class SourceSurface {
   }
 
   _handlePaste(event) {
+    if (event?.defaultPrevented) return;
     let text = "";
     try {
       text = event?.clipboardData?.getData?.("text/plain") ?? "";
@@ -547,6 +553,7 @@ export class SourceSurface {
       text = "";
     }
     if (!text) return;
+    if (this._tryPasteImageMarkdown(event, text)) return;
     const length = Array.from(text).length;
     if (length < PASTE_LARGE_CODE_POINTS) return;
     // The event id is enough for activity; never retain or log the pasted text.
@@ -554,6 +561,39 @@ export class SourceSurface {
       id: `paste-large:${nextId()}`,
       length
     });
+  }
+
+  /** Converts a pasted direct image URL on an empty source line before native insertion. */
+  _tryPasteImageMarkdown(event, text) {
+    if (this._composing || this._options.allowImagePaste?.() !== true) return false;
+    const markdown = this._options.pasteImageMarkdown?.(text);
+    if (!markdown) return false;
+    const value = this.getValue();
+    const selection = this.getSelection();
+    if (selection.start !== selection.end) return false;
+    const caret = selection.start;
+    const insertion = standaloneImageLineInsertion(value, caret, markdown);
+    if (!insertion) return false;
+    const parsed = this._parsed?.body === value ? this._parsed : parseDocument(value);
+    if (isOffsetInCodeOrComment(parsed, caret)) return false;
+    const context = {
+      origin: "source",
+      before: value,
+      caret,
+      insertion,
+      markdownStart: caret + insertion.indexOf(markdown),
+      beforeFocus: { kind: "source", start: caret, end: caret }
+    };
+    event.preventDefault();
+    this._options.beforeImagePaste?.(context);
+    try {
+      // The editor's scoped paste history owns undo/redo for automatic conversion; avoid a
+      // second native browser history entry for the same insertion.
+      this.insertText(insertion, { native: false });
+    } finally {
+      this._options.afterImagePaste?.(context);
+    }
+    return true;
   }
 
   _syncScroll() {

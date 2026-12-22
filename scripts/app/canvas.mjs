@@ -29,6 +29,7 @@ import { createSelectionBar } from "./selection-bar.mjs";
 import { flushAmberThreads } from "../appearance/render/amber-art.mjs";
 
 let canvasSequence = 0;
+let threadMaskSequence = 0;
 
 function sameKeySet(keys, previous) {
   if (keys.length !== previous.size) return false;
@@ -54,6 +55,7 @@ export default class JournalCanvas {
     this.requestEditReply = typeof callbacks.requestEditReply === "function"
       ? callbacks.requestEditReply
       : requestEditReply;
+    this.threadMaskId = `jn-thread-mask-${++threadMaskSequence}`;
     this.view = { x: 0, y: 0, k: 1 };
     this.hasCentered = false;
     this.viewUserInitiated = false;
@@ -87,6 +89,8 @@ export default class JournalCanvas {
     this.linkCosmeticsCache = new WeakMap();
     this.linkGroupEls = new Map();
     this.linkHitEls = new Map();
+    this.maskShapeEls = new Map();
+    this.maskShapePoints = new Map();
     this.pinDrag = null;
     this.pinTool = false;
     this.notePlacement = false;
@@ -172,6 +176,10 @@ export default class JournalCanvas {
     this.routeChooserReturnFocus = null;
     this.routePreview = null;
     this.routePreviewPin = null;
+    // Thread fade is a class toggle on the existing mask silhouettes: hover/focus/editing
+    // never rebuilds paths or the SVG.
+    this.hoverNoteId = null;
+    this.focusedNoteId = null;
     this.dimMatch = () => true; // (note) => does it match the active search/filters?
     this.readOnly = false; // no active GM: allow selecting/reading but no writes
     // Stage 2 appearance: the facade and its resolved background are supplied by the host.
@@ -1019,11 +1027,22 @@ export default class JournalCanvas {
   /**
    * Content height of the mounted in-place source, independent of the card's current
    * minimum height. The mirror is in flow and includes its 20 px padding, so this can be
-   * used directly as a paper-height floor. Returns 0 when no editor is mounted or layout
-   * cannot be measured (detached/jsdom cards).
+   * used directly as a paper-height floor. In visual mode the source is parked offscreen at
+   * 1 px, so measure the visible visual editor (including its inline controls) and the image
+   * chrome instead; never read the card/editor parent height or the hidden mirror. Returns 0
+   * when no editor is mounted or layout cannot be measured (detached/jsdom cards).
    */
   _editorContentHeight(note, el) {
     if (!note || this.editingNoteId !== note._id) return 0;
+    const editor = el?.querySelector?.(".jn-note-editor");
+    if (editor?.dataset?.editorMode === "visual") {
+      const visual = editor.querySelector(".jn-visual-editor");
+      const chrome = editor.querySelector(".jn-image-chrome");
+      let height = 0;
+      if (visual && visual.hidden !== true) height += Number(visual.offsetHeight ?? 0);
+      if (chrome && chrome.hidden !== true) height += Number(chrome.offsetHeight ?? 0);
+      return Number.isFinite(height) && height > 0 ? Math.ceil(height) : 0;
+    }
     const inner = el?.querySelector?.(".jn-source-mirror-inner");
     const mirror = inner ?? el?.querySelector?.(".jn-source-mirror");
     const height = Number(mirror?.offsetHeight ?? 0);
@@ -1194,8 +1213,9 @@ export default class JournalCanvas {
       this.cardEls.get(id)?.classList.toggle("jn-editing", id === this.editingNoteId);
     }
     // The right-side note-control column stays available while editing (R4); only the
-    // link inspector replaces it.
+    // link inspector replaces it. Crossing threads fade over this paper without a path rebuild.
     this.selection.syncSelectionBar();
+    this.links?.syncMaskState?.();
   }
 
   mount(slot) {
