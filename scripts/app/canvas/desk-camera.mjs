@@ -8,7 +8,7 @@
  * `onViewChange` callback keep their established behavior.
  */
 import { DEFAULT_BOARD_ID, normalizeBoards } from "../../visual-boards.mjs";
-import { MIN_ZOOM, nativeZoomLimit } from "./viewport.mjs";
+import { MAX_ZOOM, MIN_ZOOM, nativeZoomLimit } from "./viewport.mjs";
 import { PIN_WORLD_SIZE } from "./pins.mjs";
 
 /** Narrow screen-space breathing room around a fitted board or the whole desk. */
@@ -273,7 +273,29 @@ export function createDeskCamera(host) {
   }
 
   /**
-   * Descriptor validity after document updates: only the target frame/desk geometry matters.
+   * Pure camera target for focusing one note: bring sub-100% zooms up to 100% (capped by
+   * the display's native zoom), otherwise keep the current zoom; if the card does not fit
+   * at that zoom, zoom out just enough to fit it while keeping it centered.
+   */
+  function noteNavigationTarget(noteId) {
+    if (typeof noteId !== "string" || !noteId) return null;
+    const bounds = cardBounds(noteId);
+    if (!isRect(bounds) || !(bounds.w > 0) || !(bounds.h > 0)) return null;
+    const max = nativeZoomLimit(host.root?.ownerDocument?.defaultView?.devicePixelRatio ?? 1);
+    const current = Number(host.view?.k);
+    const baseline = Math.min(MAX_ZOOM, max);
+    const preferred = Math.min(max, Math.max(baseline,
+      Number.isFinite(current) && current > 0 ? current : baseline));
+    const target = host.viewport.fitBoundsTarget?.(bounds, {
+      padding: 0, margin: 0, maxZoom: preferred
+    });
+    if (!target || !Number.isFinite(target.x) || !Number.isFinite(target.y)
+        || !Number.isFinite(target.k) || !(target.k > 0)) return null;
+    return { kind: "note", id: noteId, target, bounds: { ...bounds } };
+  }
+
+  /**
+   * Descriptor validity after document updates: only the target frame/desk/note geometry matters.
    * Unrelated notes, other boards and renames keep an active travel alive.
    */
   function navigationTargetValid(descriptor) {
@@ -285,6 +307,13 @@ export function createDeskCamera(host) {
     if (descriptor.kind === "desk") {
       return typeof descriptor.signature === "string"
         && descriptor.signature === deskGeometrySignature();
+    }
+    if (descriptor.kind === "note") {
+      if (typeof descriptor.id !== "string" || !descriptor.id) return false;
+      if (!host.layout?.cards?.[descriptor.id] && !host.cardEls?.has?.(descriptor.id)) return false;
+      const current = cardBounds(descriptor.id);
+      return isRect(current) && isRect(descriptor.bounds)
+        && sameRect(current, descriptor.bounds);
     }
     return false;
   }
@@ -405,7 +434,7 @@ export function createDeskCamera(host) {
 
   return {
     listBoards, listBoardRects, fitBoard, fitDesk, boardFitBounds, deskRegions,
-    boardNavigationTarget, deskNavigationTarget, navigationTargetValid,
+    boardNavigationTarget, deskNavigationTarget, noteNavigationTarget, navigationTargetValid,
     restoreStoredView, ensureInitialFrame
   };
 }

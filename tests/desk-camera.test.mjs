@@ -465,7 +465,7 @@ test("fitting respects the per-DPR native maximum and restored views clamp to it
   });
 });
 
-test("note-only and malformed-board desks keep the legacy content fallback and existing navigation", () => {
+test("note-only and malformed-board desks keep the legacy content fallback and existing navigation", async () => {
   const note = makeNote("OnlyNoteFallback1");
   const layout = baseLayout({
     broken: { x: 0, y: 0, width: 10, height: 10, name: "Broken" }
@@ -480,6 +480,10 @@ test("note-only and malformed-board desks keep the legacy content fallback and e
 
     canvas.focusNote(note._id);
     assert.deepEqual(canvas.getSelectedNoteIds(), [note._id], "focusNote selects the note");
+    for (let waited = 0; waited < 100 && canvas.cameraTravel.isActive(); waited += 1) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.equal(canvas.cameraTravel.isActive(), false, "focus travel settles");
     assertViewNear(canvas.view, { x: 290, y: 190, k: 1 }, "focusNote centers the card");
 
     assert.equal(canvas.fitNotes([note._id]), true);

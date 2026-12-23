@@ -1708,18 +1708,30 @@ export default class JournalCanvas {
     }
   }
 
-  /** Pans to and selects a note — used by backlink chips in the editor. */
+  /** Pans to, zooms and selects a note — used by backlinks and Find results. */
   focusNote(noteId) {
     const card = this.layout.cards?.[noteId];
     if (!card) return;
-    this.cancelCameraTravel?.({ commit: false, reason: "focus" });
+    const descriptor = this.deskCamera?.noteNavigationTarget?.(noteId) ?? null;
+    if (descriptor && this.cameraTravel?.navigate(descriptor) === true) {
+      this.selection.setSelection([noteId], noteId);
+      return;
+    }
     const el = this.cardEls.get(noteId);
     const box = el ? this._cardBox(noteId) : null;
     const w = box?.w || 220, h = box?.h || AUTO_MIN_HEIGHT;
     const rect = this.viewport.measure?.() ?? this.root.getBoundingClientRect();
+    const target = descriptor?.target ?? null;
     this.viewUserInitiated = true;
-    this.view.x = rect.width / 2 - (card.x + w / 2) * this.view.k;
-    this.view.y = rect.height / 2 - (card.y + h / 2) * this.view.k;
+    if (target) {
+      this.view.x = target.x;
+      this.view.y = target.y;
+      this.view.k = target.k;
+    } else {
+      this.view.x = rect.width / 2 - (card.x + w / 2) * this.view.k;
+      this.view.y = rect.height / 2 - (card.y + h / 2) * this.view.k;
+    }
+    this.hasCentered = true;
     this.viewport.applyTransform();
     this.selection.setSelection([noteId], noteId);
   }

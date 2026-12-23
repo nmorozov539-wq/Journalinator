@@ -498,11 +498,20 @@ test("wheel, pointer, editing and other commands take over immediately without s
     assert.equal(canvas.editingNoteId, note._id);
     canvas.setEditingNote(null);
 
-    // Search/focus command applies its own synchronous destination.
+    // Search/focus retargets the active travel and animates to its own destination.
     state = startTravel();
+    const beforeFocus = { ...canvas.view };
     canvas.focusNote(note._id);
+    assert.deepEqual(canvas.getSelectedNoteIds(), [note._id],
+      "focusNote selects the note immediately");
+    assert.equal(canvas.cameraTravel.isActive(), true,
+      "focusNote animates with the existing camera travel");
+    assert.deepEqual(canvas.view, beforeFocus,
+      "focusNote does not jump the camera synchronously");
+    clock.tick(1000);
     const focused = { ...canvas.view };
     const box = canvas._cardBox(note._id);
+    near(focused.k, 1, "focus zooms below 100% up to 100%");
     near(focused.x, 500 - (box.x + box.w / 2) * focused.k, "focus x");
     near(focused.y, 300 - (box.y + box.h / 2) * focused.k, "focus y");
     clock.runStale(state.stale, 1000);
@@ -517,6 +526,73 @@ test("wheel, pointer, editing and other commands take over immediately without s
     clock.runStale(state.stale, 1100);
     assert.deepEqual(canvas.view, fittedB);
   } finally { env.cleanup(); }
+});
+
+test("focusNote raises below-100% zoom to 100%, keeps higher zoom, and zooms out only to fit", () => {
+  const small = makeNote("FocusSmallNote1");
+  const large = makeNote("FocusLargeNote1");
+  const layout = baseLayout({
+    default: board(0, 0, 1200, 900, "Default")
+  }, {
+    cards: {
+      [small._id]: manualCard(100, 50, "default", { width: 220, height: 120 }),
+      [large._id]: manualCard(100, 50, "default", { width: 1400, height: 900 })
+    }
+  });
+  const env = mount({ notes: [small, large], layout, rect: { width: 1000, height: 600 } });
+  const { canvas, clock } = env;
+  try {
+    canvas.setView({ x: 0, y: 0, k: 0.5 });
+    canvas.focusNote(small._id);
+    assert.equal(canvas.cameraTravel.isActive(), true);
+    clock.tick(1000);
+    assertViewNear(canvas.view, { x: 290, y: 190, k: 1 },
+      "below 100% zooms up to 100% while centering");
+
+    canvas.setView({ x: 0, y: 0, k: 1 });
+    canvas.focusNote(small._id);
+    clock.tick(1000);
+    assertViewNear(canvas.view, { x: 290, y: 190, k: 1 },
+      "100% zoom is kept while centering");
+
+    const fitK = 600 / 900;
+    const fittedLarge = {
+      x: 500 - (100 + 700) * fitK,
+      y: 300 - (50 + 450) * fitK,
+      k: fitK
+    };
+    canvas.setView({ x: 0, y: 0, k: 1 });
+    canvas.focusNote(large._id);
+    clock.tick(1000);
+    assertViewNear(canvas.view, fittedLarge,
+      "an oversized note zooms out just enough to fit");
+
+    canvas.setView({ x: 0, y: 0, k: 0.3 });
+    canvas.focusNote(large._id);
+    clock.tick(1000);
+    assertViewNear(canvas.view, fittedLarge,
+      "an oversized note also fits when starting below 100%");
+  } finally { env.cleanup(); }
+
+  withDPR(0.5, () => {
+    const note = makeNote("FocusHighZoom01");
+    const layout = baseLayout({
+      default: board(0, 0, 1200, 900, "Default")
+    }, {
+      cards: { [note._id]: manualCard(100, 50, "default", { width: 220, height: 120 }) }
+    });
+    const high = mount({ notes: [note], layout, rect: { width: 1000, height: 600 } });
+    try {
+      high.canvas.setView({ x: 0, y: 0, k: 1.5 });
+      high.canvas.focusNote(note._id);
+      high.clock.tick(1000);
+      assertViewNear(high.canvas.view, {
+        x: 500 - (100 + 110) * 1.5,
+        y: 300 - (50 + 60) * 1.5,
+        k: 1.5
+      }, "zoom above 100% is kept when the note fits");
+    } finally { high.cleanup(); }
+  });
 });
 
 test("reduced motion applies the exact target immediately and still notifies once", () => {
@@ -678,6 +754,19 @@ test("target board move/delete cancels while unrelated note and board changes co
     assert.deepEqual(changes, [displayedDesk]);
     assert.deepEqual(canvas.view, displayedDesk);
     assert.notDeepEqual(canvas.view, deskTarget);
+
+    // A focused note cancels its travel when that note's card disappears.
+    canvas.setView(homeA);
+    changes.length = 0;
+    canvas.focusNote(noteA._id);
+    clock.tick(100);
+    const displayedFocus = { ...canvas.view };
+    const staleFocus = clock.peek();
+    delete layout.cards[noteA._id];
+    canvas.update([noteB], layout);
+    clock.runStale(staleFocus, 2000);
+    assert.deepEqual(canvas.view, displayedFocus);
+    assert.deepEqual(changes, [displayedFocus]);
   } finally { env.cleanup(); }
 });
 
