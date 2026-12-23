@@ -1,70 +1,12 @@
 /**
- * GATED pure helpers for per-link operations on one shared note's `system.links` array.
+ * Pure helpers for Journalinator link operations and shared link-field validation.
  *
- * NOT IMPORTED BY RUNTIME CODE. The controller owns the storage contract; nothing here is wired
- * into direct mode, relay mode, handlers or document models. Keep it that way until
- * docs/GM-OFFLINE-OVERNIGHT-REPORT.md marks per-link writes enabled.
- *
- * ## Why this exists
- *
- * `system.links` is still an ArrayField and every current shared link write replaces the entire
- * array. Two clients on the same source note therefore last-write-wins each other even when they
- * touched different links. This module models a small operation envelope with a stable operation
- * id and a stable per-link id, then applies operations to the *current* array. Different links
- * merge; the same link produces an explicit conflict instead of a silent whole-array overwrite.
- *
- * ## Inventory — whole-object/whole-array rewrites and their lost-update risk
- *
- * (Read-only audit. None of these files are modified by this module or its tests.)
- *
- * - `scripts/socket/handlers/links.mjs`
- *   - `handleCreateLink` reads `page.system.links`, pushes and writes the whole array. An add
- *     from another client between read and write is dropped; duplicate detection only sees the
- *     stale local array, so two clients can both add the same target.
- *   - `handleUpdateLink` maps the whole stale array and writes it. An edit to a different link on
- *     the same note is lost.
- *   - `handleDeleteLink` filters the whole stale array and writes it. Another client's add or
- *     edit to a different link is lost.
- * - `scripts/socket/handlers/routes.mjs`
- *   - `handleRouteNoteOnLink` (route and split paths) rewrites whole `system.links` arrays and
- *     sometimes restores a full before-array on failure (lines ~106, 244-246, 329-330, 393-400,
- *     437-439, 483). Concurrent edits to other links are lost; the failure restore can undo a
- *     later writer.
- * - `scripts/socket/handlers/pins.mjs`
- *   - Pin merge/move/delete/normalize write whole `system.pins`, `system.pinLinks` and whole note
- *     `system.links` arrays (e.g. lines ~208, ~234, ~259, ~314, ~369, ~377, ~390, ~454, ~544,
- *     ~720, ~821). Whole `system.cards.<id>.anchors` maps are also replaced (~498), so a
- *     concurrent anchor add on the same card can be erased.
- * - `scripts/socket/handlers/labels.mjs`
- *   - Label add/remove use dotted `system.labels.<id>` writes (safe at the key level), but stamp
- *     dedupe deletes duplicate ids based on a stale read; a concurrent label add for the same
- *     note can be treated as a duplicate.
- * - `scripts/socket/handlers/appearance.mjs`
- *   - Direct appearance writes replace whole `system.links`, `system.pinLinks`, `system.cards`
- *     and `system.pins` maps from a stale snapshot (~99-121). Concurrent appearance changes to a
- *     different link/pin/card are lost.
- * - `scripts/socket/handlers/notes.mjs`
- *   - Trash/delete/restore rewrite whole note `system.links` arrays and whole layout maps
- *     (~269, ~330, ~460, ~466-474). A late edit can be overwritten or a deleted link revived.
- * - `scripts/socket/core.mjs`
- *   - `routeWaypointCleanup` snapshots whole link arrays.
- *   - `pruneSharedAnchors` promotes/merges anchors by rewriting whole `system.links` arrays for
- *     many notes (~436, ~456, ~473) and whole anchor maps from an older read.
- *   - `commitSharedGraph`/`restoreSharedGraph` restore whole layout and page snapshots
- *     (~715-757). This is the broad rollback that can revert another writer's later change.
- * - `scripts/socket/handlers/edit-session.mjs`, `clipboard.mjs`
- *   - Both call `commitSharedGraph`, so a failed multi-write can restore stale link arrays.
- * - `scripts/snapshots.mjs` (`maybeSnapshot`) and `scripts/history.mjs`
- *   - Read-append-write whole `system.snapshots.<noteId>` arrays. Concurrent snapshots for the
- *     same note can drop one; ring pruning rewrites the whole array.
- * - `scripts/data/note-model.mjs` / `layout-model.mjs`
- *   - `links` is an ArrayField (whole-array replace). `labels`, `pins`, `pinLinks`, `cards` and
- *     `subBoards` are keyed maps (Foundry merges keyed fields, but a whole-map assignment replaces
- *     the map). Visual-board writes use per-key dotted paths in `scripts/visual-boards.mjs`, but
- *     card membership changes rewrite `system.cards`.
- * - `scripts/store/private-store.mjs`
- *   - Private workspace saves replace the owner-scoped workspace blob. Private content is out of
- *     scope for this shared-link proof, but the same read-modify-write pattern applies.
+ * `scripts/board/link-store.mjs` owns keyed link storage and imports the bounds/field helpers
+ * (`LINK_MUTABLE_FIELDS`, `LINK_OP_LIMITS`, `jsonBytes`, `stableStringify`) from here. Shared
+ * route handlers use the same mutable-field whitelist. The operation planner below models a
+ * small envelope with a stable operation id and stable per-link id, then applies operations to
+ * the current array. Different links merge; the same link produces an explicit conflict instead
+ * of a silent whole-array overwrite. This module performs no I/O.
  *
  * ## Operation envelope
  *
@@ -96,15 +38,13 @@
  *   atomic: Foundry has no compare-and-set for array fields, so the authority for one source note
  *   must still serialize that small read/merge/write step (or retry on a detected stale base).
  *
- * ## New representation (gated, not wired)
+ * ## Optional operation log helpers
  *
  * The optional operation log below is an additive shadow representation:
  * `{ schema: 1, noteId, createdAt, ops: [...] }`. `linksToOperationLog` converts a current array
  * to a log, `replayOperationLog` projects it back, and `canonicalLinksForRead` deliberately keeps
- * `system.links` authoritative. Relay, reload, search and export therefore need no reader
- * changes while the log is merely mirrored. A real migration is explicitly out of scope:
- * rollback is "stop writing the optional log and keep using `system.links`" because the canonical
- * field is never removed or rewritten by these helpers.
+ * `system.links` authoritative. The keyed link store remains the active shared storage contract;
+ * these pure log helpers are exercised by tests and retained for compatible callers.
  */
 import { MAX_THREAD_PINS } from "../card-ports.mjs";
 import { MAX_ROUTE_ANCHORS } from "../route-notes.mjs";

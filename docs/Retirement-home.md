@@ -178,6 +178,22 @@ When reviving, hiding, or actually cutting one of these, update this file.
   counters only, never note text. Expect old data/helpers to stay for compatibility until a
   deliberate cleanup.
 
+## Scene-derived palettes and scene sampling
+
+- **What was retired:** Automatic scene-image colour extraction, scene palette snapshots and
+  publication, scene-triggered palette refresh, and the live scene-palette binding as an active
+  colour source (2026-12, consolidated with the ten personal desk surfaces).
+- **Still in the code:**
+  - `background.live` and `interface.live` schema fields, patches and resolver fallbacks
+    (`scripts/appearance/schema/`, `scripts/appearance/resolve/`)
+  - `scripts/appearance/palettes.mjs` saved-palette normalizer and the personal palette
+    library in `scripts/appearance/runtime/palette-service.mjs`
+  - `{type: "palette", paletteId, swatchId, fallback}` color references
+  - `api.palettes.status()` reporting `{status: "retired", hasPalette: false}` and legacy
+    `JN.Appearance.Scene*` / `JN.Canvas.SceneToggle` strings
+- **Notes:** Saved/manual palette data and references remain readable, and `api.palettes` keeps
+  `save`, `get`, `list` and `remove`. Automatic extraction/refresh is not part of the API.
+
 ## Appearance API surface beyond the UI
 
 The Appearance API is intentionally broader than the current interface. Keep it available for
@@ -196,8 +212,9 @@ extensions and future UI; this is not a bug list.
 - **Presets:** full personal/session preset storage, preflight, group apply, rename/delete and
   placement defaults are available; the visible note-preset and creation-preset UIs are retired,
   while link/pen presets remain exposed.
-- **Palettes:** palette extraction, saved palette storage and palette references are part of the
-  API; they have much less UI than the data model supports.
+- **Palettes:** saved palette storage and palette references are part of the API; automatic
+  scene extraction and scene sampling are retired. The visible Appearance UI uses the ten fixed
+  desk surfaces rather than palette extraction.
 - **Retired storage:** `background.frame` / `frame` definitions remain read-compatible and can
   still render old data, but Frame has no visible editor.
 - **Legacy compatibility:** `scripts/appearance/legacy.mjs`, `scripts/skins/registry.mjs` and

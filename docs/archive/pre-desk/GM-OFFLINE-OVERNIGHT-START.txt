@@ -1,7 +1,0 @@
-Continue Journalinator overnight in /home/Riv/Projects/fvtt-journalinator on the existing feature/gm-independent-journal branch. Read docs/GM-OFFLINE-OVERNIGHT.md in full and execute it. The previous report is docs/0.14.0-gm-independent-implementation-report.md.
-
-You are the coordinator, controller and final reviewer. Use OpenCode's subagent tool to delegate real coding, tests and fixes to coding-capable workers. Start the first wave after a short preflight. Assign separate files, coordinate shared interfaces, inspect each diff, send defects back, integrate and test. Keep assigning the next ready tickets as workers finish. You own the final quality of the combined result.
-
-This is an unattended implementation run. Do not stop at a plan, ask me to approve phases, or finish after the first green test suite. Work through all three waves as far as safely possible. Prioritize preventing data loss and fixing permission rollback, then recovery, working board features and performance measurements. If one path is blocked, keep moving on independent work. Leave unsafe features disabled.
-
-Preserve my existing files and uncommitted work. Commit tested batches locally on the feature branch only. Never change main, merge, push, publish or touch a live campaign. Use the disposable lab. Keep docs/GM-OFFLINE-OVERNIGHT-REPORT.md current so another chat can resume after interruption. Finish with a plain-language morning report and honest test evidence. Begin now.

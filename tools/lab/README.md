@@ -75,14 +75,19 @@ node tools/lab/run-gm-free.mjs --module-source=/path/to/checkout --base-url=http
 
 Default `--scenario=all` runs:
 
-`ui`, `core`, `links`, `defects`, `rollback`, `reload`, `restart`.
+`ui`, `core`, `links`, `defects`, `rollback`, `reload`, `restart`,
+`setupfailure`, `private`, `users`, `multitab`, `recovery`, `boardui`, `graphui`,
+`undos`, `gmflap`, `perf` and `round3`.
 
-Use a subset while iterating, for example:
+`round3pins` is available only by name. Use a subset while iterating, for example:
 
 ```sh
 node tools/lab/run-gm-free.mjs --module-ref=HEAD --scenario=defects --start-server
 node tools/lab/run-gm-free.mjs --module-ref=HEAD --scenario=ui,rollback --start-server
 ```
+
+Other options include `--headful` and the perf-only `--skip-mode-restore` (restores the
+fixed world snapshot after shutdown). `--help` prints the complete option list.
 
 ## Evidence format
 
@@ -119,5 +124,6 @@ race a live permission revocation between two writes.
 
 - The lab uses `core.noCanvas=true` for load, but the journal canvas is still required.
 - The matrix uses the minimal `jn-lab-system`, not PF2e.
-- Same-account multi-tab and multi-device scenarios are not part of this runner yet.
+- Multi-device and separate-browser-profile scenarios are not part of this runner yet;
+  `multitab` covers same-account browser tabs and separate contexts in one profile.
 - `--restart-server` is intentionally unavailable for a server the runner did not start.

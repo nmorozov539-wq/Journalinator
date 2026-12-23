@@ -1,8 +1,8 @@
 # Shortcuts, deletion and clipboard
 
-Version 0.11.9 introduces one scoped action model for the Journalinator canvas. Toolbar
-controls and keyboard dispatch invoke the same command implementation; a handled key press is
-consumed once and never also reaches an old handler.
+Journalinator uses one scoped action model for the canvas. Toolbar controls and keyboard
+dispatch invoke the same command implementation; a handled key press is consumed once and
+never also reaches an old handler.
 
 ## Default shortcuts
 
@@ -18,14 +18,23 @@ consumed once and never also reaches an old handler.
 | Escape | One highest-priority dismissal (see below) |
 | Ctrl/Cmd+S | Flush/save the open note editor (unchanged) |
 
-Every other registered toolbar action starts unbound. 0.11.9 does not add single-letter tool
-hotkeys. A versioned binding editor exists behind `createBindingEditor()` for future work but is
-not mounted, exposed in Foundry Settings, or reachable from a toolbar control.
+Every other registered toolbar action starts unbound. There are no single-letter tool
+hotkeys. A versioned binding editor exists behind `createBindingEditor()` for future work but
+is not mounted, exposed in Foundry Settings, or reachable from a toolbar control.
 
 Ctrl/Cmd+N creates an ordinary note immediately under the pointer when the pointer is over a
 board; it never arms placement or opens a chooser. Off-board pointers show the board rule and
-create nothing. The Note toolbar button and empty-board double-click use the same ordinary note
-path. The old creation type/preset menus are dormant.
+create nothing. The Note toolbar button and empty-board double-click use the same ordinary
+note path. The old creation type/preset menus are dormant.
+
+The Note, Link, Pin, Board and Laser tools stay armed until backed out. After placing a note,
+the Note tool stays armed for the next click; the first content change (typing, pasting or
+adding an image) quietly disarms it. With the Note tool armed and its freshly placed note
+still blank, the first Escape disarms the tool and keeps the editor open. The Link tool stays
+armed after each finished thread. Pressing the right mouse button does not cancel a tool:
+releasing within the 5 px drag threshold is a right-click that backs out one step (an
+unfinished thread or draft first, then the tool), while a right-drag pans the camera and
+leaves the tool armed.
 
 ## Universal deletion
 
@@ -38,18 +47,21 @@ invalid members reject the plan before changes.
 
 ## Escape order
 
-One Escape press performs at most one action:
+One Escape press performs at most one action. With the Note tool armed and its freshly placed
+note still blank, Escape first disarms the Note tool and keeps the editor open. Otherwise:
 
 1. Dismiss the innermost open Journalinator popup/dialog/menu.
 2. Flush/save and close the open note editor; a failed save keeps its state.
-3. Cancel an active pointer gesture and restore its uncommitted preview.
+3. Cancel an active pointer gesture (including an unfinished thread) and restore its
+   uncommitted preview.
 4. Deactivate the armed tool (note, link, pin, board or laser).
 5. Clear the complete canvas selection, including boards, notes, labels, pins and links.
 6. Leave the press to Foundry, which may close the foreground Journalinator window.
 
-The note editor keeps its own save/cancel handling. Selection filters such as Pins only are a
-resting mode and are not turned off by Escape. Armed tools and open menus consume Escape even
-when DOM focus has drifted outside the app; with nothing pending, Escape still reaches Foundry.
+The note editor keeps its own save/cancel handling. Selection modes such as Notes, Pins,
+Links or Boards only are a resting mode and are not turned off by Escape. Armed tools and
+open menus consume Escape even when DOM focus has drifted outside the app; with nothing
+pending, Escape still reaches Foundry.
 
 ## Clipboard
 

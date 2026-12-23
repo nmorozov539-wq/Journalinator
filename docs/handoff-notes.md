@@ -135,3 +135,20 @@ Clean checkout on `funny-branch` at `683bc58`; ran `npm install --no-package-loc
 **Not verified in live Foundry:** no Foundry instance was launched. Real browser image test-loads over the network (including CORS/mixed-content failure behavior and timeout timing), clipboard paste/copy events in Foundry, live visual-editor caret/selection/IME feel, rendered long-link shortening in cards/reading at the real theme/font, and shared/private desk behavior were verified only through Node/jsdom tests. Player/GM live interaction and real network loading remain unverified.
 
 **Open problems:** none known in tests. The client probe depends on the browser actually loading the image resource; servers that block hotlinking/CORS or return non-image content fail closed to an ordinary link.
+
+## Release pass — 0.14.0 (23 December 2026)
+
+- Bumped `module.json` and `package.json` to **0.14.0** and updated the manifest download URL.
+- Rewrote `README.md` as a concise user-facing overview/install/navigation guide. Refreshed
+  `docs/reference/APPEARANCE-API.md`, `SHORTCUTS-CLIPBOARD.md`, `UNDO-REDO.md`,
+  `docs/Plans-and-ideas.md`, `docs/Retirement-home.md` and `tools/lab/README.md`.
+- Deleted the completed/archived planning pile from `docs/archive/` (retained in git history)
+  and moved still-open ideas into `docs/Plans-and-ideas.md`; removed both completed handoff
+  briefs (`Code-Health-Handover.md`, `Journalinator handoff plan.md`). Updated the stale
+  `scripts/board/graph-ops.mjs` header comment.
+- Expanded `CHANGELOG.md` with a complete user-facing `0.14.0` section covering the changes
+  since 0.13.2.
+- Verification after the release pass: `npm run check` passed; `npm test` passed **2,743 tests,
+  0 failures, 0 cancelled**.
+- Not verified in live Foundry for this release pass: no Foundry instance was launched. Live
+  verification boundaries from the phase notes above still apply.

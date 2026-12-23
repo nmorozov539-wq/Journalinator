@@ -1,7 +1,7 @@
 # Appearance API for code contributors
 
-This is the source map for Journalinator's appearance system as of **0.11.3**. It describes the
-shipped implementation in `scripts/appearance/`, the public `game.journalinator.appearance`
+This is the source map for Journalinator's appearance system. It describes the shipped
+implementation in `scripts/appearance/`, the public `game.journalinator.appearance`
 facade, and the rules new appearance work must preserve. It is not a user guide.
 
 The appearance system has two layers:
@@ -78,7 +78,7 @@ The facade is frozen. Its surface is:
 | `renderers.renderNote/Link/Pin/Stamp/Background(input)` | Detached render helpers. |
 | `interface.resolveTokens(resolvedInterface)` / `bindRoot(root, resolvedInterface)` | Emit and bind `--jn-ap-*` CSS custom properties. |
 | `presets` | Personal/session appearance presets (see below). |
-| `palettes` | Scene-palette extraction and personal palette library. |
+| `palettes` | Saved/manual personal palette library and retired status (automatic extraction is retired). |
 
 `settings.plan`/`apply` accept `{target, patch, expectedRevision, expectedWorkspaceRevision,
 lease, requestId}`. `expectedRevision: null` means "no precondition"; an integer is checked
@@ -183,8 +183,9 @@ character or CSS fragment. Bundled assets use a path such as
 | edge | `{type: "empty" \| "solid" \| "image", thickness: 0..256, color, asset, fit: "stretch" \| "repeat" \| "fit"}` |
 | `lighting` | `{enabled, highlight, vignette: {color, strength: 0..1, start, end}}` |
 
-A live binding replaces only the effective base color from the viewer or world scene palette; the
-stored manual color remains intact and is used if the live palette is unavailable.
+A stored `live` binding is read-compatible. Automatic scene-colour extraction is retired, so
+the runtime supplies no live viewer/world palette; the stored manual color remains in effect
+and a present binding reports `live-fallback`.
 
 > **Retired in 0.11.4:** the Frame UI is gone and new backgrounds do not write a `frame` value.
 > The stored `frame` shape and the `frame` definition kind remain read-compatible so old presets
@@ -204,6 +205,8 @@ stored manual color remains intact and is used if the live palette is unavailabl
 The resolver derives readable `on*` colors, hover/pressed/selected/focus/disabled states,
 per-surface text variants and semantic on-colors. Adjustments are reported with
 `contrast-adjusted` diagnostics; the requested role values remain visible in the resolved value.
+A stored `live` binding is read-compatible; scene-derived palette extraction is retired, so the
+runtime supplies no live palette and falls back to the stored manual roles.
 
 ### Note (`note`) and stamp (`stamp`)
 
@@ -235,7 +238,7 @@ resolver.
 | `materialId` | link-material definition id |
 | `thickness` | `0.8..5` |
 | `hang` | `0..0.25` |
-| `color` / `secondaryColor` | ColorValue |
+| `color` / `secondaryColor` | ColorValue (stored compatibility only; ignored for paint) |
 | `pattern` | `"continuous"`, `"interrupted"` or `"alternating"` |
 | `ends` | `"standard"` or `"loose"` |
 
@@ -243,16 +246,28 @@ Materials are declarative layer recipes (`base` plus `layers` with role, width f
 offset, dash and one of the color roles `primary`, `secondary`, `highlight`, `shadow`). Geometry,
 endpoint identity, hit paths and routes remain host-owned.
 
+Runtime resolution adds `authorId`, `authorColor` and `threadColor`. The creator's current
+Foundry user colour is used first, then the source note author, then the neutral
+`#8d8d97` fallback. Threads paint with a slightly muted version of that colour (OKLCH chroma
+reduced to 78%). Stored `color`/`secondaryColor` overrides remain readable and are preserved
+in data, but never drive thread paint; colour controls are retired.
+
 ### Pin (`pin`)
 
 | Field | Shape |
 | --- | --- |
 | `definitionId` | pin definition id |
 | `playerId` | user id or `null` |
+| `color` | ColorValue (stored compatibility only; ignored for paint) |
 
 Pin definitions provide `size`, `attachment` and one of four artwork forms: `builtin`, `image`,
 `silhouette` (alpha mask tinted by player color) or `layered` (layer images plus an optional
 player mask). Appearance never rewrites pin coordinates or link endpoints.
+
+Runtime resolution adds `authorId`, `authorColor` and `playerColor`, using the same
+creator → source-note author → neutral fallback precedence as links. Pins use the author
+colour as-is. Stored pin colour overrides and saved colour swatches remain read-compatible
+but never drive paint.
 
 ## Definitions
 
@@ -311,7 +326,7 @@ unusable output, the host falls back to readable Markdown with a `renderer-error
 
 ### Inspector rendering and Auto priority
 
-The shared right inspector edits the selected note's `rendererId`; Blank maps to
+The selected-note inspector edits the selected note's `rendererId`; Blank maps to
 `journalinator:plain`. Blank, Document and Profile remain switchable visual renderers.
 Choosing a manual renderer turns Auto off without changing a single Markdown character.
 The source editor remains plain Markdown; its rendered body returns after editing closes.
@@ -332,21 +347,23 @@ resolved ID, including Blank fallback; switching Auto off freezes that resolved 
 Explicit manual types retain their stored selection even when incomplete content needs a
 readable fallback. The inspector uses the current editor draft when resolving Auto.
 
-### Right inspector interaction
+### Selected-note and selected-link inspector interaction
 
-The inspector reserves a clipped canvas viewport and scrolls inside the application's
-height. Selection opens it, unless explicitly collapsed. Collapse lasts for the canvas
-instance, across selection changes and shared/private shell refreshes; reopening starts
-with all sections closed. Sections also reset on a new selection. Opening or resizing
-may pan just enough to expose the selected object; zoom and stored geometry stay intact.
+The compact right-edge rail appears while a note or link is selected. It reserves a clipped
+canvas viewport and scrolls inside the application. Selecting a note or link, or opening one
+of its controls, never pans the canvas. Its sections/popovers start closed, close on Escape or
+an outside pointer-down, and reset when the selection changes. Only one bounded panel is open
+at a time.
 
-Note sections expose Material, Text, Layer and direct actions; Auto and Type appear only for
-registered custom renderers. Effects and Save as preset remain implemented under the hood but
-are hibernated from the right inspector until customization returns. Add image lives on the
-card itself. Link sections are Presets, Color, Shape (thickness, hang, pattern, ends), Material
-and existing actions. New-link pen defaults are labelled separately. Preset selection is
-computed from the complete appearance; deviations show Custom. Appearance writes copy
-preset values and never rewrite a saved preset. Saving and renaming remain explicit.
+Note sections expose Material, Text, Layer and direct actions (Stamp, Send, History, Delete);
+Auto and Type appear only when a registered custom renderer is available. Effects and Save as
+preset remain implemented under the hood but are hibernated from the rail. Add image lives on
+the card itself. Link sections expose Presets, Thread (thickness, hang), Shape (pattern, ends),
+Material and the existing link actions. Colour wells and saved colour swatches are retired;
+threads take a muted version of their creator's live Foundry colour, and presets carry no
+colour fields. New-link pen defaults are labelled separately. Preset selection is computed
+from the complete appearance; deviations show Custom. Appearance writes copy preset values and
+never rewrite a saved preset. Saving and renaming remain explicit.
 
 Appearance changes are immediate and join the relevant canvas's chronological Undo/Redo
 history, including restoration of inherited settings. There is no separate appearance Undo
@@ -463,13 +480,22 @@ appearance category.
 `presets.plan`/`apply` group writes by aggregate. Applying to multiple separate documents is not
 one atomic Foundry write; the receipt reports applied, failed and not-attempted groups.
 
+## Desk surfaces
+
+`scripts/appearance/desk-surfaces.mjs` defines ten fixed desk materials in dark-then-light
+order: Night, Graphite, Ink, Ember, Wood, Chalk, Museum, Linen, Kraft and Azure. Each pairs a
+desk background marker with an interface palette resolved through the real interface resolver.
+Personal desk preferences select one surface and an optional vignette; the canvas paints it
+locally without writing journal data or changing note materials.
+
 ## Palettes
 
-`api.palettes` exposes `extract({source, signal})`, `save({id, label, palette})`, `get`, `list`,
-`remove`, `refresh` and `status`. Extraction is deterministic OKLab/OKLCH analysis of a 64×64
-sample with stable `s0..sN` swatch ids and suggested `canvas`, `surface`, `accent` roles. Personal
-palettes are stored in the same client library as presets and are referenced by
-`{type: "palette", paletteId, swatchId, fallback}` colors.
+Automatic scene-colour extraction, sampling and refresh are retired. `api.palettes` now exposes
+saved/manual palette helpers: `save({id, label, palette})`, `get`, `list`, `remove` and `status`
+(`viewer`/`world` both report `{status: "retired", hasPalette: false}`). Saved palettes are plain
+data in the same client library as presets and are referenced by
+`{type: "palette", paletteId, swatchId, fallback}` colors; stored palette references remain
+read-compatible.
 
 ## Subscriptions and hooks
 
@@ -494,10 +520,10 @@ Runtime hooks:
 
 | Area | Files |
 | --- | --- |
-| Public facade and cache | `api.mjs` |
+| Public facade and cache | `api.mjs`, `../author-colors.mjs` |
 | Vocabulary, limits, diagnostics | `types.mjs` |
 | Validation, envelopes, patches | `schema.mjs`, `schema/` |
-| Defaults and built-ins | `defaults.mjs`, `builtins.mjs` |
+| Defaults and built-ins | `defaults.mjs`, `builtins.mjs`, `desk-surfaces.mjs` |
 | Registry | `registry.mjs` |
 | Resolution | `resolve.mjs`, `resolve/` |
 | Storage planning | `storage.mjs` |
