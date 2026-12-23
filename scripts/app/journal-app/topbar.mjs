@@ -21,6 +21,35 @@ export function tooltipAttrs(label) {
   return `${game.tooltip ? `data-tooltip="${text}" data-tooltip-direction="RIGHT"` : `title="${text}"`} aria-label="${text}"`;
 }
 
+/** Close any active or pending Foundry tooltip immediately. */
+export function dismissTooltip() {
+  const tooltip = globalThis.game?.tooltip;
+  if (!tooltip) return;
+  try { tooltip.clearPending?.(); } catch { /* best effort */ }
+  try { tooltip.deactivate?.(); } catch { /* best effort */ }
+}
+
+/** Menus and panels are not tooltip targets: leaving the trigger hides its tooltip at once. */
+function bindTooltipDismissal(root) {
+  const doc = root?.ownerDocument ?? globalThis.document;
+  if (!doc?.addEventListener) return () => {};
+  const dismissIfLeftTrigger = event => {
+    const active = globalThis.game?.tooltip?.element ?? null;
+    if (!active) return;
+    const target = event.target;
+    if (target && (target === active || active.contains?.(target))) return;
+    dismissTooltip();
+  };
+  doc.addEventListener("pointerover", dismissIfLeftTrigger, true);
+  doc.addEventListener("pointerdown", dismissIfLeftTrigger, true);
+  doc.addEventListener("focusin", dismissIfLeftTrigger, true);
+  return () => {
+    doc.removeEventListener("pointerover", dismissIfLeftTrigger, true);
+    doc.removeEventListener("pointerdown", dismissIfLeftTrigger, true);
+    doc.removeEventListener("focusin", dismissIfLeftTrigger, true);
+  };
+}
+
 function toolbarButton(className, icon, label, disabled = false, badge = null, pressed = false, tool = "") {
   const count = Number.isFinite(badge) && badge > 0
     ? `<span class="jn-toolbar-badge" aria-hidden="true">${badge}</span>` : "";
@@ -106,21 +135,28 @@ export function renderViewSwitch({ privateView, viewMenuOpen }) {
   // Rename depends on an existing owned workspace, never a transient page read.
   let ownedPrivatePage = null;
   try { ownedPrivatePage = privateStore.findActive(game.user.id); } catch { ownedPrivatePage = null; }
-  const viewLabel = privateView ? t("JN.Private.PrivatePill") : t("JN.Private.MainPill");
+  const privateName = ownedPrivatePage?.name?.trim() || t("JN.Private.PrivatePill");
+  const privateOptionLabel = ownedPrivatePage?.name?.trim() || t("JN.Private.PrivateCanvas");
+  const viewLabel = privateView ? privateName : t("JN.Private.MainPill");
+  const viewTooltip = privateView
+    ? `${t("JN.Private.ViewSwitch")}: ${privateName}`
+    : t("JN.Private.ViewSwitch");
+  const escapedLabel = foundry.utils.escapeHTML(viewLabel);
+  const escapedPrivateOption = foundry.utils.escapeHTML(privateOptionLabel);
   const privateViewAction = ownedPrivatePage
     ? `<button type="button" class="jn-view-rename" title="${t("JN.Private.RenameWorkspace")}"
         aria-label="${t("JN.Private.RenameWorkspace")}"><i class="fa-solid fa-pen" aria-hidden="true"></i></button>`
     : `<button type="button" class="jn-view-create" title="${t("JN.Private.CreateShort")}"
         aria-label="${t("JN.Private.CreateShort")}"><i class="fa-solid fa-plus" aria-hidden="true"></i></button>`;
   return `<details class="jn-view-menu jn-toolbar-dropdown${privateView ? " priv" : ""}" aria-label="${t("JN.Private.ViewSwitch")}"${viewMenuOpen ? " open" : ""}>
-        <summary class="jn-view-switch jn-rail-canvas" ${tooltipAttrs(t("JN.Private.ViewSwitch"))}>
+        <summary class="jn-view-switch jn-rail-canvas" ${tooltipAttrs(viewTooltip)}>
           <i class="fa-regular ${privateView ? "fa-lock" : "fa-users"} jn-view-glyph" aria-hidden="true"></i>
-          <span class="jn-view-label">${viewLabel}</span>
+          <span class="jn-view-label">${escapedLabel}</span>
           <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></summary>
         <div class="jn-view-panel">
           <button type="button" class="jn-view-option${privateView ? "" : " on"}" data-view="shared">${t("JN.Private.MainCanvas")}</button>
           <div class="jn-view-private-row">
-            <button type="button" class="jn-view-option${privateView ? " on" : ""}" data-view="private">${t("JN.Private.PrivateCanvas")}</button>
+            <button type="button" class="jn-view-option${privateView ? " on" : ""}" data-view="private">${escapedPrivateOption}</button>
             ${privateViewAction}
           </div>
         </div>
@@ -286,6 +322,8 @@ export function createTopbarController(host) {
     syncRailState();
   }
   function bindShellControls(root) {
+    host._tooltipDocCleanup?.();
+    host._tooltipDocCleanup = bindTooltipDismissal(root);
     bindToolrailFlyouts(root);
     boardNavigation.bind(root);
     const flyoutCleanup = host._toolrailDocCleanup;

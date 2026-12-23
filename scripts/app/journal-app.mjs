@@ -902,6 +902,8 @@ export default class JournalApp extends ApplicationV2 {
     this._toolrailResizeObserver?.disconnect();
     this._toolrailDocCleanup?.();
     this._toolrailDocCleanup = null;
+    this._tooltipDocCleanup?.();
+    this._tooltipDocCleanup = null;
     this._laser.dispose();
     this._undo.closeHistory();
     this._appearance.dispose();

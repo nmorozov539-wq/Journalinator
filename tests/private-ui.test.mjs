@@ -657,6 +657,36 @@ test("A2/A5: private placeholder click opens that slot for replacement, not the 
   }
 });
 
+test("the view switch shows the real private desk name and escapes long names", async () => {
+  const user = freshUser();
+  const page = await createPageFor(user);
+  const longName = "The Extraordinarily Long <Suspicious> & Damp Notebook of Questionable Decisions";
+  await privateStore.rename(page, longName);
+  const { app, host } = await mountJournalApp();
+  try {
+    assert.equal(host.querySelector(".jn-view-label").textContent, "Main");
+    const privateOption = host.querySelector('.jn-view-option[data-view="private"]');
+    assert.equal(privateOption.textContent, longName,
+      "the picker exposes the real desk name even while viewing Main");
+    assert.equal(privateOption.querySelector("Suspicious"), null, "desk names are escaped");
+    host.querySelector(".jn-view-switch").click();
+    privateOption.click();
+    assert.equal(await waitFor(() => app._currentView() === "private"), true);
+    assert.equal(await waitFor(() => host.querySelector(".jn-view-label")?.textContent === longName), true,
+      "the private view switch shows the actual desk name");
+    const label = host.querySelector(".jn-view-label");
+    assert.equal(label.querySelector("Suspicious"), null);
+    assert.match(label.innerHTML, /&lt;Suspicious&gt;/);
+    const summary = host.querySelector(".jn-view-switch");
+    assert.match(summary.getAttribute("aria-label") ?? "", /The Extraordinarily Long <Suspicious>/,
+      "the full longer name remains available as the accessible tooltip");
+  } finally {
+    app._onClose();
+    host.remove();
+    game.user = owner;
+  }
+});
+
 test("the view picker offers Rename for an owned workspace and Create when none exists", async () => {
   const withoutWorkspace = freshUser();
   game.user = withoutWorkspace;

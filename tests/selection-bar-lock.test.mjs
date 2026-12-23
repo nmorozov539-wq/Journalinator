@@ -91,6 +91,20 @@ test("the informational selection notice is click-through above a lock badge", (
     "a badge beneath the notice still receives the Unlock click");
 });
 
+test("right-edge note and link columns take themed text ink in light themes", () => {
+  const css = manifestCss;
+  const toolbar = [...css.matchAll(/\.jn-floating-toolbar(?:\[hidden\])?(?:,\s*\.jn-floating-popover\[hidden\])?\s*\{([^}]*)\}/g)]
+    .map(match => match[1])
+    .find(block => /color\s*:/.test(block));
+  assert.ok(toolbar, "the floating link toolbar colour rule exists");
+  assert.match(toolbar, /color:\s*var\(--jn-text/,
+    "link inspector icons must follow the interface text token, not fixed light ink");
+  const columns = /\.jn-right-inspector :is\(\.jn-note-controls,\.jn-floating-toolbar\)\s*\{([^}]*)\}/.exec(css);
+  assert.ok(columns, "the inspector binds both right-edge columns");
+  assert.match(columns[1], /color:\s*var\(--jn-text/,
+    "both right-edge columns share the inspector text colour");
+});
+
 test("manifest cascade keeps note/link buttons at left action geometry and flyout panels framed", () => {
   // CSS regression check only: actual Foundry host acceptance is a separate visual check.
   const fixture = new JSDOM(`<!doctype html><head><style>${manifestCss}</style></head><body>

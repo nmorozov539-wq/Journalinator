@@ -944,7 +944,7 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: #ece0cc;
+  color: var(--jn-text, #ece0cc);
   font: 12px/1.25 system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 .jn-floating-toolbar[hidden],

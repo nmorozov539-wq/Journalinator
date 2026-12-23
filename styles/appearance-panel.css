@@ -949,6 +949,7 @@
 .jn-right-inspector :is(.jn-note-controls,.jn-floating-toolbar) {
   position:relative; inset:auto; display:flex; flex-direction:column; align-items:stretch;
   gap:3px; width:32px; max-height:none; padding:0; overflow:visible; background:transparent; border:0;
+  color:var(--jn-text,#eee2c9);
 }
 .jn-right-inspector .jn-note-control-wrap { position:relative; width:32px; }
 .jn-canvas .jn-right-inspector :is(.jn-note-control,.jn-ft-btn) {

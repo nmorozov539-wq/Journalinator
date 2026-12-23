@@ -164,7 +164,6 @@ export function renderShellHTML({
       <button type="button" class="jn-placement-chip-cancel">${t("JN.Creation.CancelPlacement")}</button>
     </div>
     ${privateView ? `<div class="jn-private-chip" role="status">
-      <i class="fa-solid fa-lock" aria-hidden="true"></i>
       <span>${t("JN.Private.Chip")}</span>
     </div>` : ""}
     ${!privateView && !context.sharedWritable ? noGmBannerHTML(t, context.directWrite) : ""}

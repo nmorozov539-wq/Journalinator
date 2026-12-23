@@ -419,6 +419,46 @@ export function createTransferController(host) {
     transferDismiss = null;
   }
 
+  /** Keep a non-inspector transfer panel beside its trigger, clamped inside the app. */
+  function positionTransferPanel(panel, trigger) {
+    if (!panel || !trigger || typeof trigger.getBoundingClientRect !== "function") return;
+    const anchor = trigger.getBoundingClientRect();
+    if (!(anchor.width > 0 || anchor.height > 0)) return;
+    const view = panel.ownerDocument?.defaultView;
+    const parent = panel.offsetParent ?? panel.parentElement;
+    const bounds = parent?.getBoundingClientRect?.();
+    const hasBounds = bounds && bounds.width > 0 && bounds.height > 0;
+    const appLeft = hasBounds ? bounds.left : 0;
+    const appTop = hasBounds ? bounds.top : 0;
+    const appRight = hasBounds ? bounds.right : (view?.innerWidth || 1024);
+    const appBottom = hasBounds ? bounds.bottom : (view?.innerHeight || 768);
+    const MARGIN = 8;
+    const GAP = 8;
+    panel.style.position = "fixed";
+    panel.style.right = "auto";
+    panel.style.bottom = "auto";
+    panel.style.left = "0px";
+    panel.style.top = "0px";
+    const initial = panel.getBoundingClientRect();
+    const sx = panel.offsetWidth > 0 && initial.width > 0 ? initial.width / panel.offsetWidth : 1;
+    const sy = panel.offsetHeight > 0 && initial.height > 0 ? initial.height / panel.offsetHeight : 1;
+    if (hasBounds) {
+      panel.style.maxWidth = `${Math.max(0, appRight - appLeft - MARGIN * 2) / sx}px`;
+    }
+    const rect = panel.getBoundingClientRect();
+    const width = rect.width || panel.offsetWidth || 340;
+    const height = rect.height || panel.offsetHeight || 430;
+    const rightSide = anchor.right + GAP;
+    const leftSide = anchor.left - GAP - width;
+    let left;
+    if (rightSide + width <= appRight - MARGIN) left = rightSide;
+    else if (leftSide >= appLeft + MARGIN) left = leftSide;
+    else left = Math.max(appLeft + MARGIN, Math.min(anchor.left, appRight - MARGIN - width));
+    const top = Math.max(appTop + MARGIN, Math.min(anchor.top, appBottom - MARGIN - height));
+    panel.style.left = `${(left - rect.left) / sx}px`;
+    panel.style.top = `${(top - rect.top) / sy}px`;
+  }
+
   /** Shows one screen-space transfer panel and installs Escape/outside-click dismissal. */
   function showPanel(panel, trigger, rightInspector = null) {
     if (!panel) return;
@@ -437,6 +477,7 @@ export function createTransferController(host) {
       target?.focus?.({ preventScroll: true });
       return;
     }
+    positionTransferPanel(panel, trigger);
     const doc = panel.ownerDocument;
     const dismiss = event => {
       if (event.type === "keydown") {
@@ -859,10 +900,8 @@ export function createTransferController(host) {
     panel.innerHTML = `
       <div class="jn-transfer-head">
         <h4 id="jn-transfer-inbox-title">${t("JN.Transfer.Inbox")}</h4>
-        <button type="button" class="jn-transfer-close" aria-label="${t("JN.Common.Close")}">×</button>
       </div>
       <div class="jn-transfer-list">${items || `<p class="jn-transfer-empty">${t("JN.Transfer.InboxEmpty")}</p>`}</div>`;
-    panel.querySelector(".jn-transfer-close")?.addEventListener("click", () => closePanels(root));
     panel.querySelectorAll(".jn-transfer-accept, .jn-transfer-decline").forEach(button => {
       button.addEventListener("click", async () => {
         const transferId = button.dataset.transferId;

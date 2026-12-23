@@ -644,6 +644,60 @@ test('all shell tools are in a vertical left rail, with no top header or canvas 
   } finally { closeApp(app,host); }
 });
 
+test('hovering or interacting with a menu immediately dismisses the trigger tooltip', async () => {
+  const calls = { clearPending: 0, deactivate: 0 };
+  const tooltip = {
+    element: null,
+    clearPending() { calls.clearPending += 1; },
+    deactivate() { calls.deactivate += 1; tooltip.element = null; }
+  };
+  game.tooltip = tooltip;
+  const app = new JournalApp();
+  app._onFirstRender();
+  const { host } = await mount(app);
+  app._onRender();
+  try {
+    const rail = host.querySelector('.journalinator-toolrail');
+    const viewMenu = rail.querySelector('.jn-view-menu');
+    const viewTrigger = viewMenu.querySelector('.jn-view-switch');
+    const viewPanel = viewMenu.querySelector('.jn-view-panel');
+    const searchMenu = rail.querySelector('.journalinator-filters');
+    const searchTrigger = searchMenu.querySelector('.jn-search-trigger');
+    const searchPanel = searchMenu.querySelector('.journalinator-search-wrap');
+    const transferPanel = host.querySelector('.journalinator-transfer-send');
+    assert.ok(viewTrigger.dataset.tooltip, 'the tooltip uses Foundry markup when available');
+    assert.ok(searchTrigger.dataset.tooltip);
+    assert.ok(transferPanel);
+
+    tooltip.element = viewTrigger;
+    viewTrigger.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+    assert.equal(calls.deactivate, 0, 'hovering inside the trigger keeps its tooltip');
+
+    viewPanel.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+    assert.ok(calls.deactivate >= 1, 'entering the private/main desk menu dismisses its tooltip');
+    assert.ok(calls.clearPending >= 1);
+
+    tooltip.element = searchTrigger;
+    const beforeSearch = calls.deactivate;
+    searchPanel.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+    assert.ok(calls.deactivate > beforeSearch, 'entering the search menu dismisses its tooltip');
+
+    tooltip.element = viewTrigger;
+    const beforePointerDown = calls.deactivate;
+    viewPanel.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+    assert.ok(calls.deactivate > beforePointerDown, 'interacting with a menu dismisses the tooltip');
+
+    tooltip.element = viewTrigger;
+    const beforeTransfer = calls.deactivate;
+    transferPanel.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+    assert.ok(calls.deactivate > beforeTransfer,
+      'entering a transfer menu (including the incoming notes panel) dismisses the tooltip');
+  } finally {
+    delete game.tooltip;
+    closeApp(app, host);
+  }
+});
+
 test('left controls match the right control geometry and styling without reserving a blank strip',async()=>{
   const {readFileSync}=await import('node:fs');
   const style=document.createElement('style');

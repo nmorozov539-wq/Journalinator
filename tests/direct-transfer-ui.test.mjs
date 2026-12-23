@@ -609,10 +609,30 @@ test("direct inbox badge/list works without GM, escapes sender and accepts/decli
     assert.equal(JSON.stringify(pending).includes("SECRET BODY"), false);
     assert.equal(JSON.stringify(pending).includes("fingerprint"), false);
 
+    const chip = host.querySelector(".jn-private-chip");
+    assert.match(chip?.textContent ?? "", /Private desk/);
+    assert.equal(chip?.querySelector("i"), null, "the private desk chip has no lock icon");
+    const panelBefore = host.querySelector(".journalinator-transfer-inbox-panel");
+    assert.ok(panelBefore);
+    inboxButton.getBoundingClientRect = () => ({
+      left: 14, top: 700, right: 54, bottom: 732, width: 40, height: 32
+    });
+    panelBefore.getBoundingClientRect = () => {
+      const left = Number.parseFloat(panelBefore.style.left) || 0;
+      const top = Number.parseFloat(panelBefore.style.top) || 0;
+      return { left, top, right: left + 340, bottom: top + 220, width: 340, height: 220 };
+    };
     inboxButton.click();
     const panel = host.querySelector(".journalinator-transfer-inbox-panel");
     capturePopover("inbox-direct", panel);
     assert.equal(panel.hidden, false);
+    assert.equal(panel.style.position, "fixed");
+    assert.equal(Number.parseFloat(panel.style.left), 62,
+      "the inbox menu opens beside the left rail button, not at the screen corner");
+    assert.ok(Number.parseFloat(panel.style.top) + 220 <= 760,
+      "the inbox menu stays inside the app vertically");
+    assert.equal(panel.querySelector(".jn-transfer-close"), null,
+      "the inbox menu has no explicit close cross");
     assert.equal(panel.querySelectorAll(".jn-transfer-item").length, 2);
     assert.equal(panel.innerHTML.includes("SECRET BODY"), false);
     assert.equal(panel.innerHTML.includes("EVIL BODY"), false);
@@ -660,8 +680,10 @@ test("direct inbox badge/list works without GM, escapes sender and accepts/decli
     assert.equal(await waitFor(() =>
       !host.querySelector(".journalinator-private-inbox .jn-transfer-badge")), true);
     host.querySelector(".journalinator-private-inbox").click();
-    assert.ok(host.querySelector(
-      ".journalinator-transfer-inbox-panel .jn-transfer-empty"));
+    const emptyPanel = host.querySelector(".journalinator-transfer-inbox-panel");
+    assert.ok(emptyPanel.querySelector(".jn-transfer-empty"));
+    host.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
+    assert.equal(emptyPanel.hidden, true, "tapping outside dismisses the inbox menu");
   } finally {
     await closeApp(app, host);
   }
