@@ -40,7 +40,7 @@ import { parseDocument } from "../document/parse.mjs";
 import { imageSections } from "../document/image-layout.mjs";
 import { normalizeTemplateMeta } from "../templates.mjs";
 import { buildImageDialog, buildImageMarkdown, imageInsertionForBody, validateImageSource } from "./image-dialog.mjs";
-import { directPastedImageUrl } from "../image-url.mjs";
+import { directPastedImageUrl, isDataImageUrl, pastedHttpUrl, probeImageUrl } from "../image-url.mjs";
 import { resolveSkin } from "../skins/registry.mjs";
 import { t as defaultT } from "../i18n.mjs";
 import { getTabSessionId, randomId } from "./editor/session-id.mjs";
@@ -116,6 +116,8 @@ export default class NoteEditor {
     this._t = typeof options.t === "function" ? options.t : defaultT;
     this._now = typeof options.now === "function" ? options.now : () => Date.now();
     this._imageDialogFactory = typeof options.imageDialog === "function" ? options.imageDialog : null;
+    this._probeImageUrl = typeof options.probeImageUrl === "function"
+      ? options.probeImageUrl : probeImageUrl;
     this._imageLabel = (key, fallback) => {
       let value = null;
       try { value = this._t(key); } catch { value = null; }
@@ -657,6 +659,8 @@ export default class NoteEditor {
       },
       allowImagePaste: () => this.root.dataset.editorMode !== "visual" && !this._imageSourceMode,
       pasteImageMarkdown: text => pastedImageMarkdown(text),
+      imagePastePlan: text => this._imagePastePlan(text),
+      onImagePasteWarning: warning => this._setHint(warning),
       beforeImagePaste: context => this._beforeImagePaste(context),
       afterImagePaste: context => this._afterImagePaste(context)
     });
@@ -673,6 +677,8 @@ export default class NoteEditor {
       t: this._t,
       onBodyChange: ({ body, focus }) => this._applyVisualBody(body, focus),
       pasteImageMarkdown: text => pastedImageMarkdown(text),
+      imagePastePlan: text => this._imagePastePlan(text),
+      onImagePasteWarning: warning => this._setHint(warning),
       beforeImagePaste: context => this._beforeImagePaste(context),
       afterImagePaste: context => this._afterImagePaste(context)
     });
@@ -691,6 +697,41 @@ export default class NoteEditor {
     this._source = source;
     this._imageEditor = imageEditor;
     this._ui = { secondary, hint, imageChrome, sourceToggle, surfaceHost, imageEditor: imageEditor.root };
+  }
+
+  // --- Image paste planning -------------------------------------------------------------
+
+  _imagePastePlan(text) {
+    const direct = pastedImageMarkdown(text);
+    if (direct) return { kind: "markdown", markdown: direct };
+    if (isDataImageUrl(text)) {
+      let warning = "JN.Editor.DataImagePasteWarning";
+      try {
+        const translated = this._t(warning);
+        if (typeof translated === "string" && translated) warning = translated;
+      } catch {
+        warning = "Paste image data is not inserted. Copy a web link instead.";
+      }
+      return { kind: "blocked", warning };
+    }
+    const url = pastedHttpUrl(text);
+    if (!url) return null;
+    const validation = validateImageSource(url);
+    if (!validation.ok || !validation.src) return null;
+    const markdownOnLoad = buildImageMarkdown({ src: validation.src });
+    let promise;
+    try {
+      promise = Promise.resolve(this._probeImageUrl(validation.src)).then(Boolean, () => false);
+    } catch {
+      promise = Promise.resolve(false);
+    }
+    return {
+      kind: "probe",
+      url: validation.src,
+      linkText: String(text).trim(),
+      markdownOnLoad,
+      promise
+    };
   }
 
   // --- Input and document state ----------------------------------------------------------

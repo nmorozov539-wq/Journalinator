@@ -512,12 +512,9 @@ test("source paste leaves ordinary links, mixed text, unsafe values, code blocks
     editor = opened.editor;
     const textarea = editor.element.querySelector(".jn-source-input");
     const rejected = [
-      "https://example.com/gallery",
-      "https://example.com/page.html",
       "https://user:pass@example.com/photo.png",
       "https://example.com/photo name.png",
       "javascript:alert(1).png",
-      "data:image/png;base64,AAAA.png",
       "file:///tmp/photo.png",
       "see https://example.com/photo.png",
       "https://example.com/a.png\ncopy"

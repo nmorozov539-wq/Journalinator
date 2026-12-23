@@ -11,7 +11,7 @@
  */
 
 import { isOffsetInCodeOrComment, parseAtxHeading, parseDocument } from "../document/parse.mjs";
-import { standaloneImageLineInsertion } from "../image-url.mjs";
+import { isDataImageUrl, standaloneImageLineInsertion } from "../image-url.mjs";
 import { LinkFolds } from "./link-fold.mjs";
 
 const MAX_MIRROR_LINES = 20000;
@@ -68,8 +68,10 @@ export class SourceSurface {
    * @param {(event: {id: string, length: number}) => void} [options.onPaste]
    * @param {() => boolean} [options.allowImagePaste]
    * @param {(text: string) => string|null} [options.pasteImageMarkdown]
+   * @param {(text: string) => Object|null} [options.imagePastePlan]
    * @param {(context: Object) => void} [options.beforeImagePaste]
    * @param {(context: Object) => void} [options.afterImagePaste]
+   * @param {(warning: string) => void} [options.onImagePasteWarning]
    */
   constructor(options = {}) {
     this._options = options;
@@ -565,20 +567,24 @@ export class SourceSurface {
     });
   }
 
-  /** Converts a pasted direct image URL on an empty source line before native insertion. */
-  _tryPasteImageMarkdown(event, text) {
-    if (this._composing || this._options.allowImagePaste?.() !== true) return false;
+  _imagePastePlan(text) {
+    if (typeof this._options.imagePastePlan === "function") {
+      return this._options.imagePastePlan(text) ?? null;
+    }
     const markdown = this._options.pasteImageMarkdown?.(text);
-    if (!markdown) return false;
+    return markdown ? { kind: "markdown", markdown } : null;
+  }
+
+  _pastedImageContext(markdown) {
     const value = this.getValue();
     const selection = this.getSelection();
-    if (selection.start !== selection.end) return false;
+    if (selection.start !== selection.end) return null;
     const caret = selection.start;
     const insertion = standaloneImageLineInsertion(value, caret, markdown);
-    if (!insertion) return false;
+    if (!insertion) return null;
     const parsed = this._parsed?.body === value ? this._parsed : parseDocument(value);
-    if (isOffsetInCodeOrComment(parsed, caret)) return false;
-    const context = {
+    if (isOffsetInCodeOrComment(parsed, caret)) return null;
+    return {
       origin: "source",
       before: value,
       caret,
@@ -586,16 +592,86 @@ export class SourceSurface {
       markdownStart: caret + insertion.indexOf(markdown),
       beforeFocus: { kind: "source", start: caret, end: caret }
     };
-    event.preventDefault();
+  }
+
+  _applyPastedImageContext(context) {
+    if (!context) return false;
     this._options.beforeImagePaste?.(context);
     try {
       // The editor's scoped paste history owns undo/redo for automatic conversion; avoid a
       // second native browser history entry for the same insertion.
-      this.insertText(insertion, { native: false });
+      this.insertText(context.insertion, { native: false });
     } finally {
       this._options.afterImagePaste?.(context);
     }
     return true;
+  }
+
+  /** Converts or probes a pasted image URL on an empty source line before native insertion. */
+  _tryPasteImageMarkdown(event, text) {
+    if (this._composing) return false;
+    if (isDataImageUrl(text)) {
+      const blockedPlan = this._imagePastePlan(text);
+      if (blockedPlan?.kind === "blocked") {
+        event.preventDefault();
+        this._options.onImagePasteWarning?.(blockedPlan.warning ?? "");
+        return true;
+      }
+    }
+    if (this._options.allowImagePaste?.() !== true) return false;
+    const plan = this._imagePastePlan(text);
+    if (!plan) return false;
+    if (plan.kind === "blocked") {
+      event.preventDefault();
+      this._options.onImagePasteWarning?.(plan.warning ?? "");
+      return true;
+    }
+    if (plan.kind === "markdown") {
+      const context = this._pastedImageContext(plan.markdown);
+      if (!context) return false;
+      event.preventDefault();
+      this._applyPastedImageContext(context);
+      return true;
+    }
+    if (plan.kind !== "probe") return false;
+    const context = this._pastedImageContext(plan.markdownOnLoad);
+    if (!context) return false;
+    event.preventDefault();
+    Promise.resolve(plan.promise).then(
+      loaded => this._finishProbePaste(plan, context, loaded === true),
+      () => this._finishProbePaste(plan, context, false)
+    );
+    return true;
+  }
+
+  _finishProbePaste(plan, context, loaded) {
+    if (this._destroyed) return;
+    const current = this.getValue();
+    const selection = this.getSelection();
+    const unchanged = current === context.before
+      && selection.start === context.caret
+      && selection.end === context.caret;
+    const linkText = typeof plan.linkText === "string" && plan.linkText ? plan.linkText : plan.url;
+    if (loaded && unchanged) {
+      this._applyPastedImageContext(context);
+      return;
+    }
+    if (loaded) {
+      // Something changed while the image was loading. Only convert if the caret is still on
+      // an eligible empty line; otherwise fall through to an ordinary link without touching
+      // any text the user has typed meanwhile.
+      const nextContext = selection.start === selection.end
+        ? this._pastedImageContext(plan.markdownOnLoad)
+        : null;
+      if (nextContext) {
+        this._applyPastedImageContext(nextContext);
+        return;
+      }
+    }
+    const offset = unchanged
+      ? context.caret
+      : Math.max(0, Math.min(current.length, context.caret));
+    this.replaceRange(offset, offset, linkText);
   }
 
   _syncScroll() {

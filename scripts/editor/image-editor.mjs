@@ -12,7 +12,7 @@
 
 import { imageSections } from "../document/image-layout.mjs";
 import { isOffsetInCodeOrComment, parseDocument } from "../document/parse.mjs";
-import { noteImagePath, standaloneImageLineInsertion } from "../image-url.mjs";
+import { isDataImageUrl, noteImagePath, standaloneImageLineInsertion } from "../image-url.mjs";
 import {
   finishCaption,
   removeImageKeepCaption,
@@ -212,15 +212,18 @@ function splitGaps(body, sections) {
 
 export class ImageEditor {
   constructor({
-    t, onBodyChange, pasteImageMarkdown = null,
-    beforeImagePaste = null, afterImagePaste = null
+    t, onBodyChange, pasteImageMarkdown = null, imagePastePlan = null,
+    beforeImagePaste = null, afterImagePaste = null, onImagePasteWarning = null
   } = {}) {
     this._t = typeof t === "function" ? t : null;
     this._onBodyChange = typeof onBodyChange === "function" ? onBodyChange : null;
     this._pasteImageMarkdown = typeof pasteImageMarkdown === "function"
       ? pasteImageMarkdown : null;
+    this._imagePastePlan = typeof imagePastePlan === "function" ? imagePastePlan : null;
     this._beforeImagePaste = typeof beforeImagePaste === "function" ? beforeImagePaste : null;
     this._afterImagePaste = typeof afterImagePaste === "function" ? afterImagePaste : null;
+    this._onImagePasteWarning = typeof onImagePasteWarning === "function"
+      ? onImagePasteWarning : null;
     this._body = "";
     this._sections = [];
     this._gaps = [];
@@ -788,6 +791,16 @@ export class ImageEditor {
       this._syncCaption(index, input, { fromInput: true });
     });
     input.addEventListener("keydown", event => this._onCaptionKeydown(index, input, event));
+    input.addEventListener("paste", event => {
+      if (this._readOnly || this._composing || event?.isComposing || event?.defaultPrevented) return;
+      let text = "";
+      try { text = event?.clipboardData?.getData?.("text/plain") ?? ""; } catch { text = ""; }
+      if (!isDataImageUrl(text)) return;
+      const plan = this._planImagePaste(text);
+      if (plan?.kind !== "blocked") return;
+      event.preventDefault();
+      this._onImagePasteWarning?.(plan.warning ?? "");
+    });
     input.addEventListener("compositionstart", () => this._beginComposition(input));
     input.addEventListener("compositionend", () => {
       this._endComposition(input);
@@ -917,25 +930,13 @@ export class ImageEditor {
     autoResize(element);
   }
 
-  /** Converts a pasted direct image URL on an empty visual text line before native insertion. */
-  _onGapPaste(index, element, event) {
-    if (this._readOnly || this._composing || event?.isComposing || event?.defaultPrevented) return;
-    if (!this._pasteImageMarkdown) return;
-    let text = "";
-    try {
-      text = event?.clipboardData?.getData?.("text/plain") ?? "";
-    } catch {
-      text = "";
-    }
-    if (!text) return;
-    const markdown = this._pasteImageMarkdown(text);
-    if (!markdown) return;
-    const value = element.value;
-    const start = element.selectionStart ?? 0;
-    const end = element.selectionEnd ?? start;
-    const insertion = standaloneImageLineInsertion(value, start, markdown);
-    if (!insertion) return;
-    if (isOffsetInCodeOrComment(parseDocument(value), start)) return;
+  _planImagePaste(text) {
+    if (this._imagePastePlan) return this._imagePastePlan(text) ?? null;
+    const markdown = this._pasteImageMarkdown?.(text);
+    return markdown ? { kind: "markdown", markdown } : null;
+  }
+
+  _applyGapImagePaste(index, element, insertion, start, end) {
     const afterFocus = { kind: "gap", index: index + 1, offset: 0 };
     const context = {
       origin: "visual",
@@ -943,7 +944,6 @@ export class ImageEditor {
       beforeFocus: { kind: "gap", index, offset: start },
       afterFocus
     };
-    event.preventDefault();
     this._beforeImagePaste?.(context);
     try {
       // The editor's scoped paste history owns undo/redo for automatic conversion; do not
@@ -954,6 +954,85 @@ export class ImageEditor {
     } finally {
       this._afterImagePaste?.(context);
     }
+  }
+
+  /** Converts or probes a pasted image URL on an empty visual text line before native insertion. */
+  _onGapPaste(index, element, event) {
+    if (this._readOnly || this._composing || event?.isComposing || event?.defaultPrevented) return;
+    if (!this._imagePastePlan && !this._pasteImageMarkdown) return;
+    let text = "";
+    try {
+      text = event?.clipboardData?.getData?.("text/plain") ?? "";
+    } catch {
+      text = "";
+    }
+    if (!text) return;
+    const plan = this._planImagePaste(text);
+    if (!plan) return;
+    if (plan.kind === "blocked") {
+      event.preventDefault();
+      this._onImagePasteWarning?.(plan.warning ?? "");
+      return;
+    }
+    const value = element.value;
+    const start = element.selectionStart ?? 0;
+    const end = element.selectionEnd ?? start;
+    if (plan.kind === "probe") {
+      if (start !== end) return;
+      const trial = standaloneImageLineInsertion(value, start, plan.markdownOnLoad);
+      if (!trial) return;
+      if (isOffsetInCodeOrComment(parseDocument(value), start)) return;
+      event.preventDefault();
+      const snapshot = { value, start, end };
+      Promise.resolve(plan.promise).then(
+        loaded => this._finishGapProbePaste(index, element, plan, snapshot, loaded === true),
+        () => this._finishGapProbePaste(index, element, plan, snapshot, false)
+      );
+      return;
+    }
+    if (plan.kind !== "markdown") return;
+    const markdown = plan.markdown;
+    const insertion = standaloneImageLineInsertion(value, start, markdown);
+    if (!insertion) return;
+    if (isOffsetInCodeOrComment(parseDocument(value), start)) return;
+    event.preventDefault();
+    this._applyGapImagePaste(index, element, insertion, start, end);
+  }
+
+  _finishGapProbePaste(index, element, plan, snapshot, loaded) {
+    if (this._destroyed) return;
+    const currentIndex = this._gaps.findIndex(gap => gap.element === element);
+    if (currentIndex < 0) return;
+    const current = element.value;
+    const selectionStart = element.selectionStart ?? 0;
+    const selectionEnd = element.selectionEnd ?? selectionStart;
+    const unchanged = current === snapshot.value
+      && selectionStart === snapshot.start
+      && selectionEnd === snapshot.end;
+    const linkText = typeof plan.linkText === "string" && plan.linkText ? plan.linkText : plan.url;
+    if (loaded && unchanged) {
+      const insertion = standaloneImageLineInsertion(current, snapshot.start, plan.markdownOnLoad);
+      if (insertion) {
+        this._applyGapImagePaste(currentIndex, element, insertion, snapshot.start, snapshot.end);
+        return;
+      }
+    }
+    if (loaded) {
+      if (selectionStart === selectionEnd) {
+        const insertion = standaloneImageLineInsertion(current, selectionStart, plan.markdownOnLoad);
+        if (insertion && !isOffsetInCodeOrComment(parseDocument(current), selectionStart)) {
+          this._applyGapImagePaste(currentIndex, element, insertion, selectionStart, selectionEnd);
+          return;
+        }
+      }
+    }
+    const offset = unchanged
+      ? snapshot.start
+      : Math.max(0, Math.min(current.length, snapshot.start));
+    const rangeEnd = unchanged ? snapshot.end : offset;
+    element.setRangeText(linkText, offset, rangeEnd, "end");
+    const caret = offset + linkText.length;
+    this._syncGap(currentIndex, element, { kind: "gap", index: currentIndex, offset: caret });
   }
 
   _syncCaption(index, input, { fromInput = false } = {}) {

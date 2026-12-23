@@ -16,6 +16,33 @@ export function noteImageUrl(input) {
 const DIRECT_IMAGE_EXTENSION = /\.(?:png|jpe?g|gif|webp|avif)$/i;
 
 /**
+ * One plain HTTP(S) URL from a clipboard paste, under 1000 characters, with no credentials,
+ * internal whitespace or extra text. Pure text validation; callers decide whether to probe.
+ */
+export function pastedHttpUrl(input) {
+  if (typeof input !== "string") return null;
+  const value = input.trim();
+  if (!value || value.length >= 1000 || /\s/.test(value)) return null;
+  if (!/^https?:\/\//i.test(value)) return null;
+  const normalized = noteImageUrl(value);
+  if (!normalized || normalized.length >= 1000) return null;
+  try {
+    const url = new URL(normalized);
+    if (url.username || url.password) return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
+/** A pasted single data:image URL. Never inserted as note content. */
+export function isDataImageUrl(input) {
+  if (typeof input !== "string") return false;
+  const value = input.trim();
+  return /^data:image\//i.test(value) && !/\s/.test(value);
+}
+
+/**
  * A single direct HTTP(S) image URL suitable for implicit conversion on paste. Pure text
  * validation: no fetching/probing. Rejects credentials, internal whitespace, non-http(s)
  * schemes, ordinary links without a direct image extension, and mixed clipboard text.
@@ -35,6 +62,49 @@ export function directPastedImageUrl(input) {
   } catch {
     return null;
   }
+}
+
+/**
+ * Test-loads an image URL in the browser. Resolves true only after the browser reports the
+ * image loaded; rejects/aborts/errors/timeouts resolve false. No server request is made.
+ */
+export function probeImageUrl(url, { ImageCtor = null, timeoutMs = 10000 } = {}) {
+  return new Promise(resolve => {
+    let settled = false;
+    let timer = null;
+    let image = null;
+    const finish = value => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) {
+        try { clearTimeout(timer); } catch { /* constrained */ }
+      }
+      if (image) {
+        image.onload = null;
+        image.onerror = null;
+        image.onabort = null;
+      }
+      resolve(value);
+    };
+    try {
+      const Ctor = ImageCtor ?? globalThis.Image;
+      if (typeof Ctor !== "function") {
+        finish(false);
+        return;
+      }
+      image = new Ctor();
+      image.onload = () => finish(true);
+      image.onerror = () => finish(false);
+      image.onabort = () => finish(false);
+      if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+        timer = setTimeout(() => finish(false), timeoutMs);
+        timer?.unref?.();
+      }
+      image.src = url;
+    } catch {
+      finish(false);
+    }
+  });
 }
 
 /**

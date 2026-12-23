@@ -515,6 +515,7 @@
   "JN.Editor.AddTitleGhost": "Добавить заголовок…",
   "JN.Editor.EditingYou": "Редактирование · Вы",
   "JN.Editor.CopyText": "Копировать текст",
+  "JN.Editor.DataImagePasteWarning": "Данные изображения из буфера вставить нельзя. Скопируйте веб-ссылку.",
   "JN.Editor.AltText": "Альтернативный текст",
   "JN.Editor.ImageURLOrPath": "URL изображения или путь к файлу",
   "JN.Editor.ImageEmptyReason": "Вставьте URL изображения или выберите файл в Foundry.",
