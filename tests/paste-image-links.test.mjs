@@ -208,8 +208,11 @@ test("source paste never overwrites text typed while the image probe is loading"
   }
 });
 
-test("pasting data:image warns and inserts nothing in source, visual gaps and captions", async () => {
+test("pasting data:image warns via Foundry notifications and inserts nothing in source, visual gaps and captions", async () => {
   let probeCalls = 0;
+  const warnings = [];
+  const previousUi = globalThis.ui;
+  globalThis.ui = { notifications: { warn: message => warnings.push(message) } };
   const env = await openEditor("![](worlds/w/a.webp)\nCaption\n\nBody", {
     probeImageUrl: () => { probeCalls += 1; return Promise.resolve(true); }
   });
@@ -225,8 +228,8 @@ test("pasting data:image warns and inserts nothing in source, visual gaps and ca
     const gapEvent = pasteText(gap, dataUrl);
     assert.equal(gapEvent.defaultPrevented, true);
     assert.equal(editor._session.body, body);
-    assert.equal(hint.hidden, false);
-    assert.equal(hint.textContent, STRINGS["JN.Editor.DataImagePasteWarning"]);
+    assert.deepEqual(warnings, [STRINGS["JN.Editor.DataImagePasteWarning"]]);
+    assert.equal(hint.hidden, true, "the usual Foundry notification replaces the inline hint");
 
     const caption = editor.element.querySelector(".jn-image-caption-input");
     caption.focus();
@@ -241,10 +244,17 @@ test("pasting data:image warns and inserts nothing in source, visual gaps and ca
     const sourceEvent = pasteText(source, dataUrl);
     assert.equal(sourceEvent.defaultPrevented, true);
     assert.equal(editor._session.body, body);
-    assert.equal(hint.hidden, false);
+    assert.equal(hint.hidden, true);
+    assert.deepEqual(warnings, [
+      STRINGS["JN.Editor.DataImagePasteWarning"],
+      STRINGS["JN.Editor.DataImagePasteWarning"],
+      STRINGS["JN.Editor.DataImagePasteWarning"]
+    ]);
     assert.equal(probeCalls, 0, "data:image is rejected before any network probe");
   } finally {
     await closeEditor(env);
+    if (previousUi === undefined) delete globalThis.ui;
+    else globalThis.ui = previousUi;
   }
 });
 

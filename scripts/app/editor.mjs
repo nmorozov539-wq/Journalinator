@@ -660,7 +660,7 @@ export default class NoteEditor {
       allowImagePaste: () => this.root.dataset.editorMode !== "visual" && !this._imageSourceMode,
       pasteImageMarkdown: text => pastedImageMarkdown(text),
       imagePastePlan: text => this._imagePastePlan(text),
-      onImagePasteWarning: warning => this._setHint(warning),
+      onImagePasteWarning: warning => this._notifyImagePasteWarning(warning),
       beforeImagePaste: context => this._beforeImagePaste(context),
       afterImagePaste: context => this._afterImagePaste(context)
     });
@@ -678,7 +678,7 @@ export default class NoteEditor {
       onBodyChange: ({ body, focus }) => this._applyVisualBody(body, focus),
       pasteImageMarkdown: text => pastedImageMarkdown(text),
       imagePastePlan: text => this._imagePastePlan(text),
-      onImagePasteWarning: warning => this._setHint(warning),
+      onImagePasteWarning: warning => this._notifyImagePasteWarning(warning),
       beforeImagePaste: context => this._beforeImagePaste(context),
       afterImagePaste: context => this._afterImagePaste(context),
       onEditHistory: entry => this._recordVisualEditHistory(entry)
@@ -733,6 +733,17 @@ export default class NoteEditor {
       markdownOnLoad,
       promise
     };
+  }
+
+  _notifyImagePasteWarning(warning) {
+    const message = typeof warning === "string" ? warning : "";
+    if (!message) return;
+    const notifications = globalThis.ui?.notifications;
+    if (typeof notifications?.warn === "function") {
+      notifications.warn(message);
+      return;
+    }
+    this._setHint(message);
   }
 
   // --- Input and document state ----------------------------------------------------------
