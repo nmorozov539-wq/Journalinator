@@ -40,3 +40,25 @@ Clean checkout on `funny-branch` at `683bc58`; ran `npm install --no-package-loc
 **Not verified in live Foundry:** nothing was tried in live Foundry. No Foundry instance was launched; shared/private desks, editor, permissions, UI and camera behavior were not checked, and no new localization strings were needed.
 
 **Open problems:** none for Phase 0. Live Foundry verification remains for the phases that require it.
+
+## Phase 1 — quick wins (23 December 2026)
+
+**Changed (one commit per item):**
+
+1. **Search rows** (`13a066f`): the result menu keeps the panel's fixed width, hides horizontal overflow, and gives the title line, snippet line and long create-query row explicit `overflow: hidden`, `text-overflow: ellipsis` and `white-space: nowrap`; the copy cell now fills and can shrink. Updated `styles/journal/core.css`, `styles/toolrail.css` and added a regression test in `tests/app-search.test.mjs`. (The pre-change headless live row did not visibly widen, but the layout now explicitly guarantees each row is one clipped title line plus one clipped snippet line.)
+2. **Focus zoom** (`43a7dde`): `focusNote` now uses the existing camera travel with a note navigation target in `scripts/app/canvas/desk-camera.mjs`. Sub-100% zoom rises to 100% (capped by the display's native zoom), 100%+ zoom is kept, and an oversized note zooms out just enough to fit; the rotated card bounds are centered. Selection stays immediate; note travel cancels if the card disappears. Updated `tests/navigation-travel.test.mjs` and `tests/desk-camera.test.mjs`.
+3. **Pause blur** (`328c3de`): reproduced in live Foundry. Cause: Foundry's dark theme renders `.application .window-content` with `backdrop-filter: blur(4px)` over a translucent `.application` background (`--background: var(--color-cool-5-90)`), so the native FilePicker window over a paused world shows the pause label through it as a large blurred shape. `scripts/image-picker.mjs` now adds `body.jn-file-picker-open` only while a module-opened picker is active and clears it on selection, close or failure; scoped CSS in `styles/journal/core.css` makes `#file-picker.application` opaque `var(--color-cool-5)` and removes the backdrop filter. Added coverage in `tests/image-picker.test.mjs`.
+4. **External image links** (`6cef55b`, no code change): verified in live Foundry for GM and player on both shared and private desks. Pasting a direct image URL with the real clipboard onto an empty line converted it to standalone `![](https://...)` Markdown, switched to visual mode and persisted. Player file uploads remain cut.
+
+**Verification:**
+
+- Node v26.15.0: `npm test` — **2683 tests, 2683 pass, 0 fail, 0 cancelled, 0 skipped** (121463 ms). `npm run check` — passed.
+- Live Foundry v14.367 (local temporary copy of the lab world, headless Chromium, world paused):
+  - Search rows on shared and private desks: 280px panel / 262px menu stayed fixed; long untitled title (400-character unbroken body), long titled snippet, and a 240-character unbroken query in the create row all clipped with ellipses and had no horizontal overflow.
+  - Focus jumps on shared and private desks: below-100% zoom animated to 100% centered; an oversized shared card (`700×1400`) zoomed out to ~0.505 to fit centered; private note jump to 100% centered.
+  - Paused world + module-opened native FilePicker: picker background computed opaque `rgb(11, 10, 19)`, `.window-content` backdrop blur `none`, pause label no longer blurred through the window; selecting `worlds/jn-lab/assets/test-image.webp` returned that path and cleared the body class.
+  - External URL paste: GM shared, GM private, player shared and player private all produced `![](https://example.com/…)` and stored the expected body.
+
+**Not verified in live Foundry:** search, focus and pause-blur checks were run as GM on both desks; external URL paste was also run as player on both desks. No hardware-accelerated GPU browser (headless Chromium reported hardware acceleration disabled), no high-DPR display, no simultaneous multi-client editing during search/focus/pause, and pasted external image URLs were not fetched over the network. Player file uploads were left cut and not retested.
+
+**Open problems:** none found for Phase 1.
