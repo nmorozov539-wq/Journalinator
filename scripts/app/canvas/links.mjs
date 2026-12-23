@@ -436,7 +436,6 @@ export function createLinkController(host) {
     if (host.previewPath) host.svg.appendChild(host.previewPath);
     if (host.previewPin) host.svg.appendChild(host.previewPin);
     if (host.edgePin) host.svg.appendChild(host.edgePin);
-    if (host.draftPins) host.svg.appendChild(host.draftPins);
     if (host.routePreview) host.svg.appendChild(host.routePreview);
     if (host.routePreviewPin) host.svg.appendChild(host.routePreviewPin);
     if (!deferMaskSync) syncMaskState();
@@ -765,6 +764,17 @@ export function createLinkController(host) {
     link.my = center.y;
   }
 
+  /** Extend the fade-mask bounds over every pin-link endpoint, including far free pins. */
+  function extendMaskForPinLinks(extend, boxes) {
+    for (const link of Object.values(host.layout?.pinLinks ?? {})) {
+      if (!link) continue;
+      for (const ref of [link.source, link.target]) {
+        const point = ref ? host._pinPoint?.(ref, boxes) : null;
+        if (point) extend(point.x, point.y);
+      }
+    }
+  }
+
   /** Updates mask bounds and polygon points without replacing the mask element. */
   function updateThreadMask(boxes, threads, { dirtyIds = null } = {}) {
     if (!maskEl || !maskRectEl) {
@@ -819,6 +829,7 @@ export function createLinkController(host) {
       extend(end.x, end.y);
       for (const point of waypoints ?? pins ?? []) extend(point.x, point.y);
     }
+    extendMaskForPinLinks(extend, boxes);
     if (!Number.isFinite(left)) left = top = right = bottom = 0;
     const pad = 320;
     const width = Math.max(1, right - left + pad * 2);
@@ -879,6 +890,7 @@ export function createLinkController(host) {
       extend(end.x, end.y);
       for (const point of waypoints ?? pins ?? []) extend(point.x, point.y);
     }
+    extendMaskForPinLinks(extend, boxes);
     if (!Number.isFinite(left)) left = top = right = bottom = 0;
     // Include the maximum travel of a pulled thread and its control points.
     const pad = 320;

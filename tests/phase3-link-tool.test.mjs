@@ -61,6 +61,9 @@ const rightDrag = (canvas, from, to, back = null) => {
 const mount = (callbacks = {}, layoutExtra = {}) => {
   const notes = [makeNote("noteA"), makeNote("noteB")];
   const layout = {
+    subBoards: {
+      board: { x: 0, y: 0, width: 1200, height: 900, name: "Board", createdBy: gm.id }
+    },
     cards: {
       noteA: makeCard(100, 100),
       noteB: makeCard(500, 100),
@@ -137,6 +140,18 @@ test("right press never cancels Pin, Link or Note tools; right-drag pans and rig
   } finally { cleanup(canvas); }
 });
 
+test("disarming the Link tool notifies the host rail state", () => {
+  const changes = [];
+  const { canvas } = mount({ onLinkToolChange: active => changes.push(active) });
+  try {
+    canvas.toggleLinkTool();
+    assert.deepEqual(changes, [true]);
+    rightClick(canvas.root, 700, 500);
+    assert.equal(canvas.linkPlacement, null);
+    assert.deepEqual(changes, [true, false]);
+  } finally { cleanup(canvas); }
+});
+
 test("right-click backs out a pin thread before the armed Pin tool", () => {
   const { canvas } = mount();
   try {
@@ -186,6 +201,9 @@ test("link tool stays armed across threads and supports note, middle-pin and fre
     const [p2x, p2y] = client(canvas, 430, 500);
     leftClick(canvas.root, p2x, p2y);
     assert.equal(canvas.draftPins.querySelectorAll("[data-link-draft-index]").length, 2);
+    const draftPin = canvas.draftPins.querySelector('[data-link-draft-index="1"]');
+    assert.ok(draftPin.classList.contains("jn-pin"), "draft pins reuse the real pin button look");
+    assert.ok(draftPin.classList.contains("jn-board-pin-control"));
     leftClick(cardB, 600, 150);
     assert.deepEqual(actions.at(-1), {
       type: "path", sourceRef: "n:noteA:main", targetRef: "n:noteB:main",
@@ -287,6 +305,67 @@ test("locked notes refuse with a warning and keep the Link tool armed", () => {
     assert.equal(links.length + actions.length, 0, "locked note creates nothing");
     assert.ok(canvas.linkPlacement, "Link tool stays armed");
     assert.equal(canvas.linkPlacement.nodes.length, 0, "the refused finish drops the unfinished thread");
+  } finally { cleanup(canvas); }
+});
+
+test("clicking a pin as a link endpoint leaves no orphan thread preview", () => {
+  const actions = [];
+  const { canvas } = mount(
+    { onBoardPinAction: action => actions.push(action) },
+    { pins: { free: { noteId: "", x: 900, y: 400, isDefault: false, createdBy: gm.id } } }
+  );
+  try {
+    canvas.toggleLinkTool();
+    const cardA = cardEl(canvas, "noteA");
+    const freePin = canvas.pinLayer.querySelector('[data-pin-ref="p:free"]');
+    assert.ok(freePin);
+    leftClick(cardA, 200, 150);
+    assert.equal(canvas.svg.querySelectorAll(".jn-link-preview").length, 1);
+    // Pointerdown on a direct pin starts its pin-thread preview too; it must replace, not orphan, the link preview.
+    leftClick(freePin, 900, 400);
+    assert.equal(canvas.svg.querySelectorAll(".jn-link-preview").length, 0,
+      "no stray preview thread is left behind");
+    assert.deepEqual(actions.at(-1)?.type, "path");
+    assert.deepEqual([actions.at(-1)?.sourceRef, actions.at(-1)?.targetRef, actions.at(-1)?.pins],
+      ["n:noteA:main", "p:free", []]);
+  } finally { cleanup(canvas); }
+});
+
+test("link tool refuses new pins outside a board and keeps the unfinished thread", () => {
+  const actions = [];
+  const warnings = [];
+  const { canvas } = mount({
+    onBoardPinAction: action => actions.push(action)
+  });
+  try {
+    const originalWarn = ui.notifications.warn;
+    ui.notifications.warn = message => warnings.push(String(message));
+    try {
+      canvas.toggleLinkTool();
+      const cardA = cardEl(canvas, "noteA");
+      const cardB = cardEl(canvas, "noteB");
+      // Starting on empty desk outside the board places nothing.
+      const [offX, offY] = client(canvas, 1500, 400);
+      leftClick(canvas.root, offX, offY);
+      assert.equal(canvas.linkPlacement.nodes.length, 0);
+      assert.equal(canvas.draftPins.childElementCount, 0);
+      assert.ok(warnings.length > 0, "off-board clicks warn");
+      // A middle pin click outside the board leaves the thread on its valid start.
+      leftClick(cardA, 200, 150);
+      warnings.length = 0;
+      leftClick(canvas.root, offX, offY);
+      assert.equal(canvas.linkPlacement.nodes.length, 1);
+      assert.equal(canvas.draftPins.childElementCount, 0);
+      assert.ok(warnings.length > 0);
+      // The thread can still finish on the board.
+      const [onX, onY] = client(canvas, 300, 420);
+      leftClick(canvas.root, onX, onY);
+      assert.equal(canvas.draftPins.childElementCount, 1, "on-board draft pin is shown");
+      leftClick(cardB, 600, 150);
+      assert.deepEqual(actions.at(-1).pins, [{ x: 300, y: 420 }]);
+    } finally {
+      ui.notifications.warn = originalWarn;
+    }
   } finally { cleanup(canvas); }
 });
 

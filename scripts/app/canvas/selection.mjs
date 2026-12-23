@@ -135,6 +135,10 @@ export function createSelectionController(host) {
 
   function finishSelection(drag, clientX, clientY) {
     host.selectionBox.style.display = "none";
+    if (host.selectBoardsOnly) {
+      setSelection([], null, [], [], []);
+      return;
+    }
     if (drag.moved <= DRAG_THRESHOLD) {
       setSelection([], null, [], [], []);
       return;

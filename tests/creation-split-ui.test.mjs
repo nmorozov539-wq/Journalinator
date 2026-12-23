@@ -460,9 +460,11 @@ test("selection mode is an accessible shell whose state survives rerenders and v
     assert.ok(details);
     const all = details.querySelector('[data-selection-mode="all"]');
     const pins = details.querySelector('[data-selection-mode="pins"]');
+    const boards = details.querySelector("[data-selection-boards]");
     const exclude = details.querySelector("[data-selection-exclude-main]");
     assert.equal(all.checked, true);
     assert.equal(pins.checked, false);
+    assert.equal(boards.checked, false);
     assert.equal(exclude.closest("label").hidden, true);
 
     pins.checked = true;
@@ -472,18 +474,34 @@ test("selection mode is an accessible shell whose state survives rerenders and v
     exclude.checked = true;
     exclude.dispatchEvent(new Event("change", { bubbles: true }));
 
+    boards.checked = true;
+    boards.dispatchEvent(new Event("change", { bubbles: true }));
+    assert.equal(app._selectBoardsOnly, true);
+    assert.equal(app._sharedCanvas().selectBoardsOnly, true, "Boards only reaches the shared canvas");
+    assert.equal(details.classList.contains("on"), true, "Boards only marks the selection control active");
+    assert.equal(pins.checked, false, "mode radios yield while Boards only is active");
+
     await redraw();
     details = host.querySelector(".journalinator-selection-mode");
-    assert.equal(details.querySelector('[data-selection-mode="pins"]').checked, true);
-    assert.equal(details.querySelector("[data-selection-exclude-main]").checked, true);
-    assert.equal(details.querySelector("[data-selection-exclude-main]").closest("label").hidden, false);
+    assert.equal(details.querySelector("[data-selection-boards]").checked, true);
+    assert.equal(details.querySelector('[data-selection-mode="pins"]').checked, false);
+    assert.equal(details.querySelector("[data-selection-exclude-main]").closest("label").hidden, true);
 
     host.querySelector('.jn-view-option[data-view="private"]').click();
     assert.equal(await waitFor(() => host.querySelector(".journalinator-selection-mode")), true);
     details = host.querySelector(".journalinator-selection-mode");
-    assert.equal(details.querySelector('[data-selection-mode="pins"]').checked, true,
-      "selection mode survives a view switch");
+    assert.equal(details.querySelector("[data-selection-boards]").checked, true,
+      "Boards only survives a view switch");
+    assert.equal(app._privateWorkspace().canvas.selectBoardsOnly, true);
+
+    // Turning the checkbox off restores the saved mode and its exclude option.
+    const privateBoards = details.querySelector("[data-selection-boards]");
+    privateBoards.checked = false;
+    privateBoards.dispatchEvent(new Event("change", { bubbles: true }));
+    assert.equal(app._selectBoardsOnly, false);
+    assert.equal(details.querySelector('[data-selection-mode="pins"]').checked, true);
     assert.equal(details.querySelector("[data-selection-exclude-main]").checked, true);
+    assert.equal(details.querySelector("[data-selection-exclude-main]").closest("label").hidden, false);
   } finally {
     app._onClose();
   }

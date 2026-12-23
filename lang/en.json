@@ -485,6 +485,7 @@
   "JN.Selection.ModeNotes": "Notes",
   "JN.Selection.ModeLinks": "Links",
   "JN.Selection.ModePins": "Pins only",
+  "JN.Selection.OnlyBoards": "Boards only",
   "JN.Selection.ExcludeMainPins": "Exclude main pins",
   "JN.Note.AddImage": "Add image",
   "JN.Note.ProfileIncompleteNotice": "Profile needs a title and portrait; showing readable Markdown.",

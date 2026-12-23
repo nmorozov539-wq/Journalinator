@@ -105,6 +105,8 @@ function block(event) {
 
 export function createLaserController(host) {
   let root, surface, board, view, win, handlers, hook, layer, frame;
+  let frameLayer = null;
+  const controlFrames = new Map();
   let armed = false;
   let pointer = null;
   let suppressClick = false;
@@ -142,7 +144,7 @@ export function createLaserController(host) {
     let element = null;
     if (hit && surface.contains(hit)) {
       const control = hit.closest(CONTROLS);
-      if (control && !control.matches(LASER_BUTTON) && !control.closest(".jn-note-body") && visible(control)) {
+      if (control && !control.closest(".jn-note-body") && visible(control)) {
         const key = controlKey(control, surface, board);
         element = control;
         if (key && controlAtKey(surface, board, key) === control) target = { kind: "control", key };
@@ -223,13 +225,67 @@ export function createLaserController(host) {
     addHighlight(targets, name, state.color);
   }
 
+  function ensureFrameLayer() {
+    const doc = root?.ownerDocument ?? surface?.ownerDocument;
+    if (!doc?.body) return null;
+    if (!frameLayer?.isConnected) {
+      frameLayer = doc.createElement("div");
+      frameLayer.className = "jn-laser-frames";
+      frameLayer.setAttribute("aria-hidden", "true");
+      frameLayer.style.cssText = "position:fixed;inset:0;z-index:2147483000;pointer-events:none;";
+      doc.body.append(frameLayer);
+    }
+    return frameLayer;
+  }
+
+  function removeControlFrame(element) {
+    const frameEl = controlFrames.get(element);
+    if (frameEl) frameEl.remove();
+    controlFrames.delete(element);
+  }
+
+  function clearControlFrames() {
+    for (const frameEl of controlFrames.values()) frameEl.remove();
+    controlFrames.clear();
+    frameLayer?.remove();
+    frameLayer = null;
+  }
+
+  function syncControlFrame(element, colors, layer) {
+    let frameEl = controlFrames.get(element);
+    if (!frameEl) {
+      frameEl = element.ownerDocument.createElement("div");
+      frameEl.className = "jn-laser-frame";
+      frameEl.setAttribute("aria-hidden", "true");
+      frameEl.style.cssText = "position:fixed;box-sizing:border-box;pointer-events:none;";
+      layer.append(frameEl);
+      controlFrames.set(element, frameEl);
+    }
+    const rect = element.getBoundingClientRect?.();
+    if (!rect) return;
+    const style = win?.getComputedStyle?.(element);
+    const radius = style?.borderRadius || style?.getPropertyValue?.("border-top-left-radius") || "7px";
+    const rings = [...new Set(colors)].map((color, i) => {
+      const width = 5 + i * 3;
+      return `0 0 0 ${width}px ${color}`;
+    });
+    frameEl.style.left = `${rect.left}px`;
+    frameEl.style.top = `${rect.top}px`;
+    frameEl.style.width = `${rect.width}px`;
+    frameEl.style.height = `${rect.height}px`;
+    frameEl.style.borderRadius = radius;
+    frameEl.style.boxShadow = rings.join(", ");
+  }
+
   function applyHighlights(targets) {
     for (const element of highlighted) {
       if (targets.has(element)) continue;
       element.classList.remove("jn-laser-highlight");
       element.style.removeProperty("--jn-laser-rings");
       highlighted.delete(element);
+      removeControlFrame(element);
     }
+    let layer = null;
     for (const [element, colors] of targets) {
       const scale = element.closest(".jn-world") ? board.view.k : 1;
       const rings = [...new Set(colors)].map((color, i) => {
@@ -239,6 +295,20 @@ export function createLaserController(host) {
       element.style.setProperty("--jn-laser-rings", rings.join(", "));
       element.classList.add("jn-laser-highlight");
       highlighted.add(element);
+      if (element.matches?.(CONTROLS)) {
+        // Draw control highlights in a fixed overlay so panel/rail overflow cannot clip the frame.
+        layer ??= ensureFrameLayer();
+        if (layer) syncControlFrame(element, colors, layer);
+      } else {
+        removeControlFrame(element);
+      }
+    }
+    for (const element of [...controlFrames.keys()]) {
+      if (!targets.has(element) || !element.isConnected) removeControlFrame(element);
+    }
+    if (!controlFrames.size && frameLayer) {
+      frameLayer.remove();
+      frameLayer = null;
     }
   }
 
@@ -331,6 +401,7 @@ export function createLaserController(host) {
     setArmed(false);
     pointers.clear();
     applyHighlights(new Map());
+    clearControlFrames();
     layer?.remove();
     layer = null;
     if (frame != null) win.cancelAnimationFrame(frame);

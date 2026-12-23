@@ -83,6 +83,7 @@ export function renderShellHTML({
   layoutFilter,
   selectionMode,
   excludeMainPins,
+  selectBoardsOnly = false,
   sharedPinActive,
   privatePinActive,
   creationName,
@@ -143,6 +144,7 @@ export function renderShellHTML({
           layoutFilter,
           selectionMode,
           excludeMainPins,
+          selectBoardsOnly,
           sharedPinActive,
           privatePinActive,
           searchPanel: renderSearchBox({

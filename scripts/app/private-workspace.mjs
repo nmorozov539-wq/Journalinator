@@ -30,7 +30,7 @@ import * as historyActions from "./private-workspace/history.mjs";
  */
 export default class PrivateWorkspace {
   constructor({
-    onChange, onSelectionChange, onSend, onStamp, onPinToolChange, onBoardToolChange, onCopy,
+    onChange, onSelectionChange, onSend, onStamp, onPinToolChange, onLinkToolChange, onBoardToolChange, onCopy,
     onStampAppearance, resolveNoteAppearance, resolveNoteCreationAppearance,
     resolveCreationAppearance, onUpdateNoteAppearance, onSelectionModeChange, onDeletePins,
     onPlaceNoteAt, onNotePlacementChange, onPanEnd, pickTokenArt
@@ -40,6 +40,7 @@ export default class PrivateWorkspace {
     this.onSend = onSend ?? (() => {});
     this.onStamp = onStamp ?? (() => {});
     this.onPinToolChange = onPinToolChange ?? (() => {});
+    this.onLinkToolChange = onLinkToolChange ?? (() => {});
     this.onSelectionModeChange = onSelectionModeChange ?? (() => {});
     this.onDeletePins = onDeletePins ?? (() => {});
     this.onPlaceNoteAt = typeof onPlaceNoteAt === "function" ? onPlaceNoteAt : null;
@@ -77,6 +78,7 @@ export default class PrivateWorkspace {
       onVisualBoard: action => visualBoardAction(this, action),
       onBoardToolChange: active => onBoardToolChange?.(active),
       onPinToolChange: active => this.onPinToolChange(active),
+      onLinkToolChange: () => this.onLinkToolChange(),
       onSelectionModeChange: mode => this.onSelectionModeChange(mode),
       onDeletePins: plan => this.onDeletePins(plan),
       onDeletePinsBatch: refs => this.deletePins(refs),

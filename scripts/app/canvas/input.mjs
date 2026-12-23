@@ -35,7 +35,7 @@ import { pinnedThreadPath, threadLayerSpecs, THREAD_SPRING_ANIMATION } from "../
 import { threadClasses, threadStrokes, threadStyle, updateThreadTails } from "../../thread-render.mjs";
 import { penCreateFields, updatePenStyle, wheelAdjust, wheelSteps } from "../../link-pen.mjs";
 import { t } from "../../i18n.mjs";
-import { layoutMotionPlacementValid, planLayoutMotion } from "../../visual-boards.mjs";
+import { boardForPoint, layoutMotionPlacementValid, planLayoutMotion } from "../../visual-boards.mjs";
 import { beginLayoutMotionPreview, reconcileLayoutMotion, setMotionInvalidCards } from './motion-preview.mjs';
 import { resolveAttachment, resolveLinkCosmetics } from "../../presentation.mjs";
 import { resolveAuthorColor, gameUserColor } from "../../author-colors.mjs";
@@ -77,6 +77,25 @@ const PROTECTED_UI_SELECTOR = [
 
 function isProtectedUiTarget(target) {
   return !!target?.closest?.(PROTECTED_UI_SELECTOR);
+}
+
+// Right-drag pans the camera over canvas objects (notes, pins, boards, links) even when an
+// inner element stops its own pointerdown events. Real controls and text-entry surfaces keep
+// their native right-click behavior.
+const RIGHT_PAN_BLOCKED_SELECTOR = [
+  ".jn-right-inspector", ".jn-note-editor", ".jn-note-controls", ".jn-note-popover",
+  ".jn-source", ".jn-recovery", ".jn-history-overlay", ".jn-history-dialog",
+  ".jn-image-dialog", ".jn-floating-toolbar", ".jn-floating-popover", ".jn-pin-popover",
+  ".jn-selection-bar", ".jn-board-map", ".jn-lock-unlock", ".jn-route-chooser",
+  ".jn-transfer-popover", PATCH_NOTES_SELECTOR
+].join(", ");
+const RIGHT_PAN_TEXT_SELECTOR = [
+  "input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='button'])",
+  "textarea", "select", "[contenteditable]:not([contenteditable='false'])"
+].join(", ");
+
+function isRightPanBlocked(target) {
+  return !!target?.closest?.(`${RIGHT_PAN_BLOCKED_SELECTOR}, ${RIGHT_PAN_TEXT_SELECTOR}`);
 }
 
 export function cardAtPointer(host, ev) {
@@ -233,6 +252,8 @@ export function createInputController(host) {
    * so what you see while dragging is what the link will be.
    */
   function startLinkPreview() {
+    // Never orphan a previous preview (for example a link-tool preview replaced by a pin drag).
+    endLinkPreview();
     host.previewPath = document.createElementNS("http://www.w3.org/2000/svg", "g");
     host.previewGeometry = null;
     host.previewCanonical = null;
@@ -490,6 +511,11 @@ export function createInputController(host) {
       cancelPinToolFromSecondary(ev);
       return true;
     }
+    if (host.visualBoards?.armed) {
+      host.visualBoards.deactivate();
+      return true;
+    }
+    if (host.callbacks.onSecondaryBackOut?.() === true) return true;
     return false;
   }
 
@@ -833,12 +859,14 @@ export function createInputController(host) {
     host.edgePin.setAttribute("class", "jn-thread-pin jn-edge-preview");
     host.edgePin.style.display = "none";
     host.svg.appendChild(host.edgePin);
-    host.draftPins = document.createElementNS("http://www.w3.org/2000/svg", "g");
-    host.svg.appendChild(host.draftPins);
+    host.draftPins = document.createElement("div");
+    host.draftPins.className = "jn-link-draft-pins";
+    host.pinLayer.appendChild(host.draftPins);
     host.pinTarget = document.createElementNS("http://www.w3.org/2000/svg", "circle");
     host.pinTarget.setAttribute("class", "jn-pin-target");
     host.pinTarget.style.display = "none";
     host.svg.appendChild(host.pinTarget);
+    host.callbacks.onLinkToolChange?.(true);
     host.root.focus({ preventScroll: true });
   }
 
@@ -880,6 +908,7 @@ export function createInputController(host) {
     host.pinTarget = null;
     host.pins.highlightSnapped(null, null);
     endLinkPreview();
+    host.callbacks.onLinkToolChange?.(false);
   }
 
   function linkEdgeAt(card, world) {
@@ -1003,14 +1032,17 @@ export function createInputController(host) {
     if (!group) return;
     group.replaceChildren();
     const nodes = host.linkPlacement?.nodes ?? [];
+    // Resolve the placing player's default pin once so drafts already show their colour.
+    const appearance = host.pins?.resolveDefault?.();
     nodes.forEach((node, index) => {
       if (node.kind !== "newPin") return;
-      const marker = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-      marker.setAttribute("class", "jn-thread-pin jn-board-pin");
-      marker.setAttribute("data-link-draft-index", String(index));
-      marker.style.pointerEvents = "all";
-      marker.setAttribute("cx", node.point.x);
-      marker.setAttribute("cy", node.point.y);
+      // Draft pins use the real pin control look so a placed bend already reads as a pin.
+      const marker = document.createElement("div");
+      marker.className = "jn-pin jn-pin-main jn-pin-style-enamel jn-board-pin-control jn-link-draft-pin";
+      marker.dataset.linkDraftIndex = String(index);
+      marker.style.left = `${node.point.x}px`;
+      marker.style.top = `${node.point.y}px`;
+      if (appearance) host.pins.applyCanonicalPin(marker, appearance, node.point);
       group.appendChild(marker);
     });
   }
@@ -1168,6 +1200,10 @@ export function createInputController(host) {
       }
       if (nodes.some(node => node.kind === "pin" && node.ref === target.ref)) return;
       finishLinkThread({ kind: "pin", ref: target.ref, point: { x: target.point.x, y: target.point.y } });
+      return;
+    }
+    if (!boardForPoint(host.layout?.subBoards, world)) {
+      ui.notifications?.warn(t("JN.Board.ChooseDestination"));
       return;
     }
     if (!nodes.length) {
@@ -1442,6 +1478,7 @@ export function createInputController(host) {
 
     host.root.addEventListener("click", ev => {
       if (isProtectedUiTarget(ev.target)) return;
+      if (host.selectBoardsOnly) return;
       const box = ev.target.closest(".jn-note-body input.jn-task-checkbox");
       if (!box) return;
       ev.preventDefault();
@@ -1582,6 +1619,31 @@ export function createInputController(host) {
       }
     }, { passive: false });
 
+    function beginRightPan(ev) {
+      if (ev.button !== 2) return false;
+      if (drag?.type === "pan" && drag.rightClick && drag.pointerId === ev.pointerId) {
+        ev.preventDefault();
+        return true;
+      }
+      if (isRightPanBlocked(ev.target)) return false;
+      lastPointerId = ev.pointerId;
+      host.cancelCameraTravel?.({ commit: true, reason: "pointer" });
+      ev.preventDefault();
+      closeContextMenu();
+      lastBoardClick = null;
+      capturePointer(ev);
+      drag = { type: "pan", pointerId: ev.pointerId, buttonMask: 2, captured: true,
+        rightClick: true, sx: ev.clientX, sy: ev.clientY,
+        vx: host.view.x, vy: host.view.y, moved: 0 };
+      return true;
+    }
+
+    // Capture right presses before inner element handlers can stop them (for example note
+    // quick-action buttons), so right-drag panning stays consistent over every canvas object.
+    host.root.addEventListener("pointerdown", ev => {
+      if (ev.button === 2) beginRightPan(ev);
+    }, true);
+
     host.root.addEventListener("pointerdown", ev => {
       lastPointerId = ev.pointerId;
       host.cancelCameraTravel?.({ commit: true, reason: "pointer" });
@@ -1620,16 +1682,14 @@ export function createInputController(host) {
       // the drag threshold is a right-click that backs out one step; past the threshold it is a
       // camera pan that leaves the tool armed.
       if (ev.button === 2) {
-        ev.preventDefault();
-        closeContextMenu();
-        lastBoardClick = null;
-        capturePointer(ev);
-        drag = { type: "pan", pointerId: ev.pointerId, buttonMask: 2, captured: true,
-          rightClick: true, sx: ev.clientX, sy: ev.clientY,
-          vx: host.view.x, vy: host.view.y, moved: 0 };
+        beginRightPan(ev);
         return;
       }
       if (ev.button === 0 && !ev.target.closest(".jn-floating-toolbar, .jn-floating-popover, .jn-route-chooser")) {
+        if (host.selectBoardsOnly && !host.linkPlacement && !host.pinTool) {
+          ev.preventDefault();
+          return;
+        }
         if (!ev.target.closest("[data-pin-ref]")) {
           host.pins.setSelected(null);
           // A press elsewhere ends hover ownership even when no pointermove follows it.
@@ -2329,7 +2389,9 @@ export function createInputController(host) {
       }
     });
     host.root.addEventListener("contextmenu", ev => {
-      if (isProtectedUiTarget(ev.target)) return;
+      const boardName = ev.target.closest?.(".jn-board-name")
+        && !ev.target.closest?.("input, textarea, select, [contenteditable]");
+      if (isProtectedUiTarget(ev.target) && !boardName) return;
       if (ev.target.closest(PATCH_NOTES_SELECTOR)) {
         ev.preventDefault();
         return;
@@ -2349,6 +2411,7 @@ export function createInputController(host) {
 
     host.root.addEventListener("dblclick", ev => {
       if (isProtectedUiTarget(ev.target)) return;
+      if (host.selectBoardsOnly) return;
       if (consumesNativeTail(ev)) {
         lastBoardClick = null;
         ev.preventDefault();

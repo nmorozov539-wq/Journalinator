@@ -485,6 +485,7 @@
   "JN.Selection.ModeNotes": "Заметки",
   "JN.Selection.ModeLinks": "Связи",
   "JN.Selection.ModePins": "Только булавки",
+  "JN.Selection.OnlyBoards": "Только доски",
   "JN.Selection.ExcludeMainPins": "Исключить основные булавки",
   "JN.Note.AddImage": "Добавить изображение",
   "JN.Note.ProfileIncompleteNotice": "Профилю нужны заголовок и портрет; показан читаемый Markdown.",

@@ -106,6 +106,7 @@ export default class JournalCanvas {
     // selecting their owning note. All mode preserves the historical note-owned selection.
     this.selectionMode = "all";
     this.excludeMainPins = false;
+    this.selectBoardsOnly = false;
     this.hoverPinRef = null;
     this.pinOverride = null;
     this.groupPinOverrides = new Map();
@@ -340,11 +341,14 @@ export default class JournalCanvas {
    * "all" keeps the historical behavior where an attached pin selects its owner note.
    * Entering Pins only ends placement gestures and clears incompatible object selections.
    */
-  setSelectionMode({ mode, excludeMainPins } = {}) {
+  setSelectionMode({ mode, excludeMainPins, selectBoardsOnly } = {}) {
     const next = ["all", "notes", "pins", "links"].includes(mode) ? mode : "all";
     const changed = next !== this.selectionMode;
+    const boardsOnly = selectBoardsOnly === true;
+    const boardsChanged = boardsOnly !== this.selectBoardsOnly;
     this.selectionMode = next;
-    this.excludeMainPins = next === "pins" ? !!excludeMainPins : false;
+    this.selectBoardsOnly = boardsOnly;
+    this.excludeMainPins = next === "pins" && !boardsOnly ? !!excludeMainPins : false;
     if (changed) {
       if (next === "pins") this.input.enterPinsSelectionMode();
       else this.pins.clearSelection();
@@ -352,6 +356,11 @@ export default class JournalCanvas {
       // The viewer just excluded mains while some were selected; drop only those refs.
       const refs = this.pins.selectionRefs().filter(ref => !this.pins.isMainRef(ref));
       this.pins.setSelection(refs, refs[0] ?? null);
+    }
+    if (boardsOnly && (changed || boardsChanged)) {
+      this.input?.cancelPinInteraction?.();
+      this.routes?.clearRouteDrop?.();
+      this.selection.setSelection([], null, [], [], []);
     }
     this.pins.syncSelection();
     this._syncFloatingToolbar();

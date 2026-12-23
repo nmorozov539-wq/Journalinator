@@ -136,6 +136,7 @@ export default class JournalApp extends ApplicationV2 {
   _creationDefaultEnabled = false;
   _selectionMode = "all";
   _excludeMainPins = false;
+  _selectBoardsOnly = false;
   _viewMenuOpen = false;
   #renderScheduled = false;
   #boardFrame = null;
@@ -184,6 +185,12 @@ export default class JournalApp extends ApplicationV2 {
       button?.classList.toggle("on", active);
       button?.setAttribute("aria-pressed", String(active));
       this._topbar?.syncRailState?.();
+    },
+    onLinkToolChange: () => this._topbar?.syncRailState?.(),
+    onSecondaryBackOut: () => {
+      if (!this._laser?.isArmed?.()) return false;
+      this._laser.deactivate();
+      return true;
     },
     onSelectionModeChange: mode => this._topbar.onCanvasSelectionModeChange(mode),
     onDeletePins: plan => this._undo.promptDeletePins(plan, this.#canvas),
@@ -321,6 +328,12 @@ export default class JournalApp extends ApplicationV2 {
       button?.classList.toggle("on", active);
       button?.setAttribute("aria-pressed", String(active));
       this._topbar?.syncRailState?.();
+    },
+    onLinkToolChange: () => this._topbar?.syncRailState?.(),
+    onSecondaryBackOut: () => {
+      if (!this._laser?.isArmed?.()) return false;
+      this._laser.deactivate();
+      return true;
     },
     onSelectionModeChange: mode => this._topbar.onCanvasSelectionModeChange(mode),
     onDeletePins: plan => this._undo.promptDeletePins(plan, this.#private.canvas),
@@ -1035,6 +1048,7 @@ export default class JournalApp extends ApplicationV2 {
       layoutFilter: this._layoutFilter,
       selectionMode: this._selectionMode,
       excludeMainPins: this._excludeMainPins,
+      selectBoardsOnly: this._selectBoardsOnly,
       sharedPinActive: this.#canvas.pinTool,
       privatePinActive: this.#private.canvas.pinTool,
       creationName: this._creationDefaultEnabled ? this._creation.selectionName() : t("JN.Template.Blank"),

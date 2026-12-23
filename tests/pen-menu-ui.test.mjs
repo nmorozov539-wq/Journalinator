@@ -122,8 +122,21 @@ test("the Link pen flyout renders one canonical preview, built-ins and Mine chip
     assert.ok(linkMain, "the Link button has a split main button");
     linkMain.click();
     assert.ok(app._sharedCanvas().linkPlacement, "the Link main button arms the tool");
+    assert.equal(linkMain.classList.contains("on"), true, "the armed Link button shows selected");
+    assert.equal(linkMain.getAttribute("aria-pressed"), "true");
+    const canvas = app._sharedCanvas();
+    for (const type of ["pointerdown", "pointerup"]) {
+      canvas.root.dispatchEvent(new MouseEvent(type, {
+        bubbles: true, cancelable: true, button: 2, clientX: 600, clientY: 400
+      }));
+    }
+    assert.equal(canvas.linkPlacement, null, "right click disarms the Link tool");
+    assert.equal(linkMain.classList.contains("on"), false, "right click clears the rail selected state");
+    assert.equal(linkMain.getAttribute("aria-pressed"), "false");
     linkMain.click();
-    assert.equal(app._sharedCanvas().linkPlacement, null, "clicking it again exits the tool");
+    assert.ok(canvas.linkPlacement, "the Link main button arms the tool again");
+    linkMain.click();
+    assert.equal(canvas.linkPlacement, null, "clicking it again exits the tool");
 
     personal.focus();
     assert.match(details.querySelector(".jn-link-pen-preview-label").textContent, /Blue voyage/);
@@ -200,9 +213,20 @@ test("the private picker uses the same Link pen component and applies to the sha
     const privateMain = host.querySelector(".journalinator-private-link");
     assert.ok(privateMain, "the private Link button has a split main button");
     privateMain.click();
-    assert.ok(app._privateWorkspace().canvas.linkPlacement, "private Link main button arms the tool");
+    const privateCanvas = app._privateWorkspace().canvas;
+    assert.ok(privateCanvas.linkPlacement, "private Link main button arms the tool");
+    assert.equal(privateMain.classList.contains("on"), true);
+    for (const type of ["pointerdown", "pointerup"]) {
+      privateCanvas.root.dispatchEvent(new MouseEvent(type, {
+        bubbles: true, cancelable: true, button: 2, clientX: 600, clientY: 400
+      }));
+    }
+    assert.equal(privateCanvas.linkPlacement, null, "right click disarms the private Link tool");
+    assert.equal(privateMain.classList.contains("on"), false, "private rail selection clears on right click");
     privateMain.click();
-    assert.equal(app._privateWorkspace().canvas.linkPlacement, null);
+    assert.ok(privateCanvas.linkPlacement);
+    privateMain.click();
+    assert.equal(privateCanvas.linkPlacement, null);
 
     details.querySelector('[data-pen-builtin="fine"]').click();
     assert.equal(await waitFor(() => getLinkPen().current.thickness === 1.3), true);

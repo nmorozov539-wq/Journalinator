@@ -143,6 +143,7 @@ export function renderToolbar({
   layoutFilter,
   selectionMode,
   excludeMainPins,
+  selectBoardsOnly = false,
   sharedPinActive,
   privatePinActive,
   searchPanel = "",
@@ -172,26 +173,30 @@ export function renderToolbar({
     return toolbarButton(mainClass, "fa-note-sticky", t("JN.Creation.NewNoteButton"), disabled);
   };
   const selectionModeMarkup = ({ isPrivate }) => {
-    const pins = selectionMode === "pins";
+    const boards = selectBoardsOnly === true;
+    const pins = !boards && selectionMode === "pins";
+    const selected = mode => !boards && selectionMode === mode;
     const group = t("JN.Selection.ModeGroup");
-    return `<details class="jn-toolbar-dropdown jn-rail-popover journalinator-selection-mode${pins ? " on" : ""}"
+    return `<details class="jn-toolbar-dropdown jn-rail-popover journalinator-selection-mode${pins || boards ? " on" : ""}"
       aria-label="${escape(t("JN.Selection.Mode"))}">
       <summary class="jn-toolbar-icon jn-rail-button" data-tool="select" aria-expanded="false"
         ${tooltipAttrs(t("JN.Selection.Mode"))}>${railIcon("fa-arrow-pointer")}</summary>
       <div class="jn-toolbar-panel jn-rail-popover-panel jn-selection-mode-panel" role="group" aria-label="${escape(group)}">
         <div class="jn-menu-heading">${escape(t("JN.Selection.Mode"))}</div>
-        <label class="jn-menu-option${selectionMode === "all" ? " is-selected" : ""}"><input type="radio"
+        <label class="jn-menu-option${selected("all") ? " is-selected" : ""}"><input type="radio"
           name="jn-selection-mode-${isPrivate ? "private" : "shared"}" value="all"
-          data-selection-mode="all"${selectionMode === "all" ? " checked" : ""}><span>${escape(t("JN.Selection.ModeAll"))}</span></label>
-        <label class="jn-menu-option${selectionMode === "notes" ? " is-selected" : ""}"><input type="radio"
+          data-selection-mode="all"${selected("all") ? " checked" : ""}><span>${escape(t("JN.Selection.ModeAll"))}</span></label>
+        <label class="jn-menu-option${selected("notes") ? " is-selected" : ""}"><input type="radio"
           name="jn-selection-mode-${isPrivate ? "private" : "shared"}" value="notes"
-          data-selection-mode="notes"${selectionMode === "notes" ? " checked" : ""}><span>${escape(t("JN.Selection.ModeNotes"))}</span></label>
+          data-selection-mode="notes"${selected("notes") ? " checked" : ""}><span>${escape(t("JN.Selection.ModeNotes"))}</span></label>
         <label class="jn-menu-option${pins ? " is-selected" : ""}"><input type="radio"
           name="jn-selection-mode-${isPrivate ? "private" : "shared"}" value="pins"
           data-selection-mode="pins"${pins ? " checked" : ""}><span>${escape(t("JN.Selection.ModePins"))}</span></label>
-        <label class="jn-menu-option${selectionMode === "links" ? " is-selected" : ""}"><input type="radio"
+        <label class="jn-menu-option${selected("links") ? " is-selected" : ""}"><input type="radio"
           name="jn-selection-mode-${isPrivate ? "private" : "shared"}" value="links"
-          data-selection-mode="links"${selectionMode === "links" ? " checked" : ""}><span>${escape(t("JN.Selection.ModeLinks"))}</span></label>
+          data-selection-mode="links"${selected("links") ? " checked" : ""}><span>${escape(t("JN.Selection.ModeLinks"))}</span></label>
+        <label class="jn-menu-option jn-selection-boards${boards ? " is-selected" : ""}">
+          <input type="checkbox" data-selection-boards${boards ? " checked" : ""}><span>${escape(t("JN.Selection.OnlyBoards"))}</span></label>
         <label class="jn-menu-option jn-selection-exclude"${pins ? "" : " hidden"}>
           <input type="checkbox" data-selection-exclude-main${excludeMainPins ? " checked" : ""}
             ${pins ? "" : " disabled"}><span>${escape(t("JN.Selection.ExcludeMainPins"))}</span></label>
@@ -788,6 +793,9 @@ export function createTopbarController(host) {
         prepareTool(canvas, 'selection');
         if (input.dataset.selectionMode) {
           host._selectionMode = ["all", "notes", "pins", "links"].includes(input.value) ? input.value : "all";
+          host._selectBoardsOnly = false;
+        } else if (Object.hasOwn(input.dataset, "selectionBoards")) {
+          host._selectBoardsOnly = input.checked;
         } else if (Object.hasOwn(input.dataset, "selectionExcludeMain")) {
           host._excludeMainPins = input.checked;
         }
@@ -841,7 +849,8 @@ export function createTopbarController(host) {
   function applySelectionModeToCanvases() {
     const value = {
       mode: host._selectionMode,
-      excludeMainPins: host._excludeMainPins
+      excludeMainPins: host._excludeMainPins,
+      selectBoardsOnly: host._selectBoardsOnly === true
     };
     for (const canvas of [host._sharedCanvas(), host._privateWorkspace()?.canvas]) {
       if (!canvas) continue;
@@ -853,6 +862,7 @@ export function createTopbarController(host) {
       }
       canvas.selectionMode = value.mode;
       canvas.excludeMainPins = value.excludeMainPins;
+      canvas.selectBoardsOnly = value.selectBoardsOnly;
     }
   }
 
@@ -871,13 +881,19 @@ export function createTopbarController(host) {
   /** Mirrors the selection-mode fields into whichever toolbar is currently rendered. */
   function syncSelectionModeControls(root = host.element) {
     if (!root) return;
-    const pins = host._selectionMode === "pins";
+    const boards = host._selectBoardsOnly === true;
+    const pins = !boards && host._selectionMode === "pins";
     root.querySelectorAll(".journalinator-selection-mode").forEach(details => {
-      details.classList.toggle("on", pins);
+      details.classList.toggle("on", pins || boards);
       details.querySelectorAll("[data-selection-mode]").forEach(input => {
-        input.checked = input.value === host._selectionMode;
+        input.checked = !boards && input.value === host._selectionMode;
         input.closest("label")?.classList.toggle("is-selected", input.checked);
       });
+      const boardsInput = details.querySelector("[data-selection-boards]");
+      if (boardsInput) {
+        boardsInput.checked = boards;
+        boardsInput.closest("label")?.classList.toggle("is-selected", boards);
+      }
       const exclude = details.querySelector("[data-selection-exclude-main]");
       if (exclude) {
         exclude.checked = host._excludeMainPins;

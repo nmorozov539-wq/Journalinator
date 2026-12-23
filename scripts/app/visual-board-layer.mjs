@@ -1,5 +1,5 @@
 import { BOARD_TEXTURE_DATA as TEXTURES } from '../board-texture-data.mjs';
-import { boardRect, boardMembers, membersOf, resizeBoardEdge, normalizeBoards, validBoard, validBoardName, planBoardAction, boardActionRejectionReason } from '../visual-boards.mjs';
+import { boardRect, boardMembers, membersOf, resizeBoardEdge, normalizeBoards, validBoard, validBoardName, planBoardAction, boardActionRejectionReason, boardForPoint } from '../visual-boards.mjs';
 import { t } from '../i18n.mjs';
 import { boardArtworkCache, boardImageMarkup, boardRasterSupported, boardFrameScale, boardBeamScale, boardRasterSize } from '../board-raster.mjs';
 const sameRect=(a,b)=>a && b && ['x','y','width','height'].every(key=>Math.abs(a[key]-b[key])<1e-6);
@@ -101,7 +101,9 @@ export default class VisualBoardLayer {
     this.layer.addEventListener('dblclick', beginRenameFromEvent);
     this.nameLayer.addEventListener('dblclick', beginRenameFromEvent);
     canvas.root.addEventListener('contextmenu', e => {
-      if (this.armed || this.gesture) { this.cancel(e); this.armed = false; this.syncTool(); }
+      // Right-click disarm is decided on pointer release by the canvas input controller so a
+      // right-drag pans the camera and leaves the board tool armed.
+      if (this.gesture) { this.cancel(e); this.armed = false; this.syncTool(); }
     }, true);
   }
   syncTool() {
@@ -464,6 +466,17 @@ export default class VisualBoardLayer {
     if (event.target.closest('.jn-board-name')) return;
     if (event.button !== 0 || this.canvas.readOnly || this.gesture) return;
     const target = event.target.closest('[data-board-move], [data-board-resize]');
+    if (!this.armed && !target && this.canvas.selectBoardsOnly
+        && !this.canvas.notePlacement && !this.canvas.linkPlacement && !this.canvas.pinTool) {
+      if (event.target.closest('.jn-right-inspector, .jn-floating-toolbar, .jn-floating-popover, .jn-note-editor, .jn-note-controls, .jn-note-popover, .jn-pin-popover, .jn-selection-bar, .jn-context-menu, .jn-board-map, .jn-history-overlay, .jn-route-chooser, .jn-board-name, input, textarea, select, [contenteditable]')) return;
+      const boardId = boardForPoint(this.canvas.layout.subBoards, this.point(event));
+      this.selectedId = boardId ?? null;
+      this.canvas.clearSelection?.();
+      for (const [id, el] of this.elements) el.classList.toggle('jn-board-selected', id === this.selectedId);
+      this.canvas.root.focus?.({ preventScroll: true });
+      this.stop(event);
+      return;
+    }
     if (!this.armed && !target) {
       this.selectedId = null;
       for (const el of this.elements.values()) el.classList.remove('jn-board-selected');

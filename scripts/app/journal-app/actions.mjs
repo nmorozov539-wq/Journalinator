@@ -202,6 +202,7 @@ function setSelectionMode(host, mode) {
   host._topbar.prepareTool(canvas, "selection");
   host._creation?.cancelShortcutPlacement?.();
   host._selectionMode = mode;
+  host._selectBoardsOnly = false;
   host._topbar.applySelectionModeToCanvases();
   host._topbar.syncSelectionModeControls();
   return true;

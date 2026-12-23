@@ -22,3 +22,7 @@
   stroke: var(--jn-link-pin-stroke);
   stroke-width: 1px;
 }
+
+/* Link-tool draft pins reuse the real pin control; the container never blocks the canvas. */
+.jn-link-draft-pins { position:absolute; inset:0; pointer-events:none; }
+.jn-canvas .jn-link-draft-pin { pointer-events:auto; }

@@ -887,3 +887,33 @@ test("a live card drag suppresses spring trail and Amber repaint until the drop 
       "the restored texture is synchronized even when the path returned to its cached value");
   } finally { cleanup(canvas); }
 });
+
+
+test("hover fade mask covers far free-pin endpoints of pin links", () => {
+  const a = makeNote("MaskFarPinNoteA", "# A");
+  const layout = layoutFor([a], {
+    pins: { farPin: { noteId: "", x: 1800, y: 500, isDefault: false } },
+    pinLinks: {
+      p1: {
+        source: `n:${a._id}:main`, target: "p:farPin",
+        color: "", secondaryColor: "", material: "linen", thickness: 2.6, slack: 0.09,
+        pattern: "continuous", ends: "standard", appearance: linkSettings()
+      }
+    }
+  });
+  const canvas = makeCanvas();
+  try {
+    canvas.update([a], layout);
+    canvas.hoverNoteId = a._id;
+    canvas.links.syncMaskState();
+    const strokes = pinGroup(canvas)?.querySelector(".jn-link-strokes");
+    assert.ok(strokes, "the pin link is mounted");
+    assert.equal(strokes.getAttribute("mask"), `url(#${canvas.threadMaskId})`,
+      "hovering the note masks the crossing pin link");
+    const mask = canvas.svg.querySelector("mask");
+    const x = Number(mask.getAttribute("x")), y = Number(mask.getAttribute("y"));
+    const width = Number(mask.getAttribute("width")), height = Number(mask.getAttribute("height"));
+    assert.ok(x <= 1800 && x + width >= 1800 && y <= 500 && y + height >= 500,
+      "the mask region includes the far free-pin end instead of cutting the thread there");
+  } finally { cleanup(canvas); }
+});

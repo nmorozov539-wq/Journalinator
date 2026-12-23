@@ -443,3 +443,31 @@ test("selection, drag/link creation and delete keep working with canonical pins"
 
   cleanup(canvas);
 });
+
+
+test("link-tool draft pins paint the placing player's colour immediately", () => {
+  const note = makeNote("PaintDraftPin", "# Draft");
+  const layout = {
+    ...makeLayout([note], {
+      subBoards: { board: { x: 0, y: 0, width: 1200, height: 900, name: "Board", createdBy: gm.id } }
+    }),
+    cards: { [note._id]: card(10, 20) }
+  };
+  const { canvas } = makeCanvas({
+    extra: {
+      resolvePinDefault: () => resolveValue({ definitionId: "journalinator:pin-enamel" }, gm.id)
+    }
+  });
+  canvas.setLayout(layout);
+  canvas.update([note], layout);
+  try {
+    canvas.toggleLinkTool();
+    event(canvas.root, "pointerdown", 300, 300);
+    event(canvas.root, "pointerup", 300, 300);
+    event(canvas.root, "click", 300, 300);
+    const draft = canvas.draftPins.querySelector('[data-link-draft-index="0"]');
+    assert.ok(draft, "the on-board click created one draft pin");
+    assert.ok(draft.classList.contains("jn-pin-appearance"), "the draft uses the canonical pin renderer");
+    assert.equal(headFill(draft), gm.color, "the draft pin uses the placing player's colour, not ruby red");
+  } finally { cleanup(canvas); }
+});

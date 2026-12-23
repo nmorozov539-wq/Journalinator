@@ -190,14 +190,12 @@
   pointer-events: none;
 }
 
-.journalinator-root .jn-laser-highlight {
-  box-shadow: var(--jn-laser-rings);
-}
-
-/* `.jn-canvas .jn-card` resets box-shadow later in the cascade; keep note highlights visible. */
+.journalinator-root .jn-board-name.jn-laser-highlight,
 .journalinator-root .jn-card.jn-laser-highlight {
   box-shadow: var(--jn-laser-rings);
 }
+
+/* Controls use fixed-position laser frames so their rings are never clipped by panels. */
 
 .journalinator-root .jn-visual-board.jn-laser-highlight {
   box-shadow: var(--jn-laser-rings),
