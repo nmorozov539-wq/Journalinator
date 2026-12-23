@@ -62,6 +62,49 @@ function mount(overrides = {}) {
   return { canvas, calls };
 }
 
+test("card drag cancel, lost capture and rejected drops restore the suspended fade synchronously", async () => {
+  const { canvas } = mount({ onLayoutMotion: () => false });
+  try {
+    const cardEl = canvas.cardEls.get(note.id);
+    const active = () => canvas.maskShapeEls.get(note.id)?.classList
+      .contains("jn-thread-mask-active") === true;
+    cardEl.dispatchEvent(new Event("focusin", { bubbles: true }));
+    assert.equal(canvas.focusedNoteId, note.id);
+    assert.equal(active(), true, "the focused card starts faded");
+
+    pointer(cardEl, "pointerdown", 30, 30);
+    cardEl.dispatchEvent(new Event("focusin", { bubbles: true }));
+    pointer(canvas.root, "pointermove", 80, 30);
+    assert.equal(active(), false, "moving suspends the dragged card's focus fade");
+    assert.equal(canvas.focusedNoteId, note.id, "focus state is not changed");
+    pointer(canvas.root, "pointercancel", 80, 30);
+    assert.equal(active(), true, "cancel restores the fade without another frame");
+    assert.equal(canvas.focusedNoteId, note.id);
+
+    pointer(cardEl, "pointerdown", 30, 30);
+    cardEl.dispatchEvent(new Event("focusin", { bubbles: true }));
+    pointer(canvas.root, "pointermove", 85, 35);
+    assert.equal(active(), false);
+    canvas.root.dispatchEvent(new Event("lostpointercapture", { bubbles: true }));
+    assert.equal(active(), true, "lost capture restores the fade without another frame");
+    assert.equal(canvas.focusedNoteId, note.id);
+
+    pointer(cardEl, "pointerdown", 30, 30);
+    cardEl.dispatchEvent(new Event("focusin", { bubbles: true }));
+    pointer(canvas.root, "pointermove", 90, 40);
+    assert.equal(active(), false);
+    pointer(canvas.root, "pointerup", 100, 50);
+    assert.equal(active(), true, "release restores the fade before the rejected write settles");
+    assert.equal(canvas.focusedNoteId, note.id);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(active(), true, "the rejected move leaves the restored fade intact");
+    assert.equal(canvas.focusedNoteId, note.id);
+  } finally {
+    canvas.disconnectGeometry();
+    canvas.root.remove();
+  }
+});
+
 test("R11 Escape cancellation restores a card preview and pointerup never moves it", () => {
   const { canvas, calls } = mount();
   try {
@@ -555,6 +598,71 @@ test("manual pan and resize avoid synchronous hover hit tests and restore hover 
     pointer(canvas.root, "pointercancel", 230, 150);
     assert.equal(canvas.hoverPinRef, null, "canceled resize leaves no stale hover");
   } finally {
+    if (originalHit) doc.elementFromPoint = originalHit;
+    else delete doc.elementFromPoint;
+    canvas.disconnectGeometry();
+    canvas.root.remove();
+  }
+});
+
+test("card drags suppress hover hit tests and restore hover cleanly on release, cancel and read-only", () => {
+  const { canvas } = mount();
+  const doc = canvas.root.ownerDocument;
+  const originalHit = doc.elementFromPoint;
+  let hitCalls = 0;
+  let hitTarget = null;
+  doc.elementFromPoint = () => {
+    hitCalls += 1;
+    return hitTarget;
+  };
+  try {
+    const pinEl = canvas.pinLayer.querySelector('[data-pin-ref="p:freePin"]');
+    const cardEl = canvas.cardEls.get(note.id);
+    assert.ok(pinEl && cardEl);
+    hitTarget = pinEl;
+    pointer(canvas.root, "pointermove", 600, 400);
+    assert.equal(canvas.hoverPinRef, "p:freePin", "idle hover uses the hit test");
+    assert.equal(hitCalls, 1);
+
+    hitCalls = 0;
+    pointer(cardEl, "pointerdown", 30, 30);
+    pointer(canvas.root, "pointermove", 60, 45);
+    pointer(canvas.root, "pointermove", 90, 65);
+    assert.equal(hitCalls, 0, "card drag moves never call elementFromPoint");
+    assert.equal(canvas.hoverPinRef, null, "hover clears while dragging a card");
+    assert.equal(cardEl.style.left, "80px", "the card stays directly under the cursor");
+    assert.equal(cardEl.style.top, "55px");
+    hitTarget = pinEl;
+    pointer(canvas.root, "pointerup", 90, 65);
+    assert.equal(hitCalls, 1, "card release restores hover with one hit test");
+    assert.equal(canvas.hoverPinRef, "p:freePin");
+
+    hitCalls = 0;
+    hitTarget = pinEl;
+    pointer(canvas.root, "pointermove", 600, 400);
+    hitCalls = 0;
+    pointer(cardEl, "pointerdown", 30, 30);
+    pointer(canvas.root, "pointermove", 80, 45);
+    assert.equal(hitCalls, 0);
+    pointer(canvas.root, "pointercancel", 80, 45);
+    assert.equal(canvas.hoverPinRef, null, "cancel leaves no stale hover");
+    assert.equal(hitCalls, 0, "cancel does not force a hover hit test");
+    assert.equal(cardEl.style.left, "20px", "cancel restores the card position");
+
+    canvas.readOnly = true;
+    hitCalls = 0;
+    hitTarget = pinEl;
+    pointer(canvas.root, "pointermove", 600, 400);
+    assert.equal(canvas.hoverPinRef, "p:freePin");
+    hitCalls = 0;
+    pointer(cardEl, "pointerdown", 30, 30);
+    pointer(canvas.root, "pointermove", 80, 45);
+    assert.equal(hitCalls, 0);
+    pointer(canvas.root, "pointerup", 80, 45);
+    assert.equal(hitCalls, 1, "read-only release still restores hover once");
+    assert.equal(canvas.hoverPinRef, "p:freePin");
+  } finally {
+    canvas.readOnly = false;
     if (originalHit) doc.elementFromPoint = originalHit;
     else delete doc.elementFromPoint;
     canvas.disconnectGeometry();

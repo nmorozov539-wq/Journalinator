@@ -91,7 +91,8 @@ export function updateAmberThreads(root,d) {
   }
   if(root.dataset && root.dataset.amberPending!==undefined) delete root.dataset.amberPending;
   for(const group of root.querySelectorAll('.jn-amber-rope')) {
-    if(group.dataset.path===d) continue;
+    const hidden = group.style.display === 'none';
+    if(group.dataset.path===d && !hidden) continue;
     const width=Number(group.dataset.width),pieces=piecesForPath(d,width);
     group.style.display=pieces ? '' : 'none';
     if(!pieces) continue;

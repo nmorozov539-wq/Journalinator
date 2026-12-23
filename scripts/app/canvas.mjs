@@ -86,6 +86,9 @@ export default class JournalCanvas {
     this.threads = new Map();
     this.linkSignature = null;
     this.linkGeometryKeys = null;
+    // Set by an authoritative document update until the link/pin graph is rebuilt for it.
+    // A queued geometry-only frame must never treat the previous graph as current.
+    this.linkStructureDirty = false;
     this.linkCosmeticsCache = new WeakMap();
     this.linkGroupEls = new Map();
     this.linkHitEls = new Map();
@@ -628,6 +631,7 @@ export default class JournalCanvas {
   update(notes, layout, { dimMatch, deferGeometry = false, dirtyCardIds = null } = {}) {
     this.boxMapCache = null;
     this.geometryBoxes = null;
+    this.linkStructureDirty = true;
     // A document update is authoritative: drop local-only Auto/manual previews. If the write
     // landed, the layout card now says auto/manual; if it failed, the card's sizing is restored.
     const previewReset = new Set([...this.autoPreviewIds, ...this.manualPreviewIds]);
@@ -818,7 +822,9 @@ export default class JournalCanvas {
     return targetedCardIds !== null;
   }
 
-  refreshGeometry() {
+  refreshGeometry(options = {}) {
+    const geometryOnly = options?.geometryOnly === true;
+    const liveCardDrag = geometryOnly && this.input?.isDraggingCard?.() === true;
     this.input?.flushResizePreview?.();
     this.boxMapCache = null;
     // A deferred render (the app builds the canvas detached, then reconnects it) must measure
@@ -828,22 +834,27 @@ export default class JournalCanvas {
       for (const id of this.unmeasuredCards) this.cardSizes.delete(id);
     }
     // Size/position every dirty card before pins and threads read the boxes, so the whole
-    // board uses one coherent geometry pass.
-    this.sizing.applyGeometry(this.root.clientWidth > 0 ? this.root.clientWidth : null);
+    // board uses one coherent geometry pass. Live drags have nothing to size and must not read
+    // clientWidth after their style writes.
+    if (this.sizingDirty.size) {
+      const width = this.root.clientWidth;
+      this.sizing.applyGeometry(width > 0 ? width : null);
+    }
     this.visualBoards.paintMoves();
     // Opening framing runs after card measurement so a board fit includes overhanging paper.
     // It only runs while !hasCentered: rerenders, peer updates and later user movement keep the
-    // active camera exactly where it is.
-    if (!this.hasCentered) this.deskCamera.ensureInitialFrame();
+    // active camera exactly where it is. A live card drag frame is not an opening framing pass.
+    if (!this.hasCentered && !liveCardDrag) this.deskCamera.ensureInitialFrame();
     const applied = this.lastAppliedView;
     const connectionChanged = this.lastAppliedConnection !== this.root.isConnected;
     if (!applied || connectionChanged
         || applied.x !== this.view.x || applied.y !== this.view.y || applied.k !== this.view.k) {
       this.viewport.applyTransform();
-    } else {
+    } else if (!liveCardDrag) {
       // A same-size shell remount can detach/reconnect without changing the applied view.
       // Recheck board visibility so work created or resized during the detached update is
       // acquired, while the artwork key cache keeps repeated geometry frames free of raster work.
+      // A live card drag does not change camera/viewport visibility.
       this.visualBoards.refreshVisibility();
     }
     try {
@@ -854,7 +865,10 @@ export default class JournalCanvas {
       const dirtyCards = this.#dirtyGeometryCards(this.geometryBoxes);
       const pinSnapshot = this.pins.pointSnapshot(this.geometryBoxes);
       const dirtyPins = this.pins.dirtyPinRefs(this.geometryBoxes, this.pinPointSnapshot, pinSnapshot);
-      this.links.flushLinkDraw({ dirtyCards, dirtyPins });
+      this.links.flushLinkDraw({
+        dirtyCards, dirtyPins, previousBoxes: this.geometryBoxesSnapshot,
+        geometryOnly, syncToolbar: !geometryOnly
+      });
       this.geometryBoxesSnapshot = new Map(
         [...this.geometryBoxes].map(([id, box]) => [id, { ...box }])
       );
@@ -1084,13 +1098,13 @@ export default class JournalCanvas {
   }
 
   /** Link draw flush seam: keep pin heads aligned with the settled geometry. */
-  _syncPinPositions() {
-    this.pins.syncPositions();
+  _syncPinPositions(options) {
+    this.pins.syncPositions(options);
   }
 
   /** Link draw flush seam: repaint pin-link nodes after the note links. */
-  _drawPinLinks() {
-    this.pins.drawPinLinks();
+  _drawPinLinks(options) {
+    this.pins.drawPinLinks(options);
   }
 
   /** Host seam for legacy endpoint-dot visibility (link controller). */

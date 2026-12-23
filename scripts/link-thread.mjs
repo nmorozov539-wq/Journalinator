@@ -28,6 +28,12 @@ export const THREAD_PRESETS = (() => {
 export const THREAD_PRESET_IDS = Object.freeze(Object.keys(THREAD_PRESETS));
 export const DEFAULT_THREAD_PRESET = THREAD_PRESETS.standard;
 
+/**
+ * Thread spring/jiggle motion (trailing belly on endpoint movement and elastic pull-back on
+ * link drag) is temporarily disabled while evaluating the static feel. Flip to true to restore.
+ */
+export const THREAD_SPRING_ANIMATION = false;
+
 /** Unknown/invalid thickness falls back to the Standard size, like the schema resolver. */
 export function clampThreadThickness(value) {
   const n = typeof value === "number" ? value : Number(value);

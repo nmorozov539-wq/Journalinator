@@ -31,7 +31,7 @@ import {
   minorOnEdge, nearestAnchor, nearestMinorAnchor, validAnchorId
 } from "../../anchors.mjs";
 import { pinRef } from "../../board-pins.mjs";
-import { pinnedThreadPath, threadLayerSpecs } from "../../link-thread.mjs";
+import { pinnedThreadPath, threadLayerSpecs, THREAD_SPRING_ANIMATION } from "../../link-thread.mjs";
 import { threadClasses, threadStrokes, threadStyle, updateThreadTails } from "../../thread-render.mjs";
 import { penCreateFields, updatePenStyle, wheelAdjust, wheelSteps } from "../../link-pen.mjs";
 import { t } from "../../i18n.mjs";
@@ -99,6 +99,7 @@ export function createInputController(host) {
   let hoverIntentTimer = null;
   let hoverIntentView = null;
   let hoverIntentNoteId = null;
+  let suspendedFadeOwner = null;
 
   function finishPanGesture() {
     host._settlePanBackground?.();
@@ -117,8 +118,32 @@ export function createInputController(host) {
     return pointedPin;
   }
 
+  function suppressesHoverHitTest(type) {
+    return type === "pan" || type === "resize" || type === "card" || type === "pin-selection";
+  }
+
+  /** Suspend only hover/focus fade for the cards this gesture actively moves. */
+  function suspendMovedCardsFade(owner, ids) {
+    if (!owner) return false;
+    const list = [...(ids ?? [])];
+    if (!list.length) return false;
+    if (suspendedFadeOwner && suspendedFadeOwner !== owner) {
+      host.links.setFadeMaskSuspended?.([], { sync: false });
+    }
+    suspendedFadeOwner = owner;
+    return host.links.setFadeMaskSuspended?.(list, { sync: true }) === true;
+  }
+
+  /** Restore mask state immediately; callers flush synchronous geometry unless sync is requested. */
+  function restoreMovedCardsFade(owner = null, { sync = false } = {}) {
+    if (!suspendedFadeOwner) return false;
+    if (owner && suspendedFadeOwner !== owner) return false;
+    suspendedFadeOwner = null;
+    return host.links.setFadeMaskSuspended?.([], { sync }) === true;
+  }
+
   function restoreHoverAfterGesture(gesture, point = null) {
-    if (!gesture || (gesture.type !== "pan" && gesture.type !== "resize")) return;
+    if (!gesture || !suppressesHoverHitTest(gesture.type)) return;
     const pin = point ? hoverPinFromEvent(point) : null;
     host.hoverPinRef = pin?.dataset.pinRef ?? null;
   }
@@ -582,9 +607,10 @@ export function createInputController(host) {
   function cancelPinInteraction({ pending = false } = {}) {
     showPinMerge(null);
     if (!host.pinInteraction) return;
+    const groupDrag = host.pinInteraction.groupDrag;
+    restoreMovedCardsFade(groupDrag, { sync: false });
     host.pins.cancelDragFrame();
     host.viewport.stopEdgePan();
-    const groupDrag = host.pinInteraction.groupDrag;
     const ghost = host.pinInteraction.ghost;
     host.pinInteraction = null;
     if (groupDrag) setMotionInvalidCards(host, [...groupDrag.origins.keys()], false);
@@ -614,6 +640,9 @@ export function createInputController(host) {
       const drag = state.groupDrag;
       if (!drag) return;
       drag.moved = Math.max(drag.moved, Math.abs(ev.clientX - drag.sx) + Math.abs(ev.clientY - drag.sy));
+      if (!drag.locked && drag.moved > DRAG_THRESHOLD) {
+        suspendMovedCardsFade(drag, drag.origins?.keys?.());
+      }
       host.pins.previewGroupDrag(drag, ev);
       return;
     }
@@ -665,8 +694,16 @@ export function createInputController(host) {
     if (!state || state.mode !== "move" && state.mode !== "move-owner") return;
     if (state.mode === "move-owner") {
       const drag = state.groupDrag;
+      if (drag && !drag.locked && !host.readOnly) {
+        // Apply the final pointerup coordinates before the synchronous cancel flush below.
+        host.pins.previewGroupDrag(drag, ev);
+      }
       cancelPinInteraction();
-      if (drag) void host.pins.commitGroupDrag(drag, ev);
+      if (drag) {
+        void host.pins.commitGroupDrag(drag, ev);
+        // commitGroupDrag has already installed its final preview before awaiting the write.
+        host.links.flushLinkDraw();
+      }
       return;
     }
     const point = host.viewport.toWorld(ev.clientX, ev.clientY, state.rect ?? null);
@@ -1014,6 +1051,7 @@ export function createInputController(host) {
     const state = drag;
     if (!state) return false;
     drag = null;
+    restoreMovedCardsFade(state, { sync: false });
     try {
       if (lastPointerId != null && host.root.hasPointerCapture?.(lastPointerId)) {
         host.root.releasePointerCapture(lastPointerId);
@@ -1063,7 +1101,7 @@ export function createInputController(host) {
       showPinMerge(null);
     }
     host.links.flushLinkDraw?.();
-    if (state.type === "pan" || state.type === "resize") restoreHoverAfterGesture(state);
+    if (suppressesHoverHitTest(state.type)) restoreHoverAfterGesture(state);
     if (state.type === "pan") finishPanGesture();
     return true;
   }
@@ -1662,11 +1700,10 @@ export function createInputController(host) {
         updatePinInteraction(ev);
         return;
       }
-      // Manual pan and resize move geometry under a stationary pointer; a synchronous
+      // Manual pan, card/group drag and resize move geometry under a stationary pointer; a synchronous
       // elementFromPoint here would force layout on every pointermove. Clear/keep the captured
       // target hover while moving and restore it once from the final pointer on release.
-      const movingViewOrResize = drag?.type === "pan" || drag?.type === "resize";
-      const pointedPin = hoverPinFromEvent(ev, { hitTest: !movingViewOrResize });
+      const pointedPin = hoverPinFromEvent(ev, { hitTest: !suppressesHoverHitTest(drag?.type) });
       host.hoverPinRef = pointedPin?.dataset.pinRef ?? null;
       if (host.linkPlacement) {
         const world = host.viewport.toWorld(ev.clientX, ev.clientY);
@@ -1732,6 +1769,7 @@ export function createInputController(host) {
         host.links.queueLinkDraw();
       } else if (drag.type === "pin-selection") {
         if (drag.moved > DRAG_THRESHOLD) {
+          if (!drag.locked) suspendMovedCardsFade(drag, drag.origins?.keys?.());
           const merge = previewPinMerge(drag, drag.ref, ev);
           if (merge && !mergeHighlight) host.pins.restoreGroupDrag(drag);
           if (!merge) host.pins.previewGroupDrag(drag, ev);
@@ -1739,6 +1777,10 @@ export function createInputController(host) {
         }
       } else if (drag.type === "card") {
         if (drag.readOnly) return;
+        // Below the drag threshold this is still a click or double-click: do not move the
+        // card, queue geometry, suppress artwork, update routes or mark an invalid preview.
+        if (drag.moved <= DRAG_THRESHOLD) return;
+        suspendMovedCardsFade(drag, drag.ids);
         const worldDx = dx / host.view.k, worldDy = dy / host.view.k;
         for (const id of drag.ids) {
           const el = host.cardEls.get(id);
@@ -1774,7 +1816,8 @@ export function createInputController(host) {
         thread.pins = pins;
         host.links.ensureThreadMaskContains(move, host._boxMap());
         host.links.paintThread(drag.id, thread);
-      } else if (drag.type === "link" && !drag.readOnly && drag.moved > DRAG_THRESHOLD) {
+      } else if (drag.type === "link" && THREAD_SPRING_ANIMATION
+        && !drag.readOnly && drag.moved > DRAG_THRESHOLD) {
         const thread = host.threads.get(drag.id);
         if (!thread) return;
         host.movingThreads.delete(drag.id);
@@ -1800,6 +1843,7 @@ export function createInputController(host) {
         markPinGesture();
         lastBoardClick = null;
         const state = host.pinInteraction;
+        restoreMovedCardsFade(state.groupDrag, { sync: false });
         const press = state.press;
         state.press = null;
         const merge = ev.type === "pointerup" && press.canMerge ? confirmedPinMerge(press, state.sourceRef, ev) : null;
@@ -1831,7 +1875,7 @@ export function createInputController(host) {
       if (drag.type === "card") setMotionInvalidCards(host, drag.ids, false);
       if (drag.type === "resize") flushResizePreview(drag);
       const wasClick = drag.moved <= DRAG_THRESHOLD;
-      if ((drag.type === "card" || drag.type === "resize") && !wasClick) host.links.flushLinkDraw();
+      if (drag.type === "resize" && !wasClick) host.links.flushLinkDraw();
 
       if (drag.type === "place-pin") {
         if (wasClick && ev.type === "pointerup") {
@@ -1865,6 +1909,7 @@ export function createInputController(host) {
           host.links.flushLinkDraw();
         }
       } else if (drag.type === "pin-selection") {
+        if (!wasClick) restoreMovedCardsFade(drag, { sync: false });
         const merge = !wasClick ? confirmedPinMerge(drag, drag.ref, ev) : null;
         showPinMerge(null);
         if (merge) {
@@ -1872,7 +1917,12 @@ export function createInputController(host) {
           void mergePin(drag.ref, merge);
         } else if (ev.type !== "pointerup") host.pins.restoreGroupDrag(drag);
         else if (wasClick) host.pins.applyClick(drag.ref, drag.additive);
-        else void host.pins.commitGroupDrag(drag, ev);
+        else {
+          void host.pins.commitGroupDrag(drag, ev);
+          // commitGroupDrag installs the final pointerup preview synchronously before awaiting
+          // the write, so one synchronous flush settles final geometry and the restored mask.
+          host.links.flushLinkDraw();
+        }
       } else if (drag.type === "card") {
         if (wasClick) {
           if (drag.toggle) {
@@ -1885,8 +1935,12 @@ export function createInputController(host) {
           }
         } else {
           if (drag.readOnly) {
+            restoreMovedCardsFade(drag, { sync: false });
+            const gesture = drag;
             drag = null;
             host.routes.clearRouteDrop?.();
+            host.links.flushLinkDraw();
+            restoreHoverAfterGesture(gesture, ev);
             return;
           }
           const worldDx=(ev.clientX-drag.sx)/host.view.k;
@@ -1907,6 +1961,9 @@ export function createInputController(host) {
           }
           for (const [ref,start] of drag.pinOrigins ?? []) host.groupPinOverrides.set(ref,
             {x:start.x+worldDx,y:start.y+worldDy,nx:0,ny:0,movable:true});
+          // Settle the final pointerup position and restored mask before any async write.
+          restoreMovedCardsFade(drag, { sync: false });
+          host.links.flushLinkDraw();
           const previewToken=beginLayoutMotionPreview(host,motions);
           host.routes.updateRouteDropTarget(drag, ev, DRAG_THRESHOLD);
           const route = host.routeDrop && drag.ids.length === 1
@@ -2001,7 +2058,8 @@ export function createInputController(host) {
         if (drag.readOnly) { drag = null; return; }
         const thread = host.threads.get(drag.id);
         if (thread?.motion.moving) {
-          if (host.root.ownerDocument.defaultView.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+          if (!THREAD_SPRING_ANIMATION
+              || host.root.ownerDocument.defaultView.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
             thread.motion.retarget(thread.start, thread.end, false);
             host.links.paintThread(drag.id, thread);
           } else {
@@ -2043,7 +2101,7 @@ export function createInputController(host) {
       if (ev.type !== "pointerup") host.routes.clearRouteDrop();
       const finishedGesture = drag;
       drag = null;
-      if (finishedGesture.type === "pan" || finishedGesture.type === "resize") {
+      if (suppressesHoverHitTest(finishedGesture.type)) {
         restoreHoverAfterGesture(finishedGesture, ev);
       }
       if (wasPan) finishPanGesture();
@@ -2148,6 +2206,11 @@ export function createInputController(host) {
     cancelHoverIntent,
     hasActiveGesture,
     activeMotionKeys,
+    isDraggingCard: () => (drag?.type === "card" && !drag.readOnly)
+      || (drag?.type === "pin-selection" && !drag.locked && (drag.origins?.size ?? 0) > 0)
+      || (host.pinInteraction?.mode === "move-owner"
+        && !host.pinInteraction.groupDrag?.locked
+        && (host.pinInteraction.groupDrag?.origins?.size ?? 0) > 0),
     isPanning: () => drag?.type === "pan"
   };
 }

@@ -843,37 +843,53 @@ export function createPinController(host) {
       ?? host._boxMap());
   }
 
-  function syncPositions() {
-    const boxes = host._boxMap();
-    const stack = [...host.world.querySelectorAll('.jn-card')]
+  const lastPinPoints = new WeakMap();
+  let cardOrder = null;
+
+  function invalidatePositionOrder() {
+    cardOrder = null;
+  }
+
+  /** The DOM pin nodes created by the pin/card renderers, without querying the document. */
+  function* renderedPins() {
+    for (const record of boardPinEls.values()) {
+      if (record?.el) yield record.el;
+    }
+    for (const el of host.cardEls?.values?.() ?? []) {
+      const pins = cardPinEls.get(el);
+      if (pins) yield* pins;
+    }
+  }
+
+  function buildCardOrder() {
+    const stack = [...host.world.querySelectorAll(".jn-card")]
       .map((el, order) => ({ id: el.dataset.id, order, z: Number(el.style.zIndex) || 0 }))
       .sort((a, b) => a.z - b.z || a.order - b.order);
-    const ranks = new Map(stack.map((card, index) => [card.id, index]));
+    const ids = stack.map(card => card.id);
+    cardOrder = { ids, ranks: new Map(ids.map((id, index) => [id, index])) };
+    return cardOrder;
+  }
+
+  function currentCardOrder() {
+    const order = cardOrder;
+    if (!order || order.ids.length !== host.cardEls.size) return null;
+    for (const id of order.ids) if (!host.cardEls.has(id)) return null;
+    return order;
+  }
+
+  function cardsForOrder(order, boxes) {
     const cards = [];
-    for (let rank = 0; rank < stack.length; rank++) {
-      const box = boxes.get(stack[rank].id);
+    for (let rank = 0; rank < order.ids.length; rank++) {
+      const id = order.ids[rank];
+      const box = boxes.get(id);
       if (!box || !(box.w > 0) || !(box.h > 0)) continue;
-      cards.push({ id: stack[rank].id, rank, box });
+      cards.push({ id, rank, box });
     }
-    const pins = [];
-    for (const pin of host.pinLayer.querySelectorAll("[data-pin-ref]")) {
-      const point_ = point(pin.dataset.pinRef, boxes);
-      if (!point_) continue;
-      const left = `${point_.x}px`;
-      const top = `${point_.y}px`;
-      if (pin.style.left !== left) pin.style.left = left;
-      if (pin.style.top !== top) pin.style.top = top;
-      const ownerRank = ranks.get(pin.dataset.noteId);
-      pins.push({
-        pin,
-        point: point_,
-        ownerRank,
-        check: ownerRank !== undefined && !pin.classList.contains('jn-moving-pin')
-      });
-    }
+    return cards;
+  }
+
+  function applyPinOcclusion(cards, pins) {
     const needingOcclusion = pins.reduce((count, entry) => count + Number(entry.check), 0);
-    // Small boards are cheaper to scan directly; only large pin × card pairs pay for the
-    // spatial index. Both paths use the same exact rotated test and z-rank ordering.
     const useIndex = cards.length * needingOcclusion > 512;
     const index = useIndex ? createOcclusionIndex(cards) : null;
     const direct = useIndex ? null : cards.map(card => ({
@@ -894,10 +910,99 @@ export function createPinController(host) {
           }
         }
       }
-      if (pin.classList.contains('jn-pin-occluded') !== covered) {
-        pin.classList.toggle('jn-pin-occluded', covered);
+      if (pin.classList.contains("jn-pin-occluded") !== covered) {
+        pin.classList.toggle("jn-pin-occluded", covered);
       }
     }
+  }
+
+  /**
+   * Align pin heads and occlusion with the settled card geometry. Called by link flushes with
+   * dirty card/pin hints during live movement, where only affected pins need measuring; direct
+   * callers and renders use the full pass (ordering/rank changes require the complete scan).
+   */
+  function syncPositions(options = {}) {
+    const boxes = host._boxMap();
+    if (options?.geometryOnly && options.dirtyCards instanceof Set
+        && options.dirtyPins instanceof Set && options.previousBoxes instanceof Map) {
+      const order = currentCardOrder();
+      if (order) {
+        syncPositionsIncremental(options.dirtyCards, options.dirtyPins,
+          options.previousBoxes, boxes, order);
+        return;
+      }
+    }
+    syncPositionsFull(boxes);
+  }
+
+  function syncPositionsFull(boxes) {
+    const order = buildCardOrder();
+    const cards = cardsForOrder(order, boxes);
+    const pins = [];
+    for (const pin of renderedPins()) {
+      const ref = pin.dataset.pinRef;
+      const point_ = point(ref, boxes);
+      if (!point_) { lastPinPoints.delete(pin); continue; }
+      lastPinPoints.set(pin, { x: point_.x, y: point_.y });
+      const left = `${point_.x}px`;
+      const top = `${point_.y}px`;
+      if (pin.style.left !== left) pin.style.left = left;
+      if (pin.style.top !== top) pin.style.top = top;
+      const ownerRank = order.ranks.get(pin.dataset.noteId);
+      pins.push({
+        pin, point: point_, ownerRank,
+        check: ownerRank !== undefined && !pin.classList.contains("jn-moving-pin")
+      });
+    }
+    applyPinOcclusion(cards, pins);
+  }
+
+  function syncPositionsIncremental(dirtyCards, dirtyPins, previousBoxes, boxes, order) {
+    const overrides = new Set();
+    if (host.pinOverride?.ref) overrides.add(host.pinOverride.ref);
+    for (const ref of host.groupPinOverrides?.keys?.() ?? []) overrides.add(ref);
+    const dirtyShapes = [];
+    for (const id of dirtyCards) {
+      const before = previousBoxes.get(id);
+      const after = boxes.get(id);
+      const prevShape = before && occlusionShape(before);
+      const nextShape = after && occlusionShape(after);
+      if (prevShape) dirtyShapes.push(prevShape);
+      if (nextShape) dirtyShapes.push(nextShape);
+    }
+    const affected = [];
+    for (const pin of renderedPins()) {
+      const ref = pin.dataset.pinRef;
+      if (!ref) continue;
+      const ownerNote = pin.dataset.noteId ?? "";
+      const ownerRank = order.ranks.get(ownerNote);
+      const cached = lastPinPoints.get(pin);
+      const pointDirty = dirtyCards.has(ownerNote) || dirtyPins.has(ref)
+        || overrides.has(ref) || !cached;
+      const point_ = pointDirty ? point(ref, boxes) : cached;
+      if (!point_) { lastPinPoints.delete(pin); continue; }
+      const changed = !cached || cached.x !== point_.x || cached.y !== point_.y;
+      if (changed) {
+        const left = `${point_.x}px`;
+        const top = `${point_.y}px`;
+        if (pin.style.left !== left) pin.style.left = left;
+        if (pin.style.top !== top) pin.style.top = top;
+        lastPinPoints.set(pin, { x: point_.x, y: point_.y });
+      }
+      const check = ownerRank !== undefined && !pin.classList.contains("jn-moving-pin");
+      let candidate = false;
+      if (check) {
+        if (changed) candidate = true;
+        else if (dirtyShapes.some(shape => Math.abs(point_.x - shape.cx) <= shape.extentX
+            && Math.abs(point_.y - shape.cy) <= shape.extentY)) candidate = true;
+      } else if (pin.classList.contains("jn-pin-occluded")) {
+        candidate = true;
+      }
+      if (candidate) affected.push({ pin, point: point_, ownerRank, check });
+    }
+    if (!affected.length) return;
+    const cards = affected.some(entry => entry.check) ? cardsForOrder(order, boxes) : [];
+    applyPinOcclusion(cards, affected);
   }
 
   /** Point snapshot for board pins, including attached pins that move inside a stationary card. */
@@ -924,7 +1029,44 @@ export function createPinController(host) {
     return dirty;
   }
 
-  function drawPinLinks() {
+  function pinLinkAffected(ref, dirtyCards, dirtyPins) {
+    if (dirtyPins.has(ref)) return true;
+    const owner = ownerNoteId(ref);
+    return !!owner && dirtyCards.has(owner);
+  }
+
+  function drawPinLinks(options = {}) {
+    if (options?.geometryOnly && options.dirtyCards instanceof Set && options.dirtyPins instanceof Set) {
+      const boxes = host._boxMap();
+      const liveCardDrag = host.input?.isDraggingCard?.() === true;
+      let complete = true;
+      let seen = 0;
+      for (const [id, link] of Object.entries(host.layout.pinLinks ?? {})) {
+        if (!link) continue;
+        seen += 1;
+        const record = pinLinkNodes.get(id);
+        if (!record) { complete = false; break; }
+        if (!pinLinkAffected(link.source, options.dirtyCards, options.dirtyPins)
+            && !pinLinkAffected(link.target, options.dirtyCards, options.dirtyPins)) continue;
+        const start = point(link.source, boxes);
+        const end = point(link.target, boxes);
+        if (!start || !end) { complete = false; break; }
+        const geometryKey = [start.x, start.y, end.x, end.y, record.entry.slack].join(",");
+        const needsPaint = record.geometryKey !== geometryKey
+          || (liveCardDrag ? record.amberHidden !== true : record.amberHidden === true);
+        if (!needsPaint) continue;
+        record.center = paintPinLink(record.entry, start, end, record.entry.slack,
+          { amber: !liveCardDrag });
+        record.geometryKey = geometryKey;
+        record.amberHidden = liveCardDrag;
+        const stored = host.linksById.get(id);
+        if (stored) {
+          stored.mx = record.center.x;
+          stored.my = record.center.y;
+        }
+      }
+      if (complete && seen === pinLinkNodes.size) return;
+    }
     for (const [id, link] of host.linksById) if (link.boardPinLink) host.linksById.delete(id);
     const boxes = host._boxMap();
     const desired = new Set();
@@ -970,13 +1112,15 @@ export function createPinController(host) {
         if (canonical) {
           host._mountCanonicalLink(group, canonical, d, aimedStart, aimedEnd, { fallback: strokes });
         }
-        record = { group, signature, geometryKey, center, entry: pinLinkEntry(group, hit, slack) };
+        record = { group, signature, geometryKey, center, amberHidden: false,
+          entry: pinLinkEntry(group, hit, slack) };
         host.pinLinkEls.set(id, record.entry);
         pinLinkNodes.set(id, record);
-      } else if (record.geometryKey !== geometryKey) {
+      } else if (record.geometryKey !== geometryKey || record.amberHidden) {
         record.center = paintPinLink(record.entry, start, end, slack);
         record.entry.slack = slack;
         record.geometryKey = geometryKey;
+        record.amberHidden = false;
       }
       host.linksById.set(id, { ...link, id, sourceId: null, boardPinLink: true,
         mx: record.center.x, my: record.center.y, canonicalSlack: slack });
@@ -997,6 +1141,7 @@ export function createPinController(host) {
       tails: [...group.querySelectorAll(".jn-thread-tail")],
       canonicalLayers: [...group.querySelectorAll(".jn-ap-link-layer, .jn-ap-link-accent-layer")],
       canonicalTails: [...group.querySelectorAll(".jn-ap-link-tail")],
+      amberRopes: [...group.querySelectorAll(".jn-amber-rope")],
       hit,
       slack
     };
@@ -1020,6 +1165,7 @@ export function createPinController(host) {
       }
       record.center = paintPinLink(record.entry, start, end, record.entry.slack);
       record.geometryKey = null;
+      record.amberHidden = false;
       const stored = host.linksById.get(id);
       if (stored) {
         stored.mx = record.center.x;
@@ -1028,12 +1174,13 @@ export function createPinController(host) {
     }
   }
 
-  function paintPinLink(entry, start, end, slack) {
+  function paintPinLink(entry, start, end, slack, { amber = true } = {}) {
     const { path: d, center, start: aimedStart, end: aimedEnd } = pinnedThreadPath(
       { ...start, nx: 0, ny: 0 }, { ...end, nx: 0, ny: 0 }, [], null, slack);
     for (const line of entry.lines) line.setAttribute("d", d);
     for (const layer of entry.canonicalLayers ?? []) layer.setAttribute("d", d);
-    updateAmberThreads(entry.group, d);
+    if (amber) updateAmberThreads(entry.group, d);
+    else for (const rope of entry.amberRopes ?? []) rope.style.display = "none";
     updateThreadTails(entry.tails, aimedStart, aimedEnd);
     updateThreadTails(entry.canonicalTails, aimedStart, aimedEnd);
     entry.hit?.setAttribute("d", d);
@@ -1075,8 +1222,12 @@ export function createPinController(host) {
   }
 
   function elementFor(noteId, anchorId) {
-    for (const pin of host.pinLayer.querySelectorAll(`[data-note-id="${noteId}"][data-anchor-id]`)) {
-      if (pin.dataset.anchorId === anchorId) return pin;
+    const card = host.cardEls.get(noteId);
+    const pins = card ? cardPinEls.get(card) : null;
+    if (pins) {
+      for (const pin of pins) {
+        if (pin.dataset.anchorId === anchorId) return pin;
+      }
     }
     return null;
   }
@@ -1153,6 +1304,6 @@ export function createPinController(host) {
     deletePins, point, syncPositions, pointSnapshot, dirtyPinRefs, drawPinLinks,
     updatePinLinkGeometry, deleteRef,
     deleteTargetPin, ownerNoteId, elementFor, visibleEndpointPin, highlightSnapped,
-    cancelDragFrame, scheduleDragPaint, paintDrag
+    cancelDragFrame, scheduleDragPaint, paintDrag, invalidatePositionOrder
   };
 }
