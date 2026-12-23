@@ -26,6 +26,7 @@ import {
 import { acknowledgeWriteApplied, notifyUser } from "../transport.mjs";
 import { t } from "../../i18n.mjs";
 import { placeNewMember, resolvePlacement } from "../../visual-boards.mjs";
+import { allocatePathIds, planPinPath } from "../../board/pin-path.mjs";
 
 /**
  * In-memory, per-active-GM undo register for pin merges.
@@ -382,7 +383,7 @@ async function undoPinMerge(shared, layout, entry, undoId, senderUserId) {
 
 export async function handleBoardPinAction(shared, message, senderUserId) {
       const action = message.action;
-      if (!["add", "move", "connect", "delete", "updateLink", "deleteLink", "merge"].includes(action?.type) || !pinsEnabled()) return;
+      if (!["add", "move", "connect", "delete", "updateLink", "deleteLink", "merge", "path"].includes(action?.type) || !pinsEnabled()) return;
       const layout = layoutPage(shared);
       if (!layout) return;
       const cards = layout.system.cards ?? {};
@@ -394,6 +395,41 @@ export async function handleBoardPinAction(shared, message, senderUserId) {
         .map(([id, page]) => [id, cardBox(page, cards[id])]));
       const current = { cards, pins, pinLinks };
       if (action.type === "merge") return mergePins(shared, layout, boxes, live, action, senderUserId);
+      if (action.type === "path") {
+        let appearance, pinAppearance;
+        try {
+          appearance = validatedCreationAppearance(action.appearance, { allowedCategories: ["link"] });
+          pinAppearance = validatedCreationAppearance(action.pinAppearance, { allowedCategories: ["pin"] });
+        } catch { return; }
+        const specs = Array.isArray(action.pins) ? action.pins : [];
+        const sourceRef = typeof action.sourceRef === "string" ? action.sourceRef : "";
+        const targetRef = typeof action.targetRef === "string" ? action.targetRef : "";
+        const linkCount = Math.max(0, (sourceRef ? 1 : 0) + specs.length + (targetRef ? 1 : 0) - 1);
+        const ids = allocatePathIds(layout.system ?? {}, { pins: specs.length, links: linkCount });
+        if (!ids) return;
+        const plan = planPinPath({
+          system: layout.system ?? {}, live, boxes, action,
+          pinIds: ids.pinIds, linkIds: ids.linkIds,
+          appearance, pinAppearance, authorId: senderUserId
+        });
+        if (!plan.ok) return;
+        if (plan.lockNotes.length && !unlockedOrReject(plan.lockNotes, senderUserId)) return;
+        const changes = {};
+        for (const [id, pin] of Object.entries(plan.pins)) changes[`system.pins.${id}`] = deepClone(pin);
+        for (const [id, link] of Object.entries(plan.pinLinks)) changes[`system.pinLinks.${id}`] = deepClone(link);
+        if (!Object.keys(changes).length) return;
+        await layout.update(changes);
+        const allPins = { ...pins, ...plan.pins };
+        for (const [id, link] of Object.entries(plan.pinLinks)) {
+          const owner = ref => ref?.startsWith("n:") ? ref.slice(2).split(":")[0]
+            : ref?.startsWith("p:") ? allPins[ref.slice(2)]?.noteId ?? "" : "";
+          fireThreadCreated({
+            noteId: owner(link.source), linkId: id, targetId: owner(link.target),
+            authorId: senderUserId, kind: "pin-link", board: true
+          });
+        }
+        return;
+      }
       if (action.type === "add") {
         let appearance;
         try {

@@ -96,6 +96,23 @@ When reviving, hiding, or actually cutting one of these, update this file.
   through the Pins selection mode. Preserve the data and API even if the ordinary edit path is
   revisited.
 
+## Link pen flyout editing controls
+
+- **What was retired:** The Link pen flyout's fine-tune sliders/segments, Save current preset,
+  inline rename and delete controls (Phase 3, Dec 2026).
+- **Why:** The toolbar chevron now opens saved presets only with a live preview, and presets
+  carry no colour.
+- **Still in the code:**
+  - `scripts/link-pen.mjs`: `savePenPreset`, `renamePenPreset`, `removePenPreset`,
+    `MAX_PEN_PRESETS` and stored personal preset data
+  - `scripts/app/link-pen-panel.mjs`: dormant action/input handlers, styles and rejected
+    legacy markup paths
+  - `scripts/app/pen-presets-ui.mjs`: legacy right-panel preset list helpers with overflow
+    rename/delete actions
+  - `styles/toolrail.css`: unused `.jn-pen-fine`, range, segment and rename styles
+- **Notes:** Applying a preset (built-in or saved) keeps the current colour slots; new saved
+  presets store no colour fields, while old stored preset colours remain untouched in data.
+
 ## Pin and thread colour controls
 
 - **What was retired:** Visible colour editing for pins and threads (Phase 2, Dec 2026). Pins and

@@ -61,17 +61,25 @@ const NOTE_LAYOUT_FILTERS = Object.freeze([
   ["profile", "JN.Layout.Profile"]
 ]);
 
-/** The rail's Link style flyout. Selection-only: it never arms the drawing tool. */
+/** Link tool split control: the main button arms the tool, the chevron opens saved presets. */
 function penMenuMarkup(className, disabled = false) {
-  const label = t("JN.Pen.Menu");
-  return `<details class="jn-toolbar-dropdown jn-rail-popover jn-pen-menu ${className}">
-    <summary class="jn-toolbar-icon jn-rail-button" data-tool="link" aria-expanded="false"
-      ${tooltipAttrs(label)}${disabled ? " inert" : ""}>
-      ${railIcon("fa-bezier-curve")}</summary>
-    <div class="jn-toolbar-panel jn-pen-panel jn-rail-popover-panel">
-      <div class="jn-pen-body"></div>
-    </div>
-  </details>`;
+  const menuLabel = t("JN.Pen.Menu");
+  const mainLabel = t("JN.Actions.LinkToggle");
+  const privateView = className.includes("private");
+  const mainClass = privateView ? "journalinator-private-link" : "journalinator-link";
+  return `<span class="jn-split-tool jn-rail-split jn-link-split">
+    <button type="button" class="jn-toolbar-icon jn-split-main ${mainClass}" data-tool="link"
+      aria-pressed="false" ${tooltipAttrs(mainLabel)}${disabled ? " disabled" : ""}>
+      ${railIcon("fa-bezier-curve")}</button>
+    <details class="jn-toolbar-dropdown jn-rail-popover jn-pen-menu ${className}">
+      <summary class="jn-toolbar-icon jn-rail-button jn-split-more" aria-haspopup="dialog"
+        aria-expanded="false" ${tooltipAttrs(menuLabel)}${disabled ? " inert aria-disabled=\"true\"" : ""}>
+        <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></summary>
+      <div class="jn-toolbar-panel jn-pen-panel jn-rail-popover-panel">
+        <div class="jn-pen-body"></div>
+      </div>
+    </details>
+  </span>`;
 }
 
 /** Fills the picker on open; selecting a style changes only the viewer's future link pen. */
@@ -259,6 +267,7 @@ export function createTopbarController(host) {
   const boardToolBindings = new WeakSet();
   const noteToolBindings = new WeakSet();
   const pinToolBindings = new WeakSet();
+  const linkToolBindings = new WeakSet();
   const boardNavigation = createBoardNavigationController(host);
   function prepareTool(canvas, tool) {
     if (!canvas) return;
@@ -266,7 +275,7 @@ export function createTopbarController(host) {
     if (tool !== 'note') canvas.cancelNotePlacement?.();
     if (tool !== 'pin') canvas.deactivatePinTool?.();
     if (tool !== 'board') canvas.visualBoards?.deactivate();
-    canvas.cancelLinkTool?.();
+    if (tool !== 'link') canvas.cancelLinkTool?.();
     canvas.input?.cancelPinInteraction();
     canvas.closePinPopover?.();
     syncRailState();
@@ -687,7 +696,33 @@ export function createTopbarController(host) {
       },
       begin: () => host._creation.beginToolbarPlacement()
     });
+    bindLinkTool({
+      root,
+      mainSelector: ".journalinator-private-link",
+      canvas: host._privateWorkspace()?.canvas
+    });
+    bindLinkTool({
+      root,
+      mainSelector: ".journalinator-link",
+      canvas: host._sharedCanvas()
+    });
     host._creation.updateLabels();
+  }
+
+  function bindLinkTool({ root, mainSelector, canvas }) {
+    const main = root.querySelector(mainSelector);
+    if (!main || !canvas) return;
+    if (linkToolBindings.has(main)) return;
+    linkToolBindings.add(main);
+    main.addEventListener("click", event => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (main.disabled) return;
+      prepareTool(canvas, "link");
+      if (host._actions) host._actions.invoke("link.toggle", { source: "toolbar" });
+      else canvas.toggleLinkTool();
+      syncRailState();
+    });
   }
 
   function bindLabelsAndPins(root) {

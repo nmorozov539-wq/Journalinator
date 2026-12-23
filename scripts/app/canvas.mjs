@@ -97,6 +97,7 @@ export default class JournalCanvas {
     this.pinDrag = null;
     this.pinTool = false;
     this.notePlacement = false;
+    this.notePlacementBlankNoteId = null;
     this.pinInteraction = null;
     this.lastPinGestureAt = 0;
     this.selectedPinRef = null;
@@ -791,7 +792,10 @@ export default class JournalCanvas {
     for (const [id, el] of [...this.labelEls]) {
       if (!seenLabels.has(id)) { el.remove(); this.labelEls.delete(id); }
     }
-    if (this.linkPlacement?.source && !this.cardEls.has(this.linkPlacement.source.id)) this.cancelLinkTool();
+    if (this.linkPlacement?.nodes?.some(node => node.kind === "note" && !this.cardEls.has(node.noteId))
+        || this.linkPlacement?.source && !this.cardEls.has(this.linkPlacement.source.noteId ?? "")) {
+      this.cancelLinkThread?.();
+    }
     const chooserTarget = this.routeChooserTarget;
     if (chooserTarget && (!this.cardEls.has(chooserTarget.noteId)
         || !this.linksById.has(chooserTarget.linkId))) {
@@ -1573,6 +1577,7 @@ export default class JournalCanvas {
     this.visualBoards.deactivate();
     if (this.notePlacement) return false;
     this.notePlacement = true;
+    this.notePlacementBlankNoteId = null;
     this.root.dataset.placingNote = "true";
     this.callbacks.onNotePlacementChange?.(true);
     this.root.focus({ preventScroll: true });
@@ -1582,6 +1587,7 @@ export default class JournalCanvas {
   cancelNotePlacement() {
     if (!this.notePlacement) return false;
     this.notePlacement = false;
+    this.notePlacementBlankNoteId = null;
     delete this.root.dataset.placingNote;
     this.callbacks.onNotePlacementChange?.(false);
     return true;
@@ -1603,6 +1609,10 @@ export default class JournalCanvas {
 
   cancelLinkTool() {
     return this.input.cancelLinkTool();
+  }
+
+  cancelLinkThread() {
+    return this.input.cancelLinkThread();
   }
 
 

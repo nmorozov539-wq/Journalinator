@@ -864,3 +864,35 @@ test("direct replay refuses a locked note and keeps the step available", async (
   assert.equal(await undo(), true);
   assert.equal(cards()[note].x, 300);
 });
+
+test("direct pin paths create pins and links as one undo step", async () => {
+  game.user = alice;
+  resetHistory();
+  const a = await createNote("# Path A", 100, 100);
+  const b = await createNote("# Path B", 500, 100);
+  resetHistory();
+  const { reply, recorded } = await applyReply({
+    type: "boardPinAction",
+    action: {
+      type: "path",
+      sourceRef: `n:${a}:main`,
+      targetRef: `n:${b}:main`,
+      pins: [{ x: 600, y: 500 }],
+      style: { material: "linen", thickness: 3, slack: 0.1,
+        pattern: "continuous", ends: "standard" }
+    }
+  });
+  assert.equal(reply.ok, true);
+  assert.equal(reply.pinIds?.length, 1);
+  assert.equal(reply.linkIds?.length, 2);
+  assert.ok(layout().system.pins[reply.pinIds[0]]);
+  assert.ok(reply.linkIds.every(id => layout().system.pinLinks[id]));
+  assert.equal(recorded, true);
+  assert.equal(await undo(), true);
+  assert.equal(layout().system.pins[reply.pinIds[0]], undefined);
+  assert.ok(reply.linkIds.every(id => layout().system.pinLinks[id] === undefined));
+  assert.equal(await redo(), true);
+  assert.ok(layout().system.pins[reply.pinIds[0]]);
+  assert.ok(reply.linkIds.every(id => layout().system.pinLinks[id]));
+  clearDirectHistory({ userId: alice.id, shared: containers.shared });
+});

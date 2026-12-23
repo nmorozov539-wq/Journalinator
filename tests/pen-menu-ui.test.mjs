@@ -115,6 +115,15 @@ test("the Link pen flyout renders one canonical preview, built-ins and Mine chip
     assert.equal(details.querySelector(".jn-pen-colors"), null,
       "thread colour swatches are retired from the Link pen");
     assert.equal(details.querySelector("[data-pen-color], [data-pen-accent]"), null);
+    assert.equal(details.querySelector("[data-pen-action]"), null,
+      "the chevron flyout is presets-only with no save, rename, delete or fine-tune controls");
+    assert.equal(details.querySelector(".jn-pen-fine, .jn-pen-range, .jn-pen-segment"), null);
+    const linkMain = host.querySelector(".journalinator-link");
+    assert.ok(linkMain, "the Link button has a split main button");
+    linkMain.click();
+    assert.ok(app._sharedCanvas().linkPlacement, "the Link main button arms the tool");
+    linkMain.click();
+    assert.equal(app._sharedCanvas().linkPlacement, null, "clicking it again exits the tool");
 
     personal.focus();
     assert.match(details.querySelector(".jn-link-pen-preview-label").textContent, /Blue voyage/);
@@ -188,6 +197,12 @@ test("the private picker uses the same Link pen component and applies to the sha
     await new Promise(resolve => setTimeout(resolve, 20));
     assert.ok(details.querySelector(".jn-link-pen-preview svg g[data-jn-appearance-link]"));
     assert.equal(details.querySelectorAll(".jn-pen-builtin").length, 4);
+    const privateMain = host.querySelector(".journalinator-private-link");
+    assert.ok(privateMain, "the private Link button has a split main button");
+    privateMain.click();
+    assert.ok(app._privateWorkspace().canvas.linkPlacement, "private Link main button arms the tool");
+    privateMain.click();
+    assert.equal(app._privateWorkspace().canvas.linkPlacement, null);
 
     details.querySelector('[data-pen-builtin="fine"]').click();
     assert.equal(await waitFor(() => getLinkPen().current.thickness === 1.3), true);

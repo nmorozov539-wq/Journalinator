@@ -80,3 +80,19 @@ Clean checkout on `funny-branch` at `683bc58`; ran `npm install --no-package-loc
 **Not verified in live Foundry:** no Foundry instance was launched. Two-player author-colour visibility, live user-colour changes on old pins/threads, visibility of very dark/light colours across all desk surfaces, and copy/paste/Send/undo author preservation were verified only through tests and headless DOM, not in the live UI.
 
 **Open problems:** none known. Existing stored colour overrides remain dormant in data and are intentionally not migrated or deleted.
+
+## Phase 3 — link tool and shared tool rules (23 December 2026)
+
+**Changed:**
+- Right-button rules for Pin, Link and Note tools: right press no longer cancels; a release within the 5 px drag threshold is a right-click that backs out one step (unfinished thread first, then the tool), while a right-drag pans and leaves the tool armed. `drag.moved` keeps its maximum so returning to the press point stays a drag, with no time limit. Context menus never cancel tools. Esc follows the same one-step back-out order.
+- Link tool: split Link button (main button arms the tool like Pin; chevron opens a presets-only flyout with preview, no editing controls, presets carry no colour). Clicking a note starts/finishes on its main pin (magnet anchors still exist near pins); clicking empty board starts/drops a free pin; clicking the last dropped pin again ends there. The tool stays armed after every thread, clicking the starting note again does nothing, locked notes refuse, and cancelled drafts write no pins. Added atomic `boardPinAction` `path` planning in `scripts/board/pin-path.mjs` across shared, direct and private paths so a thread through free pins and its new pins are one undo step. Direct note-to-note clicks still create a normal note link; threads using free pins create pin-link chains.
+- Note tool: stays armed after placing; every click places another note and blank notes stay; new notes open for editing; first content change (typing, pasting, adding an image) quietly disarms; with a still-blank placed editor, Esc disarms the tool and keeps the editor open. Updated English/Russian placement hint text and `docs/Retirement-home.md` for retired flyout editing controls.
+- Tests updated for the new persistent tool rules and added `tests/phase3-link-tool.test.mjs`, `tests/phase3-note-tool.test.mjs`, `tests/phase3-note-content.test.mjs`, plus shared/direct path undo, Escape priority and toolbar flyout coverage in existing files.
+
+**Verification:**
+- `npm test` — **2708 tests, 2708 pass, 0 fail, 0 cancelled, 0 skipped** (108193 ms).
+- `npm run check` — passed (all module scripts passed syntax checks).
+
+**Not verified in live Foundry:** no Foundry instance was launched. The split Link button/chevron layout geometry, live right-click/right-drag choreography, cursor-following link preview and draft-pin clicking, multi-thread placement, new-note focus/Esc behavior across shared and private desks, and shared/direct/private path undo in the live UI were verified only through tests and headless DOM.
+
+**Open problems:** no test failures. Link-tool clicks on empty board outside a board are rejected by the atomic path write without a dedicated pre-click warning (nothing is left behind). Free-pin threads create pin-link chains rather than a note link with inline bends; live selection/inspector feel for those chains remains to be checked.

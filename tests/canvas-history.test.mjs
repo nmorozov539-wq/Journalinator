@@ -373,6 +373,38 @@ test("anchor moves replay and main-pin disable preserves the complete graph", as
 
 });
 
+
+test("a link-tool pin path creates its pins and links as one undo step", async () => {
+  const a = await create("# Path A");
+  const b = await create("# Path B");
+  for (const note of [a, b]) await closeLease(note);
+  const pinsBefore = Object.keys(layout.system.pins ?? {});
+  const linksBefore = Object.keys(layout.system.pinLinks ?? {});
+  const result = await requestWrite({
+    type: "boardPinAction",
+    action: {
+      type: "path",
+      sourceRef: `n:${a.id}:main`,
+      targetRef: `n:${b.id}:main`,
+      pins: [{ x: 600, y: 500 }, { x: 800, y: 650 }],
+      style: { material: "linen", thickness: 3, slack: 0.1,
+        pattern: "continuous", ends: "standard" }
+    }
+  });
+  assert.notEqual(result, false);
+  const newPins = Object.keys(layout.system.pins ?? {}).filter(id => !pinsBefore.includes(id));
+  const newLinks = Object.keys(layout.system.pinLinks ?? {}).filter(id => !linksBefore.includes(id));
+  assert.equal(newPins.length, 2, "the path created both free pins");
+  assert.equal(newLinks.length, 3, "the note-pin-free-free-note path creates one link per span");
+  assert.equal(await command(), true);
+  assert.deepEqual(Object.keys(layout.system.pins ?? {}).filter(id => !pinsBefore.includes(id)), []);
+  assert.deepEqual(Object.keys(layout.system.pinLinks ?? {}).filter(id => !linksBefore.includes(id)), []);
+  assert.equal(await command("redo"), true);
+  assert.equal(Object.keys(layout.system.pins ?? {}).filter(id => !pinsBefore.includes(id)).length, 2);
+  assert.equal(Object.keys(layout.system.pinLinks ?? {}).filter(id => !linksBefore.includes(id)).length, 3);
+  assert.equal(await command(), true, "leave the test history clean after the second undo");
+});
+
 test("a single-card move captures only layout, not every note model", async () => {
   const { withSharedCanvasHistory } = await import("../scripts/socket/canvas-history.mjs");
   const makeMoveNote = async index => {

@@ -12,6 +12,7 @@ import { validatedCreationAppearance } from "../../appearance/creation-defaults.
 import { t } from "../../i18n.mjs";
 import { placeNewMember, resolvePlacement } from "../../visual-boards.mjs";
 import { pageOf, pinsEnabled, save } from "./persistence.mjs";
+import { allocatePathIds, planPinPath } from "../../board/pin-path.mjs";
 import { noteLockedByOther } from "./persistence.mjs";
 import { box } from "./layout.mjs";
 
@@ -143,13 +144,22 @@ async function mergePins(ws, action) {
 export async function boardPinAction(ws, action) {
   if (!pinsEnabled() || !ws.workspace) return false;
   if (action?.type === "merge") return mergePins(ws, action);
-  if (!["add", "move", "connect", "delete", "updateLink", "deleteLink"].includes(action?.type)) return false;
+  if (!["add", "move", "connect", "delete", "updateLink", "deleteLink", "path"].includes(action?.type)) return false;
   let appearance = null;
-  if (action.type === "add" || action.type === "connect") {
-    const category = action.type === "add" ? "pin" : "link";
+  let pinAppearance = null;
+  if (action.type === "add") {
     try {
-      appearance = validatedCreationAppearance(await ws.resolveCreationAppearance?.(category),
-        { allowedCategories: [category] });
+      appearance = validatedCreationAppearance(await ws.resolveCreationAppearance?.("pin"),
+        { allowedCategories: ["pin"] });
+    } catch { return false; }
+  } else if (action.type === "connect" || action.type === "path") {
+    try {
+      appearance = validatedCreationAppearance(await ws.resolveCreationAppearance?.("link"),
+        { allowedCategories: ["link"] });
+      if (action.type === "path") {
+        pinAppearance = validatedCreationAppearance(await ws.resolveCreationAppearance?.("pin"),
+          { allowedCategories: ["pin"] });
+      }
     } catch { return false; }
   }
   return save(ws, data => {
@@ -159,6 +169,24 @@ export async function boardPinAction(ws, action) {
     const boxes = new Map(Object.entries(layout.cards).map(([id, card]) => [
       id, box(ws, card, data.notes[id])
     ]));
+    if (action.type === "path") {
+      const specs = Array.isArray(action.pins) ? action.pins : [];
+      const sourceRef = typeof action.sourceRef === "string" ? action.sourceRef : "";
+      const targetRef = typeof action.targetRef === "string" ? action.targetRef : "";
+      const linkCount = Math.max(0, (sourceRef ? 1 : 0) + specs.length + (targetRef ? 1 : 0) - 1);
+      const ids = allocatePathIds(layout, { pins: specs.length, links: linkCount });
+      if (!ids) return false;
+      const plan = planPinPath({
+        system: layout, live: new Map(Object.entries(data.notes)), boxes, action,
+        pinIds: ids.pinIds, linkIds: ids.linkIds,
+        appearance, pinAppearance, authorId: game.user.id
+      });
+      if (!plan.ok) return false;
+      if (plan.lockNotes.some(id => noteLockedByOther(ws, id))) return false;
+      Object.assign(layout.pins, plan.pins);
+      Object.assign(layout.pinLinks, plan.pinLinks);
+      return;
+    }
     if (action.type === "add") {
       if (action.noteId && !layout.cards[action.noteId]) return false;
       if (action.noteId && noteLockedByOther(ws, action.noteId)) return false;

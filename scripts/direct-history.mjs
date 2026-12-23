@@ -245,6 +245,9 @@ function probesFor(message, shared, userId) {
         if (parts.length === 3 && safeId(parts[1]) && safeId(parts[2])
             && action.noteId === parts[1]) return [anchorsProbe(parts[1], parts[2])];
       }
+      if (action.type === "path") {
+        return [mapProbe("pins"), mapProbe("pinLinks")];
+      }
       if (["add", "move", "delete"].includes(action.type)) {
         return [mapProbe("pins"), ...(action.type === "delete" ? [mapProbe("pinLinks")] : [])];
       }
@@ -387,9 +390,11 @@ function diffProbe(shared, probe, before, result = null, message = null) {
     if (probe.map === "pins") {
       if (result?.pinId) ids.add(result.pinId);
       if (action?.ref?.startsWith("p:")) ids.add(action.ref.slice(2));
+      for (const id of result?.pinIds ?? []) ids.add(id);
     } else {
       if (result?.linkId) ids.add(result.linkId);
       if (action?.linkId) ids.add(action.linkId);
+      for (const id of result?.linkIds ?? []) ids.add(id);
       for (const id of result?.removedPinLinkIds ?? []) ids.add(id);
     }
     return changed.filter(item => ids.has(item.path.slice(probe.map.length + 1)));

@@ -127,14 +127,17 @@ export function createActionDispatcher({
     const insideApp = focusInsideApp(host, event.target);
 
     if (event.key === "Escape") {
-      if (isTypingTarget(event.target)) return ACTION_RESULT.NOT_APPLICABLE;
+      // A pending tool/menu override (for example Note placement armed with a still-blank
+      // editor) may consume Escape even inside a text field; ordinary typing fields keep
+      // their native/local Escape handling.
+      const pending = typeof onEscapePending === "function" ? onEscapePending(event) === true : false;
+      if (isTypingTarget(event.target) && !pending) return ACTION_RESULT.NOT_APPLICABLE;
       // The board map owns Escape/focus return while focus is inside its overlay.
       if (insideApp && isBoardMapTarget(event.target)) return ACTION_RESULT.NOT_APPLICABLE;
       if (typeof onEscape !== "function") return ACTION_RESULT.NOT_APPLICABLE;
       // Escape must be consumed before the async editor close completes, or Foundry could close
       // the foreground window on the same press. Armed tools and open menus also own Escape
       // while the app window is open, even if DOM focus has drifted outside it.
-      const pending = typeof onEscapePending === "function" ? onEscapePending(event) === true : false;
       if (!insideApp && !pending) return ACTION_RESULT.NOT_APPLICABLE;
       if (pending) {
         event.preventDefault();

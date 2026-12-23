@@ -154,6 +154,9 @@ export default class JournalApp extends ApplicationV2 {
     onClose: ({ noteId }) => this._editorHost.onEditorClosed(noteId),
     onRequestEdit: id => this._beginEditing(id),
     onNoteChanged: () => this._syncSelectionControls(),
+    onContentChange: () => {
+      if (this.#canvas?.notePlacement) this.#canvas.cancelNotePlacement();
+    },
     imageDialog: createPickerImageDialog({ pick: pickAppearanceImage })
   });
   #canvas = new JournalCanvas({
@@ -241,14 +244,19 @@ export default class JournalApp extends ApplicationV2 {
     onBoardPinAction: async action => {
       let category = null;
       if (action?.type === "add") category = "pin";
-      if (action?.type === "connect") category = "link";
+      if (action?.type === "connect" || action?.type === "path") category = "link";
       if (!category) return requestWrite({ type: "boardPinAction", action });
       let appearance;
-      try { appearance = category === "link"
-        ? await this._appearance.linkCreationAppearance() : this._creation.appearance(category); }
-      catch { ui.notifications?.warn(t("JN.Appearance.SaveFailed")); return undefined; }
+      let pinAppearance;
+      try {
+        appearance = category === "link"
+          ? await this._appearance.linkCreationAppearance() : this._creation.appearance(category);
+        if (action?.type === "path") pinAppearance = this._creation.appearance("pin");
+      } catch { ui.notifications?.warn(t("JN.Appearance.SaveFailed")); return undefined; }
       return requestWrite({ type: "boardPinAction", action: {
-        ...action, ...(appearance ? { appearance } : {})
+        ...action,
+        ...(appearance ? { appearance } : {}),
+        ...(pinAppearance ? { pinAppearance } : {})
       } });
     },
     getLinkPen: () => getLinkPen(),
@@ -265,7 +273,13 @@ export default class JournalApp extends ApplicationV2 {
     // arrives after selection still rejects the whole action.
     onSetLayout: (ids, layout) => this._appearance.applyAppearance(ids, { layout }),
     onSetAppearance: (ids, patch) => this._appearance.applyAppearance(ids, patch),
-    onAddImage: ids => this._editorHost.addImageNote(ids),
+    onAddImage: ids => {
+      const task = this._editorHost.addImageNote(ids);
+      Promise.resolve(task).then(ok => {
+        if (ok && this.#canvas?.notePlacement) this.#canvas.cancelNotePlacement();
+      }).catch(() => {});
+      return task;
+    },
     onChooseBackground: ids => this._appearance.chooseBackground(ids),
     onAutoSize: ids => this._editorHost.autoSizeNotes(ids),
     onHistory: id => this._undo.openHistory(id),

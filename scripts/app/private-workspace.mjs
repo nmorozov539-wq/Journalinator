@@ -108,7 +108,13 @@ export default class PrivateWorkspace {
       onLinkPenChange: pen => setLinkPen(pen),
       onSetLayout: (ids, layout) => this.applyAppearance(ids, { layout }),
       onSetAppearance: (ids, patch) => this.applyAppearance(ids, patch),
-      onAddImage: ids => this.addImageNote(ids),
+      onAddImage: ids => {
+        const task = this.addImageNote(ids);
+        Promise.resolve(task).then(ok => {
+          if (ok && this.canvas?.notePlacement) this.canvas.cancelNotePlacement();
+        }).catch(() => {});
+        return task;
+      },
       onChooseBackground: ids => this.chooseBackground(ids),
       onAutoSize: ids => this.autoSizeNotes(ids),
       onHistory: id => this.openHistory(id),
@@ -127,6 +133,9 @@ export default class PrivateWorkspace {
       getNote: id => this.getNote(id),
       reloadWorkspace: () => this.reloadWorkspace(),
       onNoteChanged: () => this.onSelectionChange(this.getSelectedNoteIds()),
+      onContentChange: () => {
+        if (this.canvas?.notePlacement) this.canvas.cancelNotePlacement();
+      },
       onClosed: info => this.#onEditorClosed(info),
       onState: () => this.#positionEditorChrome()
     });

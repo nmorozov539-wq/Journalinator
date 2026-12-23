@@ -129,6 +129,9 @@ export default class PrivateNoteEditor {
         }
         this.callbacks.onNoteChanged?.(info);
       },
+      onContentChange: info => {
+        this.callbacks.onContentChange?.(info);
+      },
       onClose: info => {
         const closedNoteId = info?.noteId ?? coordinator.noteId;
         this.editor = null;

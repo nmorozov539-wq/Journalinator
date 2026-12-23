@@ -435,21 +435,25 @@ test('one complete browser double-click sequence invokes empty-canvas creation o
   } finally {canvas.disconnectGeometry();canvas.root.remove();}
 });
 
-test('a toolbar placement followed by the browser double-click tail never creates a second note',()=>{
+test('toolbar placement keeps placing on later clicks and never opens the board menu from a double-click tail',()=>{
   const placed=[],created=[];
   const canvas=new JournalCanvas({onSelectNote(){},onPlaceNoteAt:(...args)=>placed.push(args),
     onCreateNoteAt:(...args)=>created.push(args)});
   document.body.append(canvas.root);canvas.update([],{cards:{},labels:{},pins:{},pinLinks:{}});
   try {
     canvas.beginNotePlacement();
-    for(let i=0;i<2;i++) {
-      event(canvas.root,'pointerdown',500,350);event(canvas.root,'pointerup',500,350);event(canvas.root,'click',500,350);
-    }
-    event(canvas.root,'dblclick',500,350);
+    event(canvas.root,'pointerdown',500,350);event(canvas.root,'pointerup',500,350);event(canvas.root,'click',500,350);
+    assert.equal(canvas.notePlacement,true,'a placed note leaves the Note tool armed');
     assert.equal(placed.length,1);
-    assert.equal(created.length,0);
+    event(canvas.root,'pointerdown',640,470);event(canvas.root,'pointerup',640,470);event(canvas.root,'click',640,470);
+    event(canvas.root,'dblclick',640,470);
+    assert.equal(placed.length,2,'another click places another note while the tool is armed');
+    assert.equal(created.length,0,'the double-click tail does not open the board menu');
     event(canvas.root,'dblclick',700,450);
-    assert.equal(created.length,1,'a separate native-only double-click remains supported');
+    assert.equal(created.length,0,'double-click tails stay suppressed while placement is armed');
+    canvas.cancelNotePlacement();
+    event(canvas.root,'dblclick',700,450);
+    assert.equal(created.length,1,'a separate native-only double-click remains supported after backing out');
   } finally {canvas.disconnectGeometry();canvas.root.remove();}
 });
 
@@ -1094,9 +1098,13 @@ test("R1: right-click cancels an idle or drawing pin tool exactly once without s
     event(canvas.root, "pointerup", 600, 400, 2);
     event(canvas.root, "contextmenu", 600, 400, 2);
     assert.equal(canvas.root.querySelector(".jn-link-preview"), null,
-      "the preview thread is removed");
+      "the first right-click removes the preview thread");
     assert.equal(canvas.pinInteraction, null, "transient gesture state is cleared");
-    assert.equal(canvas.pinTool, false);
+    assert.equal(canvas.pinTool, true, "the tool stays armed until the next back-out");
+    assert.equal(canvas.root.classList.contains("jn-placing-pin"), true);
+    event(canvas.root, "pointerdown", 600, 400, 2);
+    event(canvas.root, "pointerup", 600, 400, 2);
+    assert.equal(canvas.pinTool, false, "the second right-click exits the tool");
     assert.equal(canvas.root.classList.contains("jn-placing-pin"), false);
     assert.deepEqual(toolStates, [true, false, true, false]);
     assert.deepEqual(actions, [], "cancelling a drawing gesture creates no link");

@@ -30,6 +30,7 @@ import {
 } from "../board/pin-merge.mjs";
 import { validatedCreationAppearance } from "../appearance/creation-defaults.mjs";
 import { MAX_CARD_ANCHORS } from "../presentation.mjs";
+import { allocatePathIds, planPinPath } from "../board/pin-path.mjs";
 import {
   MODULE_ID, allSharedNoteList, cardBox, deepClone, isLiveSharedNotePage, layoutPage, pinRefNoteIds,
   pinsEnabled, sharedWorldWritable, unlockedOrReject
@@ -1185,7 +1186,7 @@ export async function handleDirectBoardPinAction(shared, message, senderUserId) 
     return rejectedOutcome("invalidAction");
   }
   const type = action.type;
-  if (!["add", "move", "delete", "connect", "updateLink", "deleteLink", "merge"].includes(type)) {
+  if (!["add", "move", "delete", "connect", "updateLink", "deleteLink", "merge", "path"].includes(type)) {
     return rejectedOutcome("unsupportedPinAction");
   }
   const context = layoutContext(shared);
@@ -1194,6 +1195,57 @@ export async function handleDirectBoardPinAction(shared, message, senderUserId) 
 
   if (type === "merge") {
     return handleDirectMergePins(shared, layout, live, action, senderUserId);
+  }
+
+  if (type === "path") {
+    const specs = Array.isArray(action.pins) ? action.pins : null;
+    if (!specs || specs.length > 24) return rejectedOutcome("invalidPinPath");
+    let appearance, pinAppearance;
+    try {
+      appearance = validatedCreationAppearance(action.appearance, { allowedCategories: ["link"] });
+      pinAppearance = validatedCreationAppearance(action.pinAppearance, { allowedCategories: ["pin"] });
+    } catch { return rejectedOutcome("invalidAppearance"); }
+    const sourceRef = typeof action.sourceRef === "string" ? action.sourceRef : "";
+    const targetRef = typeof action.targetRef === "string" ? action.targetRef : "";
+    const linkCount = Math.max(0, (sourceRef ? 1 : 0) + specs.length + (targetRef ? 1 : 0) - 1);
+    const ids = allocatePathIds(layout.system ?? {}, { pins: specs.length, links: linkCount });
+    if (!ids) return rejectedOutcome("invalidPinPathIds");
+    const boxesFor = system => boxesForSystem(live, system);
+    const localPlan = planPinPath({
+      system: layout.system ?? {}, live, boxes: boxesForSystem(live, layout.system ?? {}),
+      action, pinIds: ids.pinIds, linkIds: ids.linkIds,
+      appearance, pinAppearance, authorId: senderUserId
+    });
+    if (!localPlan.ok) return rejectedOutcome(localPlan.reason);
+    const changesFor = plan => ({
+      ...Object.fromEntries(Object.entries(plan.pins).map(([id, pin]) => [`system.pins.${id}`, pin])),
+      ...Object.fromEntries(Object.entries(plan.pinLinks).map(([id, link]) => [`system.pinLinks.${id}`, link]))
+    });
+    const localChanges = changesFor(localPlan);
+    const members = dedupedMembers([
+      ...localPlan.pinIds.map(id => ({ kind: "pins", id })),
+      ...endpointMembers(localPlan.refs)
+    ]);
+    const result = await commitGuardedObjectWrite({
+      shared, layout, actorId: senderUserId, members,
+      boardIds: localPlan.boardIds,
+      lockNoteIds: localPlan.lockNotes,
+      validate: async ({ freshSystem }) => {
+        const freshPlan = planPinPath({
+          system: freshSystem ?? {}, live, boxes: boxesFor(freshSystem ?? {}),
+          action, pinIds: ids.pinIds, linkIds: ids.linkIds,
+          appearance, pinAppearance, authorId: senderUserId
+        });
+        if (!freshPlan.ok) return freshPlan;
+        if (!sameGuardValue(changesFor(freshPlan), localChanges)) {
+          return { ok: false, reason: "stale" };
+        }
+        return { ok: true, changes: changesFor(freshPlan), plan: freshPlan };
+      }
+    });
+    return result.ok
+      ? { ...result, pinIds: localPlan.pinIds, linkIds: localPlan.linkIds }
+      : rejectedOutcome(result.reason ?? "rejected");
   }
 
   if (type === "add") {

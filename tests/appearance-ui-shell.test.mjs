@@ -174,7 +174,8 @@ test("New note is a single direct create button with no chevron or menu", async 
     const created = notesStore.getAllNotes().at(-1);
     assert.equal(created.system.creationTypeId, "blank");
     assert.equal(created.system.body, "", "the button creates an ordinary note");
-    assert.equal(host.querySelector(".journalinator-new").getAttribute("aria-pressed"), "false");
+    assert.equal(host.querySelector(".journalinator-new").getAttribute("aria-pressed"), "true",
+      "the Note tool stays armed after placing a note");
 
     host.querySelector(".journalinator-new").dispatchEvent(new MouseEvent("contextmenu", {
       bubbles: true, cancelable: true

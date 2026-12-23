@@ -111,6 +111,8 @@ export default class NoteEditor {
     this._onRequestEdit = typeof options.onRequestEdit === "function" ? options.onRequestEdit : null;
     this._onSend = typeof options.onSend === "function" ? options.onSend : null;
     this._onNoteChanged = typeof options.onNoteChanged === "function" ? options.onNoteChanged : null;
+    this._onContentChange = typeof options.onContentChange === "function"
+      ? options.onContentChange : null;
     this._t = typeof options.t === "function" ? options.t : defaultT;
     this._now = typeof options.now === "function" ? options.now : () => Date.now();
     this._imageDialogFactory = typeof options.imageDialog === "function" ? options.imageDialog : null;
@@ -698,7 +700,11 @@ export default class NoteEditor {
     const hadEditableImages = this._imageEditor?.hasEditableImages === true;
     const paste = this._pendingImagePaste;
     const automaticPaste = Boolean(paste && !this._applyingImagePasteHistory);
+    const previousBody = this._session.body;
     this._session.setBody(event.value, { composing: event.composing });
+    if (event.value !== previousBody) {
+      this._onContentChange?.({ noteId: this.noteId, body: event.value, previousBody });
+    }
     this._template = this._session.template;
     this._updateDocumentState();
     if (!hadEditableImages

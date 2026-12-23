@@ -89,13 +89,14 @@ test('private toolbar and keyboard placement keep the clicked cork destination',
       assert.equal(saves, 0, 'invalid explicit clicks make no workspace write');
     }
     click(200, 200);
-    assert.equal(canvas.notePlacement, false, 'a valid click consumes placement');
+    assert.equal(canvas.notePlacement, true, 'a placed note leaves the Note tool armed');
     assert.equal(await waitFor(() => Object.keys(privateStore.read(page).notes).length === 1), true);
     let data = privateStore.read(page);
     let card = Object.values(data.layout.cards)[0];
     assert.equal(card.boardId, 'default');
     assert.equal(placeNewMember(data.layout.subBoards, card, 'cards', 'default'), 'default');
     await workspace.editor.close();
+    canvas.cancelNotePlacement();
 
     const pointer = (x, y) => {
       const rect = canvas.root.getBoundingClientRect();

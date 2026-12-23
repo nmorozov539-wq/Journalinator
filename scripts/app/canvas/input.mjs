@@ -440,14 +440,7 @@ export function createInputController(host) {
     if (host.pinTool) togglePinTool();
   }
 
-  /**
-   * R1: the secondary button is the single cancel path for an armed pin tool. It clears the
-   * preview thread, any in-progress gesture/pending pointer capture, the placement class and
-   * the external button state. It never emits a pin/link/board action or opens a menu.
-   */
-  function cancelPinToolFromSecondary(ev = null) {
-    if (!host.pinTool) return false;
-    cancelPinInteraction();
+  function releasePointerCaptureFor(ev) {
     try {
       if (ev && host.root.hasPointerCapture?.(ev.pointerId)) {
         host.root.releasePointerCapture(ev.pointerId);
@@ -455,11 +448,49 @@ export function createInputController(host) {
     } catch {
       // Synthetic/unsupported pointer ids are best-effort.
     }
+  }
+
+  /**
+   * Secondary click backs out one step for the pin tool: first an unfinished pin thread, then
+   * the armed tool itself. It never emits a pin/link/board action or opens a menu.
+   */
+  function cancelPinToolFromSecondary(ev = null) {
+    if (host.pinInteraction) {
+      cancelPinInteraction();
+      releasePointerCaptureFor(ev);
+      return true;
+    }
+    if (!host.pinTool) return false;
+    cancelPinInteraction();
+    releasePointerCaptureFor(ev);
     host.pinTool = false;
     host.root.classList.remove("jn-placing-pin");
     host.callbacks.onPinToolChange?.(false);
     host._syncFloatingToolbar();
     return true;
+  }
+
+  /** A right-click (not a right-drag) backs out one step, dropping an unfinished thread first. */
+  function backOutFromSecondaryClick(ev = null) {
+    if (host.pinInteraction) {
+      cancelPinInteraction();
+      releasePointerCaptureFor(ev);
+      return true;
+    }
+    if (host.linkPlacement) {
+      if (cancelLinkThread()) return true;
+      cancelLinkTool();
+      return true;
+    }
+    if (host.notePlacement) {
+      host.cancelNotePlacement?.();
+      return true;
+    }
+    if (host.pinTool) {
+      cancelPinToolFromSecondary(ev);
+      return true;
+    }
+    return false;
   }
 
 
@@ -495,7 +526,7 @@ export function createInputController(host) {
    * label, or link, and no pin gesture may have just occurred.
    */
   function boardMenuAllowed(ev, layers = null) {
-    if (host.readOnly || host.pinTool) return false;
+    if (host.readOnly || host.pinTool || host.notePlacement || host.linkPlacement) return false;
     if (Date.now() - host.lastPinGestureAt < BOARD_MENU_PIN_GRACE_MS) return false;
     const elements = layers
       ?? host.root.ownerDocument.elementsFromPoint?.(ev.clientX, ev.clientY)
@@ -794,7 +825,7 @@ export function createInputController(host) {
     if (host.linkPlacement) return cancelLinkTool();
     leavePinsSelectionMode();
     closeContextMenu();
-    host.linkPlacement = { source: null, pins: [] };
+    host.linkPlacement = { source: null, pins: [], nodes: [] };
     host.root.dataset.placingLink = "true";
     host.linkPlacementHint.hidden = false;
     host.linkPlacementHint.textContent = t("JN.Link.PickStart");
@@ -811,14 +842,39 @@ export function createInputController(host) {
     host.root.focus({ preventScroll: true });
   }
 
+  function clearLinkDraft() {
+    const placement = host.linkPlacement;
+    if (!placement) return;
+    placement.source = null;
+    placement.pins = [];
+    placement.nodes = [];
+    host.linkPlacementHint.hidden = false;
+    host.linkPlacementHint.textContent = t("JN.Link.PickStart");
+    host.draftPins?.replaceChildren();
+    if (host.edgePin) host.edgePin.style.display = "none";
+    if (host.pinTarget) host.pinTarget.style.display = "none";
+    host.pins.highlightSnapped(null, null);
+    endLinkPreview();
+  }
+
+  /** Drops only the unfinished thread, leaving the Link tool armed and ready for a new one. */
+  function cancelLinkThread() {
+    const placement = host.linkPlacement;
+    if (!placement) return false;
+    const hasDraft = (placement.nodes?.length ?? 0) > 0 || Boolean(placement.source);
+    if (!hasDraft) return false;
+    clearLinkDraft();
+    return true;
+  }
+
   function cancelLinkTool() {
     if (!host.linkPlacement) return;
     host.linkPlacement = null;
     host.linkPlacementHint.hidden = true;
     delete host.root.dataset.placingLink;
-    host.edgePin.remove();
+    host.edgePin?.remove();
     host.edgePin = null;
-    host.draftPins.remove();
+    host.draftPins?.remove();
     host.draftPins = null;
     host.pinTarget?.remove();
     host.pinTarget = null;
@@ -915,106 +971,266 @@ export function createInputController(host) {
     };
   }
 
-  function pickLinkPoint(ev) {
-    const world = host.viewport.toWorld(ev.clientX, ev.clientY);
-    const card = cardAtPointer(host, ev);
-    const anchorHit = linkAnchorAt(card, world, ev.target.closest?.(".jn-pin"));
-    const edge = anchorHit ? null : linkEdgeAt(card, world);
-    const reusable = edge ? reusableEdgeAnchor(edge) : null;
-    const target = anchorHit ?? reusable ?? (edge && host.pins.pinsOn()
-      ? { ...edge, anchor: { kind: "minor", ...edge.point } } : edge);
-    const { source, pins } = host.linkPlacement;
-    if (target?.id && host.isNoteLocked(target.id)) {
-      host._warnLocked();
-      cancelLinkTool();
-      return;
+  function linkNodePoint(node) {
+    if (!node) return null;
+    if (node.kind === "note") {
+      const box = host._cardBox(node.noteId);
+      if (!box) return null;
+      const anchor = host._cardAnchor(node.noteId, node.anchorId ?? MAIN_ANCHOR_ID)
+        ?? node.anchor ?? { kind: "main", x: 0.5, y: 0 };
+      const attachment = host._anchorWorldAttachment(box, anchor);
+      if (attachment) return attachment;
+      const worldPoint = anchorWorld(box, anchor);
+      return worldPoint ? { ...worldPoint, nx: 0, ny: 0 } : null;
     }
-    if (!target) {
-      if (card) return; // The card interior is not a board waypoint or a minor attachment.
-      if (!source || pins.length >= MAX_THREAD_PINS || !validThreadPin(world)) return;
-      pins.push(world);
+    if (node.kind === "pin") {
+      const point = host.pins.point(node.ref);
+      return point ? { ...point, nx: 0, ny: 0 } : null;
+    }
+    if (node.kind === "newPin") return { ...node.point, nx: 0, ny: 0 };
+    return null;
+  }
+
+  function linkRefForNode(node) {
+    if (!node) return "";
+    if (node.kind === "note") return pinRef(node.noteId, node.anchorId ?? MAIN_ANCHOR_ID);
+    if (node.kind === "pin") return node.ref;
+    return "";
+  }
+
+  function renderDraftPins() {
+    const group = host.draftPins;
+    if (!group) return;
+    group.replaceChildren();
+    const nodes = host.linkPlacement?.nodes ?? [];
+    nodes.forEach((node, index) => {
+      if (node.kind !== "newPin") return;
       const marker = document.createElementNS("http://www.w3.org/2000/svg", "circle");
       marker.setAttribute("class", "jn-thread-pin jn-board-pin");
-      marker.setAttribute("cx", world.x);
-      marker.setAttribute("cy", world.y);
-      host.draftPins.appendChild(marker);
-      updateFreeLinkPreview(world);
-      return;
+      marker.setAttribute("data-link-draft-index", String(index));
+      marker.style.pointerEvents = "all";
+      marker.setAttribute("cx", node.point.x);
+      marker.setAttribute("cy", node.point.y);
+      group.appendChild(marker);
+    });
+  }
+
+  function linkTargetForEvent(ev, world) {
+    const draftEl = ev.target?.closest?.("[data-link-draft-index]");
+    if (draftEl) {
+      const index = Number(draftEl.dataset.linkDraftIndex);
+      const node = host.linkPlacement?.nodes?.[index];
+      if (node) return { kind: "draftPin", index, node, point: linkNodePoint(node) };
     }
-    const { id, point } = target;
-    if (source && source.id !== id) {
-      const anchors = { sourcePoint: source.point, targetPoint: point, pins: [...pins] };
-      anchors.sourceAnchorId = source.anchorId ?? "";
-      anchors.targetAnchorId = target.anchorId ?? "";
-      if (!source.anchorId && source.anchor) anchors.sourceAnchor = source.anchor;
-      if (!target.anchorId && target.anchor) anchors.targetAnchor = target.anchor;
-      cancelLinkTool();
-      host.callbacks.onCreateLink?.(source.id, id, anchors);
-      return;
+    const card = cardAtPointer(host, ev);
+    if (card) {
+      const id = card.dataset.id;
+      const anchorHit = linkAnchorAt(card, world, ev.target?.closest?.(".jn-pin"));
+      if (anchorHit) {
+        const point = host._anchorWorldAttachment(anchorHit.box, anchorHit.anchor)
+          ?? { ...anchorWorld(anchorHit.box, anchorHit.anchor), nx: 0, ny: 0 };
+        return {
+          kind: "note", noteId: id, anchorId: anchorHit.anchorId,
+          anchor: anchorHit.anchor, point
+        };
+      }
+      const box = host._cardBox(id);
+      const anchor = host._cardAnchor(id, MAIN_ANCHOR_ID) ?? { kind: "main", x: 0.5, y: 0 };
+      const attachment = host._anchorWorldAttachment(box, anchor)
+        ?? { ...anchorWorld(box, anchor), nx: 0, ny: 0 };
+      return { kind: "note", noteId: id, anchorId: MAIN_ANCHOR_ID, anchor, point: attachment };
     }
-    host.linkPlacement.source = target;
+    const directPin = ev.target?.closest?.("[data-pin-ref]");
+    if (directPin) {
+      const ref = directPin.dataset.pinRef;
+      if (ref?.startsWith("p:")) {
+        const point = host.pins.point(ref);
+        if (point) return { kind: "pin", ref, point: { ...point, nx: 0, ny: 0 } };
+      }
+    }
+    return null;
+  }
+
+  function lastDraftPinAt(world) {
+    const nodes = host.linkPlacement?.nodes ?? [];
+    const last = nodes.at(-1);
+    if (last?.kind !== "newPin") return -1;
+    const distance = Math.hypot(world.x - last.point.x, world.y - last.point.y) * host.view.k;
+    return distance <= 10 ? nodes.length - 1 : -1;
+  }
+
+  function startLinkThread(node) {
+    const placement = host.linkPlacement;
+    if (!placement) return;
+    placement.nodes = [node];
+    placement.source = node;
+    placement.pins = node.kind === "newPin" ? [{ ...node.point }] : [];
+    host.linkPlacementHint.hidden = false;
     host.linkPlacementHint.textContent = t("JN.Link.PickEnd");
     endLinkPreview();
     startLinkPreview();
-    host.previewPin = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-    host.previewPin.setAttribute("class", "jn-thread-pin");
-    host.svg.appendChild(host.previewPin);
-    updateFreeLinkPreview(sourceAttachment() ?? { ...world, nx: 0, ny: 0 });
+    renderDraftPins();
+    const point = linkNodePoint(node);
+    if (point) updateFreeLinkPreview(point);
+  }
+
+  function finishLinkThread(extraNode = null) {
+    const placement = host.linkPlacement;
+    if (!placement) return;
+    const nodes = [...(placement.nodes ?? [])];
+    if (extraNode) nodes.push(extraNode);
+    if (nodes.length < 2) return;
+    if (nodes.every(node => node.kind === "note") && nodes.length === 2) {
+      const [source, target] = nodes;
+      const anchors = {
+        sourcePoint: { x: source.anchor?.x ?? 0.5, y: source.anchor?.y ?? 0 },
+        targetPoint: { x: target.anchor?.x ?? 0.5, y: target.anchor?.y ?? 0 },
+        pins: []
+      };
+      if (source.anchorId) anchors.sourceAnchorId = source.anchorId;
+      if (target.anchorId) anchors.targetAnchorId = target.anchorId;
+      if (!source.anchorId && source.anchor) anchors.sourceAnchor = source.anchor;
+      if (!target.anchorId && target.anchor) anchors.targetAnchor = target.anchor;
+      clearLinkDraft();
+      host.callbacks.onCreateLink?.(source.noteId, target.noteId, anchors);
+      return;
+    }
+    const firstExisting = nodes[0]?.kind !== "newPin";
+    const lastExisting = nodes.at(-1)?.kind !== "newPin";
+    const existingNodes = nodes.filter(node => node.kind !== "newPin");
+    if (existingNodes.some((node, index) => index > 0 && index < existingNodes.length - 1)) {
+      clearLinkDraft();
+      return;
+    }
+    if (firstExisting && lastExisting && nodes.length === 2 && existingNodes.length === 2
+        && linkRefForNode(nodes[0]) === linkRefForNode(nodes[1])) {
+      clearLinkDraft();
+      return;
+    }
+    const newPins = nodes.filter(node => node.kind === "newPin")
+      .map(node => ({ x: node.point.x, y: node.point.y }));
+    const sourceRef = firstExisting ? linkRefForNode(nodes[0]) : "";
+    const targetRef = lastExisting ? linkRefForNode(nodes.at(-1)) : "";
+    if (!sourceRef && !targetRef && newPins.length < 2) {
+      clearLinkDraft();
+      return;
+    }
+    const action = {
+      type: "path", sourceRef, targetRef, pins: newPins,
+      style: penCreateFields(host.inspector.getPen())
+    };
+    clearLinkDraft();
+    host.callbacks.onBoardPinAction?.(action);
+  }
+
+  function pickLinkPoint(ev) {
+    const placement = host.linkPlacement;
+    if (!placement) return;
+    const world = host.viewport.toWorld(ev.clientX, ev.clientY);
+    const nodes = placement.nodes ??= [];
+    const target = linkTargetForEvent(ev, world);
+    if (target?.kind === "draftPin") {
+      if (target.index === nodes.length - 1 && nodes.length >= 2) finishLinkThread();
+      return;
+    }
+    if (target?.kind === "note") {
+      if (host.isNoteLocked(target.noteId)) {
+        host._warnLocked();
+        if (nodes.length) clearLinkDraft();
+        return;
+      }
+      if (!nodes.length) {
+        startLinkThread({
+          kind: "note", noteId: target.noteId, anchorId: target.anchorId, anchor: target.anchor
+        });
+        return;
+      }
+      const first = nodes[0];
+      if (first.kind === "note" && first.noteId === target.noteId) return;
+      const lastNode = nodes.at(-1);
+      if (lastNode.kind === "note" && lastNode.noteId === target.noteId) return;
+      finishLinkThread({
+        kind: "note", noteId: target.noteId, anchorId: target.anchorId, anchor: target.anchor
+      });
+      return;
+    }
+    if (target?.kind === "pin") {
+      if (!nodes.length) {
+        startLinkThread({ kind: "pin", ref: target.ref });
+        return;
+      }
+      const first = nodes[0];
+      if (first.kind === "pin" && first.ref === target.ref) return;
+      const lastNode = nodes.at(-1);
+      if (lastNode.kind === "pin" && lastNode.ref === target.ref) {
+        if (nodes.length >= 2) finishLinkThread();
+        return;
+      }
+      if (nodes.some(node => node.kind === "pin" && node.ref === target.ref)) return;
+      finishLinkThread({ kind: "pin", ref: target.ref, point: { x: target.point.x, y: target.point.y } });
+      return;
+    }
+    if (!nodes.length) {
+      startLinkThread({ kind: "newPin", point: { x: world.x, y: world.y } });
+      return;
+    }
+    const lastDraft = lastDraftPinAt(world);
+    if (lastDraft >= 0) {
+      if (nodes.length >= 2) finishLinkThread();
+      return;
+    }
+    nodes.push({ kind: "newPin", point: { x: world.x, y: world.y } });
+    placement.source = nodes[0];
+    placement.pins = nodes.filter(node => node.kind === "newPin").map(node => ({ ...node.point }));
+    renderDraftPins();
+    updateFreeLinkPreview({ ...world, nx: 0, ny: 0 });
   }
 
   function sourceAttachment() {
-    const source = host.linkPlacement?.source;
-    if (!source) return null;
-    const box = host._cardBox(source.id);
-    if (source.anchorId) return host._anchorAttachment(source.id, box, source.anchorId);
-    if (source.anchor) return host._anchorWorldAttachment(box, source.anchor);
-    return threadAttachment(box, source.point);
+    const placement = host.linkPlacement;
+    if (!placement) return null;
+    return linkNodePoint(placement.nodes?.[0] ?? placement.source);
   }
 
   function updateFreeLinkPreview(cursor) {
-    const start = sourceAttachment();
-    if (!start || !host.previewPin || !host.previewPath) return;
-    host.previewPin.setAttribute("cx", start.x - start.nx * THREAD_PIN_RADIUS);
-    host.previewPin.setAttribute("cy", start.y - start.ny * THREAD_PIN_RADIUS);
-    paintPreview(start, cursor, host.linkPlacement.pins);
+    const placement = host.linkPlacement;
+    if (!placement) return;
+    const nodes = placement.nodes ?? [];
+    const start = linkNodePoint(nodes[0] ?? placement.source);
+    if (!start || !host.previewPath) return;
+    const pins = nodes.slice(1).map(linkNodePoint).filter(Boolean)
+      .map(point => ({ x: point.x, y: point.y }));
+    const end = cursor && Number.isFinite(cursor.x) && Number.isFinite(cursor.y)
+      ? { ...cursor, nx: cursor.nx ?? 0, ny: cursor.ny ?? 0 }
+      : { ...start, nx: 0, ny: 0 };
+    paintPreview(start, end, pins);
   }
 
-
-  /** Live link-tool magnet preview: an existing pin or the proposed new minor point. */
-  function updateLinkTargetPreview(ev, world, precomputed = null) {
+  /** Live link-tool target preview: an existing note pin, a free pin, or nothing. */
+  function updateLinkTargetPreview(target) {
     if (!host.linkPlacement || !host.pinTarget) return;
-    const card = precomputed?.card ?? cardAtPointer(host, ev);
-    const anchorHit = precomputed
-      ? precomputed.anchorHit
-      : linkAnchorAt(card, world, ev.target.closest?.(".jn-pin"));
-    const edge = precomputed ? precomputed.edge : (anchorHit ? null : linkEdgeAt(card, world));
-    const reusable = edge ? reusableEdgeAnchor(edge) : null;
-    if (!anchorHit && !edge) {
+    if (!target || target.kind === "draftPin" || !target.point) {
       host.pinTarget.style.display = "none";
       host.pins.highlightSnapped(null, null);
       return;
     }
-    const hit = anchorHit ?? reusable ?? edge;
-    const worldPoint = anchorHit
-      ? anchorWorld(anchorHit.box, anchorHit.anchor)
-      : reusable ? anchorWorld(reusable.box, reusable.anchor) : cardPointAnchor(hit.box, hit.point);
-    if (!worldPoint) {
-      host.pinTarget.style.display = "none";
-      host.pins.highlightSnapped(null, null);
-      return;
-    }
-    const main = !!anchorHit && isMainAnchor(anchorHit.anchor);
-    const minor = !main && !!(anchorHit || reusable);
+    const main = target.kind === "note"
+      && (target.anchorId ?? MAIN_ANCHOR_ID) === MAIN_ANCHOR_ID;
+    const minor = (target.kind === "note" && !main) || target.kind === "pin";
     host.pinTarget.style.display = "";
     host.pinTarget.classList.toggle("jn-pin-target-main", main);
     host.pinTarget.classList.toggle("jn-pin-target-minor", minor);
-    host.pinTarget.classList.toggle("jn-pin-target-new", !anchorHit && !reusable);
-    host.pinTarget.setAttribute("cx", worldPoint.x);
-    host.pinTarget.setAttribute("cy", worldPoint.y);
+    host.pinTarget.classList.toggle("jn-pin-target-new", false);
+    host.pinTarget.setAttribute("cx", target.point.x);
+    host.pinTarget.setAttribute("cy", target.point.y);
     host.pinTarget.setAttribute("r", String((main ? 12 : minor ? 7 : 6) / host.view.k));
-    if (hit.anchorId) host.pinTarget.dataset.anchorId = hit.anchorId;
-    else delete host.pinTarget.dataset.anchorId;
-    host.pins.highlightSnapped(hit.id ?? null, hit.anchorId ?? null);
+    if (target.kind === "note") {
+      host.pinTarget.dataset.anchorId = target.anchorId ?? MAIN_ANCHOR_ID;
+      host.pins.highlightSnapped(target.noteId, target.anchorId ?? MAIN_ANCHOR_ID);
+    } else {
+      delete host.pinTarget.dataset.anchorId;
+      host.pins.highlightSnapped(null, null);
+    }
   }
 
   /** Clears every incompatible object and any armed pin/link gesture when Pins only starts. */
@@ -1289,7 +1505,7 @@ export function createInputController(host) {
       if (ev.key === "Escape" && host.linkPlacement) {
         ev.preventDefault();
         ev.stopPropagation();
-        cancelLinkTool();
+        if (!cancelLinkThread()) cancelLinkTool();
         host.root.focus({ preventScroll: true });
         return;
       }
@@ -1374,16 +1590,11 @@ export function createInputController(host) {
       // caret placement intact instead of retargeting them to `.jn-canvas`.
       if (isProtectedUiTarget(ev.target)) return;
         pointerPressCount++;
-      // Note placement owns the surface until it places or cancels. It is a one-shot mode: the
-      // click creates the current toolbar choice with its main pin under the pointer.
-      if (host.notePlacement) {
+      // Note placement owns left clicks until backed out. It stays armed after placing so
+      // another click can place another note; content edits quietly disarm it.
+      if (host.notePlacement && ev.button === 0) {
         ev.preventDefault();
         ev.stopPropagation();
-        if (ev.button === 2) {
-          host.cancelNotePlacement();
-          return;
-        }
-        if (ev.button !== 0) return;
         const point = host.viewport.toWorld(ev.clientX, ev.clientY);
         // Keep placement armed when the clicked point is rejected synchronously (for example
         // outside every board), so the next valid click can create the note immediately.
@@ -1395,27 +1606,27 @@ export function createInputController(host) {
         lastBoardClick = null;
         drag = null;
         rememberBoardGesture(ev);
-        host.cancelNotePlacement();
+        if (pending && typeof pending.then === "function") {
+          pending.then(result => {
+            if (!host.notePlacement) return;
+            const noteId = typeof result === "string" ? result
+              : result?.reply?.noteId ?? result?.note?.noteId ?? result?.noteId ?? "";
+            if (noteId) host.notePlacementBlankNoteId = noteId;
+          }).catch(() => {});
+        }
         return;
       }
-      // Secondary drag pans. A plain secondary click on a pin/note opens its pin appearance.
+      // Secondary press starts a pan gesture. It never cancels a tool on press: release within
+      // the drag threshold is a right-click that backs out one step; past the threshold it is a
+      // camera pan that leaves the tool armed.
       if (ev.button === 2) {
         ev.preventDefault();
         closeContextMenu();
         lastBoardClick = null;
-        // R1: while the pin tool is armed, the same click only cancels it. It must not pan,
-        // create a pin/link, move a pin or open any menu. The next ordinary right-click is
-        // unchanged because the tool is now off.
-        if (cancelPinToolFromSecondary(ev)) {
-          drag = null;
-          return;
-        }
-        cancelPinInteraction();
-        // Right-click has only two canvas jobs: dragging pans the camera and a plain press
-        // cancels/deactivates an armed instrument. It never opens a menu or appearance editor.
         capturePointer(ev);
         drag = { type: "pan", pointerId: ev.pointerId, buttonMask: 2, captured: true,
-          sx: ev.clientX, sy: ev.clientY, vx: host.view.x, vy: host.view.y, moved: 0 };
+          rightClick: true, sx: ev.clientX, sy: ev.clientY,
+          vx: host.view.x, vy: host.view.y, moved: 0 };
         return;
       }
       if (ev.button === 0 && !ev.target.closest(".jn-floating-toolbar, .jn-floating-popover, .jn-route-chooser")) {
@@ -1684,8 +1895,8 @@ export function createInputController(host) {
     host.root.addEventListener("pointermove", ev => {
       host.lastPointer = { x: ev.clientX, y: ev.clientY };
       if (ev.buttons) host.cancelCameraTravel?.({ commit: true, reason: "pointer" });
-      if (host.pinInteraction) host.viewport.startEdgePan();
-      if (host.pinInteraction) {
+      if (host.pinInteraction && drag?.type !== "pan") host.viewport.startEdgePan();
+      if (host.pinInteraction && drag?.type !== "pan") {
         // Do not call elementFromPoint during a pin drag: it can force a synchronous layout
         // before the ghost's new transform is painted. The target under the captured pointer is
         // enough for hover state here.
@@ -1713,25 +1924,16 @@ export function createInputController(host) {
       host.hoverPinRef = pointedPin?.dataset.pinRef ?? null;
       if (host.linkPlacement) {
         const world = host.viewport.toWorld(ev.clientX, ev.clientY);
-        const card = cardAtPointer(host, ev);
-        const directPin = ev.target.closest?.(".jn-pin");
-        const anchorHit = linkAnchorAt(card, world, directPin);
-        const edge = linkEdgeAt(card, world);
-        host.edgePin.style.display = edge ? "" : "none";
-        if (edge) {
-          const { x, y } = cardPointAnchor(edge.box, edge.point);
-          host.edgePin.setAttribute("cx", x);
-          host.edgePin.setAttribute("cy", y);
-        }
-        if (host.linkPlacement.source) {
+        const target = linkTargetForEvent(ev, world);
+        updateLinkTargetPreview(target);
+        const nodes = host.linkPlacement.nodes ?? [];
+        if (nodes.length) {
           let end = { ...world, nx: 0, ny: 0 };
-          if (anchorHit) end = host._anchorWorldAttachment(anchorHit.box, anchorHit.anchor) ?? end;
-          else if (edge) end = threadAttachment(edge.box, edge.point);
+          if (target && target.kind !== "draftPin" && target.point) {
+            end = { ...target.point, nx: target.point.nx ?? 0, ny: target.point.ny ?? 0 };
+          }
           updateFreeLinkPreview(end);
         }
-        updateLinkTargetPreview(ev, world, {
-          card, anchorHit, edge: anchorHit ? null : edge
-        });
       }
       if (!drag) return;
       if (drag.pointerId != null && ev.pointerId != null && ev.pointerId !== drag.pointerId) return;
@@ -2110,7 +2312,12 @@ export function createInputController(host) {
       if (suppressesHoverHitTest(finishedGesture.type)) {
         restoreHoverAfterGesture(finishedGesture, ev);
       }
-      if (wasPan) finishPanGesture();
+      if (wasPan) {
+        finishPanGesture();
+        if (finishedGesture.rightClick && wasClick && ev.type === "pointerup") {
+          backOutFromSecondaryClick(ev);
+        }
+      }
     };
     host.root.addEventListener("pointerup", finishDrag);
     host.root.addEventListener("pointercancel", finishDrag);
@@ -2123,14 +2330,6 @@ export function createInputController(host) {
     });
     host.root.addEventListener("contextmenu", ev => {
       if (isProtectedUiTarget(ev.target)) return;
-      if (host.pinTool) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        cancelPinToolFromSecondary(ev);
-        drag = null;
-        lastBoardClick = null;
-        return;
-      }
       if (ev.target.closest(PATCH_NOTES_SELECTOR)) {
         ev.preventDefault();
         return;
@@ -2139,6 +2338,8 @@ export function createInputController(host) {
         ev.preventDefault();
         return;
       }
+      // The browser menu is always suppressed. Tool back-out is decided on pointer release,
+      // never on this native tail event.
       ev.preventDefault();
       ev.stopPropagation();
     });
@@ -2199,6 +2400,7 @@ export function createInputController(host) {
     deactivatePinTool,
     toggleLinkTool,
     cancelLinkTool,
+    cancelLinkThread,
     cancelPinInteraction,
     clearPendingPinDrop,
     cancelPinToolFromSecondary,

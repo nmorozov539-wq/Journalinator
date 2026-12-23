@@ -242,7 +242,7 @@ test("a stored personal look default is hibernated while the Note button makes a
   }
 });
 
-test("off-board placement click warns without canceling note placement", async () => {
+test("off-board placement click warns and on-board placement keeps the Note tool armed", async () => {
   await startAppearanceRuntime();
   const { app, host } = await mountApp();
   try {
@@ -272,14 +272,15 @@ test("off-board placement click warns without canceling note placement", async (
     clickWorld(420, 320);
     assert.equal(await waitFor(() => notesStore.getAllNotes().length === before + 1), true,
       "the very next click on a board creates the note");
-    assert.equal(placementCanvas.dataset.placingNote, undefined);
-    assert.equal(main.getAttribute("aria-pressed"), "false");
+    assert.equal(placementCanvas.dataset.placingNote, "true",
+      "the Note tool stays armed after placing a note");
+    assert.equal(main.getAttribute("aria-pressed"), "true");
   } finally {
     app._onClose();
   }
 });
 
-test("note placement cancels from Escape and the secondary button without creating", async () => {
+test("note placement cancels from Escape and on secondary release without creating", async () => {
   await startAppearanceRuntime();
   const { app, host } = await mountApp();
   try {
@@ -300,7 +301,13 @@ test("note placement cancels from Escape and the secondary button without creati
     canvas.dispatchEvent(new MouseEvent("pointerdown", {
       bubbles: true, cancelable: true, button: 2, clientX: 400, clientY: 300
     }));
-    assert.equal(canvas.dataset.placingNote, undefined);
+    assert.equal(canvas.dataset.placingNote, "true",
+      "pressing the right button does not cancel Note placement");
+    canvas.dispatchEvent(new MouseEvent("pointerup", {
+      bubbles: true, cancelable: true, button: 2, clientX: 400, clientY: 300
+    }));
+    assert.equal(canvas.dataset.placingNote, undefined,
+      "releasing a right click backs out of Note placement");
     assert.equal(host.querySelector(".journalinator-new").getAttribute("aria-pressed"), "false");
     assert.equal(notesStore.getAllNotes().length, before);
   } finally {
