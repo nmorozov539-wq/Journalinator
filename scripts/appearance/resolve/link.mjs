@@ -6,6 +6,7 @@
 import { LINK_DEFAULTS } from "../defaults.mjs";
 import { cloneJson, deepFreeze } from "../schema.mjs";
 import { THREAD_MATERIAL_RECIPES } from "../../link-thread.mjs";
+import { resolveAuthorColor } from "../../author-colors.mjs";
 import {
   collectDefinitionDependency, deepMerge, findDefinition, resolveColor
 } from "./shared.mjs";
@@ -36,11 +37,24 @@ export function resolveLink(values = {}, context = {}) {
     collectDefinitionDependency(dependencies, "link-material", "journalinator:link-linen");
   }
 
+  // Stored colours stay resolved for API/inspector data but never drive thread paint. The
+  // author's current Foundry colour (muted) is the one canvas/render colour.
+  const author = resolveAuthorColor({
+    creatorId: context.creatorPlayerId ?? "",
+    noteAuthorId: context.noteAuthorId ?? "",
+    colorFor: context.playerColorFor,
+    muted: true
+  });
+  dependencies.players = [{ id: author.authorId, color: author.color }];
+
   const value = {
     ...result,
     materialId: definition ? requestedMaterialId : "journalinator:link-linen",
     color: resolveColor(result.color, context, "/color", diagnostics),
     secondaryColor: resolveColor(result.secondaryColor, context, "/secondaryColor", diagnostics),
+    authorId: author.authorId,
+    authorColor: author.authorColor,
+    threadColor: author.color,
     material
   };
   return {

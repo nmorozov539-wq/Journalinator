@@ -161,6 +161,16 @@
 }
 .jn-canvas .jn-link-hidden .jn-ap-link { opacity: .28; }
 .jn-canvas .jn-ap-link-mount { display: none; }
+/* Surface-independent contrast: a dark and a light halo keep very dark/light author colours
+   legible on every desk surface. */
+.jn-canvas .jn-ap-link {
+  filter: drop-shadow(0 0 0.6px rgba(255, 255, 255, .55))
+    drop-shadow(0 0 0.9px rgba(0, 0, 0, .65));
+}
+.jn-canvas .jn-pin-appearance-art {
+  filter: drop-shadow(0 0 0.8px rgba(255, 255, 255, .8))
+    drop-shadow(0 0 0.9px rgba(0, 0, 0, .85));
+}
 
 /* Link inspector registry rows and shared color wells. */
 .jn-ft-material-list { display: flex; flex-direction: column; gap: 4px; }

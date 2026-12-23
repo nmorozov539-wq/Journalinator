@@ -84,6 +84,7 @@ export default class LayoutModel extends foundry.abstract.TypeDataModel {
       pinLinks: new fields.TypedObjectField(new fields.SchemaField({
         source: new fields.StringField({ required: true }),
         target: new fields.StringField({ required: true }),
+        createdBy: new fields.StringField({ required: false, blank: true, initial: "" }),
         label: new fields.StringField({ required: false, initial: "" }),
         color: new fields.StringField({ required: false, initial: "" }),
         secondaryColor: new fields.StringField({ required: false, initial: "" }),

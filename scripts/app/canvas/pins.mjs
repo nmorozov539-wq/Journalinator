@@ -28,6 +28,7 @@ import { t } from "../../i18n.mjs";
 import { layoutMotionPlacementValid, planLayoutMotion } from "../../visual-boards.mjs";
 import { beginLayoutMotionPreview, reconcileLayoutMotion, setMotionInvalidCards } from './motion-preview.mjs';
 import { threadClasses, threadStrokes, threadStyle, updateThreadTails } from "../../thread-render.mjs";
+import { resolveAuthorColor, gameUserColor } from "../../author-colors.mjs";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -1035,6 +1036,33 @@ export function createPinController(host) {
     return !!owner && dirtyCards.has(owner);
   }
 
+  function pinLinkNoteAuthor(link) {
+    const ref = link?.source;
+    if (typeof ref !== "string") return "";
+    if (ref.startsWith("n:")) {
+      const split = ref.indexOf(":", 2);
+      const noteId = split > 2 ? ref.slice(2, split) : "";
+      return host.notesById?.get?.(noteId)?.system?.authorId ?? "";
+    }
+    if (ref.startsWith("p:")) {
+      const pin = host.layout.pins?.[ref.slice(2)];
+      return pin?.noteId ? (host.notesById?.get?.(pin.noteId)?.system?.authorId ?? "") : "";
+    }
+    return "";
+  }
+
+  function pinLinkThreadColor(link, canonical) {
+    if (typeof canonical?.threadColor === "string" && canonical.threadColor) {
+      return canonical.threadColor;
+    }
+    return resolveAuthorColor({
+      creatorId: typeof link?.createdBy === "string" ? link.createdBy : "",
+      noteAuthorId: pinLinkNoteAuthor(link),
+      colorFor: gameUserColor,
+      muted: true
+    }).color;
+  }
+
   function drawPinLinks(options = {}) {
     if (options?.geometryOnly && options.dirtyCards instanceof Set && options.dirtyPins instanceof Set) {
       const boxes = host._boxMap();
@@ -1076,11 +1104,12 @@ export function createPinController(host) {
       desired.add(id);
       const canonical = host._resolveLinkAppearance({ noteId: null, linkId: id, boardPin: true, link });
       const cosmetics = host.links.cosmeticsFor(link);
+      const threadColor = pinLinkThreadColor(link, canonical);
       const slack = canonical && Number.isFinite(Number(canonical.hang))
         ? Number(canonical.hang) : cosmetics.slack;
       const selected = host.selectedLinkId === id || host.selectedLinkIds.has(id);
       const signature = JSON.stringify({
-        color: link.color ?? "", material: cosmetics.material, thickness: cosmetics.thickness,
+        color: link.color ?? "", threadColor, material: cosmetics.material, thickness: cosmetics.thickness,
         pattern: cosmetics.pattern, ends: cosmetics.ends, secondaryColor: cosmetics.secondaryColor,
         canonical, selected
       });
@@ -1094,7 +1123,7 @@ export function createPinController(host) {
         const strokes = threadStrokes({ d, cosmetics, start: aimedStart, end: aimedEnd });
         const markup = `<g data-pin-link="${safeId}"
           class="${threadClasses({ color: link.color, cosmetics, extra: [selected ? "jn-link-selected" : ""] })}"
-          style="${threadStyle(specs)}">
+          style="${threadStyle(specs, threadColor)}">
           ${host._canonicalHostMarkup(canonical, strokes)}
           </g>`;
         const wrapper = document.createElementNS(SVG_NS, "svg");

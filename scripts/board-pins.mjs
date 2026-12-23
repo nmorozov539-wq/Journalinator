@@ -15,6 +15,9 @@ export function normalizePinLink(link, fields = {}) {
   const cosmetics = resolveLinkCosmetics(next);
   return {
     source: link.source, target: link.target,
+    // Stored creator identity travels with copies; cosmetic fields are never identity.
+    ...(typeof next.createdBy === "string" && next.createdBy
+      ? { createdBy: next.createdBy.slice(0, 100) } : {}),
     label: typeof next.label === "string" ? next.label.slice(0, 200) : "",
     color: normalizeLinkColor(next.color),
     ...cosmetics,

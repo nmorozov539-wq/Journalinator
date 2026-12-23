@@ -26,10 +26,12 @@ export function threadClasses({ color = "", cosmetics, hidden = false, extra = [
   ].filter(Boolean).join(" ");
 }
 
-/** Inline custom properties read by the layer CSS. */
-export function threadStyle(specs) {
+/** Inline custom properties read by the layer CSS. Author colours override theme slot classes. */
+export function threadStyle(specs, color = null) {
   const k = Math.round(specs.k * 10000) / 10000;
-  return `--jn-thread-k:${k};--jn-thread-width:${specs.thickness}`;
+  const base = `--jn-thread-k:${k};--jn-thread-width:${specs.thickness}`;
+  const safe = typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color) ? color : "";
+  return safe ? `${base};--jn-thread-color:${safe};--jn-thread-accent:${safe}` : base;
 }
 
 function layerPaths(specs, d) {

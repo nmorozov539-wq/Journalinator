@@ -306,7 +306,8 @@ test("LayoutModel preserves labels, author-aware pins, pinLinks and viewport", (
   ]);
   assert.deepEqual(keysOf(layoutSchema.pins.element.schema), ["appearance", "boardId", "createdBy", "isDefault", "noteId", "x", "y"]);
   assert.deepEqual(keysOf(layoutSchema.pinLinks.element.schema), [
-    "appearance", "color", "ends", "label", "material", "pattern", "secondaryColor", "slack", "source", "target", "thickness"
+    "appearance", "color", "createdBy", "ends", "label", "material", "pattern",
+    "secondaryColor", "slack", "source", "target", "thickness"
   ]);
   assert.equal(layoutSchema.viewport.options.nullable, true);
   assert.deepEqual(keysOf(layoutSchema.viewport.schema), ["x", "y", "zoom"]);

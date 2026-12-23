@@ -438,7 +438,8 @@ export async function handleBoardPinAction(shared, message, senderUserId) {
         // only the whitelisted cosmetic fields and re-validates every value.
         await layout.update({
           [`system.pinLinks.${linkId}`]: {
-            ...normalizePinLink({ source: action.source, target: action.target }, action.style),
+            ...normalizePinLink({ source: action.source, target: action.target,
+              createdBy: senderUserId }, action.style),
             ...(appearance ? { appearance } : {})
           }
         });

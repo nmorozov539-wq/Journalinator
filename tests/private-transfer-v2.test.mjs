@@ -322,14 +322,14 @@ test("import allocates fresh ids and remaps links, routes, pins, labels and anch
   const beta = imported.workspace.notes[betaId];
   assert.equal(alpha.revision, 0);
   assert.equal(beta.revision, 0);
-  assert.equal(alpha.authorId, recipient.id);
-  assert.equal(beta.authorId, recipient.id);
+  assert.equal(alpha.authorId, "TransferSender01", "copies keep the original author");
+  assert.equal(beta.authorId, "TransferSender01");
   assert.equal(alpha.schemaVersion, 2);
   assert.equal(alpha.links.length, 1, "the external link is dropped");
   const link = alpha.links[0];
   assert.notEqual(link.id, "link-internal");
   assert.equal(link.targetId, betaId);
-  assert.equal(link.createdBy, recipient.id);
+  assert.equal(link.createdBy, "TransferSender01");
   assert.deepEqual(link.routeAnchors, [{ noteId: betaId, anchorId: "main" }]);
   assert.equal(link.sourcePinRef.startsWith("p:"), true);
   assert.notEqual(link.sourcePinRef, "p:pinAlpha");
@@ -346,7 +346,7 @@ test("import allocates fresh ids and remaps links, routes, pins, labels and anch
   assert.deepEqual(card.sizing, { mode: "manual", width: 300, minHeight: 150 });
   assert.deepEqual(Object.keys(card.anchors).sort(), ["main", "pin-anchor"]);
   assert.equal(card.anchors["pin-anchor"].x, 0.2);
-  assert.equal(card.anchors["pin-anchor"].createdBy, recipient.id);
+  assert.equal(card.anchors["pin-anchor"].createdBy, "TransferSender01");
 
   const labels = Object.entries(imported.workspace.layout.labels);
   assert.equal(labels.length, 1);
@@ -471,7 +471,7 @@ test("receipt-protected acceptance imports once and duplicate acceptance cannot 
   const importedAlpha = Object.values(after.notes).find(value => value.body.includes("Alpha"));
   assert.ok(importedAlpha);
   assert.equal(importedAlpha.revision, 0);
-  assert.equal(importedAlpha.authorId, recipient.id);
+  assert.equal(importedAlpha.authorId, "TransferSender01");
   assert.equal(after.history[importedAlpha.id], undefined);
   assert.equal(privateStore.acceptedTransfers(recipientPage).includes(transferId), true);
   assert.equal(JSON.stringify(privateStore.read(sourcePage)), sourceBefore,

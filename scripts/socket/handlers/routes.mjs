@@ -546,7 +546,7 @@ export async function handleRouteNoteOnLink(shared, message, senderUserId) {
         noteId: sourcePage.id,
         linkId: first.id,
         targetId: notePage.id,
-        authorId: senderUserId,
+        authorId: first.createdBy || senderUserId,
         kind: "note-link",
         board: false,
         replacesLinkId: link.id
@@ -555,7 +555,7 @@ export async function handleRouteNoteOnLink(shared, message, senderUserId) {
         noteId: notePage.id,
         linkId: second.id,
         targetId: targetPage.id,
-        authorId: senderUserId,
+        authorId: second.createdBy || senderUserId,
         kind: "note-link",
         board: false,
         replacesLinkId: link.id

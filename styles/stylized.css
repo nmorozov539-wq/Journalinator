@@ -495,6 +495,11 @@
     calc(var(--jn-layer-dy, 0) * var(--jn-thread-k, 1) * 1px * var(--jn-zoom-comp, 1))
   );
 }
+.jn-canvas .jn-link-strokes,
+.jn-canvas .jn-link-preview {
+  filter: drop-shadow(0 0 0.6px rgba(255, 255, 255, .55))
+    drop-shadow(0 0 0.9px rgba(0, 0, 0, .65));
+}
 .jn-canvas .jn-link-strokes { pointer-events: none; }
 
 .jn-canvas .jn-thread-shadow { stroke: var(--jn-sc-thread-shadow, #21150c); }
@@ -600,6 +605,9 @@
 .jn-canvas .jn-pin-layer .jn-pin,
 .jn-canvas .jn-board-pin-control {
   --jn-pin-color: #8d8d97;
+  /* Dual dark/light rim keeps dark and light author colours visible on any desk surface. */
+  filter: drop-shadow(0 0 0.8px rgba(255, 255, 255, .7))
+    drop-shadow(0 0 0.9px rgba(0, 0, 0, .75));
   position: absolute;
   /* Pin heads keep a fixed world size so they scale with the cards. Only the transparent
      interaction target below is zoom-compensated to stay usable on screen. */

@@ -308,10 +308,10 @@ export function createPinPopoverController(host) {
     const playerId = stored && Object.hasOwn(stored, "playerId")
       ? stored.playerId
       : (current?.playerId ?? null);
-    const playerColor = normalizeHex(stored?.color)
-      ?? (playerId && current?.playerId && playerId !== current.playerId
-        ? null : current?.playerColor)
-      ?? (playerId ? pinPlayers().find(entry => entry.id === playerId)?.color : null);
+    // Pin colour follows the creator only; stored legacy overrides never repaint the preview.
+    const playerColor = normalizeHex(current?.resolved?.playerColor)
+      ?? normalizeHex(current?.playerColor)
+      ?? "#8d8d97";
     const appearance = {
       definitionId: stored?.definitionId ?? definition?.id ?? current?.definitionId
         ?? "journalinator:pin-enamel",
@@ -450,7 +450,6 @@ export function createPinPopoverController(host) {
       ? t("JN.Pin.ForNewPins")
       : t("JN.Pin.ForSelectedPins", { count: selectedCount });
     const styleLabel = t("JN.Pin.Style");
-    const colorLabel = t("JN.Pin.Color");
     const status = state.status ?? { text: "", error: false };
     el.dataset.mode = state.mode;
     el.setAttribute("aria-label", header);
@@ -465,15 +464,6 @@ export function createPinPopoverController(host) {
         <div class="jn-pin-menu-scroll">
           <div class="jn-pin-menu-section-title">${escape(styleLabel)}</div>
           <div class="jn-pin-style-grid" role="group" aria-label="${escape(styleLabel)}"></div>
-          <div class="jn-pin-color-section">
-            <div class="jn-pin-menu-section-title">
-              <span>${escape(colorLabel)}</span>
-              <span class="jn-pin-color-caption"></span>
-            </div>
-            <div class="jn-pin-color-row" role="group" aria-label="${escape(colorLabel)}"></div>
-            <div class="jn-pin-color-note" hidden></div>
-            <div class="jn-pin-color-editor" hidden></div>
-          </div>
         </div>
         <div class="jn-pin-menu-footer">
           <span class="jn-pin-menu-status" role="status" aria-live="polite"
@@ -498,7 +488,8 @@ export function createPinPopoverController(host) {
       grid.append(unavailable);
     }
 
-    renderColorRow(doc, el, colorState, state);
+    // Colour controls are retired: pins follow their creator's current Foundry colour. The
+    // stored colour fields, saved swatches and APIs remain dormant for compatibility.
     stylePinPopover(el);
     return true;
   }

@@ -112,6 +112,9 @@ test("the Link pen flyout renders one canonical preview, built-ins and Mine chip
     assert.match(personal.textContent, /Blue voyage/);
     assert.ok(details.querySelector(".jn-link-pen-preview-label"));
     assert.equal(details.querySelector(".jn-link-style-list"), null);
+    assert.equal(details.querySelector(".jn-pen-colors"), null,
+      "thread colour swatches are retired from the Link pen");
+    assert.equal(details.querySelector("[data-pen-color], [data-pen-accent]"), null);
 
     personal.focus();
     assert.match(details.querySelector(".jn-link-pen-preview-label").textContent, /Blue voyage/);

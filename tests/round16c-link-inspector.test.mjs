@@ -50,6 +50,7 @@ const { createAppearanceBridge } = await import("../scripts/app/journal-app/appe
 const { notesStore } = await import("../scripts/store/notes-store.mjs");
 const { applyLeaseChanged, noteIsLocked } = await import("../scripts/edit-session.mjs");
 const { readLinks } = await import("../scripts/board/link-store.mjs");
+const { mutedThreadColor } = await import("../scripts/author-colors.mjs");
 
 test.after(() => disposeAppearanceRuntime());
 
@@ -187,9 +188,7 @@ function openGroup(canvas, group) {
 function assertCompleteLinkPayload(stored, expected) {
   assert.ok(stored, "stored link envelope exists");
   assert.equal(stored.version, 1);
-  assert.deepEqual(Object.keys(stored.values.link).sort(), [
-    "color", "ends", "hang", "materialId", "pattern", "secondaryColor", "thickness"
-  ]);
+  assert.deepEqual(Object.keys(stored.values.link).sort(), Object.keys(expected).sort());
   assert.deepEqual(stored.values.link, expected);
 }
 
@@ -223,8 +222,6 @@ test("ordinary source-link inspector writes complete payloads across rapid contr
       materialId: "journalinator:link-double",
       thickness: 4.2,
       hang: 0.2,
-      color: { type: "literal", value: "#c7a45e" },
-      secondaryColor: { type: "literal", value: "#b85d4d" },
       pattern: "alternating",
       ends: "loose"
     });
@@ -240,37 +237,17 @@ test("ordinary source-link inspector writes complete payloads across rapid contr
       readLinks(sourcePage)[0]?.appearance?.values?.link?.thickness === 7.3), true);
     await flush();
     const afterRapid = readLinks(sourcePage)[0].appearance;
-    const rapidRevision = afterRapid.revision;
     assertCompleteLinkPayload(afterRapid, {
       materialId: "journalinator:link-double",
       thickness: 7.3,
       hang: 0.2,
-      color: { type: "literal", value: "#c7a45e" },
-      secondaryColor: { type: "literal", value: "#b85d4d" },
       pattern: "alternating",
       ends: "loose"
     });
 
-    click(popover.querySelector("[data-jn-link-color-open]"));
-    const colorHex = popover.querySelector(
-      '[data-jn-link-color-field="color"] [data-jn-link-color-hex]');
-    assert.ok(colorHex);
-    change(colorHex, "#111111");
-    change(colorHex, "#222222");
-    assert.equal(await waitFor(() =>
-      readLinks(sourcePage)[0]?.appearance?.values?.link?.color?.value === "#222222"), true);
-    await flush();
-    const afterColor = readLinks(sourcePage)[0].appearance;
-    assertCompleteLinkPayload(afterColor, {
-      materialId: "journalinator:link-double",
-      thickness: 7.3,
-      hang: 0.2,
-      color: { type: "literal", value: "#222222" },
-      secondaryColor: { type: "literal", value: "#b85d4d" },
-      pattern: "alternating",
-      ends: "loose"
-    });
-    assert.ok(afterColor.revision > rapidRevision);
+    // Colour wells are retired; style snapshots never inject colour overrides.
+    assert.equal(popover.querySelector("[data-jn-link-color-open]"), null);
+    assert.equal(popover.querySelector("[data-jn-link-color-field]"), null);
 
     // Close, reopen and check both control state and canonical rendered strokes.
     click(canvas.floatingToolbar.querySelector('.jn-ft-btn[data-group="thread"]'));
@@ -278,14 +255,12 @@ test("ordinary source-link inspector writes complete payloads across rapid contr
     popover = openGroup(canvas, "thread");
     assert.equal(popover.querySelector(".jn-ft-thickness").value, "7.3",
       "reopened thickness control shows the stored value");
-    click(popover.querySelector("[data-jn-link-color-open]"));
-    assert.equal(popover.querySelector(
-      '[data-jn-link-color-field="color"] [data-jn-link-color-hex]').value, "#222222");
     const rendered = canvas.svg.querySelector(`g[data-id="${linkId}"] .jn-ap-link`);
     assert.ok(rendered, "the source link rendered through the canonical link renderer");
     assert.equal(rendered.dataset.jnAppearanceLink, "journalinator:link-double");
     assert.equal(rendered.style.getPropertyValue("--jn-ap-link-width"), "7.3");
-    assert.equal(rendered.style.getPropertyValue("--jn-ap-link-primary"), "#222222");
+    assert.equal(rendered.style.getPropertyValue("--jn-ap-link-primary"),
+      mutedThreadColor(alice.color), "rendered thread follows the source note author colour");
     assert.ok(canvas.svg.querySelector(`g[data-id="${linkId}"]`).classList.contains("jn-link-selected"));
   } finally {
     canvas.disconnectGeometry();
@@ -389,8 +364,6 @@ test("pin-link inspector writes complete payloads across rapid controls and rere
       materialId: "journalinator:link-double",
       thickness: 4.4,
       hang: 0.2,
-      color: { type: "literal", value: "#c7a45e" },
-      secondaryColor: { type: "literal", value: "#b85d4d" },
       pattern: "alternating",
       ends: "loose"
     });
@@ -403,37 +376,16 @@ test("pin-link inspector writes complete payloads across rapid controls and rere
       layout().system.pinLinks[linkId]?.appearance?.values?.link?.thickness === 7.6), true);
     await flush();
     const afterRapid = layout().system.pinLinks[linkId].appearance;
-    const rapidRevision = afterRapid.revision;
     assertCompleteLinkPayload(afterRapid, {
       materialId: "journalinator:link-double",
       thickness: 7.6,
       hang: 0.2,
-      color: { type: "literal", value: "#c7a45e" },
-      secondaryColor: { type: "literal", value: "#b85d4d" },
       pattern: "alternating",
       ends: "loose"
     });
 
-    click(popover.querySelector("[data-jn-link-color-open]"));
-    const colorHex = popover.querySelector(
-      '[data-jn-link-color-field="color"] [data-jn-link-color-hex]');
-    assert.ok(colorHex);
-    change(colorHex, "#333333");
-    change(colorHex, "#444444");
-    assert.equal(await waitFor(() =>
-      layout().system.pinLinks[linkId]?.appearance?.values?.link?.color?.value === "#444444"), true);
-    await flush();
-    const afterColor = layout().system.pinLinks[linkId].appearance;
-    assertCompleteLinkPayload(afterColor, {
-      materialId: "journalinator:link-double",
-      thickness: 7.6,
-      hang: 0.2,
-      color: { type: "literal", value: "#444444" },
-      secondaryColor: { type: "literal", value: "#b85d4d" },
-      pattern: "alternating",
-      ends: "loose"
-    });
-    assert.ok(afterColor.revision > rapidRevision);
+    assert.equal(popover.querySelector("[data-jn-link-color-open]"), null);
+    assert.equal(popover.querySelector("[data-jn-link-color-field]"), null);
     assert.deepEqual(notePage(source).system.links ?? [], sourceLinksBefore,
       "pin-link styling does not touch source note links");
     assert.deepEqual(notePage(target).system.links ?? [], targetLinksBefore,
@@ -445,15 +397,13 @@ test("pin-link inspector writes complete payloads across rapid controls and rere
     assert.equal(canvas.floatingPopover.hidden, true);
     popover = openGroup(canvas, "thread");
     assert.equal(popover.querySelector(".jn-ft-thickness").value, "7.6");
-    click(popover.querySelector("[data-jn-link-color-open]"));
-    assert.equal(popover.querySelector(
-      '[data-jn-link-color-field="color"] [data-jn-link-color-hex]').value, "#444444");
     const rendered = canvas.pinLinksSvg.querySelector(
       `g[data-pin-link="${linkId}"] .jn-ap-link`);
     assert.ok(rendered, "the pin link rendered through the canonical link renderer");
     assert.equal(rendered.dataset.jnAppearanceLink, "journalinator:link-double");
     assert.equal(rendered.style.getPropertyValue("--jn-ap-link-width"), "7.6");
-    assert.equal(rendered.style.getPropertyValue("--jn-ap-link-primary"), "#444444");
+    assert.equal(rendered.style.getPropertyValue("--jn-ap-link-primary"),
+      mutedThreadColor(alice.color), "pin-link thread follows its source note author colour");
     assert.ok(canvas.pinLinksSvg.querySelector(
       `g[data-pin-link="${linkId}"]`).classList.contains("jn-link-selected"));
     assert.equal(env.socketLog.slice(-1)[0]?.message?.type === "directEditSession"

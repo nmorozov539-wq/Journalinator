@@ -29,6 +29,7 @@ const { default: JournalCanvas } = await import("../scripts/app/canvas.mjs");
 const { renderLink } = await import("../scripts/appearance/render/link.mjs");
 const { resolveLink } = await import("../scripts/appearance/resolve/link.mjs");
 const { builtinDefinitions } = await import("../scripts/appearance/builtins.mjs");
+const { mutedThreadColor } = await import("../scripts/author-colors.mjs");
 registerSocket();
 
 const SKIN = { paper: "amber", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 };
@@ -254,8 +255,10 @@ test("patterns, loose ends, material fallback and thickness stay canonical", () 
   assert.equal(group.getAttribute("data-jn-appearance-link"), "journalinator:link-linen",
     "missing materials fall back inside the renderer");
   assert.equal(group.style.getPropertyValue("--jn-ap-link-width"), "4.2");
-  assert.equal(group.style.getPropertyValue("--jn-ap-link-primary"), "#123456");
-  assert.equal(group.querySelector(".jn-ap-link-core").getAttribute("stroke"), "#123456");
+  // Isolated resolution has no author, so stored custom colors are ignored and neutral is drawn.
+  const neutralThread = mutedThreadColor("#8d8d97");
+  assert.equal(group.style.getPropertyValue("--jn-ap-link-primary"), neutralThread);
+  assert.equal(group.querySelector(".jn-ap-link-core").getAttribute("stroke"), neutralThread);
   cleanup(canvas);
 });
 

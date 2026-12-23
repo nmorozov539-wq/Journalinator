@@ -429,6 +429,10 @@ function planConvertNew(shared, layoutSystem, live, action, senderUserId, forced
   if (!source || (source.pinId && (source.value?.isDefault || source.value?.noteId))) {
     return { ok: false, reason: "invalidPinRef" };
   }
+  const sourceNoteId = source.noteId || source.value?.noteId || "";
+  const sourceNoteAuthor = sourceNoteId ? live.get(sourceNoteId)?.system?.authorId ?? "" : "";
+  const creator = (typeof source.value?.createdBy === "string" && source.value.createdBy)
+    || sourceNoteAuthor || senderUserId;
   const targetPage = toNote ? live.get(action.noteId) : null;
   if (toNote && (!targetPage || !plainMap(layoutSystem, "cards")[action.noteId])) {
     return { ok: false, reason: "missingCard" };
@@ -448,7 +452,7 @@ function planConvertNew(shared, layoutSystem, live, action, senderUserId, forced
     }
     targetRef = `n:${action.noteId}:${targetId}`;
     targetValue = { kind: "minor", x: action.x, y: action.y,
-      createdBy: senderUserId, appearance: null };
+      createdBy: creator, appearance: null };
     path = `system.cards.${action.noteId}.anchors.${targetId}`;
   } else {
     const pins = plainMap(layoutSystem, "pins");
@@ -460,7 +464,7 @@ function planConvertNew(shared, layoutSystem, live, action, senderUserId, forced
     if (!boardId) return { ok: false, reason: "invalidDestination" };
     targetRef = `p:${targetId}`;
     targetValue = { noteId: "", x: action.x, y: action.y,
-      boardId, isDefault: false, createdBy: senderUserId, appearance: null };
+      boardId, isDefault: false, createdBy: creator, appearance: null };
     path = `system.pins.${targetId}`;
   }
   return { ok: true, toNote, targetRef, targetValue, path, targetId };
@@ -1099,7 +1103,7 @@ function planMoveLoosePin(system, pinId, action) {
   };
 }
 
-function planConnectPins(system, action, linkId, appearance, live) {
+function planConnectPins(system, action, linkId, appearance, live, senderUserId = "") {
   if (!pinEndpoints({ system }, boxesForSystem(live, system), live,
     action.source, action.target)) {
     return { ok: false, reason: "invalidPinEndpoint" };
@@ -1117,7 +1121,8 @@ function planConnectPins(system, action, linkId, appearance, live) {
     ok: true,
     changes: {
       [`system.pinLinks.${linkId}`]: {
-        ...normalizePinLink({ source: action.source, target: action.target }, action.style),
+        ...normalizePinLink({ source: action.source, target: action.target,
+          createdBy: senderUserId }, action.style),
         appearance: appearance ?? null
       }
     }
@@ -1245,7 +1250,7 @@ export async function handleDirectBoardPinAction(shared, message, senderUserId) 
     }
     const linkId = freshPinLinkId(pinLinks);
     if (!linkId) return rejectedOutcome("pinLinkIdUnavailable");
-    const localPlan = planConnectPins(layout.system ?? {}, action, linkId, appearance, live);
+    const localPlan = planConnectPins(layout.system ?? {}, action, linkId, appearance, live, senderUserId);
     if (!localPlan.ok) return rejectedOutcome(localPlan.reason);
     const result = await commitGuardedObjectWrite({
       shared, layout, actorId: senderUserId,
@@ -1253,7 +1258,7 @@ export async function handleDirectBoardPinAction(shared, message, senderUserId) 
       lockNoteIds: lockNotesForRefPairs([action.source, action.target], layout.system),
       validate: async ({ freshSystem }) => {
         const freshPlan = planConnectPins(
-          freshSystem ?? {}, action, linkId, appearance, live
+          freshSystem ?? {}, action, linkId, appearance, live, senderUserId
         );
         if (!freshPlan.ok) return freshPlan;
         if (!sameGuardValue(freshPlan.changes, localPlan.changes)) {

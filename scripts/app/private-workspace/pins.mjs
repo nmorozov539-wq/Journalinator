@@ -188,7 +188,8 @@ export async function boardPinAction(ws, action) {
           && link.target === action.source)) return false;
       if (Object.keys(layout.pinLinks).length >= 4000) return false;
       layout.pinLinks[foundry.utils.randomID()] = {
-        ...normalizePinLink({ source: action.source, target: action.target }, action.style),
+        ...normalizePinLink({ source: action.source, target: action.target,
+          createdBy: game.user.id }, action.style),
         ...(appearance ? { appearance } : {})
       };
       return;

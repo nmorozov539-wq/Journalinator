@@ -114,8 +114,10 @@ function makeCanvas({ canonical = true, extra = {} } = {}) {
           ? layout?.cards?.[context.noteId]?.anchors?.[context.anchorId]?.appearance
           : layout?.pins?.[context.pinId]?.appearance;
         if (!raw) return null;
-        const value = resolveValue(raw, layout?.cards?.[context.noteId]?.anchors
-          ? gm.id : null);
+        const creator = context.attached
+          ? layout?.cards?.[context.noteId]?.anchors?.[context.anchorId]?.createdBy || gm.id
+          : layout?.pins?.[context.pinId]?.createdBy || null;
+        const value = resolveValue(raw, creator);
         // The host callback preserves the requested ID so a missing definition is retained in
         // data attributes while renderPin paints its enamel fallback.
         return { ...value, definitionId: raw.definitionId ?? value.definitionId };
@@ -360,10 +362,10 @@ test("player color precedence, neutral fallback and missing definitions stay can
   const notes = [note];
   const layout = makeLayout(notes, {
     pins: {
-      mine: { noteId: "", x: 300, y: 300, appearance: { definitionId: "journalinator:pin-enamel", playerId: gm.id } },
-      theirs: { noteId: "", x: 450, y: 300, appearance: { definitionId: "journalinator:pin-enamel", playerId: player.id } },
-      gone: { noteId: "", x: 600, y: 300, appearance: { definitionId: "journalinator:pin-enamel", playerId: "deleted-user" } },
-      missing: { noteId: "", x: 750, y: 300, appearance: { definitionId: "ext:missing-pin", playerId: gm.id } }
+      mine: { noteId: "", createdBy: gm.id, x: 300, y: 300, appearance: { definitionId: "journalinator:pin-enamel", playerId: null, color: "#000000" } },
+      theirs: { noteId: "", createdBy: player.id, x: 450, y: 300, appearance: { definitionId: "journalinator:pin-enamel", playerId: null } },
+      gone: { noteId: "", createdBy: "deleted-user", x: 600, y: 300, appearance: { definitionId: "journalinator:pin-enamel", playerId: "deleted-user" } },
+      missing: { noteId: "", createdBy: gm.id, x: 750, y: 300, appearance: { definitionId: "ext:missing-pin", playerId: gm.id } }
     }
   });
   const { canvas } = makeCanvas();
@@ -374,7 +376,7 @@ test("player color precedence, neutral fallback and missing definitions stay can
   const gone = pinEl(canvas, boardPinRef("gone"));
   const missing = pinEl(canvas, boardPinRef("missing"));
 
-  assert.equal(headFill(mine), gm.color, "resolved player color paints the canonical head");
+  assert.equal(headFill(mine), gm.color, "creator color paints the canonical head, ignoring stored color");
   assert.equal(headFill(theirs), player.color, "a different player color paints the same definition");
   assert.equal(headFill(gone), NEUTRAL, "unknown/deleted players use the neutral fill");
   assert.equal(missing.dataset.pinDefinition, "ext:missing-pin",

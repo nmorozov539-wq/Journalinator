@@ -227,6 +227,14 @@ export function createInspectorController(host) {
     // A canonical write is a complete snapshot: writing one field alone would make the
     // resolver ignore the link's remaining legacy cosmetics.
     const next = { ...(values ?? {}), ...(fields ?? {}) };
+    const rawStored = link?.appearance?.values?.link;
+    // Hidden colour fields are preserved when they already exist in stored data, but new
+    // snapshots never gain colour overrides from other style edits.
+    for (const key of ["color", "secondaryColor"]) {
+      if (Object.hasOwn(fields ?? {}, key)) continue;
+      if (rawStored && Object.hasOwn(rawStored, key)) next[key] = rawStored[key];
+      else delete next[key];
+    }
     const storedMaterial = storedMaterialId(link);
     if (storedMaterial && !Object.hasOwn(fields ?? {}, "materialId")) {
       next.materialId = storedMaterial;
@@ -312,7 +320,7 @@ export function createInspectorController(host) {
     const stored = link?.appearance?.values?.link;
     if (!stored || typeof stored !== "object") return null;
     const fields = canonicalFields(stored);
-    const required = ["materialId", "thickness", "hang", "color", "secondaryColor", "pattern", "ends"];
+    const required = ["materialId", "thickness", "hang", "pattern", "ends"];
     return required.every(key => fields[key] !== undefined) ? fields : null;
   }
 
@@ -839,15 +847,12 @@ export function createInspectorController(host) {
         value => `${Math.round(Number(value))}%`,
         value => (canonical ? { hang: value / 100 } : { slack: value / 100 }));
     })();
-    const color = colorControl({
-      target, commit, field: "color", labelKey: "JN.Link.ThreadMainColor", legacyLabelPrefix: "JN.Link.Color"
-    });
     return {
       title: t("JN.Link.Thread"),
       html: `<div class="jn-ft-thread">
-        ${thickness.html}${hang.html}${color.html}
+        ${thickness.html}${hang.html}
       </div>`,
-      bind: el => { thickness.bind(el); hang.bind(el); color.bind(el); }
+      bind: el => { thickness.bind(el); hang.bind(el); }
     };
   }
 
@@ -861,23 +866,15 @@ export function createInspectorController(host) {
       className: "jn-ft-ends", label: t("JN.Link.Ends"), value: target.values.ends, mixed: false,
       options: ["standard", "loose"].map(value => [value, t(`JN.Link.EndOption.${value}`)])
     });
-    const accent = colorControl({
-      target, commit, field: "secondaryColor", labelKey: "JN.Link.SecondaryColor",
-      legacyLabelPrefix: "JN.Link.Secondary"
-    });
     return {
       title: t("JN.Link.Shape"),
-      html: `${pattern}<div class="jn-ft-accent" ${target.values.pattern === "alternating" ? "" : "hidden"}>
-        ${accent.html}</div>${ends}`,
+      html: `${pattern}${ends}`,
       bind: el => {
-        const accentBox = el.querySelector(".jn-ft-accent");
         el.querySelector(".jn-ft-pattern").onchange = event => {
-          if (accentBox) accentBox.hidden = event.target.value !== "alternating";
           commit({ pattern: event.target.value });
           el.querySelector(".jn-ft-pattern").value = event.target.value;
         };
         el.querySelector(".jn-ft-ends").onchange = event => commit({ ends: event.target.value });
-        accent.bind(el);
       }
     };
   }
@@ -963,11 +960,9 @@ export function createInspectorController(host) {
         value => (canonical ? { hang: value / 100 } : { slack: value / 100 }));
     }
     if (group === "color") {
-      const color = colorControl({
-        target, commit, field: "color", labelKey: "JN.Link.ThreadMainColor",
-        legacyLabelPrefix: "JN.Link.Color"
-      });
-      return { title: t("JN.Link.Color.default"), html: color.html, bind: color.bind };
+      // Colour follows the thread's creator. The per-link colour wells are retired; the
+      // internal helpers remain for the dormant appearance API, never mounted in the rail.
+      return { title: t("JN.Link.ThreadMainColor"), html: "", bind() {} };
     }
     if (group === "pattern") {
       if (target.canonical) {
@@ -979,43 +974,25 @@ export function createInspectorController(host) {
               .map(value => [value, t(`JN.Link.PatternOption.${value}`)])
           }),
           bind: el => {
-            el.querySelector(".jn-ft-pattern").onchange = event => commit({ pattern: event.target.value });
+            el.querySelector(".jn-ft-pattern").onchange = event => {
+              commit({ pattern: event.target.value });
+              el.querySelector(".jn-ft-pattern").value = event.target.value;
+            };
           }
         };
       }
-      const accent = LINK_COLOR_OPTIONS.map(slot => {
-        const label = t(slot ? `JN.Link.Secondary.${slot}` : "JN.Link.Secondary.default");
-        return `<button type="button" class="jn-ft-swatch jn-ft-swatch-${slot || "default"}${slot === values.secondaryColor ? " on" : ""}"
-          data-color="${esc(slot)}" title="${esc(label)}" aria-label="${esc(label)}"
-          aria-pressed="${slot === values.secondaryColor}"></button>`;
-      }).join("");
       return {
         title: t("JN.Link.Pattern"),
-        html: `${selectField({
+        html: selectField({
           className: "jn-ft-pattern", label: t("JN.Link.Pattern"), value: values.pattern, mixed: false,
           options: ["continuous", "interrupted", "alternating"]
             .map(value => [value, t(`JN.Link.PatternOption.${value}`)])
-        })}
-          <div class="jn-ft-accent" ${values.pattern === "alternating" ? "" : "hidden"}>
-            <span class="jn-ft-sub">${esc(t("JN.Link.SecondaryColor"))}</span>
-            <span class="jn-ft-colors" role="group" aria-label="${esc(t("JN.Link.SecondaryColor"))}">${accent}</span>
-          </div>`,
+        }),
         bind: el => {
-          const accentBox = el.querySelector(".jn-ft-accent");
           el.querySelector(".jn-ft-pattern").onchange = event => {
-            accentBox.hidden = event.target.value !== "alternating";
             commit({ pattern: event.target.value });
+            el.querySelector(".jn-ft-pattern").value = event.target.value;
           };
-          el.querySelectorAll(".jn-ft-accent .jn-ft-swatch").forEach(button => {
-            button.onclick = () => {
-              commit({ secondaryColor: button.dataset.color });
-              el.querySelectorAll(".jn-ft-accent .jn-ft-swatch").forEach(other => {
-                const on = other === button;
-                other.classList.toggle("on", on);
-                other.setAttribute("aria-pressed", String(on));
-              });
-            };
-          });
         }
       };
     }
@@ -1111,6 +1088,8 @@ export function createInspectorController(host) {
       color: colorHex(values.color, colorHex(resolved.color, "#b85d4d")),
       secondaryColor: colorHex(
         values.secondaryColor, colorHex(resolved.secondaryColor, "#c7a45e")),
+      ...(resolved.threadColor || resolved.authorColor
+        ? { threadColor: resolved.threadColor ?? resolved.authorColor } : {}),
       pattern: values.pattern ?? resolved.pattern ?? "continuous",
       ends: values.ends ?? resolved.ends ?? "standard"
     };
@@ -1356,11 +1335,13 @@ export function createInspectorController(host) {
             const values = preset.values.link;
             const definition = materialDefinitions()
               .find(entry => entry.id === values.materialId);
+            const threadColor = target.appearance?.threadColor ?? target.appearance?.authorColor;
             fillLinkSample(holder, {
               ...values,
               material: definition?.defaults ?? null,
               color: colorHex(values.color, "#b85d4d"),
-              secondaryColor: colorHex(values.secondaryColor, "#c7a45e")
+              secondaryColor: colorHex(values.secondaryColor, "#c7a45e"),
+              ...(threadColor ? { threadColor } : {})
             });
           }
           for (const button of body.querySelectorAll("[data-jn-link-preset]")) {

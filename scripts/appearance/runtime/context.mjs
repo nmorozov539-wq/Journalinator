@@ -9,6 +9,7 @@
 import { getContainerIds } from "../../store/containers.mjs";
 import { resolveLayoutPage } from "../../store/desk-binding.mjs";
 import { privateStore, inspectWorkspace } from "../../store/private-store.mjs";
+import { readLinks } from "../../board/link-store.mjs";
 import { deepFreeze, normalizeHex } from "../schema.mjs";
 import { currentUserId } from "./environment.mjs";
 
@@ -118,6 +119,62 @@ export function targetPinPlayers(target) {
   return {
     creatorPlayerId: pin?.createdBy || null,
     noteAuthorId: pin?.noteId ? sharedNotePage(pin.noteId)?.system?.authorId ?? null : null
+  };
+}
+
+/** Note id owning one pin reference, or "" for a loose unowned board pin. */
+function pinRefOwnerNote(layout, ref) {
+  if (typeof ref !== "string") return "";
+  if (ref.startsWith("n:")) {
+    const split = ref.indexOf(":", 2);
+    return split > 2 ? ref.slice(2, split) : "";
+  }
+  if (ref.startsWith("p:")) return layout?.pins?.[ref.slice(2)]?.noteId ?? "";
+  return "";
+}
+
+function sharedLayoutSystem() {
+  return sharedLayoutPage()?.system ?? null;
+}
+
+function sharedNoteSystem(noteId) {
+  return sharedNotePage(noteId)?.system ?? null;
+}
+
+/**
+ * Creator and source-note author ids for one thread target. The pure resolver uses these to
+ * look up the author's current Foundry colour; legacy stored colours are never consulted.
+ */
+export function targetLinkAuthors(target) {
+  if (!target || (target.kind !== "note-link" && target.kind !== "pin-link")) return {};
+  const isPrivate = target.board === "private";
+  const workspace = isPrivate ? privateWorkspaceSnapshot(target.workspaceId) : null;
+  if (isPrivate && !workspace) return {};
+  if (target.kind === "note-link") {
+    const noteSystem = isPrivate
+      ? workspace.notes?.[target.noteId] ?? null
+      : sharedNoteSystem(target.noteId);
+    const link = readLinks(noteSystem ?? {}).find(entry => entry?.id === target.linkId) ?? null;
+    return {
+      creatorPlayerId: typeof link?.createdBy === "string" && link.createdBy
+        ? link.createdBy : null,
+      noteAuthorId: typeof noteSystem?.authorId === "string" && noteSystem.authorId
+        ? noteSystem.authorId : null
+    };
+  }
+  const layoutSystem = isPrivate
+    ? workspace.layout ?? {}
+    : sharedLayoutSystem() ?? {};
+  const link = layoutSystem.pinLinks?.[target.linkId] ?? null;
+  const sourceNoteId = pinRefOwnerNote(layoutSystem, link?.source);
+  const noteSystem = sourceNoteId
+    ? (isPrivate ? workspace.notes?.[sourceNoteId] ?? null : sharedNoteSystem(sourceNoteId))
+    : null;
+  return {
+    creatorPlayerId: typeof link?.createdBy === "string" && link.createdBy
+      ? link.createdBy : null,
+    noteAuthorId: typeof noteSystem?.authorId === "string" && noteSystem.authorId
+      ? noteSystem.authorId : null
   };
 }
 

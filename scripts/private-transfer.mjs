@@ -895,7 +895,8 @@ function sourceLabelEntries(labels) {
   return Object.values(labels).filter(label => label && typeof label === "object");
 }
 
-function importLinks(links, { newId, noteIdMap, pinRefMap, recipientId, usedLinkIds, allocate = freshId }) {
+function importLinks(links, { newId, noteIdMap, pinRefMap, recipientId, usedLinkIds, allocate = freshId,
+  sourceAuthorId = "" }) {
   const imported = [];
   let dropped = 0;
   let droppedWaypoints = 0;
@@ -915,11 +916,14 @@ function importLinks(links, { newId, noteIdMap, pinRefMap, recipientId, usedLink
       routeAnchors.push({ noteId: mapped, anchorId: route.anchorId });
     }
     const clean = packLink(link);
+    const creator = typeof link?.createdBy === "string" && link.createdBy
+      ? link.createdBy
+      : (sourceAuthorId || "");
     imported.push({
       ...clean,
       id: allocate(usedLinkIds),
       targetId,
-      createdBy: recipientId,
+      createdBy: creator,
       sourcePinRef: pinRefMap(link?.sourcePinRef) ?? "",
       targetPinRef: pinRefMap(link?.targetPinRef) ?? "",
       routeAnchors
@@ -995,13 +999,14 @@ function importCard(sourceCard, note, recipientId, cards, notes, subBoards, tran
   if (!spot || !accept(spot)) throw new Error(t("JN.Board.ChooseDestination"));
   const origin = candidateCard(spot).autoSizeOrigin;
   const boardId = placeNewMember(subBoards, candidateCard(spot));
+  const authorId = typeof note.authorId === "string" ? note.authorId : "";
   const anchors = withAnchorAppearance(sanitizeCardAnchorsWithMain(
     sourceCard?.anchors,
     resolveAttachment({ attachment: note.attachment }).mainPinEnabled,
-    recipientId
+    authorId
   ), sourceCard?.anchors);
   for (const [id, anchor] of Object.entries(anchors)) {
-    anchors[id] = { ...anchor, createdBy: recipientId };
+    anchors[id] = { ...anchor, createdBy: anchor.createdBy || authorId };
   }
   return {
     x: spot.x,
@@ -1169,7 +1174,9 @@ export function importPrivateTransfer(workspace, transfer, recipientId, {
       ...(creationTypeId ? { creationTypeId } : {}),
       attachment: resolveAttachment({ attachment: sourceNote.attachment }),
       links: [],
-      authorId: recipientId,
+      // Copies keep the original author so author-derived colours and note attribution match
+      // the source instead of silently switching to the recipient.
+      authorId: typeof sourceNote.authorId === "string" ? sourceNote.authorId : "",
       createdAt: finite(sourceNote.createdAt) ? sourceNote.createdAt : Date.now(),
       updatedAt: importedAt,
       schemaVersion: NOTE_SCHEMA_VERSION,
@@ -1179,7 +1186,8 @@ export function importPrivateTransfer(workspace, transfer, recipientId, {
     };
 
     const linkResult = importLinks(sourceNote.links, {
-      newId, noteIdMap, pinRefMap, recipientId, usedLinkIds, allocate: allocateId
+      newId, noteIdMap, pinRefMap, recipientId, usedLinkIds, allocate: allocateId,
+      sourceAuthorId: note.authorId
     });
     note.links = linkResult.links;
     droppedLinks += linkResult.dropped;

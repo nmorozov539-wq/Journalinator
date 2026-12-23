@@ -229,9 +229,9 @@ test("no selection edits only the viewer placement default", async () => {
 
     popover(h.canvas).querySelector('[data-definition-id="journalinator:pin-enamel"]').click();
     await tick();
-    popover(h.canvas).querySelector(".jn-pin-creator-color").click();
-    await tick();
-    assert.deepEqual(h.defaultWrites.at(-1), { playerId: null, color: null });
+    assert.deepEqual(h.defaultWrites.at(-1), { definitionId: "journalinator:pin-enamel" });
+    assert.equal(popover(h.canvas).querySelector(".jn-pin-color-section"), null);
+    assert.equal(popover(h.canvas).querySelector(".jn-pin-creator-color"), null);
     assert.equal(h.batchWrites.length, 0);
   } finally {
     cleanup(h.canvas, anchor);
@@ -263,17 +263,15 @@ test("one or many selected pins apply atomically through the batch callback and 
     assert.equal(h.stored.get(pinRef(noteA._id, "main")).definitionId, "journalinator:pin-brass");
     assert.equal(h.stored.get(boardPinRef("free1")).definitionId, "journalinator:pin-brass");
 
-    // Brass artwork is fixed-colour, so colour controls are honestly disabled.
-    assert.equal(popover(h.canvas).querySelector(".jn-pin-color-section")
-      .getAttribute("aria-disabled"), "true");
+    assert.equal(popover(h.canvas).querySelector(".jn-pin-color-section"), null,
+      "retired colour controls are absent from the selected-pin popover");
+    assert.equal(popover(h.canvas).querySelector("[data-saved-color-id]"), null);
 
     popover(h.canvas).querySelector('[data-definition-id="journalinator:pin-enamel"]').click();
     await tick();
-    popover(h.canvas).querySelector(".jn-pin-creator-color").click();
-    await tick();
-    assert.deepEqual(h.batchWrites.at(-1).fields, { playerId: null, color: null });
+    assert.deepEqual(h.batchWrites.at(-1).fields, { definitionId: "journalinator:pin-enamel" });
     assert.equal(h.stored.get(pinRef(noteA._id, "main")).playerId, null,
-      "main pins are styleable");
+      "main pins are styleable and keep dormant colour fields untouched");
 
     const before = {
       main: { ...h.stored.get(pinRef(noteA._id, "main")) },
@@ -292,8 +290,8 @@ test("one or many selected pins apply atomically through the batch callback and 
   }
 });
 
-test("saved pin colours apply hex values and fixed art disables the colour section", async () => {
-  const { addSavedPinColor } = await import("../scripts/app/pin-colors.mjs");
+test("saved pin colours stay stored but are not rendered as controls", async () => {
+  const { addSavedPinColor, getSavedPinColors } = await import("../scripts/app/pin-colors.mjs");
   addSavedPinColor("#9b2335");
   const h = makeHarness();
   const anchor = toolbarAnchor();
@@ -303,18 +301,16 @@ test("saved pin colours apply hex values and fixed art disables the colour secti
     h.canvas.openPinDefaults(anchor);
     popover(h.canvas).querySelector('[data-definition-id="journalinator:pin-enamel"]').click();
     await tick();
-    const swatch = popover(h.canvas).querySelector("[data-saved-color-id]");
-    swatch.click();
-    await tick();
-    assert.deepEqual(h.batchWrites.at(-1).fields, { playerId: null, color: "#9b2335" });
-    assert.equal(h.stored.get(boardPinRef("free1")).color, "#9b2335");
-    assert.equal(Object.hasOwn(h.stored.get(boardPinRef("free1")), "playerId"), true);
+    assert.equal(popover(h.canvas).querySelector("[data-saved-color-id]"), null);
+    assert.equal(popover(h.canvas).querySelector(".jn-pin-color-section"), null);
+    assert.equal(popover(h.canvas).querySelector(".jn-pin-creator-color"), null);
+    assert.equal(getSavedPinColors().length, 1, "saved colour data remains untouched");
+    assert.equal(h.stored.get(boardPinRef("free1")).color, undefined,
+      "style writes do not inject a colour override");
 
     popover(h.canvas).querySelector('[data-definition-id="journalinator:pin-brass"]').click();
     await tick();
-    const section = popover(h.canvas).querySelector(".jn-pin-color-section");
-    assert.equal(section.getAttribute("aria-disabled"), "true");
-    assert.equal(popover(h.canvas).querySelector(".jn-pin-creator-color").disabled, true);
+    assert.equal(popover(h.canvas).querySelector(".jn-pin-color-section"), null);
   } finally {
     cleanup(h.canvas, anchor);
   }
@@ -356,10 +352,9 @@ test("mixed selections show no false selected type or colour", () => {
     h.canvas.openPinDefaults(anchor);
     assert.equal(popover(h.canvas).querySelectorAll(".jn-pin-style-option.jn-pin-style-selected").length, 0,
       "a mixed type selection does not claim one value");
-    assert.equal(popover(h.canvas).querySelector(".jn-pin-creator-color").getAttribute("aria-pressed"),
-      "false");
-    assert.ok(popover(h.canvas).querySelector(".jn-pin-color-mixed"),
-      "mixed explicit/creator colours have an honest mixed state");
+    assert.equal(popover(h.canvas).querySelector(".jn-pin-color-section"), null);
+    assert.equal(popover(h.canvas).querySelector(".jn-pin-color-mixed"), null,
+      "retired colour mixed state is not rendered");
 
     h.canvas.closePinPopover();
     h.canvas.clearSelection();
@@ -368,25 +363,23 @@ test("mixed selections show no false selected type or colour", () => {
     h.canvas.openPinDefaults(anchor);
     assert.equal(popover(h.canvas).querySelector(
       '[data-definition-id="journalinator:pin-iron"]').getAttribute("aria-pressed"), "true");
-    assert.equal(popover(h.canvas).querySelector(".jn-pin-creator-color").getAttribute("aria-pressed"),
-      "true");
   } finally {
     cleanup(h.canvas, anchor);
   }
 });
 
-test("creator colours are dynamic while explicit colours stay literal", () => {
+test("creator colours are dynamic while stored explicit colours stay literal data", () => {
   const creator = resolveValue({ definitionId: "journalinator:pin-enamel", playerId: null, color: null }, gm.id);
   assert.equal(creator.playerId, gm.id, "creator mode resolves through the placing user");
   assert.equal(creator.playerColor, gm.color);
   const explicit = resolveValue({ definitionId: "journalinator:pin-enamel", playerId: null, color: "#123456" }, gm.id);
   assert.equal(explicit.playerId, null);
   assert.equal(explicit.color, "#123456");
-  assert.equal(explicit.playerColor, "#123456", "literal hex is used without a user lookup");
+  assert.equal(explicit.playerColor, gm.color, "stored explicit hex does not drive paint");
   colors.set(gm.id, "#00ff00");
   const dynamic = resolveValue({ definitionId: "journalinator:pin-enamel", playerId: null, color: null }, gm.id);
   assert.equal(dynamic.playerColor, "#00ff00", "creator mode follows the creator's current colour");
-  assert.equal(explicit.playerColor, "#123456", "an explicit hex never follows a user change");
+  assert.equal(explicit.playerColor, gm.color, "an explicit override still follows its creator");
   colors.set(gm.id, gm.color);
 });
 

@@ -26,6 +26,7 @@ import { getTheme } from "../../styles/themes.mjs";
 import { resolveSkin } from "../../skins/registry.mjs";
 import { threadLayerSpecs } from "../../link-thread.mjs";
 import { DEFAULT_NEW_LINK_COLOR } from "../../link-colors.mjs";
+import { resolveAuthorColor, gameUserColor } from "../../author-colors.mjs";
 import { pickImagePath } from "../../image-picker.mjs";
 import { cloneJson, normalizeHex } from "../../appearance/schema.mjs";
 import {
@@ -661,6 +662,11 @@ export function createAppearanceBridge(host) {
       thickness: spec.thickness,
       color: primary,
       secondaryColor: secondary,
+      threadColor: resolveAuthorColor({
+        creatorId: game.user?.id ?? "",
+        colorFor: gameUserColor,
+        muted: true
+      }).color,
       pattern: style.pattern,
       ends: style.ends,
       hang: Number.isFinite(Number(style.slack)) ? Number(style.slack) : 0.09

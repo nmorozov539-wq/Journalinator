@@ -47,7 +47,7 @@ afterEach(() => {
   delete globalThis.game;
 });
 
-test("creator mode resolves the creator's current colour and explicit hex stays literal", () => {
+test("creator mode resolves the creator's current colour; stored overrides stay readable but ignored", () => {
   const creator = resolveValue({ definitionId: "journalinator:pin-enamel", playerId: null, color: null }, "creator1");
   assert.equal(creator.playerId, "creator1");
   assert.equal(creator.playerColor, "#3366cc");
@@ -57,20 +57,32 @@ test("creator mode resolves the creator's current colour and explicit hex stays 
   assert.equal(resolveValue({ playerId: null, color: null }, "creator1").playerColor, "#abcdef",
     "creator mode is dynamic");
 
-  const explicit = resolveValue({ definitionId: "journalinator:pin-enamel", playerId: null, color: "#123456" }, "creator1");
+  const explicit = resolveValue({
+    definitionId: "journalinator:pin-enamel", playerId: null, color: "#123456"
+  }, "creator1");
   assert.equal(explicit.playerId, null);
-  assert.equal(explicit.color, "#123456");
-  assert.equal(explicit.playerColor, "#123456");
+  assert.equal(explicit.color, "#123456", "the stored explicit colour remains readable data");
+  assert.equal(explicit.playerColor, "#abcdef", "drawing ignores the stored explicit colour");
+  assert.equal(explicit.authorId, "creator1");
   colors.set("creator1", "#3366cc");
 });
 
-test("legacy explicit player colours still resolve, and a missing player uses the fallback", () => {
+test("legacy explicit player colours are ignored for paint; source-note author and neutral fallbacks apply", () => {
   const legacy = resolveValue({ definitionId: "journalinator:pin-enamel", playerId: "creator2" }, null);
   assert.equal(legacy.playerId, "creator2");
-  assert.equal(legacy.playerColor, "#cc3366");
+  assert.equal(legacy.playerColor, "#8d8d97", "legacy playerId override does not drive paint");
+  assert.equal(legacy.color, null);
 
-  const missing = resolveValue({ definitionId: "journalinator:pin-enamel", playerId: "deleted-user" }, null);
-  assert.equal(missing.playerColor, "#8d8d97", "the resolver's neutral fallback keeps rendering intact");
+  const byNote = resolvePin({ definitionId: "journalinator:pin-enamel" }, {
+    registry, noteAuthorId: "creator2", playerColorFor: id => colors.get(id)
+  }).value;
+  assert.equal(byNote.playerColor, "#cc3366", "no recorded creator falls back to the source note author");
+  assert.equal(byNote.authorId, "creator2");
+
+  const missing = resolvePin({ definitionId: "journalinator:pin-enamel", playerId: "deleted-user" }, {
+    registry, creatorPlayerId: "deleted-user", playerColorFor: id => colors.get(id)
+  }).value;
+  assert.equal(missing.playerColor, "#8d8d97", "a missing creator user uses the neutral fallback");
 });
 
 test("the pin schema accepts a nullable hex colour and rejects malformed values", () => {

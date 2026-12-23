@@ -37,12 +37,15 @@ test('default/enamel ruby gemstone follows the note author, including a player-c
   }
 });
 
-test('the base new-link dye is #6e0d02; explicit pen dye slots retain their colors',()=>{
+test('new-link creation defaults carry no colour overrides; the base default stays readable',()=>{
   const palette={link1:'#b85d4d',link2:'#c7a45e',link3:'#3377cc'};
   assert.equal(LINK_DEFAULTS.color.value,'#6e0d02');
-  assert.equal(linkValuesFromPen({current:{}},palette).color.value,'#6e0d02');
-  assert.equal(linkValuesFromPen({current:{color:'link3'}},palette).color.value,'#3377cc');
-  assert.equal(linkValuesFromPen({current:{color:'link1'}},palette).color.value,'#b85d4d');
+  for (const pen of [{current:{}},{current:{color:'link3'}},{current:{color:'link1',secondaryColor:'link2'}}]) {
+    const values=linkValuesFromPen(pen,palette);
+    assert.equal(Object.hasOwn(values,'color'),false);
+    assert.equal(Object.hasOwn(values,'secondaryColor'),false);
+    assert.equal(typeof values.materialId,'string');
+  }
 });
 
 test('an old automatic placement dye updates once and preserves its other settings',async()=>{

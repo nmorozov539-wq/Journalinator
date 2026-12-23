@@ -215,7 +215,7 @@ test("shared v2 pages pack body/layout/skin/attachment/links and transferable pi
   assert.equal(imported.droppedLinks, 1);
   assert.equal(imported.droppedWaypoints, 1);
   const importedAlpha = imported.workspace.notes[imported.imported[0]];
-  assert.equal(importedAlpha.authorId, recipient.id);
+  assert.equal(importedAlpha.authorId, gm.id, "pasted copies keep the source note author");
   assert.equal(importedAlpha.revision, 0);
   assert.equal(importedAlpha.links.length, 1);
   assert.equal(importedAlpha.links[0].targetId, imported.imported[1]);
@@ -247,7 +247,7 @@ test("shared→private send stores a v2 offer and acceptance creates an independ
   assert.ok(copy, "the recipient receives the v2 body");
   assert.equal(copy.schemaVersion, 2);
   assert.equal(copy.revision, 0);
-  assert.equal(copy.authorId, recipient.id);
+  assert.equal(copy.authorId, gm.id, "sent copies keep the source note author");
   assert.notEqual(copy.id, source.id);
   assert.equal(copy.layout, "plain");
   assert.equal(Object.hasOwn(copy, "blocks"), false);

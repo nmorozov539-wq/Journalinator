@@ -234,8 +234,8 @@ test("pen projection is immediate while background placement writes serialize", 
   const colors = { link1: "#112233", link2: "#445566", link3: "#778899" };
   const pen = current => ({ current });
   await ensureLinkPenDefault(appearance, userId, pen({}), colors);
-  assert.equal(stored.color.value, "#6e0d02");
-  assert.equal(stored.secondaryColor.value, "#445566");
+  assert.equal(Object.hasOwn(stored, "color"), false);
+  assert.equal(Object.hasOwn(stored, "secondaryColor"), false);
   const first = persistLinkPenDefault(appearance, userId,
     pen({ thickness: 3.1, material: "double", color: "link3" }), colors);
   const second = persistLinkPenDefault(appearance, userId,
@@ -247,14 +247,13 @@ test("pen projection is immediate while background placement writes serialize", 
   await Promise.all([first, second]);
   assert.deepEqual(writes, [7, 3.1, 4.2]);
   assert.equal(stored.materialId, "journalinator:link-double");
-  assert.equal(stored.color.value, "#778899");
+  assert.equal(Object.hasOwn(stored, "color"), false);
   assert.equal(stored.thickness, 4.2);
   await ensureLinkPenDefault(appearance, userId, pen({ thickness: 1 }), colors);
   assert.equal(writes.length, 3, "existing canonical placement is not reseeded");
   clearLinkPenDefaultQueue(userId);
-  assert.deepEqual(linkCreationEnvelopeFromPen(
-    pen({ material: "double", color: "link3" }), colors).values.link.color,
-    { type: "literal", value: "#778899" });
+  assert.equal(Object.hasOwn(linkCreationEnvelopeFromPen(
+    pen({ material: "double", color: "link3" }), colors).values.link, "color"), false);
 });
 
 test("a rejected pen write is retried on the next creation attempt", async () => {

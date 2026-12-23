@@ -96,6 +96,28 @@ When reviving, hiding, or actually cutting one of these, update this file.
   through the Pins selection mode. Preserve the data and API even if the ordinary edit path is
   revisited.
 
+## Pin and thread colour controls
+
+- **What was retired:** Visible colour editing for pins and threads (Phase 2, Dec 2026). Pins and
+  threads now take the current Foundry colour of their recorded creator; old stored colour
+  overrides are ignored when drawing but kept untouched.
+- **Still in the code:**
+  - Pin colour controls and saved swatch rendering in `scripts/app/canvas/pin-popover.mjs`
+    (the colour row/editor functions and `savedPinColors` flag in `scripts/app/pin-colors.mjs`
+    remain available to APIs/tests)
+  - Stored pin colour fields (`appearance.values.pin.color` / `playerId`), viewer placement pin
+    defaults and saved swatches (`scripts/appearance/adapters/preferences.mjs`)
+  - Link colour wells and legacy slot swatches in `scripts/app/canvas/inspector.mjs`
+  - Link pen colour swatches in `scripts/app/link-pen-panel.mjs` and colour fields in the legacy
+    `linkPen` setting / personal presets
+  - Stored `color` / `secondaryColor` fields on note links and pin links, theme link slots
+    (`scripts/link-colors.mjs`, `scripts/styles/themes.mjs`) and legacy slot CSS classes
+    (`styles/stylized.css`)
+  - Appearance API colour fields and renderer colour hooks (`scripts/appearance/resolve/*.mjs`)
+- **Notes:** Creation payloads for new links/pins no longer write colour overrides; author
+  identity is stored instead (`createdBy` on links/pins/anchors and pin links). Existing stored
+  colours are never migrated or deleted.
+
 ## Hidden stats / activity tracking
 
 - **What was retired:** The statistics window/rankings UI and the old `statsPage` container.

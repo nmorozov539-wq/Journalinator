@@ -174,11 +174,16 @@ test("popover refresh keeps scroll and control focus, and close restores trigger
     scroll.scrollTop = 137;
     focusTarget.focus({ preventScroll: true });
     assert.equal(document.activeElement, focusTarget);
+    // Pin colours are no longer editable here; the style grid remains the popover's control.
+    assert.equal(el.querySelector(".jn-pin-color-section"), null);
+    assert.equal(el.querySelector(".jn-pin-creator-color"), null);
 
-    el.querySelector(".jn-pin-creator-color").click();
+    el.querySelector('.jn-pin-style-option[data-definition-id="journalinator:pin-enamel"]').click();
     await tick();
     assert.equal(writes.length, 1, "one click writes one pin target");
-    assert.deepEqual(writes[0].fields, { playerId: null, color: null });
+    assert.deepEqual(writes[0].fields, { definitionId: "journalinator:pin-enamel" });
+    assert.equal(el.querySelector(".jn-pin-color-section"), null,
+      "retired colour controls never return on refresh");
     assert.equal(el.querySelector(".jn-pin-menu-scroll").scrollTop, 137,
       "a rerender keeps the dropdown's scroll position");
     const rerendered = [...el.querySelectorAll(`.${focusClass.split(" ")[0]}`)]
@@ -195,7 +200,7 @@ test("popover refresh keeps scroll and control focus, and close restores trigger
     assert.equal(canvas.pinPopoverElement.dataset.mode, "default");
     assert.equal(canvas.pinPopoverElement.querySelector(".jn-pin-menu-context").textContent,
       "For new pins");
-    canvas.pinPopoverElement.querySelector(".jn-pin-creator-color").focus({ preventScroll: true });
+    canvas.pinPopoverElement.querySelector(".jn-pin-style-option").focus({ preventScroll: true });
     document.dispatchEvent(new KeyboardEvent("keydown", {
       key: "Escape", bubbles: true, cancelable: true
     }));

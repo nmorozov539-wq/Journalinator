@@ -261,7 +261,7 @@ test("direct shared offer with GM offline rebuilds from live source and recipien
   const copy = Object.values(privateNotes(bob))
     .find(note => note.body === "# Direct Shared\n\nLive shared body");
   assert.ok(copy);
-  assert.equal(copy.authorId, bob.id);
+  assert.equal(copy.authorId, alice.id, "sent shared copies keep the original author");
   assert.notEqual(copy.id, sourceId);
   assert.ok(privateStore.read(workspacePage(bob)).layout.cards[copy.id].boardId);
   assert.equal(JSON.stringify(containers.shared.pages.get(sourceId).system), sourceBefore);
@@ -376,7 +376,7 @@ test("direct private offers keep sender-scoped identities, collide harmlessly an
   const copy = Object.values(privateNotes(bob))
     .find(note => note.body === "# Carol Private\n\nCarol body");
   assert.ok(copy);
-  assert.equal(copy.authorId, bob.id);
+  assert.equal(copy.authorId, carol.id, "sent private copies keep the original author");
   assert.equal(Object.values(privateNotes(bob))
     .some(note => note.body === "# Alice Private\n\nPrivate body"), false);
   assert.deepEqual(privateStore.directInbox(), []);

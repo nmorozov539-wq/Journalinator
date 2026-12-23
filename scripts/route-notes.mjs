@@ -100,7 +100,10 @@ export function splitLinkPair({
   const shared = {
     origin: "drawn",
     edited: true,
-    createdBy: senderUserId,
+    // Derived links keep the original thread's author; fall back to the actor only for
+    // legacy data that recorded no creator.
+    createdBy: typeof link?.createdBy === "string" && link.createdBy
+      ? link.createdBy : senderUserId,
     direction: "none",
     routeAnchors: [],
     ...(link?.appearance ? { appearance: JSON.parse(JSON.stringify(link.appearance)) } : {})

@@ -8,8 +8,7 @@ import { cloneJson, deepFreeze, normalizeHex } from "../schema.mjs";
 import {
   assetStatus, collectAssetDependency, collectDefinitionDependency, deepMerge, findDefinition
 } from "./shared.mjs";
-
-const NEUTRAL_PLAYER = "#8d8d97";
+import { NEUTRAL_AUTHOR_COLOR, resolveAuthorColor } from "../../author-colors.mjs";
 
 export function resolvePin(values = {}, context = {}) {
   const diagnostics = [];
@@ -44,26 +43,26 @@ export function resolvePin(values = {}, context = {}) {
       message: "pin artwork is unavailable; using the standard enamel pin"
     });
   }
-  const playerId = result.playerId ?? context.creatorPlayerId ?? context.noteAuthorId ?? null;
-  const lookedUp = playerId && typeof context.playerColorFor === "function"
-    ? context.playerColorFor(playerId)
-    : null;
-  // Explicit pin colours are stored as hex. Legacy pins keep their `playerId`
-  // reference readable until their next authorised edit converts it in the bridge.
+  const storedPlayerId = result.playerId ?? null;
+  const playerId = storedPlayerId ?? context.creatorPlayerId ?? context.noteAuthorId ?? null;
+  // Stored pin colours are intentionally ignored for drawing (kept in data for compatibility).
+  const author = resolveAuthorColor({
+    creatorId: context.creatorPlayerId ?? "",
+    noteAuthorId: context.noteAuthorId ?? "",
+    colorFor: context.playerColorFor
+  });
+  // Explicit pin colours remain readable in stored/resolved data, but never drive paint.
   const explicitColor = normalizeHex(result.color);
-  const playerColor = explicitColor
-    ?? normalizeHex(lookedUp)
-    ?? normalizeHex(context.playerColor)
-    ?? NEUTRAL_PLAYER;
+  const playerColor = author.authorColor ?? NEUTRAL_AUTHOR_COLOR;
   collectDefinitionDependency(dependencies, "pin", effectiveDefinitionId);
-  dependencies.players = explicitColor
-    ? [{ id: null, color: explicitColor }]
-    : [{ id: playerId, color: playerColor }];
+  dependencies.players = [{ id: author.authorId, color: playerColor }];
 
   const value = {
     definitionId: effectiveDefinitionId,
     playerId: explicitColor ? null : playerId,
     color: explicitColor,
+    authorId: author.authorId,
+    authorColor: author.authorColor,
     playerColor,
     artwork: cloneJson(recipe.artwork),
     size: cloneJson(recipe.size),

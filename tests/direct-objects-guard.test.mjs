@@ -805,9 +805,10 @@ test("normalized anchor and pin-link creation persist canonical records through 
     assert.equal(connected.ok, true, JSON.stringify(connected));
     const stored = w.serverLayout.system.pinLinks[connected.linkId];
     assert.deepEqual(Object.keys(stored).sort(), [
-      "appearance", "color", "ends", "label", "material", "pattern", "secondaryColor",
-      "slack", "source", "target", "thickness"
+      "appearance", "color", "createdBy", "ends", "label", "material", "pattern",
+      "secondaryColor", "slack", "source", "target", "thickness"
     ].sort());
+    assert.equal(stored.createdBy, w.bob.id, "new pin links record their creator author");
     assert.equal(stored.appearance, null);
     assert.equal(stored.source, `n:${noteId}:${anchorId}`);
     assert.equal(stored.target, `p:${pinA.pinId}`);

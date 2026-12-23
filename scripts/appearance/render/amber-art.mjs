@@ -127,7 +127,7 @@ export function appendAmberThread(group,appearance,d,document) {
   if(appearance?.materialId!=='journalinator:link-linen' || appearance.pattern!=='continuous') return;
   const width=Number(appearance.thickness)||7;
   if(!spansForPath(d)) return;
-  const color=appearance.color ?? '#b85347',tone=hsl(color);
+  const color=appearance.threadColor ?? appearance.authorColor ?? appearance.color ?? '#b85347',tone=hsl(color);
   const variant=tone.l<0.23 && tone.s<0.2 ? 'black' : tone.h>25 && tone.h<75 ? 'gold' : 'red';
   const base={red:'#b85347',gold:'#c79848',black:'#333333'}[variant],id=`jn-amber-thread-${++sequence}`;
   const defs=svg(document,'defs'),pattern=svg(document,'pattern',{

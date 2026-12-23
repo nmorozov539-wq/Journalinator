@@ -177,7 +177,6 @@ export function createLinkPenPanel({ panel, t, resolveAppearance }) {
     const match = matchPreset(current);
     const personal = match?.type === "personal" ? match.preset : null;
     const builtins = builtInPresets().filter(preset => THREAD_PRESET_IDS.includes(preset.id));
-    const colors = ["", ...LINK_COLOR_SLOTS];
     panel.innerHTML = `
       <div class="jn-popover-title">
         <b>${escapeHTML(t("JN.Pen.Title"))}</b>
@@ -210,23 +209,6 @@ export function createLinkPenPanel({ panel, t, resolveAppearance }) {
           title="${escapeHTML(personal ? t("JN.Link.AlreadySaved") : t("JN.Link.SaveCurrent"))}">
           <i class="fa-solid fa-plus" aria-hidden="true"></i> ${escapeHTML(t("JN.Link.SaveCurrent"))}</button>
         ${!state.presets.length ? `<span class="jn-hint">${escapeHTML(t("JN.Link.NoPresets"))}</span>` : ""}
-      </div>
-      <div class="jn-find-label jn-pen-label"><span>${escapeHTML(t("JN.Link.MainColor"))}</span>
-        <span class="jn-pen-color-caption">${escapeHTML(t(SLOT_LABEL_KEYS[current.color] ?? "JN.Link.Color.default"))}</span></div>
-      <div class="jn-pen-colors" role="group" aria-label="${escapeHTML(t("JN.Link.MainColor"))}">
-        ${colors.map(slot => `<button type="button" class="jn-pen-swatch" data-pen-color="${slot}"
-          aria-pressed="${current.color === slot}" aria-label="${escapeHTML(t(SLOT_LABEL_KEYS[slot]))}"
-          title="${escapeHTML(t(SLOT_LABEL_KEYS[slot]))}" style="background:${colorForSlot(slot)}"></button>`).join("")}
-      </div>
-      <div class="jn-find-label jn-pen-label" ${current.pattern === "alternating" ? "" : "hidden"}>
-        <span>${escapeHTML(t("JN.Link.SecondaryColor"))}</span>
-        <span class="jn-pen-accent-caption">${escapeHTML(t(ACCENT_LABEL_KEYS[current.secondaryColor] ?? "JN.Link.Secondary.default"))}</span>
-      </div>
-      <div class="jn-pen-colors" role="group" aria-label="${escapeHTML(t("JN.Link.SecondaryColor"))}"
-        ${current.pattern === "alternating" ? "" : "hidden"}>
-        ${colors.map(slot => `<button type="button" class="jn-pen-swatch" data-pen-accent="${slot}"
-          aria-pressed="${current.secondaryColor === slot}" aria-label="${escapeHTML(t(ACCENT_LABEL_KEYS[slot]))}"
-          title="${escapeHTML(t(ACCENT_LABEL_KEYS[slot]))}" style="background:${colorForSlot(slot, true)}"></button>`).join("")}
       </div>
       <button type="button" class="jn-pen-fine-toggle" data-pen-action="fine" aria-expanded="${ui.fine}">
         <span>${escapeHTML(t("JN.Link.FineTune"))}</span>

@@ -38,6 +38,7 @@ import { t } from "../../i18n.mjs";
 import { layoutMotionPlacementValid, planLayoutMotion } from "../../visual-boards.mjs";
 import { beginLayoutMotionPreview, reconcileLayoutMotion, setMotionInvalidCards } from './motion-preview.mjs';
 import { resolveAttachment, resolveLinkCosmetics } from "../../presentation.mjs";
+import { resolveAuthorColor, gameUserColor } from "../../author-colors.mjs";
 import { stampUrl } from "../../stamps.mjs";
 import { clampManualSizing } from "../../sizing/measure.mjs";
 import { PIN_SCREEN_HIT_RADIUS, PIN_WORLD_SIZE } from "./pins.mjs";
@@ -256,8 +257,13 @@ export function createInputController(host) {
     host.previewCanonical = null;
     const cosmetics = resolveLinkCosmetics(style);
     const specs = threadLayerSpecs(cosmetics.material, cosmetics.thickness);
+    const previewColor = resolveAuthorColor({
+      creatorId: globalThis.game?.user?.id ?? "",
+      colorFor: gameUserColor,
+      muted: true
+    }).color;
     group.setAttribute("class", `jn-link-preview ${threadClasses({ color: style.color, cosmetics })}`);
-    group.setAttribute("style", threadStyle(specs));
+    group.setAttribute("style", threadStyle(specs, previewColor));
     const geometry = host.previewGeometry;
     if (!geometry) { group.replaceChildren(); return; }
     paintPreview(geometry.start, geometry.end, geometry.pins, true);

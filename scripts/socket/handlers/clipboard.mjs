@@ -760,7 +760,7 @@ function firePasteHooks({ createdPages, imported, hashes, senderUserId, now }) {
     if (!note) continue;
     const creationTypeId = normalizeCreationTypeId(note.creationTypeId);
     Hooks.callAll("journalinatorNoteCreated", {
-      noteId: created.id, authorId: senderUserId, body: note.body, previousBody: "",
+      noteId: created.id, authorId: note.authorId || senderUserId, body: note.body, previousBody: "",
       layout: note.layout, skin: note.skin,
       ...(creationTypeId ? { creationTypeId } : {}),
       revision: 0, source: "paste", createdAt: now
@@ -768,7 +768,7 @@ function firePasteHooks({ createdPages, imported, hashes, senderUserId, now }) {
     for (const link of readLinks(created)) {
       fireThreadCreated({
         noteId: created.id, linkId: link.id, targetId: link.targetId,
-        authorId: senderUserId, kind: "note-link", board: false
+        authorId: link.createdBy || senderUserId, kind: "note-link", board: false
       });
     }
   }
@@ -779,7 +779,7 @@ function firePasteHooks({ createdPages, imported, hashes, senderUserId, now }) {
     const targetNotes = pinRefNoteIds(link.target, newPins);
     fireThreadCreated({
       noteId: sourceNotes[0] ?? "", linkId, targetId: targetNotes[0] ?? "",
-      authorId: senderUserId, kind: "pin-link", board: true
+      authorId: link.createdBy || senderUserId, kind: "pin-link", board: true
     });
   }
 }
@@ -809,7 +809,10 @@ function pastePageData({ noteId, note, senderUserId, operationId, now }) {
       linkStorageVersion: 0,
       ...(cleanIncomingAppearance(note.appearance)
         ? { appearance: cleanIncomingAppearance(note.appearance) } : {}),
-      authorId: senderUserId,
+      // Preserve the source note's author through copy/paste; newly authored notes already carry
+      // the creating user as authorId, so this keeps the original author for both new and copied
+      // notes instead of attributing every pasted copy to the paster.
+      authorId: typeof note.authorId === "string" ? note.authorId : senderUserId,
       createdAt: now,
       updatedAt: now,
       deleted: null,
@@ -1667,7 +1670,7 @@ export async function handleClipboardPasteShared(shared, message, senderUserId) 
           links: note.links,
           linkStorageVersion: 0,
           ...(cleanIncomingAppearance(note.appearance) ? { appearance: cleanIncomingAppearance(note.appearance) } : {}),
-          authorId: senderUserId,
+          authorId: typeof note.authorId === "string" ? note.authorId : senderUserId,
           createdAt: now,
           updatedAt: now,
           deleted: null,
@@ -1734,7 +1737,7 @@ export async function handleClipboardPasteShared(shared, message, senderUserId) 
     const note = imported.workspace.notes[created.id];
     const creationTypeId = normalizeCreationTypeId(note.creationTypeId);
     Hooks.callAll("journalinatorNoteCreated", {
-      noteId: created.id, authorId: senderUserId, body: note.body, previousBody: "",
+      noteId: created.id, authorId: note.authorId || senderUserId, body: note.body, previousBody: "",
       layout: note.layout, skin: note.skin,
       ...(creationTypeId ? { creationTypeId } : {}),
       revision: 0, source: "paste", createdAt: now
@@ -1742,7 +1745,7 @@ export async function handleClipboardPasteShared(shared, message, senderUserId) 
     for (const link of readLinks(created)) {
       fireThreadCreated({
         noteId: created.id, linkId: link.id, targetId: link.targetId,
-        authorId: senderUserId, kind: "note-link", board: false
+        authorId: link.createdBy || senderUserId, kind: "note-link", board: false
       });
     }
   }
@@ -1752,7 +1755,7 @@ export async function handleClipboardPasteShared(shared, message, senderUserId) 
     const targetNotes = pinRefNoteIds(link.target, newPins);
     fireThreadCreated({
       noteId: sourceNotes[0] ?? "", linkId, targetId: targetNotes[0] ?? "",
-      authorId: senderUserId, kind: "pin-link", board: true
+      authorId: link.createdBy || senderUserId, kind: "pin-link", board: true
     });
   }
 

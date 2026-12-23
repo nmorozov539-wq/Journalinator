@@ -62,3 +62,21 @@ Clean checkout on `funny-branch` at `683bc58`; ran `npm install --no-package-loc
 **Not verified in live Foundry:** search, focus and pause-blur checks were run as GM on both desks; external URL paste was also run as player on both desks. No hardware-accelerated GPU browser (headless Chromium reported hardware acceleration disabled), no high-DPR display, no simultaneous multi-client editing during search/focus/pause, and pasted external image URLs were not fetched over the network. Player file uploads were left cut and not retested.
 
 **Open problems:** none found for Phase 1.
+
+## Phase 2 — your Foundry colour (23 December 2026)
+
+**Changed:**
+- New `scripts/author-colors.mjs` resolves live author colours (recorded creator, then source-note author, then neutral `#8d8d97`) and mutes thread colours in OKLCH. Pins use the author colour as-is. Added dual dark/light contrast halos in CSS for thread strokes and pin art so very dark/light colours stay visible on every desk surface.
+- Pins and threads ignore stored colour overrides when drawing while keeping all old stored values untouched. Link resolution gained author context (`targetLinkAuthors`, `creatorPlayerId`/`noteAuthorId`), so note links and pin links repaint from the creator's current Foundry colour when a user colour changes. Legacy/preview/canonical render paths and canvas signatures all include the author-derived colour.
+- Pin links now record `createdBy` in the layout model, normalizer, shared/direct/private creation paths, and transfer packing. New link/pin creation defaults omit colour overrides (`creation-defaults.mjs`, `link-creation.mjs`).
+- Copy/paste/Send imports preserve the source note author and pin/anchor/link/pin-link creator IDs instead of replacing them with the recipient; route splits and paste/thread hooks keep the original author. Undo/redo and trash restore continue to preserve the stored author fields.
+- Hid all pin and thread colour controls: pin popover colour section and saved swatches, link inspector colour wells/legacy slot swatches, and Link pen colour swatches. Thickness, hang, material, pattern, ends, style selection and presets remain. Recorded in `docs/Retirement-home.md`.
+- Updated existing tests for the new author-colour semantics and added `tests/author-colors.test.mjs` plus `tests/author-colors-canvas.test.mjs` (author precedence, live colour changes, muted threads, ignored stored colours, author preservation through transfers/routes, and retired controls).
+
+**Verification:**
+- `npm test` — **2694 tests, 2694 pass, 0 fail, 0 cancelled, 0 skipped** (112058 ms).
+- `npm run check` — passed (all module scripts passed syntax checks).
+
+**Not verified in live Foundry:** no Foundry instance was launched. Two-player author-colour visibility, live user-colour changes on old pins/threads, visibility of very dark/light colours across all desk surfaces, and copy/paste/Send/undo author preservation were verified only through tests and headless DOM, not in the live UI.
+
+**Open problems:** none known. Existing stored colour overrides remain dormant in data and are intentionally not migrated or deleted.

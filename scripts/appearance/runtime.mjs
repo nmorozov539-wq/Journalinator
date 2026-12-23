@@ -38,7 +38,7 @@ import {
   currentUserId, getRoute, hasActiveGM, isActiveGM, isGM, randomID
 } from "./runtime/environment.mjs";
 import {
-  playerColorFor, privateWorkspaceSnapshot, sharedNotePage, targetPinPlayers
+  playerColorFor, privateWorkspaceSnapshot, sharedNotePage, targetLinkAuthors, targetPinPlayers
 } from "./runtime/context.mjs";
 import { createPaletteService } from "./runtime/palette-service.mjs";
 import { createLegacyBridge } from "./runtime/legacy-bridge.mjs";
@@ -108,12 +108,15 @@ function runtimeContextKey(target) {
     users.push(user?.id ?? null, user?.color ?? null);
   }
   const pinPlayers = targetPinPlayers(target);
+  const linkAuthors = targetLinkAuthors(target);
   const layout = selectedLayoutFor(target);
   return JSON.stringify([
     boardThemeSetting(),
     users,
     pinPlayers.creatorPlayerId ?? null,
     pinPlayers.noteAuthorId ?? null,
+    linkAuthors.creatorPlayerId ?? null,
+    linkAuthors.noteAuthorId ?? null,
     layout === undefined ? null : layout
   ]);
 }
@@ -338,7 +341,7 @@ export function createAppearanceRuntime({
       values.legacyThemeId = boardThemeSetting();
       values.playerColorFor = playerColorFor;
       values.playerColors = playerColorsSnapshot();
-      Object.assign(values, targetPinPlayers(target));
+      Object.assign(values, targetPinPlayers(target), targetLinkAuthors(target));
       const layout = selectedLayoutFor(target);
       if (layout !== undefined) values.legacySelectedLayout = layout;
       return values;

@@ -38,6 +38,7 @@ import { pinnedThreadPath, threadLayerSpecs, ThreadMotion, THREAD_SPRING_ANIMATI
 import { threadClasses, threadStrokes, threadStyle, updateThreadTails } from "../../thread-render.mjs";
 import { normalizeLinkColor } from "../../link-colors.mjs";
 import { resolveLinkCosmetics } from "../../presentation.mjs";
+import { resolveAuthorColor, gameUserColor } from "../../author-colors.mjs";
 import { resolveSilhouette, silhouetteWorldPoints } from "../../appearance/render/silhouette.mjs";
 
 function polygonBounds(points) {
@@ -200,6 +201,27 @@ export function createLinkController(host) {
   // actually being moved. The host's hover/focus/editing state itself is never changed.
   let suspendedFadeIds = new Set();
 
+  function noteAuthorFor(noteId) {
+    if (!noteId) return "";
+    const note = host.notesById?.get?.(noteId)
+      ?? (host.notes ?? []).find?.(entry => entry?._id === noteId);
+    return typeof note?.system?.authorId === "string" ? note.system.authorId : "";
+  }
+
+  /** Author-derived muted thread colour; canonical resolution wins when supplied. */
+  function threadColorFor(entry) {
+    if (typeof entry?.canonical?.threadColor === "string" && entry.canonical.threadColor) {
+      return entry.canonical.threadColor;
+    }
+    const noteId = entry?.note?._id ?? entry?.noteId ?? "";
+    return resolveAuthorColor({
+      creatorId: typeof entry?.link?.createdBy === "string" ? entry.link.createdBy : "",
+      noteAuthorId: entry?.note?.system?.authorId ?? noteAuthorFor(noteId),
+      colorFor: gameUserColor,
+      muted: true
+    }).color;
+  }
+
   /** Canonical links keep the legacy hit/tail update behaviour without rebuilding the group. */
   function applyCanonicalGeometry(thread, path, start, end, { amber = true } = {}) {
     if (!thread) return;
@@ -328,8 +350,9 @@ export function createLinkController(host) {
     for (const entry of links) {
       const { note, link, canonical, sourceSide, targetSide } = entry;
       const { p, r, cosmetics, pins, routePoints, waypoints, motion, slack } = resolveThread(entry, boxes, animate);
+      const threadColor = threadColorFor(entry);
       threads.set(link.id, {
-        start: p, end: r, pins, routePoints, waypoints, motion, slack,
+        start: p, end: r, pins, routePoints, waypoints, motion, slack, color: threadColor,
         noteId: note._id, link, sourceSide, targetSide, canonical
       });
       const { path: d, center: { x: mx, y: my }, start, end } = pinnedThreadPath(p, r, waypoints, motion, slack);
@@ -356,7 +379,7 @@ export function createLinkController(host) {
       });
       // Threads carry no text. Notes placed next to a thread say what it means; a hinted
       // thread keeps only its spark so GM hints stay findable.
-      body += `<g data-id="${linkId}" class="${linkClasses}" style="${threadStyle(specs)}">
+      body += `<g data-id="${linkId}" class="${linkClasses}" style="${threadStyle(specs, threadColor)}">
         ${host._canonicalHostMarkup(canonical, strokes)}
         ${endpoint(start, !!link.sourcePinRef || host._visibleEndpointPin(note._id, link.sourceAnchorId))}
         ${endpoint(end, !!link.targetPinRef || host._visibleEndpointPin(link.targetId, link.targetAnchorId))}
@@ -441,7 +464,7 @@ export function createLinkController(host) {
     for (const thread of host.threads.values()) {
       if (!thread?.link || typeof thread.noteId !== "string") return false;
       const entry = {
-        note: { _id: thread.noteId },
+        note: { _id: thread.noteId, system: { authorId: noteAuthorFor(thread.noteId) } },
         link: thread.link,
         sourceSide: thread.sourceSide,
         targetSide: thread.targetSide,
@@ -578,6 +601,7 @@ export function createLinkController(host) {
       const dimmed = dimmedIds.has(note._id) || dimmedIds.has(link.targetId);
       return [
         String(link.id), note._id, link.targetId, normalizeLinkColor(link.color),
+        threadColorFor({ note, link, canonical }),
         cosmetics.secondaryColor, cosmetics.material, cosmetics.thickness, cosmetics.pattern,
         cosmetics.ends, link.hidden ? 1 : 0, link.hint ? 1 : 0,
         savedPins.length, (link.id === host.selectedLinkId || host.selectedLinkIds.has(link.id)) ? 1 : 0, dimmed ? 1 : 0,
@@ -642,6 +666,7 @@ export function createLinkController(host) {
         start: p, end: r, pins, routePoints, waypoints, motion, slack, group, hit,
         noteId: note._id, link, sourceSide: entry.sourceSide, targetSide: entry.targetSide,
         canonical: entry.canonical,
+        color: previous?.color ?? threadColorFor(entry),
         lines: previous?.lines ?? [...group.querySelectorAll(".jn-thread-layer")],
         tails: previous?.tails ?? [...group.querySelectorAll(".jn-thread-tail")],
         canonicalLayers: previous?.canonicalLayers

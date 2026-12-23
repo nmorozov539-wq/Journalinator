@@ -6,17 +6,16 @@ import { validatedCreationAppearance } from "./creation-defaults.mjs";
 const pending = new Map();
 const literal = value => ({ type: "literal", value });
 
-/** Writable LinkSettings matching the legacy pen preview's palette-slot choices. */
+/**
+ * Writable LinkSettings matching the legacy pen preview's structure. Colour is derived from the
+ * thread creator at paint time, so the stored creation default carries no colour overrides.
+ */
 export function linkValuesFromPen(pen, palette = {}, dyeFallbacks = []) {
   const style = normalizePen(pen).current;
-  const primarySlot = style.color || "link1";
-  const secondarySlot = style.secondaryColor || "link2";
   return {
     materialId: style.material === "double" ? "journalinator:link-double" : "journalinator:link-linen",
     thickness: style.thickness,
     hang: style.slack,
-    color: literal(style.color ? palette[primarySlot] ?? dyeFallbacks[0] ?? DEFAULT_NEW_LINK_COLOR : DEFAULT_NEW_LINK_COLOR),
-    secondaryColor: literal(palette[secondarySlot] ?? dyeFallbacks[1] ?? "#c7a45e"),
     pattern: style.pattern,
     ends: style.ends
   };
