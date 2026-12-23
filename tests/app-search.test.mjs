@@ -44,7 +44,7 @@ game.i18n.localize = (key, data) => {
 
 const {
   noteFilterKey, noteMatchesFilters, noteMatchesQuery, noteSearchLabel,
-  noteSearchExcerpt, noteSecondaryExcerpt
+  noteSearchExcerpt, noteSearchSnippet, noteSecondaryExcerpt
 } = await import("../scripts/app/note-search.mjs");
 const { default: JournalApp, trashRowModel } = await import("../scripts/app/journal-app.mjs");
 
@@ -109,6 +109,32 @@ test("in-place body edits invalidate derived search labels, excerpts and matches
   page.system.body = "# Beacon\n\nA different tower<!-- hidden -->";
   assert.equal(noteMatchesQuery(page, "hidden"), false,
     "re-parsing the changed body still excludes comments");
+});
+
+test("search snippets center on the visible body match and fall back to the start", () => {
+  const long = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron";
+  const withMatch = note({ body: `# Title words\n\n${"prefix ".repeat(12)}Needle phrase ${"suffix ".repeat(12)}` });
+  const snippet = noteSearchSnippet(withMatch, "needle");
+  assert.match(snippet, /Needle phrase/);
+  assert.match(snippet, /^…/, "off-centre matches get a leading ellipsis");
+  assert.match(snippet, /…$/, "off-centre matches get a trailing ellipsis");
+  assert.ok(Array.from(snippet.replace(/…/g, "")).length <= 70);
+  assert.equal(snippet.startsWith("prefix prefix"), false,
+    "the snippet starts near the match rather than at the body start");
+
+  const titleMatch = note({ body: `# Harbor\n\n${long}` });
+  const titleSnippet = noteSearchSnippet(titleMatch, "harbor");
+  assert.match(titleSnippet, /^alpha beta gamma/);
+  assert.ok(Array.from(titleSnippet).length <= 70);
+  assert.match(noteSearchSnippet(titleMatch, "Alex"), /^alpha beta gamma/,
+    "author-only matches fall back to the body start");
+  assert.equal(noteSearchSnippet(note({ body: "# Empty" }), "empty"), "");
+  assert.match(noteSearchSnippet(note({ body: `# Title\n\n${long}` }), ""), /^alpha beta gamma/);
+
+  const untitled = note({ body: "one two three four five needle six seven eight nine ten" });
+  const around = noteSearchSnippet(untitled, "needle", 20);
+  assert.match(around, /needle/);
+  assert.ok(Array.from(around.replace(/…/g, "")).length <= 20);
 });
 
 test("layout filters use the stored layout, not the effective Profile fallback", () => {

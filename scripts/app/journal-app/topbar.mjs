@@ -199,7 +199,7 @@ export function renderToolbar({
     </details>`;
   };
   const primary = primaryLabel();
-  const filtersActive = Boolean(query?.trim() || filterAuthors.size || layoutFilter);
+  const filtersActive = Boolean(query?.trim());
   const findMarkup = `<details class="jn-toolbar-dropdown jn-rail-popover journalinator-find journalinator-filters${filtersActive ? " has-filter" : ""}"
       aria-label="${escape(t("JN.TopBar.Find"))}">
     <summary class="jn-toolbar-icon jn-rail-button jn-find-trigger jn-search-trigger" data-tool="find" aria-expanded="false"
@@ -478,15 +478,28 @@ export function createTopbarController(host) {
       syncAppearanceChecks(details);
       schedule();
     }));
+    const closeRailDetails = details => {
+      if (details.classList.contains("journalinator-find") && host._search?.closeFind) {
+        host._search.closeFind({ restoreFocus: false });
+        return;
+      }
+      details.open = false;
+      details.querySelector(':scope > summary')?.setAttribute('aria-expanded', 'false');
+      syncAppearanceChecks(details);
+    };
     rail.querySelectorAll('details > summary').forEach(summary => {
       summary.addEventListener('click', event => {
         event.preventDefault();
         const details = summary.parentElement;
         const open = !details.open;
-        details.open = open;
-        summary.setAttribute('aria-expanded', String(open));
-        if (open && details.classList.contains('journalinator-find')) {
-          details.querySelector('.journalinator-search')?.focus?.({ preventScroll: true });
+        if (!open && details.classList.contains('journalinator-find') && host._search?.closeFind) {
+          host._search.closeFind({ restoreFocus: false });
+        } else {
+          details.open = open;
+          summary.setAttribute('aria-expanded', String(open));
+          if (open && details.classList.contains('journalinator-find')) {
+            details.querySelector('.journalinator-search')?.focus?.({ preventScroll: true });
+          }
         }
         syncAppearanceChecks(details);
         schedule();
@@ -527,11 +540,7 @@ export function createTopbarController(host) {
       const open = [...rail.querySelectorAll('details[open]')];
       if (!open.length) return;
       if (open.some(details => details.contains(event.target))) return;
-      for (const details of open) {
-        details.open = false;
-        details.querySelector(':scope > summary')?.setAttribute('aria-expanded', 'false');
-        syncAppearanceChecks(details);
-      }
+      for (const details of open) closeRailDetails(details);
       syncRailState();
     };
     const onKeyDown = event => {
@@ -540,9 +549,13 @@ export function createTopbarController(host) {
       if (!details) return;
       event.preventDefault();
       event.stopPropagation();
-      details.open = false;
-      details.querySelector(':scope > summary')?.setAttribute('aria-expanded', 'false');
-      details.querySelector(':scope > summary')?.focus?.({ preventScroll: true });
+      if (details.classList.contains('journalinator-find') && host._search?.closeFind) {
+        host._search.closeFind({ restoreFocus: true });
+      } else {
+        details.open = false;
+        details.querySelector(':scope > summary')?.setAttribute('aria-expanded', 'false');
+        details.querySelector(':scope > summary')?.focus?.({ preventScroll: true });
+      }
       syncAppearanceChecks(details);
       syncRailState();
     };
@@ -619,7 +632,7 @@ export function createTopbarController(host) {
     }
     const find = root.querySelector('.journalinator-find');
     const dot = find?.querySelector('.jn-rail-dot');
-    if (dot) dot.hidden = !(host._query?.trim() || host._layoutFilter !== null || host._filterAuthors?.size);
+    if (dot) dot.hidden = !host._query?.trim();
   }
 
   function syncBoardTool(active) {

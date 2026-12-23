@@ -827,7 +827,7 @@
   "JN.Find.Layouts": "Layouts",
   "JN.Find.NoResults": "No notes match.",
   "JN.Find.Shown": "{visible} of {total} notes shown",
-  "JN.Find.More": "+{count} more",
+  "JN.Find.More": "{count} more",
   "JN.Find.ClearAll": "Clear all",
   "JN.Find.Hidden": "{count} hidden by filter",
   "JN.Find.HiddenNone": "Filtered",

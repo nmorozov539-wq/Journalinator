@@ -1,11 +1,11 @@
 /**
  * Journal app Find panel controller.
  *
- * One surface now owns the quick switcher, the author/layout filters, the result
- * list and the "hidden by filter" status. Search and filters still share the same
- * dimming predicate; jump, create-from-query and Ctrl/Cmd+K keep their existing
- * behaviour. Query and filter state is kept per canvas by the host for this app
- * session only (no durable persistence).
+ * One surface owns the search field, the result list and the "hidden by search"
+ * status. Search finds a note in the current desk by title, visible body text or
+ * public author name, dims non-matching notes while a query is active, and jumps
+ * with the canvas's standard focus/zoom behavior. The retired author and layout
+ * filters stay in stored state for compatibility but never hide or dim notes.
  */
 import { t } from "../../i18n.mjs";
 import { requestEditReply } from "../../socket.mjs";
@@ -13,42 +13,19 @@ import { clientSessionId } from "../../edit-session.mjs";
 import { notesStore } from "../../store/notes-store.mjs";
 import { privateStore } from "../../store/private-store.mjs";
 import {
-  noteMatchesFilters, noteMatchesQuery, noteSearchLabel,
-  noteSecondaryExcerpt
+  noteMatchesQuery, noteSearchLabel, noteSearchSnippet
 } from "../note-search.mjs";
 import { createSharedNoteFromQuery } from "./creation.mjs";
 
-const RESULT_LIMIT = 8;
+const RESULT_LIMIT = 5;
 
-export function renderSearchBox({
-  privateView, query, authors = [], filterAuthors = new Set(), layoutFilter = null
-}) {
+export function renderSearchBox({ query }) {
   const label = t("JN.TopBar.Find");
-  const escape = value => foundry.utils.escapeHTML(String(value ?? ""));
-  const chips = values => values.join("");
-  const authorChips = privateView ? "" : chips((authors ?? []).map(([id, user]) => {
-    const pressed = filterAuthors.has(id) ? "true" : "false";
-    return `<button type="button" class="jn-find-chip" data-find-chip="author:${escape(id)}"
-      data-kind="author" data-value="${escape(id)}" aria-pressed="${pressed}">
-      <span class="jn-find-author-dot" style="background:${escape(user.color ?? "transparent")}"></span>
-      <span>${escape(user.name)}</span></button>`;
-  }));
   return `<div class="journalinator-search-wrap">
     <input type="text" inputmode="search" autocomplete="off" class="journalinator-search"
       aria-label="${label}" placeholder="${t("JN.Find.Placeholder")}"
       value="${foundry.utils.escapeHTML(query)}">
-    <div class="jn-find-section jn-find-authors-section"${privateView ? " hidden" : ""}>
-      <div class="jn-find-label">${t("JN.Find.Authors")}</div>
-      <div class="jn-find-chips jn-find-authors" role="group" aria-label="${t("JN.Find.Authors")}">${authorChips}</div>
-    </div>
-    <div class="jn-find-section">
-      <div class="jn-find-label">${t("JN.Find.Notes")}</div>
-      <div class="jn-switcher" role="listbox" aria-label="${t("JN.Find.Notes")}"></div>
-    </div>
-    <div class="jn-find-footer">
-      <span class="jn-find-count"></span>
-      <button type="button" class="jn-find-clear" hidden>${t("JN.Find.ClearAll")}</button>
-    </div>
+    <div class="jn-switcher" role="listbox" aria-label="${t("JN.Find.Notes")}" hidden></div>
   </div>`;
 }
 
@@ -60,11 +37,12 @@ export function createSearchController(host) {
     return noteMatchesQuery(note, q, author);
   }
 
-  function matchesFilters(note) {
-    return noteMatchesFilters(note, {
-      layout: host._layoutFilter,
-      authorIds: host._currentView() === "private" ? null : host._filterAuthors
-    });
+  /**
+   * Retired layout/author filter state is kept for data compatibility only; it can no
+   * longer exclude a note from results or dim it on the board.
+   */
+  function matchesFilters() {
+    return true;
   }
 
   function activeNotes() {
@@ -83,153 +61,102 @@ export function createSearchController(host) {
     return notesStore.getSchemaStatus().current ? notesStore.getAllNotes() : [];
   }
 
-  /** Existing ranking: query matches keep board order; the empty query shows recent first. */
+  /** Empty query shows no list; otherwise matching notes keep board order. */
   function switcherList(allNotes) {
     const q = host._query.trim().toLowerCase();
-    const matching = allNotes.filter(n => matchesQuery(n, q) && matchesFilters(n));
-    if (!q) return matching.slice().sort((a, b) => (b.system.updatedAt ?? 0) - (a.system.updatedAt ?? 0));
-    return matching;
+    if (!q) return [];
+    return allNotes.filter(note => matchesQuery(note, q));
   }
 
   function filterCanvasForSearch() {
     const q = host._query.trim().toLowerCase();
-    const match = note => matchesQuery(note, q) && matchesFilters(note);
+    const match = note => matchesQuery(note, q);
     if (host._currentView() === "private") host._privateWorkspace().setDimMatch(match);
     else host._sharedCanvas().setDimMatch(match);
     updateFilterIndicator();
   }
 
-  /**
-   * The board pill reports notes hidden by the combined query/filter predicate.
-   * There is one predicate and one count, so a note can never be counted twice.
-   */
+  /** The board pill reports notes dimmed by the active search query. */
   function updateFilterIndicator(root = host.element) {
     const indicator = root?.querySelector?.(".jn-filter-indicator");
     const trigger = root?.querySelector?.(".jn-find-trigger");
     const dot = trigger?.querySelector?.(".jn-rail-dot");
-    const active = !!host._query.trim() || host._layoutFilter !== null
-      || (host._currentView() !== "private" && host._filterAuthors.size > 0);
+    const active = !!host._query.trim();
     if (dot) dot.hidden = !active;
     if (!indicator) return;
     if (!active) {
       indicator.hidden = true;
       delete indicator.dataset.hiddenCount;
       indicator.removeAttribute("title");
-      return;
+    } else {
+      const q = host._query.trim().toLowerCase();
+      const allNotes = activeNotes();
+      const visible = allNotes.filter(note => matchesQuery(note, q)).length;
+      const hidden = Math.max(0, allNotes.length - visible);
+      indicator.hidden = false;
+      indicator.dataset.hiddenCount = String(hidden);
+      const text = indicator.querySelector(".jn-filter-pill-text") ?? indicator;
+      text.textContent = hidden > 0
+        ? t("JN.Filter.HiddenCount", { count: hidden })
+        : t("JN.Filter.Active");
+      indicator.title = t("JN.Filter.IndicatorHint");
     }
-    const q = host._query.trim().toLowerCase();
-    const allNotes = activeNotes();
-    const visible = allNotes.filter(note => matchesQuery(note, q) && matchesFilters(note)).length;
-    const hidden = Math.max(0, allNotes.length - visible);
-    indicator.hidden = false;
-    indicator.dataset.hiddenCount = String(hidden);
-    const text = indicator.querySelector(".jn-filter-pill-text") ?? indicator;
-    text.textContent = hidden > 0
-      ? t("JN.Filter.HiddenCount", { count: hidden })
-      : t("JN.Filter.Active");
-    indicator.title = t("JN.Filter.IndicatorHint");
     root?.querySelector?.(".journalinator-find")?.classList.toggle("has-filter", active);
     root?.querySelector?.(".journalinator-find")?.classList.toggle("on",
-      root.querySelector(".journalinator-find")?.open === true);
+      root?.querySelector?.(".journalinator-find")?.open === true);
   }
 
-  function currentAuthors(allNotes) {
-    if (host._currentView() === "private") return [];
-    return [...new Map(allNotes.map(n => [n.system.authorId, game.users.get(n.system.authorId)])).entries()]
-      .filter(([, user]) => user)
-      .map(([id, user]) => ({ id, name: user.name, color: user.color }));
-  }
-
+  /** Retained compatibility hook; the Find panel no longer renders filter chips. */
   function renderFindPanel(root, allNotes, matchingCount = null) {
-    const panel = root.querySelector(".journalinator-search-wrap");
-    if (!panel) return;
-    const active = panel.ownerDocument.activeElement;
-    const focusKey = active?.closest?.("[data-find-chip]")?.dataset.findChip ?? null;
-    const authorsSection = panel.querySelector(".jn-find-authors-section");
-    const authorHost = panel.querySelector(".jn-find-authors");
-    const privateView = host._currentView() === "private";
-    if (authorsSection) authorsSection.hidden = privateView;
-    if (authorHost) {
-      authorHost.replaceChildren();
-      for (const author of currentAuthors(allNotes)) {
-        const chip = panel.ownerDocument.createElement("button");
-        chip.type = "button";
-        chip.className = "jn-find-chip";
-        chip.dataset.findChip = `author:${author.id}`;
-        chip.dataset.kind = "author";
-        chip.dataset.value = author.id;
-        chip.setAttribute("aria-pressed", String(host._filterAuthors.has(author.id)));
-        const dot = panel.ownerDocument.createElement("span");
-        dot.className = "jn-find-author-dot";
-        dot.style.background = author.color ?? "transparent";
-        const name = panel.ownerDocument.createElement("span");
-        name.textContent = author.name;
-        chip.append(dot, name);
-        authorHost.append(chip);
-      }
-    }
-    const footer = panel.querySelector(".jn-find-count");
-    const q = host._query.trim().toLowerCase();
-    const matching = Number.isInteger(matchingCount) ? matchingCount
-      : allNotes.filter(note => matchesQuery(note, q) && matchesFilters(note)).length;
-    if (footer) footer.textContent = t("JN.Find.Shown", { visible: matching, total: allNotes.length });
-    panel.querySelector(".jn-find-clear")?.toggleAttribute("hidden",
-      !(host._query.trim() || host._layoutFilter !== null
-        || (!privateView && host._filterAuthors.size)));
-    if (focusKey) {
-      [...panel.querySelectorAll("[data-find-chip]")]
-        .find(element => element.dataset.findChip === focusKey)?.focus?.({ preventScroll: true });
-    }
+    updateFilterIndicator(root);
+    return matchingCount;
   }
 
   function renderSwitcher(root, allNotes) {
     const q = host._query.trim();
+    const el = root.querySelector(".jn-switcher");
+    if (!el) {
+      renderFindPanel(root, allNotes, 0);
+      return;
+    }
+    if (!q) {
+      host._switcherHighlight = 0;
+      el.replaceChildren();
+      el.hidden = true;
+      el.style.display = "none";
+      renderFindPanel(root, allNotes, 0);
+      return;
+    }
     const matching = switcherList(allNotes);
     const list = matching.slice(0, RESULT_LIMIT);
     const totalMatches = matching.length;
-    const offerCreate = host._creation.canQuickCreate();
-    const count = list.length + (offerCreate ? 1 : 0);
+    const count = list.length;
     host._switcherHighlight = Math.max(0, Math.min(host._switcherHighlight, Math.max(0, count - 1)));
     const escape = foundry.utils.escapeHTML;
-    const dateText = value => Number.isFinite(value) && value > 0
-      ? new Date(value).toLocaleDateString(game.i18n?.lang || undefined)
-      : "";
 
-    const el = root.querySelector(".jn-switcher");
-    if (!el) return;
     el.innerHTML = list.map((n, i) => {
       const label = noteSearchLabel(n);
-      const excerpt = noteSecondaryExcerpt(n);
-      const author = game.users.get(n.system.authorId)?.name ?? "";
-      const date = dateText(n.system.updatedAt || n.system.createdAt);
-      const meta = [excerpt, author, date].filter(Boolean).join(" · ");
+      const snippet = noteSearchSnippet(n, q);
+      const color = game.users.get(n.system.authorId)?.color ?? "#8d8d97";
       return `
         <button type="button" class="jn-switcher-item${i === host._switcherHighlight ? " hi" : ""}"
           role="option" aria-selected="${i === host._switcherHighlight}" data-id="${escape(n._id)}">
-          <span class="jn-dot" style="background:${escape(game.users.get(n.system.authorId)?.color ?? "#8d8d97")}"></span>
-          <span class="jn-switcher-copy"><b>${escape(label)}</b>
-          ${meta ? `<small>${escape(meta)}</small>` : ""}</span>
+          <span class="jn-dot" style="background:${escape(color)}"></span>
+          <span class="jn-switcher-copy"><b>${escape(label)}</b><small>${escape(snippet)}</small></span>
         </button>`;
     }).join("") + (totalMatches > list.length
       ? `<div class="jn-switcher-more">${t("JN.Find.More", { count: totalMatches - list.length })}</div>`
-      : "") + (offerCreate
-      ? `<button type="button" class="jn-switcher-item jn-switcher-create${list.length === host._switcherHighlight ? " hi" : ""}"
-          role="option" aria-selected="${list.length === host._switcherHighlight}" data-create="1">
-          <i class="fa-solid fa-plus" aria-hidden="true"></i>
-          <span>${q ? t("JN.Switcher.Create", { title: escape(q) }) : t("JN.Switcher.CreateBlank")}</span>
-        </button>`
+      : "") + (!list.length
+      ? `<div class="jn-find-empty">${t("JN.Find.NoResults")}</div>`
       : "");
-    if (!list.length && !offerCreate) {
-      el.innerHTML = `<div class="jn-find-empty">${t("JN.Find.NoResults")}</div>`;
-    }
+    el.hidden = false;
     el.style.display = "block";
     renderFindPanel(root, allNotes, totalMatches);
 
     el.querySelectorAll(".jn-switcher-item").forEach(item => {
       item.addEventListener("click", ev => {
         ev.preventDefault();
-        if (item.dataset.create) void createFromSwitcher(q);
-        else selectFromSwitcher(item.dataset.id);
+        selectFromSwitcher(item.dataset.id);
       });
     });
   }
@@ -237,14 +164,18 @@ export function createSearchController(host) {
   function selectFromSwitcher(noteId) {
     host._query = "";
     host._saveFindState?.();
-    const search = host.element.querySelector(".journalinator-search");
+    const search = host.element?.querySelector?.(".journalinator-search");
     if (search) search.value = "";
-    closeFind({ restoreFocus: false });
+    closeFind({ restoreFocus: false, clearQuery: false });
     if (host._currentView() === "private") host._privateWorkspace().focusNote(noteId);
     else host._sharedCanvas().focusNote(noteId);
     filterCanvasForSearch();
   }
 
+  /**
+   * Dormant quick-create API retained for compatibility. The Find surface itself only
+   * finds and jumps; it no longer offers a create row.
+   */
   async function createFromSwitcher(title) {
     const query = String(title ?? "").trim();
     if (pendingCreate?.query !== query) pendingCreate = null;
@@ -257,7 +188,7 @@ export function createSearchController(host) {
       }
       host._query = "";
       host._saveFindState?.();
-      closeFind({ restoreFocus: false });
+      closeFind({ restoreFocus: false, clearQuery: false });
       return;
     }
     if (!host._sharedWritable()) {
@@ -291,11 +222,11 @@ export function createSearchController(host) {
     pendingCreate = null;
     host._query = "";
     host._saveFindState?.();
-    closeFind({ restoreFocus: false });
+    closeFind({ restoreFocus: false, clearQuery: false });
     filterCanvasForSearch();
   }
 
-  /** Clears the active canvas query and filters. Results stay dimmed only while a filter exists. */
+  /** Clears the active query and retired filters. Results stay dimmed only while a query exists. */
   function clearAll() {
     host._query = "";
     host._switcherOpen = true;
@@ -316,9 +247,9 @@ export function createSearchController(host) {
     host._query = "";
     host._switcherOpen = false;
     host._saveFindState?.();
-    const search = host.element.querySelector(".journalinator-search");
+    const search = host.element?.querySelector?.(".journalinator-search");
     if (search) search.value = "";
-    closeFind({ restoreFocus: false });
+    closeFind({ restoreFocus: false, clearQuery: false });
     filterCanvasForSearch();
   }
 
@@ -326,7 +257,7 @@ export function createSearchController(host) {
     return root?.querySelector?.(".journalinator-find") ?? null;
   }
 
-  function openFindPanel({ restoreFocus = false } = {}) {
+  function openFindPanel() {
     const root = host.element;
     const details = findDetails(root);
     const input = root?.querySelector?.(".journalinator-search");
@@ -340,14 +271,24 @@ export function createSearchController(host) {
     return true;
   }
 
-  function closeFind({ restoreFocus = true } = {}) {
+  function closeFind({ restoreFocus = true, clearQuery = true } = {}) {
     const root = host.element;
     const details = findDetails(root);
-    if (!details) return false;
-    const wasOpen = details.open;
-    details.open = false;
-    details.querySelector(":scope > summary")?.setAttribute("aria-expanded", "false");
+    const wasOpen = Boolean(details?.open);
+    if (details && details.open) {
+      details.open = false;
+      details.querySelector(":scope > summary")?.setAttribute("aria-expanded", "false");
+    }
     host._switcherOpen = false;
+    if (clearQuery && host._query) {
+      host._query = "";
+      host._saveFindState?.();
+      const search = root?.querySelector?.(".journalinator-search");
+      if (search) search.value = "";
+      renderSwitcher(root, activeNotes());
+      filterCanvasForSearch();
+      updateFilterIndicator(root);
+    }
     if (restoreFocus && wasOpen) {
       details.querySelector(":scope > summary")?.focus?.({ preventScroll: true });
     }
@@ -364,8 +305,6 @@ export function createSearchController(host) {
     const allNotes = activeNotes();
     const list = switcherList(allNotes).slice(0, RESULT_LIMIT);
     const q = host._query.trim();
-    const offerCreate = host._creation.canQuickCreate();
-    const count = list.length + (offerCreate ? 1 : 0);
 
     if (ev.key === "Escape") {
       ev.preventDefault();
@@ -376,15 +315,16 @@ export function createSearchController(host) {
     if (!host._switcherOpen) return;
     if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
       ev.preventDefault();
-      if (!count) return;
+      if (!q || !list.length) return;
       const dir = ev.key === "ArrowDown" ? 1 : -1;
-      host._switcherHighlight = (host._switcherHighlight + dir + count) % count;
+      host._switcherHighlight = (host._switcherHighlight + dir + list.length) % list.length;
       renderSwitcher(host.element, allNotes);
       host.element.querySelector(".jn-switcher-item.hi")?.scrollIntoView?.({ block: "nearest" });
     } else if (ev.key === "Enter") {
       ev.preventDefault();
-      if (host._switcherHighlight < list.length) selectFromSwitcher(list[host._switcherHighlight]._id);
-      else if (offerCreate) void createFromSwitcher(q);
+      if (!q || !list.length) return;
+      const target = list[host._switcherHighlight] ?? list[0];
+      if (target) selectFromSwitcher(target._id);
     }
   }
 
@@ -406,27 +346,18 @@ export function createSearchController(host) {
     });
     search?.addEventListener("keydown", ev => onSearchKeydown(ev));
 
-    const panel = root.querySelector(".journalinator-search-wrap");
-    panel?.addEventListener("click", ev => {
-      const chip = ev.target?.closest?.("[data-find-chip]");
-      if (chip) {
-        ev.preventDefault();
-        if (chip.dataset.kind === "layout") {
-          host._layoutFilter = chip.dataset.value || null;
-        } else if (chip.dataset.kind === "author") {
-          if (host._filterAuthors.has(chip.dataset.value)) host._filterAuthors.delete(chip.dataset.value);
-          else host._filterAuthors.add(chip.dataset.value);
-        }
-        host._saveFindState?.();
-        renderSwitcher(root, activeNotes());
-        filterCanvasForSearch();
-        updateFilterIndicator(root);
-        return;
-      }
-      if (ev.target?.closest?.(".jn-find-clear")) {
-        ev.preventDefault();
-        clearAll();
-      }
+    const details = findDetails(root);
+    details?.addEventListener("toggle", () => {
+      if (details.open) return;
+      if (!host._query && !host._switcherOpen) return;
+      host._switcherOpen = false;
+      if (!host._query) return;
+      host._query = "";
+      host._saveFindState?.();
+      if (search) search.value = "";
+      renderSwitcher(root, activeNotes());
+      filterCanvasForSearch();
+      updateFilterIndicator(root);
     });
     renderFindPanel(root, activeNotes());
   }

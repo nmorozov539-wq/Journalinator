@@ -827,7 +827,7 @@
   "JN.Find.Layouts": "Макеты",
   "JN.Find.NoResults": "Нет подходящих заметок.",
   "JN.Find.Shown": "Показано {visible} из {total} заметок",
-  "JN.Find.More": "ещё +{count}",
+  "JN.Find.More": "{count} ещё",
   "JN.Find.ClearAll": "Очистить всё",
   "JN.Find.Hidden": "{count} скрыто фильтром",
   "JN.Find.HiddenNone": "Фильтр",

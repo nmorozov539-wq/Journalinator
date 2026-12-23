@@ -196,7 +196,7 @@ function chooseCreation(host, _entryId, { private: isPrivate = false } = {}) {
   }));
 }
 
-async function attemptSharedFailure(host, path, leaseEvents) {
+async function attemptSharedFailure(host, path, leaseEvents, app) {
   const layout = containers.shared.pages.get(containers.ids.layoutPage);
   const pagesBefore = new Set(containers.shared.pages.keys());
   const cardsBefore = new Set(Object.keys(layout.system.cards ?? {}));
@@ -205,12 +205,7 @@ async function attemptSharedFailure(host, path, leaseEvents) {
   if (path === "menu") {
     chooseCreation(host, "document");
   } else {
-    const search = host.querySelector(".journalinator-search");
-    search.value = `Shared ${path} failure ${warningsBefore}`;
-    search.dispatchEvent(new InputEvent("input", { bubbles: true }));
-    search.dispatchEvent(new KeyboardEvent("keydown", {
-      key: "Enter", bubbles: true, cancelable: true
-    }));
+    await app._search.createFromSwitcher(`Shared ${path} failure ${warningsBefore}`);
   }
   await waitFor(() => env.notifications.length > warningsBefore
     || [...containers.shared.pages.keys()].some(id => !pagesBefore.has(id)));
@@ -301,8 +296,8 @@ test("shared menu and quick creation propagate stored-read failures without crea
   const beganId = Hooks.on("journalinatorNoteEditBegan", event => leaseEvents.push(["began", event.noteId]));
   const endedId = Hooks.on("journalinatorNoteEditEnded", event => leaseEvents.push(["ended", event.noteId]));
   try {
-    await attemptSharedFailure(host, "menu", leaseEvents);
-    await attemptSharedFailure(host, "quick", leaseEvents);
+    await attemptSharedFailure(host, "menu", leaseEvents, app);
+    await attemptSharedFailure(host, "quick", leaseEvents, app);
   } finally {
     Hooks.off("journalinatorNoteEditBegan", beganId);
     Hooks.off("journalinatorNoteEditEnded", endedId);
@@ -319,8 +314,8 @@ test("shared menu and quick creation reject invalid stored placement without cre
   const beganId = Hooks.on("journalinatorNoteEditBegan", event => leaseEvents.push(["began", event.noteId]));
   const endedId = Hooks.on("journalinatorNoteEditEnded", event => leaseEvents.push(["ended", event.noteId]));
   try {
-    await attemptSharedFailure(host, "menu", leaseEvents);
-    await attemptSharedFailure(host, "quick", leaseEvents);
+    await attemptSharedFailure(host, "menu", leaseEvents, app);
+    await attemptSharedFailure(host, "quick", leaseEvents, app);
   } finally {
     Hooks.off("journalinatorNoteEditBegan", beganId);
     Hooks.off("journalinatorNoteEditEnded", endedId);
@@ -546,10 +541,7 @@ test("JournalApp shared menu and quick creation copy stored defaults once withou
       "the creation grant continues directly into the editor");
 
     fake.setStoredNote(SECOND_STORED_NOTE);
-    const search = host.querySelector(".journalinator-search");
-    search.value = "Quick creation default";
-    search.dispatchEvent(new InputEvent("input", { bubbles: true }));
-    search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await app._search.createFromSwitcher("Quick creation default");
     assert.equal(await waitFor(() => [...containers.shared.pages.values()].some(page =>
       page.type === NOTE_TYPE && page.system.body === "# Quick creation default")), true);
     const quickNote = [...containers.shared.pages.values()].find(page =>
@@ -590,12 +582,7 @@ test("Blank and empty-quick creation keep one editor lease and issue no post-cre
     assert.equal(applyCalls.length, 0);
 
     before = new Set(containers.shared.pages.keys());
-    const search = host.querySelector(".journalinator-search");
-    search.value = "";
-    search.dispatchEvent(new InputEvent("input", { bubbles: true }));
-    const create = host.querySelector('.jn-switcher [data-create="1"]');
-    assert.ok(create, "empty quick search offers Blank creation");
-    create.click();
+    await app._search.createFromSwitcher("");
     assert.equal(await waitFor(() => newNotes(before).length === 1
       && host.querySelector(".jn-editing textarea.jn-source-input")), true);
     const emptyQuick = newNotes(before)[0];
@@ -631,10 +618,7 @@ test("JournalApp private fresh-note menu and quick creation mirror stored defaul
     const firstId = notes[0].id;
 
     fake.setStoredNote(SECOND_STORED_NOTE);
-    const search = host.querySelector(".journalinator-search");
-    search.value = "Private quick default";
-    search.dispatchEvent(new InputEvent("input", { bubbles: true }));
-    search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await app._search.createFromSwitcher("Private quick default");
     assert.equal(await waitFor(() => Object.keys(privateStore.read(page).notes).length === 2), true);
     notes = Object.values(privateStore.read(page).notes);
     const quick = notes.find(note => note.body === "# Private quick default");

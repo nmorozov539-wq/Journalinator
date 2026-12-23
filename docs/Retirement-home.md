@@ -37,6 +37,32 @@ When reviving, hiding, or actually cutting one of these, update this file.
   Attached stamp labels remain an active feature. The old label creation/edit UI and legacy
   context menu are what stay dormant; label API/data support was not cut.
 
+## Find author/layout filters and quick-create row
+
+- **What was retired:** Find panel author chips, layout (Plain/Profile) filter, count/clear footer
+  and the in-panel quick-create row, including Enter/empty-query creation from Find (Phase 4,
+  Dec 2026). Find now only searches the current desk: empty query shows no list, typing shows up
+  to five matches plus a "more" line, and Enter/click jumps.
+- **Still in the code:**
+  - `scripts/app/note-search.mjs`: `noteFilterKey`, `noteLayoutLabelKey`, `noteMatchesFilters`
+  - `scripts/app/journal-app.mjs`: `_filterAuthors`, `_layoutFilter`, `_findStates`,
+    `_saveFindState` / `_applyFindState` (stored authors/layout fields are kept but retired
+    filters are never restored into the active predicate)
+  - `scripts/app/journal-app/search.mjs`: `matchesFilters` compatibility hook,
+    `createFromSwitcher` and `createSharedNoteFromQuery` quick-create APIs
+  - `scripts/app/journal-app/creation.mjs`: `quickCreateModel`, `createSharedNoteFromQuery`,
+    `canQuickCreate`, stored `noteCreation` settings; private `createFromQuery`
+  - `scripts/app/journal-app/topbar.mjs`: accepted `filterAuthors` / `layoutFilter` render
+    options and the dormant `NOTE_LAYOUT_FILTERS` constant
+  - `styles/toolrail.css`: unused chip/label/section/footer/clear/create CSS (`.jn-find-chips`,
+    `.jn-find-chip`, `.jn-find-author-dot`, `.jn-find-section`, `.jn-find-footer`,
+    `.jn-find-clear`, `.jn-switcher-create`)
+  - old `JN.Find.*`, `JN.Filter.*`, `JN.Switcher.Create*` strings (`.jn-find-label` is still
+    used by the link pen panel)
+- **Notes:** Retired filter values remain in data and APIs, but cannot hide search results,
+  dim board notes, or light the rail dot; Escape and outside dismissal clear the active query.
+  Quick creation remains available through the Note tool and the dormant APIs.
+
 ## Note Effects customization
 
 - **What was retired:** The Effects popover in the selected-note rail.

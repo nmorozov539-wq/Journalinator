@@ -97,6 +97,9 @@ test("Find hides obsolete Plain/Profile chips while search stays functional", as
     assert.equal(host.querySelector(".jn-find-layouts"), null,
       "obsolete layout filter chips are not rendered");
     assert.equal(host.querySelector('[data-find-chip^="layout:"]'), null);
+    assert.equal(host.querySelector(".jn-find-authors"), null,
+      "author filter chips are retired");
+    assert.equal(host.querySelector("[data-find-chip]"), null);
     const search = host.querySelector(".journalinator-search");
     search.value = "Find me";
     search.dispatchEvent(new InputEvent("input", { bubbles: true }));

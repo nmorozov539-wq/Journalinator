@@ -64,6 +64,20 @@ async function makeNote(title, authorId = gm.id, layout = "plain") {
   }, { parent: containers.shared });
 }
 
+async function placeShared(...notes) {
+  const layoutPage = containers.shared.pages.get(containers.ids.layoutPage);
+  const changes = {};
+  notes.forEach((note, index) => {
+    changes[`system.cards.${note.id}`] = {
+      x: 100 + index * 260, y: 100,
+      sizing: { mode: "manual", width: 220, minHeight: 120 },
+      rotation: 0,
+      anchors: { main: { kind: "main", x: 0.5, y: 0 } }
+    };
+  });
+  await layoutPage.update(changes);
+}
+
 async function mountApp() {
   const app = new JournalApp();
   const host = document.createElement("div");
@@ -102,70 +116,194 @@ test.afterEach(() => {
   document.body.replaceChildren();
 });
 
-test("Find keeps independent query and filters per canvas and hides Authors on Private", async () => {
+test("Find keeps independent query per canvas and retires chips and layout filters", async () => {
   await startAppearanceRuntime();
-  await makeNote("Harbor ledger", gm.id, "plain");
-  await makeNote("Captain Voss", player.id, "profile");
+  const harbor = await makeNote("Harbor ledger", gm.id, "plain");
+  const captain = await makeNote("Captain Voss", player.id, "profile");
+  await placeShared(harbor, captain);
   await privateStore.createFor(gm);
   const { app, host } = await mountApp();
   try {
-    const search = host.querySelector(".journalinator-search");
-    input(search, "harbor");
-    const authorChip = host.querySelector(".jn-find-authors [data-find-chip]");
-    assert.ok(authorChip, "shared notes expose author chips");
+    assert.equal(host.querySelector(".jn-find-authors"), null,
+      "author chips are retired from the search panel");
+    assert.equal(host.querySelector(".jn-find-authors-section"), null);
     assert.equal(host.querySelector(".jn-find-layouts"), null,
       "obsolete Plain/Profile layout chips are absent");
-    assert.equal(host.querySelector('[data-find-chip^="layout:"]'), null);
-    authorChip.click();
-    assert.equal(app._query, "harbor");
-    assert.equal(app._filterAuthors.size, 1);
+    assert.equal(host.querySelector("[data-find-chip]"), null);
+    assert.equal(host.querySelector(".jn-find-footer"), null,
+      "the old count/clear footer is retired");
+    assert.equal(host.querySelector(".jn-switcher").hidden, true,
+      "an empty query shows no list");
+
+    // Seed stale retired filter state: it must never hide results or dim notes.
+    app._layoutFilter = "profile";
+    app._filterAuthors.add(player.id);
+    app._search.updateFilterIndicator(host);
+
+    const search = host.querySelector(".journalinator-search");
+    input(search, player.name);
+    assert.equal(app._query, player.name);
+    assert.equal(host.querySelectorAll(".jn-switcher [data-id]").length, 1,
+      "author names still match and stale filters do not hide results");
+    assert.equal(host.querySelector(`.jn-switcher-item[data-id="${captain.id}"]`) !== null, true);
+
+    input(search, "harbor");
+    assert.equal(host.querySelector(`.jn-switcher-item[data-id="${harbor.id}"]`) !== null, true,
+      "a stored layout/author filter cannot hide an otherwise matching note");
+    assert.equal(host.querySelector(`.jn-switcher-item[data-id="${captain.id}"]`), null);
     assert.equal(host.querySelector(".jn-filter-indicator").hidden, false);
-    assert.ok(host.querySelector(".jn-rail-dot"));
+    assert.equal(host.querySelector(".jn-rail-dot").hidden, false);
+    assert.equal(host.querySelector(`.jn-card[data-id="${harbor.id}"]`)?.classList.contains("jn-dimmed"), false);
+    assert.equal(host.querySelector(`.jn-card[data-id="${captain.id}"]`)?.classList.contains("jn-dimmed"), true,
+      "non-matching notes dim while searching");
 
     host.querySelector('.jn-view-option[data-view="private"]').click();
     assert.equal(await waitFor(() => app._currentView() === "private"), true);
     assert.equal(await waitFor(() => host.querySelector(".journalinator-search")?.value === ""), true);
     assert.equal(host.querySelector(".journalinator-search").value, "",
       "Private starts with its own empty query");
-    assert.equal(host.querySelector(".jn-find-authors-section").hidden, true,
-      "Authors are hidden on Private");
+    assert.equal(host.querySelector(".jn-switcher").hidden, true);
     assert.equal(host.querySelector(".jn-filter-indicator").hidden, true);
+    assert.equal(host.querySelector(".jn-find-authors"), null);
+    assert.equal(app._filterAuthors.size, 0,
+      "retired filter state is not restored into another desk");
+    assert.equal(app._layoutFilter, null);
 
     host.querySelector('.jn-view-option[data-view="shared"]').click();
     assert.equal(await waitFor(() => app._currentView() === "shared"), true);
     assert.equal(await waitFor(() => host.querySelector(".journalinator-search")?.value === "harbor"), true);
     assert.equal(host.querySelector(".journalinator-search").value, "harbor",
       "switching back restores the shared query");
-    assert.equal(app._filterAuthors.size, 1);
-    assert.equal(host.querySelector(`.jn-find-authors [data-value="${authorChip.dataset.value}"]`)
-      .getAttribute("aria-pressed"), "true");
-
-    host.querySelector(".jn-find-clear").click();
-    assert.equal(app._query, "");
     assert.equal(app._filterAuthors.size, 0);
+    assert.equal(app._layoutFilter, null);
+
+    input(host.querySelector(".journalinator-search"), "");
+    assert.equal(app._query, "");
     assert.equal(host.querySelector(".journalinator-search").value, "");
+    assert.equal(host.querySelector(".jn-switcher").hidden, true,
+      "clearing the query hides the list again");
     assert.equal(host.querySelector(".jn-filter-indicator").hidden, true);
+    assert.equal(host.querySelector(".jn-rail-dot").hidden, true);
+    assert.equal(host.querySelectorAll(".jn-card.jn-dimmed").length, 0,
+      "stale filters do not dim notes once the query is clear");
   } finally {
     app._onClose();
   }
 });
 
-test("Find lists at most eight results, reports more, and jumps to a result", async () => {
+test("Find lists at most five matches with title, snippet and author color, then a more line", async () => {
   await startAppearanceRuntime();
-  for (let index = 1; index <= 10; index += 1) await makeNote(`Result ${index}`);
+  const created = [];
+  for (let index = 1; index <= 10; index += 1) {
+    created.push(await makeNote(`Result ${index}`));
+  }
+  await placeShared(...created);
   const { app, host } = await mountApp();
   try {
     host.querySelector(".jn-search-trigger").click();
+    assert.equal(host.querySelector(".jn-switcher").hidden, true,
+      "opening search with no query shows just the search bar");
     input(host.querySelector(".journalinator-search"), "Result");
     const items = [...host.querySelectorAll(".jn-switcher [data-id]")];
-    assert.equal(items.length, 8, "the results area shows at most eight notes");
-    assert.match(host.querySelector(".jn-switcher-more").textContent, /\+2 more/);
-    assert.match(host.querySelector(".jn-find-count").textContent, /10 of \d+ notes shown/);
-    assert.ok(Number(host.querySelector(".jn-filter-indicator").dataset.hiddenCount) >= 0);
+    assert.equal(items.length, 5, "the results area shows at most five notes");
+    assert.equal(host.querySelector(".jn-switcher-more").textContent, "5 more");
+    assert.equal(host.querySelector(".jn-switcher-create"), null,
+      "search no longer offers a create row");
+    for (const item of items) {
+      assert.ok(item.querySelector(".jn-dot"), "each result carries the author color dot");
+      assert.match(item.querySelector("b").textContent, /^Result /);
+      assert.match(item.querySelector("small").textContent, /Body for Result/);
+    }
+    assert.equal(host.querySelector(".jn-filter-indicator").hidden, false);
 
-    items[0].click();
+    input(host.querySelector(".journalinator-search"), "Result 10");
+    const only = [...host.querySelectorAll(".jn-switcher [data-id]")];
+    assert.equal(only.length, 1);
+    assert.match(only[0].querySelector("b").textContent, /Result 10/);
+    only[0].click();
     assert.equal(host.querySelector(".journalinator-find").open, false);
     assert.equal(app._query, "", "jumping clears the active query");
+    assert.deepEqual(app._sharedCanvas().getSelectedNoteIds(), [only[0].dataset.id]);
+  } finally {
+    app._onClose();
+  }
+});
+
+test("Find keyboard arrows choose, Enter jumps, and Escape closes without moving the camera", async () => {
+  await startAppearanceRuntime();
+  const first = await makeNote("Alpha one");
+  const second = await makeNote("Alpha two");
+  await placeShared(first, second);
+  const { app, host } = await mountApp();
+  const canvas = app._sharedCanvas();
+  try {
+    canvas.view = { x: 123, y: -45, k: 0.5 };
+    const search = host.querySelector(".journalinator-search");
+    host.querySelector(".jn-search-trigger").click();
+    input(search, "Alpha");
+    assert.equal(host.querySelectorAll(".jn-switcher [data-id]").length, 2);
+    assert.equal(host.querySelector(".jn-switcher-item.hi")?.dataset.id, first.id);
+
+    keydown(search, "ArrowDown");
+    assert.equal(host.querySelector(".jn-switcher-item.hi")?.dataset.id, second.id,
+      "arrow keys move the highlighted result");
+    keydown(search, "ArrowUp");
+    keydown(search, "ArrowUp");
+    assert.equal(host.querySelector(".jn-switcher-item.hi")?.dataset.id, second.id,
+      "arrow selection wraps around the result list");
+
+    keydown(search, "Escape");
+    assert.equal(host.querySelector(".journalinator-find").open, false);
+    assert.equal(app._query, "");
+    assert.deepEqual(canvas.view, { x: 123, y: -45, k: 0.5 },
+      "Escape leaves the camera where it was");
+    assert.equal(canvas.cameraTravel?.isActive?.(), false);
+    assert.equal(host.querySelectorAll(".jn-card.jn-dimmed").length, 0,
+      "Escape clears search dimming");
+
+    host.querySelector(".jn-search-trigger").click();
+    input(host.querySelector(".journalinator-search"), "Alpha two");
+    keydown(host.querySelector(".journalinator-search"), "Enter");
+    assert.equal(host.querySelector(".journalinator-find").open, false);
+    assert.deepEqual(canvas.getSelectedNoteIds(), [second.id]);
+    assert.equal(app._query, "");
+  } finally {
+    app._onClose();
+  }
+});
+
+test("Find searches only the active desk, including keyboard-only jump on private", async () => {
+  await startAppearanceRuntime();
+  const shared = await makeNote("Shared target", gm.id);
+  await placeShared(shared);
+  const page = privateStore.findActive(gm.id) ?? await privateStore.createFor(gm);
+  const workspace = privateStore.read(page);
+  const made = makeNoteOnTestBoard(privateStore, {
+    body: "# Private target\n\nOnly on the private desk", x: 40, y: 40,
+    cards: workspace.layout.cards, notes: workspace.notes
+  });
+  workspace.notes[made.note.id] = made.note;
+  workspace.layout.cards[made.note.id] = made.card;
+  await privateStore.save(page, workspace, privateStore.flags(page).rev);
+  const { app, host } = await mountApp();
+  try {
+    host.querySelector(".jn-search-trigger").click();
+    input(host.querySelector(".journalinator-search"), "target");
+    const sharedIds = [...host.querySelectorAll(".jn-switcher [data-id]")].map(item => item.dataset.id);
+    assert.deepEqual(sharedIds, [shared.id], "shared search sees only the shared desk");
+
+    host.querySelector('.jn-view-option[data-view="private"]').click();
+    assert.equal(await waitFor(() => app._currentView() === "private"), true);
+    assert.equal(await waitFor(() => host.querySelector(".jn-search-trigger") !== null), true);
+    host.querySelector(".jn-search-trigger").click();
+    const search = host.querySelector(".journalinator-search");
+    input(search, "target");
+    const privateIds = [...host.querySelectorAll(".jn-switcher [data-id]")].map(item => item.dataset.id);
+    assert.deepEqual(privateIds, [made.note.id], "private search sees only the private desk");
+    keydown(search, "Enter");
+    assert.equal(host.querySelector(".journalinator-find").open, false);
+    assert.equal(app._query, "");
+    assert.deepEqual(app._privateWorkspace().getSelectedNoteIds(), [made.note.id]);
   } finally {
     app._onClose();
   }

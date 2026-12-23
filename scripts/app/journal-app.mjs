@@ -476,8 +476,10 @@ export default class JournalApp extends ApplicationV2 {
     const state = this._findStates?.[key];
     if (!state) return;
     this._query = state.query;
-    this._filterAuthors = new Set(state.authors);
-    this._layoutFilter = state.layout;
+    // Retired layout/author filter fields stay stored for compatibility but are never restored
+    // into the active predicate, so old filter state cannot hide or dim notes.
+    this._filterAuthors = new Set();
+    this._layoutFilter = null;
     this._switcherOpen = false;
     this._switcherHighlight = 0;
   }
@@ -1060,8 +1062,7 @@ export default class JournalApp extends ApplicationV2 {
               root.querySelector(".journalinator-canvas-slot"),
               root.querySelector(".journalinator-editor")
             );
-            this.#private.setDimMatch(note => this._search.matchesQuery(note, context.query)
-              && this._search.matchesFilters(note));
+            this.#private.setDimMatch(note => this._search.matchesQuery(note, context.query));
           } catch (error) {
             if (error?.name !== "JN.Private.IncompatibleFormat") {
               console.error("Journalinator: private workspace render failed", error);
@@ -1090,7 +1091,6 @@ export default class JournalApp extends ApplicationV2 {
       this.#canvas.update(context.allNotes, context.layout, {
         deferGeometry: true,
         dimMatch: note => this._search.matchesQuery(note, context.query)
-          && this._search.matchesFilters(note)
       });
       this._topbar.applySelectionModeToCanvases();
     });

@@ -96,3 +96,19 @@ Clean checkout on `funny-branch` at `683bc58`; ran `npm install --no-package-loc
 **Not verified in live Foundry:** no Foundry instance was launched. The split Link button/chevron layout geometry, live right-click/right-drag choreography, cursor-following link preview and draft-pin clicking, multi-thread placement, new-note focus/Esc behavior across shared and private desks, and shared/direct/private path undo in the live UI were verified only through tests and headless DOM.
 
 **Open problems:** no test failures. Link-tool clicks on empty board outside a board are rejected by the atomic path write without a dedicated pre-click warning (nothing is left behind). Free-pin threads create pin-link chains rather than a note link with inline bends; live selection/inspector feel for those chains remains to be checked.
+
+## Phase 4 — search rework (23 December 2026)
+
+**Changed:**
+- Find now only searches the current desk. Ctrl/Cmd+K or the rail button opens just the search field; an empty query shows no list. Typing shows at most five matches (author colour dot, derived title, and a snippet centered on the matching visible text) plus a “N more” line. Author names still match; non-matching notes dim while a query is active.
+- Arrows move the highlighted result; Enter or click jumps via the existing Phase 1 `focusNote` zoom rule and closes search. Escape closes search, clears the query/dimming and leaves the camera unchanged.
+- Hid the author chips, layout filter, old count/clear footer and the in-panel quick-create row. Retired filter state is kept in data/APIs but is ignored by results, dimming, indicators and the rail dot; saved per-desk state never restores retired filters into the active predicate. Recorded in `docs/Retirement-home.md`. Updated `JN.Find.More` in `lang/en.json` and `lang/ru.json` (no new keys).
+- Updated `tests/app-search.test.mjs`, `tests/ui-refresh.test.mjs`, `tests/app-surfaces.test.mjs`, `tests/creation-split-ui.test.mjs` and `tests/appearance-note-creation-defaults.test.mjs` (the latter now exercises the retained quick-create API directly).
+
+**Verification:**
+- `npm test` — **2711 tests, 2711 pass, 0 fail, 0 cancelled, 0 skipped** (110344 ms).
+- `npm run check` — passed (all module scripts passed syntax checks).
+
+**Not verified in live Foundry:** no Foundry instance was launched. Live Ctrl/Cmd+K focus and keyboard navigation, the snippet/more-line layout and clipping at the real theme font, author dot colours, board dimming, jump/zoom animation and Escape camera preservation on both shared and private desks were checked only through jsdom/integration tests.
+
+**Open problems:** none known in tests. The in-panel quick-create row is retired, so creating from the Find field is no longer a visible path; the Note tool and dormant quick-create APIs remain.
