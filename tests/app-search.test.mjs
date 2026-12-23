@@ -318,3 +318,50 @@ test("shared trash search filters deleted notes and keeps both empty messages di
     emptyHost.remove();
   }
 });
+
+test("search rows clip title and snippet at a fixed menu width", async () => {
+  const { readFileSync } = await import("node:fs");
+  const style = document.createElement("style");
+  style.textContent = readFileSync(new URL("../styles/journal/core.css", import.meta.url), "utf8")
+    + "\n" + readFileSync(new URL("../styles/toolrail.css", import.meta.url), "utf8");
+  document.head.append(style);
+  const root = document.createElement("div");
+  root.className = "journalinator-root";
+  root.innerHTML = `<aside class="journalinator-toolrail"><div class="jn-toolbar-tools">
+    <details class="journalinator-find" open><div class="journalinator-search-wrap">
+      <div class="jn-switcher">
+        <button type="button" class="jn-switcher-item">
+          <span class="jn-switcher-copy"><b>${"W".repeat(80)}</b><small>${"W".repeat(80)} · GM · 12/23/2026</small></span>
+        </button>
+        <button type="button" class="jn-switcher-item jn-switcher-create">
+          <i aria-hidden="true"></i><span>Create ${"W".repeat(80)}</span>
+        </button>
+      </div>
+    </div></details>
+  </div></aside>`;
+  document.body.append(root);
+  try {
+    const styleOf = selector => dom.window.getComputedStyle(root.querySelector(selector));
+    const menu = styleOf(".jn-switcher");
+    assert.equal(menu.width, "100%", "the result menu keeps the fixed panel width");
+    assert.equal(menu.maxWidth, "100%");
+    assert.ok(["0", "0px"].includes(menu.minWidth));
+    assert.equal(menu.boxSizing, "border-box");
+    assert.equal(menu.overflowX, "hidden");
+    for (const selector of [".jn-switcher-item", ".jn-switcher-copy", ".jn-switcher-item b", ".jn-switcher-item small", ".jn-switcher-create > span"]) {
+      const rule = styleOf(selector);
+      assert.equal(rule.overflowX || rule.overflow, "hidden", `${selector} clips overflowing content`);
+    }
+    for (const selector of [".jn-switcher-item b", ".jn-switcher-item small", ".jn-switcher-create > span"]) {
+      const rule = styleOf(selector);
+      assert.equal(rule.textOverflow, "ellipsis", `${selector} ends in an ellipsis`);
+      assert.equal(rule.whiteSpace, "nowrap", `${selector} stays on one line`);
+      assert.equal(rule.maxWidth, "100%", `${selector} never widens its row`);
+    }
+    assert.ok(["0", "0px"].includes(styleOf(".jn-switcher-copy").minWidth));
+    assert.ok(["0", "0px"].includes(styleOf(".jn-switcher-item").minWidth));
+  } finally {
+    root.remove();
+    style.remove();
+  }
+});
