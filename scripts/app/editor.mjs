@@ -680,7 +680,8 @@ export default class NoteEditor {
       imagePastePlan: text => this._imagePastePlan(text),
       onImagePasteWarning: warning => this._setHint(warning),
       beforeImagePaste: context => this._beforeImagePaste(context),
-      afterImagePaste: context => this._afterImagePaste(context)
+      afterImagePaste: context => this._afterImagePaste(context),
+      onEditHistory: entry => this._recordVisualEditHistory(entry)
     });
     imageEditor.root.addEventListener("keydown", event => this._handleKeydown(event));
     surfaceHost.appendChild(imageEditor.root);
@@ -889,6 +890,19 @@ export default class NoteEditor {
 
   _resetImagePasteHistory() {
     this._imagePasteUndo = [];
+    this._imagePasteRedo = [];
+  }
+
+  _recordVisualEditHistory(entry) {
+    if (!this.isEditing() || !entry
+        || typeof entry.before !== "string" || typeof entry.after !== "string"
+        || entry.before === entry.after) return;
+    this._imagePasteUndo.push({
+      before: entry.before,
+      after: entry.after,
+      beforeFocus: entry.beforeFocus ?? null,
+      afterFocus: entry.afterFocus ?? null
+    });
     this._imagePasteRedo = [];
   }
 

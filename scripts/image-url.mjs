@@ -98,7 +98,6 @@ export function probeImageUrl(url, { ImageCtor = null, timeoutMs = 10000 } = {})
       image.onabort = () => finish(false);
       if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
         timer = setTimeout(() => finish(false), timeoutMs);
-        timer?.unref?.();
       }
       image.src = url;
     } catch {

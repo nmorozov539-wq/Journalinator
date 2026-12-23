@@ -17,6 +17,14 @@
  * URL, and a caret can never sit inside it (the surface selects the whole link instead).
  */
 
+import {
+  LONG_LINK_HEAD_LENGTH,
+  LONG_LINK_MIN_LENGTH,
+  findLongLinks
+} from "../long-link.mjs";
+
+export { shortenLongLinkText } from "../long-link.mjs";
+
 /** Only image links with a URL at least this long fold; short ones stay fully visible. */
 export const FOLD_MIN_LENGTH = 40;
 /** Visible characters of the URL before the ellipsis. */
@@ -201,5 +209,160 @@ export class LinkFolds {
       return url ? `](${url})` : whole;
     });
     return restored.slice(left.length, restored.length - right.length);
+  }
+}
+
+
+/**
+ * Long ordinary links for the visual editor. Same pure display/real contract as LinkFolds,
+ * but only http/https/data URLs over 60 characters fold to the first 50 plus an ellipsis.
+ * `fold(real, { collapsed })` accepts a Set of URL strings (or a predicate) so a link that
+ * is still being typed stays expanded until paste or a trailing space/newline.
+ */
+export class LongLinkFolds {
+  constructor() {
+    this.stubToUrl = new Map();
+    this.urlToStub = new Map();
+  }
+
+  stubFor(url) {
+    const known = this.urlToStub.get(url);
+    if (known) return known;
+    const stub = `${url.slice(0, LONG_LINK_HEAD_LENGTH)}${ELLIPSIS}`;
+    this.urlToStub.set(url, stub);
+    if (!this.stubToUrl.has(stub)) this.stubToUrl.set(stub, url);
+    return stub;
+  }
+
+  fold(real, { collapsed = null, explicit = [] } = {}) {
+    const text = String(real ?? "");
+    const candidates = [];
+    for (const item of explicit ?? []) {
+      if (!item || !Number.isInteger(item.rs) || !Number.isInteger(item.re)) continue;
+      if (item.rs < 0 || item.re > text.length || item.re <= item.rs) continue;
+      const url = typeof item.url === "string" ? item.url : text.slice(item.rs, item.re);
+      if (text.slice(item.rs, item.re) !== url || url.length <= LONG_LINK_MIN_LENGTH) continue;
+      if (!/^(?:https?:\/\/|data:)/i.test(url)) continue;
+      candidates.push({ start: item.rs, end: item.re, url });
+    }
+    for (const match of findLongLinks(text)) {
+      if (collapsed) {
+        const include = typeof collapsed === "function"
+          ? collapsed(match.url, match)
+          : collapsed.has(match.url);
+        if (!include) continue;
+      }
+      if (candidates.some(item => match.start < item.end && match.end > item.start)) continue;
+      candidates.push(match);
+    }
+    candidates.sort((a, b) => a.start - b.start);
+    const segments = [];
+    let display = "";
+    let last = 0;
+    for (const match of candidates) {
+      if (match.start < last) continue;
+      const stub = this.stubFor(match.url);
+      display += text.slice(last, match.start);
+      const ds = display.length;
+      display += stub;
+      segments.push({
+        rs: match.start,
+        re: match.end,
+        ds,
+        de: display.length,
+        url: match.url,
+        stub
+      });
+      last = match.end;
+    }
+    display += text.slice(last);
+    return { real: text, display, segments };
+  }
+
+  toDisplay(state, offset, end = false) {
+    let shift = 0;
+    for (const segment of state.segments) {
+      if (offset <= segment.rs) return offset - shift;
+      if (offset < segment.re) return end ? segment.de : segment.ds;
+      shift += (segment.re - segment.rs) - (segment.de - segment.ds);
+    }
+    return offset - shift;
+  }
+
+  toReal(state, offset, end = false) {
+    let shift = 0;
+    for (const segment of state.segments) {
+      if (offset <= segment.ds) return offset + shift;
+      if (offset < segment.de) return end ? segment.re : segment.rs;
+      shift += (segment.re - segment.rs) - (segment.de - segment.ds);
+    }
+    return offset + shift;
+  }
+
+  snapSelection(state, start, end) {
+    let from = start;
+    let to = end;
+    for (const segment of state.segments) {
+      if (from > segment.ds && from < segment.de) from = segment.ds;
+      if (to > segment.ds && to < segment.de) to = segment.de;
+    }
+    return { start: from, end: Math.max(from, to) };
+  }
+
+  reconcile(state, nextDisplay) {
+    const previous = state.display;
+    if (nextDisplay === previous) {
+      return {
+        real: state.real,
+        caret: this.toReal(state, previous.length),
+        realFrom: state.real.length,
+        realTo: state.real.length,
+        insertedLength: 0
+      };
+    }
+    const limit = Math.min(previous.length, nextDisplay.length);
+    let prefix = 0;
+    while (prefix < limit && previous[prefix] === nextDisplay[prefix]) prefix += 1;
+    let suffix = 0;
+    while (suffix < limit - prefix
+      && previous[previous.length - 1 - suffix] === nextDisplay[nextDisplay.length - 1 - suffix]) {
+      suffix += 1;
+    }
+    let from = prefix;
+    let to = previous.length - suffix;
+    const inserted = nextDisplay.slice(prefix, nextDisplay.length - suffix);
+    const pureInsert = from === to;
+    let afterLink = false;
+    for (const segment of state.segments) {
+      if (pureInsert) {
+        if (from > segment.ds && from < segment.de) {
+          from = to = segment.de;
+          afterLink = true;
+        }
+      } else if (from < segment.de && to > segment.ds) {
+        from = Math.min(from, segment.ds);
+        to = Math.max(to, segment.de);
+      }
+    }
+    let realFrom = this.toReal(state, from, false);
+    let realTo = this.toReal(state, to, true);
+    if (afterLink && state.real[realFrom] === ")") realFrom = realTo = realFrom + 1;
+    const restored = this.#restoreStubs(inserted);
+    return {
+      real: state.real.slice(0, realFrom) + restored + state.real.slice(realTo),
+      caret: realFrom + restored.length,
+      realFrom,
+      realTo,
+      insertedLength: restored.length
+    };
+  }
+
+  #restoreStubs(inserted) {
+    if (!inserted) return inserted;
+    let result = inserted;
+    for (const [stub, url] of this.stubToUrl) {
+      if (result.includes(stub)) result = result.split(stub).join(url);
+    }
+    return result;
   }
 }

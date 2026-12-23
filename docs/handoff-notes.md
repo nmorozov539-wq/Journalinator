@@ -112,3 +112,26 @@ Clean checkout on `funny-branch` at `683bc58`; ran `npm install --no-package-loc
 **Not verified in live Foundry:** no Foundry instance was launched. Live Ctrl/Cmd+K focus and keyboard navigation, the snippet/more-line layout and clipping at the real theme font, author dot colours, board dimming, jump/zoom animation and Escape camera preservation on both shared and private desks were checked only through jsdom/integration tests.
 
 **Open problems:** none known in tests. The in-panel quick-create row is retired, so creating from the Find field is no longer a visible path; the Note tool and dormant quick-create APIs remain.
+
+## Phase 5 — pasted image links and long links (23 December 2026)
+
+**Changed:**
+- **Part 1 (`d225206`):**
+  - Pasted direct image extensions keep converting synchronously to standalone `![](url)` Markdown on an empty line.
+  - Added `scripts/image-url.mjs` helpers (`pastedHttpUrl`, `isDataImageUrl`, `probeImageUrl`). A single http(s) URL under 1000 chars without an image extension is test-loaded in the client (`Image` load/error/abort/timeout) on an empty source or visual line; only a successful load converts it. A failed load inserts the pasted URL as a normal link.
+  - Async probes preserve any text typed while loading: success only auto-converts while the original empty-line context is unchanged; otherwise the result is inserted safely without replacing typed text. Source and visual gap paste, scoped image-paste undo/redo, and save continue through the existing editor paths.
+  - Pasting a `data:image` URL is rejected with the new `JN.Editor.DataImagePasteWarning` hint in `lang/en.json` and `lang/ru.json` (“Copy a web link instead”), in source, visual gaps and captions.
+  - Updated `tests/note-regressions.test.mjs` (non-extension links are now probe candidates; data-image now warns) and added `tests/paste-image-links.test.mjs`.
+- **Part 2:**
+  - Added `scripts/long-link.mjs` and `LongLinkFolds`. Long `http:`, `https:` and `data:` links over 60 characters display as the first 50 characters plus `…` in cards/reading (`renderDocument` post-pass) and in visual editor gaps and captions. Stored Markdown, parsed bodies, link href/src targets, code/pre text (reading) and search keep the full value; image Markdown still renders as a picture.
+  - Added `scripts/editor/link-textarea.mjs` (`LinkTextControl`) for visual gaps/captions: links already in a note arrive collapsed; pasted links collapse immediately; typed links stay expanded until followed by a space or Enter; collapsed links never expand, selection/caret skips or snaps to the whole link, arrows step over it, Backspace/Delete remove the whole URL with one scoped undo/redo, and copy/cut returns the full URL including surrounding selected text. Caption previews also show the shortened display.
+  - Source mode keeps raw text (the existing source-surface image-Markdown fold remains unchanged for its existing tests); no stored body mutation was introduced.
+  - Added `tests/long-links.test.mjs` covering rendering/search/target preservation, visual folding, paste/typing timing, adjacent typing, caret snapping, arrow skipping, Backspace/Delete, undo/redo, full-URL copy, save round trips and EN/RU string presence.
+
+**Verification:**
+- `npm test` — **2727 tests, 2727 pass, 0 fail, 0 cancelled, 0 skipped** (114252 ms).
+- `npm run check` — passed (all module scripts passed syntax checks).
+
+**Not verified in live Foundry:** no Foundry instance was launched. Real browser image test-loads over the network (including CORS/mixed-content failure behavior and timeout timing), clipboard paste/copy events in Foundry, live visual-editor caret/selection/IME feel, rendered long-link shortening in cards/reading at the real theme/font, and shared/private desk behavior were verified only through Node/jsdom tests. Player/GM live interaction and real network loading remain unverified.
+
+**Open problems:** none known in tests. The client probe depends on the browser actually loading the image resource; servers that block hotlinking/CORS or return non-image content fail closed to an ordinary link.

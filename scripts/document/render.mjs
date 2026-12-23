@@ -25,6 +25,7 @@ import {
   PLACEHOLDER_LABEL_KEYS
 } from "../templates.mjs";
 import { imageSections } from "./image-layout.mjs";
+import { findLongLinks, shortenLongLinkText } from "../long-link.mjs";
 
 const OPTIONS = Object.freeze({
   tasklists: true,
@@ -527,6 +528,78 @@ function polishLinks(html) {
   });
 }
 
+function decodeBasicEntities(text) {
+  return String(text).replace(/&(?:#(\d+)|#x([0-9a-f]+)|(amp|lt|gt|quot|apos));/gi, (whole, dec, hex, name) => {
+    if (dec) {
+      const code = Number(dec);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : whole;
+    }
+    if (hex) {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : whole;
+    }
+    switch (String(name).toLowerCase()) {
+      case "amp": return "&";
+      case "lt": return "<";
+      case "gt": return ">";
+      case "quot": return "\"";
+      case "apos": return "'";
+      default: return whole;
+    }
+  });
+}
+
+function shortenRenderedText(segment) {
+  if (!segment) return segment;
+  const decoded = decodeBasicEntities(segment);
+  const links = findLongLinks(decoded);
+  if (!links.length) return segment;
+  let result = "";
+  let last = 0;
+  for (const link of links) {
+    result += escapeText(decoded.slice(last, link.start));
+    result += escapeText(shortenLongLinkText(link.url));
+    last = link.end;
+  }
+  result += escapeText(decoded.slice(last));
+  return result;
+}
+
+/**
+ * Display-only shortening of long link URLs in rendered HTML text. Tags, attributes
+ * (including full href/src targets) and code/pre content are left byte-for-byte intact.
+ */
+export function shortenRenderedLongLinks(html) {
+  const source = String(html ?? "");
+  const tagPattern = /<[^>]*>/g;
+  let result = "";
+  let last = 0;
+  let codeDepth = 0;
+  let preDepth = 0;
+  let rawDepth = 0;
+  const appendText = text => {
+    result += codeDepth || preDepth || rawDepth ? text : shortenRenderedText(text);
+  };
+  let match;
+  while ((match = tagPattern.exec(source))) {
+    appendText(source.slice(last, match.index));
+    const tag = match[0];
+    result += tag;
+    const nameMatch = /^<\s*(\/?)\s*([a-zA-Z0-9:-]+)/.exec(tag);
+    if (nameMatch && !/\/\s*>$/.test(tag)) {
+      const closing = nameMatch[1] === "/";
+      const name = nameMatch[2].toLowerCase();
+      const delta = closing ? -1 : 1;
+      if (name === "code") codeDepth = Math.max(0, codeDepth + delta);
+      else if (name === "pre") preDepth = Math.max(0, preDepth + delta);
+      else if (name === "script" || name === "style") rawDepth = Math.max(0, rawDepth + delta);
+    }
+    last = tagPattern.lastIndex;
+  }
+  appendText(source.slice(last));
+  return result;
+}
+
 function addDataAttribute(tag, name, value) {
   if (new RegExp(`\\b${name}=`, "i").test(tag)) return tag;
   return `${tag.slice(0, -1)} ${name}="${value}">`;
@@ -728,6 +801,7 @@ export function renderDocument(parsed, {
   }
   html = polishTaskCheckboxes(html, interactiveTasks);
   html = polishLinks(html);
+  html = shortenRenderedLongLinks(html);
   html = applyPlaceholders(html, parsed, { placeholderLabels, labels, t });
   return html;
 }
