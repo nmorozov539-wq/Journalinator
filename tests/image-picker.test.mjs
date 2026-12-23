@@ -46,6 +46,7 @@ test("pickImage falls back to the legacy global FilePicker", () => {
     const picker = FakePicker.instances.at(-1);
     assert.equal(picker.options.type, "image");
     assert.equal(picker.browsed, true);
+    picker.options.close?.();
   } finally {
     delete globalThis.FilePicker;
   }
@@ -76,4 +77,67 @@ test("pickImagePath resolves null when the picker closes or is unavailable", asy
   globalThis.foundry = {};
   delete globalThis.FilePicker;
   assert.equal(await pickImagePath(), null);
+});
+
+test("module-opened pickers mark the document so the pause blur stays scoped off", async () => {
+  const { readFileSync } = await import("node:fs");
+  const classes = new Set();
+  globalThis.document = {
+    body: {
+      classList: {
+        add: name => classes.add(name),
+        remove: name => classes.delete(name)
+      }
+    }
+  };
+  try {
+    globalThis.foundry = { applications: { apps: { FilePicker: { implementation: FakePicker } } } };
+
+    const pathPending = pickImagePath();
+    assert.equal(classes.has("jn-file-picker-open"), true,
+      "the picker-open class is present while the native browser is open");
+    FakePicker.instances.at(-1).options.callback("worlds/w/open.webp");
+    assert.equal(await pathPending, "worlds/w/open.webp");
+    assert.equal(classes.has("jn-file-picker-open"), false,
+      "selecting an image clears the picker-open class");
+
+    const closePending = pickImagePath();
+    assert.equal(classes.has("jn-file-picker-open"), true);
+    FakePicker.instances.at(-1).options.close();
+    assert.equal(await closePending, null);
+    assert.equal(classes.has("jn-file-picker-open"), false,
+      "cancelling the picker clears the picker-open class");
+
+    const input = fakeInput();
+    pickImage(input);
+    assert.equal(classes.has("jn-file-picker-open"), true);
+    FakePicker.instances.at(-1).options.callback("worlds/w/form.webp");
+    assert.equal(input.value, "worlds/w/form.webp");
+    assert.equal(classes.has("jn-file-picker-open"), false);
+
+    const failing = class { constructor() { throw new Error("picker failed"); } };
+    globalThis.foundry = { applications: { apps: { FilePicker: { implementation: failing } } } };
+    const originalError = console.error;
+    console.error = () => {};
+    try {
+      assert.equal(await pickImagePath(), null);
+    } finally {
+      console.error = originalError;
+    }
+    assert.equal(classes.has("jn-file-picker-open"), false,
+      "a failed picker constructor clears the picker-open class");
+  } finally {
+    delete globalThis.document;
+  }
+
+  const css = readFileSync(new URL("../styles/journal/core.css", import.meta.url), "utf8");
+  const windowRule = css.match(/body\.jn-file-picker-open #file-picker\.application\s*\{([^}]*)\}/);
+  assert.ok(windowRule, "the picker-open scope styles the native FilePicker window");
+  assert.match(windowRule[1], /background-color:\s*var\(--color-cool-5/);
+  const contentRule = css.match(
+    /body\.jn-file-picker-open #file-picker\.application \.window-content\s*\{([^}]*)\}/
+  );
+  assert.ok(contentRule, "the picker-open scope targets the blurred window content");
+  assert.match(contentRule[1], /backdrop-filter:\s*none/);
+  assert.match(contentRule[1], /-webkit-backdrop-filter:\s*none/);
 });

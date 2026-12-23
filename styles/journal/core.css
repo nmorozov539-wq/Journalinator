@@ -63,6 +63,18 @@
   padding: 0;
 }
 
+/* Foundry's dark theme blurs `.application .window-content` over a translucent window.
+ * While the world is paused that shows a large blurred pause label through the native
+ * file browser opened for an image. Only module-opened pickers carry this body class. */
+body.jn-file-picker-open #file-picker.application {
+  --background: var(--color-cool-5, #0b0a13);
+  background-color: var(--color-cool-5, #0b0a13);
+}
+body.jn-file-picker-open #file-picker.application .window-content {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
 .journalinator-root {
   position: relative;
   display: flex;
