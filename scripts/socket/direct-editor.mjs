@@ -262,8 +262,7 @@ function cleanEventIds(value) {
 
 function timerDelay(ms) {
   return new Promise(resolve => {
-    const timer = setTimeout(resolve, Math.max(0, ms));
-    timer.unref?.();
+    setTimeout(resolve, Math.max(0, ms));
   });
 }
 

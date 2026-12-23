@@ -402,7 +402,6 @@ export function requestWriteApplied(message, { timeoutMs = 10000 } = {}) {
       pendingAppliedWrites.delete(requestId);
       resolve(false);
     }, Math.max(0, timeoutMs));
-    timer.unref?.();
     pendingAppliedWrites.set(requestId, {
       resolve,
       timer,
@@ -497,7 +496,6 @@ export async function requestEditReply(message, { timeoutMs = 10000 } = {}) {
       pendingEditReplies.delete(requestId);
       resolve({ type: "timeout", requestId });
     }, Math.max(0, timeoutMs));
-    timer.unref?.();
     pendingEditReplies.set(requestId, {
       forUserId: game.user.id,
       resolve,

@@ -371,7 +371,6 @@ function withTimeout(factory, ms, transport) {
       done = true;
       resolve({ ok: false, reason: "timeout" });
     }, ms);
-    timer?.unref?.();
     promise.then(value => {
       if (done) return;
       done = true;
