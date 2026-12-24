@@ -1,5 +1,9 @@
 # Journalinator Patch Notes
 
+## Unreleased
+
+- Fixed Independent mode: Undo and Redo now cover creating notes, pasting on the shared desk and same-desk Cut/Paste moves.
+
 ## 0.14.0 — Independent shared editing and the continuous desk
 
 This release gathers all changes since 0.13.2: GM-free shared editing, private-desk administration and transfers, named boards with spatial navigation, persistent tools, search and image/link editing improvements, author-derived colours, faster canvas updates and much broader recovery hardening.
@@ -13,7 +17,7 @@ This release gathers all changes since 0.13.2: GM-free shared editing, private-d
 - Added GM-free sharing through **Send** and incoming transfer offers: players can send shared or private notes to their own private desk, publish private notes to the Main desk, and exchange copies through GM-provisioned outboxes without requiring an active GM. Offers are hidden until the sender receipt is verified, retries are idempotent, and expired offers are swept.
 - Added cooperative shared editing: one editor per note with peer intent, heartbeats, expiry and a visible “who is editing” state; other players can still read, move and edit unrelated notes, while destructive actions wait. Shared drafts keep the local text on conflicts, reconnect and stale replies instead of overwriting it.
 - Added durable recovery claims and a visible recovery dialog: competing saved versions can be compared, copied, discarded, restored or saved as a new note; a stale save is kept as a claim rather than silently losing text. Each note also keeps bounded Markdown history snapshots with explicit restore.
-- Added per-user independent-mode Undo/Redo for creation, movement, sizing, layers, appearance, trash/restore, links, pins, labels and clipboard moves; conflicts recheck the current state and preserve unrelated peer changes. Added keyed link/pin storage and conflict-safe graph writes so simultaneous edits to different links or pins no longer replace a whole array.
+- Added per-user independent-mode Undo/Redo for movement, sizing, layers, trash/restore, links, pins and labels; conflicts recheck the current state and preserve unrelated peer changes. Added keyed link/pin storage and conflict-safe graph writes so simultaneous edits to different links or pins no longer replace a whole array.
 - Improved shared map/graph writes: mixed selections and group moves, paste, Cut cleanup, publication, pin conversion/merging and deep trash/restore are preflighted and coordinated across players; failed multi-page writes roll back only what they own, and restored notes can return to their original board or a chosen board.
 - Hardened clipboard and transfer semantics across desks: confirmed destination-first Cut, idempotent repeat Paste, uncertain-paste recovery across reload, rejected off-board/occupied/locked placements without losing text, and shared-note references in chat. Same-account GM tabs coordinate within one browser profile; cross-profile/device GM coordination and simultaneous direct private saves remain limited.
 

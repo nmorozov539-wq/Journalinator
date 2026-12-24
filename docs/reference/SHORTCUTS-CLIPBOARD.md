@@ -41,7 +41,7 @@ leaves the tool armed.
 Delete and Backspace produce the same result for the same selection. Selected visual-board
 frames are included alongside notes, links, removable/free pins and labels. A board frame
 deletion removes only the frame; unselected notes, pins and labels inside it remain. A mixed
-selection is one canvas Undo/Redo adjustment, including the 0.11.8 graph-preserving bulk delete
+selection is one canvas Undo/Redo adjustment, including bulk deletes
 of more than 100 affected threads. Permanent main pins still refuse deletion, and locks or
 invalid members reject the plan before changes.
 
@@ -89,7 +89,8 @@ Cross-canvas Cut copies first and then removes the source as a separate source-c
 the two canvases retain independent Undo/Redo histories. A changed, locked or missing source
 refuses the move; a failed source cleanup leaves both copies and reports it.
 
-Shared destinations use the active GM's confirmed write/reply path and operation receipts.
+Shared destinations confirm each write and keep operation receipts. In Independent mode the
+player's own client writes; in GM relay mode the active GM does.
 Private destinations use one owner-local revision-checked workspace save. A timed-out or
 uncertain destination is never blindly retried, and its source is never removed unless the
 destination is confirmed.

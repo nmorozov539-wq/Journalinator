@@ -4,7 +4,7 @@ Journalinator has three independent scopes:
 
 | Scope | Owns |
 | --- | --- |
-| General canvas | Your shared-board actions, including note creation/paste, trash/restore, geometry, visual boards, labels/stamps, pins, threads and stored board/object appearance |
+| Shared canvas | Your shared-board actions, including note creation/paste, trash/restore, geometry, visual boards, labels/stamps, pins, threads and stored board/object appearance |
 | Private canvas | The same kinds of changes in the current owner-scoped workspace |
 | Note text | Native text editing inside the focused note source field |
 
@@ -20,10 +20,15 @@ Successful canvas writes enter one chronological history for their scope. A mixe
 
 `scripts/canvas-history.mjs` stores up to 100 before/after deltas per history. It groups adjustments, serializes replays, retains rejected/failed entries for retry and records new changes after an in-flight replay finishes.
 
-Shared history is captured in `socket/transport.mjs` around the existing serialized GM dispatcher. The authority stores histories per requester and resets them when its world/GM epoch changes. Only successful changes are recorded; a player cannot spend another requester's history. Targeted history-state acknowledgements update button availability.
+Shared history depends on the Main desk write mode:
+
+- **Independent (default):** `scripts/direct-history.mjs` keeps a history on each user's own client for the writes that client confirmed. No GM is involved.
+- **GM relay:** history is captured in `socket/transport.mjs` around the serialized GM dispatcher. The GM keeps a history per requester and resets it when the world or GM session changes.
+
+Only successful changes are recorded, and a player cannot spend another player's history.
 
 Private history is captured after successful owner-local `privateStore.save` calls and keyed by world, current user and workspace page. Replays use a fresh workspace snapshot, explicit revision guard and local note locks. They retain current text and text-history data. A page switch cannot retarget an already captured replay to a different workspace.
 
 Both paths compare the affected stored values before applying a delta. A later conflicting change or another editor's lock refuses the whole replay instead of overwriting it. Unrelated later changes survive. Appearance values restore inheritance with an empty envelope where needed, while live envelope revisions increase and replay receipts are discarded. Shared multi-page failures attempt rollback before retaining the step for retry. Permanent trash deletion remains irreversible and discards history entries that could restore the deleted graph.
 
-These histories are in memory. Shared history is lost on authority reload/failover; private history is lost on client reload. They are separate from persisted note text snapshots.
+These histories are in memory. Independent shared history and private history are lost on client reload; GM-relay history is lost when the GM reloads or changes. They are separate from persisted note text snapshots.

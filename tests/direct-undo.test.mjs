@@ -10,6 +10,8 @@ import {
   beginDirectHistory, clearDirectHistory, directHistoryState, finishDirectHistory,
   replayDirectHistory
 } from "../scripts/direct-history.mjs";
+import { sharedSourceExpectation } from "../scripts/clipboard-model.mjs";
+import { buildClipboardTransfer } from "../scripts/private-transfer.mjs";
 import { privateStore } from "../scripts/store/private-store.mjs";
 import { replayPrivateCanvas } from "../scripts/store/private-store/canvas-history.mjs";
 import { withCanvasHistoryGroup } from "../scripts/canvas-history.mjs";
@@ -47,6 +49,8 @@ async function createNote(body = "# Note", x = 10, y = 20) {
     type: "createNote", body, layout: "plain", skin, x, y
   });
   assert.equal(reply.type, "noteCreated");
+  // Setup notes are not the step under test.
+  clearDirectHistory({ userId: game.user.id, shared: containers.shared });
   return reply.noteId;
 }
 
@@ -509,13 +513,13 @@ test("refused, partial, unchanged and thrown writes never enter the stack", asyn
 
 test("shared and private histories are separate and user-scoped", async () => {
   game.user = alice;
+  const bobNote = await createNote("# Bob", 50, 60);
   resetHistory();
   const note = await createNote("# Shared", 10, 20);
   const initial = clone(cards()[note]);
   await applyWrite({ type: "moveCard", noteId: note, x: 120, y: 130 });
   assert.equal(state().canUndo, true);
 
-  const bobNote = await createNote("# Bob", 50, 60);
   try {
     game.user = bob;
     assert.equal(directHistoryState({ userId: bob.id, shared: containers.shared }).canUndo, false,
@@ -895,4 +899,50 @@ test("direct pin paths create pins and links as one undo step", async () => {
   assert.ok(layout().system.pins[reply.pinIds[0]]);
   assert.ok(reply.linkIds.every(id => layout().system.pinLinks[id]));
   clearDirectHistory({ userId: alice.id, shared: containers.shared });
+});
+
+test("note creation is one direct undo step that keeps the text", async () => {
+  resetHistory();
+  const { noteId } = await socket.requestEditReply({
+    type: "createNote", body: "# Fresh", layout: "plain", skin, x: 30, y: 40
+  });
+  const card = clone(cards()[noteId]);
+  assert.equal(await undo(), true);
+  assert.equal(cards()[noteId], undefined);
+  assert.ok(containers.shared.pages.get(noteId).system.deleted);
+  assert.equal(containers.shared.pages.get(noteId).system.body, "# Fresh");
+  assert.equal(await redo(), true);
+  assert.deepEqual(cards()[noteId], card);
+  assert.ok(!containers.shared.pages.get(noteId).system.deleted);
+});
+
+test("shared paste and move are direct undo steps", async () => {
+  resetHistory();
+  const source = await createNote("# Copy me", 40, 40);
+  const card = cards()[source];
+  const moved = await socket.requestEditReply({
+    type: "clipboardMoveShared", operationId: "undoMove1", noteIds: [source], freePinIds: [],
+    expectation: sharedSourceExpectation(containers.shared.pages, layout().system, [source], []),
+    dx: 20, dy: 0
+  });
+  assert.equal(moved.type, "clipboardMoveApplied", moved.reason);
+  assert.equal(await undo(), true);
+  assert.equal(cards()[source].x, card.x);
+
+  resetHistory();
+  const transfer = buildClipboardTransfer({ kind: "shared", pages: containers.shared.pages,
+    layout: layout().system }, { noteIds: [source], freePinIds: [], fromUserId: alice.id });
+  transfer.freePins = { pinUndo000000001: { x: 200, y: 200, boardId: card.boardId } };
+  const pasted = await socket.requestEditReply({
+    type: "clipboardPasteShared", operationId: "undoPaste1", transfer,
+    placement: { x: 80, y: 80 }, offset: { x: 0, y: 0 }
+  });
+  assert.equal(pasted.type, "clipboardPasteApplied", pasted.reason);
+  const [noteId] = pasted.noteIds;
+  const pinId = pasted.freePinRefs[0].slice(2);
+  assert.equal(await undo(), true);
+  assert.equal(cards()[noteId], undefined);
+  assert.equal(layout().system.pins[pinId], undefined);
+  assert.equal(await redo(), true);
+  assert.ok(cards()[noteId] && layout().system.pins[pinId]);
 });

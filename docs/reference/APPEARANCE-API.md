@@ -434,10 +434,13 @@ properties from data, and do not treat the legacy `--jn-*` variables as the cano
 
 ## Writes, permissions and authority
 
-- **Shared board:** writes go through the GM edit socket (`applyAppearance`). The note target
+- **Shared board:** public API writes use the `applyAppearance` command through the GM edit
+  socket. The note target
   requires an existing edit lease. The adapter's `plan` is a local preflight only; the socket
   handler revalidates sender identity, permissions, locks, lease/target binding and revision
-  inside the authoritative boundary. A missing GM means read-only.
+  inside the authoritative boundary. A missing GM means read-only. Independent mode refuses
+  `applyAppearance`, so this API cannot write shared note appearance there. The one direct write
+  is a GM's own shared background. The note controls save through `saveNoteAppearance`.
 - **Private board:** writes use the owner-scoped workspace and its revision guard. An online active
   GM serializes private save requests. With the GM offline, the workspace lock coordinates direct
   writes within one browser profile when Web Locks are available. A note target also uses the active

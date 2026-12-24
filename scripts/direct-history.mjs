@@ -31,6 +31,7 @@
  */
 
 import { canvasWriteGroup, sameHistory } from "./canvas-history.mjs";
+import { MODULE_ID } from "./store/write-mode.mjs";
 import { isSafeObjectKey } from "./board/keys.mjs";
 import { preflightHistoryPlacement } from "./board/history-placement.mjs";
 import { readLinks } from "./board/link-store.mjs";
@@ -62,7 +63,8 @@ export const DIRECT_HISTORY_TYPES = Object.freeze([
   "addLabel", "updateLabel", "removeLabel",
   "deleteNote", "deleteNotes", "restoreNote",
   "createLink", "updateLink", "deleteLink",
-  "addCardAnchor", "moveCardAnchor", "removeCardAnchor", "boardPinAction"
+  "addCardAnchor", "moveCardAnchor", "removeCardAnchor", "boardPinAction",
+  "createNote", "clipboardPasteShared", "clipboardMoveShared"
 ]);
 
 const TRACKED = new Set(DIRECT_HISTORY_TYPES);
@@ -130,6 +132,19 @@ function probesFor(message, shared, userId) {
   // parameter so callers cannot accidentally record another user's command in this stack.
   if (!userId) return null;
   switch (message.type) {
+    case "clipboardMoveShared": {
+      const probes = [];
+      for (const noteId of message.noteIds ?? []) {
+        if (!safeId(noteId)) return null;
+        probes.push(...cardFields(noteId, "x", "y", "autoSizeOrigin", "boardId"));
+      }
+      for (const pinId of message.freePinIds ?? []) {
+        if (!safeId(pinId)) return null;
+        for (const field of ["x", "y", "boardId"])
+          probes.push(fieldProbe("layout", null, `pins.${pinId}.${field}`));
+      }
+      return probes;
+    }
     case "moveCard": {
       if (!safeId(message.noteId)) return null;
       return cardFields(message.noteId, "x", "y", "autoSizeOrigin", "boardId");
@@ -666,12 +681,55 @@ async function applyChanges(shared, changes, forward, {
   }
 }
 
+/** Commands that make new objects: their ids are only known from the reply. */
+const CREATES = new Set(["createNote", "clipboardPasteShared"]);
+
+/**
+ * History delta for newly created objects. Undo moves new notes to the trash, so text written
+ * since is kept, and removes new pins, pin links and labels. Redo puts them all back.
+ */
+function creationChanges(shared, token, result) {
+  // A replayed reply describes objects an earlier call already recorded.
+  if (result.replayed) return [];
+  const layout = layoutPage(shared);
+  let noteIds = [result.noteId];
+  let added = {};
+  if (token.type === "clipboardPasteShared") {
+    noteIds = result.noteIds ?? [];
+    const key = `${token.userId}_${token.message.operationId}`;
+    added = layout?.flags?.[MODULE_ID]?.clipboardReceipts?.[key]?.hashes ?? {};
+  }
+  const changes = [];
+  const at = Date.now();
+  const undoId = globalThis.foundry.utils.randomID();
+  for (const noteId of noteIds) {
+    const page = safeId(noteId) ? shared.pages.get(noteId) : null;
+    const card = layout?.system?.cards?.[noteId];
+    if (!page || !card) continue;
+    const marker = { at, by: token.userId, lastCard: clone(card), undoId };
+    changes.push(change("note", noteId, "deleted", marker, clone(page.system.deleted)));
+    changes.push(change("layout", null, `cards.${noteId}`, undefined, clone(card)));
+  }
+  for (const map of ["labels", "pins", "pinLinks"]) {
+    for (const id of Object.keys(added[map] ?? {})) {
+      const value = layout?.system?.[map]?.[id];
+      if (safeId(id) && value !== undefined)
+        changes.push(change("layout", null, `${map}.${id}`, undefined, clone(value)));
+    }
+  }
+  return changes;
+}
+
 /**
  * Capture the narrow before-state of a direct command. Returns `null` for untracked commands.
  * The caller must pass the token to `finishDirectHistory` after the dispatcher resolves.
  */
 export function beginDirectHistory(message, { shared, userId } = {}) {
   if (!shared || !userId) return null;
+  if (CREATES.has(message?.type)) {
+    return { type: message.type, message: clone(message), userId,
+      sharedId: shared.id, group: canvasWriteGroup(), probes: [], before: [] };
+  }
   if (message?.type === "boardPinAction" && (message.action?.type === "merge"
       || message.action?.type === "move" && (message.action?.noteId
         || message.action?.ref?.startsWith("n:"))
@@ -695,9 +753,14 @@ export function beginDirectHistory(message, { shared, userId } = {}) {
 /** Record the confirmed delta. Refused/partial/unchanged writes never create an entry. */
 export function finishDirectHistory(token, result, { shared, userId, notify } = {}) {
   if (!token || !shared || token.sharedId !== shared.id) return false;
-  if (!confirmedWrite(result)) return false;
+  const confirmed = token.type === "createNote"
+    ? result?.type === "noteCreated" : confirmedWrite(result);
+  if (!confirmed) return false;
   const history = historyFor(token.userId, shared);
   if (!history) return false;
+  if (CREATES.has(token.type)) {
+    return history.record(creationChanges(shared, token, result), token.group);
+  }
   const changes = [];
   for (let index = 0; index < token.probes.length; index += 1) {
     changes.push(...diffProbe(shared, token.probes[index], token.before[index], result,

@@ -19,8 +19,9 @@ It covers the current GM-free slice and the two review defects:
 
 ## Safety rules
 
-- Use only the disposable lab at `/home/Riv/Projects/journalinator-gm-free-lab`.
-- Never use `/home/Riv/foundry-v14-data` or a live campaign.
+- Use only a disposable lab. Set your local paths in the `DEFAULT_*` constants in
+  `run-gm-free.mjs`.
+- Never use your everyday Foundry data folder or a live campaign.
 - The runner refuses to start if the lab module copy does not match the selected source.
 - Only a server started by this runner is stopped/restarted. An already-running server is left
   alone and the restart scenario is recorded as skipped.
