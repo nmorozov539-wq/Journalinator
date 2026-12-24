@@ -370,13 +370,13 @@ export function createSelectionView({
     };
   }
 
-  // Appearance Effects and Save-as-preset are hibernated: their controls and popovers remain
-  // built and wired under the hood for later customization, but are never mounted in the rail.
+  // Appearance Material, Effects and Save-as-preset are hibernated: their controls and
+  // popovers remain built and wired under the hood for later customization, but are never
+  // mounted in the rail.
   const rendererDivider = divider();
   // Auto/Type are only mounted for non-stock custom renderers; ordinary notes keep the
-  // visible visual controls (material/text/layer/actions) without the dormant effects/preset UI.
+  // visible visual controls (text/layer/actions) without the dormant material/effects/preset UI.
   element.append(
-    material.wrap,
     text.wrap,
     ...(layer ? [layer.wrap] : []),
     divider(),
@@ -829,7 +829,7 @@ export function createSelectionView({
   const setRendererControlsVisible = visible => {
     if (visible) {
       if (auto.parentElement !== element) {
-        element.insertBefore(rendererDivider, material.wrap);
+        element.insertBefore(rendererDivider, text.wrap);
         element.insertBefore(type.wrap, rendererDivider);
         element.insertBefore(auto, type.wrap);
       }

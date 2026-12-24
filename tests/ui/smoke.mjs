@@ -286,8 +286,9 @@ test("selecting a card exposes the direct right-edge controls and History opens 
     const actions = [...bar.querySelectorAll(":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control")]
       .map(button => button.dataset.action);
     assert.deepEqual(actions, [
-      "material", "text", "layer", "stamp", "send", "history", "delete"
+      "text", "layer", "stamp", "send", "history", "delete"
     ]);
+    assert.equal(bar.querySelector('[data-action="material"]'), null);
     assert.equal(bar.querySelector('[data-action="effects"]'), null);
     assert.equal(bar.querySelector('[data-action="preset"]'), null);
     assert.equal(bar.querySelector('[data-action="auto"]'), null);

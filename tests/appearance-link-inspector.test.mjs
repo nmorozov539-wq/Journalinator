@@ -211,61 +211,28 @@ function cleanup(canvas) {
   canvas.root.remove();
 }
 
-test("canonical material radio list renders registry samples and writes materialId", () => {
-  const a = makeNote("InspMaterialA", "# A");
-  const b = makeNote("InspMaterialB", "# B");
+test("Shape, Material and link presets stay hibernated in the right-edge link rail", () => {
+  const a = makeNote("InspHiddenA", "# A");
+  const b = makeNote("InspHiddenB", "# B");
   a.system.links = [noteLink(b._id)];
-  const notes = [a, b];
-  const { canvas, writes } = setup({ notes, layout: layoutFor(notes) });
-  selectNoteLink(canvas);
-  const popover = open(canvas, "material");
-  assert.equal(writes.length, 0, "opening the material list writes nothing");
-
-  const radios = [...popover.querySelectorAll('input[name="jn-ft-link-material"]')];
-  assert.equal(radios.length, materialDefinitions.length);
-  assert.ok(radios.every(radio => popover.querySelector(
-    `[data-material-sample="${radio.value}"] .jn-ap-link-layer`)),
-  "every material row carries a rendered link sample");
-  assert.ok(radios.find(radio => radio.value === "journalinator:link-linen").checked);
-  assert.match(radios.find(radio => radio.value === "journalinator:link-linen")
-    .closest("label").textContent, /Linen/);
-  assert.match(popover.querySelector(".jn-ft-pop-head b").textContent, /Link material/);
-
-  const double = radios.find(radio => radio.value === "journalinator:link-double");
-  double.checked = true;
-  change(double);
-  assert.equal(writes.length, 1);
-  assert.equal(writes[0].fields.materialId, "journalinator:link-double");
-  assert.deepEqual(writes[0].target,
-    { noteId: a._id, linkId: "l1", boardPin: false, link: writes[0].target.link });
-  assert.equal(canvas.selectedLinkId, "l1", "selection survives the write");
-  assert.equal(canvas.floatingToolbar.hidden, false, "the inspector stays open");
-  cleanup(canvas);
+  const { canvas, writes } = setup({ notes: [a, b], layout: layoutFor([a, b]) });
+  try {
+    selectNoteLink(canvas);
+    const groups = [...canvas.floatingToolbar.querySelectorAll(".jn-ft-btn")]
+      .map(button => button.dataset.group);
+    assert.deepEqual(groups, ["thread", "delete"],
+      "only Thread and Delete are mounted for a selected link");
+    for (const group of ["shape", "material", "presets"]) {
+      assert.equal(canvas.floatingToolbar.querySelector(
+        `.jn-ft-btn[data-group="${group}"]`), null, `${group} is hibernated`);
+    }
+    assert.equal(writes.length, 0, "selecting a link writes no appearance");
+  } finally {
+    cleanup(canvas);
+  }
 });
 
-test("a missing saved material keeps its ID and shows an unavailable row", () => {
-  const a = makeNote("InspMissingA", "# A");
-  const b = makeNote("InspMissingB", "# B");
-  const link = noteLink(b._id, { materialId: "ext:missing-thread" });
-  a.system.links = [link];
-  const notes = [a, b];
-  const { canvas, writes } = setup({ notes, layout: layoutFor(notes) });
-  selectNoteLink(canvas);
-  const popover = open(canvas, "material");
-  const diagnostic = popover.querySelector('[data-material-missing="ext:missing-thread"]');
-  assert.ok(diagnostic, "the unavailable stored ID is visible");
-  assert.equal(link.appearance.values.link.materialId, "ext:missing-thread",
-    "the stored ID is retained until the user chooses another material");
-  assert.equal(writes.length, 0);
-
-  const double = popover.querySelector('input[value="journalinator:link-double"]');
-  double.checked = true;
-  change(double);
-  assert.equal(writes.at(-1).fields.materialId, "journalinator:link-double");
-  cleanup(canvas);
-});
-
-test("thread and shape expose no colour controls while keeping style controls", async () => {
+test("Thread exposes thickness and hang without colour controls or dormant style menus", async () => {
   const a = makeNote("InspColorA", "# A");
   const b = makeNote("InspColorB", "# B");
   const link = noteLink(b._id);
@@ -292,18 +259,6 @@ test("thread and shape expose no colour controls while keeping style controls", 
     "stored colour data is preserved unchanged by style edits");
   assert.deepEqual(writes.at(-1).fields.secondaryColor,
     link.appearance.values.link.secondaryColor);
-
-  const shape = open(canvas, "shape");
-  assert.equal(shape.querySelector('[data-jn-link-color-field]'), null,
-    "the shape accent well is retired");
-  assert.ok(shape.querySelector(".jn-ft-pattern"));
-  assert.ok(shape.querySelector(".jn-ft-ends"));
-  const pattern = shape.querySelector(".jn-ft-pattern");
-  pattern.value = "alternating";
-  change(pattern);
-  await flush();
-  assert.equal(writes.at(-1).fields.pattern, "alternating");
-  assert.deepEqual(writes.at(-1).fields.color, link.appearance.values.link.color);
   cleanup(canvas);
 });
 
@@ -402,7 +357,7 @@ test("the wheel shortcut writes canonical thickness/hang instead of ignored lega
   }
 });
 
-test("thickness, hang, pattern and ends map to canonical fields without init writes", () => {
+test("thickness and hang map to canonical fields without init writes", () => {
   const a = makeNote("InspSliderA", "# A");
   const b = makeNote("InspSliderB", "# B");
   a.system.links = [noteLink(b._id)];
@@ -426,257 +381,11 @@ test("thickness, hang, pattern and ends map to canonical fields without init wri
   change(hang);
   assert.equal(writes.at(-1).fields.hang, 0.2);
   assert.equal(popover.querySelector(".jn-ft-slack-out").textContent, "20%");
-
-  popover = open(canvas, "pattern");
-  const pattern = popover.querySelector(".jn-ft-pattern");
-  pattern.value = "interrupted";
-  change(pattern);
-  assert.equal(writes.at(-1).fields.pattern, "interrupted");
-
-  popover = open(canvas, "ends");
-  const ends = popover.querySelector(".jn-ft-ends");
-  ends.value = "loose";
-  change(ends);
-  assert.equal(writes.at(-1).fields.ends, "loose");
+  assert.equal(writes.at(-1).fields.pattern, "continuous",
+    "thread writes keep the stored shape fields unchanged");
+  assert.equal(writes.at(-1).fields.ends, "standard");
+  assert.equal(canvas.floatingToolbar.querySelector('[data-group="shape"]'), null);
   cleanup(canvas);
-});
-
-test("full-look presets are sealed, sampled, applied whole and saved from the selected link", async () => {
-  const personal = {
-    version: 1,
-    id: `user-${user.id.toLowerCase()}:link-7`,
-    label: "Mine",
-    values: {
-      link: {
-        materialId: "journalinator:link-double", thickness: 3.1, hang: 0.12,
-        color: literal("#223344"), secondaryColor: literal("#556677"),
-        pattern: "alternating", ends: "loose"
-      }
-    }
-  };
-  const a = makeNote("InspPresetA", "# A");
-  const b = makeNote("InspPresetB", "# B");
-  a.system.links = [noteLink(b._id)];
-  const notes = [a, b];
-  const { canvas, writes, registered } = setup({
-    notes, layout: layoutFor(notes), presets: [personal]
-  });
-  selectNoteLink(canvas);
-  let popover = open(canvas, "presets");
-  assert.equal(writes.length, 0, "opening presets writes nothing");
-  assert.match(popover.querySelector(".jn-ft-pop-head b").textContent, /Link presets/);
-
-  for (const id of ["journalinator:link-fine", "journalinator:link-standard", "journalinator:link-double"]) {
-    const row = popover.querySelector(`[data-jn-link-preset="${id}"]`);
-    assert.ok(row, `${id} built-in row`);
-    assert.equal(row.dataset.sealed, "true");
-    assert.ok(row.querySelector(".jn-ap-link-layer"), `${id} has a link sample`);
-    assert.equal(row.closest(".jn-link-preset-row").querySelector(".jn-link-preset-more"), null,
-      "built-ins have no overflow actions");
-  }
-  const personalRow = popover.querySelector(`[data-jn-link-preset="${personal.id}"]`);
-  assert.ok(personalRow);
-  assert.equal(personalRow.dataset.sealed, undefined);
-  assert.equal(popover.querySelector("[data-jn-link-preset-new]"), null,
-    "the preset list has no New button");
-  const save = popover.querySelector("[data-jn-link-save-preset]");
-  assert.ok(save, "a separate Save as preset action is present");
-  assert.equal(save.disabled, false, "exactly one selected link enables saving");
-  assert.equal(save.textContent.trim(), "Save");
-
-  click(popover.querySelector('[data-jn-link-preset="journalinator:link-standard"]'));
-  assert.equal(writes.length, 1);
-  assert.deepEqual(Object.keys(writes[0].fields).sort(),
-    ["color", "ends", "hang", "materialId", "pattern", "secondaryColor", "thickness"]);
-  assert.equal(writes[0].fields.materialId, "journalinator:link-linen");
-  assert.equal(writes[0].fields.thickness, 7);
-  assert.equal(writes[0].fields.hang, 0.09);
-  assert.deepEqual(writes[0].fields.color, { type: "literal", value: "#b85d4d" });
-  assert.deepEqual(writes[0].fields.secondaryColor, { type: "literal", value: "#c7a45e" });
-
-  promptValue = "Saved link look";
-  canvas.floatingPopover.querySelector(".jn-link-preset-name").value = "Saved link look";
-  click(popover.querySelector("[data-jn-link-save-preset]"));
-  await flush();
-  assert.equal(promptCalls.length, 0, "saving uses the inline name field");
-  assert.equal(registered.length, 1);
-  assert.equal(registered[0].preset.id, `user-${user.id.toLowerCase()}:link-1`);
-  assert.equal(registered[0].preset.label, "Saved link look");
-  assert.equal(registered[0].preset.version, 1);
-  assert.deepEqual(registered[0].preset.unset, []);
-  assert.equal(registered[0].options.persist, true);
-  assert.deepEqual(registered[0].preset.values.link, {
-    materialId: "journalinator:link-linen",
-    thickness: 7,
-    hang: 0.09,
-    color: literal("#b85d4d"),
-    secondaryColor: literal("#c7a45e"),
-    pattern: "continuous",
-    ends: "standard"
-  });
-  assert.deepEqual(Object.keys(registered[0].preset.values.link).sort(),
-    ["color", "ends", "hang", "materialId", "pattern", "secondaryColor", "thickness"]);
-  for (const key of ["sourceId", "targetId", "x", "y", "owner", "authority", "pins", "routeAnchors"]) {
-    assert.equal(Object.hasOwn(registered[0].preset.values.link, key), false,
-      `${key} is never copied into a link preset`);
-  }
-  popover = canvas.floatingPopover;
-  assert.equal(popover.hidden, false, "saving keeps the inspector open");
-  assert.ok(popover.querySelector(`[data-jn-link-preset="user-${user.id.toLowerCase()}:link-1"]`),
-    "the new personal preset appears after registration");
-  assert.match(popover.querySelector(".jn-link-preset-status").textContent, /Link preset saved/);
-  assert.equal(registered.some(entry => entry.preset.id.startsWith("journalinator:")), false,
-    "built-ins are never overwritten");
-  promptValue = null;
-  cleanup(canvas);
-});
-
-test("Save as preset also copies a pin link and applies back through its board-pin target", async () => {
-  const a = makeNote("InspPinPresetA", "# A");
-  const b = makeNote("InspPinPresetB", "# B");
-  const notes = [a, b];
-  const { canvas, writes, registered } = setup({
-    notes, layout: layoutFor(notes, { pinLinks: { p1: pinLink(a._id, b._id) } })
-  });
-  try {
-    selectPinLink(canvas);
-    const popover = open(canvas, "presets");
-    const save = popover.querySelector("[data-jn-link-save-preset]");
-    assert.equal(save.disabled, false, "a selected pin link can be saved");
-    promptValue = "Pin link look";
-  canvas.floatingPopover.querySelector(".jn-link-preset-name").value = "Pin link look";
-    click(save);
-    await flush();
-    assert.equal(registered.length, 1);
-    assert.equal(registered[0].preset.id, `user-${user.id.toLowerCase()}:link-1`);
-    assert.deepEqual(registered[0].preset.values.link, {
-      materialId: "journalinator:link-linen",
-      thickness: 2.6,
-      hang: 0.09,
-      color: literal("#b85d4d"),
-      secondaryColor: literal("#c7a45e"),
-      pattern: "continuous",
-      ends: "standard"
-    });
-    assert.deepEqual(Object.keys(registered[0].preset.values.link).sort(),
-      ["color", "ends", "hang", "materialId", "pattern", "secondaryColor", "thickness"]);
-
-    const saved = canvas.floatingPopover.querySelector(
-      `[data-jn-link-preset="user-${user.id.toLowerCase()}:link-1"]`);
-    assert.ok(saved, "the pin-link preset is listed");
-    click(saved);
-    assert.equal(writes.length, 1, "applying the saved preset uses the existing commit path");
-    assert.equal(writes[0].target.boardPin, true);
-    assert.equal(writes[0].target.linkId, "p1");
-    assert.equal(writes[0].fields.materialId, "journalinator:link-linen");
-  } finally {
-    promptValue = null;
-    cleanup(canvas);
-  }
-});
-
-test("a failed register reports inline without closing the inspector", async () => {
-  const a = makeNote("InspSaveFailA", "# A");
-  const b = makeNote("InspSaveFailB", "# B");
-  a.system.links = [noteLink(b._id)];
-  const { canvas, registered } = setup({
-    notes: [a, b], layout: layoutFor([a, b]), registerError: new Error("library offline")
-  });
-  try {
-    selectNoteLink(canvas);
-    const popover = open(canvas, "presets");
-    promptValue = "Cannot save";
-  canvas.floatingPopover.querySelector(".jn-link-preset-name").value = "Cannot save";
-    click(popover.querySelector("[data-jn-link-save-preset]"));
-    await flush();
-    assert.equal(registered.length, 0);
-    assert.equal(canvas.floatingPopover.hidden, false, "the inspector stays open");
-    const status = canvas.floatingPopover.querySelector(".jn-link-preset-status");
-    assert.ok(status);
-    assert.equal(status.dataset.error, "true");
-    assert.match(status.textContent, /Could not save the link preset/);
-    assert.equal(canvas.selectedLinkId, "l1");
-  } finally {
-    promptValue = null;
-    cleanup(canvas);
-  }
-});
-
-test("personal link presets rename and delete only the preset after confirmation", async () => {
-  const personal = {
-    version: 1,
-    id: `user-${user.id.toLowerCase()}:link-7`,
-    label: "Mine",
-    values: {
-      link: {
-        materialId: "journalinator:link-double", thickness: 3.1, hang: 0.12,
-        color: literal("#223344"), secondaryColor: literal("#556677"),
-        pattern: "alternating", ends: "loose"
-      }
-    },
-    unset: []
-  };
-  const a = makeNote("InspPresetEditA", "# A");
-  const b = makeNote("InspPresetEditB", "# B");
-  a.system.links = [noteLink(b._id)];
-  const { canvas, writes, registered, removed } = setup({
-    notes: [a, b], layout: layoutFor([a, b]), presets: [personal]
-  });
-  try {
-    selectNoteLink(canvas);
-    let popover = open(canvas, "presets");
-    const more = popover.querySelector(
-      `.jn-link-preset-row[data-preset-id="${personal.id}"] .jn-link-preset-more`);
-    assert.ok(more, "personal rows expose a labeled overflow action");
-    assert.equal(more.getAttribute("aria-haspopup"), "menu");
-    assert.equal(more.getAttribute("title"), "More actions");
-    assert.equal(more.getAttribute("aria-expanded"), "false");
-    click(more);
-    let actions = popover.querySelector(
-      `.jn-link-preset-row[data-preset-id="${personal.id}"] .jn-link-preset-actions`);
-    assert.equal(actions.hidden, false);
-    assert.equal(more.getAttribute("aria-expanded"), "true");
-    assert.match(actions.querySelector(".jn-link-preset-rename").textContent, /Rename/);
-    assert.match(actions.querySelector(".jn-link-preset-delete").textContent, /Delete/);
-
-    promptValue = "Renamed only";
-    click(actions.querySelector(".jn-link-preset-rename"));
-    await flush();
-    assert.equal(registered.length, 1);
-    assert.equal(registered[0].preset.id, personal.id);
-    assert.equal(registered[0].preset.label, "Renamed only");
-    assert.deepEqual(registered[0].preset.values, personal.values);
-    assert.deepEqual(registered[0].preset.unset, []);
-    assert.equal(registered[0].options.persist, true);
-
-    popover = canvas.floatingPopover;
-    assert.match(popover.querySelector(".jn-link-preset-status").textContent, /renamed/i);
-    const moreAgain = popover.querySelector(
-      `.jn-link-preset-row[data-preset-id="${personal.id}"] .jn-link-preset-more`);
-    click(moreAgain);
-    actions = popover.querySelector(
-      `.jn-link-preset-row[data-preset-id="${personal.id}"] .jn-link-preset-actions`);
-
-    confirmValue = false;
-    click(actions.querySelector(".jn-link-preset-delete"));
-    await flush();
-    assert.equal(confirmCalls.length, 1, "Delete asks for confirmation");
-    assert.equal(removed.length, 0, "Cancel keeps the preset");
-
-    confirmValue = true;
-    click(actions.querySelector(".jn-link-preset-delete"));
-    await flush();
-    assert.deepEqual(removed, [personal.id]);
-    assert.equal(writes.length, 0, "deleting a preset never restyles existing links");
-    popover = canvas.floatingPopover;
-    assert.equal(popover.hidden, false, "deleting keeps the inspector open");
-    assert.equal(popover.querySelector(`[data-jn-link-preset="${personal.id}"]`), null);
-    assert.match(popover.querySelector(".jn-link-preset-status").textContent, /deleted/i);
-  } finally {
-    promptValue = null;
-    confirmValue = true;
-    cleanup(canvas);
-  }
 });
 
 test("an armed pin tool has no right inspector or preset controls without a link", () => {
@@ -693,22 +402,27 @@ test("an armed pin tool has no right inspector or preset controls without a link
   } finally { cleanup(canvas); }
 });
 
-test("pin links share the canonical inspector and report boardPin true", () => {
+test("pin links share the canonical inspector and report boardPin true", async () => {
   const a = makeNote("InspPinA", "# A");
   const b = makeNote("InspPinB", "# B");
   const notes = [a, b];
   const layout = layoutFor(notes, { pinLinks: { p1: pinLink(a._id, b._id) } });
   const { canvas, writes } = setup({ notes, layout });
   selectPinLink(canvas);
-  const popover = open(canvas, "material");
-  const double = popover.querySelector('input[value="journalinator:link-double"]');
-  double.checked = true;
-  change(double);
+  const popover = open(canvas, "thread");
+  const thickness = popover.querySelector(".jn-ft-thickness");
+  thickness.value = "4.6";
+  input(thickness);
+  change(thickness);
+  await flush();
   assert.equal(writes.length, 1);
-  assert.equal(writes[0].fields.materialId, "journalinator:link-double");
+  assert.equal(writes[0].fields.thickness, 4.6);
   assert.equal(writes[0].target.noteId, null);
   assert.equal(writes[0].target.linkId, "p1");
   assert.equal(writes[0].target.boardPin, true);
+  assert.equal(canvas.floatingToolbar.querySelector('[data-group="shape"]'), null);
+  assert.equal(canvas.floatingToolbar.querySelector('[data-group="material"]'), null);
+  assert.equal(canvas.floatingToolbar.querySelector('[data-group="presets"]'), null);
   cleanup(canvas);
 });
 
@@ -753,55 +467,22 @@ test("the legacy inspector remains intact when canonical callbacks are absent", 
   canvas.update(notes, layoutFor(notes));
   selectNoteLink(canvas);
 
-  const material = open(canvas, "material").querySelector(".jn-ft-material");
-  assert.ok(material, "legacy material select is still present");
-  material.value = "double";
-  change(material);
-  assert.deepEqual(writes.at(-1), { sourceId: a._id, linkId: "l1", fields: { material: "double" } });
-
-  const legacyShape = open(canvas, "shape");
-  assert.equal(legacyShape.querySelector(".jn-ft-swatch-link1"), null,
+  for (const group of ["shape", "material", "presets"]) {
+    assert.equal(canvas.floatingToolbar.querySelector(`[data-group="${group}"]`), null,
+      `${group} is hibernated in the legacy inspector too`);
+  }
+  const thread = open(canvas, "slack");
+  assert.equal(thread.querySelector(".jn-ft-swatch-link1"), null,
     "legacy colour slots are retired from the visible inspector");
-  assert.equal(legacyShape.querySelector("[data-jn-link-color-field]"), null);
-  const slack = open(canvas, "slack").querySelector(".jn-ft-slack");
+  assert.equal(thread.querySelector("[data-jn-link-color-field]"), null);
+  const slack = thread.querySelector(".jn-ft-slack");
   slack.value = "20";
   change(slack);
   assert.deepEqual(writes.at(-1), { sourceId: a._id, linkId: "l1", fields: { slack: 0.2 } });
   cleanup(canvas);
 });
 
-test("changing a preset appearance shows Custom without rewriting the saved preset, including after reopening", () => {
-  const saved = { version: 1, id: `user-${user.id.toLowerCase()}:link-custom-test`, label: "Saved look",
-    values: { link: penSettings() }, unset: [] };
-  const original = structuredClone(saved);
-  const a = makeNote("CustomPresetA", "# A"), b = makeNote("CustomPresetB", "# B");
-  a.system.links = [noteLink(b._id)];
-  const notes = [a, b];
-  const board = layoutFor(notes);
-  const first = setup({ notes, layout: board, presets: [saved] });
-  try {
-    selectNoteLink(first.canvas);
-    let popover = open(first.canvas, "presets");
-    popover.querySelector(`[data-jn-link-preset="${saved.id}"]`).click();
-    assert.match(popover.querySelector(".jn-link-preset-current").textContent, /Saved look|Standard/);
-    popover = open(first.canvas, "thread");
-    const thickness = popover.querySelector(".jn-ft-thickness");
-    thickness.value = "4.9"; change(thickness);
-    popover = open(first.canvas, "presets");
-    assert.match(popover.querySelector(".jn-link-preset-current").textContent, /Custom/);
-    assert.equal(first.registered.length, 0);
-    assert.deepEqual(saved, original);
-  } finally { cleanup(first.canvas); }
-  const reopened = setup({ notes, layout: board, presets: [saved] });
-  try {
-    selectNoteLink(reopened.canvas);
-    assert.match(open(reopened.canvas, "presets").querySelector(".jn-link-preset-current").textContent, /Custom/);
-    assert.equal(open(reopened.canvas, "thread").querySelector(".jn-ft-thickness").value, "4.9");
-    assert.deepEqual(saved, original);
-  } finally { cleanup(reopened.canvas); }
-});
-
-test("Thread keeps thickness and hang; Shape keeps pattern and ends; colour wells are retired", async () => {
+test("Thread keeps thickness and hang while Shape, Material, Presets and colour wells stay retired", async () => {
   const a = makeNote("ThreadOwnerA", "# A");
   const b = makeNote("ThreadOwnerB", "# B");
   const link = noteLink(b._id, { pattern: "alternating" });
@@ -826,21 +507,10 @@ test("Thread keeps thickness and hang; Shape keeps pattern and ends; colour well
     assert.deepEqual(fields.secondaryColor, link.appearance.values.link.secondaryColor);
     assert.equal(fields.pattern, "alternating");
 
-    const shape = open(canvas, "shape");
-    assert.equal(shape.querySelector(".jn-ft-thickness"), null,
-      "Shape no longer duplicates thickness");
-    assert.equal(shape.querySelector(".jn-ft-slack"), null,
-      "Shape no longer duplicates hang");
-    assert.ok(shape.querySelector(".jn-ft-pattern"));
-    assert.ok(shape.querySelector(".jn-ft-ends"));
-    assert.equal(shape.querySelector('[data-jn-link-color-field="secondaryColor"]'), null);
-    const pattern = shape.querySelector(".jn-ft-pattern");
-    pattern.value = "interrupted";
-    change(pattern);
-    await flush();
-    assert.equal(writes.at(-1).fields.pattern, "interrupted");
-    assert.deepEqual(writes.at(-1).fields.color, link.appearance.values.link.color,
-      "changing Shape keeps the stored Thread colour data");
+    for (const group of ["shape", "material", "presets"]) {
+      assert.equal(canvas.floatingToolbar.querySelector(`[data-group="${group}"]`), null,
+        `${group} is hibernated`);
+    }
   } finally {
     cleanup(canvas);
   }

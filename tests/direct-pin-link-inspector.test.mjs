@@ -141,20 +141,22 @@ test("inspector pin-link edit persists its keyed appearance for live source-note
     }));
     assert.equal(canvas.selectedLinkId, linkId);
 
-    const button = canvas.floatingToolbar.querySelector('.jn-ft-btn[data-group="material"]');
+    const button = canvas.floatingToolbar.querySelector('.jn-ft-btn[data-group="thread"]');
     assert.ok(button, "the canonical link inspector opened for the pin link");
+    assert.equal(canvas.floatingToolbar.querySelector('.jn-ft-btn[data-group="material"]'), null);
     button.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
     const popover = canvas.floatingPopover;
     assert.equal(popover.hidden, false);
-    const double = popover.querySelector('input[value="journalinator:link-double"]');
-    assert.ok(double);
-    double.checked = true;
-    double.dispatchEvent(new Event("change", { bubbles: true }));
+    const thickness = popover.querySelector(".jn-ft-thickness");
+    assert.ok(thickness);
+    thickness.value = "4.3";
+    thickness.dispatchEvent(new Event("input", { bubbles: true }));
+    thickness.dispatchEvent(new Event("change", { bubbles: true }));
     await flush();
 
     const stored = layout().system.pinLinks[linkId].appearance;
     assert.ok(stored, "the inspector wrote the pin-link appearance envelope");
-    assert.equal(stored.values.link.materialId, "journalinator:link-double");
+    assert.equal(stored.values.link.thickness, 4.3);
     assert.equal(stored.revision, 1);
     const writtenKeys = layoutUpdates.flatMap(changes => Object.keys(changes));
     assert.deepEqual(writtenKeys, [`system.pinLinks.${linkId}.appearance`],

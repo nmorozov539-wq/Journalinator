@@ -355,15 +355,16 @@ of its controls, never pans the canvas. Its sections/popovers start closed, clos
 an outside pointer-down, and reset when the selection changes. Only one bounded panel is open
 at a time.
 
-Note sections expose Material, Text, Layer and direct actions (Stamp, Send, History, Delete);
-Auto and Type appear only when a registered custom renderer is available. Effects and Save as
+Note sections expose Text, Layer and direct actions (Stamp, Send, History, Delete); Auto and
+Type appear only when a registered custom renderer is available. Material, Effects and Save as
 preset remain implemented under the hood but are hibernated from the rail. Add image lives on
-the card itself. Link sections expose Presets, Thread (thickness, hang), Shape (pattern, ends),
-Material and the existing link actions. Colour wells and saved colour swatches are retired;
-threads take a muted version of their creator's live Foundry colour, and presets carry no
-colour fields. New-link pen defaults are labelled separately. Preset selection is computed
-from the complete appearance; deviations show Custom. Appearance writes copy preset values and
-never rewrite a saved preset. Saving and renaming remain explicit.
+the card itself. Link sections expose Thread (thickness, hang) and the existing link actions;
+Shape (pattern, ends), Material and Presets remain implemented under the hood but are
+hibernated from the rail. Colour wells and saved colour swatches are retired; threads take a
+muted version of their creator's live Foundry colour, and presets carry no colour fields. The
+Link tool is one direct placement button; its default-style chevron/flyout and preset picker
+are dormant. Preset selection against the complete stored look still drives the dormant
+selected-link preset panel; deviations there show Custom.
 
 Appearance changes are immediate and join the relevant canvas's chronological Undo/Redo
 history, including restoration of inherited settings. There is no separate appearance Undo

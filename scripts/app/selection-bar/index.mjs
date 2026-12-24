@@ -1,7 +1,8 @@
 /**
  * Selected-note control column.
  *
- * Rendering, Text, Material and Effects form one accordion in the shared inspector.
+ * Rendering, Text, Layer and actions form the visible direct column. Material,
+ * Effects and Save as preset stay built under the hood for future customization.
  * Secondary actions remain available below it. Editing keeps the same Markdown source
  * and cosmetic writes borrow the active session lease through the host.
  *

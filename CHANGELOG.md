@@ -1,7 +1,12 @@
 # Journalinator Patch Notes
 
-## Unreleased
+## 0.14.1 — Retired interface parts
 
+- Retired the note Material popover, the Pin tool appearance dropdown, the Link tool's
+  default-style chevron/flyout and the selected-link Shape, Material and Presets controls from
+  the visible interface. Notes keep Amber paper, pins use their creator's colour and default
+  artwork, links use their default look, and selected links keep Thread thickness/hang plus
+  More/Delete actions. The controls and handlers remain dormant under the hood.
 - Fixed Independent mode: Undo and Redo now cover creating notes, pasting on the shared desk and same-desk Cut/Paste moves.
 
 ## 0.14.0 — Independent shared editing and the continuous desk

@@ -127,8 +127,10 @@ test("contextual inspector has no header controls and resets sections across sel
     assert.equal(panel.hidden, false);
     const effects = canvas.selectionBar.element.querySelector('[data-action="effects"]');
     assert.equal(effects, null, "Effects are hibernated");
-    const material = canvas.selectionBar.element.querySelector('[data-action="material"]');
-    material.disabled = false; material.click();
+    assert.equal(canvas.selectionBar.element.querySelector('[data-action="material"]'), null,
+      "Material is hibernated");
+    const text = canvas.selectionBar.element.querySelector('[data-action="text"]');
+    text.disabled = false; text.click();
     assert.equal(canvas.selectionBar.isOpen(), true);
     canvas.selection.setSelection([second._id], second._id);
     assert.equal(canvas.selectionBar.isOpen(), false);
@@ -231,17 +233,18 @@ test("right-side popovers are exclusive and close on outside pointer-down or Esc
     });
     canvas.selection.setSelection([note._id], note._id);
     const bar = canvas.selectionBar.element;
-    const materialTrigger = bar.querySelector('[data-action="material"]');
+    assert.equal(bar.querySelector('[data-action="material"]'), null, "Material is hibernated");
+    const textTrigger = bar.querySelector('[data-action="text"]');
     const typeTrigger = bar.querySelector('[data-action="type"]');
     assert.ok(typeTrigger, "explicit custom renderer fixture keeps the Type control available");
-    materialTrigger.disabled = false;
+    textTrigger.disabled = false;
     typeTrigger.disabled = false;
-    materialTrigger.click();
-    assert.equal(bar.querySelector(".jn-note-material-panel").hidden, false);
-    assert.equal(materialTrigger.getAttribute("aria-expanded"), "true");
+    textTrigger.click();
+    assert.equal(bar.querySelector(".jn-note-text-panel").hidden, false);
+    assert.equal(textTrigger.getAttribute("aria-expanded"), "true");
 
     typeTrigger.click();
-    assert.equal(bar.querySelector(".jn-note-material-panel").hidden, true,
+    assert.equal(bar.querySelector(".jn-note-text-panel").hidden, true,
       "opening another popover closes the previous one");
     assert.equal(bar.querySelector(".jn-note-type-panel").hidden, false);
 

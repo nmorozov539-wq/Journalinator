@@ -364,10 +364,10 @@ test("the Note button stays a single direct control across rerenders and shared/
     assert.equal(await waitFor(() => host.querySelector(".journalinator-private-new")), true);
     assert.equal(notesStore.getAllNotes().length, count, "switching views never creates a note");
     assert.equal(host.querySelector(".journalinator-private-new-menu"), null);
-    assert.ok(host.querySelector(".jn-pin-split"),
-      "the Pin split button and its dropdown remain available");
+    assert.equal(host.querySelector(".jn-pin-split"), null,
+      "the Pin tool is no longer a split control");
     assert.ok(host.querySelector(".journalinator-private-add-pin"));
-    assert.ok(host.querySelector(".journalinator-private-add-pin-menu"));
+    assert.equal(host.querySelector(".journalinator-private-add-pin-menu"), null);
 
     host.querySelector('.jn-view-option[data-view="shared"]').click();
     assert.equal(await waitFor(() => host.querySelector(".journalinator-new")), true);
@@ -411,41 +411,24 @@ test("registered custom creation entries stay under the hood while the Note butt
   }
 });
 
-test("the Pin tool has a main placement button and a closable menu chevron", async () => {
+test("the Pin tool is one direct placement button with no chevron or appearance menu", async () => {
   await startAppearanceRuntime();
   const { app, host } = await mountApp();
   try {
-    assert.ok(host.querySelector(".jn-pin-split"));
+    assert.equal(host.querySelector(".jn-pin-split"), null,
+      "the Pin split control is retired");
     const pin = host.querySelector(".journalinator-add-pin");
-    const menuButton = host.querySelector(".journalinator-add-pin-menu");
-    assert.ok(pin.classList.contains("jn-split-main"));
-    assert.ok(menuButton.classList.contains("jn-split-more"));
+    assert.ok(pin.classList.contains("jn-toolbar-icon"));
+    assert.equal(host.querySelector(".journalinator-add-pin-menu"), null);
     assert.equal(host.querySelector(".journalinator-pin-defaults"), null);
     pin.click();
     assert.equal(pin.getAttribute("aria-pressed"), "true");
     assert.equal(host.querySelector(".jn-pin-popover").hidden, true,
-      "the main button arms placement without opening the menu");
-
-    menuButton.click();
-    const popover = host.querySelector(".jn-pin-popover");
-    assert.equal(popover.hidden, false);
-    assert.equal(menuButton.getAttribute("aria-expanded"), "true");
-    assert.equal(popover.querySelector(".jn-pin-context-label")?.textContent, "For new pins");
-    menuButton.click();
-    assert.equal(popover.hidden, true, "the chevron toggles the menu closed");
-    assert.equal(menuButton.getAttribute("aria-expanded"), "false");
-    menuButton.click();
-    assert.equal(popover.hidden, false);
-    const appShell = document.createElement("div");
-    appShell.className = "application";
-    document.body.append(appShell);
-    appShell.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
-    assert.equal(popover.hidden, true, "an outside app press closes the menu");
-    assert.equal(menuButton.getAttribute("aria-expanded"), "false");
-    appShell.remove();
+      "the single Pin button arms placement without opening a menu");
 
     pin.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-    assert.equal(popover.hidden, true, "right-click no longer opens the pin menu");
+    assert.equal(host.querySelector(".jn-pin-popover").hidden, true,
+      "right-click no longer opens the pin appearance menu");
   } finally {
     app._onClose();
   }

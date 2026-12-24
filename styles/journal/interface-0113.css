@@ -81,7 +81,7 @@
 /* Combined Delete hides the whole selection immediately while its writes are in flight. */
 .jn-optimistic-deleting { visibility: hidden !important; }
 
-/* Note tool: one direct placement button with no type/preset chevron. */
+/* Pin split markup is dormant while the Pin tool is one direct placement button. */
 .jn-pin-split { grid-template-columns: 32px 16px; min-height: 30px; }
 .journalinator-topbar .jn-pin-split .jn-toolbar-icon { height: 30px; min-width: 0; }
 .journalinator-topbar .jn-pin-split .jn-split-main {

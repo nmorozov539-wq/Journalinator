@@ -90,7 +90,10 @@ const NOTE_LAYOUT_FILTERS = Object.freeze([
   ["profile", "JN.Layout.Profile"]
 ]);
 
-/** Link tool split control: the main button arms the tool, the chevron opens saved presets. */
+/**
+ * Dormant Link tool split markup: the main button arms the tool, the chevron opens saved
+ * presets. The visible rail now renders one direct button, so this stays under the hood.
+ */
 function penMenuMarkup(className, disabled = false) {
   const menuLabel = t("JN.Pen.Menu");
   const mainLabel = t("JN.Actions.LinkToggle");
@@ -194,15 +197,12 @@ export function renderToolbar({
       ${railIcon("fa-circle-half-stroke")}</summary>
     <div class="jn-toolbar-panel jn-ap-host jn-rail-popover-panel"></div>
   </details>`;
+  // The Pin tool's dropdown/chevron is hibernated: the rail exposes one direct placement
+  // button, while the dormant pin appearance handlers and markup paths stay under the hood.
   const pinButton = ({ isPrivate, disabled, active }) => {
     const mainClass = isPrivate ? "journalinator-private-add-pin" : "journalinator-add-pin";
-    const menuClass = isPrivate ? "journalinator-private-add-pin-menu" : "journalinator-add-pin-menu";
-    const mainLabel = `${t("JN.Pin.Tool")} · ${t("JN.Pin.OptionsHint")}`;
-    const menuLabel = t("JN.Pin.Appearance");
-    return railSplit({
-      className: "jn-pin-split", mainClass, menuClass, icon: "fa-thumbtack",
-      mainLabel, menuLabel, disabled, pressed: active
-    });
+    return toolbarButton(mainClass, "fa-thumbtack", t("JN.Pin.Tool"),
+      disabled, null, active);
   };
   const noteButton = ({ isPrivate, disabled }) => {
     const mainClass = isPrivate ? "journalinator-private-new" : "journalinator-new";
@@ -265,12 +265,14 @@ export function renderToolbar({
   // read-only/incompatible world disables them now; `directWrite` is retained for callers that
   // still want to mark the experimental mode.
   const graphDisabled = privateView ? false : offline;
+  const linkButton = privateView ? "journalinator-private-link" : "journalinator-link";
   const createGroup = privateView && !privatePage
     ? ""
     : `<div class="jn-toolbar-group jn-rail-group">
         ${noteButton({ isPrivate: privateView, disabled: privateView ? false : offline })}
         ${pinButton({ isPrivate: privateView, disabled: graphDisabled, active: privateView ? privatePinActive : sharedPinActive })}
-        ${penMenuMarkup(privateView ? "journalinator-private-pen-menu" : "journalinator-pen-menu", graphDisabled)}
+        ${toolbarButton(linkButton, "fa-bezier-curve", t("JN.Actions.LinkToggle"),
+          graphDisabled, null, false, "link")}
         ${toolbarButton("journalinator-sub-board", "fa-object-group", t("JN.Board.Tool"), privateView ? !privatePage : offline, null, false, "sub")}
       </div>`;
   // Fit (all notes / selection) is intentionally retired from the rail for now. The board-map
@@ -803,6 +805,8 @@ export function createTopbarController(host) {
         else canvas.togglePinTool();
         syncRailState();
       });
+      // The chevron/menu is hibernated with the Pin tool's direct button; its click path stays
+      // wired if the menu markup is restored.
       menu?.addEventListener("click", event => {
         event.preventDefault();
         event.stopPropagation();

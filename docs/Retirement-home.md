@@ -63,6 +63,23 @@ When reviving, hiding, or actually cutting one of these, update this file.
   dim board notes, or light the rail dot; Escape and outside dismissal clear the active query.
   Quick creation remains available through the Note tool and the dormant APIs.
 
+## Note material customization
+
+- **What was retired:** The Material popover and button in the selected-note rail (0.14.1, Dec 2026).
+- **Why:** Notes already use Amber paper as the default; paper customization is parked with the
+  wider customization scope reduction.
+- **Still in the code:**
+  - `scripts/app/selection-bar/render.mjs`: `material` popover builder, `renderMaterial`,
+    `bindMaterial` and material state/button updates
+  - `scripts/app/selection-bar/popover.mjs`: material-card focus token
+  - `scripts/app/selection-bar/index.mjs` / `render.mjs`: `buttons.material` references and
+    `updateNote({ material: ... })` paths
+  - note-material definitions, defaults, resolvers and stored material values
+  - `JN.NoteControls.Material` strings and material CSS classes
+- **Notes:** `material.wrap` is still built and wired under the hood but is not mounted in the
+  column; Text (ink/font), Layer and actions remain visible. Note material defaults to
+  `journalinator:paper-amber`, and stored material values still resolve and render.
+
 ## Note Effects customization
 
 - **What was retired:** The Effects popover in the selected-note rail.
@@ -86,8 +103,9 @@ When reviving, hiding, or actually cutting one of these, update this file.
     `scripts/app/journal-app/appearance-bridge.mjs`
   - `saveNotePreset` and the general `appearance.presets` API
   - `JN.NoteControls.SavePreset*`, `PresetName`, `PresetSaved`, `PresetFailed` strings
-- **Notes:** Link/pen presets remain visible in their own UI. This retirement is specifically the
-  selected-note personal preset saver.
+- **Notes:** All visible preset pickers are now dormant, including the Link pen flyout and
+  selected-link preset group. This retirement is specifically the selected-note personal preset
+  saver.
 
 ## Creation presets, type chooser and stored default chooser
 
@@ -104,40 +122,73 @@ When reviving, hiding, or actually cutting one of these, update this file.
   resolves the ordinary entry. The old chooser and preset menus remain available to internal
   APIs/tests but are not mounted.
 
-## Pin customization and context menus
+## Pin customization, dropdown and context menus
 
 - **What was retired:** Ordinary canvas right-click menus, including right-click pin appearance
-  editing, and the direct “tap a pin to edit it” path.
+  editing, the direct “tap a pin to edit it” path, and the Pin tool's chevron/dropdown appearance
+  menu (0.14.1, Dec 2026).
 - **Still in the code:**
   - `scripts/app/canvas/pin-popover.mjs`: pin style/color/default editors, native color picker,
     saved color lists and preset-related copy
-  - `JournalCanvas.openPinAppearance()` / `openPinSelectionAppearance()` in
-    `scripts/app/canvas.mjs`
-  - `openPinDefaults()` path from the Pin button chevron in `scripts/app/journal-app/topbar.mjs`
+  - `JournalCanvas.openPinAppearance()` / `openPinDefaults()` /
+    `openPinSelectionAppearance()` in `scripts/app/canvas.mjs`
+  - dormant Pin button chevron/menu markup and click binding in
+    `scripts/app/journal-app/topbar.mjs`
   - `scripts/app/canvas/context-menu.mjs`: legacy note/label/pin branches; now reached in
     practice for the stamp picker flow
   - pin appearance fields in `layout.pins` / `layout.pinLinks` and the appearance API
-- **Notes:** Placed pins no longer have the old right-click appearance route. The Pin dropdown
-  still opens default/future-pin styling, or selected-pin styling when pin refs are selected
-  through the Pins selection mode. Preserve the data and API even if the ordinary edit path is
+  - `styles/journal/interface-0113.css`: unused `.jn-pin-split` rail-split styles
+  - `JN.Pin.OptionsHint`, `JN.Pin.Appearance` and pin-popover strings
+- **Notes:** The Pin tool is one direct placement button; pins use the creator's live Foundry
+  colour and default pin artwork. The popover controller, default/selected-pin styling and
+  preset handlers remain available to host APIs/tests, and the menu click binding stays dormant,
+  but no visible control opens them. Preserve the data and API even if a pin appearance editor is
   revisited.
 
-## Link pen flyout editing controls
+## Selected-link Shape, Material and Presets controls
 
-- **What was retired:** The Link pen flyout's fine-tune sliders/segments, Save current preset,
-  inline rename and delete controls (Phase 3, Dec 2026).
-- **Why:** The toolbar chevron now opens saved presets only with a live preview, and presets
-  carry no colour.
+- **What was retired:** The Shape, Material and Presets groups in the selected-link right-edge
+  rail (0.14.1, Dec 2026). The rail retains Thread (thickness/hang), More actions when
+  applicable and Delete.
+- **Why:** Part of the customization scope reduction; links keep their default structural look
+  while thread thickness and hang stay directly adjustable.
 - **Still in the code:**
+  - `scripts/app/canvas/inspector.mjs`: full `LINK_TOOL_GROUPS`,
+    `VISIBLE_LINK_TOOL_GROUPS` (Thread only), `shapePopover`, `materialPopover`,
+    `materialDefinitions`, `presetsPopover`, `canonicalPresetsPopover` and preset
+    save/rename/delete handlers
+  - stored link shape/material/preset fields and canonical link writers
+  - `JN.Link.Shape`, `JN.Link.Material`, `JN.Link.Presets*` strings and matching CSS
+- **Notes:** The Link tool chevron/flyout is also retired, so saved presets have no visible
+  trigger; see the Link tool section below. Shape, Material and Presets popovers stay built and
+  wired under the hood but no rail button mounts them. Thread edits keep stored colour and shape
+  fields intact in canonical snapshots.
+
+## Link tool chevron, pen flyout and preset picker
+
+- **What was retired:** The Link tool's toolbar chevron and default-link-style flyout, including
+  the built-in/saved style picker and its live preview, plus the flyout's fine-tune
+  sliders/segments, Save current preset, inline rename and delete controls (Phase 3, Dec 2026;
+  chevron/flyout and preset picker 0.14.1).
+- **Why:** The Link tool is now one direct placement button; creating links in the current
+  default look is sufficient, so the chevron and preset picker are parked with the wider
+  customization scope reduction.
+- **Still in the code:**
+  - `scripts/app/journal-app/topbar.mjs`: dormant `penMenuMarkup`, `bindPenMenu` and
+    `mountLinkPenPanel` wiring (the rail no longer renders `.jn-pen-menu`)
   - `scripts/link-pen.mjs`: `savePenPreset`, `renamePenPreset`, `removePenPreset`,
     `MAX_PEN_PRESETS` and stored personal preset data
-  - `scripts/app/link-pen-panel.mjs`: dormant action/input handlers, styles and rejected
-    legacy markup paths
+  - `scripts/app/link-pen-panel.mjs`: panel controller, dormant action/input handlers, styles
+    and rejected legacy markup paths
   - `scripts/app/pen-presets-ui.mjs`: legacy right-panel preset list helpers with overflow
     rename/delete actions
-  - `styles/toolrail.css`: unused `.jn-pen-fine`, range, segment and rename styles
-- **Notes:** Applying a preset (built-in or saved) keeps the current colour slots; new saved
-  presets store no colour fields, while old stored preset colours remain untouched in data.
+  - stored `linkPen` setting/preset data, `JN.Pen.*` strings and dormant `.jn-pen-panel`,
+    `.jn-pen-body`, `.jn-pen-menu` and `.jn-link-pen-preview` CSS
+- **Notes:** Clicking the single Link button arms placement with the current/default link look.
+  The pen panel and preset binder stay available to dormant topbar paths and tests but no
+  visible control opens them. Applying a preset (built-in or saved) keeps the current colour
+  slots; new saved presets store no colour fields, while old stored preset colours remain
+  untouched in data.
 
 ## Pin and thread colour controls
 
@@ -202,7 +253,7 @@ extensions and future UI; this is not a bug list.
 - **Targets:** viewer, shared/private background, shared interface, note, note-link, pin-link,
   anchor-pin and board-pin targets can all be read/planned/written through adapters when the
   caller has authority. The UI only exposes the controls currently mounted in the Appearance
-  panel, selected-note rail, selected-link rail and Pin dropdown.
+  panel, selected-note rail and selected-link rail.
 - **Definitions:** swatches, interface, background/frame, note renderer, note material,
   note effect, link material, pin and stamp definitions can be registered through
   `journalinatorRegisterAppearance`. The UI does not offer a general definition browser/editor.
@@ -210,8 +261,8 @@ extensions and future UI; this is not a bug list.
   `renderBackground` are available to hosts/extension code even where the corresponding visual
   customization UI is hibernated.
 - **Presets:** full personal/session preset storage, preflight, group apply, rename/delete and
-  placement defaults are available; the visible note-preset and creation-preset UIs are retired,
-  while link/pen presets remain exposed.
+  placement defaults are available; the visible note-preset, creation-preset, selected-link
+  preset and Link pen preset UIs are all retired.
 - **Palettes:** saved palette storage and palette references are part of the API; automatic
   scene extraction and scene sampling are retired. The visible Appearance UI uses the ten fixed
   desk surfaces rather than palette extraction.

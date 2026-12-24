@@ -6,16 +6,17 @@ items in **Ideas** are intentionally unresolved.
 ## To do
 
 - **Retired-feature triage.** Review dormant surfaces listed in
-  [Retirement-home.md](Retirement-home.md) (Effects, note presets, creation presets, label UI,
-  legacy pin/link colour data, hidden activity/statistics, scene-palette compatibility) and
+  [Retirement-home.md](Retirement-home.md) (note material, Effects, note presets, creation
+  presets, selected-link Shape/Material/Presets, Pin dropdown, Link style chevron/flyout, label
+  UI, legacy pin/link colour data, hidden activity/statistics, scene-palette compatibility) and
   decide for each whether to restore, keep hidden, or remove later.
-- **Link tool appearance pass.** Review the selected-link controls and presets for note links
-  and pin links: presets, thread thickness/hang, shape pattern/ends, material, previews and
-  discoverability. Colour controls are retired: threads follow their creator's live Foundry
-  colour.
-- **Pin appearance pass.** Review the Pin button dropdown for default and selected-pin styling,
-  artwork presets and discoverability. Pin colours are retired and follow the creator's live
-  Foundry colour.
+- **Parked link appearance pass.** Selected-link Shape, Material and Presets groups and the
+  Link tool's style chevron/flyout are dormant; the Link tool is one direct placement button
+  and the selected-link rail keeps Thread thickness/hang and actions. Revisit if playtesting
+  shows players miss the retired controls.
+- **Parked pin appearance pass.** The Pin tool chevron/dropdown and its default/selected-pin
+  styling are dormant; pin colours follow the creator's live Foundry colour. Revisit if
+  playtesting shows players miss pin styling.
 - **Rendering and responsiveness pass.** Profile large desks and long sessions (many boards and
   notes, rapid pan/zoom, distant search, overview zoom, images and memory). Only add
   distant-board/card culling or other rendering cuts where measurements show a clear gain and
@@ -70,5 +71,7 @@ item leaves their inventory, with deliberate owner updates possible after a disc
 
 ### Parked appearance work
 
-Note effects controls, materials/textures customization, a dedicated pin appearance panel and
-new preset/customization tools remain parked. Revisit if playtesting shows players miss them.
+Note material controls, note effects controls, materials/textures customization, selected-link
+Shape/Material/Presets, the Pin tool appearance dropdown, the Link tool style chevron/flyout
+and new preset/customization tools remain parked. Revisit if playtesting shows players miss
+them.

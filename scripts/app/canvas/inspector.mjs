@@ -40,6 +40,9 @@ const LINK_TOOL_GROUPS = Object.freeze({
   material: { icon: "fa-reel", label: "JN.Link.Material" },
   presets: { icon: "fa-book-bookmark", label: "JN.Link.Presets" }
 });
+// Shape, Material and Presets stay built and wired under the hood for later customization,
+// but the right-edge link rail only mounts Thread (plus More/Delete actions).
+const VISIBLE_LINK_TOOL_GROUPS = Object.freeze(["thread"]);
 const MORE_ACTIONS = Object.freeze({ icon: "fa-ellipsis", label: "JN.Link.MoreActions" });
 
 export function createInspectorController(host) {
@@ -422,7 +425,8 @@ export function createInspectorController(host) {
 
   function floatingButtons(selection) {
     if (selection.kind === "link" || selection.kind === "pen") {
-      const groups = Object.entries(LINK_TOOL_GROUPS);
+      const groups = Object.entries(LINK_TOOL_GROUPS)
+        .filter(([group]) => VISIBLE_LINK_TOOL_GROUPS.includes(group));
       const buttons = groups.map(([group, definition]) =>
         floatingButton(group, definition, host.readOnly));
       if (selection.kind === "link" && linkHasMoreActions(selection.link)) {
