@@ -1,5 +1,15 @@
 # Journalinator Patch Notes
 
+## 0.14.2 — Pin, dialog and undo fixes
+
+- Note pins placed on notes are now canonical card anchors, including pins dragged onto a note or dropped from the Pin tool. Direct-mode single deletion handles minor anchors and attached board pins, restores their dependent links, and records complete pin-link groups as one Undo step; path-pin merges keep their links.
+- Move and delete rejections now explain their actual reason: off-board drops, stale selections, locked notes, concurrent changes or occupied boards that still contain notes, pins or labels.
+- Empty-board double-click note creation now uses a 250 ms tap window and ignores slower native double-clicks, reducing accidental notes.
+- Private Desks and Trash are single-instance modal windows that stay above Journalinator. Desk menus close on outside clicks and Escape, nested prompts stack modally, and opening History closes the previous dialog. Creation pickers and the Camera+ token picker reuse their active instance, and repeated Camera+ clicks insert one image.
+- Fixed image-picker blur and opacity: native Foundry pickers stay opaque until they actually close and legacy picker classes are covered, while the Journalinator window and its module dialogs opt out of Foundry's backdrop blur.
+- Fixed Ctrl/Cmd+Z after deleting a focused note: canvas shortcuts remain active when DOM focus falls back to the document body, while a deliberate outside click releases them.
+- Preserved exact leading and trailing Markdown whitespace in direct saves, recovery claims and per-note history by disabling Foundry StringField trimming.
+
 ## 0.14.1 — Retired interface parts
 
 - Retired the note Material popover, the Pin tool appearance dropdown, the Link tool's

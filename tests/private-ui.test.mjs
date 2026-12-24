@@ -525,6 +525,36 @@ test("A7: private camera+ appends an image outside editing through the local lea
   }
 });
 
+test("A7: repeated Camera+ clicks share one picker and insert one image", async () => {
+  const user = freshUser();
+  const page = await createPageFor(user);
+  let picks = 0;
+  let release;
+  const picked = new Promise(resolve => { release = resolve; });
+  const { workspace, slot } = await mountWorkspace(page, {
+    pickTokenArt: () => { picks += 1; return picked; }
+  });
+  try {
+    const { note } = addNote(workspace, "# Repeated\n\nBody");
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+
+    const first = workspace.addImageNote([note.id]);
+    const second = workspace.addImageNote([note.id]);
+    assert.strictEqual(second, first, "a second click joins the pending image action");
+    assert.equal(picks, 1, "the token picker opens only once");
+    release("worlds/w/once.webp");
+    assert.equal(await first, true);
+    const stored = privateStore.read(page).notes[note.id];
+    assert.equal(stored.body, "# Repeated\n\nBody\n\n![](worlds/w/once.webp)");
+    assert.equal((stored.body.match(/!\[\]\(worlds\/w\/once\.webp\)/g) ?? []).length, 1,
+      "the picked image is inserted only once");
+  } finally {
+    release?.(null);
+    await discard(workspace, slot);
+  }
+});
+
 test("A7: a denied private image write warns and leaves the stored body intact", async () => {
   const user = freshUser();
   const page = await createPageFor(user);

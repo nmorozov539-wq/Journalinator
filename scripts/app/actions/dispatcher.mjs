@@ -60,13 +60,20 @@ function appIsOpen(host) {
   return !!(root && root.isConnected === true);
 }
 
+function isDocumentLevelTarget(target, doc = globalThis.document) {
+  return !target || target === doc?.body || target === doc?.documentElement;
+}
+
 function focusInsideApp(host, target) {
   const root = host?.element;
   if (!root?.isConnected && !root?.contains) return false;
-  if (target && target !== root.ownerDocument?.body && target !== root.ownerDocument?.documentElement) {
-    return root.contains(target);
+  const doc = root.ownerDocument;
+  if (isDocumentLevelTarget(target, doc)) {
+    const active = doc?.activeElement;
+    const effective = active && !isDocumentLevelTarget(active, doc) ? active : target;
+    return !!effective && root.contains(effective);
   }
-  return root.contains(target ?? root.ownerDocument?.activeElement);
+  return root.contains(target);
 }
 
 export function createActionDispatcher({
@@ -77,6 +84,10 @@ export function createActionDispatcher({
   let bound = false;
   let cachedBindings = null;
   let cachedPreference = undefined;
+  // Deleting a focused card/control can leave DOM focus on <body>. Remember whether the last
+  // real user interaction was inside the app so canvas shortcuts still work until the user
+  // deliberately clicks or focuses somewhere outside it.
+  let lastInteractionInsideApp = false;
 
   function actions() {
     return registry?.list?.() ?? [];
@@ -124,7 +135,12 @@ export function createActionDispatcher({
 
   async function dispatch(event, { source = "keyboard" } = {}) {
     if (!event || event.defaultPrevented || event.isComposing) return ACTION_RESULT.NOT_APPLICABLE;
-    const insideApp = focusInsideApp(host, event.target);
+    const directlyInsideApp = focusInsideApp(host, event.target);
+    const documentLevel = isDocumentLevelTarget(event.target, doc);
+    if (directlyInsideApp) lastInteractionInsideApp = true;
+    else if (!documentLevel) lastInteractionInsideApp = false;
+    const insideApp = directlyInsideApp
+      || (documentLevel && lastInteractionInsideApp && appIsOpen(host));
 
     if (event.key === "Escape") {
       // A pending tool/menu override (for example Note placement armed with a still-blank
@@ -182,14 +198,33 @@ export function createActionDispatcher({
     void dispatch(event, { source: "keyboard" });
   }
 
+  function onPointerdown(event) {
+    lastInteractionInsideApp = !!host?.element?.contains?.(event.target);
+  }
+
+  function onFocusIn(event) {
+    const target = event.target;
+    if (host?.element?.contains?.(target)) lastInteractionInsideApp = true;
+    else if (!isDocumentLevelTarget(target, doc)) lastInteractionInsideApp = false;
+  }
+
   function bind() {
     if (bound || !doc?.addEventListener) return;
     bound = true;
+    lastInteractionInsideApp = focusInsideApp(host, doc.activeElement);
     doc.addEventListener("keydown", onKeydown, true);
+    doc.addEventListener("pointerdown", onPointerdown, true);
+    doc.addEventListener("mousedown", onPointerdown, true);
+    doc.addEventListener("focusin", onFocusIn, true);
   }
 
   function dispose() {
-    if (bound) doc?.removeEventListener?.("keydown", onKeydown, true);
+    if (bound) {
+      doc?.removeEventListener?.("keydown", onKeydown, true);
+      doc?.removeEventListener?.("pointerdown", onPointerdown, true);
+      doc?.removeEventListener?.("mousedown", onPointerdown, true);
+      doc?.removeEventListener?.("focusin", onFocusIn, true);
+    }
     bound = false;
   }
 

@@ -616,6 +616,31 @@ test("pointer guard stays permissive when elementsFromPoint is unavailable", asy
   }
 });
 
+test("a repeated Camera+ request reuses the active picker instead of stacking overlays", async () => {
+  document.body.replaceChildren();
+  const world = makeToken({ docSrc: "tokens/singleton.webp" });
+  const options = {
+    canvas: canvasFor([world]), doc: document, win: window,
+    getTexture: world.getTexture, baseHref: BASE
+  };
+  const first = pickTokenArt(options);
+  const second = pickTokenArt(options);
+  assert.strictEqual(second, first, "rapid clicks share one picker promise");
+  assert.equal(document.querySelectorAll(".jn-token-pick-overlay").length, 1,
+    "only one picker overlay is mounted");
+  window.dispatchEvent(new MouseEvent("click", {
+    bubbles: true, cancelable: true, button: 0, clientX: 110, clientY: 110
+  }));
+  assert.equal(await first, "tokens/singleton.webp");
+  assert.equal(document.querySelector(".jn-token-pick-overlay"), null);
+
+  const next = pickTokenArt(options);
+  assert.notStrictEqual(next, first, "after cleanup a fresh picker can open");
+  next.cancel();
+  assert.equal(await next, null);
+  assert.equal(document.querySelector(".jn-token-pick-overlay"), null);
+});
+
 test("no canvas gives a localized unavailable message, and scene teardown cancels the picker", async () => {
   const messages = [];
   const result = await pickTokenArt({

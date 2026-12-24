@@ -156,6 +156,41 @@ export function planLayoutMotion(layout, motions) {
 export function layoutMotionPlacementValid(layout, motions) {
   return evaluateLayoutMotion(layout, motions, false) === true;
 }
+
+/**
+ * Explains why a layout motion plan would be refused. Returns null when the motion is valid,
+ * `stale` when the stored base changed since the gesture captured it, `offBoard` when an
+ * assigned item's new placement leaves every board cork, and `invalid` for malformed input.
+ */
+export function layoutMotionRejectionReason(layout, motions) {
+  if (!Array.isArray(motions) || !motions.length || motions.length > 200) return "invalid";
+  const seen = new Set();
+  for (const motion of motions) {
+    const { kind, id } = motion ?? {};
+    if (!['cards', 'pins', 'labels'].includes(kind) || !isSafeTargetId(id)
+        || seen.has(`${kind}:${id}`)) return "invalid";
+    seen.add(`${kind}:${id}`);
+    const item = layout?.[kind]?.[id];
+    if (!item || (kind !== 'cards' && item.noteId) || !supportedPoint(item)
+        || !supportedPoint(motion) || !supportedPoint(motion.expected)) return "invalid";
+    if (item.x !== motion.expected.x || item.y !== motion.expected.y
+        || (item.boardId ?? null) !== (motion.expected.boardId ?? null)) return "stale";
+    if (kind === 'cards' && motion.expected.origin !== undefined) {
+      const current = item.autoSizeOrigin ?? null;
+      if (JSON.stringify(current) !== JSON.stringify(motion.expected.origin)) return "stale";
+    }
+    const placement = resolveLayoutMotionPlacement(layout, kind, item, motion.x, motion.y, motion.boardId);
+    if (!placement) return item.boardId ? "offBoard" : "invalid";
+    if (kind === 'cards' && item.autoSizeOrigin) {
+      const origin = {
+        x: item.autoSizeOrigin.x + placement.dx,
+        y: item.autoSizeOrigin.y + placement.dy
+      };
+      if (!supportedPoint(origin)) return "invalid";
+    }
+  }
+  return null;
+}
 function evaluateBoardAction(layout,action,actorId) {
   const reject=reason=>({reason,plan:null});
   if(!action || !boardIdValid(action.id)) return reject('invalid');

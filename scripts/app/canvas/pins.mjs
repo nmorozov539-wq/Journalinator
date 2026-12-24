@@ -25,8 +25,9 @@ import { updateAmberThreads } from "../../appearance/render/amber-art.mjs";
 import { boardPinRef, pinRef, resolvePin } from "../../board-pins.mjs";
 import { pinnedThreadPath, threadLayerSpecs } from "../../link-thread.mjs";
 import { t } from "../../i18n.mjs";
-import { layoutMotionPlacementValid, planLayoutMotion } from "../../visual-boards.mjs";
+import { layoutMotionPlacementValid, layoutMotionRejectionReason, planLayoutMotion } from "../../visual-boards.mjs";
 import { beginLayoutMotionPreview, reconcileLayoutMotion, setMotionInvalidCards } from './motion-preview.mjs';
+import { notifyMotionRejection } from './motion-notices.mjs';
 import { threadClasses, threadStrokes, threadStyle, updateThreadTails } from "../../thread-render.mjs";
 import { resolveAuthorColor, gameUserColor } from "../../author-colors.mjs";
 
@@ -691,7 +692,8 @@ export function createPinController(host) {
     if (!planLayoutMotion(host.layout, motions)) {
       setMotionInvalidCards(host, [...drag.origins.keys()], false);
       reconcileLayoutMotion(host,motions,null,{allowActive:true});
-      ui.notifications?.warn(t('JN.Pin.MoveRejected'));
+      notifyMotionRejection(motions,
+        layoutMotionRejectionReason(host.layout, motions) ?? "invalid", "pins");
       return false;
     }
     previewGroupDrag(drag,ev);
@@ -713,8 +715,10 @@ export function createPinController(host) {
       else globalThis.setTimeout(()=>reconcileLayoutMotion(host,motions,previewToken),2000)?.unref?.();
       return true;
     } catch {
+      const locked = moves.some(move => host.isNoteLocked(move.noteId));
       reconcileLayoutMotion(host,motions,previewToken);
-      ui.notifications?.warn(t('JN.Pin.MoveRejected'));
+      notifyMotionRejection(motions, locked ? "locked"
+        : layoutMotionRejectionReason(host.layout, motions), "pins");
       return false;
     }
   }

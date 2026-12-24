@@ -100,6 +100,7 @@ test("NoteModel body, revision and selected layout", () => {
   assert.equal(noteSchema.body.options.required, true);
   assert.equal(noteSchema.body.options.blank, true);
   assert.equal(noteSchema.body.options.initial, "");
+  assert.equal(noteSchema.body.options.trim, false, "Markdown body whitespace must be preserved");
 
   assertNumber(noteSchema.revision, { integer: true, min: 0, initial: 0 });
 
@@ -223,6 +224,15 @@ test("NoteModel keeps additive keyed link storage beside the legacy array", () =
   assert.equal(noteSchema.linkMigration.schema.ids.options.maxLength, 512);
 });
 
+test("NoteModel recovery bodies preserve exact Markdown whitespace", () => {
+  const historyBody = noteSchema.directHistory.element.schema.body;
+  assert.equal(kindOf(historyBody), "StringField");
+  assert.equal(historyBody.options.trim, false);
+  const claimBody = noteSchema.saveClaims.element.schema.body;
+  assert.equal(kindOf(claimBody), "StringField");
+  assert.equal(claimBody.options.trim, false);
+});
+
 test("NoteModel lastSave is the nullable autosave receipt", () => {
   const lastSave = noteSchema.lastSave;
   assert.equal(kindOf(lastSave), "SchemaField");
@@ -329,6 +339,7 @@ test("HistoryModel stores complete body snapshots per note", () => {
   assert.equal(kindOf(snapshot.schema.body), "StringField");
   assert.equal(snapshot.schema.body.options.required, true);
   assert.equal(snapshot.schema.body.options.blank, true);
+  assert.equal(snapshot.schema.body.options.trim, false);
 });
 
 test("ActivityModel is a date/user/note counter store with no session or ranking data", () => {

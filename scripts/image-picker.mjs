@@ -31,6 +31,31 @@ function markFilePickerOpen() {
 }
 
 /**
+ * FilePicker versions differ on whether closing the window invokes the `close` option. Wrap the
+ * instance's own `close` method too so cancelling via the window button never leaves the body
+ * class (and its opaque picker styling) behind.
+ */
+function bindPickerClose(picker, onClose) {
+  if (!picker) return;
+  for (const method of ["close", "destroy"]) {
+    const original = picker[method];
+    if (typeof original !== "function") continue;
+    try {
+      picker[method] = function (...args) {
+        onClose();
+        return original.apply(this, args);
+      };
+    } catch { /* non-writable method: the close option still covers normal closes */ }
+  }
+}
+
+/** True while the native picker's rendered application is still attached to the page. */
+function pickerElementOpen(picker) {
+  const element = picker?.element ?? picker?.window?.element ?? null;
+  return element?.isConnected === true;
+}
+
+/**
  * Opens Foundry's asset browser and resolves the picked Foundry image path, or null when the
  * picker is cancelled, closed, unavailable or fails. This is the direct-picker bridge used by
  * quick image actions; callers must still validate the returned value before storing it.
@@ -42,21 +67,25 @@ export function pickImagePath() {
   if (!Picker) return Promise.resolve(null);
   return new Promise(resolve => {
     let settled = false;
+    let picker = null;
     const release = markFilePickerOpen();
-    const finish = value => {
+    const finish = (value, releaseNow = true) => {
+      if (releaseNow) release();
       if (settled) return;
       settled = true;
-      release();
+      if (!releaseNow && !pickerElementOpen(picker)) release();
       resolve(typeof value === "string" && value.trim() ? value.trim() : null);
     };
     try {
-      const picker = new Picker({
+      picker = new Picker({
         type: "image",
         current: "",
-        callback: path => finish(path),
+        // If Foundry keeps the picker visible after the callback, its opacity stays until close.
+        callback: path => finish(path, false),
         // Closing the native picker must settle the caller instead of leaving it waiting.
         close: () => finish(null)
       });
+      bindPickerClose(picker, () => finish(null));
       if (typeof picker.browse === "function") picker.browse();
       else picker.render?.({ force: true });
     } catch (error) {
@@ -74,14 +103,15 @@ export function pickImage(input) {
   if (!Picker || !input) return;
 
   const release = markFilePickerOpen();
+  let picker = null;
   try {
     const current = input.value?.trim() || "";
-    const picker = new Picker({
+    picker = new Picker({
       type: "image",
       // An external URL is not a data path; start the browser at its last directory instead.
       current: /^https?:\/\//i.test(current) ? "" : current,
       callback: path => {
-        release();
+        if (!pickerElementOpen(picker)) release();
         input.value = path ?? "";
         input.dispatchEvent(new Event("change", { bubbles: true }));
         input.focus();
@@ -89,6 +119,7 @@ export function pickImage(input) {
       },
       close: release
     });
+    bindPickerClose(picker, release);
     if (typeof picker.browse === "function") picker.browse();
     else picker.render?.({ force: true });
   } catch (err) {

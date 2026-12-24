@@ -61,6 +61,9 @@
 
 #journalinator-app .window-content {
   padding: 0;
+  background: var(--jn-bg, #1b1b1d);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 /* Foundry's dark theme blurs `.application .window-content` over a translucent window.
@@ -69,8 +72,62 @@
 body.jn-file-picker-open #file-picker.application {
   --background: var(--color-cool-5, #0b0a13);
   background-color: var(--color-cool-5, #0b0a13);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 body.jn-file-picker-open #file-picker.application .window-content {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+/* Foundry versions that give the picker only its `.file-picker` or legacy `.filepicker` class
+ * (or drop `.application`) still need the same opaque treatment. */
+body.jn-file-picker-open .file-picker.application,
+body.jn-file-picker-open .filepicker.application {
+  --background: var(--color-cool-5, #0b0a13);
+  background-color: var(--color-cool-5, #0b0a13);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+body.jn-file-picker-open .file-picker.application .window-content,
+body.jn-file-picker-open .filepicker.application .window-content {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+body.jn-file-picker-open .file-picker:not(.application),
+body.jn-file-picker-open .filepicker:not(.application) {
+  --background: var(--color-cool-5, #0b0a13);
+  background-color: var(--color-cool-5, #0b0a13);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+body.jn-file-picker-open .file-picker:not(.application) .window-content,
+body.jn-file-picker-open .filepicker:not(.application) .window-content {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+body.jn-file-picker-open #file-picker:not(.application) {
+  --background: var(--color-cool-5, #0b0a13);
+  background-color: var(--color-cool-5, #0b0a13);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+body.jn-file-picker-open #file-picker:not(.application) .window-content {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+/* Module-owned native dialog windows (Private Desks, Trash) use solid themed content and must
+ * stay opaque over a paused desk instead of showing a blurred pause label through the frame. */
+.application:has(.jn-pa-root),
+.application:has(.jn-trash-results),
+.application.jn-pa-dialog,
+.application.jn-trash-dialog {
+  --background: var(--color-cool-5, #0b0a13);
+  background-color: var(--color-cool-5, #0b0a13);
+}
+.application:has(.jn-pa-root) > .window-content,
+.application:has(.jn-trash-results) > .window-content,
+.application.jn-pa-dialog > .window-content,
+.application.jn-trash-dialog > .window-content {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }

@@ -475,7 +475,20 @@ export function tokenAtClientPoint(canvas, clientX, clientY, options = {}) {
  * @param {Object} [options]
  * @returns {Promise<string|null>}
  */
-export function pickTokenArt({
+let activeTokenPicker = null;
+
+export function pickTokenArt(options = {}) {
+  if (activeTokenPicker) return activeTokenPicker;
+  const pending = createTokenPicker(options);
+  activeTokenPicker = pending;
+  const clear = () => {
+    if (activeTokenPicker === pending) activeTokenPicker = null;
+  };
+  Promise.resolve(pending).then(clear, clear);
+  return pending;
+}
+
+function createTokenPicker({
   canvas = runtimeCanvas(),
   hideElement = null,
   doc = globalThis.document,

@@ -41,7 +41,7 @@ import {
   captureLayoutBinding, deskBindingDeclared, deskBindingIdentity, resolveLayoutContext,
   verifyLayoutBinding
 } from "./store/desk-binding.mjs";
-import { layoutPage, sharedWorldWritable } from "./socket/core.mjs";
+import { allSharedNoteList, layoutPage, sharedWorldWritable } from "./socket/core.mjs";
 import { directEditBlocked } from "./socket/direct-editor.mjs";
 import {
   acquireBoardGeometryReservation, boardGeometryNow, historyTouchesBoardGeometry,
@@ -264,7 +264,24 @@ function probesFor(message, shared, userId) {
         return [mapProbe("pins"), mapProbe("pinLinks")];
       }
       if (["add", "move", "delete"].includes(action.type)) {
-        return [mapProbe("pins"), ...(action.type === "delete" ? [mapProbe("pinLinks")] : [])];
+        const probes = [mapProbe("pins")];
+        if (action.type !== "delete") return probes;
+        probes.push(mapProbe("pinLinks"));
+        if (action.ref?.startsWith("n:")) {
+          const [, noteId, anchorId] = action.ref.split(":");
+          if (safeId(noteId) && safeId(anchorId)) probes.push(anchorsProbe(noteId, anchorId));
+          for (const page of allSharedNoteList(shared)) {
+            for (const link of readLinks(page)) {
+              const sourceHit = endpointPinRef(link, page.id, "source") === action.ref;
+              const targetHit = endpointPinRef(link, link.targetId, "target") === action.ref;
+              if (sourceHit || targetHit) probes.push(linkProbe(page.id, "delete", link.id));
+              else if ((link.routeAnchors ?? []).some(entry => routePinRef(entry) === action.ref)) {
+                probes.push(linkProbe(page.id, "existing", link.id));
+              }
+            }
+          }
+        }
+        return probes;
       }
       if (["connect", "updateLink", "deleteLink"].includes(action.type)) {
         return [mapProbe("pinLinks")];
@@ -401,6 +418,9 @@ function diffProbe(shared, probe, before, result = null, message = null) {
     const after = layoutPage(shared)?.system?.[probe.map] ?? {};
     const changed = diffWholeMap("layout", null, probe.map, before, after);
     const action = message?.action;
+    // A pin/anchor deletion may remove several pin links; every changed link belongs to that
+    // single removed ref and must be part of the same undo entry.
+    if (probe.map === "pinLinks" && action?.type === "delete" && action?.ref) return changed;
     const ids = new Set();
     if (probe.map === "pins") {
       if (result?.pinId) ids.add(result.pinId);

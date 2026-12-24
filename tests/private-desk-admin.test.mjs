@@ -233,6 +233,69 @@ test("GM cannot rename an assigned desk and stored desk menus offer only stored 
   }
 });
 
+test("private admin stays single-instance, rises above the app and closes its desk menu from outside", async () => {
+  game.user = gm;
+  const stored = await privateStore.createStored();
+  const wait = foundry.applications.api.DialogV2.wait;
+  const hosts = [];
+  const resolvers = [];
+  const calls = [];
+  let brought = 0;
+  foundry.applications.api.DialogV2.wait = async options => {
+    calls.push(options);
+    const host = document.createElement("div");
+    host.innerHTML = options.content;
+    document.body.append(host);
+    hosts.push(host);
+    const dialog = {
+      element: host,
+      addEventListener() {},
+      removeEventListener() {},
+      bringToTop() { brought += 1; }
+    };
+    options.render?.({}, dialog);
+    return new Promise(resolve => { resolvers.push(resolve); });
+  };
+  try {
+    const first = openPrivateAdmin();
+    const second = openPrivateAdmin();
+    assert.strictEqual(second, first, "a repeated click shares the active dialog instead of spawning another");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].modal, true, "the admin window opens as a modal above the journal window");
+    await sleep(0);
+    assert.ok(brought >= 1, "the opened admin window is brought to the front");
+
+    const root = hosts[0].querySelector(".jn-pa-root");
+    const button = root.querySelector(`.jn-pa-journal.is-stored[data-id="${stored.id}"] .jn-pa-menu-button`);
+    assert.ok(button, "stored desk exposes its menu button");
+    button.click();
+    const menu = root.querySelector(".jn-pa-menu");
+    assert.equal(menu.hidden, false);
+    assert.equal(root.querySelectorAll(".jn-pa-menu").length, 1, "reopening reuses one menu element");
+
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    assert.equal(menu.hidden, true, "clicking outside the desk menu closes it");
+
+    button.click();
+    assert.equal(menu.hidden, false);
+    document.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "Escape", bubbles: true, cancelable: true
+    }));
+    assert.equal(menu.hidden, true, "Escape closes the desk menu before the dialog");
+
+    resolvers.shift()(null);
+    await first;
+
+    const third = openPrivateAdmin();
+    assert.equal(calls.length, 2, "after closing, the button can open a fresh admin dialog");
+    resolvers.shift()(null);
+    await third;
+  } finally {
+    foundry.applications.api.DialogV2.wait = wait;
+    for (const host of hosts) host.remove();
+  }
+});
+
 test("dropping a stored desk on a player offers it, and deleting a stored desk with notes asks twice", async () => {
   const stored = await privateStore.createStored();
   const data = privateStore.read(stored);

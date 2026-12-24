@@ -82,6 +82,32 @@ test("verified peer identity, late release, and established owner", async () => 
   assert.equal(directEditBlocked(page.id), false);
 });
 
+test("direct saves preserve leading and trailing Markdown whitespace", async () => {
+  resetDirectEditorForTests();
+  const page = await note();
+  const grant = await begin(page, "alice-whitespace");
+  const firstBody = "# Heading\n\nBody with trailing newline and space \n";
+  const saved = await handleDirectSave(shared, {
+    noteId: page.id, lease: grant.lease, sequence: 1, baseRevision: 0,
+    baseBody: "base", body: firstBody, geometry: null, eventIds: []
+  }, "save-whitespace-1", alice.id);
+  assert.equal(saved.type, "noteSaveAck");
+  assert.equal(page.system.body, firstBody);
+  assert.equal(page.system.saveClaims["alice-whitespace"].body, firstBody);
+
+  const secondBody = "\n  Indented continuation\n";
+  const next = await handleDirectSave(shared, {
+    noteId: page.id, lease: grant.lease, sequence: 2, baseRevision: saved.revision,
+    baseBody: firstBody, body: secondBody, geometry: null, eventIds: []
+  }, "save-whitespace-2", alice.id);
+  assert.equal(next.type, "noteSaveAck");
+  assert.equal(page.system.body, secondBody);
+  assert.equal(page.system.saveClaims["alice-whitespace"].body, secondBody);
+  assert.ok(Object.values(page.system.directHistory ?? {}).some(entry => entry.body === firstBody),
+    "the previous exact body is retained in note history");
+  await end(page, grant.lease);
+});
+
 test("heartbeat and save require the exact live session token", async () => {
   resetDirectEditorForTests();
   const page = await note();

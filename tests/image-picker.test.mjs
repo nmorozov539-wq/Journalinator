@@ -79,6 +79,84 @@ test("pickImagePath resolves null when the picker closes or is unavailable", asy
   assert.equal(await pickImagePath(), null);
 });
 
+test("closing the native picker through its own close method clears picker-open state", async () => {
+  const classes = new Set();
+  globalThis.document = {
+    body: {
+      classList: {
+        add: name => classes.add(name),
+        remove: name => classes.delete(name)
+      }
+    }
+  };
+  class ClosingPicker extends FakePicker {
+    close() { this.closed = true; }
+  }
+  globalThis.foundry = { applications: { apps: { FilePicker: { implementation: ClosingPicker } } } };
+  try {
+    const pending = pickImagePath();
+    assert.equal(classes.has("jn-file-picker-open"), true);
+    FakePicker.instances.at(-1).close();
+    assert.equal(classes.has("jn-file-picker-open"), false,
+      "closing through the picker instance clears the body class even without a close option callback");
+    assert.equal(await pending, null, "closing through the picker instance resolves the picker promise");
+
+    const input = fakeInput();
+    pickImage(input);
+    assert.equal(classes.has("jn-file-picker-open"), true);
+    FakePicker.instances.at(-1).close();
+    assert.equal(classes.has("jn-file-picker-open"), false);
+    assert.equal(input.value, "");
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test("a still-visible picker stays opaque until its window closes", async () => {
+  const classes = new Set();
+  globalThis.document = {
+    body: {
+      classList: {
+        add: name => classes.add(name),
+        remove: name => classes.delete(name)
+      }
+    }
+  };
+  class VisiblePicker extends FakePicker {
+    constructor(options) {
+      super(options);
+      this.element = { isConnected: true };
+    }
+    close() {
+      this.element.isConnected = false;
+      this.closed = true;
+    }
+  }
+  globalThis.foundry = { applications: { apps: { FilePicker: { implementation: VisiblePicker } } } };
+  try {
+    const pending = pickImagePath();
+    const picker = FakePicker.instances.at(-1);
+    picker.options.callback("worlds/w/still-open.webp");
+    assert.equal(await pending, "worlds/w/still-open.webp");
+    assert.equal(classes.has("jn-file-picker-open"), true,
+      "the picker stays opaque while its window element is still attached");
+    picker.close();
+    assert.equal(classes.has("jn-file-picker-open"), false,
+      "closing the still-visible picker clears the body class");
+
+    const input = fakeInput();
+    pickImage(input);
+    const formPicker = FakePicker.instances.at(-1);
+    formPicker.options.callback("worlds/w/form-open.webp");
+    assert.equal(input.value, "worlds/w/form-open.webp");
+    assert.equal(classes.has("jn-file-picker-open"), true);
+    formPicker.close();
+    assert.equal(classes.has("jn-file-picker-open"), false);
+  } finally {
+    delete globalThis.document;
+  }
+});
+
 test("module-opened pickers mark the document so the pause blur stays scoped off", async () => {
   const { readFileSync } = await import("node:fs");
   const classes = new Set();
@@ -140,4 +218,13 @@ test("module-opened pickers mark the document so the pause blur stays scoped off
   assert.ok(contentRule, "the picker-open scope targets the blurred window content");
   assert.match(contentRule[1], /backdrop-filter:\s*none/);
   assert.match(contentRule[1], /-webkit-backdrop-filter:\s*none/);
+  const legacyRule = css.match(
+    /body\.jn-file-picker-open \.filepicker\.application\s*\{([^}]*)\}/
+  );
+  assert.ok(legacyRule, "legacy and class-only picker windows share the opaque styling");
+  assert.match(legacyRule[1], /backdrop-filter:\s*none/);
+  const appRule = css.match(/#journalinator-app \.window-content\s*\{([^}]*)\}/);
+  assert.ok(appRule, "the main Journalinator window opts out of Foundry's backdrop blur");
+  assert.match(appRule[1], /background:/);
+  assert.match(appRule[1], /backdrop-filter:\s*none/);
 });

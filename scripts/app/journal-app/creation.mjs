@@ -396,6 +396,7 @@ export function createCreationController(host) {
     clientX = 0,
     clientY = 0
   } = {}) {
+    closeActiveMenu();
     const data = selectionData();
     const menu = openCreationPicker({
       anchor,

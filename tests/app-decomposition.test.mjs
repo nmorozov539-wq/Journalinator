@@ -154,12 +154,15 @@ test("shared multi-delete keeps undo ordering and one acknowledgement notice", a
     assert.deepEqual(env.notifications.at(-1), ["info", "Deleted 2 notes"]);
 
     const beforeUndo = env.socketLog.length;
-    canvasRoot.dispatchEvent(new KeyboardEvent("keydown", {
+    // Deleting the focused card leaves DOM focus on <body>; the app still owns the shortcut.
+    assert.equal(document.activeElement === document.body || document.activeElement === null
+      || host.contains(document.activeElement), true);
+    document.body.dispatchEvent(new KeyboardEvent("keydown", {
       key: "z", code: "KeyZ", ctrlKey: true, bubbles: true, cancelable: true
     }));
     const restored = await waitFor(() => env.socketLog.slice(beforeUndo)
       .some(entry => entry.message.type === "canvasHistory" && entry.message.direction === "undo"));
-    assert.equal(restored, true, "Ctrl+Z uses the unified canvas history protocol");
+    assert.equal(restored, true, "Ctrl+Z from body still uses the unified canvas history protocol");
 
   } finally {
     app._onClose();

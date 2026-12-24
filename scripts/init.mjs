@@ -356,6 +356,7 @@ Hooks.once("ready", async () => {
       canConfigure,
       confirm: () => foundry.applications.api.DialogV2.confirm({
         window: { title: "Journalinator" },
+        modal: true,
         content: `<p>${t("JN.Direct.Upgrade")}</p><p>${t("JN.Settings.WriteModeWarning")}</p>
           <p>${game.i18n.format("JN.Settings.WriteModeParticipants", { count: directModeSetupStatus().playerCount })}</p>`,
         yes: { label: "JN.Settings.WriteModeDirect" },

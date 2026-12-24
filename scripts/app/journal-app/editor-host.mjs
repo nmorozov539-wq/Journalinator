@@ -19,6 +19,8 @@ import { directModeWritable } from "../../store/direct-permissions.mjs";
 import { isDirectWriteMode } from "../../store/write-mode.mjs";
 
 export function createEditorHost(host) {
+  const pendingImageAdds = new Map();
+
   function noteFor(noteId) {
     return notesStore.getNote(noteId);
   }
@@ -303,9 +305,20 @@ export function createEditorHost(host) {
   }
 
   /** Camera+ : pick one visible token's verified art path, then use the normal image path. */
-  async function addImageNote(ids) {
+  function addImageNote(ids) {
     const noteId = Array.isArray(ids) ? ids[0] : ids;
-    if (!noteId) return false;
+    if (!noteId) return Promise.resolve(false);
+    if (pendingImageAdds.has(noteId)) return pendingImageAdds.get(noteId);
+    const task = performAddImageNote(noteId);
+    pendingImageAdds.set(noteId, task);
+    const clear = () => {
+      if (pendingImageAdds.get(noteId) === task) pendingImageAdds.delete(noteId);
+    };
+    task.then(clear, clear);
+    return task;
+  }
+
+  async function performAddImageNote(noteId) {
     const editor = host._sharedEditor();
     if (editor.isEditing() && editor.noteId === noteId) {
       const asset = await pickImageAsset({ pick: pickCameraArt });

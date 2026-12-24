@@ -219,6 +219,7 @@ export async function editLabel(ws, id) {
   const label = own(ws.workspace.layout.labels, id);
   const value = await DialogV2.prompt({
     window: { title: t("JN.Label.Edit") },
+    modal: true,
     content: `<input type="text" name="value" autofocus maxlength="${MAX_LABEL_TEXT}" value="${esc(label.text ?? "")}">`,
     render: (_event, dialog) => {
       const input = dialog.element.querySelector('input[name="value"]');

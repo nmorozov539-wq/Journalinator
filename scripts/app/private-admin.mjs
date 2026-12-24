@@ -5,6 +5,8 @@ import { bindCurrentAppearanceRoot } from "./appearance-roots.mjs";
 
 const { DialogV2 } = foundry.applications.api;
 const esc = text => foundry.utils.escapeHTML(String(text ?? ""));
+let activePrivateAdmin = null;
+let activePrivateAdminDialog = null;
 
 async function pickUser(title, users = [...game.users]) {
   const options = [...users]
@@ -14,6 +16,7 @@ async function pickUser(title, users = [...game.users]) {
   if (!options) return null;
   return DialogV2.wait({
     window: { title },
+    modal: true,
     content: `<select name="userId">${options}</select>`,
     buttons: [
       {
@@ -28,37 +31,55 @@ async function pickUser(title, users = [...game.users]) {
   });
 }
 
-export async function openPrivateAdmin() {
-  await DialogV2.wait({
-    window: { title: t("JN.Private.AdminTitle") },
-    position: { width: 700 },
-    content: `<div class="jn-pa-root"></div>`,
-    buttons: [{ action: "close", label: t("JN.Common.Close"), default: true }],
-    rejectClose: false,
-    render: (event, dialog) => {
-      const dialogElement = dialog.element;
-      const root = dialogElement.querySelector(".jn-pa-root");
-      bindCurrentAppearanceRoot(
-        globalThis.game?.journalinator?.appearance,
-        root,
-        globalThis.game?.user
-      );
-      const menu = document.createElement("div");
-      menu.className = "jn-pa-menu";
-      menu.hidden = true;
-      root.appendChild(menu);
-      let draggedPageId = null;
+export function openPrivateAdmin() {
+  if (activePrivateAdmin) {
+    try { activePrivateAdminDialog?.bringToTop?.(); } catch { /* best effort */ }
+    return activePrivateAdmin;
+  }
+  activePrivateAdmin = (async () => {
+    let cleanup = null;
+    const bringFront = () => {
+      try { activePrivateAdminDialog?.bringToTop?.(); } catch { /* best effort */ }
+    };
+    try {
+      await DialogV2.wait({
+        window: { title: t("JN.Private.AdminTitle") },
+        position: { width: 700 },
+        modal: true,
+        classes: ["jn-pa-dialog"],
+        content: `<div class="jn-pa-root"></div>`,
+        buttons: [{ action: "close", label: t("JN.Common.Close"), default: true }],
+        rejectClose: false,
+        render: (event, dialog) => {
+          cleanup?.();
+          activePrivateAdminDialog = dialog;
+          const dialogElement = dialog.element;
+          const root = dialogElement.querySelector(".jn-pa-root");
+          bindCurrentAppearanceRoot(
+            globalThis.game?.journalinator?.appearance,
+            root,
+            globalThis.game?.user
+          );
+          const menu = document.createElement("div");
+          menu.className = "jn-pa-menu";
+          menu.setAttribute("role", "menu");
+          menu.hidden = true;
+          root.appendChild(menu);
+          let draggedPageId = null;
 
-      const closeMenu = () => { menu.hidden = true; menu.innerHTML = ""; };
-      const run = async job => {
-        try {
-          await job();
-          closeMenu();
-          render();
-        } catch (err) {
-          ui.notifications?.warn(err.message);
-        }
-      };
+          const closeMenu = () => {
+            menu.hidden = true;
+            menu.innerHTML = "";
+          };
+          const run = async job => {
+            try {
+              await job();
+              closeMenu();
+              render();
+            } catch (err) {
+              ui.notifications?.warn(err.message);
+            }
+          };
 
       const recipientUsers = () => [...game.users].filter(user => isPrivateDeskUser(user));
 
@@ -97,11 +118,14 @@ export async function openPrivateAdmin() {
           root.clientHeight - menu.offsetHeight - 4))}px`;
         menu.querySelectorAll("button").forEach(button => {
           button.addEventListener("click", () => {
+            if (menu.hidden) return;
+            closeMenu();
             const action = button.dataset.act;
             if (action === "rename") {
               run(async () => {
                 const name = await DialogV2.prompt({
                   window: { title: t("JN.Private.Rename") },
+                  modal: true,
                   content: `<input type="text" name="value" autofocus value="${esc(page.name)}" maxlength="100">`,
                   ok: { label: t("JN.Common.Save"), callback: (ev, ok) => ok.form.elements.value.value.trim() },
                   rejectClose: false
@@ -124,6 +148,7 @@ export async function openPrivateAdmin() {
                 if (notes > 0) {
                   const confirmed = await DialogV2.wait({
                     window: { title: t("JN.Private.StoredDeleteWarningTitle") },
+                    modal: true,
                     content: `<p>${esc(t("JN.Private.StoredDeleteWarning", { name: page.name, count: notes }))}</p>`,
                     buttons: [
                       { action: "delete", label: t("JN.Private.StoredDeleteConfirm"), default: false },
@@ -331,15 +356,52 @@ export async function openPrivateAdmin() {
         });
       }
 
-      const onPointerDown = event => {
-        if (!menu.hidden && !menu.contains(event.target)) closeMenu();
-      };
-      dialogElement.addEventListener("pointerdown", onPointerDown);
-      dialog.addEventListener("close", () => {
-        resize?.disconnect();
-        dialogElement.removeEventListener("pointerdown", onPointerDown);
+          const onPointerDown = event => {
+            const doc = dialogElement.ownerDocument ?? globalThis.document;
+            const target = event.target;
+            if (!menu.hidden && !menu.contains(target)
+                && !event.target?.closest?.(".jn-pa-menu-button")) closeMenu();
+          };
+          const onKeyDown = event => {
+            if (event.key !== "Escape" || menu.hidden) return;
+            event.preventDefault();
+            event.stopPropagation();
+            closeMenu();
+          };
+          const doc = dialogElement.ownerDocument ?? globalThis.document;
+          doc?.addEventListener?.("pointerdown", onPointerDown, true);
+          doc?.addEventListener?.("keydown", onKeyDown, true);
+          let bringTimer = null;
+          let disposed = false;
+          cleanup = () => {
+            if (disposed) return;
+            disposed = true;
+            closeMenu();
+            resize?.disconnect();
+            if (bringTimer !== null) globalThis.clearTimeout(bringTimer);
+            bringTimer = null;
+            doc?.removeEventListener?.("pointerdown", onPointerDown, true);
+            doc?.removeEventListener?.("keydown", onKeyDown, true);
+            if (activePrivateAdminDialog === dialog) activePrivateAdminDialog = null;
+          };
+          if (typeof dialog.addEventListener === "function") {
+            dialog.addEventListener("close", () => cleanup?.());
+          }
+          render();
+          bringFront();
+          bringTimer = globalThis.setTimeout(() => {
+            bringTimer = null;
+            if (dialog?.element?.isConnected !== false) bringFront();
+          }, 0);
+          bringTimer?.unref?.();
+        }
       });
-      render();
+    } finally {
+      cleanup?.();
+      cleanup = null;
+      activePrivateAdminDialog = null;
+      activePrivateAdmin = null;
     }
-  });
+  })();
+  return activePrivateAdmin;
 }

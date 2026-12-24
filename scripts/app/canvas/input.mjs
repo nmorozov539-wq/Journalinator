@@ -35,8 +35,9 @@ import { pinnedThreadPath, threadLayerSpecs, THREAD_SPRING_ANIMATION } from "../
 import { threadClasses, threadStrokes, threadStyle, updateThreadTails } from "../../thread-render.mjs";
 import { penCreateFields, updatePenStyle, wheelAdjust, wheelSteps } from "../../link-pen.mjs";
 import { t } from "../../i18n.mjs";
-import { boardForPoint, layoutMotionPlacementValid, planLayoutMotion } from "../../visual-boards.mjs";
+import { boardForPoint, layoutMotionPlacementValid, layoutMotionRejectionReason, planLayoutMotion } from "../../visual-boards.mjs";
 import { beginLayoutMotionPreview, reconcileLayoutMotion, setMotionInvalidCards } from './motion-preview.mjs';
+import { notifyMotionRejection } from './motion-notices.mjs';
 import { resolveAttachment, resolveLinkCosmetics } from "../../presentation.mjs";
 import { resolveAuthorColor, gameUserColor } from "../../author-colors.mjs";
 import { stampUrl } from "../../stamps.mjs";
@@ -45,6 +46,10 @@ import { PIN_SCREEN_HIT_RADIUS, PIN_WORLD_SIZE } from "./pins.mjs";
 import {layerLabel} from '../../card-layers.mjs';
 
 const DRAG_THRESHOLD = 5;
+// Empty-canvas double click creates a note. Keep this tighter than the OS double-click
+// setting so two casual board clicks do not make notes by accident; the native dblclick
+// handler applies the same window below.
+export const BOARD_DOUBLE_CLICK_MS = 250;
 // A passing pointer must dwell on a note before its crossing threads fade out. This keeps a
 // fast fly-over from flashing every thread that happens to pass under the cursor.
 export const NOTE_HOVER_DELAY_MS = 250;
@@ -804,7 +809,7 @@ export function createInputController(host) {
       expected:state.looseExpected ?? {x:savedPin.x,y:savedPin.y,boardId:savedPin.boardId ?? null}}] : null;
     if (motions && !planLayoutMotion(host.layout,motions)) {
       cancelPinInteraction();
-      ui.notifications?.warn(t('JN.Pin.MoveRejected'));
+      notifyMotionRejection(motions, layoutMotionRejectionReason(host.layout, motions) ?? "invalid");
       return;
     }
     const previewToken=motions ? beginLayoutMotionPreview(host,motions) : null;
@@ -824,12 +829,17 @@ export function createInputController(host) {
     cancelPinInteraction({ pending: true });
     Promise.resolve(write).then(result => {
       if (result === false && host.pendingPinDrop === pending) {
+        const locked = motions.some(motion => motion.kind === "pins"
+          && host.isNoteLocked(host.pins.ownerNoteId(`p:${motion.id}`)));
+        notifyMotionRejection(motions, locked ? "locked"
+          : layoutMotionRejectionReason(host.layout, motions));
         clearPendingPinDrop();
         if (motions) reconcileLayoutMotion(host,motions,previewToken);
         host.links.flushLinkDraw();
       }
     }).catch(() => {
       if (host.pendingPinDrop === pending) {
+        notifyMotionRejection(motions, layoutMotionRejectionReason(host.layout, motions));
         clearPendingPinDrop();
         if (motions) reconcileLayoutMotion(host,motions,previewToken);
         host.links.flushLinkDraw();
@@ -1393,6 +1403,7 @@ export function createInputController(host) {
     let lastLabelClick = null;
     let lastCardClick = null;
     let lastBoardClick = null;
+    let recentBoardTaps = [];
     const capturePointer = ev => {
       try { host.root.setPointerCapture(ev.pointerId); } catch { /* synthetic pointer */ }
     };
@@ -2162,8 +2173,15 @@ export function createInputController(host) {
               local = { ...edge.point };
             }
           }
-          if (local) host.callbacks.onBoardPinAction?.({ type: "add", noteId,
-            x: local.x, y: local.y });
+          if (local) {
+            if (noteId && typeof host.callbacks.onAddCardAnchor === "function") {
+              // Note pins are card anchors, the same attachment created by dragging a free pin
+              // onto a note. They keep normalized coordinates and move with their owner.
+              host.callbacks.onAddCardAnchor(noteId, { kind: "minor", x: local.x, y: local.y });
+            } else {
+              host.callbacks.onBoardPinAction?.({ type: "add", noteId, x: local.x, y: local.y });
+            }
+          }
         }
       } else if (drag.type === "pin") {
         markPinGesture();
@@ -2219,8 +2237,9 @@ export function createInputController(host) {
           });
           const motions = cardDragMotions(drag, worldDx, worldDy);
           if (!planLayoutMotion(host.layout, motions)) {
+            const reason = layoutMotionRejectionReason(host.layout, motions) ?? "invalid";
             cancelActiveGesture();
-            ui.notifications?.warn(t('JN.Note.MoveRejected'));
+            notifyMotionRejection(motions, reason);
             return;
           }
           for (const [id,start] of drag.origins) {
@@ -2261,8 +2280,11 @@ export function createInputController(host) {
             if (route && typeof host.callbacks.onRouteNoteOnLink === 'function')
               host.routes.openRouteChooser(route);
           }).catch(() => {
+            const locked = motions.some(motion => motion.kind === "cards"
+              && host.isNoteLocked(motion.id));
             reconcileLayoutMotion(host,motions,previewToken);
-            ui.notifications?.warn(t('JN.Note.MoveRejected'));
+            notifyMotionRejection(motions, locked ? "locked"
+              : layoutMotionRejectionReason(host.layout, motions));
           });
           host.routes.clearRouteDrop();
         }
@@ -2305,7 +2327,7 @@ export function createInputController(host) {
             expected: { x: drag.ox, y: drag.oy, boardId: drag.boardId } }];
           if (!planLayoutMotion(host.layout, motions)) {
             reconcileLayoutMotion(host,motions,null,{allowActive:true});
-            ui.notifications?.warn(t('JN.Label.MoveRejected'));
+            notifyMotionRejection(motions, layoutMotionRejectionReason(host.layout, motions) ?? "invalid");
           } else {
             el.style.left=`${motions[0].x}px`;el.style.top=`${motions[0].y}px`;
             const previewToken=beginLayoutMotionPreview(host,motions);
@@ -2318,7 +2340,12 @@ export function createInputController(host) {
             if (ok !== true || !planLayoutMotion(host.layout,motions))
               reconcileLayoutMotion(host,motions,previewToken);
             else globalThis.setTimeout(()=>reconcileLayoutMotion(host,motions,previewToken),2000)?.unref?.();
-            }).catch(() => reconcileLayoutMotion(host,motions,previewToken));
+            if (ok !== true) notifyMotionRejection(motions,
+              layoutMotionRejectionReason(host.layout, motions));
+            }).catch(() => {
+              reconcileLayoutMotion(host,motions,previewToken);
+              notifyMotionRejection(motions, layoutMotionRejectionReason(host.layout, motions));
+            });
           }
         }
       } else if (drag.type === "link" && !wasClick) {
@@ -2359,10 +2386,13 @@ export function createInputController(host) {
         // here, in the same place as the card and label double-click gestures.
         if (wasClick && !drag.additive && ev.type === "pointerup") {
           const now = Date.now();
-          if (lastBoardClick && now - lastBoardClick.at < 450
+          recentBoardTaps.push({ at: now, x: ev.clientX, y: ev.clientY });
+          if (recentBoardTaps.length > 2) recentBoardTaps.shift();
+          if (lastBoardClick && now - lastBoardClick.at < BOARD_DOUBLE_CLICK_MS
               && Math.hypot(ev.clientX - lastBoardClick.x, ev.clientY - lastBoardClick.y) <= 8) {
             openBoardMenu(ev);
             lastBoardClick = null;
+            recentBoardTaps = [];
           } else lastBoardClick = { at: now, x: ev.clientX, y: ev.clientY };
         } else lastBoardClick = null;
       }
@@ -2452,6 +2482,24 @@ export function createInputController(host) {
         ev.preventDefault();
         host._requestEdit(targetCard.dataset.id, { clientX: ev.clientX, clientY: ev.clientY });
         return;
+      }
+      // The OS may report a native double click wider than our own note-creation window.
+      // When two empty-board pointer taps preceded this event too slowly (or too far apart),
+      // swallow that native tail instead of opening the board menu.
+      {
+        const now = Date.now();
+        const recent = recentBoardTaps.filter(tap => now - tap.at < 1000);
+        recentBoardTaps = [];
+        if (recent.length >= 2) {
+          const [first, second] = recent.slice(-2);
+          if (second.at - first.at >= BOARD_DOUBLE_CLICK_MS
+              || Math.hypot(second.x - first.x, second.y - first.y) > 8) {
+            lastBoardClick = null;
+            ev.preventDefault();
+            ev.stopPropagation();
+            return;
+          }
+        }
       }
       openBoardMenu(ev, layers);
     });

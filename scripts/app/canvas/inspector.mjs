@@ -1161,6 +1161,7 @@ export function createInspectorController(host) {
       ?? String(value ?? "");
     const value = await DialogV2.prompt({
       window: { title },
+      modal: true,
       content: `<input type="text" name="value" autofocus maxlength="120" value="${escape(initial)}">`,
       render: (_event, dialog) => {
         const input = dialog.element.querySelector('input[name="value"]');
@@ -1183,6 +1184,7 @@ export function createInspectorController(host) {
       ?? String(value ?? "");
     return Boolean(await DialogV2.confirm({
       window: { title: t("JN.Link.PresetDeleteTitle") },
+      modal: true,
       content: `<p>${escape(t("JN.Link.PresetDeleteConfirm", { name: String(name ?? "") }))}</p>`
     }));
   }

@@ -242,6 +242,7 @@ export function createShellController(host) {
       if (!page) return;
       const name = await foundry.applications.api.DialogV2.prompt({
         window: { title: t("JN.Private.RenameWorkspace") },
+        modal: true,
         content: `<input type="text" name="value" autofocus value="${foundry.utils.escapeHTML(page.name)}" maxlength="100">`,
         ok: { label: t("JN.Common.Save"), callback: (event, button) => button.form.elements.value.value.trim() },
         rejectClose: false

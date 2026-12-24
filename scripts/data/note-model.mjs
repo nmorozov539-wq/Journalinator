@@ -77,7 +77,9 @@ export default class NoteModel extends foundry.abstract.TypeDataModel {
        * generic body/layout normalizers.
        */
       appearance: new fields.ObjectField({ required: false, nullable: true, initial: null }),
-      body: new fields.StringField({ required: true, blank: true, initial: "" }),
+      // Markdown is exact user text. Foundry StringField trims by default, which would drop
+      // leading/trailing whitespace/newlines on every save and desync direct revision checks.
+      body: new fields.StringField({ required: true, blank: true, initial: "", trim: false }),
       revision: new fields.NumberField({ required: true, integer: true, min: 0, initial: 0 }),
       layout: new fields.StringField({
         required: true, choices: ["plain", "profile"], initial: "plain"
@@ -191,7 +193,7 @@ export default class NoteModel extends foundry.abstract.TypeDataModel {
       /** Bounded Markdown versions visible under this note page's existing ownership. */
       directHistory: new fields.TypedObjectField(new fields.SchemaField({
         id: new fields.StringField({ required: true }),
-        body: new fields.StringField({ required: true, blank: true }),
+        body: new fields.StringField({ required: true, blank: true, trim: false }),
         revision: new fields.NumberField({ required: true, integer: true, min: 0 }),
         authorId: new fields.StringField({ required: true, blank: true }),
         at: new fields.NumberField({ required: true })
@@ -213,7 +215,7 @@ export default class NoteModel extends foundry.abstract.TypeDataModel {
         baseRevision: new fields.NumberField({ required: true, integer: true, min: 0, initial: 0 }),
         revision: new fields.NumberField({ required: true, integer: true, min: 0, initial: 0 }),
         bodyHash: new fields.StringField({ required: true, blank: true, initial: "" }),
-        body: new fields.StringField({ required: true, blank: true, initial: "" }),
+        body: new fields.StringField({ required: true, blank: true, initial: "", trim: false }),
         authorId: new fields.StringField({ required: true, blank: true, initial: "" }),
         at: new fields.NumberField({ required: true, initial: 0 }),
         outcome: new fields.StringField({

@@ -1,15 +1,9 @@
 import { BOARD_TEXTURE_DATA as TEXTURES } from '../board-texture-data.mjs';
-import { boardRect, boardMembers, membersOf, resizeBoardEdge, normalizeBoards, validBoard, validBoardName, planBoardAction, boardActionRejectionReason, boardForPoint } from '../visual-boards.mjs';
+import { boardRect, boardMembers, membersOf, resizeBoardEdge, normalizeBoards, validBoard, validBoardName, planBoardAction, boardForPoint } from '../visual-boards.mjs';
+import { boardRejectionNoticeKey } from './board-notices.mjs';
 import { t } from '../i18n.mjs';
 import { boardArtworkCache, boardImageMarkup, boardRasterSupported, boardFrameScale, boardBeamScale, boardRasterSize } from '../board-raster.mjs';
 const sameRect=(a,b)=>a && b && ['x','y','width','height'].every(key=>Math.abs(a[key]-b[key])<1e-6);
-const BOARD_REJECTION_KEYS={
-  memberContainment:'JN.Board.MemberContainment',
-  overlap:'JN.Board.Overlap',
-  stale:'JN.Board.Stale',
-  occupied:'JN.Board.Occupied',
-  invalid:'JN.Board.Invalid'
-};
 const BOARD_NAME_MAX=100;
 const rawBoardName=board=>typeof board?.name==='string'?board.name:'';
 const escapeName=value=>{
@@ -25,6 +19,7 @@ async function promptBoardName(title,initial){
   try {
     const value=await DialogV2.prompt({
       window:{title},
+      modal:true,
       content:`<input type="text" name="value" autofocus value="${escapeName(initial)}" maxlength="${BOARD_NAME_MAX}">`,
       ok:{label:t('JN.Common.Save'),
         callback:(event,button)=>button?.form?.elements?.value?.value?.trim()??''},
@@ -587,9 +582,9 @@ export default class VisualBoardLayer {
     if (action) void this.commit(action);
   }
   warnRejected(action) {
-    const reason=action
-      ? boardActionRejectionReason(this.canvas.layout,action,game.user?.id) : null;
-    ui.notifications?.warn(t(BOARD_REJECTION_KEYS[reason] ?? 'JN.Board.Rejected'));
+    ui.notifications?.warn(t(boardRejectionNoticeKey(
+      this.canvas.layout, action, game.user?.id
+    )));
   }
   async promptAndCommit(kind, data) {
     if (this.naming || this.editing) return null;

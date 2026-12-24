@@ -24,6 +24,7 @@ import { listDirectHistory, recordDirectPreRestore } from "../../direct-note-his
 import { noteMatchesQuery, noteSearchLabel, noteSecondaryExcerpt } from "../note-search.mjs";
 import { resolveSkin } from "../../skins/registry.mjs";
 import { boardMembers, planBoardAction, validBoard } from "../../visual-boards.mjs";
+import { boardRejectionNoticeKey } from "../board-notices.mjs";
 import {
   createRestoreDestinationControl, restoreFailureNoticeKey
 } from "../restore-destination.mjs";
@@ -123,6 +124,7 @@ export function collectCopyableNotes(notes, ids, isLocked = () => false) {
 async function promptTextDialog(title, initial) {
   return foundry.applications.api.DialogV2.prompt({
     window: { title },
+    modal: true,
     content: `<input type="text" name="value" autofocus value="${foundry.utils.escapeHTML(initial)}">`,
     render: (_event, dialog) => {
       const input = dialog.element.querySelector('input[name="value"]');
@@ -147,6 +149,8 @@ export function createUndoController(host) {
   const pendingDeleteAcks = new Map();
   let historyDialog = null;
   let historyHandler = null;
+  let trashPromise = null;
+  let trashDialog = null;
   let deleteConfirmPending = false;
   let onGlobalKeydown = null;
 
@@ -163,6 +167,7 @@ export function createUndoController(host) {
     if (historyHandler) return historyHandler(noteId);
     const note = host._noteFor(noteId);
     if (!note) return null;
+    historyDialog?.close?.();
     const dialog = openHistoryDialog({
       noteId,
       note,
@@ -386,6 +391,7 @@ export function createUndoController(host) {
     deleteConfirmPending = true;
     void foundry.applications.api.DialogV2.confirm({
       window: { title: t("JN.Pin.DeleteConfirmTitle") },
+      modal: true,
       content: `<p>${foundry.utils.escapeHTML(text)}</p>`
     }).then(confirmed => {
       if (confirmed) return deleteNow();
@@ -395,7 +401,11 @@ export function createUndoController(host) {
     return true;
   }
 
-  async function openTrash() {
+  function openTrash() {
+    if (trashPromise) {
+      try { trashDialog?.bringToTop?.(); } catch { /* best effort */ }
+      return trashPromise;
+    }
     // Direct mode can restore a trashed note with narrow writes and needs no active GM.
     const offline = (!isDirectWriteMode() && !game.users.activeGM)
       || !notesStore.getSchemaStatus().current;
@@ -418,9 +428,13 @@ export function createUndoController(host) {
     const matches = (note, query) => noteMatchesQuery(
       note, query, game.users.get(note.system?.authorId)?.name ?? "");
 
-    await foundry.applications.api.DialogV2.wait({
-      window: { title: t("JN.Trash.Title") },
-      content: `<label class="jn-trash-search-wrap">
+    trashPromise = (async () => {
+      try {
+        await foundry.applications.api.DialogV2.wait({
+          window: { title: t("JN.Trash.Title") },
+          modal: true,
+          classes: ["jn-trash-dialog"],
+          content: `<label class="jn-trash-search-wrap">
           <input type="search" class="jn-trash-search" autocomplete="off"
             aria-label="${esc(t("JN.Trash.SearchLabel"))}" placeholder="${esc(t("JN.Trash.Search"))}">
         </label>
@@ -428,73 +442,100 @@ export function createUndoController(host) {
         <div class="jn-trash-results" role="region" aria-live="polite" aria-label="${esc(t("JN.Trash.Title"))}"></div>` +
         (game.user.isGM && !isDirectWriteMode() && trashed.length
           ? `<button type="button" class="jn-trash-empty"${offline ? " disabled" : ""}>${t("JN.Trash.EmptyButton")}</button>` : ""),
-      buttons: [{ action: "close", label: t("JN.Common.Close"), default: true }],
-      rejectClose: false,
-      render: (event, dialog) => {
-        const root = dialog.element;
-        const input = root.querySelector(".jn-trash-search");
-        const destinationSelect = root.querySelector(".jn-trash-destination");
-        const results = root.querySelector(".jn-trash-results");
-        let restorePending = false;
-        const paint = query => {
-          const filtered = query.trim() ? trashed.filter(note => matches(note, query)) : trashed;
-          if (!trashed.length) {
-            results.innerHTML = `<p class="journalinator-empty jn-trash-empty-message">${t("JN.Trash.Empty")}</p>`;
-            return;
-          }
-          if (!filtered.length) {
-            results.innerHTML = `<p class="journalinator-empty jn-trash-no-match">${t("JN.Trash.NoMatches")}</p>`;
-            return;
-          }
-          results.innerHTML = `<p class="jn-trash-hint">${t("JN.Trash.RecoverableHint")}</p>
+          buttons: [{ action: "close", label: t("JN.Common.Close"), default: true }],
+          rejectClose: false,
+          render: (event, dialog) => {
+            trashDialog = dialog;
+            const bringFront = () => { try { dialog?.bringToTop?.(); } catch { /* best effort */ } };
+            bringFront();
+            const bringTimer = globalThis.setTimeout(() => {
+              if (dialog?.element?.isConnected !== false) bringFront();
+            }, 0);
+            bringTimer?.unref?.();
+            if (typeof dialog.addEventListener === "function") {
+              dialog.addEventListener("close", () => {
+                globalThis.clearTimeout(bringTimer);
+                if (trashDialog === dialog) trashDialog = null;
+              });
+            }
+            const root = dialog.element;
+            const input = root.querySelector(".jn-trash-search");
+            const destinationSelect = root.querySelector(".jn-trash-destination");
+            const results = root.querySelector(".jn-trash-results");
+            let restorePending = false;
+            let emptyPending = false;
+            const paint = query => {
+              const filtered = query.trim() ? trashed.filter(note => matches(note, query)) : trashed;
+              if (!trashed.length) {
+                results.innerHTML = `<p class="journalinator-empty jn-trash-empty-message">${t("JN.Trash.Empty")}</p>`;
+                return;
+              }
+              if (!filtered.length) {
+                results.innerHTML = `<p class="journalinator-empty jn-trash-no-match">${t("JN.Trash.NoMatches")}</p>`;
+                return;
+              }
+              results.innerHTML = `<p class="jn-trash-hint">${t("JN.Trash.RecoverableHint")}</p>
             <div class="jn-trash-list">${filtered.map(rowHTML).join("")}</div>`;
-          results.querySelectorAll(".jn-trash-restore").forEach(btn => {
-            btn.addEventListener("click", async () => {
-              if (restorePending) return;
-              restorePending = true;
+              results.querySelectorAll(".jn-trash-restore").forEach(btn => {
+                btn.addEventListener("click", async () => {
+                  if (restorePending) return;
+                  restorePending = true;
+                  try {
+                    if (!isDirectWriteMode()) {
+                      requestWrite({ type: "restoreNote", noteId: btn.dataset.id });
+                      dialog.close();
+                      return;
+                    }
+                    const restoreOptions = destinationControl?.destinationFor(
+                      destinationSelect?.value ?? "", sharedBoards()
+                    ) ?? null;
+                    const message = { type: "restoreNote", noteId: btn.dataset.id };
+                    if (restoreOptions) Object.assign(message, restoreOptions);
+                    // Keep the dialog open when the restore is only half-durable, so the author can
+                    // see the warning and retry instead of believing the note is back.
+                    const reply = await requestEditReply(message);
+                    if (reply?.type === "noteRestorePartial" || reply?.partial === true) {
+                      ui.notifications?.warn(t("JN.Direct.RestorePartial"));
+                      return;
+                    }
+                    if (reply?.type !== "noteRestoreApplied") {
+                      const reason = reply?.reason ?? reply?.failed?.reason;
+                      const notice = restoreFailureNoticeKey(reason, sharedBoards());
+                      if (notice) ui.notifications?.warn(t(notice));
+                      return;
+                    }
+                    dialog.close();
+                  } finally {
+                    restorePending = false;
+                  }
+                });
+              });
+            };
+            input?.addEventListener("input", () => paint(input.value));
+            paint("");
+            root.querySelector(".jn-trash-empty")?.addEventListener("click", async () => {
+              if (emptyPending) return;
+              emptyPending = true;
               try {
-                if (!isDirectWriteMode()) {
-                  requestWrite({ type: "restoreNote", noteId: btn.dataset.id });
-                  dialog.close();
-                  return;
-                }
-                const restoreOptions = destinationControl?.destinationFor(
-                  destinationSelect?.value ?? "", sharedBoards()
-                ) ?? null;
-                const message = { type: "restoreNote", noteId: btn.dataset.id };
-                if (restoreOptions) Object.assign(message, restoreOptions);
-                // Keep the dialog open when the restore is only half-durable, so the author can
-                // see the warning and retry instead of believing the note is back.
-                const reply = await requestEditReply(message);
-                if (reply?.type === "noteRestorePartial" || reply?.partial === true) {
-                  ui.notifications?.warn(t("JN.Direct.RestorePartial"));
-                  return;
-                }
-                if (reply?.type !== "noteRestoreApplied") {
-                  const reason = reply?.reason ?? reply?.failed?.reason;
-                  const notice = restoreFailureNoticeKey(reason, sharedBoards());
-                  if (notice) ui.notifications?.warn(t(notice));
-                  return;
-                }
+                const confirmed = await foundry.applications.api.DialogV2.confirm({
+                  window: { title: t("JN.Trash.EmptyConfirmTitle") },
+                  modal: true,
+                  content: `<p>${t("JN.Trash.EmptyConfirm")}</p>`
+                });
+                if (confirmed) requestWrite({ type: "emptyTrash" });
                 dialog.close();
               } finally {
-                restorePending = false;
+                emptyPending = false;
               }
             });
-          });
-        };
-        input?.addEventListener("input", () => paint(input.value));
-        paint("");
-        root.querySelector(".jn-trash-empty")?.addEventListener("click", async () => {
-          const confirmed = await foundry.applications.api.DialogV2.confirm({
-            window: { title: t("JN.Trash.EmptyConfirmTitle") },
-            content: `<p>${t("JN.Trash.EmptyConfirm")}</p>`
-          });
-          if (confirmed) requestWrite({ type: "emptyTrash" });
-          dialog.close();
+          }
         });
+      } finally {
+        trashDialog = null;
+        trashPromise = null;
       }
-    });
+    })();
+    return trashPromise;
   }
 
   function promptText(title, initial) {
@@ -584,13 +625,18 @@ export function createUndoController(host) {
       host._warnLocked();
       return true;
     }
-    if (boardIds.some(id => !canvas.visualBoards?.permitted?.(canvas.layout.subBoards?.[id]))) {
-      ui.notifications?.warn(t("JN.Board.DeleteRejected"));
-      return true;
-    }
-    if (boardIds.some(id => !planBoardAction(canvas.layout, { action: 'delete', id }, game.user.id))) {
-      ui.notifications?.warn(t('JN.Board.DeleteRejected'));
-      return true;
+    for (const id of boardIds) {
+      const board = canvas.layout.subBoards?.[id];
+      if (!canvas.visualBoards?.permitted?.(board)) {
+        ui.notifications?.warn(t("JN.Board.DeleteRejected"));
+        return true;
+      }
+      if (!planBoardAction(canvas.layout, { action: "delete", id }, game.user.id)) {
+        ui.notifications?.warn(t(boardRejectionNoticeKey(
+          canvas.layout, { action: "delete", id }, game.user.id
+        )));
+        return true;
+      }
     }
 
     canvas.beginOptimisticDeleteSelection({
@@ -649,13 +695,18 @@ export function createUndoController(host) {
       return canvas.deletePinForShortcut();
     }
     if (plan?.main?.length) ui.notifications?.warn(t("JN.Pin.MainUndeletable"));
-    if (boardIds.some(id => !canvas.visualBoards?.permitted?.(canvas.layout.subBoards?.[id]))) {
-      ui.notifications?.warn(t("JN.Board.DeleteRejected"));
-      return true;
-    }
-    if (boardIds.some(id => !planBoardAction(canvas.layout, { action: 'delete', id }, game.user.id))) {
-      ui.notifications?.warn(t('JN.Board.DeleteRejected'));
-      return true;
+    for (const id of boardIds) {
+      const board = canvas.layout.subBoards?.[id];
+      if (!canvas.visualBoards?.permitted?.(board)) {
+        ui.notifications?.warn(t("JN.Board.DeleteRejected"));
+        return true;
+      }
+      if (!planBoardAction(canvas.layout, { action: "delete", id }, game.user.id)) {
+        ui.notifications?.warn(t(boardRejectionNoticeKey(
+          canvas.layout, { action: "delete", id }, game.user.id
+        )));
+        return true;
+      }
     }
     canvas.beginOptimisticDeleteSelection({
       noteIds,

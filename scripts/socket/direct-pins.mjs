@@ -1164,7 +1164,6 @@ function planDeleteLoosePin(system, pinId) {
   const pin = Object.hasOwn(pins, pinId) ? pins[pinId] : null;
   if (!pin) return { ok: false, reason: "missingPin" };
   if (pin.isDefault) return { ok: false, reason: "defaultPinUndeletable" };
-  if (pin.noteId) return { ok: false, reason: "attachedPinUnsupported" };
   const linkIds = pinLinkIdsFor({ system }, `p:${pinId}`);
   if (linkIds === null) return { ok: false, reason: "unsafePinLinkId" };
   return {
@@ -1429,7 +1428,16 @@ export async function handleDirectBoardPinAction(shared, message, senderUserId) 
   const ref = action.ref;
   const address = pinAddress(ref);
   if (!address?.pinId) {
-    return rejectedOutcome(ref?.startsWith("n:") ? "pinConversionUnsupported" : "invalidPinRef");
+    if (typeof ref !== "string" || !ref.startsWith("n:")) {
+      return rejectedOutcome("invalidPinRef");
+    }
+    const [, , anchorId, extra] = ref.split(":");
+    if (extra !== undefined || !validAnchorId(anchorId) || anchorId === "main") {
+      return rejectedOutcome("pinConversionUnsupported");
+    }
+    // Card-anchor deletion also cleans dependent keyed note links and pin links, so reuse the
+    // single guarded batch planner instead of rejecting every note-owned pin.
+    return handleDirectDeletePins(shared, { refs: [ref] }, senderUserId);
   }
   if (pinReferencedByNoteLink(shared, ref)) return rejectedOutcome("pinReferencedByNoteLink");
   const localPlan = planDeleteLoosePin(layout.system ?? {}, address.pinId);
@@ -1437,6 +1445,7 @@ export async function handleDirectBoardPinAction(shared, message, senderUserId) 
   const result = await commitGuardedObjectWrite({
     shared, layout, actorId: senderUserId,
     members: [{ kind: "pins", id: address.pinId }],
+    lockNoteIds: lockNotesForRefPairs([ref], layout.system),
     validate: async ({ freshSystem }) => {
       if (pinReferencedByNoteLink(shared, ref)) {
         return { ok: false, reason: "pinReferencedByNoteLink" };

@@ -58,6 +58,7 @@ export default class PrivateWorkspace {
     this.page = null;
     this.workspace = null;
     this.historyDialog = null;
+    this.creationPicker = null;
     this.selectedNoteId = null;
     this.clipboard = [];
     this.writeTail = Promise.resolve();
@@ -316,6 +317,7 @@ export default class PrivateWorkspace {
   openCreationPickerForToolbar(anchor, { onChosen = null } = {}) {
     const context = this.creationContext;
     if (!context) return null;
+    this.creationPicker?.close?.();
     const menu = openCreationPicker({
       anchor,
       entries: context.entries,
@@ -330,8 +332,12 @@ export default class PrivateWorkspace {
         context.onSelect?.(selection);
         onChosen?.();
       },
-      onClose: () => anchor?.setAttribute?.("aria-expanded", "false")
+      onClose: () => {
+        if (this.creationPicker === menu) this.creationPicker = null;
+        anchor?.setAttribute?.("aria-expanded", "false");
+      }
     });
+    this.creationPicker = menu;
     anchor?.setAttribute?.("aria-expanded", "true");
     return menu;
   }
@@ -370,7 +376,8 @@ export default class PrivateWorkspace {
           return null;
         }
       }
-      return openCreationPicker({
+      this.creationPicker?.close?.();
+      const picker = openCreationPicker({
         anchor,
         clientX: screenX,
         clientY: screenY,
@@ -397,8 +404,14 @@ export default class PrivateWorkspace {
             strictPlacement: true,
             boardId
           });
+        },
+        onClose: () => {
+          if (this.creationPicker === picker) this.creationPicker = null;
+          anchor?.setAttribute?.("aria-expanded", "false");
         }
       });
+      this.creationPicker = picker;
+      return picker;
     }
     return openCreationMenu({
       anchor,

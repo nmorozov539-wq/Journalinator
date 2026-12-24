@@ -125,6 +125,7 @@ export function openHistory(ws, noteId) {
   if (!page || !note) return null;
   const adapters = historySession(ws, noteId);
   let dialog;
+  ws.historyDialog?.close?.();
   dialog = openHistoryDialog({
     noteId,
     note,

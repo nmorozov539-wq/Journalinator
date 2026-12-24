@@ -238,6 +238,7 @@ export async function deleteSelected(ws) {
     try {
       confirmed = await DialogV2.confirm({
         window: { title: t("JN.Delete.ConfirmTitle") },
+        modal: true,
         content: `<p>${t("JN.Delete.ConfirmMultiplePrivate", { count: noteIds.length })}</p>`
       });
     } finally {
@@ -387,7 +388,11 @@ export async function emptyTrash(ws) {
   ws.onChange();
 }
 
-export async function openTrash(ws) {
+export function openTrash(ws) {
+  if (ws.trashPromise) {
+    try { ws.trashDialog?.bringToTop?.(); } catch { /* best effort */ }
+    return ws.trashPromise;
+  }
   const trashed = (ws.workspace?.trash ?? [])
     .filter(entry => entry?.note?.id)
     .map(entry => ({ ...entry, key: entry.undoId ?? entry.note.id }));
@@ -428,64 +433,95 @@ export async function openTrash(ws) {
   const destinationControl = groups.length
     ? createRestoreDestinationControl(ws.workspace?.layout?.subBoards ?? {})
     : null;
-  await DialogV2.wait({
-    window: { title: t("JN.Trash.Title") },
-    content: `<label class="jn-trash-search-wrap">
+  ws.trashPromise = (async () => {
+    try {
+      await DialogV2.wait({
+        window: { title: t("JN.Trash.Title") },
+        modal: true,
+        classes: ["jn-trash-dialog"],
+        content: `<label class="jn-trash-search-wrap">
           <input type="search" class="jn-trash-search" autocomplete="off"
             aria-label="${esc(t("JN.Trash.SearchLabel"))}" placeholder="${esc(t("JN.Trash.Search"))}">
         </label>
         ${destinationControl?.markup ?? ""}
         <div class="jn-trash-results" role="region" aria-live="polite" aria-label="${esc(t("JN.Trash.Title"))}"></div>` +
-      (groups.length ? `<button type="button" class="jn-trash-empty">${t("JN.Trash.EmptyButton")}</button>` : ""),
-    buttons: [{ action: "close", label: t("JN.Common.Close"), default: true }],
-    rejectClose: false,
-    render: (event, dialog) => {
-      const root = dialog.element;
-      const input = root.querySelector(".jn-trash-search");
-      const destinationSelect = root.querySelector(".jn-trash-destination");
-      const results = root.querySelector(".jn-trash-results");
-      let restorePending = false;
-      const paint = query => {
-        if (!groups.length) {
-          results.innerHTML = `<p class="journalinator-empty jn-trash-empty-message">${t("JN.Trash.Empty")}</p>`;
-          return;
-        }
-        const filtered = groups.filter(group => group.matches(query));
-        if (!filtered.length) {
-          results.innerHTML = `<p class="journalinator-empty jn-trash-no-match">${t("JN.Trash.NoMatches")}</p>`;
-          return;
-        }
-        results.innerHTML = `<p class="jn-trash-hint">${t("JN.Trash.RecoverableHint")}</p>
+        (groups.length ? `<button type="button" class="jn-trash-empty">${t("JN.Trash.EmptyButton")}</button>` : ""),
+        buttons: [{ action: "close", label: t("JN.Common.Close"), default: true }],
+        rejectClose: false,
+        render: (event, dialog) => {
+          ws.trashDialog = dialog;
+          const bringFront = () => { try { dialog?.bringToTop?.(); } catch { /* best effort */ } };
+          bringFront();
+          const bringTimer = globalThis.setTimeout(() => {
+            if (dialog?.element?.isConnected !== false) bringFront();
+          }, 0);
+          bringTimer?.unref?.();
+          if (typeof dialog.addEventListener === "function") {
+            dialog.addEventListener("close", () => {
+              globalThis.clearTimeout(bringTimer);
+              if (ws.trashDialog === dialog) ws.trashDialog = null;
+            });
+          }
+          const root = dialog.element;
+          const input = root.querySelector(".jn-trash-search");
+          const destinationSelect = root.querySelector(".jn-trash-destination");
+          const results = root.querySelector(".jn-trash-results");
+          let restorePending = false;
+          let emptyPending = false;
+          const paint = query => {
+            if (!groups.length) {
+              results.innerHTML = `<p class="journalinator-empty jn-trash-empty-message">${t("JN.Trash.Empty")}</p>`;
+              return;
+            }
+            const filtered = groups.filter(group => group.matches(query));
+            if (!filtered.length) {
+              results.innerHTML = `<p class="journalinator-empty jn-trash-no-match">${t("JN.Trash.NoMatches")}</p>`;
+              return;
+            }
+            results.innerHTML = `<p class="jn-trash-hint">${t("JN.Trash.RecoverableHint")}</p>
             <div class="jn-trash-list">${filtered.map(group => group.html).join("")}</div>`;
-        results.querySelectorAll(".jn-trash-restore").forEach(button => {
-          button.addEventListener("click", async () => {
-            if (restorePending) return;
-            restorePending = true;
+            results.querySelectorAll(".jn-trash-restore").forEach(button => {
+              button.addEventListener("click", async () => {
+                if (restorePending) return;
+                restorePending = true;
+                try {
+                  const restoreOptions = destinationControl?.destinationFor(
+                    destinationSelect?.value ?? "", currentWorkspaceBoards(ws)
+                  ) ?? null;
+                  const restored = await ws.restoreTrash(button.dataset.id, restoreOptions);
+                  if (!restored) return;
+                  dialog.close();
+                } finally {
+                  restorePending = false;
+                }
+              });
+            });
+          };
+          input?.addEventListener("input", () => paint(input.value));
+          paint("");
+          root.querySelector(".jn-trash-empty")?.addEventListener("click", async () => {
+            if (emptyPending) return;
+            emptyPending = true;
             try {
-              const restoreOptions = destinationControl?.destinationFor(
-                destinationSelect?.value ?? "", currentWorkspaceBoards(ws)
-              ) ?? null;
-              const restored = await ws.restoreTrash(button.dataset.id, restoreOptions);
-              if (!restored) return;
+              const confirmed = await DialogV2.confirm({
+                window: { title: t("JN.Trash.EmptyConfirmTitle") },
+                modal: true,
+                content: `<p>${t("JN.Trash.EmptyConfirm")}</p>`
+              });
+              if (confirmed) await ws.emptyTrash();
               dialog.close();
             } finally {
-              restorePending = false;
+              emptyPending = false;
             }
           });
-        });
-      };
-      input?.addEventListener("input", () => paint(input.value));
-      paint("");
-      root.querySelector(".jn-trash-empty")?.addEventListener("click", async () => {
-        const confirmed = await DialogV2.confirm({
-          window: { title: t("JN.Trash.EmptyConfirmTitle") },
-          content: `<p>${t("JN.Trash.EmptyConfirm")}</p>`
-        });
-        if (confirmed) await ws.emptyTrash();
-        dialog.close();
+        }
       });
+    } finally {
+      ws.trashDialog = null;
+      ws.trashPromise = null;
     }
-  });
+  })();
+  return ws.trashPromise;
 }
 
 /** In-memory v2 clipboard for the private canvas. */
@@ -783,9 +819,27 @@ async function pickCameraArt(ws) {
   }
 }
 
-export async function addImageNote(ws, ids) {
+const pendingPrivateImageAdds = new WeakMap();
+
+export function addImageNote(ws, ids) {
   const noteId = Array.isArray(ids) ? ids[0] : ids;
-  if (!noteId) return false;
+  if (!noteId) return Promise.resolve(false);
+  let pending = pendingPrivateImageAdds.get(ws);
+  if (!pending) {
+    pending = new Map();
+    pendingPrivateImageAdds.set(ws, pending);
+  }
+  if (pending.has(noteId)) return pending.get(noteId);
+  const task = performAddImageNote(ws, noteId);
+  pending.set(noteId, task);
+  const clear = () => {
+    if (pending.get(noteId) === task) pending.delete(noteId);
+  };
+  task.then(clear, clear);
+  return task;
+}
+
+async function performAddImageNote(ws, noteId) {
   if (ws.editor.isEditing && ws.editor.noteId === noteId) {
     const editor = ws.editor;
     const editorInstance = editor.editor;

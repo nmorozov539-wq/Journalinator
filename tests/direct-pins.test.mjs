@@ -224,6 +224,60 @@ test("free pin converts to a note anchor", async () => {
   assert.ok(layout.system.cards[note.id].anchors[converted.targetRef.split(":")[2]]);
 });
 
+test("path-created free pins merge like ordinary board pins", async () => {
+  const { shared, layout, note, noteB, alice } = await setup();
+  const path = await handleDirectBoardPinAction(shared, {
+    action: { type: "path", sourceRef: `n:${note.id}:main`,
+      targetRef: `n:${noteB.id}:main`, pins: [{ x: 600, y: 500 }] }
+  }, alice.id);
+  assert.equal(path.ok, true, JSON.stringify(path));
+  const pathPin = path.pinIds[0];
+  const other = await addPin(shared, 780, 520, alice.id);
+  const merged = await handleDirectBoardPinAction(shared, {
+    action: { type: "merge", source: `p:${pathPin}`, target: `p:${other.pinId}`,
+      undoId: "MergePathPin00001" }
+  }, alice.id);
+  assert.equal(merged.ok, true, JSON.stringify(merged));
+  assert.equal(layout.system.pins[pathPin], undefined);
+  assert.ok(layout.system.pins[other.pinId]);
+  const links = Object.values(layout.system.pinLinks);
+  assert.ok(links.some(link => link.source === `n:${note.id}:main`
+    && link.target === `p:${other.pinId}`), "the incoming path edge retargets to the destination");
+  assert.ok(links.some(link => link.source === `p:${other.pinId}`
+    && link.target === `n:${noteB.id}:main`), "the outgoing path edge retargets to the destination");
+});
+
+test("direct single delete removes minor note anchors and attached board pins", async () => {
+  const { shared, layout, note, noteB, alice } = await setup();
+  const anchor = await addAnchor(shared, note.id, 0.4, 0.5, alice.id);
+  const anchorRef = `n:${note.id}:${anchor.anchorId}`;
+  const free = await addPin(shared, 300, 300, alice.id);
+  await connectPins(shared, anchorRef, `p:${free.pinId}`, alice.id);
+  note.system.links = [{
+    id: "DeleteAnchorLink1", targetId: noteB.id,
+    sourceAnchorId: anchor.anchorId, targetAnchorId: "main"
+  }];
+  const removedAnchor = await handleDirectBoardPinAction(shared, {
+    action: { type: "delete", ref: anchorRef }
+  }, alice.id);
+  assert.equal(removedAnchor.ok, true, JSON.stringify(removedAnchor));
+  assert.equal(layout.system.cards[note.id].anchors[anchor.anchorId], undefined);
+  assert.equal(Object.values(layout.system.pinLinks)
+    .some(link => link.source === anchorRef || link.target === anchorRef), false);
+  assert.equal(readLinks(note).some(link => link.id === "DeleteAnchorLink1"), false,
+    "the note link reading the deleted anchor is cleaned in the same operation");
+  assert.ok(layout.system.pins[free.pinId], "an unrelated free pin survives");
+
+  layout.system.pins.attached = {
+    noteId: note.id, x: 0.7, y: 0.5, isDefault: false, createdBy: alice.id
+  };
+  const removedAttached = await handleDirectBoardPinAction(shared, {
+    action: { type: "delete", ref: "p:attached" }
+  }, alice.id);
+  assert.equal(removedAttached.ok, true, JSON.stringify(removedAttached));
+  assert.equal(layout.system.pins.attached, undefined);
+});
+
 test("minor anchor add/move/remove writes only keyed anchor keys", async () => {
   const { shared, layout, note, alice } = await setup();
   const { log, restore } = trackWrites(layout);

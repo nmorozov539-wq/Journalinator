@@ -1205,6 +1205,7 @@ export default class JournalCanvas {
     if (DialogV2?.wait) {
       choice = await DialogV2.wait({
         window: { title: t("JN.Lock.EndTitle", { name }) },
+        modal: true,
         content: `<p>${t("JN.Lock.EndBody")}</p>`,
         buttons: [
           { action: "cancel", label: t("JN.Common.Cancel"), default: true },
@@ -1215,6 +1216,7 @@ export default class JournalCanvas {
     } else if (DialogV2?.confirm) {
       choice = await DialogV2.confirm({
         window: { title: t("JN.Lock.EndTitle", { name }) },
+        modal: true,
         content: `<p>${t("JN.Lock.EndBody")}</p>`
       }) ? "unlock" : null;
     }

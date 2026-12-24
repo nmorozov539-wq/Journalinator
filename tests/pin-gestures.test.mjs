@@ -52,8 +52,10 @@ test("pin tool and all four pin gestures use distinct pointer transactions", asy
   const b = noteByBody("# Pin B");
   assert.ok(a && b);
   const actions = [];
+  const anchors = [];
   const movedCards = [];
   const canvas = new JournalCanvas({ onBoardPinAction: action => actions.push(action),
+    onAddCardAnchor: (noteId, anchor) => anchors.push({ noteId, ...anchor }),
     onSelectNote() {}, onMoveCard: (...args) => movedCards.push(args), onCreateNoteAt() {} });
   document.body.append(canvas.root);
   canvas.pinsEnabled = true;
@@ -66,8 +68,9 @@ test("pin tool and all four pin gestures use distinct pointer transactions", asy
   assert.ok(canvas.root.classList.contains("jn-placing-pin"), "pin tool marks the canvas");
   event(cardA, "pointerdown", 70, 60);
   event(cardA, "pointerup", 70, 60);
-  assert.deepEqual(actions.at(-1), { type: "add", noteId: a.id,
+  assert.deepEqual(anchors.at(-1), { noteId: a.id, kind: "minor",
     ...cardLocalPoint(canvas, a.id, 70, 60) });
+  assert.equal(actions.length, 0, "a pin placed on a note is a card attachment, not a board pin");
   event(canvas.root, "pointerdown", 1600, 1300);
   event(canvas.root, "pointerup", 1600, 1300);
   assert.deepEqual(actions.at(-1), { type: "add", noteId: "", x: 1600, y: 1300 });
@@ -415,6 +418,41 @@ test("double-click type menu creates once at the original panned world point", (
   assert.equal(options.clientY, screen.y);
   canvas.disconnectGeometry();
   canvas.root.remove();
+});
+
+test("empty-canvas note creation requires the two clicks within 250 ms, native tail included", () => {
+  const calls = [];
+  const canvas = new JournalCanvas({ onSelectNote() {},
+    onCreateNoteAt: (...args) => calls.push(args) });
+  document.body.append(canvas.root);
+  canvas.update([], { cards: {}, labels: {}, pins: {}, pinLinks: {} });
+  const realNow = Date.now;
+  let now = 10_000;
+  Date.now = () => now;
+  const clickPair = gap => {
+    for (const wait of [0, gap]) {
+      now += wait;
+      event(canvas.root, "pointerdown", 500, 350);
+      event(canvas.root, "pointerup", 500, 350);
+    }
+    event(canvas.root, "dblclick", 500, 350);
+  };
+  try {
+    clickPair(260);
+    assert.equal(calls.length, 0,
+      "two slow empty-board clicks and their OS native dblclick do not create a note");
+    now += 1000;
+    clickPair(249);
+    assert.equal(calls.length, 1,
+      "a click pair inside 250 ms creates once; the native tail is still suppressed");
+    now += 1000;
+    clickPair(250);
+    assert.equal(calls.length, 1, "the boundary is exclusive at 250 ms");
+  } finally {
+    Date.now = realNow;
+    canvas.disconnectGeometry();
+    canvas.root.remove();
+  }
 });
 
 test('one complete browser double-click sequence invokes empty-canvas creation only once',()=>{
