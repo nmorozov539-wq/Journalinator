@@ -17,6 +17,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
 import { MODULE_ID } from "../scripts/store/write-mode.mjs";
+import { reconcileDirectPermissions } from "../scripts/store/direct-permissions.mjs";
 import { readLinks } from "../scripts/board/link-store.mjs";
 import { createPinController } from "../scripts/app/canvas/pins.mjs";
 import {
@@ -45,6 +46,10 @@ async function setup() {
   const alice = makeUser("GraphPinAlice001", { name: "Alice" });
   const env = installFoundry({ user: alice, users: [gm, alice] });
   const containers = await makeContainers(env);
+  game.user = gm;
+  await game.settings.set(MODULE_ID, "allowPlayersEditMainDesk", true);
+  assert.equal((await reconcileDirectPermissions()).ok, true);
+  game.user = alice;
   const shared = containers.shared;
   const layout = shared.pages.get(containers.ids.layoutPage);
   return { env, shared, layout, alice, gm };

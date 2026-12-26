@@ -16,6 +16,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
 import { MODULE_ID } from "../scripts/store/write-mode.mjs";
+import { reconcileDirectPermissions } from "../scripts/store/direct-permissions.mjs";
 import { readLinks } from "../scripts/board/link-store.mjs";
 import { beginDirectHistory, clearDirectHistory, finishDirectHistory,
   replayDirectHistory } from "../scripts/direct-history.mjs";
@@ -56,6 +57,10 @@ async function setup() {
   const alice = makeUser("DirectPinAlice01", { name: "Alice" });
   const env = installFoundry({ user: alice, users: [gm, alice] });
   const containers = await makeContainers(env, { boards: TEST_SUB_BOARDS });
+  game.user = gm;
+  await game.settings.set(MODULE_ID, "allowPlayersEditMainDesk", true);
+  assert.equal((await reconcileDirectPermissions()).ok, true);
+  game.user = alice;
   const shared = containers.shared;
   const layout = shared.pages.get(containers.ids.layoutPage);
   const note = await makeNote(shared, "pin-note-a");

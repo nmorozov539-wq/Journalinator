@@ -28,9 +28,7 @@ globalThis.showdown = showdown;
 
 const { installFoundry, makeContainers, makeUser } = await import("./fake-foundry.mjs");
 const { MODULE_ID } = await import("../scripts/store/write-mode.mjs");
-const {
-  reconcileDirectPermissions, DIRECT_BACKUP_SETTING
-} = await import("../scripts/store/direct-permissions.mjs");
+const { reconcileDirectPermissions } = await import("../scripts/store/direct-permissions.mjs");
 const { privateStore } = await import("../scripts/store/private-store.mjs");
 const { readDirectOutbox } = await import("../scripts/store/private-store/direct-transfers.mjs");
 
@@ -52,6 +50,8 @@ foundry.applications = {
 };
 foundry.utils.cleanHTML = html => html;
 
+const { bindDirectDispatcher } = await import("../scripts/socket/transport.mjs");
+const { dispatchDirect } = await import("../scripts/socket/direct.mjs");
 const socket = await import("../scripts/socket.mjs");
 const { default: JournalApp } = await import("../scripts/app/journal-app.mjs");
 
@@ -751,20 +751,25 @@ test("direct peer send keeps one offerIntent through rejection, timeout and relo
     const operationId = JSON.parse(sessionStorage.getItem(intentKey)).operationId;
     outbox.update = originalUpdate;
 
-    const backup = game.settings.get(MODULE_ID, DIRECT_BACKUP_SETTING);
-    await game.settings.set(MODULE_ID, DIRECT_BACKUP_SETTING, {
-      ...backup, status: "restoring"
+    bindDirectDispatcher((message, options) => {
+      if (message?.type === "sendPrivateTransfer") {
+        return Promise.resolve({ type: "timeout", requestId: message.requestId });
+      }
+      return dispatchDirect(message, options);
     });
-    world.env.notifications.length = 0;
-    panel.querySelector(".jn-transfer-confirm").click();
-    const uncertain = await waitFor(() => world.env.notifications.some(([level, message]) =>
-      level === "warn" && message === staleMessage));
-    assert.equal(uncertain, true);
-    assert.equal(world.env.notifications.some(([level]) => level === "info"), false);
-    assert.equal(panel.hidden, false);
-    assert.equal(panel.querySelector(".jn-transfer-confirm").disabled, false);
-    assert.equal(Object.keys(readDirectOutbox(outbox).offers).length, 0);
-    await game.settings.set(MODULE_ID, DIRECT_BACKUP_SETTING, backup);
+    try {
+      world.env.notifications.length = 0;
+      panel.querySelector(".jn-transfer-confirm").click();
+      const uncertain = await waitFor(() => world.env.notifications.some(([level, message]) =>
+        level === "warn" && message === staleMessage));
+      assert.equal(uncertain, true);
+      assert.equal(world.env.notifications.some(([level]) => level === "info"), false);
+      assert.equal(panel.hidden, false);
+      assert.equal(panel.querySelector(".jn-transfer-confirm").disabled, false);
+      assert.equal(Object.keys(readDirectOutbox(outbox).offers).length, 0);
+    } finally {
+      bindDirectDispatcher(dispatchDirect);
+    }
 
     await closeApp(mounted.app, mounted.host);
     mounted = await mountApp(world.alice);

@@ -275,6 +275,19 @@ async function dispatchDirectOnce(message, { expectReply = false } = {}) {
   }
   const requestId = requestIdOf(message.requestId) ?? globalThis.foundry?.utils?.randomID?.()
     ?? `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+  const senderUserId = globalThis.game?.user?.id;
+  // Peer private transfers use only the current user's private workspace/outbox and never touch
+  // the shared desk, so they must route before shared consent/context/history gates. Each handler
+  // still validates the actual actor, recipient and trusted outbox/workspace binding.
+  if (message.type === "sendPrivateTransfer") {
+    return handleDirectPrivateSend(message, requestId, senderUserId);
+  }
+  if (message.type === "acceptPrivateTransfer") {
+    return handleDirectAcceptTransfer(message, requestId, senderUserId);
+  }
+  if (message.type === "declinePrivateTransfer") {
+    return handleDirectDeclineTransfer(message, requestId, senderUserId);
+  }
   if (!directModeWritable()) {
     globalThis.ui?.notifications?.warn?.(t("JN.Direct.NotConfigured"));
     return expectReply ? timeoutReply(requestId) : false;
@@ -285,7 +298,6 @@ async function dispatchDirectOnce(message, { expectReply = false } = {}) {
     return expectReply ? timeoutReply(requestId) : false;
   }
   const { shared } = context;
-  const senderUserId = globalThis.game.user.id;
   // Validate the entire destructive batch before its first page/layout side effect. Even the
   // current editor must finish or cancel before trashing, cutting or restoring the note.
   if (["deleteNote", "deleteNotes", "restoreNote", "clipboardRemoveShared",
@@ -421,15 +433,6 @@ async function dispatchDirectOnce(message, { expectReply = false } = {}) {
       const applied = await handleSharedTransferMessage(message, senderUserId);
       return applied ? { type: "privateTransferApplied", ...replyBase(requestId), ...applied } : false;
     }
-
-    case "sendPrivateTransfer":
-      return handleDirectPrivateSend(message, requestId, senderUserId);
-
-    case "acceptPrivateTransfer":
-      return handleDirectAcceptTransfer(message, requestId, senderUserId);
-
-    case "declinePrivateTransfer":
-      return handleDirectDeclineTransfer(message, requestId, senderUserId);
 
     case "addLabel": {
       if (!sharedWorldWritable(shared)) return refuseIncompatible(requestId, expectReply);

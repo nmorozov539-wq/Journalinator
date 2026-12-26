@@ -1322,7 +1322,7 @@ export function replayDirectHistory(direction, { userId = globalThis.game?.user?
     if (!layout) { notify(t("JN.History.Stale")); return false; }
     const actor = globalThis.game?.users?.get?.(userId)
       ?? (globalThis.game?.user?.id === userId ? globalThis.game.user : null);
-    if (changes.some(isAppearanceChange) && (!actor || !directModeWritable(actor))) {
+    if (!actor || !directModeWritable(actor)) {
       notify(t("JN.History.Failed"));
       return false;
     }

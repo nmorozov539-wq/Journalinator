@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { installFoundry, JournalEntryPage, makeContainers, makeUser } from "./fake-foundry.mjs";
 import { MAX_ACCEPTED_TRANSFERS, privateStore } from "../scripts/store/private-store.mjs";
-import { reconcileDirectPermissions } from "../scripts/store/direct-permissions.mjs";
+import {
+  reconcileDirectPermissions, revokeDirectPermissions
+} from "../scripts/store/direct-permissions.mjs";
 import { MODULE_ID } from "../scripts/store/write-mode.mjs";
 import { TEST_SUB_BOARDS } from "./board-fixtures.mjs";
 import { MAX_PENDING_PER_SENDER } from "../scripts/store/private-store/transfers.mjs";
@@ -85,7 +87,7 @@ function useDetachedDatabase(containers, intercept = null) {
   };
 }
 
-async function setupDirect(extraUsers = []) {
+async function setupDirect(extraUsers = [], { enableConsent = true } = {}) {
   const gm = makeUser("DirectXferGM000001", { isGM: true, name: "GM" });
   const alice = makeUser("DirectXferAlice01", { name: "Alice" });
   const bob = makeUser("DirectXferBob0001", { name: "Bob" });
@@ -98,8 +100,12 @@ async function setupDirect(extraUsers = []) {
   });
   const containers = await makeContainers(env, { boards: TEST_SUB_BOARDS });
   containers.private.ownership = { default: 0 };
-  await game.settings.set(MODULE_ID, "allowPlayersEditMainDesk", true);
-  assert.equal((await reconcileDirectPermissions()).ok, true);
+  if (enableConsent) {
+    await game.settings.set(MODULE_ID, "allowPlayersEditMainDesk", true);
+    assert.equal((await reconcileDirectPermissions()).ok, true);
+  } else {
+    await game.settings.set(MODULE_ID, "allowPlayersEditMainDesk", false);
+  }
   assert.deepEqual((await privateStore.provisionEligible()).failures, []);
   for (const user of [alice, bob, carol, ...extras]) {
     const page = privateStore.activeFor(user.id);
@@ -1561,4 +1567,193 @@ test("inbox sender index fails closed instead of using a partial scan after an e
   assert.deepEqual(inbox, [],
     "a failed scan returns no sender entries rather than the already-yielded prefix");
   assert.equal(privateStore.directInbox().length, 1, "healthy reads resume after the exception");
+});
+
+test("private transfers route before shared consent/context gates while shared actions stay gated", async () => {
+  const { gm, alice, bob, carol } = await setupDirect([], { enableConsent: false });
+  assert.notEqual(game.settings.get(MODULE_ID, "allowPlayersEditMainDesk"), true,
+    "Main desk editing was never enabled");
+  assert.equal(gm.active, false, "GM is offline");
+
+  const sourceId = await seedPrivateNote(alice, "# Never Consented\n\nPrivate send");
+  assert.ok(outboxPage(alice));
+  game.user = alice;
+  const sent = await socket.requestEditReply({
+    type: "sendPrivateTransfer", toUserId: bob.id, noteIds: [sourceId],
+    operationId: "NeverConsent001"
+  });
+  assert.equal(sent.type, "privateTransferApplied");
+  assert.equal(sent.action, "sent");
+  assert.equal(outboxState(alice).offers.NeverConsent001.recipientId, bob.id);
+
+  game.user = bob;
+  const inbox = privateStore.directInbox();
+  assert.equal(inbox.length, 1);
+  const accepted = await socket.requestEditReply({
+    type: "acceptPrivateTransfer", transferId: inbox[0].id,
+    fingerprint: inbox[0].fingerprint
+  });
+  assert.equal(accepted.type, "privateTransferApplied");
+  assert.equal(accepted.action, "accepted");
+  const delivered = Object.values(privateNotes(bob))
+    .find(note => note.body === "# Never Consented\n\nPrivate send");
+  assert.ok(delivered, "accepted private transfer imports the note");
+  assert.equal(delivered.authorId, alice.id);
+  assert.deepEqual(privateStore.directInbox(), []);
+
+  game.user = alice;
+  const secondSource = await seedPrivateNote(alice, "# Never Consented Decline\n\nSecond",
+    { x: 520 });
+  const secondSent = await socket.requestEditReply({
+    type: "sendPrivateTransfer", toUserId: bob.id, noteIds: [secondSource],
+    operationId: "NeverConsent002"
+  });
+  assert.equal(secondSent.type, "privateTransferApplied");
+  game.user = bob;
+  const secondInbox = privateStore.directInbox();
+  assert.equal(secondInbox.length, 1);
+  const declined = await socket.requestEditReply({
+    type: "declinePrivateTransfer", transferId: secondInbox[0].id,
+    fingerprint: secondInbox[0].fingerprint
+  });
+  assert.equal(declined.type, "privateTransferApplied");
+  assert.equal(declined.action, "declined");
+  assert.equal(outboxState(bob).decisions[secondInbox[0].id]?.decision, "declined");
+  assert.equal(Object.values(privateNotes(bob))
+    .some(note => note.body === "# Never Consented Decline\n\nSecond"), false);
+  assert.deepEqual(privateStore.directInbox(), []);
+
+  game.user = alice;
+  const spoofed = await socket.requestEditReply({
+    type: "sendPrivateTransfer", toUserId: bob.id, noteIds: [sourceId],
+    operationId: "SpoofNever000001", fromUserId: bob.id
+  });
+  assert.equal(spoofed.type, "privateTransferRejected");
+  assert.equal(spoofed.reason, "forbidden");
+  assert.equal(outboxState(alice).offers.SpoofNever000001, undefined);
+
+  const thirdSource = await seedPrivateNote(alice, "# Never Consented Spoof\n\nThird",
+    { x: 620 });
+  const thirdSent = await socket.requestEditReply({
+    type: "sendPrivateTransfer", toUserId: bob.id, noteIds: [thirdSource],
+    operationId: "NeverConsent003"
+  });
+  assert.equal(thirdSent.type, "privateTransferApplied");
+  game.user = bob;
+  const pending = privateStore.directInbox()[0];
+  assert.ok(pending);
+  game.user = carol;
+  for (const type of ["acceptPrivateTransfer", "declinePrivateTransfer"]) {
+    const refused = await socket.requestEditReply({
+      type, transferId: pending.id, fingerprint: pending.fingerprint,
+      toUserId: bob.id
+    });
+    assert.equal(refused.type, "privateTransferRejected");
+    assert.equal(refused.reason, "notYours");
+  }
+  game.user = bob;
+  assert.deepEqual(privateStore.directInbox().map(item => item.id), [pending.id]);
+  assert.equal(Object.values(privateNotes(bob))
+    .some(note => note.body === "# Never Consented Spoof\n\nThird"), false);
+
+  // Publishing, shared→private and ordinary shared writes remain behind the shared gate.
+  game.user = alice;
+  const publish = await socket.requestEditReply({
+    type: "publishPrivateNotes", noteIds: [sourceId], target: "shared"
+  });
+  assert.equal(publish.type, "timeout");
+  const sharedToPrivate = await socket.requestEditReply({
+    type: "sendSharedToPrivate", toUserId: bob.id, noteIds: ["MissingSharedNote"],
+    operationId: "NeverShared00001"
+  });
+  assert.equal(sharedToPrivate.type, "timeout");
+  assert.equal(outboxState(alice).offers.NeverShared00001, undefined);
+  const create = await socket.requestEditReply({
+    type: "createNote", body: "# Blocked without consent", layout: "plain", skin: SKIN,
+    x: 100, y: 100
+  });
+  assert.equal(create.type, "timeout");
+  const pin = await socket.requestEditReply({
+    type: "boardPinAction", action: { type: "add", x: 200, y: 200 }
+  });
+  assert.equal(pin.type, "timeout");
+});
+
+test("pending private offers remain acceptable and declinable after real shared revocation", async () => {
+  const { gm, alice, bob, carol } = await setupDirect();
+  const acceptSource = await seedPrivateNote(alice, "# After Revoke Accept\n\nDelivered");
+  const declineSource = await seedPrivateNote(alice, "# After Revoke Decline\n\nRefused",
+    { x: 520 });
+  game.user = alice;
+  const sentAccept = await socket.requestEditReply({
+    type: "sendPrivateTransfer", toUserId: bob.id, noteIds: [acceptSource],
+    operationId: "RevokeAccept0001"
+  });
+  assert.equal(sentAccept.type, "privateTransferApplied");
+  const sentDecline = await socket.requestEditReply({
+    type: "sendPrivateTransfer", toUserId: carol.id, noteIds: [declineSource],
+    operationId: "RevokeDecline001"
+  });
+  assert.equal(sentDecline.type, "privateTransferApplied");
+
+  game.user = gm;
+  gm.active = true;
+  await game.settings.set(MODULE_ID, "allowPlayersEditMainDesk", false);
+  const revoked = await revokeDirectPermissions();
+  assert.equal(revoked.ok, true);
+  assert.equal(revoked.restored, true);
+  gm.active = false;
+
+  game.user = alice;
+  const blockedCreate = await socket.requestEditReply({
+    type: "createNote", body: "# Blocked after revoke", layout: "plain", skin: SKIN,
+    x: 100, y: 100
+  });
+  assert.equal(blockedCreate.type, "timeout");
+
+  game.user = bob;
+  const bobInbox = privateStore.directInbox();
+  assert.equal(bobInbox.length, 1);
+  const acceptItem = bobInbox[0];
+  game.user = carol;
+  for (const type of ["acceptPrivateTransfer", "declinePrivateTransfer"]) {
+    const spoofed = await socket.requestEditReply({
+      type, transferId: acceptItem.id, fingerprint: acceptItem.fingerprint,
+      toUserId: bob.id
+    });
+    assert.equal(spoofed.type, "privateTransferRejected");
+    assert.equal(spoofed.reason, "notYours");
+  }
+  game.user = bob;
+  assert.deepEqual(privateStore.directInbox().map(item => item.id), [acceptItem.id]);
+  assert.equal(Object.values(privateNotes(bob))
+    .some(note => note.body === "# After Revoke Accept\n\nDelivered"), false);
+
+  const accepted = await socket.requestEditReply({
+    type: "acceptPrivateTransfer", transferId: acceptItem.id,
+    fingerprint: acceptItem.fingerprint
+  });
+  assert.equal(accepted.type, "privateTransferApplied");
+  assert.equal(accepted.action, "accepted");
+  assert.equal(accepted.count, 1);
+  const delivered = Object.values(privateNotes(bob))
+    .find(note => note.body === "# After Revoke Accept\n\nDelivered");
+  assert.ok(delivered);
+  assert.equal(delivered.authorId, alice.id);
+  assert.deepEqual(privateStore.directInbox(), []);
+
+  game.user = carol;
+  const carolInbox = privateStore.directInbox();
+  assert.equal(carolInbox.length, 1);
+  const declineItem = carolInbox[0];
+  const declined = await socket.requestEditReply({
+    type: "declinePrivateTransfer", transferId: declineItem.id,
+    fingerprint: declineItem.fingerprint
+  });
+  assert.equal(declined.type, "privateTransferApplied");
+  assert.equal(declined.action, "declined");
+  assert.equal(outboxState(carol).decisions[declineItem.id]?.decision, "declined");
+  assert.equal(Object.values(privateNotes(carol))
+    .some(note => note.body === "# After Revoke Decline\n\nRefused"), false);
+  assert.deepEqual(privateStore.directInbox(), []);
 });

@@ -966,3 +966,59 @@ test("direct history stays bounded to the newest 100 steps", async () => {
   assert.equal(state().canUndo, false);
   assert.equal(await undo(), false);
 });
+
+test("all shared history replay requires direct mode write access, even for the GM", async () => {
+  game.user = gm;
+  const note = await createNote("# GM gated history", 10, 20);
+  resetHistory();
+  const { result: first, recorded: firstRecorded } = await applyWrite({
+    type: "moveCard", noteId: note, x: 100, y: 110
+  });
+  assert.equal(first, true);
+  assert.equal(firstRecorded, true);
+  const { result: second, recorded: secondRecorded } = await applyWrite({
+    type: "moveCard", noteId: note, x: 200, y: 210
+  });
+  assert.equal(second, true);
+  assert.equal(secondRecorded, true);
+  assert.equal(cards()[note].x, 200);
+  assert.equal(cards()[note].y, 210);
+
+  // Leave both a past undo step and a future redo step available for the GM.
+  assert.equal(await undo(), true);
+  assert.equal(cards()[note].x, 100);
+  assert.equal(cards()[note].y, 110);
+  assert.equal(state().canUndo, true);
+  assert.equal(state().canRedo, true);
+
+  await game.settings.set(MODULE_ID, "allowPlayersEditMainDesk", false);
+  const originalLayoutUpdate = layout().update;
+  let layoutWrites = 0;
+  layout().update = async function (changes) {
+    layoutWrites += 1;
+    return originalLayoutUpdate.call(this, changes);
+  };
+  try {
+    notices = [];
+    assert.equal(await undo(), false, "GM undo is refused while direct mode is disabled");
+    assert.equal(await redo(), false, "GM redo is refused while direct mode is disabled");
+    assert.equal(cards()[note].x, 100, "blocked undo/redo leaves the position unchanged");
+    assert.equal(cards()[note].y, 110);
+    assert.equal(layoutWrites, 0, "refused replay performs no writes before refusing");
+    assert.equal(state().canUndo, true, "the blocked undo step remains available");
+    assert.equal(state().canRedo, true, "the blocked redo step remains available");
+    assert.ok(notices.length >= 2);
+    assert.ok(notices.every(message => /Undo\/Redo failed/.test(message)),
+      "disabled direct mode keeps the existing history failure reason");
+  } finally {
+    layout().update = originalLayoutUpdate;
+    await game.settings.set(MODULE_ID, "allowPlayersEditMainDesk", true);
+  }
+
+  assert.equal(await redo(), true, "redo succeeds after re-enable");
+  assert.equal(cards()[note].x, 200);
+  assert.equal(cards()[note].y, 210);
+  assert.equal(await undo(), true, "undo succeeds after re-enable");
+  assert.equal(cards()[note].x, 100);
+  assert.equal(cards()[note].y, 110);
+});
