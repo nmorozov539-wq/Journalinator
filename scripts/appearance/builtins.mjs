@@ -12,7 +12,9 @@ import {
 import { PAPERS, FONTS } from "../skins/registry.mjs";
 import { PIN_STYLES } from "../presentation.mjs";
 import { STAMP_COLORS, STAMP_IDS, stampUrl } from "../stamps.mjs";
+import { THREAD_MATERIAL_RECIPES } from "../link-thread.mjs";
 import { projectLegacyBackground, projectLegacyInterface } from "./legacy.mjs";
+import { FALLBACK_PIN_RECIPE, PAPER_SHADOW_EFFECT } from "./defaults.mjs";
 import { literalColor } from "./schema.mjs";
 
 const STYLIZED_ASSETS = "modules/fvtt-journalinator/assets/stylized";
@@ -56,37 +58,6 @@ const STAMP_LABELS = Object.freeze({
   paw: "Paw", alchemy: "Alchemy", "sword-shield": "Sword and shield",
   "amber-fleur": "Amber: Лилия", "amber-griffin": "Amber: Грифон",
   "amber-laurel": "Amber: Лавр", "amber-star": "Amber: Звезда"
-});
-
-const LINEN_MATERIAL = Object.freeze({
-  base: 3.4,
-  layers: Object.freeze([
-    { role: "shadow", widthFactor: 4.3, opacity: 0.5, dx: 0.7, dy: 1.5, dash: null, dashOffset: 0, color: "shadow" },
-    { role: "dark", widthFactor: 3.4, opacity: 1, dx: 0, dy: 0, dash: null, dashOffset: 0, color: "primary" },
-    { role: "core", widthFactor: 2.55, opacity: 1, dx: 0, dy: 0, dash: null, dashOffset: 0, color: "primary" },
-    { role: "highlight", widthFactor: 1, opacity: 0.74, dx: 0, dy: -0.65, dash: null, dashOffset: 0, color: "highlight" },
-    { role: "fine", widthFactor: 0.38, opacity: 0.7, dx: 0, dy: -0.9, dash: null, dashOffset: 0, color: "highlight" }
-  ])
-});
-
-const DOUBLE_MATERIAL = Object.freeze({
-  base: 3.9,
-  layers: Object.freeze([
-    { role: "shadow", widthFactor: 4.9, opacity: 0.55, dx: 0.8, dy: 1.6, dash: null, dashOffset: 0, color: "shadow" },
-    { role: "dark", widthFactor: 3.9, opacity: 1, dx: 0, dy: 0, dash: null, dashOffset: 0, color: "primary" },
-    { role: "strandA", widthFactor: 1.55, opacity: 1, dx: 0, dy: -0.65, dash: null, dashOffset: 0, color: "primary" },
-    { role: "strandB", widthFactor: 1.55, opacity: 0.94, dx: 0, dy: 0.65, dash: null, dashOffset: 0, color: "primary" },
-    { role: "highlightA", widthFactor: 0.8, opacity: 0.65, dx: 0, dy: -0.8, dash: [1.5, 2], dashOffset: 0, color: "highlight" },
-    { role: "highlightB", widthFactor: 0.65, opacity: 0.45, dx: 0, dy: 0.6, dash: [1.5, 2], dashOffset: 1.75, color: "highlight" }
-  ])
-});
-
-const PAPER_SHADOW = Object.freeze({
-  type: "shadow",
-  layers: Object.freeze([
-    { x: 2, y: 5, blur: 4, spread: 0, color: "#000000", opacity: 0.35 },
-    { x: 7, y: 12, blur: 12, spread: 0, color: "#000000", opacity: 0.18 }
-  ])
 });
 
 const RENDERER_SIZING = Object.freeze({
@@ -242,7 +213,7 @@ export function builtinDefinitions() {
   definitions.push(baseDefinition("edge-torn", "note-effect", "Torn edge", {
     type: "edge", shape: "torn", amount: 0.024
   }));
-  definitions.push(baseDefinition("shadow-paper", "note-effect", "Paper shadow", PAPER_SHADOW));
+  definitions.push(baseDefinition("shadow-paper", "note-effect", "Paper shadow", PAPER_SHADOW_EFFECT));
   definitions.push(baseDefinition("shadow-none", "note-effect", "No shadow", {
     type: "shadow", layers: []
   }));
@@ -250,14 +221,16 @@ export function builtinDefinitions() {
     type: "tilt", amplitude: 2
   }));
 
-  definitions.push(baseDefinition("link-linen", "link-material", "Waxed linen thread", LINEN_MATERIAL));
-  definitions.push(baseDefinition("link-double", "link-material", "Double strand thread", DOUBLE_MATERIAL));
+  definitions.push(baseDefinition("link-linen", "link-material", "Waxed linen thread",
+    THREAD_MATERIAL_RECIPES.linen));
+  definitions.push(baseDefinition("link-double", "link-material", "Double strand thread",
+    THREAD_MATERIAL_RECIPES.double));
 
   for (const style of PIN_STYLES) {
     definitions.push(baseDefinition(`pin-${style}`, "pin", PIN_STYLE_LABELS[style] ?? `${style} pin`, {
       artwork: { type: "builtin", style: style === "default" ? "enamel" : style },
-      size: { width: 56, height: 56 },
-      attachment: { x: 0.5, y: 0.5 }
+      size: { ...FALLBACK_PIN_RECIPE.size },
+      attachment: { ...FALLBACK_PIN_RECIPE.attachment }
     }));
   }
 

@@ -5,8 +5,14 @@ import LayoutModel from "./data/layout-model.mjs";
 import ActivityModel from "./data/activity-model.mjs";
 import HistoryModel from "./data/history-model.mjs";
 import { registerContainerSettings, ensureContainers, registerSidebarHiding } from "./store/containers.mjs";
-import { installPrivateSaveTransport, registerSocket } from "./socket.mjs";
+import {
+  allowPlayersEditMainDesk, ensureFreshSharedEditingConsent, reconcileDirectPermissions,
+  registerDirectPermissionSettings, revokeDirectPermissions
+} from "./store/direct-permissions.mjs";
+import { registerSocket } from "./socket.mjs";
+import { invalidateDirectEditSessions, restoreDirectEditConnection } from "./socket/direct-editor.mjs";
 import { registerHistoryHooks } from "./history.mjs";
+import { applyVisualThemeSettingChange } from "./app/visual-style.mjs";
 import { registerActivityHooks } from "./activity.mjs";
 import {
   broadcastAuthorityReset, initializeAuthority, startEditExpiry, startEditResync
@@ -15,7 +21,6 @@ import {
   authorityLockName, hasWriteAuthority, startWriteAuthority, suspendWriteAuthority
 } from "./socket/authority.mjs";
 import JournalApp, { isRestoringSceneControl } from "./app/journal-app.mjs";
-import { applyDefaultWood, WOOD_DEFAULT_SETTING } from './appearance/default-background.mjs';
 import { shouldOpenSceneControl } from "./app/scene-control.mjs";
 import { privateStore, startPrivateTransferExpiry } from "./store/private-store.mjs";
 import { t } from "./i18n.mjs";
@@ -33,6 +38,56 @@ const MODULE_ID = "fvtt-journalinator";
  * closed instance is never rendered again (Foundry keeps no usable closed instance for us).
  */
 let journalApp = null;
+let permissionMaintenanceTail = Promise.resolve();
+
+/** Only the elected active GM tab with write authority may maintain shared ownership. */
+function canMaintainSharedPermissions() {
+  return !!globalThis.game?.user?.isGM
+    && globalThis.game?.users?.activeGM?.id === globalThis.game.user.id
+    && hasWriteAuthority();
+}
+
+/** Serialize consent-driven account/grant maintenance across startup, reconnect and hooks. */
+function queueSharedPermissionMaintenance({ notify = true, forceRevoke = false } = {}) {
+  const run = permissionMaintenanceTail.then(() => maintainSharedPermissions({ notify, forceRevoke }));
+  permissionMaintenanceTail = run.catch(() => {});
+  return run;
+}
+
+async function maintainSharedPermissions({ notify = true, forceRevoke = false } = {}) {
+  if (!canMaintainSharedPermissions()) return null;
+  const game = globalThis.game;
+  const consent = !forceRevoke && allowPlayersEditMainDesk(game);
+  if (!consent) {
+    try {
+      const result = await revokeDirectPermissions({ user: game.user, game });
+      if (result?.ok === false) {
+        console.error("Journalinator: restoring Main desk permissions failed",
+          result.failures ?? result.reason);
+        if (notify) ui.notifications?.error(t("JN.Direct.PermissionsFailed"));
+      } else if (result?.restored && notify) {
+        ui.notifications?.info(t("JN.Direct.PermissionsRestored"));
+      }
+      return result;
+    } catch (error) {
+      console.error("Journalinator: restoring Main desk permissions failed", error);
+      if (notify) ui.notifications?.error(t("JN.Direct.PermissionsFailed"));
+      return null;
+    }
+  }
+  try {
+    const result = await reconcileDirectPermissions({ user: game.user, game });
+    if (result?.ok === false) {
+      console.error("Journalinator: direct-mode permissions were only partly applied", result.failures);
+      if (notify) ui.notifications?.error(t("JN.Direct.PermissionsFailed"));
+    }
+    return result;
+  } catch (error) {
+    console.error("Journalinator: direct-mode permissions were not applied", error);
+    if (notify) ui.notifications?.error(t("JN.Direct.PermissionsFailed"));
+    return null;
+  }
+}
 
 Hooks.on("journalinatorAppClosed", app => {
   if (journalApp === app) journalApp = null;
@@ -77,8 +132,17 @@ Hooks.once("init", () => {
     [`${MODULE_ID}.history`]: HistoryModel
   });
   registerContainerSettings();
+  // Foundry localizes the name and choice keys when rendering client settings.
   game.settings.register(MODULE_ID, "visualStyle", {
-    scope: "client", config: false, type: String, default: "fantasy"
+    name: "JN.VisualStyle.BoardNoteStyle",
+    scope: "client", config: true, type: String, default: "fantasy",
+    choices: {
+      fantasy: "JN.VisualStyle.Fantasy",
+      standard: "JN.VisualStyle.Standard"
+    },
+    onChange: value => {
+      applyVisualThemeSettingChange(value, globalThis.document);
+    }
   });
   game.settings.register(MODULE_ID, "canvasGrid", {
     scope: "client", config: false, type: Boolean, default: true
@@ -89,7 +153,6 @@ Hooks.once("init", () => {
   game.settings.register(MODULE_ID, "boardTheme", {
     scope: "client", config: false, type: String, default: "dark-wood"
   });
-  game.settings.register(MODULE_ID,WOOD_DEFAULT_SETTING,{scope:'client',config:false,type:Boolean,default:false});
   // The viewer's one note-creation default, shared by the shared and private canvases.
   game.settings.register(MODULE_ID, "noteCreation", {
     scope: "client", config: false, type: Object, default: {}
@@ -100,6 +163,25 @@ Hooks.once("init", () => {
     name: t("JN.Settings.PinsEnabled"),
     hint: t("JN.Settings.PinsEnabledHint"),
     scope: "world", config: true, type: Boolean, default: true
+  });
+  registerDirectPermissionSettings({
+    onConsentChange: value => {
+      void queueSharedPermissionMaintenance({ forceRevoke: value === false });
+    }
+  });
+  Hooks.on("updateSetting", setting => {
+    const fullKey = `${MODULE_ID}.allowPlayersEditMainDesk`;
+    const key = setting?.key;
+    const matches = key === fullKey
+      || key === "allowPlayersEditMainDesk"
+      || setting?.id === fullKey;
+    if (!matches) return;
+    const value = setting?.value;
+    if (value === false) {
+      void queueSharedPermissionMaintenance({ forceRevoke: true });
+    } else if (value === true) {
+      void queueSharedPermissionMaintenance();
+    }
   });
   // The link pen: the look new threads start with, plus the player's saved presets.
   game.settings.register(MODULE_ID, "linkPen", {
@@ -171,7 +253,13 @@ Hooks.once("ready", async () => {
       if (!authorityBootstrapped || game.users?.activeGM?.id !== game.user.id) return;
       initializeAuthority();
       broadcastAuthorityReset();
-      void ensureContainers().then(() => privateStore.initializePendingAssignments()).catch(error =>
+      void ensureContainers().then(async () => {
+        await queueSharedPermissionMaintenance();
+        await privateStore.initializePendingAssignments();
+        await privateStore.orphanMissingUsers();
+        const result = await privateStore.provisionEligible();
+        if (result.failures.length) console.error("Journalinator: private provisioning needs repair", result.failures);
+      }).catch(error =>
         console.error("Journalinator: authority could not prepare containers", error));
     }
   });
@@ -180,21 +268,76 @@ Hooks.once("ready", async () => {
     game.socket?.on("disconnect", suspendWriteAuthority);
     game.socket?.on("connect", prepareAuthority);
   }
+  game.socket?.on("disconnect", () => {
+    invalidateDirectEditSessions();
+  });
+  game.socket?.on("connect", restoreDirectEditConnection);
   await authority.ready;
   authorityBootstrapped = true;
-  if (game.users?.activeGM?.id === game.user.id && hasWriteAuthority()) await ensureContainers();
+  const canConfigure = () => game.user.isGM && game.users?.activeGM?.id === game.user.id && hasWriteAuthority();
+  const containersBeforeSetup = game.settings?.get?.(MODULE_ID, "containerIds") ?? null;
+  const freshWorld = !containersBeforeSetup?.shared;
+  if (canConfigure()) {
+    await ensureContainers();
+  }
+  if (freshWorld && canConfigure() && !allowPlayersEditMainDesk(game)) {
+    await ensureFreshSharedEditingConsent({ game, isAuthorized: canConfigure });
+  }
+  if (canConfigure()) {
+    const result = await queueSharedPermissionMaintenance();
+    if (freshWorld && allowPlayersEditMainDesk(game) && result?.ok) {
+      ui.notifications?.info(t("JN.Direct.DefaultSetup"));
+    }
+  }
   if (game.users?.activeGM?.id === game.user.id && hasWriteAuthority()) {
     try {
       await privateStore.initializePendingAssignments();
       await privateStore.orphanMissingUsers();
+      const result = await privateStore.provisionEligible();
+      if (result.failures.length) {
+        console.error("Journalinator: private provisioning needs repair", result.failures);
+        ui.notifications?.error(t("JN.Private.ProvisionPartial"));
+      }
     } catch (error) {
       // Partial cleanup is retried by the next user removal or GM reload; never block module
       // startup on one undeliverable workspace.
       console.error("Journalinator: private workspace recovery was partial", error, error.failures);
     }
   }
+  // User hooks are installed before the slower appearance/socket startup. A promotion or
+  // demotion that arrives while the GM is still booting must not be missed until the next user
+  // event; the catch-up reconcile at the end covers changes that raced the initial pass.
+  Hooks.on("deleteUser", user => {
+    if (game.users?.activeGM?.id !== game.user.id || !hasWriteAuthority()) return;
+    privateStore.orphanUser(user.id).catch(err =>
+      console.error("Journalinator: private workspace orphan failed", err, err?.failures));
+  });
+  // A user created, promoted or demoted while direct mode is active must not wait for a GM
+  // reload to receive or lose the shared grants. Debounce the three user hooks; only the active
+  // GM tab with write authority reconciles.
+  let userReconcileTimer = null;
+  const scheduleUserReconcile = () => {
+    if (!game.user?.isGM) return;
+    clearTimeout(userReconcileTimer);
+    userReconcileTimer = setTimeout(() => {
+      if (game.users?.activeGM?.id !== game.user.id || !hasWriteAuthority()) return;
+      void (async () => {
+        await queueSharedPermissionMaintenance();
+        const provision = await privateStore.provisionEligible();
+        if (provision.failures.length) {
+          console.error("Journalinator: private provisioning needs repair", provision.failures);
+          ui.notifications?.error(t("JN.Private.ProvisionPartial"));
+        }
+      })().catch(error =>
+        console.error("Journalinator: direct-mode user reconcile failed", error));
+    }, 400);
+    userReconcileTimer?.unref?.();
+  };
+  Hooks.on("createUser", scheduleUserReconcile);
+  Hooks.on("updateUser", scheduleUserReconcile);
+  Hooks.on("deleteUser", scheduleUserReconcile);
+
   registerSocket();
-  installPrivateSaveTransport();
   registerHistoryHooks();
   registerActivityHooks();
   startEditExpiry();
@@ -202,15 +345,16 @@ Hooks.once("ready", async () => {
   startPrivateTransferExpiry();
   Hooks.callAll("journalinatorRegisterThemes", game.journalinator?.themes);
   await startAppearanceRuntime();
-  try {
-    await applyDefaultWood({settings:game.settings,user:game.user,activeGM:game.users.activeGM,
-      appearance:game.journalinator?.appearance});
-  } catch(error) { console.warn('Journalinator: default background could not be applied',error); }
-  Hooks.on("deleteUser", user => {
-    if (game.users?.activeGM?.id !== game.user.id || !hasWriteAuthority()) return;
-    privateStore.orphanUser(user.id).catch(err =>
-      console.error("Journalinator: private workspace orphan failed", err, err?.failures));
-  });
+  // Catch changes that raced the first reconcile before the user listeners were installed.
+  if (game.users?.activeGM?.id === game.user.id && hasWriteAuthority()) {
+    try {
+      await queueSharedPermissionMaintenance({ notify: false });
+      const provision = await privateStore.provisionEligible();
+      if (provision.failures.length) console.error("Journalinator: private provisioning needs repair", provision.failures);
+    } catch (error) {
+      console.error("Journalinator: direct-mode catch-up reconcile failed", error);
+    }
+  }
 });
 
 Hooks.on("getSceneControlButtons", controls => {

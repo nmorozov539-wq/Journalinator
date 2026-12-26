@@ -72,7 +72,7 @@ function snapshotFrom(entry) {
  * mutated. An absent/deleted note id is a no-op. A body already newest is a
  * no-op, matching the shared ring.
  */
-export function appendPrivateSnapshot(workspace, noteId, entry) {
+export function appendPrivateSnapshot(workspace, noteId, entry, { mutate = false } = {}) {
   if (typeof noteId !== "string" || !noteId) {
     return { workspace, entry: null, recorded: false };
   }
@@ -83,7 +83,8 @@ export function appendPrivateSnapshot(workspace, noteId, entry) {
   const snapshot = snapshotFrom(entry);
   const next = appendHistorySnapshot(list, snapshot);
   if (!next) return { workspace, entry: null, recorded: false };
-  const result = withHistory(workspace);
+  const result = mutate ? (isObject(workspace) ? workspace : {}) : withHistory(workspace);
+  if (mutate && !isObject(result.history)) result.history = {};
   result.history[noteId] = next;
   return { workspace: result, entry: next[0], recorded: true };
 }
@@ -93,7 +94,9 @@ export function appendPrivateSnapshot(workspace, noteId, entry) {
  * 60-second cooldown unless `force` is set. Pre-restore/session-end callers pass
  * `force`; abandoned/missing bodies remain no-ops.
  */
-export function checkpointPrivateHistory(workspace, noteId, entry, { now, force = false } = {}) {
+export function checkpointPrivateHistory(workspace, noteId, entry, {
+  now, force = false, mutate = false
+} = {}) {
   if (!isObject(entry) || typeof entry.body !== "string") {
     return { workspace, entry: null, recorded: false };
   }
@@ -105,20 +108,20 @@ export function checkpointPrivateHistory(workspace, noteId, entry, { now, force 
   if (!force && list.length && at - list[0].at < CHECKPOINT_MS) {
     return { workspace, entry: null, recorded: false };
   }
-  return appendPrivateSnapshot(workspace, noteId, { ...entry, at });
+  return appendPrivateSnapshot(workspace, noteId, { ...entry, at }, { mutate });
 }
 
 /**
  * Removes history for permanently deleted notes only. Trashing a note keeps its
  * history entry, so callers must not invoke this on soft delete.
  */
-export function deletePrivateHistory(workspace, noteIds) {
+export function deletePrivateHistory(workspace, noteIds, { mutate = false } = {}) {
   const ids = (Array.isArray(noteIds) ? noteIds : [noteIds])
     .filter(id => typeof id === "string" && id);
   if (!ids.length || !isObject(workspace?.history)) {
     return { workspace, removed: 0 };
   }
-  const result = withHistory(workspace);
+  const result = mutate ? workspace : withHistory(workspace);
   let removed = 0;
   for (const id of ids) {
     if (Object.hasOwn(result.history, id)) {

@@ -470,7 +470,7 @@ test("moving and resizing an isolated card preserve unrelated thread geometry", 
     canvas.update(notes, layout);
     assert.equal(canvas.linkGroupEls.get("IsoLink000000001"), link);
     assert.equal(path.getAttribute("d"), d);
-    assert.equal(canvas.svg.querySelector("mask"), null);
+    assert.ok(canvas.svg.querySelector("mask"), "the shared fade mask remains mounted");
   } finally {
     canvas.disconnectGeometry();
     canvas.root.remove();
@@ -630,6 +630,228 @@ test("a distant waypoint and its hit path move together on a stationary board", 
     canvas.update(board.notes, board.layout);
     assert.equal(marker.getAttribute("cx"), "500");
     assert.equal(hit.getAttribute("d"), original);
+  } finally {
+    canvas.disconnectGeometry();
+    canvas.root.remove();
+  }
+});
+
+test("geometry-only frames skip link resolution, toolbar work and untouched threads", () => {
+  const board = makePerfBoard();
+  const movingId = board.notes[10]._id;
+  board.layout.cards[movingId].sizing = { mode: "manual", width: 220, minHeight: 120 };
+  const canvas = mount();
+  const view = dom.window;
+  const originalRaf = view.requestAnimationFrame;
+  const originalCancel = view.cancelAnimationFrame;
+  let queued = null;
+  try {
+    canvas.update(board.notes, board.layout);
+    let resolves = 0;
+    const resolve = canvas._resolveLinkAppearance.bind(canvas);
+    canvas._resolveLinkAppearance = (...args) => { resolves += 1; return resolve(...args); };
+    let toolbars = 0;
+    const toolbar = canvas.inspector.syncFloatingToolbar.bind(canvas.inspector);
+    canvas.inspector.syncFloatingToolbar = (...args) => { toolbars += 1; return toolbar(...args); };
+
+    let dependent = null, unrelated = null, unrelatedGroup = null;
+    for (const note of board.notes) {
+      for (const link of note.system.links ?? []) {
+        if (note._id === movingId || link.targetId === movingId) dependent ??= link;
+        else if (!unrelated) {
+          unrelated = link;
+          unrelatedGroup = canvas.linkGroupEls.get(String(link.id));
+        }
+      }
+    }
+    assert.ok(dependent && unrelated && unrelatedGroup);
+    const dependentGroup = canvas.linkGroupEls.get(String(dependent.id));
+    const dependentPath = dependentGroup.querySelector(".jn-thread-layer");
+    const beforeDependent = dependentPath.getAttribute("d");
+    const beforeUnrelated = unrelatedGroup.querySelector(".jn-thread-layer").getAttribute("d");
+    const beforeMask = canvas.maskShapeEls.get(movingId).getAttribute("points");
+    const card = canvas.cardEls.get(movingId);
+    const x = Number.parseFloat(card.style.left) || board.layout.cards[movingId].x;
+    const y = Number.parseFloat(card.style.top) || board.layout.cards[movingId].y;
+
+    // Run the real scheduled geometry pass: card pointermovement queues one rAF frame.
+    view.requestAnimationFrame = callback => { queued = callback; return 4242; };
+    view.cancelAnimationFrame = () => {};
+    let geometryOnlySeen = null;
+    const refresh = canvas.refreshGeometry.bind(canvas);
+    canvas.refreshGeometry = options => {
+      geometryOnlySeen = options;
+      return refresh(options);
+    };
+    card.style.left = `${x + 137}px`;
+    card.style.top = `${y + 73}px`;
+    canvas.scheduleGeometry();
+    assert.equal(typeof queued, "function", "the drag queued one geometry frame");
+    queued(16);
+    queued = null;
+
+    assert.equal(geometryOnlySeen?.geometryOnly, true, "scheduled geometry marks itself geometry-only");
+    assert.equal(toolbars, 0, "a geometry-only frame does not resynchronize the toolbar");
+    assert.equal(canvas.linkGroupEls.get(String(dependent.id)), dependentGroup,
+      "the moved card's thread keeps its SVG group");
+    assert.notEqual(dependentPath.getAttribute("d"), beforeDependent,
+      "the moved card's thread follows the new position");
+    assert.equal(unrelatedGroup.querySelector(".jn-thread-layer").getAttribute("d"), beforeUnrelated,
+      "an unrelated thread is not rebuilt or repainted");
+    assert.notEqual(canvas.maskShapeEls.get(movingId).getAttribute("points"), beforeMask,
+      "the fade mask silhouette follows the moved card");
+    assert.equal(resolves, 0, "geometry-only frames do not resolve every link appearance");
+  } finally {
+    view.requestAnimationFrame = originalRaf;
+    view.cancelAnimationFrame = originalCancel;
+    canvas.disconnectGeometry();
+    canvas.root.remove();
+  }
+});
+
+test("geometry-only card drags keep exact pointer position without layout reads or hover hit tests", () => {
+  const board = makePerfBoard({ noteCount: 30, linkCount: 8, pinCount: 12, stampCount: 0 });
+  const canvas = mount();
+  const view = dom.window;
+  const originalRaf = view.requestAnimationFrame;
+  const originalCancel = view.cancelAnimationFrame;
+  let queued = [];
+  try {
+    canvas.update(board.notes, board.layout);
+    canvas.hasCentered = true;
+    canvas.setView({ x: 0, y: 0, k: 1 });
+    canvas.callbacks.onRouteNoteOnLink = () => {};
+    const movingId = board.notes[10]._id;
+    const card = canvas.cardEls.get(movingId);
+    assert.ok(card);
+    let layoutReads = 0;
+    Object.defineProperty(canvas.root, "clientWidth", {
+      configurable: true, get() { layoutReads += 1; return 1200; }
+    });
+    Object.defineProperty(canvas.root, "clientHeight", {
+      configurable: true, get() { layoutReads += 1; return 800; }
+    });
+    Object.defineProperty(card, "offsetWidth", {
+      configurable: true, get() { layoutReads += 1; return 300; }
+    });
+    Object.defineProperty(card, "offsetHeight", {
+      configurable: true, get() { layoutReads += 1; return 160; }
+    });
+    let hitCalls = 0;
+    const doc = canvas.root.ownerDocument;
+    doc.elementFromPoint = () => { hitCalls += 1; return null; };
+    let toolbars = 0;
+    const toolbar = canvas._syncFloatingToolbar.bind(canvas);
+    canvas._syncFloatingToolbar = (...args) => { toolbars += 1; return toolbar(...args); };
+    let resolves = 0;
+    const resolve = canvas._resolveLinkAppearance.bind(canvas);
+    canvas._resolveLinkAppearance = (...args) => { resolves += 1; return resolve(...args); };
+    view.requestAnimationFrame = callback => { queued.push(callback); return queued.length; };
+    view.cancelAnimationFrame = () => {};
+    const flushFrame = () => {
+      const callbacks = queued;
+      queued = [];
+      for (const callback of callbacks) callback(16);
+    };
+    const pointerEvent = (target, type, x, y) => target.dispatchEvent(new MouseEvent(type, {
+      bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y
+    }));
+    const originX = Number.parseFloat(card.style.left) || board.layout.cards[movingId].x;
+    const originY = Number.parseFloat(card.style.top) || board.layout.cards[movingId].y;
+    const initialLeft = card.style.left;
+    const initialTop = card.style.top;
+    const zoom = canvas.view.k;
+    pointerEvent(card, "pointerdown", 300, 300);
+    layoutReads = hitCalls = toolbars = resolves = 0;
+    for (let step = 1; step <= 55; step++) {
+      const x = 300 + step * 3;
+      const y = 300 + (step % 9) * 2;
+      pointerEvent(canvas.root, "pointermove", x, y);
+      if (step === 1) {
+        assert.equal(card.style.left, initialLeft,
+          "the first 5px stays below the drag threshold");
+        assert.equal(card.style.top, initialTop);
+        assert.equal(queued.length, 0, "a sub-threshold move queues no live frame");
+        flushFrame();
+        continue;
+      }
+      assert.equal(card.style.left, `${originX + (step * 3) / zoom}px`,
+        "card follows the cursor immediately on pointermove");
+      assert.equal(card.style.top, `${originY + ((step % 9) * 2) / zoom}px`);
+      flushFrame();
+    }
+    assert.equal(queued.length, 0, "one geometry frame is consumed per move");
+    assert.equal(layoutReads, 0, "live drag geometry performs no layout reads");
+    assert.equal(hitCalls, 0, "live card moves perform no elementFromPoint hit tests");
+    assert.equal(toolbars, 0, "live drag frames do not resynchronize the toolbar");
+    assert.equal(resolves, 0, "live drag frames do not resolve link appearance");
+    canvas.callbacks.onRouteNoteOnLink = null;
+    pointerEvent(canvas.root, "pointerup", 465, 310);
+    flushFrame();
+    assert.equal(hitCalls, 1, "drop restores hover with one hit test");
+    assert.ok(toolbars >= 1, "drop settles the toolbar");
+  } finally {
+    view.requestAnimationFrame = originalRaf;
+    view.cancelAnimationFrame = originalCancel;
+    canvas.disconnectGeometry();
+    canvas.root.remove();
+  }
+});
+
+test("geometry-only movement updates pins and pin links without touching stationary pins", () => {
+  const board = makePerfBoard({ noteCount: 2, linkCount: 1, pinCount: 1, stampCount: 0 });
+  const [back, front] = board.notes;
+  const backId = back._id;
+  const freePinId = Object.keys(board.layout.pins)[0];
+  for (const note of [back, front]) {
+    const card = board.layout.cards[note._id];
+    card.rotation = 0;
+    card.sizing = { mode: "manual", width: 220, minHeight: 120 };
+    card.anchors = { main: { kind: "main", x: 0.5, y: 0 } };
+  }
+  Object.assign(board.layout.cards[backId], { x: 100, y: 100 });
+  Object.assign(board.layout.cards[front._id], { x: 50, y: 70 });
+  board.layout.pinLinks = {
+    GeometryPinLink: { source: `n:${backId}:main`, target: `p:${freePinId}` }
+  };
+  const canvas = mount();
+  try {
+    canvas.pinsEnabled = true;
+    canvas.update(board.notes, board.layout);
+    const backPin = canvas.pinLayer.querySelector(`[data-pin-ref="n:${backId}:main"]`);
+    const frontPin = canvas.pinLayer.querySelector(`[data-pin-ref="n:${front._id}:main"]`);
+    const freePin = canvas.pinLayer.querySelector(`[data-pin-ref="p:${freePinId}"]`);
+    const hit = canvas.pinLinkEls.get("GeometryPinLink")?.hit;
+    assert.ok(backPin && frontPin && freePin && hit, "fixture rendered its pins and pin link");
+    assert.equal(backPin.classList.contains("jn-pin-occluded"), true,
+      "the rear card pin starts covered by the front card");
+    const beforeBackLeft = backPin.style.left;
+    const beforeFreeLeft = freePin.style.left;
+    const beforeFrontLeft = frontPin.style.left;
+    const beforePath = hit.getAttribute("d");
+    let resolves = 0;
+    const resolve = canvas._resolveLinkAppearance.bind(canvas);
+    canvas._resolveLinkAppearance = (...args) => { resolves += 1; return resolve(...args); };
+
+    const backCard = canvas.cardEls.get(backId);
+    const originalLeft = backCard.style.left;
+    backCard.style.left = `${Number.parseFloat(originalLeft) + 500}px`;
+    canvas.refreshGeometry({ geometryOnly: true });
+
+    assert.notEqual(backPin.style.left, beforeBackLeft, "the moving card's attached pin follows");
+    assert.equal(freePin.style.left, beforeFreeLeft, "a stationary free pin is left untouched");
+    assert.equal(frontPin.style.left, beforeFrontLeft, "an unrelated attached pin is left untouched");
+    assert.equal(backPin.classList.contains("jn-pin-occluded"), false,
+      "moving out from under the front card clears occlusion");
+    assert.notEqual(hit.getAttribute("d"), beforePath, "the pin link path follows its moved endpoint");
+    assert.equal(resolves, 0, "geometry-only pin links do not resolve appearance again");
+
+    backCard.style.left = originalLeft;
+    canvas.refreshGeometry({ geometryOnly: true });
+    assert.equal(backPin.style.left, beforeBackLeft, "moving back restores the attached pin position");
+    assert.equal(backPin.classList.contains("jn-pin-occluded"), true,
+      "moving back under the front card restores occlusion");
+    assert.equal(hit.getAttribute("d"), beforePath, "moving back restores the pin link path");
   } finally {
     canvas.disconnectGeometry();
     canvas.root.remove();

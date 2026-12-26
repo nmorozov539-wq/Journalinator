@@ -1,4 +1,7 @@
 import { t } from "../i18n.mjs";
+import { createOrFindPage } from "./page-creation.mjs";
+import { DEFAULT_BOARD_ID, DEFAULT_BOARD_SIZE } from "../visual-boards.mjs";
+import { deskBindingDeclared } from "./desk-binding.mjs";
 
 const MODULE_ID = "fvtt-journalinator";
 const SETTING_KEY = "containerIds";
@@ -41,10 +44,21 @@ export function registerContainerSettings() {
  * boundary: Foundry sends every JournalEntry's full data to every connected
  * client regardless of ownership.
  */
-export async function ensureContainers() {
+let pendingEnsure = null;
+export function ensureContainers() {
+  if (pendingEnsure) return pendingEnsure;
+  pendingEnsure = ensureContainersOnce().finally(() => { pendingEnsure = null; });
+  return pendingEnsure;
+}
+
+async function ensureContainersOnce() {
   if (!game.user.isGM) return;
 
-  const ids = getContainerIds() ?? {};
+  const storedIds = getContainerIds();
+  // Desk worlds are coordinator-provisioned. Creating/repairing pages here would recreate the
+  // layout in the notes parent (or move a split world) before the desk stage owns that repair.
+  if (deskBindingDeclared(storedIds)) return storedIds;
+  const ids = storedIds ?? {};
   const shared = await ensureContainer("shared", ids.shared);
   const history = await ensureContainer("history", ids.history);
   const privateJournal = await ensureContainer("private", ids.private);
@@ -90,9 +104,31 @@ async function ensurePage(entry, id, name, type) {
   if (byName) return byName.id;
   // Write the current schema marker explicitly. Older pages are reused untouched,
   // so their raw source still lets the schema guard detect an incompatible world.
-  const page = await JournalEntryPage.create({
-    name, type, system: { schemaVersion: 2 }
-  }, { parent: entry });
+  if (type !== `${MODULE_ID}.layout`) {
+    const page = await JournalEntryPage.create({ name, type, system: { schemaVersion: 2 } },
+      { parent: entry });
+    return page.id;
+  }
+  const { page } = await createOrFindPage({
+    seed: "JNLayoutPage0001",
+    read: async (id, freshRead) => {
+      if (!freshRead) return entry.pages.get(id) ?? null;
+      const database = JournalEntryPage.database;
+      if (typeof database?.get === "function") {
+        const pages = await database.get(JournalEntryPage, {
+          parent: entry, query: { _id: id }
+        }, game.user);
+        return pages.find(candidate => candidate.id === id) ?? null;
+      }
+      return entry.pages.get(id) ?? null;
+    },
+    matches: page => page?.name === name && page?.type === type,
+    create: id => JournalEntryPage.create({
+      _id: id, name, type,
+      system: { schemaVersion: 2, subBoards: { [DEFAULT_BOARD_ID]: { x: 0, y: 0,
+        ...DEFAULT_BOARD_SIZE, name: t("JN.Board.DefaultName"), createdBy: game.user.id } } }
+    }, { parent: entry, keepId: true })
+  });
   return page.id;
 }
 
@@ -110,7 +146,12 @@ export function registerSidebarHiding() {
     const el = element instanceof HTMLElement ? element : element[0];
     const ids = getContainerIds();
     if (!ids) return;
-    const hidden = new Set([ids.shared, ids.history, ids.private, ids.secrets].filter(Boolean));
+    const deskParentId = ids.desk && typeof ids.desk === "object" && !Array.isArray(ids.desk)
+      && typeof ids.desk.parentId === "string" && ids.desk.parentId
+      ? ids.desk.parentId : null;
+    const hidden = new Set([
+      ids.shared, ids.history, ids.private, ids.secrets, deskParentId
+    ].filter(Boolean));
     for (const id of hidden) {
       el.querySelector(`li[data-entry-id="${id}"]`)?.remove();
     }

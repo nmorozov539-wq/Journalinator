@@ -42,6 +42,11 @@ test("the legacy block/presentation analysis exports are gone", () => {
   }
 });
 
+test("the retired appearance-root interface lookup stays absent", () => {
+  assert.doesNotMatch(read("scripts/app/appearance-roots.mjs"), /\bresolveInterfaceFor\b/,
+    "resolveInterfaceFor is retired rather than defined for internal callers");
+});
+
 test("the wholly uncalled private anchor helper is removed", () => {
   const source = read("scripts/app/private-workspace/links.mjs");
   assert.doesNotMatch(source, /\banchorPoint\b/,
@@ -50,8 +55,6 @@ test("the wholly uncalled private anchor helper is removed", () => {
 
 test("internal-only helpers are no longer advertised as module exports", () => {
   const cases = [
-    ["scripts/app/appearance-roots.mjs", ["resolveInterfaceFor"]],
-    ["scripts/app/editor/draft-recovery.mjs", ["readLatestNote"]],
     ["scripts/app/image-dialog.mjs", ["escapeMarkdownText", "escapeMarkdownDestination", "openImageDialog"]],
     ["scripts/app/journal-app/topbar.mjs", ["toolbarButton", "NOTE_LAYOUT_FILTERS", "penMenuMarkup", "bindPenMenu"]],
     ["scripts/app/note-search.mjs", ["parseNoteDocument", "noteFallbackLabels"]],
@@ -59,9 +62,8 @@ test("internal-only helpers are no longer advertised as module exports", () => {
     ["scripts/app/pen-presets-ui.mjs", ["linkStylePreviewGeometry"]],
     ["scripts/app/private-workspace/history.mjs", ["historySession"]],
     ["scripts/app/private-workspace/links.mjs", ["anchorReferenced"]],
-    ["scripts/app/private-workspace/pins.mjs", ["pinRefNoteId", "mainPinReferenced"]],
+    ["scripts/app/private-workspace/pins.mjs", ["pinRefNoteId"]],
     ["scripts/app/selection-bar/model.mjs", ["sameValue", "commonValue"]],
-    ["scripts/socket/router.mjs", ["handleEditCommand"]],
     ["scripts/app/background-painter.mjs", ["BackgroundPainter"]]
   ];
   for (const [file, names] of cases) {

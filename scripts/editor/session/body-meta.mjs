@@ -23,6 +23,11 @@ import { parseDocument } from "../../document/parse.mjs";
 export function templateMetaForBody(body, template, { selectedLayout } = {}) {
   const meta = normalizeTemplateMeta(template);
   if (!meta) return null;
+  // Retained metadata with every slot already cleared can never regain a marker without a
+  // matching placeholder, so avoid reparsing the body on every editor keystroke.
+  if (!meta.slots.title && !meta.slots.image && !meta.slots.annotation) {
+    return { id: meta.id, slots: { title: false, image: false, annotation: false } };
+  }
   const parsed = parseDocument(body, { selectedLayout, template: meta });
   return {
     id: meta.id,

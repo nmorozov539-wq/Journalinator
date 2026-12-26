@@ -83,7 +83,17 @@ export function createCardController(host) {
     ].join("|");
   }
 
-  function renderCard(note, stamp, availableWidth = null) {
+  // Bulk updates prepare every changed card first, measure all finished paper boxes in one
+  // contiguous read pass, then position cards and project pins. Single-card callers and tests
+  // calling renderCard directly keep the immediate write-measure-finish path.
+  let batch = null;
+
+  function beginBatch() {
+    if (!batch) batch = { records: [] };
+    return batch;
+  }
+
+  function prepareCard(note, stamp, availableWidth = null) {
     const cardData = host.layout.cards?.[note._id] ?? { x: 0, y: 0, rotation: 0 };
     const locked = host.isNoteLocked(note._id);
     const editing = host.editingNoteId === note._id;
@@ -136,7 +146,12 @@ export function createCardController(host) {
       const imageAdd = el.querySelector(".jn-card-image-add");
       imageAdd.addEventListener("pointerdown", event => {
         // The card root starts selection/drag on pointerdown; the quick action owns its click.
+        // Prevent the button from stealing focus from an active editor field before the picker.
+        event.preventDefault();
         event.stopPropagation();
+      });
+      imageAdd.addEventListener("mousedown", event => {
+        event.preventDefault();
       });
       imageAdd.addEventListener("click", event => {
         event.preventDefault();
@@ -163,10 +178,6 @@ export function createCardController(host) {
       host.cardEls.set(note._id, el);
       host.cardResizeObserver?.observe(el, { box: "border-box" });
     }
-    // Capture the prior rendered box before replacing size/content. It is only used to
-    // initialize a missing autoSizeOrigin once, never written back on each frame.
-    const previousBox = host._cardBox(note._id);
-
     el.className = [
       ...view.classes,
       host.selectedNoteIds.has(note._id) || note._id === host.selectedNoteId ? "selected" : "",
@@ -189,6 +200,10 @@ export function createCardController(host) {
       delete el.dataset.tearSeed;
     }
 
+    // Card classes/appearance feed the shared mask silhouette; invalidate this card's cached
+    // polygon so the next link draw updates it in place without rebuilding paths.
+    host.maskShapePoints?.delete?.(String(note._id));
+
     // Any render can change the paper's intrinsic size, so the next geometry pass re-measures.
     host.cardSizes.delete(note._id);
     host.cardViews.set(note._id, view);
@@ -209,9 +224,18 @@ export function createCardController(host) {
       const portrait = content.querySelector("img");
       if (portrait) portrait.classList.add("jn-profile-portrait");
     }
-    // Measure/apply size and origin-derived position before pins consume the box.
-    host.sizing.applyCardSizing(note, cardData, view, el, { previousBox, availableWidth: width });
+    // Write sizing intent now; the finished paper is measured in finishCardSizing after every
+    // changed card's DOM writes are complete.
+    let plan = null;
+    if (typeof host.sizing.prepareCardSizing === "function") {
+      plan = host.sizing.prepareCardSizing(note, cardData, view, el, { availableWidth: width });
+    } else {
+      host.sizing.applyCardSizing(note, cardData, view, el, { availableWidth: width });
+    }
+    return { note, stamp, cardData, el, locked, plan };
+  }
 
+  function finishCardChrome({ note, stamp, cardData, el, locked }) {
     const badge = el.querySelector(".jn-lock-badge");
     badge.hidden = !locked;
     if (locked) {
@@ -221,7 +245,10 @@ export function createCardController(host) {
         ? t("JN.Lock.Editing", { name })
         : t("JN.Lock.SomeoneEditing");
       const unlock = el.querySelector(".jn-lock-unlock");
-      unlock.hidden = !game.user?.isGM;
+      // Independent editing has no GM revocation protocol: forceUnlockNote is refused, so the
+      // GM unlock control is never shown. The badge, holder name and automatic peer-lease
+      // expiry remain visible/active.
+      unlock.hidden = true;
       unlock.textContent = t("JN.Lock.Unlock");
       unlock.setAttribute("aria-label", t("JN.Lock.UnlockNote", { name: name || t("JN.Lock.Someone") }));
     }
@@ -234,9 +261,28 @@ export function createCardController(host) {
     // The canonical slot is decoration only: it sits outside the paper/body, never contributes
     // to measurement and is skipped while a projected legacy label still owns the visual.
     host._paintCanonicalStamp(note, el, { legacyStamp: !!stamp });
-    // Pin projection measures the finished paper. Measuring before the body above was populated
-    // cached a placeholder, leaving links on an auto-sized note far from its pin.
+    // Pin projection consumes the finished paper box cached by sizing before any pin DOM is
+    // written, so one batch never forces a layout while projecting attached pins.
     host._renderCardPins(el, note, cardData, resolveAttachment(note));
+  }
+
+  function renderCard(note, stamp, availableWidth = null) {
+    const record = prepareCard(note, stamp, availableWidth);
+    if (batch) {
+      batch.records.push(record);
+      return;
+    }
+    if (record.plan) host.sizing.finishCardSizing([record.plan]);
+    finishCardChrome(record);
+  }
+
+  function endBatch() {
+    const current = batch;
+    batch = null;
+    if (!current?.records.length) return;
+    const plans = current.records.map(record => record.plan).filter(Boolean);
+    if (plans.length) host.sizing.finishCardSizing(plans);
+    for (const record of current.records) finishCardChrome(record);
   }
 
   function stampImage(labelId, data, url) {
@@ -334,5 +380,7 @@ export function createCardController(host) {
     };
   }
 
-  return { cardRenderKey, renderCard, stampImage, renderLabel, boxMap, cardBox };
+  return {
+    cardRenderKey, renderCard, beginBatch, endBatch, stampImage, renderLabel, boxMap, cardBox
+  };
 }

@@ -1,3 +1,4 @@
+import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
@@ -14,11 +15,13 @@ const { installFoundry, makeContainers, makeUser } = await import("./fake-foundr
 const gm = makeUser("CreateLinkPinGM001", { isGM: true, name: "GM" });
 const env = installFoundry({ user: gm, users: [gm] });
 const containers = await makeContainers(env);
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
 foundry.utils.cleanHTML = html => html;
 foundry.applications = { api: { DialogV2: { confirm: async () => true, prompt: async () => null } } };
 const socket = await import("../scripts/socket.mjs");
 const edit = await import("../scripts/edit-session.mjs");
 const { privateStore } = await import("../scripts/store/private-store.mjs");
+const { readLinks } = await import("../scripts/board/link-store.mjs");
 const { default: PrivateWorkspace } = await import("../scripts/app/private-workspace.mjs");
 const {
   linkCreationEnvelopeFromPen, persistLinkPenDefault, ensureLinkPenDefault,
@@ -75,7 +78,7 @@ test('private free-pin creators survive save, reload, moving and anchor conversi
     assert.equal(await workspace.boardPinAction({type:'move',ref:`p:${id}`,x:150,y:250}),true);
     assert.equal(privateStore.read(page).layout.pins[id].createdBy,gm.id);
     const next=privateStore.read(page);
-    const made=privateStore.makeNote({body:'A note',x:0,y:0,cards:next.layout.cards});
+    const made=makeNoteOnTestBoard(privateStore, {body:'A note',x:0,y:0,cards:next.layout.cards});
     next.notes[made.note.id]=made.note;
     next.layout.cards[made.note.id]={...made.card,anchors:{minor:{kind:'minor',x:.3,y:.4,createdBy:gm.id}}};
     await privateStore.save(page,next,privateStore.flags(page).rev);
@@ -84,7 +87,7 @@ test('private free-pin creators survive save, reload, moving and anchor conversi
     const pins=Object.values(privateStore.read(page).layout.pins);
     assert.equal(pins.length,2);
     assert.ok(pins.every(pin=>pin.createdBy===gm.id));
-  } finally { await workspace.destroy();containers.private.pages.delete(page.id); }
+  } finally { await workspace.destroy(); await privateStore.remove(page).catch(() => {}); }
 });
 
 test('future-pin previews use the placing player color without freezing the stored player override',async()=>{
@@ -111,7 +114,7 @@ test("shared fresh links and every fresh pin form copy valid defaults once", asy
     sourceAnchor: { kind: "minor", x: 0, y: 0.4 },
     targetAnchor: { kind: "minor", x: 1, y: 0.6 },
     appearance: link, pinAppearance: pin });
-  const stored = containers.shared.pages.get(sourceId).system.links[0];
+  const stored = readLinks(containers.shared.pages.get(sourceId))[0];
   assert.deepEqual(stored.appearance, originalLink);
   const sourceAnchor = Object.values(layout.system.cards[sourceId].anchors)
     .find(anchor => anchor.kind === "minor");
@@ -148,14 +151,14 @@ test("invalid shared creation envelopes abort with zero new objects", async () =
   game.user = gm;
   const sourceId = await sharedNote("invalid source");
   const targetId = await sharedNote("invalid target");
-  const beforeLinks = containers.shared.pages.get(sourceId).system.links.length;
+  const beforeLinks = readLinks(containers.shared.pages.get(sourceId)).length;
   const beforePins = Object.keys(layout.system.pins).length;
   const bad = envelope("pin", { definitionId: "journalinator:pin-brass" });
   await socket.requestWrite({ type: "createLink", sourceId, targetId, appearance: bad });
   await socket.requestWrite({ type: "boardPinAction", action: {
     type: "add", noteId: "", x: 700, y: 700, appearance: link
   } });
-  assert.equal(containers.shared.pages.get(sourceId).system.links.length, beforeLinks);
+  assert.equal(readLinks(containers.shared.pages.get(sourceId)).length, beforeLinks);
   assert.equal(Object.keys(layout.system.pins).length, beforePins);
 });
 
@@ -163,11 +166,11 @@ test("private creation copies defaults into one workspace save and leaves older 
   game.user = gm;
   const page = await privateStore.createFor(gm);
   const data = privateStore.read(page);
-  const first = privateStore.makeNote({ body: "first", layout: "plain", skin,
+  const first = makeNoteOnTestBoard(privateStore, { body: "first", layout: "plain", skin,
     x: 0, y: 0, cards: data.layout.cards, notes: data.notes });
   data.notes[first.note.id] = first.note;
   data.layout.cards[first.note.id] = first.card;
-  const second = privateStore.makeNote({ body: "second", layout: "plain", skin,
+  const second = makeNoteOnTestBoard(privateStore, { body: "second", layout: "plain", skin,
     x: 400, y: 0, cards: data.layout.cards, notes: data.notes });
   data.notes[second.note.id] = second.note;
   data.layout.cards[second.note.id] = second.card;
@@ -232,8 +235,8 @@ test("pen projection is immediate while background placement writes serialize", 
   const colors = { link1: "#112233", link2: "#445566", link3: "#778899" };
   const pen = current => ({ current });
   await ensureLinkPenDefault(appearance, userId, pen({}), colors);
-  assert.equal(stored.color.value, "#6e0d02");
-  assert.equal(stored.secondaryColor.value, "#445566");
+  assert.equal(Object.hasOwn(stored, "color"), false);
+  assert.equal(Object.hasOwn(stored, "secondaryColor"), false);
   const first = persistLinkPenDefault(appearance, userId,
     pen({ thickness: 3.1, material: "double", color: "link3" }), colors);
   const second = persistLinkPenDefault(appearance, userId,
@@ -245,14 +248,13 @@ test("pen projection is immediate while background placement writes serialize", 
   await Promise.all([first, second]);
   assert.deepEqual(writes, [7, 3.1, 4.2]);
   assert.equal(stored.materialId, "journalinator:link-double");
-  assert.equal(stored.color.value, "#778899");
+  assert.equal(Object.hasOwn(stored, "color"), false);
   assert.equal(stored.thickness, 4.2);
   await ensureLinkPenDefault(appearance, userId, pen({ thickness: 1 }), colors);
   assert.equal(writes.length, 3, "existing canonical placement is not reseeded");
   clearLinkPenDefaultQueue(userId);
-  assert.deepEqual(linkCreationEnvelopeFromPen(
-    pen({ material: "double", color: "link3" }), colors).values.link.color,
-    { type: "literal", value: "#778899" });
+  assert.equal(Object.hasOwn(linkCreationEnvelopeFromPen(
+    pen({ material: "double", color: "link3" }), colors).values.link, "color"), false);
 });
 
 test("a rejected pen write is retried on the next creation attempt", async () => {

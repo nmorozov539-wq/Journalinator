@@ -22,10 +22,20 @@ import { createSelectionController } from "./canvas/selection.mjs";
 import { createSizingController } from "./canvas/sizing.mjs";
 import { createStampController } from "./canvas/stamps.mjs";
 import { createViewportController } from "./canvas/viewport.mjs";
+import { createDeskCamera } from "./canvas/desk-camera.mjs";
+import { createCameraTravel } from "./canvas/camera-travel.mjs";
 import { createInputController } from "./canvas/input.mjs";
 import { createSelectionBar } from "./selection-bar.mjs";
+import { flushAmberThreads } from "../appearance/render/amber-art.mjs";
 
 let canvasSequence = 0;
+let threadMaskSequence = 0;
+
+function sameKeySet(keys, previous) {
+  if (keys.length !== previous.size) return false;
+  for (const key of keys) if (!previous.has(key)) return false;
+  return true;
+}
 
 
 /**
@@ -45,12 +55,14 @@ export default class JournalCanvas {
     this.requestEditReply = typeof callbacks.requestEditReply === "function"
       ? callbacks.requestEditReply
       : requestEditReply;
+    this.threadMaskId = `jn-thread-mask-${++threadMaskSequence}`;
     this.view = { x: 0, y: 0, k: 1 };
     this.hasCentered = false;
     this.viewUserInitiated = false;
     this.notes = [];
     this.notesById = new Map();
     this.layout = { cards: {}, labels: {}, viewport: null };
+    this.boardMapSignature = null;
     this.hasRenderedOnce = false;
     // Notes that arrived a document-hook before their layout card. They stay unrendered until
     // the card exists so a new note cannot flash at the world origin and then jump.
@@ -74,12 +86,18 @@ export default class JournalCanvas {
     this.threads = new Map();
     this.linkSignature = null;
     this.linkGeometryKeys = null;
+    // Set by an authoritative document update until the link/pin graph is rebuilt for it.
+    // A queued geometry-only frame must never treat the previous graph as current.
+    this.linkStructureDirty = false;
     this.linkCosmeticsCache = new WeakMap();
     this.linkGroupEls = new Map();
     this.linkHitEls = new Map();
+    this.maskShapeEls = new Map();
+    this.maskShapePoints = new Map();
     this.pinDrag = null;
     this.pinTool = false;
     this.notePlacement = false;
+    this.notePlacementBlankNoteId = null;
     this.pinInteraction = null;
     this.lastPinGestureAt = 0;
     this.selectedPinRef = null;
@@ -88,6 +106,7 @@ export default class JournalCanvas {
     // selecting their owning note. All mode preserves the historical note-owned selection.
     this.selectionMode = "all";
     this.excludeMainPins = false;
+    this.selectBoardsOnly = false;
     this.hoverPinRef = null;
     this.pinOverride = null;
     this.groupPinOverrides = new Map();
@@ -116,6 +135,8 @@ export default class JournalCanvas {
     // pass per animation frame. Automatic results are never persisted.
     this.cardViews = new Map();
     this.cardRenderKeys = new Map();
+    // Membership snapshot for validating narrow position-only update hints without re-keying cards.
+    this.layoutMembershipSnapshot = null;
     this.boxMapCache = null;
     // Frozen per-pass box snapshot while refreshGeometry runs. Link/pin code invalidates
     // boxMapCache mid-pass; this keeps the settled geometry from being rebuilt twice.
@@ -125,9 +146,9 @@ export default class JournalCanvas {
     this.geometryBoxesSnapshot = new Map();
     this.pinPointSnapshot = new Map();
     this.lastAppliedView = null;
+    this._zoomCompViewK = null;
     this.lastAppliedConnection = null;
     this.autoSizes = new Map();
-    this.autoOrigins = new Map();
     this.sizingDirty = new Set();
     this.autoPreviewIds = new Set();
     this.manualPreviewIds = new Set();
@@ -161,6 +182,10 @@ export default class JournalCanvas {
     this.routeChooserReturnFocus = null;
     this.routePreview = null;
     this.routePreviewPin = null;
+    // Thread fade is a delayed hover/class toggle on the existing mask silhouettes: only
+    // links crossing an active note receive the mask, and paths/SVG nodes stay in place.
+    this.hoverNoteId = null;
+    this.focusedNoteId = null;
     this.dimMatch = () => true; // (note) => does it match the active search/filters?
     this.readOnly = false; // no active GM: allow selecting/reading but no writes
     // Stage 2 appearance: the facade and its resolved background are supplied by the host.
@@ -269,7 +294,6 @@ export default class JournalCanvas {
       onAddImage: ids => this.callbacks.onAddImage?.(ids),
       onHistory: id => this.callbacks.onHistory?.(id),
       onSend: (id, trigger) => this.callbacks.onSendNote?.(id, trigger),
-      onCopy: ids => this.callbacks.onCopyNotes?.(ids),
       onDelete: ids => this.callbacks.onDeleteNotes?.(ids),
       onLocked: () => ui.notifications?.warn(t("JN.Selection.LockedGroup")),
       layerController: this.layers,
@@ -282,6 +306,8 @@ export default class JournalCanvas {
     }
 
     this.viewport = createViewportController(this);
+    this.deskCamera = createDeskCamera(this);
+    this.cameraTravel = createCameraTravel(this);
     this.background = createBackgroundController(this);
     this.cards = createCardController(this);
     this.sizing = createSizingController(this);
@@ -314,18 +340,26 @@ export default class JournalCanvas {
    * "all" keeps the historical behavior where an attached pin selects its owner note.
    * Entering Pins only ends placement gestures and clears incompatible object selections.
    */
-  setSelectionMode({ mode, excludeMainPins } = {}) {
+  setSelectionMode({ mode, excludeMainPins, selectBoardsOnly } = {}) {
     const next = ["all", "notes", "pins", "links"].includes(mode) ? mode : "all";
     const changed = next !== this.selectionMode;
+    const boardsOnly = selectBoardsOnly === true;
+    const boardsChanged = boardsOnly !== this.selectBoardsOnly;
     this.selectionMode = next;
-    this.excludeMainPins = next === "pins" ? !!excludeMainPins : false;
+    this.selectBoardsOnly = boardsOnly;
+    this.excludeMainPins = next === "pins" && !boardsOnly ? !!excludeMainPins : false;
     if (changed) {
       if (next === "pins") this.input.enterPinsSelectionMode();
-      else this.pins.clearSelection();
+      else this.selection.clearPinSelection();
     } else if (next === "pins" && this.excludeMainPins) {
       // The viewer just excluded mains while some were selected; drop only those refs.
       const refs = this.pins.selectionRefs().filter(ref => !this.pins.isMainRef(ref));
-      this.pins.setSelection(refs, refs[0] ?? null);
+      this.selection.setPinSelection(refs, refs[0] ?? null);
+    }
+    if (boardsOnly && (changed || boardsChanged)) {
+      this.input?.cancelPinInteraction?.();
+      this.routes?.clearRouteDrop?.();
+      this.selection.setSelection([], null, [], [], []);
     }
     this.pins.syncSelection();
     this._syncFloatingToolbar();
@@ -351,8 +385,8 @@ export default class JournalCanvas {
   }
 
   /** Host cleanup: remove both listeners and the screen-space editor. */
-  closePinPopover() {
-    this.pinPopoverController.close();
+  closePinPopover(options) {
+    this.pinPopoverController.close(options);
   }
 
   // --- Canonical note appearance ------------------------------------------------------------
@@ -384,8 +418,12 @@ export default class JournalCanvas {
   _applyCanonicalNotePaper(paper, view) {
     if (!paper) return;
     const rendererPaper = view?.paper ?? null;
+    const card = paper.closest?.(".jn-card");
     if (!rendererPaper) {
-      paper.closest?.('.jn-card')?.style.removeProperty('filter');
+      card?.style.removeProperty('filter');
+      for (const property of ["--jn-note-ink", "--jn-paper-ink", "--jn-paper-ink-soft"]) {
+        card?.style.removeProperty(property);
+      }
       paper.classList.remove("jn-ap-note-paper");
       paper.removeAttribute("data-jn-appearance-paper");
       paper.removeAttribute("style");
@@ -416,10 +454,13 @@ export default class JournalCanvas {
     const transform = rendererPaper.style.transform;
     const cardRotation = Number(view?.rotation) || 0;
     const tilt = /rotate\(\s*(-?[\d.]+)deg\s*\)/i.exec(transform ?? "");
-    const card = paper.closest?.(".jn-card");
     if (card && rendererPaper.dataset.jnAppearanceShadow) {
-      card.style.filter = rendererPaper.dataset.jnAppearanceShadow;
-      paper.style.boxShadow = 'none';
+      if (rendererPaper.dataset.jnAppearanceShadowScope === "paper") {
+        card.style.filter = "";
+      } else {
+        card.style.filter = rendererPaper.dataset.jnAppearanceShadow;
+        paper.style.boxShadow = "none";
+      }
     }
     if (!cardRotation && tilt && card) {
       // Rotate the root, not the paper: selection outline, hit area and resize
@@ -427,6 +468,24 @@ export default class JournalCanvas {
       card.style.setProperty("--jn-note-rotation", `${tilt[1]}deg`);
     }
     paper.style.removeProperty("transform");
+    if (card) {
+      // The in-place source is a sibling of the paper, so mirror the canonical ink/font
+      // custom properties onto the card root. The open editor then inherits the chosen
+      // theme while its textarea/selection/IME stay untouched.
+      const ink = paper.style.getPropertyValue("--jn-note-ink").trim();
+      const paperInk = paper.style.getPropertyValue("--jn-paper-ink").trim() || ink;
+      const softInk = paper.style.getPropertyValue("--jn-paper-ink-soft").trim() || paperInk;
+      const font = paper.style.getPropertyValue("--jn-note-font").trim();
+      for (const [property, value] of [
+        ["--jn-note-ink", ink],
+        ["--jn-paper-ink", paperInk],
+        ["--jn-paper-ink-soft", softInk],
+        ["--jn-note-font", font]
+      ]) {
+        if (value) card.style.setProperty(property, value);
+        else card.style.removeProperty(property);
+      }
+    }
 
     const body = paper.querySelector(":scope > .jn-note-body");
     const paintLayers = [...rendererPaper.children]
@@ -532,13 +591,56 @@ export default class JournalCanvas {
   }
 
   /** Applies a clamped pan/zoom view and notifies the host. Delegates to the viewport controller. */
-  setView(view = {}) {
-    return this.viewport.setView(view);
+  setView(view = {}, options = {}) {
+    return this.viewport.setView(view, options);
   }
 
-  update(notes, layout, { dimMatch, deferGeometry = false } = {}) {
+  /**
+   * A narrow hint is only trusted on an already-settled board with unchanged note/layout
+   * membership and rendered cards. Anything stale or uncertain returns null for the full loop.
+   */
+  #resolveDirtyCardIds(dirtyCardIds, { notes, layout, firstRender, deferGeometry, previewReset, dimMatch }) {
+    if (dirtyCardIds === null || dirtyCardIds === undefined) return null;
+    if (firstRender || deferGeometry || dimMatch || !this.hasRenderedOnce) return null;
+    const source = dirtyCardIds instanceof Set ? [...dirtyCardIds]
+      : Array.isArray(dirtyCardIds) ? dirtyCardIds : null;
+    if (!source || !source.length) return null;
+    if (previewReset.size || this.unmeasuredCards.size) return null;
+    if (!this.layoutMembershipSnapshot) return null;
+    if (!Array.isArray(notes) || !notes.length) return null;
+    const hint = new Set();
+    for (const id of source) {
+      if (typeof id !== "string" || !id || hint.has(id)) return null;
+      hint.add(id);
+    }
+    if (notes.length !== this.notesById.size) return null;
+    const nextNoteIds = new Set();
+    for (const note of notes) {
+      const id = note?._id;
+      if (typeof id !== "string" || !id || nextNoteIds.has(id)) return null;
+      if (!this.notesById.has(id) || this.deferredCardNotes.has(id)) return null;
+      if (!this.cardEls.has(id) || !this.cardRenderKeys.has(id)) return null;
+      nextNoteIds.add(id);
+    }
+    for (const id of this.notesById.keys()) if (!nextNoteIds.has(id)) return null;
+    if (this.cardRenderKeys.size !== this.cardEls.size) return null;
+    const cards = layout?.cards ?? {};
+    const pins = layout?.pins ?? {};
+    const labels = layout?.labels ?? {};
+    if (!sameKeySet(Object.keys(cards), this.layoutMembershipSnapshot.cards)
+        || !sameKeySet(Object.keys(pins), this.layoutMembershipSnapshot.pins)
+        || !sameKeySet(Object.keys(labels), this.layoutMembershipSnapshot.labels)) return null;
+    for (const id of hint) {
+      if (!nextNoteIds.has(id) || !Object.hasOwn(cards, id)) return null;
+      if (!this.cardEls.has(id) || !this.cardRenderKeys.has(id)) return null;
+    }
+    return hint;
+  }
+
+  update(notes, layout, { dimMatch, deferGeometry = false, dirtyCardIds = null } = {}) {
     this.boxMapCache = null;
     this.geometryBoxes = null;
+    this.linkStructureDirty = true;
     // A document update is authoritative: drop local-only Auto/manual previews. If the write
     // landed, the layout card now says auto/manual; if it failed, the card's sizing is restored.
     const previewReset = new Set([...this.autoPreviewIds, ...this.manualPreviewIds]);
@@ -546,9 +648,19 @@ export default class JournalCanvas {
     if (this.manualPreviewIds.size) this.manualPreviewIds.clear();
     const previouslyKnown = new Set(this.notesById.keys());
     const firstRender = !this.hasRenderedOnce;
+    const nextLayout = layout ?? { cards: {}, labels: {} };
+    const targetedCardIds = this.#resolveDirtyCardIds(dirtyCardIds, {
+      notes, layout: nextLayout, firstRender, deferGeometry, previewReset, dimMatch
+    });
     this.notes = notes;
     this.notesById = new Map(notes.map(note => [note._id, note]));
-    this.layout = layout ?? { cards: {}, labels: {} };
+    this.layout = nextLayout;
+    const boardMapSignature = JSON.stringify(this.listBoardRects().map(board => [
+      board.id, board.name, board.rect.x, board.rect.y, board.rect.w, board.rect.h
+    ]));
+    const boardMapChanged = this.boardMapSignature !== null
+      && boardMapSignature !== this.boardMapSignature;
+    this.boardMapSignature = boardMapSignature;
     this.visualBoards.update();
     if (this.pendingGroupPinMoves.size) {
       for (const [ref, target] of [...this.pendingGroupPinMoves]) {
@@ -582,14 +694,7 @@ export default class JournalCanvas {
           && Math.abs(savedPin.y - pending.y) < 1e-9) this.input.clearPendingPinDrop();
     }
     if (dimMatch) this.dimMatch = dimMatch;
-    for (const id of this.selectedLabelIds) {
-      if (!this.layout.labels?.[id]) this.selectedLabelIds.delete(id);
-    }
-    // A deleted note must not remain selected; Enter-to-edit and the selection API read these.
-    for (const id of [...this.selectedNoteIds]) {
-      if (!this.notesById.has(id)) this.selectedNoteIds.delete(id);
-    }
-    if (this.selectedNoteId && !this.notesById.has(this.selectedNoteId)) this.selectedNoteId = null;
+    this.selection.pruneDeleted();
 
     const attached = new Map();
     const seenLabels = new Set();
@@ -618,30 +723,38 @@ export default class JournalCanvas {
       if (!labelsByNote.has(label.noteId)) labelsByNote.set(label.noteId, []);
       labelsByNote.get(label.noteId).push([id, label]);
     }
-    for (const note of notes) {
-      // A newly created page can arrive one document-hook before its layout card. Rendering it
-      // with the fallback x/y would flash the note at the world origin and then jump; defer only
-      // notes that first appear after the canvas has rendered, and keep existing/legacy notes
-      // that have no card on their historical fallback path.
-      if (!this.layout.cards?.[note._id]) {
-        if (!firstRender && !previouslyKnown.has(note._id)) this.deferredCardNotes.add(note._id);
-        if (this.deferredCardNotes.has(note._id)) continue;
-      } else {
-        this.deferredCardNotes.delete(note._id);
+    const batchedCards = typeof this.cards.beginBatch === "function";
+    if (batchedCards) this.cards.beginBatch();
+    try {
+      for (const note of notes) {
+        // A newly created page can arrive one document-hook before its layout card. Rendering it
+        // with the fallback x/y would flash the note at the world origin and then jump; defer only
+        // notes that first appear after the canvas has rendered, and keep existing/legacy notes
+        // that have no card on their historical fallback path.
+        if (!this.layout.cards?.[note._id]) {
+          if (!firstRender && !previouslyKnown.has(note._id)) this.deferredCardNotes.add(note._id);
+          if (this.deferredCardNotes.has(note._id)) continue;
+        } else {
+          this.deferredCardNotes.delete(note._id);
+        }
+        seenCards.add(note._id);
+        // Confirmed position-only updates only need the expensive key/render work for moved cards.
+        if (targetedCardIds && !targetedCardIds.has(note._id)) continue;
+        const stamp = attached.get(note._id) ?? null;
+        const renderKey = this.cards.cardRenderKey(note, stamp, availableWidth, pinsByNote, labelsByNote);
+        if (!deferGeometry && !previewReset.has(note._id) && this.cardEls.has(note._id)
+            && this.cardRenderKeys.get(note._id) === renderKey
+            && !this.unmeasuredCards.has(note._id)) {
+          continue;
+        }
+        for (const key of [...this.pinAliases.keys()]) {
+          if (key.startsWith(`${note._id}\u0000`)) this.pinAliases.delete(key);
+        }
+        this.cards.renderCard(note, stamp, availableWidth);
+        this.cardRenderKeys.set(note._id, renderKey);
       }
-      seenCards.add(note._id);
-      const stamp = attached.get(note._id) ?? null;
-      const renderKey = this.cards.cardRenderKey(note, stamp, availableWidth, pinsByNote, labelsByNote);
-      if (!deferGeometry && !previewReset.has(note._id) && this.cardEls.has(note._id)
-          && this.cardRenderKeys.get(note._id) === renderKey
-          && !this.unmeasuredCards.has(note._id)) {
-        continue;
-      }
-      for (const key of [...this.pinAliases.keys()]) {
-        if (key.startsWith(`${note._id}\u0000`)) this.pinAliases.delete(key);
-      }
-      this.cards.renderCard(note, stamp, availableWidth);
-      this.cardRenderKeys.set(note._id, renderKey);
+    } finally {
+      if (batchedCards) this.cards.endBatch();
     }
     for (const [id, el] of [...this.cardEls]) {
       if (!seenCards.has(id)) {
@@ -653,7 +766,6 @@ export default class JournalCanvas {
         this.cardViews.delete(id);
         this.cardRenderKeys.delete(id);
         this.autoSizes.delete(id);
-        this.autoOrigins.delete(id);
         this.sizingDirty.delete(id);
         this.autoPreviewIds.delete(id);
         this.manualPreviewIds.delete(id);
@@ -670,10 +782,21 @@ export default class JournalCanvas {
     this.pins.syncSelection();
     this.pinPopoverController.sync();
 
+    // Free labels are layout-owned elements, not card children. They were stored but never
+    // rendered by the card pass, so render them here and mark them seen for cleanup.
+    for (const [id, data] of Object.entries(this.layout.labels ?? {})) {
+      if (data?.noteId) continue;
+      this.cards.renderLabel(id, data);
+      seenLabels.add(id);
+    }
+
     for (const [id, el] of [...this.labelEls]) {
       if (!seenLabels.has(id)) { el.remove(); this.labelEls.delete(id); }
     }
-    if (this.linkPlacement?.source && !this.cardEls.has(this.linkPlacement.source.id)) this.cancelLinkTool();
+    if (this.linkPlacement?.nodes?.some(node => node.kind === "note" && !this.cardEls.has(node.noteId))
+        || this.linkPlacement?.source && !this.cardEls.has(this.linkPlacement.source.noteId ?? "")) {
+      this.cancelLinkThread?.();
+    }
     const chooserTarget = this.routeChooserTarget;
     if (chooserTarget && (!this.cardEls.has(chooserTarget.noteId)
         || !this.linksById.has(chooserTarget.linkId))) {
@@ -685,10 +808,29 @@ export default class JournalCanvas {
       for (const id of this.cardEls.keys()) this.unmeasuredCards.add(id);
       this._syncFloatingToolbar();
     }
+    this.layoutMembershipSnapshot = {
+      cards: new Set(Object.keys(this.layout.cards ?? {})),
+      pins: new Set(Object.keys(this.layout.pins ?? {})),
+      labels: new Set(Object.keys(this.layout.labels ?? {}))
+    };
     this.hasRenderedOnce = true;
+    this.cameraTravel?.revalidate?.();
+    if (boardMapChanged && typeof this.root.dispatchEvent === "function") {
+      try {
+        const view = this.root.ownerDocument?.defaultView;
+        const EventCtor = view?.CustomEvent ?? globalThis.CustomEvent;
+        if (typeof EventCtor === "function") {
+          this.root.dispatchEvent(new EventCtor("journalinatorboardschange", { bubbles: true }));
+        }
+      } catch { /* board map refresh is best-effort */ }
+    }
+    return targetedCardIds !== null;
   }
 
-  refreshGeometry() {
+  refreshGeometry(options = {}) {
+    const geometryOnly = options?.geometryOnly === true;
+    const liveCardDrag = geometryOnly && this.input?.isDraggingCard?.() === true;
+    this.input?.flushResizePreview?.();
     this.boxMapCache = null;
     // A deferred render (the app builds the canvas detached, then reconnects it) must measure
     // the finished cards on the connected pass. Do not let a detached fallback or a stale cache
@@ -696,19 +838,29 @@ export default class JournalCanvas {
     if (this.unmeasuredCards.size) {
       for (const id of this.unmeasuredCards) this.cardSizes.delete(id);
     }
-    if (!this.hasCentered && this.notes.length && this.root.clientWidth && this.root.clientHeight) {
-      this.viewport.centerOnContent();
-      this.hasCentered = true;
-    }
     // Size/position every dirty card before pins and threads read the boxes, so the whole
-    // board uses one coherent geometry pass.
-    this.sizing.applyGeometry(this.root.clientWidth > 0 ? this.root.clientWidth : null);
+    // board uses one coherent geometry pass. Live drags have nothing to size and must not read
+    // clientWidth after their style writes.
+    if (this.sizingDirty.size) {
+      const width = this.root.clientWidth;
+      this.sizing.applyGeometry(width > 0 ? width : null);
+    }
     this.visualBoards.paintMoves();
+    // Opening framing runs after card measurement so a board fit includes overhanging paper.
+    // It only runs while !hasCentered: rerenders, peer updates and later user movement keep the
+    // active camera exactly where it is. A live card drag frame is not an opening framing pass.
+    if (!this.hasCentered && !liveCardDrag) this.deskCamera.ensureInitialFrame();
     const applied = this.lastAppliedView;
     const connectionChanged = this.lastAppliedConnection !== this.root.isConnected;
     if (!applied || connectionChanged
         || applied.x !== this.view.x || applied.y !== this.view.y || applied.k !== this.view.k) {
       this.viewport.applyTransform();
+    } else if (!liveCardDrag) {
+      // A same-size shell remount can detach/reconnect without changing the applied view.
+      // Recheck board visibility so work created or resized during the detached update is
+      // acquired, while the artwork key cache keeps repeated geometry frames free of raster work.
+      // A live card drag does not change camera/viewport visibility.
+      this.visualBoards.refreshVisibility();
     }
     try {
       // Freeze the settled boxes once. The link/pin controllers still invalidate boxMapCache
@@ -716,12 +868,16 @@ export default class JournalCanvas {
       // rebuilding a second full card-box map.
       this.geometryBoxes = this.cards.boxMap();
       const dirtyCards = this.#dirtyGeometryCards(this.geometryBoxes);
-      const dirtyPins = this.pins.dirtyPinRefs(this.geometryBoxes, this.pinPointSnapshot);
-      this.links.flushLinkDraw({ dirtyCards, dirtyPins });
+      const pinSnapshot = this.pins.pointSnapshot(this.geometryBoxes);
+      const dirtyPins = this.pins.dirtyPinRefs(this.geometryBoxes, this.pinPointSnapshot, pinSnapshot);
+      this.links.flushLinkDraw({
+        dirtyCards, dirtyPins, previousBoxes: this.geometryBoxesSnapshot,
+        geometryOnly, syncToolbar: !geometryOnly
+      });
       this.geometryBoxesSnapshot = new Map(
         [...this.geometryBoxes].map(([id, box]) => [id, { ...box }])
       );
-      this.pinPointSnapshot = this.pins.pointSnapshot(this.geometryBoxes);
+      this.pinPointSnapshot = pinSnapshot;
     } finally {
       this.geometryBoxes = null;
     }
@@ -771,15 +927,28 @@ export default class JournalCanvas {
     const view = this.root.ownerDocument.defaultView;
     if (view && !this.windowResize) {
       this.windowResize = () => {
+        this.viewport.invalidate?.();
+        if (!this.hasCentered) this.deskCamera.ensureInitialFrame();
         this.#repositionFloatingPopoverOnResize();
         this.background.paint();
       };
       view.addEventListener("resize", this.windowResize);
     }
     if (!this.rootResizeObserver && typeof ResizeObserver === "function") {
-      this.rootResizeObserver = new ResizeObserver(() => {
+      this.rootResizeObserver = new ResizeObserver(entries => {
+        const rect = entries[0]?.contentRect;
+        const measured = Number(rect?.width) > 0 && Number(rect?.height) > 0
+          ? rect
+          : this.viewport.measure?.();
+        this.viewport.invalidate?.();
+        this.visualBoards.setViewportSize(measured);
+        if (!this.hasCentered) this.deskCamera.ensureInitialFrame();
+        this.cameraTravel?.viewportResized?.(measured);
         this.#repositionFloatingPopoverOnResize();
-        this.background.paint();
+        const known = Number(measured?.width) > 0 && Number(measured?.height) > 0
+          ? { width: Number(measured.width), height: Number(measured.height) }
+          : null;
+        this.background.paint(known);
       });
       this.rootResizeObserver.observe(this.root, { box: "border-box" });
     }
@@ -808,6 +977,7 @@ export default class JournalCanvas {
   }
 
   disconnectGeometry() {
+    this.cancelCameraTravel?.({ commit: false, reason: "dispose" });
     this.rightInspector?.destroy();
     this.visualBoards.disconnect();
     this.dispose();
@@ -832,14 +1002,17 @@ export default class JournalCanvas {
     this.threadFrame = this.threadTime = null;
     this.zoomFrame = null;
     this.viewport.stopEdgePan();
+    this.viewport.dispose?.();
     this.root.ownerDocument.defaultView?.clearTimeout(this.wheelHintTimer);
     if (this.wheelEdit?.timer) this.root.ownerDocument.defaultView?.clearTimeout(this.wheelEdit.timer);
     this.wheelEdit = null;
     this.threads.clear();
     this.pinDrag = null;
     this.pins.cancelDragFrame();
+    this.input.cancelPendingResize?.();
     this.input.cancelPinInteraction();
     this.input.clearPendingPinDrop();
+    this.input.cancelHoverIntent?.();
     this.pinTarget = null;
     this.snappedPinEl = null;
     this.movingThreads.clear();
@@ -851,6 +1024,7 @@ export default class JournalCanvas {
 
   /** Releases canvas-owned appearance paint nodes; safe to call more than once. */
   dispose() {
+    this.cancelCameraTravel?.({ commit: false, reason: "dispose" });
     this.background.dispose();
     this.pinPopoverController.close();
   }
@@ -881,11 +1055,22 @@ export default class JournalCanvas {
   /**
    * Content height of the mounted in-place source, independent of the card's current
    * minimum height. The mirror is in flow and includes its 20 px padding, so this can be
-   * used directly as a paper-height floor. Returns 0 when no editor is mounted or layout
-   * cannot be measured (detached/jsdom cards).
+   * used directly as a paper-height floor. In visual mode the source is parked offscreen at
+   * 1 px, so measure the visible visual editor (including its inline controls) and the image
+   * chrome instead; never read the card/editor parent height or the hidden mirror. Returns 0
+   * when no editor is mounted or layout cannot be measured (detached/jsdom cards).
    */
   _editorContentHeight(note, el) {
     if (!note || this.editingNoteId !== note._id) return 0;
+    const editor = el?.querySelector?.(".jn-note-editor");
+    if (editor?.dataset?.editorMode === "visual") {
+      const visual = editor.querySelector(".jn-visual-editor");
+      const chrome = editor.querySelector(".jn-image-chrome");
+      let height = 0;
+      if (visual && visual.hidden !== true) height += Number(visual.offsetHeight ?? 0);
+      if (chrome && chrome.hidden !== true) height += Number(chrome.offsetHeight ?? 0);
+      return Number.isFinite(height) && height > 0 ? Math.ceil(height) : 0;
+    }
     const inner = el?.querySelector?.(".jn-source-mirror-inner");
     const mirror = inner ?? el?.querySelector?.(".jn-source-mirror");
     const height = Number(mirror?.offsetHeight ?? 0);
@@ -918,13 +1103,13 @@ export default class JournalCanvas {
   }
 
   /** Link draw flush seam: keep pin heads aligned with the settled geometry. */
-  _syncPinPositions() {
-    this.pins.syncPositions();
+  _syncPinPositions(options) {
+    this.pins.syncPositions(options);
   }
 
   /** Link draw flush seam: repaint pin-link nodes after the note links. */
-  _drawPinLinks() {
-    this.pins.drawPinLinks();
+  _drawPinLinks(options) {
+    this.pins.drawPinLinks(options);
   }
 
   /** Host seam for legacy endpoint-dot visibility (link controller). */
@@ -996,41 +1181,12 @@ export default class JournalCanvas {
     ui.notifications?.warn(t("JN.Lock.LockedAction"));
   }
 
-  /** GM-only force unlock, after the exact confirmation copy. No passphrase is involved. */
-  async _confirmUnlock(noteId) {
-    if (!game.user?.isGM || !noteId) return false;
-    const lease = getNoteEditor(noteId);
-    // The mirror carries `userName` from the lease broadcast. Older/stale mirrors may only
-    // have `userId`, so resolve that against the user directory before falling back. The
-    // dialog must name the actual holder; “someone” is only the last resort.
-    const directoryName = lease?.userId ? globalThis.game?.users?.get?.(lease.userId)?.name : "";
-    const rawName = String(lease?.userName || directoryName || "").trim();
-    // Foundry renders the dialog title as text, so keep the real name unescaped.
-    const name = rawName || t("JN.Lock.Someone");
-    const DialogV2 = globalThis.foundry?.applications?.api?.DialogV2;
-    let choice = null;
-    if (DialogV2?.wait) {
-      choice = await DialogV2.wait({
-        window: { title: t("JN.Lock.EndTitle", { name }) },
-        content: `<p>${t("JN.Lock.EndBody")}</p>`,
-        buttons: [
-          { action: "cancel", label: t("JN.Common.Cancel"), default: true },
-          { action: "unlock", label: t("JN.Lock.UnlockNote") }
-        ],
-        close: () => null
-      });
-    } else if (DialogV2?.confirm) {
-      choice = await DialogV2.confirm({
-        window: { title: t("JN.Lock.EndTitle", { name }) },
-        content: `<p>${t("JN.Lock.EndBody")}</p>`
-      }) ? "unlock" : null;
-    }
-    if (choice !== "unlock") return false;
-    const reply = await this.requestEditReply({ type: "forceUnlockNote", noteId });
-    if (reply?.type === "noteEditForced") {
-      this.update(this.notes, this.layout);
-    }
-    return reply?.type === "noteEditForced";
+  /**
+   * Independent editing has no GM revocation protocol: forceUnlockNote is refused and the
+   * action is hidden, so the programmatic seam always refuses without opening a dialog.
+   */
+  async _confirmUnlock(_noteId) {
+    return false;
   }
 
   /** Requests the shared editor for one note. Locked notes stay readable but never editable. */
@@ -1038,6 +1194,7 @@ export default class JournalCanvas {
     if (this.readOnly) return this._warnReadOnly();
     if (!id) return;
     if (this.#isLocked(id)) return this._warnLocked();
+    this.cancelCameraTravel?.({ commit: true, reason: "editing" });
     this.selection.setSelection([id], id);
     this.callbacks.onEditNote?.(id, point, options ?? undefined);
   }
@@ -1047,6 +1204,7 @@ export default class JournalCanvas {
    * the editor DOM and the read body untouched; only position/appearance chrome is refreshed.
    */
   setEditingNote(noteId) {
+    if (noteId) this.cancelCameraTravel?.({ commit: true, reason: "editing" });
     const previous = this.editingNoteId;
     this.editingNoteId = noteId ?? null;
     for (const id of [previous, this.editingNoteId]) {
@@ -1054,8 +1212,9 @@ export default class JournalCanvas {
       this.cardEls.get(id)?.classList.toggle("jn-editing", id === this.editingNoteId);
     }
     // The right-side note-control column stays available while editing (R4); only the
-    // link inspector replaces it.
+    // link inspector replaces it. Crossing threads fade over this paper without a path rebuild.
     this.selection.syncSelectionBar();
+    this.links?.syncMaskState?.();
   }
 
   mount(slot) {
@@ -1188,6 +1347,65 @@ export default class JournalCanvas {
     return this.viewport.fitNotes(ids);
   }
 
+  /** Stable [{id, name}] list of valid boards, including empty boards and duplicate names. */
+  listBoards() {
+    return this.deskCamera.listBoards();
+  }
+
+  /** Stable [{id, name, rect}] snapshot for the compact spatial board map. */
+  listBoardRects() {
+    return this.deskCamera.listBoardRects?.() ?? [];
+  }
+
+  /** Fits one named board frame, its rotated overhanging cards and its loose items. */
+  fitBoard(id) {
+    return this.deskCamera.fitBoard(id);
+  }
+
+  /** Fits all board frames, cards and loose items; permits a temporary overview below wheel min. */
+  fitDesk() {
+    return this.deskCamera.fitDesk();
+  }
+
+  /** Explicit animated navigation command for one named board; false for unknown/empty targets. */
+  navigateBoard(id) {
+    const descriptor = this.deskCamera.boardNavigationTarget?.(id);
+    if (!descriptor) return false;
+    this.background.cancelScheduledPaint?.();
+    return this.cameraTravel.navigate(descriptor) === true;
+  }
+
+  /** Explicit animated navigation command for the entire desk; false on an empty desk. */
+  navigateDesk() {
+    const descriptor = this.deskCamera.deskNavigationTarget?.();
+    if (!descriptor) return false;
+    this.background.cancelScheduledPaint?.();
+    return this.cameraTravel.navigate(descriptor) === true;
+  }
+
+  /** Cancels an active navigation travel, optionally recording the interrupted displayed pose. */
+  cancelCameraTravel(options = {}) {
+    const cancelled = this.cameraTravel?.cancel(options) === true;
+    if (cancelled && options?.reason !== "retarget") {
+      this._noteCameraIntervention(options?.reason ?? "cancel");
+    }
+    return cancelled;
+  }
+
+  /** Broadcast a manual/non-map camera takeover so the board map can clear a stale target. */
+  _noteCameraIntervention(reason = "") {
+    if (typeof this.root?.dispatchEvent !== "function") return;
+    try {
+      const view = this.root.ownerDocument?.defaultView;
+      const EventCtor = view?.CustomEvent ?? globalThis.CustomEvent;
+      if (typeof EventCtor !== "function") return;
+      this.root.dispatchEvent(new EventCtor("journalinatorcameraintervene", {
+        bubbles: true,
+        detail: { reason }
+      }));
+    } catch { /* camera map indicator refresh is best-effort */ }
+  }
+
   /**
    * Fits an arbitrary world-space rectangle. Groundwork for "Fit sub-board" and any future
    * world object: the viewport only needs `{x, y, w, h}` (or `width`/`height`) and never has to
@@ -1208,23 +1426,83 @@ export default class JournalCanvas {
   }
 
   /**
+   * Live camera variables are scoped to the two small layers that consume them. Rewriting
+   * inherited root custom properties would restyle every mounted note card each travel frame.
+   */
+  _syncScopedCameraCss() {
+    const k = this.view.k || 1;
+    const names = this.visualBoards?.nameLayer?.style;
+    if (names) names.setProperty("--jn-board-zoom", String(k));
+    const background = this.backgroundLayer?.style;
+    if (background) {
+      background.setProperty("--jn-board-zoom", String(k));
+      background.setProperty("--jn-board-pattern-pos", `${this.view.x}px ${this.view.y}px`);
+    }
+  }
+
+  /**
    * Post-transform integration for the viewport controller: repaint the background, refresh
    * zoom-compensated pin chrome, keep the selection toolbar aligned and notify the host.
    */
-  _afterViewTransform() {
+  _afterViewTransform(options = {}) {
+    const zoomChanged = this._zoomCompViewK !== this.view.k;
     this.lastAppliedView = { x: this.view.x, y: this.view.y, k: this.view.k };
     this.lastAppliedConnection = this.root.isConnected;
     const compact=this.root.classList.contains('jn-compact-zoom');
-    if(this._compactArtwork && !compact) this.scheduleGeometry();
+    if(this._compactArtwork && !compact) {
+      flushAmberThreads(this.root);
+      this.scheduleGeometry();
+    }
     this._compactArtwork=compact;
+    this._syncScopedCameraCss();
     this.visualBoards.refreshVisibility();
-    this.background.paint();
-    this._syncZoomComp();
+    const size = options?.viewportSize;
+    const known = size && Number(size.width) > 0 && Number(size.height) > 0
+      ? { width: Number(size.width), height: Number(size.height) }
+      : null;
+    if (options?.pan === true) {
+      // Manual pan keeps the world transform responsive and coalesces the expensive background
+      // paint to the latest view once per frame; pan end settles with a full-resolution paint.
+      this.background.schedulePaint(known, { travel: true });
+    } else {
+      this.background.paint(known);
+    }
+    if (zoomChanged) this._syncZoomComp();
+    else if (this.pinPopover) this.pinPopoverController.reposition(this.pinPopover.anchor);
     this.selection.syncSelectionBar();
     if (this.viewUserInitiated) {
       this.viewUserInitiated = false;
       this.callbacks.onViewChange?.({ x: this.view.x, y: this.view.y, k: this.view.k });
     }
+  }
+
+  /** Finish a manual pan with one settled background paint and cancel any pending frame. */
+  _settlePanBackground() {
+    this.viewport.settlePan?.();
+    return this.background.settle();
+  }
+
+  /**
+   * Lightweight post-transform work for one travel frame: keep zoom-tier artwork and the
+   * dedicated background layer live using the measured viewport size, without inherited root
+   * variable fanout, pin mass sizing, overlay layout reads or geometry rebuilds. The final pose
+   * or a displayed interruption settles everything through _afterViewTransform() once.
+   */
+  _afterCameraTravelFrame(viewportSize = null) {
+    this.lastAppliedView = { x: this.view.x, y: this.view.y, k: this.view.k };
+    this.lastAppliedConnection = this.root.isConnected;
+    const compact = this.root.classList.contains("jn-compact-zoom");
+    if (this._compactArtwork && !compact) {
+      flushAmberThreads(this.root);
+      this.scheduleGeometry();
+    }
+    this._compactArtwork = compact;
+    this._syncScopedCameraCss();
+    this.visualBoards.refreshVisibility();
+    const known = viewportSize && Number(viewportSize.width) > 0 && Number(viewportSize.height) > 0
+      ? { width: Number(viewportSize.width), height: Number(viewportSize.height) }
+      : null;
+    this.background.paint(known, { travel: true });
   }
 
   /**
@@ -1234,6 +1512,7 @@ export default class JournalCanvas {
    */
   _syncZoomComp() {
     const k = this.view.k || 1;
+    this._zoomCompViewK = k;
     const comp = 1 / k;
     this.root.style.setProperty("--jn-zoom-comp", String(comp));
     this.root.style.setProperty("--jn-main-pin-size", `${PIN_WORLD_SIZE}px`);
@@ -1270,6 +1549,7 @@ export default class JournalCanvas {
     this.visualBoards.deactivate();
     if (this.notePlacement) return false;
     this.notePlacement = true;
+    this.notePlacementBlankNoteId = null;
     this.root.dataset.placingNote = "true";
     this.callbacks.onNotePlacementChange?.(true);
     this.root.focus({ preventScroll: true });
@@ -1279,6 +1559,7 @@ export default class JournalCanvas {
   cancelNotePlacement() {
     if (!this.notePlacement) return false;
     this.notePlacement = false;
+    this.notePlacementBlankNoteId = null;
     delete this.root.dataset.placingNote;
     this.callbacks.onNotePlacementChange?.(false);
     return true;
@@ -1300,6 +1581,10 @@ export default class JournalCanvas {
 
   cancelLinkTool() {
     return this.input.cancelLinkTool();
+  }
+
+  cancelLinkThread() {
+    return this.input.cancelLinkThread();
   }
 
 
@@ -1405,17 +1690,30 @@ export default class JournalCanvas {
     }
   }
 
-  /** Pans to and selects a note — used by backlink chips in the editor. */
+  /** Pans to, zooms and selects a note — used by backlinks and Find results. */
   focusNote(noteId) {
     const card = this.layout.cards?.[noteId];
     if (!card) return;
+    const descriptor = this.deskCamera?.noteNavigationTarget?.(noteId) ?? null;
+    if (descriptor && this.cameraTravel?.navigate(descriptor) === true) {
+      this.selection.setSelection([noteId], noteId);
+      return;
+    }
     const el = this.cardEls.get(noteId);
     const box = el ? this._cardBox(noteId) : null;
     const w = box?.w || 220, h = box?.h || AUTO_MIN_HEIGHT;
-    const rect = this.root.getBoundingClientRect();
+    const rect = this.viewport.measure?.() ?? this.root.getBoundingClientRect();
+    const target = descriptor?.target ?? null;
     this.viewUserInitiated = true;
-    this.view.x = rect.width / 2 - (card.x + w / 2) * this.view.k;
-    this.view.y = rect.height / 2 - (card.y + h / 2) * this.view.k;
+    if (target) {
+      this.view.x = target.x;
+      this.view.y = target.y;
+      this.view.k = target.k;
+    } else {
+      this.view.x = rect.width / 2 - (card.x + w / 2) * this.view.k;
+      this.view.y = rect.height / 2 - (card.y + h / 2) * this.view.k;
+    }
+    this.hasCentered = true;
     this.viewport.applyTransform();
     this.selection.setSelection([noteId], noteId);
   }

@@ -1,10 +1,10 @@
 /**
- * Toolbar Link style flyout.
+ * Toolbar Link presets flyout.
  *
- * One large live preview painted with the canonical thread renderer, built-in
- * styles, personal presets and the shared fine-tune controls. Hover and keyboard
- * focus only change the preview; leaving the control restores the active style.
- * Colour remains a theme-slot choice so a theme change recolors every link.
+ * One large live preview painted with the canonical thread renderer plus the built-in and
+ * personal saved presets. Presets carry structure only (no colour) and there are no editing
+ * controls in this flyout. Hover and keyboard focus only change the preview; leaving the
+ * control restores the active style.
  */
 import { renderLink } from "../appearance/render/link.mjs";
 import {
@@ -65,9 +65,17 @@ export function createLinkPenPanel({ panel, t, resolveAppearance }) {
   const pen = () => normalizePen(getLinkPen());
   const store = next => setLinkPen(next);
 
+  function presetApplies(preset, current) {
+    return sameStyle({
+      ...preset.style,
+      color: current.color,
+      secondaryColor: current.secondaryColor
+    }, current);
+  }
+
   function matchPreset(current) {
     const state = pen();
-    const personal = state.presets.find(preset => sameStyle(preset.style, current));
+    const personal = state.presets.find(preset => presetApplies(preset, current));
     if (personal) return { type: "personal", preset: personal };
     for (const preset of builtInPresets().filter(item => THREAD_PRESET_IDS.includes(item.id))) {
       if (matchesBuiltin(current, preset)) return { type: "builtin", preset };
@@ -177,7 +185,6 @@ export function createLinkPenPanel({ panel, t, resolveAppearance }) {
     const match = matchPreset(current);
     const personal = match?.type === "personal" ? match.preset : null;
     const builtins = builtInPresets().filter(preset => THREAD_PRESET_IDS.includes(preset.id));
-    const colors = ["", ...LINK_COLOR_SLOTS];
     panel.innerHTML = `
       <div class="jn-popover-title">
         <b>${escapeHTML(t("JN.Pen.Title"))}</b>
@@ -187,7 +194,6 @@ export function createLinkPenPanel({ panel, t, resolveAppearance }) {
         <div class="jn-link-pen-preview"></div>
         <span class="jn-link-pen-preview-label"></span>
       </div>
-      <p class="jn-hint">${escapeHTML(t("JN.Link.WheelHint"))}</p>
       <div class="jn-find-label jn-pen-label">
         <span>${escapeHTML(t("JN.Pen.Styles"))}</span>
         <span class="jn-pen-style-state">${escapeHTML(match ? "" : t("JN.Link.Custom"))}</span>
@@ -199,65 +205,16 @@ export function createLinkPenPanel({ panel, t, resolveAppearance }) {
       </div>
       <div class="jn-find-label jn-pen-label">
         <span>${escapeHTML(t("JN.Link.Mine"))}</span>
-        <span class="jn-pen-mine-actions">${actionMarkup(match)}</span>
       </div>
       <div class="jn-pen-mine" role="group" aria-label="${escapeHTML(t("JN.Link.PresetsMine"))}">
         ${state.presets.map(preset => `<button type="button" class="jn-pen-chip"
           data-pen-personal="${escapeHTML(preset.id)}" data-pen-hover="${escapeHTML(preset.id)}"
           aria-pressed="${personal?.id === preset.id}">${escapeHTML(preset.name)}</button>`).join("")}
-        <button type="button" class="jn-pen-chip jn-pen-save" data-pen-action="save"
-          ${personal || state.presets.length >= MAX_PEN_PRESETS ? "disabled" : ""}
-          title="${escapeHTML(personal ? t("JN.Link.AlreadySaved") : t("JN.Link.SaveCurrent"))}">
-          <i class="fa-solid fa-plus" aria-hidden="true"></i> ${escapeHTML(t("JN.Link.SaveCurrent"))}</button>
         ${!state.presets.length ? `<span class="jn-hint">${escapeHTML(t("JN.Link.NoPresets"))}</span>` : ""}
       </div>
-      <div class="jn-find-label jn-pen-label"><span>${escapeHTML(t("JN.Link.MainColor"))}</span>
-        <span class="jn-pen-color-caption">${escapeHTML(t(SLOT_LABEL_KEYS[current.color] ?? "JN.Link.Color.default"))}</span></div>
-      <div class="jn-pen-colors" role="group" aria-label="${escapeHTML(t("JN.Link.MainColor"))}">
-        ${colors.map(slot => `<button type="button" class="jn-pen-swatch" data-pen-color="${slot}"
-          aria-pressed="${current.color === slot}" aria-label="${escapeHTML(t(SLOT_LABEL_KEYS[slot]))}"
-          title="${escapeHTML(t(SLOT_LABEL_KEYS[slot]))}" style="background:${colorForSlot(slot)}"></button>`).join("")}
-      </div>
-      <div class="jn-find-label jn-pen-label" ${current.pattern === "alternating" ? "" : "hidden"}>
-        <span>${escapeHTML(t("JN.Link.SecondaryColor"))}</span>
-        <span class="jn-pen-accent-caption">${escapeHTML(t(ACCENT_LABEL_KEYS[current.secondaryColor] ?? "JN.Link.Secondary.default"))}</span>
-      </div>
-      <div class="jn-pen-colors" role="group" aria-label="${escapeHTML(t("JN.Link.SecondaryColor"))}"
-        ${current.pattern === "alternating" ? "" : "hidden"}>
-        ${colors.map(slot => `<button type="button" class="jn-pen-swatch" data-pen-accent="${slot}"
-          aria-pressed="${current.secondaryColor === slot}" aria-label="${escapeHTML(t(ACCENT_LABEL_KEYS[slot]))}"
-          title="${escapeHTML(t(ACCENT_LABEL_KEYS[slot]))}" style="background:${colorForSlot(slot, true)}"></button>`).join("")}
-      </div>
-      <button type="button" class="jn-pen-fine-toggle" data-pen-action="fine" aria-expanded="${ui.fine}">
-        <span>${escapeHTML(t("JN.Link.FineTune"))}</span>
-        <i class="fa-solid fa-chevron-${ui.fine ? "up" : "down"}" aria-hidden="true"></i>
-      </button>
-      <div class="jn-pen-fine" ${ui.fine ? "" : "hidden"}>
-        <div class="jn-find-label jn-pen-label"><span>${escapeHTML(t("JN.Link.Thickness"))}</span>
-          <span class="jn-pen-thickness-value">${Number(current.thickness).toFixed(1)} px</span></div>
-        <input type="range" class="jn-pen-range" data-pen-thickness min="0.8" max="15" step="0.1"
-          value="${current.thickness}" aria-label="${escapeHTML(t("JN.Link.Thickness"))}">
-        <div class="jn-find-label jn-pen-label"><span>${escapeHTML(t("JN.Link.Slack"))}</span>
-          <span class="jn-pen-hang-value">${Math.round(current.slack * 100)}%</span></div>
-        <input type="range" class="jn-pen-range" data-pen-hang min="0" max="25" step="1"
-          value="${Math.round(current.slack * 100)}" aria-label="${escapeHTML(t("JN.Link.Slack"))}">
-        <div class="jn-find-label jn-pen-label"><span>${escapeHTML(t("JN.Link.Material"))}</span></div>
-        ${segment("Material", [["linen", t("JN.Link.MaterialOption.linen")], ["double", t("JN.Link.MaterialOption.double")]], current.material)}
-        <div class="jn-find-label jn-pen-label"><span>${escapeHTML(t("JN.Link.Pattern"))}</span></div>
-        ${segment("Pattern", [
-          ["continuous", t("JN.Link.PatternOption.continuous")],
-          ["interrupted", t("JN.Link.PatternOption.interrupted")],
-          ["alternating", t("JN.Link.PatternOption.alternating")]
-        ], current.pattern)}
-        <div class="jn-find-label jn-pen-label"><span>${escapeHTML(t("JN.Link.Ends"))}</span></div>
-        ${segment("Ends", [["standard", t("JN.Link.EndOption.standard")], ["loose", t("JN.Link.EndOption.loose")]], current.ends)}
-      </div>
-      <div class="jn-pen-status" role="status" aria-live="polite">${escapeHTML(ui.status?.text ?? "")}</div>
     `;
-    panel.querySelector(".jn-pen-status")?.toggleAttribute("hidden", !ui.status?.text);
     paintPreview();
     bindHover();
-    if (ui.renaming) panel.querySelector(".jn-pen-rename-input")?.focus?.();
   }
 
   function setStatus(key, { error = false, args = null } = {}) {
@@ -278,7 +235,9 @@ export function createLinkPenPanel({ panel, t, resolveAppearance }) {
     if (button.dataset.penPersonal) {
       const preset = pen().presets.find(item => item.id === button.dataset.penPersonal);
       if (!preset) return null;
-      return { name: preset.name, style: preset.style };
+      return { name: preset.name, style: {
+        ...preset.style, color: current.color, secondaryColor: current.secondaryColor
+      } };
     }
     return null;
   }

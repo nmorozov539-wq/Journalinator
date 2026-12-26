@@ -3,20 +3,12 @@
  * canonical stamp slot. Content-dependent Auto detection belongs to the
  * detached renderer host, never this pure resolver.
  */
-import { NOTE_DEFAULTS } from "../defaults.mjs";
+import { NOTE_DEFAULTS, PAPER_SHADOW_EFFECT } from "../defaults.mjs";
 import { cloneJson, deepFreeze } from "../schema.mjs";
 import {
   assetStatus, collectAssetDependency, collectDefinitionDependency, deepMerge, findDefinition,
   resolveColor
 } from "./shared.mjs";
-
-const FALLBACK_SHADOW = Object.freeze({
-  type: "shadow",
-  layers: Object.freeze([
-    { x: 2, y: 5, blur: 4, spread: 0, color: "#000000", opacity: 0.35 },
-    { x: 7, y: 12, blur: 12, spread: 0, color: "#000000", opacity: 0.18 }
-  ])
-});
 
 function resolveMaterial(values, context, diagnostics, dependencies, requestedIds) {
   const materialDefinitionId = values.definitionId;
@@ -84,8 +76,8 @@ function resolveShadowEffect(values, context, diagnostics, dependencies, request
     diagnostics, "/effects/shadow/definitionId", requestedIds
   );
   const shadow = definition?.defaults?.type === "shadow"
-    ? deepMerge(FALLBACK_SHADOW, definition.defaults)
-    : cloneJson(FALLBACK_SHADOW);
+    ? deepMerge(PAPER_SHADOW_EFFECT, definition.defaults)
+    : cloneJson(PAPER_SHADOW_EFFECT);
   collectDefinitionDependency(dependencies, "note-effect", definitionId);
   return { definitionId, layers: shadow.layers };
 }

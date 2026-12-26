@@ -1,4 +1,5 @@
 import { getContainerIds } from "./store/containers.mjs";
+import { readLinks } from "./board/link-store.mjs";
 
 function today() {
   return new Date().toISOString().slice(0, 10); // YYYY-MM-DD
@@ -59,7 +60,7 @@ export function computeJournalStats(notes) {
     for (const [userId, amount] of Object.entries(note.system.contributions ?? {})) {
       chars[userId] = (chars[userId] ?? 0) + amount;
     }
-    for (const link of note.system.links ?? []) {
+    for (const link of readLinks(note)) {
       if (link.createdBy) linksDrawn[link.createdBy] = (linksDrawn[link.createdBy] ?? 0) + 1;
       incomingLinks.set(link.targetId, (incomingLinks.get(link.targetId) ?? 0) + 1);
     }

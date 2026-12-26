@@ -1,3 +1,4 @@
+import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
@@ -13,6 +14,7 @@ globalThis.removeEventListener = dom.window.removeEventListener.bind(dom.window)
 const gm = makeUser("DeleteHistoryGM1", { isGM: true });
 const env = installFoundry({ user: gm, users: [gm] });
 const containers = await makeContainers(env);
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
 foundry.applications = { api: { DialogV2: { confirm: async () => true, prompt: async () => null, wait: async () => null } } };
 const { requestWrite } = await import("../scripts/socket.mjs");
 const { notesStore } = await import("../scripts/store/notes-store.mjs");
@@ -20,6 +22,9 @@ const { privateStore } = await import("../scripts/store/private-store.mjs");
 const { default: JournalCanvas } = await import("../scripts/app/canvas.mjs");
 const { default: PrivateWorkspace } = await import("../scripts/app/private-workspace.mjs");
 const { createUndoController } = await import("../scripts/app/journal-app/undo.mjs");
+const { createActionRegistry } = await import("../scripts/app/actions/registry.mjs");
+const { createActionDispatcher } = await import("../scripts/app/actions/dispatcher.mjs");
+const { DEFAULT_BINDING_ACTIONS } = await import("../scripts/app/actions/keybindings.mjs");
 const { normalizePinLink } = await import("../scripts/board-pins.mjs");
 const { canvasWriteGroup, withCanvasHistoryGroup } = await import("../scripts/canvas-history.mjs");
 
@@ -40,7 +45,7 @@ for (const board of ["shared", "private"]) test(`${board}: bulk Delete restores 
         system: { body: `# Batch ${i}`, authorId: gm.id } }, { parent: containers.shared });
       notes[note.id] = note.system;
     } else {
-      note = privateStore.makeNote({ body: `# Batch ${i}`, cards: {}, notes: {}, x: 0, y: 0 }).note;
+      note = makeNoteOnTestBoard(privateStore, { body: `# Batch ${i}`, cards: {}, notes: {}, x: 0, y: 0 }).note;
       notes[note.id] = note;
     }
     ids.push(note.id);
@@ -101,12 +106,24 @@ for (const board of ["shared", "private"]) test(`${board}: bulk Delete restores 
   const hook = Hooks.on("journalinatorWriteApplied", message => {
     if (message.kind === "canvasHistory") controller.onHistoryState(message);
   });
-  controller.bindGlobalKeydown();
+  const registry = createActionRegistry([{
+    id: "canvas.delete",
+    defaultBindings: DEFAULT_BINDING_ACTIONS["canvas.delete"],
+    run: () => controller.deleteActiveSelection()
+  }]);
+  const dispatcher = createActionDispatcher({
+    registry, host: { element: root }, document, platform: globalThis.navigator
+  });
+  dispatcher.bind();
   const before = structuredClone(read());
   try {
     canvas.selection.setSelection(deletedIds, ids[0], ["stamp", "looseLabel"], ["p:freeA", "p:freeB", "p:attached"],
       [...Object.keys(pinLinks), outgoing.id, incoming.id]);
-    canvas.root.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true, cancelable: true }));
+    const deleteEvent = new KeyboardEvent("keydown", {
+      key: "Delete", code: "Delete", bubbles: true, cancelable: true
+    });
+    canvas.root.dispatchEvent(deleteEvent);
+    assert.equal(deleteEvent.defaultPrevented, true, "Delete is consumed by the action dispatcher");
     await waitFor(() => board === "shared" ? deletedIds.every(id => read().notes[id].deleted) : deletedIds.every(id => !read().notes[id]));
     const deleted = read();
     for (const id of incidentIds) assert.ok(deleted.layout.pinLinks[id], "incident threads stay with the trashed notes");
@@ -135,13 +152,17 @@ for (const board of ["shared", "private"]) test(`${board}: bulk Delete restores 
     assert.deepEqual(read().layout.pinLinks, before.layout.pinLinks);
     assert.equal(canvasWriteGroup(), null, "later actions cannot inherit the Delete gesture's group");
   } finally {
-    controller.disposeKeydown(); Hooks.off("journalinatorWriteApplied", hook);
+    dispatcher.dispose();
+    controller.dispose();
+    Hooks.off("journalinatorWriteApplied", hook);
     if (workspace) workspace.destroy();
     canvas.disconnectGeometry(); root.remove();
   }
 });
 
 test("mixed board and note Delete is one Undo step and removes only the selected frame", async () => {
+  const { clearDirectHistory } = await import("../scripts/direct-history.mjs");
+  clearDirectHistory({ userId: gm.id, shared: containers.shared });
   const note = await JournalEntryPage.create({
     name: "board-mixed", type: "fvtt-journalinator.note",
     system: { body: "# Mixed board", authorId: gm.id }
@@ -151,7 +172,8 @@ test("mixed board and note Delete is one Undo step and removes only the selected
     sizing: { mode: "manual", width: 200, minHeight: 100 },
     anchors: { main: { kind: "main", x: 0.5, y: 0, createdBy: gm.id } } };
   await containers.shared.pages.get(containers.ids.layoutPage).update({
-    "system.subBoards": { boardA: board },
+    "system.subBoards.-=default": null,
+    "system.subBoards.boardA": board,
     "system.cards": { [note.id]: card },
     "system.pins": { inside: { noteId: "", x: 300, y: 300, isDefault: false } },
     "system.labels": { attached: { noteId: note.id, stamp: "compass", text: "", x: 0, y: 0, size: 12, color: "" } },
@@ -185,7 +207,13 @@ test("mixed board and note Delete is one Undo step and removes only the selected
     assert.ok(deleted.cards[note.id] === undefined, "selected note card is removed");
     assert.ok(deleted.labels.attached, "attached stamps stay stored with the soft-deleted note");
     assert.ok(deleted.pins.inside, "unselected pin inside the board frame is preserved");
-    assert.equal(await controller.undoLatest(), true);
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const { directHistoryState } = await import("../scripts/direct-history.mjs");
+      if (directHistoryState({ userId: gm.id, shared: containers.shared }).canUndo) break;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    assert.equal(await controller.undoLatest(), true,
+      JSON.stringify(env.notifications.slice(-5)));
     const restored = notesStore.getLayout();
     assert.deepEqual(restored.subBoards.boardA, board, "Undo restores exact board geometry");
     assert.equal(notesStore.getSharedPage(note.id).system.deleted ?? null, null);

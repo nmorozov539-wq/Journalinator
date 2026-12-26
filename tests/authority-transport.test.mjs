@@ -1,3 +1,4 @@
+import { TEST_SUB_BOARDS } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
@@ -18,7 +19,8 @@ class FakeLocks {
 
 const gm = makeUser("AuthorityGM00001", { isGM: true, name: "GM" });
 const env = installFoundry({ user: gm, users: [gm] });
-const containers = await makeContainers(env);
+const containers = await makeContainers(env, { boards: TEST_SUB_BOARDS });
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
 const socket = await import("../scripts/socket.mjs");
 socket.registerSocket();
 const layout = containers.shared.pages.get(containers.ids.layoutPage);
@@ -27,34 +29,29 @@ const created = await socket.requestEditReply({
   type: "createNote", body: "# Authority", layout: "plain", skin, x: 10, y: 10
 });
 
-test("a non-leading GM tab forwards writes instead of applying them twice", async () => {
+test("GM write authority still elects one profile leader tab and promotes a waiting follower", async () => {
   const locks = new FakeLocks();
   // Another tab of the same account already owns the profile lock.
   const leader = createTabAuthority({ isGM: true, locks, tabId: "leader" });
   await leader.ready;
   const follower = startWriteAuthority({ isGM: true, locks, tabId: "follower" });
   await follower.ready;
-  assert.equal(follower.leader, false);
+  assert.equal(leader.leader, true);
+  assert.equal(follower.leader, false, "a same-account GM follower waits for authority");
 
-  const before = structuredClone(layout.system.cards[created.noteId]);
-  const start = env.socketLog.length;
+  // Independent shared writes stay local on whichever tab receives the user action. The
+  // authority lock remains the election used by active-GM administration/provisioning.
   await socket.requestWrite({ type: "moveCard", noteId: created.noteId, x: 400, y: 400 });
-  await new Promise(resolve => setTimeout(resolve, 10));
-  assert.deepEqual(layout.system.cards[created.noteId], before,
-    "the follower never applies the command locally");
-  const sent = env.socketLog.slice(start).map(entry => entry.message)
-    .find(message => message.type === "moveCard");
-  assert.ok(sent, "the follower forwards the write to the active-GM user");
-  assert.ok(sent.originClientSessionId, "the request identifies its originating tab");
+  assert.equal(layout.system.cards[created.noteId].x, 400);
 
   leader.stop();
   for (let index = 0; index < 20 && !follower.leader; index++) {
     await new Promise(resolve => setTimeout(resolve, 0));
   }
-  assert.equal(follower.leader, true);
+  assert.equal(follower.leader, true, "closing the leader promotes the waiting tab");
   await socket.requestWrite({ type: "moveCard", noteId: created.noteId, x: 500, y: 500 });
-  assert.equal(layout.system.cards[created.noteId].x, 500,
-    "the promoted tab resumes local authority");
+  assert.equal(layout.system.cards[created.noteId].x, 500);
+  void env;
   resetWriteAuthorityForTests();
 });
 

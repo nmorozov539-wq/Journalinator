@@ -50,21 +50,23 @@ test("saved presets are named, unique, capped and cannot shadow a built-in", () 
   assert.equal(removePenPreset(pen, id).presets.length, 0);
 });
 
-test("a built-in preset keeps the player's dyes; a saved preset restores its own", () => {
+test("presets carry no colour: built-in and saved presets keep the player's current dyes", () => {
   let pen = updatePenStyle(normalizePen(null), { color: "link3", secondaryColor: "link1", pattern: "interrupted" });
   const heavy = applyPenPreset(pen, "heavy").current;
   assert.deepEqual([heavy.material, heavy.thickness, heavy.slack], ["double", 4, 0.19]);
   assert.deepEqual([heavy.color, heavy.secondaryColor], ["link3", "link1"]);
   assert.equal(heavy.pattern, "continuous", "built-ins reset pattern and ends to neutral, as before");
-  pen = savePenPreset(pen, "Mine");
+  pen = savePenPreset(pen, "Mine", { ...pen.current, color: "link2", secondaryColor: "link2" });
   const mine = pen.presets[0];
+  assert.deepEqual([mine.style.color, mine.style.secondaryColor], ["", ""],
+    "new saved presets store structure only");
   const other = updatePenStyle(pen, { color: "", thickness: 1, pattern: "continuous" });
   const restored = applyPenPreset(other, mine.id).current;
-  assert.equal(restored.color, "link3");
+  assert.equal(restored.color, "", "a saved preset keeps the current colour slot");
   assert.equal(restored.pattern, "interrupted");
   assert.equal(findPenPreset(pen, "nope"), null);
   assert.equal(builtInPresets().length, 4);
-  assert.ok(sameStyle(restored, mine.style));
+  assert.ok(sameStyle({ ...mine.style, color: restored.color, secondaryColor: restored.secondaryColor }, restored));
 });
 
 test("wheel adjusts thickness by 0.2 px and hang by 1%, clamped and rounded", () => {

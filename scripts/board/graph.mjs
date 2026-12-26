@@ -7,9 +7,14 @@
  * with each board's adapter.
  */
 import { isSafeObjectKey } from "./keys.mjs";
+import { removeRouteWaypointsFor } from "../route-notes.mjs";
 
 function isObject(value) {
   return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function copyRouteAnchors(value) {
+  return Array.isArray(value) ? value.map(entry => (isObject(entry) ? { ...entry } : entry)) : value;
 }
 
 function refNoteId(ref) {
@@ -81,6 +86,93 @@ export function pruneNoteLinks(note, noteIds, removedPinIds = null) {
     }
   }
   return { links: kept, changed };
+}
+
+/**
+ * Projected-link route cleanup for one note.
+ *
+ * The caller passes `note.links` as a `readLinks()` projection. The result keeps the pure array
+ * shape for compatibility and additionally splits the change into per-link patches so a keyed
+ * page can be written field-by-field instead of replacing `system.links`.
+ *
+ * @returns {{links:Object[], patches:Array<{id:string, fields:Object,
+ *   previous:Object}>, changed:boolean}}
+ */
+export function planRouteWaypointPrune(note, noteIds) {
+  const links = Array.isArray(note?.links) ? note.links : [];
+  const deleted = new Set(noteIds ?? []);
+  const patches = [];
+  const next = [];
+  let changed = false;
+  for (const link of links) {
+    const routeAnchors = Array.isArray(link?.routeAnchors) ? link.routeAnchors : null;
+    const touched = !!routeAnchors && routeAnchors.some(entry => deleted.has(entry?.noteId));
+    if (!touched) {
+      next.push(link);
+      continue;
+    }
+    let remaining = routeAnchors;
+    for (const noteId of deleted) remaining = removeRouteWaypointsFor(remaining, noteId);
+    const replacement = { ...link, routeAnchors: remaining };
+    next.push(replacement);
+    changed = true;
+    if (isSafeObjectKey(link?.id)) {
+      patches.push({
+        id: link.id,
+        fields: { routeAnchors: copyRouteAnchors(remaining) },
+        previous: { routeAnchors: copyRouteAnchors(routeAnchors) }
+      });
+    }
+  }
+  return { links: changed ? next : links, patches, changed };
+}
+
+/**
+ * Projected-link survivor pruning for permanent deletion.
+ *
+ * `note.links` must be a `readLinks()` projection. Removed links are reported as tombstones for
+ * keyed pages; truncated route waypoints are reported as one field patch per link. Malformed
+ * legacy entries have no safe keyed identity and are only dropped from the projection.
+ *
+ * @returns {{links:Object[], patches:Array<{id:string, fields:Object, previous:Object}>,
+ *   deletes:Array<{id:string}>, changed:boolean}}
+ */
+export function planNoteLinkPrune(note, noteIds, removedPinIds = null) {
+  const links = Array.isArray(note?.links) ? note.links : [];
+  const deleted = new Set(noteIds ?? []);
+  const removedPins = removedPinIds instanceof Set ? removedPinIds : new Set(removedPinIds ?? []);
+  const patches = [];
+  const deletes = [];
+  const kept = [];
+  for (const link of links) {
+    if (!isObject(link)) continue;
+    if (deleted.has(link.targetId) || deleted.has(link.sourceId)
+        || removedPins.has(link.sourcePinRef) || removedPins.has(link.targetPinRef)) {
+      if (isSafeObjectKey(link.id)) deletes.push({ id: link.id });
+      continue;
+    }
+    const routeAnchors = Array.isArray(link.routeAnchors)
+      ? link.routeAnchors.filter(anchor => !deleted.has(anchor?.noteId))
+      : link.routeAnchors;
+    if (Array.isArray(link.routeAnchors) && routeAnchors.length !== link.routeAnchors.length) {
+      kept.push({ ...link, routeAnchors });
+      if (isSafeObjectKey(link.id)) {
+        patches.push({
+          id: link.id,
+          fields: { routeAnchors: copyRouteAnchors(routeAnchors) },
+          previous: { routeAnchors: copyRouteAnchors(link.routeAnchors) }
+        });
+      }
+    } else {
+      kept.push(link);
+    }
+  }
+  return {
+    links: kept,
+    patches,
+    deletes,
+    changed: kept.length !== links.length || patches.length > 0
+  };
 }
 
 /** Dotted Foundry updates that remove one layout dependency set. */

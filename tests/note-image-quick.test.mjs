@@ -70,7 +70,9 @@ class FakeTransport {
   state() {
     return Promise.resolve({
       note: {
-        noteId: NOTE_ID, revision: this.note.revision, body: this.note.body, deleted: false
+        noteId: NOTE_ID, revision: this.note.revision, body: this.note.body,
+        layout: this.note.layout, skin: this.note.skin, deleted: false,
+        template: this.template ?? null
       }
     });
   }
@@ -78,6 +80,7 @@ class FakeTransport {
 
 async function openEditor(body, { layout = "plain", template = undefined } = {}) {
   const transport = new FakeTransport(body, layout);
+  transport.template = template ?? null;
   const editor = new NoteEditor({ transport, drafts: null, t, now: Date.now });
   const host = document.createElement("div");
   document.body.append(host);
@@ -94,15 +97,22 @@ async function openEditor(body, { layout = "plain", template = undefined } = {})
 
 const textareaOf = editor => editor.element.querySelector(".jn-source-input");
 
-test("insertImageAsset replaces the caret selection with empty-alt Markdown and keeps the caret", async () => {
+test("insertImageAsset inserts a standalone image on a nonempty source line without losing text", async () => {
   document.body.replaceChildren();
   const { editor, host } = await openEditor("alpha beta");
   const textarea = textareaOf(editor);
+  textarea.focus();
   textarea.setSelectionRange(6, 10);
 
   assert.equal(editor.insertImageAsset("worlds/w/x.webp"), true);
-  assert.equal(textarea.value, "alpha ![](worlds/w/x.webp)");
-  assert.equal(textarea.selectionStart, textarea.value.length);
+  const expected = "alpha beta\n\n![](worlds/w/x.webp)";
+  assert.equal(textarea.value, expected);
+  assert.equal(editor._session.body, expected);
+  assert.equal(editor.root.dataset.editorMode, "visual");
+  const active = document.activeElement;
+  assert.equal(active.classList.contains("jn-image-text"), true);
+  assert.equal(active.value, "alpha beta");
+  assert.equal(active.selectionStart, 6, "the active caret stays in the preserved text");
   assert.equal(document.querySelector(".jn-image-dialog"), null, "no URL/alt form is opened");
   assert.equal(editor._session.dirty, true, "the normal autosave path owns the write");
 
@@ -126,5 +136,84 @@ test("insertImageAsset replaces an untouched Profile image slot and rejects unsa
   );
   assert.equal(editor._session.template.slots.image, false, "the replaced marker is cleared");
   assert.equal(editor._session.template.slots.title, true);
+  host.remove();
+});
+
+test("insertImageAsset uses scoped image undo/redo without losing surrounding text", async () => {
+  document.body.replaceChildren();
+  const { editor, host } = await openEditor("alpha beta");
+  const textarea = textareaOf(editor);
+  textarea.focus();
+  textarea.setSelectionRange(6, 10);
+  assert.equal(editor.insertImageAsset("worlds/w/x.webp"), true);
+  const after = "alpha beta\n\n![](worlds/w/x.webp)";
+  assert.equal(textarea.value, after);
+  assert.equal(editor._session.body, after);
+
+  const undo = new KeyboardEvent("keydown", {
+    key: "z", ctrlKey: true, bubbles: true, cancelable: true
+  });
+  (document.activeElement ?? textarea).dispatchEvent(undo);
+  assert.equal(undo.defaultPrevented, true, "camera insertion undo is handled");
+  assert.equal(textarea.value, "alpha beta");
+  assert.equal(editor._session.body, "alpha beta");
+  assert.deepEqual([textarea.selectionStart, textarea.selectionEnd], [6, 10]);
+
+  const redoTarget = document.activeElement ?? textarea;
+  const redo = new KeyboardEvent("keydown", {
+    key: "z", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true
+  });
+  redoTarget.dispatchEvent(redo);
+  assert.equal(redo.defaultPrevented, true, "camera insertion redo is handled");
+  assert.equal(textarea.value, after);
+  assert.equal(editor._session.body, after);
+  host.remove();
+});
+
+test("visual gap inserts a standalone image at the active caret and retains captions/layout", async () => {
+  document.body.replaceChildren();
+  const body = "![](worlds/w/old.webp) <!--jn-image:left-->\nCaption\n\nDraft";
+  const { editor, host } = await openEditor(body);
+  assert.equal(editor.root.dataset.editorMode, "visual");
+  const gap = [...editor.root.querySelectorAll(".jn-image-text")]
+    .find(element => element.value === "Draft");
+  assert.ok(gap);
+  gap.focus();
+  gap.value = "Draft typed";
+  gap.setSelectionRange(5, 5);
+  gap.dispatchEvent(new Event("input", { bubbles: true }));
+  assert.equal(editor._session.body,
+    "![](worlds/w/old.webp) <!--jn-image:left-->\nCaption\n\nDraft typed");
+
+  assert.equal(editor.insertImageAsset("worlds/w/new.webp"), true);
+  const after = "![](worlds/w/old.webp) <!--jn-image:left-->\nCaption\n\nDraft\n\n![](worlds/w/new.webp)\n\n typed";
+  assert.equal(editor._source.getValue(), after);
+  assert.equal(editor._session.body, after);
+  assert.match(editor._source.getValue(), /<!--jn-image:left-->/,
+    "existing image layout stays intact");
+  assert.match(editor._source.getValue(), /\nCaption\n/,
+    "existing caption content stays intact");
+  assert.equal(editor.root.querySelectorAll(".jn-image-media").length, 2);
+  const active = document.activeElement;
+  assert.equal(active.classList.contains("jn-image-text"), true);
+  assert.equal(active.value, "Draft");
+  assert.equal(active.selectionStart, 5, "the active gap caret stays at the preserved text");
+
+  const undo = new KeyboardEvent("keydown", {
+    key: "z", ctrlKey: true, bubbles: true, cancelable: true
+  });
+  active.dispatchEvent(undo);
+  assert.equal(undo.defaultPrevented, true);
+  assert.equal(editor._source.getValue(),
+    "![](worlds/w/old.webp) <!--jn-image:left-->\nCaption\n\nDraft typed");
+  assert.equal(editor.root.querySelectorAll(".jn-image-media").length, 1);
+
+  const redo = new KeyboardEvent("keydown", {
+    key: "z", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true
+  });
+  (document.activeElement ?? editor.root).dispatchEvent(redo);
+  assert.equal(redo.defaultPrevented, true);
+  assert.equal(editor._source.getValue(), after);
+  assert.equal(editor.root.querySelectorAll(".jn-image-media").length, 2);
   host.remove();
 });

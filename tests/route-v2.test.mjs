@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { TEST_SUB_BOARDS } from "./board-fixtures.mjs";
 import assert from "node:assert/strict";
 import {
   MAX_ROUTE_ANCHORS, clampRouteIndex, endpointFields, hasBoardPins, hasRouteWaypoints,
@@ -189,7 +190,7 @@ test("transfer packing/import filters and remaps route waypoints", () => {
   const imported = importPrivateTransfer({
     format: 3,
     notes: {},
-    layout: { cards: {}, labels: {}, pins: {}, pinLinks: {}, viewport: null },
+    layout: { cards: {}, labels: {}, pins: {}, pinLinks: {}, subBoards: TEST_SUB_BOARDS, viewport: null },
     trash: [],
     history: {}
   }, packed, "RecipientRoute01");

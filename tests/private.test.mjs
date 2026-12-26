@@ -1,3 +1,4 @@
+import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
@@ -35,7 +36,7 @@ async function freshPage(user = freshUser()) {
 }
 
 function addNote(workspace, body, { layout = "plain", x = 0, y = 0 } = {}) {
-  const { note, card } = privateStore.makeNote({
+  const { note, card } = makeNoteOnTestBoard(privateStore, {
     body, layout, x, y, cards: workspace.layout.cards, notes: workspace.notes
   });
   workspace.notes[note.id] = note;
@@ -51,7 +52,7 @@ test("creates one active owned workspace per profile", async () => {
   assert.equal(privateStore.flags(page).state, "active");
   assert.equal(privateStore.flags(page).ownerUserId, user.id);
   assert.equal(page.ownership[user.id], CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER);
-  assert.deepEqual(privateStore.read(page), emptyWorkspace());
+  assert.equal(privateStore.read(page).layout.subBoards.default.name, "Board 1");
   assert.equal(privateStore.flags(page).rev, 0);
   assert.equal((await privateStore.createFor(user)).id, page.id, "no duplicate workspace");
 });
@@ -60,12 +61,22 @@ test("workspace names are unique and assign/accept preserves the owner permissio
   const owner = freshUser("Owner");
   const recipient = freshUser("Recipient");
   const page = await privateStore.createFor(owner);
-  await privateStore.rename(page, "Field notes");
-  assert.equal(page.name, "Field notes");
-  await assert.rejects(privateStore.rename(page, ""), /empty/);
-
   const other = await privateStore.createFor(recipient);
-  await assert.rejects(privateStore.rename(other, "field notes"), /already/);
+  const previousUser = game.user;
+  try {
+    game.user = owner;
+    await privateStore.rename(page, "Field notes");
+    assert.equal(page.name, "Field notes");
+    await assert.rejects(privateStore.rename(page, ""), /empty/);
+
+    game.user = recipient;
+    await assert.rejects(privateStore.rename(other, "field notes"), /already/);
+    game.user = gm;
+    await assert.rejects(privateStore.rename(page, "GM hijack"), /assigned|renamed/i,
+      "GM cannot rename an assigned player desk");
+  } finally {
+    game.user = previousUser;
+  }
   await privateStore.detach(page);
   assert.equal(privateStore.findActive(owner.id), null);
 
@@ -126,7 +137,7 @@ test("older private formats are rejected without writing or showing empty v2 not
 });
 
 test("makeNote builds the v2 note/view and a rotated auto-size origin", () => {
-  const { note, card } = privateStore.makeNote({
+  const { note, card } = makeNoteOnTestBoard(privateStore, {
     body: "# A title", layout: "profile", x: 40, y: 50, cards: {}
   });
   assert.equal(note.schemaVersion, NOTE_SCHEMA_VERSION);
@@ -463,7 +474,9 @@ test("acceptance survives an offer-removal failure and never reimports a deleted
 
   // Simulate a duplicate pending record (for example another client failed to remove it) after
   // the user deliberately trashes the imported note. Receipts must win over note presence.
-  await privateStore.addTransfer({ id: transferId, ...packed });
+  await privateStore.container().update({
+    [`flags.fvtt-journalinator.transfers.${transferId}`]: { id: transferId, ...packed }
+  });
   const current = privateStore.read(recipientPage);
   const deleted = current.notes[importedIds[0]];
   current.trash.unshift({ note: deleted, card: current.layout.cards[deleted.id], deletedAt: Date.now() });
@@ -477,8 +490,7 @@ test("acceptance survives an offer-removal failure and never reimports a deleted
   assert.equal(privateStore.transfer(transferId), null);
 });
 
-test("GM-serialized private saves reject the second same-revision writer explicitly", async () => {
-  const { handlePrivateSave } = await import("../scripts/socket/handlers/private.mjs");
+test("independent private saves reject a stale same-revision writer explicitly", async () => {
   const original = game.user;
   const writer = freshUser("Save writer");
   const intruder = freshUser("Save intruder");
@@ -488,64 +500,49 @@ test("GM-serialized private saves reject the second same-revision writer explici
   const second = foundry.utils.deepClone(first);
   addNote(second, "# Second writer");
   try {
-    game.user = gm;
-    const applied = await handlePrivateSave({
-      type: "privateSave", pageId: page.id, expectedRev: 0,
-      workspace: JSON.stringify(first)
-    }, writer.id);
-    assert.equal(applied.type, "privateSaveApplied");
-    assert.equal(applied.workspaceRev, 1);
+    game.user = writer;
+    const applied = await privateStore.save(page, first, 0, { origin: "client" });
+    assert.equal(applied.rev, 1);
 
-    const stale = await handlePrivateSave({
-      type: "privateSave", pageId: page.id, expectedRev: 0,
-      workspace: JSON.stringify(second)
-    }, writer.id);
-    assert.equal(stale.type, "privateSaveRejected");
-    assert.equal(stale.reason, "staleRevision");
-    assert.equal(stale.workspaceRev, 1);
+    await assert.rejects(
+      privateStore.save(page, second, 0, { origin: "client" }),
+      /changed in another tab|not saved/i
+    );
     assert.match(privateStore.read(page).notes[Object.keys(privateStore.read(page).notes)[0]].body,
       /First writer/, "the accepted change is not overwritten");
 
-    const denied = await handlePrivateSave({
-      type: "privateSave", pageId: page.id, expectedRev: 1, workspace: JSON.stringify(second)
-    }, intruder.id);
-    assert.equal(denied.type, "privateSaveRejected");
-    assert.equal(denied.reason, "active");
+    game.user = intruder;
+    await assert.rejects(
+      privateStore.save(page, second, 1, { origin: "client" }),
+      /no longer assigned|permission/i
+    );
   } finally {
     game.user = original;
   }
 });
 
-test("player workspace saves route through the GM transport when one is installed", async () => {
-  const { setPrivateSaveTransport } = await import("../scripts/store/private-store.mjs");
+test("player workspace saves stay owner-local while an active GM is online", async () => {
   const original = game.user;
-  const writer = freshUser("Routed writer");
+  const writer = freshUser("Local writer");
   const page = await privateStore.createFor(writer);
   const workspace = privateStore.read(page);
-  addNote(workspace, "# Routed");
-  const calls = [];
-  setPrivateSaveTransport(async payload => {
-    calls.push(payload);
-    return { workspace: payload.workspace, rev: 7 };
-  });
+  addNote(workspace, "# Local");
   try {
     game.user = writer;
+    assert.equal(game.users.activeGM?.id, gm.id, "an active GM is present");
     const saved = await privateStore.save(page, workspace, 0, { origin: "client" });
-    assert.equal(calls.length, 1, "the player does not write the page directly");
-    assert.equal(calls[0].page.id, page.id);
-    assert.equal(saved.rev, 7);
+    assert.equal(saved.rev, 1);
+    assert.equal(privateStore.flags(page).rev, 1, "the owner's client writes the page directly");
     const { privateCanvasHistory } = await import("../scripts/store/private-store/canvas-history.mjs");
     assert.equal(privateCanvasHistory(page).state().canUndo, true, "the owner records the confirmed edit");
-    assert.equal(privateStore.flags(page).rev, 0, "the fake GM transport owns the write");
+    assert.equal(env.socketLog.length, 0, "private saves never emit a relay request");
   } finally {
-    setPrivateSaveTransport(null);
     game.user = original;
   }
 });
 
-
-test("a queued GM-mediated player save rechecks ownership at execution time", async () => {
-  const { handlePrivateSave } = await import("../scripts/socket/handlers/private.mjs");
+test("a queued owner-local save rechecks ownership before writing", async () => {
+  const original = game.user;
   const player = freshUser("Queued owner");
   const page = await privateStore.createFor(player);
   const workspace = privateStore.read(page);
@@ -554,33 +551,34 @@ test("a queued GM-mediated player save rechecks ownership at execution time", as
   const gate = new Promise(resolve => { unblock = resolve; });
   const update = page.update.bind(page);
   let first = true;
-  page.update = async changes => {
+  page.update = async (changes, options) => {
     if (first && Object.keys(changes).some(key => key.endsWith(".workspace"))) {
       first = false;
       start();
       await gate;
       throw new Error("Intentional write failure");
     }
-    return update(changes);
+    return update(changes, options);
   };
   try {
+    game.user = player;
     const blocker = assert.rejects(privateStore.save(page, workspace, 0), /Intentional write failure/);
     await started;
-    const pending = handlePrivateSave({ type: "privateSave", pageId: page.id, expectedRev: 0,
-      workspace: JSON.stringify(workspace) }, player.id);
-    // Model an authoritative page update arriving from another browser profile.
+    const pending = privateStore.save(page, workspace, 0, { origin: "client" });
+    // Model an authoritative page update arriving from another browser profile while queued.
     await page.update({
       "flags.fvtt-journalinator.private.ownerUserId": null,
-      "flags.fvtt-journalinator.private.state": "orphaned",
-      [`ownership.-=${player.id}`]: null
+      "flags.fvtt-journalinator.private.state": "orphaned"
     });
+    await page.update({ ownership: { default: 0 } }, { recursive: false });
     unblock();
     await blocker;
-    assert.equal((await pending).type, "privateSaveRejected");
+    await assert.rejects(pending, /no longer assigned|permission/i);
     assert.equal(privateStore.flags(page).rev, 0);
   } finally {
     unblock();
     page.update = update;
+    game.user = original;
   }
 });
 
@@ -596,6 +594,25 @@ test("pending flags and absence of an owner do not authorize an invitation on th
   });
   assert.throws(() => privateStore.pendingFor(receiver.id), /inconsistent/i);
   await privateStore.assign(page, receiver.id);
+  assert.equal(privateStore.pendingFor(receiver.id)?.id, page.id);
+  await privateStore.accept(page, receiver.id);
+  assert.equal(privateStore.activeFor(receiver.id)?.id, page.id);
+  assert.equal(privateStore.pendingAssignments().entries[page.id], undefined);
+});
+
+test("an interrupted accept after its ownership grant can be retried by the invitee", async () => {
+  const owner = freshUser("Partial accept owner");
+  const receiver = freshUser("Partial accept receiver");
+  const page = await privateStore.createFor(owner);
+  await privateStore.detach(page);
+  await privateStore.initializePendingAssignments();
+  await privateStore.assign(page, receiver.id);
+  // Simulate the failure point between granting OWNER and activating the page flags:
+  // the transfer consumed the assignment entry but the page is still pending.
+  await page.update({ ownership: { default: 0, [receiver.id]: 3 } }, { recursive: false });
+  await privateStore.container().update({
+    [`flags.fvtt-journalinator.pendingAssignments.entries.-=${page.id}`]: null
+  });
   assert.equal(privateStore.pendingFor(receiver.id)?.id, page.id);
   await privateStore.accept(page, receiver.id);
   assert.equal(privateStore.activeFor(receiver.id)?.id, page.id);
@@ -628,4 +645,72 @@ test("an offline save rejects a stale local workspace after reading the server r
     if (originalDatabase) documentClass.database = originalDatabase;
     else delete documentClass.database;
   }
+});
+
+test('simultaneous private opens create one default board', async () => {
+  const user = freshUser('Concurrent board');
+  const pages = await Promise.all([privateStore.createFor(user), privateStore.createFor(user), privateStore.createFor(user)]);
+  assert.ok(pages.every(page => page.id === pages[0].id));
+  const workspace = privateStore.read(pages[0]);
+  assert.deepEqual(Object.keys(workspace.layout.subBoards), ['default']);
+});
+
+test('intentional last-board removal remains empty on a later private open',async()=>{
+  const user=freshUser('Empty desk');
+  const page=await privateStore.createFor(user);
+  const workspace=privateStore.read(page);
+  delete workspace.layout.subBoards.default;
+  await privateStore.save(page,workspace,privateStore.flags(page).rev);
+  assert.equal((await privateStore.createFor(user)).id,page.id);
+  assert.deepEqual(privateStore.read(page).layout.subBoards,{});
+});
+
+test('16-character owner can reopen after detach and reassignment without touching prior pages',async()=>{
+  const owner=makeUser('OwnerA0000000001',{name:'Original'});
+  const recipient=makeUser('OwnerB0000000001',{name:'Recipient'});
+  extraUsers.set(owner.id,owner);extraUsers.set(recipient.id,recipient);
+  const firstPage=await privateStore.createFor(owner);
+  assert.equal(firstPage.id,owner.id);
+  const firstSnapshot=privateStore.read(firstPage);
+  await privateStore.detach(firstPage);
+  const secondPage=await privateStore.createFor(owner);
+  assert.notEqual(secondPage.id,firstPage.id);
+  assert.equal(privateStore.state(firstPage),'orphaned');
+  assert.deepEqual(privateStore.read(firstPage),firstSnapshot);
+  await privateStore.detach(secondPage);
+  await privateStore.assign(firstPage,recipient.id);
+  await privateStore.accept(firstPage,recipient.id);
+  const thirdPage=await privateStore.createFor(owner);
+  assert.notEqual(thirdPage.id,firstPage.id);
+  assert.notEqual(thirdPage.id,secondPage.id);
+  assert.equal((await privateStore.createFor(owner)).id,thirdPage.id);
+  assert.equal(privateStore.ownerId(firstPage),recipient.id);
+  assert.deepEqual(privateStore.read(firstPage),firstSnapshot);
+});
+
+test('private board management follows the current owner after reassignment',async()=>{
+  const owner=makeUser('OwnerC0000000001',{name:'Former owner'});
+  const recipient=makeUser('OwnerD0000000001',{name:'Current owner'});
+  extraUsers.set(owner.id,owner);extraUsers.set(recipient.id,recipient);
+  const page=await privateStore.createFor(owner);
+  await privateStore.detach(page);
+  await privateStore.assign(page,recipient.id);
+  await privateStore.accept(page,recipient.id);
+  const {visualBoardAction}=await import('../scripts/app/private-workspace/visual-boards.mjs');
+  const ws={page,workspace:privateStore.read(page),writeTail:Promise.resolve(),
+    persistWorkspace:async mutator=>{
+      const status=privateStore.inspectWorkspace(page);
+      if(mutator(status.workspace)===false) return {ok:false};
+      const saved=await privateStore.save(page,status.workspace,status.rev,{origin:'client'});
+      ws.workspace=saved.workspace;return {ok:true};
+    }};
+  const previous=game.user;
+  try {
+    game.user=owner;
+    assert.equal(await visualBoardAction(ws,{action:'rename',id:'default',name:'Old owner'}),false);
+    game.user=recipient;
+    assert.equal(await visualBoardAction(ws,{action:'rename',id:'default',name:'New owner'}),true);
+    assert.equal(privateStore.read(page).layout.subBoards.default.name,'New owner');
+    assert.equal(privateStore.read(page).layout.subBoards.default.createdBy,owner.id);
+  } finally {game.user=previous;}
 });

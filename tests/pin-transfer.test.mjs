@@ -1,3 +1,4 @@
+import { makeNoteOnTestBoard, TEST_SUB_BOARDS } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { installFoundry, makeUser } from "./fake-foundry.mjs";
@@ -10,11 +11,11 @@ const { buildPrivateTransfer, importPrivateTransfer } = await import("../scripts
 test("private transfers copy note pins and remap connection identities", () => {
   const source = { notes: {}, layout: { cards: {}, labels: {}, pins: {}, pinLinks: {}, viewport: null },
     trash: [] };
-  const first = privateStore.makeNote({ body: "# First", x: 10, y: 20,
+  const first = makeNoteOnTestBoard(privateStore, { body: "# First", x: 10, y: 20,
     cards: source.layout.cards });
   source.notes[first.note.id] = first.note;
   source.layout.cards[first.note.id] = first.card;
-  const second = privateStore.makeNote({ body: "# Second", x: 300, y: 20,
+  const second = makeNoteOnTestBoard(privateStore, { body: "# Second", x: 300, y: 20,
     cards: source.layout.cards });
   source.notes[second.note.id] = second.note;
   source.layout.cards[second.note.id] = second.card;
@@ -33,7 +34,7 @@ test("private transfers copy note pins and remap connection identities", () => {
   assert.deepEqual(transfer.notes.flatMap(entry => Object.keys(entry.pins ?? {})),
     ["manual"], "a pin with no link inside the transfer is orphaned and stays behind");
   const imported = importPrivateTransfer({ notes: {}, layout: { cards: {}, labels: {},
-    pins: {}, pinLinks: {} }, trash: [] }, transfer, "PinTarget00000001");
+    pins: {}, pinLinks: {}, subBoards: TEST_SUB_BOARDS }, trash: [] }, transfer, "PinTarget00000001");
   const [newFirst, newSecond] = imported.imported;
   const [newPinId, newPin] = Object.entries(imported.workspace.layout.pins)[0];
   assert.equal(Object.keys(imported.workspace.layout.pins).length, 1,

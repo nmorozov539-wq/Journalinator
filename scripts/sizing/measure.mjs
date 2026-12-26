@@ -119,13 +119,23 @@ function isPresentation(value) {
  * An explicit `presentation` always wins, so tests can exercise pure sizing without the parser
  * inference wrapped around it.
  */
+function ordinaryProfileHeuristic(parsed) {
+  return parsed?.effectiveLayout === "profile"
+    && parsed?.selectedLayout === "plain"
+    && parsed?.template?.id !== "profile"
+    && typeof parsed?.body === "string";
+}
+
 export function resolvePresentation(parsed, layout) {
-  if (isPresentation(parsed?.presentation)) return parsed.presentation;
+  if (isPresentation(parsed?.presentation)
+      && !(parsed.presentation === "profile" && ordinaryProfileHeuristic(parsed))) {
+    return parsed.presentation;
+  }
   const effective = parsed?.effectiveLayout
     ?? (typeof layout === "string" ? layout : layout?.id)
     ?? parsed?.selectedLayout
     ?? null;
-  if (effective === "profile") return "profile";
+  if (effective === "profile" && !ordinaryProfileHeuristic(parsed)) return "profile";
   return parsed?.title?.present && !parsed.title.empty ? "document" : "blank";
 }
 

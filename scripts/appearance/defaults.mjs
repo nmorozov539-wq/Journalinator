@@ -114,6 +114,22 @@ export const STAMP_DEFAULTS = deepFreeze({
   size: 108
 });
 
+/** Fallback paper shadow recipe shared by built-in definitions and missing-definition fallback. */
+export const PAPER_SHADOW_EFFECT = deepFreeze({
+  type: "shadow",
+  layers: [
+    { x: 2, y: 5, blur: 4, spread: 0, color: "#000000", opacity: 0.35 },
+    { x: 7, y: 12, blur: 12, spread: 0, color: "#000000", opacity: 0.18 }
+  ]
+});
+
+/** Standard enamel pin recipe shared by built-in definitions and missing-definition fallback. */
+export const FALLBACK_PIN_RECIPE = deepFreeze({
+  artwork: { type: "builtin", style: "enamel" },
+  size: { width: 56, height: 56 },
+  attachment: { x: 0.5, y: 0.5 }
+});
+
 export const VIEWER_DEFAULTS = deepFreeze({
   backgroundMode: "follow-shared",
   personalBackground: BACKGROUND_DEFAULTS,

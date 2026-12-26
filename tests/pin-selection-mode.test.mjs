@@ -1,3 +1,4 @@
+import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
@@ -22,6 +23,7 @@ const gm = makeUser("PinModeGM0000001", { isGM: true, name: "GM" });
 const editorUser = makeUser("PinModePlayer001", { name: "Alex" });
 const env = installFoundry({ user: gm, users: [gm, editorUser] });
 await makeContainers(env);
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
 const STRINGS = {
   "JN.Pin.Main": "Main pin",
   "JN.Pin.Minor": "Pin",
@@ -62,6 +64,7 @@ foundry.utils.cleanHTML = html => html;
 
 const { registerSocket, requestWrite } = await import("../scripts/socket.mjs");
 const { notesStore } = await import("../scripts/store/notes-store.mjs");
+const { readLinks } = await import("../scripts/board/link-store.mjs");
 const editSession = await import("../scripts/edit-session.mjs");
 const { default: JournalCanvas } = await import("../scripts/app/canvas.mjs");
 const { default: JournalApp } = await import("../scripts/app/journal-app.mjs");
@@ -550,20 +553,19 @@ test("shared deletePins removes all removable pins and links once and writes not
   })).noteId;
   await requestWrite({ type: "addCardAnchor", noteId: a, kind: "minor", x: 0.2, y: 0.5 });
   await requestWrite({ type: "addCardAnchor", noteId: a, kind: "minor", x: 0.8, y: 0.5 });
-  await requestWrite({ type: "boardPinAction", action: { type: "add", noteId: a, x: 0.5, y: 0.8 } });
   await requestWrite({ type: "boardPinAction", action: { type: "add", noteId: "", x: 900, y: 400 } });
+  await requestWrite({ type: "boardPinAction", action: { type: "add", noteId: "", x: 960, y: 460 } });
   await tick();
   let layout = notesStore.getLayout();
   const minors = Object.keys(layout.cards[a].anchors).filter(id => id !== "main");
-  const owned = Object.entries(layout.pins).find(([, pin]) => pin.noteId === a)[0];
-  const free = Object.entries(layout.pins).find(([, pin]) => !pin.noteId)[0];
+  const [owned, free] = Object.entries(layout.pins).filter(([, pin]) => !pin.noteId).map(([id]) => id);
   await requestWrite({ type: "createLink", sourceId: a, targetId: b,
     sourceAnchorId: minors[0], targetAnchorId: "main" });
   await requestWrite({ type: "boardPinAction", action: { type: "connect",
     source: `p:${owned}`, target: `p:${free}` } });
   await tick();
   layout = notesStore.getLayout();
-  const noteLinkId = notesStore.getNote(a).system.links[0].id;
+  const noteLinkId = readLinks(notesStore.getNote(a))[0].id;
   const pinLinkId = Object.keys(layout.pinLinks)[0];
   const refs = [`n:${a}:${minors[0]}`, `n:${a}:${minors[1]}`, `p:${owned}`, `p:${free}`];
 
@@ -574,7 +576,7 @@ test("shared deletePins removes all removable pins and links once and writes not
   for (const id of minors) assert.ok(layout.cards[a].anchors[id]);
   assert.ok(layout.pins[owned] && layout.pins[free]);
   assert.ok(layout.pinLinks[pinLinkId]);
-  assert.ok(notesStore.getNote(a).system.links.some(link => link.id === noteLinkId));
+  assert.ok(readLinks(notesStore.getNote(a)).some(link => link.id === noteLinkId));
 
   await requestWrite({ type: "deletePins", refs });
   await tick();
@@ -583,35 +585,23 @@ test("shared deletePins removes all removable pins and links once and writes not
   assert.equal(layout.pins[owned], undefined);
   assert.equal(layout.pins[free], undefined);
   assert.equal(layout.pinLinks[pinLinkId], undefined, "every connected pin link is removed once");
-  assert.equal(notesStore.getNote(a).system.links.some(link => link.id === noteLinkId), false,
+  assert.equal(readLinks(notesStore.getNote(a)).some(link => link.id === noteLinkId), false,
     "the note-link endpoint that referenced a removable pin is removed");
   assert.ok(notesStore.getNote(a), "the owning note is never deleted");
   assert.ok(layout.cards[a].anchors.main, "the main pin survives");
 });
 
-test("legacy mainPinEnabled:false keeps reading safely without rendering or deleting the main pin", () => {
-  const a = makeNote("pinlegacyA0000001", [], { mainPinEnabled: false });
-  const layout = {
-    cards: { [a._id]: manualCard(a._id, 100, 100, { main: mainAnchor() }) },
-    labels: {}, pins: { free: { noteId: "", x: 500, y: 300, isDefault: false } }, pinLinks: {}
-  };
-  const canvas = mount();
+test("a stored disabled flag still projects the permanent main pin", () => {
+  const a=makeNote("pinlegacyA0000001",[],{mainPinEnabled:false});
+  const layout={cards:{[a._id]:manualCard(a._id,100,100,{main:mainAnchor()})},
+    labels:{},pins:{free:{noteId:"",x:500,y:300,isDefault:false}},pinLinks:{}};
+  const canvas=mount();
   try {
-    canvas.update([a], layout);
-    assert.equal(canvas.pinLayer.querySelector(`[data-pin-ref="${pinRef(a._id, "main")}"]`), null,
-      "a saved disabled main pin is projected non-destructively as not rendered");
+    canvas.update([a],layout);
+    assert.ok(canvas.pinLayer.querySelector(`[data-pin-ref="${pinRef(a._id,"main")}"]`));
     assert.ok(canvas.pinLayer.querySelector(`[data-pin-ref="${boardPinRef("free")}"]`));
-    assert.deepEqual(canvas.getPinDeletionPlan().removable, []);
-    canvas.setSelectionMode({ mode: "pins", excludeMainPins: false });
-    event(canvas.root, "pointerdown", 0, 0);
-    event(canvas.root, "pointermove", 700, 500);
-    event(canvas.root, "pointerup", 700, 500);
-    assert.deepEqual(canvas.getSelectedPinRefs(), [boardPinRef("free")]);
-    assert.equal(canvas.pinLayer.querySelector(`[data-pin-ref="${boardPinRef("free")}"]`).classList
-      .contains("jn-pin-selected"), true);
-  } finally {
-    cleanup(canvas);
-  }
+    assert.deepEqual(canvas.getPinDeletionPlan().removable,[]);
+  } finally {cleanup(canvas);}
 });
 
 test("JournalApp deletes a mixed pin selection once without a confirmation", async () => {
@@ -694,7 +684,7 @@ test("one Delete removes selected notes, pins and links together without confirm
   await tick();
   const layout = notesStore.getLayout();
   const free = Object.entries(layout.pins).find(([, pin]) => !pin.noteId)[0];
-  const link = (notesStore.getSharedPage(a).system.links ?? [])[0];
+  const link = readLinks(notesStore.getSharedPage(a))[0];
   assert.ok(free && link);
 
   const app = new JournalApp();
@@ -721,7 +711,7 @@ test("one Delete removes selected notes, pins and links together without confirm
     assert.equal(await waitFor(() => Boolean(notesStore.getSharedPage(c)?.system.deleted)), true);
     assert.equal(await waitFor(() => notesStore.getLayout().pins[free] === undefined), true);
     assert.equal(await waitFor(() =>
-      !(notesStore.getSharedPage(a).system.links ?? []).some(item => item.id === link.id)), true);
+      !readLinks(notesStore.getSharedPage(a)).some(item => item.id === link.id)), true);
     assert.equal(dialogs.length, beforeDialogs, "no confirmation is shown");
     assert.equal(notesStore.getSharedPage(a).system.deleted ?? null, null,
       "the unrelated link source note stays live");
@@ -730,12 +720,12 @@ test("one Delete removes selected notes, pins and links together without confirm
     assert.equal(await app._undo.undoLatest(), true);
     assert.equal(notesStore.getSharedPage(c).system.deleted, null, "one Undo restores the selected note");
     assert.ok(notesStore.getLayout().pins[free], "the same Undo restores the free pin");
-    assert.ok(notesStore.getSharedPage(a).system.links.some(item => item.id === link.id),
+    assert.ok(readLinks(notesStore.getSharedPage(a)).some(item => item.id === link.id),
       "the same Undo restores the independently selected link");
     assert.equal(await app._undo.redoLatest(), true);
     assert.ok(notesStore.getSharedPage(c).system.deleted);
     assert.equal(notesStore.getLayout().pins[free], undefined);
-    assert.equal(notesStore.getSharedPage(a).system.links.some(item => item.id === link.id), false);
+    assert.equal(readLinks(notesStore.getSharedPage(a)).some(item => item.id === link.id), false);
 
   } finally {
     app._onClose?.();
@@ -747,7 +737,7 @@ test("private attached-pin drag moves the owner through the private move path", 
   const page = await privateStore.createFor(gm);
   const workspace = new PrivateWorkspace();
   workspace.setPage(page);
-  const { note: a, card: cardA } = privateStore.makeNote({
+  const { note: a, card: cardA } = makeNoteOnTestBoard(privateStore, {
     body: "# Private Drag A", layout: "plain", x: 20, y: 20,
     cards: workspace.layout().cards, notes: workspace.workspace.notes
   });
@@ -793,11 +783,11 @@ test("private deletePins uses one workspace save and removes the same refs and l
   const page = await privateStore.createFor(gm);
   const workspace = new PrivateWorkspace();
   workspace.setPage(page);
-  const { note: a, card: cardA } = privateStore.makeNote({
+  const { note: a, card: cardA } = makeNoteOnTestBoard(privateStore, {
     body: "# Private Batch A", layout: "plain", x: 20, y: 20,
     cards: workspace.layout().cards, notes: workspace.workspace.notes
   });
-  const { note: b, card: cardB } = privateStore.makeNote({
+  const { note: b, card: cardB } = makeNoteOnTestBoard(privateStore, {
     body: "# Private Batch B", layout: "plain", x: 420, y: 20,
     cards: workspace.layout().cards, notes: workspace.workspace.notes
   });
@@ -842,25 +832,26 @@ test("dragging one pin snaps to a destination, with a reversible private merge",
   const page = await privateStore.createFor(gm);
   const workspace = new PrivateWorkspace();
   workspace.setPage(page);
-  const { note, card } = privateStore.makeNote({
+  const { note, card } = makeNoteOnTestBoard(privateStore, {
     body: "# Pin merge", layout: "plain", x: 25, y: 25,
     cards: workspace.layout().cards, notes: workspace.workspace.notes
   });
-  const { note: second, card: secondCard } = privateStore.makeNote({
+  const { note: second, card: secondCard } = makeNoteOnTestBoard(privateStore, {
     body: "# Pin destination", layout: "plain", x: 400, y: 25,
     cards: workspace.layout().cards, notes: workspace.workspace.notes
   });
   workspace.workspace.notes[note.id] = note;
   workspace.workspace.notes[second.id] = second;
   workspace.workspace.layout.cards[note.id] = card;
+  workspace.workspace.layout.cards[note.id].anchors.minor = {kind:"minor",x:0.5,y:1};
   workspace.workspace.layout.cards[second.id] = secondCard;
-  const source = pinRef(note.id);
+  const source = pinRef(note.id,"minor");
   const otherMain = pinRef(second.id);
   const target = "p:destination";
   const free = { noteId: "", x: 350, y: 240, isDefault: false };
   workspace.workspace.layout.pins = { destination: free };
   note.links = [{
-    id: "wire", targetId: second.id, sourceAnchorId: "main", targetAnchorId: "main",
+    id: "wire", targetId: second.id, sourceAnchorId: "minor", targetAnchorId: "main",
     routeAnchors: [], color: "", label: ""
   }];
   await privateStore.save(page, workspace.workspace, privateStore.flags(page).rev);
@@ -870,7 +861,7 @@ test("dragging one pin snaps to a destination, with a reversible private merge",
   canvas.pinsEnabled = true;
   try {
     assert.equal(await workspace.boardPinAction({ type: "merge", source, target: otherMain }), true);
-    assert.equal(privateStore.read(page).notes[note.id].attachment.mainPinEnabled,false);
+    assert.ok(privateStore.read(page).layout.cards[note.id].anchors.main);
     assert.equal(await workspace.undo(),true);
     assert.deepEqual(privateStore.read(page),before);
     canvas.update(workspace.notes(), workspace.layout());
@@ -897,9 +888,9 @@ test("dragging one pin snaps to a destination, with a reversible private merge",
     event(canvas.root, "pointerup", free.x, free.y);
     await workspace.writeTail;
     const merged = privateStore.read(page);
-    assert.deepEqual(merged.layout.cards[note.id], before.layout.cards[note.id]);
+    assert.equal(merged.layout.cards[note.id].anchors.minor, undefined);
     assert.deepEqual(merged.layout.pins.destination, before.layout.pins.destination);
-    assert.equal(merged.notes[note.id].attachment.mainPinEnabled, false);
+    assert.ok(merged.layout.cards[note.id].anchors.main);
     assert.equal(merged.notes[note.id].links[0].sourcePinRef, target);
     canvas.update(workspace.notes(), workspace.layout());
     assert.equal(canvas.threads.get("wire")?.start.x, free.x);
@@ -913,31 +904,18 @@ test("dragging one pin snaps to a destination, with a reversible private merge",
   }
 });
 
-test('private main-pin merge transfers incoming and outgoing links to the destination note and undoes exactly',async()=>{
+test('private main-pin merge is rejected without changing links',async()=>{
   const page=await privateStore.createFor(gm),workspace=new PrivateWorkspace();
   workspace.setPage(page);
   const data=privateStore.read(page),made=[];
-  for (let i=0;i<3;i++) {
-    const item=privateStore.makeNote({body:`# Transfer ${i}`,x:i*400,y:600,cards:data.layout.cards,notes:data.notes});
+  for(let i=0;i<2;i++) {
+    const item=makeNoteOnTestBoard(privateStore, {body:`# Pin ${i}`,x:i*400,y:600,cards:data.layout.cards,notes:data.notes});
     data.notes[item.note.id]=item.note;data.layout.cards[item.note.id]=item.card;made.push(item.note);
   }
-  const [a,b,c]=made;
-  a.links=[{id:'outgoing',targetId:c.id,sourceAnchorId:'main',targetAnchorId:'main',label:'keep'}];
-  b.links=[];
-  c.links=[{id:'incoming',targetId:a.id,sourceAnchorId:'main',targetAnchorId:'main'}];
   await privateStore.save(page,data,privateStore.flags(page).rev);workspace.reloadWorkspace();
   const before=privateStore.read(page);
   try {
-    assert.equal(await workspace.boardPinAction({type:'merge',source:pinRef(a.id),target:pinRef(b.id)}),true);
-    const after=privateStore.read(page);
-    assert.deepEqual(after.notes[a.id].links,[]);
-    assert.equal(after.notes[b.id].links[0].sourcePinRef,pinRef(b.id));
-    assert.equal(after.notes[b.id].links[0].targetId,c.id);
-    assert.equal(after.notes[c.id].links[0].targetId,b.id);
-    assert.equal(after.notes[c.id].links[0].targetPinRef,pinRef(b.id));
-    assert.equal(after.notes[a.id].attachment.mainPinEnabled,false);
-    assert.ok(after.notes[a.id] && after.notes[b.id]);
-    assert.equal(await workspace.undo(),true);
+    assert.equal(await workspace.boardPinAction({type:'merge',source:pinRef(made[0].id),target:pinRef(made[1].id)}),false);
     assert.deepEqual(privateStore.read(page),before);
   } finally {await workspace.destroy();}
 });

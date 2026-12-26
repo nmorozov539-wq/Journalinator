@@ -45,6 +45,7 @@ test("leaving the board during a delayed creation releases the unused lease", as
   const { installFoundry, makeContainers, makeUser } = await import("./fake-foundry.mjs");
   const gm = makeUser("DelayGM000000001", { isGM: true });
   await makeContainers(installFoundry({ user: gm, users: [gm] }));
+  await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
   const { requestEditReply } = await import("../scripts/socket.mjs");
   const { leaseFor } = await import("../scripts/edit-session.mjs");
   const view = canvas();
@@ -58,10 +59,11 @@ test("leaving the board during a delayed creation releases the unused lease", as
     _beginEditing: () => { opens++; return { ok: true }; }
   });
   const result = await requestEditReply({
-    type: "createNote", body: "# Delayed board", requestEdit: true, x: 10, y: 10,
+    type: "createNote", body: "# Delayed board", requestEdit: true, x: 200, y: 200,
     layout: "plain", skin: { paper: "amber", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 }
   });
-  assert.ok(result.lease);
+  assert.equal(result.type, "noteCreated");
+  assert.equal(result.lease, undefined, "independent creation opens the editor via a separate local lease");
   const handedOff = creation.prepareCreationEdit()({ reply: result, note: { body: result.body } });
   board = "private";
   creation.cancelCreationEdit();

@@ -18,7 +18,7 @@ test("attachment defaults and clamping are safe", () => {
     resolveAttachment({
       system: { attachment: { mainPinEnabled: false, mainSnapRadius: 999, minorSnapRadius: -5, pinStyle: "brass" } }
     }),
-    { mainPinEnabled: false, mainSnapRadius: 64, minorSnapRadius: 0, pinStyle: "brass" }
+    { mainPinEnabled: true, mainSnapRadius: 64, minorSnapRadius: 0, pinStyle: "brass" }
   );
   assert.deepEqual(
     resolveAttachment({ system: { attachment: { mainSnapRadius: "far", minorSnapRadius: "near", pinStyle: "rope" } } }),
@@ -79,7 +79,7 @@ test("card anchor sanitizing enforces bounds and the main-anchor convention", ()
   });
 });
 
-test("sanitizing with a main pin adds one canonical anchor unless disabled", () => {
+test("sanitizing always adds one canonical main anchor", () => {
   assert.deepEqual(sanitizeCardAnchorsWithMain({
     minor: { kind: "minor", x: 0.2, y: 0.3, createdBy: "u" }
   }, true, "author"), {
@@ -89,7 +89,8 @@ test("sanitizing with a main pin adds one canonical anchor unless disabled", () 
   assert.deepEqual(sanitizeCardAnchorsWithMain({
     minor: { kind: "minor", x: 0.2, y: 0.3, createdBy: "u" }
   }, false, "author"), {
-    minor: { kind: "minor", x: 0.2, y: 0.3, createdBy: "u" }
+    minor: { kind: "minor", x: 0.2, y: 0.3, createdBy: "u" },
+    main: { kind: "main", x: 0.5, y: 0, createdBy: "author" }
   });
   assert.deepEqual(sanitizeCardAnchorsWithMain({
     main: { kind: "main", x: 0.9, y: 0.9, createdBy: "first" }

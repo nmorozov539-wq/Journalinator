@@ -19,6 +19,7 @@ const { installFoundry, makeContainers, makeUser } = await import("./fake-foundr
 const gm = makeUser("GM00000000000001", { isGM: true, name: "GM" });
 const env = installFoundry({ user: gm, users: [gm] });
 await makeContainers(env);
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
 foundry.utils.cleanHTML = html => html;
 foundry.applications = { api: { DialogV2: { confirm: async () => true, wait: async () => null } } };
 
@@ -153,7 +154,7 @@ test("canvas keeps automatic width fixed and keeps the main pin fixed across upd
   } finally { cleanup(canvas); }
 });
 
-test("a missing autoSizeOrigin initializes from the measured box without drift", async () => {
+test("a missing pin uses the stored reference box independently of measured content", async () => {
   const note = await createNote({ body: "# Legacy\n\nshort" });
   const layout = structuredClone(notesStore.getLayout());
   delete layout.cards[note._id].autoSizeOrigin;
@@ -180,12 +181,60 @@ test("a missing autoSizeOrigin initializes from the measured box without drift",
     canvas.update([grown], layout);
     assert.equal(card.style.width, "440px");
     assertNear(Number.parseFloat(pin(canvas, note._id).style.left), initialPin,
-      "missing origin is remembered in memory, not re-derived from the changed width");
+      "missing origin stays independent of measured width");
 
     canvas.update([note], layout);
     assertNear(Number.parseFloat(card.style.left), initialLeft, "shrinking returns exactly");
     assertNear(Number.parseFloat(pin(canvas, note._id).style.left), initialPin,
       "repeated cycles do not drift");
+  } finally { cleanup(canvas); }
+});
+
+test("tilted manual paper keeps its pin across measured heights, resize, cancel, drag and Auto", async () => {
+  const note = await createNote({ body: "# Pin" });
+  const id = note._id;
+  const layout = structuredClone(notesStore.getLayout());
+  const origin = { x: 317.25, y: 264.5 };
+  Object.assign(layout.cards[id], {
+    rotation: -17, autoSizeOrigin: origin, sizing: { mode: "manual", width: 320, minHeight: 240 }
+  });
+  const moves = [];
+  const canvas = mountCanvas([note], layout, {
+    onMoveCard: (...args) => moves.push(args),
+    onResizeCard: () => assert.fail("cancel must not save")
+  });
+  const el = canvas.cardEls.get(id);
+  const pointer = (target, type, clientX, clientY) => target.dispatchEvent(
+    new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY, button: 0 }));
+  function checkPin() {
+    canvas.refreshGeometry();
+    const point = anchorWorld(canvas.cardBox(id), layout.cards[id].anchors.main);
+    for (const [axis, prop] of [["x", "left"], ["y", "top"]]) {
+      assertNear(point[axis], origin[axis], "thread endpoint", 1e-8);
+      assertNear(parseFloat(pin(canvas, id).style[prop]), origin[axis], "visible pin", 1e-8);
+    }
+  }
+  try {
+    let measured = 240;
+    Object.defineProperty(el, "offsetHeight", { get: () => measured });
+    for (measured of [240, 680, 315]) {
+      canvas.sizingDirty.add(id);
+      checkPin();
+      assert.equal(canvas.cardBox(id).h, measured);
+    }
+    pointer(el.querySelector(".jn-card-resize"), "pointerdown", 100, 100);
+    pointer(canvas.root, "pointermove", 220, 160);
+    assert.equal(el.style.width, "440px");
+    checkPin();
+    pointer(canvas.root, "pointercancel", 220, 160);
+    assert.equal(el.style.width, "320px");
+    checkPin();
+    pointer(el, "pointerdown", 100, 100);
+    pointer(canvas.root, "pointermove", 150, 70);
+    pointer(canvas.root, "pointerup", 150, 70);
+    assert.deepEqual(moves, [[id, layout.cards[id].x + 50, layout.cards[id].y - 30]]);
+    canvas.sizing.previewAutomatic([id]);
+    checkPin();
   } finally { cleanup(canvas); }
 });
 
@@ -309,6 +358,134 @@ test("an observed size change during a resize gesture does not revert the drag",
   }
 });
 
+test("resize pointer moves defer layout reads while preserving auto-height pin origin and final state", async () => {
+  const note = await createNote({ body: "# Resize pin\n\nbody" });
+  const id = note._id;
+  const layout = structuredClone(notesStore.getLayout());
+  const origin = { x: 280, y: 210 };
+  Object.assign(layout.cards[id], {
+    rotation: -17, autoSizeOrigin: origin, sizing: { mode: "manual", width: 320, minHeight: 260 }
+  });
+  const resized = [];
+  const canvas = mountCanvas([note], layout, {
+    onResizeCard: (noteId, width, height) => resized.push([noteId, width, height])
+  });
+  const win = dom.window;
+  const originalRaf = win.requestAnimationFrame;
+  const originalCancel = win.cancelAnimationFrame;
+  let nextFrame = 0;
+  const frames = new Map();
+  const cancelled = [];
+  win.requestAnimationFrame = callback => {
+    const frame = ++nextFrame;
+    frames.set(frame, callback);
+    return frame;
+  };
+  win.cancelAnimationFrame = frame => { cancelled.push(frame); frames.delete(frame); };
+  const flushFrame = () => {
+    const callbacks = [...frames.values()];
+    frames.clear();
+    for (const callback of callbacks) callback(16);
+  };
+  const card = canvas.cardEls.get(id);
+  const reads = { width: 0, height: 0 };
+  const contentHeight = 420;
+  Object.defineProperty(card, "offsetWidth", {
+    configurable: true,
+    get() {
+      reads.width += 1;
+      return Number.parseFloat(card.style.width) || 320;
+    }
+  });
+  Object.defineProperty(card, "offsetHeight", {
+    configurable: true,
+    get() {
+      reads.height += 1;
+      return Math.max(contentHeight, Number.parseFloat(card.style.minHeight) || 0);
+    }
+  });
+  const mainPin = () => pin(canvas, id);
+  const assertOrigin = (label) => {
+    assertNear(Number.parseFloat(mainPin().style.left), origin.x, `${label} pin x`, 1e-6);
+    assertNear(Number.parseFloat(mainPin().style.top), origin.y, `${label} pin y`, 1e-6);
+  };
+  const pointer = (target, type, clientX, clientY, extra = {}) => target.dispatchEvent(
+    new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX, clientY, ...extra }));
+  try {
+    canvas.sizingDirty.add(id);
+    canvas.refreshGeometry();
+    reads.width = 0;
+    reads.height = 0;
+    const handle = card.querySelector(".jn-card-resize");
+    pointer(handle, "pointerdown", 100, 100);
+    pointer(canvas.root, "pointermove", 130, 80);
+    pointer(canvas.root, "pointermove", 150, 60);
+    pointer(canvas.root, "pointermove", 160, 20);
+    assert.equal(reads.width, 0, "resize moves read no card width before the frame");
+    assert.equal(reads.height, 0, "resize moves read no card height before the frame");
+    assert.equal(card.style.width, "380px", "requested width still previews synchronously");
+    assert.equal(card.style.minHeight, "340px", "requested minimum height previews synchronously");
+    assert.ok(frames.size >= 1, "one resize measurement frame is scheduled");
+    flushFrame();
+    assert.equal(reads.width, 1, "the frame measures width once");
+    assert.equal(reads.height, 1, "the frame measures height once");
+    const expectedFrame = translateForAutoOrigin({ origin, w: 380, h: contentHeight, rotation: -17 });
+    assertNear(Number.parseFloat(card.style.left), expectedFrame.x, "frame positions by actual height x", 1e-6);
+    assertNear(Number.parseFloat(card.style.top), expectedFrame.y, "frame positions by actual height y", 1e-6);
+    assert.deepEqual(canvas.cardSizes.get(id), { w: 380, h: contentHeight });
+    assertOrigin("frame");
+
+    reads.width = 0;
+    reads.height = 0;
+    pointer(canvas.root, "pointermove", 200, 0);
+    assert.equal(reads.width + reads.height, 0, "the next move still avoids synchronous layout reads");
+    pointer(canvas.root, "pointerup", 200, 0);
+    assert.equal(reads.width, 1, "pointerup settles the pending measurement once");
+    assert.equal(reads.height, 1);
+    assert.deepEqual(resized, [[id, 420, 320]]);
+    assert.equal(card.style.width, "420px");
+    assert.equal(card.style.minHeight, "320px");
+    const expectedFinal = translateForAutoOrigin({ origin, w: 420, h: contentHeight, rotation: -17 });
+    assertNear(Number.parseFloat(card.style.left), expectedFinal.x, "final state keeps pin x", 1e-6);
+    assertNear(Number.parseFloat(card.style.top), expectedFinal.y, "final state keeps pin y", 1e-6);
+    assert.deepEqual(canvas.cardSizes.get(id), { w: 420, h: contentHeight });
+    assertOrigin("final");
+    flushFrame();
+    assert.equal(reads.width + reads.height, 2, "no stale frame re-measures after pointerup");
+    assert.deepEqual(resized, [[id, 420, 320]]);
+
+    reads.width = 0;
+    reads.height = 0;
+    const framesBeforeCancel = nextFrame;
+    pointer(handle, "pointerdown", 200, 0);
+    pointer(canvas.root, "pointermove", 150, -50);
+    assert.equal(reads.width + reads.height, 0);
+    assert.equal(card.style.width, "370px");
+    const pendingBeforeCancel = [...frames.keys()];
+    pointer(canvas.root, "pointercancel", 150, -50);
+    assert.ok(pendingBeforeCancel.some(frame => cancelled.includes(frame)),
+      "pointercancel cancels the pending resize measurement frame");
+    assert.equal(card.style.width, "320px", "pointercancel restores the original manual width");
+    assert.equal(card.style.minHeight, "260px");
+    const restored = translateForAutoOrigin({ origin, w: 320, h: contentHeight, rotation: -17 });
+    assertNear(Number.parseFloat(card.style.left), restored.x, "cancel restores pin x", 1e-6);
+    assertNear(Number.parseFloat(card.style.top), restored.y, "cancel restores pin y", 1e-6);
+    assert.deepEqual(canvas.cardSizes.get(id), { w: 320, h: contentHeight });
+    assertOrigin("cancel");
+    assert.deepEqual(resized, [[id, 420, 320]], "canceled resize never writes");
+    const readsAfterCancel = reads.width + reads.height;
+    flushFrame();
+    assert.equal(reads.width + reads.height, readsAfterCancel,
+      "cancelled resize frame cannot repaint or re-measure");
+    assert.equal(card.style.width, "320px");
+    assert.ok(nextFrame >= framesBeforeCancel);
+  } finally {
+    win.requestAnimationFrame = originalRaf;
+    win.cancelAnimationFrame = originalCancel;
+    cleanup(canvas);
+  }
+});
+
 test("input invalidations coalesce into exactly one geometry update per frame", async () => {
   const note = await createNote({ body: "# Frame\n\nbody" });
   const canvas = mountCanvas([note]);
@@ -417,6 +594,79 @@ test("thread endpoints refresh in the same update that finishes automatic geomet
     assertNear(thread.start.x, expected.x, "thread start tracks the finished box");
     assertNear(thread.start.y, expected.y, "thread start tracks the finished box");
   } finally { cleanup(canvas); }
+});
+
+test("pin occlusion candidates stay local on large boards with exact rotated bounds and z order", async () => {
+  const { createOcclusionIndex, cardCoversPoint } = await import("../scripts/app/canvas/pins.mjs");
+  assert.equal(typeof createOcclusionIndex, "function");
+  const cards = [];
+  for (let gy = 0; gy < 40; gy++) {
+    for (let gx = 0; gx < 40; gx++) {
+      const rank = gy * 40 + gx;
+      cards.push({
+        id: `c${rank}`, rank,
+        box: {
+          x: gx * 300, y: gy * 220, w: 240, h: 140,
+          rotation: rank % 7 === 0 ? 45 : rank % 5 === 0 ? -20 : 0
+        }
+      });
+    }
+  }
+  const index = createOcclusionIndex(cards);
+  const point = { x: 10 * 300 + 120, y: 10 * 220 + 70 };
+  const centerCandidates = index.candidatesAt(point.x, point.y, -1);
+  assert.ok(centerCandidates.length > 0 && centerCandidates.length < 12,
+    `expected local candidates, got ${centerCandidates.length}`);
+  assert.ok(centerCandidates.length < cards.length / 100,
+    "large boards do not scan every card for each pin");
+  const higherOnly = index.candidatesAt(point.x, point.y, 400);
+  assert.ok(higherOnly.every(card => card.rank > 400), "z order filters cards at or below the owner");
+  assert.ok(higherOnly.some(card => card.id === "c410"),
+    "only cards above the owner rank can cover its pin");
+  for (const card of centerCandidates) {
+    if (card.rank > 400) assert.equal(higherOnly.some(entry => entry.id === card.id), true);
+  }
+  for (let sample = 0; sample < 20; sample++) {
+    const x = (sample * 577) % 12000, y = (sample * 383) % 8800;
+    const minRank = sample * 51;
+    const brute = cards.filter(card =>
+      card.rank > minRank
+      && Math.abs(x - (card.box.x + card.box.w / 2))
+        <= card.box.w / 2 * Math.abs(Math.cos(card.box.rotation * Math.PI / 180))
+          + card.box.h / 2 * Math.abs(Math.sin(card.box.rotation * Math.PI / 180))
+      && Math.abs(y - (card.box.y + card.box.h / 2))
+        <= card.box.w / 2 * Math.abs(Math.sin(card.box.rotation * Math.PI / 180))
+          + card.box.h / 2 * Math.abs(Math.cos(card.box.rotation * Math.PI / 180))
+    ).map(card => card.id).sort();
+    const actual = index.candidatesAt(x, y, minRank).map(card => card.id).sort();
+    assert.deepEqual(actual, brute, `candidate AABB/set parity at ${x},${y}`);
+  }
+
+  const rotated = createOcclusionIndex([{
+    id: "rotated", rank: 1, box: { x: -100, y: -50, w: 200, h: 100, rotation: 45 }
+  }]);
+  const aabbButOutside = rotated.candidatesAt(100, 100, 0);
+  assert.equal(aabbButOutside.length, 1, "broadphase keeps a candidate inside the rotated AABB");
+  assert.equal(cardCoversPoint(aabbButOutside[0], 100, 100), false,
+    "exact rotated containment rejects an AABB-only candidate");
+  assert.equal(cardCoversPoint(aabbButOutside[0], 0, 0), true);
+});
+
+test("occlusion index sends unsafe integer grid bounds to overflow instead of hanging", async () => {
+  const { createOcclusionIndex } = await import("../scripts/app/canvas/pins.mjs");
+  const index = createOcclusionIndex([
+    { id: "huge-positive", rank: 1, box: { x: 1e24, y: 1e24, w: 100, h: 100, rotation: 0 } },
+    { id: "huge-negative", rank: 2, box: { x: -1e24, y: -1e24, w: 100, h: 100, rotation: 0 } },
+    { id: "normal", rank: 3, box: { x: 10, y: 10, w: 200, h: 100, rotation: 0 } }
+  ]);
+  assert.equal(index.size, 3);
+  const hugeCandidates = index.candidatesAt(1e24 + 50, 1e24 + 50, 0);
+  assert.ok(hugeCandidates.some(card => card.id === "huge-positive"),
+    "unsafe bounds remain queryable through the overflow list");
+  const normalCandidates = index.candidatesAt(20, 20, 0);
+  assert.ok(normalCandidates.some(card => card.id === "normal"));
+  const safeQuery = index.candidatesAt(1e24, 1e24, -1);
+  assert.ok(Array.isArray(safeQuery));
 });
 
 test("card CSS has no width/height/pin/thread resize transitions", () => {

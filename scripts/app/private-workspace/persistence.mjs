@@ -3,7 +3,7 @@
  *
  * Owns the single mutation model for the owner-scoped private workspace: one snapshot for
  * data + expected revision (D17), serialized writes, page capture so a queued write cannot
- * retarget a page switch, and the coalesced viewport write. Notes/layout/links/pins modules
+ * retarget a page switch, and the coalesced local camera memory. Notes/layout/links/pins modules
  * call `save` instead of cloning or writing their own CAS.
  */
 import { canvasWriteGroup } from "../../canvas-history.mjs";
@@ -11,6 +11,8 @@ import { privateStore } from "../../store/private-store.mjs";
 import {
   PrivateEditCoordinator, findPrivateCoordinator, persistPrivateWorkspace
 } from "../../private/private-session.mjs";
+import { CameraMemory, measureCameraViewport } from "../camera-memory.mjs";
+import { adoptWorkspaceSnapshot } from "./snapshot.mjs";
 
 /** Pins are an optional world feature; an unset legacy setting still means enabled. */
 export function pinsEnabled() {
@@ -63,8 +65,8 @@ export function pageOf(ws) {
  * Clones the current workspace, lets the caller mutate it, runs the historical
  * anchor/link normalization and persists with an explicit workspace revision.
  * It syncs `workspace` on success and mirrors the old `#save` recovery path on
- * failure. UI output is unchanged; `save`, the viewport queue/flush and the
- * public `PrivateWorkspace.persistWorkspace` seam all route through this function.
+ * failure. UI output is unchanged; `save` and the public `PrivateWorkspace.persistWorkspace`
+ * seam route through this function. Local camera queue/flush below never mutate the document.
  */
 export function persistWorkspaceRun(ws, mutator, { silent = false, expectedRev = null, notify = true, historyGroup = null } = {}) {
   // Capture the target page at enqueue time so a later setPage cannot retarget this write.
@@ -110,16 +112,24 @@ async function persistWorkspaceNow(ws, mutator, { silent = false, expectedRev = 
       historyGroup,
       pinsEnabled: pinsEnabled()
     });
-    if (result?.aborted) return { ok: false, reason: "rejected" };
+    if (!result || result.aborted || !result.workspace || !Number.isInteger(result.rev)) {
+      return { ok: false, reason: "rejected" };
+    }
     if (ws.page?.id !== pageId) {
       return { ok: false, reason: "pageChanged", rev: result.rev };
     }
-    ws.workspace = result.workspace;
+    // A newer confirmed snapshot has already been adopted: keep it instead of regressing
+    // the mounted pair with this delayed acknowledgement.
+    adoptWorkspaceSnapshot(ws, ws.page, result.workspace, { rev: result.rev });
+    try { ws.editor?.transport?.refreshWorkspaceRevision?.(); } catch { /* best effort */ }
     if (!silent) ws.onChange();
     return { ok: true, workspace: result.workspace, rev: result.rev };
   } catch (err) {
     if (notify) ui.notifications?.warn(err.message);
     let reason = err?.name === "JN.Private.IncompatibleFormat" ? "incompatible" : "storage-failed";
+    if (ws.page?.id !== pageId) {
+      return { ok: false, reason: "pageChanged", rev: null, error: err };
+    }
     let after = null;
     try { after = privateStore.inspectWorkspace(pageOf(ws)); } catch { /* keep the generic reason */ }
     if (after?.ok && after.rev !== rev) reason = "staleRevision";
@@ -136,9 +146,14 @@ async function persistWorkspaceNow(ws, mutator, { silent = false, expectedRev = 
   }
 }
 
+/** Detailed save result for callers that distinguish refusal, cancellation and failure. */
+export async function saveResult(ws, mutator, { silent = false, notify = true } = {}) {
+  return ws.persistWorkspace(mutator, { silent, notify, historyGroup: canvasWriteGroup() });
+}
+
 /** Boolean `#save` compatibility: true only when the caller's change persisted. */
 export async function save(ws, mutator, { silent = false } = {}) {
-  return (await ws.persistWorkspace(mutator, { silent, historyGroup: canvasWriteGroup() })).ok;
+  return (await saveResult(ws, mutator, { silent })).ok;
 }
 
 /** Resolve after every queued write so undo sees its delete's entry. */
@@ -146,103 +161,55 @@ export function waitForWrites(ws) {
   return ws.writeTail;
 }
 
-function clearViewportTimer(ws) {
-  if (ws.viewportTimer !== null) {
-    globalThis.clearTimeout?.(ws.viewportTimer);
-    ws.viewportTimer = null;
+function privateCameraMemory(ws) {
+  const pageId = ws?.page?.id ?? null;
+  if (!pageId) return null;
+  const worldId = globalThis.game?.world?.id ?? "";
+  const userId = globalThis.game?.user?.id ?? "";
+  const existing = ws.cameraMemory ?? null;
+  if (existing && existing.workspace
+      && existing.workspace.worldId === worldId
+      && existing.workspace.userId === userId
+      && existing.workspace.scope === "private"
+      && existing.workspace.workspaceId === pageId) {
+    return existing;
   }
+  // A pending view for an older workspace is written under its own captured key before this
+  // controller is replaced; it can never be retargeted at the newly selected page.
+  existing?.flush?.();
+  const memory = new CameraMemory({ scope: "private", workspaceId: pageId, worldId, userId });
+  ws.cameraMemory = memory;
+  return memory;
 }
 
-/** Save the pending user viewport before the page changes or the workspace is destroyed. */
-export function flushViewport(ws) {
-  clearViewportTimer(ws);
-  const pending = ws.pendingViewport;
-  ws.pendingViewport = null;
-  if (!pending) return Promise.resolve({ ok: true, skipped: true });
-  // Serialize with the same write queue as every other workspace mutation, and prepare the
-  // data/revision only when this write's turn runs. A captured page keeps a later page switch
-  // from retargeting the viewport, while an already-captured stale revision cannot race ahead
-  // of a pending editor save.
-  const run = ws.writeTail.then(
-    () => flushViewportNow(ws, pending),
-    () => flushViewportNow(ws, pending)
-  );
-  ws.writeTail = run.then(() => undefined, () => undefined);
-  return run;
+/** Read the local camera for the active private workspace page; never reads layout.viewport. */
+export function loadCamera(ws) {
+  return privateCameraMemory(ws)?.load() ?? null;
 }
 
-async function flushViewportNow(ws, pending) {
-  // With an editor open on this page, the viewport write must share the transport queue with
-  // autosave; otherwise a viewport revision can invalidate an in-flight text save.
-  if (ws.page?.id === pending.pageId && ws.editor?.isEditing) {
-    const transport = ws.editor.transport;
-    if (transport && typeof transport.saveViewport === "function") {
-      const result = await transport.saveViewport(pending.value);
-      if (result?.ok) return result;
-      // A cosmetic viewport failure must not fall through to an uncoordinated revision bump.
-      return result;
-    }
-  }
-  const page = privateStore.findById(pending.pageId);
-  if (!page) return { ok: false, reason: "pageChanged" };
-  let status;
-  try {
-    status = privateStore.inspectWorkspace(page);
-  } catch {
-    status = { ok: false };
-  }
-  if (!status?.ok) return { ok: false, reason: "incompatible" };
-  try {
-    const saved = await persistPrivateWorkspace({
-      page,
-      workspace: status.workspace,
-      inspected: status,
-      privateStore,
-      expectedRev: status.rev,
-      mutator: data => { data.layout.viewport = pending.value; },
-      pinsEnabled: pinsEnabled(),
-      history: false
-    });
-    // If an editor is still open on this page (for example a direct workspace call), adopt only
-    // this known successful revision so the next note save does not start from a stale CAS.
-    try {
-      if (ws.page?.id === pending.pageId && ws.editor?.isEditing) {
-        ws.editor.transport?.refreshWorkspaceRevision?.();
-      }
-    } catch { /* best effort */ }
-    return saved;
-  } catch {
-    // A failed viewport save is cosmetic; the next pan/zoom retries it.
-    return { ok: false, reason: "storage-failed" };
-  }
-}
-
-/** Coalesced viewport persistence: one write per gesture, tied to its workspace page. */
+/**
+ * Coalesced local camera save for one private workspace page. Never writes the private
+ * document, editor transport, autosave queue or canvas history.
+ */
 export function queueViewport(ws, view) {
-  if (!ws.page?.id || !view) return;
-  if (!Number.isFinite(view.x) || !Number.isFinite(view.y)
-      || !Number.isFinite(view.k) || view.k <= 0) return;
-  const stored = ws.workspace?.layout?.viewport;
-  if (!stored && Math.abs(view.x) < 0.5 && Math.abs(view.y) < 0.5
-      && Math.abs(view.k - 1) < 0.001) {
-    return; // the initial centered view is not a user viewport change
-  }
-  if (stored && Math.abs(stored.x - view.x) < 0.5
-      && Math.abs(stored.y - view.y) < 0.5 && Math.abs(stored.zoom - view.k) < 0.001) {
-    return;
-  }
-  ws.pendingViewport = {
-    pageId: ws.page.id,
-    value: { x: view.x, y: view.y, zoom: view.k }
-  };
-  if (ws.viewportTimer !== null) {
-    globalThis.clearTimeout?.(ws.viewportTimer);
-    ws.viewportTimer = null;
-  }
-  ws.viewportTimer = globalThis.setTimeout?.(() => {
-    ws.viewportTimer = null;
-    if (!ws.pendingViewport) return;
-    void flushViewport(ws);
-  }, 150);
-  ws.viewportTimer?.unref?.();
+  if (!ws?.page?.id || !view) return false;
+  const canvas = ws.canvas;
+  // Only a mounted, initialized canvas may record a user-intended view.
+  if (!canvas?.root?.isConnected || canvas.hasCentered !== true) return false;
+  const size = measureCameraViewport(canvas.root);
+  if (!size) return false;
+  return privateCameraMemory(ws)?.queue(view, size) ?? false;
+}
+
+/** Flush the pending local camera immediately for the workspace it was queued against. */
+export function flushViewport(ws) {
+  const saved = ws?.cameraMemory?.flush?.() ?? null;
+  return Promise.resolve({ ok: true, saved: !!saved });
+}
+
+/** Drop a pending local camera without writing (removed page or discarded workspace). */
+export function cancelViewport(ws) {
+  ws?.cameraMemory?.cancel?.();
+  if (ws) ws.cameraMemory = null;
+  return true;
 }

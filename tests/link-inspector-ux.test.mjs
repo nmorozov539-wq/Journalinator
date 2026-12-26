@@ -92,13 +92,14 @@ test("a selected pin link keeps its inspector across style writes and still dese
   assert.ok(pinGroup().classList.contains("jn-link-selected"), "selection styling survives the redraw");
 
   // A second control still reaches the same link without re-selecting the thread.
-  canvas.floatingToolbar.querySelector('.jn-ft-btn[data-group="material"]').click();
-  const material = canvas.floatingPopover.querySelector(".jn-ft-material");
-  material.value = "double";
-  material.dispatchEvent(new Event("change", { bubbles: true }));
+  assert.equal(canvas.floatingToolbar.querySelector('.jn-ft-btn[data-group="material"]'), null,
+    "retired material control is not mounted");
+  const slack = canvas.floatingPopover.querySelector(".jn-ft-slack");
+  slack.value = "20";
+  slack.dispatchEvent(new Event("change", { bubbles: true }));
   assert.deepEqual(actions.at(-1),
-    { type: "updateLink", linkId: "pin1", fields: { material: "double" } });
-  assert.equal(layout.pinLinks.pin1.material, "double");
+    { type: "updateLink", linkId: "pin1", fields: { slack: 0.2 } });
+  assert.equal(layout.pinLinks.pin1.slack, 0.2);
   assert.equal(canvas.selectedLinkId, "pin1");
   assert.equal(canvas.floatingToolbar.hidden, false);
 

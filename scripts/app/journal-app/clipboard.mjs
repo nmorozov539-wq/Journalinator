@@ -7,6 +7,7 @@
  * save, and a Cut never removes its source before destination persistence is confirmed.
  */
 import { t } from "../../i18n.mjs";
+import { placeNewMember } from "../../visual-boards.mjs";
 import { requestEditReply } from "../../socket.mjs";
 import { notesStore } from "../../store/notes-store.mjs";
 import { privateStore } from "../../store/private-store.mjs";
@@ -14,12 +15,13 @@ import { buildClipboardTransfer } from "../../private-transfer.mjs";
 import {
   chatReferenceText, clipboardMarker, expectationIds, isOpaqueClipboardText,
   opaqueClipboardText, parseChatReferenceTokens, parseClipboardMarker, privateSourceExpectation,
-  sameExpectation, sharedSourceExpectation
+  sameExpectation, sharedSourceExpectation, stableHash
 } from "../../clipboard-model.mjs";
 import { clipboardService } from "../../clipboard-service.mjs";
 import { insertChatReferenceText } from "../../chat-input.mjs";
 import { sharedChatNote } from "../../chat.mjs";
 import { noteLockedByOther } from "../private-workspace/pins.mjs";
+import { directEditBlocked } from "../../socket/direct-editor.mjs";
 
 const CUT_MARK_CLASS = "jn-cut-pending";
 
@@ -216,7 +218,8 @@ export function createClipboardController(host, {
       const proxy = privateCaptureProxy(source);
       return !!proxy && noteIds.some(id => noteLockedByOther(proxy, id));
     }
-    return noteIds.some(id => canvas?.isNoteLocked?.(id) === true || host._noteLocked?.(id) === true);
+    return noteIds.some(id => canvas?.isNoteLocked?.(id) === true || host._noteLocked?.(id) === true)
+      || directEditBlocked(noteIds);
   }
 
   function selectedNoteEditing(noteIds, source) {
@@ -424,22 +427,42 @@ export function createClipboardController(host, {
     return reply?.type === "clipboardSourceValid" && reply.valid === true;
   }
 
-  async function removeSharedSource(state) {
+  async function removeSharedSource(state, destinationOperationId = null, destinationPrivatePageId = null,
+    cleanupOperationId = operationId()) {
     const ids = expectationIds(state.expectation);
-    const reply = await confirmed({
+    const request = {
       type: "clipboardRemoveShared",
-      operationId: operationId(),
+      operationId: cleanupOperationId,
+      ...(destinationOperationId ? { destinationOperationId } : {}),
+      ...(destinationPrivatePageId ? { destinationPrivatePageId } : {}),
       expectation: state.expectation,
       noteIds: ids.noteIds,
       freePinIds: ids.freePinIds
-    });
+    };
+    let reply = await confirmed(request);
+    // The direct handler records the intent before touching any source page. A partial write is
+    // repaired with the same operation id; a fresh id would fail the original fingerprint and
+    // could not identify which notes already belong to this Cut.
+    if (reply?.reason === "partial-source" || reply?.reason === "receipt-write-failed") {
+      reply = await confirmed(request);
+    }
     return reply?.type === "clipboardSourceRemoved";
   }
 
-  async function removePrivateSource(host, state) {
+  async function removePrivateSource(host, state, cleanupOperationId = null,
+    destinationId = null) {
     const source = state.source;
     if (!source?.pageId) return false;
     const ids = sourceIds(state);
+    const sourcePage = privateStore.findById(source.pageId);
+    const currentReceipt = sourcePage && privateStore.inspectWorkspace(sourcePage)
+      ?.workspace?.clipboardReceipts?.[cleanupOperationId];
+    if (currentReceipt) return currentReceipt.kind === "cleanup"
+      && currentReceipt.userId === game.user.id
+      && currentReceipt.intentHash === stableHash(state.expectation)
+      && currentReceipt.destinationId === destinationId
+      && stableHash(currentReceipt.noteIds) === stableHash(ids.noteIds)
+      && stableHash(currentReceipt.freePinIds) === stableHash(ids.freePinIds);
     const validation = validatePrivateCapture(
       source, ids.noteIds, ids.freePinIds, state.expectation,
       { requireFingerprint: true, requireLocks: true }
@@ -450,7 +473,7 @@ export function createClipboardController(host, {
       const result = await currentWorkspace.removeClipboardSelection({
         noteIds: source.noteIds,
         freePinIds: source.freePinIds,
-        expectation: state.expectation
+        expectation: state.expectation, operationId: cleanupOperationId, destinationId
       });
       return result?.ok === true;
     }
@@ -472,11 +495,30 @@ export function createClipboardController(host, {
     for (const [id, link] of Object.entries(data.layout?.pinLinks ?? {})) {
       if (removedRefs.has(link?.source) || removedRefs.has(link?.target)) delete data.layout.pinLinks[id];
     }
+    if (removedRefs.size) {
+      for (const note of Object.values(data.notes ?? {})) {
+        if (!Array.isArray(note.links)) continue;
+        note.links = note.links.filter(link =>
+          !removedRefs.has(link?.sourcePinRef) && !removedRefs.has(link?.targetPinRef))
+          .map(link => Array.isArray(link.routeAnchors)
+            ? { ...link, routeAnchors: link.routeAnchors.filter(route => !removedRefs.has(route?.pinRef)) }
+            : link);
+      }
+    }
+    if (cleanupOperationId) {
+      data.clipboardReceipts ??= {};
+      data.clipboardReceipts[cleanupOperationId] = { kind: "cleanup",
+        intentHash: stableHash(state.expectation), destinationId, userId: game.user.id,
+        noteIds: [...ids.noteIds], freePinIds: [...ids.freePinIds], at: Date.now() };
+    }
     try {
       await privateStore.save(validation.page, data, validation.status.rev, { origin: "client" });
       return true;
     } catch {
-      return false;
+      const after = privateStore.inspectWorkspace(validation.page);
+      const receipt = after?.ok && after.workspace.clipboardReceipts?.[cleanupOperationId];
+      return receipt?.kind === "cleanup" && receipt.intentHash === stableHash(state.expectation)
+        && receipt.destinationId === destinationId && receipt.userId === game.user.id;
     }
   }
 
@@ -511,7 +553,7 @@ export function createClipboardController(host, {
       dx, dy
     });
     if (reply?.type !== "clipboardMoveApplied") {
-      if (reply?.type === "timeout") {
+      if (reply?.type === "timeout" || reply?.reason === "uncertain-move") {
         notify("warn", "JN.Clipboard.PasteUncertain");
         service.downgradeCutToCopy(intentId);
         clearMarks();
@@ -528,16 +570,54 @@ export function createClipboardController(host, {
     };
   }
 
-  async function importToPrivate(host, state, placement, offset, canonical) {
+  async function importToPrivate(host, state, placement, offset, canonical, pending = null) {
     const workspace = host._privateWorkspace();
     if (!workspace?.page) {
+      if (pending && !pending.uncertain) service.abandonPaste(pending.operationId);
       notify("warn", "JN.Clipboard.NoPrivateWorkspace");
       return { ok: false, reason: "no-workspace" };
     }
-    const result = await workspace.importClipboardTransfer(state.transfer, placement, offset);
+    if (pending) service.markPasteInFlight(pending.operationId);
+    const result = await workspace.importClipboardTransfer(state.transfer, placement, offset,
+      pending?.operationId ?? null,
+      state.mode === "cut" || pending?.wasCut ? stableHash(state.expectation) : "");
     if (!result?.ok) {
-      notify("warn", "JN.Clipboard.PasteFailed");
+      if (result?.noWrite && !pending?.uncertain) service.abandonPaste(pending?.operationId);
+      else service.markPasteUncertain(pending?.operationId);
+      notify("warn", "JN.Board.ChooseDestination");
       return { ok: false, reason: result?.reason ?? "rejected" };
+    }
+    let privateDestinationOperationId = null;
+    if (state.mode === "cut" && state.origin === "shared") {
+      const page = privateStore.findById(workspace.page.id);
+      const inspected = page ? privateStore.inspectWorkspace(page) : null;
+      const workspaceReceipt = inspected?.workspace?.clipboardReceipts?.[pending?.operationId];
+      const saved = inspected?.ok && result.noteIds.every(id => {
+        const card = inspected.workspace.layout?.cards?.[id];
+        return !!inspected.workspace.notes?.[id] && !!card?.boardId
+          && placeNewMember(inspected.workspace.layout.subBoards, card, "cards", card.boardId) === card.boardId;
+      }) && result.freePinRefs.every(ref => {
+        const pin = inspected.workspace.layout?.pins?.[ref.slice(2)];
+        return !!pin?.boardId
+          && placeNewMember(inspected.workspace.layout.subBoards, pin, "pins", pin.boardId) === pin.boardId;
+      }) && workspaceReceipt?.userId === game.user.id
+        && workspaceReceipt.sourceHash === stableHash(state.expectation)
+        && workspaceReceipt.intentHash === stableHash({ transfer: state.transfer,
+          placement, offset, pageId: workspace.page.id, userId: game.user.id,
+          sourceHash: stableHash(state.expectation) })
+        && ["notes", "cards", "labels", "pins", "pinLinks"].every(kind =>
+          Object.entries(workspaceReceipt.hashes?.[kind] ?? {}).every(([id, hash]) =>
+            stableHash(kind === "notes" ? inspected.workspace.notes?.[id]
+              : inspected.workspace.layout?.[kind]?.[id]) === hash));
+      if (!saved) {
+        notify("warn", "JN.Clipboard.CutCleanupFailed");
+        return { ok: false, reason: "unconfirmed-destination" };
+      }
+      privateDestinationOperationId = pending?.operationId ?? null;
+      if (!privateDestinationOperationId) {
+        notify("warn", "JN.Clipboard.CutCleanupFailed");
+        return { ok: false, reason: "unconfirmed-destination" };
+      }
     }
     let cleanupFailed = false;
     if (state.mode === "cut") {
@@ -552,11 +632,11 @@ export function createClipboardController(host, {
         };
       }
       const revalidated = state.origin === "shared"
-        ? await validateSharedSource(state)
-        : validatePrivateCapture(
+        ? (pending?.cleanupStarted ? true : await validateSharedSource(state))
+        : (pending?.cleanupStarted || validatePrivateCapture(
           state.source, sourceIds(state).noteIds, sourceIds(state).freePinIds,
           state.expectation, { requireFingerprint: true, requireLocks: true }
-        ).ok;
+        ).ok);
       // The validation above may be an awaited round trip. A close/replacement during it must
       // still retain the original and leave any newer clipboard intent untouched.
       if (!service.isCutIntentCurrent(intentId)) {
@@ -568,17 +648,25 @@ export function createClipboardController(host, {
           canonical
         };
       }
+      if (revalidated) service.markCleanup(pending?.operationId);
       const removed = revalidated && (state.origin === "shared"
-        ? await removeSharedSource(state)
-        : await removePrivateSource(host, state));
+        ? await removeSharedSource(state, privateDestinationOperationId, workspace.page.id,
+          pending?.cleanupOperationId)
+        : await removePrivateSource(host, state, pending?.cleanupOperationId,
+          pending?.operationId));
       if (!removed) {
         cleanupFailed = true;
         notify("warn", revalidated
           ? "JN.Clipboard.CutCleanupFailed" : "JN.Clipboard.StaleCut");
+        if (!revalidated) {
+          service.downgradeCutToCopy(intentId);
+          service.finishPaste(pending?.operationId);
+        }
       }
-      service.completeMove(intentId);
+      if (removed) service.completeMove(intentId);
       clearMarks();
     }
+    if (!cleanupFailed) service.finishPaste(pending?.operationId);
     return {
       ok: true,
       cleanupFailed,
@@ -599,35 +687,44 @@ export function createClipboardController(host, {
     }
   }
 
-  async function importToShared(host, state, placement, offset) {
+  async function importToShared(host, state, placement, offset, pending = null) {
     if (!host._sharedWritable?.()) {
+      if (pending && !pending.uncertain) service.abandonPaste(pending.operationId);
       if (!game.users?.activeGM) notify("warn", "JN.Notices.NoGM");
       else host._warnIncompatible?.();
       return { ok: false, reason: "read-only" };
     }
     const intentId = state.mode === "cut" ? state.cutIntentId : null;
-    const ids = state.mode === "cut" && state.origin === "shared"
+    const ids = (state.mode === "cut" || pending?.wasCut) && state.origin === "shared"
       ? expectationIds(state.expectation) : { noteIds: [], freePinIds: [] };
+    const pasteOperationId = pending?.operationId ?? operationId();
+    if (pending) service.markPasteInFlight(pasteOperationId);
     const reply = await confirmed({
       type: "clipboardPasteShared",
-      operationId: operationId(),
+      operationId: pasteOperationId,
       transfer: state.transfer,
       placement,
       offset,
-      ...(state.mode === "cut" && state.origin === "shared" ? {
+      ...((state.mode === "cut" || pending?.wasCut) && state.origin === "shared" ? {
         sourceExpectation: state.expectation,
         sourceNoteIds: ids.noteIds,
         sourceFreePinIds: ids.freePinIds
       } : {})
     });
     if (reply?.type !== "clipboardPasteApplied") {
+      const definitelyNoWrite = reply?.type === "clipboardRejected"
+        && ["incompatible", "invalid", "invalid-transfer", "too-large", "stale-source",
+          "locked-source", "invalid-operation"].includes(reply.reason);
+      if (definitelyNoWrite && !pending?.uncertain) {
+        service.abandonPaste(pasteOperationId);
+      } else service.markPasteUncertain(pasteOperationId);
       if (reply?.type === "timeout") {
         notify("warn", "JN.Clipboard.PasteUncertain");
         if (state.mode === "cut") service.downgradeCutToCopy(intentId);
         clearMarks();
       } else if (reply?.reason === "stale-source" || reply?.reason === "locked-source") {
         notify("warn", "JN.Clipboard.StaleCut");
-        service.downgradeCutToCopy(intentId);
+        if (!pending?.uncertain) service.downgradeCutToCopy(intentId);
         clearMarks();
       } else {
         notify("warn", "JN.Clipboard.PasteFailed");
@@ -646,11 +743,11 @@ export function createClipboardController(host, {
         };
       }
       const revalidated = state.origin === "private"
-        ? validatePrivateCapture(
+        ? (pending?.cleanupStarted || validatePrivateCapture(
           state.source, sourceIds(state).noteIds, sourceIds(state).freePinIds,
           state.expectation, { requireFingerprint: true, requireLocks: true }
-        ).ok
-        : await validateSharedSource(state);
+        ).ok)
+        : (pending?.cleanupStarted ? true : await validateSharedSource(state));
       if (!service.isCutIntentCurrent(intentId)) {
         notify("warn", "JN.Clipboard.MoveCancelled");
         return {
@@ -659,17 +756,25 @@ export function createClipboardController(host, {
           count: reply.count ?? 0, canonical: host._sharedCanvas()
         };
       }
+      if (revalidated) service.markCleanup(pasteOperationId);
       const removed = revalidated && (state.origin === "private"
-        ? await removePrivateSource(host, state)
-        : await removeSharedSource(state));
+        ? await removePrivateSource(host, state, pending?.cleanupOperationId,
+          pasteOperationId)
+        : await removeSharedSource(state, pasteOperationId, null,
+          pending?.cleanupOperationId));
       if (!removed) {
         cleanupFailed = true;
         notify("warn", revalidated
           ? "JN.Clipboard.CutCleanupFailed" : "JN.Clipboard.StaleCut");
+        if (!revalidated) {
+          service.downgradeCutToCopy(intentId);
+          service.finishPaste(pasteOperationId);
+        }
       }
-      service.completeMove(intentId);
+      if (removed) service.completeMove(intentId);
       clearMarks();
     }
+    if (!cleanupFailed) service.finishPaste(pasteOperationId);
     return {
       ok: true,
       cleanupFailed,
@@ -690,23 +795,25 @@ export function createClipboardController(host, {
       return { ok: false, reason: "no-workspace" };
     }
     const ids = sourceIds(state);
+    const pendingBeforeValidation = service.isCurrent(state)
+      ? service.pendingPaste(destination.key) : null;
     if (state.mode === "cut") {
       if (state.origin === "private") {
         const validation = validatePrivateCapture(
           state.source, ids.noteIds, ids.freePinIds, state.expectation,
           { requireFingerprint: true, requireLocks: true }
         );
-        if (!validation.ok) {
+        if (!validation.ok && !pendingBeforeValidation?.cleanupStarted) {
           handlePrivateValidationFailure(service, state, validation, clearMarks);
           return { ok: false, reason: validation.reason };
         }
-      } else if (!await validateSharedSource(state)) {
+      } else if (!pendingBeforeValidation?.cleanupStarted && !await validateSharedSource(state)) {
         notify("warn", "JN.Clipboard.StaleCut");
         service.downgradeCutToCopy(state.cutIntentId);
         clearMarks();
         return { ok: false, reason: "stale-source" };
       }
-    } else if (state.origin === "private") {
+    } else if (state.origin === "private" && !pendingBeforeValidation?.cleanupStarted) {
       const validation = validatePrivateCapture(
         state.source, ids.noteIds, ids.freePinIds, state.expectation,
         { requireFingerprint: false, requireLocks: false }
@@ -717,13 +824,19 @@ export function createClipboardController(host, {
       }
     }
     const current = service.isCurrent(state);
-    const offset = current ? service.nextPasteOffset(destination.key) : { x: 0, y: 0 };
-    const placement = placementFor(destination.canvas);
+    const prior = current ? service.pendingPaste(destination.key) : null;
+    const offset = prior?.offset ?? (current ? service.nextPasteOffset(destination.key) : { x: 0, y: 0 });
+    const placement = prior?.placement ?? placementFor(destination.canvas);
     if (state.mode === "cut" && sameCanvas(state.source, destination)) {
       return moveSameCanvas(host, state, destination, placement);
     }
-    if (destination.kind === "shared") return importToShared(host, state, placement, offset);
-    return importToPrivate(host, state, placement, offset, destination.canvas);
+    const pending = current ? service.beginPaste(destination.key, {
+      operationId: operationId(), cleanupOperationId: operationId(), placement, offset,
+      wasCut: state.mode === "cut"
+    }) : null;
+    if (current && !pending) return { ok: false, reason: "pending-destination" };
+    if (destination.kind === "shared") return importToShared(host, state, placement, offset, pending);
+    return importToPrivate(host, state, placement, offset, destination.canvas, pending);
   }
 
   function fallbackStateFromTokens(host, text) {

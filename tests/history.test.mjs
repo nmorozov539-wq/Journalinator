@@ -105,33 +105,20 @@ test("periodic checkpoints wait 60 seconds and skip unchanged bodies", async () 
   assert.deepEqual(listHistory(noteId).map(entry => entry.body), ["next-2", "next", "base"]);
 });
 
-test("edit begin captures the confirmed body and edit end captures the final body", async () => {
-  const noteId = nextNoteId("HistHooks");
+test("shared history hooks stay dormant in independent editing", async () => {
   const page = await createNote("confirmed start", 4);
-
   Hooks.callAll("journalinatorNoteEditBegan", {
     noteId: page.id, authorId: player.id, revision: 4, body: "confirmed start"
   });
-  await waitFor(() => listHistory(page.id).length === 1, "session-start checkpoint");
-  assert.equal(listHistory(page.id)[0].body, "confirmed start");
-
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.deepEqual(listHistory(page.id), [],
+    "the retired GM-relayed edit writer does not touch the hidden history page");
   await page.update({ "system.body": "final saved body", "system.revision": 5 });
   Hooks.callAll("journalinatorNoteEditEnded", {
     noteId: page.id, authorId: player.id, revision: 5, saved: true
   });
-  await waitFor(() => listHistory(page.id)[0]?.body === "final saved body", "session-end checkpoint");
-  assert.deepEqual(listHistory(page.id).map(entry => entry.body), [
-    "final saved body", "confirmed start"
-  ]);
-
-  // Ending without saving and with the confirmed body already newest is a no-op.
-  const before = listHistory(page.id).length;
-  Hooks.callAll("journalinatorNoteEditEnded", {
-    noteId: page.id, authorId: player.id, revision: 5, saved: false
-  });
   await new Promise(resolve => setTimeout(resolve, 40));
-  assert.equal(listHistory(page.id).length, before);
-  void noteId;
+  assert.deepEqual(listHistory(page.id), []);
 });
 
 test("pre-restore capture ignores the checkpoint cooldown", async () => {
@@ -144,8 +131,7 @@ test("pre-restore capture ignores the checkpoint cooldown", async () => {
   ]);
 });
 
-test("trash retains history; permanent deletion hook removes it", async () => {
-  const noteId = nextNoteId("HistTrash");
+test("permanent deletion hooks stay dormant in independent editing", async () => {
   const page = await createNote("trashed text", 1);
   await addHistorySnapshot(page.id, { body: "trashed text", revision: 1, authorId: "user", at: 100 });
 
@@ -155,8 +141,9 @@ test("trash retains history; permanent deletion hook removes it", async () => {
   Hooks.callAll("journalinatorNotesPermanentlyDeleted", {
     noteIds: [page.id], byUserId: gm.id
   });
-  await waitFor(() => listHistory(page.id).length === 0, "permanent-delete cleanup");
-  void noteId;
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(listHistory(page.id).length, 1,
+    "no GM-relayed permanent-deletion hook rewrites the hidden history page");
 });
 
 test("missing history page is a no-op, never an unexpected create or throw", async () => {

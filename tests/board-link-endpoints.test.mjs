@@ -1,3 +1,4 @@
+import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
@@ -170,11 +171,10 @@ test("shared endpoint planning preserves validation, reuse and main-pin rules", 
   assert.deepEqual(planAnchorEndpoint({ card, note: { system: {} }, anchorId: "main" }), {
     anchorId: "main", anchor: { kind: "main", x: 0.5, y: 0 }, created: false
   });
-  assert.equal(planAnchorEndpoint({
-    card,
-    note: { system: { attachment: { mainPinEnabled: false } } },
-    anchorId: "main"
-  }), null, "a disabled main pin is not a new endpoint");
+  assert.deepEqual(planAnchorEndpoint({
+    card, note: { system: { attachment: { mainPinEnabled: false } } }, anchorId: "main"
+  }), { anchorId: "main", anchor: { kind: "main", x: 0.5, y: 0 }, created: false },
+  "the permanent main pin remains a valid endpoint");
 });
 
 test("endpoint application writes points and sides without inventing fields", () => {
@@ -231,7 +231,7 @@ test("private createLink clamps specs, reuses near anchors and stops at the cap"
   const data = privateStore.read(page);
   const noteIds = [];
   for (const [index, x] of [0, 400, 800, 1200].entries()) {
-    const { note, card } = privateStore.makeNote({
+    const { note, card } = makeNoteOnTestBoard(privateStore, {
       body: `endpoint note ${index}`, layout: "plain", x, y: 0,
       cards: data.layout.cards, notes: data.notes
     });

@@ -39,6 +39,6 @@ export function privateIncompatibleNoticeHTML(t) {
 }
 
 /** Exact no-GM banner; navigation and read-only canvas controls stay available. */
-export function noGmBannerHTML(t) {
-  return `<div class="journalinator-offline-banner" role="status">${escapeHTML(t("JN.Notices.NoGM"))}</div>`;
+export function noGmBannerHTML(t, direct = false) {
+  return `<div class="journalinator-offline-banner" role="status">${escapeHTML(t(direct ? "JN.Direct.SetupNeeded" : "JN.Notices.NoGM"))}</div>`;
 }

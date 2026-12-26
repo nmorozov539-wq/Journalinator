@@ -2,11 +2,14 @@
  * Runtime assembly for the appearance API.
  *
  * All Foundry/global access lives here or in the adapters and the extracted runtime
- * modules: `runtime/environment.mjs` (identity, scene reads, image loading),
- * `runtime/context.mjs` (stored resolution inputs), `runtime/palette-service.mjs`,
- * `runtime/legacy-bridge.mjs`, `runtime/preload.mjs` (target inventory and cache warming)
- * and `runtime/hooks.mjs` (Foundry hook wiring). Pure registry, resolver and render modules
- * stay importable in bare Node. This file remains the composition root and lifecycle owner.
+ * modules: `runtime/environment.mjs` (identity and route helpers),
+ * `runtime/context.mjs` (stored resolution inputs), `runtime/palette-service.mjs`
+ * (saved/manual palette library), `runtime/legacy-bridge.mjs`, `runtime/preload.mjs`
+ * (target inventory and cache warming) and `runtime/hooks.mjs` (Foundry hook wiring).
+ * Automatic scene colour extraction is retired: no scene images are sampled, no
+ * viewer/world palettes are derived and no scene snapshots are published. Pure registry,
+ * resolver and render modules stay importable in bare Node. This file remains the
+ * composition root and lifecycle owner.
  */
 import { createEventHub } from "./events.mjs";
 import { createRegistry, definitionRegistry } from "./registry.mjs";
@@ -17,22 +20,24 @@ import { createSharedAdapter } from "./adapters/shared.mjs";
 import { createPrivateAdapter } from "./adapters/private.mjs";
 import { createSharedInterfaceAdapter } from "./adapters/shared-interface.mjs";
 import { createPresets } from "./presets.mjs";
-import { createSceneService, createWorldSnapshotPublisher, WORLD_STREAM } from "./scene-service.mjs";
 import { createSharedInterfacePublisher, readPublishedInterface } from "./shared-interface.mjs";
 import { createAppearanceApi } from "./api.mjs";
 import { getTheme, listThemes } from "../styles/themes.mjs";
 import { projectLegacyViewer } from "./legacy.mjs";
 import { SETTINGS } from "./types.mjs";
 import { getContainerIds } from "../store/containers.mjs";
-import { privateStore, inspectWorkspace } from "../store/private-store.mjs";
+import { resolveLayoutPage } from "../store/desk-binding.mjs";
+import { privateStore } from "../store/private-store.mjs";
+import { notesStore } from "../store/notes-store.mjs";
+import { directModeWritable } from "../store/direct-permissions.mjs";
 import { requestEditReply } from "../socket.mjs";
-import { authorityEpoch } from "../edit-session.mjs";
+import { authorityEpoch, isNoteLocked } from "../edit-session.mjs";
 import { findPrivateCoordinator } from "../private/private-session.mjs";
 import {
-  createSceneLoader, currentUserId, getRoute, hasActiveGM, isActiveGM, isGM, randomID, sceneReader
+  currentUserId, getRoute, hasActiveGM, isActiveGM, isGM, randomID
 } from "./runtime/environment.mjs";
 import {
-  playerColorFor, privateWorkspaceSnapshot, sharedNotePage, targetPinPlayers
+  playerColorFor, privateWorkspaceSnapshot, sharedNotePage, targetLinkAuthors, targetPinPlayers
 } from "./runtime/context.mjs";
 import { createPaletteService } from "./runtime/palette-service.mjs";
 import { createLegacyBridge } from "./runtime/legacy-bridge.mjs";
@@ -70,17 +75,52 @@ function diagnosticsKey(diagnostics) {
   return entries.length ? entries.join("|") : null;
 }
 
-let runtime = null;
-
-function setupWorldPublisher(settings) {
-  return createWorldSnapshotPublisher({
-    readSnapshot: () => settings.get(SETTINGS.sceneSnapshot),
-    writeSnapshot: value => settings.set(SETTINGS.sceneSnapshot, value),
-    isActiveGM: () => isGM() && globalThis.game?.users?.activeGM?.id === currentUserId(),
-    getPublisherId: currentUserId,
-    getAuthorityEpoch: () => authorityEpoch?.() ?? null
-  });
+function boardThemeSetting() {
+  return globalThis.game?.settings?.get?.(MODULE_ID, "boardTheme") ?? "stylized";
 }
+
+function playerColorsSnapshot() {
+  return Object.fromEntries(
+    [...(globalThis.game?.users ?? [])].map(user => [user.id, user.color ?? null])
+  );
+}
+
+function selectedLayoutFor(target) {
+  if (!target?.noteId) return undefined;
+  const note = target.board === "private"
+    ? privateWorkspaceSnapshot(target.workspaceId)?.notes?.[target.noteId] ?? null
+    : sharedNotePage(target.noteId);
+  return note?.system?.layout ?? note?.layout ?? "plain";
+}
+
+/**
+ * Cheap signature of the runtime-supplied context fields that participate in
+ * resolution and its cache key. Viewer context reads shared background and the
+ * published interface snapshot, so it keeps the full path; every other target
+ * only depends on the theme id, player colours, pin identities and selected
+ * note layout, all of which are validated live before a cache hit.
+ */
+function runtimeContextKey(target) {
+  if (!target || target.kind === "viewer") return null;
+  const users = [];
+  for (const user of globalThis.game?.users ?? []) {
+    users.push(user?.id ?? null, user?.color ?? null);
+  }
+  const pinPlayers = targetPinPlayers(target);
+  const linkAuthors = targetLinkAuthors(target);
+  const layout = selectedLayoutFor(target);
+  return JSON.stringify([
+    boardThemeSetting(),
+    users,
+    pinPlayers.creatorPlayerId ?? null,
+    pinPlayers.noteAuthorId ?? null,
+    linkAuthors.creatorPlayerId ?? null,
+    linkAuthors.noteAuthorId ?? null,
+    layout === undefined ? null : layout
+  ]);
+}
+
+let runtime = null;
 
 function fallbackSettings() {
   return {
@@ -136,11 +176,18 @@ export function createAppearanceRuntime({
       return projectLegacyViewer(getTheme(themeId), themeId);
     }
   });
+  const resolvedLayoutPage = () => {
+    const ids = getContainerIds();
+    return ids ? resolveLayoutPage(null, { ids }) : null;
+  };
+  const isBoundLayoutPage = page => {
+    if (!page || page.type !== "fvtt-journalinator.layout") return false;
+    const ids = getContainerIds();
+    if (!ids?.layoutPage || page.id !== ids.layoutPage) return false;
+    return resolvedLayoutPage() === page;
+  };
   const shared = createSharedAdapter({
-    getLayoutPage: () => {
-      const ids = getContainerIds();
-      return ids ? globalThis.game?.journal?.get(ids.shared)?.pages?.get(ids.layoutPage) ?? null : null;
-    },
+    getLayoutPage: resolvedLayoutPage,
     getNotePage: id => {
       const ids = getContainerIds();
       return ids ? globalThis.game?.journal?.get(ids.shared)?.pages?.get(id) ?? null : null;
@@ -151,16 +198,14 @@ export function createAppearanceRuntime({
     currentUserId,
     isGM,
     hasActiveGM,
-    randomID
+    randomID,
+    directModeWritable,
+    isSharedSchemaCurrent: () => notesStore.getSchemaStatus().current,
+    isBoundLayoutPage,
+    isNoteLocked
   });
   const privateAdapter = createPrivateAdapter({
     getWorkspacePage: workspaceId => privateStore.findById(workspaceId) ?? null,
-    getWorkspace: workspaceId => {
-      const page = privateStore.findById(workspaceId) ?? null;
-      if (!page) return null;
-      const status = inspectWorkspace(page);
-      return status.ok ? { workspace: status.workspace, page } : null;
-    },
     currentUserId,
     isGM,
     randomID,
@@ -187,17 +232,8 @@ export function createAppearanceRuntime({
     onChanged: () => { void publishSharedInterface(); }
   });
 
-  const publisher = setupWorldPublisher(settings);
-  const sceneService = createSceneService({
-    sourceReader: stream => sceneReader(stream, WORLD_STREAM),
-    loader: createSceneLoader(createImage),
-    snapshotPublisher: publisher
-  });
-
   const palettesService = createPaletteService({
     library: preferences,
-    sceneService,
-    loadPixels: createSceneLoader(createImage),
     onChange: () => eventHub.emit("palette", [])
   });
 
@@ -265,10 +301,12 @@ export function createAppearanceRuntime({
     currentUserId,
     randomID,
     isReady: () => runtime?.ready === true,
+    getContextKey: runtimeContextKey,
     getContext: target => {
       const values = {};
-      const viewerPalette = sceneService.getViewerState().palette;
-      const worldPalette = sceneService.getWorldState().palette;
+      // Automatic scene palettes are retired; any stored live binding falls back
+      // to its explicit literal/manual color or saved swatch/fallback.
+      values.livePalettes = { viewer: null, world: null };
       if (target?.kind === "viewer") {
         const sharedRead = shared.read({ kind: "shared-background" });
         values.sharedBackground = sharedRead?.effectiveInput?.background ?? {};
@@ -280,7 +318,7 @@ export function createAppearanceRuntime({
           published = readPublishedInterface(settings.get(SETTINGS.interfaceSnapshot));
           snapshotDiagnostics = published?.diagnostics ?? [];
         } catch {
-          // A settings read failure must degrade to the normal live fallback,
+          // A settings read failure must degrade to the normal fallback,
           // never break viewer resolution.
           snapshotDiagnostics = [{
             code: "invalid-input",
@@ -298,26 +336,13 @@ export function createAppearanceRuntime({
         // the resolver had to use built-in defaults.
         values.sharedInterfaceDiagnostics = snapshotDiagnostics;
         values.sharedInterfaceDiagnosticsKey = diagnosticsKey(snapshotDiagnostics);
-        values.livePalettes = { viewer: viewerPalette, world: worldPalette };
-      } else if (target?.kind === "shared-interface") {
-        // The active GM publishes the shared interface; it must resolve from
-        // the world palette, never the palette that GM happens to view locally.
-        values.livePalettes = { viewer: worldPalette, world: worldPalette };
-      } else {
-        values.livePalettes = { viewer: viewerPalette, world: worldPalette };
       }
-      values.legacyThemeId = globalThis.game?.settings?.get?.(MODULE_ID, "boardTheme") ?? "stylized";
+      values.legacyThemeId = boardThemeSetting();
       values.playerColorFor = playerColorFor;
-      values.playerColors = Object.fromEntries(
-        [...(globalThis.game?.users ?? [])].map(user => [user.id, user.color ?? null])
-      );
-      Object.assign(values, targetPinPlayers(target));
-      if (target?.noteId) {
-        const note = target.board === "private"
-          ? privateWorkspaceSnapshot(target.workspaceId)?.notes?.[target.noteId] ?? null
-          : sharedNotePage(target.noteId);
-        values.legacySelectedLayout = note?.system?.layout ?? note?.layout ?? "plain";
-      }
+      values.playerColors = playerColorsSnapshot();
+      Object.assign(values, targetPinPlayers(target), targetLinkAuthors(target));
+      const layout = selectedLayoutFor(target);
+      if (layout !== undefined) values.legacySelectedLayout = layout;
       return values;
     }
   });
@@ -334,25 +359,13 @@ export function createAppearanceRuntime({
   const hooks = createHookBridge({
     moduleId: MODULE_ID,
     events: eventHub,
-    refreshSources,
     publishSharedInterface,
     schedulePreload: preload.schedule
   });
 
-  async function refreshSources() {
-    if (!ready || disposed) return;
-    // Every client owns a world stream: a GM publishes, followers consume the
-    // durable snapshot. Players must never skip this and get stuck on idle.
-    await sceneService.refresh({ viewer: true, world: true });
-    if (disposed) return;
-    sourcesReady = true;
-    eventHub.emit("palette", []);
-    await publishSharedInterface();
-  }
-
   /**
-   * Resolves the shared interface against the world palette and publishes it as
-   * the active GM. Never throws: a failed publication leaves the last durable
+   * Resolves the shared interface from stored manual/literal colors and publishes
+   * it as the active GM. Never throws: a failed publication leaves the last durable
    * snapshot authoritative and runtime startup intact.
    */
   async function publishSharedInterface() {
@@ -360,11 +373,7 @@ export function createAppearanceRuntime({
     if (!interfacePublisher.isActiveGM()) return null;
     let resolved;
     try {
-      const worldPalette = sceneService.getWorldState().palette;
-      resolved = api.resolve({
-        target: { kind: "shared-interface" },
-        context: { livePalettes: { viewer: worldPalette, world: worldPalette } }
-      });
+      resolved = api.resolve({ target: { kind: "shared-interface" } });
     } catch (error) {
       console.warn("Journalinator: shared interface resolution failed", error);
       return null;
@@ -408,11 +417,9 @@ export function createAppearanceRuntime({
     registry,
     assets: assetService,
     events: eventHub,
-    sceneService,
     presets: presetsService,
     palettes: palettesService,
     adapters: { shared, private: privateAdapter, preferences, sharedInterface },
-    publisher,
     get ready() { return ready; },
     async begin() {
       if (ready || disposed) return api;
@@ -426,7 +433,6 @@ export function createAppearanceRuntime({
       } catch (err) {
         console.error("Journalinator: appearance registration hook failed", err);
       }
-      await sceneService.refresh({ viewer: true, world: true });
       if (disposed) return api;
       sourcesReady = true;
       await publishSharedInterface();
@@ -440,7 +446,6 @@ export function createAppearanceRuntime({
       ready = false;
       hooks.dispose();
       assetService.dispose();
-      sceneService.dispose();
       eventHub.dispose();
       if (globalThis.game?.journalinator?.appearance === api) {
         delete globalThis.game.journalinator.appearance;
@@ -471,6 +476,7 @@ export function installAppearanceRuntime(options = {}) {
       scope: "client", config: false, type: Object,
       default: { version: 1, users: {} }
     });
+    // Retained so previously stored scene snapshots stay registered and untouched.
     game.settings.register(MODULE_ID, SETTINGS.sceneSnapshot, {
       scope: "world", config: false, type: Object, default: null
     });

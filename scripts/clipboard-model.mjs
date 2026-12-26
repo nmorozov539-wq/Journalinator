@@ -3,7 +3,12 @@
  *
  * The OS clipboard carries only an opaque operation marker plus public chat tokens. The graph
  * snapshot itself lives in the in-memory clipboard service and is resolved by marker nonce.
+ *
+ * Source expectations hash the *adapter-resolved* links (`readLinks`), not the raw
+ * `system.links` array. A version-1 page keeps its links in `system.linkMap`, so reading the
+ * legacy array would miss every edit made after migration and let a stale Cut through.
  */
+import { readLinks } from "./board/link-store.mjs";
 
 export const CLIPBOARD_VERSION = 1;
 export const CLIPBOARD_MARKER_MIME = "application/x-journalinator-clipboard";
@@ -125,7 +130,7 @@ function noteExpectation(note, card, pins, pinLinks, labels) {
     id: note.id,
     revision: Number.isInteger(note.revision) ? note.revision : 0,
     bodyHash: stableHash(typeof note.body === "string" ? note.body : ""),
-    linksHash: stableHash(Array.isArray(note.links) ? note.links : []),
+    linksHash: stableHash(readLinks(note)),
     appearanceHash: stableHash(note.appearance ?? null),
     attachmentHash: stableHash(note.attachment ?? null),
     cardHash: stableHash(card ?? null),

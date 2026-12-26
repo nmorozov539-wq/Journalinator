@@ -10,7 +10,8 @@
  * nodes only. The surface never measures or resizes the card; T8/T10 own sizing.
  */
 
-import { parseAtxHeading } from "../document/parse.mjs";
+import { isOffsetInCodeOrComment, parseAtxHeading, parseDocument } from "../document/parse.mjs";
+import { isDataImageUrl, standaloneImageLineInsertion } from "../image-url.mjs";
 import { LinkFolds } from "./link-fold.mjs";
 
 const MAX_MIRROR_LINES = 20000;
@@ -65,6 +66,12 @@ export class SourceSurface {
    * @param {() => void} [options.onCompositionStart]
    * @param {(value: string) => void} [options.onCompositionEnd]
    * @param {(event: {id: string, length: number}) => void} [options.onPaste]
+   * @param {() => boolean} [options.allowImagePaste]
+   * @param {(text: string) => string|null} [options.pasteImageMarkdown]
+   * @param {(text: string) => Object|null} [options.imagePastePlan]
+   * @param {(context: Object) => void} [options.beforeImagePaste]
+   * @param {(context: Object) => void} [options.afterImagePaste]
+   * @param {(warning: string) => void} [options.onImagePasteWarning]
    */
   constructor(options = {}) {
     this._options = options;
@@ -72,6 +79,8 @@ export class SourceSurface {
     this._composing = false;
     this._destroyed = false;
     this._mirrorValue = "";
+    this._mirrorLines = [];
+    this._mirrorTruncated = null;
     // A host that immediately reparses and calls updateParsed() can defer the input render so
     // one keystroke produces exactly one mirror rebuild instead of two.
     this._deferInputRender = options.deferInputRender === true;
@@ -284,16 +293,16 @@ export class SourceSurface {
    * native undo step. `selectStart`/`selectEnd` are absolute offsets applied afterwards.
    *
    * @param {string} text
-   * @param {{selectStart?: number, selectEnd?: number}} [options]
+   * @param {{selectStart?: number, selectEnd?: number, native?: boolean}} [options]
    */
-  insertText(text, { selectStart, selectEnd } = {}) {
+  insertText(text, { selectStart, selectEnd, native = true } = {}) {
     const value = String(text ?? "");
     const before = this.textarea.value;
     const start = this.textarea.selectionStart ?? 0;
     const end = this.textarea.selectionEnd ?? start;
 
     let inserted = false;
-    if (this.isFocused() && typeof document.execCommand === "function") {
+    if (native && this.isFocused() && typeof document.execCommand === "function") {
       try {
         inserted = document.execCommand("insertText", false, value) === true;
       } catch {
@@ -540,6 +549,7 @@ export class SourceSurface {
   }
 
   _handlePaste(event) {
+    if (event?.defaultPrevented) return;
     let text = "";
     try {
       text = event?.clipboardData?.getData?.("text/plain") ?? "";
@@ -547,6 +557,7 @@ export class SourceSurface {
       text = "";
     }
     if (!text) return;
+    if (this._tryPasteImageMarkdown(event, text)) return;
     const length = Array.from(text).length;
     if (length < PASTE_LARGE_CODE_POINTS) return;
     // The event id is enough for activity; never retain or log the pasted text.
@@ -554,6 +565,113 @@ export class SourceSurface {
       id: `paste-large:${nextId()}`,
       length
     });
+  }
+
+  _imagePastePlan(text) {
+    if (typeof this._options.imagePastePlan === "function") {
+      return this._options.imagePastePlan(text) ?? null;
+    }
+    const markdown = this._options.pasteImageMarkdown?.(text);
+    return markdown ? { kind: "markdown", markdown } : null;
+  }
+
+  _pastedImageContext(markdown) {
+    const value = this.getValue();
+    const selection = this.getSelection();
+    if (selection.start !== selection.end) return null;
+    const caret = selection.start;
+    const insertion = standaloneImageLineInsertion(value, caret, markdown);
+    if (!insertion) return null;
+    const parsed = this._parsed?.body === value ? this._parsed : parseDocument(value);
+    if (isOffsetInCodeOrComment(parsed, caret)) return null;
+    return {
+      origin: "source",
+      before: value,
+      caret,
+      insertion,
+      markdownStart: caret + insertion.indexOf(markdown),
+      beforeFocus: { kind: "source", start: caret, end: caret }
+    };
+  }
+
+  _applyPastedImageContext(context) {
+    if (!context) return false;
+    this._options.beforeImagePaste?.(context);
+    try {
+      // The editor's scoped paste history owns undo/redo for automatic conversion; avoid a
+      // second native browser history entry for the same insertion.
+      this.insertText(context.insertion, { native: false });
+    } finally {
+      this._options.afterImagePaste?.(context);
+    }
+    return true;
+  }
+
+  /** Converts or probes a pasted image URL on an empty source line before native insertion. */
+  _tryPasteImageMarkdown(event, text) {
+    if (this._composing) return false;
+    if (isDataImageUrl(text)) {
+      const blockedPlan = this._imagePastePlan(text);
+      if (blockedPlan?.kind === "blocked") {
+        event.preventDefault();
+        this._options.onImagePasteWarning?.(blockedPlan.warning ?? "");
+        return true;
+      }
+    }
+    if (this._options.allowImagePaste?.() !== true) return false;
+    const plan = this._imagePastePlan(text);
+    if (!plan) return false;
+    if (plan.kind === "blocked") {
+      event.preventDefault();
+      this._options.onImagePasteWarning?.(plan.warning ?? "");
+      return true;
+    }
+    if (plan.kind === "markdown") {
+      const context = this._pastedImageContext(plan.markdown);
+      if (!context) return false;
+      event.preventDefault();
+      this._applyPastedImageContext(context);
+      return true;
+    }
+    if (plan.kind !== "probe") return false;
+    const context = this._pastedImageContext(plan.markdownOnLoad);
+    if (!context) return false;
+    event.preventDefault();
+    Promise.resolve(plan.promise).then(
+      loaded => this._finishProbePaste(plan, context, loaded === true),
+      () => this._finishProbePaste(plan, context, false)
+    );
+    return true;
+  }
+
+  _finishProbePaste(plan, context, loaded) {
+    if (this._destroyed) return;
+    const current = this.getValue();
+    const selection = this.getSelection();
+    const unchanged = current === context.before
+      && selection.start === context.caret
+      && selection.end === context.caret;
+    const linkText = typeof plan.linkText === "string" && plan.linkText ? plan.linkText : plan.url;
+    if (loaded && unchanged) {
+      this._applyPastedImageContext(context);
+      return;
+    }
+    if (loaded) {
+      // Something changed while the image was loading. Only convert if the caret is still on
+      // an eligible empty line; otherwise fall through to an ordinary link without touching
+      // any text the user has typed meanwhile.
+      const nextContext = selection.start === selection.end
+        ? this._pastedImageContext(plan.markdownOnLoad)
+        : null;
+      if (nextContext) {
+        this._applyPastedImageContext(nextContext);
+        return;
+      }
+    }
+    const offset = unchanged
+      ? context.caret
+      : Math.max(0, Math.min(current.length, context.caret));
+    this.replaceRange(offset, offset, linkText);
   }
 
   _syncScroll() {
@@ -604,50 +722,72 @@ export class SourceSurface {
     const nativeText = this._composing || (!titleLine && !folds.length);
     this.mirror.style.opacity = nativeText ? "0" : "1";
     this.textarea.style.color = nativeText ? "var(--jn-paper-ink, #3c2b19)" : "transparent";
-    const fragment = document.createDocumentFragment();
+
+    if (this._mirrorTruncated) {
+      this._mirrorTruncated.remove();
+      this._mirrorTruncated = null;
+    }
+    while (this._mirrorLines.length > limited.length) {
+      this._mirrorLines.pop()?.remove();
+    }
     let offset = 0;
     for (let index = 0; index < limited.length; index += 1) {
       const raw = limited[index];
-      const line = document.createElement("div");
-      line.className = "jn-source-line";
-      line.dataset.line = String(index);
-      line.dataset.start = String(offset);
-      line.style.display = "block";
-      line.style.minHeight = SOURCE_LINE_HEIGHT;
-      line.style.whiteSpace = "pre-wrap";
-      line.style.overflowWrap = "anywhere";
-
-      if (index === 0 && titleLine) {
-        line.classList.add("jn-source-title");
-        const atx = parseAtxHeading(raw);
-        const marker = atx ? /^( {0,3}#{1,6})(?:[ \t]+)?/.exec(raw) : null;
-        const markerText = marker ? marker[0] : "";
-        const bodyText = raw.slice(markerText.length);
-        if (markerText) {
-          const marker = document.createElement("span");
-          marker.className = "jn-source-title-marker";
-          marker.style.opacity = "0.45";
-          marker.textContent = markerText;
-          line.appendChild(marker);
-        }
-        if (bodyText) {
-          const text = document.createElement("span");
-          text.className = "jn-source-title-text";
-          text.textContent = bodyText;
-          line.appendChild(text);
-        }
-        // Same size, line box and weight as the textarea so the native caret, selection and
-        // click mapping land on the visible glyphs. The marker already distinguishes the
-        // title; a heavier mirror weight would make its glyph widths differ from the textarea.
-        line.style.fontSize = SOURCE_FONT_SIZE;
-        line.style.lineHeight = SOURCE_LINE_HEIGHT;
-        line.style.fontWeight = "400";
-      } else {
-        this._appendLineText(line, raw, offset, folds);
+      let line = this._mirrorLines[index];
+      if (!line) {
+        line = document.createElement("div");
+        line.className = "jn-source-line";
+        line.style.display = "block";
+        line.style.whiteSpace = "pre-wrap";
+        line.style.overflowWrap = "anywhere";
+        this._mirrorLines[index] = line;
+        this.mirrorInner.appendChild(line);
       }
-
-      if (!raw) line.classList.add("jn-source-line-empty");
-      fragment.appendChild(line);
+      const here = folds.length
+        ? folds.filter(segment => segment.ds >= offset && segment.de <= offset + raw.length)
+        : [];
+      const title = index === 0 && titleLine;
+      const signature = `${title ? 1 : 0}\u0000${raw}\u0000${
+        here.map(segment => `${segment.ds}:${segment.de}`).join(",")
+      }`;
+      const startText = String(offset);
+      if (line.dataset.start !== startText) line.dataset.start = startText;
+      if (line.dataset.line !== String(index)) line.dataset.line = String(index);
+      if (line.dataset.mirrorSignature !== signature) {
+        line.dataset.mirrorSignature = signature;
+        line.replaceChildren();
+        line.style.minHeight = SOURCE_LINE_HEIGHT;
+        if (title) {
+          line.classList.add("jn-source-title");
+          const atx = parseAtxHeading(raw);
+          const marker = atx ? /^( {0,3}#{1,6})(?:[ \t]+)?/.exec(raw) : null;
+          const markerText = marker ? marker[0] : "";
+          const bodyText = raw.slice(markerText.length);
+          if (markerText) {
+            const span = document.createElement("span");
+            span.className = "jn-source-title-marker";
+            span.style.opacity = "0.45";
+            span.textContent = markerText;
+            line.appendChild(span);
+          }
+          if (bodyText) {
+            const text = document.createElement("span");
+            text.className = "jn-source-title-text";
+            text.textContent = bodyText;
+            line.appendChild(text);
+          }
+          line.style.fontSize = SOURCE_FONT_SIZE;
+          line.style.lineHeight = SOURCE_LINE_HEIGHT;
+          line.style.fontWeight = "400";
+        } else {
+          line.classList.remove("jn-source-title");
+          line.style.fontSize = "";
+          line.style.lineHeight = "";
+          line.style.fontWeight = "";
+          this._appendLineText(line, raw, offset, here);
+        }
+        line.classList.toggle("jn-source-line-empty", !raw);
+      }
       offset += raw.length + 1;
     }
 
@@ -657,10 +797,9 @@ export class SourceSurface {
       rest.style.display = "block";
       rest.style.minHeight = SOURCE_LINE_HEIGHT;
       rest.textContent = "…";
-      fragment.appendChild(rest);
+      this.mirrorInner.appendChild(rest);
+      this._mirrorTruncated = rest;
     }
-
-    this.mirrorInner.replaceChildren(fragment);
     this._syncScroll();
   }
 }

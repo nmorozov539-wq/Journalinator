@@ -1,16 +1,18 @@
 /**
  * Canvas selection controller.
  *
- * Owns note/label/pin/link selection state, box selection, label/stamp highlight sync, the
- * right-edge selection bar sync and link inspector close/delete helpers. It reads the host's
- * public canvas state (`selectedNoteId`, `selectedNoteIds`, `selectedLabelIds`, `selectedLinkId`,
+ * Owns every note/label/pin/link selection state transition, box selection, label/stamp highlight
+ * sync, the right-edge selection bar sync, link inspector close/delete helpers, pin click/key
+ * selection transitions and stale-selection pruning. It reads the host's public canvas state
+ * (`selectedNoteId`, `selectedNoteIds`, `selectedLabelIds`, `selectedLinkId`, `selectedLinkIds`,
  * `selectedPinRef`, `selectedPinRefs`, `selectionBox`, `selectionBar`, `root`, `cardEls`,
- * `labelEls`, `linksById`, `layout`, `notesById`, `cardSizes`, `pinLayer`, `pinTool`,
+ * `labelEls`, `linksById`, `layout`, `notesById`, `cardSizes`, `pinLayer`, `pinTool`, `pinPopover`,
  * `editingNoteId`, `readOnly`, `callbacks`, `viewport`, `pins`) and calls documented host seams:
  *
  *   host._syncFloatingToolbar()          refresh the inspector toolbar (inspector-owned)
- *   host.isNoteLocked(noteId)            lease lookup for box selection
+ *   host.isNoteLocked(noteId)            lease lookup for box selection and card presses
  *   host.getSelectedNoteIds()            current measured note selection
+ *   host.pins.point/ref helpers          pin selection validity and current refs
  */
 const DRAG_THRESHOLD = 5;
 
@@ -21,10 +23,7 @@ export function createSelectionController(host) {
    */
   function closeLinkToolbar({ restoreFocus = false } = {}) {
     const link = host.selectedLinkId ? host.linksById.get(host.selectedLinkId) : null;
-    host.selectedLinkId = null;
-    host.selectedLinkIds.clear();
-    syncLinkSelection();
-    host._syncFloatingToolbar();
+    clearLinkSelection();
     if (!restoreFocus) return;
     const card = link?.sourceId ? host.cardEls.get(link.sourceId) : null;
     const target = card?.querySelector("[data-card-text]:not([hidden])") ?? host.root;
@@ -37,12 +36,19 @@ export function createSelectionController(host) {
   }
 
   /** Selection is a class toggle, so clicking a thread never forces a full SVG rebuild. */
-  function syncLinkSelection() {
+  function syncLinkSelection({ syncToolbar = true } = {}) {
     for (const group of host.root.querySelectorAll(".jn-links g[data-id], .jn-pin-links g[data-pin-link]")) {
       const id = group.dataset.id ?? group.dataset.pinLink;
       group.classList.toggle("jn-link-selected", id === host.selectedLinkId || host.selectedLinkIds.has(id));
     }
-    host._syncFloatingToolbar();
+    if (syncToolbar) host._syncFloatingToolbar();
+  }
+
+  /** Clears the link selection without touching notes, labels or pins. */
+  function clearLinkSelection() {
+    host.selectedLinkId = null;
+    host.selectedLinkIds.clear();
+    syncLinkSelection();
   }
 
   /**
@@ -87,23 +93,13 @@ export function createSelectionController(host) {
     host.selectionBar.position(host.cardEls.get(ids[ids.length - 1]), host.root);
   }
 
-  function setSelection(ids, primary = null, labelIds = [], pinRefs = [], linkIds = []) {
-    highlightLabels(labelIds);
-    host.selectedNoteIds = new Set(ids);
-    host.selectedNoteId = primary;
-    host.selectedPinRef = null;
-    host.selectedPinRefs = new Set(pinRefs);
-    host.selectedLinkId = null;
-    host.selectedLinkIds = new Set(linkIds);
-    if (host.selectedLinkIds.size === 1 && !ids.length && !pinRefs.length) {
-      host.selectedLinkId = [...host.selectedLinkIds][0];
+  /** Only the old and new note selections can change their card class. */
+  function syncCardSelection(previousNoteIds) {
+    for (const id of new Set([...previousNoteIds, ...host.selectedNoteIds])) {
+      const selected = host.selectedNoteIds.has(id);
+      if (previousNoteIds.has(id) !== selected)
+        host.cardEls.get(id)?.classList.toggle("selected", selected);
     }
-    host.pins.syncSelection();
-    syncLinkSelection();
-    for (const [id, el] of host.cardEls) el.classList.toggle("selected", host.selectedNoteIds.has(id));
-    host._syncFloatingToolbar();
-    host._syncFloatingToolbar();
-    host.callbacks.onSelectNote(primary);
   }
 
   function highlightLabels(ids) {
@@ -113,8 +109,185 @@ export function createSelectionController(host) {
     }
   }
 
-  function selectLabel(id) {
+  /**
+   * Single state-transition primitive shared by every object-selection replacement. Pin primary
+   * is only supplied by pin-selection paths; ordinary note/label/link transitions clear it.
+   */
+  function applySelection({ ids = [], primary = null, labelIds = [], pinRefs = [], linkIds = [], pinPrimary = null }) {
+    highlightLabels(labelIds);
+    const previousNoteIds = host.selectedNoteIds;
+    host.selectedNoteIds = new Set(ids);
+    host.selectedNoteId = primary;
+    host.selectedPinRef = pinPrimary && pinRefs.includes(pinPrimary) ? pinPrimary : null;
+    host.selectedPinRefs = new Set(pinRefs);
+    host.selectedLinkId = null;
+    host.selectedLinkIds = new Set(linkIds);
+    if (host.selectedLinkIds.size === 1 && !ids.length && !pinRefs.length) {
+      host.selectedLinkId = [...host.selectedLinkIds][0];
+    }
+    host.pins.syncSelection();
+    // The single toolbar sync below folds the link and card class changes into one final state.
+    syncLinkSelection({ syncToolbar: false });
+    syncCardSelection(previousNoteIds);
+  }
+
+  function setSelection(ids, primary = null, labelIds = [], pinRefs = [], linkIds = []) {
+    applySelection({ ids, primary, labelIds, pinRefs, linkIds });
+    host._syncFloatingToolbar();
+    host.callbacks.onSelectNote(primary);
+  }
+
+  /** Pin-only selection replacement: refs are validated against the live pin points. */
+  function setPinSelection(refs, primary = null) {
+    const valid = [...new Set(refs ?? [])].filter(ref => host.pins.point(ref));
+    host.selectedPinRefs = new Set(valid);
+    host.selectedPinRef = primary && host.selectedPinRefs.has(primary) ? primary : null;
+    host.pins.syncSelection();
+  }
+
+  /** Legacy single selected-pin transition (All mode and outside-click dismissal). */
+  function setSelectedPin(ref) {
+    const next = ref ?? null;
+    host.selectedPinRef = next;
+    if (next) host.selectedPinRefs.clear();
+    if (host.pinPopover?.mode === "pin" && next && host.pinPopover.ref !== next) {
+      host.pinPopoverController.close();
+    }
+    host.pins.syncSelection();
+  }
+
+  function clearPinSelection() {
+    host.selectedPinRef = null;
+    host.selectedPinRefs.clear();
+    host.pins.syncSelection();
+  }
+
+  /** Pins-only click: replace the selection, or add/remove one ref with Ctrl/Cmd. */
+  function applyPinClick(ref, additive) {
+    if (!ref || !host.pins.point(ref)) return;
+    // Excluded mains are not selectable through either click or box selection.
+    if (host.selectionMode === "pins" && host.excludeMainPins && host.pins.isMainRef(ref)) return;
+    let list;
+    let primary;
+    if (additive) {
+      const refs = new Set(host.pins.selectionRefs());
+      if (refs.has(ref)) refs.delete(ref); else refs.add(ref);
+      list = [...refs];
+      primary = refs.has(ref) ? ref : (list[0] ?? null);
+    } else {
+      list = [ref];
+      primary = ref;
+    }
+    applySelection({ ids: [], primary: null, labelIds: [], pinRefs: list, linkIds: [], pinPrimary: primary });
+    host._syncFloatingToolbar();
+    host.callbacks.onSelectNote(null);
+  }
+
+  /** Drops deleted pin refs from the selection after a successful write. */
+  function forgetPins(refs) {
+    const list = new Set(refs ?? []);
+    if (!list.size) return;
+    for (const ref of list) host.selectedPinRefs.delete(ref);
+    if (host.selectedPinRef && list.has(host.selectedPinRef)) host.selectedPinRef = null;
+  }
+
+  /** Drops one deleted pin ref; legacy single-pin deletes also clear the primary. */
+  function forgetPin(ref, { clearPrimary = false } = {}) {
+    if (!ref) return;
+    host.selectedPinRefs.delete(ref);
+    if (clearPrimary || host.selectedPinRef === ref) host.selectedPinRef = null;
+  }
+
+  /** Removes pin refs that no longer have a rendered pin element. */
+  function retainPinRefs(validRefs) {
+    const valid = validRefs instanceof Set ? validRefs : new Set(validRefs ?? []);
+    if (host.selectedPinRef && !valid.has(host.selectedPinRef)) host.selectedPinRef = null;
+    for (const ref of host.selectedPinRefs) {
+      if (!valid.has(ref)) host.selectedPinRefs.delete(ref);
+    }
+  }
+
+  /** Prunes note and label selections removed by an authoritative canvas update. */
+  function pruneDeleted() {
+    for (const id of host.selectedLabelIds) {
+      if (!host.layout.labels?.[id]) host.selectedLabelIds.delete(id);
+    }
+    for (const id of [...host.selectedNoteIds]) {
+      if (!host.notesById.has(id)) host.selectedNoteIds.delete(id);
+    }
+    if (host.selectedNoteId && !host.notesById.has(host.selectedNoteId)) host.selectedNoteId = null;
+  }
+
+  /** Prunes selected link ids no longer present in the live note/pin graph. */
+  function retainLinks(liveIds) {
+    const live = liveIds instanceof Set ? liveIds : new Set(liveIds ?? []);
+    for (const id of [...host.selectedLinkIds]) {
+      if (!live.has(id)) host.selectedLinkIds.delete(id);
+    }
+    if (host.selectedLinkId && !live.has(host.selectedLinkId)) host.selectedLinkId = null;
+  }
+
+  /**
+   * Restores the app/private canvas primary note across shell renders without changing a
+   * multi-note selection or triggering layout work. The next update prunes stale ids.
+   */
+  function setPrimaryNote(noteId) {
+    host.selectedNoteId = noteId ?? null;
+  }
+
+  function selectLabel(id, additive = false) {
+    if (additive) {
+      const labels = new Set(host.selectedLabelIds);
+      if (labels.has(id)) labels.delete(id);
+      else labels.add(id);
+      const notes = host.getSelectedNoteIds();
+      setSelection(notes, notes.length === 1 && !labels.size ? notes[0] : null, labels);
+      return;
+    }
     setSelection([], null, [id]);
+  }
+
+  /** Link hit click: additive keeps compatible note/pin selection; plain replaces it. */
+  function selectLink(id, { additive = false } = {}) {
+    const links = new Set(additive ? host.selectedLinkIds : []);
+    if (additive && links.has(id)) links.delete(id);
+    else links.add(id);
+    setSelection(
+      additive ? [...host.selectedNoteIds] : [],
+      null,
+      [],
+      additive ? [...host.selectedPinRefs] : [],
+      [...links]
+    );
+  }
+
+  /**
+   * Card press transition. Clears incompatible link/label selections before the lock guard
+   * (matching the historical press), promotes an unselected card immediately so a drag moves it,
+   * and returns the pre-press snapshots needed to resolve click/toggle/cancel semantics.
+   */
+  function beginCardPress(id) {
+    const initialLabelIds = [...host.selectedLabelIds];
+    const initialIds = [...host.selectedNoteIds];
+    const promoted = !host.selectedNoteIds.has(id);
+    const selectedIds = promoted ? [id] : [...host.selectedNoteIds];
+    clearLinkSelection();
+    highlightLabels([]);
+    if (selectedIds.some(noteId => host.isNoteLocked(noteId))) {
+      return { initialIds, initialLabelIds, selectedIds, locked: true };
+    }
+    if (promoted) {
+      const previousNoteIds = host.selectedNoteIds;
+      host.selectedNoteIds = new Set([id]);
+      host.selectedNoteId = id;
+      host.selectedPinRef = null;
+      host.selectedPinRefs.clear();
+      host.pins.syncSelection();
+      syncCardSelection(previousNoteIds);
+      syncSelectionBar();
+      host.callbacks.onSelectNote?.(id);
+    }
+    return { initialIds, initialLabelIds, selectedIds, locked: false };
   }
 
   function showSelectionBox(sx, sy, x, y) {
@@ -130,6 +303,10 @@ export function createSelectionController(host) {
 
   function finishSelection(drag, clientX, clientY) {
     host.selectionBox.style.display = "none";
+    if (host.selectBoardsOnly) {
+      setSelection([], null, [], [], []);
+      return;
+    }
     if (drag.moved <= DRAG_THRESHOLD) {
       setSelection([], null, [], [], []);
       return;
@@ -184,7 +361,7 @@ export function createSelectionController(host) {
       }
     }
     const links = new Set(drag.additive && ["all", "links"].includes(host.selectionMode)
-      ? drag.initialLinkIds ?? [] : []);
+      ? drag.initialLinkIds : []);
     if (host.selectionMode === "all" || host.selectionMode === "links") {
       for (const hit of host.root.querySelectorAll(".jn-link-hit, .jn-pin-link-hit")) {
         const id = hit.dataset.id ?? hit.dataset.pinLink;
@@ -199,8 +376,21 @@ export function createSelectionController(host) {
 
   return {
     setSelection,
+    setPinSelection,
+    setSelectedPin,
+    clearPinSelection,
+    applyPinClick,
+    forgetPins,
+    forgetPin,
+    retainPinRefs,
+    pruneDeleted,
+    retainLinks,
+    setPrimaryNote,
     highlightLabels,
     selectLabel,
+    selectLink,
+    beginCardPress,
+    clearLinkSelection,
     showSelectionBox,
     finishSelection,
     syncSelectionBar,

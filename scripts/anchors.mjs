@@ -124,7 +124,7 @@ export function nearestMinorAnchor(box, anchors, point, tolerance = ANCHOR_MERGE
   return best;
 }
 
-/** Project a target point onto the card boundary, for pin-off redistribution. */
+/** Project a target point onto the card boundary. */
 export function projectToEdge(box, toward) {
   if (!box || !Number.isFinite(toward?.x) || !Number.isFinite(toward?.y)) return null;
   const { point, side, distance } = cardEdgeAt(box, toward);
@@ -404,7 +404,8 @@ function freshAnchorId(anchors) {
  * endpoint dots disappear. Returns changed anchor registries and rewritten link arrays.
  */
 export function promoteLegacyLinkAnchors(cards, notes, {
-  tolerance = ANCHOR_MERGE_TOLERANCE
+  tolerance = ANCHOR_MERGE_TOLERANCE,
+  makeAnchorId = null
 } = {}) {
   const next = { ...(cards ?? {}) };
   const noteById = new Map();
@@ -478,7 +479,9 @@ export function promoteLegacyLinkAnchors(cards, notes, {
           if (reuse) anchorId = reuse.id;
         }
         if (!anchorId) {
-          anchorId = freshAnchorId(state.anchors);
+          anchorId = typeof makeAnchorId === "function"
+            ? makeAnchorId({ state, noteId: endpointNoteId, link, prefix, point })
+            : freshAnchorId(state.anchors);
           state.anchors[anchorId] = {
             kind: "minor", x: point.x, y: point.y,
             createdBy: typeof link?.createdBy === "string" ? link.createdBy.slice(0, MAX_ANCHOR_ID_LENGTH) : ""
@@ -552,20 +555,6 @@ export function pruneAnchorRegistry(cards, notes) {
     }
   }
   return changed;
-}
-
-/** Deterministic pick order for redistribution: reuse the closest minor, else project to edge. */
-export function redistributionAnchor(box, anchors, toward, { zoom = 1, snap = 12 } = {}) {
-  const nearest = nearestAnchor(box, anchors, toward, {
-    zoom, mainRadius: 0, minorRadius: snap
-  });
-  if (nearest && !isMainAnchor(nearest.anchor)) return { anchorId: nearest.id, anchor: nearest.anchor };
-  const edge = projectToEdge(box, toward);
-  if (!edge) return null;
-  return {
-    anchorId: "",
-    anchor: { kind: "minor", x: edge.point.x, y: edge.point.y, createdBy: "" }
-  };
 }
 
 export function defaultMainAnchor(authorId = "") {

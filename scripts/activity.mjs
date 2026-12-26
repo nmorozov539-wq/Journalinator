@@ -53,10 +53,9 @@ function enqueue(task) {
 }
 
 function isActiveGM() {
-  return Boolean(
-    globalThis.game?.user?.id
-    && globalThis.game?.users?.activeGM?.id === globalThis.game.user.id
-  );
+  // Independent editing has no GM relay writer. Keeping the hidden activity page unwritten is
+  // safer than granting every player write access to the shared counter document.
+  return false;
 }
 
 function activityPage() {

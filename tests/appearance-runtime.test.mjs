@@ -151,6 +151,9 @@ test("settings, document and definition invalidations reach subscribers and hook
     target, expectedRevision: api.settings.read(target).revision,
     patch: { set: { backgroundMode: "personal" }, unset: [] }
   });
+  await new Promise(resolve => queueMicrotask(resolve));
+  assert.ok(events.some(event => event.types.includes("change") && event.targets.length === 1),
+    "a targeted write emits a targeted change, not a global settings invalidation");
   Hooks.callAll("updateJournalEntryPage", {});
   api.definitions.register({
     schemaVersion: 1, id: "runtime-test:late-swatch", provider: "runtime-test", kind: "swatch",
@@ -161,6 +164,107 @@ test("settings, document and definition invalidations reach subscribers and hook
   assert.ok(events.some(event => event.types.includes("definition")));
   assert.ok(hookEvents.length >= 1);
   disposeAppearanceRuntime();
+});
+
+test("Markdown saves do not invalidate global appearance or preload state", async () => {
+  const env = fresh();
+  const containers = await makeContainers(env);
+  const { startAppearanceRuntime, disposeAppearanceRuntime } =
+    await import("../scripts/appearance/runtime.mjs");
+  disposeAppearanceRuntime();
+  const api = await startAppearanceRuntime();
+  const events = [];
+  api.subscribe({}, event => events.push(event));
+  const note = { type: "fvtt-journalinator.note" };
+  Hooks.callAll("updateJournalEntryPage", note, { _id: "TestNote00000001",
+    _stats: { modifiedTime: 123 }, system: { body: "# Saved", revision: 1,
+      updatedAt: 123, lastSave: { at: 123 }, saveClaims: {}, directHistory: [] } });
+  await new Promise(resolve => queueMicrotask(resolve));
+  assert.equal(events.length, 0, "body-only updates need no global appearance refresh");
+  const layout = containers.shared.pages.get(containers.ids.layoutPage);
+  Hooks.callAll("updateJournalEntryPage", layout, {
+    _id: layout.id,
+    "flags.fvtt-journalinator.boardGeometryReservations.claim.kind": "geometry",
+    "flags.fvtt-journalinator.boardGeometryReservations.claim.by": gm.id,
+    "flags.fvtt-journalinator.boardGeometryReservations.claim.at": 100,
+    "flags.fvtt-journalinator.boardGeometryReservations.claim.expires": 12100,
+    "flags.fvtt-journalinator.boardGeometryReservations.claim.members":
+      [{ kind: "cards", id: "TestNote00000001" }],
+    "_stats.modifiedTime": 124,
+    "_stats.lastModifiedBy": gm.id
+  });
+  Hooks.callAll("updateJournalEntryPage", layout, {
+    _id: layout.id,
+    "flags.fvtt-journalinator.boardGeometryReservations.-=claim": null
+  });
+  await new Promise(resolve => queueMicrotask(resolve));
+  assert.equal(events.length, 0, "reservation metadata needs no global appearance refresh");
+  Hooks.callAll("updateJournalEntryPage", note, { system: { appearance: { revision: 1 } } });
+  await new Promise(resolve => queueMicrotask(resolve));
+  assert.ok(events.some(event => event.types.includes("settings")));
+  disposeAppearanceRuntime();
+});
+
+test("appearance hook wiring skips shared layout metadata before emitting settings or preload", async () => {
+  const env = fresh();
+  const containers = await makeContainers(env);
+  const { createHookBridge } = await import("../scripts/appearance/runtime/hooks.mjs");
+  const layout = containers.shared.pages.get(containers.ids.layoutPage);
+  const emitted = [];
+  let preloads = 0;
+  const bridge = createHookBridge({
+    moduleId: "fvtt-journalinator",
+    events: { emit: (type, payload) => emitted.push([type, payload]) },
+    refreshSources: () => {},
+    publishSharedInterface: () => Promise.resolve(),
+    schedulePreload: () => { preloads += 1; }
+  });
+  bridge.connect();
+  try {
+    Hooks.callAll("updateJournalEntryPage", layout, {
+      _id: layout.id,
+      "flags.fvtt-journalinator.boardGeometryReservations.claim.kind": "geometry",
+      "flags.fvtt-journalinator.boardGeometryReservations.claim.by": gm.id,
+      "flags.fvtt-journalinator.boardGeometryReservations.claim.at": 100,
+      "flags.fvtt-journalinator.boardGeometryReservations.claim.expires": 12100,
+      "_stats.modifiedTime": 125,
+      "_stats.lastModifiedBy": gm.id
+    });
+    Hooks.callAll("updateJournalEntryPage", layout, {
+      "flags.fvtt-journalinator.boardGeometryReservations.-=claim": null
+    });
+    Hooks.callAll("updateJournalEntryPage", layout, {
+      flags: {
+        "fvtt-journalinator": {
+          clipboardReceipts: { key_1: { type: "clipboardPasteApplied" } }
+        }
+      }
+    });
+    assert.equal(emitted.length, 0, "metadata-only shared layout updates emit no appearance event");
+    assert.equal(preloads, 0, "metadata-only shared layout updates schedule no preload");
+
+    Hooks.callAll("updateJournalEntryPage", layout, {
+      "system.cards.note.x": 10,
+      "flags.fvtt-journalinator.boardGeometryReservations.-=claim": null
+    });
+    assert.equal(emitted.length, 1);
+    assert.equal(emitted[0][0], "settings");
+    assert.equal(preloads, 1, "mixed system and claim release falls back to settings/preload");
+
+    Hooks.callAll("updateJournalEntryPage", layout, {
+      "flags.fvtt-journalinator.boardGeometryReservations.claim.unexpected": true
+    });
+    assert.equal(emitted.length, 2);
+    assert.equal(preloads, 2, "an unsupported metadata shape falls back to settings/preload");
+
+    Hooks.callAll("updateJournalEntryPage", { type: "fvtt-journalinator.note" }, {
+      system: { body: "# Still skipped" }
+    });
+    assert.equal(emitted.length, 2);
+    assert.equal(preloads, 2, "note content changes remain non-appearance updates");
+  } finally {
+    bridge.dispose();
+  }
 });
 
 test("late legacy theme registration bridges compatibility definitions", async () => {
@@ -184,6 +288,105 @@ test("late legacy theme registration bridges compatibility definitions", async (
   disposeAppearanceRuntime();
 });
 
+test("resolve reuses a cached context for an unchanged key while live context changes re-resolve", async () => {
+  const { createAppearanceApi } = await import("../scripts/appearance/api.mjs");
+  const { createRegistry } = await import("../scripts/appearance/registry.mjs");
+  let contextBuilds = 0;
+  let contextKey = "theme:stylized|players:red";
+  let adapterReads = 0;
+  const api = createAppearanceApi({
+    registry: createRegistry(),
+    assets: { revision: 0, get: () => null },
+    palettesService: { revision: 0, get: () => null },
+    presetsService: { list: () => [] },
+    events: { emit() {}, subscribe() { return () => {}; } },
+    adapters: {
+      shared: {
+        read: () => {
+          adapterReads += 1;
+          return { stored: null, effectiveInput: {}, revision: 0, diagnostics: [] };
+        },
+        plan() {},
+        apply() {}
+      }
+    },
+    getContext: () => {
+      contextBuilds += 1;
+      return { legacyThemeId: contextKey };
+    },
+    getContextKey: () => contextKey,
+    currentUserId: () => "Player0000000001"
+  });
+  const target = { kind: "shared-background" };
+  const first = api.resolve({ target });
+  assert.equal(contextBuilds, 1);
+  const second = api.resolve({ target });
+  assert.equal(second, first, "an unchanged cached result is returned by identity");
+  assert.equal(contextBuilds, 1,
+    "the cache hit validates the cheap context key without rebuilding full context");
+  assert.equal(adapterReads, 2, "the stored target is still re-read for revisions and diagnostics");
+
+  contextKey = "theme:classic|players:red";
+  const third = api.resolve({ target });
+  assert.equal(contextBuilds, 2, "a live context change rebuilds context and misses the cache");
+  assert.notEqual(third, first);
+});
+
+test("private resolution shares one normalized workspace read across target reads and context", async () => {
+  const env = installFoundry({ user: gm, users: [gm] });
+  const containers = await makeContainers(env);
+  const { JournalEntryPage } = await import("./fake-foundry.mjs");
+  const { privateStore, emptyWorkspace } = await import("../scripts/store/private-store.mjs");
+  const { startAppearanceRuntime, disposeAppearanceRuntime } =
+    await import("../scripts/appearance/runtime.mjs");
+  disposeAppearanceRuntime();
+  const workspace = emptyWorkspace();
+  workspace.notes["private-note"] = {
+    id: "private-note", body: "", revision: 0, layout: "plain",
+    skin: { paper: "amber", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 },
+    template: null,
+    attachment: { mainPinEnabled: true, mainSnapRadius: 24, minorSnapRadius: 6, pinStyle: "default" },
+    links: [], authorId: gm.id, createdAt: 1, updatedAt: 1, schemaVersion: 2,
+    deleted: null, lastSave: null
+  };
+  const page = await JournalEntryPage.create({
+    name: "Private workspace", type: "fvtt-journalinator.private",
+    ownership: { [gm.id]: 3 },
+    flags: {
+      "fvtt-journalinator": {
+        private: {
+          ownerUserId: gm.id, state: "active", rev: 0,
+          workspace: JSON.stringify(workspace)
+        }
+      }
+    }
+  }, { parent: containers.private });
+  const api = await startAppearanceRuntime();
+
+  const originalInspect = privateStore.inspectWorkspace;
+  let inspections = 0;
+  privateStore.inspectWorkspace = function inspected(...args) {
+    inspections += 1;
+    return originalInspect.apply(this, args);
+  };
+  try {
+    const target = {
+      kind: "note", board: "private", workspaceId: page.id, noteId: "private-note"
+    };
+    const first = api.resolve({ target });
+    assert.ok(first.value?.note);
+    assert.equal(inspections, 1,
+      "the target snapshot and runtime context share one normalized workspace read");
+    const second = api.resolve({ target });
+    assert.equal(second, first, "an unchanged cached result is returned by identity");
+    assert.equal(inspections, 1,
+      "a cached resolve checks context without re-inspecting the stored workspace");
+  } finally {
+    privateStore.inspectWorkspace = originalInspect;
+    disposeAppearanceRuntime();
+  }
+});
+
 test("unrelated setting hooks do not refresh or notify appearance subscribers", async () => {
   fresh();
   const { startAppearanceRuntime, disposeAppearanceRuntime } =
@@ -205,7 +408,12 @@ test("unrelated setting hooks do not refresh or notify appearance subscribers", 
 
     Hooks.callAll("updateSetting", { key: "fvtt-journalinator.appearancePreferences" });
     for (let turn = 0; turn < 20; turn++) await Promise.resolve();
-    assert.ok(events.length > before, "this module's setting still invalidates appearance");
+    const afterOwnSetting = events.length;
+    assert.ok(afterOwnSetting > before, "this module's setting still invalidates appearance");
+    Hooks.callAll("updateSetting", { key: "fvtt-journalinator.boardTheme" });
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+    assert.ok(events.length > afterOwnSetting,
+      "qualified boardTheme updates invalidate appearance resolution");
   } finally {
     unsubscribe();
     disposeAppearanceRuntime();

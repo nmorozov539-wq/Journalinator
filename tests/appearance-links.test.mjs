@@ -15,6 +15,7 @@ import { renderStamp, stampBox } from "../scripts/appearance/render/stamp.mjs";
 import { looseTails, threadLayerSpecs, threadPath } from "../scripts/link-thread.mjs";
 import { resolveLink } from "../scripts/appearance/resolve/link.mjs";
 import { literalColor } from "../scripts/appearance/schema.mjs";
+import { mutedThreadColor } from "../scripts/author-colors.mjs";
 
 const document = () => new JSDOM("<!doctype html><html><body></body></html>").window.document;
 const close = (actual, expected, epsilon = 1e-9) => {
@@ -219,12 +220,14 @@ test("a missing link material resolves to linen and keeps colour, thickness and 
     color: literalColor("#b85d4d"),
     secondaryColor: literalColor("#c7a45e")
   }, {
-    registry: { get: () => null, revision: 0 }
+    registry: { get: () => null, revision: 0 },
+    creatorPlayerId: "author1",
+    playerColorFor: id => id === "author1" ? "#3366cc" : null
   });
 
   assert.equal(resolved.value.materialId, "journalinator:link-linen");
   assert.equal(resolved.value.thickness, 4.2);
-  assert.equal(resolved.value.color, "#b85d4d");
+  assert.equal(resolved.value.color, "#b85d4d", "stored colour stays readable data");
   assert.equal(resolved.value.material.base, 3.4);
   assert.ok(resolved.diagnostics.some(diagnostic => diagnostic.code === "missing-definition" && diagnostic.id === "ext:missing-thread"));
 
@@ -237,14 +240,15 @@ test("a missing link material resolves to linen and keeps colour, thickness and 
   const layers = layersOf(group);
   const k = 4.2 / 3.4;
 
+  const expectedThread = mutedThreadColor("#3366cc");
   assert.equal(group.getAttribute("data-jn-appearance-link"), "journalinator:link-linen");
   assert.equal(group.style.getPropertyValue("--jn-ap-link-width"), "4.2");
-  assert.equal(group.style.getPropertyValue("--jn-ap-link-primary"), "#b85d4d");
+  assert.equal(group.style.getPropertyValue("--jn-ap-link-primary"), expectedThread);
   assert.equal(layers.length, 5);
   assert.equal(result.geometry.thickness, 4.2);
   assert.equal(result.geometry.base, 3.4);
   close(result.geometry.k, k);
-  assert.equal(layers[1].getAttribute("stroke"), "#b85d4d");
+  assert.equal(layers[1].getAttribute("stroke"), expectedThread);
   close(Number(layers[1].getAttribute("stroke-width")), 3.4 * k);
   assert.equal(result.diagnostics.length, 0);
 });

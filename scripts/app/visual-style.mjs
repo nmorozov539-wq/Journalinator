@@ -12,6 +12,7 @@ export function readCanvasColor() {
 export function applyCanvasColor(root,id=readCanvasColor()) {
   if(!root?.dataset)return;
   const selected=Object.hasOwn(CANVAS_COLORS,id)?id:'dark';
+  const grid=readCanvasGrid();
   for(const owned of [root,...root.querySelectorAll('[data-jn-visual-style],.journalinator-root,.jn-canvas')]) {
     owned.dataset.jnCanvasColor=selected;
     owned.style.setProperty('--jn-canvas-color',CANVAS_COLORS[selected]);
@@ -20,7 +21,11 @@ export function applyCanvasColor(root,id=readCanvasColor()) {
       owned.style.removeProperty('background-image');
       for(const layer of owned.querySelectorAll('.jn-background')) layer.style.removeProperty('display');
     }
-    owned.dataset.jnCanvasGrid = String(readCanvasGrid());
+    // The Standard grid belongs to the legacy background path only; curated desks
+    // paint their own material layer and suppress it without changing the preference.
+    const curatedDesk=owned.matches?.('.jn-canvas')
+      && Boolean(owned.querySelector?.(':scope > .jn-background > .jn-desk-surface'));
+    owned.dataset.jnCanvasGrid = String(grid && !curatedDesk);
   }
   for(const button of root.querySelectorAll('[data-jn-canvas-color-choice]')) {
     button.setAttribute('aria-pressed',String(button.dataset.jnCanvasColorChoice===selected));
@@ -30,11 +35,34 @@ export function readCanvasGrid() {
   try { return game.settings.get('fvtt-journalinator', 'canvasGrid') ?? true; }
   catch { return true; }
 }
-export async function setVisualTheme(id, doc) {
+let activeSettingWrite = null;
+const VISUAL_STYLE_ROOTS = "[data-jn-visual-style], .journalinator-root, .jn-canvas";
+
+/** Update every open root and notify once for a changed visual-style setting. */
+export function applyVisualThemeSettingChange(id, doc = globalThis.document) {
   const selected = normalizeVisualStyle(id);
-  await game.settings.set('fvtt-journalinator', VISUAL_STYLE_SETTING, selected);
-  for (const root of doc.querySelectorAll('[data-jn-visual-style]')) applyVisualStyle(root, selected);
-  globalThis.Hooks?.callAll?.('journalinatorVisualThemeChanged', selected);
+  const roots = doc?.querySelectorAll?.(VISUAL_STYLE_ROOTS) ?? [];
+  for (const root of roots) applyVisualStyle(root, selected);
+  if (activeSettingWrite) activeSettingWrite.handled = true;
+  globalThis.Hooks?.callAll?.("journalinatorVisualThemeChanged", selected);
+  return selected;
+}
+
+export async function setVisualTheme(id, doc = globalThis.document) {
+  const selected = normalizeVisualStyle(id);
+  const token = { handled: false };
+  const previous = activeSettingWrite;
+  activeSettingWrite = token;
+  try {
+    await game.settings.set('fvtt-journalinator', VISUAL_STYLE_SETTING, selected);
+  } finally {
+    activeSettingWrite = previous;
+  }
+  const roots = doc?.querySelectorAll?.(VISUAL_STYLE_ROOTS) ?? [];
+  for (const root of roots) applyVisualStyle(root, selected);
+  if (!token.handled) {
+    globalThis.Hooks?.callAll?.("journalinatorVisualThemeChanged", selected);
+  }
 }
 export async function setCanvasGrid(enabled, doc) {
   await game.settings.set('fvtt-journalinator', 'canvasGrid', Boolean(enabled));

@@ -23,7 +23,9 @@ import {
 import { LINK_COLOR_SLOTS, normalizeLinkColor } from "../../link-colors.mjs";
 import { resolveLinkCosmetics } from "../../presentation.mjs";
 import { bindPresetList, renderPresetList } from "../pen-presets-ui.mjs";
+import { bindPresetActionMenus } from "../preset-actions-menu.mjs";
 import { noteSearchLabel } from "../note-search.mjs";
+import { bindPopoverDismissal, setExpanded } from "../ui-primitives.mjs";
 
 const LINK_COLOR_OPTIONS = ["", ...LINK_COLOR_SLOTS];
 // The runtime may publish full-look link presets later. Until it does, the three approved
@@ -40,11 +42,15 @@ const LINK_TOOL_GROUPS = Object.freeze({
   material: { icon: "fa-reel", label: "JN.Link.Material" },
   presets: { icon: "fa-book-bookmark", label: "JN.Link.Presets" }
 });
+// Shape, Material and Presets stay built and wired under the hood for later customization,
+// but the right-edge link rail only mounts Thread (plus More/Delete actions).
+const VISIBLE_LINK_TOOL_GROUPS = Object.freeze(["thread"]);
 const MORE_ACTIONS = Object.freeze({ icon: "fa-ellipsis", label: "JN.Link.MoreActions" });
 
 export function createInspectorController(host) {
   const linkWrites = [];
   let linkWriteBusy = false;
+  let floatingPopoverBinding = null;
   function drainLinkWrites() {
     if (linkWriteBusy) return;
     const job = linkWrites.shift();
@@ -227,6 +233,14 @@ export function createInspectorController(host) {
     // A canonical write is a complete snapshot: writing one field alone would make the
     // resolver ignore the link's remaining legacy cosmetics.
     const next = { ...(values ?? {}), ...(fields ?? {}) };
+    const rawStored = link?.appearance?.values?.link;
+    // Hidden colour fields are preserved when they already exist in stored data, but new
+    // snapshots never gain colour overrides from other style edits.
+    for (const key of ["color", "secondaryColor"]) {
+      if (Object.hasOwn(fields ?? {}, key)) continue;
+      if (rawStored && Object.hasOwn(rawStored, key)) next[key] = rawStored[key];
+      else delete next[key];
+    }
     const storedMaterial = storedMaterialId(link);
     if (storedMaterial && !Object.hasOwn(fields ?? {}, "materialId")) {
       next.materialId = storedMaterial;
@@ -312,7 +326,7 @@ export function createInspectorController(host) {
     const stored = link?.appearance?.values?.link;
     if (!stored || typeof stored !== "object") return null;
     const fields = canonicalFields(stored);
-    const required = ["materialId", "thickness", "hang", "color", "secondaryColor", "pattern", "ends"];
+    const required = ["materialId", "thickness", "hang", "pattern", "ends"];
     return required.every(key => fields[key] !== undefined) ? fields : null;
   }
 
@@ -414,7 +428,8 @@ export function createInspectorController(host) {
 
   function floatingButtons(selection) {
     if (selection.kind === "link" || selection.kind === "pen") {
-      const groups = Object.entries(LINK_TOOL_GROUPS);
+      const groups = Object.entries(LINK_TOOL_GROUPS)
+        .filter(([group]) => VISIBLE_LINK_TOOL_GROUPS.includes(group));
       const buttons = groups.map(([group, definition]) =>
         floatingButton(group, definition, host.readOnly));
       if (selection.kind === "link" && linkHasMoreActions(selection.link)) {
@@ -458,7 +473,7 @@ export function createInspectorController(host) {
     el.hidden = false;
     host.floatingPopoverReturnFocus = button;
     host.floatingPopoverAnchor = button;
-    button.setAttribute("aria-expanded", "true");
+    setExpanded(button, true);
     button.after(el);
     if (host.rightInspector) {
       host.rightInspector.activate("link", {
@@ -475,37 +490,29 @@ export function createInspectorController(host) {
     else el.focus?.({ preventScroll: true });
 
     if (!host.rightInspector) {
-      const doc = host.root.ownerDocument;
-      host.floatingPopoverDismiss = event => {
-        if (host.floatingPopover.hidden) return;
-        if (host.floatingPopover.contains(event.target)
-            || event.target.closest?.(".jn-floating-toolbar")) return;
-        closeFloatingPopover();
-      };
-      host.floatingPopoverKeydown = event => {
-        if (event.key !== "Escape" || host.floatingPopover.hidden) return;
-        event.preventDefault();
-        event.stopPropagation();
-        closeFloatingPopover({ restoreFocus: true });
-      };
-      doc.addEventListener("pointerdown", host.floatingPopoverDismiss, true);
-      doc.addEventListener("keydown", host.floatingPopoverKeydown, true);
+      const binding = bindPopoverDismissal({
+        pointerTarget: host.root.ownerDocument,
+        keyTarget: host.root.ownerDocument,
+        isOpen: () => !host.floatingPopover.hidden,
+        contains: target => host.floatingPopover.contains(target)
+          || Boolean(target?.closest?.(".jn-floating-toolbar")),
+        onOutside: () => closeFloatingPopover(),
+        onEscape: () => closeFloatingPopover({ restoreFocus: true })
+      });
+      floatingPopoverBinding = binding;
+      host.floatingPopoverDismiss = binding.pointerdown;
+      host.floatingPopoverKeydown = binding.keydown;
     }
   }
 
   function closeFloatingPopover({ restoreFocus = false } = {}) {
-    const doc = host.root.ownerDocument;
     host.rightInspector?.release("link");
-    if (host.floatingPopoverDismiss) {
-      doc.removeEventListener("pointerdown", host.floatingPopoverDismiss, true);
-      host.floatingPopoverDismiss = null;
-    }
-    if (host.floatingPopoverKeydown) {
-      doc.removeEventListener("keydown", host.floatingPopoverKeydown, true);
-      host.floatingPopoverKeydown = null;
-    }
+    floatingPopoverBinding?.dispose?.();
+    floatingPopoverBinding = null;
+    host.floatingPopoverDismiss = null;
+    host.floatingPopoverKeydown = null;
     const returnFocus = host.floatingPopoverReturnFocus;
-    returnFocus?.setAttribute("aria-expanded", "false");
+    setExpanded(returnFocus, false);
     host.floatingPopoverReturnFocus = null;
     host.floatingPopoverAnchor = null;
     if (!host.floatingPopover.hidden || host.floatingPopover.childElementCount) {
@@ -839,15 +846,12 @@ export function createInspectorController(host) {
         value => `${Math.round(Number(value))}%`,
         value => (canonical ? { hang: value / 100 } : { slack: value / 100 }));
     })();
-    const color = colorControl({
-      target, commit, field: "color", labelKey: "JN.Link.ThreadMainColor", legacyLabelPrefix: "JN.Link.Color"
-    });
     return {
       title: t("JN.Link.Thread"),
       html: `<div class="jn-ft-thread">
-        ${thickness.html}${hang.html}${color.html}
+        ${thickness.html}${hang.html}
       </div>`,
-      bind: el => { thickness.bind(el); hang.bind(el); color.bind(el); }
+      bind: el => { thickness.bind(el); hang.bind(el); }
     };
   }
 
@@ -861,23 +865,15 @@ export function createInspectorController(host) {
       className: "jn-ft-ends", label: t("JN.Link.Ends"), value: target.values.ends, mixed: false,
       options: ["standard", "loose"].map(value => [value, t(`JN.Link.EndOption.${value}`)])
     });
-    const accent = colorControl({
-      target, commit, field: "secondaryColor", labelKey: "JN.Link.SecondaryColor",
-      legacyLabelPrefix: "JN.Link.Secondary"
-    });
     return {
       title: t("JN.Link.Shape"),
-      html: `${pattern}<div class="jn-ft-accent" ${target.values.pattern === "alternating" ? "" : "hidden"}>
-        ${accent.html}</div>${ends}`,
+      html: `${pattern}${ends}`,
       bind: el => {
-        const accentBox = el.querySelector(".jn-ft-accent");
         el.querySelector(".jn-ft-pattern").onchange = event => {
-          if (accentBox) accentBox.hidden = event.target.value !== "alternating";
           commit({ pattern: event.target.value });
           el.querySelector(".jn-ft-pattern").value = event.target.value;
         };
         el.querySelector(".jn-ft-ends").onchange = event => commit({ ends: event.target.value });
-        accent.bind(el);
       }
     };
   }
@@ -963,11 +959,9 @@ export function createInspectorController(host) {
         value => (canonical ? { hang: value / 100 } : { slack: value / 100 }));
     }
     if (group === "color") {
-      const color = colorControl({
-        target, commit, field: "color", labelKey: "JN.Link.ThreadMainColor",
-        legacyLabelPrefix: "JN.Link.Color"
-      });
-      return { title: t("JN.Link.Color.default"), html: color.html, bind: color.bind };
+      // Colour follows the thread's creator. The per-link colour wells are retired; the
+      // internal helpers remain for the dormant appearance API, never mounted in the rail.
+      return { title: t("JN.Link.ThreadMainColor"), html: "", bind() {} };
     }
     if (group === "pattern") {
       if (target.canonical) {
@@ -979,43 +973,25 @@ export function createInspectorController(host) {
               .map(value => [value, t(`JN.Link.PatternOption.${value}`)])
           }),
           bind: el => {
-            el.querySelector(".jn-ft-pattern").onchange = event => commit({ pattern: event.target.value });
+            el.querySelector(".jn-ft-pattern").onchange = event => {
+              commit({ pattern: event.target.value });
+              el.querySelector(".jn-ft-pattern").value = event.target.value;
+            };
           }
         };
       }
-      const accent = LINK_COLOR_OPTIONS.map(slot => {
-        const label = t(slot ? `JN.Link.Secondary.${slot}` : "JN.Link.Secondary.default");
-        return `<button type="button" class="jn-ft-swatch jn-ft-swatch-${slot || "default"}${slot === values.secondaryColor ? " on" : ""}"
-          data-color="${esc(slot)}" title="${esc(label)}" aria-label="${esc(label)}"
-          aria-pressed="${slot === values.secondaryColor}"></button>`;
-      }).join("");
       return {
         title: t("JN.Link.Pattern"),
-        html: `${selectField({
+        html: selectField({
           className: "jn-ft-pattern", label: t("JN.Link.Pattern"), value: values.pattern, mixed: false,
           options: ["continuous", "interrupted", "alternating"]
             .map(value => [value, t(`JN.Link.PatternOption.${value}`)])
-        })}
-          <div class="jn-ft-accent" ${values.pattern === "alternating" ? "" : "hidden"}>
-            <span class="jn-ft-sub">${esc(t("JN.Link.SecondaryColor"))}</span>
-            <span class="jn-ft-colors" role="group" aria-label="${esc(t("JN.Link.SecondaryColor"))}">${accent}</span>
-          </div>`,
+        }),
         bind: el => {
-          const accentBox = el.querySelector(".jn-ft-accent");
           el.querySelector(".jn-ft-pattern").onchange = event => {
-            accentBox.hidden = event.target.value !== "alternating";
             commit({ pattern: event.target.value });
+            el.querySelector(".jn-ft-pattern").value = event.target.value;
           };
-          el.querySelectorAll(".jn-ft-accent .jn-ft-swatch").forEach(button => {
-            button.onclick = () => {
-              commit({ secondaryColor: button.dataset.color });
-              el.querySelectorAll(".jn-ft-accent .jn-ft-swatch").forEach(other => {
-                const on = other === button;
-                other.classList.toggle("on", on);
-                other.setAttribute("aria-pressed", String(on));
-              });
-            };
-          });
         }
       };
     }
@@ -1111,6 +1087,8 @@ export function createInspectorController(host) {
       color: colorHex(values.color, colorHex(resolved.color, "#b85d4d")),
       secondaryColor: colorHex(
         values.secondaryColor, colorHex(resolved.secondaryColor, "#c7a45e")),
+      ...(resolved.threadColor || resolved.authorColor
+        ? { threadColor: resolved.threadColor ?? resolved.authorColor } : {}),
       pattern: values.pattern ?? resolved.pattern ?? "continuous",
       ends: values.ends ?? resolved.ends ?? "standard"
     };
@@ -1178,6 +1156,7 @@ export function createInspectorController(host) {
       ?? String(value ?? "");
     const value = await DialogV2.prompt({
       window: { title },
+      modal: true,
       content: `<input type="text" name="value" autofocus maxlength="120" value="${escape(initial)}">`,
       render: (_event, dialog) => {
         const input = dialog.element.querySelector('input[name="value"]');
@@ -1200,6 +1179,7 @@ export function createInspectorController(host) {
       ?? String(value ?? "");
     return Boolean(await DialogV2.confirm({
       window: { title: t("JN.Link.PresetDeleteTitle") },
+      modal: true,
       content: `<p>${escape(t("JN.Link.PresetDeleteConfirm", { name: String(name ?? "") }))}</p>`
     }));
   }
@@ -1251,14 +1231,6 @@ export function createInspectorController(host) {
         const setStatus = (key, { error = false } = {}) => {
           status = { text: t(key), error };
           if (body.isConnected) draw();
-        };
-        const closeMenus = except => {
-          body.querySelectorAll(".jn-link-preset-actions").forEach(actions => {
-            if (actions === except) return;
-            actions.hidden = true;
-            actions.closest(".jn-link-preset-row")?.querySelector("[data-preset-more]")
-              ?.setAttribute("aria-expanded", "false");
-          });
         };
         const savePreset = async () => {
           if (!hasLink || typeof register !== "function") {
@@ -1356,11 +1328,13 @@ export function createInspectorController(host) {
             const values = preset.values.link;
             const definition = materialDefinitions()
               .find(entry => entry.id === values.materialId);
+            const threadColor = target.appearance?.threadColor ?? target.appearance?.authorColor;
             fillLinkSample(holder, {
               ...values,
               material: definition?.defaults ?? null,
               color: colorHex(values.color, "#b85d4d"),
-              secondaryColor: colorHex(values.secondaryColor, "#c7a45e")
+              secondaryColor: colorHex(values.secondaryColor, "#c7a45e"),
+              ...(threadColor ? { threadColor } : {})
             });
           }
           for (const button of body.querySelectorAll("[data-jn-link-preset]")) {
@@ -1374,35 +1348,16 @@ export function createInspectorController(host) {
               draw();
             };
           }
-          for (const button of body.querySelectorAll("[data-preset-more]")) {
-            button.onclick = event => {
-              event.preventDefault();
-              event.stopPropagation();
-              const actions = button.closest(".jn-link-preset-row")
-                ?.querySelector(".jn-link-preset-actions");
-              if (!actions) return;
-              const open = actions.hidden;
-              closeMenus(actions);
-              actions.hidden = !open;
-              button.setAttribute("aria-expanded", String(open));
-            };
-          }
-          for (const button of body.querySelectorAll("[data-preset-rename]")) {
-            const preset = presets.find(entry => entry.id === button.dataset.presetRename);
-            button.onclick = event => {
-              event.preventDefault();
-              event.stopPropagation();
+          bindPresetActionMenus(body, {
+            rename: id => {
+              const preset = presets.find(entry => entry.id === id);
               renamePreset(preset);
-            };
-          }
-          for (const button of body.querySelectorAll("[data-preset-delete]")) {
-            const preset = presets.find(entry => entry.id === button.dataset.presetDelete);
-            button.onclick = event => {
-              event.preventDefault();
-              event.stopPropagation();
+            },
+            remove: id => {
+              const preset = presets.find(entry => entry.id === id);
               deletePreset(preset);
-            };
-          }
+            }
+          });
           const saveButton = body.querySelector("[data-jn-link-save-preset]");
           if (saveButton) saveButton.onclick = savePreset;
         };

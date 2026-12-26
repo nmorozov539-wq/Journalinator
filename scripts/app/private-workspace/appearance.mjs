@@ -124,10 +124,12 @@ export async function applyStampAppearance(ws, noteId, fields, context = {}) {
 }
 
 export async function applyNoteAppearanceMany(ws, ids, patch, context = {}) {
+  let ok = true;
   for (const noteId of Array.isArray(ids) ? ids : []) {
-    await ws.applyNoteAppearance(noteId, patch, context);
+    const result = await ws.applyNoteAppearance(noteId, patch, context);
+    ok = (result === true || result?.ok === true) && ok;
   }
-  return true;
+  return ok;
 }
 
 /** Canonical note appearance through the private local lease/workspace revision. */

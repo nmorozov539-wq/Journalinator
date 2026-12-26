@@ -47,39 +47,345 @@ function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
 }
 
+/**
+ * Pure fit target shared by synchronous fitBounds() and animated navigation. `rect` is the
+ * measured local CSS viewport box; `minLimit`/`maxLimit` carry the DPR-derived native bounds.
+ * Returns null when the rectangle or bounds cannot be fitted, leaving all behavior to callers.
+ */
+export function computeFitBoundsTarget(bounds, rect, {
+  padding = FIT_PADDING, maxZoom = FIT_MAX_ZOOM, margin = 0, minZoom = null,
+  minLimit = MIN_ZOOM, maxLimit = MAX_ZOOM
+} = {}) {
+  if (!(Number(rect?.width) > 0) || !(Number(rect?.height) > 0)) return null;
+  const width = Number(rect.width);
+  const height = Number(rect.height);
+  const x = Number(bounds?.x);
+  const y = Number(bounds?.y);
+  const boundWidth = Number(bounds?.w ?? bounds?.width);
+  const boundHeight = Number(bounds?.h ?? bounds?.height);
+  if (!Number.isFinite(x) || !Number.isFinite(y)
+      || !(boundWidth > 0) || !(boundHeight > 0)) return null;
+  const pad = Number.isFinite(Number(padding)) ? Math.max(0, Number(padding)) : FIT_PADDING;
+  const lower = Number.isFinite(Number(minLimit)) ? Number(minLimit) : MIN_ZOOM;
+  const upper = Number.isFinite(Number(maxLimit)) ? Number(maxLimit) : MAX_ZOOM;
+  const max = Number.isFinite(Number(maxZoom))
+    ? clamp(Number(maxZoom), lower, upper)
+    : Math.min(FIT_MAX_ZOOM, upper);
+  const min = minZoom === null || minZoom === undefined
+    ? lower
+    : (Number.isFinite(Number(minZoom)) ? Math.max(0, Number(minZoom)) : lower);
+  const screenMargin = Number.isFinite(Number(margin)) ? Math.max(0, Number(margin)) : 0;
+  const marginX = Math.min(screenMargin, Math.max(0, (width - 1) / 2));
+  const marginY = Math.min(screenMargin, Math.max(0, (height - 1) / 2));
+  const usableWidth = Math.max(Number.EPSILON, width - marginX * 2);
+  const usableHeight = Math.max(Number.EPSILON, height - marginY * 2);
+  const x0 = x - pad;
+  const y0 = y - pad;
+  const framedWidth = boundWidth + pad * 2;
+  const framedHeight = boundHeight + pad * 2;
+  const raw = Math.min(usableWidth / framedWidth, usableHeight / framedHeight);
+  const k = Math.min(max, Math.max(Math.min(min, max), raw));
+  return {
+    x: (width - framedWidth * k) / 2 - x0 * k,
+    y: (height - framedHeight * k) / 2 - y0 * k,
+    k
+  };
+}
+
 export function createViewportController(host) {
   const nativeMax=()=>nativeZoomLimit(host.root.ownerDocument?.defaultView?.devicePixelRatio??1);
   const nativeMin=()=>Math.min(MIN_ZOOM,nativeMax());
   let displayLimit=nativeMax();
   host.view.k=clamp(host.view.k,nativeMin(),displayLimit);
+  const finiteNumber = (value, fallback = 0) => {
+    const number = Number(value);
+    return Number.isFinite(number) ? number : fallback;
+  };
+  const copyBounds = (rect, { width, height, scaleX = 1, scaleY = 1 } = {}) => {
+    // DOMRect exposes left/top/right/bottom as prototype getters; object spread drops them.
+    const rawWidth = finiteNumber(rect?.width);
+    const rawHeight = finiteNumber(rect?.height);
+    const left = finiteNumber(rect?.left);
+    const top = finiteNumber(rect?.top);
+    const nextWidth = width === undefined ? rawWidth : width;
+    const nextHeight = height === undefined ? rawHeight : height;
+    return {
+      left, top,
+      right: Number.isFinite(Number(rect?.right)) ? Number(rect.right) : left + rawWidth,
+      bottom: Number.isFinite(Number(rect?.bottom)) ? Number(rect.bottom) : top + rawHeight,
+      width: nextWidth,
+      height: nextHeight,
+      x: Number.isFinite(Number(rect?.x)) ? Number(rect.x) : left,
+      y: Number.isFinite(Number(rect?.y)) ? Number(rect.y) : top,
+      scaleX, scaleY
+    };
+  };
+  const localBounds = rect => {
+    // View state lives in the canvas's local CSS pixels. A CSS-scaled/Zoomed Foundry
+    // application reports a larger screen rect; convert dimensions back to local pixels so
+    // fitting includes the full frame/margin instead of overflowing the viewport.
+    const root = host.root;
+    const surface = host.canvasViewport;
+    const surfaceWidth = surface && surface !== root ? Number(surface.clientWidth) : 0;
+    const surfaceHeight = surface && surface !== root ? Number(surface.clientHeight) : 0;
+    const rootWidth = Number(root.clientWidth);
+    const rootHeight = Number(root.clientHeight);
+    const localWidth = surfaceWidth > 0 ? surfaceWidth : rootWidth > 0 ? rootWidth : 0;
+    const localHeight = surfaceHeight > 0 ? surfaceHeight : rootHeight > 0 ? rootHeight : 0;
+    const rawWidth = finiteNumber(rect?.width);
+    const rawHeight = finiteNumber(rect?.height);
+    const width = localWidth > 0 ? localWidth : rawWidth;
+    const height = localHeight > 0 ? localHeight : rawHeight;
+    return copyBounds(rect, {
+      width, height,
+      scaleX: rawWidth > 0 && width > 0 ? rawWidth / width : 1,
+      scaleY: rawHeight > 0 && height > 0 ? rawHeight / height : 1
+    });
+  };
+  const normalizedBounds = rect => {
+    if (rect && Number.isFinite(Number(rect.scaleX)) && Number.isFinite(Number(rect.scaleY))) {
+      return rect;
+    }
+    // Plain local rects already carry their own left/top props (and no CSS scale metadata).
+    // DOMRect-like objects expose getters on the prototype, so derive local/scale from the host.
+    if (rect && (Object.hasOwn(rect, "left") || Object.hasOwn(rect, "top"))) {
+      return copyBounds(rect);
+    }
+    return localBounds(rect);
+  };
+  const edgePanBounds = rect => {
+    const scaleX = rect.scaleX || 1;
+    const scaleY = rect.scaleY || 1;
+    const width = Math.max(0, rect.right - rect.left) || rect.width * scaleX;
+    const height = Math.max(0, rect.bottom - rect.top) || rect.height * scaleY;
+    return { left: rect.left, top: rect.top, right: rect.left + width, bottom: rect.top + height, width, height };
+  };
   const viewportRect = () => {
     const area = host.canvasViewport?.getBoundingClientRect();
-    return area?.width > 0 && area?.height > 0 ? area : host.root.getBoundingClientRect();
+    let raw = null;
+    if (area?.width > 0 && area?.height > 0) raw = area;
+    else {
+      const rect = host.root.getBoundingClientRect?.();
+      if (rect?.width > 0 && rect?.height > 0) raw = rect;
+    }
+    if (raw) return localBounds(raw);
+    // Some embedded/test hosts only expose the CSS box through clientWidth/clientHeight.
+    const width = Number(host.root.clientWidth), height = Number(host.root.clientHeight);
+    if (width > 0 && height > 0) {
+      return { left: 0, top: 0, width, height, right: width, bottom: height, x: 0, y: 0, scaleX: 1, scaleY: 1 };
+    }
+    const rect = host.root.getBoundingClientRect?.();
+    const fallback = rect ?? area ?? { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 };
+    return copyBounds(fallback);
   };
-  function applyTransform() {
+
+  // Wheel/trackpad zoom bursts repeatedly need the same root rectangle. Reading it after each
+  // transform forces a synchronous style/layout flush of every mounted card. Cache it for at
+  // most the current animation frame, invalidating on resize, captured scroll, pointer gestures
+  // and same-frame host style/class movement. No scroll geometry is read synchronously.
+  let zoomRectCache = null;
+  let zoomRectSignature = null;
+  let zoomRectFrame = null;
+  let zoomRectCancelFrame = null;
+  let zoomRectExpiryToken = 0;
+  const invalidationListeners = [];
+  function clearZoomRect() {
+    zoomRectCache = null;
+    zoomRectSignature = null;
+  }
+  function cancelZoomExpiry() {
+    zoomRectExpiryToken += 1;
+    if (zoomRectFrame === null) return;
+    const frame = zoomRectFrame;
+    const cancel = zoomRectCancelFrame;
+    zoomRectFrame = null;
+    zoomRectCancelFrame = null;
+    try { cancel?.(frame); } catch { /* best effort cancellation */ }
+  }
+  function invalidate() {
+    cancelZoomExpiry();
+    clearZoomRect();
+  }
+  function scheduleZoomExpiry() {
+    cancelZoomExpiry();
+    const view = host.root?.ownerDocument?.defaultView;
+    const request = view?.requestAnimationFrame?.bind(view)
+      ?? globalThis.requestAnimationFrame?.bind(globalThis);
+    if (typeof request !== "function") {
+      clearZoomRect();
+      return;
+    }
+    const cancel = view?.cancelAnimationFrame?.bind(view)
+      ?? globalThis.cancelAnimationFrame?.bind(globalThis);
+    const token = zoomRectExpiryToken;
+    zoomRectCancelFrame = typeof cancel === "function" ? cancel : null;
+    zoomRectFrame = request(() => {
+      if (zoomRectExpiryToken !== token) return;
+      zoomRectFrame = null;
+      zoomRectCancelFrame = null;
+      clearZoomRect();
+    });
+  }
+  function positionStyle(el) {
+    const style = el?.style;
+    if (!style) return "";
+    return [
+      style.left, style.top, style.right, style.bottom, style.inset,
+      style.width, style.height, style.minWidth, style.minHeight, style.maxWidth, style.maxHeight,
+      style.transform, style.translate, style.scale, style.zoom, style.position, style.display
+    ].map(value => value ?? "").join("|");
+  }
+  function ancestorSignature() {
+    const parts = [];
+    let element = host.root;
+    let depth = 0;
+    while (element && depth < 8) {
+      parts.push(positionStyle(element));
+      if (depth > 0) parts.push(typeof element.className === "string" ? element.className : "");
+      element = element.parentElement;
+      depth += 1;
+    }
+    return parts.join("~");
+  }
+  function viewportSignature() {
+    const surface = host.canvasViewport;
+    return {
+      rootGet: host.root?.getBoundingClientRect ?? null,
+      surfaceGet: surface?.getBoundingClientRect ?? null,
+      surfaceStyle: surface && surface !== host.root ? positionStyle(surface) : "",
+      surfaceClass: surface && surface !== host.root && typeof surface.className === "string"
+        ? surface.className : "",
+      ancestors: ancestorSignature()
+    };
+  }
+  function sameViewportSignature(left, right) {
+    if (!left || !right) return false;
+    for (const key of Object.keys(left)) {
+      if (left[key] !== right[key]) return false;
+    }
+    return true;
+  }
+  function zoomViewportRect() {
+    const signature = viewportSignature();
+    if (zoomRectCache && sameViewportSignature(signature, zoomRectSignature)) return zoomRectCache;
+    const rect = viewportRect();
+    zoomRectSignature = signature;
+    zoomRectCache = rect;
+    scheduleZoomExpiry();
+    return rect;
+  }
+  function bindInvalidation() {
+    const doc = host.root?.ownerDocument;
+    const view = doc?.defaultView;
+    if (!view?.addEventListener) return;
+    const add = (target, type, listener, options) => {
+      if (!target?.addEventListener) return;
+      target.addEventListener(type, listener, options);
+      invalidationListeners.push([target, type, listener, options]);
+    };
+    const insideCanvas = event => {
+      const root = host.root;
+      const target = event?.target;
+      return !!root && !!target && (target === root || root.contains?.(target) === true);
+    };
+    const onResize = () => {
+      invalidate();
+      host.cancelCameraTravel?.({ commit: true, reason: "resize" });
+    };
+    const onPointerDown = event => {
+      invalidate();
+      if (insideCanvas(event)) host.cancelCameraTravel?.({ commit: true, reason: "pointer" });
+    };
+    const onPointerMove = event => {
+      if (!event.buttons) return;
+      invalidate();
+      if (insideCanvas(event)) host.cancelCameraTravel?.({ commit: true, reason: "pointer" });
+    };
+    const onPointerUp = () => invalidate();
+    add(view, "resize", onResize);
+    add(host.root, "resize", onResize);
+    add(view, "scroll", invalidate, true);
+    add(doc, "scroll", invalidate, true);
+    add(host.root, "scroll", invalidate, true);
+    add(view, "pointerdown", onPointerDown, true);
+    add(view, "pointermove", onPointerMove, true);
+    add(view, "pointerup", onPointerUp, true);
+  }
+  function dispose() {
+    host.cancelCameraTravel?.({ commit: false, reason: "dispose" });
+    invalidate();
+    for (const [target, type, listener, options] of invalidationListeners.splice(0)) {
+      target.removeEventListener(type, listener, options);
+    }
+  }
+  bindInvalidation();
+  function applyZoomTiers(k) {
+    const pixelZoom = k / nativeMax();
+    host.root.classList.toggle("jn-far-zoom", pixelZoom < FAR_ZOOM);
+    host.root.classList.toggle("jn-compact-zoom", pixelZoom < COMPACT_ZOOM);
+    host.root.classList.toggle("jn-marker-zoom", pixelZoom < MARKER_ZOOM);
+  }
+  function writeRootCameraCss({ skipPattern = false } = {}) {
+    // Cork tile size is world-anchored: the base size is set once, CSS scales it by zoom, and
+    // the tile origin follows pan. That keeps the texture locked to the board instead of
+    // drifting or shimmering behind the cards.
+    const cork = host.patternSize || 320;
+    // Keep unchanged inherited variables untouched on pan frames; only zoom or pan deltas
+    // need a root style write.
+    const corkValue = `${cork}px`;
+    const zoomValue = String(host.view.k);
+    const patternValue = `${host.view.x}px ${host.view.y}px`;
+    const rootStyle = host.root.style;
+    const styleValue = name => typeof rootStyle.getPropertyValue === "function"
+      ? rootStyle.getPropertyValue(name) : null;
+    if (styleValue("--jn-board-cork-size") !== corkValue) {
+      rootStyle.setProperty("--jn-board-cork-size", corkValue);
+    }
+    if (styleValue("--jn-board-zoom") !== zoomValue) {
+      rootStyle.setProperty("--jn-board-zoom", zoomValue);
+    }
+    if (!skipPattern && styleValue("--jn-board-pattern-pos") !== patternValue) {
+      rootStyle.setProperty("--jn-board-pattern-pos", patternValue);
+    }
+  }
+  function applyTransform(options = {}) {
     // Render adapters may supply view geometry directly. Apply camera policy at input
     // boundaries; only a display-density change revalidates an already open camera here.
     const limit=nativeMax();
     if(limit!==displayLimit) { host.view.k=clamp(host.view.k,nativeMin(),limit);displayLimit=limit; }
     const k = host.view.k;
     host.world.style.transform = `translate(${host.view.x}px, ${host.view.y}px) scale(${k})`;
-    // Cork tile size is world-anchored: the base size is set once, CSS scales it by zoom, and
-    // the tile origin follows pan. That keeps the texture locked to the board instead of
-    // drifting or shimmering behind the cards.
-    const cork = host.patternSize || 320;
-    host.root.style.setProperty("--jn-board-cork-size", `${cork}px`);
-    host.root.style.setProperty("--jn-board-zoom", String(k));
-    host.root.style.setProperty("--jn-board-pattern-pos", `${host.view.x}px ${host.view.y}px`);
-    const pixelZoom=k/nativeMax();
-    host.root.classList.toggle("jn-far-zoom", pixelZoom < FAR_ZOOM);
-    host.root.classList.toggle("jn-compact-zoom", pixelZoom < COMPACT_ZOOM);
-    host.root.classList.toggle("jn-marker-zoom", pixelZoom < MARKER_ZOOM);
-    host._afterViewTransform();
+    // Canonical boards paint their material in the dedicated background layer, which already
+    // receives scoped live camera CSS. During manual pan avoid restyling the inherited root
+    // pattern variable every move; settle it once when the pan ends. Legacy CSS boards still
+    // need the root phase live because their pseudo-element has no scoped override.
+    const scopedBoard = host.root.dataset?.jnAppearance === "on";
+    writeRootCameraCss({ skipPattern: options?.pan === true && scopedBoard });
+    applyZoomTiers(k);
+    host._afterViewTransform(options);
+  }
+  /** Write the settled root camera variables after a manual pan without rebuilding geometry. */
+  function settlePan() {
+    writeRootCameraCss();
+  }
+
+  /**
+   * Lean compositor-friendly camera paint for one travel frame. It never rewrites inherited
+   * root CSS variables (which would restyle every note); only the dedicated names/background
+   * layers receive scoped live updates through the host callback. Pin sizing, overlay layout
+   * sync and full settlement stay on the final applyTransform().
+   */
+  function applyTravelFrame(viewportSize = null) {
+    const k = host.view.k;
+    host.world.style.transform = `translate3d(${host.view.x}px, ${host.view.y}px, 0) scale(${k})`;
+    applyZoomTiers(k);
+    host._afterCameraTravelFrame?.(viewportSize);
   }
 
   function centerOnContent() {
     const positions = Object.values(host.layout.cards ?? {});
     if (!positions.length) return;
+    host.cancelCameraTravel?.({ commit: false, reason: "center" });
     const xs = positions.map(p => p.x), ys = positions.map(p => p.y);
     const x0 = Math.min(...xs), y0 = Math.min(...ys);
     const x1 = Math.max(...xs) + 220, y1 = Math.max(...ys) + 150;
@@ -121,6 +427,15 @@ export function createViewportController(host) {
     return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
   }
 
+  /** Pure target for fitBounds without mutating the camera or notifying the host. */
+  function fitBoundsTarget(bounds, options = {}) {
+    return computeFitBoundsTarget(bounds, viewportRect(), {
+      ...options,
+      minLimit: nativeMin(),
+      maxLimit: nativeMax()
+    });
+  }
+
   /**
    * Fits an arbitrary world-space rectangle into the viewport.
    *
@@ -129,29 +444,24 @@ export function createViewportController(host) {
    * is world-space breathing room around the rectangle; `maxZoom` defaults to 1 so fitting a
    * single small object does not magnify it to fill the screen.
    */
-  function fitBounds(bounds, { padding = FIT_PADDING, maxZoom = FIT_MAX_ZOOM } = {}) {
-    const rect = viewportRect();
-    if (!(rect.width > 0) || !(rect.height > 0)) return false;
-    const x = Number(bounds?.x);
-    const y = Number(bounds?.y);
-    const width = Number(bounds?.w ?? bounds?.width);
-    const height = Number(bounds?.h ?? bounds?.height);
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !(width > 0) || !(height > 0)) return false;
-    const pad = Number.isFinite(Number(padding)) ? Math.max(0, Number(padding)) : FIT_PADDING;
-    const max = Number.isFinite(Number(maxZoom))
-      ? clamp(Number(maxZoom), nativeMin(), nativeMax())
-      : Math.min(FIT_MAX_ZOOM,nativeMax());
-    const x0 = x - pad;
-    const y0 = y - pad;
-    const framedWidth = width + pad * 2;
-    const framedHeight = height + pad * 2;
-    const raw = Math.min(rect.width / framedWidth, rect.height / framedHeight);
-    host.viewUserInitiated = true;
-    host.view.k = clamp(raw, nativeMin(), max);
-    host.view.x = (rect.width - framedWidth * host.view.k) / 2 - x0 * host.view.k;
-    host.view.y = (rect.height - framedHeight * host.view.k) / 2 - y0 * host.view.k;
+  function fitBounds(bounds, options = {}) {
+    const {
+      notify = true
+    } = options ?? {};
+    const target = computeFitBoundsTarget(bounds, viewportRect(), {
+      ...options,
+      minLimit: nativeMin(),
+      maxLimit: nativeMax()
+    });
+    if (!target) return false;
+    host.cancelCameraTravel?.({ commit: false, reason: "fit" });
+    if (notify) host.viewUserInitiated = true;
+    host.view.k = target.k;
+    host.view.x = target.x;
+    host.view.y = target.y;
     host.hasCentered = true;
     applyTransform();
+    host._noteCameraIntervention?.("fit");
     host._syncFloatingToolbar();
     return true;
   }
@@ -168,15 +478,25 @@ export function createViewportController(host) {
     return bounds ? fitBounds(bounds, { padding: FIT_PADDING, maxZoom: FIT_MAX_ZOOM }) : false;
   }
 
-  function setView(view = {}) {
+  function setView(view = {}, options = {}) {
     const x = Number(view.x), y = Number(view.y), k = Number(view.k ?? view.zoom);
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(k) || k <= 0) {
       return { ...host.view };
     }
-    host.view = { x, y, k: clamp(k, nativeMin(), nativeMax()) };
+    // Ordinary callers keep the standard wheel floor. The validated desk-overview restore may
+    // explicitly pass a lower floor derived from the current fit-desk bounds and margin.
+    const requestedMin = options?.minZoom === undefined || options?.minZoom === null
+      ? nativeMin()
+      : Math.max(0, Number(options.minZoom));
+    const min = Number.isFinite(requestedMin)
+      ? Math.min(requestedMin, nativeMax())
+      : nativeMin();
+    host.cancelCameraTravel?.({ commit: false, reason: "setView" });
+    host.view = { x, y, k: clamp(k, min, nativeMax()) };
     host.hasCentered = true;
     host.viewUserInitiated = true;
     applyTransform();
+    host._noteCameraIntervention?.("setView");
     return { ...host.view };
   }
 
@@ -199,23 +519,32 @@ export function createViewportController(host) {
   }
 
   function zoomAt(clientX, clientY, k) {
-    k = clamp(k, nativeMin(), nativeMax());
-    const rect = viewportRect();
-    const px = clientX - rect.left, py = clientY - rect.top;
+    host.cancelCameraTravel?.({ commit: false, reason: "zoom" });
+    // From a temporary below-floor overview, a zoom-out request must not pull the camera up
+    // to the ordinary wheel floor. Keep the current zoom as the local floor there; zooming in
+    // is still allowed and remains anchored under the pointer. Once at or above the ordinary
+    // floor, normal clamping applies unchanged.
+    const current = host.view.k;
+    const floor = current > 0 && current < nativeMin() ? current : nativeMin();
+    k = clamp(k, floor, nativeMax());
+    const rect = zoomViewportRect();
+    const px = (clientX - rect.left) / (rect.scaleX || 1);
+    const py = (clientY - rect.top) / (rect.scaleY || 1);
     host.hasCentered = true;
     host.viewUserInitiated = true;
     host.view.x = px - (px - host.view.x) * k / host.view.k;
     host.view.y = py - (py - host.view.y) * k / host.view.k;
     host.view.k = k;
     applyTransform();
+    host._noteCameraIntervention?.("zoom");
     host._syncFloatingToolbar();
   }
 
   function toWorld(clientX, clientY, rect = null) {
-    const bounds = rect ?? viewportRect();
+    const bounds = rect ? normalizedBounds(rect) : viewportRect();
     return {
-      x: (clientX - bounds.left - host.view.x) / host.view.k,
-      y: (clientY - bounds.top - host.view.y) / host.view.k
+      x: ((clientX - bounds.left) / (bounds.scaleX || 1) - host.view.x) / host.view.k,
+      y: ((clientY - bounds.top) / (bounds.scaleY || 1) - host.view.y) / host.view.k
     };
   }
 
@@ -225,7 +554,7 @@ export function createViewportController(host) {
    * sub-board implementation can use this for membership culling without reading view math.
    */
   function visibleWorldBounds({ rect = null, margin = 0 } = {}) {
-    const bounds = rect ?? viewportRect();
+    const bounds = rect ? normalizedBounds(rect) : viewportRect();
     const k = host.view.k || 1;
     const pad = Number.isFinite(Number(margin)) ? Math.max(0, Number(margin)) : 0;
     return {
@@ -250,7 +579,7 @@ export function createViewportController(host) {
     const win = host.root.ownerDocument.defaultView;
     if (!win?.requestAnimationFrame || !edgePanWanted() || !host.lastPointer) return;
     const rect = viewportRect();
-    const velocity = edgePanVelocity(host.lastPointer.x, host.lastPointer.y, rect);
+    const velocity = edgePanVelocity(host.lastPointer.x, host.lastPointer.y, edgePanBounds(rect));
     if (!velocity.x && !velocity.y) return;
     host.edgePanFrame = win.requestAnimationFrame(() => edgePanTick());
   }
@@ -260,13 +589,14 @@ export function createViewportController(host) {
     // A detached canvas must never keep scrolling a camera nobody can see.
     if (!host.root.isConnected || !edgePanWanted() || !host.lastPointer) return;
     const rect = viewportRect();
-    const velocity = edgePanVelocity(host.lastPointer.x, host.lastPointer.y, rect);
+    const velocity = edgePanVelocity(host.lastPointer.x, host.lastPointer.y, edgePanBounds(rect));
     if (!velocity.x && !velocity.y) return;
     // Velocity already points the way the world should slide (opposite the pointer).
     host.viewUserInitiated = true;
-    host.view.x += velocity.x;
-    host.view.y += velocity.y;
+    host.view.x += velocity.x / (rect.scaleX || 1);
+    host.view.y += velocity.y / (rect.scaleY || 1);
     applyTransform();
+    host._noteCameraIntervention?.("edge-pan");
     // The pointer has not moved but the world under it has: redraw the drag from the same
     // screen point so the thread (or pin) follows the camera.
     host._updatePinInteraction({ clientX: host.lastPointer.x, clientY: host.lastPointer.y });
@@ -280,7 +610,9 @@ export function createViewportController(host) {
   }
 
   return {
-    applyTransform, centerOnContent, cardBounds, fitBounds, fitNotes, setView, setTheme,
-    toWorld, visibleWorldBounds, zoomAt, edgePanWanted, startEdgePan, edgePanTick, stopEdgePan
+    measure: viewportRect, applyTransform, applyTravelFrame, settlePan, centerOnContent, cardBounds,
+    fitBounds, fitBoundsTarget, fitNotes,
+    setView, setTheme, toWorld, visibleWorldBounds, zoomAt, edgePanWanted, startEdgePan,
+    edgePanTick, stopEdgePan, invalidate, dispose
   };
 }

@@ -385,6 +385,8 @@ export class CanvasAppearancePanel extends AppearancePanelCore {
   loadState() {
     const read = this.appearance.settings.read(this.target) ?? {};
     this.baseRevision = Number.isInteger(read.revision) ? read.revision : 0;
+    this.baseWorkspaceRevision = Number.isInteger(read.workspaceRevision)
+      ? read.workspaceRevision : null;
     this.textureDefinitions = this.definitionsFor("texture");
     this.backgroundDefinitions = this.definitionsFor("background")
       .filter(definition => typeof definition?.id === "string"
@@ -508,8 +510,9 @@ export class CanvasAppearancePanel extends AppearancePanelCore {
     const selected = this.selectedPresetId;
     const personal = String(selected ?? "").startsWith("user-");
     const label = this.sanitizeLabel(this.presetLabel || this.text("JN.Canvas.NewLook"));
-    const read = this.appearance.settings.read(this.target) ?? {};
     const expectedRevision = this.baseRevision;
+    const expectedWorkspaceRevision = Number.isInteger(this.baseWorkspaceRevision)
+      ? this.baseWorkspaceRevision : null;
     const patch = {
       set: {
         [this.root]: clone(values),
@@ -523,6 +526,7 @@ export class CanvasAppearancePanel extends AppearancePanelCore {
       result = await this.appearance.settings.apply({
         target: this.target,
         expectedRevision,
+        ...(expectedWorkspaceRevision !== null ? { expectedWorkspaceRevision } : {}),
         patch
       });
     } catch (error) {
@@ -538,6 +542,9 @@ export class CanvasAppearancePanel extends AppearancePanelCore {
     this.baseRevision = Number.isInteger(result.revision)
       ? result.revision
       : (Number.isInteger(after.revision) ? after.revision : expectedRevision + 1);
+    this.baseWorkspaceRevision = Number.isInteger(result.workspaceRev)
+      ? result.workspaceRev
+      : (Number.isInteger(after.workspaceRevision) ? after.workspaceRevision : this.baseWorkspaceRevision);
 
     if (personal) {
       if (!(await this.persistPersonalPreset(selected, label, values))) return;
@@ -549,6 +556,30 @@ export class CanvasAppearancePanel extends AppearancePanelCore {
     this.dirty = false;
     this.error = "";
     this.failedRetry = null;
+    this.render();
+  }
+
+  /** Recover the persisted look and refresh the carried workspace revision for Retry. */
+  failWrite(values, selected, label, error) {
+    const read = this.appearance.settings.read(this.target) ?? {};
+    if (Number.isInteger(read.revision)) this.baseRevision = read.revision;
+    if (Number.isInteger(read.workspaceRevision)) {
+      this.baseWorkspaceRevision = read.workspaceRevision;
+    }
+    this.resetDraftAfterFailedWrite();
+    if (this.previewBeforeFailureError()) {
+      this.lastResolved = this.resolveDraft();
+      this.onDraftChanged();
+      this.preview();
+      this.error = this.writeErrorText(error);
+      this.failedRetry = () => this.retryFailedWrite(values, selected, label);
+    } else {
+      this.error = this.writeErrorText(error);
+      this.failedRetry = () => this.retryFailedWrite(values, selected, label);
+      this.lastResolved = this.resolveDraft();
+      this.onDraftChanged();
+      this.preview();
+    }
     this.render();
   }
 

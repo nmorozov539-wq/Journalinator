@@ -83,9 +83,16 @@ function piecesForPath(d,width) {
 }
 export function updateAmberThreads(root,d) {
   if(!root) return;
-  if(root.closest?.('.jn-compact-zoom')) return;
+  // Compact zoom skips the expensive texture-piece math. Remember only the latest path on
+  // this paint host; the next non-compact update or compact-exit flush applies it in place.
+  if(root.closest?.('.jn-compact-zoom')) {
+    if(root.dataset && root.dataset.amberPending!==d) root.dataset.amberPending=d;
+    return;
+  }
+  if(root.dataset && root.dataset.amberPending!==undefined) delete root.dataset.amberPending;
   for(const group of root.querySelectorAll('.jn-amber-rope')) {
-    if(group.dataset.path===d) continue;
+    const hidden = group.style.display === 'none';
+    if(group.dataset.path===d && !hidden) continue;
     const width=Number(group.dataset.width),pieces=piecesForPath(d,width);
     group.style.display=pieces ? '' : 'none';
     if(!pieces) continue;
@@ -102,12 +109,25 @@ export function updateAmberThreads(root,d) {
     nodes.slice(pieces.length).forEach(node=>node.remove());
   }
 }
+/** Apply only deferred Amber paths after leaving compact zoom; geometry elsewhere is untouched. */
+export function flushAmberThreads(root) {
+  if(!root) return;
+  const pending=[];
+  if(root.matches?.('[data-amber-pending]')) pending.push(root);
+  for(const host of root.querySelectorAll?.('[data-amber-pending]') ?? []) pending.push(host);
+  for(const host of pending) {
+    const d=host.dataset?.amberPending;
+    if(d===undefined) continue;
+    delete host.dataset.amberPending;
+    updateAmberThreads(host,d);
+  }
+}
 export function appendAmberThread(group,appearance,d,document) {
   // Match Amber Archive: continuous single linen. Double/interrupted recipes remain distinct.
   if(appearance?.materialId!=='journalinator:link-linen' || appearance.pattern!=='continuous') return;
   const width=Number(appearance.thickness)||7;
   if(!spansForPath(d)) return;
-  const color=appearance.color ?? '#b85347',tone=hsl(color);
+  const color=appearance.threadColor ?? appearance.authorColor ?? appearance.color ?? '#b85347',tone=hsl(color);
   const variant=tone.l<0.23 && tone.s<0.2 ? 'black' : tone.h>25 && tone.h<75 ? 'gold' : 'red';
   const base={red:'#b85347',gold:'#c79848',black:'#333333'}[variant],id=`jn-amber-thread-${++sequence}`;
   const defs=svg(document,'defs'),pattern=svg(document,'pattern',{

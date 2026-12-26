@@ -1,6 +1,7 @@
+import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
+import { JournalEntryPage, installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
 import {
   privateStore, emptyWorkspace, normalizeWorkspace, inspectWorkspace,
   WORKSPACE_FORMAT, NOTE_SCHEMA_VERSION, PrivateIncompatibleFormat
@@ -39,15 +40,38 @@ test("createFor writes an empty format 3 workspace with history", async () => {
   const stored = JSON.parse(privateStore.flags(page).workspace);
   assert.equal(stored.format, WORKSPACE_FORMAT);
   assert.equal(WORKSPACE_FORMAT, 3);
-  assert.deepEqual(stored, emptyWorkspace());
+  assert.equal(stored.layout.subBoards.default.name, "Board 1");
+  assert.equal(stored.layout.subBoards.default.createdBy, game.user.id);
   assert.deepEqual(stored.history, {});
   assert.equal(privateStore.flags(page).rev, 0);
 
   const status = privateStore.inspectWorkspace(page);
   assert.equal(status.ok, true);
   assert.equal(status.rev, 0);
-  assert.deepEqual(status.workspace, emptyWorkspace());
+  assert.deepEqual(status.workspace, stored);
   assert.deepEqual(inspectWorkspace(page), status, "standalone inspector matches the store method");
+});
+
+test("GM-created private page drops an injected GM owner before direct player saves", async () => {
+  const gm = makeUser("InjectedGMOwner01", { isGM: true, name: "GM" });
+  const originalCreate = JournalEntryPage.create;
+  JournalEntryPage.create = async (...args) => {
+    const page = await originalCreate(...args);
+    page.ownership[gm.id] = 3;
+    return page;
+  };
+  game.user = gm;
+  try {
+    const page = await privateStore.createFor(owner);
+    assert.equal(privateStore.assignmentProblem(page, owner.id), null);
+    assert.equal(page.ownership[owner.id], 3);
+    assert.equal(page.ownership[gm.id], undefined);
+    game.user = owner;
+    assert.equal(privateStore.canSaveNow(page), true);
+  } finally {
+    JournalEntryPage.create = originalCreate;
+    game.user = owner;
+  }
 });
 
 test("reserved layout extension buckets survive private normalization", () => {
@@ -55,7 +79,7 @@ test("reserved layout extension buckets survive private normalization", () => {
   workspace.layout.subBoards = {
     "sub-board-1": {
       x: 100, y: 200, width: 800, height: 600,
-      typeId: "journalinator:dark-wood", name: "Downtown"
+      createdBy: "owner", name: "Downtown"
     }
   };
   const normalized = normalizeWorkspace(workspace);
@@ -70,7 +94,7 @@ test("reserved layout extension buckets survive private normalization", () => {
 
 test("makeNote builds the v2 shape and a sizing card with seeded tilt", () => {
   game.user = owner;
-  const { note, card } = privateStore.makeNote({
+  const { note, card } = makeNoteOnTestBoard(privateStore, {
     body: "# A title",
     layout: "profile",
     skin: { paper: "parchment", font: "serif", torn: true },
@@ -118,13 +142,13 @@ test("makeNote builds the v2 shape and a sizing card with seeded tilt", () => {
   assert.equal(Object.hasOwn(card, "height"), false);
   assert.equal(Object.hasOwn(card, "style"), false);
 
-  const blank = privateStore.makeNote({ body: "", cards: {} });
+  const blank = makeNoteOnTestBoard(privateStore, { body: "", cards: {} });
   assert.equal(blank.note.skin.paper, "amber");
   assert.equal(blank.note.skin.font, "handwritten");
-  const document = privateStore.makeNote({ body: "# A document", cards: {} });
+  const document = makeNoteOnTestBoard(privateStore, { body: "# A document", cards: {} });
   assert.equal(document.note.skin.paper, "cream");
   assert.equal(document.note.skin.font, "default");
-  const profile = privateStore.makeNote({ body: "", layout: "profile", cards: {} });
+  const profile = makeNoteOnTestBoard(privateStore, { body: "", layout: "profile", cards: {} });
   assert.equal(profile.note.skin.paper, "parchment");
   assert.equal(profile.note.skin.font, "serif");
   assert.equal(blank.note.skin.tiltSeed, seedForNote(blank.note.id));
@@ -133,7 +157,7 @@ test("makeNote builds the v2 shape and a sizing card with seeded tilt", () => {
 test("body, layout and skin round-trip through save and read", async () => {
   const page = await freshPage();
   const workspace = privateStore.read(page);
-  const { note, card } = privateStore.makeNote({
+  const { note, card } = makeNoteOnTestBoard(privateStore, {
     body: "# Field notes\n\nText",
     layout: "profile",
     skin: { paper: "cream", font: "serif", torn: false, backgroundImage: "worlds/bg.webp" },
@@ -162,10 +186,10 @@ test("noteView derives localized titles and exposes only v2 fields", async () =>
   const page = await freshPage();
   const workspace = privateStore.read(page);
 
-  const titled = privateStore.makeNote({ body: "# Visible title\n\nBody" });
-  const untitled = privateStore.makeNote({ body: "Just body text" });
-  const empty = privateStore.makeNote({ body: "" });
-  const image = privateStore.makeNote({ body: "![alt](worlds/pic.webp)" });
+  const titled = makeNoteOnTestBoard(privateStore, { body: "# Visible title\n\nBody" });
+  const untitled = makeNoteOnTestBoard(privateStore, { body: "Just body text" });
+  const empty = makeNoteOnTestBoard(privateStore, { body: "" });
+  const image = makeNoteOnTestBoard(privateStore, { body: "![alt](worlds/pic.webp)" });
   for (const entry of [titled, untitled, empty, image]) {
     addNote(workspace, entry.note, entry.card);
   }
@@ -267,7 +291,7 @@ test("system.workspace is only a legacy inspection fallback and is never written
 test("save enforces workspace CAS and rejects mismatched revisions", async () => {
   const page = await freshPage();
   const workspace = privateStore.read(page);
-  const { note, card } = privateStore.makeNote({ body: "hello" });
+  const { note, card } = makeNoteOnTestBoard(privateStore, { body: "hello" });
   addNote(workspace, note, card);
 
   await privateStore.save(page, workspace, 0);
@@ -281,7 +305,7 @@ test("save enforces workspace CAS and rejects mismatched revisions", async () =>
 test("history ring keeps 20 distinct snapshots with newest-first order", async () => {
   const page = await freshPage();
   const workspace = privateStore.read(page);
-  const { note, card } = privateStore.makeNote({ body: "v0" });
+  const { note, card } = makeNoteOnTestBoard(privateStore, { body: "v0" });
   addNote(workspace, note, card);
   let { rev } = await privateStore.save(page, workspace, 0);
 
@@ -308,7 +332,7 @@ test("history ring keeps 20 distinct snapshots with newest-first order", async (
 test("periodic history honors the 60-second cooldown; pre-restore is mandatory", async () => {
   const page = await freshPage();
   const workspace = privateStore.read(page);
-  const { note, card } = privateStore.makeNote({ body: "base" });
+  const { note, card } = makeNoteOnTestBoard(privateStore, { body: "base" });
   addNote(workspace, note, card);
   let { rev } = await privateStore.save(page, workspace, 0);
 
@@ -347,10 +371,10 @@ test("periodic history honors the 60-second cooldown; pre-restore is mandatory",
 test("trash retains history and restores v2 content; permanent deletion removes history", async () => {
   const page = await freshPage();
   const workspace = privateStore.read(page);
-  const first = privateStore.makeNote({
+  const first = makeNoteOnTestBoard(privateStore, {
     body: "# Keep me", layout: "profile", skin: { paper: "cream", font: "serif" }
   });
-  const second = privateStore.makeNote({ body: "other" });
+  const second = makeNoteOnTestBoard(privateStore, { body: "other" });
   addNote(workspace, first.note, first.card);
   addNote(workspace, second.note, second.card);
   let { rev } = await privateStore.save(page, workspace, 0);
@@ -403,7 +427,7 @@ test("findFreeSpot and makeNote use v2 sizing, not legacy card width/height", as
   const spot = privateStore.findFreeSpot(occupied, 300, 200, 0, 0, 0);
   assert.notDeepEqual({ x: spot.x, y: spot.y }, { x: 0, y: 0 });
 
-  const auto = privateStore.makeNote({ body: "auto", layout: "plain", cards: occupied });
+  const auto = makeNoteOnTestBoard(privateStore, { body: "auto", layout: "plain", cards: occupied });
   assert.deepEqual(auto.card.sizing, { mode: "auto", width: null, minHeight: null });
   assert.notDeepEqual({ x: auto.card.x, y: auto.card.y }, { x: 0, y: 0 });
 
@@ -459,7 +483,7 @@ test("private store never writes shared history or activity", async () => {
 
   const page = await freshPage();
   const workspace = privateStore.read(page);
-  const { note, card } = privateStore.makeNote({ body: "private only" });
+  const { note, card } = makeNoteOnTestBoard(privateStore, { body: "private only" });
   addNote(workspace, note, card);
   const { rev } = await privateStore.save(page, workspace, 0);
   await privateStore.recordHistory(page, note.id, {

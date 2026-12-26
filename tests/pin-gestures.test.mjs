@@ -1,3 +1,4 @@
+import { TEST_SUB_BOARDS } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { manifestCss } from "./style-files.mjs";
@@ -15,11 +16,13 @@ globalThis.showdown = showdown;
 const { installFoundry, makeContainers, makeUser } = await import("./fake-foundry.mjs");
 const user = makeUser("PinGM00000000001", { isGM: true, name: "GM" });
 const env = installFoundry({ user, users: [user] });
-await makeContainers(env);
+await makeContainers(env, { boards: TEST_SUB_BOARDS });
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
 foundry.applications = { api: { DialogV2: { confirm: async () => true,
   prompt: async () => null, wait: async () => null } } };
 const { registerSocket, requestWrite } = await import("../scripts/socket.mjs");
 const { notesStore } = await import("../scripts/store/notes-store.mjs");
+const { readLinks } = await import("../scripts/board/link-store.mjs");
 const { default: JournalCanvas } = await import("../scripts/app/canvas.mjs");
 const { anchorWorld, cardNormalizedPoint } = await import("../scripts/anchors.mjs");
 registerSocket();
@@ -50,8 +53,10 @@ test("pin tool and all four pin gestures use distinct pointer transactions", asy
   const b = noteByBody("# Pin B");
   assert.ok(a && b);
   const actions = [];
+  const anchors = [];
   const movedCards = [];
   const canvas = new JournalCanvas({ onBoardPinAction: action => actions.push(action),
+    onAddCardAnchor: (noteId, anchor) => anchors.push({ noteId, ...anchor }),
     onSelectNote() {}, onMoveCard: (...args) => movedCards.push(args), onCreateNoteAt() {} });
   document.body.append(canvas.root);
   canvas.pinsEnabled = true;
@@ -64,8 +69,9 @@ test("pin tool and all four pin gestures use distinct pointer transactions", asy
   assert.ok(canvas.root.classList.contains("jn-placing-pin"), "pin tool marks the canvas");
   event(cardA, "pointerdown", 70, 60);
   event(cardA, "pointerup", 70, 60);
-  assert.deepEqual(actions.at(-1), { type: "add", noteId: a.id,
+  assert.deepEqual(anchors.at(-1), { noteId: a.id, kind: "minor",
     ...cardLocalPoint(canvas, a.id, 70, 60) });
+  assert.equal(actions.length, 0, "a pin placed on a note is a card attachment, not a board pin");
   event(canvas.root, "pointerdown", 1600, 1300);
   event(canvas.root, "pointerup", 1600, 1300);
   assert.deepEqual(actions.at(-1), { type: "add", noteId: "", x: 1600, y: 1300 });
@@ -415,6 +421,41 @@ test("double-click type menu creates once at the original panned world point", (
   canvas.root.remove();
 });
 
+test("empty-canvas note creation requires the two clicks within 250 ms, native tail included", () => {
+  const calls = [];
+  const canvas = new JournalCanvas({ onSelectNote() {},
+    onCreateNoteAt: (...args) => calls.push(args) });
+  document.body.append(canvas.root);
+  canvas.update([], { cards: {}, labels: {}, pins: {}, pinLinks: {} });
+  const realNow = Date.now;
+  let now = 10_000;
+  Date.now = () => now;
+  const clickPair = gap => {
+    for (const wait of [0, gap]) {
+      now += wait;
+      event(canvas.root, "pointerdown", 500, 350);
+      event(canvas.root, "pointerup", 500, 350);
+    }
+    event(canvas.root, "dblclick", 500, 350);
+  };
+  try {
+    clickPair(260);
+    assert.equal(calls.length, 0,
+      "two slow empty-board clicks and their OS native dblclick do not create a note");
+    now += 1000;
+    clickPair(249);
+    assert.equal(calls.length, 1,
+      "a click pair inside 250 ms creates once; the native tail is still suppressed");
+    now += 1000;
+    clickPair(250);
+    assert.equal(calls.length, 1, "the boundary is exclusive at 250 ms");
+  } finally {
+    Date.now = realNow;
+    canvas.disconnectGeometry();
+    canvas.root.remove();
+  }
+});
+
 test('one complete browser double-click sequence invokes empty-canvas creation only once',()=>{
   const calls=[];
   const canvas=new JournalCanvas({onSelectNote(){},onCreateNoteAt:(...args)=>calls.push(args)});
@@ -433,33 +474,36 @@ test('one complete browser double-click sequence invokes empty-canvas creation o
   } finally {canvas.disconnectGeometry();canvas.root.remove();}
 });
 
-test('a toolbar placement followed by the browser double-click tail never creates a second note',()=>{
+test('toolbar placement keeps placing on later clicks and never opens the board menu from a double-click tail',()=>{
   const placed=[],created=[];
   const canvas=new JournalCanvas({onSelectNote(){},onPlaceNoteAt:(...args)=>placed.push(args),
     onCreateNoteAt:(...args)=>created.push(args)});
   document.body.append(canvas.root);canvas.update([],{cards:{},labels:{},pins:{},pinLinks:{}});
   try {
     canvas.beginNotePlacement();
-    for(let i=0;i<2;i++) {
-      event(canvas.root,'pointerdown',500,350);event(canvas.root,'pointerup',500,350);event(canvas.root,'click',500,350);
-    }
-    event(canvas.root,'dblclick',500,350);
+    event(canvas.root,'pointerdown',500,350);event(canvas.root,'pointerup',500,350);event(canvas.root,'click',500,350);
+    assert.equal(canvas.notePlacement,true,'a placed note leaves the Note tool armed');
     assert.equal(placed.length,1);
-    assert.equal(created.length,0);
+    event(canvas.root,'pointerdown',640,470);event(canvas.root,'pointerup',640,470);event(canvas.root,'click',640,470);
+    event(canvas.root,'dblclick',640,470);
+    assert.equal(placed.length,2,'another click places another note while the tool is armed');
+    assert.equal(created.length,0,'the double-click tail does not open the board menu');
     event(canvas.root,'dblclick',700,450);
-    assert.equal(created.length,1,'a separate native-only double-click remains supported');
+    assert.equal(created.length,0,'double-click tails stay suppressed while placement is armed');
+    canvas.cancelNotePlacement();
+    event(canvas.root,'dblclick',700,450);
+    assert.equal(created.length,1,'a separate native-only double-click remains supported after backing out');
   } finally {canvas.disconnectGeometry();canvas.root.remove();}
 });
 
 test("pin Backspace removes attached connections while preserving text editing and default pins", async () => {
   const a = notesStore.getAllNotes().find(note => note.system.body === "# Pin A");
-  const b = notesStore.getAllNotes().find(note => note.system.body === "# Pin B");
-  await requestWrite({ type: "boardPinAction", action: { type: "add", noteId: a.id, x: 0.6, y: 0.5 } });
+  await requestWrite({ type: "boardPinAction", action: { type: "add", noteId: "", x: 700, y: 300 } });
   await requestWrite({ type: "boardPinAction", action: { type: "add", noteId: "", x: 850, y: 450 } });
   await tick();
   let layout = notesStore.getLayout();
-  const owned = Object.entries(layout.pins).find(([, pin]) => pin.noteId === a.id)[0];
-  const free = Object.entries(layout.pins).find(([, pin]) => !pin.noteId)[0];
+  const [owned, free] = Object.keys(layout.pins).filter(id => !layout.pins[id].noteId);
+  assert.ok(owned && free);
   await requestWrite({ type: "boardPinAction", action: { type: "connect",
     source: `p:${owned}`, target: `p:${free}` } });
   await tick();
@@ -512,14 +556,14 @@ test("pin Backspace removes attached connections while preserving text editing a
   canvas.root.remove();
 });
 
-test("saved pins and links survive ownership changes and reload", async () => {
+test("saved pins and links survive movement, connection and reload", async () => {
   const notes = notesStore.getAllNotes();
   const a = notes.find(note => note.system.body === "# Pin A");
   const b = notes.find(note => note.system.body === "# Pin B");
-  await requestWrite({ type: "boardPinAction", action: { type: "add", noteId: a.id, x: 0.3, y: 0.4 } });
+  await requestWrite({ type: "boardPinAction", action: { type: "add", noteId: "", x: 700, y: 300 } });
   await tick();
   let layout = notesStore.getLayout();
-  const id = Object.keys(layout.pins)[0];
+  const id = Object.keys(layout.pins).find(key => !layout.pins[key].noteId);
   assert.ok(id);
   await requestWrite({ type: "boardPinAction", action: { type: "connect",
     source: `p:${id}`, target: `n:${b.id}:main` } });
@@ -529,57 +573,28 @@ test("saved pins and links survive ownership changes and reload", async () => {
   layout = notesStore.getLayout();
   assert.deepEqual([layout.pins[id].noteId, layout.pins[id].x, layout.pins[id].y], ["", 1600, 1300]);
   await requestWrite({ type: "boardPinAction", action: { type: "move",
-    ref: `p:${id}`, noteId: b.id, x: 0.2, y: 0.7 } });
+    ref: `p:${id}`, noteId: "", x: 200, y: 300 } });
   await tick();
   layout = notesStore.getLayout();
-  assert.deepEqual([layout.pins[id].noteId, layout.pins[id].x, layout.pins[id].y], [b.id, 0.2, 0.7]);
-  assert.equal(Object.values(layout.pinLinks)[0].source, `p:${id}`);
-  await requestWrite({ type: "boardPinAction", action: { type: "move",
-    ref: `p:${id}`, noteId: a.id, x: 0.8, y: 0.1 } });
-  await tick();
-  layout = notesStore.getLayout();
-  assert.deepEqual([layout.pins[id].noteId, layout.pins[id].x, layout.pins[id].y], [a.id, 0.8, 0.1]);
+  assert.deepEqual([layout.pins[id].noteId, layout.pins[id].x, layout.pins[id].y], ["", 200, 300]);
   assert.equal(Object.values(layout.pinLinks)[0].source, `p:${id}`);
 
-  const movedCards = [];
-  const canvas = new JournalCanvas({ onBoardPinAction: action =>
-    requestWrite({ type: "boardPinAction", action }), onSelectNote() {},
-  onMoveCard: (...args) => { movedCards.push(args); return requestWrite({ type: "moveCard", noteId: args[0], x: args[1], y: args[2] }); } });
-  document.body.append(canvas.root);
-  canvas.pinsEnabled = true;
-  canvas.view = { x: 50, y: -20, k: 1.5 };
-  const refresh = () => canvas.update(notesStore.getAllNotes(), notesStore.getLayout());
-  const pin = () => canvas.root.querySelector(`[data-pin-ref="p:${id}"]`);
-  refresh();
-  layout = notesStore.getLayout();
-  const startCard = { x: layout.cards[a.id].x, y: layout.cards[a.id].y };
-  const at = (x, y) => [x * canvas.view.k + canvas.view.x,
-    y * canvas.view.k + canvas.view.y];
-  let [sx, sy] = at(162, 27);
-  event(pin(), "pointerdown", sx, sy);
-  event(pin(), "pointerup", sx, sy);
-  event(pin(), "pointerdown", sx, sy);
-  [sx, sy] = at(1600, 1300);
-  event(canvas.root, "pointermove", sx, sy);
-  event(canvas.root, "pointerup", sx, sy);
-  await tick();
-  refresh();
-  layout = notesStore.getLayout();
-  assert.deepEqual([layout.pins[id].noteId, layout.pins[id].x, layout.pins[id].y], [a.id, 0.8, 0.1],
-    "dragging an attached pin keeps its normalized position and owner");
-  assert.ok(Math.abs(layout.cards[a.id].x - (startCard.x + 1438)) < 1e-6
-    && Math.abs(layout.cards[a.id].y - (startCard.y + 1273)) < 1e-6,
-  "the owning note moves by the handle's world delta after pan and zoom");
-  assert.deepEqual(movedCards.at(-1)?.slice(0, 1), [a.id],
-    "the move uses the canonical card callback, not a board-pin conversion");
-  assert.equal(Object.values(layout.pinLinks)[0].source, `p:${id}`);
-
-  const before = canvas.root.querySelector(".jn-pin-links path")?.getAttribute("d");
   await requestWrite({ type: "moveCard", noteId: b.id, x: 450, y: 120 });
   await tick();
-  refresh();
-  const after = canvas.root.querySelector(".jn-pin-links path")?.getAttribute("d");
-  assert.notEqual(after, before, "connected thread follows the moved destination note");
+  const canvas = new JournalCanvas({ onSelectNote() {} });
+  document.body.append(canvas.root);
+  canvas.pinsEnabled = true;
+  canvas.update(notesStore.getAllNotes(), notesStore.getLayout());
+  assert.ok(canvas.root.querySelector(`[data-pin-ref="p:${id}"]`));
+  const before = canvas.root.querySelector(".jn-pin-links path")?.getAttribute("d");
+  assert.ok(before);
+  await requestWrite({ type: "moveCard", noteId: b.id, x: 460, y: 130 });
+  await tick();
+  canvas.update(notesStore.getAllNotes(), notesStore.getLayout());
+  assert.notEqual(canvas.root.querySelector(".jn-pin-links path")?.getAttribute("d"), before,
+    "the pin link follows the moved destination note");
+  canvas.disconnectGeometry();
+  canvas.root.remove();
   const reload = new JournalCanvas({ onSelectNote() {} });
   document.body.append(reload.root);
   reload.update(notesStore.getAllNotes(), notesStore.getLayout());
@@ -587,8 +602,7 @@ test("saved pins and links survive ownership changes and reload", async () => {
   assert.ok(reload.root.querySelector(".jn-pin-links path"));
   reload.disconnectGeometry();
   reload.root.remove();
-  canvas.disconnectGeometry();
-  canvas.root.remove();
+  void a;
 });
 
 test("right drag pans over notes and pins; only text and empty-board double clicks act", () => {
@@ -600,10 +614,13 @@ test("right drag pans over notes and pins; only text and empty-board double clic
     onCreateNoteAt: (...args) => calls.push(["create", ...args]) });
   document.body.append(canvas.root);
   canvas.pinsEnabled = true;
-  canvas.update(notes, notesStore.getLayout());
+  const layout = structuredClone(notesStore.getLayout());
+  layout.labels = { ...(layout.labels ?? {}), menuLabel: { x: 500, y: 500, text: "Menu label" } };
+  canvas.update(notes, layout);
   const card = canvas.cardEls.get(a.id);
   const text = card.querySelector(".jn-note-body");
   const pin = canvas.root.querySelector(`[data-pin-ref="n:${a.id}:main"]`);
+  const label = canvas.root.querySelector('.jn-label[data-id="menuLabel"]');
   event(text, "pointerdown", 40, 50);
   event(text, "pointerup", 40, 50);
   assert.equal(calls.some(call => call[0] === "edit"), false,
@@ -624,6 +641,15 @@ test("right drag pans over notes and pins; only text and empty-board double clic
   assert.equal(event(card, "contextmenu", 10, 10, 2), false,
     "browser context menu is suppressed");
   assert.equal(canvas.root.querySelector(".jn-context-menu")?.style.display, "none");
+
+  assert.ok(label, "the test label did not render");
+  pan(label);
+  event(label, "pointerdown", 500, 500, 2);
+  event(label, "pointerup", 500, 500, 2);
+  event(label, "contextmenu", 500, 500, 2);
+  assert.notEqual(canvas.contextMenu.style.display, "flex",
+    "a secondary click on a free label opens no context menu");
+  assert.equal(canvas.contextMenu.querySelector('[data-action="remove-label"]'), null);
 
   event(pin, "dblclick", 40, 40);
   assert.equal(calls.filter(call => call[0] === "create").length, 0);
@@ -711,12 +737,11 @@ test("pin drag repaints attached threads and pin links in place before release",
   const a = noteByBody("# Drag Pin A");
   const b = noteByBody("# Drag Pin B");
   assert.ok(a && b);
-  await requestWrite({ type: "boardPinAction", action: { type: "add", noteId: a.id, x: 0.25, y: 0.75 } });
+  await requestWrite({ type: "boardPinAction", action: { type: "add", noteId: "", x: 300, y: 300 } });
   await requestWrite({ type: "boardPinAction", action: { type: "add", noteId: "", x: 900, y: 700 } });
   await tick();
   const layout = structuredClone(notesStore.getLayout());
-  const ownedId = Object.keys(layout.pins).find(id => layout.pins[id].noteId === a.id);
-  const freeId = Object.keys(layout.pins).find(id => layout.pins[id].noteId === "");
+  const [ownedId, freeId] = Object.keys(layout.pins).filter(id => !layout.pins[id].noteId);
   assert.ok(ownedId && freeId);
   layout.pinLinks = { dragPinLink: {
     source: `p:${ownedId}`, target: `p:${freeId}`, label: "pin link",
@@ -746,35 +771,29 @@ test("pin drag repaints attached threads and pin links in place before release",
   const beforePin = pinPath.getAttribute("d");
   const pin = canvas.root.querySelector(`[data-pin-ref="p:${ownedId}"]`);
   assert.ok(pin);
-  const startLeft = Number.parseFloat(canvas.cardEls.get(a.id).style.left);
 
   event(pin, "pointerdown", 100, 100);
   event(pin, "pointerup", 100, 100);
   event(pin, "pointerdown", 100, 100);
-  const target = { x: 1960, y: 1760 };
+  const target = { x: 700, y: 520 };
   const [sx, sy] = screenPoint(canvas, target.x, target.y);
   event(canvas.root, "pointermove", sx, sy);
-  assert.equal(canvas.pinLayer.querySelector(".jn-moving-pin"), null,
-    "an attached board pin moves its owner, not a free pin ghost");
-  assert.equal(Number.parseFloat(canvas.cardEls.get(a.id).style.left), startLeft + 1860,
-    "the owning card follows the pin handle before release");
+  assert.ok(canvas.pinLayer.querySelector(".jn-moving-pin"), "a free pin previews its drag ghost");
   assert.equal(actions.length, 0, "no write happens on pointermove");
 
   await frame();
   assert.notEqual(normalPath.getAttribute("d"), beforeNormal,
-    "the attached normal thread follows the owner before release");
+    "the normal thread follows the dragged free pin before release");
   const afterPin = canvas.pinLinksSvg.querySelector('[data-pin-link="dragPinLink"] .jn-thread-layer');
   assert.ok(afterPin && afterPin.getAttribute("d") !== beforePin,
-    "the attached pin link follows the owner before release");
+    "the pin link follows the dragged free pin before release");
   assert.ok(canvas.pinLinksSvg.querySelector('[data-pin-link="dragPinLink"]'));
   assert.equal(canvas.pinLinksSvg.querySelector(".jn-link-label"), null, "threads carry no text");
 
   event(canvas.root, "pointerup", sx, sy);
-  assert.equal(movedCards.at(-1)?.[0], a.id,
-    "release emits one canonical owner move");
-  assert.ok(Number.isFinite(movedCards.at(-1)?.[1]) && Number.isFinite(movedCards.at(-1)?.[2]));
-  assert.equal(actions.length, 0, "an attached pin never converts to a free board pin");
-  assert.equal(canvas.pinOverride, null);
+  assert.equal(actions.at(-1)?.type, "move");
+  assert.equal(actions.at(-1)?.ref, `p:${ownedId}`);
+  assert.equal(movedCards.length, 0, "dragging a free pin never moves a card");
   canvas.disconnectGeometry();
   canvas.root.remove();
 });
@@ -794,7 +813,7 @@ test("dragging a note pin never uses percent positions or snaps back before its 
   await requestWrite({ type: "createLink", sourceId: a.id, targetId: b.id,
     sourceAnchorId: anchorId, targetAnchorId: "main" });
   await tick();
-  const link = notesStore.getNote(a.id).system.links.find(item => item.targetId === b.id);
+  const link = readLinks(notesStore.getNote(a.id)).find(item => item.targetId === b.id);
   assert.ok(link);
   const movedCards = [];
   const canvas = new JournalCanvas({ onSelectNote() {},
@@ -848,13 +867,14 @@ test("moving a legacy minor anchor migrates its link endpoint without changing t
   await requestWrite({ type: "createLink", sourceId: a.id, targetId: b.id,
     sourceAnchorId: anchorId, targetAnchorId: "main" });
   await tick();
-  const originalLink = notesStore.getNote(a.id).system.links.find(link => link.targetId === b.id);
+  const originalLink = readLinks(notesStore.getNote(a.id)).find(link => link.targetId === b.id);
   assert.ok(originalLink);
   await requestWrite({ type: "boardPinAction", action: { type: "move",
-    ref: `n:${a.id}:${anchorId}`, noteId: "", x: 720, y: 410 } });
+    ref: `n:${a.id}:${anchorId}`, noteId: "", x: 720, y: 410,
+    boardId: "test", undoId: "LegacyConvertUndo01" } });
   await tick();
   const after = notesStore.getLayout();
-  const savedLink = notesStore.getNote(a.id).system.links.find(link => link.id === originalLink.id);
+  const savedLink = readLinks(notesStore.getNote(a.id)).find(link => link.id === originalLink.id);
   assert.equal(savedLink.sourcePinRef.startsWith("p:"), true);
   assert.equal(savedLink.sourceAnchorId, "");
   assert.equal(after.cards[a.id].anchors[anchorId], undefined);
@@ -1080,9 +1100,13 @@ test("R1: right-click cancels an idle or drawing pin tool exactly once without s
     event(canvas.root, "pointerup", 600, 400, 2);
     event(canvas.root, "contextmenu", 600, 400, 2);
     assert.equal(canvas.root.querySelector(".jn-link-preview"), null,
-      "the preview thread is removed");
+      "the first right-click removes the preview thread");
     assert.equal(canvas.pinInteraction, null, "transient gesture state is cleared");
-    assert.equal(canvas.pinTool, false);
+    assert.equal(canvas.pinTool, true, "the tool stays armed until the next back-out");
+    assert.equal(canvas.root.classList.contains("jn-placing-pin"), true);
+    event(canvas.root, "pointerdown", 600, 400, 2);
+    event(canvas.root, "pointerup", 600, 400, 2);
+    assert.equal(canvas.pinTool, false, "the second right-click exits the tool");
     assert.equal(canvas.root.classList.contains("jn-placing-pin"), false);
     assert.deepEqual(toolStates, [true, false, true, false]);
     assert.deepEqual(actions, [], "cancelling a drawing gesture creates no link");
@@ -1186,6 +1210,116 @@ test('picking up a selected main pin merges on another main pin, including a rel
       assert.equal(actions[0].type,'merge');
       assert.equal(actions[0].source,sourceRef);assert.equal(actions[0].target,targetRef);
       assert.deepEqual([card.style.left,card.style.top],before,'merging does not move the source note');
+    } finally {canvas.disconnectGeometry();canvas.root.remove();}
+  }
+});
+
+test('rapid loose pin drops retire superseded ghosts and keep the newer preview under delayed replies',async()=>{
+  const settle=()=>new Promise(resolve=>setTimeout(resolve,0));
+  const makeHarness=()=>{
+    const noteId='ghostDropNote0001';
+    const note={_id:noteId,name:'Ghost drop note',system:{style:'sticky',authorId:user.id,blocks:[],links:[],
+      attachment:{mainPinEnabled:true,pinStyle:'enamel'}}};
+    const layout={cards:{[noteId]:{x:100,y:100,width:200,height:100,rotation:0,
+      anchors:{main:{kind:'main',x:0.5,y:0,createdBy:user.id}}}},labels:{},
+      pins:{a:{noteId:'',x:200,y:150,isDefault:false},b:{noteId:'',x:400,y:150,isDefault:false}},pinLinks:{}};
+    const writes=[];
+    const canvas=new JournalCanvas({onSelectNote(){},onBoardPinAction:action=>new Promise((resolve,reject)=>{
+      writes.push({action,resolve,reject});
+    })});
+    document.body.append(canvas.root);canvas.pinsEnabled=true;
+    canvas.update([note],structuredClone(layout));
+    canvas.hasCentered=true;canvas.view={x:0,y:0,k:1};canvas.refreshGeometry();
+    return {canvas,writes,note,layout};
+  };
+  const dragDrop=(canvas,ref,x,y)=>{
+    const pin=canvas.pinLayer.querySelector(`[data-pin-ref="p:${ref}"]`);
+    event(pin,'pointerdown',0,0);event(pin,'pointerup',0,0);
+    event(pin,'pointerdown',0,0);event(canvas.root,'pointermove',x,y);event(canvas.root,'pointerup',x,y);
+    return pin;
+  };
+  // Old completion arrives while the newer drop preview is still pending.
+  {
+    const {canvas,writes}=makeHarness();
+    try {
+      const a=canvas.pinLayer.querySelector('[data-pin-ref="p:a"]');
+      const b=canvas.pinLayer.querySelector('[data-pin-ref="p:b"]');
+      dragDrop(canvas,'a',50,300);dragDrop(canvas,'b',50,500);
+      assert.equal(writes.length,2);
+      assert.equal(canvas.root.querySelectorAll('.jn-moving-pin').length,1,
+        'the superseded ghost is removed when the second loose drop becomes pending');
+      assert.equal(a.style.visibility,'', 'the older hidden source is restored after supersession');
+      assert.equal(b.style.visibility,'hidden');
+      assert.equal(canvas.pinOverride?.ref,'p:b');
+      writes[0].resolve(true);await settle();
+      assert.equal(canvas.pendingPinDrop?.ref,'p:b','an old success cannot clear the newer pending preview');
+      assert.equal(canvas.root.querySelectorAll('.jn-moving-pin').length,1);
+      assert.equal(canvas.pinOverride?.ref,'p:b');
+      assert.equal(b.style.visibility,'hidden');
+      writes[1].resolve(false);await settle();
+      assert.equal(canvas.pendingPinDrop,null);
+      assert.equal(canvas.root.querySelectorAll('.jn-moving-pin').length,0);
+      assert.equal(canvas.pinOverride,null);
+      assert.equal(a.style.visibility,'');assert.equal(b.style.visibility,'');
+    } finally {canvas.disconnectGeometry();canvas.root.remove();}
+  }
+  // Newer completion arrives first; the old reply that follows must not resurrect anything.
+  {
+    const {canvas,writes}=makeHarness();
+    try {
+      const a=canvas.pinLayer.querySelector('[data-pin-ref="p:a"]');
+      const b=canvas.pinLayer.querySelector('[data-pin-ref="p:b"]');
+      dragDrop(canvas,'a',50,300);dragDrop(canvas,'b',50,500);
+      writes[1].reject(new Error('new refusal'));await settle();
+      assert.equal(canvas.pendingPinDrop,null);
+      assert.equal(canvas.root.querySelectorAll('.jn-moving-pin').length,0);
+      assert.equal(canvas.pinOverride,null);
+      assert.equal(a.style.visibility,'');assert.equal(b.style.visibility,'');
+      writes[0].reject(new Error('old refusal'));await settle();
+      assert.equal(canvas.root.querySelectorAll('.jn-moving-pin').length,0,'an old rejection leaves no stranded ghost');
+      assert.equal(canvas.pinOverride,null);
+      assert.equal(a.style.visibility,'');assert.equal(b.style.visibility,'');
+    } finally {canvas.disconnectGeometry();canvas.root.remove();}
+  }
+  // Old rejection while the newer preview is still pending preserves that preview.
+  {
+    const {canvas,writes}=makeHarness();
+    try {
+      const a=canvas.pinLayer.querySelector('[data-pin-ref="p:a"]');
+      const b=canvas.pinLayer.querySelector('[data-pin-ref="p:b"]');
+      dragDrop(canvas,'a',50,300);dragDrop(canvas,'b',50,500);
+      writes[0].reject(new Error('old refusal'));await settle();
+      assert.equal(canvas.pendingPinDrop?.ref,'p:b');
+      assert.equal(canvas.root.querySelectorAll('.jn-moving-pin').length,1);
+      assert.equal(canvas.pinOverride?.ref,'p:b');
+      assert.equal(b.style.visibility,'hidden');assert.equal(a.style.visibility,'');
+      writes[1].resolve(false);await settle();
+      assert.equal(canvas.root.querySelectorAll('.jn-moving-pin').length,0);
+      assert.equal(a.style.visibility,'');assert.equal(b.style.visibility,'');
+    } finally {canvas.disconnectGeometry();canvas.root.remove();}
+  }
+  // Cancelling a second drag keeps the first pending preview, then its reply clears cleanly.
+  {
+    const {canvas,writes}=makeHarness();
+    try {
+      const a=canvas.pinLayer.querySelector('[data-pin-ref="p:a"]');
+      const b=canvas.pinLayer.querySelector('[data-pin-ref="p:b"]');
+      dragDrop(canvas,'a',50,300);
+      event(b,'pointerdown',0,0);event(b,'pointerup',0,0);
+      event(b,'pointerdown',0,0);event(canvas.root,'pointermove',50,500);
+      assert.equal(canvas.root.querySelectorAll('.jn-moving-pin').length,2,
+        'the unresolved drop and active drag each own one ghost');
+      canvas.root.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+      assert.equal(canvas.root.querySelectorAll('.jn-moving-pin').length,1,
+        'cancelling the active drag removes only its ghost');
+      assert.equal(canvas.pendingPinDrop?.ref,'p:a');
+      assert.equal(canvas.pinOverride?.ref,'p:a','the older pending preview keeps its live override');
+      assert.equal(a.style.visibility,'hidden');assert.equal(b.style.visibility,'');
+      writes[0].reject(new Error('refused'));await settle();
+      assert.equal(canvas.pendingPinDrop,null);
+      assert.equal(canvas.root.querySelectorAll('.jn-moving-pin').length,0);
+      assert.equal(canvas.pinOverride,null);
+      assert.equal(a.style.visibility,'');assert.equal(b.style.visibility,'');
     } finally {canvas.disconnectGeometry();canvas.root.remove();}
   }
 });

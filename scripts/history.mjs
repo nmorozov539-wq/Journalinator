@@ -55,10 +55,8 @@ function safeId(value) {
 }
 
 function isActiveGM() {
-  return Boolean(
-    globalThis.game?.user?.id
-    && globalThis.game?.users?.activeGM?.id === globalThis.game.user.id
-  );
+  // Independent editing keeps the hidden history page dormant: no GM-relayed writer exists.
+  return false;
 }
 
 function freshId() {

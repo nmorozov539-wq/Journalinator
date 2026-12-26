@@ -370,11 +370,17 @@
   border: 1px solid color-mix(in srgb, #000 35%, transparent);
   border-radius: 50%;
 }
+.journalinator-root .journalinator-toolrail .jn-switcher[hidden] { display: none !important; }
 .journalinator-root .journalinator-toolrail .jn-switcher {
   display: block;
   position: static;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   max-height: 258px;
   margin: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
@@ -384,8 +390,12 @@
   align-items: flex-start;
   gap: 8px;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   min-height: 34px;
   padding: 6px;
+  overflow: hidden;
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
@@ -400,10 +410,24 @@
   outline-offset: -1px;
 }
 .jn-switcher-item .jn-dot { margin-top: 5px; }
-.jn-switcher-copy { display: block; min-width: 0; }
-.jn-switcher-item b { display: block; font-size: 13px; font-weight: 500; }
+.jn-switcher-copy {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+.jn-switcher-item b {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .jn-switcher-item small {
   display: block;
+  max-width: 100%;
   margin-top: 1px;
   overflow: hidden;
   color: var(--jn-ap-muted-text, var(--jn-muted, #b9a98a));
@@ -418,7 +442,15 @@
   font-size: 11px;
 }
 .jn-switcher-create { align-items: center; font-size: 13px; }
-.jn-switcher-create i { width: 12px; font-size: 11px; text-align: center; }
+.jn-switcher-create i { flex: none; width: 12px; font-size: 11px; text-align: center; }
+.jn-switcher-create > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .jn-find-footer {
   display: flex;
   align-items: center;
@@ -843,4 +875,273 @@
   flex: none;
   width: 18px;
   height: 18px;
+}
+
+/* Compact bottom-centered spatial board map. All rules stay scoped to the module overlay. */
+.journalinator-root .jn-board-map {
+  --jn-map-ease: cubic-bezier(.23, 1, .32, 1);
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  z-index: 70;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+.journalinator-root .jn-board-map *,
+.journalinator-root .jn-board-map *::before,
+.journalinator-root .jn-board-map *::after {
+  box-sizing: border-box;
+}
+.journalinator-root .jn-board-map.open { pointer-events: auto; }
+.journalinator-root .jn-board-map .jn-board-map-core {
+  order: 2;
+  position: relative;
+  z-index: 2;
+  width: 48px;
+  height: 48px;
+  min-width: 48px;
+  min-height: 48px;
+  box-sizing: border-box;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: none;
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+  pointer-events: auto;
+  line-height: 0;
+  flex: none;
+  overflow: visible;
+  color: inherit;
+  font: inherit;
+}
+.journalinator-root .jn-board-map .jn-board-map-ring {
+  position: absolute;
+  left: 10px;
+  top: 10px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, .30);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, .14), inset 0 0 8px rgba(255, 255, 255, .04);
+  transition: transform .28s var(--jn-map-ease), border-color .2s ease, background-color .2s ease;
+}
+.journalinator-root .jn-board-map .jn-board-map-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: rgba(255, 255, 253, .78);
+  box-shadow: 0 0 10px rgba(255, 250, 235, .35), 0 1px 2px rgba(0, 0, 0, .45);
+  transition: transform .28s var(--jn-map-ease), background-color .2s ease, box-shadow .2s ease;
+}
+.journalinator-root .jn-board-map .jn-board-map-core:hover .jn-board-map-ring,
+.journalinator-root .jn-board-map.open .jn-board-map-core .jn-board-map-ring {
+  transform: scale(1.1);
+  border-color: rgba(255, 255, 255, .52);
+  background: rgba(255, 255, 255, .04);
+}
+.journalinator-root .jn-board-map .jn-board-map-core:hover .jn-board-map-dot,
+.journalinator-root .jn-board-map.open .jn-board-map-core .jn-board-map-dot {
+  background: rgba(255, 255, 252, .96);
+  box-shadow: 0 0 14px rgba(255, 247, 226, .55), 0 1px 2px rgba(0, 0, 0, .45);
+}
+.journalinator-root .jn-board-map .jn-board-map-core:focus,
+.journalinator-root .jn-board-map .jn-board-map-core:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+.journalinator-root .jn-board-map .jn-board-map-core:focus-visible .jn-board-map-ring {
+  border-color: #f6eedc;
+  box-shadow: 0 0 0 3px rgba(255, 246, 226, .22), inset 0 0 8px rgba(255, 255, 255, .05);
+}
+.journalinator-root .jn-board-map .jn-board-map-core.is-target .jn-board-map-ring {
+  border-color: rgba(255, 248, 232, .92);
+  background: rgba(244, 239, 226, .14);
+}
+.journalinator-root .jn-board-map .jn-board-map-core-key,
+.journalinator-root .jn-board-map .jn-board-map-key {
+  position: absolute;
+  z-index: 3;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 5px;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  background: #efe7d4;
+  color: #1a1c1b;
+  font: 700 10px/1 var(--jn-ui-font, ui-sans-serif, system-ui, sans-serif);
+  letter-spacing: 0;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, .4);
+  opacity: 0;
+  transform: translateY(2px) scale(.9);
+  transition: opacity .12s ease, transform .18s var(--jn-map-ease);
+}
+.journalinator-root .jn-board-map .jn-board-map-core-key { top: 0; right: -2px; }
+.journalinator-root .jn-board-map .jn-board-map-key { top: -7px; left: -7px; }
+.journalinator-root .jn-board-map .jn-board-map-key[hidden] { display: none; }
+.journalinator-root .jn-board-map.alt-held .jn-board-map-core-key,
+.journalinator-root .jn-board-map.alt-held .jn-board-map-key,
+.journalinator-root .jn-board-map.is-keyboard .jn-board-map-core-key,
+.journalinator-root .jn-board-map.is-keyboard .jn-board-map-key {
+  opacity: 1;
+  transform: none;
+}
+.journalinator-root .jn-board-map .jn-board-map-shell {
+  order: 1;
+  position: relative;
+  z-index: 1;
+  padding-bottom: 10px;
+  max-width: none;
+  pointer-events: none;
+  visibility: hidden;
+  opacity: 0;
+  transform: translateY(20px) scale(.28);
+  transform-origin: 50% calc(100% + 24px);
+  transition: transform 240ms cubic-bezier(.4, 0, .2, 1), opacity 150ms ease 70ms, visibility 0s linear 240ms;
+}
+.journalinator-root .jn-board-map.open .jn-board-map-shell {
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
+  transform: none;
+  transition: transform 280ms var(--jn-map-ease), opacity 140ms ease, visibility 0s linear 0s;
+}
+.journalinator-root .jn-board-map .jn-board-map-shade {
+  position: absolute;
+  z-index: 0;
+  inset: -36px -26px -8px;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(ellipse 54% 56% at 50% 50%, rgba(5, 7, 7, .74) 0%, rgba(5, 7, 7, .52) 38%, rgba(5, 7, 7, .24) 62%, rgba(5, 7, 7, 0) 79%);
+  filter: blur(10px);
+  transition: opacity .24s ease;
+}
+.journalinator-root .jn-board-map.open .jn-board-map-shade { opacity: 1; }
+.journalinator-root .jn-board-map .jn-board-map-stage {
+  position: relative;
+  z-index: 1;
+  margin: 0 auto;
+}
+.journalinator-root .jn-board-map .jn-board-map-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  color: rgba(244, 238, 225, .86);
+  font: 500 11.5px/1 var(--jn-ui-font, ui-sans-serif, system-ui, sans-serif);
+  letter-spacing: .04em;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, .75), 0 0 18px rgba(0, 0, 0, .45);
+}
+.journalinator-root .jn-board-map .jn-board-map-empty[hidden] { display: none !important; }
+.journalinator-root .jn-board-map .jn-board-map-tile {
+  position: absolute;
+  margin: 0;
+  padding: 0;
+  min-height: 0;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow: visible;
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+  border: 1px solid rgba(240, 243, 240, .30);
+  border-radius: 3px;
+  background-color: rgba(218, 223, 221, .125);
+  box-shadow: 0 2px 5px rgba(0, 0, 0, .30), inset 0 1px 0 rgba(255, 255, 255, .08);
+  color: inherit;
+  font: inherit;
+  opacity: 0;
+  transform: scale(.35);
+  z-index: 1;
+  transition: transform 280ms var(--jn-map-ease), opacity 180ms ease, background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+  transition-delay: 0s, 0s, 0s, 0s, 0s;
+}
+.journalinator-root .jn-board-map.open .jn-board-map-tile {
+  opacity: 1;
+  transform: none;
+  transition-delay: var(--d, 0ms), var(--d, 0ms), 0s, 0s, 0s;
+}
+.journalinator-root .jn-board-map .jn-board-map-tip {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  z-index: 10;
+  pointer-events: none;
+  transform: translate(-50%, 3px);
+  padding: 5px 8px 4px;
+  border-radius: 6px;
+  width: max-content;
+  inline-size: max-content;
+  max-width: min(220px, calc(100vw - 32px));
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+  background: rgba(13, 15, 15, .93);
+  border: 1px solid rgba(255, 255, 255, .12);
+  color: #f3eddf;
+  font: 500 11px/1.25 var(--jn-ui-font, ui-sans-serif, system-ui, sans-serif);
+  letter-spacing: .025em;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, .35);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity .13s ease, transform .16s ease, visibility 0s linear .16s;
+}
+.journalinator-root .jn-board-map .jn-board-map-tile:focus {
+  outline: none;
+}
+.journalinator-root .jn-board-map .jn-board-map-tile:focus:not(:focus-visible) {
+  outline: none;
+  box-shadow: 0 2px 5px rgba(0, 0, 0, .30), inset 0 1px 0 rgba(255, 255, 255, .08);
+}
+.journalinator-root .jn-board-map .jn-board-map-tile:hover,
+.journalinator-root .jn-board-map .jn-board-map-tile:focus-visible {
+  background-color: rgba(234, 238, 236, .26);
+  border-color: rgba(255, 255, 255, .72);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, .38), 0 0 0 1px rgba(255, 255, 255, .12), inset 0 1px 0 rgba(255, 255, 255, .12);
+  z-index: 6;
+}
+.journalinator-root .jn-board-map .jn-board-map-tile:hover .jn-board-map-tip,
+.journalinator-root .jn-board-map .jn-board-map-tile:focus-visible .jn-board-map-tip {
+  opacity: 1;
+  visibility: visible;
+  transform: translate(-50%, 0);
+  transition: opacity .13s ease, transform .16s ease, visibility 0s linear 0s;
+}
+.journalinator-root .jn-board-map .jn-board-map-tile.is-target {
+  background-color: rgba(244, 239, 226, .30);
+  border-color: rgba(255, 248, 232, .92);
+  box-shadow: 0 0 0 1px rgba(255, 246, 224, .35), 0 4px 14px rgba(0, 0, 0, .42), 0 0 18px rgba(255, 234, 196, .18), inset 0 1px 0 rgba(255, 255, 255, .14);
+}
+.journalinator-root .jn-board-map .jn-board-map-tile.is-target:hover {
+  background-color: rgba(252, 247, 235, .43);
+}
+.journalinator-root .jn-board-map .jn-board-map-tile:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 1px rgba(10, 12, 12, .9), 0 0 0 3px rgba(255, 246, 226, .86), 0 4px 14px rgba(0, 0, 0, .42);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .journalinator-root .jn-board-map .jn-board-map-shell,
+  .journalinator-root .jn-board-map .jn-board-map-tile,
+  .journalinator-root .jn-board-map .jn-board-map-tip,
+  .journalinator-root .jn-board-map .jn-board-map-shade,
+  .journalinator-root .jn-board-map .jn-board-map-ring,
+  .journalinator-root .jn-board-map .jn-board-map-dot,
+  .journalinator-root .jn-board-map .jn-board-map-core-key,
+  .journalinator-root .jn-board-map .jn-board-map-key {
+    transition-duration: .001ms !important;
+    transition-delay: 0s !important;
+    animation: none !important;
+  }
 }

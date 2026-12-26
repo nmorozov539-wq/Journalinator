@@ -1,3 +1,4 @@
+import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
@@ -267,6 +268,80 @@ function notePatch(font = "serif") {
 }
 
 const backgroundTarget = workspaceId => ({ kind: "private-background", workspaceId });
+
+test("unchanged stored workspace strings reuse one normalized read while ownership and revisions recheck", () => {
+  const store = makeStore();
+  let inspections = 0;
+  const originalInspect = store.inspectWorkspace;
+  store.inspectWorkspace = function inspected(...args) {
+    inspections += 1;
+    return originalInspect.apply(this, args);
+  };
+  const page = makePage();
+  const adapter = makeAdapter({ page, store });
+  const target = backgroundTarget(page.id);
+
+  const first = adapter.read(target);
+  const second = adapter.read(target);
+  assert.deepEqual(second, first);
+  assert.equal(inspections, 1, "the unchanged stored workspace string is normalized once");
+
+  const plan = adapter.plan(target, {
+    expectedWorkspaceRevision: 0, expectedRevision: 0, patch: backgroundPatch()
+  });
+  assert.equal(plan.ok, true);
+  assert.equal(inspections, 1, "planning reuses the same unchanged normalized workspace");
+
+  const denied = makeAdapter({ page, store, actorId: gm.id }).read(target);
+  assert.equal(denied.stored, null);
+  assert.equal(denied.revision, 0);
+  assert.ok(denied.diagnostics.length > 0);
+  assert.equal(inspections, 1, "ownership is rechecked before a cached normalized read is exposed");
+
+  const changed = workspaceOf(page);
+  changed.layout.appearance = {
+    version: 1, revision: 2,
+    values: { background: { color: { type: "literal", value: "#abcdef" } } },
+    lastWrite: null
+  };
+  page.privateFlags.workspace = JSON.stringify(changed);
+  page.privateFlags.rev = 1;
+  const after = adapter.read(target);
+  assert.equal(after.revision, 2);
+  assert.equal(after.workspaceRevision, 1);
+  assert.equal(inspections, 2, "a changed stored string or revision misses the normalized cache");
+});
+
+test("mutable stored workspace objects are inspected fresh instead of cached by reference", () => {
+  const page = makePage();
+  const workspace = workspaceOf(page);
+  page.privateFlags.workspace = workspace;
+  let inspections = 0;
+  const store = {
+    saves: [],
+    flags: current => current.privateFlags,
+    inspectWorkspace(current) {
+      inspections += 1;
+      return {
+        ok: true, workspace: structuredClone(current.privateFlags.workspace),
+        rev: current.privateFlags.rev ?? 0, format: 3
+      };
+    }
+  };
+  const adapter = makeAdapter({ page, store });
+  const target = backgroundTarget(page.id);
+  const first = adapter.read(target);
+  assert.equal(first.revision, 0);
+
+  workspace.layout.appearance = {
+    version: 1, revision: 3,
+    values: { background: { color: { type: "literal", value: "#654321" } } },
+    lastWrite: null
+  };
+  const second = adapter.read(target);
+  assert.equal(second.revision, 3, "an in-place raw workspace mutation is observed");
+  assert.equal(inspections, 2, "raw workspace objects are never cached by reference");
+});
 
 test("private adapter requires the active owner even when the actor is a GM", async () => {
   const store = makeStore();
@@ -842,7 +917,7 @@ test("real privateStore round-trip preserves the appearance envelope and body id
   game.user = user;
   const page = await privateStore.createFor(user);
   const workspace = privateStore.read(page);
-  const made = privateStore.makeNote({
+  const made = makeNoteOnTestBoard(privateStore, {
     body: "# Real body\n\nReal private text",
     noteId: "RealPrivateNote01",
     cards: {}

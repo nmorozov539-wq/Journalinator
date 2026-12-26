@@ -495,6 +495,11 @@
     calc(var(--jn-layer-dy, 0) * var(--jn-thread-k, 1) * 1px * var(--jn-zoom-comp, 1))
   );
 }
+.jn-canvas .jn-link-strokes,
+.jn-canvas .jn-link-preview {
+  filter: drop-shadow(0 0 0.6px rgba(255, 255, 255, .55))
+    drop-shadow(0 0 0.9px rgba(0, 0, 0, .65));
+}
 .jn-canvas .jn-link-strokes { pointer-events: none; }
 
 .jn-canvas .jn-thread-shadow { stroke: var(--jn-sc-thread-shadow, #21150c); }
@@ -570,6 +575,24 @@
 
 /* --- Local overlap fade -------------------------------------------------------------------- */
 
+/* Every card silhouette is in one stable mask. White means "draw the thread"; an active
+   hovered/focused/locked/editing note flips only its own polygon to the theme's fade luminance. */
+.jn-canvas .jn-thread-mask-shape {
+  fill: #fff;
+  transition:
+    fill var(--jn-sc-thread-fade-time, 160ms) linear,
+    opacity var(--jn-sc-thread-fade-time, 160ms) linear;
+}
+.jn-canvas .jn-thread-mask-shape.jn-thread-mask-active {
+  fill: var(--jn-sc-thread-fade-fill, #262626);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jn-canvas .jn-thread-mask-shape {
+    transition: none;
+  }
+}
+
 /* --- Link toolbar: screen-space, independent appearance controls --------------------------- */
 
 
@@ -582,6 +605,9 @@
 .jn-canvas .jn-pin-layer .jn-pin,
 .jn-canvas .jn-board-pin-control {
   --jn-pin-color: #8d8d97;
+  /* Dual dark/light rim keeps dark and light author colours visible on any desk surface. */
+  filter: drop-shadow(0 0 0.8px rgba(255, 255, 255, .7))
+    drop-shadow(0 0 0.9px rgba(0, 0, 0, .75));
   position: absolute;
   /* Pin heads keep a fixed world size so they scale with the cards. Only the transparent
      interaction target below is zoom-compensated to stay usable on screen. */
@@ -918,7 +944,7 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: #ece0cc;
+  color: var(--jn-text, #ece0cc);
   font: 12px/1.25 system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 .jn-floating-toolbar[hidden],
@@ -1355,6 +1381,112 @@
 .jn-canvas .jn-card-profile .jn-note-body h1.jn-note-title,
 .jn-canvas .jn-card-profile .jn-note-body .jn-profile-caption {
   text-align: center;
+}
+
+/* Note03 content-owned images: plain borderless photos with a quiet caption in
+   the same side-layout grid row; side layouts stack at narrow usable widths. */
+.jn-canvas .jn-card .jn-note-body .jn-image {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  margin: .65em 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.jn-canvas .jn-card .jn-note-body .jn-image-left,
+.jn-canvas .jn-card .jn-note-body .jn-image-right {
+  display: grid;
+  column-gap: 18px;
+  align-items: stretch;
+  grid-template-columns: 42% minmax(0, 1fr);
+}
+.jn-canvas .jn-card .jn-note-body .jn-image-right {
+  grid-template-columns: minmax(0, 1fr) 42%;
+}
+.jn-canvas .jn-card .jn-note-body .jn-image-left .jn-image-photo {
+  grid-column: 1;
+  grid-row: 1;
+}
+.jn-canvas .jn-card .jn-note-body .jn-image-left .jn-image-caption {
+  grid-column: 2;
+  grid-row: 1;
+}
+.jn-canvas .jn-card .jn-note-body .jn-image-right .jn-image-photo {
+  grid-column: 2;
+  grid-row: 1;
+}
+.jn-canvas .jn-card .jn-note-body .jn-image-right .jn-image-caption {
+  grid-column: 1;
+  grid-row: 1;
+}
+.jn-canvas .jn-card .jn-note-body .jn-image-photo {
+  display: block;
+  align-self: start;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  object-fit: contain;
+}
+.jn-canvas .jn-card .jn-note-body .jn-image-caption {
+  align-self: stretch;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: color-mix(in srgb, currentColor 80%, transparent);
+  font-family: inherit;
+  font-size: .84em;
+  font-style: normal;
+  font-weight: 400;
+  line-height: 1.45;
+  text-align: left;
+}
+.jn-canvas .jn-card .jn-note-body .jn-image-inline .jn-image-caption {
+  margin-top: .35em;
+}
+.jn-canvas .jn-card .jn-note-body .jn-image-caption :is(p, h1, h2, h3, h4, h5, h6) {
+  margin: 0 0 .35em;
+  padding: 0;
+  color: inherit;
+  font-family: inherit;
+  font-size: 1em;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: left;
+}
+.jn-canvas .jn-card .jn-note-body .jn-image-caption > :last-child {
+  margin-bottom: 0;
+}
+@container jn-note (max-width: 299.98px) {
+  .jn-canvas .jn-card .jn-note-body .jn-image-left,
+  .jn-canvas .jn-card .jn-note-body .jn-image-right {
+    grid-template-columns: minmax(0, 1fr);
+    column-gap: 0;
+    row-gap: .35em;
+  }
+  .jn-canvas .jn-card .jn-note-body .jn-image-left .jn-image-photo,
+  .jn-canvas .jn-card .jn-note-body .jn-image-right .jn-image-photo {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .jn-canvas .jn-card .jn-note-body .jn-image-left .jn-image-caption,
+  .jn-canvas .jn-card .jn-note-body .jn-image-right .jn-image-caption {
+    grid-column: 1;
+    grid-row: 2;
+  }
 }
 
 /* --- Stamps: rubber-stamp ink ----------------------------------------------------------------

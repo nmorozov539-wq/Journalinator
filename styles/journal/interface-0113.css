@@ -81,9 +81,7 @@
 /* Combined Delete hides the whole selection immediately while its writes are in flight. */
 .jn-optimistic-deleting { visibility: hidden !important; }
 
-/* Note tool: main action plus a small type-menu chevron. Right-click and the chevron open the
-   same menu; the main button creates the default or a Blank note. */
-.jn-note-split,
+/* Pin split markup is dormant while the Pin tool is one direct placement button. */
 .jn-pin-split { grid-template-columns: 32px 16px; min-height: 30px; }
 .journalinator-topbar .jn-pin-split .jn-toolbar-icon { height: 30px; min-width: 0; }
 .journalinator-topbar .jn-pin-split .jn-split-main {
@@ -115,23 +113,6 @@
 .jn-pin-popover .jn-pin-preview-tile { width: 32px; height: 32px; }
 .jn-pin-popover .jn-pin-style-preview { width: 28px; height: 28px; }
 .jn-pin-popover .jn-pin-preset-more { width: 26px; height: 28px; font-size: 15px; }
-.journalinator-topbar .jn-note-split .jn-toolbar-icon { height: 30px; min-width: 0; }
-.journalinator-topbar .jn-note-split .jn-split-main {
-  border-start-end-radius: 0;
-  border-end-end-radius: 0;
-  border-start-start-radius: 6px;
-  border-end-start-radius: 6px;
-}
-.journalinator-topbar .jn-note-split .jn-split-more {
-  width: 16px;
-  min-width: 16px;
-  padding: 0;
-  border-start-start-radius: 0;
-  border-end-start-radius: 0;
-  border-start-end-radius: 6px;
-  border-end-end-radius: 6px;
-  font-size: 9px;
-}
 /* One-shot note placement: the cursor is a small note with its hotspot at the main pin. */
 .jn-canvas[data-placing-note="true"],
 .jn-canvas[data-placing-note="true"] .jn-world * {
@@ -186,11 +167,11 @@
   bottom: 0;
   font-size: 8px;
 }
-.jn-canvas.jn-marker-zoom .jn-card .jn-card-image-add { display: none; }
+.jn-canvas.jn-marker-zoom .jn-card.selected .jn-card-image-add { display: none; }
 
 /* Overview tiers simplify decoration only. Keep all note text and its line metrics at any zoom. */
 .jn-canvas.jn-marker-zoom .jn-card .jn-card-paper { box-shadow: none; }
-.jn-canvas.jn-marker-zoom .jn-card .jn-card-resize { display: none; }
+.jn-canvas.jn-marker-zoom .jn-card.selected .jn-card-resize { display: none; }
 
 
 /* Laser pointer */
@@ -209,25 +190,16 @@
   pointer-events: none;
 }
 
-.journalinator-root .jn-laser-highlight:not(.jn-card) {
+.journalinator-root .jn-board-name.jn-laser-highlight,
+.journalinator-root .jn-card.jn-laser-highlight {
   box-shadow: var(--jn-laser-rings);
 }
 
-.journalinator-root .jn-card.jn-laser-highlight {
-  opacity: 1;
-}
+/* Controls use fixed-position laser frames so their rings are never clipped by panels. */
 
-.jn-card.jn-laser-highlight::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 9;
-  border-radius: inherit;
-  background: color-mix(in srgb, var(--jn-laser-color) 20%, transparent);
+.journalinator-root .jn-visual-board.jn-laser-highlight {
   box-shadow: var(--jn-laser-rings),
-    0 0 calc(16px / var(--jn-board-zoom, 1)) calc(6px / var(--jn-board-zoom, 1))
-      color-mix(in srgb, var(--jn-laser-color) 75%, transparent);
-  pointer-events: none;
+    var(--jn-board-shadow, 0 6px 12px #0008, 4px 16px 28px #0005);
 }
 
 .jn-canvas .jn-pin-layer .jn-pin.jn-pin-merge-target::after {

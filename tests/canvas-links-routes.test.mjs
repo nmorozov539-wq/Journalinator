@@ -68,6 +68,29 @@ test("Links filter box-selects a thread without selecting its endpoint notes", (
   } finally { cleanup(canvas); }
 });
 
+test("removed links are pruned from a multi-link selection", () => {
+  const b = makeNote("SelectLiveB00000001", "# B");
+  const c = makeNote("SelectLiveC00000001", "# C");
+  const first = { id: "multi-select-1", targetId: b._id };
+  const second = { id: "multi-select-2", targetId: c._id };
+  const a = makeNote("SelectLiveA00000001", "# A", { links: [first, second] });
+  const notes = [a, b, c];
+  const canvas = mount(notes, layoutFor(notes));
+  try {
+    canvas.selection.setSelection([], null, [], [], [first.id, second.id]);
+    assert.deepEqual([...canvas.selectedLinkIds].sort(), [first.id, second.id]);
+
+    const oneLeft = { ...a, system: { ...a.system, links: [second] } };
+    canvas.update([oneLeft, b, c], layoutFor(notes));
+    assert.deepEqual([...canvas.selectedLinkIds], [second.id]);
+
+    const noneLeft = { ...a, system: { ...a.system, links: [] } };
+    canvas.update([noneLeft, b, c], layoutFor(notes));
+    assert.deepEqual([...canvas.selectedLinkIds], []);
+    assert.equal(canvas.selectedLinkId, null);
+  } finally { cleanup(canvas); }
+});
+
 test("a geometry-only link update keeps the signature and reuses the thread nodes", () => {
   const b = makeNote("CharLinkNoteB0001", "# B");
   const a = makeNote("CharLinkNoteA0001", "# A", {
@@ -84,7 +107,8 @@ test("a geometry-only link update keeps the signature and reuses the thread node
     const path = group.querySelector(".jn-thread-layer").getAttribute("d");
     const signature = canvas.linkSignature;
     assert.ok(group && path, "the link controller drew the thread");
-    assert.equal(canvas.svg.querySelector("mask"), null);
+    const mask = canvas.svg.querySelector("mask");
+    assert.ok(mask, "the shared fade mask is mounted with the thread");
 
     const moved = structuredClone(layout);
     moved.cards[b._id].x += 120;
@@ -92,6 +116,7 @@ test("a geometry-only link update keeps the signature and reuses the thread node
     const after = canvas.svg.querySelector('g[data-id="char-link"]');
     assert.equal(after, group, "the fast path reuses the same group node");
     assert.equal(canvas.linkSignature, signature, "a pure move does not change the link signature");
+    assert.equal(canvas.svg.querySelector("mask"), mask, "the pure move keeps the mask node");
     assert.ok(after.querySelector(".jn-thread-layer").getAttribute("d") !== path,
       "the in-place geometry update still moved the path");
   } finally { cleanup(canvas); }
@@ -120,7 +145,17 @@ test("creating an isolated note keeps existing cards and threads mounted", () =>
     assert.deepEqual(rendered, [added._id]);
     assert.equal(canvas.cardEls.get(a._id), card);
     assert.equal(canvas.linkGroupEls.get("mask-link"), group);
-    assert.equal(canvas.svg.querySelector("[mask]"), null);
+    const shape = canvas.svg.querySelector(`.jn-thread-mask-shape[data-note-id="${added._id}"]`);
+    assert.ok(shape, "the shared mask gains the isolated card without rebuilding the thread");
+    assert.equal(shape.closest("mask"), canvas.svg.querySelector("mask"));
+    const strokes = group.querySelector(".jn-link-strokes");
+    assert.equal(strokes.getAttribute("mask"), null,
+      "inactive links remain outside the shared fade mask");
+    canvas.focusedNoteId = a._id;
+    canvas.links.syncMaskState();
+    assert.equal(strokes.getAttribute("mask"), null,
+      "a link that does not cover the active note keeps no fade mask");
+    assert.equal(canvas.linkHits.querySelector("[mask]"), null);
   } finally { cleanup(canvas); }
 });
 
@@ -147,7 +182,7 @@ test("route availability and world points keep their rules and enablement reason
       "a disabled pin feature never draws a route waypoint");
     const off = canvas.routes.routeAvailability(c, link);
     assert.equal(off.routeDisabled, true);
-    assert.equal(off.routeReason, "JN.Route.PinOff");
+    assert.equal(off.routeReason, "JN.Route.PinsDisabled");
 
     canvas.pinsEnabled = true;
     link.origin = "typed";

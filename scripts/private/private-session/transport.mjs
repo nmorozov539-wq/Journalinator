@@ -165,7 +165,7 @@ export function createPrivateTransport({
         revision: previousRevision,
         authorId: userId,
         at
-      }, { now: at, force: true }).workspace;
+      }, { now: at, force: true, mutate: true }).workspace;
     }
 
     const lastSave = {
@@ -190,14 +190,14 @@ export function createPrivateTransport({
         revision: nextRevision,
         authorId: userId,
         at
-      }, { now: at, force: true }).workspace;
+      }, { now: at, force: true, mutate: true }).workspace;
     } else {
       working = checkpointPrivateHistory(working, noteId, {
         body,
         revision: nextRevision,
         authorId: userId,
         at
-      }, { now: at }).workspace;
+      }, { now: at, mutate: true }).workspace;
     }
 
     try {
@@ -244,8 +244,13 @@ export function createPrivateTransport({
     if (workspaceRev !== null && status.rev !== workspaceRev) {
       return stale(note, { workspaceRev: status.rev });
     }
-    const next = cloneWorkspace(status.workspace);
-    const result = checkpointPrivateHistory(next, noteId, {
+    // A session that never saved and has no history yet should not mint a session-end
+    // snapshot for an untouched (or appearance-only) new note.
+    const existingHistory = status.workspace?.history?.[noteId];
+    if (!startCaptured && !(Array.isArray(existingHistory) && existingHistory.length)) {
+      return { ok: true, revision: note.revision, saved: false, workspaceRev: status.rev };
+    }
+    const result = checkpointPrivateHistory(status.workspace, noteId, {
       body: note.body,
       revision: note.revision,
       authorId: userId,
@@ -329,8 +334,11 @@ export function createPrivateTransport({
     }
 
     const final = await captureFinal();
-    if (final?.type === "noteSaveRejected") return final;
-    if (final?.type === "noteAppearanceRejected") return final;
+    if (final?.type === "noteSaveRejected" || final?.type === "noteAppearanceRejected") {
+      const released = coordinator.release();
+      lease = null;
+      return { ...final, released };
+    }
     revision = final?.revision ?? revision;
     const released = coordinator.release();
     lease = null;

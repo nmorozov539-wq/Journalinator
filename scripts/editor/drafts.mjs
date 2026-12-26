@@ -15,6 +15,10 @@ export const DRAFT_TTL_MS = 30 * 24 * 3600 * 1000;
 export const DRAFT_WRITE_MS = WRITE_DELAY_MS;
 export const DRAFT_LIST_LIMIT = MAX_LIST;
 export const DRAFT_KEY_PREFIX = PREFIX;
+/** Older local bodies kept beside one note/session record. */
+export const DRAFT_HISTORY_LIMIT = 4;
+/** A single history body larger than this is not copied; the live record is unchanged. */
+export const DRAFT_HISTORY_BODY_LIMIT = 100000;
 
 function safeSegment(value) {
   const text = value == null ? "" : String(value);
@@ -42,7 +46,11 @@ function integer(value) {
   return Number.isInteger(value) && value >= 0 ? value : null;
 }
 
-function normalizeRecord(record, fallbackAt) {
+/**
+ * One record without its history. The caller-facing shape stays the same as the original
+ * single-record draft, so existing storage and callers keep working.
+ */
+function normalizeCore(record, fallbackAt) {
   if (!isObject(record)) return null;
   const normalized = {
     body: typeof record.body === "string" ? record.body : "",
@@ -59,6 +67,41 @@ function normalizeRecord(record, fallbackAt) {
   if (typeof record.pendingBodyHash === "string") {
     normalized.pendingBodyHash = record.pendingBodyHash;
   }
+  // Persisted markers used by the recovery UI and prune. `unresolved` means the text lost
+  // a save / lease / close and must not be removed by the acknowledged-draft shortcut.
+  if (record.unresolved === true) normalized.unresolved = true;
+  if (record.retired === true) normalized.retired = true;
+  if (record.layout === "plain" || record.layout === "profile") normalized.layout = record.layout;
+  return normalized;
+}
+
+function historyEntry(record, fallbackAt, primaryBody = null) {
+  const core = normalizeCore(record, fallbackAt);
+  if (!core) return null;
+  if (!core.body || core.body.length > DRAFT_HISTORY_BODY_LIMIT) return null;
+  if (primaryBody !== null && core.body === primaryBody) return null;
+  return core;
+}
+
+function normalizeHistory(raw, fallbackAt, primaryBody = null, limit = DRAFT_HISTORY_LIMIT) {
+  if (!Array.isArray(raw)) return [];
+  const byBody = new Map();
+  for (const value of raw) {
+    const entry = historyEntry(value, fallbackAt, primaryBody);
+    if (!entry) continue;
+    const current = byBody.get(entry.body);
+    if (!current || entry.at > current.at) byBody.set(entry.body, entry);
+  }
+  return [...byBody.values()]
+    .sort((a, b) => b.at - a.at)
+    .slice(0, Math.max(0, limit));
+}
+
+function normalizeRecord(record, fallbackAt) {
+  const normalized = normalizeCore(record, fallbackAt);
+  if (!normalized) return null;
+  const history = normalizeHistory(record?.history, fallbackAt, normalized.body);
+  if (history.length) normalized.history = history;
   return normalized;
 }
 
@@ -66,6 +109,28 @@ function hasPendingSave(record) {
   return record.pendingRequestId !== undefined
     || record.pendingSequence !== undefined
     || record.pendingBodyHash !== undefined;
+}
+
+/** True when a retained older body is not just the acknowledged snapshot. */
+function hasUnresolvedHistory(record) {
+  if (!Array.isArray(record?.history)) return false;
+  return record.history.some(entry => entry.unresolved === true
+    || entry.body !== entry.acknowledgedBody
+    || hasPendingSave(entry));
+}
+
+function mergeHistory(previous, incoming) {
+  const combined = [];
+  // Only preserve bodies whose save was uncertain or lost. An ordinary dirty draft that is
+  // simply being retyped is current text, not a recovery copy, so it must not fill the
+  // bounded history with near-keystroke snapshots.
+  if (previous && previous.body && previous.body !== incoming.body
+      && previous.unresolved === true) {
+    combined.push(previous);
+  }
+  if (Array.isArray(previous?.history)) combined.push(...previous.history);
+  if (Array.isArray(incoming?.history)) combined.push(...incoming.history);
+  return normalizeHistory(combined, incoming.at, incoming.body);
 }
 
 function errorName(error) {
@@ -158,8 +223,17 @@ export class DraftStore {
       this._lastError = this._lastError ?? "unavailable";
       return false;
     }
+    const key = this.keyFor(noteId, clientSessionId);
+    // A later write for the same tab/note must not erase the only local copy of a body that
+    // already lost a save. Merge the previous record into a small newest-first history.
+    const previous = this._loadKey(key, { expiry: false });
+    if (previous && this.now() - previous.at <= this.ttlMs) {
+      const history = mergeHistory(previous, normalized);
+      if (history.length) normalized.history = history;
+      else delete normalized.history;
+    }
     try {
-      this.storage.setItem(this.keyFor(noteId, clientSessionId), JSON.stringify(normalized));
+      this.storage.setItem(key, JSON.stringify(normalized));
       this._available = true;
       this._lastError = null;
       return true;
@@ -173,6 +247,74 @@ export class DraftStore {
   load(noteId, clientSessionId) {
     if (typeof noteId !== "string" || typeof clientSessionId !== "string") return null;
     return this._loadKey(this.keyFor(noteId, clientSessionId));
+  }
+
+  /**
+   * Called when the current text is confirmed by the server. A losing body retained in
+   * `history` is not silently deleted with the resolved primary: the newest unresolved copy
+   * becomes the pending draft so the next open can still recover it. An explicit user
+   * discard uses `remove()` and deletes everything.
+   */
+  retire(noteId, clientSessionId, { confirmedBody = null } = {}) {
+    if (typeof noteId !== "string" || typeof clientSessionId !== "string") return false;
+    const key = this.keyFor(noteId, clientSessionId);
+    const existing = this._loadKey(key, { expiry: false });
+    if (!existing) return this._removeKey(key);
+    const candidates = [];
+    // A recovery-only record written by an earlier retire is not the confirmed text; keep
+    // it until the author recovers (and saves) or explicitly discards it.
+    if (existing.retired === true && existing.body
+        && existing.body !== confirmedBody) {
+      candidates.push(existing);
+    }
+    if (Array.isArray(existing.history)) {
+      candidates.push(...existing.history.filter(entry => entry.unresolved === true));
+    }
+    if (!candidates.length) return this._removeKey(key);
+
+    const unique = new Map();
+    for (const entry of candidates) {
+      if (!entry.body || entry.body.length > DRAFT_HISTORY_BODY_LIMIT) continue;
+      const current = unique.get(entry.body);
+      if (!current || entry.at > current.at) unique.set(entry.body, entry);
+    }
+    const ordered = [...unique.values()].sort((a, b) => b.at - a.at);
+    if (!ordered.length) return this._removeKey(key);
+    const [newest, ...rest] = ordered;
+    const next = { ...newest };
+    delete next.history;
+    delete next.pendingRequestId;
+    delete next.pendingSequence;
+    delete next.pendingBodyHash;
+    next.unresolved = true;
+    next.retired = true;
+    if (rest.length) next.history = rest.slice(0, DRAFT_HISTORY_LIMIT);
+    try {
+      this.storage.setItem(key, JSON.stringify(next));
+      this._available = true;
+      this._lastError = null;
+      return true;
+    } catch (error) {
+      this._fail(error);
+      return false;
+    }
+  }
+
+  /**
+   * Newest-first local versions for one note/session: the live record followed by the
+   * bounded history of earlier bodies. A legacy single-record draft simply returns one item.
+   */
+  loadHistory(noteId, clientSessionId) {
+    const record = this.load(noteId, clientSessionId);
+    if (!record) return [];
+    const versions = [];
+    const primary = { ...record };
+    delete primary.history;
+    versions.push(primary);
+    if (Array.isArray(record.history)) {
+      for (const entry of record.history) versions.push({ ...entry });
+    }
+    return versions;
   }
 
   /** Removes only this session's draft; another tab's entry is untouched. */
@@ -202,7 +344,9 @@ export class DraftStore {
       const expired = !normalized || now - normalized.at > this.ttlMs;
       const acknowledged = normalized
         && normalized.body === normalized.acknowledgedBody
-        && !hasPendingSave(normalized);
+        && !hasPendingSave(normalized)
+        && !normalized.unresolved
+        && !hasUnresolvedHistory(normalized);
       if ((expired || acknowledged) && this._removeKey(key)) removed += 1;
     }
     return removed;
@@ -295,7 +439,7 @@ export class DraftStore {
     this._timer = null;
   }
 
-  _loadKey(key) {
+  _loadKey(key, { expiry = true } = {}) {
     const raw = this._readRaw(key);
     if (raw === null) return null;
     let record;
@@ -310,7 +454,7 @@ export class DraftStore {
       this._removeKey(key);
       return null;
     }
-    if (this.now() - normalized.at > this.ttlMs) {
+    if (expiry && this.now() - normalized.at > this.ttlMs) {
       this._removeKey(key);
       return null;
     }

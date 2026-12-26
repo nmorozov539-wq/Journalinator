@@ -1,6 +1,6 @@
 /**
  * Private workspace note flows: creation, metadata, task toggles, image/template insertion,
- * copy/paste, delete/trash/undo/restore and permanent trash cleanup.
+ * clipboard import/move/remove, delete/trash/undo/restore and permanent trash cleanup.
  *
  * All writes use the shared `save` CAS seam; trash undo keeps its entry until persistence
  * succeeds and permanent deletion removes the dependent private graph and history.
@@ -8,9 +8,7 @@
 import { privateStore } from "../../store/private-store.mjs";
 import { layoutDependencies, pruneNoteLinks } from "../../board/graph.mjs";
 import { PIN_STYLES, resolveAttachment } from "../../presentation.mjs";
-import { normalizeCreationTypeId } from "../../creation-provenance.mjs";
 import { createNoteFromQuery, normalizeTemplateMeta } from "../../templates.mjs";
-import { resolveSkin } from "../../skins/registry.mjs";
 import { toggleTaskListItem } from "../../markdown.mjs";
 import { attachedStampIds, stampUrl } from "../../stamps.mjs";
 import { validatedCreationAppearance } from "../../appearance/creation-defaults.mjs";
@@ -24,11 +22,18 @@ import { imageInsertionForBody, pickImageAsset } from "../image-dialog.mjs";
 import {
   noteAuthorName, noteDateText, noteMatchesQuery, noteSearchExcerpt, noteSearchLabel
 } from "../note-search.mjs";
-import { save, anyNoteLockedByOther } from "./persistence.mjs";
+import { save, saveResult, anyNoteLockedByOther } from "./persistence.mjs";
 import { withLease } from "./appearance.mjs";
 import { importPrivateTransfer } from "../../private-transfer.mjs";
-import { privateSourceExpectation, sameExpectation } from "../../clipboard-model.mjs";
+import { privateSourceExpectation, sameExpectation, stableHash } from "../../clipboard-model.mjs";
 import { noteLockedByOther } from "./pins.mjs";
+import { placeNewMember, planLayoutMotion } from "../../visual-boards.mjs";
+import {
+  normalizeRestoreDestination, planRestoreGroup
+} from "../../board/restore-placement.mjs";
+import {
+  createRestoreDestinationControl, restoreFailureNoticeKey
+} from "../restore-destination.mjs";
 
 const { DialogV2 } = foundry.applications.api;
 const esc = text => foundry.utils.escapeHTML(String(text ?? ""));
@@ -44,11 +49,14 @@ export async function createFromSelection(ws, selection, { x = 0, y = 0 } = {}) 
     return null;
   }
   return ws.createFromEntry(resolved.entry, {
-    x, y, appearance: resolved.appearance ?? null
+    x, y,
+    appearance: resolved.appearance ?? null,
+    bodyOverride: resolved.preset?.content ?? null
   });
 }
 
-export async function createFromEntry(ws, entry, { x = 0, y = 0, appearance = null, bodyOverride = null } = {}) {
+export async function createFromEntry(ws, entry, { x = 0, y = 0, appearance = null, bodyOverride = null,
+  strictPlacement = false, boardId = null } = {}) {
   if (!ws.page) return null;
   const seed = creationSeedForEntry(entry);
   return createNote(ws, {
@@ -59,12 +67,15 @@ export async function createFromEntry(ws, entry, { x = 0, y = 0, appearance = nu
     creationTypeId: entry.id,
     x,
     y,
+    strictPlacement,
+    requestedBoardId: boardId,
     focus: seed.focus,
     appearance
   });
 }
 
-export async function createFromTemplate(ws, templateId, { x = 0, y = 0 } = {}) {
+export async function createFromTemplate(ws, templateId, { x = 0, y = 0, strictPlacement = false,
+  boardId = null } = {}) {
   if (!ws.page) return null;
   const choice = getCreationChoice(templateId);
   return createNote(ws, {
@@ -75,6 +86,8 @@ export async function createFromTemplate(ws, templateId, { x = 0, y = 0 } = {}) 
     creationTypeId: creationTypeIdForTemplate(choice.id),
     x,
     y,
+    strictPlacement,
+    requestedBoardId: boardId,
     focus: choice.focus
   });
 }
@@ -87,30 +100,32 @@ export function createFromQuery(ws, query, { x = 0, y = 0 } = {}) {
 
 async function createNote(ws, {
   body = "", layout = "plain", skin = null, template = null, creationTypeId = null,
-  x = 0, y = 0, focus = "body-start", appearance = null
+  x = 0, y = 0, focus = "body-start", appearance = null,
+  strictPlacement = false, requestedBoardId = null
 }) {
-  const cards = ws.workspace?.layout?.cards ?? {};
-  const notes = ws.workspace?.notes ?? {};
   let note;
   let card;
+  let creationAppearance;
   try {
-    const creationAppearance = appearance === null
+    creationAppearance = appearance === null
       ? validatedCreationAppearance(ws.resolveNoteCreationAppearance?.() ?? null)
       : validatedCreationAppearance(appearance);
-    ({ note, card } = privateStore.makeNote({
-      body, layout, skin, template, creationTypeId, appearance: creationAppearance, x, y, cards, notes
-    }));
   } catch {
     ui.notifications?.warn(t("JN.Creation.Failed"));
     return null;
   }
   const ok = await save(ws, data => {
+    ({ note, card } = privateStore.makeNote({
+      body, layout, skin, template, creationTypeId, appearance: creationAppearance,
+      x, y, cards: data.layout.cards, notes: data.notes, subBoards: data.layout.subBoards,
+      strictPlacement, requestedBoardId
+    }));
     data.notes[note.id] = note;
     data.layout.cards[note.id] = card;
   }, { silent: true });
   if (!ok) return null;
   ws.selectedNoteId = note.id;
-  ws.canvas.selectedNoteId = note.id;
+  ws.canvas.selection.setPrimaryNote(note.id);
   ws.refreshCanvas();
   ws.onSelectionChange(ws.getSelectedNoteIds());
   // Every creation template opens in place, including Blank and an empty quick-switcher
@@ -221,6 +236,7 @@ export async function deleteSelected(ws) {
     try {
       confirmed = await DialogV2.confirm({
         window: { title: t("JN.Delete.ConfirmTitle") },
+        modal: true,
         content: `<p>${t("JN.Delete.ConfirmMultiplePrivate", { count: noteIds.length })}</p>`
       });
     } finally {
@@ -257,18 +273,93 @@ export async function deleteSelected(ws) {
   ws.onChange();
 }
 
-export async function restoreTrash(ws, key) {
-  await save(ws, data => {
+function currentWorkspaceBoards(ws) {
+  try {
+    const inspected = privateStore.inspectWorkspace(ws.page);
+    if (inspected?.ok) return inspected.workspace.layout?.subBoards ?? {};
+  } catch { /* use the confirmed workspace snapshot */ }
+  return ws.workspace?.layout?.subBoards ?? {};
+}
+
+export async function restoreTrash(ws, key, options = null) {
+  if (!ws?.page || !ws?.workspace) return false;
+  const parsedDestination = normalizeRestoreDestination(options);
+  if (!parsedDestination.ok) {
+    const notice = restoreFailureNoticeKey(
+      parsedDestination.reason, currentWorkspaceBoards(ws)
+    );
+    if (notice) ui.notifications?.warn(t(notice));
+    return false;
+  }
+  let failureReason = null;
+  let failureBoards = currentWorkspaceBoards(ws);
+  let noop = false;
+  let restoredCount = 0;
+  const result = await saveResult(ws, data => {
+    failureBoards = data.layout?.subBoards ?? {};
+    const selected = [];
     const keep = [];
-    for (const entry of data.trash) {
-      const matches = entry.undoId === key || (!entry.undoId && entry.note?.id === key);
-      if (key && !matches) { keep.push(entry); continue; }
-      data.notes[entry.note.id] = entry.note;
-      if (entry.card) data.layout.cards[entry.note.id] = entry.card;
+    for (const entry of data.trash ?? []) {
+      const matches = !key || (entry && (entry.undoId === key
+        || (!entry.undoId && entry.note?.id === key)));
+      if (!matches) { keep.push(entry); continue; }
+      selected.push(entry);
+    }
+    if (!selected.length) { noop = true; return false; }
+    const entries = [];
+    const ids = new Set();
+    for (const entry of selected) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)
+          || !entry.note || typeof entry.note !== "object" || Array.isArray(entry.note)
+          || typeof entry.note.id !== "string" || !entry.note.id
+          || !entry.card || typeof entry.card !== "object" || Array.isArray(entry.card)) {
+        failureReason = "invalidCard";
+        return false;
+      }
+      const id = entry.note.id;
+      if (ids.has(id) || Object.hasOwn(data.notes ?? {}, id)
+          || Object.hasOwn(data.layout?.cards ?? {}, id)) {
+        failureReason = "conflict";
+        return false;
+      }
+      ids.add(id);
+      entries.push({ id, card: entry.card });
+    }
+    if (anyNoteLockedByOther(ws, [...ids])) {
+      failureReason = "locked";
+      return false;
+    }
+    const plan = planRestoreGroup({
+      entries,
+      cards: data.layout?.cards ?? {},
+      subBoards: data.layout?.subBoards ?? {},
+      destination: parsedDestination.destination
+    });
+    if (!plan.ok) {
+      failureReason = plan.reason;
+      return false;
+    }
+    for (const entry of selected) {
+      const id = entry.note.id;
+      data.notes[id] = entry.note;
+      data.layout.cards[id] = plan.cards[id];
     }
     data.trash = keep;
+    restoredCount = selected.length;
+    return true;
   });
+  if (!result?.ok) {
+    if (noop) return true;
+    if (failureReason === "locked") ui.notifications?.warn(t("JN.Lock.LockedAction"));
+    else {
+      const notice = restoreFailureNoticeKey(failureReason, failureBoards);
+      if (notice) ui.notifications?.warn(t(notice));
+    }
+    return false;
+  }
+  if (noop) return true;
   ws.onChange();
+  return restoredCount > 0;
 }
 
 /** Emptying the trash permanently deletes those notes, their graph and private history. */
@@ -289,13 +380,17 @@ export async function emptyTrash(ws) {
       if (pruned.changed) note.links = pruned.links;
     }
     data.trash = [];
-    const result = deletePrivateHistory(data, [...noteIds]);
+    const result = deletePrivateHistory(data, [...noteIds], { mutate: true });
     data.history = result.workspace.history;
   });
   ws.onChange();
 }
 
-export async function openTrash(ws) {
+export function openTrash(ws) {
+  if (ws.trashPromise) {
+    try { ws.trashDialog?.bringToTop?.(); } catch { /* best effort */ }
+    return ws.trashPromise;
+  }
   const trashed = (ws.workspace?.trash ?? [])
     .filter(entry => entry?.note?.id)
     .map(entry => ({ ...entry, key: entry.undoId ?? entry.note.id }));
@@ -333,126 +428,171 @@ export async function openTrash(ws) {
     });
     return { key, html, matches };
   });
-  await DialogV2.wait({
-    window: { title: t("JN.Trash.Title") },
-    content: `<label class="jn-trash-search-wrap">
+  const destinationControl = groups.length
+    ? createRestoreDestinationControl(ws.workspace?.layout?.subBoards ?? {})
+    : null;
+  ws.trashPromise = (async () => {
+    try {
+      await DialogV2.wait({
+        window: { title: t("JN.Trash.Title") },
+        modal: true,
+        classes: ["jn-trash-dialog"],
+        content: `<label class="jn-trash-search-wrap">
           <input type="search" class="jn-trash-search" autocomplete="off"
             aria-label="${esc(t("JN.Trash.SearchLabel"))}" placeholder="${esc(t("JN.Trash.Search"))}">
         </label>
+        ${destinationControl?.markup ?? ""}
         <div class="jn-trash-results" role="region" aria-live="polite" aria-label="${esc(t("JN.Trash.Title"))}"></div>` +
-      (groups.length ? `<button type="button" class="jn-trash-empty">${t("JN.Trash.EmptyButton")}</button>` : ""),
-    buttons: [{ action: "close", label: t("JN.Common.Close"), default: true }],
-    rejectClose: false,
-    render: (event, dialog) => {
-      const root = dialog.element;
-      const input = root.querySelector(".jn-trash-search");
-      const results = root.querySelector(".jn-trash-results");
-      const paint = query => {
-        if (!groups.length) {
-          results.innerHTML = `<p class="journalinator-empty jn-trash-empty-message">${t("JN.Trash.Empty")}</p>`;
-          return;
-        }
-        const filtered = groups.filter(group => group.matches(query));
-        if (!filtered.length) {
-          results.innerHTML = `<p class="journalinator-empty jn-trash-no-match">${t("JN.Trash.NoMatches")}</p>`;
-          return;
-        }
-        results.innerHTML = `<p class="jn-trash-hint">${t("JN.Trash.RecoverableHint")}</p>
+        (groups.length ? `<button type="button" class="jn-trash-empty">${t("JN.Trash.EmptyButton")}</button>` : ""),
+        buttons: [{ action: "close", label: t("JN.Common.Close"), default: true }],
+        rejectClose: false,
+        render: (event, dialog) => {
+          ws.trashDialog = dialog;
+          const bringFront = () => { try { dialog?.bringToTop?.(); } catch { /* best effort */ } };
+          bringFront();
+          const bringTimer = globalThis.setTimeout(() => {
+            if (dialog?.element?.isConnected !== false) bringFront();
+          }, 0);
+          bringTimer?.unref?.();
+          if (typeof dialog.addEventListener === "function") {
+            dialog.addEventListener("close", () => {
+              globalThis.clearTimeout(bringTimer);
+              if (ws.trashDialog === dialog) ws.trashDialog = null;
+            });
+          }
+          const root = dialog.element;
+          const input = root.querySelector(".jn-trash-search");
+          const destinationSelect = root.querySelector(".jn-trash-destination");
+          const results = root.querySelector(".jn-trash-results");
+          let restorePending = false;
+          let emptyPending = false;
+          const paint = query => {
+            if (!groups.length) {
+              results.innerHTML = `<p class="journalinator-empty jn-trash-empty-message">${t("JN.Trash.Empty")}</p>`;
+              return;
+            }
+            const filtered = groups.filter(group => group.matches(query));
+            if (!filtered.length) {
+              results.innerHTML = `<p class="journalinator-empty jn-trash-no-match">${t("JN.Trash.NoMatches")}</p>`;
+              return;
+            }
+            results.innerHTML = `<p class="jn-trash-hint">${t("JN.Trash.RecoverableHint")}</p>
             <div class="jn-trash-list">${filtered.map(group => group.html).join("")}</div>`;
-        results.querySelectorAll(".jn-trash-restore").forEach(button => {
-          button.addEventListener("click", async () => {
-            await ws.restoreTrash(button.dataset.id);
-            dialog.close();
+            results.querySelectorAll(".jn-trash-restore").forEach(button => {
+              button.addEventListener("click", async () => {
+                if (restorePending) return;
+                restorePending = true;
+                try {
+                  const restoreOptions = destinationControl?.destinationFor(
+                    destinationSelect?.value ?? "", currentWorkspaceBoards(ws)
+                  ) ?? null;
+                  const restored = await ws.restoreTrash(button.dataset.id, restoreOptions);
+                  if (!restored) return;
+                  dialog.close();
+                } finally {
+                  restorePending = false;
+                }
+              });
+            });
+          };
+          input?.addEventListener("input", () => paint(input.value));
+          paint("");
+          root.querySelector(".jn-trash-empty")?.addEventListener("click", async () => {
+            if (emptyPending) return;
+            emptyPending = true;
+            try {
+              const confirmed = await DialogV2.confirm({
+                window: { title: t("JN.Trash.EmptyConfirmTitle") },
+                modal: true,
+                content: `<p>${t("JN.Trash.EmptyConfirm")}</p>`
+              });
+              if (confirmed) await ws.emptyTrash();
+              dialog.close();
+            } finally {
+              emptyPending = false;
+            }
           });
-        });
-      };
-      input?.addEventListener("input", () => paint(input.value));
-      paint("");
-      root.querySelector(".jn-trash-empty")?.addEventListener("click", async () => {
-        const confirmed = await DialogV2.confirm({
-          window: { title: t("JN.Trash.EmptyConfirmTitle") },
-          content: `<p>${t("JN.Trash.EmptyConfirm")}</p>`
-        });
-        if (confirmed) await ws.emptyTrash();
-        dialog.close();
+        }
       });
+    } finally {
+      ws.trashDialog = null;
+      ws.trashPromise = null;
     }
-  });
-}
-
-/** In-memory v2 clipboard for the private canvas. */
-export function copyNotes(ws, ids) {
-  const entries = (Array.isArray(ids) ? ids : [])
-    .map(id => ws.workspace?.notes?.[id])
-    .filter(Boolean)
-    .map(note => {
-      const creationTypeId = normalizeCreationTypeId(note.creationTypeId);
-      return {
-        body: note.body,
-        layout: note.layout,
-        skin: resolveSkin(note.skin),
-        template: normalizeTemplateMeta(note.template),
-        ...(creationTypeId ? { creationTypeId } : {}),
-        ...(note.appearance && typeof note.appearance === "object"
-          ? { appearance: JSON.parse(JSON.stringify(note.appearance)) } : {})
-      };
-    });
-  if (!entries.length) return false;
-  ws.clipboard = entries;
-  ws.onCopy?.(entries);
-  ui.notifications?.info(t("JN.Clipboard.Copied", { count: entries.length }));
-  return true;
-}
-
-export async function pasteNotes(ws, entries, { x = 0, y = 0 } = {}) {
-  if (!ws.page || !Array.isArray(entries) || !entries.length) return [];
-  const ids = [];
-  const ok = await save(ws, data => {
-    for (const entry of entries) {
-      const { note, card } = privateStore.makeNote({
-        body: typeof entry?.body === "string" ? entry.body : "",
-        layout: entry?.layout === "profile" ? "profile" : "plain",
-        skin: entry?.skin ?? null,
-        template: normalizeTemplateMeta(entry?.template),
-        creationTypeId: entry?.creationTypeId ?? null,
-        appearance: entry?.appearance && typeof entry.appearance === "object"
-          ? entry.appearance : null,
-        x, y,
-        cards: data.layout.cards,
-        notes: data.notes
-      });
-      data.notes[note.id] = note;
-      data.layout.cards[note.id] = card;
-      ids.push(note.id);
-    }
-  });
-  if (!ok || !ids.length) return [];
-  ws.selectedNoteId = ids.at(-1);
-  ws.onChange();
-  return ids;
-}
-
-export async function pasteClipboard(ws, position = {}) {
-  if (!ws.clipboard.length) return [];
-  return ws.pasteNotes(ws.clipboard, position);
+  })();
+  return ws.trashPromise;
 }
 
 /** Import one self-contained clipboard transfer into this workspace with fresh ids. */
-export async function importClipboardTransfer(ws, transfer, placement = null, offset = { x: 0, y: 0 }) {
+export async function importClipboardTransfer(ws, transfer, placement = null, offset = { x: 0, y: 0 }, operationId = null,
+  sourceHash = "") {
   if (!ws.page || !transfer) return { ok: false, reason: "unavailable" };
+  const intentHash = stableHash({ transfer, placement, offset, pageId: ws.page.id,
+    userId: game.user.id, sourceHash });
+  const inspectReceipt = () => {
+    const inspected = privateStore.inspectWorkspace(ws.page);
+    if (!inspected?.ok || !operationId) return null;
+    const receipt = inspected.workspace.clipboardReceipts?.[operationId];
+    if (!receipt) return null;
+    if (receipt.intentHash !== intentHash || receipt.userId !== game.user.id
+        || receipt.sourceHash !== sourceHash) {
+      return { ok: false, reason: "operation-conflict" };
+    }
+    const valid = receipt.noteIds.every(id => {
+      const card = inspected.workspace.layout.cards?.[id];
+      return !!inspected.workspace.notes?.[id] && !!card?.boardId
+        && placeNewMember(inspected.workspace.layout.subBoards, card, "cards", card.boardId) === card.boardId;
+    }) && receipt.freePinIds.every(id => {
+      const pin = inspected.workspace.layout.pins?.[id];
+      return !!pin?.boardId && placeNewMember(inspected.workspace.layout.subBoards, pin, "pins", pin.boardId) === pin.boardId;
+    }) && (!receipt.hashes || ["notes", "cards", "labels", "pins", "pinLinks"].every(kind =>
+      Object.entries(receipt.hashes[kind] ?? {}).every(([id, hash]) =>
+        stableHash(kind === "notes" ? inspected.workspace.notes?.[id]
+          : inspected.workspace.layout?.[kind]?.[id]) === hash)));
+    return valid ? { ok: true, noteIds: receipt.noteIds,
+      freePinRefs: receipt.freePinIds.map(id => `p:${id}`), pinIds: receipt.freePinIds,
+      replayed: true } : { ok: false, reason: "destination-changed" };
+  };
+  const existing = inspectReceipt();
+  if (existing) return existing;
+  try {
+    const inspected = privateStore.inspectWorkspace(ws.page);
+    if (!inspected?.ok) return { ok: false, reason: "unavailable", noWrite: true };
+    importPrivateTransfer(inspected.workspace, transfer, game.user.id, {
+      placement, offset, preserveRelative: !!placement
+    });
+  } catch {
+    return { ok: false, reason: "invalid-destination", noWrite: true };
+  }
   let result = null;
   const ok = await save(ws, data => {
+    if (operationId && data.clipboardReceipts?.[operationId]) return false;
+    const before = { notes: new Set(Object.keys(data.notes ?? {})),
+      cards: new Set(Object.keys(data.layout?.cards ?? {})),
+      labels: new Set(Object.keys(data.layout?.labels ?? {})),
+      pins: new Set(Object.keys(data.layout?.pins ?? {})),
+      pinLinks: new Set(Object.keys(data.layout?.pinLinks ?? {})) };
     result = importPrivateTransfer(data, transfer, game.user.id, {
       placement, offset, preserveRelative: !!placement
     });
     Object.assign(data, result.workspace);
+    if (operationId) {
+      const hashes = Object.fromEntries(["notes", "cards", "labels", "pins", "pinLinks"]
+        .map(kind => [kind, Object.fromEntries(Object.entries(kind === "notes"
+          ? result.workspace.notes : result.workspace.layout[kind])
+          .filter(([id]) => !before[kind].has(id))
+          .map(([id, value]) => [id, stableHash(value)]))]));
+      data.clipboardReceipts ??= {};
+      data.clipboardReceipts[operationId] = { intentHash, userId: game.user.id,
+        sourceHash,
+        noteIds: result.imported.slice(), freePinIds: result.importedFreePins.slice(),
+        hashes, at: Date.now() };
+    }
   }, { silent: true });
-  if (!ok || !result) return { ok: false, reason: "rejected" };
+  if (!ok || !result) return inspectReceipt() ?? { ok: false, reason: "rejected" };
   const noteIds = result.imported.slice();
   const freePinRefs = result.importedFreePins.map(id => `p:${id}`);
   if (noteIds.length || freePinRefs.length) {
     ws.selectedNoteId = noteIds.at(-1) ?? null;
-    ws.canvas.selectedNoteId = ws.selectedNoteId;
     ws.canvas.selection.setSelection(noteIds, noteIds.length === 1 ? noteIds[0] : null, [], freePinRefs, []);
   }
   ws.onSelectionChange(ws.getSelectedNoteIds());
@@ -474,26 +614,30 @@ export async function moveClipboardSelection(ws, {
       stale = true;
       return;
     }
-    let touched = false;
+    const motions = [];
     for (const id of noteIds) {
       const card = data.layout.cards?.[id];
       if (!card || !Number.isFinite(card.x) || !Number.isFinite(card.y)) { stale = true; return; }
-      card.x += dx;
-      card.y += dy;
-      if (Number.isFinite(card.autoSizeOrigin?.x) && Number.isFinite(card.autoSizeOrigin?.y)) {
-        card.autoSizeOrigin.x += dx;
-        card.autoSizeOrigin.y += dy;
-      }
-      touched = true;
+      motions.push({ kind: "cards", id, x: card.x + dx, y: card.y + dy,
+        expected: { x: card.x, y: card.y, boardId: card.boardId ?? null,
+          origin: card.autoSizeOrigin ?? null } });
     }
     for (const id of freePinIds) {
       const pin = data.layout.pins?.[id];
       if (!pin || pin.noteId) { stale = true; return; }
-      pin.x += dx;
-      pin.y += dy;
-      touched = true;
+      motions.push({ kind: "pins", id, x: pin.x + dx, y: pin.y + dy,
+        expected: { x: pin.x, y: pin.y, boardId: pin.boardId ?? null } });
     }
-    moved = touched;
+    const plan = planLayoutMotion(data.layout, motions);
+    if (!plan) { stale = true; return; }
+    for (const [path, value] of Object.entries(plan.patch)) {
+      const keys = path.split(".");
+      const last = keys.pop();
+      let target = data.layout;
+      for (const key of keys) target = target[key];
+      target[last] = value;
+    }
+    moved = true;
   });
   if (!ok || stale || !moved) return { ok: false, reason: stale ? "stale" : "rejected" };
   ws.reloadWorkspace();
@@ -503,9 +647,27 @@ export async function moveClipboardSelection(ws, {
 
 /** Remove a completed cross-canvas Cut's private source as one revision-checked action. */
 export async function removeClipboardSelection(ws, {
-  noteIds = [], freePinIds = [], expectation = null
+  noteIds = [], freePinIds = [], expectation = null, operationId = null,
+  destinationId = null
 } = {}) {
   if (!ws.page || !ws.workspace) return { ok: false, reason: "unavailable" };
+  const intentHash = stableHash(expectation);
+  const replay = () => {
+    if (!operationId) return null;
+    const inspected = privateStore.inspectWorkspace(ws.page);
+    const receipt = inspected?.ok && inspected.workspace.clipboardReceipts?.[operationId];
+    if (!receipt) return null;
+    return receipt.kind === "cleanup" && receipt.userId === game.user.id
+      && receipt.intentHash === intentHash && receipt.destinationId === destinationId
+      && stableHash(receipt.noteIds) === stableHash(noteIds)
+      && stableHash(receipt.freePinIds) === stableHash(freePinIds)
+      ? { ok: true, replayed: true } : { ok: false, reason: "operation-conflict" };
+  };
+  const prior = replay();
+  if (prior) {
+    if (prior.ok) { ws.reloadWorkspace(); ws.onChange(); }
+    return prior;
+  }
   if (noteIds.some(id => noteLockedByOther(ws, id))) return { ok: false, reason: "locked" };
   let stale = false;
   let removedNotes = 0;
@@ -547,9 +709,17 @@ export async function removeClipboardSelection(ws, {
             : link);
       }
     }
+    if (operationId) {
+      data.clipboardReceipts ??= {};
+      data.clipboardReceipts[operationId] = { kind: "cleanup", intentHash,
+        destinationId, userId: game.user.id, noteIds: [...noteIds],
+        freePinIds: [...freePinIds], at: Date.now() };
+    }
   });
   if (!ok || stale || (!removedNotes && !removedPins)) {
-    return { ok: false, reason: stale ? "stale" : "rejected" };
+    const recovered = replay();
+    if (recovered?.ok) { ws.reloadWorkspace(); ws.onChange(); }
+    return recovered ?? { ok: false, reason: stale ? "stale" : "rejected" };
   }
   if (noteIds.includes(ws.selectedNoteId)) ws.selectedNoteId = null;
   ws.canvas.clearSelection();
@@ -578,30 +748,79 @@ export async function toggleTask(ws, noteId, index) {
   return false;
 }
 
-export async function addImageNote(ws, ids) {
-  const noteId = Array.isArray(ids) ? ids[0] : ids;
-  if (!noteId) return false;
-  if (ws.editor.isEditing && ws.editor.noteId === noteId) {
-    const asset = await pickImageAsset();
-    if (!asset) return false;
-    return ws.editor.editor?.insertImageAsset(asset.src) ?? false;
+async function pickCameraArt(ws) {
+  if (typeof ws.pickTokenArt !== "function") return null;
+  try {
+    const picked = await ws.pickTokenArt();
+    return typeof picked === "string" && picked.trim() ? picked : null;
+  } catch {
+    return null;
   }
-  const note = ws.workspace?.notes?.[noteId];
-  if (!note || !ws.page) return false;
-  const selectedLayout = note.layout === "profile" ? "profile" : "plain";
-  const template = note.template ?? null;
-  const asset = await pickImageAsset();
+}
+
+const pendingPrivateImageAdds = new WeakMap();
+
+export function addImageNote(ws, ids) {
+  const noteId = Array.isArray(ids) ? ids[0] : ids;
+  if (!noteId) return Promise.resolve(false);
+  let pending = pendingPrivateImageAdds.get(ws);
+  if (!pending) {
+    pending = new Map();
+    pendingPrivateImageAdds.set(ws, pending);
+  }
+  if (pending.has(noteId)) return pending.get(noteId);
+  const task = performAddImageNote(ws, noteId);
+  pending.set(noteId, task);
+  const clear = () => {
+    if (pending.get(noteId) === task) pending.delete(noteId);
+  };
+  task.then(clear, clear);
+  return task;
+}
+
+async function performAddImageNote(ws, noteId) {
+  if (ws.editor.isEditing && ws.editor.noteId === noteId) {
+    const editor = ws.editor;
+    const editorInstance = editor.editor;
+    const pageId = ws.page?.id ?? null;
+    const coordinator = editor.coordinator;
+    const transport = editor.transport;
+    const asset = await pickImageAsset({ pick: () => pickCameraArt(ws) });
+    if (!asset?.src) return false;
+    // Revalidate the exact private editor/page after the asynchronous scene picker.
+    if (ws.page?.id !== pageId || ws.editor !== editor || !editor.isEditing
+        || editor.noteId !== noteId || editor.editor !== editorInstance
+        || editor.coordinator !== coordinator || editor.transport !== transport
+        || !editorInstance?.isEditing?.()) return false;
+    return editorInstance.insertImageAsset(asset.src) ?? false;
+  }
+  const pageId = ws.page?.id ?? null;
+  if (!ws.page || !ws.workspace?.notes?.[noteId]) return false;
+  const asset = await pickImageAsset({ pick: () => pickCameraArt(ws) });
   if (!asset?.src) return false;
-  const insertion = imageInsertionForBody(note.body, asset.markdown, {
-    selectedLayout, template
-  });
-  if (!insertion || insertion.body === note.body) return false;
+  if (ws.page?.id !== pageId || !ws.page || !ws.workspace?.notes?.[noteId]) return false;
+  let attempted = false;
   let saved = false;
   await withLease(ws, noteId, async (transport, grant) => {
+    if (ws.page?.id !== pageId) return;
+    const current = ws.workspace?.notes?.[noteId];
+    const body = typeof grant?.body === "string"
+      ? grant.body
+      : (typeof current?.body === "string" ? current.body : "");
+    const selectedLayout = (grant?.layout ?? current?.layout) === "profile" ? "profile" : "plain";
+    const template = normalizeTemplateMeta(grant?.template ?? current?.template ?? null);
+    // The grant's fresh body/revision prevent stale-overwriting text typed or saved while
+    // the picker was open; existing text, images, captions and layouts are preserved.
+    const insertion = imageInsertionForBody(body, asset.markdown, {
+      selectedLayout, template
+    });
+    if (!insertion || insertion.body === body) return;
+    attempted = true;
     const reply = await transport.save({
       noteId,
       sequence: 1,
-      baseRevision: Number.isInteger(grant?.revision) ? grant.revision : note.revision,
+      baseRevision: Number.isInteger(grant?.revision)
+        ? grant.revision : (current?.revision ?? 0),
       body: insertion.body,
       template
     });
@@ -610,7 +829,7 @@ export async function addImageNote(ws, ids) {
   if (saved) {
     ws.reloadWorkspace();
     ws.onChange();
-  } else {
+  } else if (attempted) {
     ui.notifications?.warn(t("JN.Editor.Status.SaveFailed"));
   }
   return saved;

@@ -25,13 +25,16 @@ function makeAdapter({ gm = false, pages = {}, layout = null, activeGM = true } 
     currentUserId: () => (gm ? GM : PLAYER),
     isGM: () => gm,
     hasActiveGM: () => activeGM,
-    randomID: () => "request-1"
+    randomID: () => "request-1",
+    directModeWritable: () => true,
+    isSharedSchemaCurrent: () => true
   });
   return { adapter, requests };
 }
 
 const layoutPage = (overrides = {}) => page({
   id: "Layout0000000001",
+  type: "fvtt-journalinator.layout",
   system: { appearance: null, cards: {}, pins: {}, pinLinks: {} },
   ...overrides
 });

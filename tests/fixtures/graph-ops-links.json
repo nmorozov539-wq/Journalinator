@@ -1,0 +1,47 @@
+{
+  "noteId": "note000000000001",
+  "links": [
+    {
+      "id": "link000000000001",
+      "targetId": "note000000000002",
+      "sourceSide": "right",
+      "targetSide": "left",
+      "sourcePoint": { "x": 1, "y": 0.5 },
+      "targetPoint": { "x": 0, "y": 0.5 },
+      "pins": [],
+      "sourceAnchorId": "main",
+      "targetAnchorId": "main",
+      "sourcePinRef": "",
+      "targetPinRef": "",
+      "routeAnchors": [],
+      "material": "linen",
+      "thickness": 7,
+      "slack": 0.09,
+      "pattern": "continuous",
+      "ends": "standard",
+      "secondaryColor": "",
+      "label": "First thread",
+      "direction": "one",
+      "color": "",
+      "lineStyle": "solid",
+      "origin": "drawn",
+      "edited": false,
+      "createdBy": "user000000000001"
+    },
+    {
+      "id": "link000000000002",
+      "targetId": "note000000000003",
+      "sourceAnchorId": "",
+      "targetAnchorId": "",
+      "pins": [],
+      "routeAnchors": [],
+      "label": "Second thread",
+      "direction": "none",
+      "color": "",
+      "lineStyle": "solid",
+      "origin": "drawn",
+      "edited": false,
+      "createdBy": "user000000000001"
+    }
+  ]
+}

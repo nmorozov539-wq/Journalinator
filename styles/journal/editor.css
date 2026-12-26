@@ -153,3 +153,430 @@
     max-width: calc(100vw - 16px);
   }
 }
+
+/* --- Visual photo + caption editing --------------------------------------------------- */
+.jn-note-editor .jn-image-chrome[hidden] {
+  display: none;
+}
+
+.jn-note-editor .jn-image-chrome {
+  display: flex;
+  justify-content: flex-end;
+  margin: 2px 0 6px;
+}
+
+.jn-note-editor .jn-image-source-toggle {
+  min-height: 24px;
+  padding: 2px 9px;
+  border: 1px solid color-mix(in srgb, var(--jn-line, #3a3a41) 80%, transparent);
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--jn-panel, #252528) 82%, transparent);
+  color: var(--jn-text, #dcdce0);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.jn-note-editor .jn-image-source-toggle:hover,
+.jn-note-editor .jn-image-source-toggle:focus-visible {
+  border-color: var(--jn-acc, #a393f2);
+  background: color-mix(in srgb, var(--jn-acc, #a393f2) 16%, var(--jn-panel, #252528));
+  outline: none;
+}
+
+/* Keep the raw source textarea mounted and focusable for the escape hatch, but out of
+   sight while the visual photo surface owns the paper. */
+.jn-note-editor[data-editor-mode="visual"] .jn-source {
+  position: absolute !important;
+  left: -100000px !important;
+  top: 0 !important;
+  width: 1px !important;
+  height: 1px !important;
+  overflow: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.jn-note-editor .jn-visual-editor {
+  container-type: inline-size;
+  container-name: jn-editor-note;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 20px;
+  color: var(--jn-paper-ink, #3c2b19);
+  font-family: var(--jn-note-font, inherit);
+  font-size: 32px;
+  line-height: 1.5;
+  text-align: left;
+}
+
+.jn-note-editor .jn-visual-editor[hidden] {
+  display: none;
+}
+
+.jn-note-editor .jn-image-text-wrap {
+  min-width: 0;
+}
+
+.jn-note-editor .jn-image-text {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 1.5em;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: text;
+}
+
+.jn-note-editor .jn-image-text:focus-visible {
+  outline: none;
+}
+
+.jn-note-editor .jn-image-media {
+  position: relative;
+  z-index: 1;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  margin: 6px 0 10px;
+  text-align: left;
+}
+
+.jn-note-editor .jn-image-media.layout-inline {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.jn-note-editor .jn-image-media.layout-left,
+.jn-note-editor .jn-image-media.layout-right {
+  display: grid;
+  align-items: stretch;
+  column-gap: 18px;
+  row-gap: 6px;
+}
+
+.jn-note-editor .jn-image-media.layout-left {
+  grid-template-columns: 42% minmax(0, 1fr);
+}
+
+.jn-note-editor .jn-image-media.layout-right {
+  grid-template-columns: minmax(0, 1fr) 42%;
+}
+
+.jn-note-editor .jn-image-media.layout-left .jn-image-frame {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.jn-note-editor .jn-image-media.layout-left .jn-image-caption {
+  grid-column: 2;
+  grid-row: 1;
+  padding-left: 12px;
+}
+
+.jn-note-editor .jn-image-media.layout-right .jn-image-frame {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.jn-note-editor .jn-image-media.layout-right .jn-image-caption {
+  grid-column: 1;
+  grid-row: 1;
+  padding-right: 12px;
+}
+
+.jn-note-editor .jn-image-media .jn-image-tools {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+
+.jn-note-editor .jn-image-frame {
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  line-height: 0;
+  outline: none;
+}
+
+.jn-note-editor .jn-image-frame.selected,
+.jn-note-editor .jn-image-frame:focus-visible {
+  outline: 2px solid var(--jn-acc, #a393f2);
+  outline-offset: 3px;
+}
+
+.jn-note-editor .jn-image-photo {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  filter: none;
+  object-fit: contain;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.jn-note-editor .jn-image-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 84px;
+  color: color-mix(in srgb, var(--jn-paper-ink, #3c2b19) 46%, transparent);
+  font-size: .6em;
+  font-style: italic;
+  line-height: 1.3;
+  text-align: left;
+}
+
+/* Caption: ordinary left-aligned text, never a locked box or permanent border. */
+.jn-note-editor .jn-image-caption {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  align-self: stretch;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 1.5em;
+  margin: 0;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 4px;
+  outline: none;
+  background-color: transparent;
+  box-shadow: none;
+  color: var(--jn-paper-ink, #3c2b19);
+  font-family: inherit;
+  font-size: .68em;
+  font-style: normal;
+  font-weight: 400;
+  line-height: 1.45;
+  letter-spacing: .004em;
+  text-align: left;
+  cursor: text;
+  transition: background-color .16s ease;
+}
+
+.jn-note-editor .jn-image-caption:hover,
+.jn-note-editor .jn-image-caption:focus-within,
+.jn-note-editor .jn-image-caption.is-editing {
+  background-color: color-mix(in srgb, var(--jn-acc, #a393f2) 12%, transparent);
+}
+
+.jn-note-editor .jn-image-caption-preview {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.jn-note-editor .jn-image-caption[data-view="edit"] .jn-image-caption-preview {
+  display: none;
+}
+
+.jn-note-editor .jn-image-caption[data-view="preview"] .jn-image-caption-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  opacity: 0;
+  pointer-events: auto;
+  cursor: text;
+}
+
+.jn-note-editor .jn-image-caption-input {
+  display: block;
+  flex: 1 1 auto;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 1.5em;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  caret-color: currentColor;
+  field-sizing: content;
+}
+
+.jn-note-editor .jn-image-caption-input::placeholder {
+  color: color-mix(in srgb, var(--jn-paper-ink, #3c2b19) 48%, transparent);
+  font-style: italic;
+}
+
+.jn-note-editor .jn-image-caption-input:focus-visible {
+  outline: none;
+}
+
+.jn-note-editor .jn-image-caption-mark {
+  font-size: 0;
+  letter-spacing: 0;
+  color: transparent;
+}
+
+.jn-note-editor .jn-image-caption em {
+  font-style: italic;
+}
+
+.jn-note-editor .jn-image-caption-heading {
+  font-family: var(--jn-note-font, inherit);
+  font-size: 1.35em;
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: .005em;
+  text-align: left;
+}
+
+/* Small translucent tooltip: hover/focus only, never catches the pointer. */
+.jn-note-editor .jn-image-caption-tip {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 9;
+  width: max-content;
+  max-width: 230px;
+  margin: 0;
+  padding: 2px 8px 3px;
+  border: 0;
+  border-radius: 6px;
+  background: rgba(24, 46, 46, .78);
+  box-shadow: 0 3px 10px rgba(12, 26, 26, .22);
+  color: #f1f8f7;
+  font-family: var(--jn-ui-font, system-ui, sans-serif);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  letter-spacing: .01em;
+  white-space: nowrap;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(calc(-100% - 4px));
+  transition: opacity .14s ease, visibility .14s;
+}
+
+.jn-note-editor .jn-image-caption:hover .jn-image-caption-tip,
+.jn-note-editor .jn-image-caption:focus-within .jn-image-caption-tip,
+.jn-note-editor .jn-image-caption-tip.is-visible {
+  opacity: 1;
+  visibility: visible;
+}
+
+.jn-note-editor .jn-image-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  font-family: var(--jn-ui-font, system-ui, sans-serif);
+  font-size: 14px;
+  line-height: 1.15;
+}
+
+.jn-note-editor .jn-image-layout {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1px;
+}
+
+.jn-note-editor .jn-image-layout-btn,
+.jn-note-editor .jn-image-remove-btn {
+  min-height: 28px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: color-mix(in srgb, var(--jn-paper-ink, #3c2b19) 90%, transparent);
+  font: inherit;
+  line-height: 1.15;
+  cursor: pointer;
+}
+
+.jn-note-editor .jn-image-layout-btn:hover,
+.jn-note-editor .jn-image-remove-btn:hover,
+.jn-note-editor .jn-image-layout-btn:focus-visible,
+.jn-note-editor .jn-image-remove-btn:focus-visible {
+  background: color-mix(in srgb, var(--jn-acc, #a393f2) 14%, transparent);
+  color: var(--jn-paper-ink, #3c2b19);
+  outline: none;
+}
+
+.jn-note-editor .jn-image-layout-btn[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--jn-acc, #a393f2) 18%, transparent);
+  color: var(--jn-paper-ink, #3c2b19);
+}
+
+.jn-note-editor .jn-image-layout-btn:disabled,
+.jn-note-editor .jn-image-remove-btn:disabled {
+  opacity: .5;
+  cursor: default;
+}
+
+/* Narrow notes stack the side layout visually and restore it when widened. */
+@container jn-editor-note (max-width: 299.98px) {
+  .jn-note-editor .jn-image-media.layout-left,
+  .jn-note-editor .jn-image-media.layout-right {
+    grid-template-columns: minmax(0, 1fr);
+    column-gap: 0;
+  }
+
+  .jn-note-editor .jn-image-media.layout-left .jn-image-frame,
+  .jn-note-editor .jn-image-media.layout-right .jn-image-frame {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .jn-note-editor .jn-image-media.layout-left .jn-image-caption,
+  .jn-note-editor .jn-image-media.layout-right .jn-image-caption {
+    grid-column: 1;
+    grid-row: 2;
+    padding: 2px 6px;
+  }
+
+  .jn-note-editor .jn-image-media.layout-left .jn-image-tools,
+  .jn-note-editor .jn-image-media.layout-right .jn-image-tools {
+    grid-column: 1 / -1;
+    grid-row: 3;
+  }
+}

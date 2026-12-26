@@ -16,6 +16,7 @@
  * Constructor options:
  * - `transport`       NoteEditTransport. Omit to lazily build the socket adapter.
  * - `drafts`          DraftStore. Omit for the default per-origin/world/user store; `null` disables.
+ * - `claimResolutions` ClaimResolutionStore for durable resolved/dismissed claims (default scoped).
  * - `onState(status)` Called after every session status change.
  * - `onClose(info)`   Called after a successful close with `{noteId, reason, result}`.
  * - `onRequestEdit(id)` Host hint after a forced/lost lease, so it can request editing again.
@@ -31,17 +32,21 @@ import { registerEditorDocument, unregisterEditorDocument } from "../edit-sessio
 import { NoteEditorSession } from "../editor/session.mjs";
 import { DraftStore } from "../editor/drafts.mjs";
 import { SourceSurface } from "../editor/source-surface.mjs";
+import { ImageEditor, standaloneImageInsertionInText } from "../editor/image-editor.mjs";
 import { createSecondaryRow } from "../editor/toolbar.mjs";
 import { copyToClipboard } from "../editor/recovery.mjs";
 import { createSocketTransport } from "../editor/socket-transport.mjs";
 import { parseDocument } from "../document/parse.mjs";
+import { imageSections } from "../document/image-layout.mjs";
 import { normalizeTemplateMeta } from "../templates.mjs";
-import { buildImageDialog, buildImageMarkdown, validateImageSource } from "./image-dialog.mjs";
+import { buildImageDialog, buildImageMarkdown, imageInsertionForBody, validateImageSource } from "./image-dialog.mjs";
+import { directPastedImageUrl, isDataImageUrl, pastedHttpUrl, probeImageUrl } from "../image-url.mjs";
 import { resolveSkin } from "../skins/registry.mjs";
 import { t as defaultT } from "../i18n.mjs";
 import { getTabSessionId, randomId } from "./editor/session-id.mjs";
 import { STATUS_KEYS, statusPresentation } from "./editor/status.mjs";
 import { recoverDraft } from "./editor/draft-recovery.mjs";
+import { ClaimResolutionStore } from "./editor/claim-recovery.mjs";
 
 export { TAB_SESSION_ID_KEY, getTabSessionId } from "./editor/session-id.mjs";
 
@@ -67,6 +72,15 @@ function isNonEmptyTitle(parsed) {
     && typeof parsed.title.text === "string" && parsed.title.text.trim().length > 0);
 }
 
+/** A pasted single direct image URL becomes standalone Markdown via the existing builder. */
+function pastedImageMarkdown(text) {
+  const src = directPastedImageUrl(text);
+  if (!src) return null;
+  const validation = validateImageSource(src);
+  if (!validation.ok || !validation.src) return null;
+  return buildImageMarkdown({ src: validation.src });
+}
+
 const TERMINAL_STATES = new Set(["closed", "disposed"]);
 // States in which an editor must never ask the host to reopen/acquire again. A done/escape
 // close, a GM force-unlock and a lost lease all end the editing session; only a failed close
@@ -78,21 +92,36 @@ export default class NoteEditor {
    * @param {Object} [options] See the module header for the full option contract.
    */
   constructor(options = {}) {
+    this._directSharedEditor = options.directShared === true;
     this._transportOption = options.transport ?? null;
     this._transport = this._transportOption;
     this._transportPromise = null;
     this._draftOption = options.drafts;
     this._drafts = null;
     this._draftsCreated = false;
+    // Durable claim resolutions (resolved/dismissed) scoped like drafts. Injectable for tests;
+    // lazily built from localStorage in `_ensureClaimResolutions`.
+    this._resolutionOption = options.claimResolutions ?? null;
+    this._claimResolutions = null;
+    this._claimResolutionsCreated = false;
 
     this._onState = typeof options.onState === "function" ? options.onState : null;
     this._onClose = typeof options.onClose === "function" ? options.onClose : null;
     this._onRequestEdit = typeof options.onRequestEdit === "function" ? options.onRequestEdit : null;
     this._onSend = typeof options.onSend === "function" ? options.onSend : null;
     this._onNoteChanged = typeof options.onNoteChanged === "function" ? options.onNoteChanged : null;
+    this._onContentChange = typeof options.onContentChange === "function"
+      ? options.onContentChange : null;
     this._t = typeof options.t === "function" ? options.t : defaultT;
     this._now = typeof options.now === "function" ? options.now : () => Date.now();
     this._imageDialogFactory = typeof options.imageDialog === "function" ? options.imageDialog : null;
+    this._probeImageUrl = typeof options.probeImageUrl === "function"
+      ? options.probeImageUrl : probeImageUrl;
+    this._imageLabel = (key, fallback) => {
+      let value = null;
+      try { value = this._t(key); } catch { value = null; }
+      return typeof value === "string" && value && value !== key ? value : fallback;
+    };
 
     this.root = document.createElement("div");
     this.root.className = "jn-note-editor";
@@ -101,6 +130,14 @@ export default class NoteEditor {
     this._session = null;
     this._sessionId = null;
     this._source = null;
+    this._imageEditor = null;
+    this._imageSourceMode = false;
+    this._pendingImageEdit = null;
+    this._pendingImageInsert = false;
+    this._pendingImagePaste = null;
+    this._imagePasteUndo = [];
+    this._imagePasteRedo = [];
+    this._applyingImagePasteHistory = false;
     this._ui = null;
     this._parsed = null;
     this._selectedLayout = "plain";
@@ -111,6 +148,9 @@ export default class NoteEditor {
     this._storageUnavailable = false;
     this._pendingPasteIds = [];
     this._hint = null;
+    // Claim ids the author chose to leave alone during this app session. A fresh app/reload
+    // may offer them again until they expire or are resolved.
+    this._dismissedClaims = new Set();
 
     this._activated = false;
     this._hookStateId = null;
@@ -119,6 +159,7 @@ export default class NoteEditor {
     this._onPointerDownOutside = null;
     this._closing = false;
     this._closePromise = null;
+    this._openSeq = 0;
   }
 
   /** Borrowed by appearance writes; only the session may release this lease. */
@@ -219,6 +260,7 @@ export default class NoteEditor {
       }
     }
 
+    const openSeq = ++this._openSeq;
     this.noteId = noteId;
     let resolved = note;
     if (resolved === undefined) {
@@ -249,42 +291,60 @@ export default class NoteEditor {
     try {
       transport = await this._ensureTransport();
     } catch (error) {
+      if (this._openSeq !== openSeq) {
+        return { ok: false, type: "error", reason: "closed" };
+      }
       this._reportError(error);
       this.noteId = null;
       return { ok: false, type: "error", reason: "transport" };
     }
+    if (this._openSeq !== openSeq) {
+      // Closed/replaced while setup was still pending; never mount a stale surface.
+      return { ok: false, type: "error", reason: "closed" };
+    }
 
     let recoveryBody = null;
-    if (drafts && this._draftAvailable()) {
-      let draft = null;
+    const draftsAvailable = drafts && this._draftAvailable();
+    let draft = null;
+    if (draftsAvailable) {
       try {
         draft = drafts.load(noteId, sessionId);
       } catch (error) {
         this._reportError(error);
         draft = null;
       }
-      if (draft) {
-        const outcome = await recoverDraft({
-          draft,
-          note: confirmed,
-          exists,
-          drafts,
-          sessionId,
-          noteId,
-          transport,
-          t: this._t,
-          now: this._now,
-          host: globalThis.document?.body ?? this.root,
-          onDialog: dialog => { this._recoveryDialog = dialog; }
-        });
-        if (!outcome.proceed) {
-          this.noteId = null;
-          return { ok: false, type: "recovery", reason: outcome.reason ?? "deferred" };
-        }
-        if (outcome.note) confirmed = outcome.note;
-        if (outcome.exists !== undefined) exists = outcome.exists;
-        if (typeof outcome.body === "string") recoveryBody = outcome.body;
+    }
+    // Shared save claims are recovery evidence even when this tab has no local draft (for
+    // example the losing save came from another tab). Show them before the lease so a restore
+    // is an explicit choice.
+    {
+      const outcome = await recoverDraft({
+        draft,
+        note: confirmed,
+        exists,
+        drafts: drafts ?? { remove() { return false; } },
+        sessionId,
+        noteId,
+        transport,
+        t: this._t,
+        now: this._now,
+        host: globalThis.document?.body ?? this.root,
+        onDialog: dialog => { this._recoveryDialog = dialog; },
+        includeClaims: true,
+        dismissedClaims: this._dismissedClaims,
+        resolutions: this._ensureClaimResolutions(),
+        resolveAuthor: authorId => globalThis.game?.users?.get?.(authorId)?.name ?? authorId
+      });
+      if (this._openSeq !== openSeq) {
+        return { ok: false, type: "error", reason: "closed" };
       }
+      if (!outcome.proceed) {
+        this.noteId = null;
+        return { ok: false, type: "recovery", reason: outcome.reason ?? "deferred" };
+      }
+      if (outcome.note) confirmed = outcome.note;
+      if (outcome.exists !== undefined) exists = outcome.exists;
+      if (typeof outcome.body === "string") recoveryBody = outcome.body;
     }
 
     if (!exists) {
@@ -310,6 +370,7 @@ export default class NoteEditor {
       transport,
       drafts,
       clientSessionId: sessionId,
+      directShared: this._directSharedEditor,
       now: this._now,
       onState: status => {
         if (this._session === session) this._handleSessionState(status);
@@ -377,6 +438,7 @@ export default class NoteEditor {
   /** Re-parses local source and applies any clean remote body/appearance updates. */
   refresh() {
     if (!this._session) return this;
+    const previousBody = this._source?.getValue() ?? this._session.body;
     const noteId = this.noteId ?? this._session.noteId;
     let raw = null;
     try {
@@ -393,7 +455,7 @@ export default class NoteEditor {
           layout: note.layout,
           skin: note.skin,
           template: note.template
-        });
+        }, { adoptCleanBody: true });
       }
     }
     if (this._session.layout) this._selectedLayout = this._session.layout;
@@ -402,6 +464,9 @@ export default class NoteEditor {
     if (this._source && !this._source.isComposing()
         && this._source.getValue() !== this._session.body) {
       this._source.setValue(this._session.body, { preserveSelection: true });
+    }
+    if ((this._source?.getValue() ?? this._session.body) !== previousBody) {
+      this._resetImagePasteHistory();
     }
     this._updateDocumentState();
     this._renderStatus(this._session.status());
@@ -428,16 +493,41 @@ export default class NoteEditor {
     if (this._closing) return this._closePromise;
     const session = this._session;
     if (!session) {
+      // There may be an open still resolving recovery/transport: abort it too.
+      this._openSeq += 1;
+      this.noteId = null;
       return { ok: true, type: "closed", released: false };
     }
 
     this._closing = true;
-    this._closePromise = this._closeSession(session, reason);
+    const promise = this._closeSession(session, reason);
+    this._closePromise = promise;
     try {
-      return await this._closePromise;
+      return await promise;
     } finally {
-      this._closePromise = null;
+      if (this._closePromise === promise) this._closePromise = null;
     }
+  }
+
+  /**
+   * Local-only teardown for a lost/removed page. Disposes the session without sending
+   * `end` or saving to the gone document; the session writes its recovery draft first.
+   */
+  discard({ reason = "discard" } = {}) {
+    this._openSeq += 1;
+    const session = this._session;
+    if (!session) {
+      this.noteId = null;
+      return { ok: true, type: "closed", released: false };
+    }
+    const result = { ok: true, type: "closed", released: false };
+    try {
+      session.dispose();
+    } catch (error) {
+      this._reportError(error);
+    }
+    if (this._session === session) this._finishClose({ reason, result });
+    return result;
   }
 
   async _closeSession(session, reason) {
@@ -447,9 +537,11 @@ export default class NoteEditor {
       result = await session.close({ release: !localOnly });
     } catch (error) {
       // A failed close is retryable; do not leave the guard stuck on.
-      this._closing = false;
+      if (this._session === session) this._closing = false;
       throw error;
     }
+    // A discard or replacement may have finished this session while close was in flight.
+    if (this._session !== session) return result;
     const ended = result?.type === "noteEditEnded"
       || result?.type === "closed"
       || (result?.ok === true && result?.released === false && TERMINAL_STATES.has(session.state));
@@ -472,6 +564,10 @@ export default class NoteEditor {
    * other editor behaviour changes.
    */
   focusAtPoint(clientX, clientY) {
+    if (this.root.dataset.editorMode === "visual"
+        && this._imageEditor?.focusAtPoint?.(clientX, clientY)) {
+      return true;
+    }
     if (!this._source || typeof this._source.caretOffsetFromPoint !== "function") return false;
     const offset = this._source.caretOffsetFromPoint(clientX, clientY);
     this._source.focusRange(offset, offset);
@@ -510,7 +606,7 @@ export default class NoteEditor {
     this._onPointerDownOutside = event => {
       if (!this._session || this._closing) return;
       if (event.button !== 0) return;
-      if (this._source?.isComposing()) return;
+      if (this._source?.isComposing() || this._imageEditor?.isComposing()) return;
       if (this._isOwnUi(event.target)) return;
       void this.close({ reason: "outside" });
     };
@@ -535,12 +631,17 @@ export default class NoteEditor {
     if (controls) {
       return !controls.dataset.noteId || controls.dataset.noteId === this.noteId;
     }
+    const imageAdd = target.closest?.(".jn-card-image-add");
+    if (imageAdd) {
+      const card = imageAdd.closest?.(".jn-card");
+      return !card?.dataset?.id || card.dataset.id === this.noteId;
+    }
     const popover = target.closest?.(".jn-note-popover");
     if (popover) {
       return !popover.dataset.noteId || popover.dataset.noteId === this.noteId;
     }
     return Boolean(target.closest?.(
-      ".jn-image-dialog, #file-picker, .file-picker, .filepicker, "
+      ".jn-token-pick-overlay, .jn-image-dialog, #file-picker, .file-picker, .filepicker, "
       + ".jn-recovery, .jn-history-overlay, .jn-history-dialog, "
       + ".jn-lock-unlock, .journalinator-transfer, .jn-transfer-panel"
     ));
@@ -565,6 +666,16 @@ export default class NoteEditor {
     hint.setAttribute("role", "note");
     hint.hidden = true;
 
+    const imageChrome = document.createElement("div");
+    imageChrome.className = "jn-image-chrome";
+    imageChrome.hidden = true;
+    const sourceToggle = document.createElement("button");
+    sourceToggle.type = "button";
+    sourceToggle.className = "jn-image-source-toggle";
+    sourceToggle.dataset.jnImageAction = "source";
+    sourceToggle.addEventListener("click", () => this.toggleImageSource());
+    imageChrome.appendChild(sourceToggle);
+
     const surfaceHost = document.createElement("div");
     surfaceHost.className = "jn-editor-surface-host";
     surfaceHost.style.position = "relative";
@@ -583,7 +694,13 @@ export default class NoteEditor {
         if (!event?.id) return;
         this._session?.addEventIds([event.id]);
         this._pasteFlushPending = true;
-      }
+      },
+      allowImagePaste: () => this.root.dataset.editorMode !== "visual" && !this._imageSourceMode,
+      pasteImageMarkdown: text => pastedImageMarkdown(text),
+      imagePastePlan: text => this._imagePastePlan(text),
+      onImagePasteWarning: warning => this._notifyImagePasteWarning(warning),
+      beforeImagePaste: context => this._beforeImagePaste(context),
+      afterImagePaste: context => this._afterImagePaste(context)
     });
     source.mount(surfaceHost);
     source.textarea.addEventListener("keydown", event => this._handleKeydown(event));
@@ -594,25 +711,110 @@ export default class NoteEditor {
       else Promise.resolve().then(() => this.selectPlaceholderAtCaret());
     });
 
+    const imageEditor = new ImageEditor({
+      t: this._t,
+      onBodyChange: ({ body, focus }) => this._applyVisualBody(body, focus),
+      pasteImageMarkdown: text => pastedImageMarkdown(text),
+      imagePastePlan: text => this._imagePastePlan(text),
+      onImagePasteWarning: warning => this._notifyImagePasteWarning(warning),
+      beforeImagePaste: context => this._beforeImagePaste(context),
+      afterImagePaste: context => this._afterImagePaste(context),
+      onEditHistory: entry => this._recordVisualEditHistory(entry)
+    });
+    imageEditor.root.addEventListener("keydown", event => this._handleKeydown(event));
+    surfaceHost.appendChild(imageEditor.root);
+
     this.root.replaceChildren(
       secondary.element,
       hint,
+      imageChrome,
       surfaceHost
     );
     this.root.dataset.noteId = this.noteId ?? "";
     this.root.classList.add("jn-note-editor-root");
 
     this._source = source;
-    this._ui = { secondary, hint, surfaceHost };
+    this._imageEditor = imageEditor;
+    this._ui = { secondary, hint, imageChrome, sourceToggle, surfaceHost, imageEditor: imageEditor.root };
+  }
+
+  // --- Image paste planning -------------------------------------------------------------
+
+  _imagePastePlan(text) {
+    const direct = pastedImageMarkdown(text);
+    if (direct) return { kind: "markdown", markdown: direct };
+    if (isDataImageUrl(text)) {
+      let warning = "JN.Editor.DataImagePasteWarning";
+      try {
+        const translated = this._t(warning);
+        if (typeof translated === "string" && translated) warning = translated;
+      } catch {
+        warning = "Paste image data is not inserted. Copy a web link instead.";
+      }
+      return { kind: "blocked", warning };
+    }
+    const url = pastedHttpUrl(text);
+    if (!url) return null;
+    const validation = validateImageSource(url);
+    if (!validation.ok || !validation.src) return null;
+    const markdownOnLoad = buildImageMarkdown({ src: validation.src });
+    let promise;
+    try {
+      promise = Promise.resolve(this._probeImageUrl(validation.src)).then(Boolean, () => false);
+    } catch {
+      promise = Promise.resolve(false);
+    }
+    return {
+      kind: "probe",
+      url: validation.src,
+      linkText: String(text).trim(),
+      markdownOnLoad,
+      promise
+    };
+  }
+
+  _notifyImagePasteWarning(warning) {
+    const message = typeof warning === "string" ? warning : "";
+    if (!message) return;
+    const notifications = globalThis.ui?.notifications;
+    if (typeof notifications?.warn === "function") {
+      notifications.warn(message);
+      return;
+    }
+    this._setHint(message);
   }
 
   // --- Input and document state ----------------------------------------------------------
 
   _handleInput(event) {
     if (!this._session) return;
+    const hadEditableImages = this._imageEditor?.hasEditableImages === true;
+    const paste = this._pendingImagePaste;
+    const automaticPaste = Boolean(paste && !this._applyingImagePasteHistory);
+    const previousBody = this._session.body;
     this._session.setBody(event.value, { composing: event.composing });
+    if (event.value !== previousBody) {
+      this._onContentChange?.({ noteId: this.noteId, body: event.value, previousBody });
+    }
     this._template = this._session.template;
     this._updateDocumentState();
+    if (!hadEditableImages
+        && this._imageEditor?.hasEditableImages
+        && !this._pendingImageEdit
+        && !this._pendingImageInsert
+        && !this._pendingImagePaste
+        && !this._imageSourceMode) {
+      // A photo typed directly into the raw Markdown escape hatch keeps the source view
+      // open; the Markdown/Done toggle switches to the visual photo surface explicitly.
+      this._imageSourceMode = true;
+      this._syncImageMode();
+    }
+    if (!this._applyingImagePasteHistory && !automaticPaste) {
+      this._resetImagePasteHistory();
+    }
+    if (automaticPaste && paste.origin === "source") {
+      this._finishImagePaste(paste, this._source.getValue());
+    }
     this._clearHint();
     if (!event.composing) this._flushPasteEvents();
   }
@@ -634,6 +836,10 @@ export default class NoteEditor {
     const body = this._source.getValue();
     this._parsed = parseDocument(body, { selectedLayout, template });
     this._source.updateParsed(this._parsed);
+    if (this._imageEditor && !this._pendingImageEdit) {
+      this._imageEditor.update(body, { readOnly: this._readOnly, parsed: this._parsed });
+    }
+    this._syncImageMode();
     // Publishes the same parse the editor uses for placeholder/title state. The sizing reader
     // validates body/layout/template and the mounted element before reusing it.
     if (this.noteId) {
@@ -644,6 +850,194 @@ export default class NoteEditor {
         parsed: this._parsed
       });
     }
+  }
+
+  // --- Visual photo/caption mode ---------------------------------------------------------
+
+  _applyVisualBody(nextBody, focus = null) {
+    if (!this._source || !this._imageEditor || !this._session) return false;
+    if (this._readOnly) return false;
+    const body = this._source.getValue();
+    if (nextBody === body) {
+      if (focus) this._imageEditor._focusDescriptor?.(focus);
+      return true;
+    }
+    let prefix = 0;
+    const limit = Math.min(body.length, nextBody.length);
+    while (prefix < limit && body[prefix] === nextBody[prefix]) prefix += 1;
+    let suffix = 0;
+    while (suffix < limit - prefix
+      && body[body.length - 1 - suffix] === nextBody[nextBody.length - 1 - suffix]) {
+      suffix += 1;
+    }
+    const start = prefix;
+    const end = body.length - suffix;
+    const text = nextBody.slice(prefix, nextBody.length - suffix);
+    this._pendingImageEdit = { focus };
+    try {
+      this._source.replaceRange(start, end, text);
+    } finally {
+      this._pendingImageEdit = null;
+    }
+    if (!this._source || !this._imageEditor) return false;
+    const current = this._source.getValue();
+    this._imageEditor.update(current, { readOnly: this._readOnly, focus });
+    this._syncImageMode();
+    const paste = this._pendingImagePaste;
+    if (paste?.origin === "visual" && !this._applyingImagePasteHistory) {
+      this._finishImagePaste(paste, current);
+    }
+    this._clearHint();
+    return true;
+  }
+
+  _syncImageMode() {
+    if (!this._ui || !this._imageEditor) return;
+    const hasImages = this._imageEditor.hasEditableImages;
+    const visual = hasImages && !this._imageSourceMode;
+    this.root.dataset.editorMode = visual ? "visual" : "source";
+    this.root.classList.toggle("jn-image-visual", visual);
+    this._imageEditor.setVisible(visual);
+    this._ui.imageChrome.hidden = !hasImages;
+    const toggle = this._ui.sourceToggle;
+    toggle.textContent = visual
+      ? this._imageLabel("JN.Image.Source", "Markdown")
+      : this._imageLabel("JN.Image.Edit", "Edit caption");
+    toggle.setAttribute("aria-pressed", String(!visual));
+    toggle.title = toggle.textContent;
+    if (hasImages) {
+      if (visual) this._source.root.setAttribute("aria-hidden", "true");
+      else this._source.root.removeAttribute("aria-hidden");
+    } else {
+      this._source.root.removeAttribute("aria-hidden");
+    }
+  }
+
+  toggleImageSource() {
+    if (!this._source || !this._imageEditor) return this;
+    const hasImages = this._imageEditor.hasEditableImages;
+    if (!hasImages) return this;
+    this._imageSourceMode = !this._imageSourceMode;
+    this._syncImageMode();
+    if (this._imageSourceMode) {
+      this._source.focus();
+    } else {
+      try { this._source.textarea.blur(); } catch { /* constrained */ }
+    }
+    return this;
+  }
+
+  // --- Automatic image-paste state and scoped undo/redo --------------------------------
+
+  _beforeImagePaste(context) {
+    this._pendingImagePaste = context;
+  }
+
+  _afterImagePaste(context) {
+    if (this._pendingImagePaste === context) this._pendingImagePaste = null;
+  }
+
+  _resetImagePasteHistory() {
+    this._imagePasteUndo = [];
+    this._imagePasteRedo = [];
+  }
+
+  _recordVisualEditHistory(entry) {
+    if (!this.isEditing() || !entry
+        || typeof entry.before !== "string" || typeof entry.after !== "string"
+        || entry.before === entry.after) return;
+    this._imagePasteUndo.push({
+      before: entry.before,
+      after: entry.after,
+      beforeFocus: entry.beforeFocus ?? null,
+      afterFocus: entry.afterFocus ?? null
+    });
+    this._imagePasteRedo = [];
+  }
+
+  _imagePasteAfterFocus(context, afterBody) {
+    if (context.afterFocus) return context.afterFocus;
+    const markdownStart = Number.isFinite(context.markdownStart) ? context.markdownStart : -1;
+    const sections = imageSections(afterBody);
+    let index = sections.findIndex(section => section.start === markdownStart);
+    if (index < 0) index = Math.max(0, sections.length - 1);
+    return { kind: "gap", index: index + 1, offset: 0 };
+  }
+
+  _focusImagePasteTarget(focus) {
+    if (!focus) return;
+    if (focus.kind === "source") {
+      const start = Number.isFinite(focus.start) ? focus.start : 0;
+      const end = Number.isFinite(focus.end) ? focus.end : start;
+      this._source?.focusRange(start, end);
+      return;
+    }
+    if (focus.kind === "gap") {
+      this._imageEditor?._focusDescriptor?.(focus);
+    }
+  }
+
+  _finishImagePaste(context, afterBody) {
+    if (this._pendingImagePaste === context) this._pendingImagePaste = null;
+    if (!context || typeof afterBody !== "string" || afterBody === context.before) return;
+    if (context.origin === "source") {
+      // Automatic conversion behaves like camera insertion: enter the visible photo editor
+      // immediately instead of treating the new picture as raw-typed Markdown.
+      this._imageSourceMode = false;
+      this._syncImageMode();
+    }
+    const afterFocus = this._imagePasteAfterFocus(context, afterBody);
+    this._focusImagePasteTarget(afterFocus);
+    this._imagePasteUndo.push({
+      before: context.before,
+      after: afterBody,
+      beforeFocus: context.beforeFocus ?? null,
+      afterFocus
+    });
+    this._imagePasteRedo = [];
+  }
+
+  _applyImagePasteHistoryEntry(entry, direction) {
+    if (!this._source || !this._session || !this._imageEditor || !this.isEditing()) return false;
+    const current = this._source.getValue();
+    const expected = direction === "undo" ? entry.after : entry.before;
+    if (current !== expected) return false;
+    const target = direction === "undo" ? entry.before : entry.after;
+    const focus = direction === "undo" ? entry.beforeFocus : entry.afterFocus;
+    this._applyingImagePasteHistory = true;
+    try {
+      this._imageSourceMode = false;
+      if (current !== target && !this._applyVisualBody(target, null)) return false;
+      this._syncImageMode();
+      this._focusImagePasteTarget(focus);
+      return true;
+    } finally {
+      this._applyingImagePasteHistory = false;
+    }
+  }
+
+  _handleImagePasteHistoryKey(event) {
+    const key = String(event.key ?? "").toLowerCase();
+    if (!(event.ctrlKey || event.metaKey) || event.altKey) return false;
+    const redo = (key === "z" && event.shiftKey) || (key === "y" && !event.shiftKey);
+    const undo = key === "z" && !event.shiftKey;
+    if (!undo && !redo) return false;
+    if (this._source?.isComposing() || this._imageEditor?.isComposing()) return false;
+    if (!this._source || !this._session || !this.isEditing()) return false;
+    const stack = undo ? this._imagePasteUndo : this._imagePasteRedo;
+    const entry = stack.at(-1);
+    if (!entry) return false;
+    const current = this._source.getValue();
+    const expected = undo ? entry.after : entry.before;
+    if (current !== expected) {
+      this._resetImagePasteHistory();
+      return false;
+    }
+    if (!this._applyImagePasteHistoryEntry(entry, undo ? "undo" : "redo")) return false;
+    stack.pop();
+    (undo ? this._imagePasteRedo : this._imagePasteUndo).push(entry);
+    event.preventDefault();
+    return true;
   }
 
   _setHint(text) {
@@ -741,23 +1135,137 @@ export default class NoteEditor {
     const selection = this._source.getSelection();
     const parsed = this._currentParse();
     const slot = parsed.placeholderSlots?.image ? parsed.placeholderRanges?.image : null;
-    return this.#insertImageMarkdown(buildImageMarkdown({ src: validation.src }), selection, slot);
+    return this.#insertImageMarkdown(buildImageMarkdown({ src: validation.src }), selection, slot,
+      { standalone: true });
   }
 
-  #insertImageMarkdown(markdown, selection, slot) {
+  #recordImageHistory(before, after, beforeFocus, afterFocus) {
+    if (typeof before !== "string" || typeof after !== "string" || before === after) return;
+    this._imagePasteUndo.push({
+      before,
+      after,
+      beforeFocus: beforeFocus ?? null,
+      afterFocus: afterFocus ?? null
+    });
+    this._imagePasteRedo = [];
+  }
+
+  #insertImageMarkdown(markdown, selection, slot, { standalone = false } = {}) {
     if (!this._source || !this._session || !this.isEditing()) return false;
     const value = String(markdown ?? "");
     if (!value) return false;
-    if (slot) {
-      this._source.replaceRange(slot.start, slot.end, value);
-      this._focusFollowing(slot.start + value.length);
-    } else {
-      this._source.replaceRange(selection.start, selection.end, value);
-      const caret = selection.start + value.length;
-      this._source.focusRange(caret, caret);
+    const before = this._source.getValue();
+    const visual = this.root.dataset.editorMode === "visual"
+      && this._imageEditor && !this._imageSourceMode;
+    const visualFocus = visual ? (this._imageEditor.activeFocus?.() ?? null) : null;
+    const sourceFocus = { kind: "source", start: selection.start, end: selection.end };
+    const beforeFocus = visual ? visualFocus : sourceFocus;
+
+    if (!slot && visual) {
+      // Visual mode owns unsaved gap/caption text in the same Markdown source. Insert into
+      // the active gap caret when known; otherwise append a standalone paragraph. Never
+      // reuse a stale hidden-source selection, and retain caption/layout content.
+      const gapInsertion = this._imageEditor.insertStandaloneImageAtActiveGap?.(value) ?? null;
+      let nextBody = null;
+      if (gapInsertion?.body) {
+        nextBody = gapInsertion.body;
+      } else {
+        const insertion = imageInsertionForBody(before, value, {
+          selectedLayout: this._selectedLayout ?? this._session?.layout ?? "plain",
+          template: this._template ?? this._session?.template ?? null
+        });
+        if (!insertion || insertion.body === before) return false;
+        nextBody = insertion.body;
+      }
+      this._pendingImageInsert = true;
+      try {
+        if (!this._applyVisualBody(nextBody, null)) return false;
+      } finally {
+        this._pendingImageInsert = false;
+      }
+      const after = this._source.getValue();
+      if (after === before) return false;
+      let afterFocus = visualFocus;
+      if (gapInsertion) {
+        const target = gapInsertion.focus;
+        if (target?.kind === "body") this._imageEditor._focusDescriptor?.(target);
+        else if (target) this._focusImagePasteTarget(target);
+        afterFocus = this._imageEditor.activeFocus?.() ?? target ?? visualFocus;
+      } else if (!afterFocus) {
+        const sections = imageSections(after);
+        const markdownStart = nextBody.lastIndexOf(value);
+        let index = sections.findIndex(section => section.start === markdownStart);
+        if (index < 0) index = Math.max(0, sections.length - 1);
+        afterFocus = { kind: "gap", index: index + 1, offset: 0 };
+        this._focusImagePasteTarget(afterFocus);
+      }
+      this._imageSourceMode = false;
+      this._clearHint();
+      this._updateDocumentState();
+      this.#recordImageHistory(before, after, beforeFocus, afterFocus);
+      return true;
     }
+
+    let afterFocus = sourceFocus;
+    let standaloneSource = false;
+    this._pendingImageInsert = true;
+    try {
+      if (slot) {
+        this._source.replaceRange(slot.start, slot.end, value);
+        this._focusFollowing(slot.start + value.length);
+        const current = this._source.getSelection();
+        afterFocus = { kind: "source", start: current.start, end: current.end };
+      } else if (standalone) {
+        const selectionStart = Math.max(0, Math.min(before.length, selection.start));
+        const selectionEnd = Math.max(selectionStart, Math.min(before.length, selection.end));
+        const nextBody = standaloneImageInsertionInText(before, selectionStart, selectionEnd, value);
+        if (!nextBody || nextBody === before) return false;
+        let prefix = 0;
+        const limit = Math.min(before.length, nextBody.length);
+        while (prefix < limit && before[prefix] === nextBody[prefix]) prefix += 1;
+        let suffix = 0;
+        while (suffix < limit - prefix
+          && before[before.length - 1 - suffix] === nextBody[nextBody.length - 1 - suffix]) {
+          suffix += 1;
+        }
+        this._source.replaceRange(prefix, before.length - suffix,
+          nextBody.slice(prefix, nextBody.length - suffix));
+        afterFocus = { kind: "source", start: selectionStart, end: selectionEnd };
+        standaloneSource = true;
+      } else {
+        this._source.replaceRange(selection.start, selection.end, value);
+        const caret = selection.start + value.length;
+        this._source.focusRange(caret, caret);
+        const current = this._source.getSelection();
+        afterFocus = { kind: "source", start: current.start, end: current.end };
+      }
+    } finally {
+      this._pendingImageInsert = false;
+    }
+    if (this._imageEditor?.hasEditableImages) this._imageSourceMode = false;
     this._clearHint();
     this._updateDocumentState();
+    const after = this._source.getValue();
+    let finalFocus = afterFocus;
+    if (standaloneSource && this.root.dataset.editorMode === "visual") {
+      this._imageEditor._focusDescriptor?.({ kind: "body", offset: afterFocus.start });
+      finalFocus = this._imageEditor.activeFocus?.() ?? sourceFocus;
+    } else if (standaloneSource) {
+      this._source.focusRange(afterFocus.start, afterFocus.end);
+      finalFocus = sourceFocus;
+    } else if (this.root.dataset.editorMode === "visual") {
+      const sections = imageSections(after);
+      if (sections.length) {
+        const markdownStart = slot ? slot.start : selection.start;
+        let index = sections.findIndex(section =>
+          section.start === markdownStart
+          || (section.start <= markdownStart && markdownStart <= section.end));
+        if (index < 0) index = sections.length - 1;
+        finalFocus = { kind: "gap", index: index + 1, offset: 0 };
+        this._focusImagePasteTarget(finalFocus);
+      }
+    }
+    this.#recordImageHistory(before, after, beforeFocus, finalFocus);
     return true;
   }
 
@@ -829,7 +1337,8 @@ export default class NoteEditor {
   _handleKeydown(event) {
     // Board shortcuts never see textarea keystrokes, regardless of which key it is.
     event.stopPropagation();
-    if (event.isComposing || this._source?.isComposing()) return;
+    if (event.isComposing || this._source?.isComposing() || this._imageEditor?.isComposing()) return;
+    if (this._handleImagePasteHistoryKey(event)) return;
 
     if ((event.ctrlKey || event.metaKey) && String(event.key).toLowerCase() === "s") {
       event.preventDefault();
@@ -948,6 +1457,7 @@ export default class NoteEditor {
 
     this._readOnly = view.readOnly;
     if (this._source) this._source.textarea.readOnly = view.readOnly;
+    this._imageEditor?.setReadOnly(view.readOnly);
     this.root.dataset.state = visualState;
   }
 
@@ -1014,6 +1524,33 @@ export default class NoteEditor {
     return this._drafts;
   }
 
+  /**
+   * Durable claim resolutions scoped like the default drafts store. Returns null when storage is
+   * unavailable; claim recovery still works for this open but cannot remember resolutions.
+   */
+  _ensureClaimResolutions() {
+    if (this._claimResolutionsCreated) return this._claimResolutions;
+    this._claimResolutionsCreated = true;
+    if (this._resolutionOption) {
+      this._claimResolutions = this._resolutionOption;
+      return this._claimResolutions;
+    }
+    try {
+      this._claimResolutions = new ClaimResolutionStore({
+        origin: globalThis.location?.origin ?? "",
+        worldId: globalThis.game?.world?.id ?? "",
+        userId: globalThis.game?.user?.id ?? "",
+        canvasId: "shared",
+        storage: globalThis.localStorage ?? null,
+        now: this._now
+      });
+    } catch (error) {
+      this._reportError(error);
+      this._claimResolutions = null;
+    }
+    return this._claimResolutions;
+  }
+
   async _ensureTransport() {
     if (this._transport) return this._transport;
     if (!this._transportPromise) {
@@ -1047,7 +1584,16 @@ export default class NoteEditor {
     if (noteId) unregisterEditorDocument(noteId, this.root);
     this._removeOutsideDismiss();
     this._source?.destroy();
+    this._imageEditor?.destroy();
     this._source = null;
+    this._imageEditor = null;
+    this._imageSourceMode = false;
+    this._pendingImageEdit = null;
+    this._pendingImageInsert = false;
+    this._pendingImagePaste = null;
+    this._imagePasteUndo = [];
+    this._imagePasteRedo = [];
+    this._applyingImagePasteHistory = false;
     this._ui = null;
     this._parsed = null;
     this._template = null;

@@ -6,6 +6,8 @@
  * gesture, armed tool, selection. With none pending the event is left to Foundry so the normal
  * window-close path can run.
  */
+import { setDetailsOpen } from "../ui-primitives.mjs";
+
 const LOCAL_ESCAPE_SELECTOR = [
   ".journalinator-topbar details[open]",
   ".jn-creation-picker",
@@ -18,8 +20,11 @@ const LOCAL_ESCAPE_SELECTOR = [
   ".jn-context-menu",
   ".jn-transfer-popover",
   ".jn-history-overlay",
+  ".jn-board-map",
   ".jn-note-editor",
-  ".jn-source"
+  ".jn-source",
+  ".jn-recovery",
+  ".jn-image-dialog"
 ].join(", ");
 
 export function createEscapeController(host) {
@@ -59,9 +64,8 @@ export function createEscapeController(host) {
   function dismissPopup(root, canvas) {
     const railDetails = root.querySelector(".journalinator-toolrail details[open]");
     if (railDetails) {
-      railDetails.open = false;
-      railDetails.querySelector(":scope > summary")?.setAttribute("aria-expanded", "false");
-      railDetails.querySelector(":scope > summary")?.focus?.({ preventScroll: true });
+      const summary = setDetailsOpen(railDetails, false);
+      summary?.focus?.({ preventScroll: true });
       host._topbar?.syncRailState?.();
       return true;
     }
@@ -105,6 +109,7 @@ export function createEscapeController(host) {
       canvas.visualBoards.syncTool?.();
       return true;
     }
+    if (canvas.cancelLinkThread?.()) return true;
     if (canvas.pinInteraction) {
       if (canvas.pinInteraction.groupDrag) canvas.pins.restoreGroupDrag(canvas.pinInteraction.groupDrag);
       canvas.input.cancelPinInteraction({ pending: true });
@@ -198,11 +203,27 @@ export function createEscapeController(host) {
       || canvas?.visualBoards?.gesture || canvas?.pinInteraction);
   }
 
+  function activeEditor() {
+    return host._currentView() === "private"
+      ? host._privateEditor?.() ?? null
+      : host._sharedEditor?.() ?? null;
+  }
+
+  /** True while the Note tool is armed and its freshly placed, still-blank note has the editor. */
+  function blankPlacedEditor(canvas) {
+    if (!canvas?.notePlacement || !canvas.notePlacementBlankNoteId) return false;
+    if (!editorEditing()) return false;
+    const editor = activeEditor();
+    return (editor?.noteId ?? editor?.editor?.noteId ?? null) === canvas.notePlacementBlankNoteId;
+  }
+
   /** Synchronous pre-check so the dispatcher can consume Escape before Foundry's close path. */
   function hasPending(event) {
     const root = host.element;
-    if (!root || isLocalTarget(event)) return false;
+    if (!root) return false;
     const canvas = activeCanvas();
+    if (blankPlacedEditor(canvas)) return true;
+    if (isLocalTarget(event)) return false;
     return anyPopupOpen(root) || editorEditing() || hasGesture(canvas)
       || hasArmedTool(canvas) || hasSelection(canvas);
   }
@@ -213,9 +234,15 @@ export function createEscapeController(host) {
   async function handle(event) {
     const root = host.element;
     if (!root) return false;
+    const canvas = activeCanvas();
+    // With Note placement armed and its new note still blank, the first Escape only disarms the
+    // tool and leaves the editor open.
+    if (blankPlacedEditor(canvas)) {
+      canvas.cancelNotePlacement();
+      return true;
+    }
     // Local editors and open menus own their own Escape/focus-return handling.
     if (isLocalTarget(event)) return false;
-    const canvas = activeCanvas();
     if (anyPopupOpen(root) && dismissPopup(root, canvas)) return true;
     // Run every synchronous stage before awaiting the editor close so one press can never leak
     // into Foundry's window-close handler or a later test/render turn.

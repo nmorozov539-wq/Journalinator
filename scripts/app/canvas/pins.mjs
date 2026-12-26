@@ -2,17 +2,19 @@
  * Canvas pin controller.
  *
  * Owns canonical pin projection/art sizing, attached and free board-pin rendering, pin
- * selection and group dragging, pin-link drawing/geometry, pin deletion planning and the
- * pin context/owner helpers that are not part of the pointer gesture state machine.
+ * selection feedback and group dragging, pin-link drawing/geometry, pin deletion planning and
+ * the pin context/owner helpers that are not part of the pointer gesture state machine. Pin
+ * selection state transitions live in `canvas/selection.mjs`; the methods kept here delegate
+ * to them for the established controller seam.
  *
  * It reads and writes the host's public canvas state (`pinLayer`, `pinInteraction`,
  * `pendingPinDrop`, `pinAliases`, `pinLinkEls`, `pinOverride`, `groupPinOverrides`,
  * `pendingGroupPinMoves`, `groupPinDropTimer`, `pinDragFrame`, `pinDragCancel`,
  * `selectedPinRef`, `selectedPinRefs`, `selectionMode`, `excludeMainPins`, `hoverPinRef`,
  * `snappedPinEl`, `pinSelectionStatus`, `layout`, `notes`, `cardEls`, `linksById`, `readOnly`,
- * `appearance`, `callbacks`, `root`, `view`, `pinLinksSvg`, `selectedLinkId`, `_boxMap`,
- * `_cardBox`, `_cardAnchor`, `_resolveLinkAppearance`, `_canonicalHostMarkup`,
- * `_mountCanonicalLink`, `_cancelPinInteraction`, `_setSelection`, `_warnReadOnly`,
+ * `appearance`, `callbacks`, `root`, `view`, `pinLinksSvg`, `selectedLinkId`, `selection`,
+ * `_boxMap`, `_cardBox`, `_cardAnchor`, `_resolveLinkAppearance`, `_canonicalHostMarkup`,
+ * `_mountCanonicalLink`, `_cancelPinInteraction`, `_warnReadOnly`,
  * `_warnLocked`, `isNoteLocked`, `links`) and calls a small, documented set of host seams.
  */
 import {
@@ -20,11 +22,16 @@ import {
   validAnchorId
 } from "../../anchors.mjs";
 import { readBoardPin, routePinRef } from "../../board/pin-merge.mjs";
+import { readLinks } from "../../board/link-store.mjs";
 import { updateAmberThreads } from "../../appearance/render/amber-art.mjs";
 import { boardPinRef, pinRef, resolvePin } from "../../board-pins.mjs";
 import { pinnedThreadPath, threadLayerSpecs } from "../../link-thread.mjs";
 import { t } from "../../i18n.mjs";
+import { layoutMotionPlacementValid, layoutMotionRejectionReason, planLayoutMotion } from "../../visual-boards.mjs";
+import { beginLayoutMotionPreview, reconcileLayoutMotion, setMotionInvalidCards } from './motion-preview.mjs';
+import { notifyMotionRejection } from './motion-notices.mjs';
 import { threadClasses, threadStrokes, threadStyle, updateThreadTails } from "../../thread-render.mjs";
+import { resolveAuthorColor, gameUserColor } from "../../author-colors.mjs";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -38,10 +45,121 @@ export const PIN_APPEARANCE_STYLE = `.jn-canvas .jn-pin.jn-pin-appearance::befor
   + ` background: none !important; border-color: transparent !important;`
   + ` box-shadow: none !important; }`;
 
+/**
+ * Prepare one card's exact rotated rectangle for point containment. The extent values are the
+ * exact world-space AABB half-extents of the rotated rectangle, used only as a broadphase.
+ */
+export function occlusionShape(box) {
+  if (!box || !(box.w > 0) || !(box.h > 0)) return null;
+  const angle = -(box.rotation ?? 0) * Math.PI / 180;
+  const halfW = box.w / 2;
+  const halfH = box.h / 2;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  return {
+    cx: box.x + halfW,
+    cy: box.y + halfH,
+    halfW,
+    halfH,
+    cos,
+    sin,
+    extentX: halfW * Math.abs(cos) + halfH * Math.abs(sin),
+    extentY: halfW * Math.abs(sin) + halfH * Math.abs(cos)
+  };
+}
+
+/** Exact strict rotated-rectangle containment matching the historical occlusion test. */
+export function cardCoversPoint(shape, x, y) {
+  const dx = x - shape.cx;
+  const dy = y - shape.cy;
+  if (Math.abs(dx) > shape.extentX || Math.abs(dy) > shape.extentY) return false;
+  const localX = dx * shape.cos - dy * shape.sin;
+  const localY = dx * shape.sin + dy * shape.cos;
+  return Math.abs(localX) < shape.halfW && Math.abs(localY) < shape.halfH;
+}
+
+/**
+ * Hash-cell broadphase for pin occlusion. Only occupied cells are stored and each card is
+ * capped to a small number of cells (large cards go to one always-checked overflow list), so
+ * sparse or huge boards never allocate or iterate a dense grid. Cards stay rank-ascending in
+ * every bucket, letting a query stop as soon as it drops to or below the pin owner's z rank.
+ */
+export function createOcclusionIndex(cards) {
+  const MAX_CELLS_PER_CARD = 16;
+  const shapes = [];
+  for (const card of cards ?? []) {
+    const shape = occlusionShape(card?.box);
+    if (!shape) continue;
+    const rank = Number(card.rank);
+    shapes.push({ id: card.id, rank: Number.isFinite(rank) ? rank : 0, ...shape });
+  }
+  shapes.sort((left, right) => left.rank - right.rank);
+  let cellSize = 256;
+  if (shapes.length) {
+    const average = shapes.reduce((sum, shape) =>
+      sum + Math.max(shape.extentX * 2, shape.extentY * 2), 0) / shapes.length;
+    cellSize = Math.min(512, Math.max(64, Math.round(average || 256)));
+  }
+  const grid = new Map();
+  const overflow = [];
+  const cellKey = (gx, gy) => `${gx},${gy}`;
+  for (const shape of shapes) {
+    const gx0 = Math.floor((shape.cx - shape.extentX) / cellSize);
+    const gx1 = Math.floor((shape.cx + shape.extentX) / cellSize);
+    const gy0 = Math.floor((shape.cy - shape.extentY) / cellSize);
+    const gy1 = Math.floor((shape.cy + shape.extentY) / cellSize);
+    // Extreme / non-integer coordinates can round to numbers where ++ no longer advances.
+    // Keep those cards in the always-checked overflow list instead of entering a stuck loop.
+    if (!Number.isSafeInteger(gx0) || !Number.isSafeInteger(gx1)
+        || !Number.isSafeInteger(gy0) || !Number.isSafeInteger(gy1)) {
+      overflow.push(shape);
+      continue;
+    }
+    const cells = (gx1 - gx0 + 1) * (gy1 - gy0 + 1);
+    if (!Number.isFinite(cells) || cells <= 0 || cells > MAX_CELLS_PER_CARD) {
+      overflow.push(shape);
+      continue;
+    }
+    for (let gy = gy0; gy <= gy1; gy++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const key = cellKey(gx, gy);
+        const bucket = grid.get(key);
+        if (bucket) bucket.push(shape);
+        else grid.set(key, [shape]);
+      }
+    }
+  }
+  function candidatesAt(x, y, minRank = -Infinity) {
+    const out = [];
+    const visit = list => {
+      if (!list) return;
+      for (let index = list.length - 1; index >= 0; index--) {
+        const shape = list[index];
+        if (shape.rank <= minRank) break;
+        if (Math.abs(x - shape.cx) > shape.extentX
+            || Math.abs(y - shape.cy) > shape.extentY) continue;
+        out.push(shape);
+      }
+    };
+    visit(overflow);
+    if (Number.isFinite(x) && Number.isFinite(y)) {
+      const gx = Math.floor(x / cellSize);
+      const gy = Math.floor(y / cellSize);
+      if (Number.isSafeInteger(gx) && Number.isSafeInteger(gy)) {
+        visit(grid.get(cellKey(gx, gy)));
+      }
+    }
+    return out;
+  }
+  return { cellSize, size: shapes.length, candidatesAt };
+}
+
 export function createPinController(host) {
   // Stable node caches: a document refresh reconciles by id and only rebuilds/updates what
   // actually changed. Keeping identity also preserves hover/focus hit targets and drag state.
   const boardPinEls = new Map(); // pinId -> { el, artKey }
+  // Keyed by the card DOM element so removing a card drops its tracked pin array with the node.
+  const cardPinEls = new WeakMap(); // card element -> attached pin elements
   const pinLinkNodes = new Map(); // pinLinkId -> { group, signature, entry }
 
   /** Pins are an experimental world feature; an unset legacy setting still means enabled. */
@@ -205,7 +323,11 @@ export function createPinController(host) {
    * therefore rotate/resize with the card without any per-frame JavaScript.
    */
   function renderCardPins(el, note, cardData, attachment) {
-    for (const pin of host.pinLayer.querySelectorAll(`[data-note-id="${note._id}"][data-anchor-id]`)) pin.remove();
+    const previous = cardPinEls.get(el);
+    if (previous) {
+      for (const pin of previous) pin.remove();
+      cardPinEls.delete(el);
+    }
     const anchors = cardData?.anchors && typeof cardData.anchors === "object" ? cardData.anchors : {};
     const enabled = pinsOn();
     el.classList.toggle("jn-pins-disabled", !enabled);
@@ -275,7 +397,10 @@ export function createPinController(host) {
       if (pinAppearance) applyCanonicalPin(pin, pinAppearance, world);
       pins.push(pin);
     }
-    host.pinLayer.append(...pins);
+    if (pins.length) {
+      host.pinLayer.append(...pins);
+      cardPinEls.set(el, pins);
+    }
   }
 
   function renderBoardPins() {
@@ -348,22 +473,17 @@ export function createPinController(host) {
   }
 
   function setSelection(refs, primary = null) {
-    host.selectedPinRefs = new Set([...new Set(refs)].filter(ref => point(ref)));
-    host.selectedPinRef = primary && host.selectedPinRefs.has(primary) ? primary : null;
-    syncSelection();
+    return host.selection.setPinSelection(refs, primary);
   }
 
   /** Selected pins get a persistent ring and an accessible label explaining the delete keys. */
   function syncSelection() {
     const pins = host.pinLayer.querySelectorAll("[data-pin-ref]");
     const valid = new Set([...pins].map(pin => pin.dataset.pinRef));
-    if (host.selectedPinRef && !valid.has(host.selectedPinRef)) host.selectedPinRef = null;
+    host.selection.retainPinRefs(valid);
     // A hovered pin that a render removed must not keep owning Delete/Backspace through a stale
     // ref; otherwise the next press is swallowed as an empty no-op.
     if (host.hoverPinRef && !valid.has(host.hoverPinRef)) host.hoverPinRef = null;
-    for (const ref of host.selectedPinRefs) {
-      if (!valid.has(ref)) host.selectedPinRefs.delete(ref);
-    }
     const selected = new Set(host.selectedPinRefs);
     if (host.selectedPinRef) selected.add(host.selectedPinRef);
     for (const pin of pins) {
@@ -386,35 +506,16 @@ export function createPinController(host) {
   }
 
   function setSelected(ref) {
-    host.selectedPinRef = ref ?? null;
-    if (ref) host.selectedPinRefs.clear();
-    if (host.pinPopover?.mode === "pin" && ref && host.pinPopover.ref !== ref) {
-      host.pinPopoverController.close();
-    }
-    syncSelection();
+    return host.selection.setSelectedPin(ref);
   }
 
   function clearSelection() {
-    host.selectedPinRef = null;
-    host.selectedPinRefs.clear();
-    syncSelection();
+    return host.selection.clearPinSelection();
   }
 
   /** Pins-only click: replace the selection, or add/remove one ref with Ctrl/Cmd. */
   function applyClick(ref, additive) {
-    if (!ref || !point(ref)) return;
-    // Excluded mains are not selectable through either click or box selection.
-    if (host.selectionMode === "pins" && host.excludeMainPins && isMainRef(ref)) return;
-    if (additive) {
-      const refs = new Set(selectionRefs());
-      if (refs.has(ref)) refs.delete(ref); else refs.add(ref);
-      const list = [...refs];
-      host._setSelection([], null, [], list);
-      setSelection(list, refs.has(ref) ? ref : (list[0] ?? null));
-      return;
-    }
-    host._setSelection([], null, [], [ref]);
-    setSelection([ref], ref);
+    return host.selection.applyPinClick(ref, additive);
   }
 
   /**
@@ -430,7 +531,8 @@ export function createPinController(host) {
       if (!point_) continue;
       const noteId = ownerNoteId(ref);
       if (noteId && host.cardEls.has(noteId)) ownerIds.add(noteId);
-      else if (ref.startsWith("p:")) freeOrigins.set(ref, { x: point_.x, y: point_.y });
+      else if (ref.startsWith("p:")) freeOrigins.set(ref, { x: point_.x, y: point_.y,
+        boardId: host.layout.pins?.[ref.slice(2)]?.boardId ?? null });
     }
     for (const noteId of ownerIds) {
       const box = host._cardBox(noteId);
@@ -440,7 +542,8 @@ export function createPinController(host) {
         y: box.y,
         storedX: Number.isFinite(stored.x) ? stored.x : box.x,
         storedY: Number.isFinite(stored.y) ? stored.y : box.y,
-        auto: stored.sizing?.mode !== "manual" || !stored.sizing
+        boardId: stored.boardId ?? null,
+        origin: stored.autoSizeOrigin ? { ...stored.autoSizeOrigin } : null
       });
     }
     const locked = host.readOnly || [...ownerIds].some(id => host.isNoteLocked(id));
@@ -466,6 +569,20 @@ export function createPinController(host) {
     };
   }
 
+  function groupMotions(drag, dx, dy) {
+    const motions = [];
+    for (const [id, origin] of drag.origins) {
+      motions.push({ kind: 'cards', id, x: origin.storedX + dx, y: origin.storedY + dy,
+        expected: { x: origin.storedX, y: origin.storedY,
+          boardId: origin.boardId, origin: origin.origin } });
+    }
+    for (const [ref, origin] of drag.freeOrigins) {
+      motions.push({ kind: 'pins', id: ref.slice(2), x: origin.x + dx, y: origin.y + dy,
+        expected: { x: origin.x, y: origin.y, boardId: origin.boardId } });
+    }
+    return motions;
+  }
+
   function previewGroupDrag(drag, ev) {
     if (!drag || drag.locked) return;
     const dx = (ev.clientX - drag.sx) / host.view.k;
@@ -481,19 +598,29 @@ export function createPinController(host) {
         ref, { x: origin.x + dx, y: origin.y + dy, nx: 0, ny: 0, movable: true }
       ]));
     }
+    setMotionInvalidCards(host, [...drag.origins.keys()],
+      !layoutMotionPlacementValid(host.layout, groupMotions(drag, dx, dy)));
     host.links.queueLinkDraw();
   }
 
   function restoreGroupDrag(drag) {
     if (!drag) return;
-    for (const [id, origin] of drag.origins) {
-      const el = host.cardEls.get(id);
-      if (!el) continue;
-      el.style.left = `${origin.x}px`;
-      el.style.top = `${origin.y}px`;
+    setMotionInvalidCards(host, [...drag.origins.keys()], false);
+    const changed=[];
+    for (const [id,start] of drag.origins) {
+      const current=host.layout.cards?.[id],el=host.cardEls.get(id);
+      if (current?.x!==start.storedX || current?.y!==start.storedY
+          || (current?.boardId ?? null)!==start.boardId) changed.push({kind:'cards',id});
+      else if(el) {el.style.left=`${start.x}px`;el.style.top=`${start.y}px`;}
     }
-    for (const ref of drag.freeOrigins.keys()) host.groupPinOverrides.delete(ref);
-    host.links.flushLinkDraw();
+    for (const [ref,start] of drag.freeOrigins) {
+      const id=ref.slice(2),current=host.layout.pins?.[id];
+      if (current?.x!==start.x || current?.y!==start.y || (current?.boardId ?? null)!==start.boardId)
+        changed.push({kind:'pins',id});
+      else host.groupPinOverrides.delete(ref);
+    }
+    if(changed.length) reconcileLayoutMotion(host,changed,null,{allowActive:true});
+    else host.links.flushLinkDraw();
   }
 
   /**
@@ -503,6 +630,7 @@ export function createPinController(host) {
    */
   async function commitGroupDrag(drag, ev) {
     if (!drag) return false;
+    setMotionInvalidCards(host, [...drag.origins.keys()], false);
     if (host.readOnly) {
       restoreGroupDrag(drag);
       host._warnReadOnly();
@@ -517,64 +645,60 @@ export function createPinController(host) {
     const dy = (ev.clientY - drag.sy) / host.view.k;
     const moves = [];
     for (const [id, origin] of drag.origins) {
-      const el = host.cardEls.get(id);
-      const liveX = Number.parseFloat(el?.style.left);
-      const liveY = Number.parseFloat(el?.style.top);
-      const x = origin.auto && Number.isFinite(liveX) ? origin.storedX + (liveX - origin.x) : liveX;
-      const y = origin.auto && Number.isFinite(liveY) ? origin.storedY + (liveY - origin.y) : liveY;
-      if (Number.isFinite(x) && Number.isFinite(y)) moves.push({ noteId: id, x, y });
+      const x = origin.storedX + dx;
+      const y = origin.storedY + dy;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) {
+        restoreGroupDrag(drag);
+        return false;
+      }
+      moves.push({ noteId: id, x, y });
     }
     const freeTargets = new Map([...drag.freeOrigins].map(([ref, origin]) => [
       ref, { x: origin.x + dx, y: origin.y + dy }
     ]));
-    let noteWrite = null;
-    const noteCallback = moves.length > 1 ? host.callbacks.onMoveCards : host.callbacks.onMoveCard;
-    if (moves.length && typeof noteCallback !== "function") {
-      restoreGroupDrag(drag);
-      ui.notifications?.warn(t("JN.Pin.MoveRejected"));
+    const motions = moves.map(move => {
+      const start = drag.origins.get(move.noteId);
+      return { kind: 'cards', id: move.noteId, x: move.x, y: move.y,
+        expected: { x: start.storedX, y: start.storedY,
+          boardId: start.boardId, origin: start.origin } };
+    });
+    for (const [ref, target] of freeTargets) {
+      const start = drag.freeOrigins.get(ref);
+      motions.push({ kind: 'pins', id: ref.slice(2), x: target.x, y: target.y,
+        expected: { x: start.x, y: start.y, boardId: start.boardId } });
+    }
+    if (!planLayoutMotion(host.layout, motions)) {
+      setMotionInvalidCards(host, [...drag.origins.keys()], false);
+      reconcileLayoutMotion(host,motions,null,{allowActive:true});
+      notifyMotionRejection(motions,
+        layoutMotionRejectionReason(host.layout, motions) ?? "invalid", "pins");
       return false;
     }
-    if (moves.length > 1) noteWrite = host.callbacks.onMoveCards?.(moves);
-    else if (moves.length === 1) {
-      noteWrite = host.callbacks.onMoveCard?.(moves[0].noteId, moves[0].x, moves[0].y);
-    }
+    previewGroupDrag(drag,ev);
+    const previewToken=beginLayoutMotionPreview(host,motions);
     try {
-      const result = await Promise.resolve(noteWrite);
-      if (result === false) throw new Error("rejected");
+      const result = host.callbacks.onLayoutMotion
+        ? await host.callbacks.onLayoutMotion(motions)
+        : await (async () => {
+          const notes = await Promise.all(moves.map(move =>
+            host.callbacks.onMoveCard?.(move.noteId, move.x, move.y)));
+          if (notes.some(item => item === false)) return false;
+          const pins = await Promise.all(motions.filter(motion => motion.kind === 'pins')
+            .map(motion => host.callbacks.onBoardPinAction?.({ type:'move',
+              ref:`p:${motion.id}`,noteId:'',x:motion.x,y:motion.y })));
+          return pins.every(item => item !== false);
+        })();
+      if (result !== true) throw new Error('rejected');
+      if (!planLayoutMotion(host.layout,motions)) reconcileLayoutMotion(host,motions,previewToken);
+      else globalThis.setTimeout(()=>reconcileLayoutMotion(host,motions,previewToken),2000)?.unref?.();
+      return true;
     } catch {
-      restoreGroupDrag(drag);
-      ui.notifications?.warn(t("JN.Pin.MoveRejected"));
+      const locked = moves.some(move => host.isNoteLocked(move.noteId));
+      reconcileLayoutMotion(host,motions,previewToken);
+      notifyMotionRejection(motions, locked ? "locked"
+        : layoutMotionRejectionReason(host.layout, motions), "pins");
       return false;
     }
-    if (freeTargets.size) {
-      host.groupPinOverrides = new Map([...freeTargets].map(([ref, point_]) => [
-        ref, { ...point_, nx: 0, ny: 0, movable: true }
-      ]));
-      host.pendingGroupPinMoves = freeTargets;
-      if (host.groupPinDropTimer !== null) globalThis.clearTimeout(host.groupPinDropTimer);
-      host.groupPinDropTimer = globalThis.setTimeout(() => {
-        host.groupPinDropTimer = null;
-        if (!host.pendingGroupPinMoves.size) return;
-        host.pendingGroupPinMoves.clear();
-        host.groupPinOverrides.clear();
-        host.links.flushLinkDraw();
-      }, 2000);
-      const writes = [];
-      for (const [ref, point_] of freeTargets) {
-        writes.push(host.callbacks.onBoardPinAction?.({
-          type: "move", ref, noteId: "", x: point_.x, y: point_.y
-        }));
-      }
-      Promise.allSettled(writes).then(results => {
-        if (!results.some(item => item.status === "rejected" || item.value === false)) return;
-        for (const ref of freeTargets.keys()) {
-          host.pendingGroupPinMoves.delete(ref);
-          host.groupPinOverrides.delete(ref);
-        }
-        host.links.flushLinkDraw();
-      });
-    }
-    return true;
   }
 
   /** Connected pin links and note-link endpoints touching one removable pin ref. */
@@ -587,7 +711,7 @@ export function createPinController(host) {
     const noteId = split > 2 ? ref.slice(2, split) : "";
     const anchorId = split > 2 ? ref.slice(split + 1) : "";
     for (const note of host.notes ?? []) {
-      for (const link of note.system?.links ?? []) {
+      for (const link of readLinks(note)) {
         if (link?.sourcePinRef === ref || link?.targetPinRef === ref
             || link?.routeAnchors?.some(entry => routePinRef(entry) === ref)) {
           links.add(`note:${note._id}:${link.id}`);
@@ -687,8 +811,7 @@ export function createPinController(host) {
     }
     // Clear only after the grouped write was accepted, so a rejected batch leaves the
     // selection available for a retry.
-    if (host.selectedPinRef && list.includes(host.selectedPinRef)) host.selectedPinRef = null;
-    for (const ref of list) host.selectedPinRefs.delete(ref);
+    host.selection.forgetPins(list);
     if (host.hoverPinRef && list.includes(host.hoverPinRef)) host.hoverPinRef = null;
     syncSelection();
     return true;
@@ -702,32 +825,166 @@ export function createPinController(host) {
       ?? host._boxMap());
   }
 
-  function syncPositions() {
-    const boxes = host._boxMap();
-    const stack = [...host.world.querySelectorAll('.jn-card')]
+  const lastPinPoints = new WeakMap();
+  let cardOrder = null;
+
+  function invalidatePositionOrder() {
+    cardOrder = null;
+  }
+
+  /** The DOM pin nodes created by the pin/card renderers, without querying the document. */
+  function* renderedPins() {
+    for (const record of boardPinEls.values()) {
+      if (record?.el) yield record.el;
+    }
+    for (const el of host.cardEls?.values?.() ?? []) {
+      const pins = cardPinEls.get(el);
+      if (pins) yield* pins;
+    }
+  }
+
+  function buildCardOrder() {
+    const stack = [...host.world.querySelectorAll(".jn-card")]
       .map((el, order) => ({ id: el.dataset.id, order, z: Number(el.style.zIndex) || 0 }))
       .sort((a, b) => a.z - b.z || a.order - b.order);
-    const ranks = new Map(stack.map((card, index) => [card.id, index]));
-    for (const pin of host.pinLayer.querySelectorAll("[data-pin-ref]")) {
-      const point_ = point(pin.dataset.pinRef, boxes);
-      if (!point_) continue;
-      pin.style.left = `${point_.x}px`;
-      pin.style.top = `${point_.y}px`;
-      const ownerRank = ranks.get(pin.dataset.noteId);
+    const ids = stack.map(card => card.id);
+    cardOrder = { ids, ranks: new Map(ids.map((id, index) => [id, index])) };
+    return cardOrder;
+  }
+
+  function currentCardOrder() {
+    const order = cardOrder;
+    if (!order || order.ids.length !== host.cardEls.size) return null;
+    for (const id of order.ids) if (!host.cardEls.has(id)) return null;
+    return order;
+  }
+
+  function cardsForOrder(order, boxes) {
+    const cards = [];
+    for (let rank = 0; rank < order.ids.length; rank++) {
+      const id = order.ids[rank];
+      const box = boxes.get(id);
+      if (!box || !(box.w > 0) || !(box.h > 0)) continue;
+      cards.push({ id, rank, box });
+    }
+    return cards;
+  }
+
+  function applyPinOcclusion(cards, pins) {
+    const needingOcclusion = pins.reduce((count, entry) => count + Number(entry.check), 0);
+    const useIndex = cards.length * needingOcclusion > 512;
+    const index = useIndex ? createOcclusionIndex(cards) : null;
+    const direct = useIndex ? null : cards.map(card => ({
+      id: card.id, rank: card.rank, ...occlusionShape(card.box)
+    }));
+    for (const { pin, point: point_, ownerRank, check } of pins) {
       let covered = false;
-      if (ownerRank !== undefined && !pin.classList.contains('jn-moving-pin')) {
-        for (let index = stack.length - 1; index > ownerRank; index--) {
-          const box = boxes.get(stack[index].id);
-          if (!box || !(box.w > 0) || !(box.h > 0)) continue;
-          const angle = -(box.rotation ?? 0) * Math.PI / 180;
-          const dx = point_.x - box.x - box.w / 2, dy = point_.y - box.y - box.h / 2;
-          const x = dx * Math.cos(angle) - dy * Math.sin(angle);
-          const y = dx * Math.sin(angle) + dy * Math.cos(angle);
-          if (Math.abs(x) < box.w / 2 && Math.abs(y) < box.h / 2) { covered = true; break; }
+      if (check) {
+        if (index) {
+          for (const card of index.candidatesAt(point_.x, point_.y, ownerRank)) {
+            if (cardCoversPoint(card, point_.x, point_.y)) { covered = true; break; }
+          }
+        } else {
+          for (let index = direct.length - 1; index >= 0; index--) {
+            const card = direct[index];
+            if (card.rank <= ownerRank) break;
+            if (cardCoversPoint(card, point_.x, point_.y)) { covered = true; break; }
+          }
         }
       }
-      pin.classList.toggle('jn-pin-occluded', covered);
+      if (pin.classList.contains("jn-pin-occluded") !== covered) {
+        pin.classList.toggle("jn-pin-occluded", covered);
+      }
     }
+  }
+
+  /**
+   * Align pin heads and occlusion with the settled card geometry. Called by link flushes with
+   * dirty card/pin hints during live movement, where only affected pins need measuring; direct
+   * callers and renders use the full pass (ordering/rank changes require the complete scan).
+   */
+  function syncPositions(options = {}) {
+    const boxes = host._boxMap();
+    if (options?.geometryOnly && options.dirtyCards instanceof Set
+        && options.dirtyPins instanceof Set && options.previousBoxes instanceof Map) {
+      const order = currentCardOrder();
+      if (order) {
+        syncPositionsIncremental(options.dirtyCards, options.dirtyPins,
+          options.previousBoxes, boxes, order);
+        return;
+      }
+    }
+    syncPositionsFull(boxes);
+  }
+
+  function syncPositionsFull(boxes) {
+    const order = buildCardOrder();
+    const cards = cardsForOrder(order, boxes);
+    const pins = [];
+    for (const pin of renderedPins()) {
+      const ref = pin.dataset.pinRef;
+      const point_ = point(ref, boxes);
+      if (!point_) { lastPinPoints.delete(pin); continue; }
+      lastPinPoints.set(pin, { x: point_.x, y: point_.y });
+      const left = `${point_.x}px`;
+      const top = `${point_.y}px`;
+      if (pin.style.left !== left) pin.style.left = left;
+      if (pin.style.top !== top) pin.style.top = top;
+      const ownerRank = order.ranks.get(pin.dataset.noteId);
+      pins.push({
+        pin, point: point_, ownerRank,
+        check: ownerRank !== undefined && !pin.classList.contains("jn-moving-pin")
+      });
+    }
+    applyPinOcclusion(cards, pins);
+  }
+
+  function syncPositionsIncremental(dirtyCards, dirtyPins, previousBoxes, boxes, order) {
+    const overrides = new Set();
+    if (host.pinOverride?.ref) overrides.add(host.pinOverride.ref);
+    for (const ref of host.groupPinOverrides?.keys?.() ?? []) overrides.add(ref);
+    const dirtyShapes = [];
+    for (const id of dirtyCards) {
+      const before = previousBoxes.get(id);
+      const after = boxes.get(id);
+      const prevShape = before && occlusionShape(before);
+      const nextShape = after && occlusionShape(after);
+      if (prevShape) dirtyShapes.push(prevShape);
+      if (nextShape) dirtyShapes.push(nextShape);
+    }
+    const affected = [];
+    for (const pin of renderedPins()) {
+      const ref = pin.dataset.pinRef;
+      if (!ref) continue;
+      const ownerNote = pin.dataset.noteId ?? "";
+      const ownerRank = order.ranks.get(ownerNote);
+      const cached = lastPinPoints.get(pin);
+      const pointDirty = dirtyCards.has(ownerNote) || dirtyPins.has(ref)
+        || overrides.has(ref) || !cached;
+      const point_ = pointDirty ? point(ref, boxes) : cached;
+      if (!point_) { lastPinPoints.delete(pin); continue; }
+      const changed = !cached || cached.x !== point_.x || cached.y !== point_.y;
+      if (changed) {
+        const left = `${point_.x}px`;
+        const top = `${point_.y}px`;
+        if (pin.style.left !== left) pin.style.left = left;
+        if (pin.style.top !== top) pin.style.top = top;
+        lastPinPoints.set(pin, { x: point_.x, y: point_.y });
+      }
+      const check = ownerRank !== undefined && !pin.classList.contains("jn-moving-pin");
+      let candidate = false;
+      if (check) {
+        if (changed) candidate = true;
+        else if (dirtyShapes.some(shape => Math.abs(point_.x - shape.cx) <= shape.extentX
+            && Math.abs(point_.y - shape.cy) <= shape.extentY)) candidate = true;
+      } else if (pin.classList.contains("jn-pin-occluded")) {
+        candidate = true;
+      }
+      if (candidate) affected.push({ pin, point: point_, ownerRank, check });
+    }
+    if (!affected.length) return;
+    const cards = affected.some(entry => entry.check) ? cardsForOrder(order, boxes) : [];
+    applyPinOcclusion(cards, affected);
   }
 
   /** Point snapshot for board pins, including attached pins that move inside a stationary card. */
@@ -743,8 +1000,8 @@ export function createPinController(host) {
   }
 
   /** Board pins whose world point changed since the previous geometry pass. */
-  function dirtyPinRefs(boxes, previous) {
-    const current = pointSnapshot(boxes);
+  function dirtyPinRefs(boxes, previous, currentSnapshot = null) {
+    const current = currentSnapshot ?? pointSnapshot(boxes);
     const dirty = new Set();
     for (const [ref, at] of current) {
       const before = previous?.get(ref);
@@ -754,7 +1011,71 @@ export function createPinController(host) {
     return dirty;
   }
 
-  function drawPinLinks() {
+  function pinLinkAffected(ref, dirtyCards, dirtyPins) {
+    if (dirtyPins.has(ref)) return true;
+    const owner = ownerNoteId(ref);
+    return !!owner && dirtyCards.has(owner);
+  }
+
+  function pinLinkNoteAuthor(link) {
+    const ref = link?.source;
+    if (typeof ref !== "string") return "";
+    if (ref.startsWith("n:")) {
+      const split = ref.indexOf(":", 2);
+      const noteId = split > 2 ? ref.slice(2, split) : "";
+      return host.notesById?.get?.(noteId)?.system?.authorId ?? "";
+    }
+    if (ref.startsWith("p:")) {
+      const pin = host.layout.pins?.[ref.slice(2)];
+      return pin?.noteId ? (host.notesById?.get?.(pin.noteId)?.system?.authorId ?? "") : "";
+    }
+    return "";
+  }
+
+  function pinLinkThreadColor(link, canonical) {
+    if (typeof canonical?.threadColor === "string" && canonical.threadColor) {
+      return canonical.threadColor;
+    }
+    return resolveAuthorColor({
+      creatorId: typeof link?.createdBy === "string" ? link.createdBy : "",
+      noteAuthorId: pinLinkNoteAuthor(link),
+      colorFor: gameUserColor,
+      muted: true
+    }).color;
+  }
+
+  function drawPinLinks(options = {}) {
+    if (options?.geometryOnly && options.dirtyCards instanceof Set && options.dirtyPins instanceof Set) {
+      const boxes = host._boxMap();
+      const liveCardDrag = host.input?.isDraggingCard?.() === true;
+      let complete = true;
+      let seen = 0;
+      for (const [id, link] of Object.entries(host.layout.pinLinks ?? {})) {
+        if (!link) continue;
+        seen += 1;
+        const record = pinLinkNodes.get(id);
+        if (!record) { complete = false; break; }
+        if (!pinLinkAffected(link.source, options.dirtyCards, options.dirtyPins)
+            && !pinLinkAffected(link.target, options.dirtyCards, options.dirtyPins)) continue;
+        const start = point(link.source, boxes);
+        const end = point(link.target, boxes);
+        if (!start || !end) { complete = false; break; }
+        const geometryKey = [start.x, start.y, end.x, end.y, record.entry.slack].join(",");
+        const needsPaint = record.geometryKey !== geometryKey
+          || (liveCardDrag ? record.amberHidden !== true : record.amberHidden === true);
+        if (!needsPaint) continue;
+        record.center = paintPinLink(record.entry, start, end, record.entry.slack,
+          { amber: !liveCardDrag });
+        record.geometryKey = geometryKey;
+        record.amberHidden = liveCardDrag;
+        const stored = host.linksById.get(id);
+        if (stored) {
+          stored.mx = record.center.x;
+          stored.my = record.center.y;
+        }
+      }
+      if (complete && seen === pinLinkNodes.size) return;
+    }
     for (const [id, link] of host.linksById) if (link.boardPinLink) host.linksById.delete(id);
     const boxes = host._boxMap();
     const desired = new Set();
@@ -764,11 +1085,12 @@ export function createPinController(host) {
       desired.add(id);
       const canonical = host._resolveLinkAppearance({ noteId: null, linkId: id, boardPin: true, link });
       const cosmetics = host.links.cosmeticsFor(link);
+      const threadColor = pinLinkThreadColor(link, canonical);
       const slack = canonical && Number.isFinite(Number(canonical.hang))
         ? Number(canonical.hang) : cosmetics.slack;
       const selected = host.selectedLinkId === id || host.selectedLinkIds.has(id);
       const signature = JSON.stringify({
-        color: link.color ?? "", material: cosmetics.material, thickness: cosmetics.thickness,
+        color: link.color ?? "", threadColor, material: cosmetics.material, thickness: cosmetics.thickness,
         pattern: cosmetics.pattern, ends: cosmetics.ends, secondaryColor: cosmetics.secondaryColor,
         canonical, selected
       });
@@ -782,7 +1104,7 @@ export function createPinController(host) {
         const strokes = threadStrokes({ d, cosmetics, start: aimedStart, end: aimedEnd });
         const markup = `<g data-pin-link="${safeId}"
           class="${threadClasses({ color: link.color, cosmetics, extra: [selected ? "jn-link-selected" : ""] })}"
-          style="${threadStyle(specs)}">
+          style="${threadStyle(specs, threadColor)}">
           ${host._canonicalHostMarkup(canonical, strokes)}
           </g>`;
         const wrapper = document.createElementNS(SVG_NS, "svg");
@@ -800,13 +1122,15 @@ export function createPinController(host) {
         if (canonical) {
           host._mountCanonicalLink(group, canonical, d, aimedStart, aimedEnd, { fallback: strokes });
         }
-        record = { group, signature, geometryKey, center, entry: pinLinkEntry(group, hit, slack) };
+        record = { group, signature, geometryKey, center, amberHidden: false,
+          entry: pinLinkEntry(group, hit, slack) };
         host.pinLinkEls.set(id, record.entry);
         pinLinkNodes.set(id, record);
-      } else if (record.geometryKey !== geometryKey) {
+      } else if (record.geometryKey !== geometryKey || record.amberHidden) {
         record.center = paintPinLink(record.entry, start, end, slack);
         record.entry.slack = slack;
         record.geometryKey = geometryKey;
+        record.amberHidden = false;
       }
       host.linksById.set(id, { ...link, id, sourceId: null, boardPinLink: true,
         mx: record.center.x, my: record.center.y, canonicalSlack: slack });
@@ -827,6 +1151,7 @@ export function createPinController(host) {
       tails: [...group.querySelectorAll(".jn-thread-tail")],
       canonicalLayers: [...group.querySelectorAll(".jn-ap-link-layer, .jn-ap-link-accent-layer")],
       canonicalTails: [...group.querySelectorAll(".jn-ap-link-tail")],
+      amberRopes: [...group.querySelectorAll(".jn-amber-rope")],
       hit,
       slack
     };
@@ -850,6 +1175,7 @@ export function createPinController(host) {
       }
       record.center = paintPinLink(record.entry, start, end, record.entry.slack);
       record.geometryKey = null;
+      record.amberHidden = false;
       const stored = host.linksById.get(id);
       if (stored) {
         stored.mx = record.center.x;
@@ -858,12 +1184,13 @@ export function createPinController(host) {
     }
   }
 
-  function paintPinLink(entry, start, end, slack) {
+  function paintPinLink(entry, start, end, slack, { amber = true } = {}) {
     const { path: d, center, start: aimedStart, end: aimedEnd } = pinnedThreadPath(
       { ...start, nx: 0, ny: 0 }, { ...end, nx: 0, ny: 0 }, [], null, slack);
     for (const line of entry.lines) line.setAttribute("d", d);
     for (const layer of entry.canonicalLayers ?? []) layer.setAttribute("d", d);
-    updateAmberThreads(entry.group, d);
+    if (amber) updateAmberThreads(entry.group, d);
+    else for (const rope of entry.amberRopes ?? []) rope.style.display = "none";
     updateThreadTails(entry.tails, aimedStart, aimedEnd);
     updateThreadTails(entry.canonicalTails, aimedStart, aimedEnd);
     entry.hit?.setAttribute("d", d);
@@ -888,8 +1215,8 @@ export function createPinController(host) {
     host._cancelPinInteraction();
     // The deleted pin must not keep owning a later Delete press through the hover slot.
     if (host.hoverPinRef === ref) host.hoverPinRef = null;
-    host.selectedPinRefs.delete(ref);
-    setSelected(null);
+    host.selection.forgetPin(ref, { clearPrimary: true });
+    syncSelection();
     host.callbacks.onBoardPinAction?.({ type: "delete", ref });
     return true;
   }
@@ -905,8 +1232,12 @@ export function createPinController(host) {
   }
 
   function elementFor(noteId, anchorId) {
-    for (const pin of host.pinLayer.querySelectorAll(`[data-note-id="${noteId}"][data-anchor-id]`)) {
-      if (pin.dataset.anchorId === anchorId) return pin;
+    const card = host.cardEls.get(noteId);
+    const pins = card ? cardPinEls.get(card) : null;
+    if (pins) {
+      for (const pin of pins) {
+        if (pin.dataset.anchorId === anchorId) return pin;
+      }
     }
     return null;
   }
@@ -983,6 +1314,6 @@ export function createPinController(host) {
     deletePins, point, syncPositions, pointSnapshot, dirtyPinRefs, drawPinLinks,
     updatePinLinkGeometry, deleteRef,
     deleteTargetPin, ownerNoteId, elementFor, visibleEndpointPin, highlightSnapped,
-    cancelDragFrame, scheduleDragPaint, paintDrag
+    cancelDragFrame, scheduleDragPaint, paintDrag, invalidatePositionOrder
   };
 }

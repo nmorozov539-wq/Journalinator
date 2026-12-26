@@ -29,6 +29,7 @@ const gm = makeUser("SmokeGM0000000001", { isGM: true, name: "GM" });
 const player = makeUser("SmokePlayer000001", { name: "Player" });
 const env = installFoundry({ user: gm, users: [gm, player] });
 await makeContainers(env);
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
 foundry.utils.cleanHTML = html => html;
 foundry.applications = {
   api: {
@@ -116,7 +117,7 @@ test("the app mounts shared v2 cards and exposes no removed vault, secret or kin
   }
 });
 
-test("empty-board creation opens the Blank/Document/Profile menu and mounts the editor for a preset", async () => {
+test("empty-board double-click creates one ordinary note directly and mounts the in-place editor", async () => {
   const before = notesStore.getAllNotes().length;
   const { app, host } = await mountApp();
   try {
@@ -125,81 +126,81 @@ test("empty-board creation opens the Blank/Document/Profile menu and mounts the 
     canvas.dispatchEvent(new MouseEvent("dblclick", {
       bubbles: true, cancelable: true, clientX: 500, clientY: 350
     }));
-    const menu = document.querySelector(".jn-creation-picker");
-    assert.ok(menu, "the board menu is the current creation surface");
-    assert.deepEqual([...menu.querySelectorAll("[data-creation-entry]")]
-      .map(item => item.dataset.creationEntry), ["blank", "document", "profile"]);
-    assert.ok(menu.querySelector(".jn-default-star"),
-      "board double-click uses the same default star");
-
-    menu.querySelector('[data-creation-entry="document"]').click();
+    assert.equal(document.querySelector(".jn-creation-picker"), null,
+      "double-click bypasses any chooser");
     const opened = await waitFor(() => host.querySelector(".jn-source-input"));
-    assert.equal(opened, true, "Document creation mounts the in-place Markdown editor");
+    assert.equal(opened, true, "ordinary creation mounts the in-place Markdown editor");
     assert.equal(notesStore.getAllNotes().length, before + 1);
     const created = notesStore.getAllNotes().at(-1);
     assert.equal(created.system.schemaVersion, 2);
     assert.equal(created.name, `jn-note-${created.id}`);
+    assert.equal(created.system.body, "");
+    assert.equal(created.system.creationTypeId, "blank");
     const card = host.querySelector(`.jn-card[data-id="${created.id}"]`);
     assert.ok(card.classList.contains("jn-editing"));
-    assert.ok(card.querySelector(".jn-source-input"));
+    const textarea = card.querySelector(".jn-source-input");
+    assert.ok(textarea);
+    assert.equal(textarea.value, "");
+    assert.equal(textarea.selectionStart, 0);
     assert.equal(card.querySelector(".jn-editor-toolbar"), null,
       "R4 has no horizontal paper toolbar");
     assert.equal(card.querySelector(".jn-editor-add-title"), null);
 
     document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
     await waitFor(() => host.querySelector(".jn-source-input") === null);
+    const sharedCanvas = app._sharedCanvas();
+    const boardRect = sharedCanvas.root.getBoundingClientRect();
     host.querySelector(".jn-canvas").dispatchEvent(new MouseEvent("dblclick", {
-      bubbles: true, cancelable: true, clientX: 1200, clientY: 800
+      bubbles: true, cancelable: true,
+      clientX: boardRect.left + sharedCanvas.view.x + 900 * sharedCanvas.view.k,
+      clientY: boardRect.top + sharedCanvas.view.y + 500 * sharedCanvas.view.k
     }));
-    await waitFor(() => document.querySelector('.jn-creation-picker [data-creation-entry="blank"]'));
-    document.querySelector('.jn-creation-picker [data-creation-entry="blank"]').click();
-    const blankEditing = await waitFor(() =>
-      host.querySelector(`.jn-card .jn-source-input`));
-    assert.equal(blankEditing, true, "Blank creation opens the in-place editor immediately");
-    const blank = notesStore.getAllNotes().at(-1);
-    assert.equal(blank.system.body, "");
-    const blankTextarea = host.querySelector(`.jn-card[data-id="${blank.id}"] .jn-source-input`);
-    assert.equal(blankTextarea?.value, "");
-    assert.equal(blankTextarea?.selectionStart, 0);
+    assert.equal(document.querySelector(".jn-creation-picker"), null,
+      "a second direct double-click creates without a chooser");
+    const secondEditing = await waitFor(() =>
+      notesStore.getAllNotes().length === before + 2 && host.querySelector(".jn-card .jn-source-input"));
+    assert.equal(secondEditing, true, "the second ordinary creation opens in place immediately");
+    const second = notesStore.getAllNotes().at(-1);
+    assert.equal(second.system.body, "");
+    const secondTextarea = host.querySelector(`.jn-card[data-id="${second.id}"] .jn-source-input`);
+    assert.equal(secondTextarea?.value, "");
+    assert.equal(secondTextarea?.selectionStart, 0);
   } finally {
     app._onClose?.();
     host.remove();
   }
 });
 
-test("the New note button creates directly and its chevron opens the type menu", async () => {
+test("the New note button is one direct create control without a chevron menu", async () => {
   const before = notesStore.getAllNotes().length;
   const { app, host } = await mountApp();
   try {
-    assert.ok(host.querySelector(".jn-note-split"));
-    assert.ok(host.querySelector(".journalinator-new-menu"));
+    assert.equal(host.querySelector(".jn-note-split"), null);
+    assert.equal(host.querySelector(".journalinator-new-menu"), null);
 
     host.querySelector(".journalinator-new").click();
     assert.equal(document.querySelector(".jn-creation-picker"), null,
-      "the main button arms placement without opening a menu");
+      "the button arms placement without opening a menu");
     const canvas = host.querySelector(".jn-canvas");
     assert.equal(canvas.dataset.placingNote, "true");
     canvas.dispatchEvent(new MouseEvent("pointerdown", {
       bubbles: true, cancelable: true, button: 0, clientX: 420, clientY: 320
     }));
     assert.equal(await waitFor(() => notesStore.getAllNotes().length === before + 1), true);
-    assert.equal(notesStore.getAllNotes().at(-1).system.creationTypeId, "blank");
-    assert.equal(host.querySelector(".journalinator-new").getAttribute("aria-pressed"), "false");
+    const created = notesStore.getAllNotes().at(-1);
+    assert.equal(created.system.creationTypeId, "blank");
+    assert.equal(created.system.body, "");
+    assert.equal(host.querySelector(".journalinator-new").getAttribute("aria-pressed"), "true",
+      "the Note tool stays armed after placing");
 
-    host.querySelector(".journalinator-new-menu").click();
-    const menu = document.querySelector(".jn-creation-picker");
-    assert.ok(menu, "the chevron opens the creation picker");
-    assert.deepEqual(
-      [...menu.querySelectorAll("[data-creation-entry]")].map(row => row.dataset.creationEntry),
-      ["blank", "document", "profile"]
-    );
-    assert.ok(menu.querySelector(".jn-default-star"));
+    host.querySelector(".journalinator-new").dispatchEvent(new MouseEvent("contextmenu", {
+      bubbles: true, cancelable: true
+    }));
+    assert.equal(document.querySelector(".jn-creation-picker"), null,
+      "right-clicking the note button opens no creation menu");
     const count = notesStore.getAllNotes().length;
-    menu.querySelector('[data-creation-entry="document"]').click();
     await sleep(20);
-    assert.equal(notesStore.getAllNotes().length, count,
-      "selecting a type in the chevron menu does not create");
-    assert.equal(document.querySelector(".jn-creation-picker"), null);
+    assert.equal(notesStore.getAllNotes().length, count);
   } finally {
     closeApp(app, host);
   }
@@ -234,7 +235,8 @@ test("the rail groups tools in order with appearance and trash pinned at the bot
     assert.match(labels[0], /journalinator-sub-board/);
     assert.match(labels[1], /journalinator-laser/);
     assert.match(labels[2], /jn-search-trigger/);
-    assert.match(labels[2], /journalinator-fit/);
+    assert.doesNotMatch(labels[2], /journalinator-fit/);
+    assert.equal(host.querySelector(".journalinator-fit, .journalinator-private-fit"), null);
     const bottom = host.querySelector(".jn-rail-bottom");
     assert.ok(bottom.querySelector(".journalinator-appearance, .journalinator-theme"));
     assert.ok(bottom.querySelector(".journalinator-trash"));
@@ -285,8 +287,13 @@ test("selecting a card exposes the direct right-edge controls and History opens 
     const actions = [...bar.querySelectorAll(":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control")]
       .map(button => button.dataset.action);
     assert.deepEqual(actions, [
-      "auto", "type", "material", "text", "effects", "layer", "preset", "stamp", "send", "history", "delete"
+      "text", "layer", "stamp", "send", "history", "delete"
     ]);
+    assert.equal(bar.querySelector('[data-action="material"]'), null);
+    assert.equal(bar.querySelector('[data-action="effects"]'), null);
+    assert.equal(bar.querySelector('[data-action="preset"]'), null);
+    assert.equal(bar.querySelector('[data-action="auto"]'), null);
+    assert.equal(bar.querySelector('[data-action="type"]'), null);
     assert.equal(bar.querySelector('[data-action="layout"]'), null);
     assert.equal(bar.querySelector('[data-action="edit"]'), null);
     assert.equal(bar.querySelector('[data-action="appearance"]'), null);
@@ -308,8 +315,8 @@ test("a private workspace mounts v2 cards with derived titles and no shared-note
   const page = await privateStore.createFor(gm);
   const workspace = privateStore.read(page);
   const made = privateStore.makeNote({
-    body: "# Private smoke\n\nWorkspace body", x: 30, y: 30,
-    cards: workspace.layout.cards
+    body: "# Private smoke\n\nWorkspace body", x: 200, y: 200,
+    cards: workspace.layout.cards, subBoards: workspace.layout.subBoards
   });
   workspace.notes[made.note.id] = made.note;
   workspace.layout.cards[made.note.id] = made.card;

@@ -91,7 +91,8 @@ export function savePenPreset(pen, name, style = null) {
   const next = normalizePen(pen);
   const label = cleanName(name);
   if (!label) return next;
-  const saved = normalizePenStyle(style ?? next.current);
+  // Presets carry structure only; colour always follows the current author/theme slots.
+  const saved = normalizePenStyle({ ...(style ?? next.current), color: "", secondaryColor: "" });
   const existing = next.presets.findIndex(preset => preset.name.toLowerCase() === label.toLowerCase());
   if (existing >= 0) next.presets[existing] = { ...next.presets[existing], name: label, style: saved };
   else if (next.presets.length < MAX_PEN_PRESETS) next.presets.push({ id: presetId(), name: label, style: saved });
@@ -124,11 +125,11 @@ export function applyPenPreset(pen, id) {
   const preset = findPenPreset(pen, id);
   if (!preset) return normalizePen(pen);
   const next = normalizePen(pen);
-  // Built-ins only define the three structural values; they keep the player's current dye so
-  // picking "Heavy" does not silently repaint the thread.
-  next.current = preset.builtIn
-    ? normalizePenStyle({ ...preset.style, color: next.current.color, secondaryColor: next.current.secondaryColor })
-    : normalizePenStyle(preset.style);
+  // Presets define structure only. Applying either a built-in or a saved preset keeps the
+  // player's current colour slots so choosing a preset never silently repaints threads.
+  next.current = normalizePenStyle({
+    ...preset.style, color: next.current.color, secondaryColor: next.current.secondaryColor
+  });
   return next;
 }
 

@@ -12,8 +12,77 @@
  * No Foundry globals are read here; `notesStore` and both request functions are injected.
  */
 
+import { normalizeClaimResolution as canonicalClaimResolution } from "./save-claims.mjs";
+
 function isObject(value) {
   return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+const CLAIM_RESOLUTION_TYPES = new Set([
+  "noteSaveClaimResolved", "saveClaimResolved", "claimResolved"
+]);
+const CLAIM_RESOLUTION_ALIASES = new Map([
+  ["restored", "restored"],
+  ["restore", "restored"],
+  ["dismissed", "dismissed"],
+  ["discard", "dismissed"],
+  ["savedAsNote", "savedAsNote"],
+  ["saveAsNote", "savedAsNote"]
+]);
+
+/**
+ * Canonical durable-resolution values accepted for a save claim. Legacy/UI aliases are mapped
+ * to R's page schema (`restored` | `dismissed` | `savedAsNote`); unknown values fall back to
+ * `dismissed` so an older caller can never make a claim look restored.
+ */
+export function normalizeClaimResolution(value) {
+  const canonical = CLAIM_RESOLUTION_ALIASES.get(value) ?? value;
+  return canonicalClaimResolution(canonical) || "dismissed";
+}
+
+/**
+ * Normalizes the reply to a `resolveSaveClaim` request. The direct/relay handler is owned by
+ * the recovery worker; until it exists an unsupported/timeout reply is a soft failure, never a
+ * thrown error and never evidence that the claim is resolved.
+ *
+ * @param {*} reply
+ * @param {string} claimId
+ * @returns {{ok: boolean, type: string, reason?: string, soft: boolean, claimId?: string,
+ *   resolvedAt?: number, reply?: *}}
+ */
+export function readClaimResolution(reply, claimId) {
+  if (!isObject(reply)) {
+    return { ok: false, type: "timeout", reason: "timeout", soft: true };
+  }
+  if (CLAIM_RESOLUTION_TYPES.has(reply.type)) {
+    const matches = reply.claimId === undefined || reply.claimId === claimId;
+    return {
+      ok: matches && reply.resolved === false ? false : matches,
+      type: reply.type,
+      claimId: typeof reply.claimId === "string" ? reply.claimId : claimId,
+      ...(Number.isFinite(reply.resolvedAt) ? { resolvedAt: reply.resolvedAt } : {}),
+      ...(matches && reply.resolved === false ? { reason: reply.reason ?? "rejected" } : {}),
+      soft: false,
+      reply
+    };
+  }
+  if (reply.type === "timeout") {
+    return { ok: false, type: "timeout", reason: "timeout", soft: true };
+  }
+  // A handler may answer with a refreshed state that carries the resolved claim record.
+  if (reply.claimId === claimId && Number.isFinite(reply.resolvedAt)) {
+    return {
+      ok: true, type: reply.type ?? "claimResolved", claimId,
+      resolvedAt: reply.resolvedAt, soft: false, reply
+    };
+  }
+  return {
+    ok: false,
+    type: typeof reply.type === "string" ? reply.type : "unsupported",
+    reason: reply.reason ?? reply.messageType ?? "unsupported",
+    soft: true,
+    reply
+  };
 }
 
 /**
@@ -146,13 +215,14 @@ export function createSocketTransport({
       }
     },
 
-    save({ noteId, lease, sequence, baseRevision, body, geometry, eventIds, template }) {
+    save({ noteId, lease, sequence, baseRevision, baseBody, body, geometry, eventIds, template }) {
       return requestEditReply({
         type: "saveNoteBody",
         noteId,
         lease,
         sequence,
         baseRevision,
+        ...(typeof baseBody === "string" ? { baseBody } : {}),
         body,
         geometry,
         eventIds,
@@ -170,7 +240,7 @@ export function createSocketTransport({
       });
     },
 
-    end({ noteId, lease, sequence, body, baseRevision, geometry, eventIds, template }) {
+    end({ noteId, lease, sequence, body, baseRevision, baseBody, geometry, eventIds, template }) {
       const message = {
         type: "endNoteEdit",
         noteId,
@@ -184,10 +254,43 @@ export function createSocketTransport({
       // `body: undefined` means "release without a new write"; JSON socket payloads
       // drop the key, matching the GM handler's `message.body !== undefined` check.
       if (body !== undefined) message.body = body;
+      if (body !== undefined && typeof baseBody === "string") {
+        message.baseBody = baseBody;
+      }
       return requestEditReply(message);
     },
 
     state,
+
+    /**
+     * Marks one shared save claim resolved (dismissed/restored/saved-as-note) so it is not
+     * offered again after reload. A missing or unsupported handler is a soft failure: the
+     * caller keeps the local claim visible rather than pretending the page changed.
+     */
+    resolveClaim({ noteId, claimId, resolution } = {}) {
+      if (typeof noteId !== "string" || !noteId
+          || typeof claimId !== "string" || !claimId) {
+        return Promise.resolve({
+          ok: false, type: "invalid", reason: "invalid", soft: true
+        });
+      }
+      let reply;
+      try {
+        reply = requestEditReply({
+          type: "resolveSaveClaim",
+          noteId,
+          claimId,
+          resolution: normalizeClaimResolution(resolution)
+        });
+      } catch {
+        return Promise.resolve({ ok: false, type: "timeout", reason: "timeout", soft: true });
+      }
+      return Promise.resolve(reply).then(
+        value => readClaimResolution(value, claimId),
+        () => ({ ok: false, type: "timeout", reason: "timeout", soft: true })
+      );
+    },
+
     now: () => now(),
     setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
     clearTimeout: id => globalThis.clearTimeout(id)

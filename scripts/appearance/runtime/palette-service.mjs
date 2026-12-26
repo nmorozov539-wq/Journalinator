@@ -1,16 +1,19 @@
 /**
- * User palette service: scene extraction, personal palette library CRUD and refresh.
+ * User palette service: saved/manual palette library CRUD and refresh invalidation.
  *
- * The service depends only on the preferences library, the scene service and a pixel
- * loader; it never reads Foundry globals directly except through `currentUserId`.
+ * Automatic scene colour extraction is retired, so this service never loads scene
+ * images, samples pixels or derives palettes. It depends only on the preferences
+ * library and never reads Foundry globals directly except through `currentUserId`.
  */
 
-import { extractPalette, copyPalette } from "../palettes.mjs";
+import { copyPalette } from "../palettes.mjs";
 import { cloneJson, isDefinitionId } from "../schema.mjs";
 import { LIMITS, PALETTE_VERSION } from "../types.mjs";
 import { currentUserId } from "./environment.mjs";
 
-export function createPaletteService({ library, sceneService, loadPixels, onChange = null }) {
+const RETIRED_STATUS = Object.freeze({ status: "retired", hasPalette: false });
+
+export function createPaletteService({ library, onChange = null }) {
   const userId = currentUserId();
   function personalId(id) {
     const namespace = `user-${userId.toLowerCase()}:`;
@@ -22,32 +25,15 @@ export function createPaletteService({ library, sceneService, loadPixels, onChan
 
   return Object.freeze({
     revisionFor() {
+      if (typeof library?.libraryRevision === "function") return library.libraryRevision();
       return library?.readLibrary?.()?.revision ?? 0;
     },
-    /** Slim read-only scene-service state for the Appearance panel status line. */
+    /** Slim read-only DTO kept for existing Appearance status consumers. */
     status() {
-      const slim = state => state ? {
-        status: state.status ?? "idle",
-        hasPalette: Boolean(state.palette)
-      } : null;
       return {
-        viewer: slim(sceneService?.getViewerState?.()),
-        world: slim(sceneService?.getWorldState?.())
+        viewer: { ...RETIRED_STATUS },
+        world: { ...RETIRED_STATUS }
       };
-    },
-    async extract({ source, signal } = {}) {
-      if (source?.pixels) {
-        return extractPalette(source.pixels, source);
-      }
-      if (typeof loadPixels === "function" && source) {
-        try {
-          const pixels = await loadPixels(source, { signal });
-          return extractPalette(pixels, source);
-        } catch (error) {
-          return { palette: null, diagnostics: [{ code: "invalid-input", message: String(error?.message ?? error) }] };
-        }
-      }
-      return { palette: null, diagnostics: [{ code: "invalid-input", message: "palette source is unavailable" }] };
     },
     async save({ id, label, palette }) {
       if (!library || typeof library.updateLibrary !== "function") {
@@ -89,12 +75,6 @@ export function createPaletteService({ library, sceneService, loadPixels, onChan
       });
       if (result?.ok && result.changed !== false) onChange?.("palette");
       return result;
-    },
-    async refresh(options = {}) {
-      if (!sceneService) return { ok: false };
-      await sceneService.refresh({ ...options, force: options.force !== false });
-      onChange?.("palette");
-      return { ok: true, viewer: sceneService.getViewerState(), world: sceneService.getWorldState() };
     }
   });
 }

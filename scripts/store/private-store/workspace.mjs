@@ -28,6 +28,7 @@ import { isFont, isPaper, resolveSkin } from "../../skins/registry.mjs";
 import { normalizeTemplateMeta } from "../../templates.mjs";
 import { normalizeCreationTypeId } from "../../creation-provenance.mjs";
 import { privateHistoryList } from "../../private/private-history.mjs";
+import { boardIdValid, normalizeBoards } from "../../visual-boards.mjs";
 import { readEnvelope, validateEnvelopeForWrite } from "../../appearance/schema.mjs";
 
 const MODULE_ID = "fvtt-journalinator";
@@ -59,15 +60,7 @@ export function clone(value) {
 
 const NOTE_APPEARANCE_CATEGORIES = Object.freeze(["note", "stamp"]);
 
-/**
- * Additive layout buckets whose inner schema belongs to a later canvas feature. The normalizer
- * only guarantees the bucket itself survives a private CAS write; the owning feature validates
- * its entries. Keep this list explicit so arbitrary workspace keys never become persisted state.
- *
- * `subBoards` is reserved for the sub-board implementation described in
- * `docs/SUB-BOARD-CONCEPT.md`. Membership ids on cards/pins/labels still need their own
- * normalizer fields when that write path lands.
- */
+/** Boards are a flat layout extension. Independent members carry optional boardId fields. */
 const LAYOUT_EXTENSION_KEYS = Object.freeze(["subBoards"]);
 
 /**
@@ -163,7 +156,8 @@ export function emptyWorkspace() {
     notes: {},
     layout: { cards: {}, labels: {}, pins: {}, pinLinks: {}, viewport: null },
     trash: [],
-    history: {}
+    history: {},
+    clipboardReceipts: {}
   };
 }
 
@@ -254,6 +248,7 @@ function normalizeCard(card, mainPinEnabled = true) {
   return copyOptionalAppearance(card, {
     x: card.x,
     y: card.y,
+    ...(boardIdValid(card.boardId) ? { boardId: card.boardId } : {}),
     sizing: normalizeSizing(card?.sizing),
     autoSizeOrigin: finite(origin?.x) && finite(origin?.y)
       ? { x: origin.x, y: origin.y } : null,
@@ -268,6 +263,7 @@ function normalizeLabel(label) {
   const stamp = typeof label?.stamp === "string" && stampUrl(label.stamp) ? label.stamp : "";
   const color = Object.values(STAMP_COLORS).includes(label?.color) ? label.color : "";
   return copyOptionalAppearance(label, {
+    ...(boardIdValid(label?.boardId) ? { boardId: label.boardId } : {}),
     text: typeof label?.text === "string" ? label.text.slice(0, 500) : "",
     x: finite(label?.x) ? label.x : 0,
     y: finite(label?.y) ? label.y : 0,
@@ -369,6 +365,7 @@ function isCurrentWorkspace(value) {
   }
   if (!Array.isArray(value.trash)) return false;
   if (!isObject(value.history)) return false;
+  if (value.clipboardReceipts !== undefined && !isObject(value.clipboardReceipts)) return false;
 
   for (const [id, note] of Object.entries(value.notes)) {
     if (!id || !isV2Note(note)) return false;
@@ -458,6 +455,7 @@ function normalizeCurrentWorkspace(input) {
         || (pin.noteId && !ownedCards[pin.noteId])) continue;
     pins[id] = copyOptionalAppearance(pin, {
       noteId: pin.noteId, x: pin.x, y: pin.y, isDefault: false,
+      ...(boardIdValid(pin.boardId) ? { boardId: pin.boardId } : {}),
       ...(isSafeTargetId(pin.createdBy) ? { createdBy: pin.createdBy } : {})
     });
   }
@@ -489,7 +487,7 @@ function normalizeCurrentWorkspace(input) {
     viewport: normalizeViewport(source.layout?.viewport)
   });
   for (const key of LAYOUT_EXTENSION_KEYS) {
-    if (isObject(source.layout?.[key])) layout[key] = clone(source.layout[key]);
+    if (isObject(source.layout?.[key])) layout[key] = normalizeBoards(source.layout[key]);
   }
 
   return {
@@ -497,7 +495,22 @@ function normalizeCurrentWorkspace(input) {
     notes,
     layout,
     trash,
-    history
+    history,
+    clipboardReceipts: Object.fromEntries(Object.entries(source.clipboardReceipts ?? {})
+      .filter(([id, receipt]) => /^[A-Za-z0-9_-]{8,100}$/.test(id)
+        && isObject(receipt) && typeof receipt.intentHash === "string"
+        && Array.isArray(receipt.noteIds) && Array.isArray(receipt.freePinIds))
+      .slice(-200).map(([id, receipt]) => [id, {
+        intentHash: receipt.intentHash,
+        kind: receipt.kind === "cleanup" ? "cleanup" : "import",
+        destinationId: String(receipt.destinationId ?? ""),
+        sourceHash: String(receipt.sourceHash ?? ""),
+        userId: String(receipt.userId ?? ""),
+        noteIds: receipt.noteIds.filter(value => typeof value === "string"),
+        freePinIds: receipt.freePinIds.filter(value => typeof value === "string"),
+        hashes: isObject(receipt.hashes) ? clone(receipt.hashes) : null,
+        at: finite(receipt.at) ? receipt.at : 0
+      }]))
   };
 }
 

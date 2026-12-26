@@ -138,6 +138,7 @@ class FakeTransport {
       revision: note.revision ?? 1,
       layout: note.layout ?? "plain",
       skin: note.skin ?? { ...SKIN },
+      template: note.template ?? null,
       deleted: false
     };
     this.calls = [];
@@ -175,6 +176,7 @@ class FakeTransport {
       body: this.note.body,
       layout: this.note.layout,
       skin: this.note.skin,
+      template: this.note.template,
       deleted: false,
       ...overrides
     };
@@ -248,6 +250,9 @@ class FakeTransport {
         noteId: this.note.noteId,
         revision: this.note.revision,
         body: this.note.body,
+        layout: this.note.layout,
+        skin: this.note.skin,
+        template: this.note.template,
         deleted: false
       }
     });
@@ -311,7 +316,10 @@ async function openEditor({
   clearBody();
   installSessionStorage();
   const clock = makeClock();
-  const fake = transport ?? new FakeTransport(clock, { body, revision, layout, skin });
+  const fake = transport ?? new FakeTransport(clock, {
+    body, revision, layout, skin,
+    template: note?.system?.template ?? null
+  });
   fake.clock = fake.clock ?? clock;
   const draftStore = drafts === null ? makeDrafts(clock) : drafts;
   const editor = new NoteEditor({
@@ -432,6 +440,34 @@ test("R4: note controls, popovers and the image picker are not outside clicks", 
   other.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
   await settle();
   assert.equal(editor.isEditing(), false);
+});
+
+test("R25: camera button on the active card and token picker overlay are not outside clicks", async () => {
+  const { editor } = await openEditor();
+  const ownCard = document.createElement("div");
+  ownCard.className = "jn-card";
+  ownCard.dataset.id = NOTE_ID;
+  const ownCamera = document.createElement("button");
+  ownCamera.className = "jn-card-image-add";
+  ownCard.append(ownCamera);
+  const overlay = document.createElement("div");
+  overlay.className = "jn-token-pick-overlay";
+  const otherCard = document.createElement("div");
+  otherCard.className = "jn-card";
+  otherCard.dataset.id = "Note000000000099";
+  const otherCamera = document.createElement("button");
+  otherCamera.className = "jn-card-image-add";
+  otherCard.append(otherCamera);
+  document.body.append(ownCard, overlay, otherCard);
+
+  ownCamera.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+  overlay.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+  await settle();
+  assert.equal(editor.isEditing(), true, "own camera and picker overlay never dismiss the editor");
+
+  otherCamera.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+  await settle();
+  assert.equal(editor.isEditing(), false, "another note's camera is still outside this editor");
 });
 
 test("R4: an outside click during IME composition is ignored, never prematurely committed", async () => {
@@ -1087,7 +1123,8 @@ test("R5: an image dialog resolving after the editor was forced closed neither t
 
 test("inspector Auto/manual borrow the active lease and preserve exact draft and caret", async () => {
   const { createAppearanceBridge } = await import("../scripts/app/journal-app/appearance-bridge.mjs");
-  const { applyPatchToValues } = await import("../scripts/appearance/schema/patches.mjs");
+  const { installFoundry, JournalEntryPage, makeContainers, makeUser } =
+    await import("./fake-foundry.mjs");
   const body = "# Stored\n\nOriginal body";
   const raw = "# Draft  \n\n![portrait](image.png)\n\n- [ ] **raw** & <tags>\n\tindented\n";
   const { editor, fake, result } = await openEditor({ body });
@@ -1098,40 +1135,89 @@ test("inspector Auto/manual borrow the active lease and preserve exact draft and
   textarea.focus();
   textarea.setSelectionRange(11, 18);
   const lease = editor.appearanceLease;
-  let stored = { note: { rendererId: "journalinator:auto" } };
-  let revision = 0;
   let shortLeases = 0;
-  const requests = [];
+  const globalKeys = [
+    "game", "foundry", "ui", "Hooks", "CONFIG", "localStorage", "JournalEntry", "JournalEntryPage"
+  ];
+  const previousGlobals = new Map(globalKeys.map(key => [key, globalThis[key]]));
   const previousGame = globalThis.game;
-  const canvas = { readOnly: false, callbacks: {}, root: document.createElement("div") };
-  globalThis.game = { journalinator: { appearance: {
+  const gm = makeUser("EditorBridgeGM01", { isGM: true, name: "GM" });
+  const env = installFoundry({ user: gm, users: [gm] });
+  const containers = await makeContainers(env);
+  await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
+  const page = await JournalEntryPage.create({
+    _id: NOTE_ID,
+    name: `jn-note-${NOTE_ID}`,
+    type: "fvtt-journalinator.note",
+    system: {
+      schemaVersion: 2,
+      body,
+      revision: 0,
+      layout: "plain",
+      skin: { ...SKIN },
+      attachment: {
+        mainPinEnabled: true, mainSnapRadius: 24, minorSnapRadius: 6, pinStyle: "default"
+      },
+      links: [],
+      authorId: gm.id,
+      createdAt: 1,
+      updatedAt: 2,
+      deleted: null,
+      lastSave: null
+    }
+  }, { parent: containers.shared, keepId: true });
+  globalThis.game.journalinator = { appearance: {
     apiVersion: 1,
     settings: {
-      read: () => ({ stored: structuredClone(stored), revision }),
-      apply: async request => {
-        requests.push(request);
-        assert.equal(request.lease, lease, "appearance must use the live editor lease");
-        assert.equal(request.expectedRevision, revision);
-        stored = applyPatchToValues(stored, request.patch); revision += 1;
-        return { ok: true };
+      read: target => {
+        const rawEnvelope = target?.kind === "note"
+          ? page.system.appearance ?? null : null;
+        return {
+          stored: rawEnvelope?.values ?? null,
+          effectiveInput: rawEnvelope?.values ?? {},
+          revision: Number.isInteger(rawEnvelope?.revision) ? rawEnvelope.revision : 0,
+          diagnostics: []
+        };
       }
-    }
-  } } };
+    },
+    resolve: () => ({ value: null, diagnostics: [], requestedIds: {} }),
+    subscribe: () => () => {}
+  } };
+  const canvas = {
+    readOnly: false,
+    callbacks: {},
+    root: document.createElement("div"),
+    isNoteLocked: () => false,
+    rightInspector: { update() {}, ensureVisible() {} }
+  };
   try {
     const bridge = createAppearanceBridge({
-      _currentView: () => "shared", _sharedCanvas: () => canvas, _privateWorkspace: () => null,
-      _sharedEditor: () => editor, _sharedWritable: () => true, _selectionNoteLocked: () => false,
-      _noteRecord: () => ({ system: { body } }),
-      _withShortLease: async () => { shortLeases++; throw new Error("must not acquire or release editor lease"); }
+      _currentView: () => "shared",
+      _sharedCanvas: () => canvas,
+      _privateWorkspace: () => null,
+      _sharedEditor: () => editor,
+      _sharedWritable: () => true,
+      _selectionNoteLocked: () => false,
+      _noteRecord: () => page,
+      _noteFor: () => page,
+      _noteLocked: () => false,
+      _warnLocked() {},
+      _warnIncompatible() {},
+      _withShortLease: async () => {
+        shortLeases++;
+        throw new Error("must not acquire or release editor lease");
+      }
     });
     bridge.wireNoteControls();
     for (const rendererId of ["journalinator:plain", "journalinator:document", "journalinator:profile", "journalinator:auto"]) {
       assert.equal(await bridge.setNoteRenderers([{ noteId: NOTE_ID, rendererId }]), true);
-      assert.equal(stored.note.rendererId, rendererId);
+      assert.equal(page.system.appearance.values.note.rendererId, rendererId);
     }
-    assert.equal(await bridge.updateNoteAppearance([NOTE_ID], { note: { material: { font: "serif" } } }), true);
+    assert.equal(await bridge.updateNoteAppearance([NOTE_ID], {
+      note: { material: { font: "serif" } }
+    }), true);
     assert.equal(canvas.callbacks.onUndoAppearance, undefined, "appearance has no separate undo path");
-    assert.equal(stored.note.material.font, "serif");
+    assert.equal(page.system.appearance.values.note.material.font, "serif");
     assert.equal(shortLeases, 0);
     assert.equal(fake.calls.filter(call => call.name === "begin").length, 1);
     assert.equal(fake.calls.filter(call => call.name === "end").length, 0);
@@ -1142,10 +1228,16 @@ test("inspector Auto/manual borrow the active lease and preserve exact draft and
     assert.equal(textarea.value, raw);
     assert.deepEqual([textarea.selectionStart, textarea.selectionEnd], [11, 18]);
     assert.equal(document.activeElement, textarea);
-    assert.ok(requests.every(request => !JSON.stringify(request.patch).includes("body")));
     await editor.close();
     assert.equal(fake.note.body, raw, "finishing editing saves exactly the draft Markdown");
-  } finally { globalThis.game = previousGame; await editor.close(); }
+  } finally {
+    for (const [key, value] of previousGlobals) {
+      if (value === undefined) delete globalThis[key];
+      else globalThis[key] = value;
+    }
+    globalThis.game = previousGame;
+    await editor.close();
+  }
 });
 
 test("one normal input renders the source mirror exactly once", async () => {
@@ -1355,6 +1447,51 @@ test("a late grant after close releases the lease instead of updating a discarde
   assert.equal(editor.element.querySelector(".jn-source-input"), null);
   assert.equal(fake.calls.some(call => call.name === "end"), true,
     "the discarded session releases its late lease");
+});
+
+test("discard closes a shared session locally without ending its lease or draft", async () => {
+  const { editor, fake, drafts } = await openEditor({ body: "# Title\nBody" });
+  type(editor, "# Title\nLocal only");
+  const sessionId = editor._sessionId;
+  const result = editor.discard({ reason: "pageRemoved" });
+  await settle();
+  assert.equal(result.ok, true);
+  assert.equal(editor.isEditing(), false);
+  assert.equal(editor.element.querySelector(".jn-source-input"), null);
+  assert.equal(editor._session, null);
+  assert.equal(fake.calls.some(call => call.name === "end"), false,
+    "a local discard never sends an end for a lost page");
+  assert.equal(drafts.load(NOTE_ID, sessionId)?.body, "# Title\nLocal only",
+    "the local draft is preserved");
+});
+
+test("closing while open is still awaiting setup aborts it without requesting a lease", async () => {
+  clearBody();
+  installSessionStorage();
+  const clock = makeClock();
+  const fake = new FakeTransport(clock, { body: "# Title\nBody" });
+  const editor = new NoteEditor({
+    transport: fake,
+    drafts: makeDrafts(clock),
+    t,
+    now: clock.now
+  });
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const opening = editor.open(NOTE_ID, {
+    host,
+    note: { system: { body: "# Title\nBody", revision: 1, layout: "plain", skin: SKIN, deleted: false } }
+  });
+  const closed = await editor.close({ reason: "switch" });
+  assert.equal(closed.ok, true);
+  const result = await opening;
+  await settle();
+  assert.equal(result?.ok, false, "the aborted open reports failure");
+  assert.equal(editor.isEditing(), false);
+  assert.equal(editor._session, null);
+  assert.equal(editor.element.querySelector(".jn-source-input"), null);
+  assert.equal(fake.calls.some(call => call.name === "begin"), false,
+    "the aborted open never requests a lease");
 });
 
 test("socket transport state never fabricates confirmed text from cached replication", async () => {

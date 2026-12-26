@@ -32,10 +32,16 @@ export function createRegistry() {
   const builtins = new Set();
   let revision = 0;
 
-  function publicList() {
-    return [...entries.values()]
-      .map(entry => entry.definition)
-      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  /** Deterministic path, optionally filtered to one kind/domain before sorting. */
+  function publicList({ kind = null, domain = null } = {}) {
+    const definitions = [];
+    for (const entry of entries.values()) {
+      const definition = entry.definition;
+      if (kind && definition.kind !== kind) continue;
+      if (domain && !kindInDomain(definition.kind, domain)) continue;
+      definitions.push(definition);
+    }
+    return definitions.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   }
 
   const registry = {
@@ -90,10 +96,7 @@ export function createRegistry() {
     list({ kind = null, domain = null } = {}) {
       if (kind && !KINDS.includes(kind)) return [];
       if (domain && !Object.values(KIND_DOMAINS).some(domains => domains.includes(domain))) return [];
-      return publicList().filter(definition => (
-        (!kind || definition.kind === kind)
-        && (!domain || kindInDomain(definition.kind, domain))
-      ));
+      return publicList({ kind, domain });
     },
 
     /** Runtime-only callbacks for a note renderer; never serialized. */

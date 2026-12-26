@@ -1,18 +1,21 @@
 /**
  * Foundry hook wiring for the appearance runtime.
  *
- * Owns which client events refresh appearance sources, which settings count as ours and
- * which document mutations invalidate settings/preload state. The bridge keeps every hook
- * id so disposal is complete; unrelated module settings never trigger a refresh.
+ * Owns which client events invalidate appearance sources, which settings count as ours and
+ * which document mutations invalidate settings/preload state. Automatic scene palette
+ * extraction is retired, so there are no scene/canvas palette refresh hooks. The bridge keeps
+ * every hook id so disposal is complete; unrelated module settings never trigger a refresh.
  */
 
 import { SETTINGS } from "../types.mjs";
+import { isNoteContentChange } from "../../note-content-change.mjs";
+import { isSharedLayoutMetadataChange } from "../../layout-metadata-change.mjs";
+import { isSharedLayoutPositionChange } from "../../layout-position-change.mjs";
 
 export function createHookBridge({
   hooks = null,
   moduleId,
   events,
-  refreshSources,
   publishSharedInterface,
   schedulePreload
 }) {
@@ -29,27 +32,28 @@ export function createHookBridge({
   }
 
   function connect() {
-    addHook("canvasReady", refreshSources);
-    addHook("updateScene", refreshSources);
-    addHook("createUser", refreshSources);
-    addHook("deleteUser", refreshSources);
-    addHook("userConnected", refreshSources);
+    addHook("createUser", () => events.emit("settings", []));
+    addHook("deleteUser", () => events.emit("settings", []));
+    addHook("userConnected", () => events.emit("settings", []));
     addHook("updateSetting", detail => {
       const key = typeof detail?.key === "string" ? detail.key : "";
       const matches = name => key === name || key.endsWith(`.${name}`);
-      // Scene images and palettes are expensive; an unrelated module setting must not reload.
+      // Retired scene palette snapshots are preserved as stored data only; changes do nothing.
+      if (matches(SETTINGS.sceneSnapshot)) return;
       const ownKeys = [...Object.values(SETTINGS), "boardTheme"];
       const ours = key.startsWith(`${moduleId}.`) || ownKeys.includes(key);
       if (!ours) return;
-      refreshSources();
-      if (key.includes("appearance") || key === "boardTheme") {
+      if (key.includes("appearance") || matches("boardTheme")) {
         events.emit("settings", []);
       }
       if (matches(SETTINGS.sharedInterface)) void publishSharedInterface();
       if (matches(SETTINGS.interfaceSnapshot)) events.emit("settings", []);
       schedulePreload();
     });
-    addHook("updateJournalEntryPage", () => {
+    addHook("updateJournalEntryPage", (page, changes) => {
+      if (isSharedLayoutMetadataChange(page, changes)
+          || isSharedLayoutPositionChange(page, changes)
+          || isNoteContentChange(page, changes)) return;
       events.emit("settings", []);
       schedulePreload();
     });
@@ -58,7 +62,6 @@ export function createHookBridge({
       schedulePreload();
     });
     addHook("updateUser", user => {
-      refreshSources();
       if (user?.id) events.emit("settings", []);
       schedulePreload();
     });

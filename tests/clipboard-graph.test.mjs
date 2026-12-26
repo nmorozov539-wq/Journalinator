@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { workspaceOnTestBoard } from "./board-fixtures.mjs";
 import assert from "node:assert/strict";
 import { Hooks, installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
 
@@ -71,7 +72,7 @@ test("clipboard graph carries internal threads, every attached pin, selected fre
   assert.deepEqual(Object.keys(transfer.notes.find(entry => entry.note.id === a.id).labels), ["stamp"]);
   assert.equal(transfer.summary.droppedWaypoints, 1, "unselected waypoint is counted as dropped");
 
-  const imported = importPrivateTransfer(emptyWorkspace(), transfer, "recipient1", {
+  const imported = importPrivateTransfer(workspaceOnTestBoard(emptyWorkspace()), transfer, "recipient1", {
     placement: { x: 2000, y: 1500 }, offset: { x: 24, y: 24 }, preserveRelative: true
   });
   assert.equal(imported.imported.length, 2);
@@ -139,7 +140,7 @@ test("selected free-pin-only bundles preserve pin threads and import fresh ident
   assert.equal(transfer.notes.length, 0);
   assert.equal(Object.keys(transfer.freePins).length, 2);
   assert.equal(Object.keys(transfer.pinLinks).length, 1);
-  const imported = importPrivateTransfer(emptyWorkspace(), transfer, "recipient1", {
+  const imported = importPrivateTransfer(workspaceOnTestBoard(emptyWorkspace()), transfer, "recipient1", {
     placement: { x: 100, y: 100 }, offset: { x: 0, y: 0 }
   });
   assert.equal(imported.imported.length, 0);

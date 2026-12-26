@@ -77,7 +77,7 @@
 }
 .jn-creation-tiles {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(76px, 1fr));
   gap: 6px;
 }
 .jn-note-tile,
@@ -310,6 +310,9 @@
 }
 .jn-label {
   position: absolute;
+  /* Free layout labels are interactive board objects. Cards use 15 + layer, so a free label must
+     sit above the highest card layer to receive its edit/remove/drag pointer events. */
+  z-index: 21;
   font-size: 14px;
   letter-spacing: .08em;
   color: var(--jn-muted);
@@ -317,7 +320,7 @@
   cursor: grab;
   user-select: none;
 }
-.jn-label:has(> .jn-stamp) { z-index: 2; }
+.jn-label:has(> .jn-stamp) { z-index: 22; }
 
 .journalinator-editor {
   display: none;

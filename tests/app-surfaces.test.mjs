@@ -1,3 +1,4 @@
+import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
@@ -20,6 +21,9 @@ const gm = makeUser("GM00000000000001", { isGM: true, name: "GM" });
 const player = makeUser("Player0000000001", { name: "Alex" });
 const env = installFoundry({ user: gm, users: [gm, player] });
 const containers = await makeContainers(env);
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
+const { reconcileDirectPermissions } = await import("../scripts/store/direct-permissions.mjs");
+assert.equal((await reconcileDirectPermissions()).ok, true);
 
 foundry.applications = {
   api: {
@@ -62,14 +66,13 @@ const {
   default: JournalApp,
   quickCreateModel,
   creationEditPlan,
-  createSharedNoteFromQuery,
-  clipboardEntryForNote,
-  clipboardPasteMessage,
-  activeClipboardEntries,
-  collectCopyableNotes
+  createSharedNoteFromQuery
 } = await import("../scripts/app/journal-app.mjs");
 const { notesStore } = await import("../scripts/store/notes-store.mjs");
 const { privateStore } = await import("../scripts/store/private-store.mjs");
+const { clipboardService } = await import("../scripts/clipboard-service.mjs");
+const { createClipboardController } = await import("../scripts/app/journal-app/clipboard.mjs");
+const { handleClipboardPasteShared } = await import("../scripts/socket/handlers/clipboard.mjs");
 
 async function mount(app) {
   const host = document.createElement("div");
@@ -159,17 +162,15 @@ test("an incompatible private workspace shows a read-only private notice", async
   }
 });
 
-test("no-GM shared canvas keeps a read-only banner and navigation", async () => {
+test("no-GM shared canvas stays writable and shows no offline banner", async () => {
   gm.active = false;
   const app = new JournalApp();
   const { host, context } = await mount(app);
   try {
     assert.equal(context.gmOnline, false);
-    assert.equal(context.sharedWritable, false);
-    assert.equal(host.querySelector(".journalinator-offline-banner").textContent,
-      "A GM must be connected to edit shared notes.");
+    assert.equal(context.sharedWritable, true, "independent grant keeps editing available offline");
+    assert.equal(host.querySelector(".journalinator-offline-banner"), null);
     assert.ok(host.querySelector(".journalinator-search"), "search/navigation remains available");
-    assert.equal(host.querySelectorAll(".jn-card").length, 0);
   } finally {
     closeApp(app, host);
     gm.active = true;
@@ -258,48 +259,100 @@ test("every creation plan opens the editor and templates select the untouched ti
   );
 });
 
-test("clipboard is v2 body/layout/skin/template only and paste allocates fresh ids server-side", () => {
-  const note = {
-    _id: "n1",
+test("native clipboard packs v2 body/layout/skin/template/provenance and paste allocates fresh ids server-side", async () => {
+  const note = await JournalEntryPage.create({
     name: "jn-note-internal",
+    type: "fvtt-journalinator.note",
     system: {
+      schemaVersion: 2,
       body: "# Title\n\nBody",
       layout: "profile",
       skin: { paper: "parchment", font: "serif", torn: true, backgroundImage: null, tiltSeed: 7 },
       template: { id: "profile", slots: { title: false, image: true, annotation: true } },
-      title: "legacy title",
-      blocks: [{ text: "legacy" }],
-      kind: "location",
-      label: "secret label",
-      secret: true
+      creationTypeId: "profile",
+      authorId: gm.id,
+      createdAt: 1,
+      updatedAt: 1,
+      attachment: { mainPinEnabled: true, mainSnapRadius: 24, minorSnapRadius: 6, pinStyle: "default" },
+      links: []
     }
-  };
-  const entry = clipboardEntryForNote(note);
-  assert.deepEqual(Object.keys(entry).sort(),
-    ["body", "creationTypeId", "layout", "skin", "template"]);
-  assert.equal(entry.body, "# Title\n\nBody");
-  assert.equal(entry.layout, "profile");
-  assert.equal(entry.skin.paper, "parchment");
-  assert.equal(entry.creationTypeId, "profile",
-    "the clipboard carries provenance, not a renderer or content field");
-  assert.deepEqual(entry.template, {
-    id: "profile", slots: { title: false, image: true, annotation: true }
+  }, { parent: containers.shared });
+  const layoutPage = containers.shared.pages.get(containers.ids.layoutPage);
+  await layoutPage.update({
+    "system.cards": {
+      ...(layoutPage.system.cards ?? {}),
+      [note.id]: {
+        x: 40, y: 50,
+        anchors: { main: { kind: "main", x: 0.5, y: 0, createdBy: gm.id } }
+      }
+    }
   });
+  const canvas = {
+    getSelectedNoteIds: () => [note.id],
+    getSelectedPinRefs: () => [],
+    getSelectedLabelIds: () => [],
+    isNoteLocked: () => false
+  };
+  const host = {
+    element: document.createElement("div"),
+    _currentView: () => "shared",
+    _sharedCanvas: () => canvas,
+    _sharedEditor: () => ({ isEditing: () => false }),
+    _noteLocked: () => false
+  };
+  const controller = createClipboardController(host, { document });
+  try {
+    assert.equal(controller.prepareSelection().ok, true);
+    const state = clipboardService.current;
+    const entry = state.transfer.notes[0].note;
+    assert.equal(entry.body, "# Title\n\nBody");
+    assert.equal(entry.layout, "profile");
+    assert.equal(entry.skin.paper, "parchment");
+    assert.deepEqual(entry.template, {
+      id: "profile", slots: { title: false, image: true, annotation: true }
+    });
+    assert.equal(entry.creationTypeId, "profile",
+      "the native transfer carries provenance, not a renderer or content field");
 
-  const paste = clipboardPasteMessage(entry, { x: 40, y: 50 });
-  assert.deepEqual(Object.keys(paste).sort(),
-    ["body", "creationTypeId", "layout", "skin", "template", "type", "x", "y"]);
-  assert.equal(paste.type, "pasteNote");
-  assert.equal(paste.x, 40);
-  assert.equal(paste.y, 50);
-  assert.equal(paste.creationTypeId, "profile");
-  assert.deepEqual(paste.template, entry.template);
-  assert.equal("title" in paste, false);
-  assert.equal("id" in paste, false);
+    const { buildClipboardTransfer } = await import("../scripts/private-transfer.mjs");
+    const legacyPacked = buildClipboardTransfer({
+      kind: "shared",
+      pages: new Map([["LegacyPacked0001", {
+        id: "LegacyPacked0001",
+        type: "fvtt-journalinator.note",
+        system: {
+          schemaVersion: 2,
+          body: "# Legacy",
+          layout: "plain",
+          skin: { paper: "parchment", font: "serif", torn: true, backgroundImage: null, tiltSeed: 7 },
+          template: { id: "profile", slots: { title: false, image: true, annotation: true } },
+          creationTypeId: "profile",
+          title: "legacy title", blocks: [{ text: "legacy" }],
+          kind: "location", label: "secret label", secret: true
+        }
+      }]]),
+      layout: { cards: {}, labels: {}, pins: {}, pinLinks: {} }
+    }, { noteIds: ["LegacyPacked0001"], fromUserId: gm.id });
+    const packed = legacyPacked.notes[0].note;
+    assert.equal(packed.body, "# Legacy");
+    assert.equal(packed.layout, "plain");
+    assert.equal(packed.creationTypeId, "profile");
+    for (const key of ["title", "blocks", "kind", "label", "secret"]) {
+      assert.equal(Object.hasOwn(packed, key), false, `legacy field ${key} is not packed`);
+    }
 
-  const locked = collectCopyableNotes([note], ["n1"], () => true);
-  assert.equal(locked.blocked, true);
-  assert.deepEqual(locked.notes, []);
+    const pasted = await handleClipboardPasteShared(containers.shared, {
+      requestId: "app-surfaces-paste", operationId: "AppSurfacesPaste1",
+      transfer: state.transfer, placement: { x: 400, y: 300 }, offset: { x: 0, y: 0 }
+    }, gm.id);
+    assert.equal(pasted.type, "clipboardPasteApplied", pasted.reason);
+    assert.equal(pasted.noteIds.length, 1);
+    assert.notEqual(pasted.noteIds[0], note.id, "server paste allocates a fresh id");
+    assert.equal(containers.shared.pages.get(pasted.noteIds[0]).system.body, "# Title\n\nBody");
+  } finally {
+    controller.dispose();
+    clipboardService.clear();
+  }
 });
 
 test("publishing private notes to the Main Canvas sends one batch request, not clipboard pastes", async () => {
@@ -307,7 +360,7 @@ test("publishing private notes to the Main Canvas sends one batch request, not c
   const privatePage = await privateStore.createFor(player);
   const workspace = privateStore.read(privatePage);
   const ids = ["Publish Alpha", "Publish Beta"].map((title, index) => {
-    const made = privateStore.makeNote({
+    const made = makeNoteOnTestBoard(privateStore, {
       title, style: "memo", x: index * 260, y: 0, cards: workspace.layout.cards
     });
     made.note.blocks = [{ blockId: foundry.utils.randomID(), text: `${title} body` }];
@@ -350,21 +403,29 @@ test("publishing private notes to the Main Canvas sends one batch request, not c
 
     host.querySelector('.jn-note-controls [data-action="send"]').click();
     const panel = host.querySelector(".journalinator-transfer-send");
+    assert.ok(panel, "private Send panel opens");
     panel.querySelector(".jn-transfer-recipient").value = "__main__";
     panel.querySelector(".jn-transfer-confirm").click();
 
-    const writes = env.socketLog.slice(socketBefore).map(entry => entry.message);
-    const publishes = writes.filter(message => message.type === "publishPrivateNotes");
-    assert.equal(publishes.length, 1, "the whole selection is published in one request");
-    assert.deepEqual(publishes[0].noteIds, ids);
-    assert.equal(writes.some(message => message.type === "pasteNote"), false,
-      "publishing no longer sends per-note clipboard pastes");
+    const publishedIds = () => [...containers.shared.pages.values()]
+      .filter(page => page.type === "fvtt-journalinator.note")
+      .map(page => page.id);
+    const beforePublished = publishedIds();
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if (publishedIds().length >= beforePublished.length + ids.length) break;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    const published = publishedIds().filter(id => !beforePublished.includes(id));
+    assert.equal(published.length, 2, "the whole selection is published as shared notes");
     assert.equal(panel.hidden, true, "the send panel closes after publishing");
+    assert.equal(env.socketLog.slice(socketBefore)
+      .some(entry => entry.message.type === "publishPrivateNotes" || entry.message.type === "pasteNote"),
+    false, "direct publishing never sends a relay request");
   } finally {
     game.user = previousUser;
     app._onClose();
     host.remove();
-    containers.private.pages.delete(privatePage.id);
+    await privateStore.remove(privatePage).catch(() => {});
   }
 });
 
@@ -386,9 +447,12 @@ test("stats, vault, secret and location controls are absent from the app", async
       assert.equal(host.querySelector(selector), null, `${selector} is removed`);
     }
     assert.equal(host.querySelector(".journalinator-root").classList.contains("jn-gm-view"), false);
-    const layoutValues = [...host.querySelectorAll('.jn-find-layouts [data-find-chip]')]
-      .map(chip => chip.dataset.value);
-    assert.deepEqual(layoutValues, ["", "plain", "profile"]);
+    assert.equal(host.querySelector(".jn-find-layouts"), null,
+      "obsolete Plain/Profile search chips are removed");
+    assert.equal(host.querySelector('[data-find-chip^="layout:"]'), null);
+    assert.equal(host.querySelector(".jn-find-authors"), null,
+      "author chips are retired from Find");
+    assert.equal(host.querySelector("[data-find-chip]"), null);
     assert.equal(host.querySelector('.journalinator-filters input[value="location"]'), null);
     assert.equal(host.querySelector('.journalinator-filters input[value="memo"]'), null);
     assert.equal(host.querySelectorAll('.journalinator-filters input[data-kind]').length, 0,
@@ -399,15 +463,26 @@ test("stats, vault, secret and location controls are absent from the app", async
   }
 });
 
-test("keyboard paste selects the clipboard for the active view", () => {
-  const shared = [{ body: "shared" }];
-  const own = [{ body: "private" }];
-  assert.deepEqual(activeClipboardEntries("private", shared, own), own);
-  assert.deepEqual(activeClipboardEntries("shared", shared, own), shared);
-  assert.deepEqual(activeClipboardEntries("private", shared, []), [],
-    "a shared-only clipboard does not paste into the private view");
-  assert.deepEqual(activeClipboardEntries("shared", [], own), [],
-    "a private-only clipboard does not paste into the shared view");
+test("native clipboard keeps one world/user snapshot that resolves across canvas views", async () => {
+  const { clipboardMarker, parseClipboardMarker } = await import("../scripts/clipboard-model.mjs");
+  clipboardService.clear();
+  try {
+    const state = clipboardService.setCopy({
+      origin: "shared",
+      transfer: { notes: [{ note: { id: "SharedView0001", body: "view body" } }] },
+      source: {
+        kind: "shared", userId: gm.id, worldId: game.world.id,
+        noteIds: ["SharedView0001"], freePinIds: []
+      }
+    });
+    const marker = clipboardMarker(state.nonce, state.origin);
+    const parsed = parseClipboardMarker(marker);
+    assert.deepEqual(parsed, { version: 1, origin: "shared", nonce: state.nonce });
+    assert.equal(clipboardService.resolveMarker(parsed)?.intentId, state.intentId,
+      "one snapshot survives switching between shared and private views");
+  } finally {
+    clipboardService.clear();
+  }
 });
 
 test("board creation lives in the shared and private top toolbars and switches cleanly to the pin tool", async () => {
@@ -437,7 +512,7 @@ test("board creation lives in the shared and private top toolbars and switches c
     assert.equal(privateButton.getAttribute('aria-pressed'),'false');
   } finally {
     closeApp(app,host);
-    containers.private.pages.delete(privatePage.id);
+    await privateStore.remove(privatePage).catch(() => {});
   }
 });
 
@@ -491,7 +566,7 @@ for (const view of ['shared','private']) test(`${view} board Backspace reaches d
     page=await privateStore.createFor(gm);
     const workspace=privateStore.read(page);
     workspace.layout.subBoards={keyboardBoard:rect};
-    const made=privateStore.makeNote({body:'# Must survive board deletion',x:200,y:200,cards:workspace.layout.cards});
+    const made=makeNoteOnTestBoard(privateStore, {body:'# Must survive board deletion',x:200,y:200,cards:workspace.layout.cards});
     workspace.notes[made.note.id]=made.note;workspace.layout.cards[made.note.id]=made.card;note=made.note;
     await privateStore.save(page,workspace,privateStore.flags(page).rev??0);
   }
@@ -526,7 +601,7 @@ for (const view of ['shared','private']) test(`${view} board Backspace reaches d
   } finally {
     closeApp(app,host);layout.system.subBoards=savedBoards;
     if(view==='shared')containers.shared.pages.delete(note.id);
-    if(page)containers.private.pages.delete(page.id);
+    if (page) await privateStore.remove(page).catch(() => {});
   }
 });
 
@@ -540,15 +615,15 @@ for (const view of ['shared','private']) test(`${view} board drag survives the n
       system:{body:'# Board member'}},{parent:containers.shared});
     noteId = note.id;
     layoutPage.system.subBoards = {dragMemberBoard:rect};
-    layoutPage.system.cards[noteId] = {x:300,y:300,autoSizeOrigin:{x:400,y:300},
+    layoutPage.system.cards[noteId] = {x:300,y:300,boardId:'dragMemberBoard',autoSizeOrigin:{x:400,y:300},
       sizing:{mode:'manual',width:200,minHeight:180},anchors:{},rotation:0};
   } else {
     page = await privateStore.createFor(gm);
     const data = privateStore.read(page);
-    const made = privateStore.makeNote({body:'# Board member',x:300,y:300,cards:data.layout.cards});
+    const made = makeNoteOnTestBoard(privateStore, {body:'# Board member',x:300,y:300,cards:data.layout.cards});
     noteId = made.note.id;
     data.notes[noteId] = made.note;
-    data.layout.cards[noteId] = {...made.card,x:300,y:300,autoSizeOrigin:{x:400,y:300},
+    data.layout.cards[noteId] = {...made.card,x:300,y:300,boardId:'dragMemberBoard',autoSizeOrigin:{x:400,y:300},
       sizing:{mode:'manual',width:200,minHeight:180}};
     data.layout.subBoards = {dragMemberBoard:rect};
     await privateStore.save(page,data,privateStore.flags(page).rev??0);
@@ -588,7 +663,7 @@ for (const view of ['shared','private']) test(`${view} board drag survives the n
     closeApp(app,host);
     Object.assign(layoutPage.system,previous);
     if (note) containers.shared.pages.delete(note.id);
-    if (page) containers.private.pages.delete(page.id);
+    if (page) await privateStore.remove(page).catch(() => {});
   }
 });
 
@@ -604,9 +679,10 @@ test('all shell tools are in a vertical left rail, with no top header or canvas 
     assert.equal(host.querySelector('.jn-canvas-view-switch'),null);
     for (const selector of ['.journalinator-new','.journalinator-add-pin','.journalinator-sub-board',
       '.journalinator-laser','.journalinator-filters','.journalinator-selection-mode',
-        '.jn-search-trigger','.journalinator-fit','.journalinator-trash','.jn-view-menu']) {
+        '.jn-search-trigger','.journalinator-trash','.jn-view-menu']) {
       assert.ok(rail.querySelector(selector),selector);
     }
+    assert.equal(rail.querySelector('.journalinator-fit'),null,'Fit is retired from the rail');
     assert.equal(host.querySelectorAll('.jn-canvas-history-actions').length,1);
       assert.equal(rail.querySelector('.jn-canvas-history-actions'),null);
       assert.ok(host.querySelector('.journalinator-root > .jn-canvas-history-actions .jn-canvas-undo'));
@@ -637,6 +713,60 @@ test('all shell tools are in a vertical left rail, with no top header or canvas 
     assert.equal(rail.querySelector('.journalinator-filters').open, true);
     assert.equal(document.activeElement,rail.querySelector('.journalinator-search'));
   } finally { closeApp(app,host); }
+});
+
+test('hovering or interacting with a menu immediately dismisses the trigger tooltip', async () => {
+  const calls = { clearPending: 0, deactivate: 0 };
+  const tooltip = {
+    element: null,
+    clearPending() { calls.clearPending += 1; },
+    deactivate() { calls.deactivate += 1; tooltip.element = null; }
+  };
+  game.tooltip = tooltip;
+  const app = new JournalApp();
+  app._onFirstRender();
+  const { host } = await mount(app);
+  app._onRender();
+  try {
+    const rail = host.querySelector('.journalinator-toolrail');
+    const viewMenu = rail.querySelector('.jn-view-menu');
+    const viewTrigger = viewMenu.querySelector('.jn-view-switch');
+    const viewPanel = viewMenu.querySelector('.jn-view-panel');
+    const searchMenu = rail.querySelector('.journalinator-filters');
+    const searchTrigger = searchMenu.querySelector('.jn-search-trigger');
+    const searchPanel = searchMenu.querySelector('.journalinator-search-wrap');
+    const transferPanel = host.querySelector('.journalinator-transfer-send');
+    assert.ok(viewTrigger.dataset.tooltip, 'the tooltip uses Foundry markup when available');
+    assert.ok(searchTrigger.dataset.tooltip);
+    assert.ok(transferPanel);
+
+    tooltip.element = viewTrigger;
+    viewTrigger.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+    assert.equal(calls.deactivate, 0, 'hovering inside the trigger keeps its tooltip');
+
+    viewPanel.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+    assert.ok(calls.deactivate >= 1, 'entering the private/main desk menu dismisses its tooltip');
+    assert.ok(calls.clearPending >= 1);
+
+    tooltip.element = searchTrigger;
+    const beforeSearch = calls.deactivate;
+    searchPanel.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+    assert.ok(calls.deactivate > beforeSearch, 'entering the search menu dismisses its tooltip');
+
+    tooltip.element = viewTrigger;
+    const beforePointerDown = calls.deactivate;
+    viewPanel.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+    assert.ok(calls.deactivate > beforePointerDown, 'interacting with a menu dismisses the tooltip');
+
+    tooltip.element = viewTrigger;
+    const beforeTransfer = calls.deactivate;
+    transferPanel.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+    assert.ok(calls.deactivate > beforeTransfer,
+      'entering a transfer menu (including the incoming notes panel) dismisses the tooltip');
+  } finally {
+    delete game.tooltip;
+    closeApp(app, host);
+  }
 });
 
 test('left controls match the right control geometry and styling without reserving a blank strip',async()=>{

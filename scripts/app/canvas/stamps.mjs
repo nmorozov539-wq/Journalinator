@@ -15,6 +15,7 @@ import { t } from "../../i18n.mjs";
 import {
   STAMP_COLORS, STAMP_IDS, stampUrl
 } from "../../stamps.mjs";
+import { setExpanded } from "../ui-primitives.mjs";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -373,7 +374,7 @@ export function createStampController(host) {
     if (menu.classList.contains("jn-stamp-panel") && menu.style.display !== "none"
         && menu.dataset.noteId === noteId) {
       host.contextMenuController?.close?.();
-      trigger.setAttribute("aria-expanded", "false");
+      setExpanded(trigger, false);
       return;
     }
     host.selectionBar.collapseSections();
@@ -381,7 +382,7 @@ export function createStampController(host) {
     const rect = trigger.getBoundingClientRect();
     host._openContextMenu(rect.left, rect.bottom, { noteId, editStamp: true });
     if (host.rightInspector) {
-      trigger.setAttribute("aria-expanded", "true");
+      setExpanded(trigger, true);
       trigger.setAttribute("aria-haspopup", "dialog");
       menu.classList.add("jn-stamp-panel");
       menu.dataset.noteId = noteId;

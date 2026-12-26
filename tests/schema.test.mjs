@@ -77,7 +77,8 @@ function assertNumber(field, { required = true, integer = false, min, max, initi
 test("NoteModel top level is exactly the schema v2 shape", () => {
   assert.deepEqual(keysOf(noteSchema), [
     "appearance", "attachment", "authorId", "body", "createdAt", "creationTypeId", "deleted",
-    "lastSave", "layout", "links", "revision", "schemaVersion", "skin", "template", "updatedAt"
+    "directHistory", "lastSave", "layout", "linkMap", "linkMigration", "linkStorageVersion", "linkTombstones",
+    "links", "revision", "saveClaims", "schemaVersion", "skin", "template", "updatedAt"
   ]);
   assert.equal(kindOf(noteSchema.appearance), "ObjectField");
   assert.equal(noteSchema.appearance.options.required, false);
@@ -99,6 +100,7 @@ test("NoteModel body, revision and selected layout", () => {
   assert.equal(noteSchema.body.options.required, true);
   assert.equal(noteSchema.body.options.blank, true);
   assert.equal(noteSchema.body.options.initial, "");
+  assert.equal(noteSchema.body.options.trim, false, "Markdown body whitespace must be preserved");
 
   assertNumber(noteSchema.revision, { integer: true, min: 0, initial: 0 });
 
@@ -207,6 +209,30 @@ test("NoteModel links keep thread geometry and drop secrecy fields", () => {
   assert.equal(kindOf(link.schema.routeAnchors.element.schema.noteId), "DocumentIdField");
 });
 
+test("NoteModel keeps additive keyed link storage beside the legacy array", () => {
+  assertNumber(noteSchema.linkStorageVersion, {
+    required: false, integer: true, min: 0, max: 1, initial: 0
+  });
+  assert.equal(kindOf(noteSchema.linkMap), "TypedObjectField");
+  assert.equal(kindOf(noteSchema.linkMap.element), "SchemaField");
+  assert.deepEqual(keysOf(noteSchema.linkMap.element.schema), keysOf(noteSchema.links.element.schema));
+  assert.equal(kindOf(noteSchema.linkTombstones), "TypedObjectField");
+  assert.deepEqual(keysOf(noteSchema.linkTombstones.element.schema), ["at", "by", "reason"]);
+  assert.equal(kindOf(noteSchema.linkMigration), "SchemaField");
+  assert.equal(noteSchema.linkMigration.options.nullable, true);
+  assert.deepEqual(keysOf(noteSchema.linkMigration.schema), ["at", "by", "count", "from", "ids", "version"]);
+  assert.equal(noteSchema.linkMigration.schema.ids.options.maxLength, 512);
+});
+
+test("NoteModel recovery bodies preserve exact Markdown whitespace", () => {
+  const historyBody = noteSchema.directHistory.element.schema.body;
+  assert.equal(kindOf(historyBody), "StringField");
+  assert.equal(historyBody.options.trim, false);
+  const claimBody = noteSchema.saveClaims.element.schema.body;
+  assert.equal(kindOf(claimBody), "StringField");
+  assert.equal(claimBody.options.trim, false);
+});
+
 test("NoteModel lastSave is the nullable autosave receipt", () => {
   const lastSave = noteSchema.lastSave;
   assert.equal(kindOf(lastSave), "SchemaField");
@@ -214,7 +240,7 @@ test("NoteModel lastSave is the nullable autosave receipt", () => {
   assert.equal(lastSave.options.nullable, true);
   assert.equal(lastSave.options.initial, null);
   assert.deepEqual(keysOf(lastSave.schema), [
-    "at", "bodyHash", "clientSessionId", "eventIds", "requestId", "revision", "sequence"
+    "at", "authorId", "bodyHash", "clientSessionId", "eventIds", "requestId", "revision", "sequence"
   ]);
   for (const key of ["requestId", "clientSessionId", "bodyHash"]) {
     assert.equal(kindOf(lastSave.schema[key]), "StringField");
@@ -254,14 +280,14 @@ test("LayoutModel cards store sizing intent, not derived width/height", () => {
   const boards = layoutSchema.subBoards;
   assert.equal(boards.options.required, false);
   assert.deepEqual(boards.options.initial(), {});
-  assert.deepEqual(keysOf(boards.element.schema), ["createdBy", "height", "width", "x", "y"]);
+  assert.deepEqual(keysOf(boards.element.schema), ["createdBy", "height", "name", "width", "x", "y"]);
   for (const dimension of ["width", "height"]) {
     assertNumber(boards.element.schema[dimension], { min: 480, max: 8192 });
   }
 
   const card = layoutSchema.cards.element;
   assert.deepEqual(keysOf(card.schema), [
-    "anchors", "autoSizeOrigin", "layer", "ports", "rotation", "sizing", "x", "y"
+    "anchors", "autoSizeOrigin", "boardId", "layer", "ports", "rotation", "sizing", "x", "y"
   ]);
   assert.equal(Object.hasOwn(card.schema, "width"), false);
   assert.equal(Object.hasOwn(card.schema, "height"), false);
@@ -286,11 +312,12 @@ test("LayoutModel cards store sizing intent, not derived width/height", () => {
 
 test("LayoutModel preserves labels, author-aware pins, pinLinks and viewport", () => {
   assert.deepEqual(keysOf(layoutSchema.labels.element.schema), [
-    "color", "corner", "noteId", "size", "stamp", "text", "x", "y"
+    "boardId", "color", "corner", "noteId", "size", "stamp", "text", "x", "y"
   ]);
-  assert.deepEqual(keysOf(layoutSchema.pins.element.schema), ["appearance", "createdBy", "isDefault", "noteId", "x", "y"]);
+  assert.deepEqual(keysOf(layoutSchema.pins.element.schema), ["appearance", "boardId", "createdBy", "isDefault", "noteId", "x", "y"]);
   assert.deepEqual(keysOf(layoutSchema.pinLinks.element.schema), [
-    "appearance", "color", "ends", "label", "material", "pattern", "secondaryColor", "slack", "source", "target", "thickness"
+    "appearance", "color", "createdBy", "ends", "label", "material", "pattern",
+    "secondaryColor", "slack", "source", "target", "thickness"
   ]);
   assert.equal(layoutSchema.viewport.options.nullable, true);
   assert.deepEqual(keysOf(layoutSchema.viewport.schema), ["x", "y", "zoom"]);
@@ -312,6 +339,7 @@ test("HistoryModel stores complete body snapshots per note", () => {
   assert.equal(kindOf(snapshot.schema.body), "StringField");
   assert.equal(snapshot.schema.body.options.required, true);
   assert.equal(snapshot.schema.body.options.blank, true);
+  assert.equal(snapshot.schema.body.options.trim, false);
 });
 
 test("ActivityModel is a date/user/note counter store with no session or ranking data", () => {

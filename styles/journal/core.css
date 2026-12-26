@@ -61,6 +61,75 @@
 
 #journalinator-app .window-content {
   padding: 0;
+  background: var(--jn-bg, #1b1b1d);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* Foundry's dark theme blurs `.application .window-content` over a translucent window.
+ * While the world is paused that shows a large blurred pause label through the native
+ * file browser opened for an image. Only module-opened pickers carry this body class. */
+body.jn-file-picker-open #file-picker.application {
+  --background: var(--color-cool-5, #0b0a13);
+  background-color: var(--color-cool-5, #0b0a13);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+body.jn-file-picker-open #file-picker.application .window-content {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+/* Foundry versions that give the picker only its `.file-picker` or legacy `.filepicker` class
+ * (or drop `.application`) still need the same opaque treatment. */
+body.jn-file-picker-open .file-picker.application,
+body.jn-file-picker-open .filepicker.application {
+  --background: var(--color-cool-5, #0b0a13);
+  background-color: var(--color-cool-5, #0b0a13);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+body.jn-file-picker-open .file-picker.application .window-content,
+body.jn-file-picker-open .filepicker.application .window-content {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+body.jn-file-picker-open .file-picker:not(.application),
+body.jn-file-picker-open .filepicker:not(.application) {
+  --background: var(--color-cool-5, #0b0a13);
+  background-color: var(--color-cool-5, #0b0a13);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+body.jn-file-picker-open .file-picker:not(.application) .window-content,
+body.jn-file-picker-open .filepicker:not(.application) .window-content {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+body.jn-file-picker-open #file-picker:not(.application) {
+  --background: var(--color-cool-5, #0b0a13);
+  background-color: var(--color-cool-5, #0b0a13);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+body.jn-file-picker-open #file-picker:not(.application) .window-content {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+/* Module-owned native dialog windows (Private Desks, Trash) use solid themed content and must
+ * stay opaque over a paused desk instead of showing a blurred pause label through the frame. */
+.application:has(.jn-pa-root),
+.application:has(.jn-trash-results),
+.application.jn-pa-dialog,
+.application.jn-trash-dialog {
+  --background: var(--color-cool-5, #0b0a13);
+  background-color: var(--color-cool-5, #0b0a13);
+}
+.application:has(.jn-pa-root) > .window-content,
+.application:has(.jn-trash-results) > .window-content,
+.application.jn-pa-dialog > .window-content,
+.application.jn-trash-dialog > .window-content {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .journalinator-root {
@@ -140,13 +209,17 @@
 .jn-view-option {
   display: block;
   width: 100%;
+  min-width: 0;
   padding: 6px 8px;
+  overflow: hidden;
   border: 1px solid transparent;
   border-radius: 4px;
   background: transparent;
   color: inherit;
   font-size: 12px;
   text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   cursor: pointer;
 }
 .jn-view-option:hover { background: var(--jn-bg); }
@@ -268,8 +341,12 @@
   left: 0;
   top: 100%;
   width: min(420px, 100%);
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   max-height: 60vh;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   background: var(--jn-panel);
   border: 1px solid var(--jn-line);
   border-radius: 10px;
@@ -286,19 +363,44 @@
   display: flex;
   gap: 8px;
   align-items: center;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
   padding: 7px 9px;
+  overflow: hidden;
   border-radius: 7px;
   cursor: pointer;
 }
-.jn-switcher-item b {
-  flex: 1;
-  font-weight: 500;
+.jn-switcher-copy {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
+}
+.jn-switcher-item b {
+  display: block;
+  flex: 1;
+  max-width: 100%;
+  overflow: hidden;
+  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .jn-switcher-item small {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
   color: var(--jn-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.jn-switcher-create > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .jn-switcher-item.hi,
 .jn-switcher-item:hover {
@@ -341,4 +443,75 @@
 .journalinator-topbar .jn-toolbar-icon:disabled {
   opacity: 0.4;
   cursor: not-allowed;
+}
+
+/* Token artwork picker: hide only Journalinator while the scene is live. */
+.jn-token-picking {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+.jn-token-pick-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10080;
+  pointer-events: none;
+  background: transparent;
+}
+.jn-token-pick-outline {
+  position: fixed;
+  z-index: 10081;
+  box-sizing: border-box;
+  pointer-events: none;
+  border: 1px solid color-mix(in srgb, var(--jn-acc, #a393f2) 82%, transparent);
+  border-radius: 6px;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--jn-shadow, #000) 36%, transparent),
+    0 0 10px color-mix(in srgb, var(--jn-acc, #a393f2) 16%, transparent);
+}
+.jn-token-pick-hint {
+  position: fixed;
+  z-index: 10082;
+  pointer-events: auto;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
+  padding: 6px 8px 6px 12px;
+  border: 1px solid rgba(255, 255, 255, .16);
+  border-radius: 8px;
+  background: rgba(20, 20, 23, .78);
+  color: rgba(240, 240, 244, .88);
+  font: 12px/1.35 var(--jn-ui-font, system-ui, sans-serif);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .34);
+  backdrop-filter: blur(6px);
+  cursor: default;
+}
+.jn-token-pick-hint.is-error {
+  border-color: rgba(220, 130, 130, .48);
+  color: #f1c7c7;
+}
+.jn-token-pick-hint-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.jn-token-pick-cancel {
+  flex: none;
+  min-height: 0;
+  margin: 0;
+  padding: 3px 8px;
+  border: 1px solid rgba(255, 255, 255, .22);
+  border-radius: 5px;
+  background: rgba(255, 255, 255, .08);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.jn-token-pick-cancel:hover,
+.jn-token-pick-cancel:focus-visible {
+  border-color: rgba(255, 255, 255, .48);
+  background: rgba(255, 255, 255, .16);
+  outline: none;
 }

@@ -289,6 +289,87 @@ test("auto sizing measures at the fixed paper width, keeps manual sizes and a fi
   cleanup(manual.canvas);
 });
 
+test("ordinary image cards render in the shared canvas, measure the figure and keep manual sizes", () => {
+  const body = "# Trail\n\n![Map](map.png) <!--jn-image:right-->\nCaption line\n\nBody below.";
+  const note = makeNote("RenderImageCardA", body);
+  const notes = [note];
+  const layout = makeLayout(notes);
+  const payloads = [];
+  const measure = payload => {
+    if (payload.kind === "text") return 120;
+    if (payload.kind === "height") {
+      payloads.push(payload);
+      return 420;
+    }
+    return null;
+  };
+  const appearance = rawAppearance({ rendererId: "journalinator:auto" });
+  const { canvas } = makeCanvas({ appearances: new Map([[note._id, appearance]]), measure });
+  canvas.update(notes, layout);
+  const card = cardOf(canvas, note);
+  assert.equal(card.dataset.jnRenderer, "journalinator:document");
+  assert.doesNotMatch(card.className, /jn-card-profile/);
+  const figure = card.querySelector(".jn-note-body figure.jn-image.jn-image-right");
+  assert.ok(figure, "the reader uses the same content-owned image figure");
+  assert.equal(figure.querySelector(".jn-image-caption")?.textContent.trim(), "Caption line");
+  assert.equal(card.querySelector(".jn-note-body img.jn-profile-portrait"), null);
+  assert.equal(card.querySelector(".jn-profile-caption"), null);
+  assert.equal(note.system.body, body);
+  const measured = payloads.at(-1);
+  assert.ok(measured?.html.includes("jn-image jn-image-right"), "measurement sees the rendered figure");
+  assert.notEqual(measured?.layout, "profile");
+  assert.equal(card.style.width, "440px");
+  assert.equal(card.style.minHeight, "420px");
+  cleanup(canvas);
+
+  const manualLayout = {
+    ...layout,
+    cards: {
+      [note._id]: makeCard(10, 20, {
+        sizing: { mode: "manual", width: 340, minHeight: 300 },
+        anchors: { main: { kind: "main", x: 0.5, y: 0, createdBy: gm.id } }
+      })
+    }
+  };
+  const manual = makeCanvas({ appearances: new Map([[note._id, appearance]]), measure });
+  manual.canvas.update(notes, manualLayout);
+  const manualCard = cardOf(manual.canvas, note);
+  assert.equal(manualCard.style.width, "340px", "manual width is preserved for image notes");
+  assert.equal(manualCard.style.minHeight, "300px");
+  assert.ok(manualCard.querySelector(".jn-image-right"));
+  assert.match(manualCard.className, /jn-card-document/);
+  cleanup(manual.canvas);
+});
+
+test("a late image load invalidates only its card and remeasures the rendered figure", () => {
+  const note = makeNote("RenderLateImageA", "# Trail\n\n![Map](map.png)\nCaption");
+  const notes = [note];
+  const layout = makeLayout(notes);
+  let loaded = false;
+  const payloads = [];
+  const measure = payload => {
+    if (payload.kind === "text") return 120;
+    if (payload.kind === "height") {
+      payloads.push(payload);
+      return loaded ? 480 : 420;
+    }
+    return null;
+  };
+  const appearance = rawAppearance({ rendererId: "journalinator:auto" });
+  const { canvas } = makeCanvas({ appearances: new Map([[note._id, appearance]]), measure });
+  canvas.update(notes, layout);
+  const card = cardOf(canvas, note);
+  assert.equal(card.style.minHeight, "420px");
+  const before = payloads.length;
+  loaded = true;
+  card.querySelector(".jn-image-photo").dispatchEvent(new Event("load"));
+  canvas.refreshGeometry();
+  assert.ok(payloads.length > before, "the image load triggers a fresh measurement");
+  assert.equal(card.style.minHeight, "480px", "the new natural image height is applied");
+  assert.ok(payloads.at(-1).html.includes("jn-image-photo"));
+  cleanup(canvas);
+});
+
 test("long notes stay readable and unclipped when a rendered height is unavailable", () => {
   const body = Array.from({ length: 900 }, (_, index) => `word${index}`).join(" ");
   const note = makeNote("RenderLongA", body);
@@ -439,7 +520,7 @@ test("explicit Profile keeps its stored renderer and falls back without fetching
   cleanup(canvas);
 });
 
-test("Auto follows structure without rewriting the body or showing the Profile notice", () => {
+test("Auto keeps ordinary title+image notes as Document without legacy Profile formatting", () => {
   const structured = "# Auto title\n\n![](worlds/w/portrait.webp)\n\n## Caption";
   const note = makeNote("RenderAutoProfileSwitch", structured);
   const notes = [note];
@@ -449,15 +530,21 @@ test("Auto follows structure without rewriting the body or showing the Profile n
 
   canvas.update(notes, layout);
   const card = cardOf(canvas, note);
-  assert.equal(card.dataset.jnRenderer, "journalinator:profile");
-  assert.match(card.className, /jn-card-profile/);
+  assert.equal(card.dataset.jnRenderer, "journalinator:document");
+  assert.match(card.className, /jn-card-document/);
+  assert.doesNotMatch(card.className, /jn-card-profile/);
   assert.equal(card.querySelector(".jn-card-appearance-diagnostic"), null);
+  assert.equal(card.querySelector(".jn-profile-caption"), null);
+  assert.ok(card.querySelector(".jn-note-body figure.jn-image.jn-image-inline"));
+  assert.equal(card.querySelector(".jn-note-body img.jn-profile-portrait"), null);
+  assert.equal(note.system.body, structured, "rendering never rewrites the body");
 
   note.system.body = "# Auto title\n\nOnly prose remains.";
   canvas.update(notes, layout);
   assert.equal(note.system.body, "# Auto title\n\nOnly prose remains.");
   assert.equal(card.dataset.jnRenderer, "journalinator:document");
   assert.match(card.className, /jn-card-document/);
+  assert.doesNotMatch(card.className, /jn-card-profile/);
   assert.equal(card.querySelector(".jn-card-appearance-diagnostic"), null,
     "Auto choosing the fitting document renderer is not an incomplete-Profile failure");
   assert.match(bodyOf(card).textContent, /Only prose remains/);

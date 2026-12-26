@@ -3,8 +3,8 @@
  *
  * Usage: node tools/benchmark-history.mjs [--notes=100]
  *
- * Counts full note-model reads (`system.toObject`) for one moveCard command in the real
- * `withSharedCanvasHistory` wrapper. Diagnostic only, not a browser timing claim.
+ * Counts full note-model reads (`system.toObject`) for one moveCard command through the real
+ * direct-history begin/finish flow. Diagnostic only, not a browser timing claim.
  */
 import {
   installFoundry, makeContainers, makeUser, JournalEntryPage
@@ -21,7 +21,7 @@ const env = installFoundry({ user: gm, users: [gm] });
 const containers = await makeContainers(env);
 const layout = containers.shared.pages.get(containers.ids.layoutPage);
 const { resolveSkin } = await import("../scripts/skins/registry.mjs");
-const { withSharedCanvasHistory } = await import("../scripts/socket/canvas-history.mjs");
+const { beginDirectHistory, finishDirectHistory } = await import("../scripts/direct-history.mjs");
 
 let noteReads = 0;
 const notes = [];
@@ -60,16 +60,12 @@ for (let sample = 0; sample < 6; sample += 1) {
   const target = notes[sample % notes.length];
   noteReads = 0;
   const originalX = layout.system.cards[target.id].x;
+  const message = { type: "moveCard", noteId: target.id };
   const start = process.hrtime.bigint();
-  recorded = await withSharedCanvasHistory(
-    { type: "moveCard", noteId: target.id },
-    gm.id,
-    async () => {
-      await layout.update({ [`system.cards.${target.id}.x`]: originalX + 100 });
-      return { type: "writeApplied" };
-    },
-    { acknowledge: () => {}, notify: () => {} }
-  );
+  const token = beginDirectHistory(message, { shared: containers.shared, userId: gm.id });
+  await layout.update({ [`system.cards.${target.id}.x`]: originalX + 100 });
+  recorded = finishDirectHistory(token, { type: "writeApplied" },
+    { shared: containers.shared, userId: gm.id });
   const ms = Number(process.hrtime.bigint() - start) / 1e6;
   if (sample > 0) { samples.push(ms); reads.push(noteReads); }
 }

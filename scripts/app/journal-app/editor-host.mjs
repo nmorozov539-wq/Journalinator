@@ -11,13 +11,15 @@
 import { t } from "../../i18n.mjs";
 import { requestEditReply, requestWrite } from "../../socket.mjs";
 import { notesStore } from "../../store/notes-store.mjs";
-import { clientSessionId, nextSaveSequence } from "../../edit-session.mjs";
+import { clientSessionId, getNoteEditor, nextSaveSequence } from "../../edit-session.mjs";
 import { normalizeTemplateMeta } from "../../templates.mjs";
 import { toggleTaskListItem } from "../../markdown.mjs";
 import { imageInsertionForBody, pickImageAsset } from "../image-dialog.mjs";
-import { pickAppearanceImage } from "./appearance-bridge.mjs";
+import { directModeWritable } from "../../store/direct-permissions.mjs";
 
 export function createEditorHost(host) {
+  const pendingImageAdds = new Map();
+
   function noteFor(noteId) {
     return notesStore.getNote(noteId);
   }
@@ -37,18 +39,20 @@ export function createEditorHost(host) {
     return canvas?.isNoteLocked?.(noteId) === true;
   }
 
-  /** Shared writes require both an active GM and a current stored schema. */
+  /** Shared writes need a current schema and active independent-editing grants. */
   function sharedWritable() {
-    if (!game.users?.activeGM) return false;
-    return notesStore.getSchemaStatus().current === true;
+    if (!notesStore.getSchemaStatus().current) return false;
+    return directModeWritable();
   }
 
   function warnIncompatible() {
     ui.notifications?.warn(t("JN.Notices.Incompatible"));
   }
 
-  function warnLocked() {
-    ui.notifications?.warn(t("JN.Lock.LockedAction"));
+  function warnLocked(noteId = null) {
+    const name = noteId ? getNoteEditor(noteId)?.userName : "";
+    ui.notifications?.warn(name
+      ? t("JN.Lock.Editing", { name }) : t("JN.Lock.LockedAction"));
   }
 
   /**
@@ -61,7 +65,7 @@ export function createEditorHost(host) {
       return null;
     }
     if (noteLocked(noteId)) {
-      warnLocked();
+      warnLocked(noteId);
       return null;
     }
     let grant;
@@ -106,12 +110,12 @@ export function createEditorHost(host) {
     if (!noteId || (canOpen && !canOpen())) return { ok: false };
     if (host._currentView() !== "shared") return { ok: false };
     if (!sharedWritable()) {
-      if (!game.users?.activeGM) ui.notifications?.warn(t("JN.Notices.NoGM"));
-      else warnIncompatible();
+      if (!notesStore.getSchemaStatus().current) warnIncompatible();
+      else ui.notifications?.warn(t("JN.Direct.NotConfigured"));
       return { ok: false };
     }
     if (noteLocked(noteId)) {
-      warnLocked();
+      warnLocked(noteId);
       return { ok: false };
     }
     const editor = host._sharedEditor();
@@ -141,6 +145,11 @@ export function createEditorHost(host) {
     card.classList.add("jn-editing");
     const result = await editor.open(noteId, { host: card, note });
     if (!result?.ok) {
+      if (result?.reason === "locked") {
+        ui.notifications?.warn(result.editorName
+          ? t("JN.Lock.Editing", { name: result.editorName })
+          : t("JN.Lock.LockedAction"));
+      }
       // A timeout/denial can leave a mounted nonterminal session whose lease was never
       // acquired. Close it now (flushing any recovered/typed draft) so the host does not
       // keep claiming a successful edit and the next attempt can acquire a real lease.
@@ -214,7 +223,7 @@ export function createEditorHost(host) {
   /** One revisioned task-toggle write outside the editor, under a short whole-note lease. */
   async function toggleTask(noteId, index) {
     if (!notesStore.getSchemaStatus().current) return warnIncompatible();
-    if (noteLocked(noteId)) return warnLocked();
+    if (noteLocked(noteId)) return warnLocked(noteId);
     const note = noteFor(noteId);
     if (!note) return;
     const body = toggleTaskListItem(note.system.body ?? "", index);
@@ -244,7 +253,7 @@ export function createEditorHost(host) {
 
   function resizeCard(noteId, width, height) {
     if (!notesStore.getSchemaStatus().current) return warnIncompatible();
-    if (noteLocked(noteId)) return warnLocked();
+    if (noteLocked(noteId)) return warnLocked(noteId);
     const card = notesStore.getLayout()?.cards?.[noteId];
     if (!card) return;
     const nextWidth = clampWidth(width);
@@ -252,8 +261,7 @@ export function createEditorHost(host) {
     return requestWrite({
       type: "setCardSizing",
       noteId,
-      sizing: { mode: "manual", width: nextWidth, minHeight: nextHeight },
-      autoSizeOrigin: card.autoSizeOrigin ?? { x: card.x + nextWidth / 2, y: card.y }
+      sizing: { mode: "manual", width: nextWidth, minHeight: nextHeight }
     });
   }
 
@@ -269,31 +277,53 @@ export function createEditorHost(host) {
     }
     const cards = notesStore.getLayout()?.cards ?? {};
     const writes = [];
-    const canvas = host._sharedCanvas();
     for (const noteId of requested) {
       const card = cards[noteId];
       if (!card) continue;
-      const measured = canvas.cardBox(noteId);
-      const origin = card.autoSizeOrigin
-        ?? { x: card.x + (Number.isFinite(measured?.w) ? measured.w / 2 : 110), y: card.y };
       writes.push(requestWrite({
         type: "setCardSizing",
         noteId,
-        sizing: { mode: "auto", width: null, minHeight: null },
-        autoSizeOrigin: origin
+        sizing: { mode: "auto", width: null, minHeight: null }
       }));
     }
     return Promise.allSettled(writes);
   }
 
-  /** Camera+ outside editing: append a paragraph or replace an untouched profile image slot. */
-  async function addImageNote(ids) {
+  /** Camera+ token-art picker seam; unavailable hosts fail closed without FilePicker fallback. */
+  async function pickCameraArt() {
+    if (typeof host._pickTokenArt !== "function") return null;
+    try {
+      const picked = await host._pickTokenArt();
+      return typeof picked === "string" && picked.trim() ? picked : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Camera+ : pick one visible token's verified art path, then use the normal image path. */
+  function addImageNote(ids) {
     const noteId = Array.isArray(ids) ? ids[0] : ids;
-    if (!noteId) return false;
+    if (!noteId) return Promise.resolve(false);
+    if (pendingImageAdds.has(noteId)) return pendingImageAdds.get(noteId);
+    const task = performAddImageNote(noteId);
+    pendingImageAdds.set(noteId, task);
+    const clear = () => {
+      if (pendingImageAdds.get(noteId) === task) pendingImageAdds.delete(noteId);
+    };
+    task.then(clear, clear);
+    return task;
+  }
+
+  async function performAddImageNote(noteId) {
     const editor = host._sharedEditor();
     if (editor.isEditing() && editor.noteId === noteId) {
-      const asset = await pickImageAsset({ pick: pickAppearanceImage });
-      if (!asset) return false;
+      const asset = await pickImageAsset({ pick: pickCameraArt });
+      if (!asset?.src) return false;
+      // The asynchronous scene picker must not insert into a closed/switched/replaced editor
+      // or into a session that lost write authority while the picker was open.
+      if (host._currentView?.() !== "shared" || !sharedWritable()
+          || host._sharedEditor?.() !== editor
+          || !editor.isEditing() || editor.noteId !== noteId) return false;
       return editor.insertImageAsset(asset.src);
     }
     if (!notesStore.getSchemaStatus().current) {
@@ -305,34 +335,56 @@ export function createEditorHost(host) {
       warnLocked();
       return false;
     }
-    const note = noteFor(noteId);
-    if (!note) return false;
-    const template = normalizeTemplateMeta(note.system?.template);
-    const selectedLayout = note.system?.layout === "profile" ? "profile" : "plain";
-    const body = typeof note.system?.body === "string" ? note.system.body : "";
-    const asset = await pickImageAsset({ pick: pickAppearanceImage });
+    if (!noteFor(noteId)) return false;
+    const asset = await pickImageAsset({ pick: pickCameraArt });
     if (!asset?.src) return false;
-    const insertion = imageInsertionForBody(body, asset.markdown, { selectedLayout, template });
-    if (!insertion || insertion.body === body) return false;
-    const reply = await withShortLease(noteId, (lease, grant) => requestEditReply({
-      type: "saveNoteBody",
-      noteId,
-      lease,
-      sequence: nextSaveSequence(grant),
-      baseRevision: Number.isInteger(grant?.revision)
-        ? grant.revision : (note.system?.revision ?? 0),
-      body: insertion.body,
-      geometry: null,
-      eventIds: [],
-      template
-    }));
-    if (reply?.type === "noteSaveAck") {
+    // Revalidate after the picker can wait indefinitely; the lease grant supplies the fresh
+    // body/layout/template/revision used for insertion so a peer edit cannot be overwritten
+    // with a snapshot captured before the picker opened.
+    if (host._currentView?.() !== "shared" || !sharedWritable()) return false;
+    if (!notesStore.getSchemaStatus().current) {
+      warnIncompatible();
+      return false;
+    }
+    if (host._sharedCanvas().readOnly) return false;
+    if (!noteFor(noteId)) return false;
+    let attempted = false;
+    let saved = false;
+    await withShortLease(noteId, async (lease, grant) => {
+      const current = noteFor(noteId);
+      const body = typeof grant?.body === "string"
+        ? grant.body
+        : (typeof current?.system?.body === "string" ? current.system.body : "");
+      const selectedLayout = (grant?.layout ?? current?.system?.layout) === "profile"
+        ? "profile" : "plain";
+      const template = normalizeTemplateMeta(grant?.template ?? current?.system?.template);
+      const insertion = imageInsertionForBody(body, asset.markdown, {
+        selectedLayout, template
+      });
+      if (!insertion || insertion.body === body) return null;
+      attempted = true;
+      const reply = await requestEditReply({
+        type: "saveNoteBody",
+        noteId,
+        lease,
+        sequence: nextSaveSequence(grant),
+        baseRevision: Number.isInteger(grant?.revision)
+          ? grant.revision : (current?.system?.revision ?? 0),
+        body: insertion.body,
+        geometry: null,
+        eventIds: [],
+        template
+      });
+      saved = reply?.type === "noteSaveAck";
+      return reply;
+    });
+    if (saved) {
       if (host._currentView() === "shared" && host._sharedCanvas().root.isConnected) {
         host._sharedCanvas().update(notesStore.getAllNotes(), notesStore.getLayout());
       }
       return true;
     }
-    ui.notifications?.warn(t("JN.Editor.Status.SaveFailed"));
+    if (attempted) ui.notifications?.warn(t("JN.Editor.Status.SaveFailed"));
     return false;
   }
 

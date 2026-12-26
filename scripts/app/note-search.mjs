@@ -116,6 +116,43 @@ export function noteSecondaryExcerpt(note, maxLength = 70) {
   return excerpt === noteSearchLabel(note) ? "" : excerpt;
 }
 
+/**
+ * Visible body snippet around the first query match. Title-only and author-only matches fall
+ * back to the start of the visible body. Length is counted in code points.
+ */
+export function noteSearchSnippet(note, query, maxLength = 70) {
+  const derived = derivedFor(parseNoteDocument(note));
+  if (!derived || !derived.visible) return "";
+  const chars = Array.from(derived.visible);
+  const queryChars = Array.from(String(query ?? "").trim().toLowerCase());
+  let matchStart = -1;
+  if (queryChars.length) {
+    for (let index = 0; index + queryChars.length <= chars.length; index += 1) {
+      let matches = true;
+      for (let offset = 0; offset < queryChars.length; offset += 1) {
+        if (chars[index + offset].toLowerCase() !== queryChars[offset]) {
+          matches = false;
+          break;
+        }
+      }
+      if (matches) {
+        matchStart = index;
+        break;
+      }
+    }
+  }
+  const limit = Math.max(0, Number(maxLength) || 0);
+  if (!limit) return "";
+  if (matchStart < 0) return chars.slice(0, limit).join("").trim();
+  const before = Math.max(0, Math.floor((limit - queryChars.length) / 2));
+  let start = Math.max(0, matchStart - before);
+  let end = Math.min(chars.length, start + limit);
+  if (end - start < limit) start = Math.max(0, end - limit);
+  end = Math.min(chars.length, start + limit);
+  const body = chars.slice(start, end).join("").trim();
+  return `${start > 0 ? "…" : ""}${body}${end < chars.length ? "…" : ""}`;
+}
+
 /** Search matches the derived title, visible body text and the public author name. */
 export function noteMatchesQuery(note, query, authorName = "") {
   const q = String(query ?? "").trim().toLowerCase();

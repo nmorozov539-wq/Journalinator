@@ -1,3 +1,4 @@
+import { makeNoteOnTestBoard, workspaceOnTestBoard, TEST_SUB_BOARDS } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { installFoundry, makeUser } from "./fake-foundry.mjs";
@@ -502,7 +503,7 @@ test("private transfer pack/import preserves envelopes, body and endpoint geomet
   assert.deepEqual(betaPayload.pins.pinBeta.appearance, UNKNOWN_PIN_APPEARANCE);
   assert.deepEqual(packed.pinLinks.linkPinAlphaBeta.appearance, LINK_APPEARANCE);
 
-  const destination = emptyWorkspace();
+  const destination = workspaceOnTestBoard(emptyWorkspace());
   const imported = importPrivateTransfer(destination, packed, "PreservationUser02");
   const [alphaId, betaId] = imported.imported;
   const alpha = imported.workspace.notes[alphaId];
@@ -579,7 +580,7 @@ test("shared to private transfer preserves envelopes through pack and import", (
   assert.deepEqual(packed.pinLinks.linkPinAlphaBeta.appearance, LINK_APPEARANCE);
   assert.equal(alphaPayload.note.body, "# alpha\n\nBody for alpha");
 
-  const imported = importPrivateTransfer(emptyWorkspace(), packed, "PreservationUser02");
+  const imported = importPrivateTransfer(workspaceOnTestBoard(emptyWorkspace()), packed, "PreservationUser02");
   const [alphaId, betaId] = imported.imported;
   assert.deepEqual(imported.workspace.notes[alphaId].appearance, NOTE_APPEARANCE);
   assert.deepEqual(imported.workspace.notes[betaId].appearance, UNKNOWN_NOTE_APPEARANCE);
@@ -663,7 +664,7 @@ test("private to shared publication input keeps envelopes through build and impo
   // copies note/layout fields onto documents. Verify that intermediate result.
   const sharedWorkspace = {
     notes: {},
-    layout: { cards: {}, labels: {}, pins: {}, pinLinks: {}, viewport: null },
+    layout: { cards: {}, labels: {}, pins: {}, pinLinks: {}, subBoards: TEST_SUB_BOARDS, viewport: null },
     trash: [],
     history: {}
   };
@@ -682,20 +683,20 @@ test("private to shared publication input keeps envelopes through build and impo
  * Optional validated creation support
  * ------------------------------------------------------------------------------------------- */
 test("makeNote accepts a validated envelope, preserves unknown versions and keeps defaults absent", () => {
-  const created = privateStore.makeNote({ body: "New note", appearance: NOTE_APPEARANCE });
+  const created = makeNoteOnTestBoard(privateStore, { body: "New note", appearance: NOTE_APPEARANCE });
   assert.deepEqual(created.note.appearance, NOTE_APPEARANCE);
   assert.equal(Object.hasOwn(created.card, "appearance"), false);
 
-  const plain = privateStore.makeNote({ body: "No appearance requested" });
+  const plain = makeNoteOnTestBoard(privateStore, { body: "No appearance requested" });
   assert.equal(Object.hasOwn(plain.note, "appearance"), false,
     "default creation payload is unchanged");
 
-  const unknown = privateStore.makeNote({ body: "Future", appearance: UNKNOWN_NOTE_APPEARANCE });
+  const unknown = makeNoteOnTestBoard(privateStore, { body: "Future", appearance: UNKNOWN_NOTE_APPEARANCE });
   assert.deepEqual(unknown.note.appearance, UNKNOWN_NOTE_APPEARANCE,
     "unknown versions are copy-preserved rather than rejected or rewritten");
 
   assert.throws(
-    () => privateStore.makeNote({
+    () => makeNoteOnTestBoard(privateStore, {
       body: "Wrong category",
       appearance: {
         version: 1,

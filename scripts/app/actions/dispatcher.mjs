@@ -16,6 +16,35 @@ const TEXT_ENTRY_SELECTOR = [
   "prose-mirror", ".ProseMirror", ".editor-content"
 ].join(", ");
 
+const BOARD_MAP_SELECTOR = ".jn-board-map";
+const BOARD_MAP_CONTROL_SELECTOR = ".jn-board-map-core, .jn-board-map-tile";
+const BOARD_MAP_NAV_KEYS = new Set([
+  "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"
+]);
+
+function isBoardMapTarget(target) {
+  return !!target?.closest?.(BOARD_MAP_SELECTOR);
+}
+
+function isBoardMapKey(event) {
+  const map = event.target?.closest?.(BOARD_MAP_SELECTOR);
+  if (!map) return false;
+  if (event.ctrlKey || event.metaKey || event.altKey) return false;
+  if (event.key === "Escape" || event.key === "Alt") return true;
+  if (event.key === "Enter" || event.key === "NumpadEnter"
+      || event.code === "Enter" || event.code === "NumpadEnter"
+      || event.key === " " || event.key === "Spacebar" || event.key === "Space"
+      || event.code === "Space") {
+    return !!event.target?.closest?.(BOARD_MAP_CONTROL_SELECTOR);
+  }
+  if (BOARD_MAP_NAV_KEYS.has(event.key)) return true;
+  // Digits are local board-map shortcuts only while the open map holds focus.
+  if (!event.shiftKey && /^[0-9]$/.test(event.key)) {
+    return map.classList?.contains("open") === true;
+  }
+  return false;
+}
+
 export function isTypingTarget(target) {
   return !!target?.closest?.(TEXT_ENTRY_SELECTOR);
 }
@@ -26,13 +55,25 @@ export function hasNativeTextSelection(target, windowLike = globalThis) {
   return !!selection && selection.rangeCount > 0 && !selection.isCollapsed;
 }
 
+function appIsOpen(host) {
+  const root = host?.element;
+  return !!(root && root.isConnected === true);
+}
+
+function isDocumentLevelTarget(target, doc = globalThis.document) {
+  return !target || target === doc?.body || target === doc?.documentElement;
+}
+
 function focusInsideApp(host, target) {
   const root = host?.element;
   if (!root?.isConnected && !root?.contains) return false;
-  if (target && target !== root.ownerDocument?.body && target !== root.ownerDocument?.documentElement) {
-    return root.contains(target);
+  const doc = root.ownerDocument;
+  if (isDocumentLevelTarget(target, doc)) {
+    const active = doc?.activeElement;
+    const effective = active && !isDocumentLevelTarget(active, doc) ? active : target;
+    return !!effective && root.contains(effective);
   }
-  return root.contains(target ?? root.ownerDocument?.activeElement);
+  return root.contains(target);
 }
 
 export function createActionDispatcher({
@@ -43,6 +84,10 @@ export function createActionDispatcher({
   let bound = false;
   let cachedBindings = null;
   let cachedPreference = undefined;
+  // Deleting a focused card/control can leave DOM focus on <body>. Remember whether the last
+  // real user interaction was inside the app so canvas shortcuts still work until the user
+  // deliberately clicks or focuses somewhere outside it.
+  let lastInteractionInsideApp = false;
 
   function actions() {
     return registry?.list?.() ?? [];
@@ -90,14 +135,26 @@ export function createActionDispatcher({
 
   async function dispatch(event, { source = "keyboard" } = {}) {
     if (!event || event.defaultPrevented || event.isComposing) return ACTION_RESULT.NOT_APPLICABLE;
-    if (!focusInsideApp(host, event.target)) return ACTION_RESULT.NOT_APPLICABLE;
+    const directlyInsideApp = focusInsideApp(host, event.target);
+    const documentLevel = isDocumentLevelTarget(event.target, doc);
+    if (directlyInsideApp) lastInteractionInsideApp = true;
+    else if (!documentLevel) lastInteractionInsideApp = false;
+    const insideApp = directlyInsideApp
+      || (documentLevel && lastInteractionInsideApp && appIsOpen(host));
 
     if (event.key === "Escape") {
-      if (isTypingTarget(event.target)) return ACTION_RESULT.NOT_APPLICABLE;
+      // A pending tool/menu override (for example Note placement armed with a still-blank
+      // editor) may consume Escape even inside a text field; ordinary typing fields keep
+      // their native/local Escape handling.
+      const pending = typeof onEscapePending === "function" ? onEscapePending(event) === true : false;
+      if (isTypingTarget(event.target) && !pending) return ACTION_RESULT.NOT_APPLICABLE;
+      // The board map owns Escape/focus return while focus is inside its overlay.
+      if (insideApp && isBoardMapTarget(event.target)) return ACTION_RESULT.NOT_APPLICABLE;
       if (typeof onEscape !== "function") return ACTION_RESULT.NOT_APPLICABLE;
       // Escape must be consumed before the async editor close completes, or Foundry could close
-      // the foreground window on the same press.
-      const pending = typeof onEscapePending === "function" ? onEscapePending(event) === true : false;
+      // the foreground window on the same press. Armed tools and open menus also own Escape
+      // while the app window is open, even if DOM focus has drifted outside it.
+      if (!insideApp && !pending) return ACTION_RESULT.NOT_APPLICABLE;
       if (pending) {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -107,6 +164,10 @@ export function createActionDispatcher({
       return ACTION_RESULT.NOT_APPLICABLE;
     }
 
+    // The scoped board map owns its activation, navigation, digit and Alt keys while focus is
+    // inside the overlay; other targets keep the same dispatcher behavior.
+    if (insideApp && isBoardMapKey(event)) return ACTION_RESULT.NOT_APPLICABLE;
+
     const typing = isTypingTarget(event.target);
     for (const { action } of candidatesFor(event)) {
       // Typing fields keep their native editing shortcuts and text keys.
@@ -114,7 +175,13 @@ export function createActionDispatcher({
       // Clipboard object commands are driven by native copy/cut/paste events, not keydown.
       if (action.nativeClipboard) continue;
       if (event.repeat && !action.allowRepeat) continue;
-      if (action.scope !== "global" && !focusInsideApp(host, event.target)) continue;
+      if (action.scope === "global") {
+        // Global actions (for example Ctrl/Cmd+N) stay available while the app window is open
+        // even when focus is on the Foundry scene or another non-input surface.
+        if (!appIsOpen(host)) continue;
+      } else if (!insideApp) {
+        continue;
+      }
       // Consume synchronously: the command may be async, and a later preventDefault would let
       // the browser's default action run for this same key press.
       event.preventDefault();
@@ -131,14 +198,33 @@ export function createActionDispatcher({
     void dispatch(event, { source: "keyboard" });
   }
 
+  function onPointerdown(event) {
+    lastInteractionInsideApp = !!host?.element?.contains?.(event.target);
+  }
+
+  function onFocusIn(event) {
+    const target = event.target;
+    if (host?.element?.contains?.(target)) lastInteractionInsideApp = true;
+    else if (!isDocumentLevelTarget(target, doc)) lastInteractionInsideApp = false;
+  }
+
   function bind() {
     if (bound || !doc?.addEventListener) return;
     bound = true;
+    lastInteractionInsideApp = focusInsideApp(host, doc.activeElement);
     doc.addEventListener("keydown", onKeydown, true);
+    doc.addEventListener("pointerdown", onPointerdown, true);
+    doc.addEventListener("mousedown", onPointerdown, true);
+    doc.addEventListener("focusin", onFocusIn, true);
   }
 
   function dispose() {
-    if (bound) doc?.removeEventListener?.("keydown", onKeydown, true);
+    if (bound) {
+      doc?.removeEventListener?.("keydown", onKeydown, true);
+      doc?.removeEventListener?.("pointerdown", onPointerdown, true);
+      doc?.removeEventListener?.("mousedown", onPointerdown, true);
+      doc?.removeEventListener?.("focusin", onFocusIn, true);
+    }
     bound = false;
   }
 

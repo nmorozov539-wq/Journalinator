@@ -9,11 +9,29 @@ import {
 } from "../../board/labels.mjs";
 import { hasOwnEntry, isSafeLabelId, isSafeTargetId, own } from "../../board/keys.mjs";
 import { getLayout } from "../../layouts/registry.mjs";
-import { originFromBox, validAutoOrigin } from "../../sizing/geometry.mjs";
+import { cardPinOrigin } from "../../sizing/geometry.mjs";
 import { attachedStampIds, DEFAULT_STAMP_CORNER, isStampCorner, STAMP_COLORS, stampUrl } from "../../stamps.mjs";
 import { t } from "../../i18n.mjs";
-import { save, anyNoteLockedByOther } from "./persistence.mjs";
+import { save, anyNoteLockedByOther, pageOf } from "./persistence.mjs";
 import {validLayerEntries} from '../../card-layers.mjs';
+import { planLayoutMotion, placeNewMember, resolvePlacement } from '../../visual-boards.mjs';
+import { privateStore } from '../../store/private-store.mjs';
+
+export function layoutMotion(ws, motions) {
+  if (privateStore.assignmentProblem(pageOf(ws), game.user?.id)) return false;
+  const preview = planLayoutMotion(ws.workspace?.layout, motions);
+  if (!preview || anyNoteLockedByOther(ws, preview.noteIds)) return false;
+  return save(ws, data => {
+    if (privateStore.assignmentProblem(pageOf(ws), game.user?.id)) return false;
+    const plan = planLayoutMotion(data.layout, motions);
+    if (!plan || anyNoteLockedByOther(ws, plan.noteIds)
+        || plan.noteIds.some(id => !data.notes?.[id])) return false;
+    for (const [path, value] of Object.entries(plan.patch)) {
+      const [, id, field] = path.split('.');
+      data.layout[path.split('.')[0]][id][field] = value;
+    }
+  });
+}
 
 export function setCardLayers(ws,entries) {
   if(!validLayerEntries(entries)||entries.some(e=>!ws.workspace?.notes?.[e.noteId]||!ws.workspace?.layout?.cards?.[e.noteId])
@@ -68,11 +86,7 @@ export async function autoSizeNotes(ws, ids) {
     for (const noteId of targets) {
       const card = data.layout.cards[noteId];
       if (!card) continue;
-      const note = data.notes[noteId];
-      const measured = ws.canvas.cardBox(noteId);
-      const origin = validAutoOrigin(card.autoSizeOrigin)
-        ? { ...card.autoSizeOrigin }
-        : originFromBox(measured ?? box(ws, card, note), card.rotation ?? 0);
+      const origin = cardPinOrigin(card);
       card.sizing = { mode: "auto", width: null, minHeight: null };
       card.autoSizeOrigin = origin;
     }
@@ -91,11 +105,7 @@ export function moveCard(ws, id, x, y) {
     if (!target) return;
     const dx = x - (target.x ?? 0);
     const dy = y - (target.y ?? 0);
-    const note = data.notes[id];
-    const measured = ws.canvas.cardBox(id);
-    const origin = validAutoOrigin(target.autoSizeOrigin)
-      ? target.autoSizeOrigin
-      : originFromBox(measured ?? box(ws, target, note), target.rotation ?? 0);
+    const origin = cardPinOrigin(target);
     target.x = x;
     target.y = y;
     target.autoSizeOrigin = { x: origin.x + dx, y: origin.y + dy };
@@ -115,10 +125,7 @@ export function moveCards(ws, moves) {
       if (!target || !Number.isFinite(move.x) || !Number.isFinite(move.y)) continue;
       const dx = move.x - (target.x ?? 0);
       const dy = move.y - (target.y ?? 0);
-      const measured = ws.canvas.cardBox(move.noteId);
-      const origin = validAutoOrigin(target.autoSizeOrigin)
-        ? target.autoSizeOrigin
-        : originFromBox(measured ?? box(ws, target, data.notes[move.noteId]), target.rotation ?? 0);
+      const origin = cardPinOrigin(target);
       target.x = move.x;
       target.y = move.y;
       target.autoSizeOrigin = { x: origin.x + dx, y: origin.y + dy };
@@ -136,6 +143,7 @@ export function resizeCard(ws, id, width, height) {
   return save(ws, data => {
     const card = data.layout.cards[id];
     if (!card) return;
+    card.autoSizeOrigin = cardPinOrigin(card);
     card.sizing = {
       mode: "manual",
       width: clamp(width, 160, 800, 300),
@@ -161,6 +169,8 @@ export async function addLabel(ws, { x = 0, y = 0, text = null, size = 14, color
   if (!isSafeLabelId(labelId)) return false;
   const ok = await save(ws, data => {
     if (!data.layout.labels || typeof data.layout.labels !== "object") data.layout.labels = {};
+    const boardId = placeNewMember(data.layout.subBoards, { x: left, y: top }, "labels");
+    if (!boardId) throw new Error(t("JN.Board.ChooseDestination"));
     data.layout.labels[labelId] = {
       text: (text ?? t("JN.Label.Default")).slice(0, MAX_LABEL_TEXT),
       x: left,
@@ -169,6 +179,7 @@ export async function addLabel(ws, { x = 0, y = 0, text = null, size = 14, color
       color: ink,
       stamp: "",
       noteId: "",
+      boardId,
       corner: DEFAULT_STAMP_CORNER
     };
   });
@@ -190,6 +201,12 @@ export async function updateLabel(ws, id, fields = {}) {
   const ok = await save(ws, data => {
     const target = own(data.layout.labels, id);
     if (!target) return;
+    if (!target.noteId && (Object.hasOwn(patch, "x") || Object.hasOwn(patch, "y"))) {
+      const boardId = resolvePlacement(data.layout.subBoards,
+        { x: patch.x ?? target.x, y: patch.y ?? target.y }, target.boardId, fields.boardId);
+      if (!boardId) throw new Error(t("JN.Board.ChooseDestination"));
+      patch.boardId = boardId;
+    }
     Object.assign(target, patch);
     applied = true;
   });
@@ -202,6 +219,7 @@ export async function editLabel(ws, id) {
   const label = own(ws.workspace.layout.labels, id);
   const value = await DialogV2.prompt({
     window: { title: t("JN.Label.Edit") },
+    modal: true,
     content: `<input type="text" name="value" autofocus maxlength="${MAX_LABEL_TEXT}" value="${esc(label.text ?? "")}">`,
     render: (_event, dialog) => {
       const input = dialog.element.querySelector('input[name="value"]');

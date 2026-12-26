@@ -183,6 +183,56 @@ test("the dispatcher runs one scoped command, skips repeats/typing/other windows
   assert.deepEqual(calls, ["create", "delete", "search"]);
 });
 
+test("canvas shortcuts survive a removed focused control and stop after an outside click", async () => {
+  doc.body.replaceChildren();
+  const root = doc.createElement("div");
+  const canvas = doc.createElement("div");
+  canvas.tabIndex = 0;
+  const button = doc.createElement("button");
+  canvas.append(button);
+  root.append(canvas);
+  const outside = doc.createElement("div");
+  outside.tabIndex = 0;
+  doc.body.append(root, outside);
+
+  let undos = 0;
+  const registry = createActionRegistry([{
+    id: "canvas.undo", labelKey: "Undo", categoryKey: "Canvas",
+    defaultBindings: [stored("KeyZ", "z")],
+    run: () => { undos += 1; return true; }
+  }]);
+  const dispatcher = createActionDispatcher({
+    registry, host: { element: root }, getPreferences: () => ({ version: 1, overrides: {} }),
+    platform: linux, document: doc
+  });
+  dispatcher.bind();
+  try {
+    button.focus();
+    button.dispatchEvent(new dom.window.MouseEvent("pointerdown", { bubbles: true }));
+    button.remove();
+    assert.equal(doc.activeElement, doc.body, "removing the focused control returns focus to body");
+
+    const afterDelete = new dom.window.KeyboardEvent("keydown", {
+      key: "z", code: "KeyZ", ctrlKey: true, bubbles: true, cancelable: true
+    });
+    doc.body.dispatchEvent(afterDelete);
+    assert.equal(afterDelete.defaultPrevented, true,
+      "Ctrl+Z still reaches the canvas action after the focused control disappears");
+    assert.equal(undos, 1);
+
+    outside.dispatchEvent(new dom.window.MouseEvent("pointerdown", { bubbles: true }));
+    const away = new dom.window.KeyboardEvent("keydown", {
+      key: "z", code: "KeyZ", ctrlKey: true, bubbles: true, cancelable: true
+    });
+    doc.body.dispatchEvent(away);
+    assert.equal(away.defaultPrevented, false, "a deliberate outside interaction releases the shortcut");
+    assert.equal(undos, 1);
+  } finally {
+    dispatcher.dispose();
+    doc.body.replaceChildren();
+  }
+});
+
 function stored(code, key) {
   return normalizeBinding({ primary: true, code, key });
 }

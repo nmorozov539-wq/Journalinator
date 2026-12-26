@@ -19,6 +19,7 @@
  * Legacy title/kind/style/presentation/blocks/image/hint/hidden payloads are rejected.
  */
 import { DEFAULT_CARD_PORTS, linkAnchors, validCardPorts } from "./card-ports.mjs";
+import { readLinks } from "./board/link-store.mjs";
 import { isSafeTargetId } from "./board/keys.mjs";
 import { validAnchorId } from "./anchors.mjs";
 import { normalizePinLink, validPinPosition } from "./board-pins.mjs";
@@ -33,6 +34,9 @@ import { normalizeTemplateMeta } from "./templates.mjs";
 import { normalizeCreationTypeId } from "./creation-provenance.mjs";
 import { CLIPBOARD_VERSION } from "./clipboard-model.mjs";
 import { t } from "./i18n.mjs";
+import { placeNewMember, validBoard } from "./visual-boards.mjs";
+import { freeSpotCandidates } from "./board/free-spot.mjs";
+import { originFromBox, translateForAutoOrigin } from "./sizing/geometry.mjs";
 
 export const TRANSFER_VERSION = 2;
 export const NOTE_SCHEMA_VERSION = 2;
@@ -53,7 +57,6 @@ const SIZING_WIDTH_MAX = 800;
 const SIZING_MIN_HEIGHT_MIN = 80;
 const SIZING_MIN_HEIGHT_MAX = 1600;
 const CARD_PADDING = 16;
-const PLACEMENT_STEP = 45;
 
 const UNSUPPORTED_TRANSFER =
   "Unsupported transfer format. This build accepts v2 note transfers only.";
@@ -214,23 +217,20 @@ export function findFreeSpot(cards, w, h, nearX = 0, nearY = 0, rotation = 0, op
   const originX = finite(nearX) ? nearX : 0;
   const originY = finite(nearY) ? nearY : 0;
   const notes = options?.notes && typeof options.notes === "object" ? options.notes : null;
+  const accept = typeof options?.accept === "function" ? options.accept : () => true;
   const existing = Object.entries(cards ?? {})
     .filter(([, card]) => card && finite(card.x) && finite(card.y))
     .map(([id, card]) => rotatedCardBounds(card, notes?.[id]));
-  for (let radius = 0; radius < 40; radius++) {
-    for (let step = 0; step < 8; step++) {
-      const x = originX + Math.cos(step * 0.785) * radius * PLACEMENT_STEP;
-      const y = originY + Math.sin(step * 0.785) * radius * PLACEMENT_STEP;
-      const candidate = rotatedCardBounds({
-        x,
-        y,
-        sizing: { mode: "manual", width, minHeight: height },
-        rotation
-      });
-      if (!existing.some(bounds => boundsOverlap(candidate, bounds))) return { x, y };
-    }
+  for (const { x, y } of freeSpotCandidates(originX, originY)) {
+    const candidate = rotatedCardBounds({
+      x,
+      y,
+      sizing: { mode: "manual", width, minHeight: height },
+      rotation
+    });
+    if (accept({ x, y }) && !existing.some(bounds => boundsOverlap(candidate, bounds))) return { x, y };
   }
-  return { x: originX, y: originY };
+  return null;
 }
 
 function normalizeSizing(sizing) {
@@ -395,13 +395,19 @@ function refOwner(ref, boardPins) {
   return "";
 }
 
-/** Counts links and route waypoints that a copy of `noteIds` would have to drop. */
+/**
+ * Counts links and route waypoints that a copy of `noteIds` would have to drop.
+ *
+ * Both private records (`links` arrays) and shared pages (version-1 keyed maps) are read through
+ * the link adapter, so a shared note's post-migration links are counted exactly like its legacy
+ * array links used to be.
+ */
 function countDrops(notes, selected) {
   let droppedLinks = 0;
   let droppedWaypoints = 0;
   for (const noteId of selected) {
     const note = notes[noteId];
-    for (const link of Array.isArray(note?.links) ? note.links : []) {
+    for (const link of readLinks(note)) {
       const targetId = typeof link?.targetId === "string" ? link.targetId : null;
       if (!targetId || !selected.has(targetId) || targetId === noteId) {
         droppedLinks += 1;
@@ -458,8 +464,8 @@ export function countSharedTransferDrops(sharedPages, noteIds) {
     .filter(id => typeof id === "string" && liveSharedPage(pages.get(id))));
   const notes = {};
   for (const id of selected) {
-    const system = sharedSystem(pages.get(id));
-    notes[id] = { links: Array.isArray(system.links) ? system.links : [] };
+    // Pass the page's system through unchanged: `countDrops` resolves keyed links itself.
+    notes[id] = sharedSystem(pages.get(id));
   }
   return countDrops(notes, selected);
 }
@@ -479,7 +485,9 @@ function sharedTransferNote(page) {
     ...(template ? { template } : {}),
     ...(creationTypeId ? { creationTypeId } : {}),
     attachment: resolveAttachment({ attachment: system.attachment }),
-    links: (Array.isArray(system.links) ? system.links : []).map(packLink),
+    // Shared pages migrate to keyed storage on the first link write; the private transfer format
+    // deliberately stays a plain array. Convert only at this boundary.
+    links: readLinks(page).map(packLink),
     authorId: typeof system.authorId === "string" ? system.authorId : "",
     createdAt: finite(system.createdAt) ? system.createdAt : Date.now(),
     updatedAt: finite(system.updatedAt) ? system.updatedAt : Date.now(),
@@ -667,7 +675,7 @@ export function buildPrivateTransfer(workspace, noteIds, {
       ...(template ? { template } : {}),
       ...(creationTypeId ? { creationTypeId } : {}),
       attachment: resolveAttachment({ attachment: source.attachment }),
-      links: (Array.isArray(source.links) ? source.links : []).map(packLink),
+      links: readLinks(source).map(packLink),
       authorId: typeof source.authorId === "string" ? source.authorId : "",
       createdAt: finite(source.createdAt) ? source.createdAt : Date.now(),
       updatedAt: finite(source.updatedAt) ? source.updatedAt : Date.now(),
@@ -775,7 +783,7 @@ export function buildClipboardTransfer(source, {
         ...(template ? { template } : {}),
         ...(creationTypeId ? { creationTypeId } : {}),
         attachment: resolveAttachment({ attachment: record.attachment }),
-        links: (Array.isArray(record.links) ? record.links : []).map(packLink),
+        links: readLinks(record).map(packLink),
         authorId: typeof record.authorId === "string" ? record.authorId : "",
         createdAt: finite(record.createdAt) ? record.createdAt : Date.now(),
         updatedAt: finite(record.updatedAt) ? record.updatedAt : Date.now(),
@@ -887,7 +895,8 @@ function sourceLabelEntries(labels) {
   return Object.values(labels).filter(label => label && typeof label === "object");
 }
 
-function importLinks(links, { newId, noteIdMap, pinRefMap, recipientId, usedLinkIds }) {
+function importLinks(links, { newId, noteIdMap, pinRefMap, recipientId, usedLinkIds, allocate = freshId,
+  sourceAuthorId = "" }) {
   const imported = [];
   let dropped = 0;
   let droppedWaypoints = 0;
@@ -907,11 +916,14 @@ function importLinks(links, { newId, noteIdMap, pinRefMap, recipientId, usedLink
       routeAnchors.push({ noteId: mapped, anchorId: route.anchorId });
     }
     const clean = packLink(link);
+    const creator = typeof link?.createdBy === "string" && link.createdBy
+      ? link.createdBy
+      : (sourceAuthorId || "");
     imported.push({
       ...clean,
-      id: freshId(usedLinkIds),
+      id: allocate(usedLinkIds),
       targetId,
-      createdBy: recipientId,
+      createdBy: creator,
       sourcePinRef: pinRefMap(link?.sourcePinRef) ?? "",
       targetPinRef: pinRefMap(link?.targetPinRef) ?? "",
       routeAnchors
@@ -920,40 +932,86 @@ function importLinks(links, { newId, noteIdMap, pinRefMap, recipientId, usedLink
   return { links: imported, dropped, droppedWaypoints };
 }
 
-function importLabels(labels, { oldNoteId, newNoteId, usedLabelIds }) {
+function importLabels(labels, { oldNoteId, newNoteId, usedLabelIds, allocate = freshId }) {
   const imported = {};
   for (const label of sourceLabelEntries(labels)) {
     if (label.noteId !== oldNoteId) continue;
     const clean = packLabel({ ...label, noteId: newNoteId });
-    imported[freshId(usedLabelIds)] = clean;
+    imported[allocate(usedLabelIds)] = clean;
   }
   return imported;
 }
 
-function importCard(sourceCard, note, recipientId, cards, notes, translation = null) {
+function importCard(sourceCard, note, recipientId, cards, notes, subBoards, translation = null,
+  allowBoardFallback = false) {
   const sizing = normalizeSizing(sourceCard?.sizing);
   const size = cardPlacementSize({ ...sourceCard, sizing }, note);
   const sourceX = finite(sourceCard?.x) ? sourceCard.x : 0;
   const sourceY = finite(sourceCard?.y) ? sourceCard.y : 0;
   const rotation = finite(sourceCard?.rotation) ? sourceCard.rotation : 0;
-  const spot = translation
+  const candidateCard = spot => {
+    const sourceOrigin = sourceCard?.autoSizeOrigin;
+    const origin = finite(sourceOrigin?.x) && finite(sourceOrigin?.y)
+      ? { x: sourceOrigin.x + (spot.x - sourceX), y: sourceOrigin.y + (spot.y - sourceY) }
+      : originFromBox({ x: spot.x, y: spot.y, w: size.width, h: size.height }, rotation);
+    return { x: spot.x, y: spot.y, autoSizeOrigin: origin, rotation };
+  };
+  const accept = spot => !!placeNewMember(subBoards, candidateCard(spot));
+  let spot = translation
     ? { x: sourceX + translation.x, y: sourceY + translation.y }
-    : findFreeSpot(cards, size.width, size.height, sourceX, sourceY, rotation, { notes });
-  const sourceOrigin = sourceCard?.autoSizeOrigin;
-  const origin = finite(sourceOrigin?.x) && finite(sourceOrigin?.y)
-    ? { x: sourceOrigin.x + (spot.x - sourceX), y: sourceOrigin.y + (spot.y - sourceY) }
-    : { x: spot.x + size.width / 2, y: spot.y };
+    : findFreeSpot(cards, size.width, size.height, sourceX, sourceY, rotation, { notes, accept });
+  if (!spot && allowBoardFallback && !translation) {
+    const sourceOrigin = sourceCard?.autoSizeOrigin;
+    const hasOrigin = finite(sourceOrigin?.x) && finite(sourceOrigin?.y);
+    const sourcePin = hasOrigin
+      ? { x: sourceOrigin.x, y: sourceOrigin.y }
+      : originFromBox({ x: sourceX, y: sourceY, w: size.width, h: size.height }, rotation);
+    const boardCenter = board => ({
+      x: board.x + board.width / 2,
+      y: board.y + board.height / 2
+    });
+    const boards = Object.entries(subBoards && typeof subBoards === "object" ? subBoards : {})
+      .filter(([id, board]) => typeof id === "string" && validBoard(board))
+      .sort(([aid, a], [bid, b]) => {
+        const ac = boardCenter(a);
+        const bc = boardCenter(b);
+        const ad = (ac.x - sourcePin.x) ** 2 + (ac.y - sourcePin.y) ** 2;
+        const bd = (bc.x - sourcePin.x) ** 2 + (bc.y - sourcePin.y) ** 2;
+        if (ad !== bd) return ad - bd;
+        return aid < bid ? -1 : aid > bid ? 1 : 0;
+      });
+    for (const [boardId, board] of boards) {
+      const pin = boardCenter(board);
+      const center = hasOrigin
+        ? {
+          x: pin.x - (sourceOrigin.x - sourceX),
+          y: pin.y - (sourceOrigin.y - sourceY)
+        }
+        : translateForAutoOrigin({ origin: pin, w: size.width, h: size.height, rotation });
+      spot = findFreeSpot(cards, size.width, size.height, center.x, center.y, rotation, {
+        notes,
+        accept: candidate => accept(candidate)
+          && placeNewMember(subBoards, candidateCard(candidate)) === boardId
+      });
+      if (spot) break;
+    }
+  }
+  if (!spot || !accept(spot)) throw new Error(t("JN.Board.ChooseDestination"));
+  const origin = candidateCard(spot).autoSizeOrigin;
+  const boardId = placeNewMember(subBoards, candidateCard(spot));
+  const authorId = typeof note.authorId === "string" ? note.authorId : "";
   const anchors = withAnchorAppearance(sanitizeCardAnchorsWithMain(
     sourceCard?.anchors,
     resolveAttachment({ attachment: note.attachment }).mainPinEnabled,
-    recipientId
+    authorId
   ), sourceCard?.anchors);
   for (const [id, anchor] of Object.entries(anchors)) {
-    anchors[id] = { ...anchor, createdBy: recipientId };
+    anchors[id] = { ...anchor, createdBy: anchor.createdBy || authorId };
   }
   return {
     x: spot.x,
     y: spot.y,
+    boardId,
     sizing,
     autoSizeOrigin: origin,
     rotation,
@@ -984,20 +1042,27 @@ function assertTransfer(transfer) {
  * Deep-copies a v2 transfer into `workspace`. Note, card, link, label, pin and pin-link ids are
  * regenerated; links and route waypoints are remapped only when their target note is part of the
  * transfer. Cards keep sizing/origin/rotation/anchors but are placed near their original positions
- * using rotated AABB footprints without overlapping destination cards. The recipient is the new
- * owner/author; the input workspace/transfer are never mutated.
+ * using rotated AABB footprints without overlapping destination cards. Automatic non-clipboard
+ * imports without an explicit target fall back to a bounded search near valid recipient board
+ * centres, ordered by distance then stable board ID. The recipient is the new owner/author; the
+ * input workspace/transfer are never mutated.
  *
  * Returns `{ workspace, imported, droppedLinks, droppedWaypoints }` where `imported` is the list
  * of new note ids. Revision/history/activity identities are fresh because none are carried in the
  * payload.
  */
 export function importPrivateTransfer(workspace, transfer, recipientId, {
-  placement = null, offset = { x: 0, y: 0 }, preserveRelative = null
+  placement = null, offset = { x: 0, y: 0 }, preserveRelative = null,
+  allocateId = freshId, importedAt = Date.now()
 } = {}) {
   if (typeof recipientId !== "string" || !recipientId) {
     throw new Error(t("JN.Transfer.UserMissing"));
   }
   assertTransfer(transfer);
+  if (placement !== null && placement !== undefined
+      && !(Number.isFinite(placement?.x) && Number.isFinite(placement?.y))) {
+    throw new Error(t("JN.Board.ChooseDestination"));
+  }
 
   let totalText = 0;
   let labelCount = 0;
@@ -1030,7 +1095,7 @@ export function importPrivateTransfer(workspace, transfer, recipientId, {
     if (typeof oldId !== "string" || !oldId || noteIdMap.has(oldId)) {
       throw new Error(t("JN.Transfer.Stale"));
     }
-    noteIdMap.set(oldId, freshId(usedNoteIds));
+    noteIdMap.set(oldId, allocateId(usedNoteIds));
   }
 
   const usedPinIds = new Set(Object.keys(result.layout.pins));
@@ -1038,12 +1103,12 @@ export function importPrivateTransfer(workspace, transfer, recipientId, {
   for (const entry of transfer.notes) {
     for (const oldId of Object.keys(entry?.pins ?? {})) {
       if (!validAnchorId(oldId) || pinIdMap.has(oldId)) continue;
-      pinIdMap.set(oldId, freshId(usedPinIds));
+      pinIdMap.set(oldId, allocateId(usedPinIds));
     }
   }
   for (const oldId of Object.keys(transfer.freePins ?? {})) {
     if (!validAnchorId(oldId) || pinIdMap.has(oldId)) continue;
-    pinIdMap.set(oldId, freshId(usedPinIds));
+    pinIdMap.set(oldId, allocateId(usedPinIds));
   }
   const pinRefMap = ref => {
     if (typeof ref !== "string") return null;
@@ -1063,7 +1128,7 @@ export function importPrivateTransfer(workspace, transfer, recipientId, {
 
   const usedLinkIds = new Set();
   for (const note of Object.values(result.notes)) {
-    for (const link of Array.isArray(note?.links) ? note.links : []) {
+    for (const link of readLinks(note)) {
       if (typeof link?.id === "string") usedLinkIds.add(link.id);
     }
   }
@@ -1092,6 +1157,7 @@ export function importPrivateTransfer(workspace, transfer, recipientId, {
   } else if (preserveRelative === true) {
     translation = { x: finite(offset?.x) ? offset.x : 0, y: finite(offset?.y) ? offset.y : 0 };
   }
+  const allowBoardFallback = translation === null && transfer.clipboardVersion === undefined;
 
   for (const entry of transfer.notes) {
     const sourceNote = entry.note;
@@ -1108,9 +1174,11 @@ export function importPrivateTransfer(workspace, transfer, recipientId, {
       ...(creationTypeId ? { creationTypeId } : {}),
       attachment: resolveAttachment({ attachment: sourceNote.attachment }),
       links: [],
-      authorId: recipientId,
+      // Copies keep the original author so author-derived colours and note attribution match
+      // the source instead of silently switching to the recipient.
+      authorId: typeof sourceNote.authorId === "string" ? sourceNote.authorId : "",
       createdAt: finite(sourceNote.createdAt) ? sourceNote.createdAt : Date.now(),
-      updatedAt: Date.now(),
+      updatedAt: importedAt,
       schemaVersion: NOTE_SCHEMA_VERSION,
       deleted: null,
       lastSave: null,
@@ -1118,13 +1186,15 @@ export function importPrivateTransfer(workspace, transfer, recipientId, {
     };
 
     const linkResult = importLinks(sourceNote.links, {
-      newId, noteIdMap, pinRefMap, recipientId, usedLinkIds
+      newId, noteIdMap, pinRefMap, recipientId, usedLinkIds, allocate: allocateId,
+      sourceAuthorId: note.authorId
     });
     note.links = linkResult.links;
     droppedLinks += linkResult.dropped;
     droppedWaypoints += linkResult.droppedWaypoints;
 
-    const card = importCard(entry.card, note, recipientId, result.layout.cards, result.notes, translation);
+    const card = importCard(entry.card, note, recipientId, result.layout.cards, result.notes,
+      result.layout.subBoards, translation, allowBoardFallback);
     result.notes[newId] = note;
     result.layout.cards[newId] = card;
     for (const [oldPinId, pin] of Object.entries(entry.pins ?? {})) {
@@ -1137,7 +1207,7 @@ export function importPrivateTransfer(workspace, transfer, recipientId, {
       };
     }
     Object.assign(result.layout.labels, importLabels(entry.labels, {
-      oldNoteId: oldId, newNoteId: newId, usedLabelIds
+      oldNoteId: oldId, newNoteId: newId, usedLabelIds, allocate: allocateId
     }));
     imported.push(newId);
   }
@@ -1148,9 +1218,11 @@ export function importPrivateTransfer(workspace, transfer, recipientId, {
     if (!newPinId || !isObject(pin)) continue;
     const x = finite(pin.x) ? pin.x + (translation?.x ?? 0) : null;
     const y = finite(pin.y) ? pin.y + (translation?.y ?? 0) : null;
-    if (!validPinPosition("", x, y)) continue;
+    if (!validPinPosition("", x, y)) throw new Error(t("JN.Transfer.Stale"));
+    const boardId = placeNewMember(result.layout.subBoards, { x, y }, "pins");
+    if (!boardId) throw new Error(t("JN.Board.ChooseDestination"));
     result.layout.pins[newPinId] = {
-      noteId: "", x, y, isDefault: false,
+      noteId: "", x, y, boardId, isDefault: false,
       ...(isSafeTargetId(pin.createdBy) ? { createdBy: pin.createdBy } : {}),
       ...appearanceField(pin)
     };
@@ -1162,7 +1234,7 @@ export function importPrivateTransfer(workspace, transfer, recipientId, {
     const source = pinRefMap(link?.source), target = pinRefMap(link?.target);
     if (!source || !target || source === target) continue;
     const clean = packPinLink({ ...link, source, target });
-    if (clean) result.layout.pinLinks[freshId(usedPinLinkIds)] = clean;
+    if (clean) result.layout.pinLinks[allocateId(usedPinLinkIds)] = clean;
   }
 
   return {

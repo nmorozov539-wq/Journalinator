@@ -97,7 +97,28 @@ export function isCurrentNoteSystem(system) {
     && Number.isInteger(note.revision) && note.revision >= 0
     && isLayout(note.layout)
     && hasCurrentSkin(note.skin)
-    && isObject(note.attachment);
+    && isObject(note.attachment)
+    && graphStorageProblem(note) === null;
+}
+
+/**
+ * Bounded graph-storage compatibility. Version 0/absent is the legacy `links` array. Version 1
+ * requires a readable keyed map; an unknown future version is read-only instead of silently
+ * falling back to a stale legacy array.
+ */
+export function graphStorageProblem(system) {
+  const note = systemOf(system);
+  if (!note) return "invalid-graph-storage";
+  const version = note.linkStorageVersion;
+  if (version === undefined || version === null) return null;
+  if (!Number.isInteger(version) || version < 0) return "invalid-graph-storage";
+  if (version > 1) return "unsupported-graph-version";
+  if (version === 1) {
+    if (!isObject(note.linkMap)) return "invalid-graph-storage";
+    if (note.linkTombstones != null && !isObject(note.linkTombstones)) return "invalid-graph-storage";
+    if (note.linkMigration != null && !isObject(note.linkMigration)) return "invalid-graph-storage";
+  }
+  return null;
 }
 
 /**
@@ -116,6 +137,8 @@ export function noteSchemaProblem(page) {
   if (typeof note.body !== "string") return "missing-body";
   if (!isLayout(note.layout)) return "invalid-layout";
   if (!hasCurrentSkin(note.skin) || !isObject(note.attachment)) return "invalid-skin";
+  const graphProblem = graphStorageProblem(note);
+  if (graphProblem) return graphProblem;
   return null;
 }
 
@@ -130,6 +153,15 @@ export function layoutSchemaProblem(page) {
   if (!layout || layout.schemaVersion !== LAYOUT_SCHEMA_VERSION) return "legacy-schema";
   if (layout.cards != null && !isObject(layout.cards)) return "invalid-layout";
   return null;
+}
+
+/** Fast write-gate predicate: stops at the first incompatible page and allocates no report. */
+export function worldWritable({ notes = [], layout = null } = {}) {
+  if (layoutSchemaProblem(layout) !== null) return false;
+  for (const page of notes ?? []) {
+    if (noteSchemaProblem(page)) return false;
+  }
+  return true;
 }
 
 /**

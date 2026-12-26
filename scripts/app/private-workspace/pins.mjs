@@ -10,7 +10,9 @@ import { validAnchorId } from "../../anchors.mjs";
 import { boardPinRef, normalizePinLink, resolvePin, validPinPosition } from "../../board-pins.mjs";
 import { validatedCreationAppearance } from "../../appearance/creation-defaults.mjs";
 import { t } from "../../i18n.mjs";
+import { placeNewMember, resolvePlacement } from "../../visual-boards.mjs";
 import { pageOf, pinsEnabled, save } from "./persistence.mjs";
+import { allocatePathIds, planPinPath } from "../../board/pin-path.mjs";
 import { noteLockedByOther } from "./persistence.mjs";
 import { box } from "./layout.mjs";
 
@@ -33,27 +35,6 @@ function pinRefNoteId(ws, ref, data = ws.workspace) {
  * True when any private link (including a trashed note's link, which returns on restore)
  * references this note's canonical main anchor as an endpoint or route waypoint.
  */
-function mainPinReferenced(noteId, data) {
-  if (!data || !noteId) return false;
-  const owners = [
-    ...Object.values(data.notes ?? {}),
-    ...(data.trash ?? []).map(entry => entry?.note).filter(Boolean)
-  ];
-  for (const note of owners) {
-    for (const link of note.links ?? []) {
-      const ref = `n:${noteId}:main`;
-      if (endpointPinRef(link, note.id, "source") === ref
-          || endpointPinRef(link, link.targetId, "target") === ref
-          || link.routeAnchors?.some(entry => routePinRef(entry) === ref)) return true;
-    }
-  }
-  const mainRef = `n:${noteId}:main`;
-  for (const link of Object.values(data.layout?.pinLinks ?? {})) {
-    if (link.source === mainRef || link.target === mainRef) return true;
-  }
-  return false;
-}
-
 /**
  * One all-or-nothing private pin batch delete. Every ref is validated (existence, owner,
  * minor-only anchor, live note) before the single workspace save mutates anything.
@@ -146,10 +127,8 @@ async function mergePins(ws, action) {
     });
     if (!plan || plan.owners.some(id => noteLockedByOther(ws, id))) return false;
     const { from, links, pinLinks } = plan;
-    const attachment = from.main ? structuredClone(live.get(from.noteId).attachment) : undefined;
     if (from.pinId) delete layout.pins[from.pinId];
-    else if (!from.main) delete layout.cards[from.noteId].anchors[from.anchorId];
-    else live.get(from.noteId).attachment = { ...attachment, mainPinEnabled: false };
+    else delete layout.cards[from.noteId].anchors[from.anchorId];
     for (const [id, { after }] of links) owners.get(id).links = after;
     for (const [id, { after }] of pinLinks) {
       if (after) layout.pinLinks[id] = after;
@@ -165,13 +144,22 @@ async function mergePins(ws, action) {
 export async function boardPinAction(ws, action) {
   if (!pinsEnabled() || !ws.workspace) return false;
   if (action?.type === "merge") return mergePins(ws, action);
-  if (!["add", "move", "connect", "delete", "updateLink", "deleteLink"].includes(action?.type)) return false;
+  if (!["add", "move", "connect", "delete", "updateLink", "deleteLink", "path"].includes(action?.type)) return false;
   let appearance = null;
-  if (action.type === "add" || action.type === "connect") {
-    const category = action.type === "add" ? "pin" : "link";
+  let pinAppearance = null;
+  if (action.type === "add") {
     try {
-      appearance = validatedCreationAppearance(await ws.resolveCreationAppearance?.(category),
-        { allowedCategories: [category] });
+      appearance = validatedCreationAppearance(await ws.resolveCreationAppearance?.("pin"),
+        { allowedCategories: ["pin"] });
+    } catch { return false; }
+  } else if (action.type === "connect" || action.type === "path") {
+    try {
+      appearance = validatedCreationAppearance(await ws.resolveCreationAppearance?.("link"),
+        { allowedCategories: ["link"] });
+      if (action.type === "path") {
+        pinAppearance = validatedCreationAppearance(await ws.resolveCreationAppearance?.("pin"),
+          { allowedCategories: ["pin"] });
+      }
     } catch { return false; }
   }
   return save(ws, data => {
@@ -181,13 +169,35 @@ export async function boardPinAction(ws, action) {
     const boxes = new Map(Object.entries(layout.cards).map(([id, card]) => [
       id, box(ws, card, data.notes[id])
     ]));
+    if (action.type === "path") {
+      const specs = Array.isArray(action.pins) ? action.pins : [];
+      const sourceRef = typeof action.sourceRef === "string" ? action.sourceRef : "";
+      const targetRef = typeof action.targetRef === "string" ? action.targetRef : "";
+      const linkCount = Math.max(0, (sourceRef ? 1 : 0) + specs.length + (targetRef ? 1 : 0) - 1);
+      const ids = allocatePathIds(layout, { pins: specs.length, links: linkCount });
+      if (!ids) return false;
+      const plan = planPinPath({
+        system: layout, live: new Map(Object.entries(data.notes)), boxes, action,
+        pinIds: ids.pinIds, linkIds: ids.linkIds,
+        appearance, pinAppearance, authorId: game.user.id
+      });
+      if (!plan.ok) return false;
+      if (plan.lockNotes.some(id => noteLockedByOther(ws, id))) return false;
+      Object.assign(layout.pins, plan.pins);
+      Object.assign(layout.pinLinks, plan.pinLinks);
+      return;
+    }
     if (action.type === "add") {
       if (action.noteId && !layout.cards[action.noteId]) return false;
       if (action.noteId && noteLockedByOther(ws, action.noteId)) return false;
       if (!validPinPosition(action.noteId, action.x, action.y)) return false;
+      const boardId = action.noteId ? null
+        : placeNewMember(layout.subBoards, action, "pins", action.boardId);
+      if (!action.noteId && !boardId) throw new Error(t("JN.Board.ChooseDestination"));
       if (Object.keys(layout.pins).length >= 2000) return false;
       const id = foundry.utils.randomID();
       layout.pins[id] = { noteId: action.noteId ?? "", x: action.x, y: action.y,
+        ...(boardId ? { boardId } : {}),
         isDefault: false, createdBy: game.user.id, ...(appearance ? { appearance } : {}) };
       return;
     }
@@ -206,7 +216,8 @@ export async function boardPinAction(ws, action) {
           && link.target === action.source)) return false;
       if (Object.keys(layout.pinLinks).length >= 4000) return false;
       layout.pinLinks[foundry.utils.randomID()] = {
-        ...normalizePinLink({ source: action.source, target: action.target }, action.style),
+        ...normalizePinLink({ source: action.source, target: action.target,
+          createdBy: game.user.id }, action.style),
         ...(appearance ? { appearance } : {})
       };
       return;
@@ -272,6 +283,11 @@ export async function boardPinAction(ws, action) {
     if (action.noteId && !layout.cards[action.noteId]) return false;
     if (action.noteId && noteLockedByOther(ws, action.noteId)) return false;
     if (!validPinPosition(action.noteId, action.x, action.y)) return false;
+    const boardId = action.noteId ? null
+      : resolvePlacement(layout.subBoards, action,
+        action.ref?.startsWith("p:") ? layout.pins?.[action.ref.slice(2)]?.boardId : null,
+        action.boardId);
+    if (!action.noteId && !boardId) throw new Error(t("JN.Board.ChooseDestination"));
     const ref = action.ref;
     const previousOwner = pinRefNoteId(ws, ref, data);
     if (previousOwner && noteLockedByOther(ws, previousOwner)) return false;
@@ -317,22 +333,11 @@ export async function boardPinAction(ws, action) {
     } else if (!validAnchorId(id) || !Object.hasOwn(layout.pins, id)) return false;
     layout.pins[id] = {
       ...(layout.pins[id] ?? {}), noteId: action.noteId ?? "", x: action.x, y: action.y,
+      ...(boardId ? { boardId } : {}),
       isDefault: false,
       ...(convertedCreator ? { createdBy: convertedCreator } : {}),
       ...(layout.pins[id]?.appearance ? {} : (convertedAppearance ? { appearance: convertedAppearance } : {}))
     };
+    if (action.noteId) delete layout.pins[id].boardId;
   });
-}
-
-export async function setMainPinEnabled(ws, noteId, enabled) {
-  if (typeof enabled !== "boolean" || !ws.workspace?.notes?.[noteId]) return false;
-  if (!pinsEnabled() || noteLockedByOther(ws, noteId)) return false;
-  // Private workspaces have no link-redistribution engine. Disabling while links still point
-  // at `main` would leave them dangling forever, so this remains a shared-canvas-only action;
-  // the editor qualifies the toggle instead of pretending it works here.
-  if (!enabled && mainPinReferenced(noteId, ws.workspace)) {
-    ui.notifications?.warn(t("JN.Pin.PrivateSharedOnly"));
-    return false;
-  }
-  return ws.updateNote(noteId, { attachment: { mainPinEnabled: enabled } });
 }

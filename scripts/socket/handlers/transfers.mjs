@@ -1,18 +1,20 @@
 import { getContainerIds } from "../../store/containers.mjs";
 import { MAX_TRANSFER_STORAGE, privateStore } from "../../store/private-store.mjs";
-import { normalizeTemplateMeta } from "../../templates.mjs";
-import { normalizeCreationTypeId } from "../../creation-provenance.mjs";
 import {
   MAX_TRANSFER_NOTES, MAX_TRANSFER_TEXT, buildPrivateTransfer, buildSharedTransfer,
   importPrivateTransfer
 } from "../../private-transfer.mjs";
-import { isSafeLabelId, isSafeTargetId } from "../../board/keys.mjs";
 import {
-  MODULE_ID, cleanIncomingAppearance, deepClone, fireThreadCreated, isObject, layoutPage,
-  liveSharedNoteList, notePageName, pinRefNoteIds, sharedWorldWritable, unlockedOrReject
+  layoutPage, sharedWorldWritable, unlockedOrReject
 } from "../core.mjs";
-import { acknowledgeWriteApplied, notifyUser } from "../transport.mjs";
+import { notifyUser } from "../transport.mjs";
 import { t } from "../../i18n.mjs";
+import { stableHash } from "../../clipboard-model.mjs";
+import {
+  handleClipboardPasteShared, replayDirectPublicationReceipt
+} from "./clipboard.mjs";
+import { directEditBlocked } from "../direct-editor.mjs";
+import { placeNewMember } from "../../visual-boards.mjs";
 
 /** A pending-transfer id that is not already stored on the private container. */
 function freshTransferId() {
@@ -26,119 +28,10 @@ function freshTransferId() {
 }
 
 /**
- * Private-to-private copies are GM-mediated like every other write, but never touch the shared
- * journal. The active GM's write queue serializes send/accept/decline; the sender/recipient below
- * come from the verified socket relay, never from the message.
- */
-export async function handlePrivateTransferMessage(message, senderUserId) {
-  if (!getContainerIds()) return;
-
-  if (message.type === "sendPrivateTransfer") {
-    if (typeof message.toUserId !== "string" || !message.toUserId) {
-      notifyUser(senderUserId, t("JN.Transfer.UserMissing"));
-      return;
-    }
-    if (message.toUserId === senderUserId) {
-      notifyUser(senderUserId, t("JN.Transfer.Self"));
-      return;
-    }
-    if (!game.users.get(message.toUserId)) {
-      notifyUser(senderUserId, t("JN.Transfer.UserMissing"));
-      return;
-    }
-    if (!game.users.get(senderUserId)) return;
-    let page;
-    try {
-      page = privateStore.activeFor(senderUserId);
-    } catch (err) {
-      notifyUser(senderUserId, err.message);
-      return;
-    }
-    if (!page) {
-      notifyUser(senderUserId, t("JN.Transfer.NoPrivateSpace"));
-      return;
-    }
-    if (!Array.isArray(message.noteIds) || !message.noteIds.length) {
-      notifyUser(senderUserId, t("JN.Transfer.None"));
-      return;
-    }
-    if (message.noteIds.length > MAX_TRANSFER_NOTES) {
-      notifyUser(senderUserId, t("JN.Transfer.TooMany", { max: MAX_TRANSFER_NOTES }));
-      return;
-    }
-
-    let transfer;
-    try {
-      transfer = buildPrivateTransfer(privateStore.read(page), message.noteIds, {
-        fromUserId: senderUserId,
-        toUserId: message.toUserId
-      });
-    } catch (err) {
-      notifyUser(senderUserId, err.message);
-      return;
-    }
-
-    const transferId = freshTransferId();
-    try {
-      await privateStore.addTransfer({ id: transferId, ...transfer });
-    } catch (err) {
-      notifyUser(senderUserId, err.message);
-      return;
-    }
-    acknowledgeWriteApplied(senderUserId, {
-      kind: "privateTransfer",
-      action: "sent",
-      transferId,
-      count: transfer.summary.count,
-      droppedLinks: transfer.summary.droppedLinks ?? 0,
-      droppedWaypoints: transfer.summary.droppedWaypoints ?? 0,
-      toUserId: message.toUserId
-    });
-    return;
-  }
-
-  if (message.type === "acceptPrivateTransfer" || message.type === "declinePrivateTransfer") {
-    const transferId = message.transferId;
-    if (typeof transferId !== "string" || !transferId) {
-      notifyUser(senderUserId, t("JN.Transfer.Stale"));
-      return;
-    }
-    const record = privateStore.transfer(transferId);
-    if (!record) {
-      notifyUser(senderUserId, t("JN.Transfer.Stale"));
-      return;
-    }
-    if (record.toUserId !== senderUserId) {
-      notifyUser(senderUserId, t("JN.Transfer.NotYours"));
-      return;
-    }
-    try {
-      if (message.type === "acceptPrivateTransfer") {
-        const result = await privateStore.acceptTransfer(transferId, senderUserId);
-        acknowledgeWriteApplied(senderUserId, {
-          kind: "privateTransfer",
-          action: "accepted",
-          count: result.count,
-          droppedLinks: result.droppedLinks ?? 0,
-          droppedWaypoints: result.droppedWaypoints ?? 0
-        });
-      } else {
-        const result = await privateStore.declineTransfer(transferId, senderUserId);
-        acknowledgeWriteApplied(senderUserId, {
-          kind: "privateTransfer", action: "declined", count: result.count
-        });
-      }
-    } catch (err) {
-      notifyUser(senderUserId, err.message);
-    }
-  }
-}
-
-/**
- * Copies shared v2 notes into a private workspace. The active GM reads only the shared journal,
- * so the transfer carries the current body/layout/skin/attachment/links payload and nothing from
- * the private side. Another user's copy goes through the pending-offer inbox; a self-copy imports
- * directly into the sender's active private page.
+ * Copies shared v2 notes into a private workspace. The sender's client reads only the shared
+ * journal, so the transfer carries the current body/layout/skin/attachment/links payload and
+ * nothing from the private side. Another user's copy goes through the pending-offer inbox; a
+ * self-copy imports directly into the sender's active private page.
  */
 export async function handleSharedTransferMessage(message, senderUserId) {
   const ids = getContainerIds();
@@ -170,8 +63,66 @@ export async function handleSharedTransferMessage(message, senderUserId) {
     notifyUser(senderUserId, t("JN.Transfer.TooMany", { max: MAX_TRANSFER_NOTES }));
     return;
   }
+  const transferId = typeof message.operationId === "string"
+    && /^[A-Za-z0-9_-]{8,100}$/.test(message.operationId)
+    ? message.operationId : freshTransferId();
+  // The UI stores a Send intent by selection set. Keep its receipt identity independent of
+  // selection order while leaving the transfer's placement/order untouched.
+  const selfSourceHash = stableHash({ kind: "shared-self", noteIds: [...message.noteIds].sort(),
+    userId: senderUserId });
+  if (toUserId === senderUserId && message.operationId) {
+    let selfPage;
+    try { selfPage = privateStore.activeFor(senderUserId); }
+    catch { selfPage = null; }
+    const inspected = selfPage && privateStore.inspectWorkspace(selfPage);
+    const receipt = inspected?.workspace?.clipboardReceipts?.[transferId];
+    if (receipt) {
+      if (receipt.userId !== senderUserId || receipt.sourceHash !== selfSourceHash
+          || !receipt.noteIds.every(id => inspected.workspace.notes?.[id]
+            && inspected.workspace.layout.cards?.[id]
+            && placeNewMember(inspected.workspace.layout.subBoards,
+              inspected.workspace.layout.cards[id], "cards",
+              inspected.workspace.layout.cards[id].boardId) === inspected.workspace.layout.cards[id].boardId)
+          || !receipt.freePinIds?.every(id => {
+            const pin = inspected.workspace.layout.pins?.[id];
+            return pin?.boardId && placeNewMember(inspected.workspace.layout.subBoards,
+              pin, "pins", pin.boardId) === pin.boardId;
+          })
+          || !receipt.hashes || !["notes", "cards", "labels", "pins", "pinLinks"].every(kind =>
+            Object.entries(receipt.hashes[kind] ?? {}).every(([id, hash]) =>
+              stableHash(kind === "notes" ? inspected.workspace.notes?.[id]
+                : inspected.workspace.layout?.[kind]?.[id]) === hash))) {
+        notifyUser(senderUserId, t("JN.Transfer.Stale"));
+        return;
+      }
+      const applied = { kind: "privateTransfer", action: "imported",
+        operationId: transferId, count: receipt.noteIds.length, toUserId };
+      return applied;
+    }
+  }
+  if (toUserId !== senderUserId) {
+    const prior = privateStore.sentTransferReceipt(transferId);
+    if (prior) {
+      if (prior.fromUserId !== senderUserId || prior.toUserId !== toUserId
+          || prior.sourceIdsHash !== stableHash(message.noteIds)) return;
+      if (!prior.verified) {
+        const stored = privateStore.rawTransfers()[transferId];
+        if (stored) {
+          try { await privateStore.addTransfer(stored); }
+          catch (error) { notifyUser(senderUserId, error.message); return; }
+        }
+      }
+      if (privateStore.sentTransferReceipt(transferId)?.verified) {
+        return;
+      }
+    }
+  }
   // A note being edited has uncommitted text; never copy a half-state to a private workspace.
   if (!unlockedOrReject(message.noteIds, senderUserId)) return;
+  if (directEditBlocked(message.noteIds)) {
+    notifyUser(senderUserId, t("JN.Lock.LockedAction"));
+    return;
+  }
 
   const layout = layoutPage(shared)?.system ?? {};
   let transfer;
@@ -217,33 +168,82 @@ export async function handleSharedTransferMessage(message, senderUserId) {
       return;
     }
     try {
-      const result = importPrivateTransfer(privateStore.read(page), transfer, senderUserId);
+      const before = privateStore.read(page);
+      const result = importPrivateTransfer(before, transfer, senderUserId);
+      if (!unlockedOrReject(message.noteIds, senderUserId)) return;
+      if (directEditBlocked(message.noteIds)) {
+        notifyUser(senderUserId, t("JN.Lock.LockedAction"));
+        return;
+      }
+      if (privateStore.findActive(senderUserId)?.id !== page.id) {
+        notifyUser(senderUserId, t("JN.Transfer.Stale"));
+        return;
+      }
+      if (message.operationId) {
+        const hashes = Object.fromEntries(["notes", "cards", "labels", "pins", "pinLinks"]
+          .map(kind => [kind, Object.fromEntries(Object.entries(kind === "notes"
+            ? result.workspace.notes : result.workspace.layout[kind])
+            .filter(([id]) => !Object.hasOwn(kind === "notes"
+              ? before.notes : before.layout[kind], id))
+            .map(([id, value]) => [id, stableHash(value)]))]));
+        result.workspace.clipboardReceipts ??= {};
+        result.workspace.clipboardReceipts[transferId] = { kind: "import",
+          intentHash: stableHash(transfer), sourceHash: selfSourceHash,
+          userId: senderUserId, noteIds: result.imported.slice(),
+          freePinIds: result.importedFreePins.slice(), hashes, at: Date.now() };
+      }
       await privateStore.save(page, result.workspace, privateStore.flags(page).rev ?? 0, {
         local: true, senderUserId
       });
-      acknowledgeWriteApplied(senderUserId, { ...payload, action: "imported", count: result.imported.length });
+      const applied = { ...payload, action: "imported",
+        operationId: transferId, count: result.imported.length };
+      return applied;
     } catch (err) {
+      const after = privateStore.inspectWorkspace(page);
+      const receipt = after?.workspace?.clipboardReceipts?.[transferId];
+      if (receipt?.userId === senderUserId && receipt.sourceHash === selfSourceHash
+          && receipt.noteIds?.every(id => {
+            const card = after.workspace.layout.cards?.[id];
+            return after.workspace.notes?.[id] && card?.boardId
+              && placeNewMember(after.workspace.layout.subBoards, card, "cards", card.boardId) === card.boardId;
+          })
+          && receipt.freePinIds?.every(id => {
+            const pin = after.workspace.layout.pins?.[id];
+            return pin?.boardId
+              && placeNewMember(after.workspace.layout.subBoards, pin, "pins", pin.boardId) === pin.boardId;
+          })
+          && receipt.hashes && ["notes", "cards", "labels", "pins", "pinLinks"].every(kind =>
+            Object.entries(receipt.hashes[kind] ?? {}).every(([id, hash]) =>
+              stableHash(kind === "notes" ? after.workspace.notes?.[id]
+                : after.workspace.layout?.[kind]?.[id]) === hash))) {
+        const applied = { ...payload, action: "imported",
+          operationId: transferId, count: receipt.noteIds.length };
+        return applied;
+      }
       notifyUser(senderUserId, err.message);
     }
     return;
   }
 
-  const transferId = freshTransferId();
   try {
     await privateStore.addTransfer({ id: transferId, ...transfer });
   } catch (err) {
+    const after = privateStore.sentTransferReceipt(transferId);
+    if (after?.verified && after.fromUserId === senderUserId && after.toUserId === toUserId
+        && after.sourceIdsHash === stableHash(message.noteIds)) {
+      return;
+    }
     notifyUser(senderUserId, err.message);
     return;
   }
-  acknowledgeWriteApplied(senderUserId, { ...payload, action: "sent", transferId });
 }
 
 /**
  * Publishing a private v2 selection to the shared canvas.
  *
  * The private source is never touched. The same pure importer used by inbox acceptance allocates
- * fresh note/link/label/pin/pinLink ids and remaps internal relationships; the active GM then
- * writes one new shared page per note. Existing shared notes are seeded into the placement
+ * fresh note/link/label/pin/pinLink ids and remaps internal relationships; the sender's client
+ * then writes one new shared page per note. Existing shared notes are seeded into the placement
  * workspace only so fresh ids cannot collide and cards avoid the real board footprint.
  *
  * Only shared activity is recorded: one `journalinatorNoteCreated` per new page (with imported
@@ -252,197 +252,42 @@ export async function handleSharedTransferMessage(message, senderUserId) {
  */
 export async function handlePublishPrivateMessage(message, senderUserId) {
   const ids = getContainerIds();
-  if (!ids) return;
-  const shared = game.journal.get(ids.shared);
-  if (!shared) return;
-  if (!sharedWorldWritable(shared)) {
-    notifyUser(senderUserId, t("JN.Notices.IncompatibleData"));
-    return;
-  }
-  if (!game.users.get(senderUserId)) return;
-
-  const noteIds = Array.isArray(message.noteIds)
-    ? message.noteIds
-    : (typeof message.noteId === "string" ? [message.noteId] : []);
-  if (!noteIds.length) {
-    notifyUser(senderUserId, t("JN.Transfer.None"));
-    return;
-  }
-  if (noteIds.length > MAX_TRANSFER_NOTES) {
-    notifyUser(senderUserId, t("JN.Transfer.TooMany", { max: MAX_TRANSFER_NOTES }));
-    return;
+  const shared = ids && game.journal.get(ids.shared);
+  if (!shared || !sharedWorldWritable(shared) || !game.users.get(senderUserId)) return;
+  const operationId = typeof message.operationId === "string" && /^[A-Za-z0-9_-]{8,100}$/.test(message.operationId)
+    ? message.operationId : null;
+  if (!operationId) return;
+  const noteIds = Array.isArray(message.noteIds) ? message.noteIds :
+    (typeof message.noteId === "string" ? [message.noteId] : []);
+  if (!noteIds.length || noteIds.length > MAX_TRANSFER_NOTES) return;
+  const replayed = await replayDirectPublicationReceipt(shared, {
+    operationId, noteIds, requestId: message.requestId
+  }, senderUserId);
+  if (replayed) {
+    return { type: "publishApplied", requestId: message.requestId, operationId,
+      count: replayed.noteIds.length, noteIds: replayed.noteIds, replayed: true };
   }
   let page;
-  try {
-    page = privateStore.activeFor(senderUserId);
-  } catch (err) {
-    notifyUser(senderUserId, err.message);
-    return;
-  }
-  if (!page) {
-    notifyUser(senderUserId, t("JN.Transfer.NoPrivateSpace"));
-    return;
-  }
-
+  try { page = privateStore.activeFor(senderUserId); }
+  catch (error) { notifyUser(senderUserId, error.message); return; }
+  if (!page) return;
   let transfer;
   try {
     transfer = buildPrivateTransfer(privateStore.read(page), noteIds, {
-      fromUserId: senderUserId,
-      toUserId: senderUserId,
-      allowSelf: true
+      fromUserId: senderUserId, toUserId: senderUserId, allowSelf: true
     });
-  } catch (err) {
-    notifyUser(senderUserId, err.message);
-    return;
-  }
-  let serialized;
-  try {
-    serialized = JSON.stringify(transfer);
-  } catch {
-    notifyUser(senderUserId, t("JN.Transfer.TooLarge", { max: MAX_TRANSFER_TEXT }));
-    return;
-  }
-  if (serialized.length > MAX_TRANSFER_STORAGE) {
-    notifyUser(senderUserId, t("JN.Transfer.TooLarge", { max: MAX_TRANSFER_TEXT }));
-    return;
-  }
-
-  const layout = layoutPage(shared);
-  if (!layout) {
-    notifyUser(senderUserId, t("JN.Notices.InvalidNotePayload"));
-    return;
-  }
-  const layoutSystem = layout.system ?? {};
-  const baseCards = isObject(layoutSystem.cards) ? layoutSystem.cards : {};
-  const baseLabels = isObject(layoutSystem.labels) ? layoutSystem.labels : {};
-  const basePins = isObject(layoutSystem.pins) ? layoutSystem.pins : {};
-  const basePinLinks = isObject(layoutSystem.pinLinks) ? layoutSystem.pinLinks : {};
-  const sharedNotes = {};
-  for (const sharedPage of liveSharedNoteList(shared)) {
-    sharedNotes[sharedPage.id] = sharedPage.system;
-  }
-
-  let imported;
-  try {
-    imported = importPrivateTransfer({
-      notes: sharedNotes,
-      layout: {
-        cards: deepClone(baseCards),
-        labels: deepClone(baseLabels),
-        pins: deepClone(basePins),
-        pinLinks: deepClone(basePinLinks),
-        viewport: null
-      },
-      trash: [],
-      history: {}
-    }, transfer, senderUserId);
-  } catch (err) {
-    notifyUser(senderUserId, err.message);
-    return;
-  }
-
-  const now = Date.now();
-  const createdPages = [];
-  const layoutChanges = {};
-  try {
-    for (const noteId of imported.imported) {
-      if (!isSafeTargetId(noteId)) continue;
-      const note = imported.workspace.notes[noteId];
-      const creationTypeId = normalizeCreationTypeId(note.creationTypeId);
-      const created = await JournalEntryPage.create({
-        _id: noteId,
-        name: notePageName(noteId),
-        type: `${MODULE_ID}.note`,
-        system: {
-          schemaVersion: 2,
-          body: note.body,
-          revision: 0,
-          layout: note.layout,
-          skin: note.skin,
-          template: normalizeTemplateMeta(note.template),
-          ...(creationTypeId ? { creationTypeId } : {}),
-          attachment: note.attachment,
-          links: note.links,
-          ...(cleanIncomingAppearance(note.appearance) ? { appearance: cleanIncomingAppearance(note.appearance) } : {}),
-          authorId: senderUserId,
-          createdAt: now,
-          updatedAt: now,
-          deleted: null,
-          lastSave: null
-        }
-      }, { parent: shared, keepId: true });
-      createdPages.push(created);
-      layoutChanges[`system.cards.${noteId}`] = imported.workspace.layout.cards[noteId];
-    }
-    for (const [labelId, label] of Object.entries(imported.workspace.layout.labels)) {
-      if (isSafeLabelId(labelId) && !Object.hasOwn(baseLabels, labelId)) {
-        layoutChanges[`system.labels.${labelId}`] = label;
-      }
-    }
-    for (const [pinId, pin] of Object.entries(imported.workspace.layout.pins)) {
-      if (isSafeTargetId(pinId) && !Object.hasOwn(basePins, pinId)) {
-        layoutChanges[`system.pins.${pinId}`] = pin;
-      }
-    }
-    for (const [linkId, link] of Object.entries(imported.workspace.layout.pinLinks)) {
-      if (isSafeTargetId(linkId) && !Object.hasOwn(basePinLinks, linkId)) {
-        layoutChanges[`system.pinLinks.${linkId}`] = link;
-      }
-    }
-    // One layout write keeps cards and their attached labels/pins visible in the same pass.
-    if (Object.keys(layoutChanges).length) await layout.update(layoutChanges);
-  } catch (err) {
-    console.error("Journalinator: private publish failed", err);
-    for (const created of createdPages) await created.delete().catch(() => {});
-    notifyUser(senderUserId, t("JN.Notices.InvalidNotePayload"));
-    return;
-  }
-
-  const newPins = imported.workspace.layout.pins;
-  for (const created of createdPages) {
-    const note = imported.workspace.notes[created.id];
-    const creationTypeId = normalizeCreationTypeId(note.creationTypeId);
-    Hooks.callAll("journalinatorNoteCreated", {
-      noteId: created.id,
-      authorId: senderUserId,
-      body: note.body,
-      previousBody: "",
-      layout: note.layout,
-      skin: note.skin,
-      ...(creationTypeId ? { creationTypeId } : {}),
-      revision: 0,
-      source: "paste",
-      createdAt: now
-    });
-    for (const link of note.links ?? []) {
-      fireThreadCreated({
-        noteId: created.id,
-        linkId: link.id,
-        targetId: link.targetId,
-        authorId: senderUserId,
-        kind: "note-link",
-        board: false
-      });
-    }
-  }
-  for (const [linkId, link] of Object.entries(imported.workspace.layout.pinLinks)) {
-    if (Object.hasOwn(basePinLinks, linkId)) continue;
-    const sourceNotes = pinRefNoteIds(link.source, newPins);
-    const targetNotes = pinRefNoteIds(link.target, newPins);
-    fireThreadCreated({
-      noteId: sourceNotes[0] ?? "",
-      linkId,
-      targetId: targetNotes[0] ?? "",
-      authorId: senderUserId,
-      kind: "pin-link",
-      board: true
-    });
-  }
-
-  acknowledgeWriteApplied(senderUserId, {
-    kind: "publish",
-    action: "published",
-    count: createdPages.length,
-    noteIds: createdPages.map(created => created.id)
-  });
+    // The builder's envelope clock is not part of the source intent. The persisted note,
+    // graph and layout values still bind this operation on each retry.
+    transfer.createdAt = 0;
+    if (JSON.stringify(transfer).length > MAX_TRANSFER_STORAGE) return;
+  } catch (error) { notifyUser(senderUserId, error.message); return; }
+  const result = await handleClipboardPasteShared(shared, {
+    type: "clipboardPasteShared", requestId: message.requestId, operationId,
+    transfer: { ...transfer, clipboardVersion: 1 }, publication: true,
+    publicationSourceIds: noteIds,
+    placement: null, offset: { x: 0, y: 0 }
+  }, senderUserId);
+  if (result?.type !== "clipboardPasteApplied") return;
+  return { type: "publishApplied", requestId: message.requestId, operationId,
+    noteIds: result.noteIds, count: result.noteIds.length, replayed: !!result.replayed };
 }

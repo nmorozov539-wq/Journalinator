@@ -176,38 +176,28 @@ const previewFill = canvas => selectedStyle(canvas)
     ?.querySelector('.jn-amber-pin-gem')?.dataset.playerColor
     ?? selectedStyle(canvas)?.querySelector(".jn-ap-pin feFlood")?.getAttribute("flood-color");
 
-test('right-click opens appearance for a free pin, a note pin and the note body; right-drag still pans',async()=>{
+test('right-click never opens pin appearance for a free pin, a note pin or the note body; right-drag still pans',async()=>{
   const {canvas,writes,actions}=makeCanvas({attached:true});
   const secondary=(target,type,x=700,y=300)=>target.dispatchEvent(new MouseEvent(type,
     {button:type === "pointermove" ? -1 : 2, buttons:type === "pointermove" ? 2 : 0,
       clientX:x,clientY:y,bubbles:true,cancelable:true}));
   try {
     const targets=[
-      [pinEl(canvas,'p:free1'),'p:free1',false],
-      [pinEl(canvas,pinRef(note._id)),pinRef(note._id),true],
-      [canvas.cardEls.get(note._id).querySelector('.jn-note-body'),pinRef(note._id),true]
+      pinEl(canvas,'p:free1'),
+      pinEl(canvas,pinRef(note._id)),
+      canvas.cardEls.get(note._id).querySelector('.jn-note-body')
     ];
-    for (const [target,ref,attached] of targets) {
+    for (const target of targets) {
       secondary(target,'pointerdown');secondary(target,'pointerup');secondary(target,'contextmenu');
-      assert.equal(isOpen(canvas),true);
-      assert.equal(canvas.pinPopover.ref,ref);
-      assert.equal(canvas.getLastContext().attached,attached);
-      canvas.closePinPopover();
+      assert.equal(isOpen(canvas),false, "right-click opens no pin appearance or menu");
     }
     const free=pinEl(canvas,'p:free1');
-    secondary(free,'pointerdown');secondary(free,'pointerup');
-    popover(canvas).querySelector('[data-definition-id="journalinator:pin-iron"]').click();
-    // The existing picker write path is used; opening it never creates or reconnects anything.
-    await tick();
-    assert.equal(writes.length,1);
-    assert.deepEqual(writes[0].fields,{definitionId:'journalinator:pin-iron'});
-    assert.equal(writes[0].context.pinId,'free1');
-    assert.deepEqual(actions,[]);
-    canvas.closePinPopover();
     const before={...canvas.view};
     secondary(free,'pointerdown');secondary(canvas.root,'pointermove',750,330);secondary(canvas.root,'pointerup',750,330);
     assert.equal(isOpen(canvas),false);
     assert.equal(canvas.view.x-before.x,50);assert.equal(canvas.view.y-before.y,30);
+    assert.deepEqual(writes,[]);
+    assert.deepEqual(actions,[]);
   } finally {cleanup(canvas);}
 });
 
@@ -303,15 +293,15 @@ test("style grid lists every registered definition, previews live and writes the
   cleanup(canvas);
 });
 
-test("an attached pin with a creator keeps Use creator selected and writes null", async () => {
+test("an attached pin shows no colour controls and still writes style changes", async () => {
   const { canvas, writes, getLastContext } = makeCanvas({ attached: true });
   try {
     const ref = pinRef(note._id, "main");
     openFromPin(canvas, ref);
     await tick();
-    const creator = popover(canvas).querySelector(".jn-pin-creator-color");
-    assert.equal(creator.getAttribute("aria-pressed"), "true",
-      "creator-follow is the selected explicit state");
+    assert.equal(popover(canvas).querySelector(".jn-pin-color-section"), null);
+    assert.equal(popover(canvas).querySelector(".jn-pin-creator-color"), null);
+    assert.equal(popover(canvas).querySelector("[data-saved-color-id]"), null);
     popover(canvas).querySelector('[data-definition-id="journalinator:pin-iron"]').click();
     await tick();
     assert.deepEqual(writes.at(-1).fields, { definitionId: "journalinator:pin-iron" });
@@ -323,29 +313,25 @@ test("an attached pin with a creator keeps Use creator selected and writes null"
   }
 });
 
-test("creator and saved colours write explicit values without player references", async () => {
-  const { addSavedPinColor, resetSavedPinColors } = await import("../scripts/app/pin-colors.mjs");
+test("saved pin swatches and stored colour fields remain stored but are never rendered", async () => {
+  const { addSavedPinColor, getSavedPinColors, resetSavedPinColors } =
+    await import("../scripts/app/pin-colors.mjs");
   resetSavedPinColors();
   const entry = addSavedPinColor("#9b2335");
-  const { canvas, writes, getPinState } = makeCanvas();
-  canvas.setPinState({ definitionId: "journalinator:pin-enamel", playerId: gm.id });
+  const { canvas, writes } = makeCanvas();
+  canvas.setPinState({ definitionId: "journalinator:pin-enamel", playerId: gm.id, color: "#123456" });
   openFromPin(canvas, "p:free1");
-  const creator = popover(canvas).querySelector(".jn-pin-creator-color");
-  assert.equal(creator.getAttribute("aria-pressed"), "false");
-  const saved = popover(canvas).querySelector(`[data-saved-color-id="${entry.id}"]`);
-  assert.ok(saved);
-  saved.click();
-  assert.deepEqual(writes.at(-1).fields, { playerId: null, color: "#9b2335" });
+  assert.equal(popover(canvas).querySelector(".jn-pin-color-section"), null);
+  assert.equal(popover(canvas).querySelector("[data-saved-color-id]"), null);
+  assert.equal(popover(canvas).querySelector(".jn-pin-creator-color"), null);
+  assert.deepEqual(getSavedPinColors().map(item => item.id), [entry.id],
+    "stored saved colours are retained untouched");
+  assert.equal(canvas.getPinState().color, "#123456",
+    "the stored legacy override remains untouched until an explicit API write");
+  popover(canvas).querySelector('[data-definition-id="journalinator:pin-brass"]').click();
   await tick();
-  assert.equal(getPinState().color, "#9b2335");
-  assert.equal(previewFill(canvas), "#9b2335");
-
-  creator.click();
-  assert.deepEqual(writes.at(-1).fields, { playerId: null, color: null });
-  await tick();
-  assert.equal(getPinState().playerId, null);
-  assert.equal(popover(canvas).querySelector(".jn-pin-creator-color").getAttribute("aria-pressed"),
-    "true");
+  assert.deepEqual(writes.at(-1).fields, { definitionId: "journalinator:pin-brass" });
+  assert.equal(canvas.getPinState().color, "#123456");
   resetSavedPinColors();
   cleanup(canvas);
 });
@@ -365,20 +351,16 @@ test("openPinDefaults edits the viewer placement default without requiring a sel
   assert.equal(selectedStyle(canvas)?.dataset.definitionId, "journalinator:pin-brass",
     "default mode shows the viewer placement pin");
   assert.match(popover(canvas).querySelector(".jn-pin-menu-context").textContent, /For new pins/);
+  assert.equal(popover(canvas).querySelector(".jn-pin-color-section"), null);
 
   const wood = popover(canvas).querySelector('[data-definition-id="journalinator:pin-wood"]');
   wood.click();
   assert.deepEqual(defaultWrites.at(-1), { definitionId: "journalinator:pin-wood" });
   await tick();
   assert.equal(selectedStyle(canvas)?.dataset.definitionId, "journalinator:pin-wood");
-
   popover(canvas).querySelector('[data-definition-id="journalinator:pin-enamel"]').click();
   await tick();
-  popover(canvas).querySelector(".jn-pin-creator-color").click();
-  assert.deepEqual(defaultWrites.at(-1), { playerId: null, color: null });
-  await tick();
-  assert.equal(popover(canvas).querySelector(".jn-pin-creator-color").getAttribute("aria-pressed"),
-    "true");
+  assert.deepEqual(defaultWrites.at(-1), { definitionId: "journalinator:pin-enamel" });
 
   canvas.closePinPopover();
   assert.equal(isOpen(canvas), false, "the public close method clears the default editor");

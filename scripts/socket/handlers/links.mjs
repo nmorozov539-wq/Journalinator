@@ -5,21 +5,59 @@ import { MAIN_ANCHOR_ID } from "../../anchors.mjs";
 import { linkAnchors, moveThreadPin } from "../../card-ports.mjs";
 import { defaultLinkCosmetics, resolveAttachment } from "../../presentation.mjs";
 import { validatedCreationAppearance } from "../../appearance/creation-defaults.mjs";
+import { planAnchorPrune } from "../../board/link-anchors.mjs";
+import { isTombstoned, readLinks } from "../../board/link-store.mjs";
+import { planAddLink, planDeleteLink, planPatchLink } from "../../board/link-write.mjs";
 import {
-  cardBox, deepClone, fireThreadCreated, isLiveSharedNotePage, layoutPage, pinsEnabled,
-  pruneSharedAnchors, sanitizeLinkFields, unlockedOrReject
+  allSharedNoteList, cardBox, deepClone, editLocked, fireThreadCreated,
+  isLiveSharedNotePage, layoutPage, pinsEnabled, sanitizeLinkFields, unlockedOrReject, updateOrThrow
 } from "../core.mjs";
+
+/**
+ * Anchor registries are keyed maps. A create writes only the new anchor keys and a rollback deletes
+ * only those keys; never replace a whole registry, which would erase a concurrent anchor.
+ */
+function anchorAddChanges(noteId, plan, changes) {
+  if (!plan?.created) return changes;
+  changes[`system.cards.${noteId}.anchors.${plan.anchorId}`] = plan.anchor;
+  return changes;
+}
+
+function anchorRemoveChanges(noteId, plan, changes) {
+  if (!plan?.created) return changes;
+  changes[`system.cards.${noteId}.anchors.-=${plan.anchorId}`] = null;
+  return changes;
+}
+
+/**
+ * Minor-anchor cleanup after a link edit/delete. Reads every shared note (trashed included) through
+ * the link adapter and writes only the unreferenced `anchors.-=<id>` keys. The legacy broad prune
+ * rewrites whole link arrays/anchor maps and must not run on keyed pages.
+ */
+async function pruneOrphanAnchors(shared, layout) {
+  if (!layout) return;
+  const notes = allSharedNoteList(shared);
+  const skipNoteIds = new Set(notes
+    .map(note => note.id)
+    .filter(noteId => editLocked([noteId])));
+  const changes = planAnchorPrune(notes, layout, { skipNoteIds });
+  if (Object.keys(changes).length) await updateOrThrow(layout, changes, "anchor prune");
+}
+
+function pageTimestamp() {
+  return Date.now();
+}
 
 export async function handleCreateLink(shared, message, senderUserId) {
       let appearance, pinAppearance;
       try {
         appearance = validatedCreationAppearance(message.appearance, { allowedCategories: ["link"] });
         pinAppearance = validatedCreationAppearance(message.pinAppearance, { allowedCategories: ["pin"] });
-      } catch { return; }
+      } catch { return false; }
       const page = shared.pages.get(message.sourceId);
       const target = shared.pages.get(message.targetId);
-      if (!isLiveSharedNotePage(page) || !isLiveSharedNotePage(target)) return;
-      if (page.id === target.id) return;
+      if (!isLiveSharedNotePage(page) || !isLiveSharedNotePage(target)) return false;
+      if (page.id === target.id) return false;
       const layout = layoutPage(shared);
       const sourceCard = layout?.system.cards?.[page.id];
       const targetCard = layout?.system.cards?.[target.id];
@@ -38,25 +76,29 @@ export async function handleCreateLink(shared, message, senderUserId) {
       }
       // Validate both endpoints and both cards before any write; a bad second endpoint must not
       // leave a newly generated anchor or a half-written link behind.
-      if (sourcePlan === null || targetPlan === null) return;
-      if ((sourcePlan?.created || targetPlan?.created) && (!layout || !sourceCard || !targetCard)) return;
-      if (!unlockedOrReject([page.id, target.id], senderUserId)) return;
+      if (sourcePlan === null || targetPlan === null) return false;
+      if ((sourcePlan?.created || targetPlan?.created) && (!layout || !sourceCard || !targetCard)) return false;
+      if (!unlockedOrReject([page.id, target.id], senderUserId)) return false;
 
       const fields = { ...linkAnchors(message) };
       applyAnchorEndpoint(fields, "source", sourcePlan, cardBox(page, sourceCard));
       applyAnchorEndpoint(fields, "target", targetPlan, cardBox(target, targetCard));
 
-      const links = [...(page.system.links ?? [])];
-      const existing = links.findIndex(link => link.targetId === message.targetId);
+      const links = readLinks(page);
+      const existing = links.find(link => link.targetId === message.targetId) ?? null;
       const sourceHasEndpoint = !!fields.sourcePoint || !!sourcePlan?.anchor;
       const targetHasEndpoint = !!fields.targetPoint || !!targetPlan?.anchor;
+      const at = pageTimestamp();
       let createdLinkId = null;
-      if (existing !== -1) {
-        if (!sourceHasEndpoint || !targetHasEndpoint) return;
-        links[existing] = { ...links[existing], ...fields, origin: "drawn", edited: true };
+      let linkPlan;
+      if (existing) {
+        if (!sourceHasEndpoint || !targetHasEndpoint) return false;
+        // Merge-upsert stays field-level: only the fields this request supplies are written.
+        linkPlan = planPatchLink(page, existing.id, { ...fields, origin: "drawn", edited: true },
+          { at, by: senderUserId });
       } else {
         createdLinkId = foundry.utils.randomID();
-        links.push({
+        linkPlan = planAddLink(page, {
           id: createdLinkId,
           targetId: message.targetId,
           ...fields,
@@ -75,35 +117,37 @@ export async function handleCreateLink(shared, message, senderUserId) {
           edited: false,
           createdBy: senderUserId,
           ...(appearance ? { appearance } : {})
-        });
+        }, { at, by: senderUserId });
       }
+      if (!linkPlan.ok) return false;
 
-      const layoutChanges = {};
-      const originalSourceAnchors = sourceCard?.anchors ?? {};
-      const originalTargetAnchors = targetCard?.anchors ?? {};
-      if (sourcePlan?.created) {
-        layoutChanges[`system.cards.${page.id}.anchors`] = {
-          ...originalSourceAnchors, [sourcePlan.anchorId]: sourcePlan.anchor
-        };
-      }
-      if (targetPlan?.created) {
-        layoutChanges[`system.cards.${target.id}.anchors`] = {
-          ...originalTargetAnchors, [targetPlan.anchorId]: targetPlan.anchor
-        };
+      const layoutChanges = anchorAddChanges(page.id, sourcePlan, {});
+      anchorAddChanges(target.id, targetPlan, layoutChanges);
+      const anchorCleanup = anchorRemoveChanges(page.id, sourcePlan, {});
+      anchorRemoveChanges(target.id, targetPlan, anchorCleanup);
+
+      let anchorsWritten = false;
+      if (Object.keys(layoutChanges).length) {
+        try {
+          await updateOrThrow(layout, layoutChanges, "link anchor write");
+          anchorsWritten = true;
+        } catch (err) {
+          console.error("Journalinator: link anchor write failed", err);
+          return false;
+        }
       }
       try {
-        if (Object.keys(layoutChanges).length) await layout.update(layoutChanges);
-        await page.update({ "system.links": links });
+        await updateOrThrow(page, linkPlan.changes, "link write");
       } catch (err) {
-        // Roll the anchor registry back if the link write (or the layout write) failed.
-        const restore = {};
-        if (sourcePlan?.created) restore[`system.cards.${page.id}.anchors`] = originalSourceAnchors;
-        if (targetPlan?.created) restore[`system.cards.${target.id}.anchors`] = originalTargetAnchors;
-        if (Object.keys(restore).length) await layout.update(restore).catch(() => {});
-        console.error("Journalinator: link anchor write failed", err);
-        return;
+        // Only the newly added anchor keys are removed. Existing anchors on either card are never
+        // restored from a stale snapshot.
+        if (anchorsWritten && Object.keys(anchorCleanup).length) {
+          await layout.update(anchorCleanup).catch(() => {});
+        }
+        console.error("Journalinator: link write failed", err);
+        return false;
       }
-      if (existing !== -1) await pruneSharedAnchors(shared, layout, { noteId: page.id, links });
+      if (existing) await pruneOrphanAnchors(shared, layout);
       else if (createdLinkId) {
         fireThreadCreated({
           noteId: page.id,
@@ -114,20 +158,22 @@ export async function handleCreateLink(shared, message, senderUserId) {
           board: false
         });
       }
-      return;
+      return true;
 }
 
 export async function handleUpdateLink(shared, message, senderUserId) {
       const page = shared.pages.get(message.noteId);
-      if (!isLiveSharedNotePage(page)) return;
-      const links = page.system.links ?? [];
-      const existing = links.find(link => link.id === message.linkId);
-      if (!existing) return;
+      if (!isLiveSharedNotePage(page)) return false;
+      // A missing key or an explicit tombstone is a stale/conflicting base. Refuse it instead of
+      // reporting success; there is no server CAS, so same-field writes remain last-write-wins.
+      if (isTombstoned(page, message.linkId)) return false;
+      const existing = readLinks(page).find(link => link.id === message.linkId);
+      if (!existing) return false;
       const layout = layoutPage(shared);
       const targetPage = shared.pages.get(existing.targetId);
       const waypointIds = (Array.isArray(existing.routeAnchors) ? existing.routeAnchors : [])
         .map(entry => entry?.noteId).filter(noteId => typeof noteId === "string" && noteId);
-      if (!unlockedOrReject([page.id, existing.targetId, ...waypointIds], senderUserId)) return;
+      if (!unlockedOrReject([page.id, existing.targetId, ...waypointIds], senderUserId)) return false;
       const anchorContext = {
         source: layout?.system.cards?.[page.id]?.anchors ?? {},
         target: isLiveSharedNotePage(targetPage)
@@ -135,43 +181,55 @@ export async function handleUpdateLink(shared, message, senderUserId) {
       };
       const pins = moveThreadPin(existing.pins, message.fields?.pinMove);
       const fields = pins ? { pins } : sanitizeLinkFields(message.fields, anchorContext);
-      if (!fields) return;
+      if (!fields) return false;
       // New endpoint choices may not select a main pin that the owning note has disabled.
       // Existing links that already point there keep rendering; only changing to it is refused.
       if (fields.sourceAnchorId === MAIN_ANCHOR_ID
-          && resolveAttachment(page).mainPinEnabled === false) return;
+          && resolveAttachment(page).mainPinEnabled === false) return false;
       if (fields.targetAnchorId === MAIN_ANCHOR_ID
-          && targetPage && resolveAttachment(targetPage).mainPinEnabled === false) return;
-      const nextLinks = links.map(link => {
-        if (link.id !== message.linkId) return link;
-        const next = { ...link, ...fields, edited: true };
-        // Keep the hidden/declassify/legacy fallback in sync with a changed endpoint anchor.
-        // Without this, clearing an anchor leaves the old point/side and a later hide/restore
-        // would draw the thread at the wrong place.
-        if ("sourceAnchorId" in fields) {
-          applyEndpointFallback(next, "source", page, layout?.system.cards?.[page.id]);
-        }
-        if ("targetAnchorId" in fields) {
-          applyEndpointFallback(next, "target", targetPage, layout?.system.cards?.[targetPage?.id]);
-        }
-        return next;
+          && targetPage && resolveAttachment(targetPage).mainPinEnabled === false) return false;
+      // Compute the endpoint fallback on a projection, then write only the changed dotted fields.
+      // Without this, clearing an anchor leaves the old point/side and a later hide/restore would
+      // draw the thread at the wrong place.
+      const next = { ...existing, ...fields, edited: true };
+      const patch = { ...fields, edited: true };
+      if ("sourceAnchorId" in fields) {
+        applyEndpointFallback(next, "source", page, layout?.system.cards?.[page.id]);
+        if (next.sourcePoint !== undefined) patch.sourcePoint = next.sourcePoint;
+        if (next.sourceSide !== undefined) patch.sourceSide = next.sourceSide;
+      }
+      if ("targetAnchorId" in fields) {
+        applyEndpointFallback(next, "target", targetPage, layout?.system.cards?.[targetPage?.id]);
+        if (next.targetPoint !== undefined) patch.targetPoint = next.targetPoint;
+        if (next.targetSide !== undefined) patch.targetSide = next.targetSide;
+      }
+      const plan = planPatchLink(page, message.linkId, patch, {
+        at: pageTimestamp(), by: senderUserId
       });
-      await page.update({ "system.links": nextLinks });
+      if (!plan.ok) return false;
+      await updateOrThrow(page, plan.changes, "link update");
       // Clearing or moving an endpoint may orphan a minor pin; never remove a main pin here.
       if ("sourceAnchorId" in fields || "targetAnchorId" in fields) {
-        await pruneSharedAnchors(shared, layout);
+        await pruneOrphanAnchors(shared, layout);
       }
-      return;
+      return true;
 }
 
 export async function handleDeleteLink(shared, message, senderUserId) {
       const page = shared.pages.get(message.noteId);
-      if (!isLiveSharedNotePage(page)) return;
-      const existing = (page.system.links ?? []).find(link => link.id === message.linkId);
-      if (!existing) return;
-      if (!unlockedOrReject([page.id, existing.targetId], senderUserId)) return;
-      const links = (page.system.links ?? []).filter(link => link.id !== message.linkId);
-      await page.update({ "system.links": links });
-      await pruneSharedAnchors(shared, layoutPage(shared), { noteId: page.id, links });
-      return;
+      if (!isLiveSharedNotePage(page)) return false;
+      if (isTombstoned(page, message.linkId)) return false;
+      const existing = readLinks(page).find(link => link.id === message.linkId);
+      if (!existing) return false;
+      if (!unlockedOrReject([page.id, existing.targetId], senderUserId)) return false;
+      const at = pageTimestamp();
+      // Tombstone first, then remove the map key, in one page update. A late update is refused by
+      // the tombstone check above, so a delete cannot be resurrected.
+      const plan = planDeleteLink(page, message.linkId, {
+        at, by: senderUserId, reason: "deleted"
+      }, { at, by: senderUserId });
+      if (!plan.ok) return false;
+      await updateOrThrow(page, plan.changes, "link delete");
+      await pruneOrphanAnchors(shared, layoutPage(shared));
+      return true;
 }

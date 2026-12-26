@@ -239,7 +239,8 @@ class FakeTransport {
   }
 }
 
-function setup({ body = "base", revision = 2, layout = "plain", skin = SKIN, template = null } = {}) {
+function setup({ body = "base", revision = 2, layout = "plain", skin = SKIN,
+  template = null, directShared = false } = {}) {
   const clock = makeClock();
   const note = { body, revision, layout, skin, template };
   const transport = new FakeTransport(clock, { note });
@@ -259,6 +260,7 @@ function setup({ body = "base", revision = 2, layout = "plain", skin = SKIN, tem
     transport,
     drafts,
     clientSessionId: "sess-a",
+    directShared,
     now: clock.now,
     timers: clock
   });
@@ -1250,6 +1252,61 @@ test("applyRemote is conservative and never replaces local text", async () => {
     assert.equal(session.body, "local draft");
     assert.equal(session.dirty, true);
   }
+
+  {
+    const { session } = setup();
+    await session.open();
+    session.applyRemote({ body: "remote body", revision: 4, layout: "plain", skin: SKIN },
+      { adoptCleanBody: true });
+    assert.equal(session.body, "remote body",
+      "direct mode adopts a peer's body while the local editor is clean");
+    assert.equal(session.confirmedBody, "remote body");
+    assert.equal(session.dirty, false);
+  }
+});
+
+test("shared direct session retains equal-revision divergence and dirty peer text", async () => {
+  const clean = setup({ directShared: true });
+  await clean.session.open();
+  clean.session.applyRemote({ body: "other text", revision: 2 }, { adoptCleanBody: true });
+  assert.equal(clean.session.state, "conflict");
+  assert.equal(clean.session.body, "base");
+  assert.equal(clean.drafts.load(NOTE, "sess-a")?.body, "base");
+  assert.equal(clean.transport.calls.save.length, 0);
+
+  const dirty = setup({ directShared: true });
+  await dirty.session.open();
+  dirty.session.setBody("my draft");
+  dirty.session.applyRemote({ body: "peer text", revision: 3 }, { adoptCleanBody: true });
+  assert.equal(dirty.session.state, "conflict");
+  assert.equal(dirty.session.body, "my draft");
+  assert.equal(dirty.drafts.load(NOTE, "sess-a")?.body, "my draft");
+  assert.equal(dirty.transport.calls.save.length, 0);
+});
+
+test("shared direct session accepts a delayed own echo but conflicts on a competing in-flight body", async () => {
+  const own = setup({ directShared: true });
+  own.transport.deferSaves = true;
+  await own.session.open();
+  own.session.setBody("my save");
+  const ownPending = own.session.flush();
+  own.session.applyRemote({ body: "my save", revision: 3 }, { adoptCleanBody: true });
+  own.transport.resolveSave(0);
+  await ownPending;
+  assert.equal(own.session.state, "editing");
+  assert.equal(own.session.dirty, false);
+
+  const competing = setup({ directShared: true });
+  competing.transport.deferSaves = true;
+  await competing.session.open();
+  competing.session.setBody("my save");
+  const pending = competing.session.flush();
+  competing.session.applyRemote({ body: "peer save", revision: 3 }, { adoptCleanBody: true });
+  competing.transport.resolveSave(0);
+  await pending;
+  assert.equal(competing.session.state, "conflict");
+  assert.equal(competing.session.body, "my save");
+  assert.equal(competing.drafts.load(NOTE, "sess-a")?.body, "my save");
 });
 
 test("two sessions for the same user keep independent drafts", async () => {

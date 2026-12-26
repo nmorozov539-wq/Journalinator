@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "noteId": "note000000000001",
+  "createdAt": 0,
+  "ops": [
+    {
+      "schema": 1,
+      "opId": "snap_1_link000000000001",
+      "kind": "link.add",
+      "noteId": "note000000000001",
+      "linkId": "link000000000001",
+      "order": 1,
+      "actorId": "user000000000001",
+      "at": 0,
+      "base": null,
+      "link": {
+        "id": "link000000000001",
+        "targetId": "note000000000002",
+        "sourceSide": "right",
+        "targetSide": "left",
+        "sourcePoint": {
+          "x": 1,
+          "y": 0.5
+        },
+        "targetPoint": {
+          "x": 0,
+          "y": 0.5
+        },
+        "pins": [],
+        "sourceAnchorId": "main",
+        "targetAnchorId": "main",
+        "sourcePinRef": "",
+        "targetPinRef": "",
+        "routeAnchors": [],
+        "material": "linen",
+        "thickness": 7,
+        "slack": 0.09,
+        "pattern": "continuous",
+        "ends": "standard",
+        "secondaryColor": "",
+        "label": "First thread",
+        "direction": "one",
+        "color": "",
+        "lineStyle": "solid",
+        "origin": "drawn",
+        "edited": false,
+        "createdBy": "user000000000001"
+      },
+      "patch": null
+    },
+    {
+      "schema": 1,
+      "opId": "snap_2_link000000000002",
+      "kind": "link.add",
+      "noteId": "note000000000001",
+      "linkId": "link000000000002",
+      "order": 2,
+      "actorId": "user000000000001",
+      "at": 0,
+      "base": null,
+      "link": {
+        "id": "link000000000002",
+        "targetId": "note000000000003",
+        "sourceAnchorId": "",
+        "targetAnchorId": "",
+        "pins": [],
+        "routeAnchors": [],
+        "label": "Second thread",
+        "direction": "none",
+        "color": "",
+        "lineStyle": "solid",
+        "origin": "drawn",
+        "edited": false,
+        "createdBy": "user000000000001"
+      },
+      "patch": null
+    }
+  ]
+}

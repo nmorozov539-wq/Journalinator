@@ -23,6 +23,7 @@ import {
   projectLegacyBackground, projectLegacyLink, projectLegacyNote, projectLegacyPin, projectLegacyStamp
 } from "../legacy.mjs";
 import { persistPrivateWorkspace } from "../../private/private-session.mjs";
+import { inspectPrivateWorkspace } from "../runtime/context.mjs";
 
 const PRIVATE_TARGET_KINDS = new Set([
   "private-background", "note", "note-link", "pin-link", "anchor-pin", "board-pin"
@@ -80,7 +81,6 @@ function invalidTarget(message) {
 /**
  * @param {{
  *   getWorkspacePage: (workspaceId:string)=>Object|null,
- *   getWorkspace: (workspaceId:string)=>Object|null,
  *   currentUserId: string|(()=>string),
  *   isGM: boolean|(()=>boolean),
  *   randomID: ()=>string,
@@ -90,7 +90,7 @@ function invalidTarget(message) {
  */
 export function createPrivateAdapter(deps = {}) {
   const {
-    getWorkspacePage, getWorkspace, currentUserId, randomID, privateStore
+    getWorkspacePage, currentUserId, randomID, privateStore
   } = deps;
 
   const queues = new Map();
@@ -109,15 +109,6 @@ export function createPrivateAdapter(deps = {}) {
     // page (for example the current active workspace) when the id is missing.
     if (!page || page.id !== workspaceId) return null;
     return page;
-  }
-
-  function workspaceFor(workspaceId) {
-    const value = typeof getWorkspace === "function" ? getWorkspace(workspaceId) : getWorkspace;
-    if (value && typeof value === "object" && value.workspace
-        && typeof value.workspace === "object" && !Array.isArray(value.workspace)) {
-      return value.workspace;
-    }
-    return value ?? null;
   }
 
   function targetSource(target, workspace) {
@@ -235,12 +226,8 @@ export function createPrivateAdapter(deps = {}) {
     return { ok: true, target };
   }
 
-  /**
-   * Revalidates ownership and format. `authoritative` reads the workspace
-   * through `privateStore.inspectWorkspace` for a write; otherwise the live
-   * workspace snapshot is used for an API read/plan.
-   */
-  function contextFor(rawTarget, { authoritative = false } = {}) {
+  /** Revalidates ownership and format through one authoritative normalized read. */
+  function contextFor(rawTarget) {
     const basic = basicTarget(rawTarget);
     if (!basic.ok) return basic;
     const target = basic.target;
@@ -263,15 +250,12 @@ export function createPrivateAdapter(deps = {}) {
       return { ok: false, error: mutationError("forbidden", "permissions", "private workspace is not writable") };
     }
 
-    const status = privateStore.inspectWorkspace(page);
+    const status = inspectPrivateWorkspace(page, privateStore);
     if (!status?.ok) {
       return { ok: false, error: mutationError("incompatible", "workspace", "private workspace format is not current") };
     }
 
-    const supplied = authoritative ? null : workspaceFor(target.workspaceId);
-    const workspace = authoritative
-      ? status.workspace
-      : (supplied && supplied.format === 3 ? supplied : status.workspace);
+    const workspace = status.workspace;
     if (!workspace || workspace.format !== 3) {
       return { ok: false, error: mutationError("incompatible", "workspace", "private workspace format is not current") };
     }
@@ -340,11 +324,18 @@ export function createPrivateAdapter(deps = {}) {
   function read(rawTarget) {
     const context = contextFor(rawTarget);
     if (!context.ok) return unavailableSnapshot(context.error);
-    return readSettingsSnapshot({
+    const snapshot = readSettingsSnapshot({
       target: context.target,
       rawEnvelope: context.source.raw,
       legacy: legacyFor(context.target, context.source, context.workspace)
     });
+    // The owner-bound context above is the trusted workspace read. Expose its
+    // revision so panels can carry it into plan/apply without re-reading or
+    // silently rebasing a stale request at write time.
+    if (Number.isInteger(context.status?.rev)) {
+      snapshot.workspaceRevision = context.status.rev;
+    }
+    return snapshot;
   }
 
   function plan(rawTarget, request = {}) {
@@ -409,7 +400,7 @@ export function createPrivateAdapter(deps = {}) {
     if (error?.name === "JN.Private.IncompatibleFormat") {
       return mutationError("incompatible", "workspace", "private workspace format is not current");
     }
-    const after = privateStore.inspectWorkspace(page);
+    const after = inspectPrivateWorkspace(page, privateStore);
     if (after?.ok && after.rev !== expectedWorkspaceRevision) {
       return mutationError("staleRevision", "workspaceRevision", "private workspace changed during the write");
     }
@@ -579,7 +570,7 @@ export function createPrivateAdapter(deps = {}) {
 
   async function applyGroupWithin(validated, requestId) {
     const first = validated.entries[0];
-    const context = contextFor(first.target, { authoritative: true });
+    const context = contextFor(first.target);
     if (!context.ok) return failure(context.error);
 
     const inspected = inspectGroupTargets(validated.entries, context.workspace, requestId);
@@ -599,7 +590,7 @@ export function createPrivateAdapter(deps = {}) {
 
     // Revalidate owner/active/permission/format and every target immediately
     // before the single clone-and-save. Any failure here writes nothing.
-    const beforeWrite = contextFor(first.target, { authoritative: true });
+    const beforeWrite = contextFor(first.target);
     if (!beforeWrite.ok) return failure(beforeWrite.error);
     if (beforeWrite.status.rev !== validated.expectedWorkspaceRevision) {
       return failure(mutationError(
@@ -703,7 +694,7 @@ export function createPrivateAdapter(deps = {}) {
     const revision = requireWorkspaceRevision(request);
     if (!revision.ok) return failure(revision.error);
 
-    const context = contextFor(target, { authoritative: true });
+    const context = contextFor(target);
     if (!context.ok) return failure(context.error);
 
     const requestId = typeof request?.requestId === "string" && request.requestId
@@ -733,7 +724,7 @@ export function createPrivateAdapter(deps = {}) {
     // Revalidate immediately before the write. No await separates this from the
     // persistence primitive's clone/mutate phase; the explicit CAS also covers a
     // concurrent legacy UI save that lands during the document update.
-    const beforeWrite = contextFor(target, { authoritative: true });
+    const beforeWrite = contextFor(target);
     if (!beforeWrite.ok) return failure(beforeWrite.error);
     if (beforeWrite.status.rev !== revision.revision) {
       return failure(mutationError(

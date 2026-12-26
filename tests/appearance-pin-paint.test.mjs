@@ -114,8 +114,10 @@ function makeCanvas({ canonical = true, extra = {} } = {}) {
           ? layout?.cards?.[context.noteId]?.anchors?.[context.anchorId]?.appearance
           : layout?.pins?.[context.pinId]?.appearance;
         if (!raw) return null;
-        const value = resolveValue(raw, layout?.cards?.[context.noteId]?.anchors
-          ? gm.id : null);
+        const creator = context.attached
+          ? layout?.cards?.[context.noteId]?.anchors?.[context.anchorId]?.createdBy || gm.id
+          : layout?.pins?.[context.pinId]?.createdBy || null;
+        const value = resolveValue(raw, creator);
         // The host callback preserves the requested ID so a missing definition is retained in
         // data attributes while renderPin paints its enamel fallback.
         return { ...value, definitionId: raw.definitionId ?? value.definitionId };
@@ -144,10 +146,10 @@ test('dragging a board frame moves attached and free pins before the server ackn
   const note=makeNote('BoardMovingNote','# Moving');
   const layout=makeLayout([note],{
     subBoards:{moving:{x:0,y:0,width:1200,height:900,createdBy:gm.id}},
-    pins:{inside:{noteId:'',x:600,y:300},outside:{noteId:'',x:1600,y:300}},
+    pins:{inside:{noteId:'',x:600,y:300,boardId:'moving'},outside:{noteId:'',x:1600,y:300}},
     pinLinks:{movingLink:{source:'n:BoardMovingNote:main',target:'p:inside'}}
   });
-  layout.cards[note._id]={x:300,y:200,rotation:0,anchors:{main:anchor('main',.5,0)}};
+  layout.cards[note._id]={x:300,y:200,boardId:'moving',rotation:0,anchors:{main:anchor('main',.5,0)}};
   const {canvas}=makeCanvas({canonical:false});canvas.setLayout(layout);canvas.update([note],layout);
   canvas.view={x:0,y:0,k:1};canvas.viewport.applyTransform();canvas.refreshGeometry();
   const position=ref=>{const el=pinEl(canvas,ref);return {x:parseFloat(el.style.left),y:parseFloat(el.style.top)};};
@@ -360,10 +362,10 @@ test("player color precedence, neutral fallback and missing definitions stay can
   const notes = [note];
   const layout = makeLayout(notes, {
     pins: {
-      mine: { noteId: "", x: 300, y: 300, appearance: { definitionId: "journalinator:pin-enamel", playerId: gm.id } },
-      theirs: { noteId: "", x: 450, y: 300, appearance: { definitionId: "journalinator:pin-enamel", playerId: player.id } },
-      gone: { noteId: "", x: 600, y: 300, appearance: { definitionId: "journalinator:pin-enamel", playerId: "deleted-user" } },
-      missing: { noteId: "", x: 750, y: 300, appearance: { definitionId: "ext:missing-pin", playerId: gm.id } }
+      mine: { noteId: "", createdBy: gm.id, x: 300, y: 300, appearance: { definitionId: "journalinator:pin-enamel", playerId: null, color: "#000000" } },
+      theirs: { noteId: "", createdBy: player.id, x: 450, y: 300, appearance: { definitionId: "journalinator:pin-enamel", playerId: null } },
+      gone: { noteId: "", createdBy: "deleted-user", x: 600, y: 300, appearance: { definitionId: "journalinator:pin-enamel", playerId: "deleted-user" } },
+      missing: { noteId: "", createdBy: gm.id, x: 750, y: 300, appearance: { definitionId: "ext:missing-pin", playerId: gm.id } }
     }
   });
   const { canvas } = makeCanvas();
@@ -374,7 +376,7 @@ test("player color precedence, neutral fallback and missing definitions stay can
   const gone = pinEl(canvas, boardPinRef("gone"));
   const missing = pinEl(canvas, boardPinRef("missing"));
 
-  assert.equal(headFill(mine), gm.color, "resolved player color paints the canonical head");
+  assert.equal(headFill(mine), gm.color, "creator color paints the canonical head, ignoring stored color");
   assert.equal(headFill(theirs), player.color, "a different player color paints the same definition");
   assert.equal(headFill(gone), NEUTRAL, "unknown/deleted players use the neutral fill");
   assert.equal(missing.dataset.pinDefinition, "ext:missing-pin",
@@ -440,4 +442,32 @@ test("selection, drag/link creation and delete keep working with canonical pins"
     "Delete still targets the selected canonical board pin");
 
   cleanup(canvas);
+});
+
+
+test("link-tool draft pins paint the placing player's colour immediately", () => {
+  const note = makeNote("PaintDraftPin", "# Draft");
+  const layout = {
+    ...makeLayout([note], {
+      subBoards: { board: { x: 0, y: 0, width: 1200, height: 900, name: "Board", createdBy: gm.id } }
+    }),
+    cards: { [note._id]: card(10, 20) }
+  };
+  const { canvas } = makeCanvas({
+    extra: {
+      resolvePinDefault: () => resolveValue({ definitionId: "journalinator:pin-enamel" }, gm.id)
+    }
+  });
+  canvas.setLayout(layout);
+  canvas.update([note], layout);
+  try {
+    canvas.toggleLinkTool();
+    event(canvas.root, "pointerdown", 300, 300);
+    event(canvas.root, "pointerup", 300, 300);
+    event(canvas.root, "click", 300, 300);
+    const draft = canvas.draftPins.querySelector('[data-link-draft-index="0"]');
+    assert.ok(draft, "the on-board click created one draft pin");
+    assert.ok(draft.classList.contains("jn-pin-appearance"), "the draft uses the canonical pin renderer");
+    assert.equal(headFill(draft), gm.color, "the draft pin uses the placing player's colour, not ruby red");
+  } finally { cleanup(canvas); }
 });

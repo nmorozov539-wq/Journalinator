@@ -174,11 +174,16 @@ test("popover refresh keeps scroll and control focus, and close restores trigger
     scroll.scrollTop = 137;
     focusTarget.focus({ preventScroll: true });
     assert.equal(document.activeElement, focusTarget);
+    // Pin colours are no longer editable here; the style grid remains the popover's control.
+    assert.equal(el.querySelector(".jn-pin-color-section"), null);
+    assert.equal(el.querySelector(".jn-pin-creator-color"), null);
 
-    el.querySelector(".jn-pin-creator-color").click();
+    el.querySelector('.jn-pin-style-option[data-definition-id="journalinator:pin-enamel"]').click();
     await tick();
     assert.equal(writes.length, 1, "one click writes one pin target");
-    assert.deepEqual(writes[0].fields, { playerId: null, color: null });
+    assert.deepEqual(writes[0].fields, { definitionId: "journalinator:pin-enamel" });
+    assert.equal(el.querySelector(".jn-pin-color-section"), null,
+      "retired colour controls never return on refresh");
     assert.equal(el.querySelector(".jn-pin-menu-scroll").scrollTop, 137,
       "a rerender keeps the dropdown's scroll position");
     const rerendered = [...el.querySelectorAll(`.${focusClass.split(" ")[0]}`)]
@@ -195,13 +200,32 @@ test("popover refresh keeps scroll and control focus, and close restores trigger
     assert.equal(canvas.pinPopoverElement.dataset.mode, "default");
     assert.equal(canvas.pinPopoverElement.querySelector(".jn-pin-menu-context").textContent,
       "For new pins");
-    canvas.pinPopoverElement.querySelector(".jn-pin-creator-color").focus({ preventScroll: true });
+    canvas.pinPopoverElement.querySelector(".jn-pin-style-option").focus({ preventScroll: true });
     document.dispatchEvent(new KeyboardEvent("keydown", {
       key: "Escape", bubbles: true, cancelable: true
     }));
     assert.equal(canvas.pinPopoverElement.hidden, true, "Escape closes the dropdown");
     assert.equal(document.activeElement, anchor, "Escape restores focus to the trigger");
     assert.equal(defaultWrites.length, 0, "closing does not write the future-pin default");
+  } finally {
+    anchor.remove();
+    cleanup(canvas);
+  }
+});
+
+test("closePinPopover forwards focus restoration to the pin popover controller", () => {
+  const { canvas } = makeCanvas();
+  const anchor = document.createElement("button");
+  anchor.type = "button";
+  document.body.append(anchor);
+  try {
+    canvas.pins.clearSelection();
+    assert.equal(canvas.openPinDefaults(anchor), true);
+    anchor.blur();
+    canvas.closePinPopover({ restoreFocus: true });
+    assert.equal(canvas.pinPopoverElement.hidden, true);
+    assert.equal(document.activeElement, anchor,
+      "the canvas seam preserves the caller's restore-focus request");
   } finally {
     anchor.remove();
     cleanup(canvas);

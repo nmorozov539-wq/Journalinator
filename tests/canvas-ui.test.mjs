@@ -80,6 +80,7 @@ const gm = makeUser("GM00000000000001", { isGM: true, name: "GM" });
 const editorUser = makeUser("Player0000000001", { name: "Alex" });
 const env = installFoundry({ user: gm, users: [gm, editorUser] });
 await makeContainers(env);
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
 game.i18n.localize = (key, data) => {
   const value = STRINGS[key] ?? key;
   return data ? value.replace(/\{(\w+)\}/g, (_, name) => String(data[name] ?? "")) : value;
@@ -95,6 +96,7 @@ foundry.applications = { api: { DialogV2: {
 const socket = await import("../scripts/socket.mjs");
 socket.registerSocket();
 const editSession = await import("../scripts/edit-session.mjs");
+const { receiveDirectEditSession } = await import("../scripts/socket/direct-editor.mjs");
 const { notesStore } = await import("../scripts/store/notes-store.mjs");
 const { default: JournalCanvas } = await import("../scripts/app/canvas.mjs");
 const { default: NoteEditor } = await import("../scripts/app/editor.mjs");
@@ -128,20 +130,35 @@ function click(target, x = 20, y = 20, { ctrlKey = false, dbl = false } = {}) {
   }
 }
 
-function lockNote(noteId, name = "Alex") {
-  const grant = editSession.grantLease({
+let lockSequence = 0;
+
+function lockMessage(noteId, action = "active") {
+  lockSequence += 1;
+  const token = lockSequence.toString(16).padStart(32, "0");
+  return {
+    type: "directEditSession",
+    action,
     noteId,
     userId: editorUser.id,
-    userName: name,
-    clientSessionId: "remote-session"
-  });
-  editSession.applyLeaseChanged({
-    type: "noteEditLeaseChanged",
-    noteId,
-    lease: { ...grant.lease, userName: name },
-    gmEpoch: editSession.authorityEpoch()
-  });
-  return grant.lease;
+    clientSessionId: "remote-session",
+    token
+  };
+}
+
+function lockNote(noteId) {
+  receiveDirectEditSession(lockMessage(noteId), editorUser.id);
+  return editSession.getNoteEditor(noteId);
+}
+
+function unlockNote(lease) {
+  receiveDirectEditSession({
+    type: "directEditSession",
+    action: "release",
+    noteId: lease.noteId,
+    userId: lease.userId,
+    clientSessionId: lease.clientSessionId,
+    token: lease.leaseToken
+  }, lease.userId);
 }
 
 function cleanup(canvas) {
@@ -156,8 +173,7 @@ test("note controls are a right-edge direct column without Edit, Appearance or M
     onAddImage: ids => actions.push(["image", ids]),
     onSetAppearance: (ids, patch) => actions.push(["appearance", ids, patch]),
     onAutoSize: ids => actions.push(["auto", ids]),
-    onDeleteNotes: ids => actions.push(["delete", ids]),
-    onCopyNotes: ids => actions.push(["copy", ids])
+    onDeleteNotes: ids => actions.push(["delete", ids])
   });
   try {
     click(canvas.cardEls.get(note._id));
@@ -169,13 +185,13 @@ test("note controls are a right-edge direct column without Edit, Appearance or M
     const controls = [...bar.querySelectorAll(":scope > .jn-note-control, :scope > .jn-note-control-wrap > .jn-note-control")];
     assert.deepEqual(
       controls.map(button => button.dataset.action),
-      ["auto", "type", "material", "text", "effects", "layer", "preset", "stamp", "send", "history", "delete"]
+      ["text", "layer", "stamp", "send", "history", "delete"]
     );
     assert.deepEqual(
       controls.map(button => button.querySelector(".jn-note-control-label").textContent),
-      ["Auto rendering off", "Type", "Material", "Text", "Effects", "Layer", "Save as preset", "Stamp", "Send to…", "History", "Delete"]
+      ["Text", "Layer", "Stamp", "Send to…", "History", "Delete"]
     );
-    for (const removed of ["edit", "appearance", "more", "copy", "size", "layout"]) {
+    for (const removed of ["auto", "type", "edit", "appearance", "more", "copy", "size", "layout", "material", "effects", "preset"]) {
       assert.equal(bar.querySelector(`[data-action="${removed}"]`), null, `${removed} is not a note control`);
     }
 
@@ -238,9 +254,9 @@ test("double-clicking the resize handle restores automatic sizing (no Size butto
   } finally { cleanup(canvas); }
 });
 
-test("a remotely locked note shows a badge, cannot be selected and offers GM unlock", async () => {
+test("a remotely locked note shows a badge, cannot be selected and hides the retired GM unlock", async () => {
   const note = await createNote({ body: "# Locked\n\n- [ ] task" });
-  const lease = lockNote(note._id, "Alex");
+  const lease = lockNote(note._id);
   const canvas = mountCanvas([note]);
   try {
     const card = canvas.cardEls.get(note._id);
@@ -255,16 +271,15 @@ test("a remotely locked note shows a badge, cannot be selected and offers GM unl
     assert.equal(canvas.root.querySelector(".jn-note-controls").hidden, true);
 
     const unlock = card.querySelector(".jn-lock-unlock");
-    assert.equal(unlock.hidden, false);
-    unlock.click();
-    await new Promise(resolve => setTimeout(resolve, 20));
-    assert.equal(dialogCalls.length, 1);
-    assert.equal(dialogCalls[0].window.title, "End Alex’s editing session?");
-    assert.match(dialogCalls[0].content, /Unsaved changes will remain on their device\./);
+    assert.equal(unlock.hidden, true, "direct mode has no GM revocation control");
+    assert.equal(unlock.textContent, "Unlock");
     assert.equal(lease.noteId, note._id);
+    assert.equal(await canvas._confirmUnlock(note._id), false);
+    assert.equal(dialogCalls.length, 0, "direct force unlock never opens the GM dialog");
+    unlockNote(lease);
     canvas.update([note], notesStore.getLayout());
     assert.equal(card.querySelector(".jn-lock-badge").hidden, true,
-      "force unlock clears the mirrored lease");
+      "the peer release clears the mirrored lease");
   } finally { cleanup(canvas); }
 });
 
@@ -346,58 +361,45 @@ test("a canvas-retargeted double click opens the card under the point", async ()
   }
 });
 
-test("GM force-unlock is a single request, names the holder and refreshes the card", async () => {
+test("direct mode hides GM force-unlock and refuses without sending any request", async () => {
   const note = await createNote({ body: "# Force me" });
-  const lease = lockNote(note._id, "Alex");
+  const lease = lockNote(note._id);
   const calls = [];
   const canvas = mountCanvas([note], notesStore.getLayout(), {
     requestEditReply: async message => {
       calls.push(message);
-      if (message.type !== "forceUnlockNote") return { type: "timeout" };
-      editSession.consumeLease(note._id);
-      editSession.applyLeaseChanged({
-        type: "noteEditLeaseChanged",
-        noteId: note._id,
-        lease: null,
-        gmEpoch: editSession.authorityEpoch()
-      });
-      return { type: "noteEditForced", noteId: note._id, revision: 0 };
+      return { type: "timeout" };
     }
   });
   try {
     const card = canvas.cardEls.get(note._id);
-    card.querySelector(".jn-lock-unlock").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    const unlock = card.querySelector(".jn-lock-unlock");
+    assert.equal(unlock.hidden, true, "the retired GM unlock control stays hidden");
+    unlock.click();
     await new Promise(resolve => setTimeout(resolve, 20));
-    assert.deepEqual(calls.map(call => call.type), ["forceUnlockNote"]);
-    assert.equal(dialogCalls.at(-1).window.title, "End Alex’s editing session?");
-    assert.equal(card.querySelector(".jn-lock-badge").hidden, true,
-      "noteEditForced refreshes the mirrored lock");
+    assert.deepEqual(calls, [], "no forceUnlockNote request leaves the canvas");
+    assert.equal(dialogCalls.length, 0, "no confirmation dialog opens in direct mode");
+    assert.equal(await canvas._confirmUnlock(note._id), false);
+    assert.equal(card.querySelector(".jn-lock-badge").hidden, false,
+      "the peer lock remains visible");
     assert.equal(lease.noteId, note._id);
   } finally { cleanup(canvas); }
 });
 
-test("force-unlock falls back to the user directory or Someone for a stale mirror", async () => {
+test("direct peer locks resolve the holder name from the user directory", async () => {
   const note = await createNote({ body: "# Stale mirror" });
-  const grant = editSession.grantLease({
-    noteId: note._id,
-    userId: editorUser.id,
-    userName: "",
-    clientSessionId: "remote-session"
-  });
-  editSession.applyLeaseChanged({
-    type: "noteEditLeaseChanged",
-    noteId: note._id,
-    lease: { ...grant.lease, userName: "" },
-    gmEpoch: editSession.authorityEpoch()
-  });
+  const lease = lockNote(note._id);
+  assert.equal(lease.userName, "Alex", "the peer mirror is named from the directory");
   const canvas = mountCanvas([note], notesStore.getLayout(), {
     requestEditReply: async () => ({ type: "timeout" })
   });
   try {
-    canvas.cardEls.get(note._id).querySelector(".jn-lock-unlock").click();
-    await new Promise(resolve => setTimeout(resolve, 20));
-    assert.equal(dialogCalls.at(-1).window.title, "End Alex’s editing session?",
-      "the directory supplies a name when the lease mirror did not");
+    const card = canvas.cardEls.get(note._id);
+    assert.equal(card.querySelector(".jn-lock-text").textContent, "Alex is editing");
+    assert.equal(card.querySelector(".jn-lock-unlock").hidden, true);
+    assert.equal(await canvas._confirmUnlock(note._id), false);
+    assert.equal(dialogCalls.length, 0,
+      "no forced-unlock dialog is offered for a direct peer lease");
   } finally { cleanup(canvas); }
 });
 
@@ -430,10 +432,15 @@ test("a mixed selection with a locked note disables every mutating group action"
     canvas.update([a, b], notesStore.getLayout());
     const bar = canvas.root.querySelector(".jn-note-controls");
     for (const action of [
-      "auto", "type", "material", "text", "effects", "layer", "preset", "stamp", "send", "history", "delete"
+      "text", "layer", "stamp", "send", "history", "delete"
     ]) {
       assert.equal(bar.querySelector(`[data-action="${action}"]`).disabled, true, `${action} disabled`);
     }
+    assert.equal(bar.querySelector('[data-action="auto"]'), null);
+    assert.equal(bar.querySelector('[data-action="type"]'), null);
+    assert.equal(bar.querySelector('[data-action="material"]'), null);
+    assert.equal(bar.querySelector('[data-action="effects"]'), null);
+    assert.equal(bar.querySelector('[data-action="preset"]'), null);
     assert.equal(bar.querySelector(".jn-selection-notice").hidden, false);
     assert.match(bar.querySelector(".jn-selection-notice").textContent, /being edited|locked/i);
   } finally { cleanup(canvas); }
@@ -467,6 +474,58 @@ test("group drag uses moveCards and the direct Delete sends one deleteNotes requ
     const bar = canvas.root.querySelector(".jn-note-controls");
     bar.querySelector('[data-action="delete"]').click();
     assert.deepEqual(deletes, [[a._id, b._id]]);
+  } finally { cleanup(canvas); }
+});
+
+test("dragging an unselected card promotes it to the primary selection", async () => {
+  const a = await createNote({ body: "# A", x: 10, y: 20 });
+  const b = await createNote({ body: "# B", x: 300, y: 20 });
+  const selected = [];
+  const canvas = mountCanvas([a, b], notesStore.getLayout(), {
+    onSelectNote: id => selected.push(id),
+    onLayoutMotion: () => true
+  });
+  try {
+    click(canvas.cardEls.get(a._id));
+    assert.equal(canvas.selectedNoteId, a._id);
+    const cardB = canvas.cardEls.get(b._id);
+    cardB.dispatchEvent(new MouseEvent("pointerdown", {
+      bubbles: true, cancelable: true, clientX: 320, clientY: 30, button: 0
+    }));
+    canvas.root.dispatchEvent(new MouseEvent("pointermove", {
+      bubbles: true, cancelable: true, clientX: 355, clientY: 45, button: 0
+    }));
+    canvas.root.dispatchEvent(new MouseEvent("pointerup", {
+      bubbles: true, cancelable: true, clientX: 355, clientY: 45, button: 0
+    }));
+    assert.deepEqual([...canvas.selectedNoteIds], [b._id]);
+    assert.equal(canvas.selectedNoteId, b._id);
+    assert.equal(selected.at(-1), b._id);
+  } finally { cleanup(canvas); }
+});
+
+test("a read-only card drag clears its gesture without capturing the pointer", async () => {
+  const note = await createNote({ body: "# Read only", x: 10, y: 20 });
+  const canvas = mountCanvas([note], notesStore.getLayout(), {
+    onMoveCards: () => { throw new Error("read-only drag must not write"); }
+  });
+  try {
+    canvas.readOnly = true;
+    let captures = 0;
+    canvas.root.setPointerCapture = () => { captures += 1; };
+    const card = canvas.cardEls.get(note._id);
+    card.dispatchEvent(new MouseEvent("pointerdown", {
+      bubbles: true, cancelable: true, clientX: 30, clientY: 30, button: 0
+    }));
+    canvas.root.dispatchEvent(new MouseEvent("pointermove", {
+      bubbles: true, cancelable: true, clientX: 90, clientY: 65, button: 0
+    }));
+    assert.equal(canvas.input.hasActiveGesture(), true);
+    canvas.root.dispatchEvent(new MouseEvent("pointerup", {
+      bubbles: true, cancelable: true, clientX: 90, clientY: 65, button: 0
+    }));
+    assert.equal(canvas.input.hasActiveGesture(), false);
+    assert.equal(captures, 0);
   } finally { cleanup(canvas); }
 });
 

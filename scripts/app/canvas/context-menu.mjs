@@ -15,6 +15,7 @@ import { amberInkFilter } from "../../appearance/render/amber-art.mjs";
 import {
   DEFAULT_STAMP_CORNER, isStampCorner, STAMP_COLORS, STAMP_CORNERS, STAMP_IDS, stampUrl
 } from "../../stamps.mjs";
+import { setExpanded } from "../ui-primitives.mjs";
 
 export function createContextMenuController(host) {
   function closeContextMenu() {
@@ -22,7 +23,7 @@ export function createContextMenuController(host) {
     if (noteId) host.stamps.cancelStampPreview?.(noteId);
     host.rightInspector?.release("stamp");
     if (host.contextMenu.classList.contains("jn-stamp-panel")) {
-      host.selectionBar.element.querySelector('[data-action="stamp"]')?.setAttribute("aria-expanded", "false");
+      setExpanded(host.selectionBar.element.querySelector('[data-action="stamp"]'), false);
     }
     host.contextMenu.style.display = "none";
     host.contextMenu.innerHTML = "";

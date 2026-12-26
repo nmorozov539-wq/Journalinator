@@ -17,11 +17,23 @@ function selectedLayoutOf(note) {
   return note?.system?.layout === "profile" ? "profile" : "plain";
 }
 
-function layoutForRenderer(rendererId, parsed) {
+function explicitLegacyProfile(parsed, selectedLayout) {
+  return parsed?.effectiveLayout === "profile"
+    && (parsed?.selectedLayout === "profile"
+      || selectedLayout === "profile"
+      || parsed?.template?.id === "profile");
+}
+
+function ordinaryLayout(parsed, selectedLayout) {
+  if (explicitLegacyProfile(parsed, selectedLayout)) return "profile";
+  return parsed?.effectiveLayout === "profile" ? "plain" : (parsed?.effectiveLayout ?? "plain");
+}
+
+function layoutForRenderer(rendererId, parsed, selectedLayout) {
   if (rendererId === "journalinator:profile") return "profile";
   if (rendererId === "journalinator:document") return "document";
   if (rendererId === "journalinator:plain") return "plain";
-  return parsed?.effectiveLayout ?? "plain";
+  return ordinaryLayout(parsed, selectedLayout);
 }
 
 /**
@@ -94,7 +106,7 @@ export function createCardView(note, {
   let diagnostics = [];
   let effectiveRendererId = null;
   let requestedRendererId = appearance?.rendererId ?? null;
-  let effectiveLayout = parsed.effectiveLayout;
+  let effectiveLayout = ordinaryLayout(parsed, selectedLayout);
   let canonical = false;
 
   if (appearance && typeof renderNote === "function") {
@@ -118,7 +130,7 @@ export function createCardView(note, {
         measurement = rendered.measurement ?? null;
         diagnostics = Array.isArray(rendered.diagnostics) ? rendered.diagnostics : [];
         effectiveRendererId = rendered.effectiveRendererId ?? null;
-        effectiveLayout = layoutForRenderer(effectiveRendererId, parsed);
+        effectiveLayout = layoutForRenderer(effectiveRendererId, parsed, selectedLayout);
         paper = detachPaper(rendered);
       }
     } catch (error) {

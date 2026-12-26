@@ -38,6 +38,12 @@ function harness() {
     selectedLinkIds: new Set(),
     selectedLabelIds: new Set(),
     cancelNotePlacement() { calls.push("cancel-note"); this.notePlacement = false; },
+    cancelLinkThread() {
+      if (!this.linkPlacement?.unfinished) return false;
+      calls.push("cancel-link-thread");
+      this.linkPlacement = { ...this.linkPlacement, unfinished: false };
+      return true;
+    },
     cancelLinkTool() { calls.push("cancel-link"); this.linkPlacement = null; },
     deactivatePinTool() { calls.push("deactivate-pin"); this.pinTool = false; },
     closePinPopover(options) { calls.push(`close-pin-popover:${options?.restoreFocus}`); this.pinPopover = null; },
@@ -159,4 +165,61 @@ test("the note editor keeps its own local Escape handling", async () => {
   editor.append(input);
   event.target = input;
   assert.equal(await createEscapeController(host).handle(event), false);
+});
+
+test("recovery and image dialogs keep their own Escape handling outside the app root", async () => {
+  const { host, canvas, event } = harness();
+  host._sharedEditor = () => ({ isEditing: () => false });
+  canvas.selectedNoteId = "note";
+  canvas.selectedNoteIds.add("note");
+  const controller = createEscapeController(host);
+  for (const className of ["jn-recovery", "jn-image-dialog"]) {
+    const dialog = doc.createElement("div");
+    dialog.className = className;
+    doc.body.append(dialog);
+    try {
+      const localEvent = { ...event, target: dialog };
+      assert.equal(controller.hasPending(localEvent), false, className);
+      assert.equal(await controller.handle(localEvent), false, className);
+      assert.equal(canvas.selectedNoteId, "note", "canvas selection is untouched");
+    } finally {
+      dialog.remove();
+    }
+  }
+});
+
+test("Escape backs out of an unfinished Link thread first, then the armed Link tool", async () => {
+  const { host, canvas, calls, event } = harness();
+  host._sharedEditor = () => ({ isEditing: () => false });
+  canvas.linkPlacement = { unfinished: true };
+  const controller = createEscapeController(host);
+  assert.equal(await controller.handle(event), true);
+  assert.deepEqual(calls, ["cancel-link-thread"]);
+  assert.ok(canvas.linkPlacement, "the Link tool stays armed after dropping its thread");
+  calls.length = 0;
+  assert.equal(await controller.handle(event), true);
+  assert.deepEqual(calls, ["cancel-link"]);
+  assert.equal(canvas.linkPlacement, null, "the second Escape exits the Link tool");
+});
+
+test("Escape disarms Note placement while its freshly placed blank editor keeps open", async () => {
+  const { host, canvas, calls, event } = harness();
+  canvas.notePlacement = true;
+  canvas.notePlacementBlankNoteId = "blankNote";
+  const editorTextarea = doc.createElement("textarea");
+  const editor = doc.createElement("div");
+  editor.className = "jn-note-editor";
+  editor.append(editorTextarea);
+  doc.body.append(editor);
+  host._privateEditor = () => ({ isEditing: true, noteId: "blankNote" });
+  host._currentView = () => "private";
+  host._privateWorkspace = () => ({ canvas, editor: host._privateEditor() });
+  const localEvent = { ...event, target: editorTextarea };
+  const controller = createEscapeController(host);
+  assert.equal(controller.hasPending(localEvent), true);
+  assert.equal(await controller.handle(localEvent), true);
+  assert.deepEqual(calls, ["cancel-note"]);
+  assert.equal(canvas.notePlacement, false, "first Escape only disarms the Note tool");
+  assert.equal(editor.isConnected, true, "the still-blank editor stays open");
+  editor.remove();
 });

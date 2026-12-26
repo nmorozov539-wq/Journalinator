@@ -1,0 +1,82 @@
+{
+  "noteId": "note000000000001",
+  "system": {
+    "schemaVersion": 2,
+    "links": [
+      {
+        "id": "link000000000001",
+        "targetId": "note000000000002",
+        "sourceSide": "right",
+        "targetSide": "left",
+        "sourcePoint": { "x": 1, "y": 0.5 },
+        "targetPoint": { "x": 0, "y": 0.5 },
+        "pins": [],
+        "sourceAnchorId": "main",
+        "targetAnchorId": "main",
+        "sourcePinRef": "",
+        "targetPinRef": "",
+        "routeAnchors": [],
+        "material": "linen",
+        "thickness": 7,
+        "slack": 0.09,
+        "pattern": "continuous",
+        "ends": "standard",
+        "secondaryColor": "",
+        "label": "First thread",
+        "direction": "one",
+        "color": "",
+        "lineStyle": "solid",
+        "origin": "drawn",
+        "edited": false,
+        "createdBy": "user000000000001"
+      },
+      {
+        "id": "link000000000002",
+        "targetId": "note000000000003",
+        "sourceAnchorId": "",
+        "targetAnchorId": "",
+        "pins": [],
+        "routeAnchors": [
+          { "noteId": "note000000000005", "anchorId": "minor-a", "pinRef": "" }
+        ],
+        "label": "Second thread",
+        "direction": "none",
+        "color": "",
+        "lineStyle": "solid",
+        "origin": "drawn",
+        "edited": false,
+        "createdBy": "user000000000001"
+      },
+      {
+        "id": "link000000000003",
+        "targetId": "note000000000004",
+        "sourceSide": "left",
+        "targetSide": "right",
+        "sourcePoint": { "x": 0, "y": 0.25 },
+        "targetPoint": { "x": 1, "y": 0.75 },
+        "pins": [{ "x": -12, "y": 8 }],
+        "sourceAnchorId": "minor-b",
+        "targetAnchorId": "",
+        "sourcePinRef": "pin-a",
+        "targetPinRef": "",
+        "routeAnchors": [],
+        "material": "double",
+        "thickness": 11,
+        "slack": 0.02,
+        "pattern": "interrupted",
+        "ends": "loose",
+        "secondaryColor": "#123456",
+        "label": "Third thread",
+        "direction": "two",
+        "color": "red",
+        "lineStyle": "dashed",
+        "origin": "typed",
+        "edited": true,
+        "createdBy": "user000000000002"
+      }
+    ],
+    "authorId": "user000000000001",
+    "createdAt": 100,
+    "updatedAt": 200
+  }
+}

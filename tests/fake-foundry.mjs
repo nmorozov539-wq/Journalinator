@@ -56,6 +56,11 @@ function applyUpdate(target, changes) {
   for (const [path, value] of Object.entries(changes)) {
     const parts = path.split(".");
     const last = parts.pop();
+    // Foundry v14's ownership ObjectField rejects legacy deletion keys. Keep the fake as strict
+    // as the real document so a regression cannot pass only in tests.
+    if (parts[0] === "ownership" && last.startsWith("-=")) {
+      throw new Error("ownership: is not a mapping of user IDs and document permission levels");
+    }
     let obj = target;
     for (const p of parts) {
       if (!isPlainObject(obj[p])) obj[p] = {};
@@ -73,6 +78,15 @@ function expand(changes) {
   const out = {};
   applyUpdate(out, changes);
   return out;
+}
+
+/** Foundry `Document.update(..., { recursive: false })`: root keys are replaced, not merged. */
+function applyReplacementUpdate(target, changes) {
+  for (const [key, value] of Object.entries(changes)) {
+    if (key === "_id") continue;
+    if (key.startsWith("-=")) delete target[key.slice(2)];
+    else target[key] = structuredClone(value);
+  }
 }
 
 function withToObject(system) {
@@ -99,11 +113,16 @@ const NOTE_DEFAULTS = () => ({
     pinStyle: "default"
   },
   links: [],
+  linkStorageVersion: 0,
+  linkMap: {},
+  linkTombstones: {},
+  linkMigration: null,
   authorId: "",
   createdAt: 0,
   updatedAt: 0,
   deleted: null,
-  lastSave: null
+  lastSave: null,
+  saveClaims: {}
 });
 const DEFAULTS = {
   "fvtt-journalinator.note": NOTE_DEFAULTS,
@@ -128,9 +147,10 @@ export class FakePage {
     }
     this.system = withToObject(system);
   }
-  async update(changes) {
+  async update(changes, options = {}) {
     const data = { name: this.name, system: this.system, ownership: this.ownership, flags: this.flags };
-    applyUpdate(data, changes);
+    if (options?.recursive === false) applyReplacementUpdate(data, changes);
+    else applyUpdate(data, changes);
     this.name = data.name;
     this.ownership = data.ownership;
     this.flags = data.flags;
@@ -162,12 +182,29 @@ export class FakeEntry {
     this.ownership = data.ownership ?? {};
     this.pages = new PageCollection();
   }
-  async update(changes) {
-    const data = { flags: this.flags, name: this.name };
-    applyUpdate(data, changes);
+  async update(changes, options = {}) {
+    const data = { flags: this.flags, name: this.name, ownership: this.ownership };
+    if (options?.recursive === false) applyReplacementUpdate(data, changes);
+    else applyUpdate(data, changes);
     this.flags = data.flags;
+    this.name = data.name;
+    this.ownership = data.ownership;
     Hooks.callAll("updateJournalEntry", this, expand(changes));
     return this;
+  }
+
+  /** Batch embedded-page updates used by direct-mode permission reconciliation. */
+  async updateEmbeddedDocuments(embeddedName, updates, options = {}) {
+    if (embeddedName !== "JournalEntryPage") return [];
+    const updated = [];
+    for (const update of updates) {
+      const page = this.pages.get(update._id);
+      if (!page) continue;
+      const { _id, ...changes } = update;
+      await page.update(changes, options);
+      updated.push(page);
+    }
+    return updated;
   }
 }
 
@@ -268,13 +305,17 @@ export function installFoundry({ user, users, worldId = "test-world" }) {
 }
 
 /** Builds the module's current containers the same way ensureContainers does. */
-export async function makeContainers(env) {
+export async function makeContainers(env, { emptyLayout = false, boards = null } = {}) {
   const flag = container => ({ "fvtt-journalinator": { container } });
   const shared = new FakeEntry({ name: "Journalinator: Shared Journal", flags: flag("shared") });
   const history = new FakeEntry({ name: "Journalinator: History", flags: flag("history") });
   const privateJournal = new FakeEntry({ name: "Journalinator: Private Journals", flags: flag("private") });
   for (const e of [shared, history, privateJournal]) env.journal.set(e.id, e);
-  const layoutPage = await JournalEntryPage.create({ name: "__layout__", type: "fvtt-journalinator.layout", system: {} }, { parent: shared });
+  const layoutPage = await JournalEntryPage.create({ name: "__layout__", type: "fvtt-journalinator.layout",
+    system: emptyLayout ? {} : { schemaVersion: 2, subBoards: boards ?? { default: {
+      x: 0, y: 0, width: 1200, height: 900,
+      name: EN["JN.Board.DefaultName"], createdBy: game.user.id
+    } } } }, { parent: shared });
   const activityPage = await JournalEntryPage.create({ name: "__activity__", type: "fvtt-journalinator.activity", system: {} }, { parent: shared });
   const historyPage = await JournalEntryPage.create({ name: "__history__", type: "fvtt-journalinator.history", system: {} }, { parent: history });
   const ids = {

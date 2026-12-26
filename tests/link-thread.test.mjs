@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   arrowHead, clampThreadSlack, clampThreadThickness, DEFAULT_THREAD_PRESET, looseTails, pinnedThreadPath,
-  hangOffset, ThreadMotion, threadLayerSpecs, threadPath, THREAD_PRESETS, THREAD_SLACK, THREAD_THICKNESS
+  hangOffset, ThreadMotion, threadLayerSpecs, threadPath, THREAD_MATERIAL_RECIPES, THREAD_PRESETS,
+  THREAD_SLACK, THREAD_THICKNESS
 } from "../scripts/link-thread.mjs";
 
 const start = { x: 150, y: 90, nx: 1, ny: 0 };
@@ -111,6 +112,28 @@ test("pinned segments share fixed endpoints and keep their own sag", () => {
     [pin]
   );
   assert.ok(vertical.path.includes("M320 210 "), "routed segments stay connected");
+});
+
+test("canonical thread material recipes feed layer geometry and appearance built-ins", async () => {
+  const { builtinDefinitions } = await import("../scripts/appearance/builtins.mjs");
+  const definitions = builtinDefinitions();
+  const defaultsFor = id => definitions.find(definition => definition.id === id)?.defaults;
+  assert.deepEqual(defaultsFor("journalinator:link-linen"), THREAD_MATERIAL_RECIPES.linen);
+  assert.deepEqual(defaultsFor("journalinator:link-double"), THREAD_MATERIAL_RECIPES.double);
+  for (const recipe of Object.values(THREAD_MATERIAL_RECIPES)) {
+    assert.equal(Object.isFrozen(recipe), true);
+    assert.equal(Object.isFrozen(recipe.layers), true);
+    assert.ok(recipe.layers.every(layer => Object.isFrozen(layer)));
+  }
+  for (const material of ["linen", "double"]) {
+    const specs = threadLayerSpecs(material, 2.6);
+    const recipe = THREAD_MATERIAL_RECIPES[material];
+    assert.equal(specs.base, recipe.base);
+    assert.deepEqual(
+      specs.layers.map(layer => [layer.role, layer.widthFactor, layer.opacity, layer.dx, layer.dy]),
+      recipe.layers.map(layer => [layer.role, layer.widthFactor, layer.opacity, layer.dx, layer.dy])
+    );
+  }
 });
 
 test("L3 and L6 layer recipes match the configurator widths, offsets and opacities", () => {

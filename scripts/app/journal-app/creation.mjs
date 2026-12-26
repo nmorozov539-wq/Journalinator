@@ -13,8 +13,9 @@ import { requestEditReply } from "../../socket.mjs";
 import { clientSessionId } from "../../edit-session.mjs";
 import {
   creationEntryLabel, creationPlacementForEntry, createNoteFromEntry, createNoteFromMenu,
-  openCreationPicker, personalNotePresets, resolveCreationSelection
-} from "../note-dialog.mjs";
+  isBuiltinCreationEntry, isBuiltinCreationId, openCreationPicker, ordinaryCreationEntry,
+  personalNotePresets, resolveCreationSelection
+} from "../creation-menu.mjs";
 import { createNoteFromQuery } from "../../templates.mjs";
 import { normalizeCreationTypeId } from "../../creation-provenance.mjs";
 import {
@@ -25,10 +26,30 @@ import {
 } from "../../appearance/creation-defaults.mjs";
 import { privateStore } from "../../store/private-store.mjs";
 import { appearanceFacade } from "./access.mjs";
+import { boardForPoint } from "../../visual-boards.mjs";
 
 const MODULE_ID = "fvtt-journalinator";
 const NOTE_CREATION_SETTING = "noteCreation";
-const DEFAULT_CREATION_SELECTION = Object.freeze({ type: "entry", id: "blank", label: "Blank" });
+const ORDINARY_CREATION_SELECTION = Object.freeze({ type: "entry", id: "blank" });
+const DEFAULT_CREATION_SELECTION = ORDINARY_CREATION_SELECTION;
+const SHORTCUT_UI_SELECTOR = [
+  ".journalinator-toolrail",
+  ".jn-floating-toolbar",
+  ".jn-floating-popover",
+  ".jn-note-controls",
+  ".jn-note-popover",
+  ".jn-note-editor",
+  ".jn-selection-bar",
+  ".jn-pin-popover",
+  ".jn-route-chooser",
+  ".jn-context-menu",
+  ".jn-right-inspector",
+  ".jn-history-overlay",
+  ".jn-board-map",
+  ".jn-creation-picker",
+  ".jn-creation-menu",
+  ".jn-transfer-popover"
+].join(", ");
 export const CARD_ARRIVAL_TIMEOUT_MS = 2000;
 
 /**
@@ -64,6 +85,10 @@ export function waitForCreationCard(canvas, noteId, {
 function normalizeStoredSelection(value) {
   if (!value || (value.type !== "entry" && value.type !== "preset")) return null;
   if (typeof value.id !== "string" || !value.id) return null;
+  // Stale stored defaults naming the retired starter templates collapse to the ordinary note.
+  if (value.type === "entry" && isBuiltinCreationId(value.id)) {
+    return { ...ORDINARY_CREATION_SELECTION };
+  }
   return {
     type: value.type,
     id: value.id,
@@ -147,10 +172,12 @@ export async function createSharedNoteFromQuery({
   y,
   clientSessionId,
   appearance = null,
+  requestId = null,
   requestEditReply,
   onCreated
 } = {}) {
   const model = quickCreateModel(query, { x, y, clientSessionId, appearance });
+  if (requestId) model.message.requestId = requestId;
   if (typeof requestEditReply !== "function") return { ok: false, reason: "transport" };
   let reply;
   try {
@@ -210,8 +237,44 @@ export function listCreationEntries() {
 
 export function createCreationController(host) {
   const storedState = readCreationState();
-  let shortcutChoice = null;
   let activeMenu = null;
+  let pendingCreation = null;
+  let lastPointer = null;
+  let pointerDocument = null;
+
+  function trackPointer(event) {
+    lastPointer = { clientX: event.clientX, clientY: event.clientY };
+  }
+
+  function bind() {
+    if (pointerDocument) return;
+    const doc = host.element?.ownerDocument ?? globalThis.document;
+    if (!doc?.addEventListener) return;
+    pointerDocument = doc;
+    doc.addEventListener("pointermove", trackPointer, true);
+    doc.addEventListener("pointerdown", trackPointer, true);
+  }
+
+  function dispose() {
+    if (pointerDocument) {
+      pointerDocument.removeEventListener("pointermove", trackPointer, true);
+      pointerDocument.removeEventListener("pointerdown", trackPointer, true);
+    }
+    pointerDocument = null;
+    lastPointer = null;
+  }
+  function creationRequestId(key) {
+    if (pendingCreation?.key !== key) pendingCreation = { key, id: foundry.utils.randomID() };
+    return pendingCreation.id;
+  }
+  function finishCreation(result) {
+    if (result?.ok) pendingCreation = null;
+    return result;
+  }
+  function warnCreationFailure(result) {
+    ui.notifications?.warn(t(result?.reason === "offBoard"
+      ? "JN.Creation.OffBoard" : "JN.Creation.Failed"));
+  }
   host._creationSelection = Object.freeze(storedState.selection);
   host._creationDefaultEnabled = storedState.enabled;
 
@@ -238,24 +301,39 @@ export function createCreationController(host) {
 
   function selectionName(data = selectionData()) {
     if (data.resolved.ok) {
-      return data.resolved.preset
-        ? data.resolved.preset.label
-        : creationEntryLabel(data.resolved.entry, t);
+      if (data.resolved.preset) return data.resolved.preset.label;
+      if (isBuiltinCreationEntry(data.resolved.entry)) return t("JN.Creation.NewNoteButton");
+      return creationEntryLabel(data.resolved.entry, t);
     }
     return host._creationSelection?.label
       ?? host._creationSelection?.id
       ?? "";
   }
 
+  function ordinaryEntry() {
+    return ordinaryCreationEntry(entries());
+  }
+
+  function ordinaryChoice() {
+    const entry = ordinaryEntry();
+    return entry ? { entry, appearance: null, bodyOverride: null } : null;
+  }
+
   /** Publishes the current entries/presets/selection to the private workspace tooling. */
   function applyPrivateContext() {
+    // Private double-click always creates the effective choice directly: the ordinary note
+    // when nothing personal is starred, or the starred look/custom entry when applicable.
+    const selection = host._creationDefaultEnabled
+      ? host._creationSelection
+      : ORDINARY_CREATION_SELECTION;
     host._privateWorkspace()?.setCreationContext?.({
       entries: entries(),
       presets: presets(),
-      selection: host._creationSelection,
-      defaultEnabled: host._creationDefaultEnabled,
+      selection,
+      defaultEnabled: true,
       onDefaultChange: (enabled, selection) => {
         if (selection) setSelection(selection);
+        else if (!enabled) setSelection(ORDINARY_CREATION_SELECTION);
         setDefaultEnabled(enabled);
       },
       onSelect: next => setSelection(next)
@@ -264,15 +342,19 @@ export function createCreationController(host) {
 
   function setSelection(selection, { persist = true } = {}) {
     if (!selection || (selection.type !== "entry" && selection.type !== "preset")) return;
-    const id = selection.type === "preset"
+    let id = selection.type === "preset"
       ? String(selection.id ?? "")
       : normalizeCreationTypeId(selection.id);
     if (!id) return;
-    host._creationSelection = Object.freeze({
-      type: selection.type,
-      id,
-      ...(selection.label ? { label: String(selection.label) } : {})
-    });
+    if (selection.type === "entry" && isBuiltinCreationId(id)) {
+      host._creationSelection = Object.freeze({ ...ORDINARY_CREATION_SELECTION });
+    } else {
+      host._creationSelection = Object.freeze({
+        type: selection.type,
+        id,
+        ...(selection.label ? { label: String(selection.label) } : {})
+      });
+    }
     if (persist) writeCreationState(host);
     applyPrivateContext();
     updateLabels();
@@ -288,12 +370,9 @@ export function createCreationController(host) {
     updateLabels();
   }
 
-  /** Keeps the New-note main button's accessible name in step with the current default. */
+  /** Keeps the New-note button's accessible name stable while creation presets are dormant. */
   function updateLabels() {
-    const data = selectionData();
-    const label = host._creationDefaultEnabled && data.resolved.ok
-      ? t("JN.Creation.CreateEntry", { name: selectionName(data) })
-      : t("JN.Creation.NewNoteButton");
+    const label = t("JN.Creation.NewNoteButton");
     for (const selector of [".journalinator-new", ".journalinator-private-new"]) {
       const button = host.element?.querySelector?.(selector);
       if (!button) continue;
@@ -317,6 +396,7 @@ export function createCreationController(host) {
     clientX = 0,
     clientY = 0
   } = {}) {
+    closeActiveMenu();
     const data = selectionData();
     const menu = openCreationPicker({
       anchor,
@@ -346,6 +426,10 @@ export function createCreationController(host) {
         anchor?.setAttribute?.("aria-expanded", "false");
       }
     });
+    if (!menu) {
+      anchor?.setAttribute?.("aria-expanded", "false");
+      return null;
+    }
     anchor?.setAttribute?.("aria-expanded", "true");
     activeMenu = menu;
     const close = menu?.close;
@@ -393,20 +477,12 @@ export function createCreationController(host) {
     };
   }
 
-  function blankEntry() {
-    const list = entries();
-    return list.find(entry => entry.id === "blank") ?? list[0] ?? null;
-  }
-
-  /** Default on: the stored choice. Default off: the built-in Blank note. */
+  /**
+   * The toolbar creation presets are hibernated: every explicit creation path now uses one
+   * ordinary note, regardless of any stored default preference from older builds.
+   */
   function toolbarChoice() {
-    if (shortcutChoice) return shortcutChoice;
-    if (host._creationDefaultEnabled) {
-      const data = selectionData();
-      return data.resolved.ok ? choiceFromResolved(data.resolved) : null;
-    }
-    const entry = blankEntry();
-    return entry ? { entry, appearance: null, bodyOverride: null } : null;
+    return ordinaryChoice();
   }
 
   async function createChoiceAt(choice, { x, y }) {
@@ -434,11 +510,14 @@ export function createCreationController(host) {
       appearance: creationAppearance,
       bodyOverride: choice.bodyOverride ?? null,
       creationTypeId: choice.entry.id,
+      requestId: creationRequestId(JSON.stringify(["entry", choice.entry.id, choice.bodyOverride,
+        x, y, creationAppearance])),
       requestEditReply,
       onCreated: prepareCreationEdit()
     });
+    finishCreation(result);
     if (!result.ok) {
-      ui.notifications?.warn(t("JN.Creation.Failed"));
+      warnCreationFailure(result);
       return null;
     }
     return result;
@@ -461,18 +540,19 @@ export function createCreationController(host) {
     return placeChoiceAt(choiceFromResolved(resolved), point);
   }
 
-  /** Board double-click creates the starred default, otherwise opens the type chooser. */
+  /** Board double-click creates the starred look/custom entry or the ordinary note directly. */
   function openMenuAt(x, y, { clientX, clientY } = {}) {
     if (!host._sharedWritable()) {
       if (!game.users?.activeGM) ui.notifications?.warn(t("JN.Notices.NoGM"));
       else host._warnIncompatible();
       return null;
     }
-    const data = selectionData();
-    if (host._creationDefaultEnabled && data.resolved.ok) {
-      void placeChoiceAt(choiceFromResolved(data.resolved), { x, y });
+    const choice = toolbarChoice();
+    if (choice) {
+      void placeChoiceAt(choice, { x, y });
       return null;
     }
+    // A vanished custom default keeps its recovery picker; stock starters are gone.
     const canvas = host._sharedCanvas();
     const root = canvas.root;
     const rect = root.getBoundingClientRect?.() ?? { left: 0, top: 0 };
@@ -501,7 +581,6 @@ export function createCreationController(host) {
     const choice = toolbarChoice();
     if (!choice) {
       ui.notifications?.warn(t("JN.Creation.UnavailableNotice"));
-      openSelectionMenu(host.element?.querySelector?.(".journalinator-new-menu"));
       return false;
     }
     return host._sharedCanvas().beginNotePlacement();
@@ -513,7 +592,6 @@ export function createCreationController(host) {
     const choice = toolbarChoice();
     if (!choice) {
       ui.notifications?.warn(t("JN.Creation.UnavailableNotice"));
-      openSelectionMenu(host.element?.querySelector?.(".journalinator-private-new-menu"));
       return false;
     }
     return workspace.canvas.beginNotePlacement();
@@ -525,32 +603,33 @@ export function createCreationController(host) {
       : host._sharedCanvas();
   }
 
-  function noteButton() {
-    return host.element?.querySelector?.(host._currentView() === "private"
-      ? ".journalinator-private-new" : ".journalinator-new") ?? null;
-  }
-
   function cancelShortcutPlacement() {
-    shortcutChoice = null;
+    return false;
   }
 
-  function armShortcutChoice(choice) {
-    if (!choice?.entry) return null;
-    shortcutChoice = choice;
-    const canvas = activeCanvas();
-    if (!canvas) return null;
-    canvas.beginNotePlacement();
-    return true;
+  function shortcutPointer(canvas) {
+    if (!lastPointer || !canvas?.root) return null;
+    const rect = canvas.root.getBoundingClientRect?.();
+    if (rect && rect.width > 0 && rect.height > 0
+        && (lastPointer.clientX < rect.left || lastPointer.clientX > rect.right
+          || lastPointer.clientY < rect.top || lastPointer.clientY > rect.bottom)) return null;
+    const hit = canvas.root.ownerDocument?.elementFromPoint?.(lastPointer.clientX, lastPointer.clientY);
+    if (hit && (!canvas.root.contains(hit) || hit.closest?.(SHORTCUT_UI_SELECTOR))) return null;
+    return canvas.viewport.toWorld(lastPointer.clientX, lastPointer.clientY);
   }
 
   /**
-   * Ctrl/Cmd+N begins creation with one-shot placement. A configured default arms directly;
-   * otherwise the existing type chooser opens anchored to the Note control. The stored default
-   * is never changed by this choice.
+   * Ctrl/Cmd+N creates directly at the pointer when the pointer is over a board. It never arms
+   * the note-placement tool or opens a chooser; an off-board pointer just reports the board rule.
    */
-  function beginShortcutPlacement() {
-    const current = activeCanvas();
-    if (current?.notePlacement) return true;
+  async function createShortcutNote() {
+    const canvas = activeCanvas();
+    if (!canvas?.root) return false;
+    const point = shortcutPointer(canvas);
+    if (!point) {
+      ui.notifications?.warn(t("JN.Creation.OffBoard"));
+      return false;
+    }
     const privateView = host._currentView() === "private";
     if (privateView) {
       if (!host._privateWorkspace()?.page) return false;
@@ -559,50 +638,47 @@ export function createCreationController(host) {
       else host._warnIncompatible();
       return false;
     }
-    const data = selectionData();
-    if (host._creationDefaultEnabled && data.resolved.ok) {
-      return armShortcutChoice(choiceFromResolved(data.resolved));
-    }
-    shortcutChoice = null;
-    return openPicker(noteButton(), {
-      createOnSelect: true,
-      persistSelection: false,
-      createSelection: selection => {
-        const resolved = resolveCreationSelection(selection, {
-          entries: data.entries, presets: data.presets
-        });
-        if (!resolved.ok) {
-          ui.notifications?.warn(t("JN.Creation.UnavailableNotice"));
-          return null;
-        }
-        return armShortcutChoice(choiceFromResolved(resolved));
-      }
-    });
+    canvas.cancelNotePlacement?.();
+    const result = privateView
+      ? createToolbarPrivateNoteAt(point.x, point.y)
+      : createToolbarNoteAt(point.x, point.y);
+    return result === false ? false : result;
   }
 
-  async function createToolbarNoteAt(x, y) {
+  function createToolbarNoteAt(x, y) {
+    const canvas = host._sharedCanvas();
+    const boardId = boardForPoint(canvas?.layout?.subBoards, { x, y });
+    if (!boardId) {
+      ui.notifications?.warn(t("JN.Creation.OffBoard"));
+      return false;
+    }
     const choice = toolbarChoice();
-    shortcutChoice = null;
     if (!choice) {
       ui.notifications?.warn(t("JN.Creation.UnavailableNotice"));
-      return null;
+      return false;
     }
     return placeChoiceAt(choice, { x, y });
   }
 
-  async function createToolbarPrivateNoteAt(x, y) {
+  function createToolbarPrivateNoteAt(x, y) {
     const workspace = host._privateWorkspace();
-    if (!workspace?.page) return null;
+    if (!workspace?.page) return false;
+    const boardId = boardForPoint(workspace.workspace?.layout?.subBoards, { x, y });
+    if (!boardId) {
+      ui.notifications?.warn(t("JN.Creation.OffBoard"));
+      return false;
+    }
     const choice = toolbarChoice();
-    shortcutChoice = null;
     if (!choice) {
       ui.notifications?.warn(t("JN.Creation.UnavailableNotice"));
-      return null;
+      return false;
     }
     const topLeft = creationPlacementForEntry(choice.entry, { x, y });
     return workspace.createFromEntry(choice.entry, {
       x: topLeft.x,
       y: topLeft.y,
+      strictPlacement: true,
+      boardId,
       appearance: choice.appearance ?? null,
       bodyOverride: choice.bodyOverride ?? null
     });
@@ -628,42 +704,44 @@ export function createCreationController(host) {
       clientSessionId,
       appearance: creationAppearance,
       creationTypeId: creationTypeIdForTemplate(templateId),
+      requestId: creationRequestId(JSON.stringify(["menu", templateId, x, y, creationAppearance])),
       requestEditReply,
       onCreated: prepareCreationEdit()
     });
+    finishCreation(result);
     if (!result.ok) {
-      ui.notifications?.warn(t("JN.Creation.Failed"));
+      warnCreationFailure(result);
       return null;
     }
     return result;
   }
 
-  /** Creates the viewer's chosen entry at the existing viewport-centered spot. */
+  /** Creates the effective default (ordinary note unless a personal look is starred). */
   async function createSelectedNote(position = null) {
-    const data = selectionData();
-    if (!data.resolved.ok) {
+    const choice = toolbarChoice();
+    if (!choice?.entry) {
       ui.notifications?.warn(t("JN.Creation.UnavailableNotice"));
       return null;
     }
     const spot = position ?? host._sharedCanvas().newCardPosition(220, 120);
-    return createChoiceAt(choiceFromResolved(data.resolved), spot);
+    return createChoiceAt(choice, spot);
   }
 
   async function createSelectedPrivateNote() {
     const workspace = host._privateWorkspace();
     if (!workspace.page) return null;
-    const data = selectionData();
-    if (!data.resolved.ok) {
+    const choice = toolbarChoice();
+    if (!choice?.entry) {
       ui.notifications?.warn(t("JN.Creation.UnavailableNotice"));
       return null;
     }
     applyPrivateContext();
     const position = workspace.canvas.newCardPosition();
-    return workspace.createFromEntry(data.resolved.entry, {
+    return workspace.createFromEntry(choice.entry, {
       x: position.x,
       y: position.y,
-      appearance: data.resolved.appearance ?? null,
-      bodyOverride: data.resolved.preset?.content ?? null
+      appearance: choice.appearance ?? null,
+      bodyOverride: choice.bodyOverride ?? null
     });
   }
 
@@ -688,6 +766,11 @@ export function createCreationController(host) {
     const release = async () => {
       if (lease) await requestEditReply({ type: "endNoteEdit", noteId, lease }).catch(() => {});
     };
+    if (result.reply.editUnavailable) {
+      ui.notifications?.warn(t("JN.Direct.TextUnavailable"));
+      await release();
+      return;
+    }
     const canvas = host._sharedCanvas();
     const activeBoard = () => !signal?.aborted && host._currentView() === "shared"
       && canvas.root.isConnected;
@@ -733,9 +816,11 @@ export function createCreationController(host) {
     canQuickCreate,
     openMenuAt,
     createFromTemplate,
+    bind,
+    dispose,
     beginToolbarPlacement,
     beginToolbarPrivatePlacement,
-    beginShortcutPlacement,
+    createShortcutNote,
     cancelShortcutPlacement,
     createToolbarNoteAt,
     createToolbarPrivateNoteAt,

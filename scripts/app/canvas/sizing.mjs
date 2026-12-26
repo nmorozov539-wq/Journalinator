@@ -1,9 +1,9 @@
 /**
  * Canvas sizing controller.
  *
- * Owns the automatic-sizing measurement cache, the per-card origin memory, the dirty set and
+ * Owns the automatic-sizing measurement cache, the dirty set and
  * the manual/auto preview sets, plus the input/image/font listeners that invalidate them. It
- * writes the host's public sizing fields (`autoSizes`, `autoOrigins`, `sizingDirty`,
+ * writes the host's public sizing fields (`autoSizes`, `sizingDirty`,
  * `autoPreviewIds`, `manualPreviewIds`, `cardSizes`, `unmeasuredCards`, `cardViews`,
  * `fontVersion`, `imageVersion`, `boxMapCache`, `sizingListeners`, `sizingDisposed`) and calls a
  * small, documented set of host integration methods:
@@ -23,7 +23,7 @@ import {
   AUTO_MAX_WIDTH, AUTO_MIN_HEIGHT, autoSizeCacheKey, autoSizing, clampManualSizing,
   computeAutoSize
 } from "../../sizing/measure.mjs";
-import { originFromBox, translateForAutoOrigin, validAutoOrigin } from "../../sizing/geometry.mjs";
+import { cardPinOrigin, translateForAutoOrigin } from "../../sizing/geometry.mjs";
 import { createCardView } from "../card-view.mjs";
 
 export function createSizingController(host) {
@@ -56,8 +56,7 @@ export function createSizingController(host) {
         host.scheduleGeometry();
         return;
       }
-      host.imageVersion += 1;
-      invalidateAll();
+      // Decorative images outside cards do not affect card measurements.
     };
     host.root.addEventListener("load", ev => {
       if (ev.target?.tagName === "IMG") mediaChanged(ev);
@@ -192,37 +191,21 @@ export function createSizingController(host) {
     return { ...bounded };
   }
 
-  function autoOriginFor(noteId, cardData, previousBox, width, height, rotation) {
-    const baseX = Number.isFinite(cardData?.x) ? cardData.x : 0;
-    const baseY = Number.isFinite(cardData?.y) ? cardData.y : 0;
-    if (validAutoOrigin(cardData?.autoSizeOrigin)) {
-      const origin = { x: cardData.autoSizeOrigin.x, y: cardData.autoSizeOrigin.y };
-      host.autoOrigins.set(noteId, { origin, baseX, baseY });
-      return origin;
-    }
-    const known = host.autoOrigins.get(noteId);
-    if (known && known.baseX === baseX && known.baseY === baseY) return known.origin;
-    const fallback = previousBox && previousBox.w > 0 && previousBox.h > 0
-      ? previousBox
-      : {
-        x: baseX,
-        y: baseY,
-        w: width,
-        h: height,
-        rotation
-      };
-    const origin = originFromBox(fallback, rotation);
-    host.autoOrigins.set(noteId, { origin, baseX, baseY });
-    return origin;
+  function positionCard(el, card, w, h, rotation) {
+    const origin = cardPinOrigin(card);
+    if (!origin) return;
+    const { x, y } = translateForAutoOrigin({ origin, w, h, rotation });
+    el.style.left = `${x}px`;
+    el.style.top = `${y}px`;
   }
 
   /**
-   * Applies one card's geometry. Automatic mode derives x/y from the stable origin and the
-   * final rendered box; manual mode keeps the normal top-left and only grows vertically.
-   * The caller owns cache invalidation and the surrounding refresh of pins/threads.
+   * Write the sizing intent and paper styles for one card without reading its box.
+   * Bulk render callers collect these descriptors, let measurement finish in one read pass,
+   * then apply positions after all reads. `applyCardSizing` remains the immediate one-card path.
    */
-  function applyCardSizing(note, cardData, view, el, { previousBox = null, mode = null, availableWidth = null } = {}) {
-    if (!note || !el || !view) return false;
+  function prepareCardSizing(note, cardData, view, el, { mode = null, availableWidth = null } = {}) {
+    if (!note || !el || !view) return null;
     // Only schema-v2 notes own measured sizing. Old test/import cards keep their measured box
     // and stored top-left; they are never rendered in a real v2 world and must not gain an
     // automatic origin or persisted dimensions.
@@ -231,32 +214,17 @@ export function createSizingController(host) {
       el.classList.remove("jn-sized");
       el.style.left = `${Number.isFinite(cardData?.x) ? cardData.x : 0}px`;
       el.style.top = `${Number.isFinite(cardData?.y) ? cardData.y : 0}px`;
-      const measuredW = el.offsetWidth > 0 ? el.offsetWidth
-        : Number.isFinite(cardData?.width) && cardData.width > 0 ? cardData.width : 220;
-      const measuredH = el.offsetHeight > 0 ? el.offsetHeight
-        : Number.isFinite(cardData?.height) && cardData.height > 0 ? cardData.height : AUTO_MIN_HEIGHT;
-      if (el.isConnected) {
-        host.cardSizes.set(note._id, { w: measuredW, h: measuredH });
-        host.unmeasuredCards.delete(note._id);
-      } else {
-        host.unmeasuredCards.add(note._id);
-      }
-      host.sizingDirty.delete(note._id);
-      return true;
+      return {
+        note, cardData, view, el, kind: "unmanaged",
+        fallbackW: Number.isFinite(cardData?.width) && cardData.width > 0 ? cardData.width : 220,
+        fallbackH: Number.isFinite(cardData?.height) && cardData.height > 0
+          ? cardData.height : AUTO_MIN_HEIGHT
+      };
     }
     // While a resize gesture is live (or its write is in flight), keep the user's inline
     // manual dimensions even if a ResizeObserver or document update arrives.
     if (!mode && host.manualPreviewIds.has(note._id)) {
-      const width = el.offsetWidth > 0 ? el.offsetWidth
-        : Number.parseFloat(el.style.width) || 220;
-      const height = el.offsetHeight > 0 ? el.offsetHeight
-        : Number.parseFloat(el.style.minHeight) || AUTO_MIN_HEIGHT;
-      if (el.isConnected) {
-        host.cardSizes.set(note._id, { w: width, h: height });
-        host.unmeasuredCards.delete(note._id);
-      }
-      host.sizingDirty.delete(note._id);
-      return true;
+      return { note, cardData, view, el, kind: "manual-preview" };
     }
     const requested = mode === "auto" || (!mode && host.autoPreviewIds.has(note._id))
       ? autoSizing()
@@ -298,56 +266,112 @@ export function createSizingController(host) {
     }
     el.style.width = `${width}px`;
     el.style.maxWidth = manual ? '' : `${width}px`;
+    el.style.minHeight = `${minimumHeight}px`;
+    return {
+      note, cardData, view, el, kind: "managed", rotation,
+      width, minimumHeight, measuredW: null, measuredH: null
+    };
+  }
+
+  /** Read finished paper boxes without interleaved writes, then apply positions and caches. */
+  function finishCardSizing(descriptors) {
+    const list = Array.isArray(descriptors) ? descriptors.filter(Boolean) : [];
+    if (!list.length) return 0;
     // While editing, the source mirror owns the true content height. In automatic mode this
     // normally matches the measured preview; in manual mode it is the only thing that can grow
     // the card, so long edits never become an internal textarea scrollbar or get clipped.
-    const editorHeight = host._editorContentHeight(note, el);
-    if (editorHeight > minimumHeight) minimumHeight = editorHeight;
-    el.style.minHeight = `${minimumHeight}px`;
-
-    // Read the finished box once. With real layout this includes any content that grows past
-    // the minimum; detached/jsdom cards fall back to the requested dimensions.
-    const measuredW = el.offsetWidth > 0 ? el.offsetWidth : width;
-    const measuredH = el.offsetHeight > 0 ? el.offsetHeight : minimumHeight;
-
-    let x;
-    let y;
-    if (manual) {
-      x = Number.isFinite(cardData?.x) ? cardData.x : 0;
-      y = Number.isFinite(cardData?.y) ? cardData.y : 0;
-    } else {
-      const origin = autoOriginFor(note._id, cardData, previousBox, width, minimumHeight, rotation);
-      const next = translateForAutoOrigin({ origin, w: measuredW, h: measuredH, rotation });
-      x = next.x;
-      y = next.y;
+    for (const item of list) {
+      if (item.kind !== "managed" || host.editingNoteId !== item.note._id) continue;
+      const editorHeight = host._editorContentHeight(item.note, item.el);
+      if (editorHeight > item.minimumHeight) {
+        item.minimumHeight = editorHeight;
+        item.editorHeightChanged = true;
+      }
     }
-    el.style.left = `${x}px`;
-    el.style.top = `${y}px`;
-
-    if (el.isConnected) {
-      host.cardSizes.set(note._id, { w: measuredW, h: measuredH });
-      host.unmeasuredCards.delete(note._id);
-    } else {
-      host.unmeasuredCards.add(note._id);
+    for (const item of list) {
+      if (item.editorHeightChanged) item.el.style.minHeight = `${item.minimumHeight}px`;
     }
-    host.sizingDirty.delete(note._id);
-    host.boxMapCache = null;
+    // One contiguous read pass: no style/DOM writes between cards, so the browser resolves
+    // the finished paper layout once instead of forcing a layout per card.
+    for (const item of list) {
+      const { el } = item;
+      const width = el.offsetWidth;
+      const height = el.offsetHeight;
+      if (item.kind === "unmanaged") {
+        item.measuredW = width > 0 ? width : item.fallbackW;
+        item.measuredH = height > 0 ? height : item.fallbackH;
+      } else if (item.kind === "manual-preview") {
+        item.measuredW = width > 0 ? width
+          : Number.parseFloat(el.style.width) || 220;
+        item.measuredH = height > 0 ? height
+          : Number.parseFloat(el.style.minHeight) || AUTO_MIN_HEIGHT;
+      } else {
+        item.measuredW = width > 0 ? width : item.width;
+        item.measuredH = height > 0 ? height : item.minimumHeight;
+      }
+    }
+    for (const item of list) {
+      const { note, cardData, view, el } = item;
+      if (item.kind === "unmanaged") {
+        if (el.isConnected) {
+          host.cardSizes.set(note._id, { w: item.measuredW, h: item.measuredH });
+          host.unmeasuredCards.delete(note._id);
+        } else {
+          host.unmeasuredCards.add(note._id);
+        }
+        host.sizingDirty.delete(note._id);
+        continue;
+      }
+      if (item.kind === "manual-preview") {
+        positionCard(el, cardData, item.measuredW, item.measuredH,
+          cardData?.rotation ?? view.rotation);
+        if (el.isConnected) {
+          host.cardSizes.set(note._id, { w: item.measuredW, h: item.measuredH });
+          host.unmeasuredCards.delete(note._id);
+        }
+        host.sizingDirty.delete(note._id);
+        continue;
+      }
+      positionCard(el, cardData, item.measuredW, item.measuredH, item.rotation);
+      if (el.isConnected) {
+        host.cardSizes.set(note._id, { w: item.measuredW, h: item.measuredH });
+        host.unmeasuredCards.delete(note._id);
+      } else {
+        host.unmeasuredCards.add(note._id);
+      }
+      host.sizingDirty.delete(note._id);
+      host.boxMapCache = null;
+    }
+    return list.length;
+  }
+
+  function applyCardSizing(note, cardData, view, el, options = {}) {
+    const item = prepareCardSizing(note, cardData, view, el, options);
+    if (!item) return false;
+    finishCardSizing([item]);
     return true;
   }
 
   /** One dirty-card sizing pass; called at the start of refreshGeometry. */
   function applyGeometry(availableWidth = null) {
     if (!host.sizingDirty.size) return;
+    const descriptors = [];
     for (const id of [...host.sizingDirty]) {
       const note = host.notesById.get(id);
       const el = host.cardEls.get(id);
       const view = host.cardViews.get(id);
-      if (!note || !el || !view || host.manualPreviewIds.has(id)) {
+      if (!note || !el || !view) {
         host.sizingDirty.delete(id);
         continue;
       }
-      applyCardSizing(note, host.layout.cards?.[id] ?? {}, view, el, { availableWidth });
-      host._paintCanonicalStamp(note, el, { legacyStamp: el.dataset.jnLegacyStamp === "1" });
+      const item = prepareCardSizing(note, host.layout.cards?.[id] ?? {}, view, el,
+        { availableWidth });
+      if (item) descriptors.push(item);
+    }
+    finishCardSizing(descriptors);
+    for (const item of descriptors) {
+      host._paintCanonicalStamp(item.note, item.el,
+        { legacyStamp: item.el.dataset.jnLegacyStamp === "1" });
     }
   }
 
@@ -376,7 +400,8 @@ export function createSizingController(host) {
   }
 
   return {
-    bind, invalidateAll, viewForAutoSize, computeCardAutoSize, autoOriginFor, applyCardSizing,
+    bind, invalidateAll, viewForAutoSize, computeCardAutoSize, positionCard,
+    prepareCardSizing, finishCardSizing, applyCardSizing,
     applyGeometry, previewAutomatic, dispose
   };
 }

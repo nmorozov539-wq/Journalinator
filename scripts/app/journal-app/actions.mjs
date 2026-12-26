@@ -59,8 +59,8 @@ function definitions(host) {
           ? host._creation.beginToolbarPrivatePlacement()
           : host._creation.beginToolbarPlacement();
       }
-      return host._creation.beginShortcutPlacement();
-    }, { available: () => !!host._creation && canWrite(host, currentCanvas(host)) }),
+      return host._creation.createShortcutNote();
+    }, { scope: "global", available: () => !!host._creation && canWrite(host, currentCanvas(host)) }),
     def("pin.toggle", "JN.Actions.PinToggle", creationCategory, () => {
       const canvas = currentCanvas(host);
       if (!canvas) return false;
@@ -115,6 +115,40 @@ function definitions(host) {
       host._syncSelectionControls();
       return true;
     }),
+    def("view.fitDesk", "JN.TopBar.FitDesk", category, () => {
+      const canvas = currentCanvas(host);
+      if (!canvas) return false;
+      if (typeof canvas.navigateDesk === "function") return canvas.navigateDesk() === true;
+      if (typeof canvas.fitDesk === "function") return canvas.fitDesk() === true;
+      return false;
+    }, {
+      available: () => {
+        const canvas = currentCanvas(host);
+        return typeof canvas?.navigateDesk === "function"
+          || typeof canvas?.fitDesk === "function";
+      }
+    }),
+    def("view.fitBoard", "JN.TopBar.NavigateBoards", category, context => {
+      const canvas = currentCanvas(host);
+      const boardId = typeof context?.boardId === "string" ? context.boardId : "";
+      if (!canvas || !boardId) return false;
+      const canNavigate = typeof canvas.navigateBoard === "function";
+      const canFit = typeof canvas.fitBoard === "function";
+      if (!canNavigate && !canFit) return false;
+      if (typeof canvas.listBoards === "function") {
+        let boards;
+        try { boards = canvas.listBoards(); } catch { return false; }
+        if (!Array.isArray(boards) || !boards.some(board => board?.id === boardId)) return false;
+      }
+      if (canNavigate) return canvas.navigateBoard(boardId) === true;
+      return canvas.fitBoard(boardId) === true;
+    }, {
+      available: () => {
+        const canvas = currentCanvas(host);
+        return typeof canvas?.navigateBoard === "function"
+          || typeof canvas?.fitBoard === "function";
+      }
+    }),
     def("trash.open", "JN.Actions.Trash", category, () => {
       if (host._currentView() === "private") {
         void host._privateWorkspace().openTrash();
@@ -168,6 +202,7 @@ function setSelectionMode(host, mode) {
   host._topbar.prepareTool(canvas, "selection");
   host._creation?.cancelShortcutPlacement?.();
   host._selectionMode = mode;
+  host._selectBoardsOnly = false;
   host._topbar.applySelectionModeToCanvases();
   host._topbar.syncSelectionModeControls();
   return true;

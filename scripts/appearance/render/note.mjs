@@ -167,7 +167,7 @@ function buildPaper(document, html, measurement, appearance) {
   style.push(`width: ${width}px`);
   if (measured) {
     style.push(`height: ${height}px`);
-    style.push(`clip-path: ${silhouetteCss(silhouette)}`);
+    if (silhouette.shape !== "rectangle") style.push(`clip-path: ${silhouetteCss(silhouette)}`);
   } else {
     // Without a real measurement, never trap readable content in a guessed
     // fixed-height clipping box. A CSS min-height still gives the paper a floor.
@@ -193,6 +193,7 @@ function buildPaper(document, html, measurement, appearance) {
     `drop-shadow(${clampNumber(layer?.x,-32,32,0)}px ${clampNumber(layer?.y,-32,32,0)}px `
       + `${clampNumber(layer?.blur,0,64,0)/2}px ${rgba(layer?.color,layer?.opacity)})`).join(' ');
   paper.dataset.jnAppearanceShadow = shadowFilter || 'none';
+  paper.dataset.jnAppearanceShadowScope = silhouette.shape === "rectangle" ? "paper" : "host";
 
   paper.setAttribute("style", style.join("; "));
   appendPaintLayers(document, paper, material);
@@ -221,9 +222,10 @@ function sizingFor(effectiveId, parsed, registry) {
   if (effectiveId === "journalinator:plain") {
     return { widths: [220, 300, 380], minHeight: 120, padding: 20 };
   }
-  const presentation = parsed?.presentation
-    ?? (parsed?.effectiveLayout === "profile" ? "profile"
-      : (parsed?.title?.present && !parsed.title.empty ? "document" : "blank"));
+  const explicitProfile = parsed?.presentation === "profile"
+    && (parsed?.selectedLayout === "profile" || parsed?.template?.id === "profile");
+  const presentation = explicitProfile ? "profile"
+    : (parsed?.title?.present && !parsed.title.empty ? "document" : "blank");
   if (presentation === "profile" || presentation === "document") {
     return { widths: [300, 380], minHeight: 190, padding: 20 };
   }
@@ -408,11 +410,12 @@ export function renderNote({
       }
     }
     if (effectiveRendererId === "journalinator:auto") {
-      const profile = parsed.selectedLayout === "profile"
-        ? parsed : parseDocument(body ?? "", { selectedLayout: "profile", template });
-      effectiveRendererId = profile.effectiveLayout === "profile" ? "journalinator:profile"
+      // Ordinary notes never promote a title+image body to Profile. Only an
+      // explicitly stored legacy Profile layout/template keeps that renderer.
+      const explicitProfile = parsed.effectiveLayout === "profile"
+        && (parsed.selectedLayout === "profile" || parsed.template?.id === "profile");
+      effectiveRendererId = explicitProfile ? "journalinator:profile"
         : parsed.title?.present && !parsed.title.empty ? "journalinator:document" : "journalinator:plain";
-      if (effectiveRendererId === "journalinator:profile") rendererParsed = profile;
     }
   }
 

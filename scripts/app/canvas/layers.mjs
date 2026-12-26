@@ -184,19 +184,24 @@ export function createLayerController(host) {
     const notes=[...host.notes].sort((a,b)=>(a.system?.createdAt??0)-(b.system?.createdAt??0));
     const elements=notes.map(note=>host.cardEls.get(note._id)).filter(Boolean);
     const existing=[...host.world.querySelectorAll(':scope > .jn-card')];
+    let orderChanged = false;
     if (existing.some((el, index) => el !== elements[index])) {
       let next = null;
       for (const el of elements.slice().reverse()) {
         if (next && !(el.compareDocumentPosition(next) & 4)) host.world.insertBefore(el, next);
         next = el;
       }
+      orderChanged = true;
     }
+    let zChanged = false;
     for (const el of elements) {
       const layer = current(el.dataset.id);
       if (el.dataset.layer === String(layer)) continue;
       el.dataset.layer = String(layer);
       el.style.zIndex = String(15 + layer);
+      zChanged = true;
     }
+    if (orderChanged || zChanged) host.pins?.invalidatePositionOrder?.();
     updateControl();
   }
 

@@ -152,13 +152,51 @@ function buildLines(source) {
   return lines;
 }
 
+/** First range whose end lies after `offset`; ranges are sorted and non-overlapping. */
+function firstRangeEndingAfter(ranges, offset) {
+  let low = 0;
+  let high = ranges.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (ranges[middle][1] <= offset) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+/**
+ * Sorts and merges half-open ranges so offset membership can be binary-searched.
+ * Empty or reversed ranges are ignored.
+ */
+function mergeRanges(ranges) {
+  if (!ranges?.length) return [];
+  const sorted = [];
+  for (const [start, end] of ranges) {
+    if (end > start) sorted.push([start, end]);
+  }
+  if (sorted.length < 2) return sorted;
+  sorted.sort((a, b) => (a[0] - b[0]) || (a[1] - b[1]));
+  const merged = [sorted[0]];
+  for (let index = 1; index < sorted.length; index += 1) {
+    const range = sorted[index];
+    const last = merged[merged.length - 1];
+    if (range[0] <= last[1]) {
+      if (range[1] > last[1]) last[1] = range[1];
+    } else {
+      merged.push(range);
+    }
+  }
+  return merged;
+}
+
 /** Returns one line with the intersecting ranges removed (newlines stay put). */
 function lineWithoutRanges(source, line, ranges) {
   if (!ranges?.length) return source.slice(line.start, line.end);
   let value = "";
   let cursor = line.start;
-  for (const [start, end] of ranges) {
-    if (end <= line.start || start >= line.end) continue;
+  for (let index = firstRangeEndingAfter(ranges, line.start); index < ranges.length; index += 1) {
+    const [start, end] = ranges[index];
+    if (start >= line.end) break;
     const from = Math.max(start, line.start);
     const to = Math.min(end, line.end);
     if (from > cursor) value += source.slice(cursor, from);
@@ -182,40 +220,75 @@ function closesFence(text, char, length) {
   return match[2][0] === char && match[2].length >= length;
 }
 
-function inlineCodeSpansOnLine(text) {
-  const spans = [];
+/**
+ * Finds inline-code spans by matching runs of the exact same backtick length.
+ * Unmatched runs are skipped as a unit. Works on a single line or a whole
+ * masked source, preserving the caller's line/multiline boundaries.
+ */
+function inlineCodeSpans(text) {
+  if (!text || text.indexOf("`") < 0) return [];
+  const starts = [];
+  const lengths = [];
   let i = 0;
-  while (i < text.length) {
-    if (text[i] !== "`") {
+  const limit = text.length;
+  while (i < limit) {
+    if (text.charCodeAt(i) !== 96) {
       i += 1;
       continue;
     }
-    let run = 1;
-    while (text[i + run] === "`") run += 1;
-    let j = i + run;
-    let closed = false;
-    while (j < text.length) {
-      if (text[j] !== "`") {
-        j += 1;
-        continue;
-      }
-      let other = 1;
-      while (text[j + other] === "`") other += 1;
-      if (other === run) {
-        spans.push([i, j + other]);
-        i = j + other;
-        closed = true;
-        break;
-      }
-      j += other;
+    const start = i;
+    i += 1;
+    while (i < limit && text.charCodeAt(i) === 96) i += 1;
+    starts.push(start);
+    lengths.push(i - start);
+  }
+  const runCount = starts.length;
+  if (runCount < 2) return [];
+  if (runCount === 2) {
+    return lengths[0] === lengths[1]
+      ? [[starts[0], starts[1] + lengths[1]]]
+      : [];
+  }
+
+  // Link each run to the nearest later run of the same length once, so
+  // unmatched runs never rescan the rest of the text.
+  const nextSame = new Int32Array(runCount);
+  nextSame.fill(-1);
+  const lastByLength = new Map();
+  for (let index = runCount - 1; index >= 0; index -= 1) {
+    const length = lengths[index];
+    const next = lastByLength.get(length);
+    if (next !== undefined) nextSame[index] = next;
+    lastByLength.set(length, index);
+  }
+
+  const spans = [];
+  let index = 0;
+  while (index < runCount) {
+    const next = nextSame[index];
+    if (next >= 0) {
+      spans.push([starts[index], starts[next] + lengths[next]]);
+      index = next + 1;
+    } else {
+      index += 1;
     }
-    if (!closed) i += run;
   }
   return spans;
 }
 
+function inlineCodeSpansOnLine(text) {
+  return inlineCodeSpans(text);
+}
+
 function inSpans(offset, spans) {
-  return spans.some(([start, end]) => offset >= start && offset < end);
+  let low = 0;
+  let high = spans.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (spans[middle][1] <= offset) low = middle + 1;
+    else high = middle;
+  }
+  return low < spans.length && offset >= spans[low][0] && offset < spans[low][1];
 }
 
 /**
@@ -397,36 +470,7 @@ function containerFenceRanges(lines, blocks) {
 }
 
 function findInlineCodeRanges(source, protectedRanges) {
-  const masked = maskRanges(source, protectedRanges);
-  const ranges = [];
-  let i = 0;
-  while (i < masked.length) {
-    if (masked[i] !== "`") {
-      i += 1;
-      continue;
-    }
-    let run = 1;
-    while (masked[i + run] === "`") run += 1;
-    let j = i + run;
-    let closed = false;
-    while (j < masked.length) {
-      if (masked[j] !== "`") {
-        j += 1;
-        continue;
-      }
-      let otherRun = 1;
-      while (masked[j + otherRun] === "`") otherRun += 1;
-      if (otherRun === run) {
-        ranges.push([i, j + otherRun]);
-        i = j + otherRun;
-        closed = true;
-        break;
-      }
-      j += otherRun;
-    }
-    if (!closed) i += run;
-  }
-  return ranges;
+  return inlineCodeSpans(maskRanges(source, protectedRanges));
 }
 
 function parseImageSource(rawDestination) {
@@ -690,11 +734,19 @@ function structuralScan(source, lines, lexical) {
 
 function addCommentBlocks(blocks, source, lines, commentRanges) {
   const starts = lines.map(line => line.start);
+  const lineAtOffset = offset => {
+    let low = 0;
+    let high = starts.length - 1;
+    while (low < high) {
+      const middle = (low + high + 1) >> 1;
+      if (starts[middle] <= offset) low = middle;
+      else high = middle - 1;
+    }
+    return low;
+  };
   for (const [start, end] of commentRanges) {
-    let startLine = 0;
-    while (startLine + 1 < starts.length && starts[startLine + 1] <= start) startLine += 1;
-    let endLine = startLine;
-    while (endLine + 1 < lines.length && lines[endLine].end < end) endLine += 1;
+    const startLine = lineAtOffset(start);
+    const endLine = lineAtOffset(Math.max(start, end - 1));
     const prefix = source.slice(lines[startLine].start, start);
     const suffix = source.slice(end, lines[endLine].end);
     if (!/^[ \t]*$/.test(prefix) || !/^[ \t]*$/.test(suffix)) continue;
@@ -711,10 +763,16 @@ function collectDefinitions(blocks, source, commentRanges) {
   const defs = new Map();
   for (const block of blocks) {
     if (block.type !== "definition") continue;
-    const raw = maskRanges(source.slice(block.start, block.end), commentRanges.map(([s, e]) => [
-      s - block.start,
-      e - block.start
-    ]));
+    const raw = maskRanges(source.slice(block.start, block.end), (() => {
+      const ranges = [];
+      for (let index = firstRangeEndingAfter(commentRanges, block.start);
+        index < commentRanges.length; index += 1) {
+        const [start, end] = commentRanges[index];
+        if (start >= block.end) break;
+        ranges.push([start - block.start, end - block.start]);
+      }
+      return ranges;
+    })());
     const definition = parseDefinition(raw.trim());
     if (definition && !defs.has(definition.label)) defs.set(definition.label, definition);
   }
@@ -725,9 +783,17 @@ function classifyParagraphs(blocks, source, commentRanges, defs) {
   for (const block of blocks) {
     if (block.type !== "paragraph") continue;
     const absolute = source.slice(block.start, block.end);
-    const masked = maskRanges(absolute, commentRanges
-      .filter(([start, end]) => end > block.start && start < block.end)
-      .map(([start, end]) => [Math.max(0, start - block.start), Math.min(absolute.length, end - block.start)]));
+    const overlapping = [];
+    for (let index = firstRangeEndingAfter(commentRanges, block.start);
+      index < commentRanges.length; index += 1) {
+      const [start, end] = commentRanges[index];
+      if (start >= block.end) break;
+      overlapping.push([
+        Math.max(0, start - block.start),
+        Math.min(absolute.length, end - block.start)
+      ]);
+    }
+    const masked = maskRanges(absolute, overlapping);
     const info = parseStandaloneImage(masked, defs);
     if (!info) continue;
     block.type = "image";
@@ -791,8 +857,17 @@ function scanImages(source, defs, protectedRanges) {
   return results.sort((a, b) => a.index - b.index).map(entry => entry.src);
 }
 
+/** Membership test for sorted, merged half-open ranges from `mergeRanges`. */
 function isInsideAny(offset, ranges) {
-  return ranges.some(([start, end]) => offset >= start && offset < end);
+  let low = 0;
+  let high = ranges.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (ranges[middle][0] <= offset) low = middle + 1;
+    else high = middle;
+  }
+  const index = low - 1;
+  return index >= 0 && offset < ranges[index][1];
 }
 
 /**
@@ -861,9 +936,17 @@ export function parseDocument(body, options = {}) {
   const { blocks, codeRanges, maskedSource } = structuralScan(source, lines, lexical);
   const containerRanges = containerFenceRanges(lines, blocks);
   const baseCodeRanges = [...codeRanges, ...containerRanges].sort((a, b) => a[0] - b[0]);
-  const commentRanges = lexical.commentRanges.filter(([start, end]) => (
-    !baseCodeRanges.some(([codeStart, codeEnd]) => start >= codeStart && end <= codeEnd)
-  ));
+  const commentRanges = [];
+  let baseIndex = 0;
+  let maxCodeEnd = -1;
+  for (const range of lexical.commentRanges) {
+    const [start, end] = range;
+    while (baseIndex < baseCodeRanges.length && baseCodeRanges[baseIndex][0] <= start) {
+      if (baseCodeRanges[baseIndex][1] > maxCodeEnd) maxCodeEnd = baseCodeRanges[baseIndex][1];
+      baseIndex += 1;
+    }
+    if (maxCodeEnd < end) commentRanges.push(range);
+  }
 
   addCommentBlocks(blocks, source, lines, commentRanges);
   blocks.sort((a, b) => (a.start - b.start) || (a.type === "comment" ? 1 : -1));
@@ -882,7 +965,8 @@ export function parseDocument(body, options = {}) {
     ...containerRanges
   ]);
   const allCodeRanges = [...baseCodeRanges, ...inlineCode].sort((a, b) => a[0] - b[0]);
-  const imageSources = scanImages(source, defs, [...allCodeRanges, ...commentRanges]);
+  const protectedRanges = mergeRanges([...allCodeRanges, ...commentRanges]);
+  const imageSources = scanImages(source, defs, protectedRanges);
 
   const visible = visibleBlocks(blocks);
   const titleBlock = visible.find(block => block.type === "title") ?? null;
@@ -961,7 +1045,7 @@ export function parseDocument(body, options = {}) {
     ? findStandaloneImageLine(
       lines,
       maskedSource,
-      [...allCodeRanges, ...commentRanges],
+      protectedRanges,
       defs
     )
     : null;

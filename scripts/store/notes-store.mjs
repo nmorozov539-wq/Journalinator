@@ -1,5 +1,8 @@
 import { getContainerIds } from "./containers.mjs";
 import {
+  deskBindingDeclared, resolveDeskBinding, resolveLayoutPage
+} from "./desk-binding.mjs";
+import {
   noteSchemaProblem, requireWritable, worldSchemaStatus
 } from "./schema-guard.mjs";
 
@@ -78,7 +81,7 @@ class NotesStore {
   getSharedLayout() {
     const ids = getContainerIds();
     if (!ids?.layoutPage) return null;
-    return this.#sharedEntry()?.pages.get(ids.layoutPage)?.system ?? null;
+    return resolveLayoutPage(this.#sharedEntry(), { ids })?.system ?? null;
   }
 
   /** The shared board layout, or null when the current world has not initialized it. */
@@ -103,10 +106,32 @@ class NotesStore {
   /** Non-destructive incompatible-format status over shared notes plus the layout page. */
   getSchemaStatus() {
     const ids = getContainerIds() ?? {};
+    const notes = this.#sharedNotePages();
+    if (deskBindingDeclared(ids)) {
+      const binding = resolveDeskBinding({
+        ids,
+        game: globalThis.game,
+        user: globalThis.game?.user
+      });
+      if (!binding.ok) {
+        const status = worldSchemaStatus({ notes, layout: null });
+        return {
+          ...status,
+          current: false,
+          incompatible: [...status.incompatible, {
+            id: typeof ids.layoutPage === "string" ? ids.layoutPage : "",
+            name: "",
+            code: "invalid-layout",
+            kind: "layout"
+          }]
+        };
+      }
+      return worldSchemaStatus({ notes, layout: binding.layout });
+    }
     const layout = ids.layoutPage
       ? this.#sharedEntry()?.pages.get(ids.layoutPage) ?? null
       : null;
-    return worldSchemaStatus({ notes: this.#sharedNotePages(), layout });
+    return worldSchemaStatus({ notes, layout });
   }
 
   /** Whether shared note writes are allowed for the currently stored data. */

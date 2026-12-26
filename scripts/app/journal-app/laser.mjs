@@ -1,5 +1,6 @@
 import { sendLaser } from "../../socket/laser.mjs";
 import { cardAtPointer } from "../canvas/input.mjs";
+import { containsPoint } from "../../visual-boards.mjs";
 
 const LASER_BUTTON = ".journalinator-laser";
 const CONTROLS = "button, summary, [role='button'], input[type='checkbox'], input[type='radio']";
@@ -67,6 +68,36 @@ function userColor(user) {
   return /^#[\da-f]{6}$/i.test(color) ? color : "#e26868";
 }
 
+function boardAtPoint(board, point) {
+  const boards = board?.layout?.subBoards;
+  if (!boards || !point) return null;
+  let match = null;
+  let area = Infinity;
+  for (const [id, candidate] of Object.entries(boards)) {
+    if (!containsPoint(candidate, point)) continue;
+    const size = candidate.width * candidate.height;
+    if (size < area) {
+      match = id;
+      area = size;
+    }
+  }
+  return match;
+}
+
+function trailRuns(points) {
+  const runs = [];
+  let run = [];
+  for (const point of points) {
+    if (point.start && run.length) {
+      runs.push(run);
+      run = [];
+    }
+    run.push(point);
+  }
+  if (run.length) runs.push(run);
+  return runs;
+}
+
 function block(event) {
   event.preventDefault();
   event.stopImmediatePropagation();
@@ -74,6 +105,8 @@ function block(event) {
 
 export function createLaserController(host) {
   let root, surface, board, view, win, handlers, hook, layer, frame;
+  let frameLayer = null;
+  const controlFrames = new Map();
   let armed = false;
   let pointer = null;
   let suppressClick = false;
@@ -111,7 +144,7 @@ export function createLaserController(host) {
     let element = null;
     if (hit && surface.contains(hit)) {
       const control = hit.closest(CONTROLS);
-      if (control && !control.matches(LASER_BUTTON) && !control.closest(".jn-note-body") && visible(control)) {
+      if (control && !control.closest(".jn-note-body") && visible(control)) {
         const key = controlKey(control, surface, board);
         element = control;
         if (key && controlAtKey(surface, board, key) === control) target = { kind: "control", key };
@@ -141,6 +174,7 @@ export function createLaserController(host) {
   }
 
   function setArmed(active) {
+    const activating = active && !armed;
     if (active) {
       host._topbar?.prepareTool?.(board, 'laser');
       board?.visualBoards?.deactivate();
@@ -151,19 +185,96 @@ export function createLaserController(host) {
     }
     armed = active;
     if (!active) end();
+    if (activating) board?.root?.focus?.({ preventScroll: true });
     surface?.classList.toggle("jn-laser-armed", active);
     const button = surface?.querySelector(LASER_BUTTON);
     button?.classList.toggle("on", active);
     button?.setAttribute("aria-pressed", String(active));
   }
 
-  function highlight(state, targets) {
-    const target = state.target;
-    const element = state.element ?? (target?.kind === "control"
-      ? controlAtKey(surface, board, target.key) : board?.cardEls.get(target?.noteId));
+  function addHighlight(targets, element, color) {
     if (!visible(element) || !surface.contains(element)) return;
     if (!targets.has(element)) targets.set(element, []);
-    targets.get(element).push(state.color);
+    targets.get(element).push(color);
+  }
+
+  function highlight(state, targets) {
+    const target = state.target;
+    if (state.element) {
+      addHighlight(targets, state.element, state.color);
+      return;
+    }
+    if (target?.kind === "control") {
+      addHighlight(targets, controlAtKey(surface, board, target.key), state.color);
+      return;
+    }
+    if (target?.kind !== "board") return;
+    if (target.noteId) {
+      addHighlight(targets, board?.cardEls.get(target.noteId), state.color);
+      return;
+    }
+    const boardId = boardAtPoint(board, target);
+    if (!boardId) return;
+    const element = board?.visualBoards?.elements?.get(boardId)
+      ?? [...(surface?.querySelectorAll?.(".jn-visual-board") ?? [])]
+        .find(el => el.dataset.boardId === boardId);
+    const name = board?.visualBoards?.nameEls?.get(boardId)
+      ?? [...(surface?.querySelectorAll?.(".jn-board-name") ?? [])]
+        .find(el => el.dataset.boardId === boardId);
+    addHighlight(targets, element, state.color);
+    addHighlight(targets, name, state.color);
+  }
+
+  function ensureFrameLayer() {
+    const doc = root?.ownerDocument ?? surface?.ownerDocument;
+    if (!doc?.body) return null;
+    if (!frameLayer?.isConnected) {
+      frameLayer = doc.createElement("div");
+      frameLayer.className = "jn-laser-frames";
+      frameLayer.setAttribute("aria-hidden", "true");
+      frameLayer.style.cssText = "position:fixed;inset:0;z-index:2147483000;pointer-events:none;";
+      doc.body.append(frameLayer);
+    }
+    return frameLayer;
+  }
+
+  function removeControlFrame(element) {
+    const frameEl = controlFrames.get(element);
+    if (frameEl) frameEl.remove();
+    controlFrames.delete(element);
+  }
+
+  function clearControlFrames() {
+    for (const frameEl of controlFrames.values()) frameEl.remove();
+    controlFrames.clear();
+    frameLayer?.remove();
+    frameLayer = null;
+  }
+
+  function syncControlFrame(element, colors, layer) {
+    let frameEl = controlFrames.get(element);
+    if (!frameEl) {
+      frameEl = element.ownerDocument.createElement("div");
+      frameEl.className = "jn-laser-frame";
+      frameEl.setAttribute("aria-hidden", "true");
+      frameEl.style.cssText = "position:fixed;box-sizing:border-box;pointer-events:none;";
+      layer.append(frameEl);
+      controlFrames.set(element, frameEl);
+    }
+    const rect = element.getBoundingClientRect?.();
+    if (!rect) return;
+    const style = win?.getComputedStyle?.(element);
+    const radius = style?.borderRadius || style?.getPropertyValue?.("border-top-left-radius") || "7px";
+    const rings = [...new Set(colors)].map((color, i) => {
+      const width = 5 + i * 3;
+      return `0 0 0 ${width}px ${color}`;
+    });
+    frameEl.style.left = `${rect.left}px`;
+    frameEl.style.top = `${rect.top}px`;
+    frameEl.style.width = `${rect.width}px`;
+    frameEl.style.height = `${rect.height}px`;
+    frameEl.style.borderRadius = radius;
+    frameEl.style.boxShadow = rings.join(", ");
   }
 
   function applyHighlights(targets) {
@@ -171,24 +282,33 @@ export function createLaserController(host) {
       if (targets.has(element)) continue;
       element.classList.remove("jn-laser-highlight");
       element.style.removeProperty("--jn-laser-rings");
-      element.style.removeProperty("--jn-laser-color");
       highlighted.delete(element);
+      removeControlFrame(element);
     }
+    let layer = null;
     for (const [element, colors] of targets) {
       const scale = element.closest(".jn-world") ? board.view.k : 1;
-      const isNote = element.classList.contains("jn-card");
       const rings = [...new Set(colors)].map((color, i) => {
-        const width = isNote ? 4 + i * 3 : 2 + i * 2;
+        const width = 5 + i * 3;
         return `0 0 0 ${width / scale}px ${color}`;
       });
-      if (isNote) {
-        const edge = (6 + (rings.length - 1) * 3) / scale;
-        rings.push(`0 0 0 ${edge}px #171419`);
-        element.style.setProperty("--jn-laser-color", colors[0]);
-      }
       element.style.setProperty("--jn-laser-rings", rings.join(", "));
       element.classList.add("jn-laser-highlight");
       highlighted.add(element);
+      if (element.matches?.(CONTROLS)) {
+        // Draw control highlights in a fixed overlay so panel/rail overflow cannot clip the frame.
+        layer ??= ensureFrameLayer();
+        if (layer) syncControlFrame(element, colors, layer);
+      } else {
+        removeControlFrame(element);
+      }
+    }
+    for (const element of [...controlFrames.keys()]) {
+      if (!targets.has(element) || !element.isConnected) removeControlFrame(element);
+    }
+    if (!controlFrames.size && frameLayer) {
+      frameLayer.remove();
+      frameLayer = null;
     }
   }
 
@@ -216,28 +336,42 @@ export function createLaserController(host) {
 
   function paint(ctx, state, now) {
     const { x, y, k } = board.view;
-    ctx.strokeStyle = ctx.fillStyle = state.color;
+    ctx.strokeStyle = state.color;
     ctx.lineWidth = 3;
-    ctx.lineCap = "round";
-    for (let i = 1; i < state.points.length; i++) {
-      const a = state.points[i - 1], b = state.points[i];
-      if (b.start) continue;
-      ctx.globalAlpha = 0.8 * (1 - (now - b.at) / TRAIL_MS);
+    ctx.lineCap = "butt";
+    const alpha = at => Math.max(0, 0.8 * (1 - (now - at) / TRAIL_MS));
+    const screen = point => ({ x: x + point.x * k, y: y + point.y * k, at: point.at });
+    for (const run of trailRuns(state.points)) {
+      const points = run.map(screen);
+      if (points.length < 2) continue;
+      if (points.length === 2) {
+        ctx.globalAlpha = alpha(points[1].at);
+        ctx.beginPath();
+        ctx.moveTo(points[0].x, points[0].y);
+        ctx.lineTo(points[1].x, points[1].y);
+        ctx.stroke();
+        continue;
+      }
+      let start = points[0];
+      for (let i = 1; i < points.length - 1; i++) {
+        const control = points[i];
+        const next = points[i + 1];
+        const end = { x: (control.x + next.x) / 2, y: (control.y + next.y) / 2 };
+        ctx.globalAlpha = alpha(control.at);
+        ctx.beginPath();
+        ctx.moveTo(start.x, start.y);
+        ctx.quadraticCurveTo(control.x, control.y, end.x, end.y);
+        ctx.stroke();
+        start = end;
+      }
+      const last = points.at(-1);
+      ctx.globalAlpha = alpha(last.at);
       ctx.beginPath();
-      ctx.moveTo(x + a.x * k, y + a.y * k);
-      ctx.lineTo(x + b.x * k, y + b.y * k);
+      ctx.moveTo(start.x, start.y);
+      ctx.lineTo(last.x, last.y);
       ctx.stroke();
     }
-    const head = state.target?.kind === "board" ? state.target : state.points.at(-1);
-    if (!head || (state.target?.kind === "control" || state.element)) return;
-    ctx.globalAlpha = state.target?.kind === "board" ? 1 : 1 - (now - head.at) / TRAIL_MS;
-    ctx.beginPath();
-    ctx.arc(x + head.x * k, y + head.y * k, 4, 0, Math.PI * 2);
-    ctx.fill();
     ctx.globalAlpha = 1;
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = "#fff";
-    if (state.target?.kind === "board") ctx.stroke();
   }
 
   function render(now) {
@@ -267,6 +401,7 @@ export function createLaserController(host) {
     setArmed(false);
     pointers.clear();
     applyHighlights(new Map());
+    clearControlFrames();
     layer?.remove();
     layer = null;
     if (frame != null) win.cancelAnimationFrame(frame);

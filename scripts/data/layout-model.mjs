@@ -10,8 +10,7 @@ const anchorPosition = () => new fields.NumberField({ required: true, min: 0, ma
  * Cards store explicit sizing intent instead of derived width/height. In automatic
  * mode every client measures content and derives the rendered box; in manual mode
  * `sizing.width` and `sizing.minHeight` are the user's overrides. `autoSizeOrigin`
- * is the stable world point of the main pin (a virtual top-center point when the
- * main pin is disabled) used to keep the pin fixed while automatic dimensions change.
+ * is the world point of the main pin. Both modes position the rendered paper around it.
  */
 export default class LayoutModel extends foundry.abstract.TypeDataModel {
   static defineSchema() {
@@ -27,9 +26,11 @@ export default class LayoutModel extends foundry.abstract.TypeDataModel {
         y: new fields.NumberField({ required: true }),
         width: new fields.NumberField({ required: true, min: 480, max: 8192 }),
         height: new fields.NumberField({ required: true, min: 480, max: 8192 }),
+        name: new fields.StringField({ required: false, blank: false, initial: "Board" }),
         createdBy: new fields.StringField({ required: true })
       }), { required: false, initial: () => ({}) }),
       cards: new fields.TypedObjectField(new fields.SchemaField({
+        boardId: new fields.StringField({ required: false, blank: true, initial: "" }),
         layer: new fields.NumberField({ required: true, integer: true, min: -5, max: 5, initial: 0 }),
         x: new fields.NumberField({ required: true, initial: 0 }),
         y: new fields.NumberField({ required: true, initial: 0 }),
@@ -60,6 +61,7 @@ export default class LayoutModel extends foundry.abstract.TypeDataModel {
         }), { required: false, initial: () => ({}) })
       })),
       labels: new fields.TypedObjectField(new fields.SchemaField({
+        boardId: new fields.StringField({ required: false, blank: true, initial: "" }),
         text: new fields.StringField({ required: true, blank: true, initial: "" }),
         x: new fields.NumberField({ required: true, initial: 0 }),
         y: new fields.NumberField({ required: true, initial: 0 }),
@@ -70,6 +72,7 @@ export default class LayoutModel extends foundry.abstract.TypeDataModel {
         corner: new fields.StringField({ required: false, choices: STAMP_CORNERS, initial: DEFAULT_STAMP_CORNER })
       })),
       pins: new fields.TypedObjectField(new fields.SchemaField({
+        boardId: new fields.StringField({ required: false, blank: true, initial: "" }),
         createdBy: new fields.StringField({ required: false, blank: true, initial: "" }),
         noteId: new fields.StringField({ required: false, blank: true, initial: "" }),
         x: new fields.NumberField({ required: true }),
@@ -81,6 +84,7 @@ export default class LayoutModel extends foundry.abstract.TypeDataModel {
       pinLinks: new fields.TypedObjectField(new fields.SchemaField({
         source: new fields.StringField({ required: true }),
         target: new fields.StringField({ required: true }),
+        createdBy: new fields.StringField({ required: false, blank: true, initial: "" }),
         label: new fields.StringField({ required: false, initial: "" }),
         color: new fields.StringField({ required: false, initial: "" }),
         secondaryColor: new fields.StringField({ required: false, initial: "" }),

@@ -16,7 +16,7 @@ export default class HistoryModel extends foundry.abstract.TypeDataModel {
         at: new fields.NumberField({ required: true }),
         authorId: new fields.StringField({ required: true }),
         revision: new fields.NumberField({ required: true, integer: true, min: 0, initial: 0 }),
-        body: new fields.StringField({ required: true, blank: true, initial: "" })
+        body: new fields.StringField({ required: true, blank: true, initial: "", trim: false })
       })))
     };
   }

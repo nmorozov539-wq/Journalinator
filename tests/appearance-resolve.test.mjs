@@ -156,6 +156,31 @@ test("built-in background, note, link and pin defaults resolve offline", () => {
   assert.deepEqual(pin.value.attachment, { x: 0.5, y: 0.5 });
 });
 
+test("missing shadow and pin definitions fall back to the same recipes as built-ins", () => {
+  const empty = makeRegistry({ builtins: false }).registry;
+  const builtins = makeRegistry().registry;
+
+  const fallbackShadow = resolve(noteTarget, {
+    note: { effects: { shadow: { definitionId: "test:missing-shadow" } } }
+  }, { registry: empty });
+  const builtinShadow = resolve(noteTarget, {
+    note: { effects: { shadow: { definitionId: "journalinator:shadow-paper" } } }
+  }, { registry: builtins });
+  assert.deepEqual(fallbackShadow.value.note.effects.shadow.layers,
+    builtinShadow.value.note.effects.shadow.layers);
+  assert.deepEqual(fallbackShadow.value.note.effects.shadow.layers, [
+    { x: 2, y: 5, blur: 4, spread: 0, color: "#000000", opacity: 0.35 },
+    { x: 7, y: 12, blur: 12, spread: 0, color: "#000000", opacity: 0.18 }
+  ]);
+
+  const fallbackPin = resolve(pinTarget, { pin: {} }, { registry: empty });
+  const builtinPin = resolve(pinTarget, { pin: {} }, { registry: builtins });
+  assert.deepEqual(fallbackPin.value, builtinPin.value);
+  assert.deepEqual(fallbackPin.value.artwork, { type: "builtin", style: "enamel" });
+  assert.deepEqual(fallbackPin.value.size, { width: 56, height: 56 });
+  assert.deepEqual(fallbackPin.value.attachment, { x: 0.5, y: 0.5 });
+});
+
 test("literal, swatch and palette colours resolve to opaque hex with stored fallbacks", () => {
   const { registry } = makeRegistry();
   registry.register({

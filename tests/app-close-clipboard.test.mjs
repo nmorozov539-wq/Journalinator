@@ -16,6 +16,7 @@ globalThis.removeEventListener = dom.window.removeEventListener.bind(dom.window)
 const gm = makeUser("AppCloseGM000001", { isGM: true });
 const env = installFoundry({ user: gm, users: [gm] });
 const containers = await makeContainers(env);
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
 foundry.applications = {
   api: {
     ApplicationV2: class {
@@ -34,8 +35,6 @@ const { buildClipboardTransfer } = await import("../scripts/private-transfer.mjs
 const { sharedSourceExpectation } = await import("../scripts/clipboard-model.mjs");
 const { layoutPage } = await import("../scripts/socket/core.mjs");
 const { clipboardService } = await import("../scripts/clipboard-service.mjs");
-const { bindMessageHandler } = await import("../scripts/socket/transport.mjs");
-const { handleMessage } = await import("../scripts/socket/router.mjs");
 
 async function sourceCut() {
   const note = await JournalEntryPage.create({
@@ -110,11 +109,6 @@ test("T1 actual JournalApp close disarms Cut before deferred shared-editor teard
   const editorStarted = new Promise(resolve => { startedEditor = resolve; });
   const editorPending = new Promise(resolve => { releaseEditor = resolve; });
   app._sharedEditor().deactivate = () => { startedEditor(); return editorPending; };
-  let removals = 0;
-  bindMessageHandler(async (message, sender) => {
-    if (message.type === "clipboardRemoveShared") removals += 1;
-    return handleMessage(message, sender);
-  });
   try {
     const operation = app._clipboard.pasteState(state, destination.host, destination.canvas);
     await destination.began;
@@ -123,13 +117,13 @@ test("T1 actual JournalApp close disarms Cut before deferred shared-editor teard
     await editorStarted;
     destination.release({ ok: true, noteIds: ["AppCloseDestNote"], freePinRefs: [] });
     const result = await operation;
-    assert.equal(result.cancelled, true);
+    assert.equal(result.ok, false, "closed Cut does not proceed to private cleanup");
     assert.equal(notesStorePage(note.id).system.deleted ?? null, null, "shared source stays live");
-    assert.equal(removals, 0, "no source-removal request is issued during close");
+    const layout = layoutPage(containers.shared).system;
+    assert.ok(layout.cards[note.id], "no source-removal write is issued during close");
     releaseEditor();
     await closing;
   } finally {
-    bindMessageHandler(handleMessage);
     clipboardService.clear();
   }
 });
@@ -144,11 +138,6 @@ test("T1 actual JournalApp close disarms Cut before deferred private-workspace d
   const privateStarted = new Promise(resolve => { startedPrivate = resolve; });
   const privatePending = new Promise(resolve => { releasePrivate = resolve; });
   app._privateWorkspace().destroy = () => { startedPrivate(); return privatePending; };
-  let removals = 0;
-  bindMessageHandler(async (message, sender) => {
-    if (message.type === "clipboardRemoveShared") removals += 1;
-    return handleMessage(message, sender);
-  });
   try {
     const operation = app._clipboard.pasteState(state, destination.host, destination.canvas);
     await destination.began;
@@ -157,13 +146,13 @@ test("T1 actual JournalApp close disarms Cut before deferred private-workspace d
     await privateStarted;
     destination.release({ ok: true, noteIds: ["AppCloseDestNote2"], freePinRefs: [] });
     const result = await operation;
-    assert.equal(result.cancelled, true);
+    assert.equal(result.ok, false, "closed Cut does not proceed to private cleanup");
     assert.equal(notesStorePage(note.id).system.deleted ?? null, null);
-    assert.equal(removals, 0);
+    assert.ok(layoutPage(containers.shared).system.cards[note.id],
+      "no source-removal write is issued during private teardown");
     releasePrivate();
     await closing;
   } finally {
-    bindMessageHandler(handleMessage);
     clipboardService.clear();
   }
 });

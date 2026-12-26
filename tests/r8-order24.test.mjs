@@ -132,11 +132,11 @@ test("deleting a moving link removes its spring from the moving set without thro
   console.error = (...args) => errors.push(args);
   try {
     canvas.update(board.notes, board.layout);
-    // A card move retargets the connected threads with animation, so at least one spring is live.
+    // Thread spring animation is currently disabled: card moves settle without a moving set.
     const moved = structuredClone(board.layout);
     moved.cards[board.notes[1]._id].x += 180;
     canvas.update(board.notes, moved);
-    assert.ok(canvas.movingThreads.size > 0, "the moved cards left springs animating");
+    assert.equal(canvas.movingThreads.size, 0, "thread spring animation is disabled");
 
     const removed = board.notes[0].system.links[0].id;
     const notes = board.notes.map(note => ({

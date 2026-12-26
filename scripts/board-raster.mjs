@@ -181,7 +181,7 @@ export function boardDrawPlan(width, height) {
 
 export function boardImageMarkup(width, height) {
   const w=Math.ceil(width), h=Math.ceil(height);
-  return `<img class="jn-board-art" width="${w}" height="${h}" alt="" aria-hidden="true" draggable="false" decoding="async" style="width:${w}px;height:${h}px;max-width:none;max-height:none">`;
+  return `<img class="jn-board-art" width="${w}" height="${h}" alt="" aria-hidden="true" draggable="false" decoding="async" style="width:${w}px;height:${h}px;max-width:none;max-height:none"><canvas class="jn-board-art jn-board-bitmap" aria-hidden="true" style="width:${w}px;height:${h}px"></canvas>`;
 }
 
 const cancelled = () => Object.assign(new Error('Board render superseded'), { name:'AbortError' });
@@ -204,7 +204,7 @@ const sources = new BoardResourceCache({ limit:SOURCE_CACHE_BYTES, load:async (f
 
 let renderQueue = Promise.resolve();
 export async function composeBoard(width, height, { acquireSource, createCanvas, wanted=()=>true,
-  rasterWidth=Math.ceil(width),rasterHeight=Math.ceil(height) } = {}) {
+  rasterWidth=Math.ceil(width),rasterHeight=Math.ceil(height), output="blob" } = {}) {
   acquireSource ??= file => sources.acquire(file);
   createCanvas ??= (w,h) => typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(w,h)
     : Object.assign(document.createElement('canvas'), { width:w, height:h });
@@ -252,6 +252,13 @@ export async function composeBoard(width, height, { acquireSource, createCanvas,
       } finally { source.release(); }
     }
     if (!wanted()) throw cancelled();
+    if (output === "bitmap") {
+      try { return await createImageBitmap(canvas); }
+      catch (error) {
+        if (!wanted()) throw cancelled();
+        // Some renderers cannot snapshot an OffscreenCanvas. Use the existing PNG path.
+      }
+    }
     return canvas.convertToBlob ? await canvas.convertToBlob({type:'image/png'})
       : await new Promise((resolve,reject) => canvas.toBlob(blob => blob ? resolve(blob)
         : reject(new Error('Board image encoding failed')), 'image/png'));
@@ -265,11 +272,17 @@ export const boardArtworkCache = new BoardResourceCache({ limit:ARTWORK_CACHE_BY
   load:(_key,{width,height,rasterWidth=Math.ceil(width),rasterHeight=Math.ceil(height)},wanted) => {
     const work=async()=>{
       try {
-        const blob=await composeBoard(width,height,{wanted,rasterWidth,rasterHeight});
-        if (!wanted()) throw cancelled();
-        const url=URL.createObjectURL(blob);
-        return { value:url, cost:rasterWidth*rasterHeight*4,
-          dispose:()=>URL.revokeObjectURL(url) };
+        // Keep composed pixels in a bitmap. PNG encoding and image decoding add
+        // seconds to first display on software-rendered clients.
+        const artwork=await composeBoard(width,height,{wanted,rasterWidth,rasterHeight,output:"bitmap"});
+        if (!wanted()) { artwork.close?.(); throw cancelled(); }
+        if (artwork instanceof Blob) {
+          const url=URL.createObjectURL(artwork);
+          return { value:url, cost:rasterWidth*rasterHeight*4,
+            dispose:()=>URL.revokeObjectURL(url) };
+        }
+        return { value:artwork, cost:rasterWidth*rasterHeight*4,
+          dispose:()=>artwork.close() };
       } finally { sources.clearUnused(); }
     };
     // At most one temporary board-sized canvas is allocated across both workspaces.

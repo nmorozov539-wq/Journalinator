@@ -143,7 +143,9 @@ export function createRouteController(host) {
     const attachment = resolveAttachment(note);
     const main = host._cardAnchor(note._id, MAIN_ANCHOR_ID);
     let routeReason = "";
-    if (!host._pinsOn() || !attachment.mainPinEnabled || !isMainAnchor(main)) {
+    if (!host._pinsOn()) {
+      routeReason = "JN.Route.PinsDisabled";
+    } else if (!attachment.mainPinEnabled || !isMainAnchor(main)) {
       routeReason = "JN.Route.PinOff";
     } else if ((link.routeAnchors?.length ?? 0) >= MAX_ROUTE_ANCHORS) {
       // The server caps a routed thread; disable the action before the user can request it.
