@@ -70,7 +70,10 @@ test("startup provisioning binds separate owner-only pages and repeats without c
     assert.notEqual(workspace.id, outbox.id);
     assert.equal(privateStore.pages().includes(outbox), false);
     assert.deepEqual(workspace.ownership, { default: 0, [user.id]: 3 });
-    assert.deepEqual(outbox.ownership, { default: 0, [user.id]: 3 });
+    const other = user === alice ? bob : alice;
+    assert.deepEqual(outbox.ownership, {
+      default: 0, [user.id]: 3, [other.id]: 2
+    });
   }
   const alicePage = privateStore.findActive(alice.id);
   const data = privateStore.read(alicePage);
@@ -87,7 +90,9 @@ test("missing outbox is repaired under its registered ID; missing workspace is r
   await containers.private.pages.get(binding.outboxPageId).delete();
   const repaired = await privateStore.provisionFor(alice);
   assert.equal(repaired.outbox.id, binding.outboxPageId);
-  assert.deepEqual(repaired.outbox.ownership, { default: 0, [alice.id]: 3 });
+  assert.deepEqual(repaired.outbox.ownership, {
+    default: 0, [alice.id]: 3, [bob.id]: 2
+  });
   await privateStore.findById(binding.workspacePageId).delete();
   await assert.rejects(privateStore.provisionFor(alice), /registered private desk is missing/);
   assert.equal(privateStore.findActive(alice.id), null);

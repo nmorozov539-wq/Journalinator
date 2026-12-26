@@ -18,6 +18,7 @@ import {
   updateSavedPinColor
 } from "../pin-colors.mjs";
 import { PIN_SCREEN_HIT_SIZE } from "./pins.mjs";
+import { bindPopoverDismissal } from "../ui-primitives.mjs";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const PIN_STYLE_ORDER = Object.freeze([
@@ -69,6 +70,8 @@ function definitionColorable(definition) {
 }
 
 export function createPinPopoverController(host) {
+  let dismissBinding = null;
+
   /**
    * Explicit selected-pin appearance command for host UI (for example a toolbar dropdown).
    * Tapping a pin never calls this automatically; it is opt-in and read-only aware.
@@ -872,25 +875,23 @@ export function createPinPopoverController(host) {
   }
 
   function bindPinPopoverDismiss() {
+    dismissBinding?.dispose?.();
     const doc = host.root.ownerDocument;
-    host.pinPopoverDismiss = event => {
-      if (!host.pinPopover) return;
-      if (host.pinPopoverElement?.contains?.(event.target)) return;
-      // The chevron/button is the menu's own trigger: its click handler toggles
-      // the surface, so the capture-phase outside-press must not close it first.
-      if (host.pinPopover?.anchor?.contains?.(event.target)) return;
-      if (event.target?.closest?.("dialog, .dialog, .filepicker")) return;
-      closePopover();
-    };
-    host.pinPopoverKeydown = event => {
-      if (event.key !== "Escape" || !host.pinPopover) return;
-      if (event.target?.closest?.("dialog, .dialog, .filepicker")) return;
-      event.preventDefault();
-      event.stopPropagation();
-      closePopover({ restoreFocus: true });
-    };
-    doc.addEventListener("pointerdown", host.pinPopoverDismiss, true);
-    doc.addEventListener("keydown", host.pinPopoverKeydown, true);
+    dismissBinding = bindPopoverDismissal({
+      pointerTarget: doc,
+      keyTarget: doc,
+      isOpen: () => Boolean(host.pinPopover),
+      // The chevron/button is the menu's own trigger: its click handler toggles the
+      // surface, so the capture-phase outside-press must not close it first.
+      contains: target => Boolean(host.pinPopoverElement?.contains?.(target)
+        || host.pinPopover?.anchor?.contains?.(target)),
+      ignoreOutside: "dialog, .dialog, .filepicker",
+      ignoreEscape: "dialog, .dialog, .filepicker",
+      onOutside: () => closePopover(),
+      onEscape: () => closePopover({ restoreFocus: true })
+    });
+    host.pinPopoverDismiss = dismissBinding.pointerdown;
+    host.pinPopoverKeydown = dismissBinding.keydown;
   }
 
   function openPopover({ mode, context = null, contexts = null, anchor = null, ref = null, resolved = null }) {
@@ -919,15 +920,10 @@ export function createPinPopoverController(host) {
   }
 
   function closePopover({ restoreFocus = false } = {}) {
-    const doc = host.root.ownerDocument;
-    if (host.pinPopoverDismiss) {
-      doc.removeEventListener("pointerdown", host.pinPopoverDismiss, true);
-      host.pinPopoverDismiss = null;
-    }
-    if (host.pinPopoverKeydown) {
-      doc.removeEventListener("keydown", host.pinPopoverKeydown, true);
-      host.pinPopoverKeydown = null;
-    }
+    dismissBinding?.dispose?.();
+    dismissBinding = null;
+    host.pinPopoverDismiss = null;
+    host.pinPopoverKeydown = null;
     const state = host.pinPopover;
     host.pinPopover = null;
     const el = host.pinPopoverElement;

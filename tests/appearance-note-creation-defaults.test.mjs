@@ -1,4 +1,4 @@
-import { makeNoteOnTestBoard } from "./board-fixtures.mjs";
+import { makeNoteOnTestBoard, TEST_SUB_BOARDS } from "./board-fixtures.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
@@ -24,6 +24,7 @@ const { Hooks, JournalEntryPage, installFoundry, makeContainers, makeUser } =
 const gm = makeUser("CreationDefaultsGM01", { isGM: true, name: "GM" });
 const env = installFoundry({ user: gm, users: [gm] });
 const containers = await makeContainers(env);
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
 foundry.utils.cleanHTML = html => html;
 foundry.applications = {
   api: {
@@ -42,9 +43,12 @@ foundry.applications = {
 };
 
 const socket = await import("../scripts/socket.mjs");
+const { directEditOwner } = await import("../scripts/socket/direct-editor.mjs");
 const edit = await import("../scripts/edit-session.mjs");
-const { default: JournalApp, quickCreateModel, clipboardEntryForNote, clipboardPasteMessage } =
+const { default: JournalApp, quickCreateModel } =
   await import("../scripts/app/journal-app.mjs");
+const { clipboardService } = await import("../scripts/clipboard-service.mjs");
+const { createClipboardController } = await import("../scripts/app/journal-app/clipboard.mjs");
 const { buildCreationPayload } = await import("../scripts/app/creation-menu.mjs");
 const { viewerCreationAppearance } = await import("../scripts/appearance/creation-defaults.mjs");
 const { createPreferencesAdapter } = await import("../scripts/appearance/adapters/preferences.mjs");
@@ -57,6 +61,31 @@ const NOTE_TYPE = "fvtt-journalinator.note";
 const SKIN = Object.freeze({
   paper: "amber", font: "default", torn: false, backgroundImage: null, tiltSeed: 0
 });
+
+function nativeClipboardForWorkspace(workspace) {
+  const element = document.createElement("div");
+  document.body.append(element);
+  const host = {
+    element,
+    _currentView: () => "private",
+    _privateWorkspace: () => workspace,
+    _sharedCanvas: () => workspace.canvas,
+    _privateEditor: () => workspace.editor,
+    _sharedEditor: () => null,
+    _sharedWritable: () => false,
+    _noteLocked: () => false
+  };
+  const controller = createClipboardController(host, { document });
+  return {
+    host,
+    controller,
+    cleanup() {
+      controller.dispose();
+      clipboardService.clear();
+      element.remove();
+    }
+  };
+}
 const STORED_NOTE = Object.freeze({
   rendererId: "journalinator:auto",
   material: {
@@ -404,20 +433,25 @@ test("createNote stores validated appearance before granting the existing creati
       "the immediate creation reply carries the same canonical data");
     assert.equal(page.system.revision, 0);
     assert.equal(page.system.lastSave, null);
-    assert.ok(reply.lease);
-    assert.equal(edit.leaseFor(reply.noteId)?.leaseToken, reply.lease.leaseToken);
+    assert.equal(Object.hasOwn(reply, "lease"), false,
+      "direct creation stores appearance atomically and opens editing separately");
 
     const otherTab = await socket.requestEditReply({
       type: "beginNoteEdit", noteId: reply.noteId, clientSessionId: "other-create-tab"
     });
-    assert.equal(otherTab.type, "noteEditDenied");
-    assert.equal(otherTab.reason, "locked",
-      "there is no post-create release/reacquire window");
+    assert.equal(otherTab.type, "noteEditGranted");
+    const editedTab = await socket.requestEditReply({
+      type: "beginNoteEdit", noteId: reply.noteId, clientSessionId: "atomic-create-tab"
+    });
+    assert.equal(editedTab.type, "noteEditDenied");
+    assert.equal(editedTab.reason, "locked",
+      "the first editor holds the direct peer lease");
     const events = createdEvents.filter(event => event.noteId === reply.noteId);
     assert.equal(events.length, 1);
     assert.equal(events[0].source, "create");
     assert.equal(events[0].body, "atomic appearance");
     assert.equal(events[0].revision, 0);
+    reply = { ...reply, lease: otherTab.lease };
   } finally {
     if (reply?.lease) {
       await socket.requestEditReply({ type: "endNoteEdit", noteId: reply.noteId, lease: reply.lease });
@@ -500,22 +534,30 @@ test("fresh createNote rejects empty, stale and unknown-version appearance while
     { label: "unknown version", type: "noteCreateRejected", reason: "invalid", page: false, card: false, lease: false }
   ]);
 
+  const { buildClipboardTransfer } = await import("../scripts/private-transfer.mjs");
   const future = {
     version: 99,
     values: { note: RESOLVED_NOTE },
     arbitrary: "copy data remains opaque"
   };
-  await socket.requestWrite({
-    type: "pasteNote",
-    body: "unknown-version paste compatibility",
-    layout: "plain",
-    skin: { ...SKIN },
-    appearance: future,
-    x: 200,
-    y: 200
+  const sourceReply = await socket.requestEditReply(createMessage({
+    body: "unknown-version paste compatibility source", x: 200, y: 200
+  }));
+  assert.equal(sourceReply.type, "noteCreated");
+  const source = containers.shared.pages.get(sourceReply.noteId);
+  source.system.appearance = future;
+  const transfer = buildClipboardTransfer({
+    kind: "shared", pages: containers.shared.pages, layout
+  }, { noteIds: [source.id], freePinIds: [], fromUserId: gm.id });
+  const pastedReply = await socket.requestEditReply({
+    type: "clipboardPasteShared",
+    operationId: "UnknownVersionPaste01",
+    transfer,
+    placement: { x: 260, y: 260 },
+    offset: { x: 0, y: 0 }
   });
-  const pasted = [...containers.shared.pages.values()].find(page =>
-    page.type === NOTE_TYPE && page.system.body === "unknown-version paste compatibility");
+  assert.equal(pastedReply.type, "clipboardPasteApplied");
+  const pasted = containers.shared.pages.get(pastedReply.noteIds[0]);
   assert.ok(pasted);
   assert.deepEqual(pasted.system.appearance, future);
 });
@@ -526,8 +568,9 @@ test("JournalApp shared menu and quick creation copy stored defaults once withou
   game.journalinator = { appearance: fake.api };
   const { app, host } = await mountApp();
   const leaseEvents = [];
-  const beganId = Hooks.on("journalinatorNoteEditBegan", event => leaseEvents.push(["began", event.noteId]));
-  const endedId = Hooks.on("journalinatorNoteEditEnded", event => leaseEvents.push(["ended", event.noteId]));
+  const beganId = Hooks.on("journalinatorEditStateChanged", (noteId, state) => {
+    if (state?.lease) leaseEvents.push(["began", noteId]);
+  });
   try {
     const pagesBefore = new Set(containers.shared.pages.keys());
     chooseCreation(host, "document");
@@ -537,6 +580,7 @@ test("JournalApp shared menu and quick creation copy stored defaults once withou
     assert.ok(menuNote);
     assert.equal(menuNote.system.body, "", "direct creation makes the one ordinary note");
     assert.deepEqual(menuNote.system.appearance, creationEnvelope());
+    assert.equal(await waitFor(() => directEditOwner(menuNote.id)?.userId === gm.id), true);
     assert.deepEqual(leaseEvents.filter(([, id]) => id === menuNote.id), [["began", menuNote.id]],
       "the creation grant continues directly into the editor");
 
@@ -553,8 +597,7 @@ test("JournalApp shared menu and quick creation copy stored defaults once withou
     assert.equal(applyCalls.length, 0,
       "creation never performs a post-create appearance mutation");
   } finally {
-    Hooks.off("journalinatorNoteEditBegan", beganId);
-    Hooks.off("journalinatorNoteEditEnded", endedId);
+    Hooks.off("journalinatorEditStateChanged", beganId);
     closeApp(app, host);
     game.journalinator = {};
   }
@@ -566,8 +609,9 @@ test("Blank and empty-quick creation keep one editor lease and issue no post-cre
   game.journalinator = { appearance: fake.api };
   const { app, host } = await mountApp();
   const leaseEvents = [];
-  const beganId = Hooks.on("journalinatorNoteEditBegan", event => leaseEvents.push(["began", event.noteId]));
-  const endedId = Hooks.on("journalinatorNoteEditEnded", event => leaseEvents.push(["ended", event.noteId]));
+  const beganId = Hooks.on("journalinatorEditStateChanged", (noteId, state) => {
+    if (state?.lease) leaseEvents.push(["began", noteId]);
+  });
   const newNotes = before => [...containers.shared.pages.values()].filter(page =>
     page.type === NOTE_TYPE && !before.has(page.id));
   try {
@@ -577,6 +621,7 @@ test("Blank and empty-quick creation keep one editor lease and issue no post-cre
       && host.querySelector(".jn-editing textarea.jn-source-input")), true);
     const blank = newNotes(before)[0];
     assert.deepEqual(blank.system.appearance, creationEnvelope());
+    assert.equal(await waitFor(() => directEditOwner(blank.id)?.userId === gm.id), true);
     assert.deepEqual(leaseEvents.filter(([, id]) => id === blank.id), [["began", blank.id]],
       "Blank acquires only the editor lease; no default-write lease precedes it");
     assert.equal(applyCalls.length, 0);
@@ -587,13 +632,13 @@ test("Blank and empty-quick creation keep one editor lease and issue no post-cre
       && host.querySelector(".jn-editing textarea.jn-source-input")), true);
     const emptyQuick = newNotes(before)[0];
     assert.deepEqual(emptyQuick.system.appearance, creationEnvelope());
+    assert.equal(await waitFor(() => directEditOwner(emptyQuick.id)?.userId === gm.id), true);
     assert.deepEqual(leaseEvents.filter(([, id]) => id === emptyQuick.id), [["began", emptyQuick.id]],
       "empty quick creation has no release/reacquire or helper-write lease");
     assert.equal(applyCalls.length, 0,
       "neither Blank path sends a post-create appearance command");
   } finally {
-    Hooks.off("journalinatorNoteEditBegan", beganId);
-    Hooks.off("journalinatorNoteEditEnded", endedId);
+    Hooks.off("journalinatorEditStateChanged", beganId);
     closeApp(app, host);
     game.journalinator = {};
   }
@@ -647,6 +692,12 @@ test("private copy/paste preserves copied appearance instead of applying fresh-n
     resolveNoteCreationAppearance: () => creationEnvelope(SECOND_STORED_NOTE)
   });
   workspace.setPage(page);
+  const slot = document.createElement("div");
+  slot.style.width = "900px";
+  slot.style.height = "700px";
+  document.body.append(slot);
+  workspace.renderInto(slot);
+  const nativeClipboard = nativeClipboardForWorkspace(workspace);
   try {
     const { note, card } = makeNoteOnTestBoard(privateStore, {
       body: "Copied private note",
@@ -657,22 +708,34 @@ test("private copy/paste preserves copied appearance instead of applying fresh-n
       x: 0,
       y: 0
     });
+    workspace.workspace.layout.subBoards = structuredClone(TEST_SUB_BOARDS);
     workspace.workspace.notes[note.id] = note;
     workspace.workspace.layout.cards[note.id] = card;
     await privateStore.save(page, workspace.workspace, privateStore.flags(page).rev);
     workspace.reloadWorkspace();
+    workspace.canvas.selection.setSelection([note.id], note.id, [], [], []);
 
-    assert.equal(workspace.copyNotes([note.id]), true);
-    const ids = await workspace.pasteClipboard({ x: 300, y: 0 });
-    assert.equal(ids.length, 1);
-    const copied = privateStore.read(page).notes[ids[0]];
-    assert.deepEqual(copied.appearance, creationEnvelope());
-    assert.notDeepEqual(copied.appearance, creationEnvelope(SECOND_STORED_NOTE));
-    assert.equal(copied.creationTypeId, "profile",
+    const copied = nativeClipboard.controller.prepareSelection();
+    assert.equal(copied.ok, true, "native clipboard captures the selected private note");
+    const state = clipboardService.current;
+    assert.ok(state?.transfer, "clipboard service holds the native graph transfer");
+    assert.deepEqual(state.transfer.notes[0].note.appearance, creationEnvelope(),
+      "native transfer carries the copied appearance");
+    const pasted = await nativeClipboard.controller.pasteState(
+      state, nativeClipboard.host, workspace.canvas
+    );
+    assert.equal(pasted.ok, true);
+    assert.equal(pasted.noteIds.length, 1);
+    const copiedNote = privateStore.read(page).notes[pasted.noteIds[0]];
+    assert.deepEqual(copiedNote.appearance, creationEnvelope());
+    assert.notDeepEqual(copiedNote.appearance, creationEnvelope(SECOND_STORED_NOTE));
+    assert.equal(copiedNote.creationTypeId, "profile",
       "private copy/paste preserves creation provenance");
     assert.deepEqual(privateStore.read(page).notes[note.id].appearance, creationEnvelope());
   } finally {
+    nativeClipboard.cleanup();
     workspace.destroy();
+    slot.remove();
     game.user = gm;
   }
 });
@@ -702,9 +765,14 @@ test("shared create stores and replies validated creation provenance outside app
     const event = createdEvents.find(entry => entry.noteId === reply.noteId);
     assert.ok(event, "creation still fires the existing activity hook");
     assert.equal(event.creationTypeId, "document");
-    assert.ok(reply.lease);
-    assert.equal(edit.leaseFor(reply.noteId)?.leaseToken, reply.lease.leaseToken,
-      "provenance does not affect the existing creation lease");
+    assert.equal(Object.hasOwn(reply, "lease"), false);
+    const grant = await socket.requestEditReply({
+      type: "beginNoteEdit", noteId: reply.noteId, clientSessionId: "provenance-create-tab"
+    });
+    assert.equal(grant.type, "noteEditGranted");
+    assert.equal(grant.lease.userId, gm.id,
+      "provenance does not affect the direct editor lease");
+    reply = { ...reply, lease: grant.lease };
   } finally {
     if (reply?.lease) {
       await socket.requestEditReply({ type: "endNoteEdit", noteId: reply.noteId, lease: reply.lease });
@@ -757,57 +825,48 @@ test("private menu creation records provenance and preserves appearance", async 
   }
 });
 
-test("shared copy/paste carries provenance while legacy notes still paste", async () => {
+test("shared copy/paste carries template metadata and provenance through the native transfer", async () => {
   game.user = gm;
   game.journalinator = {};
-  const note = {
-    system: {
-      body: "# Clipboard provenance",
-      layout: "plain",
-      skin: { ...SKIN },
-      template: { id: "document", slots: { title: true } },
-      creationTypeId: "document"
-    }
-  };
-  const entry = clipboardEntryForNote(note);
-  assert.equal(entry.creationTypeId, "document");
-  const message = clipboardPasteMessage(entry);
-  assert.equal(message.creationTypeId, "document");
-  await socket.requestWrite({ ...message, x: 200, y: 200 });
-  const pasted = [...containers.shared.pages.values()].find(page =>
-    page.type === NOTE_TYPE && page.system.body === "# Clipboard provenance");
-  assert.ok(pasted);
-  assert.equal(pasted.system.creationTypeId, "document");
+  const { buildClipboardTransfer } = await import("../scripts/private-transfer.mjs");
+  const layout = containers.shared.pages.get(containers.ids.layoutPage);
+  const provenanceSource = await socket.requestEditReply(createMessage({
+    body: "# Clipboard provenance", layout: "plain",
+    template: { id: "document", slots: { title: true } },
+    creationTypeId: "document", x: 200, y: 200
+  }));
+  assert.equal(provenanceSource.type, "noteCreated");
+  assert.equal(containers.shared.pages.get(provenanceSource.noteId).system.creationTypeId, "document");
+  const provenanceTransfer = buildClipboardTransfer({
+    kind: "shared", pages: containers.shared.pages, layout
+  }, { noteIds: [provenanceSource.noteId], freePinIds: [], fromUserId: gm.id });
+  assert.equal(provenanceTransfer.notes[0].note.creationTypeId, "document");
+  assert.equal(provenanceTransfer.notes[0].note.template.id, "document",
+    "native transfer carries template metadata");
+  const pasted = await socket.requestEditReply({
+    type: "clipboardPasteShared", operationId: "ClipboardProv0001",
+    transfer: provenanceTransfer, placement: { x: 500, y: 200 }, offset: { x: 0, y: 0 }
+  });
+  assert.equal(pasted.type, "clipboardPasteApplied");
+  const pastedPage = containers.shared.pages.get(pasted.noteIds[0]);
+  assert.equal(pastedPage.system.creationTypeId, "document");
 
-  const legacy = {
-    system: {
-      body: "# Legacy template provenance",
-      layout: "plain",
-      skin: { ...SKIN },
-      template: { id: "profile" }
-    }
-  };
-  const legacyEntry = clipboardEntryForNote(legacy);
-  assert.equal(legacyEntry.creationTypeId, "profile",
-    "an older note falls back to its valid built-in template id");
-  await socket.requestWrite({ ...clipboardPasteMessage(legacyEntry), x: 200, y: 200 });
-  const fallback = [...containers.shared.pages.values()].find(page =>
-    page.type === NOTE_TYPE && page.system.body === "# Legacy template provenance");
-  assert.ok(fallback);
-  assert.equal(fallback.system.creationTypeId, "profile");
-
-  const unprovenanced = {
-    system: {
-      body: "# No provenance paste",
-      layout: "plain",
-      skin: { ...SKIN }
-    }
-  };
-  const unprovenancedEntry = clipboardEntryForNote(unprovenanced);
-  assert.equal(Object.hasOwn(unprovenancedEntry, "creationTypeId"), false);
-  await socket.requestWrite({ ...clipboardPasteMessage(unprovenancedEntry), x: 200, y: 200 });
-  const plain = [...containers.shared.pages.values()].find(page =>
-    page.type === NOTE_TYPE && page.system.body === "# No provenance paste");
-  assert.ok(plain, "a note without provenance still copies and pastes");
+  const fallbackSource = await socket.requestEditReply(createMessage({
+    body: "# No provenance paste", layout: "plain", template: { id: "profile" }, x: 200, y: 260
+  }));
+  assert.equal(fallbackSource.type, "noteCreated");
+  const plainTransfer = buildClipboardTransfer({
+    kind: "shared", pages: containers.shared.pages, layout
+  }, { noteIds: [fallbackSource.noteId], freePinIds: [], fromUserId: gm.id });
+  assert.equal(plainTransfer.notes[0].note.template.id, "profile",
+    "native transfer preserves template metadata without stored provenance");
+  assert.equal(Object.hasOwn(plainTransfer.notes[0].note, "creationTypeId"), false,
+    "the native transfer never invents creation provenance");
+  const plainPasted = await socket.requestEditReply({
+    type: "clipboardPasteShared", operationId: "ClipboardPlain0001",
+    transfer: plainTransfer, placement: { x: 500, y: 260 }, offset: { x: 0, y: 0 }
+  });
+  assert.equal(plainPasted.type, "clipboardPasteApplied");
+  const plain = containers.shared.pages.get(plainPasted.noteIds[0]);
   assert.equal(Object.hasOwn(plain.system, "creationTypeId"), false);
 });

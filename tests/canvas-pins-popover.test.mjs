@@ -212,3 +212,22 @@ test("popover refresh keeps scroll and control focus, and close restores trigger
     cleanup(canvas);
   }
 });
+
+test("closePinPopover forwards focus restoration to the pin popover controller", () => {
+  const { canvas } = makeCanvas();
+  const anchor = document.createElement("button");
+  anchor.type = "button";
+  document.body.append(anchor);
+  try {
+    canvas.pins.clearSelection();
+    assert.equal(canvas.openPinDefaults(anchor), true);
+    anchor.blur();
+    canvas.closePinPopover({ restoreFocus: true });
+    assert.equal(canvas.pinPopoverElement.hidden, true);
+    assert.equal(document.activeElement, anchor,
+      "the canvas seam preserves the caller's restore-focus request");
+  } finally {
+    anchor.remove();
+    cleanup(canvas);
+  }
+});

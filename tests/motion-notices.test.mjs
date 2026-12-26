@@ -17,6 +17,9 @@ const env = installFoundry({ user: gm, users: [gm] });
 foundry.applications = { api: { DialogV2: { confirm: async () => true, prompt: async () => null, wait: async () => null } } };
 const { default: JournalCanvas } = await import("../scripts/app/canvas.mjs");
 const { createUndoController } = await import("../scripts/app/journal-app/undo.mjs");
+const { createActionRegistry } = await import("../scripts/app/actions/registry.mjs");
+const { createActionDispatcher } = await import("../scripts/app/actions/dispatcher.mjs");
+const { DEFAULT_BINDING_ACTIONS } = await import("../scripts/app/actions/keybindings.mjs");
 const { layoutMotionRejectionReason } = await import("../scripts/visual-boards.mjs");
 const { motionRejectionNoticeKey } = await import("../scripts/app/canvas/motion-notices.mjs");
 
@@ -111,7 +114,7 @@ test("a note changed while dragging explains the stale refusal", () => {
   } finally { cleanup(); }
 });
 
-test("deleting an occupied board warns that notes are still on it", () => {
+test("deleting an occupied board warns that notes are still on it", async () => {
   const { canvas, cleanup } = mount({ n: card(300, 300) });
   const host = document.createElement("div");
   document.body.append(host);
@@ -126,16 +129,27 @@ test("deleting an occupied board warns that notes are still on it", () => {
     _warnIncompatible: () => assert.fail("unexpected incompatible warning"),
     _warnLocked: () => assert.fail("unexpected lock warning")
   });
+  const registry = createActionRegistry([{
+    id: "canvas.delete",
+    defaultBindings: DEFAULT_BINDING_ACTIONS["canvas.delete"],
+    run: () => controller.deleteActiveSelection()
+  }]);
+  const dispatcher = createActionDispatcher({
+    registry, host: { element: host }, document, platform: globalThis.navigator
+  });
   try {
     canvas.visualBoards.selectedId = "a";
-    controller.bindGlobalKeydown();
-    canvas.root.dispatchEvent(new dom.window.KeyboardEvent("keydown", {
-      key: "Delete", bubbles: true, cancelable: true
-    }));
+    const event = new dom.window.KeyboardEvent("keydown", {
+      key: "Delete", code: "Delete", bubbles: true, cancelable: true
+    });
+    canvas.root.dispatchEvent(event);
+    await dispatcher.dispatch(event);
+    assert.equal(event.defaultPrevented, true);
     assert.equal(lastWarning(), game.i18n.localize("JN.Board.Occupied"));
     assert.match(lastWarning(), /notes/i);
   } finally {
-    controller.disposeKeydown();
+    dispatcher.dispose();
+    controller.dispose();
     host.remove();
     cleanup();
   }

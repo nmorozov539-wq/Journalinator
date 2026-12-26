@@ -26,11 +26,11 @@ For a manual install, extract the release's `fvtt-journalinator` folder into `<F
 
 ## Before you use it in a campaign
 
-- **Back up your world.** Once the GM finishes the one-time setup, players can edit the shared desk without a GM online. This gives them owner access to all of it, including other players' notes.
+- **Back up your world.** The GM must explicitly allow shared player editing in the world settings: **Allow players to edit the Main desk** is off by default. On a fresh world the GM is offered a confirmation dialog with the same warning; declining or dismissing grants nothing. Enabling it gives every participating player ownership of all Main desk notes, including other players' notes, so players can edit the shared desk from their own clients with no GM online. Disabling the setting, or revoking it, restores the earlier recorded permissions.
 - **Private desks are not secret.** Other players cannot open them in the app, but Foundry still sends their text to every connected client. Don't keep secrets there.
 - **Older data is not converted.** Journals from an earlier data format open read-only and are left unchanged.
 
-Worlds that used the module before keep GM-relay editing until a GM changes **Game Settings → Journalinator → Main desk write mode**.
+Independent editing is the only shared-writing path. There is no separate relay mode or write-mode selector; the GM's **Allow players to edit the Main desk** setting controls the grant, and turning it off restores the recorded earlier permissions.
 
 ## Guides
 

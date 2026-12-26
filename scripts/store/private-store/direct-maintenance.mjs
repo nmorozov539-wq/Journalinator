@@ -461,7 +461,7 @@ async function pruneOwnDirectOutbox({
  * One owner maintenance pass: local actor only, no GM requirement, no imports, no regrants.
  */
 export async function maintainDirectOutbox(delivery, {
-  actorId, now = Date.now(), sharedId = null, direct = false, users = []
+  actorId, now = Date.now(), sharedId = null, users = []
 }) {
   const outcome = {
     skipped: false,
@@ -470,7 +470,7 @@ export async function maintainDirectOutbox(delivery, {
     prunedOffers: 0,
     prunedDecisions: 0
   };
-  if (!direct || typeof actorId !== "string" || !actorId) {
+  if (typeof actorId !== "string" || !actorId) {
     outcome.skipped = true;
     return outcome;
   }

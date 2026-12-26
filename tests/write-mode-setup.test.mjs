@@ -1,96 +1,343 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import * as writeMode from "../scripts/store/write-mode.mjs";
 import {
-  defaultWriteMode, initializeWriteMode, offerDirectMode
-} from "../scripts/store/write-mode-setup.mjs";
-import {
-  MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT, WRITE_MODE_RELAY, readWriteMode
-} from "../scripts/store/write-mode.mjs";
+  ALLOW_PLAYERS_EDIT_SETTING, DIRECT_BACKUP_SETTING, allowPlayersEditMainDesk,
+  directModeSetupStatus, directModeWritable, ensureFreshSharedEditingConsent,
+  offerFreshSharedEditingConsent, reconcileDirectPermissions, registerDirectPermissionSettings,
+  revokeDirectPermissions
+} from "../scripts/store/direct-permissions.mjs";
 import { noGmBannerHTML } from "../scripts/app/notices.mjs";
 import { Hooks, installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
-import { privateStore } from "../scripts/store/private-store.mjs";
 
-function world(values = {}) {
-  const settings = {
-    storage: new Map([["world", { getSetting: key => key === MODULE_ID + ".sharedWriteMode" && values.sharedWriteMode }]]),
-    get: (_, key) => values[key] ?? (key === "sharedWriteMode" ? defaultWriteMode(settings) : null),
-    set: async (_, key, value) => { values[key] = value; }
-  };
-  return { settings, journal: new Map(), canConfigure: () => true };
+const MODULE_ID = "fvtt-journalinator";
+
+function waitFor(check, timeout = 2000) {
+  return new Promise((resolve, reject) => {
+    const started = Date.now();
+    const tick = () => {
+      if (check()) { resolve(true); return; }
+      if (Date.now() - started > timeout) { reject(new Error("timed out waiting for setup")); return; }
+      setTimeout(tick, 5);
+    };
+    tick();
+  });
 }
 
-test("fresh install starts independent and stays independent after creating containers", async () => {
-  const values = {};
-  const w = world(values);
-  assert.equal(readWriteMode(w.settings), "direct");
-  assert.equal(await initializeWriteMode(w), "new");
-  values.containerIds = { shared: "s" };
-  assert.equal(await initializeWriteMode(w), "saved");
-  assert.equal(readWriteMode(w.settings), "direct");
+test("the retired write-mode setting, upgrade helpers and selector copy are gone", () => {
+  for (const name of [
+    "WRITE_MODE_SETTING", "WRITE_MODE_DIRECT", "WRITE_MODE_RELAY", "WRITE_MODES", "readWriteMode"
+  ]) {
+    assert.equal(name in writeMode, false, `${name} must not be exported`);
+  }
+  assert.equal(Object.hasOwn(writeMode, "isDirectWriteMode"), false,
+    "independent editing is the only write model and needs no mode predicate");
+  assert.equal(typeof writeMode.sharedPageOwnership, "function", "common ownership helpers stay");
+  const en = JSON.parse(readFileSync(new URL("../lang/en.json", import.meta.url), "utf8"));
+  const ru = JSON.parse(readFileSync(new URL("../lang/ru.json", import.meta.url), "utf8"));
+  for (const key of [
+    "JN.Settings.WriteMode", "JN.Settings.WriteModeHint",
+    "JN.Settings.WriteModeDirect", "JN.Settings.WriteModeRelay", "JN.Direct.Upgrade"
+  ]) {
+    assert.equal(Object.hasOwn(en, key), false, `${key} must be removed from EN`);
+    assert.equal(Object.hasOwn(ru, key), false, `${key} must be removed from RU`);
+  }
+  assert.match(en["JN.Settings.WriteModeWarning"], /Independent editing/);
+  assert.doesNotMatch(en["JN.Settings.WriteModeWarning"], /direct writes|GM relay/i);
+  assert.match(ru["JN.Settings.WriteModeWarning"], /независимом редактировании/i);
   assert.match(noGmBannerHTML(k => k, true), /SetupNeeded/);
 });
 
-test("saved choices survive startup and skip the upgrade prompt", async () => {
-  for (const sharedWriteMode of ["direct", "gm-relay"]) {
-    const w = world({ sharedWriteMode, containerIds: { shared: "s" } });
-    assert.equal(await initializeWriteMode(w), "saved");
-    await offerDirectMode({ ...w, confirm: () => assert.fail() });
-    assert.equal(readWriteMode(w.settings), sharedWriteMode);
+test("setup warning describes independent editing only", () => {
+  const gm = makeUser("SetupWarnGM00001", { isGM: true, name: "GM" });
+  const alice = makeUser("SetupWarnAlice01", { name: "Alice" });
+  const observer = makeUser("SetupWarnObs0001", { role: 0, name: "Observer" });
+  const status = directModeSetupStatus({ users: [gm, alice, observer] });
+  assert.deepEqual(status.playerIds, [alice.id]);
+  assert.deepEqual(status.excludedUserIds, [observer.id]);
+  assert.equal(status.playerCount, 1);
+  assert.equal(status.text.en.warning,
+    "Warning: with Independent editing, every participating player can edit or delete the ENTIRE Main desk, including notes they did not create. Keep a world backup you can restore.");
+  assert.match(status.text.ru.warning, /независимом редактировании/i);
+});
+
+test("fresh GM setup grants independent owners, records a backup and revokes cleanly", async () => {
+  const gm = makeUser("FreshSetupGM0001", { isGM: true, name: "GM" });
+  const alice = makeUser("FreshSetupAlice1", { name: "Alice" });
+  const bob = makeUser("FreshSetupBob001", { name: "Bob" });
+  const env = installFoundry({ user: gm, users: [gm, alice, bob], worldId: "fresh-setup" });
+  const containers = await makeContainers(env);
+  containers.shared.ownership = { default: 0 };
+  const layout = containers.shared.pages.get(containers.ids.layoutPage);
+  layout.ownership = { default: 0 };
+
+  await game.settings.set(MODULE_ID, ALLOW_PLAYERS_EDIT_SETTING, true);
+  const granted = await reconcileDirectPermissions();
+  assert.equal(granted.ok, true, JSON.stringify(granted));
+  assert.equal("mode" in granted, false, "reconcile no longer reports a write mode");
+  assert.equal(containers.shared.ownership[alice.id], 3);
+  assert.equal(containers.shared.ownership[bob.id], 3);
+  assert.equal(layout.ownership[alice.id], 3);
+  assert.equal(game.settings.get(MODULE_ID, DIRECT_BACKUP_SETTING)?.status, "active");
+
+  const revoked = await revokeDirectPermissions();
+  assert.equal(revoked.ok, true, JSON.stringify(revoked));
+  assert.equal(revoked.restored, true);
+  assert.equal(game.settings.get(MODULE_ID, DIRECT_BACKUP_SETTING), null);
+  assert.equal(Object.hasOwn(containers.shared.ownership, alice.id), false);
+  assert.equal(Object.hasOwn(layout.ownership, alice.id), false);
+});
+
+test("consent setting is GM-visible, world-scoped, default off and warns about ownership", () => {
+  const gm = makeUser("ConsentRegGM00001", { isGM: true, name: "GM" });
+  installFoundry({ user: gm, users: [gm] });
+  const registrations = new Map();
+  game.settings.register = (moduleId, key, config) => {
+    registrations.set(`${moduleId}.${key}`, config);
+  };
+  let changed = null;
+  registerDirectPermissionSettings({ onConsentChange: value => { changed = value; } });
+  const consent = registrations.get(`${MODULE_ID}.${ALLOW_PLAYERS_EDIT_SETTING}`);
+  assert.ok(consent);
+  assert.equal(consent.scope, "world");
+  assert.equal(consent.config, true);
+  assert.equal(consent.type, Boolean);
+  assert.equal(consent.default, false);
+  assert.equal(consent.name, "JN.Settings.AllowPlayersEditMainDesk");
+  assert.equal(consent.hint, "JN.Settings.AllowPlayersEditMainDeskHint");
+  assert.equal(typeof consent.onChange, "function");
+  consent.onChange(false);
+  assert.equal(changed, false);
+  const backup = registrations.get(`${MODULE_ID}.${DIRECT_BACKUP_SETTING}`);
+  assert.equal(backup.scope, "world");
+  assert.equal(backup.config, false);
+  assert.equal(backup.default, null);
+  const en = JSON.parse(readFileSync(new URL("../lang/en.json", import.meta.url), "utf8"));
+  const ru = JSON.parse(readFileSync(new URL("../lang/ru.json", import.meta.url), "utf8"));
+  assert.match(en["JN.Settings.AllowPlayersEditMainDeskHint"], /all Main desk notes/);
+  assert.match(en["JN.Settings.AllowPlayersEditMainDeskHint"], /Disabling this setting restores/i);
+  assert.match(ru["JN.Settings.AllowPlayersEditMainDeskHint"], /все заметки общего стола/);
+  assert.match(ru["JN.Settings.AllowPlayersEditMainDeskHint"], /Отключение восстанавливает/);
+});
+
+test("fresh setup confirmation only proceeds on explicit accept and never grants on decline or dismiss", async () => {
+  const gm = makeUser("ConsentFlowGM0001", { isGM: true, name: "GM" });
+  const alice = makeUser("ConsentFlowAlice1", { role: 1, name: "Alice" });
+  const observer = makeUser("ConsentFlowObs001", { role: 0, name: "Observer" });
+  const env = installFoundry({ user: gm, users: [gm, alice, observer], worldId: "consent-flow" });
+  const containers = await makeContainers(env);
+  containers.shared.ownership = { default: 0, [gm.id]: 3 };
+  containers.shared.pages.get(containers.ids.layoutPage).ownership = { default: 0, [gm.id]: 3 };
+  const initialOwnership = structuredClone({
+    shared: containers.shared.ownership,
+    layout: containers.shared.pages.get(containers.ids.layoutPage).ownership
+  });
+
+  const calls = [];
+  const outcomes = [false, null, undefined, "yes"];
+  globalThis.foundry.applications = {
+    api: {
+      DialogV2: {
+        confirm: async options => {
+          calls.push(options);
+          return outcomes.shift();
+        }
+      }
+    }
+  };
+
+  for (let index = 0; index < 4; index += 1) {
+    const accepted = await ensureFreshSharedEditingConsent({ game: globalThis.game });
+    assert.equal(accepted, false, "only a literal true resolves consent as accepted");
+    assert.equal(allowPlayersEditMainDesk(game), false);
+    assert.equal(game.settings.get(MODULE_ID, ALLOW_PLAYERS_EDIT_SETTING), null);
+    assert.deepEqual({
+      shared: containers.shared.ownership,
+      layout: containers.shared.pages.get(containers.ids.layoutPage).ownership
+    }, initialOwnership, "declining or dismissing never grants ownership");
+    const refused = await reconcileDirectPermissions();
+    assert.equal(refused.ok, false);
+    assert.equal(refused.reason, "consentRequired");
+  }
+  assert.equal(calls.length, 4);
+  for (const options of calls) {
+    assert.equal(options.window.title, "Allow players to edit the Main desk?");
+    assert.match(options.content, /ENTIRE Main desk/);
+    assert.match(options.content, /Disabling this setting restores/i);
+    assert.match(options.content, /Included: players with role Player or higher \(1\)\./);
+  }
+
+  // A thrown confirmation is also a closed refusal.
+  globalThis.foundry.applications.api.DialogV2.confirm = async () => {
+    throw new Error("confirmation closed");
+  };
+  const originalError = console.error;
+  console.error = () => {};
+  try {
+    assert.equal(await ensureFreshSharedEditingConsent({ game: globalThis.game }), false);
+  } finally {
+    console.error = originalError;
+  }
+  assert.equal(allowPlayersEditMainDesk(game), false);
+
+  // An explicit accept stores consent only; the following reconcile performs the grant.
+  globalThis.foundry.applications.api.DialogV2.confirm = async () => true;
+  assert.equal(await ensureFreshSharedEditingConsent({ game: globalThis.game }), true);
+  assert.equal(allowPlayersEditMainDesk(game), true);
+  assert.deepEqual({
+    shared: containers.shared.ownership,
+    layout: containers.shared.pages.get(containers.ids.layoutPage).ownership
+  }, initialOwnership, "accepting the setting stores consent before any ownership write");
+  const granted = await reconcileDirectPermissions();
+  assert.equal(granted.ok, true, JSON.stringify(granted));
+  assert.equal(containers.shared.ownership[alice.id], 3);
+  assert.equal(containers.shared.pages.get(containers.ids.layoutPage).ownership[alice.id], 3);
+  assert.equal(Object.hasOwn(containers.shared.ownership, observer.id), false);
+});
+
+test("fresh consent stays closed for a non-GM, non-active GM, or follower tab", async () => {
+  const gm = makeUser("ConsentGateGM00001", { isGM: true, name: "GM" });
+  const otherGm = makeUser("ConsentGateGM00002", { isGM: true, name: "Other GM" });
+  const alice = makeUser("ConsentGateAlice01", { role: 1, name: "Alice" });
+  installFoundry({ user: gm, users: [gm, otherGm, alice], worldId: "consent-gate" });
+  let prompts = 0;
+  globalThis.foundry.applications = {
+    api: { DialogV2: { confirm: async () => { prompts += 1; return true; } } }
+  };
+
+  game.user = alice;
+  assert.equal(await ensureFreshSharedEditingConsent(), false);
+  otherGm.active = false;
+  gm.active = false;
+  game.user = gm;
+  assert.equal(await ensureFreshSharedEditingConsent(), false);
+  assert.equal(prompts, 0, "unauthorized clients never reach the confirmation");
+  assert.equal(await offerFreshSharedEditingConsent({ game: globalThis.game }), true,
+    "the helper itself is harmless; callers gate it before storing consent");
+
+  // A follower tab with an active GM still cannot accept setup.
+  gm.active = true;
+  const { startWriteAuthority, resetWriteAuthorityForTests } =
+    await import("../scripts/socket/authority.mjs");
+  startWriteAuthority({
+    isGM: true,
+    lockName: "consent-gate-follower",
+    locks: {
+      request: (_name, options, callback) => {
+        if (options?.ifAvailable) return Promise.resolve(callback?.(null));
+        return new Promise(() => {});
+      }
+    }
+  });
+  try {
+    assert.equal(await ensureFreshSharedEditingConsent(), false);
+    assert.equal(allowPlayersEditMainDesk(game), false);
+  } finally {
+    resetWriteAuthorityForTests();
   }
 });
 
-test("legacy installations stay on relay until a GM opts in", async () => {
-  for (const answer of [true, false, null]) {
-    const w = world({ containerIds: { shared: "s" } });
-    assert.equal(await initializeWriteMode(w), "upgrade");
-    assert.equal(readWriteMode(w.settings), "gm-relay");
-    await offerDirectMode({ ...w, confirm: () => answer });
-    assert.equal(readWriteMode(w.settings), answer ? "direct" : "gm-relay");
-    assert.equal(await initializeWriteMode(w), answer == null ? "upgrade" : "saved");
-  }
+test("turning consent off revokes recorded grants and subsequent reconciles stay refused", async () => {
+  const gm = makeUser("OptOutGM000000001", { isGM: true, name: "GM" });
+  const alice = makeUser("OptOutAlice00001", { role: 1, name: "Alice" });
+  const env = installFoundry({ user: gm, users: [gm, alice], worldId: "consent-optout" });
+  const containers = await makeContainers(env);
+  containers.shared.ownership = { default: 0, [gm.id]: 3 };
+  containers.shared.pages.get(containers.ids.layoutPage).ownership = { default: 0, [gm.id]: 3 };
+
+  await game.settings.set(MODULE_ID, ALLOW_PLAYERS_EDIT_SETTING, true);
+  const granted = await reconcileDirectPermissions();
+  assert.equal(granted.ok, true, JSON.stringify(granted));
+  assert.equal(containers.shared.ownership[alice.id], 3);
+  assert.equal(directModeWritable(alice), true);
+
+  await game.settings.set(MODULE_ID, ALLOW_PLAYERS_EDIT_SETTING, false);
+  const revoked = await revokeDirectPermissions();
+  assert.equal(revoked.ok, true, JSON.stringify(revoked));
+  assert.equal(revoked.restored, true);
+  assert.equal(game.settings.get(MODULE_ID, ALLOW_PLAYERS_EDIT_SETTING), false,
+    "explicit opt-out stays off");
+  assert.equal(Object.hasOwn(containers.shared.ownership, alice.id), false);
+  assert.equal(Object.hasOwn(containers.shared.pages.get(containers.ids.layoutPage).ownership,
+    alice.id), false);
+  assert.equal(game.settings.get(MODULE_ID, DIRECT_BACKUP_SETTING), null);
+  assert.equal(directModeWritable(alice), false);
+
+  const refused = await reconcileDirectPermissions();
+  assert.equal(refused.ok, false);
+  assert.equal(refused.reason, "consentRequired");
+  assert.equal(Object.hasOwn(containers.shared.ownership, alice.id), false);
+  assert.equal(game.settings.get(MODULE_ID, ALLOW_PLAYERS_EDIT_SETTING), false);
 });
 
-test("a stale prompt cannot override a newer choice or a GM handover", async () => {
-  const values = { containerIds: { shared: "s" } };
-  const w = world(values);
-  await offerDirectMode({ ...w, confirm: () => { w.canConfigure = () => false; return true; },
-    canConfigure: () => w.canConfigure() });
-  assert.equal(values.sharedWriteMode, undefined);
-  await offerDirectMode({ ...w, canConfigure: () => true, confirm: () => {
-    values.sharedWriteMode = "gm-relay";
-    return true;
-  } });
-  assert.equal(values.sharedWriteMode, "gm-relay");
+test("user and role changes only alter shared grants while consent is on", async () => {
+  const gm = makeUser("RoleChangeGM00001", { isGM: true, name: "GM" });
+  const alice = makeUser("RoleChangeAlice1", { role: 1, name: "Alice" });
+  const bob = makeUser("RoleChangeBob001", { role: 0, name: "Bob" });
+  const zed = makeUser("RoleChangeZed001", { role: 1, name: "Zed" });
+  const env = installFoundry({ user: gm, users: [gm, alice, bob], worldId: "role-change" });
+  const containers = await makeContainers(env);
+  containers.shared.ownership = { default: 0, [gm.id]: 3 };
+  const layout = containers.shared.pages.get(containers.ids.layoutPage);
+  layout.ownership = { default: 0, [gm.id]: 3 };
+  const setUsers = list => {
+    const map = new Map(list.map(user => [user.id, user]));
+    game.users = {
+      get: id => map.get(id),
+      get activeGM() { return list.find(user => user.isGM && user.active) ?? null; },
+      [Symbol.iterator]: () => map.values()
+    };
+  };
+
+  await game.settings.set(MODULE_ID, ALLOW_PLAYERS_EDIT_SETTING, true);
+  assert.equal((await reconcileDirectPermissions()).ok, true);
+  assert.equal(containers.shared.ownership[alice.id], 3);
+  assert.equal(Object.hasOwn(containers.shared.ownership, bob.id), false,
+    "role 0 is excluded");
+
+  bob.role = 1;
+  setUsers([gm, alice, bob]);
+  assert.equal((await reconcileDirectPermissions()).ok, true);
+  assert.equal(containers.shared.ownership[bob.id], 3, "promoted player gets shared owner");
+  assert.equal(layout.ownership[bob.id], 3);
+
+  setUsers([gm, alice, bob, zed]);
+  assert.equal((await reconcileDirectPermissions()).ok, true);
+  assert.equal(containers.shared.ownership[zed.id], 3, "new participating user is granted");
+  assert.equal(layout.ownership[zed.id], 3);
+
+  alice.role = 0;
+  assert.equal((await reconcileDirectPermissions()).ok, true);
+  assert.equal(Object.hasOwn(containers.shared.ownership, alice.id), false,
+    "demoted player loses shared write grant");
+  assert.equal(Object.hasOwn(layout.ownership, alice.id), false);
+
+  // While consent is off, user/role changes cannot re-grant ownership.
+  await game.settings.set(MODULE_ID, ALLOW_PLAYERS_EDIT_SETTING, false);
+  assert.equal((await revokeDirectPermissions()).ok, true);
+  alice.role = 1;
+  setUsers([gm, alice, bob, zed]);
+  const refused = await reconcileDirectPermissions();
+  assert.equal(refused.ok, false);
+  assert.equal(refused.reason, "consentRequired");
+  assert.equal(Object.hasOwn(containers.shared.ownership, alice.id), false);
+  assert.equal(containers.shared.ownership[bob.id] ?? 0, 0);
+
+  // Explicit re-opt-in lets the next authorized reconcile restore the grants.
+  await game.settings.set(MODULE_ID, ALLOW_PLAYERS_EDIT_SETTING, true);
+  const regranted = await reconcileDirectPermissions();
+  assert.equal(regranted.ok, true, JSON.stringify(regranted));
+  assert.equal(containers.shared.ownership[alice.id], 3);
+  assert.equal(layout.ownership[zed.id], 3);
 });
 
-test("orphaned journal or backup cannot silently grant access", async () => {
-  const w = world();
-  w.journal.set("s", { flags: { [MODULE_ID]: { container: "shared" } } });
-  assert.equal(await initializeWriteMode(w), "recovered");
-  assert.equal(readWriteMode(w.settings), "gm-relay");
-  assert.equal(defaultWriteMode(world({directModeOwnershipBackup:{}}).settings), "gm-relay");
-});
-
-async function flushTasks() {
-  for (let i = 0; i < 8; i += 1) await new Promise(resolve => setImmediate(resolve));
-}
-
-test("write-mode change reconciles outboxes independently and fails closed with localized notices", async () => {
+test("init registers no write-mode setting or upgrade prompt", async () => {
   const gm = makeUser("InitModeGM00001", { isGM: true, name: "Mode GM" });
   const alice = makeUser("InitModeAlice001", { name: "Mode Alice" });
-  const bob = makeUser("InitModeBob000001", { name: "Mode Bob" });
-  const env = installFoundry({ user: gm, users: [gm, alice, bob] });
-  const containers = await makeContainers(env);
-  containers.private.ownership = { default: 0 };
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT);
+  const env = installFoundry({ user: gm, users: [gm, alice] });
   const registrations = new Map();
   game.settings.register = (mod, key, config) => { registrations.set(key, config); };
-  game.settings.storage = {
-    get: () => ({
-      getSetting: key => key === `${MODULE_ID}.${WRITE_MODE_SETTING}`
-        ? game.settings.get(MODULE_ID, WRITE_MODE_SETTING) : null
-    })
-  };
   globalThis.CONFIG = { JournalEntryPage: { dataModels: {} } };
   const Field = class {};
   globalThis.foundry.abstract = { TypeDataModel: class {} };
@@ -101,79 +348,24 @@ test("write-mode change reconciles outboxes independently and fails closed with 
       ArrayField: Field, TypedObjectField: Field
     }
   };
+  let confirmCalls = 0;
   globalThis.foundry.applications = {
     api: {
       ApplicationV2: class {},
-      DialogV2: { confirm: async () => true, prompt: async () => null, wait: async () => null }
+      DialogV2: {
+        confirm: async () => { confirmCalls += 1; return true; },
+        prompt: async () => null,
+        wait: async () => null
+      }
     }
   };
   await import("../scripts/init.mjs");
   Hooks.callAll("init");
-  const onChange = registrations.get(WRITE_MODE_SETTING)?.onChange;
-  assert.equal(typeof onChange, "function");
-
-  assert.deepEqual((await privateStore.provisionEligible()).failures, []);
-  const outbox = userId => {
-    const binding = privateStore.provisioningRegistry()[userId];
-    return containers.private.pages.get(binding.outboxPageId);
-  };
-  const aliceOutbox = outbox(alice.id);
-  const bobOutbox = outbox(bob.id);
-  assert.deepEqual(aliceOutbox.ownership, {
-    default: 0, [alice.id]: 3, [bob.id]: 2
-  });
-
-  // Shared rollback refuses a mismatched backup, but stale outbox reader grants are still reduced.
-  await game.settings.set(MODULE_ID, "directModeOwnershipBackup", {
-    version: 2, status: "active", identity: { sharedId: "another-world" }
-  });
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_RELAY);
-  env.notifications.length = 0;
-  onChange();
-  await flushTasks();
-  assert.deepEqual(aliceOutbox.ownership, { default: 0, [alice.id]: 3 });
-  assert.deepEqual(bobOutbox.ownership, { default: 0, [bob.id]: 3 });
-  assert.equal(env.notifications.some(([level]) => level === "info"), false,
-    "shared setup failure is never reported as success");
-  assert.ok(env.notifications.some(([level, message]) =>
-    level === "error" && message === "Permission setup failed. GM: check console and reload."));
-
-  // A clean mode change succeeds in both reconciliations and reports the normal ready notice.
-  await game.settings.set(MODULE_ID, "directModeOwnershipBackup", null);
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT);
-  env.notifications.length = 0;
-  onChange();
-  await flushTasks();
-  assert.deepEqual(aliceOutbox.ownership, {
-    default: 0, [alice.id]: 3, [bob.id]: 2
-  });
-  assert.ok(env.notifications.some(([level, message]) =>
-    level === "info" && message === "Main desk editing permissions are ready."));
-
-  // An outbox write failure suppresses the success notice and shows the localized partial notice.
-  const originalBobUpdate = bobOutbox.update.bind(bobOutbox);
-  bobOutbox.update = async (changes, options) => {
-    if (Object.hasOwn(changes, "ownership")) throw new Error("outbox reader write refused");
-    return originalBobUpdate(changes, options);
-  };
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_RELAY);
-  env.notifications.length = 0;
-  onChange();
-  await flushTasks();
-  assert.deepEqual(aliceOutbox.ownership, { default: 0, [alice.id]: 3 });
-  assert.deepEqual(bobOutbox.ownership, {
-    default: 0, [bob.id]: 3, [alice.id]: 2
-  });
-  assert.equal(env.notifications.some(([level]) => level === "info"), false,
-    "partial outbox failure is never announced as success");
-  assert.ok(env.notifications.some(([level, message]) =>
-    level === "error" && message === "Some private desks need GM repair (see console)."));
-
-  bobOutbox.update = originalBobUpdate;
-  env.notifications.length = 0;
-  onChange();
-  await flushTasks();
-  assert.deepEqual(bobOutbox.ownership, { default: 0, [bob.id]: 3 });
-  assert.ok(env.notifications.some(([level, message]) =>
-    level === "info" && message === "Main desk editing permissions are ready."));
+  assert.equal(registrations.has("sharedWriteMode"), false,
+    "fresh install declares no mode selector setting");
+  assert.equal([...registrations.values()].some(config => /WriteMode/.test(String(config?.name ?? ""))),
+    false, "no configurable write-mode choice is registered");
+  assert.equal(confirmCalls, 0, "init never opens an upgrade choice");
+  assert.equal(env.notifications.some(([, message]) => /write mode|choose GM relay/i.test(message)),
+    false);
 });

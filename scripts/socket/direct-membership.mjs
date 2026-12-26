@@ -16,10 +16,9 @@
  * acquires exactly one membership reservation and releases only its own key in `finally`.
  */
 
-import { assertUnlocked } from "../edit-session.mjs";
 import { isSafeTargetId } from "../board/keys.mjs";
 import { captureLayoutBinding, verifyLayoutBinding } from "../store/desk-binding.mjs";
-import { directEditBlocked } from "./direct-editor.mjs";
+import { editLocked } from "./core.mjs";
 import {
   BOARD_RESERVATION_GEOMETRY, BOARD_RESERVATION_MAX_MEMBERS, BOARD_RESERVATION_MEMBERSHIP,
   acquireBoardReservationWithRetry, boardGeometryNow, boardPatchPersisted, hasBoardReservation,
@@ -238,9 +237,7 @@ function layoutChangesPersisted(system, changes) {
 
 function noteLocked(ids) {
   const list = Array.isArray(ids) ? ids.filter(id => typeof id === "string" && id) : [];
-  if (!list.length) return false;
-  if (!assertUnlocked(list).ok) return true;
-  return directEditBlocked(list);
+  return list.length ? editLocked(list) : false;
 }
 
 /**

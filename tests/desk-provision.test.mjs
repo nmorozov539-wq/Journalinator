@@ -5,11 +5,11 @@ import {
 } from "./fake-foundry.mjs";
 
 const MODULE_ID = "fvtt-journalinator";
+const ALLOW_PLAYERS_EDIT_SETTING = "allowPlayersEditMainDesk";
 const NOTE_TYPE = `${MODULE_ID}.note`;
 const LAYOUT_TYPE = `${MODULE_ID}.layout`;
 const ACTIVITY_TYPE = `${MODULE_ID}.activity`;
 const HISTORY_TYPE = `${MODULE_ID}.history`;
-const WRITE_MODE_SETTING = "sharedWriteMode";
 const BACKUP_SETTING = "directModeOwnershipBackup";
 
 let sequence = 0;
@@ -128,6 +128,8 @@ async function makeSplitWorld({
     desk: { version: 1, parentId: desk.id, generation: 1 }
   };
   await game.settings.set(MODULE_ID, "containerIds", ids);
+  // Provisioned fixtures represent a world where the GM already opted in to shared editing.
+  await game.settings.set(MODULE_ID, ALLOW_PLAYERS_EDIT_SETTING, true);
   const world = {
     env, gm, elin, mira, shared, history, private: privateJournal, desk,
     layout, activityPage, historyPage, notes, ids, worldId,
@@ -147,16 +149,15 @@ async function makeSplitWorld({
 
 async function enableDirect(world) {
   globalThis.game.user = world.gm;
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, "direct");
+  await game.settings.set(MODULE_ID, ALLOW_PLAYERS_EDIT_SETTING, true);
   return reconcileDirectPermissions();
 }
 
 async function returnToRelay() {
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, "gm-relay");
-  return reconcileDirectPermissions();
+  return revokeDirectPermissions();
 }
 
-const { reconcileDirectPermissions, restoreFromBackup, directModeWritable } =
+const { reconcileDirectPermissions, restoreFromBackup, directModeWritable, revokeDirectPermissions } =
   await import("../scripts/store/direct-permissions.mjs");
 
 test("fresh split GM reconcile grants shared notes parent and layout page, protects hidden pages, and never writes the desk parent", async () => {
@@ -191,7 +192,6 @@ test("fresh split GM reconcile grants shared notes parent and layout page, prote
     for (const [, document] of watched) delete document.update;
   }
   assert.equal(result.ok, true, JSON.stringify(result));
-  assert.equal(result.mode, "direct");
   assert.equal(result.players.includes(world.elin.id), true);
   assert.equal(result.players.includes(world.mira.id), true);
 
@@ -322,13 +322,12 @@ test("stale desk generation or parent collision refuses rollback before changing
   assert.equal((await enableDirect(world)).ok, true);
   const savedBackup = clone(world.backup());
   const before = snapshotOwnership(world);
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, "gm-relay");
 
   await world.setIds({
     ...world.ids,
     desk: { ...world.ids.desk, generation: 2 }
   });
-  const staleGeneration = await reconcileDirectPermissions();
+  const staleGeneration = await revokeDirectPermissions();
   assert.equal(staleGeneration.ok, false);
   assert.equal(staleGeneration.reason, "identityMismatch");
   assert.equal(staleGeneration.backupKept, true);
@@ -353,7 +352,7 @@ test("stale desk generation or parent collision refuses rollback before changing
     desk: { version: 1, parentId: replacementDesk.id, generation: 2 }
   });
   const beforeReplacement = clone(replacementLayout.ownership);
-  const staleParent = await reconcileDirectPermissions();
+  const staleParent = await revokeDirectPermissions();
   assert.equal(staleParent.ok, false);
   assert.equal(staleParent.reason, "identityMismatch");
   assert.equal(staleParent.backupKept, true);
@@ -366,7 +365,7 @@ test("stale desk generation or parent collision refuses rollback before changing
     ...world.ids,
     desk: { version: 1, parentId: world.desk.id, generation: 1 }
   } : world.ids);
-  const restored = await reconcileDirectPermissions();
+  const restored = await revokeDirectPermissions();
   assert.equal(restored.ok, true, JSON.stringify(restored));
   assert.equal(restored.restored, true);
   assert.equal(world.backup(), null);
@@ -386,8 +385,7 @@ test("legacy, partial and cross-mode backups cannot authorize split or legacy wr
       pages: {}
     };
     await game.settings.set(MODULE_ID, BACKUP_SETTING, legacy);
-    await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, "gm-relay");
-    const result = await reconcileDirectPermissions();
+    const result = await revokeDirectPermissions();
     assert.equal(result.ok, false);
     assert.equal(result.reason, "deskUnsupported");
     assert.deepEqual(world.backup(), legacy);
@@ -406,8 +404,7 @@ test("legacy, partial and cross-mode backups cannot authorize split or legacy wr
     mutateIdentity(backup.identity);
     const before = snapshotOwnership(world);
     await game.settings.set(MODULE_ID, BACKUP_SETTING, backup);
-    await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, "gm-relay");
-    const result = await reconcileDirectPermissions();
+    const result = await revokeDirectPermissions();
     assert.equal(result.ok, false);
     assert.equal(result.reason, "deskUnsupported", JSON.stringify(result));
     assert.equal(result.backupKept, true);
@@ -429,8 +426,7 @@ test("legacy, partial and cross-mode backups cannot authorize split or legacy wr
     mutateDocuments(backup);
     const before = snapshotOwnership(world);
     await game.settings.set(MODULE_ID, BACKUP_SETTING, backup);
-    await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, "gm-relay");
-    const result = await reconcileDirectPermissions();
+    const result = await revokeDirectPermissions();
     assert.equal(result.ok, false);
     assert.equal(result.reason, "deskUnsupported", JSON.stringify(result));
     assert.deepEqual(world.backup(), backup);
@@ -469,8 +465,7 @@ test("legacy, partial and cross-mode backups cannot authorize split or legacy wr
       documents: {}
     };
     await game.settings.set(MODULE_ID, BACKUP_SETTING, splitBackup);
-    await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, "gm-relay");
-    const result = await reconcileDirectPermissions();
+    const result = await revokeDirectPermissions();
     assert.equal(result.ok, false);
     assert.equal(result.reason, "identityMismatch");
     assert.deepEqual(game.settings.get(MODULE_ID, BACKUP_SETTING), splitBackup);
@@ -518,6 +513,7 @@ test("invalid split worlds refuse with deskUnsupported before changing anything"
       const list = [world.gm, world.elin, world.elin];
       globalThis.game.users = {
         get: id => list.find(user => user.id === id),
+        get activeGM() { return list.find(user => user.isGM && user.active) ?? null; },
         [Symbol.iterator]: () => list[Symbol.iterator]()
       };
     }],
@@ -536,7 +532,6 @@ test("invalid split worlds refuse with deskUnsupported before changing anything"
     const before = snapshotOwnership(world);
     const journalCount = world.env.journal.size;
     const sharedPageCount = world.shared.pages.size;
-    await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, "direct");
     const result = await reconcileDirectPermissions();
     assert.equal(result.ok, false, `${name}: must refuse`);
     assert.equal(result.reason, "deskUnsupported", `${name}: ${JSON.stringify(result)}`);
@@ -651,10 +646,10 @@ test("legacy direct worlds without a desk setting keep their existing backup and
     user: gm, users: [gm, elin], worldId: `legacy-default-${++sequence}`
   });
   const containers = await makeContainers(env);
+  await game.settings.set(MODULE_ID, ALLOW_PLAYERS_EDIT_SETTING, true);
   containers.shared.ownership = { default: 0, [gm.id]: 3 };
   containers.shared.pages.get(containers.ids.layoutPage).ownership = { default: 0, [gm.id]: 3 };
 
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, "direct");
   const granted = await reconcileDirectPermissions();
   assert.equal(granted.ok, true, JSON.stringify(granted));
   assert.equal(containers.shared.ownership[elin.id], 3);
@@ -793,7 +788,6 @@ test("directModeWritable refuses role-zero stale OWNER grants and preserves null
   const manual = await makeSplitWorld();
   manual.shared.ownership = { ...manual.shared.ownership, [manual.elin.id]: 3 };
   manual.layout.ownership = { ...manual.layout.ownership, [manual.elin.id]: 3 };
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, "direct");
   assert.equal(manual.backup(), null);
   assert.equal(directModeWritable(manual.elin), true,
     "a null-backup manual fixture keeps its page-manager write behavior");
@@ -823,13 +817,13 @@ test("directModeWritable refuses role-zero stale OWNER grants and preserves null
     user: gm, users: [gm, alice, bob], worldId: `legacy-gate-${++sequence}`
   });
   const containers = await makeContainers(env);
+  await game.settings.set(MODULE_ID, ALLOW_PLAYERS_EDIT_SETTING, true);
   containers.shared.ownership = {
     default: 0, [gm.id]: 3, [alice.id]: 3, [bob.id]: 3
   };
   containers.shared.pages.get(containers.ids.layoutPage).ownership = {
     default: 0, [gm.id]: 3, [alice.id]: 3, [bob.id]: 3
   };
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, "direct");
   assert.equal(directModeWritable(alice), true, "default legacy behavior is preserved");
   assert.equal(directModeWritable(gm), true);
   assert.equal(directModeWritable(bob), false,

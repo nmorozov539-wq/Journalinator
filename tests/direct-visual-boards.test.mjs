@@ -2,20 +2,19 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { installFoundry, makeContainers, makeUser, JournalEntryPage } from './fake-foundry.mjs';
 import { reconcileDirectPermissions } from '../scripts/store/direct-permissions.mjs';
-import { MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT } from '../scripts/store/write-mode.mjs';
-import { handleVisualBoard, handleLayoutMotion, keyedBoardChanges } from '../scripts/socket/handlers/visual-boards.mjs';
+import { handleDirectLayoutMotion, handleDirectVisualBoard, keyedBoardChanges } from '../scripts/socket/handlers/visual-boards.mjs';
 import { planBoardAction } from '../scripts/visual-boards.mjs';
 const gm=makeUser('BoardGM000000001',{isGM:true});
 const alice=makeUser('BoardAlice00001');
 const bob=makeUser('BoardBob0000001');
 const env=installFoundry({user:gm,users:[gm,alice,bob]});
 const containers=await makeContainers(env);
-await game.settings.set(MODULE_ID,WRITE_MODE_SETTING,WRITE_MODE_DIRECT);
+await game.settings.set("fvtt-journalinator", 'allowPlayersEditMainDesk', true);
 assert.equal((await reconcileDirectPermissions()).ok,true);
 game.user=alice;
 const page=containers.shared.pages.get(containers.ids.layoutPage);
 const rect={x:0,y:0,width:1200,height:900,name:'Characters'};
-const board=(action,user=alice.id)=>handleVisualBoard(containers.shared,{type:'visualBoard',...action},user);
+const board=(action,user=alice.id)=>handleDirectVisualBoard(containers.shared,{type:'visualBoard',...action},user);
 beforeEach(()=>{ page.system.subBoards={};page.system.cards={};page.system.pins={};page.system.labels={}; });
 test('direct create and rename retain stable identity and keyed writes',async()=>{
   const calls=[],original=page.update;
@@ -26,8 +25,12 @@ test('direct create and rename retain stable identity and keyed writes',async()=
   } finally {page.update=original;}
   assert.equal(page.system.subBoards.a.name,'Quests');
   assert.equal(page.system.subBoards.a.createdBy,alice.id);
-  assert.equal(calls.length,2);
-  assert.ok(calls.every(c=>Object.keys(c).every(k=>/^system\.subBoards\.a\.[^.]+$/.test(k))));
+  const systemWrites=calls.filter(changes=>Object.keys(changes).some(key=>key.startsWith('system.')));
+  assert.equal(systemWrites.length,2);
+  for(const changes of calls) for(const key of Object.keys(changes)) {
+    assert.ok(/^system\.subBoards\.a\.[^.]+$/.test(key)
+      || key.startsWith('flags.fvtt-journalinator.boardGeometryReservations.'),key);
+  }
 });
 test('member move is one keyed write; attached and unrelated records stay put',async()=>{
   await board({action:'create',id:'a',board:rect});
@@ -36,11 +39,16 @@ test('member move is one keyed write; attached and unrelated records stay put',a
   page.system.pins.p={x:400,y:400,noteId:'',boardId:'a'};
   page.system.pins.attached={x:.5,y:.5,noteId:'n'};
   page.system.labels.l={x:500,y:500,boardId:'a'};
-  let writes=0,original=page.update;
-  page.update=async function(changes){writes++;return original.call(this,changes);};
+  let writes=0,systemWrites=0,original=page.update;
+  page.update=async function(changes){
+    writes++;
+    if(Object.keys(changes).some(key=>key.startsWith('system.'))) systemWrites++;
+    return original.call(this,changes);
+  };
   try {assert.equal(await board({action:'move',id:'a',dx:20,dy:30}),true);}
   finally {page.update=original;}
-  assert.equal(writes,1);
+  assert.equal(writes,2);
+  assert.equal(systemWrites,1);
   assert.equal(page.system.cards.n.x,120);
   assert.deepEqual(page.system.cards.n.autoSizeOrigin,{x:220,y:130});
   assert.equal(page.system.cards.other.x,300);
@@ -134,10 +142,11 @@ test('failed board update does not restore unrelated keyed writes',async()=>{
   page.system.cards.n={x:100,y:100,boardId:'a'};
   const original=page.update;let writes=0;
   page.update=async function(changes){
+    if(!Object.hasOwn(changes,'system.subBoards.a.x')) return original.call(this,changes);
     writes++;
     await original.call(this,{'system.subBoards.b.name':'Concurrent'});
-    const [key,value]=Object.entries(changes)[0];
-    await original.call(this,{[key]:value});
+    const value=changes['system.subBoards.a.x'];
+    await original.call(this,{'system.subBoards.a.x':value});
     throw new Error('partial write');
   };
   try {await assert.rejects(board({action:'move',id:'a',dx:10,dy:10}),/partial write/);}
@@ -170,14 +179,14 @@ test('actual direct dispatch applies player board writes without GM',async()=>{
   } finally {gm.active=true;}
 });
 
-test('relay route accepts noncreator board management',async()=>{
-  const {handleMessage}=await import('../scripts/socket/router.mjs');
+test('direct dispatch accepts noncreator board management',async()=>{
+  const socket=await import('../scripts/socket.mjs');
   page.system.subBoards.default={...rect,createdBy:gm.id};
-  const previous=game.user;game.user=gm;
+  const previous=game.user;game.user=bob;
   try {
-    assert.equal(await handleMessage({type:'visualBoard',action:'rename',id:'default',name:'Relay'},bob.id),true);
-    assert.equal(await handleMessage({type:'visualBoard',action:'move',id:'default',dx:20,dy:0},bob.id),true);
-    assert.equal(await handleMessage({type:'visualBoard',action:'delete',id:'default'},bob.id),true);
+    assert.equal(await socket.requestWrite({type:'visualBoard',action:'rename',id:'default',name:'Direct'}),true);
+    assert.equal(await socket.requestWrite({type:'visualBoard',action:'move',id:'default',dx:20,dy:0}),true);
+    assert.equal(await socket.requestWrite({type:'visualBoard',action:'delete',id:'default'}),true);
   } finally {game.user=previous;}
 });
 test('ordinary player commits a mixed cross-board drop in one keyed write without GM',async()=>{
@@ -192,14 +201,21 @@ test('ordinary player commits a mixed cross-board drop in one keyed write withou
   const original=page.update,calls=[];
   page.update=async function(changes){calls.push(changes);return original.call(this,changes);};
   gm.active=false;
-  try {assert.equal(await handleLayoutMotion(containers.shared,{motions},alice.id),true);}
+  try {assert.equal(await handleDirectLayoutMotion(containers.shared,{motions},alice.id),true);}
   finally {gm.active=true;page.update=original;await note.delete();}
-  assert.equal(calls.length,1);
+  const systemCalls=calls.filter(changes=>Object.keys(changes).some(key=>key.startsWith('system.')));
+  assert.equal(systemCalls.length,1);
+  for(const changes of calls) for(const key of Object.keys(changes)) {
+    assert.ok(key.startsWith('system.cards.')||key.startsWith('system.pins.')
+      ||key.startsWith('flags.fvtt-journalinator.boardGeometryReservations.'),key);
+  }
   assert.equal(page.system.cards[note.id].boardId,'b');
   assert.equal(page.system.pins.p.boardId,'b');
   assert.deepEqual(page.system.cards[note.id].autoSizeOrigin,{x:1250,y:200});
-  assert.ok(Object.keys(calls[0]).every(key=>key.startsWith('system.cards.')||key.startsWith('system.pins.')));
-  assert.equal(await handleLayoutMotion(containers.shared,{motions},alice.id),false);
+  const contentKeys=Object.keys(systemCalls[0]).filter(key=>key.startsWith('system.'));
+  assert.ok(contentKeys.length>0);
+  assert.ok(contentKeys.every(key=>key.startsWith('system.cards.')||key.startsWith('system.pins.')));
+  assert.equal(await handleDirectLayoutMotion(containers.shared,{motions},alice.id),false);
 });
 test('a locked card refuses an entire mixed motion before the loose pin writes',async()=>{
   const edit=await import('../scripts/edit-session.mjs');
@@ -213,12 +229,12 @@ test('a locked card refuses an entire mixed motion before the loose pin writes',
     {kind:'pins',id:'p',x:420,y:400,expected:{x:400,y:400,boardId:'a'}}];
   const held=edit.grantLease({noteId:note.id,userId:bob.id,clientSessionId:'motion-test'});
   const before=structuredClone(page.system);
-  try {assert.equal(await handleLayoutMotion(containers.shared,{motions},alice.id),false);}
+  try {assert.equal(await handleDirectLayoutMotion(containers.shared,{motions},alice.id),false);}
   finally {edit.releaseLease(held.lease);await note.delete();}
   assert.deepEqual(page.system,before);
 });
-test('relay applies a player mixed motion and a failed write preserves an unrelated board',async()=>{
-  const {handleMessage}=await import('../scripts/socket/router.mjs');
+test('direct dispatch applies a player mixed motion and a failed write preserves an unrelated board',async()=>{
+  const socket=await import('../scripts/socket.mjs');
   page.system.subBoards={a:{...rect,createdBy:gm.id},b:{...rect,x:1200,createdBy:gm.id},
     unrelated:{...rect,x:3000,createdBy:gm.id}};
   const note=await JournalEntryPage.create({name:'Relay motion',type:'fvtt-journalinator.note',
@@ -229,19 +245,20 @@ test('relay applies a player mixed motion and a failed write preserves an unrela
     {kind:'cards',id:note.id,x:1200,y:200,
       expected:{x:900,y:200,boardId:'a',origin:{x:950,y:200}}},
     {kind:'pins',id:'p',x:1400,y:400,expected:{x:1100,y:400,boardId:'a'}}]};
-  const previous=game.user;game.user=gm;
+  const previous=game.user;game.user=alice;
   try {
     const original=page.update;
     page.update=async function(){
       await original.call(this,{'system.subBoards.unrelated.name':'Peer edit'});
       throw new Error('simulated layout failure');
     };
-    try {await assert.rejects(handleMessage(message,alice.id),/simulated layout failure/);}
+    try {await assert.rejects(socket.requestEditReply(message),/simulated layout failure/);}
     finally {page.update=original;}
     assert.equal(page.system.subBoards.unrelated.name,'Peer edit');
     assert.equal(page.system.cards[note.id].x,900);
     assert.equal(page.system.pins.p.x,1100);
-    assert.equal(await handleMessage(message,alice.id),true);
+    const applied=await socket.requestEditReply(message);
+    assert.equal(applied.type,'writeApplied');
     assert.equal(page.system.cards[note.id].boardId,'b');
     assert.equal(page.system.pins.p.boardId,'b');
     assert.equal(page.system.subBoards.unrelated.name,'Peer edit');

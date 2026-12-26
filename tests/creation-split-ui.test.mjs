@@ -23,6 +23,7 @@ const gm = makeUser("SplitGM00000000001", { isGM: true, name: "GM" });
 const player = makeUser("SplitPlayer0000001", { name: "Player" });
 const env = installFoundry({ user: gm, users: [gm, player] });
 await makeContainers(env, { boards: TEST_SUB_BOARDS });
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
 foundry.utils.cleanHTML = html => html;
 foundry.applications = {
   api: {

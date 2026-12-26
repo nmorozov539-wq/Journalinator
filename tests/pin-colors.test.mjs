@@ -97,42 +97,69 @@ test("the pin schema accepts a nullable hex colour and rejects malformed values"
   }).ok, false);
 });
 
-test("an authorised edit converts a legacy player reference to the resolved hex", async () => {
-  globalThis.game = {
-    user: { id: "gm1", isGM: true },
-    users: {
-      get: id => id === "creator2" ? { id, color: "#cc3366" } : null
+async function directPinFixture(storedPin = {
+  definitionId: "journalinator:pin-enamel", playerId: "creator2"
+}) {
+  const { installFoundry, makeContainers, makeUser } = await import("./fake-foundry.mjs");
+  const gm = makeUser("gm1", { isGM: true, name: "GM" });
+  const creator = makeUser("creator2", { name: "Creator" });
+  creator.color = "#cc3366";
+  const env = installFoundry({ user: gm, users: [gm, creator] });
+  const containers = await makeContainers(env);
+  await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
+  const layout = containers.shared.pages.get(containers.ids.layoutPage);
+  layout.system.pins = {
+    free1: {
+      noteId: "", x: 40, y: 50, isDefault: false,
+      ...(storedPin ? {
+        appearance: {
+          version: 1, revision: 3,
+          values: { pin: structuredClone(storedPin) },
+          lastWrite: { requestId: "PriorPinWrite001", actorId: gm.id }
+        }
+      } : {})
     }
   };
-  const writes = [];
-  const stored = {
-    revision: 3,
-    stored: { pin: { definitionId: "journalinator:pin-enamel", playerId: "creator2" } }
-  };
-  const appearance = {
+  game.journalinator = { appearance: {
     apiVersion: 1,
     settings: {
-      read: () => structuredClone(stored),
-      apply: async request => {
-        writes.push(structuredClone(request));
-        return { ok: true, revision: stored.revision + 1 };
+      read(target) {
+        const raw = target?.kind === "board-pin"
+          ? layout.system.pins?.[target.pinId]?.appearance ?? null : null;
+        return {
+          stored: raw?.values ?? null,
+          effectiveInput: raw?.values ?? {},
+          revision: Number.isInteger(raw?.revision) ? raw.revision : 0,
+          diagnostics: []
+        };
       }
     }
-  };
-  globalThis.game.journalinator = { appearance };
-  const host = {
+  } };
+  return { gm, layout };
+}
+
+test("an authorised edit converts a legacy player reference to the resolved hex", async () => {
+  const { gm, layout } = await directPinFixture();
+  const bridge = createAppearanceBridge({
     _currentView: () => "shared",
-    _sharedCanvas: () => ({ isNoteLocked: () => false }),
-    _privateWorkspace: () => ({ page: null })
-  };
-  const bridge = createAppearanceBridge(host);
+    _sharedCanvas: () => ({
+      isNoteLocked: () => false,
+      rightInspector: { update() {}, ensureVisible() {} }
+    }),
+    _privateWorkspace: () => null,
+    _noteRecord: () => null,
+    _noteFor: () => null,
+    _noteLocked: () => false
+  });
   const result = await bridge.updatePinAppearance(
     { attached: false, pinId: "free1" },
     { definitionId: "journalinator:pin-brass" }
   );
   assert.equal(result, true);
-  assert.equal(writes.length, 1);
-  assert.deepEqual(writes[0].patch.set.pin, {
+  const pin = layout.system.pins.free1.appearance.values.pin;
+  assert.deepEqual({
+    definitionId: pin.definitionId, playerId: pin.playerId, color: pin.color
+  }, {
     definitionId: "journalinator:pin-brass",
     playerId: null,
     color: "#cc3366"
@@ -140,38 +167,30 @@ test("an authorised edit converts a legacy player reference to the resolved hex"
 });
 
 test("creator and explicit writes do not get converted back to a player reference", async () => {
-  globalThis.game = {
-    user: { id: "gm1", isGM: true },
-    users: { get: () => ({ id: "creator2", color: "#cc3366" }) }
-  };
-  const writes = [];
-  const stored = {
-    revision: 0,
-    stored: { pin: { definitionId: "journalinator:pin-enamel", playerId: "creator2" } }
-  };
-  globalThis.game.journalinator = { appearance: {
-    apiVersion: 1,
-    settings: {
-      read: () => structuredClone(stored),
-      apply: async request => {
-        writes.push(structuredClone(request));
-        return { ok: true };
-      }
-    }
-  } };
+  const { layout } = await directPinFixture();
   const bridge = createAppearanceBridge({
     _currentView: () => "shared",
-    _sharedCanvas: () => ({ isNoteLocked: () => false }),
-    _privateWorkspace: () => ({ page: null })
+    _sharedCanvas: () => ({
+      isNoteLocked: () => false,
+      rightInspector: { update() {}, ensureVisible() {} }
+    }),
+    _privateWorkspace: () => null,
+    _noteRecord: () => null,
+    _noteFor: () => null,
+    _noteLocked: () => false
   });
-  await bridge.updatePinAppearance({ attached: false, pinId: "free1" }, {
-    playerId: null, color: null
-  });
-  assert.deepEqual(writes.at(-1).patch.set.pin, { playerId: null, color: null });
-  await bridge.updatePinAppearance({ attached: false, pinId: "free1" }, {
-    playerId: null, color: "#123456"
-  });
-  assert.deepEqual(writes.at(-1).patch.set.pin, { playerId: null, color: "#123456" });
+  assert.equal(await bridge.updatePinAppearance(
+    { attached: false, pinId: "free1" }, { playerId: null, color: null }
+  ), true);
+  let pin = layout.system.pins.free1.appearance.values.pin;
+  assert.deepEqual({ playerId: pin.playerId, color: pin.color },
+    { playerId: null, color: null });
+  assert.equal(await bridge.updatePinAppearance(
+    { attached: false, pinId: "free1" }, { playerId: null, color: "#123456" }
+  ), true);
+  pin = layout.system.pins.free1.appearance.values.pin;
+  assert.deepEqual({ playerId: pin.playerId, color: pin.color },
+    { playerId: null, color: "#123456" });
 });
 
 test("saved colours have stable ids, allow duplicates, and obey the fourteen-entry cap", () => {

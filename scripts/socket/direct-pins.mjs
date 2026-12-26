@@ -32,14 +32,15 @@ import { validatedCreationAppearance } from "../appearance/creation-defaults.mjs
 import { MAX_CARD_ANCHORS } from "../presentation.mjs";
 import { allocatePathIds, planPinPath } from "../board/pin-path.mjs";
 import {
-  MODULE_ID, allSharedNoteList, cardBox, deepClone, isLiveSharedNotePage, layoutPage, pinRefNoteIds,
-  pinsEnabled, sharedWorldWritable, unlockedOrReject
+  MODULE_ID, allSharedNoteList, cardBox, deepClone, fireThreadCreated, isLiveSharedNotePage, layoutPage,
+  pinRefNoteIds, pinsEnabled, sharedWorldWritable, unlockedOrReject
 } from "./core.mjs";
 import { directFailureReason } from "./direct-persistence.mjs";
 import { commitDirectWrite } from "./direct-persistence.mjs";
 import { commitGuardedObjectWrite, objectRejected } from "./direct-objects.mjs";
 import { sameGuardValue, verifyBoardReservation } from "./direct-board-guard.mjs";
 import { commitGuardedMembership } from "./direct-membership.mjs";
+import { historyChangesFromUpdate } from "./direct-history-changes.mjs";
 import { planPinDeletionBatch, planPinNormalization } from "./handlers/pins.mjs";
 
 const MAX_PINS = 2000;
@@ -1318,6 +1319,17 @@ export async function handleDirectBoardPinAction(shared, message, senderUserId) 
         return { ok: true, changes: freshPlan.changes, plan: { ...freshPlan } };
       }
     });
+    if (result.ok) {
+      const pins = layout.system.pins ?? {};
+      fireThreadCreated({
+        noteId: pinRefNoteIds(action.source, pins)[0] ?? "",
+        linkId,
+        targetId: pinRefNoteIds(action.target, pins)[0] ?? "",
+        authorId: senderUserId,
+        kind: "pin-link",
+        board: true
+      });
+    }
     return result.ok ? { ...result, linkId } : result;
   }
 
@@ -1508,7 +1520,16 @@ export async function handleDirectDeletePins(shared, message, senderUserId) {
       }
       return { ok: true, changes: freshPlan.layoutChanges, plan: freshPlan };
     },
-    apply: async ({ lease, plan: freshPlan }) => {
+    apply: async ({ lease, plan: freshPlan, freshSystem }) => {
+      // Capture the exact keyed before/after delta before the page/layout writes mutate state.
+      const historyChanges = historyChangesFromUpdate(
+        "layout", null, freshSystem ?? layout.system ?? {}, freshPlan.layoutChanges
+      );
+      for (const [ownerId, [page, changes]] of freshPlan.pageEntries) {
+        historyChanges.push(...historyChangesFromUpdate(
+          "note", ownerId, page.system, changes
+        ));
+      }
       for (const [, [page, changes]] of freshPlan.pageEntries) {
         try {
           const written = await page.update(changes);
@@ -1560,7 +1581,8 @@ export async function handleDirectDeletePins(shared, message, senderUserId) {
       return {
         ok: true, claimReleased: true,
         result: appliedOutcome(Object.keys(freshPlan.layoutChanges), {
-          removedRefs: Array.isArray(refs) ? [...refs] : []
+          removedRefs: Array.isArray(refs) ? [...refs] : [],
+          historyChanges
         })
       };
     }

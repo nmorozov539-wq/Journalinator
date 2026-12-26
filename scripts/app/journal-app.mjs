@@ -10,21 +10,20 @@ import { BOARD_BACKGROUND_IDS, applyTheme, getTheme, listThemes } from "../style
 import { applyVisualStyle } from "./visual-style.mjs";
 import { t } from "../i18n.mjs";
 import { getLinkPen, setLinkPen } from "../pen-store.mjs";
-import { getContainerIds } from "../store/containers.mjs";
-import { configuredLayoutIdentity, deskBindingDeclared, deskBindingIdentity } from "../store/desk-binding.mjs";
 import { directModeWritable } from "../store/direct-permissions.mjs";
-import { isDirectWriteMode } from "../store/write-mode.mjs";
 import { createPickerImageDialog } from "./image-dialog.mjs";
 import { pickTokenArt } from "../token-picker.mjs";
-import { CameraMemory, measureCameraViewport } from "./camera-memory.mjs";
 import { appearanceFacade } from "./journal-app/access.mjs";
 import {
   createAppearanceBridge, pickAppearanceImage
 } from "./journal-app/appearance-bridge.mjs";
 import { currentDeskBackground, currentDeskInterface } from "./journal-app/desk-appearance.mjs";
 import { createCreationController } from "./journal-app/creation.mjs";
+import { createDocumentRouter } from "./journal-app/document-router.mjs";
 import { createEditorHost } from "./journal-app/editor-host.mjs";
+import { createRenderScheduler } from "./journal-app/render-scheduler.mjs";
 import { createSearchController } from "./journal-app/search.mjs";
+import { createSharedCamera } from "./journal-app/shared-camera.mjs";
 import { createLaserController } from "./journal-app/laser.mjs";
 import { createShellController, renderShellHTML } from "./journal-app/shell.mjs";
 import { createTopbarController } from "./journal-app/topbar.mjs";
@@ -32,9 +31,6 @@ import { createTransferController } from "./journal-app/transfers.mjs";
 import { createUndoController } from "./journal-app/undo.mjs";
 import { createClipboardController } from "./journal-app/clipboard.mjs";
 import { createActions } from "./journal-app/actions.mjs";
-import { isNoteContentChange } from "../note-content-change.mjs";
-import { isSharedLayoutMetadataChange } from "../layout-metadata-change.mjs";
-import { classifySharedLayoutPositionChange } from "../layout-position-change.mjs";
 
 // Public creation helpers live in the creation module; keep the stable journal-app exports.
 export {
@@ -47,8 +43,7 @@ export {
   persistNoteAppearancePreset, pickAppearanceImage, themeApplicationChanged
 } from "./journal-app/appearance-bridge.mjs";
 export {
-  activeClipboardEntries, clipboardEntryForNote, clipboardPasteMessage, collectCopyableNotes,
-  isTextEntryTarget, trashRowModel
+  trashRowModel
 } from "./journal-app/undo.mjs";
 
 const { ApplicationV2 } = foundry.applications.api;
@@ -138,14 +133,11 @@ export default class JournalApp extends ApplicationV2 {
   _excludeMainPins = false;
   _selectBoardsOnly = false;
   _viewMenuOpen = false;
-  #renderScheduled = false;
-  #boardFrame = null;
-  #boardDirtyCardIds = null;
-  #shellRenderPending = false;
-  #renderedPrivatePendingId = null;
-  #sharedCompatible = null;
   #closing = false;
-  #sharedCamera = null;
+  #sharedCamera = createSharedCamera({
+    getCanvas: () => this.#canvas,
+    isClosing: () => this.#closing
+  });
   #tokenPickCancel = null;
   /** Internal seam: true while _replaceHTML swaps the shell, so search blur ignores teardown. */
   _replacingHTML = false;
@@ -162,8 +154,8 @@ export default class JournalApp extends ApplicationV2 {
   });
   #canvas = new JournalCanvas({
     onPanEnd: () => this._resumeDeferredShellRender(),
-    loadCamera: () => this.#loadSharedCamera(),
-    onViewChange: view => this.#queueSharedCamera(view),
+    loadCamera: () => this.#sharedCamera.load(),
+    onViewChange: view => this.#sharedCamera.queue(view),
     onVisualBoard: action => requestWrite({ type: "visualBoard", ...action }),
     onBoardToolChange: active => this._topbar?.syncBoardTool(active),
     onSelectNote: id => {
@@ -292,7 +284,6 @@ export default class JournalApp extends ApplicationV2 {
     onHistory: id => this._undo.openHistory(id),
     onSendNote: (id, trigger) =>
       this._transfers.openSendPanel(this.element, trigger, id, "shared"),
-    onCopyNotes: ids => this._undo.copyNotes(ids),
     onDeleteNotes: ids => this._undo.deleteNotes(ids),
     resolveNoteAppearance: noteId => this._appearance.resolveNoteAppearance(noteId),
     onUpdateNoteAppearance: (ids, patch, context) =>
@@ -355,6 +346,37 @@ export default class JournalApp extends ApplicationV2 {
   _clipboard = createClipboardController(this);
   _actions = createActions(this);
 
+  // Render coalescing and document change routing own their pending work and hook lifetimes;
+  // JournalApp supplies only the narrow view/refresh seams they need.
+  #renderScheduler = createRenderScheduler({
+    isClosing: () => this.#closing,
+    shouldDeferShellRender: () => this.#shouldDeferShellRender(),
+    isShellRendered: () => Boolean(this.rendered),
+    isSharedBoardView: () => this.#view === "shared",
+    renderShell: () => { this.render(); },
+    refreshBoardImpl: dirtyCardIds => this.#performBoardRefresh(dirtyCardIds)
+  });
+  #documents = createDocumentRouter({
+    getView: () => this.#view,
+    privatePageId: () => this.#private.page?.id ?? null,
+    handlePrivatePageRemoved: pageId => this.#private.handlePageRemoved(pageId),
+    reloadPrivateWorkspace: pageId => this.#private.reloadWorkspace({ pageId }),
+    refreshPrivateChrome: () => {
+      this._appearance.refreshBackground();
+      this._syncSelectionControls();
+    },
+    refreshInbox: () => this._transfers.refreshInbox?.(),
+    scheduleShellRender: () => this.#renderScheduler.scheduleShellRender(),
+    scheduleBoardRefresh: positionIds => this.#renderScheduler.scheduleBoardRefresh(positionIds),
+    invalidatePendingBoardHint: () => this.#renderScheduler.invalidatePendingBoardHint(),
+    refreshBoard: () => this.#renderScheduler.refreshBoard(),
+    refreshSharedNote: noteId => {
+      if (!this.#canvas?.root?.isConnected) return false;
+      return Boolean(this.#canvas.refreshNote?.(noteId));
+    },
+    updateFilterIndicator: () => this._search.updateFilterIndicator()
+  });
+
   // Stage 5a adds effective-renderer freezing and stored-appearance preset saving to the
   // existing right-edge columns. The canvas owns construction; this seam keeps canvas.mjs
   // free of the new callback plumbing.
@@ -416,46 +438,6 @@ export default class JournalApp extends ApplicationV2 {
     return this.#view;
   }
 
-  #sharedCameraMemory() {
-    const worldId = globalThis.game?.world?.id ?? "";
-    const userId = globalThis.game?.user?.id ?? "";
-    let workspaceId = "none";
-    try {
-      workspaceId = deskBindingIdentity(getContainerIds()) || "none";
-    } catch {
-      workspaceId = "none";
-    }
-    const existing = this.#sharedCamera;
-    if (existing?.workspace?.worldId === worldId
-        && existing.workspace.userId === userId
-        && existing.workspace.scope === "shared"
-        && existing.workspace.workspaceId === workspaceId) {
-      return existing;
-    }
-    existing?.flush?.();
-    this.#sharedCamera = new CameraMemory({
-      scope: "shared", workspaceId, worldId, userId
-    });
-    return this.#sharedCamera;
-  }
-
-  #loadSharedCamera() {
-    return this.#sharedCameraMemory().load();
-  }
-
-  #queueSharedCamera(view) {
-    if (this.#closing || !view) return false;
-    const canvas = this.#canvas;
-    if (!canvas?.root?.isConnected || canvas.hasCentered !== true) return false;
-    const size = measureCameraViewport(canvas.root);
-    if (!size) return false;
-    return this.#sharedCameraMemory().queue(view, size);
-  }
-
-  #flushSharedCamera() {
-    return this.#sharedCamera?.flush?.() ?? null;
-  }
-
   /** Internal seam: switch the active board view (the shell controller owns the transition). */
   _setView(view) {
     if (view !== this.#view) {
@@ -464,7 +446,7 @@ export default class JournalApp extends ApplicationV2 {
       this.#private?.canvas?.visualBoards?.cancelNaming?.();
       if (this.#view === "shared") {
         this.#canvas.cancelCameraTravel?.({ commit: true, reason: "workspace" });
-        this.#flushSharedCamera();
+        this.#sharedCamera.flush();
       } else {
         this.#private?.canvas?.cancelCameraTravel?.({ commit: true, reason: "workspace" });
         this.#private?.flushCamera?.();
@@ -568,14 +550,9 @@ export default class JournalApp extends ApplicationV2 {
     return this._transfers.syncSelectionControls();
   }
 
-  /** Internal seam: resume a shell render deferred during editing or panning. */
-  _resumeDeferredShellRender() {
-    if (this.#shellRenderPending) this.#scheduleShellRender();
-  }
-
   /** Internal seam: refresh the visible board without rebuilding the app shell. */
   _refreshBoard() {
-    this.#refreshBoard();
+    this.#renderScheduler.refreshBoard();
   }
 
   /** T9 owns the history modal; expose one wiring point without building it here. */
@@ -583,28 +560,17 @@ export default class JournalApp extends ApplicationV2 {
     this._undo.setHistoryHandler(handler);
   }
 
-  /** Coalesce document/user/appearance invalidations into at most one app-shell render. */
-  #scheduleShellRender() {
-    if (this.#closing) return;
-    const shouldDefer = () => {
-      const isPrivate = this.#view === "private";
-      const canvas = isPrivate ? this.#private?.canvas : this.#canvas;
-      const editing = isPrivate ? this.#private?.editor?.isEditing : this.#editor?.isEditing?.();
-      if (!editing && !canvas?.visualBoards.isInteracting && !canvas?.input.isPanning()) return false;
-      this.#shellRenderPending = true;
-      this.#refreshBoard();
-      return true;
-    };
-    if (this.#renderScheduled || shouldDefer()) return;
-    this.#renderScheduled = true;
-    const run = () => {
-      this.#renderScheduled = false;
-      if (this.#closing || !this.rendered || shouldDefer()) return;
-      this.#shellRenderPending = false;
-      this.render();
-    };
-    if (typeof queueMicrotask === "function") queueMicrotask(run);
-    else globalThis.setTimeout?.(run, 0);
+  /** Resume a shell render deferred during editing/panning or visual-board interaction. */
+  _resumeDeferredShellRender() {
+    this.#renderScheduler.resumeDeferredShellRender();
+  }
+
+  /** Coalesced render deferral depends on the active canvas/editor interaction state. */
+  #shouldDeferShellRender() {
+    const isPrivate = this.#view === "private";
+    const canvas = isPrivate ? this.#private?.canvas : this.#canvas;
+    const editing = isPrivate ? this.#private?.editor?.isEditing : this.#editor?.isEditing?.();
+    return Boolean(editing || canvas?.visualBoards.isInteracting || canvas?.input.isPanning());
   }
 
   /** Refresh one card (preview/lease) or fall back to the whole visible board. */
@@ -634,16 +600,12 @@ export default class JournalApp extends ApplicationV2 {
     }
     if (!this.#canvas?.root?.isConnected) return;
     const refreshed = noteId ? this.#canvas.refreshNote?.(noteId) : false;
-    if (!refreshed) this.#refreshBoard();
+    if (!refreshed) this.#renderScheduler.refreshBoard();
     else this._syncSelectionControls();
   }
 
   /** Refresh the live canvas and dependent controls without rebuilding the app shell. */
-  #refreshBoard(dirtyCardIds = null) {
-    if (this.#boardFrame !== null) window.cancelAnimationFrame(this.#boardFrame);
-    this.#boardFrame = null;
-    this.#boardDirtyCardIds = null;
-    if (this.#closing) return;
+  #performBoardRefresh(dirtyCardIds = null) {
     if (this.#view === "private") {
       this.#private.refreshCanvas();
       this._appearance.refreshBackground();
@@ -663,141 +625,6 @@ export default class JournalApp extends ApplicationV2 {
     this._syncSelectionControls();
   }
 
-  /** Coalesce board invalidations per frame; position-only card ids union, mixed updates fall back. */
-  #scheduleBoardRefresh(positionIds = null) {
-    const ids = Array.isArray(positionIds) && positionIds.length ? positionIds : null;
-    if (this.#boardFrame !== null) {
-      if (ids && this.#boardDirtyCardIds instanceof Set) {
-        for (const id of ids) this.#boardDirtyCardIds.add(id);
-      } else if (!ids) {
-        this.#boardDirtyCardIds = null;
-      }
-      return;
-    }
-    this.#boardDirtyCardIds = ids ? new Set(ids) : null;
-    this.#boardFrame = window.requestAnimationFrame(() => {
-      this.#boardFrame = null;
-      const hint = this.#boardDirtyCardIds;
-      this.#boardDirtyCardIds = null;
-      if (this.rendered && this.#view === "shared") {
-        if (hint instanceof Set && hint.size) this.#refreshBoard(hint);
-        else this.#refreshBoard();
-      }
-    });
-  }
-
-  /** Shared/private/history scope of a document, or null when it is another module's. */
-  #documentScope(document) {
-    const entryId = document?.parent?.id ?? document?.entry?.id ?? null;
-    const ids = getContainerIds();
-    if (document?.flags?.["fvtt-journalinator"]?.private) return "private";
-    if (!entryId || !ids) return null;
-    if (deskBindingDeclared(ids)) {
-      const identity = configuredLayoutIdentity({ ids });
-      if (!identity.ok) return null;
-      if (entryId === ids.shared) {
-        if (document?.id === identity.layoutId) return null; // reject a same-id shadow in notes
-        return "shared";
-      }
-      if (entryId === identity.layoutParentId && document?.id === identity.layoutId) {
-        return "shared";
-      }
-      if (entryId === ids.history) return "history";
-      if (entryId === ids.private) return "private";
-      return null;
-    }
-    if (entryId === ids.shared) return "shared";
-    if (entryId === ids.history) return "history";
-    if (entryId === ids.private) return "private";
-    return null;
-  }
-
-  /** True only for outbox pages bound in the trusted GM-owned private parent registry. */
-  #isOutboxPage(document) {
-    const entryId = document?.parent?.id ?? document?.entry?.id ?? null;
-    const ids = getContainerIds();
-    if (!entryId || !ids?.private || entryId !== ids.private) return false;
-    const registry = privateStore.provisioningRegistry?.() ?? {};
-    return Object.values(registry).some(entry => entry?.outboxPageId === document?.id);
-  }
-
-  #handlePageChange(document, kind, changes = null) {
-    if (this.#isOutboxPage(document)) {
-      // Badge/list refresh stays in place so an open editor is not rebuilt by unrelated offers.
-      if (this.#view === "private") this._transfers.refreshInbox?.();
-      return;
-    }
-    if (isSharedLayoutMetadataChange(document, changes, kind)) return;
-    const scope = this.#documentScope(document);
-    if (!scope) return;
-    if (this.#view === "private") {
-      if (scope !== "private") return;
-      const currentId = this.#private.page?.id ?? null;
-      const nextActiveId = privateStore.findActive(game.user.id)?.id ?? null;
-      const nextPendingId = privateStore.findPending(game.user.id)?.id ?? null;
-      // Active replacement and pending offers change the shell even when they happen on a
-      // different page than the one currently mounted. A player keeps their current desk
-      // until acceptance, so the offer is rendered beside it instead of replacing it.
-      if (nextActiveId !== currentId) {
-        if (kind === "delete" && document?.id === currentId) {
-          this.#private.handlePageRemoved(currentId);
-        }
-        this.#scheduleShellRender();
-        return;
-      }
-      if (nextPendingId !== this.#renderedPrivatePendingId) {
-        this.#scheduleShellRender();
-        return;
-      }
-      // Only this board's confirmed page may refresh it. Another owner's/page's update is
-      // unrelated and must never rebuild the active canvas (or drop its editor state).
-      if (!document?.id || document.id !== currentId) return;
-      if (kind === "delete") {
-        this.#private.handlePageRemoved(document.id);
-        this.#scheduleShellRender();
-        return;
-      }
-      if (kind === "update") {
-        try {
-          this.#private.reloadWorkspace({ pageId: document.id });
-        } catch (error) {
-          if (error?.name !== "JN.Private.IncompatibleFormat") {
-            console.error("Journalinator: private workspace reload failed", error);
-          }
-          this.#scheduleShellRender();
-          return;
-        }
-        this._appearance.refreshBackground();
-        this._syncSelectionControls();
-        return;
-      }
-      this.#scheduleShellRender();
-      return;
-    }
-    if (scope !== "shared") return;
-    // A page edit can flip the whole journal between current and incompatible. The canvas
-    // refresh alone cannot add/remove the read-only notice and disabled shell controls, so a
-    // real compatibility transition rebuilds the shell once. Ordinary updates stay lightweight.
-    const compatible = notesStore.getSchemaStatus().current;
-    const wasCompatible = this.#sharedCompatible;
-    this.#sharedCompatible = compatible;
-    if (wasCompatible !== null && wasCompatible !== compatible) {
-      if (this.#boardFrame !== null) this.#boardDirtyCardIds = null;
-      this.#scheduleShellRender();
-      return;
-    }
-    if (kind === "update" && document?.type === "fvtt-journalinator.note"
-        && isNoteContentChange(document, changes) && this.#canvas?.root?.isConnected
-        && this.#canvas.refreshNote?.(document.id)) {
-      this._search.updateFilterIndicator();
-      return;
-    }
-    const positionIds = kind === "update"
-      ? classifySharedLayoutPositionChange(document, changes, kind)?.cardIds ?? null
-      : null;
-    this.#scheduleBoardRefresh(positionIds);
-  }
-
   /** One idempotent pin cleanup per app session, once an active GM can service the write. */
   #normalizePinsOnce() {
     if (this.#pinsNormalized || !game.users?.activeGM) return;
@@ -807,32 +634,20 @@ export default class JournalApp extends ApplicationV2 {
   }
 
   _onFirstRender() {
-    this.#sharedCompatible = notesStore.getSchemaStatus().current;
+    this.#documents.syncSharedCompatibility();
     this.#editor.activate();
     this.#normalizePinsOnce();
     this._appearance.bindLinkPenDefault();
-    const rerender = () => this.#scheduleShellRender();
+    const rerender = () => this.#renderScheduler.scheduleShellRender();
     for (const hook of ["createUser", "updateUser", "deleteUser", "userConnected"]) {
       this.#hookIds.push([hook, Hooks.on(hook, rerender)]);
     }
-    this.#hookIds.push(["createJournalEntryPage", Hooks.on("createJournalEntryPage",
-      page => this.#handlePageChange(page, "create"))]);
-    this.#hookIds.push(["updateJournalEntryPage", Hooks.on("updateJournalEntryPage",
-      (page, changes) => this.#handlePageChange(page, "update", changes))]);
-    this.#hookIds.push(["deleteJournalEntryPage", Hooks.on("deleteJournalEntryPage",
-      page => this.#handlePageChange(page, "delete"))]);
-    this.#hookIds.push(["updateJournalEntry", Hooks.on("updateJournalEntry",
-      entry => {
-        const scope = this.#documentScope(entry);
-        if (!scope) return;
-        if (this.#view === "private" && scope === "private") this.#scheduleShellRender();
-        else if (this.#view === "shared" && scope === "shared") this.#refreshBoard();
-      })]);
+    this.#documents.bindHooks();
     this.#hookIds.push(["journalinatorEditStateChanged", Hooks.on("journalinatorEditStateChanged",
       noteId => this.#refreshNoteState(noteId))]);
     this.#hookIds.push(["journalinatorThemeRegistered", Hooks.on("journalinatorThemeRegistered", rerender)]);
     this.#hookIds.push(["journalinatorVisualThemeChanged", Hooks.on("journalinatorVisualThemeChanged",
-      () => this.#refreshBoard())]);
+      () => this.#renderScheduler.refreshBoard())]);
     this._appearance.subscribeChanges();
     this._appearance.applyCanvasCallbacks();
     this.#hookIds.push(["journalinatorWriteApplied", Hooks.on("journalinatorWriteApplied", message => {
@@ -848,10 +663,6 @@ export default class JournalApp extends ApplicationV2 {
         // Private copies and publications are not undoable; show the notice only after the
         // active GM confirmed the operation actually landed.
         this._transfers.onPrivateTransferApplied(message);
-        return;
-      }
-      if (message.kind === "delete") {
-        this._undo.onDeleteApplied(message);
         return;
       }
       if (typeof message.undoId !== "string" || !message.undoId) return;
@@ -891,9 +702,7 @@ export default class JournalApp extends ApplicationV2 {
     this.#private?.canvas?.cancelCameraTravel?.({ commit: true, reason: "close" });
     this.#closing = true;
     this._creation.cancelCreationEdit();
-    if (this.#boardFrame !== null) window.cancelAnimationFrame(this.#boardFrame);
-    this.#boardFrame = null;
-    this.#boardDirtyCardIds = null;
+    this.#renderScheduler.cancel();
     // Actual shutdown must disarm Cut and stop clipboard input synchronously, before editor or
     // private-workspace teardown can await. Otherwise a destination confirmation that lands
     // during teardown could still pass the live-intent check and remove its source.
@@ -913,7 +722,7 @@ export default class JournalApp extends ApplicationV2 {
     } catch (error) {
       console.error("Journalinator: shared editor teardown failed", error);
     }
-    this.#flushSharedCamera();
+    this.#sharedCamera.flush();
     this.#canvas.cancelLinkTool();
     this.#canvas.disconnectGeometry();
     this._transfers.closePanels();
@@ -925,7 +734,8 @@ export default class JournalApp extends ApplicationV2 {
     this._switcherOpen = false;
     for (const [hook, id] of this.#hookIds) Hooks.off(hook, id);
     this.#hookIds = [];
-    this._undo.disposeKeydown();
+    this.#documents.dispose();
+    this._undo.dispose();
     this._actions.dispose();
     this._creation.dispose?.();
     this._appearance.disposeDropdownDismissal();
@@ -980,8 +790,8 @@ export default class JournalApp extends ApplicationV2 {
     const themeChoice = game.settings.get("fvtt-journalinator", "boardTheme") ?? "stylized";
     const theme = getTheme(themeChoice);
     const gmOnline = !!game.users.activeGM;
-    const directWrite = isDirectWriteMode();
-    const directWritable = directWrite && directModeWritable();
+    const directWrite = true;
+    const directWritable = directModeWritable();
     const appearance = appearanceFacade();
     const appearanceInterface = appearance ? currentDeskInterface() : null;
     const appearanceBackground = appearance ? currentDeskBackground() : null;
@@ -998,7 +808,7 @@ export default class JournalApp extends ApplicationV2 {
       gmOnline,
       directWrite,
       directWritable,
-      sharedWritable: !isPrivate && !incompatible && (directWrite ? directWritable : gmOnline),
+      sharedWritable: !isPrivate && !incompatible && directWritable,
       schemaStatus,
       incompatible,
       theme: theme.id,
@@ -1039,7 +849,7 @@ export default class JournalApp extends ApplicationV2 {
     root.className = `journalinator-root${privateView ? " jn-private-view" : ""}`;
     applyTheme(root, context.themeObj, { interfaceColors: !appearanceAvailable });
     this._appearance.bindRoot(root, context);
-    this.#renderedPrivatePendingId = privateView ? (context.pendingPage?.id ?? null) : null;
+    this.#documents.setRenderedPrivatePendingId(privateView ? (context.pendingPage?.id ?? null) : null);
     const privatePage = context.privatePage;
     const incomingCount = privateView ? this._transfers.pendingIncoming().length : 0;
     root.innerHTML = renderShellHTML({
@@ -1102,7 +912,7 @@ export default class JournalApp extends ApplicationV2 {
       this.#canvas.setAppearance(appearanceFacade(), context.appearanceBackground);
       applyVisualStyle(this.#canvas.root);
       this.#canvas.mount(root.querySelector(".journalinator-canvas-slot"));
-      this.#canvas.selectedNoteId = this._selectedNoteId;
+      this.#canvas.selection.setPrimaryNote(this._selectedNoteId);
       this.#canvas.gmMode = false;
       this.#canvas.update(context.allNotes, context.layout, {
         deferGeometry: true,

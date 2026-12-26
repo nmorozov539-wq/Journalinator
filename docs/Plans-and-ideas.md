@@ -24,9 +24,6 @@ items in **Ideas** are intentionally unresolved.
 - **UI/UX review pass.** Review the desk, board names, board map, camera gestures, placement
   feedback, first launch, toolbar, editor, sharing and error recovery at small window sizes,
   in English and Russian, on both Fantasy and Standard styles.
-- **GM relay removal.** Independent shared editing is the primary mode. Decide when to remove
-  the frozen GM-relay mode, its settings/handlers and dedicated tests after real multiplayer
-  and recovery playtesting.
 - **Reference docs freshness.** Keep the reference guides and README aligned after visible
   controls, shortcuts, appearance or storage behavior change.
 

@@ -1,8 +1,7 @@
 /** Direct-mode per-note attachment field writes. */
 
-import { assertUnlocked } from "../edit-session.mjs";
 import {
-  DOCUMENT_ID_RE, MAX_NOTE_BATCH, MODULE_ID,
+  DOCUMENT_ID_RE, MAX_NOTE_BATCH, MODULE_ID, editLocked,
   sanitizeAttachmentFields, sharedWorldWritable
 } from "./core.mjs";
 import { commitDirectWrite } from "./direct-persistence.mjs";
@@ -185,7 +184,7 @@ export async function handleDirectSetNoteAttachment(shared, message, senderUserI
       });
       continue;
     }
-    if (!assertUnlocked([noteId]).ok) {
+    if (editLocked([noteId])) {
       results.push({
         noteId, ok: false, partial: false, appliedFields: [],
         failedFields: failedFieldsFor(fields, "locked")

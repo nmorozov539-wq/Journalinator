@@ -224,3 +224,11 @@ export function withCanvasHistoryGroup(action) {
   try { return action(); }
   finally { writeGroup = previous; }
 }
+
+/** Run one deferred task under an already captured group id (direct mode serializes group writes). */
+export function withCanvasHistoryGroupId(group, action) {
+  const previous = writeGroup;
+  writeGroup = group ?? previous;
+  try { return action(); }
+  finally { writeGroup = previous; }
+}

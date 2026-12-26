@@ -17,6 +17,7 @@ import { translateForAutoOrigin } from "../sizing/geometry.mjs";
 import { FONTS, PAPERS, resolveSkin, seededSkin, tiltForSkin } from "../skins/registry.mjs";
 import { STYLIZED_MATERIALS } from "../styles/themes.mjs";
 import { mountOwnedPopup, removeOwnedPopup } from "./owned-popup.mjs";
+import { bindPopoverDismissal } from "./ui-primitives.mjs";
 
 export const CREATION_CHOICES = Object.freeze(TEMPLATES.map(template => Object.freeze({
   id: template.id,
@@ -694,11 +695,12 @@ export function openCreationPicker({
   const rows = [...element.querySelectorAll(".jn-preview-row")];
   const allRows = rows;
   let closed = false;
-  let removeOutside = null;
+  let dismiss = null;
   const close = ({ restoreFocus = true } = {}) => {
     if (closed) return;
     closed = true;
-    removeOutside?.();
+    dismiss?.dispose?.();
+    dismiss = null;
     appearanceBinding.dispose();
     removeOwnedPopup(element);
     onClose?.();
@@ -775,7 +777,13 @@ export function openCreationPicker({
     : (rect ? rect.top - 4 : 0);
   element.style.left = `${Math.max(8, left)}px`;
   element.style.top = `${Math.max(8, top)}px`;
-  removeOutside = closeOnOutside(element, () => close(), anchor);
+  dismiss = bindPopoverDismissal({
+    pointerTarget: doc,
+    keyTarget: null,
+    isOpen: () => !closed,
+    contains: target => element.contains(target) || Boolean(anchor?.contains?.(target)),
+    onOutside: () => close()
+  });
 
   const view = doc.defaultView;
   const box = element.getBoundingClientRect?.();
@@ -856,16 +864,6 @@ export async function createNoteFromMenu({
   };
   await onCreated?.(result);
   return result;
-}
-
-function closeOnOutside(element, close, anchor = null) {
-  const handler = event => {
-    if (element.contains(event.target)) return;
-    if (anchor?.contains?.(event.target)) return;
-    close();
-  };
-  element.ownerDocument.addEventListener("pointerdown", handler, true);
-  return () => element.ownerDocument.removeEventListener("pointerdown", handler, true);
 }
 
 /**

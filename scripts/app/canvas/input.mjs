@@ -10,7 +10,8 @@
  * It reads and writes the host's public canvas state (root, world, svg, view, layout, notes,
  * cardEls, labelEls, linksById, threads, cardSizes, linkPlacement, pinTool, pinInteraction,
  * pinDrag, previewPath/previewPin, wheelEdit/wheelHint, selection flags, callbacks, the
- * controller instances, etc.) and calls documented host seams:
+ * controller instances, etc.), routes every selection change through `host.selection`, and
+ * calls documented host seams:
  *
  *   host.isNoteLocked(noteId)             lease lookup for gestures
  *   host._cardBox(id) / host._boxMap()    measured card geometry
@@ -1570,13 +1571,13 @@ export function createInputController(host) {
         ev.stopPropagation();
         if (host.pinInteraction.groupDrag) host.pins.restoreGroupDrag(host.pinInteraction.groupDrag);
         cancelPinInteraction();
-        host.pins.setSelected(null);
+        host.selection.setSelectedPin(null);
         return;
       }
       if (ev.key === "Escape" && (host.selectedPinRef || host.selectedPinRefs.size)) {
         ev.preventDefault();
         ev.stopPropagation();
-        host.pins.clearSelection();
+        host.selection.clearPinSelection();
         return;
       }
       if (ev.key === "Enter" && host.selectedNoteId
@@ -1702,7 +1703,7 @@ export function createInputController(host) {
           return;
         }
         if (!ev.target.closest("[data-pin-ref]")) {
-          host.pins.setSelected(null);
+          host.selection.setSelectedPin(null);
           // A press elsewhere ends hover ownership even when no pointermove follows it.
           host.hoverPinRef = null;
         }
@@ -1712,7 +1713,7 @@ export function createInputController(host) {
         // click that completes a connection still leaves that clicked pin selected.
         if (hit.directPin) {
           host.hoverPinRef = hit.ref;
-          if (!host.readOnly && host.selectionMode !== "pins") host.pins.setSelected(hit.ref);
+          if (!host.readOnly && host.selectionMode !== "pins") host.selection.setSelectedPin(hit.ref);
         }
         if (host.pinInteraction) {
           ev.preventDefault();
@@ -1884,21 +1885,16 @@ export function createInputController(host) {
         lastBoardClick = null;
         drag = { type: "locked", moved: 0 };
       } else if (cardEl) {
-        host.selectedLinkId = null;
-        host.selectedLinkIds.clear();
-        host.selection.syncLinkSelection();
-        const initialLabelIds = [...host.selectedLabelIds];
-        host.selection.highlightLabels([]);
         const id = cardEl.dataset.id;
-        const initialIds = [...host.selectedNoteIds];
-        const selected = host.selectedNoteIds.has(id) ? [...host.selectedNoteIds] : [id];
-        if (selected.some(noteId => host.isNoteLocked(noteId))) {
+        const press = host.selection.beginCardPress(id);
+        if (press.locked) {
           // A lock can arrive while a group is selected. Reject the whole gesture rather than
           // moving an allowed subset of the selection.
           host._warnLocked();
           drag = { type: "locked", moved: 0 };
           return;
         }
+        const { initialIds, initialLabelIds, selectedIds: selected } = press;
         const origins = new Map(selected.map(noteId => {
           const box = host._cardBox(noteId);
           const stored = host.layout.cards?.[noteId] ?? {};
@@ -1911,15 +1907,6 @@ export function createInputController(host) {
             origin: stored.autoSizeOrigin ? { ...stored.autoSizeOrigin } : null
           }];
         }));
-        if (!host.selectedNoteIds.has(id)) {
-          host.selectedNoteIds = new Set([id]);
-          host.selectedNoteId = id;
-          host.selectedPinRefs.clear();
-          host.pins.syncSelection();
-          for (const [noteId, el] of host.cardEls) el.classList.toggle("selected", noteId === id);
-          host.selection.syncSelectionBar();
-          host.callbacks.onSelectNote?.(id);
-        }
         // Free pins selected with this note group move by the same world delta. Attached pins
         // already follow their card and are never tracked as independent pin selections.
         const pinOrigins = new Map();
@@ -2202,7 +2189,7 @@ export function createInputController(host) {
           host.pins.restoreGroupDrag(drag);
           void mergePin(drag.ref, merge);
         } else if (ev.type !== "pointerup") host.pins.restoreGroupDrag(drag);
-        else if (wasClick) host.pins.applyClick(drag.ref, drag.additive);
+        else if (wasClick) host.selection.applyPinClick(drag.ref, drag.additive);
         else {
           void host.pins.commitGroupDrag(drag, ev);
           // commitGroupDrag installs the final pointerup preview synchronously before awaiting
@@ -2301,11 +2288,7 @@ export function createInputController(host) {
         host.selection.selectLabel(drag.id);
       } else if (drag.type === "label") {
         if (wasClick && drag.toggle) {
-          const labels = new Set(host.selectedLabelIds);
-          if (labels.has(drag.id)) labels.delete(drag.id);
-          else labels.add(drag.id);
-          const notes = host.getSelectedNoteIds();
-          host.selection.setSelection(notes, notes.length === 1 && !labels.size ? notes[0] : null, labels);
+          host.selection.selectLabel(drag.id, true);
           lastLabelClick = null;
           drag = null;
           return;
@@ -2368,17 +2351,10 @@ export function createInputController(host) {
           const link = host.linksById.get(drag.id);
           if (link && !drag.readOnly) host.selection.requestDeleteLink(link);
           host.lastLinkClick = null;
-          host.selectedLinkId = null;
-          host.selectedLinkIds.clear();
-          host.selection.syncLinkSelection();
+          host.selection.clearLinkSelection();
         } else {
-          host.selection.highlightLabels([]);
           host.lastLinkClick = { id: drag.id, at: now };
-          const links = new Set(drag.toggle ? host.selectedLinkIds : []);
-          if (drag.toggle && links.has(drag.id)) links.delete(drag.id);
-          else links.add(drag.id);
-          host.selection.setSelection(drag.toggle ? [...host.selectedNoteIds] : [], null,
-            [], drag.toggle ? [...host.selectedPinRefs] : [], [...links]);
+          host.selection.selectLink(drag.id, { additive: drag.toggle });
         }
       } else if (drag.type === "selection") {
         host.selection.finishSelection(drag, ev.clientX, ev.clientY);

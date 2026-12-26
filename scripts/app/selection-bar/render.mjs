@@ -14,7 +14,6 @@ import {
   literal, commonNoteValue, colorHex, definitionColor
 } from "./model.mjs";
 import { createPopoverController } from "./popover.mjs";
-import { isDirectWriteMode } from "../../store/write-mode.mjs";
 
 const FONT_SAMPLE = "Aa";
 const TYPE_ICONS = Object.freeze({
@@ -891,8 +890,7 @@ export function createSelectionView({
     setButtonState(effects.button, blocked || !canonical, cosmeticReason);
     layerController?.updateControl?.();
     setButtonState(stamp, blocked || !single, blocked ? lockReason : singleReason);
-    const offlineBlocked = !isDirectWriteMode() && !globalThis.game?.users?.activeGM;
-    setButtonState(send, blocked || !ids.length || offlineBlocked,
+    setButtonState(send, blocked || !ids.length,
       blocked ? lockReason : "");
     send.classList.toggle("disabled", send.disabled);
     setButtonState(history, blocked || !single, blocked ? lockReason : singleReason);

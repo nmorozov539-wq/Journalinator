@@ -11,7 +11,6 @@
 import { listHistory, recordPreRestore as recordSharedPreRestore } from "../history.mjs";
 import { nextSaveSequence } from "../edit-session.mjs";
 import { directEditBlocked } from "../socket/direct-editor.mjs";
-import { isDirectWriteMode } from "../store/write-mode.mjs";
 import { renderNoteBody } from "../document/index.mjs";
 import { t as defaultT } from "../i18n.mjs";
 import { bindOwnedAppearanceRoot } from "./appearance-roots.mjs";
@@ -205,7 +204,7 @@ export function createHistoryDialog({
   function restoreBlockedReason() {
     if (!entries[selectedIndex]) return t("JN.History.SelectVersion");
     if (entries[selectedIndex].current) return t("JN.History.CurrentReason");
-    if (isLocked() || (isDirectWriteMode() && directEditBlocked(noteId))) return t("JN.History.Locked");
+    if (isLocked() || directEditBlocked(noteId)) return t("JN.History.Locked");
     return "";
   }
 

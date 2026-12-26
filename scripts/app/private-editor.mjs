@@ -7,8 +7,10 @@
  * per-tab local coordinator, with no GM lease, no socket preview and no shared activity.
  *
  * One `NoteEditor` instance is created per open note because its transport is bound to that
- * note. Closing the editor deactivates hooks and detaches the DOM; the canvas card itself keeps
- * its rotation and is never rebuilt while the editor is mounted.
+ * note. Each open owns one coordinator/editor pair; a single teardown path releases the
+ * coordinator, disposes the session locally when needed, deactivates hooks and detaches the
+ * DOM exactly once. The canvas card itself keeps its rotation and is never rebuilt while the
+ * editor is mounted.
  */
 
 import NoteEditor from "./editor.mjs";
@@ -27,6 +29,9 @@ function origin() {
 }
 
 export default class PrivateNoteEditor {
+  #instance = null;
+  #openSeq = 0;
+
   /**
    * @param {Object} callbacks
    * @param {(id: string) => Object|null} callbacks.getNote
@@ -83,12 +88,22 @@ export default class PrivateNoteEditor {
    */
   async open(noteId, { host = null, note = null, point = null, focus = null } = {}) {
     if (typeof noteId !== "string" || !noteId) return { ok: false, reason: "missing" };
-    if (this.editor && this.noteId === noteId && this.editor.isEditing()) {
+    if (this.#instance && this.noteId === noteId && this.isEditing) {
       if (point) this.editor.focusAtPoint(point.clientX, point.clientY);
       else if (focus) this.focusDestination(focus);
       return { ok: true, type: "alreadyEditing" };
     }
-    if (this.editor) await this.close();
+    const openSeq = ++this.#openSeq;
+    if (this.#instance) {
+      const previous = await this.close();
+      if (this.#openSeq !== openSeq) {
+        return { ok: false, type: "error", reason: "replaced" };
+      }
+      if (this.#instance?.editor?.isEditing?.()) {
+        // The previous close was vetoed (for example a rejected save); keep it mounted.
+        return previous ?? { ok: false, type: "error", reason: "closeFailed" };
+      }
+    }
 
     const page = this.#page();
     const resolved = note ?? this.callbacks.getNote?.(noteId) ?? null;
@@ -101,27 +116,47 @@ export default class PrivateNoteEditor {
       workspacePageId: page.id,
       noteId
     }));
-    const transport = createPrivateTransport({
-      privateStore,
-      pageProvider: () => this.#page(),
-      workspacePage: page,
-      noteId,
-      userId,
-      coordinator
-    });
+    let transport;
+    try {
+      transport = createPrivateTransport({
+        privateStore,
+        pageProvider: () => this.#page(),
+        workspacePage: page,
+        noteId,
+        userId,
+        coordinator
+      });
+    } catch (error) {
+      this.#releaseCoordinator(coordinator);
+      try { coordinator.dispose?.(); } catch { /* best effort */ }
+      throw error;
+    }
 
+    const instance = {
+      editor: null,
+      coordinator,
+      transport,
+      noteId,
+      cleaned: false,
+      cleanupPromise: null
+    };
     const editor = new NoteEditor({
       transport,
       drafts: this.#drafts(),
       imageDialog: typeof this.callbacks.imageDialog === "function"
         ? this.callbacks.imageDialog : createPickerImageDialog(),
-      onState: status => this.callbacks.onState?.(status),
+      onState: status => {
+        if (this.#instance !== instance) return;
+        this.callbacks.onState?.(status);
+      },
       onRequestEdit: id => {
         // A lost private lock is not retried automatically; the shared status offers Close and
         // Copy text, and reopening the note starts a fresh coordinator.
+        if (this.#instance !== instance) return;
         this.callbacks.onRequestEdit?.(id);
       },
       onNoteChanged: info => {
+        if (this.#instance !== instance) return;
         try {
           this.callbacks.reloadWorkspace?.();
         } catch (error) {
@@ -130,27 +165,14 @@ export default class PrivateNoteEditor {
         this.callbacks.onNoteChanged?.(info);
       },
       onContentChange: info => {
+        if (this.#instance !== instance) return;
         this.callbacks.onContentChange?.(info);
       },
-      onClose: info => {
-        const closedNoteId = info?.noteId ?? coordinator.noteId;
-        this.editor = null;
-        this.coordinator = null;
-        this.transport = null;
-        this.noteId = null;
-        this.root.dataset.noteId = "";
-        try {
-          void Promise.resolve(editor.deactivate()).catch(error => {
-            console.error("Journalinator: private editor cleanup failed", error);
-          });
-        } catch (error) {
-          console.error("Journalinator: private editor cleanup failed", error);
-        }
-        this.#cleanupCoordinator(coordinator, editor);
-        this.callbacks.onClosed?.({ ...info, noteId: closedNoteId });
-      }
+      onClose: info => this.#handleEditorClosed(instance, info)
     });
+    instance.editor = editor;
 
+    this.#instance = instance;
     this.editor = editor;
     this.coordinator = coordinator;
     this.transport = transport;
@@ -159,20 +181,27 @@ export default class PrivateNoteEditor {
     editor.activate();
 
     const result = await editor.open(noteId, { host: host ?? this.root, note: resolved });
-    if (!result?.ok || this.editor !== editor) {
+    if (this.#instance !== instance) {
+      // This open was replaced or unwound while awaiting recovery/transport. Tear down only
+      // its own instance and never mutate the newer editor's public state or callbacks.
+      if (!instance.cleaned) {
+        try { editor.discard?.({ reason: "openReplaced" }); } catch (error) {
+          console.error("Journalinator: private editor stale open cleanup failed", error);
+        }
+        await this.#teardown(instance);
+      }
+      return result?.ok
+        ? { ok: false, type: "error", reason: "replaced" }
+        : (result ?? { ok: false, reason: "openFailed" });
+    }
+    if (!result?.ok) {
       if (result?.type === "noteEditDenied") {
         ui.notifications?.warn(t("JN.Lock.LockedAction"));
       }
-      if (this.editor === editor) {
-        try { await editor.close({ reason: "switch" }); } catch { /* best effort */ }
-        try { editor.deactivate(); } catch { /* best effort */ }
-        this.#cleanupCoordinator(coordinator, editor);
-        this.editor = null;
-        this.coordinator = null;
-        this.transport = null;
-        this.noteId = null;
-        this.root.dataset.noteId = "";
+      try { editor.discard?.({ reason: "openFailed" }); } catch (error) {
+        console.error("Journalinator: private editor failed-open cleanup failed", error);
       }
+      await this.#teardown(instance);
       return result ?? { ok: false, reason: "openFailed" };
     }
     if (point && Number.isFinite(point.clientX) && Number.isFinite(point.clientY)) {
@@ -181,6 +210,63 @@ export default class PrivateNoteEditor {
       this.focusDestination(focus);
     }
     return result;
+  }
+
+  #handleEditorClosed(instance, info) {
+    const wasCurrent = this.#instance === instance;
+    const closedNoteId = info?.noteId ?? instance?.noteId ?? null;
+    this.#teardown(instance);
+    if (wasCurrent) {
+      this.callbacks.onClosed?.({ ...info, noteId: closedNoteId });
+    }
+  }
+
+  #releaseCoordinator(coordinator) {
+    if (!coordinator) return;
+    let held = true;
+    try {
+      if (typeof coordinator.state === "function") {
+        const state = coordinator.state();
+        held = !state || state.lock?.sessionId === coordinator.sessionId;
+      }
+    } catch {
+      held = true;
+    }
+    if (!held) return;
+    try { coordinator.release?.(); } catch { /* the lock may already be released */ }
+  }
+
+  /** The one owner of per-open teardown; safe to call repeatedly for the same instance. */
+  #teardown(instance) {
+    if (!instance) return Promise.resolve();
+    if (instance.cleaned) return instance.cleanupPromise ?? Promise.resolve();
+    instance.cleaned = true;
+    const { editor, coordinator } = instance;
+    this.#releaseCoordinator(coordinator);
+    try {
+      coordinator?.dispose?.();
+    } catch (error) {
+      console.error("Journalinator: private coordinator cleanup failed", error);
+    }
+    let cleanup;
+    try {
+      cleanup = Promise.resolve(editor?.deactivate?.()).catch(error => {
+        console.error("Journalinator: private editor cleanup failed", error);
+      });
+    } catch (error) {
+      console.error("Journalinator: private editor cleanup failed", error);
+      cleanup = Promise.resolve();
+    }
+    instance.cleanupPromise = cleanup;
+    if (this.#instance === instance) {
+      this.#instance = null;
+      this.editor = null;
+      this.coordinator = null;
+      this.transport = null;
+      this.noteId = null;
+      this.root.dataset.noteId = "";
+    }
+    return cleanup;
   }
 
   focusDestination(focus) {
@@ -214,12 +300,13 @@ export default class PrivateNoteEditor {
     return this;
   }
 
-  /** Flushes and releases the shared editor session. Cleanup is unconditional on failure. */
+  /** Flushes and releases the shared editor session; a vetoed close stays mounted for retry. */
   async close() {
-    const editor = this.editor;
-    const coordinator = this.coordinator;
+    const instance = this.#instance;
+    if (!instance) return { ok: true, type: "closed", released: false };
+    const editor = instance.editor;
     if (!editor) {
-      this.#cleanupCoordinator(coordinator, null);
+      await this.#teardown(instance);
       return { ok: true, type: "closed", released: false };
     }
     let result;
@@ -228,34 +315,33 @@ export default class PrivateNoteEditor {
     } catch (error) {
       console.error("Journalinator: private editor close failed", error);
       result = { ok: false, type: "error", reason: "closeFailed" };
-    } finally {
-      this.#cleanupCoordinator(coordinator, editor);
+    }
+    if (instance.cleaned) {
+      await (instance.cleanupPromise ?? Promise.resolve());
+      return result;
+    }
+    if (!editor.isEditing()) {
+      // Ended without an onClose callback (for example before any session was created).
+      await this.#teardown(instance);
     }
     return result;
   }
 
-  /** Release/dispose a coordinator and the editor session, even after a failed close. */
-  #cleanupCoordinator(coordinator, editor) {
-    if (!coordinator) return;
-    try { coordinator.release?.(); } catch { /* the lock may already be released */ }
-    try { coordinator.dispose?.(); } catch (error) {
-      console.error("Journalinator: private coordinator cleanup failed", error);
-    }
-    try { editor?._session?.dispose?.(); } catch { /* best effort */ }
+  /**
+   * Local-only page-loss teardown: preserves the recovery draft, releases the local lock and
+   * never writes to the removed page or waits on a save.
+   */
+  discard({ reason = "pageRemoved" } = {}) {
+    const instance = this.#instance;
+    if (!instance) return { ok: true, type: "closed", released: false };
+    let result = { ok: true, type: "closed", released: false };
     try {
-      void Promise.resolve(editor?.deactivate?.()).catch(error => {
-        console.error("Journalinator: private editor cleanup failed", error);
-      });
+      result = instance.editor?.discard?.({ reason }) ?? result;
     } catch (error) {
-      console.error("Journalinator: private editor cleanup failed", error);
+      console.error("Journalinator: private editor discard failed", error);
     }
-    if (this.coordinator === coordinator) {
-      this.coordinator = null;
-      this.transport = null;
-      this.noteId = null;
-      this.root.dataset.noteId = "";
-    }
-    if (!this.editor || this.editor === editor) this.editor = null;
+    this.#teardown(instance);
+    return result;
   }
 
   detach() {
@@ -263,8 +349,27 @@ export default class PrivateNoteEditor {
   }
 
   async destroy() {
-    await this.close().catch(() => {});
+    const instance = this.#instance;
+    let result = { ok: true, type: "closed", released: false };
+    try {
+      result = await this.close();
+    } catch (error) {
+      console.error("Journalinator: private editor close failed", error);
+      result = { ok: false, type: "error", reason: "closeFailed" };
+    }
+    if (instance && !instance.cleaned) {
+      // A vetoed/failed close must still release the lock and preserve the draft on app close.
+      try {
+        instance.editor?.discard?.({ reason: "destroy" });
+      } catch (error) {
+        console.error("Journalinator: private editor destroy cleanup failed", error);
+      }
+      await this.#teardown(instance);
+    } else if (instance) {
+      await (instance.cleanupPromise ?? Promise.resolve());
+    }
     this.detach();
     this.root.replaceChildren();
+    return result;
   }
 }

@@ -11,6 +11,7 @@ globalThis.sessionStorage=window.sessionStorage;globalThis.showdown=showdown;
 const {installFoundry,makeContainers,makeUser}=await import('./fake-foundry.mjs');
 const user=makeUser('LayersGM00000001',{isGM:true});const env=installFoundry({user,users:[user]});
 const containers=await makeContainers(env);
+await game.settings.set("fvtt-journalinator","allowPlayersEditMainDesk",true);
 foundry.applications={api:{DialogV2:{confirm:async()=>true,wait:async()=>null,prompt:async()=>null}}};
 foundry.utils.cleanHTML=html=>html;
 const {requestWrite,requestEditReply,registerSocket}=await import('../scripts/socket.mjs');registerSocket();
@@ -29,8 +30,13 @@ function canvas(callbacks={}){
 function wheel(target,options={}) {target.dispatchEvent(new window.WheelEvent('wheel',{bubbles:true,cancelable:true,clientX:40,clientY:40,deltaY:-100,...options}));}
 const dispose=host=>{host.disconnectGeometry();host.root.remove();};
 
-test('layer writes validate atomically, persist and participate in shared Undo/Redo',async()=>{
- const a=await note(),b=await note();
+test('layer writes validate atomically, persist and participate in shared Undo/Redo', async () => {
+  const { directHistoryState, replayDirectHistory } = await import('../scripts/direct-history.mjs');
+  const shared = containers.shared;
+  const history = direction => replayDirectHistory(direction, {
+    userId: user.id, shared, notify: () => {}
+  });
+  const a=await note(),b=await note();
  assert.equal(cardLayer(notesStore.getLayout().cards[a]),0);
  for(const layer of [-6,6,0.5,'1',NaN]){
   const result=await requestEditReply({type:'setCardLayers',entries:[{noteId:a,layer:2},{noteId:b,layer}]});
@@ -39,8 +45,9 @@ test('layer writes validate atomically, persist and participate in shared Undo/R
  assert.equal(validLayerEntries([{noteId:a,layer:1},{noteId:a,layer:2}]),false);
  assert.equal((await requestEditReply({type:'setCardLayers',entries:[{noteId:a,layer:-5},{noteId:b,layer:5}]})).type,'cardLayersApplied');
  assert.equal(notesStore.getLayout().cards[a].layer,-5);assert.equal(notesStore.getLayout().cards[b].layer,5);
- await requestWrite({type:'canvasHistory',direction:'undo'});assert.equal(cardLayer(notesStore.getLayout().cards[a]),0);
- await requestWrite({type:'canvasHistory',direction:'redo'});assert.equal(notesStore.getLayout().cards[a].layer,-5);
+ assert.equal(await history('undo'),true);assert.equal(cardLayer(notesStore.getLayout().cards[a]),0);
+ assert.equal(await history('redo'),true);assert.equal(notesStore.getLayout().cards[a].layer,-5);
+ assert.equal(directHistoryState({ userId: user.id, shared }).canUndo, true);
 });
 
 test('note layers control stacking independently of selection; latest note wins ties',async()=>{

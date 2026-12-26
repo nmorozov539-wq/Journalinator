@@ -1,170 +1,189 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
+import { applyDirectSharedBackground } from "../scripts/appearance/direct-background.mjs";
+import { applyDirectNoteAppearance } from "../scripts/appearance/direct-shared.mjs";
+import { reconcileDirectPermissions } from "../scripts/store/direct-permissions.mjs";
 
 const MODULE_ID = "fvtt-journalinator";
 const gm = makeUser("GMappearance0001", { isGM: true, name: "GM" });
 const player = makeUser("PlayerAppear0001", { name: "Player" });
 const env = installFoundry({ user: gm, users: [gm, player] });
 const containers = await makeContainers(env);
+await game.settings.set(MODULE_ID, "allowPlayersEditMainDesk", true);
+assert.equal((await reconcileDirectPermissions()).ok, true);
 const socket = await import("../scripts/socket.mjs");
-const edit = await import("../scripts/edit-session.mjs");
 socket.registerSocket();
-edit.startEditResync();
 
 const layoutPage = containers.shared.pages.get(containers.ids.layoutPage);
 const literal = value => ({ type: "literal", value });
+const SKIN = { paper: "amber", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 };
+const backgroundTarget = { kind: "shared-background" };
+const backgroundPatch = color => ({
+  set: { background: { color: literal(color) } }, unset: []
+});
+const colorChange = color => ({
+  patch: { set: { background: { color: literal(color) } }, unset: [] },
+  isGM: true,
+  isBoundLayoutPage: page => page === layoutPage,
+  actorId: gm.id
+});
 
 function setUser(user) { game.user = user; }
 
-async function gmRequest(message, options = { timeoutMs: 2000 }) {
-  setUser(gm);
-  return socket.requestEditReply(message, options);
-}
-
-async function playerRequest(user, message, { timeoutMs = 2000 } = {}) {
-  setUser(user);
-  const start = env.socketLog.length;
-  const promise = socket.requestEditReply(message, { timeoutMs });
-  const sent = env.socketLog.slice(start).map(entry => entry.message)
-    .find(item => item.type === message.type);
-  assert.ok(sent, `expected ${message.type} to be emitted`);
-  setUser(gm);
-  const replyStart = env.socketLog.length;
-  env.deliver(sent, user.id);
-  await new Promise(resolve => setTimeout(resolve, 20));
-  const replies = env.socketLog.slice(replyStart).map(entry => entry.message)
-    .filter(item => item.forUserId === user.id);
-  setUser(user);
-  for (const reply of replies) env.deliver(reply, gm.id);
-  const result = await promise;
-  return result;
-}
-
 async function createNote() {
-  return gmRequest({
-    type: "createNote", body: "# Appearance", layout: "plain",
-    skin: { paper: "amber", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 },
-    x: 10, y: 20
+  setUser(gm);
+  return socket.requestEditReply({
+    type: "createNote", body: "# Appearance", layout: "plain", skin: SKIN, x: 10, y: 20
   });
 }
 
-async function leaseFor(noteId, session = "appearance-tab") {
-  const reply = await gmRequest({ type: "beginNoteEdit", noteId, clientSessionId: session });
+async function leaseFor(noteId, session = "appearance-tab", user = gm) {
+  setUser(user);
+  const reply = await socket.requestEditReply({
+    type: "beginNoteEdit", noteId, clientSessionId: session
+  });
   assert.equal(reply.type, "noteEditGranted");
   return reply.lease;
 }
 
-test("shared background write is GM-only, revisioned and preserves body data", async () => {
-  const target = { kind: "shared-background" };
-  const before = JSON.parse(JSON.stringify(layoutPage.system));
-  const first = await gmRequest({
-    type: "applyAppearance", target, expectedRevision: 0,
-    patch: { set: { background: { color: literal("#314a46") } }, unset: [] }
+test("shared background writes are locally GM-only, revisioned and preserve layout data", async () => {
+  const before = structuredClone(layoutPage.system);
+  const first = await applyDirectSharedBackground(layoutPage, {
+    ...colorChange("#314a46"), target: backgroundTarget, expectedRevision: 0,
+    requestId: "BackgroundWrite01"
   });
-  assert.equal(first.type, "appearanceApplied");
+  assert.equal(first.ok, true);
   assert.equal(first.changed, true);
   assert.equal(first.revision, 1);
   assert.equal(layoutPage.system.appearance.revision, 1);
   assert.deepEqual(layoutPage.system.appearance.values.background.color, literal("#314a46"));
   assert.deepEqual(layoutPage.system.cards, before.cards);
+  assert.deepEqual(layoutPage.system.pins, before.pins);
 
-  const stale = await gmRequest({
-    type: "applyAppearance", target, expectedRevision: 0,
-    patch: { set: { background: { color: literal("#000000") } }, unset: [] }
+  const stale = await applyDirectSharedBackground(layoutPage, {
+    ...colorChange("#000000"), target: backgroundTarget, expectedRevision: 0,
+    requestId: "BackgroundStale001"
   });
-  assert.equal(stale.type, "appearanceRejected");
+  assert.equal(stale.ok, false);
   assert.equal(stale.reason, "staleRevision");
   assert.deepEqual(layoutPage.system.appearance.values.background.color, literal("#314a46"));
 
-  const denied = await playerRequest(player, {
-    type: "applyAppearance", target, expectedRevision: 1,
-    patch: { set: { background: { color: literal("#ffffff") } }, unset: [] }
+  const denied = await applyDirectSharedBackground(layoutPage, {
+    target: backgroundTarget, patch: backgroundPatch("#ffffff"), expectedRevision: 1,
+    isGM: false, isBoundLayoutPage: page => page === layoutPage, actorId: player.id,
+    requestId: "BackgroundDenied01"
   });
-  assert.equal(denied.type, "appearanceRejected");
+  assert.equal(denied.ok, false);
   assert.equal(denied.reason, "forbidden");
 });
 
 test("shared background request ids are idempotent without a second revision", async () => {
-  const target = { kind: "shared-background" };
-  const read = layoutPage.system.appearance.revision;
-  const message = {
-    type: "applyAppearance", requestId: "repeat-appearance-1", target,
-    expectedRevision: read,
-    patch: { set: { background: { lighting: { enabled: false } } }, unset: [] }
-  };
-  const first = await gmRequest(message);
-  assert.equal(first.type, "appearanceApplied");
-  assert.equal(first.changed, true);
   const revision = layoutPage.system.appearance.revision;
-  const replay = await gmRequest({ ...message, expectedRevision: 0 });
-  assert.equal(replay.type, "appearanceApplied");
+  const firstName = "BackgroundRepeat01";
+  const first = await applyDirectSharedBackground(layoutPage, {
+    ...colorChange("#202020"), target: backgroundTarget, expectedRevision: revision,
+    requestId: firstName
+  });
+  assert.equal(first.ok, true);
+  assert.equal(first.changed, true);
+  const nextRevision = layoutPage.system.appearance.revision;
+  const replay = await applyDirectSharedBackground(layoutPage, {
+    ...colorChange("#202020"), target: backgroundTarget, expectedRevision: 0,
+    requestId: firstName
+  });
+  assert.equal(replay.ok, true);
   assert.equal(replay.replayed, true);
   assert.equal(replay.changed, false);
-  assert.equal(layoutPage.system.appearance.revision, revision);
+  assert.equal(replay.revision, nextRevision);
+  assert.equal(layoutPage.system.appearance.revision, nextRevision);
 });
 
-test("shared note appearance requires an existing sender-owned lease and never touches body revision", async () => {
+test("shared note appearance persists without touching body revision and requires a live direct lease", async () => {
   const created = await createNote();
   assert.equal(created.type, "noteCreated");
   const page = containers.shared.pages.get(created.noteId);
   const body = page.system.body;
   const revision = page.system.revision;
-  const lease = await leaseFor(created.noteId);
-  const target = { kind: "note", board: "shared", noteId: created.noteId };
-  const applied = await gmRequest({
-    type: "applyAppearance", target, expectedRevision: 0, lease,
-    patch: { set: { note: { rendererId: "journalinator:plain" } }, unset: [] }
+
+  const written = await applyDirectNoteAppearance(page, {
+    target: { kind: "note", board: "shared", noteId: created.noteId },
+    expectedRevision: 0,
+    patch: { set: { note: { rendererId: "journalinator:plain" } }, unset: [] },
+    actorId: gm.id,
+    requestId: "NoteAppearance01"
   });
-  assert.equal(applied.type, "appearanceApplied");
-  assert.equal(applied.revision, 1);
+  assert.equal(written.ok, true);
+  assert.equal(written.revision, 1);
   assert.equal(page.system.appearance.values.note.rendererId, "journalinator:plain");
   assert.equal(page.system.body, body);
   assert.equal(page.system.revision, revision);
 
-  const missingLease = await gmRequest({
-    type: "applyAppearance", target, expectedRevision: 1,
-    patch: { set: { note: { rendererId: "journalinator:auto" } }, unset: [] }
+  setUser(gm);
+  const missingLease = await socket.requestEditReply({
+    type: "saveNoteAppearance", noteId: created.noteId, layout: "plain", skin: SKIN
   });
-  assert.equal(missingLease.type, "appearanceRejected");
+  assert.equal(missingLease.type, "noteAppearanceRejected");
   assert.equal(missingLease.reason, "leaseLost");
 
-  const wrongUser = await playerRequest(player, {
-    type: "applyAppearance", target, expectedRevision: 1, lease,
-    patch: { set: { note: { rendererId: "journalinator:auto" } }, unset: [] }
+  const lease = await leaseFor(created.noteId);
+  const applied = await socket.requestEditReply({
+    type: "saveNoteAppearance", noteId: created.noteId, lease,
+    layout: "profile", skin: { ...SKIN, paper: "parchment" }
   });
-  assert.equal(wrongUser.type, "appearanceRejected");
+  assert.equal(applied.type, "noteAppearanceAck");
+  assert.equal(page.system.layout, "profile");
+  assert.equal(page.system.skin.paper, "parchment");
+  assert.equal(page.system.revision, revision);
+
+  setUser(player);
+  const wrongUser = await socket.requestEditReply({
+    type: "saveNoteAppearance", noteId: created.noteId, lease, layout: "plain", skin: SKIN
+  });
+  assert.equal(wrongUser.type, "noteAppearanceRejected");
   assert.equal(wrongUser.reason, "leaseLost");
 });
 
-test("no active GM returns no-active-gm without waiting for the socket timeout", async () => {
+test("direct GM background writes work offline while player publication is refused", async () => {
   const original = gm.active;
   gm.active = false;
   try {
-    const reply = await gmRequest({
-      type: "applyAppearance", target: { kind: "shared-background" }, expectedRevision: 0,
-      patch: { set: {}, unset: [] }
-    }, { timeoutMs: 50 });
-    assert.equal(reply.type, "appearanceRejected");
-    assert.equal(reply.reason, "noActiveGM");
+    assert.equal(game.users.activeGM, null);
+    const before = layoutPage.system.appearance.revision;
+    const reply = await applyDirectSharedBackground(layoutPage, {
+      ...colorChange("#404040"), target: backgroundTarget, expectedRevision: before,
+      requestId: "BackgroundOffline1"
+    });
+    assert.equal(reply.ok, true);
+    assert.equal(reply.revision, before + 1);
+    assert.equal(layoutPage.system.appearance.values.background.color.value, "#404040");
+
+    const current = layoutPage.system.appearance.revision;
+    const denied = await applyDirectSharedBackground(layoutPage, {
+      target: backgroundTarget, patch: backgroundPatch("#555555"), expectedRevision: current,
+      isGM: false, isBoundLayoutPage: page => page === layoutPage, actorId: player.id,
+      requestId: "BackgroundOffline2"
+    });
+    assert.equal(denied.ok, false);
+    assert.equal(denied.reason, "forbidden");
+    assert.equal(layoutPage.system.appearance.revision, current, "player writes emit nothing");
   } finally {
     gm.active = original;
   }
 });
 
-test("a failed persistence returns storage-failed and emits no success", async () => {
-  const target = { kind: "shared-background" };
+test("a failed persistence returns storage-failed and leaves no success", async () => {
   const revision = layoutPage.system.appearance.revision;
   const original = layoutPage.update;
   layoutPage.update = async () => { throw new Error("disk full"); };
   const originalError = console.error;
   console.error = () => {};
   try {
-    const reply = await gmRequest({
-      type: "applyAppearance", target, expectedRevision: revision,
-      patch: { set: { background: { lighting: { highlight: false } } }, unset: [] }
+    const reply = await applyDirectSharedBackground(layoutPage, {
+      ...colorChange("#606060"), target: backgroundTarget, expectedRevision: revision,
+      requestId: "BackgroundFailure1"
     });
-    assert.equal(reply.type, "appearanceRejected");
+    assert.equal(reply.ok, false);
     assert.equal(reply.reason, "storage-failed");
   } finally {
     layoutPage.update = original;
@@ -174,20 +193,24 @@ test("a failed persistence returns storage-failed and emits no success", async (
 });
 
 test("incompatible shared data rejects appearance writes", async () => {
-  const target = { kind: "shared-background" };
-  const revision = layoutPage.system.appearance.revision;
-  const marker = { schemaVersion: 1, body: "legacy" };
-  const page = await JournalEntryPage.create({
-    name: "legacy", type: `${MODULE_ID}.note`, system: marker
+  const created = await createNote();
+  const page = containers.shared.pages.get(created.noteId);
+  const lease = await leaseFor(created.noteId, "appearance-legacy-tab");
+  const before = structuredClone(layoutPage.system);
+  const legacy = await JournalEntryPage.create({
+    name: "legacy", type: `${MODULE_ID}.note`, system: { schemaVersion: 1, body: "legacy" }
   }, { parent: containers.shared });
   try {
-    const reply = await gmRequest({
-      type: "applyAppearance", target, expectedRevision: revision,
-      patch: { set: { background: { lighting: { enabled: true } } }, unset: [] }
+    setUser(gm);
+    const reply = await socket.requestEditReply({
+      type: "saveNoteAppearance", noteId: created.noteId, lease,
+      layout: "profile", skin: { ...SKIN, paper: "parchment" }
     });
-    assert.equal(reply.type, "appearanceRejected");
+    assert.equal(reply.type, "writeRejected");
     assert.equal(reply.reason, "incompatible");
+    assert.equal(page.system.layout, "plain", "the refused write leaves the note unchanged");
+    assert.deepEqual(layoutPage.system, before);
   } finally {
-    await page.delete();
+    await legacy.delete();
   }
 });

@@ -15,6 +15,7 @@ const { installFoundry, makeContainers, makeUser } = await import("./fake-foundr
 const user = makeUser("PenGM00000000001", { isGM: true, name: "GM" });
 const env = installFoundry({ user, users: [user] });
 await makeContainers(env);
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
 foundry.applications = { api: { DialogV2: { confirm: async () => true,
   prompt: async () => null, wait: async () => null } } };
 const { registerSocket, requestWrite } = await import("../scripts/socket.mjs");

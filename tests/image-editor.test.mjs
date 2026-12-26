@@ -36,7 +36,10 @@ const t = key => STRINGS[key] ?? key;
 
 class FakeTransport {
   constructor(body = "", layout = "plain") {
-    this.note = { noteId: NOTE_ID, body, revision: 1, layout, skin: SKIN, deleted: false };
+    this.note = {
+      noteId: NOTE_ID, body, revision: 1, layout, skin: SKIN,
+      template: null, deleted: false
+    };
     this.token = 0;
     this.calls = [];
     this.beginImpl = null;
@@ -54,7 +57,8 @@ class FakeTransport {
   grant() {
     return {
       type: "noteEditGranted", lease: this.lease(), revision: this.note.revision,
-      body: this.note.body, layout: this.note.layout, skin: this.note.skin, deleted: false
+      body: this.note.body, layout: this.note.layout, skin: this.note.skin,
+      template: this.note.template, deleted: false
     };
   }
   begin(args) {
@@ -93,7 +97,9 @@ class FakeTransport {
   state() {
     return Promise.resolve({
       note: {
-        noteId: NOTE_ID, revision: this.note.revision, body: this.note.body, deleted: false
+        noteId: NOTE_ID, revision: this.note.revision, body: this.note.body,
+        layout: this.note.layout, skin: this.note.skin,
+        template: this.note.template, deleted: false
       }
     });
   }
@@ -489,7 +495,9 @@ test("permissions: before the lease grant the visual surface is read-only and di
     note: { system: { body, revision: 1, layout: "plain", skin: SKIN, deleted: false } }
   });
   try {
-    await Promise.resolve();
+    for (let attempt = 0; attempt < 20 && !editor.element?.querySelector(".jn-source-input"); attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
     const caption = captionOf(editor);
     assert.equal(caption.readOnly, true);
     assert.equal(mediaOf(editor).querySelector(".jn-image-layout-btn").disabled, true);

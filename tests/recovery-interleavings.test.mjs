@@ -6,8 +6,7 @@ import {
 } from "./fake-foundry.mjs";
 import { reconcileDirectPermissions } from "../scripts/store/direct-permissions.mjs";
 import {
-  MODULE_ID, WRITE_MODE_DIRECT, WRITE_MODE_SETTING
-} from "../scripts/store/write-mode.mjs";
+  MODULE_ID } from "../scripts/store/write-mode.mjs";
 import { TEST_SUB_BOARDS } from "./board-fixtures.mjs";
 import { privateStore as basePrivateStore } from "../scripts/store/private-store.mjs";
 import { normalizeSaveClaims } from "../scripts/editor/save-claims.mjs";
@@ -88,7 +87,7 @@ async function setupPrivateProfiles() {
   const env = installFoundry({ user: gm, users: [gm, alice, bob] });
   const containers = await makeContainers(env, { boards: TEST_SUB_BOARDS });
   containers.private.ownership = { default: 0 };
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT);
+  await game.settings.set(MODULE_ID, "allowPlayersEditMainDesk", true);
   assert.equal((await reconcileDirectPermissions()).ok, true);
   assert.deepEqual((await basePrivateStore.provisionEligible()).failures, []);
 
@@ -286,7 +285,7 @@ async function setupSharedProfiles() {
   const alice = makeUser(`R15SAlice${suffix}00000`.slice(0, 16), { name: "Alice" });
   const env = installFoundry({ user: gm, users: [gm, alice] });
   const containers = await makeContainers(env, { boards: TEST_SUB_BOARDS });
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT);
+  await game.settings.set(MODULE_ID, "allowPlayersEditMainDesk", true);
   assert.equal((await reconcileDirectPermissions()).ok, true);
   game.user = alice;
   gm.active = false;

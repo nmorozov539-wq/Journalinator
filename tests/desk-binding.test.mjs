@@ -150,6 +150,7 @@ async function makeDeskWorld({
     ...(omitDesk ? {} : { desk: descriptor })
   };
   await game.settings.set(MODULE_ID, "containerIds", ids);
+  await game.settings.set(MODULE_ID, "allowPlayersEditMainDesk", true);
 
   return {
     env, gm, elin, mira, shared, history, private: privateJournal, desk,
@@ -158,7 +159,7 @@ async function makeDeskWorld({
 }
 
 async function enableDirect() {
-  await game.settings.set(MODULE_ID, "sharedWriteMode", "direct");
+  // Independent editing is always active; no world mode setting is written.
 }
 
 function readContainerIds() {

@@ -10,38 +10,42 @@ import { getContainerIds } from "../../store/containers.mjs";
 import { resolveLayoutPage } from "../../store/desk-binding.mjs";
 import { privateStore, inspectWorkspace } from "../../store/private-store.mjs";
 import { readLinks } from "../../board/link-store.mjs";
+import {
+  anchorPinTarget, boardPinTarget, noteLinkTarget, noteTarget, pinLinkTarget,
+  privateBackgroundTarget, sharedBackgroundTarget, viewerTarget
+} from "../target-builders.mjs";
 import { currentUserId, isObject } from "./environment.mjs";
 
 /** Every persisted note/link/pin appearance target the current user may preload. */
 export function persistedAppearanceTargets(moduleId) {
-  const targets = [{ kind: "shared-background" }];
-  if (currentUserId()) targets.push({ kind: "viewer", userId: currentUserId() });
+  const targets = [sharedBackgroundTarget()];
+  if (currentUserId()) targets.push(viewerTarget(currentUserId()));
   const ids = getContainerIds();
   const sharedPage = ids ? globalThis.game?.journal?.get(ids.shared) ?? null : null;
   const layout = ids ? resolveLayoutPage(sharedPage, { ids }) : null;
   for (const page of sharedPage?.pages ?? []) {
     if (page?.type !== `${moduleId}.note` || page.system?.deleted) continue;
     if (isObject(page.system?.appearance)) {
-      targets.push({ kind: "note", board: "shared", noteId: page.id });
+      targets.push(noteTarget(page.id, { board: "shared" }));
     }
     for (const link of readLinks(page)) {
       if (isObject(link?.appearance) && link?.id) {
-        targets.push({ kind: "note-link", board: "shared", noteId: page.id, linkId: link.id });
+        targets.push(noteLinkTarget({ board: "shared", noteId: page.id, linkId: link.id }));
       }
     }
   }
   for (const [noteId, card] of Object.entries(layout?.system?.cards ?? {})) {
     for (const [anchorId, anchor] of Object.entries(card?.anchors ?? {})) {
       if (isObject(anchor?.appearance)) {
-        targets.push({ kind: "anchor-pin", board: "shared", noteId, anchorId });
+        targets.push(anchorPinTarget({ board: "shared", noteId, anchorId }));
       }
     }
   }
   for (const [pinId, pin] of Object.entries(layout?.system?.pins ?? {})) {
-    if (isObject(pin?.appearance)) targets.push({ kind: "board-pin", board: "shared", pinId });
+    if (isObject(pin?.appearance)) targets.push(boardPinTarget({ board: "shared", pinId }));
   }
   for (const [linkId, link] of Object.entries(layout?.system?.pinLinks ?? {})) {
-    if (isObject(link?.appearance)) targets.push({ kind: "pin-link", board: "shared", linkId });
+    if (isObject(link?.appearance)) targets.push(pinLinkTarget({ board: "shared", linkId }));
   }
   for (const page of privateStore.pages?.() ?? []) {
     const flags = privateStore.flags?.(page) ?? {};
@@ -49,36 +53,38 @@ export function persistedAppearanceTargets(moduleId) {
     const status = inspectWorkspace(page);
     if (!status?.ok) continue;
     if (isObject(status.workspace.layout?.appearance)) {
-      targets.push({ kind: "private-background", workspaceId: page.id });
+      targets.push(privateBackgroundTarget(page.id));
     }
     for (const [noteId, note] of Object.entries(status.workspace.notes ?? {})) {
       if (note?.deleted) continue;
       if (isObject(note?.appearance)) {
-        targets.push({ kind: "note", board: "private", workspaceId: page.id, noteId });
+        targets.push(noteTarget(noteId, { board: "private", workspaceId: page.id }));
       }
       for (const link of note?.links ?? []) {
         if (isObject(link?.appearance) && link?.id) {
-          targets.push({
-            kind: "note-link", board: "private", workspaceId: page.id, noteId, linkId: link.id
-          });
+          targets.push(noteLinkTarget({
+            board: "private", workspaceId: page.id, noteId, linkId: link.id
+          }));
         }
       }
     }
     for (const [noteId, card] of Object.entries(status.workspace.layout?.cards ?? {})) {
       for (const [anchorId, anchor] of Object.entries(card?.anchors ?? {})) {
         if (isObject(anchor?.appearance)) {
-          targets.push({ kind: "anchor-pin", board: "private", workspaceId: page.id, noteId, anchorId });
+          targets.push(anchorPinTarget({
+            board: "private", workspaceId: page.id, noteId, anchorId
+          }));
         }
       }
     }
     for (const [pinId, pin] of Object.entries(status.workspace.layout?.pins ?? {})) {
       if (isObject(pin?.appearance)) {
-        targets.push({ kind: "board-pin", board: "private", workspaceId: page.id, pinId });
+        targets.push(boardPinTarget({ board: "private", workspaceId: page.id, pinId }));
       }
     }
     for (const [linkId, link] of Object.entries(status.workspace.layout?.pinLinks ?? {})) {
       if (isObject(link?.appearance)) {
-        targets.push({ kind: "pin-link", board: "private", workspaceId: page.id, linkId });
+        targets.push(pinLinkTarget({ board: "private", workspaceId: page.id, linkId }));
       }
     }
   }

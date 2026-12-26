@@ -2,12 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
 import {
-  DIRECT_BACKUP_SETTING, DIRECT_BACKUP_VERSION, captureDirectBackup, directModeSetupStatus,
-  directModeWritable, reconcileDirectPermissions, restoreFromBackup
+  ALLOW_PLAYERS_EDIT_SETTING, DIRECT_BACKUP_SETTING, DIRECT_BACKUP_VERSION,
+  captureDirectBackup, directModeSetupStatus, directModeWritable, reconcileDirectPermissions,
+  restoreFromBackup, revokeDirectPermissions
 } from "../scripts/store/direct-permissions.mjs";
-import {
-  MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT, WRITE_MODE_RELAY, ownershipLevel
-} from "../scripts/store/write-mode.mjs";
+import { MODULE_ID, ownershipLevel } from "../scripts/store/write-mode.mjs";
 
 const NOTE_TYPE = `${MODULE_ID}.note`;
 const LAYOUT_TYPE = `${MODULE_ID}.layout`;
@@ -68,14 +67,13 @@ async function makeWorld({ bobRole = 1, users = null } = {}) {
 
 async function enableDirect(world) {
   globalThis.game.user = world.gm;
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT);
+  await game.settings.set(MODULE_ID, ALLOW_PLAYERS_EDIT_SETTING, true);
   return reconcileDirectPermissions();
 }
 
 async function returnToRelay(world) {
   globalThis.game.user = world.gm;
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_RELAY);
-  return reconcileDirectPermissions();
+  return revokeDirectPermissions();
 }
 
 function backupHasWrittenMarker(value) {
@@ -343,8 +341,7 @@ test("an interrupted rollback is persisted and completed on the next GM reconcil
     return originalUpdate(changes, options);
   };
 
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_RELAY);
-  const failed = await reconcileDirectPermissions();
+  const failed = await revokeDirectPermissions();
   assert.equal(failed.ok, false);
   assert.equal(failed.reason, "restoreIncomplete");
   const kept = world.backup();
@@ -354,12 +351,10 @@ test("an interrupted rollback is persisted and completed on the next GM reconcil
   // The parent was restored, the layout was not. A player must not regain direct writes here.
   assertKeyAbsent(ownershipOf(world.containers.shared), world.alice.id);
   assert.equal(ownershipLevel(ownershipOf(world.layout()), world.alice.id), 3);
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT);
   assert.equal(directModeWritable(world.alice), false,
-    "direct writes are refused while a restore is incomplete");
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_RELAY);
+    "shared writes are refused while a restore is incomplete");
 
-  const retried = await reconcileDirectPermissions();
+  const retried = await revokeDirectPermissions();
   assert.equal(retried.ok, true);
   assert.equal(retried.restored, true);
   assert.equal(world.backup(), null);
@@ -377,8 +372,7 @@ test("a mismatched document identity refuses the operation and keeps the backup"
   backup.identity.worldId = "a-different-world";
   await game.settings.set(MODULE_ID, DIRECT_BACKUP_SETTING, backup);
 
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_RELAY);
-  const refused = await reconcileDirectPermissions();
+  const refused = await revokeDirectPermissions();
   assert.equal(refused.ok, false);
   assert.equal(refused.reason, "identityMismatch");
   assert.ok(world.backup(), "the backup is retained for the real world");
@@ -388,7 +382,7 @@ test("a mismatched document identity refuses the operation and keeps the backup"
   // Correcting the identity lets the same backup finish safely.
   backup.identity.worldId = game.world.id;
   await game.settings.set(MODULE_ID, DIRECT_BACKUP_SETTING, backup);
-  const restored = await reconcileDirectPermissions();
+  const restored = await revokeDirectPermissions();
   assert.equal(restored.ok, true);
   assert.equal(restored.restored, true);
   assert.equal(world.backup(), null);
@@ -509,8 +503,8 @@ test("a second GM tab or second reconcile cannot corrupt or consume the backup",
   const world = await makeWorld();
   world.containers.shared.ownership = { default: 0 };
   world.layout().ownership = { default: 0 };
+  await game.settings.set(MODULE_ID, ALLOW_PLAYERS_EDIT_SETTING, true);
 
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT);
   const [first, second] = await Promise.all([
     reconcileDirectPermissions(),
     reconcileDirectPermissions()
@@ -592,8 +586,7 @@ test("a v1 backup in settings can still be restored", async () => {
     }
   });
 
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_RELAY);
-  const restored = await reconcileDirectPermissions();
+  const restored = await revokeDirectPermissions();
   assert.equal(restored.ok, true);
   assert.equal(restored.restored, true);
   assertKeyAbsent(shared.ownership, world.alice.id);
@@ -624,8 +617,7 @@ test("a v1 backup upgraded after a later promotion deletes the old inferred OWNE
     }
   });
 
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_RELAY);
-  const restored = await reconcileDirectPermissions();
+  const restored = await revokeDirectPermissions();
   assert.equal(restored.ok, true);
   assert.equal(restored.restored, true);
   assert.equal(shared.ownership[world.alice.id], 2,
@@ -658,8 +650,7 @@ test("a v1 upgrade preserves a manual non-OWNER change instead of inferring a gr
     }
   });
 
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_RELAY);
-  const restored = await reconcileDirectPermissions();
+  const restored = await revokeDirectPermissions();
   assert.equal(restored.ok, true);
   assert.equal(shared.ownership[world.alice.id], 2);
   assert.equal(shared.ownership[world.bob.id], 2,

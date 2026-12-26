@@ -10,6 +10,7 @@ globalThis.sessionStorage=window.sessionStorage;
 const gm=makeUser('ChatGM0000000001',{isGM:true});
 const env=installFoundry({user:gm,users:[gm]});
 await makeContainers(env);
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
 foundry.utils.cleanHTML=html=>html;
 foundry.applications={api:{ApplicationV2:class{render(){return this;}},DialogV2:{prompt:async()=>null,confirm:async()=>true,wait:async()=>null}}};
 const {registerSocket,requestEditReply}=await import('../scripts/socket.mjs');

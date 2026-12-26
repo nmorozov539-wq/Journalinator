@@ -20,6 +20,7 @@ const sender = makeUser("TransferSender01", { name: "Sender" });
 const recipient = makeUser("TransferRecipient01", { name: "Recipient" });
 const env = installFoundry({ user: sender, users: [sender, recipient] });
 const containers = await makeContainers(env);
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
 
 const NOTE_KEYS = [
   "attachment", "authorId", "body", "createdAt", "id", "layout", "links", "revision",

@@ -33,7 +33,6 @@
  */
 
 import { getContainerIds } from "./store/containers.mjs";
-import { isDirectWriteMode } from "./store/write-mode.mjs";
 
 const MODULE_ID = "fvtt-journalinator";
 const NOTE_TYPE = `${MODULE_ID}.note`;
@@ -56,13 +55,8 @@ function safeId(value) {
 }
 
 function isActiveGM() {
-  // Direct mode deliberately keeps shared history/activity out of the first slice. The hidden
-  // history page stays GM-only and no client writes it until the per-note trail is designed.
-  if (isDirectWriteMode()) return false;
-  return Boolean(
-    globalThis.game?.user?.id
-    && globalThis.game?.users?.activeGM?.id === globalThis.game.user.id
-  );
+  // Independent editing keeps the hidden history page dormant: no GM-relayed writer exists.
+  return false;
 }
 
 function freshId() {

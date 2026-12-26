@@ -1,6 +1,6 @@
 /**
  * Private workspace note flows: creation, metadata, task toggles, image/template insertion,
- * copy/paste, delete/trash/undo/restore and permanent trash cleanup.
+ * clipboard import/move/remove, delete/trash/undo/restore and permanent trash cleanup.
  *
  * All writes use the shared `save` CAS seam; trash undo keeps its entry until persistence
  * succeeds and permanent deletion removes the dependent private graph and history.
@@ -8,9 +8,7 @@
 import { privateStore } from "../../store/private-store.mjs";
 import { layoutDependencies, pruneNoteLinks } from "../../board/graph.mjs";
 import { PIN_STYLES, resolveAttachment } from "../../presentation.mjs";
-import { normalizeCreationTypeId } from "../../creation-provenance.mjs";
 import { createNoteFromQuery, normalizeTemplateMeta } from "../../templates.mjs";
-import { resolveSkin } from "../../skins/registry.mjs";
 import { toggleTaskListItem } from "../../markdown.mjs";
 import { attachedStampIds, stampUrl } from "../../stamps.mjs";
 import { validatedCreationAppearance } from "../../appearance/creation-defaults.mjs";
@@ -127,7 +125,7 @@ async function createNote(ws, {
   }, { silent: true });
   if (!ok) return null;
   ws.selectedNoteId = note.id;
-  ws.canvas.selectedNoteId = note.id;
+  ws.canvas.selection.setPrimaryNote(note.id);
   ws.refreshCanvas();
   ws.onSelectionChange(ws.getSelectedNoteIds());
   // Every creation template opens in place, including Blank and an empty quick-switcher
@@ -524,64 +522,6 @@ export function openTrash(ws) {
   return ws.trashPromise;
 }
 
-/** In-memory v2 clipboard for the private canvas. */
-export function copyNotes(ws, ids) {
-  const entries = (Array.isArray(ids) ? ids : [])
-    .map(id => ws.workspace?.notes?.[id])
-    .filter(Boolean)
-    .map(note => {
-      const creationTypeId = normalizeCreationTypeId(note.creationTypeId);
-      return {
-        body: note.body,
-        layout: note.layout,
-        skin: resolveSkin(note.skin),
-        template: normalizeTemplateMeta(note.template),
-        ...(creationTypeId ? { creationTypeId } : {}),
-        ...(note.appearance && typeof note.appearance === "object"
-          ? { appearance: JSON.parse(JSON.stringify(note.appearance)) } : {})
-      };
-    });
-  if (!entries.length) return false;
-  ws.clipboard = entries;
-  ws.onCopy?.(entries);
-  ui.notifications?.info(t("JN.Clipboard.Copied", { count: entries.length }));
-  return true;
-}
-
-export async function pasteNotes(ws, entries, { x = 0, y = 0 } = {}) {
-  if (!ws.page || !Array.isArray(entries) || !entries.length) return [];
-  const ids = [];
-  const ok = await save(ws, data => {
-    for (const entry of entries) {
-      const { note, card } = privateStore.makeNote({
-        body: typeof entry?.body === "string" ? entry.body : "",
-        layout: entry?.layout === "profile" ? "profile" : "plain",
-        skin: entry?.skin ?? null,
-        template: normalizeTemplateMeta(entry?.template),
-        creationTypeId: entry?.creationTypeId ?? null,
-        appearance: entry?.appearance && typeof entry.appearance === "object"
-          ? entry.appearance : null,
-        x, y,
-        cards: data.layout.cards,
-        notes: data.notes,
-        subBoards: data.layout.subBoards
-      });
-      data.notes[note.id] = note;
-      data.layout.cards[note.id] = card;
-      ids.push(note.id);
-    }
-  });
-  if (!ok || !ids.length) return [];
-  ws.selectedNoteId = ids.at(-1);
-  ws.onChange();
-  return ids;
-}
-
-export async function pasteClipboard(ws, position = {}) {
-  if (!ws.clipboard.length) return [];
-  return ws.pasteNotes(ws.clipboard, position);
-}
-
 /** Import one self-contained clipboard transfer into this workspace with fresh ids. */
 export async function importClipboardTransfer(ws, transfer, placement = null, offset = { x: 0, y: 0 }, operationId = null,
   sourceHash = "") {
@@ -653,7 +593,6 @@ export async function importClipboardTransfer(ws, transfer, placement = null, of
   const freePinRefs = result.importedFreePins.map(id => `p:${id}`);
   if (noteIds.length || freePinRefs.length) {
     ws.selectedNoteId = noteIds.at(-1) ?? null;
-    ws.canvas.selectedNoteId = ws.selectedNoteId;
     ws.canvas.selection.setSelection(noteIds, noteIds.length === 1 ? noteIds[0] : null, [], freePinRefs, []);
   }
   ws.onSelectionChange(ws.getSelectedNoteIds());

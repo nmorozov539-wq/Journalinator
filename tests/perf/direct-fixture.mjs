@@ -22,8 +22,7 @@ import { performance } from "node:perf_hooks";
 import { installFoundry, makeContainers, makeUser, JournalEntryPage, FakePage } from "../fake-foundry.mjs";
 import { reconcileDirectPermissions } from "../../scripts/store/direct-permissions.mjs";
 import {
-  MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT, sharedPageOwnership
-} from "../../scripts/store/write-mode.mjs";
+  MODULE_ID, sharedPageOwnership } from "../../scripts/store/write-mode.mjs";
 import {
   resetDirectEditorForTests, setDirectSaveSettleMsForTests
 } from "../../scripts/socket/direct-editor.mjs";
@@ -116,7 +115,7 @@ export async function createDirectFixture({ noteCount = 10 } = {}) {
   const alice = makeUser("PerfDirectAlice1", { name: "Alice" });
   const env = installFoundry({ user: gm, users: [gm, alice] });
   const containers = await makeContainers(env, { boards: BOARDS });
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT);
+  await game.settings.set(MODULE_ID, "allowPlayersEditMainDesk", true);
   const reconciled = await reconcileDirectPermissions();
   if (!reconciled.ok) throw new Error(`direct permission setup failed: ${reconciled.reason}`);
   // Ordinary player, no active GM: direct shared writes must stay local.

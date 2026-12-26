@@ -97,13 +97,15 @@ lookup.
 | `shared-interface` | — | interface | World setting `appearanceSharedInterface`; GM publishes `appearanceInterfaceSnapshot` |
 | `private-background` | `workspaceId` | background | Private workspace `layout.appearance` |
 | `note` | `board`, `noteId`, `workspaceId` when private | note, stamp | Shared note page `system.appearance`, or private note `appearance` |
-| `note-link` | `board`, `noteId`, `linkId`, `workspaceId` when private | link | Source note's `system.links[].appearance` |
+| `note-link` | `board`, `noteId`, `linkId`, `workspaceId` when private | link | Source note link appearance (legacy `system.links[].appearance`; keyed `system.linkMap.<id>.appearance` in direct writes) |
 | `pin-link` | `board`, `linkId`, `workspaceId` when private | link | Layout `system.pinLinks[id].appearance` |
 | `anchor-pin` | `board`, `noteId`, `anchorId`, `workspaceId` when private | pin | Layout card `anchors[id].appearance` |
 | `board-pin` | `board`, `pinId`, `workspaceId` when private | pin | Layout `system.pins[id].appearance` |
 
 Shared targets must not carry `workspaceId`; private targets must carry it. The target is the
-permission and revision boundary: a lease on note A cannot update note B.
+permission and revision boundary: a lease on note A cannot update note B. The pure constructors
+in `scripts/appearance/target-builders.mjs` are shared by runtime preload, creation defaults and
+the app customization engine; validation and ownership checks stay in the schema and adapters.
 
 The viewer target also carries placement defaults under
 `placement: {note, link, pin, stamp}`. A preset applied to a viewer with `placement: true`
@@ -435,17 +437,24 @@ properties from data, and do not treat the legacy `--jn-*` variables as the cano
 
 ## Writes, permissions and authority
 
-- **Shared board:** public API writes use the `applyAppearance` command through the GM edit
-  socket. The note target
-  requires an existing edit lease. The adapter's `plan` is a local preflight only; the socket
-  handler revalidates sender identity, permissions, locks, lease/target binding and revision
-  inside the authoritative boundary. A missing GM means read-only. Independent mode refuses
-  `applyAppearance`, so this API cannot write shared note appearance there. The one direct write
-  is a GM's own shared background. The note controls save through `saveNoteAppearance`.
-- **Private board:** writes use the owner-scoped workspace and its revision guard. An online active
-  GM serializes private save requests. With the GM offline, the workspace lock coordinates direct
-  writes within one browser profile when Web Locks are available. A note target also uses the active
-  `PrivateEditCoordinator` lock and preserves body revisions and history.
+- **Shared board (independent editing):** public API writes for `note`, `note-link`, `pin-link`,
+  `anchor-pin` and `board-pin` use the same narrow keyed writers as the internal UI
+  (`scripts/appearance/direct-shared.mjs`) without a GM relay or active GM. A shared note
+  writes only `system.appearance` (and `system.updatedAt`) and requires an existing edit lease
+  owned by the current user; link writes use the migration-aware keyed `system.linkMap.<id>`
+  path (and `system.updatedAt`); pin-link, anchor-pin and board-pin writes touch only their one
+  `system.pinLinks.<id>`, `system.cards.<noteId>.anchors.<id>` or `system.pins.<id>`
+  appearance key. Writable state, schema currency, target visibility, locks, lease ownership,
+  stale revisions and unsupported targets/versions keep their explicit error codes; public stale
+  writes are not silently retried. Presets use these adapter paths where their destinations are
+  supported. The direct dispatcher refuses the broad `applyAppearance` message. A GM's own
+  shared background is the only direct background write (`scripts/appearance/direct-background.mjs`);
+  non-GM background and shared-interface publication keep their GM/active-GM admin policy.
+  Private targets keep their owner-scoped adapter behavior.
+- **Private board:** writes use the owner-scoped workspace and its revision guard. The
+  workspace lock coordinates independent writes within a browser profile when Web Locks are
+  available. A note target also uses the active `PrivateEditCoordinator` lock and preserves
+  body revisions and history.
 - **Viewer preferences:** client-local, serialized per adapter instance, stored per user in
   `appearancePreferences`. Reads expose only the current user's section.
 - **Shared interface:** only the active GM may write the world envelope. Followers read the last
@@ -532,10 +541,14 @@ Runtime hooks:
 | Resolution | `resolve.mjs`, `resolve/` |
 | Storage planning | `storage.mjs` |
 | Adapters | `adapters/shared.mjs`, `adapters/private.mjs`, `adapters/preferences.mjs`, `adapters/shared-interface.mjs` |
+| Direct writers | `direct-shared.mjs`, `direct-background.mjs` |
 | Runtime/hooks | `runtime.mjs`, `runtime/` |
 | Presets and palettes | `presets.mjs`, `palettes.mjs` |
 | Interface tokens | `interface.mjs`, `render/` |
 | Legacy projections | `legacy.mjs` |
+| Shared target constructors | `target-builders.mjs` |
+| App customization operations | `scripts/app/journal-app/appearance-engine.mjs` (non-DOM target resolution, canonical writes, renderer selection, note preset snapshots) |
+| App UI wiring | `scripts/app/journal-app/appearance-bridge.mjs` (panel/dropdown lifecycle, root binding, callback forwarding) |
 | CSS mapping | `styles/appearance-panel.css` |
 | Tests | `tests/appearance-*.test.mjs`, `tests/pen-menu-ui.test.mjs`, `tests/patch-notes.test.mjs` |
 

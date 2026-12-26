@@ -14,10 +14,9 @@ const player = makeUser("RepointPlayer01", { name: "Player" });
 const env = installFoundry({ user: gm, users: [gm, player] });
 const containers = await makeContainers(env);
 foundry.applications = { api: { DialogV2: {} } };
-const { MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT } =
-  await import("../scripts/store/write-mode.mjs");
+const { MODULE_ID } = await import("../scripts/store/write-mode.mjs");
 const { reconcileDirectPermissions } = await import("../scripts/store/direct-permissions.mjs");
-await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT);
+await game.settings.set(MODULE_ID, "allowPlayersEditMainDesk", true);
 assert.equal((await reconcileDirectPermissions()).ok, true);
 const { privateStore } = await import("../scripts/store/private-store.mjs");
 const privatePage = await privateStore.createFor(player);

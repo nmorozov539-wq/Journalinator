@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
 import { reconcileDirectPermissions } from "../scripts/store/direct-permissions.mjs";
-import { MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT } from "../scripts/store/write-mode.mjs";
+import { MODULE_ID } from "../scripts/store/write-mode.mjs";
 import { readLinks } from "../scripts/board/link-store.mjs";
 import { directCapabilities } from "../scripts/socket/direct.mjs";
 
@@ -11,7 +11,7 @@ const gm = makeUser("DirectLinksGM0001", { isGM: true, name: "GM" });
 const alice = makeUser("DirectLinksAlice1", { name: "Alice" });
 const env = installFoundry({ user: gm, users: [gm, alice] });
 const containers = await makeContainers(env, { boards: TEST_SUB_BOARDS });
-await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT);
+await game.settings.set(MODULE_ID, "allowPlayersEditMainDesk", true);
 assert.equal((await reconcileDirectPermissions()).ok, true);
 const socket = await import("../scripts/socket.mjs");
 globalThis.game.user = alice;

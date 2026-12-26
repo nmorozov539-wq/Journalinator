@@ -15,6 +15,7 @@ const { installFoundry, makeContainers, makeUser } = await import("./fake-foundr
 const gm = makeUser("CreateLinkPinGM001", { isGM: true, name: "GM" });
 const env = installFoundry({ user: gm, users: [gm] });
 const containers = await makeContainers(env);
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
 foundry.utils.cleanHTML = html => html;
 foundry.applications = { api: { DialogV2: { confirm: async () => true, prompt: async () => null } } };
 const socket = await import("../scripts/socket.mjs");

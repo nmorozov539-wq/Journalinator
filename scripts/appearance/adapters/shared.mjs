@@ -1,17 +1,23 @@
 /**
  * Shared-board appearance adapter.
  *
- * All writes are requests to the active GM through the existing edit socket
- * queue. This adapter reads local document snapshots for planning only; the
- * socket handler revalidates identity, GM authority, leases, locks and
- * revisions inside the authoritative mutation boundary.
+ * Supported shared writes are applied locally with narrow keyed document writes. This adapter
+ * reads local document snapshots for planning only; the direct writers revalidate identity,
+ * ownership, leases, locks and revisions before mutating.
  */
 import { planAppearancePatch, readSettingsSnapshot } from "../storage.mjs";
 import { cloneJson, readEnvelope, validateTarget } from "../schema.mjs";
+import { mutationError } from "../types.mjs";
 import { own } from "../../board/keys.mjs";
 import { readLinks } from "../../board/link-store.mjs";
 import { projectLegacyBackground, projectLegacyLink, projectLegacyNote, projectLegacyPin, projectLegacyStamp } from "../legacy.mjs";
 import { applyDirectSharedBackground } from "../direct-background.mjs";
+import {
+  applyDirectNoteAppearance, applyDirectSharedAppearance,
+  planDirectNoteAppearance, planDirectSharedAppearance
+} from "../direct-shared.mjs";
+import { getNoteEditor, isNoteLocked as editSessionNoteLocked } from "../../edit-session.mjs";
+import { directLeaseState } from "../../socket/direct-editor.mjs";
 
 function ok(value) { return { ok: true, ...value }; }
 function fail(error) { return { ok: false, error }; }
@@ -39,16 +45,12 @@ function noteLink(page, linkId) {
  */
 export function createSharedAdapter(deps) {
   const {
-    getLayoutPage, getNotePage, getTheme, legacyThemeId, requestEditReply,
+    getLayoutPage, getNotePage, getTheme, legacyThemeId,
     currentUserId, isGM, hasActiveGM, randomID,
-    isDirectWriteMode, directModeWritable, isSharedSchemaCurrent, isBoundLayoutPage
+    directModeWritable, isSharedSchemaCurrent, isBoundLayoutPage,
+    isNoteLocked
   } = deps;
   let queue = Promise.resolve();
-
-  function inDirectWriteMode() {
-    return typeof isDirectWriteMode === "function"
-      ? isDirectWriteMode() === true : isDirectWriteMode === true;
-  }
 
   function serialize(task) {
     const run = queue.then(task, task);
@@ -158,6 +160,9 @@ export function createSharedAdapter(deps) {
   }
 
   const OBSERVER = 2;
+  const DIRECT_SHARED_TARGETS = new Set([
+    "note", "note-link", "pin-link", "anchor-pin", "board-pin"
+  ]);
 
   function pageLevel(page, userId) {
     const pageOwn = page?.ownership;
@@ -288,12 +293,13 @@ export function createSharedAdapter(deps) {
 
   function permissionError(target, source) {
     const gm = isGM?.() === true;
-    // A GM's own direct-mode background write targets the configured layout page directly;
-    // it does not need a separate online/active GM to relay it. Every other write keeps the
-    // existing active-GM requirement.
+    // A GM's own shared-background write targets the configured layout page directly; it does
+    // not need a separate online/active GM. Supported shared note/link/anchor/pin targets also
+    // write their own narrow keys without a relay. Every other target keeps the active-GM check.
     const directBackground = target.kind === "shared-background"
-      && inDirectWriteMode() && gm;
-    if (!directBackground && !hasActiveGM?.()) {
+      && gm;
+    const directTarget = DIRECT_SHARED_TARGETS.has(target.kind);
+    if (!directBackground && !directTarget && !hasActiveGM?.()) {
       return { code: "no-active-gm", message: "no active GM is available" };
     }
     if (target.kind === "shared-background" && !gm) {
@@ -303,6 +309,85 @@ export function createSharedAdapter(deps) {
       return { code: "forbidden", message: "appearance target is not visible to this user" };
     }
     return null;
+  }
+
+  function directSharedGuard() {
+    if (typeof directModeWritable === "function" && directModeWritable() !== true) {
+      return {
+        ok: false,
+        error: { code: "forbidden", message: "shared appearance writes are unavailable in this state" }
+      };
+    }
+    if (typeof isSharedSchemaCurrent === "function" && isSharedSchemaCurrent() !== true) {
+      return {
+        ok: false,
+        error: { code: "incompatible", message: "shared layout schema is incompatible" }
+      };
+    }
+    return { ok: true };
+  }
+
+  function directLeaseError(target, request) {
+    const lease = request?.lease;
+    if (!lease || typeof lease !== "object") {
+      return { code: "leaseLost", message: "shared note appearance requires an existing edit lease" };
+    }
+    if (lease.noteId !== undefined && lease.noteId !== target.noteId) {
+      return { code: "leaseLost", message: "edit lease belongs to another note" };
+    }
+    const userId = currentUserId?.();
+    if (lease.userId !== undefined && typeof userId === "string" && userId
+        && lease.userId !== userId) {
+      return { code: "leaseLost", message: "edit lease belongs to another user" };
+    }
+    if (directLeaseState(lease, target.noteId, userId) === "inactive") {
+      return { code: "leaseLost", message: "edit lease is no longer active" };
+    }
+    return null;
+  }
+
+  function sharedNoteLocked(request, target) {
+    const base = typeof isNoteLocked === "function" ? isNoteLocked : editSessionNoteLocked;
+    const lease = request?.lease;
+    const userId = currentUserId?.();
+    return noteId => {
+      if (base(noteId) !== true) return false;
+      if (target?.kind !== "note" || !lease || typeof lease !== "object") return true;
+      // A direct test/client session id can differ from this module's edit-session tab id.
+      // When the caller presents the exact lease mirrored for this note/user, it is this
+      // caller's own edit, not another client's lock.
+      const mirror = getNoteEditor(noteId);
+      return !(mirror && mirror.noteId === noteId && mirror.userId === userId
+        && lease.userId === userId && lease.clientSessionId === mirror.clientSessionId
+        && lease.leaseToken === mirror.leaseToken);
+    };
+  }
+
+  function directSharedNotePage(noteId) {
+    try {
+      return typeof getNotePage === "function" ? getNotePage(noteId) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function directAppearanceError(reason) {
+    const raw = typeof reason === "string" && reason ? reason : "storage-failed";
+    const code = raw === "missing" ? "missing-target"
+      : raw === "invalid" ? "invalid"
+        : raw === "forbidden" ? "forbidden"
+          : raw === "locked" ? "locked"
+            : raw === "leaseLost" ? "leaseLost"
+              : raw === "staleRevision" ? "staleRevision"
+                : raw === "unsupported-version" ? "unsupported-version"
+                  : raw === "incompatible" ? "incompatible"
+                    : raw === "no-active-gm" ? "no-active-gm"
+                      : "storage-failed";
+    return mutationError(code, "appearance", raw);
+  }
+
+  function directApplyFailure(error, revision = 0) {
+    return { ok: false, changed: false, error, diagnostics: [], revision };
   }
 
   function directBackgroundGuard() {
@@ -344,9 +429,42 @@ export function createSharedAdapter(deps) {
     }
     const permission = permissionError(target, source);
     if (permission) return fail(permission);
-    if (target.kind === "shared-background" && inDirectWriteMode() && isGM?.() === true) {
+    if (target.kind === "shared-background" && isGM?.() === true) {
       const guard = directBackgroundGuard();
       if (!guard.ok) return fail(guard.error);
+    }
+    if (DIRECT_SHARED_TARGETS.has(target.kind)) {
+      const guard = directSharedGuard();
+      if (!guard.ok) return fail(guard.error);
+      if (target.kind === "note") {
+        const leaseError = directLeaseError(target, request);
+        if (leaseError) return fail(leaseError);
+      }
+      const expectedRevision = request?.expectedRevision === null
+        ? null : (request?.expectedRevision ?? 0);
+      const actorId = currentUserId?.() ?? null;
+      const locked = sharedNoteLocked(request, target);
+      const planned = target.kind === "note"
+        ? planDirectNoteAppearance({
+          page: source.page,
+          target,
+          patch: request?.patch,
+          expectedRevision,
+          actorId,
+          requestId: "plan",
+          isNoteLocked: locked
+        })
+        : planDirectSharedAppearance({
+          page: source.page,
+          target,
+          patch: request?.patch,
+          expectedRevision,
+          actorId,
+          requestId: "plan",
+          getNotePage: directSharedNotePage,
+          isNoteLocked: locked
+        });
+      if (!planned.ok) return fail(directAppearanceError(planned.reason));
     }
     if (target.kind === "note" && !request?.lease) {
       return fail({ code: "leaseLost", message: "shared note appearance requires an existing edit lease" });
@@ -385,7 +503,7 @@ export function createSharedAdapter(deps) {
       return { ok: false, changed: false, error: { code: "leaseLost", message: "existing edit lease required" } };
     }
     const requestId = request?.requestId ?? randomID();
-    if (target.kind === "shared-background" && inDirectWriteMode()) {
+    if (target.kind === "shared-background") {
       return serialize(async () => {
         const guard = directBackgroundGuard();
         if (!guard.ok) {
@@ -401,7 +519,8 @@ export function createSharedAdapter(deps) {
           actorId: currentUserId?.() ?? null,
           requestId,
           isGM: true,
-          isBoundLayoutPage: typeof isBoundLayoutPage === "function" ? isBoundLayoutPage : null
+          isBoundLayoutPage: typeof isBoundLayoutPage === "function" ? isBoundLayoutPage : null,
+          historyGroup: request?.historyGroup ?? request?.canvasHistoryGroup ?? null
         });
         if (result?.ok === true) {
           return {
@@ -428,46 +547,76 @@ export function createSharedAdapter(deps) {
         };
       });
     }
-    return serialize(async () => {
-      const reply = await requestEditReply({
-        type: "applyAppearance",
-        canvasHistoryGroup: request?.canvasHistoryGroup ?? null,
-        requestId,
-        target,
-        patch: request?.patch ?? { set: {}, unset: [] },
-        expectedRevision: request?.expectedRevision === null ? null : (request?.expectedRevision ?? 0),
-        lease: request?.lease ?? null
+    if (DIRECT_SHARED_TARGETS.has(target.kind)) {
+      return serialize(async () => {
+        const currentSource = sourceFor(target);
+        if (!currentSource.found) {
+          return directApplyFailure({
+            code: "missing-target", message: "appearance target does not exist"
+          });
+        }
+        const currentPermission = permissionError(target, currentSource);
+        if (currentPermission) return directApplyFailure(currentPermission);
+        const guard = directSharedGuard();
+        if (!guard.ok) return directApplyFailure(guard.error);
+        if (target.kind === "note") {
+          const leaseError = directLeaseError(target, request);
+          if (leaseError) return directApplyFailure(leaseError);
+        }
+        const expectedRevision = request?.expectedRevision === null
+          ? null : (request?.expectedRevision ?? 0);
+        const actorId = currentUserId?.() ?? null;
+        const patch = request?.patch ?? { set: {}, unset: [] };
+        const locked = sharedNoteLocked(request, target);
+        const result = target.kind === "note"
+          ? await applyDirectNoteAppearance(currentSource.page, {
+            target,
+            patch,
+            expectedRevision,
+            actorId,
+            requestId,
+            retryStale: false,
+            isNoteLocked: locked,
+            historyGroup: request?.historyGroup ?? request?.canvasHistoryGroup ?? null
+          })
+          : await applyDirectSharedAppearance(currentSource.page, {
+            target,
+            patch,
+            expectedRevision,
+            actorId,
+            requestId,
+            retryStale: false,
+            at: Date.now(),
+            isNoteLocked: locked,
+            getNotePage: directSharedNotePage,
+            historyGroup: request?.historyGroup ?? request?.canvasHistoryGroup ?? null
+          });
+        if (result?.ok === true) {
+          return {
+            ok: true,
+            changed: result.changed !== false,
+            revision: result.revision ?? 0,
+            diagnostics: [],
+            target,
+            requestId
+          };
+        }
+        return directApplyFailure(
+          directAppearanceError(result?.reason),
+          result?.revision ?? 0
+        );
       });
-      if (reply?.type === "appearanceApplied") {
-        return {
-          ok: true,
-          changed: reply.changed !== false,
-          revision: reply.revision ?? 0,
-          diagnostics: reply.diagnostics ?? [],
-          target,
-          requestId
-        };
-      }
-      return {
-        ok: false,
-        changed: false,
-        error: {
-          code: reply?.reason === "noActiveGM" ? "no-active-gm"
-            : reply?.reason === "leaseLost" ? "leaseLost"
-              : reply?.reason === "staleRevision" ? "staleRevision"
-                : reply?.reason === "forbidden" ? "forbidden"
-                  : reply?.reason === "locked" ? "locked"
-                    : reply?.reason === "missing" || reply?.reason === "trashed" ? "missing-target"
-                      : reply?.reason === "incompatible" ? "incompatible"
-                        : reply?.reason === "invalid" ? "invalid"
-                          : reply?.reason === "unsupported-version" ? "unsupported-version"
-                            : "storage-failed",
-          message: reply?.reason ?? "appearance write failed"
-        },
-        diagnostics: [],
-        revision: 0
-      };
-    });
+    }
+    return {
+      ok: false,
+      changed: false,
+      error: {
+        code: "invalid",
+        message: "unsupported shared appearance target"
+      },
+      diagnostics: [],
+      revision: 0
+    };
   }
 
   return Object.freeze({ read, plan, apply });

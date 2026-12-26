@@ -287,10 +287,7 @@ export function createLinkController(host) {
     for (const [id, link] of Object.entries(pinLinks)) {
       if (link) liveLinkIds.add(id);
     }
-    for (const id of [...host.selectedLinkIds]) {
-      if (!liveLinkIds.has(id)) host.selectedLinkIds.delete(id);
-    }
-    if (host.selectedLinkId && !liveLinkIds.has(host.selectedLinkId)) host.selectedLinkId = null;
+    host.selection.retainLinks(liveLinkIds);
 
     const animate = THREAD_SPRING_ANIMATION && host.root.isConnected
       && !host.root.ownerDocument.defaultView.matchMedia?.("(prefers-reduced-motion: reduce)").matches;

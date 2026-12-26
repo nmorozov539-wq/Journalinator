@@ -6,6 +6,8 @@
  * gesture, armed tool, selection. With none pending the event is left to Foundry so the normal
  * window-close path can run.
  */
+import { setDetailsOpen } from "../ui-primitives.mjs";
+
 const LOCAL_ESCAPE_SELECTOR = [
   ".journalinator-topbar details[open]",
   ".jn-creation-picker",
@@ -62,9 +64,8 @@ export function createEscapeController(host) {
   function dismissPopup(root, canvas) {
     const railDetails = root.querySelector(".journalinator-toolrail details[open]");
     if (railDetails) {
-      railDetails.open = false;
-      railDetails.querySelector(":scope > summary")?.setAttribute("aria-expanded", "false");
-      railDetails.querySelector(":scope > summary")?.focus?.({ preventScroll: true });
+      const summary = setDetailsOpen(railDetails, false);
+      summary?.focus?.({ preventScroll: true });
       host._topbar?.syncRailState?.();
       return true;
     }

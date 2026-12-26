@@ -23,14 +23,15 @@
  */
 
 import {
-  CHANNEL, MAX_NOTE_BODY_LENGTH, MODULE_ID, cleanGeometry, cleanNoteSkin, deepClone,
-  geometryPatchChanges, layoutPage, notePageIn, senderIsGM, sessionIdOf, sharedWorldWritable
+  CHANNEL, MAX_NOTE_BODY_LENGTH, MODULE_ID, bindDirectPeerLockProbe, cleanGeometry, cleanNoteSkin,
+  deepClone, geometryPatchChanges, layoutPage, notePageIn, senderIsGM, sessionIdOf,
+  sharedWorldWritable
 } from "./core.mjs";
 import { commitDirectWrite } from "./direct-persistence.mjs";
 import { readDirectSharedPages, resolveDirectPageFromRead } from "./direct-page-read.mjs";
 import { noteSchemaProblem } from "../store/schema-guard.mjs";
 import { isLayout } from "../layouts/registry.mjs";
-import { applyLeaseChanged, noteBodyHash } from "../edit-session.mjs";
+import { applyLeaseChanged, assertUnlocked, noteBodyHash } from "../edit-session.mjs";
 import {
   SAVE_CLAIM_BYTE_BUDGET, SAVE_CLAIM_LIMIT, SAVE_CLAIM_TTL_MS, SAFE_CLAIM_ID,
   claimByteSize, isSaveClaimAlias, normalizeClaimResolution, normalizeSaveClaimStore,
@@ -188,7 +189,31 @@ export function directEditOwner(noteId) {
   return entry?.phase === "active" ? { ...entry } : null;
 }
 export function directEditBlocked(noteIds) {
-  return (Array.isArray(noteIds) ? noteIds : [noteIds]).some(id => !!livePeer(id));
+  const list = (Array.isArray(noteIds) ? noteIds : [noteIds])
+    .filter(id => typeof id === "string" && id);
+  if (!list.length) return false;
+  if (!assertUnlocked(list).ok) return true;
+  return list.some(id => !!livePeer(id));
+}
+bindDirectPeerLockProbe(directEditBlocked);
+
+/**
+ * Authoritative probe for a direct shared-note lease without exposing peer state.
+ * `"active"` is a currently peer-visible active lease; `"inactive"` is a lease this
+ * client issued/closed that is no longer valid; `"unknown"` is a lease shape this
+ * module never issued (for example a synthetic/test or relay-style lease).
+ */
+export function directLeaseState(lease, noteId, senderUserId) {
+  if (!lease || typeof lease !== "object" || typeof lease.clientSessionId !== "string") {
+    return "unknown";
+  }
+  if (currentLease({ lease }, noteId, senderUserId)) return "active";
+  const session = sessionIdOf(lease.clientSessionId);
+  if (session && leases.has(leaseKey(noteId, session))) return "inactive";
+  if (typeof lease.leaseToken === "string" && closedTokens.has(lease.leaseToken)) {
+    return "inactive";
+  }
+  return "unknown";
 }
 
 function randomToken() {

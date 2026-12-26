@@ -32,9 +32,10 @@
 
 import { canvasWriteGroup, sameHistory } from "./canvas-history.mjs";
 import { MODULE_ID } from "./store/write-mode.mjs";
+import { directModeWritable } from "./store/direct-permissions.mjs";
 import { isSafeObjectKey } from "./board/keys.mjs";
 import { preflightHistoryPlacement } from "./board/history-placement.mjs";
-import { readLinks } from "./board/link-store.mjs";
+import { applyFoundryChanges, readLinks } from "./board/link-store.mjs";
 import { endpointPinRef, routePinRef } from "./board/pin-merge.mjs";
 import { planBoardAction } from "./visual-boards.mjs";
 import {
@@ -42,7 +43,9 @@ import {
   verifyLayoutBinding
 } from "./store/desk-binding.mjs";
 import { allSharedNoteList, layoutPage, sharedWorldWritable } from "./socket/core.mjs";
+import { DIRECT_ATTACHMENT_FIELDS } from "./socket/direct-attachment.mjs";
 import { directEditBlocked } from "./socket/direct-editor.mjs";
+import { routeUndoLinkTargets } from "./socket/handlers/routes.mjs";
 import {
   acquireBoardGeometryReservation, boardGeometryNow, historyTouchesBoardGeometry,
   releaseBoardGeometryReservation, retryBoardReservationAfterConflict,
@@ -55,19 +58,29 @@ import {
 import { readDirectSharedPages, resolveDirectPageFromRead } from "./socket/direct-page-read.mjs";
 import { assertUnlocked } from "./edit-session.mjs";
 import { t } from "./i18n.mjs";
+import {
+  appearanceReplayUpdates, checkAppearanceReplay, historyGroupId, isAppearanceChange,
+  setDirectAppearanceHistoryRecorder, verifyAppearanceReplay
+} from "./direct-history-appearance.mjs";
 
 /** Commands whose confirmed direct write is reversible through this module. */
 export const DIRECT_HISTORY_TYPES = Object.freeze([
   "moveCard", "moveCards", "layoutMotion", "setCardSizing", "setCardLayers",
   "visualBoard",
   "addLabel", "updateLabel", "removeLabel",
-  "deleteNote", "deleteNotes", "restoreNote",
+  "deleteNote", "deleteNotes", "restoreNote", "setNoteAttachment",
   "createLink", "updateLink", "deleteLink",
-  "addCardAnchor", "moveCardAnchor", "removeCardAnchor", "boardPinAction",
-  "createNote", "clipboardPasteShared", "clipboardMoveShared"
+  "routeNoteOnLink", "undoRouteSplit", "detachRouteNote", "clearThreadPins",
+  "addCardAnchor", "moveCardAnchor", "removeCardAnchor", "boardPinAction", "deletePins",
+  "createNote", "clipboardPasteShared", "clipboardMoveShared", "clipboardRemoveShared",
+  "saveNoteAppearance"
 ]);
 
 const TRACKED = new Set(DIRECT_HISTORY_TYPES);
+/** Types whose handlers return their exact keyed historyChanges instead of probe diffs. */
+const EXPLICIT_HISTORY_TYPES = new Set(["deletePins", "clipboardRemoveShared"]);
+const ATTACHMENT_FIELDS = new Set(DIRECT_ATTACHMENT_FIELDS);
+const NOTE_SKIN_FIELDS = Object.freeze(["paper", "font", "torn", "backgroundImage", "tiltSeed"]);
 const HISTORY_LIMIT = 100;
 /** Same bound as the shared write handlers; a refused oversized batch captures nothing. */
 const MAX_HISTORY_MEMBERS = 50;
@@ -97,6 +110,7 @@ const mapProbe = (map, ids = null) => ({ kind: "map", map, ids });
 const labelsProbe = filter => ({ kind: "labels", filter });
 const linkProbe = (noteId, mode, linkId = null, targetId = null) =>
   ({ kind: "link", noteId, mode, linkId, targetId });
+const anchorsPruneProbe = () => ({ kind: "anchorsPrune" });
 
 function cardFields(noteId, ...fields) {
   return fields.map(field => fieldProbe("layout", null, `cards.${noteId}.${field}`));
@@ -223,6 +237,74 @@ function probesFor(message, shared, userId) {
         stamp: label.stamp ?? ""
       })];
     }
+    case "setNoteAttachment": {
+      const noteIds = message.noteIds;
+      if (!Array.isArray(noteIds) || !noteIds.length || noteIds.length > MAX_HISTORY_MEMBERS) {
+        return null;
+      }
+      const fields = message.fields;
+      if (!plainObject(fields)) return null;
+      const fieldNames = Object.keys(fields);
+      if (!fieldNames.length || fieldNames.some(field => !ATTACHMENT_FIELDS.has(field))) return null;
+      const probes = [];
+      const seen = new Set();
+      for (const noteId of noteIds) {
+        if (!safeId(noteId)) return null;
+        if (seen.has(noteId)) continue;
+        seen.add(noteId);
+        for (const field of fieldNames) {
+          probes.push(fieldProbe("note", noteId, `attachment.${field}`));
+        }
+      }
+      return probes.length ? probes : null;
+    }
+    case "saveNoteAppearance": {
+      if (!safeId(message.noteId)) return null;
+      return [
+        fieldProbe("note", message.noteId, "layout"),
+        ...NOTE_SKIN_FIELDS.map(field => fieldProbe("note", message.noteId, `skin.${field}`))
+      ];
+    }
+    case "routeNoteOnLink": {
+      if (!safeId(message.sourceId) || !safeId(message.noteId)
+          || !safeId(message.linkId)) return null;
+      const sourcePage = shared.pages.get(message.sourceId);
+      const existing = readLinks(sourcePage).find(link => link.id === message.linkId);
+      if (!existing) return null;
+      if (message.mode === "route") {
+        return [linkProbe(message.sourceId, "existing", existing.id)];
+      }
+      if (message.mode === "split") {
+        if (!safeId(existing.targetId)) return null;
+        return [
+          linkProbe(message.sourceId, "delete", existing.id),
+          linkProbe(message.sourceId, "new", null, message.noteId),
+          linkProbe(message.noteId, "new", null, existing.targetId),
+          anchorsPruneProbe()
+        ];
+      }
+      return null;
+    }
+    case "undoRouteSplit": {
+      const targets = routeUndoLinkTargets(message.undoId, userId);
+      if (!targets?.length || targets.length > 64) return null;
+      if (targets.some(target => !safeId(target.noteId) || !safeId(target.linkId))) return null;
+      return targets.map(target => linkProbe(target.noteId, "key", target.linkId));
+    }
+    case "detachRouteNote": {
+      if (!safeId(message.sourceId) || !safeId(message.linkId)) return null;
+      const page = shared.pages.get(message.sourceId);
+      const existing = readLinks(page).find(link => link.id === message.linkId);
+      if (!existing) return null;
+      return [linkProbe(message.sourceId, "existing", existing.id)];
+    }
+    case "clearThreadPins": {
+      if (!safeId(message.noteId) || !safeId(message.linkId)) return null;
+      const page = shared.pages.get(message.noteId);
+      const existing = readLinks(page).find(link => link.id === message.linkId);
+      if (!existing) return null;
+      return [linkProbe(message.noteId, "existing", existing.id)];
+    }
     case "deleteNote":
     case "restoreNote": {
       if (!safeId(message.noteId)) return null;
@@ -324,12 +406,29 @@ function probesFor(message, shared, userId) {
   }
 }
 
+function anchorsPruneMap(shared) {
+  const cards = layoutPage(shared)?.system?.cards ?? {};
+  const result = {};
+  for (const [noteId, card] of Object.entries(cards)) {
+    if (!safeId(noteId) || !card?.anchors || typeof card.anchors !== "object") continue;
+    const anchors = {};
+    for (const [anchorId, anchor] of Object.entries(card.anchors)) {
+      if (safeId(anchorId)) anchors[anchorId] = clone(anchor);
+    }
+    if (Object.keys(anchors).length) result[noteId] = anchors;
+  }
+  return result;
+}
+
 function readProbe(shared, probe) {
   if (probe.kind === "value") {
     return clone(readPath(systemOf(shared, probe.target, probe.noteId), probe.path));
   }
   if (probe.kind === "anchors") {
     return clone(layoutPage(shared)?.system?.cards?.[probe.noteId]?.anchors ?? {});
+  }
+  if (probe.kind === "anchorsPrune") {
+    return anchorsPruneMap(shared);
   }
   if (probe.kind === "map") {
     return clone(layoutPage(shared)?.system?.[probe.map] ?? {});
@@ -414,6 +513,20 @@ function diffProbe(shared, probe, before, result = null, message = null) {
     const anchorId = probe.anchorId ?? result?.anchorId;
     return anchorId ? changed.filter(item => item.path.endsWith(`.${anchorId}`)) : changed;
   }
+  if (probe.kind === "anchorsPrune") {
+    // Route-split anchor cleanup only removes unreferenced minor anchor keys. Record removals
+    // from the captured base state only; anchors added later (including peers) never enter it.
+    const after = anchorsPruneMap(shared);
+    const changes = [];
+    for (const [noteId, anchors] of Object.entries(before ?? {})) {
+      for (const [anchorId, anchor] of Object.entries(anchors ?? {})) {
+        if (Object.hasOwn(after[noteId] ?? {}, anchorId)) continue;
+        changes.push(change("layout", null, `cards.${noteId}.anchors.${anchorId}`,
+          clone(anchor), undefined));
+      }
+    }
+    return changes;
+  }
   if (probe.kind === "map") {
     const after = layoutPage(shared)?.system?.[probe.map] ?? {};
     const changed = diffWholeMap("layout", null, probe.map, before, after);
@@ -469,6 +582,25 @@ function diffProbe(shared, probe, before, result = null, message = null) {
     if (probe.mode === "existing") {
       return after ? diffLinkFields(probe.noteId, probe.linkId, before.link, after) : [];
     }
+    if (probe.mode === "key") {
+      const changes = [];
+      if (before.link !== undefined && !after) {
+        changes.push(change("note", probe.noteId, `linkMap.${probe.linkId}`,
+          clone(before.link), undefined));
+      } else if (before.link === undefined && after) {
+        changes.push(change("note", probe.noteId, `linkMap.${probe.linkId}`,
+          undefined, clone(after)));
+      } else if (before.link && after) {
+        changes.push(...diffLinkFields(probe.noteId, probe.linkId, before.link, after));
+      }
+      const tombstone = readPath(systemOf(shared, "note", probe.noteId),
+        `linkTombstones.${probe.linkId}`);
+      if (!sameHistory(before.tombstone, tombstone)) {
+        changes.push(change("note", probe.noteId, `linkTombstones.${probe.linkId}`,
+          clone(before.tombstone), clone(tombstone)));
+      }
+      return changes;
+    }
     // deleteLink: remove the exact map key and write the tombstone that made the delete durable.
     const changes = [];
     if (before.link !== undefined && !after) {
@@ -493,6 +625,7 @@ function confirmedWrite(result) {
   if (typeof result === "string") return !/(Rejected|Denied|Partial|Unavailable)$/.test(result);
   if (result.ok === false) return false;
   if (result.type === "pinWrite" || result.type === "labelWrite") return result.ok === true;
+  if (result.type === "clipboardSourceRemoved" || result.type === "noteAppearanceAck") return true;
   if (typeof result.type === "string") return /Applied$/.test(result.type);
   return result.ok === true;
 }
@@ -515,6 +648,12 @@ function historyFor(userId, shared) {
   if (!stacks.has(key)) stacks.set(key, createDirectHistory());
   return stacks.get(key);
 }
+
+setDirectAppearanceHistoryRecorder(({ changes, userId, shared, group }) => {
+  const history = historyFor(userId, shared);
+  if (!history) return false;
+  return history.record(changes, historyGroupId(group));
+});
 
 function notifyChanged() {
   for (const subscriber of [...subscribers]) {
@@ -644,18 +783,31 @@ async function applyChanges(shared, changes, forward, {
   }
   const layoutKeys = {};
   const noteWrites = new Map();
+  const noteSystems = new Map();
   const noteMarkers = new Map();
+  let layoutSystem = snapshotSystem(layout.system);
   for (const item of changes) {
     const desired = forward ? item.after : item.before;
     if (item.target === "layout") {
-      Object.assign(layoutKeys, applyKeys(item.path, desired));
+      const updates = isAppearanceChange(item)
+        ? appearanceReplayUpdates(readPath(layoutSystem, item.path), item.path, desired)
+        : { ok: true, changes: applyKeys(item.path, desired) };
+      if (!updates.ok) throw new Error("invalid appearance history target");
+      Object.assign(layoutKeys, updates.changes);
+      layoutSystem = applyFoundryChanges(layoutSystem, updates.changes);
       continue;
     }
     const page = shared.pages.get(item.noteId);
     if (!page) throw new Error("missing note");
     const keys = noteWrites.get(page) ?? {};
-    Object.assign(keys, applyKeys(item.path, desired));
+    const projected = noteSystems.get(page) ?? snapshotSystem(page.system);
+    const updates = isAppearanceChange(item)
+      ? appearanceReplayUpdates(readPath(projected, item.path), item.path, desired)
+      : { ok: true, changes: applyKeys(item.path, desired) };
+    if (!updates.ok) throw new Error("invalid appearance history target");
+    Object.assign(keys, updates.changes);
     noteWrites.set(page, keys);
+    noteSystems.set(page, applyFoundryChanges(projected, updates.changes));
     if (item.path === "deleted") {
       noteMarkers.set(page, desired ? "trash" : "restore");
     }
@@ -746,7 +898,7 @@ function creationChanges(shared, token, result) {
  */
 export function beginDirectHistory(message, { shared, userId } = {}) {
   if (!shared || !userId) return null;
-  if (CREATES.has(message?.type)) {
+  if (CREATES.has(message?.type) || EXPLICIT_HISTORY_TYPES.has(message?.type)) {
     return { type: message.type, message: clone(message), userId,
       sharedId: shared.id, group: canvasWriteGroup(), probes: [], before: [] };
   }
@@ -986,7 +1138,7 @@ function applySnapshotPath(target, path, value) {
   else node[last] = clone(value);
 }
 
-function affectedNoteIds(changes) {
+function affectedNoteIds(changes, shared = null) {
   const ids = new Set();
   const add = id => { if (typeof id === "string" && id) ids.add(id); };
   const visit = (value, depth = 0) => {
@@ -1005,10 +1157,38 @@ function affectedNoteIds(changes) {
       visit(child, depth + 1);
     }
   };
+  const layoutSystem = shared ? layoutPage(shared)?.system ?? {} : {};
+  const addPinRef = ref => {
+    if (typeof ref !== "string") return;
+    if (ref.startsWith("p:")) add(layoutSystem.pins?.[ref.slice(2)]?.noteId);
+    else visit(ref);
+  };
   for (const item of changes) {
-    if (item.target === "note") { add(item.noteId); continue; }
+    if (item.target === "note") {
+      add(item.noteId);
+      if (isAppearanceChange(item) && item.path.startsWith("linkMap.")) {
+        const page = shared?.pages?.get?.(item.noteId);
+        const linkId = item.path.split(".")[1];
+        const link = readLinks(page).find(entry => entry?.id === linkId);
+        if (link) {
+          add(link.targetId);
+          for (const anchor of Array.isArray(link.routeAnchors) ? link.routeAnchors : []) {
+            add(anchor?.noteId);
+          }
+        }
+      }
+      continue;
+    }
     const parts = item.path.split(".");
     if (parts[0] === "cards" && parts[1]) add(parts[1]);
+    if (parts[0] === "pins" && parts[2] === "appearance") {
+      add(layoutSystem.pins?.[parts[1]]?.noteId);
+    }
+    if (parts[0] === "pinLinks" && parts[2] === "appearance") {
+      const link = layoutSystem.pinLinks?.[parts[1]];
+      addPinRef(link?.source);
+      addPinRef(link?.target);
+    }
     if (["pins", "labels", "pinLinks"].includes(parts[0])) {
       visit(item.before);
       visit(item.after);
@@ -1073,10 +1253,16 @@ function evaluateReplayFresh(shared, changes, forward, fresh) {
   for (const item of changes) {
     // `forward` is true for redo, so the current document must still hold the recorded
     // before-state; undo requires the recorded after-state.
-    const expected = forward ? item.before : item.after;
-    const desired = forward ? item.after : item.before;
     const system = item.target === "layout" ? fresh.layout : fresh.notes.get(item.noteId);
     const current = readPath(system, item.path);
+    if (isAppearanceChange(item)) {
+      const checked = checkAppearanceReplay(current, item, forward);
+      if (!checked.ok) return { ok: false, notice: "JN.History.Stale" };
+      if (!checked.done) pendingChanges.push(item);
+      continue;
+    }
+    const expected = forward ? item.before : item.after;
+    const desired = forward ? item.after : item.before;
     if (sameHistory(current, desired)) continue; // An interrupted earlier replay landed this key.
     if (!sameHistory(current, expected)) return { ok: false, notice: "JN.History.Stale" };
     pendingChanges.push(item);
@@ -1087,7 +1273,7 @@ function evaluateReplayFresh(shared, changes, forward, fresh) {
   const currentLayout = snapshotSystem(fresh.layout);
   const projectedLayout = clone(currentLayout);
   for (const item of changes) {
-    if (item.target !== "layout") continue;
+    if (item.target !== "layout" || isAppearanceChange(item)) continue;
     applySnapshotPath(projectedLayout, item.path,
       forward ? item.after : item.before);
   }
@@ -1108,7 +1294,12 @@ function replayVerifies(verified, changes, forward) {
     const desired = forward ? item.after : item.before;
     const system = item.target === "layout"
       ? verified.layout : verified.notes.get(item.noteId);
-    if (!sameHistory(readPath(system, item.path), desired)) return false;
+    const current = readPath(system, item.path);
+    if (isAppearanceChange(item)) {
+      if (!verifyAppearanceReplay(current, item, forward)) return false;
+      continue;
+    }
+    if (!sameHistory(current, desired)) return false;
   }
   return true;
 }
@@ -1131,6 +1322,10 @@ export function replayDirectHistory(direction, { userId = globalThis.game?.user?
     if (!layout) { notify(t("JN.History.Stale")); return false; }
     const actor = globalThis.game?.users?.get?.(userId)
       ?? (globalThis.game?.user?.id === userId ? globalThis.game.user : null);
+    if (changes.some(isAppearanceChange) && (!actor || !directModeWritable(actor))) {
+      notify(t("JN.History.Failed"));
+      return false;
+    }
     const bindingState = captureLayoutBinding(shared, layout, {
       user: actor, requireWrite: true
     });
@@ -1156,7 +1351,7 @@ export function replayDirectHistory(direction, { userId = globalThis.game?.user?
       const evaluated = evaluateReplayFresh(shared, changes, forward, preliminaryFresh);
       if (!evaluated.ok) { notify(t(evaluated.notice)); return false; }
       if (!evaluated.pendingChanges.length) return true;
-      const affected = affectedNoteIds(changes);
+      const affected = affectedNoteIds(changes, shared);
       if (affected.length && (!assertUnlocked(affected).ok || directEditBlocked(affected))) {
         notify(t("JN.Socket.LockedByOther"));
         return false;
@@ -1193,7 +1388,7 @@ export function replayDirectHistory(direction, { userId = globalThis.game?.user?
       if (!beforeEvaluation.pendingChanges.length) return true;
       const boardIds = historyAffectedBoardIds(freshBefore.layout, changes);
       const base = captureMembershipBase(freshBefore.layout, memberIdentities, boardIds);
-      const affected = affectedNoteIds(changes);
+      const affected = affectedNoteIds(changes, shared);
       let result;
       try {
         result = await commitGuardedMembership({
@@ -1316,7 +1511,7 @@ export function replayDirectHistory(direction, { userId = globalThis.game?.user?
         await release();
         return true;
       }
-      const affected = affectedNoteIds(changes);
+      const affected = affectedNoteIds(changes, shared);
       if (affected.length && (!assertUnlocked(affected).ok || directEditBlocked(affected))) {
         await release();
         notify(t("JN.Socket.LockedByOther"));

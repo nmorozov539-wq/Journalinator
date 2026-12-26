@@ -3,8 +3,7 @@ import assert from "node:assert/strict";
 import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
 import { reconcileDirectPermissions } from "../scripts/store/direct-permissions.mjs";
 import {
-  MODULE_ID, WRITE_MODE_DIRECT, WRITE_MODE_SETTING
-} from "../scripts/store/write-mode.mjs";
+  MODULE_ID } from "../scripts/store/write-mode.mjs";
 
 const gm = makeUser("DirectStampGM0001", { isGM: true, name: "GM" });
 const alice = makeUser("DirectStampAlice1", { name: "Alice" });
@@ -15,7 +14,7 @@ foundry.applications = {
   }
 };
 const containers = await makeContainers(env);
-await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT);
+await game.settings.set(MODULE_ID, "allowPlayersEditMainDesk", true);
 assert.equal((await reconcileDirectPermissions()).ok, true);
 const socket = await import("../scripts/socket.mjs");
 socket.registerSocket();

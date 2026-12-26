@@ -5,18 +5,16 @@
  * best-effort focus/scroll preservation used across re-renders. The panel DOM
  * itself is built by the view module; this module only mutates it.
  */
+import { bindPopoverDismissal, setExpanded } from "../ui-primitives.mjs";
 
 export function createPopoverController({ element, entries, onOpenChange = null }) {
   const doc = () => element.ownerDocument ?? globalThis.document;
   let open = null;
-  let keydown = null;
-  let pointerdown = null;
+  let dismiss = null;
 
   const removeDismiss = () => {
-    if (keydown) doc().removeEventListener("keydown", keydown, true);
-    if (pointerdown) doc().removeEventListener("pointerdown", pointerdown, true);
-    keydown = null;
-    pointerdown = null;
+    dismiss?.dispose?.();
+    dismiss = null;
   };
 
   const setOpen = (next, { restoreFocus = false } = {}) => {
@@ -26,7 +24,7 @@ export function createPopoverController({ element, entries, onOpenChange = null 
     for (const [name, entry] of Object.entries(entries)) {
       const visible = next === name;
       entry.popover.hidden = !visible;
-      entry.button.setAttribute("aria-expanded", String(visible));
+      setExpanded(entry.button, visible);
       entry.wrap.classList.toggle("is-open", visible);
     }
     if (previous && previous !== next) {
@@ -34,22 +32,19 @@ export function createPopoverController({ element, entries, onOpenChange = null 
     }
     if (next) {
       const entry = entries[next];
-      keydown = event => {
-        if (event.key !== "Escape" || event.isComposing) return;
-        event.preventDefault();
-        event.stopPropagation();
-        setOpen(null);
-        entry.button.focus({ preventScroll: true });
-      };
       // The shared right inspector owns cross-surface dismissal in the app. This listener
       // keeps a standalone column (tests/embedded use) consistent with the same rule.
-      pointerdown = event => {
-        const target = event.target;
-        if (entry.popover.contains(target) || entry.button.contains(target)) return;
-        setOpen(null);
-      };
-      doc().addEventListener("keydown", keydown, true);
-      doc().addEventListener("pointerdown", pointerdown, true);
+      dismiss = bindPopoverDismissal({
+        pointerTarget: doc(),
+        keyTarget: doc(),
+        isOpen: () => open === next,
+        contains: target => entry.popover.contains(target) || entry.button.contains(target),
+        onOutside: () => setOpen(null),
+        onEscape: () => {
+          setOpen(null);
+          entry.button.focus({ preventScroll: true });
+        }
+      });
     }
     try {
       onOpenChange?.(next ? {

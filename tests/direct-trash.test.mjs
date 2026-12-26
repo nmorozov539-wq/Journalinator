@@ -20,7 +20,7 @@ import {
 import {
   handleDirectBegin, handleDirectEnd, handleDirectSave, resetDirectEditorForTests
 } from "../scripts/socket/direct-editor.mjs";
-import { handleMoveCard } from "../scripts/socket/handlers/cards.mjs";
+import { handleDirectMoveCard } from "../scripts/socket/handlers/cards.mjs";
 
 const SKIN = { paper: "amber", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 };
 const ATTACHMENT = {
@@ -520,7 +520,7 @@ test("a late save or move cannot revive a trashed note", async () => {
   assert.equal(note.system.revision, revision);
   assert.ok(note.system.deleted);
 
-  const moved = await handleMoveCard(shared, { noteId: note.id, x: 500, y: 600 }, alice.id);
+  const moved = await handleDirectMoveCard(shared, { noteId: note.id, x: 500, y: 600 }, alice.id);
   assert.equal(moved, false);
   assert.equal(layout.system.cards[note.id], undefined, "a late move does not recreate the card");
 });

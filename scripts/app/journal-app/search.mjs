@@ -16,6 +16,7 @@ import {
   noteMatchesQuery, noteSearchLabel, noteSearchSnippet
 } from "../note-search.mjs";
 import { createSharedNoteFromQuery } from "./creation.mjs";
+import { setDetailsOpen } from "../ui-primitives.mjs";
 
 const RESULT_LIMIT = 5;
 
@@ -262,8 +263,7 @@ export function createSearchController(host) {
     const details = findDetails(root);
     const input = root?.querySelector?.(".journalinator-search");
     if (!details || !input) return false;
-    details.open = true;
-    details.querySelector(":scope > summary")?.setAttribute("aria-expanded", "true");
+    setDetailsOpen(details, true);
     input.focus();
     input.select?.();
     host._switcherOpen = true;
@@ -275,10 +275,8 @@ export function createSearchController(host) {
     const root = host.element;
     const details = findDetails(root);
     const wasOpen = Boolean(details?.open);
-    if (details && details.open) {
-      details.open = false;
-      details.querySelector(":scope > summary")?.setAttribute("aria-expanded", "false");
-    }
+    let summary = null;
+    if (details && details.open) summary = setDetailsOpen(details, false);
     host._switcherOpen = false;
     if (clearQuery && host._query) {
       host._query = "";
@@ -290,7 +288,7 @@ export function createSearchController(host) {
       updateFilterIndicator(root);
     }
     if (restoreFocus && wasOpen) {
-      details.querySelector(":scope > summary")?.focus?.({ preventScroll: true });
+      summary?.focus?.({ preventScroll: true });
     }
     return wasOpen;
   }

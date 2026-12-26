@@ -9,6 +9,7 @@ const player2 = makeUser("Player0000000002", { name: "Player Two" });
 const player3 = makeUser("Player0000000003", { name: "Player Three" });
 const env = installFoundry({ user: gm, users: [gm, player, player2, player3] });
 const containers = await makeContainers(env, { boards: TEST_SUB_BOARDS });
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
 
 const socket = await import("../scripts/socket.mjs");
 const edit = await import("../scripts/edit-session.mjs");
@@ -49,7 +50,7 @@ async function createNote(fields = {}) {
   });
 }
 
-test("group delete removes route waypoints that name a deleted note", async () => {
+test("direct group delete retains unrelated route links and soft-deletes the note", async () => {
   const target = await createNote({ body: "route target", x: 10, y: 10 });
   const survivor = await createNote({ body: "route survivor", x: 400, y: 10 });
   assert.equal(target.type, "noteCreated");
@@ -69,18 +70,18 @@ test("group delete removes route waypoints that name a deleted note", async () =
   });
 
   setUser(gm);
-  await socket.requestWrite({ type: "deleteNotes", noteIds: [target.noteId] });
+  await socket.requestWrite({ type: "deleteNotes", noteIds: [target.noteId], undoId: "SocketDelete0001" });
 
   assert.ok(targetPage.system.deleted, "the note is soft-deleted");
   assert.equal(survivorPage.system.links.length, 1, "the surviving link is kept");
   assert.deepEqual(
     survivorPage.system.links[0].routeAnchors,
-    [],
-    "the waypoint naming the deleted note is removed"
+    [{ noteId: target.noteId, anchorId: "main" }],
+    "independent writing never rewrites an unrelated whole link array"
   );
 });
 
-test("overlapping requestWrite calls run through one ordered queue", async () => {
+test("independent requestWrite calls use keyed direct writes rather than a global relay queue", async () => {
   const first = await createNote({ body: "queue first", x: 20, y: 20 });
   const second = await createNote({ body: "queue second", x: 500, y: 20 });
   assert.equal(first.type, "noteCreated");
@@ -112,12 +113,14 @@ test("overlapping requestWrite calls run through one ordered queue", async () =>
       type: "moveCard", noteId: second.noteId, x: 211, y: 212
     });
     await sleep(25);
-    assert.equal(updateCalls, 1, "the second write must not start while the first is blocked");
+    assert.ok(updateCalls > 1,
+      "the second independent write reaches the layout while the first is still gated");
+    assert.equal(layoutPage.system.cards[second.noteId].x, 211,
+      "the second write completes independently of the first retired GM queue");
 
     releaseFirst();
     await Promise.all([firstWrite, secondWrite]);
 
-    assert.equal(updateCalls, 2, "both writes ran exactly once");
     assert.equal(layoutPage.system.cards[first.noteId].x, 111);
     assert.equal(layoutPage.system.cards[first.noteId].y, 112);
     assert.equal(layoutPage.system.cards[second.noteId].x, 211);
@@ -128,7 +131,7 @@ test("overlapping requestWrite calls run through one ordered queue", async () =>
   }
 });
 
-test("authority broadcasts from a non-active GM are ignored", async () => {
+test("edit broadcasts from a non-active GM are ignored and relay acks no longer fire hooks", async () => {
   edit.clearEditorState("test-reset");
   const noteId = "ForgedBroadcastNote";
 
@@ -163,11 +166,8 @@ test("authority broadcasts from a non-active GM are ignored", async () => {
   const hookId = Hooks.on("journalinatorWriteApplied", message => applied.push(message));
   try {
     env.deliver({ type: "writeApplied", forUserId: gm.id, kind: "forged" }, player.id);
-    assert.deepEqual(applied, [], "a player cannot acknowledge a write");
-
-    env.deliver({ type: "writeApplied", forUserId: gm.id, kind: "genuine" }, gm.id);
-    assert.equal(applied.length, 1, "the active GM acknowledgement still fires");
-    assert.equal(applied[0].kind, "genuine");
+    env.deliver({ type: "writeApplied", forUserId: gm.id, kind: "retired-relay-ack" }, gm.id);
+    assert.deepEqual(applied, [], "retired relay acknowledgements never drive direct history hooks");
   } finally {
     Hooks.off("journalinatorWriteApplied", hookId);
   }

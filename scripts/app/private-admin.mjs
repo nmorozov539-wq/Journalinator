@@ -2,6 +2,7 @@ import { privateStore } from "../store/private-store.mjs";
 import { isPrivateDeskUser } from "../store/write-mode.mjs";
 import { t } from "../i18n.mjs";
 import { bindCurrentAppearanceRoot } from "./appearance-roots.mjs";
+import { bindPopoverDismissal } from "./ui-primitives.mjs";
 
 const { DialogV2 } = foundry.applications.api;
 const esc = text => foundry.utils.escapeHTML(String(text ?? ""));
@@ -356,21 +357,16 @@ export function openPrivateAdmin() {
         });
       }
 
-          const onPointerDown = event => {
-            const doc = dialogElement.ownerDocument ?? globalThis.document;
-            const target = event.target;
-            if (!menu.hidden && !menu.contains(target)
-                && !event.target?.closest?.(".jn-pa-menu-button")) closeMenu();
-          };
-          const onKeyDown = event => {
-            if (event.key !== "Escape" || menu.hidden) return;
-            event.preventDefault();
-            event.stopPropagation();
-            closeMenu();
-          };
           const doc = dialogElement.ownerDocument ?? globalThis.document;
-          doc?.addEventListener?.("pointerdown", onPointerDown, true);
-          doc?.addEventListener?.("keydown", onKeyDown, true);
+          const menuDismiss = bindPopoverDismissal({
+            pointerTarget: doc,
+            keyTarget: doc,
+            isOpen: () => !menu.hidden,
+            contains: target => menu.contains(target)
+              || Boolean(target?.closest?.(".jn-pa-menu-button")),
+            onOutside: () => closeMenu(),
+            onEscape: () => closeMenu()
+          });
           let bringTimer = null;
           let disposed = false;
           cleanup = () => {
@@ -380,8 +376,7 @@ export function openPrivateAdmin() {
             resize?.disconnect();
             if (bringTimer !== null) globalThis.clearTimeout(bringTimer);
             bringTimer = null;
-            doc?.removeEventListener?.("pointerdown", onPointerDown, true);
-            doc?.removeEventListener?.("keydown", onKeyDown, true);
+            menuDismiss.dispose();
             if (activePrivateAdminDialog === dialog) activePrivateAdminDialog = null;
           };
           if (typeof dialog.addEventListener === "function") {

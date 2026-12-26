@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { installFoundry, JournalEntryPage, makeContainers, makeUser } from "./fake-foundry.mjs";
 import { MAX_ACCEPTED_TRANSFERS, privateStore } from "../scripts/store/private-store.mjs";
 import { reconcileDirectPermissions } from "../scripts/store/direct-permissions.mjs";
-import { MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT } from "../scripts/store/write-mode.mjs";
+import { MODULE_ID } from "../scripts/store/write-mode.mjs";
 import { TEST_SUB_BOARDS } from "./board-fixtures.mjs";
 import { MAX_PENDING_PER_SENDER } from "../scripts/store/private-store/transfers.mjs";
 import {
@@ -98,7 +98,7 @@ async function setupDirect(extraUsers = []) {
   });
   const containers = await makeContainers(env, { boards: TEST_SUB_BOARDS });
   containers.private.ownership = { default: 0 };
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT);
+  await game.settings.set(MODULE_ID, "allowPlayersEditMainDesk", true);
   assert.equal((await reconcileDirectPermissions()).ok, true);
   assert.deepEqual((await privateStore.provisionEligible()).failures, []);
   for (const user of [alice, bob, carol, ...extras]) {

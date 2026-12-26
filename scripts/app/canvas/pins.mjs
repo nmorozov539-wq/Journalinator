@@ -2,17 +2,19 @@
  * Canvas pin controller.
  *
  * Owns canonical pin projection/art sizing, attached and free board-pin rendering, pin
- * selection and group dragging, pin-link drawing/geometry, pin deletion planning and the
- * pin context/owner helpers that are not part of the pointer gesture state machine.
+ * selection feedback and group dragging, pin-link drawing/geometry, pin deletion planning and
+ * the pin context/owner helpers that are not part of the pointer gesture state machine. Pin
+ * selection state transitions live in `canvas/selection.mjs`; the methods kept here delegate
+ * to them for the established controller seam.
  *
  * It reads and writes the host's public canvas state (`pinLayer`, `pinInteraction`,
  * `pendingPinDrop`, `pinAliases`, `pinLinkEls`, `pinOverride`, `groupPinOverrides`,
  * `pendingGroupPinMoves`, `groupPinDropTimer`, `pinDragFrame`, `pinDragCancel`,
  * `selectedPinRef`, `selectedPinRefs`, `selectionMode`, `excludeMainPins`, `hoverPinRef`,
  * `snappedPinEl`, `pinSelectionStatus`, `layout`, `notes`, `cardEls`, `linksById`, `readOnly`,
- * `appearance`, `callbacks`, `root`, `view`, `pinLinksSvg`, `selectedLinkId`, `_boxMap`,
- * `_cardBox`, `_cardAnchor`, `_resolveLinkAppearance`, `_canonicalHostMarkup`,
- * `_mountCanonicalLink`, `_cancelPinInteraction`, `_setSelection`, `_warnReadOnly`,
+ * `appearance`, `callbacks`, `root`, `view`, `pinLinksSvg`, `selectedLinkId`, `selection`,
+ * `_boxMap`, `_cardBox`, `_cardAnchor`, `_resolveLinkAppearance`, `_canonicalHostMarkup`,
+ * `_mountCanonicalLink`, `_cancelPinInteraction`, `_warnReadOnly`,
  * `_warnLocked`, `isNoteLocked`, `links`) and calls a small, documented set of host seams.
  */
 import {
@@ -471,22 +473,17 @@ export function createPinController(host) {
   }
 
   function setSelection(refs, primary = null) {
-    host.selectedPinRefs = new Set([...new Set(refs)].filter(ref => point(ref)));
-    host.selectedPinRef = primary && host.selectedPinRefs.has(primary) ? primary : null;
-    syncSelection();
+    return host.selection.setPinSelection(refs, primary);
   }
 
   /** Selected pins get a persistent ring and an accessible label explaining the delete keys. */
   function syncSelection() {
     const pins = host.pinLayer.querySelectorAll("[data-pin-ref]");
     const valid = new Set([...pins].map(pin => pin.dataset.pinRef));
-    if (host.selectedPinRef && !valid.has(host.selectedPinRef)) host.selectedPinRef = null;
+    host.selection.retainPinRefs(valid);
     // A hovered pin that a render removed must not keep owning Delete/Backspace through a stale
     // ref; otherwise the next press is swallowed as an empty no-op.
     if (host.hoverPinRef && !valid.has(host.hoverPinRef)) host.hoverPinRef = null;
-    for (const ref of host.selectedPinRefs) {
-      if (!valid.has(ref)) host.selectedPinRefs.delete(ref);
-    }
     const selected = new Set(host.selectedPinRefs);
     if (host.selectedPinRef) selected.add(host.selectedPinRef);
     for (const pin of pins) {
@@ -509,35 +506,16 @@ export function createPinController(host) {
   }
 
   function setSelected(ref) {
-    host.selectedPinRef = ref ?? null;
-    if (ref) host.selectedPinRefs.clear();
-    if (host.pinPopover?.mode === "pin" && ref && host.pinPopover.ref !== ref) {
-      host.pinPopoverController.close();
-    }
-    syncSelection();
+    return host.selection.setSelectedPin(ref);
   }
 
   function clearSelection() {
-    host.selectedPinRef = null;
-    host.selectedPinRefs.clear();
-    syncSelection();
+    return host.selection.clearPinSelection();
   }
 
   /** Pins-only click: replace the selection, or add/remove one ref with Ctrl/Cmd. */
   function applyClick(ref, additive) {
-    if (!ref || !point(ref)) return;
-    // Excluded mains are not selectable through either click or box selection.
-    if (host.selectionMode === "pins" && host.excludeMainPins && isMainRef(ref)) return;
-    if (additive) {
-      const refs = new Set(selectionRefs());
-      if (refs.has(ref)) refs.delete(ref); else refs.add(ref);
-      const list = [...refs];
-      host._setSelection([], null, [], list);
-      setSelection(list, refs.has(ref) ? ref : (list[0] ?? null));
-      return;
-    }
-    host._setSelection([], null, [], [ref]);
-    setSelection([ref], ref);
+    return host.selection.applyPinClick(ref, additive);
   }
 
   /**
@@ -833,8 +811,7 @@ export function createPinController(host) {
     }
     // Clear only after the grouped write was accepted, so a rejected batch leaves the
     // selection available for a retry.
-    if (host.selectedPinRef && list.includes(host.selectedPinRef)) host.selectedPinRef = null;
-    for (const ref of list) host.selectedPinRefs.delete(ref);
+    host.selection.forgetPins(list);
     if (host.hoverPinRef && list.includes(host.hoverPinRef)) host.hoverPinRef = null;
     syncSelection();
     return true;
@@ -1238,8 +1215,8 @@ export function createPinController(host) {
     host._cancelPinInteraction();
     // The deleted pin must not keep owning a later Delete press through the hover slot.
     if (host.hoverPinRef === ref) host.hoverPinRef = null;
-    host.selectedPinRefs.delete(ref);
-    setSelected(null);
+    host.selection.forgetPin(ref, { clearPrimary: true });
+    syncSelection();
     host.callbacks.onBoardPinAction?.({ type: "delete", ref });
     return true;
   }

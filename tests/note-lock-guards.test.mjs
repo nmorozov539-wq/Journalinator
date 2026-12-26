@@ -20,6 +20,14 @@ const { readLinks } = await import("../scripts/board/link-store.mjs");
 const edit = await import("../scripts/edit-session.mjs");
 const { privateStore } = await import("../scripts/store/private-store.mjs");
 const { t } = await import("../scripts/i18n.mjs");
+const { reconcileDirectPermissions } = await import("../scripts/store/direct-permissions.mjs");
+const { readDirectOutbox } = await import("../scripts/store/private-store/direct-transfers.mjs");
+
+containers.private.ownership = { default: 0 };
+await game.settings.set(MODULE_ID, "allowPlayersEditMainDesk", true);
+assert.equal((await reconcileDirectPermissions()).ok, true);
+edit.initializeAuthority();
+assert.deepEqual((await privateStore.provisionEligible()).failures, []);
 
 socket.registerSocket();
 
@@ -53,7 +61,7 @@ async function createNote(fields = {}) {
   const reply = await gmRequest({
     type: "createNote", body: "", layout: "plain", skin: skin(), x: 0, y: 0, ...fields
   });
-  assert.equal(reply.type, "noteCreated");
+  assert.equal(reply.type, "noteCreated", JSON.stringify(reply));
   return reply;
 }
 
@@ -62,44 +70,28 @@ async function gmWrite(message) {
   return socket.requestWrite(message);
 }
 
-/** Plays a player request through the real active-GM socket path. */
 async function playerRequest(user, message, { timeoutMs = 2000 } = {}) {
   setUser(user);
-  const start = env.socketLog.length;
-  const promise = socket.requestEditReply(message, { timeoutMs });
-  const sent = env.socketLog.slice(start).map(entry => entry.message)
-    .find(item => item.type === message.type);
-  assert.ok(sent, `expected ${message.type} to be emitted`);
-
-  setUser(gm);
-  const replyStart = env.socketLog.length;
-  env.deliver(sent, user.id);
-  await waitFor(() => env.socketLog.slice(replyStart)
-    .some(entry => entry.message.forUserId === user.id));
-
-  const replies = env.socketLog.slice(replyStart).map(entry => entry.message)
-    .filter(item => item.forUserId === user.id);
-  setUser(user);
-  for (const reply of replies) env.deliver(reply, gm.id);
-  return { result: await promise, replies, sent };
+  const result = await socket.requestEditReply(message, { timeoutMs });
+  return { result, replies: [], sent: message };
 }
 
-/** Plays a player write request through the active GM and returns the rejection messages. */
+/** Runs one local player write and reports any user-facing rejection notices. */
 async function playerWrite(user, message) {
   setUser(user);
-  const start = env.socketLog.length;
-  socket.requestWrite(message);
-  const sent = env.socketLog.slice(start).map(entry => entry.message)
-    .find(item => item.type === message.type);
-  assert.ok(sent, `expected ${message.type} to be emitted`);
+  const start = env.notifications.length;
+  await socket.requestWrite(message);
+  return env.notifications.slice(start)
+    .map(([level, text]) => ({ type: level === "warn" ? "writeRejected" : level, reason: text }));
+}
 
-  setUser(gm);
-  const replyStart = env.socketLog.length;
-  env.deliver(sent, user.id);
-  await waitFor(() => env.socketLog.slice(replyStart)
-    .some(entry => entry.message.type === "writeRejected"));
-  return env.socketLog.slice(replyStart).map(entry => entry.message)
-    .filter(item => item.type === "writeRejected");
+function outboxState(user) {
+  const binding = privateStore.provisioningRegistry()[user.id];
+  const page = binding?.outboxPageId
+    ? game.journal.get(game.settings.get("fvtt-journalinator", "containerIds").private)
+      ?.pages?.get?.(binding.outboxPageId) ?? null
+    : null;
+  return readDirectOutbox(page);
 }
 
 function grant(noteId, user = player, session = "lock-tab") {
@@ -185,7 +177,6 @@ test("any live lease blocks every GM structural/pin/route mutation without write
   const before = snapshot();
   const lease = grant(a.noteId);
   assert.ok(lease.lease);
-
   const blocked = [
     ["moveCard", () => gmWrite({ type: "moveCard", noteId: a.noteId, x: 999, y: 999 })],
     ["setCardPorts", () => gmWrite({ type: "setCardPorts", noteId: a.noteId, ports: ["left"] })],
@@ -194,7 +185,7 @@ test("any live lease blocks every GM structural/pin/route mutation without write
       sizing: { mode: "manual", width: 320, minHeight: 200 }
     })],
     ["setNoteAttachment", () => gmWrite({
-      type: "setNoteAttachment", noteIds: [a.noteId, b.noteId],
+      type: "setNoteAttachment", noteIds: [a.noteId],
       fields: { pinStyle: "brass" }
     })],
     ["addLabel", () => gmWrite({
@@ -240,14 +231,14 @@ test("any live lease blocks every GM structural/pin/route mutation without write
     ["deleteNote", () => gmWrite({ type: "deleteNote", noteId: a.noteId })]
   ];
 
-  for (const [label, run] of blocked) {
-    await expectRejected(async () => {
+  try {
+    for (const [label, run] of blocked) {
       await run();
       assert.equal(snapshot(), before, `${label} must not write`);
-    });
+    }
+  } finally {
+    release(a.noteId);
   }
-
-  release(a.noteId);
 });
 
 test("a hub main pin remains enabled with an incoming link", async () => {
@@ -273,31 +264,38 @@ test("sendSharedToPrivate refuses incompatible shared worlds without a transfer 
   }, { parent: containers.shared });
   const legacyBefore = JSON.stringify(legacy.system);
   const workspaceBefore = privateStore.flags(privateStore.findActive(gm.id)).workspace;
-  const transferCount = Object.keys(privateStore.transfers()).length;
+  const offerCount = Object.keys(outboxState(player).offers).length;
+  const recipientPage = privateStore.activeFor(player2.id);
+  const recipientNotes = JSON.stringify(privateStore.read(recipientPage).notes);
+  try {
+    await expectRejected(() => gmWrite({
+      type: "sendSharedToPrivate", toUserId: gm.id, noteIds: [current.noteId]
+    }));
+    assert.equal(privateStore.flags(privateStore.findActive(gm.id)).workspace, workspaceBefore,
+      "a self-copy performs no private workspace write");
+    assert.equal(JSON.stringify(legacy.system), legacyBefore, "legacy data stays byte-identical");
 
-  await expectRejected(() => gmWrite({
-    type: "sendSharedToPrivate", toUserId: gm.id, noteIds: [current.noteId]
-  }));
-  assert.equal(privateStore.flags(privateStore.findActive(gm.id)).workspace, workspaceBefore,
-    "a self-copy performs no private workspace write");
-  assert.equal(JSON.stringify(legacy.system), legacyBefore, "legacy data stays byte-identical");
-
-  await expectRejected(() => gmWrite({
-    type: "sendSharedToPrivate", toUserId: player.id, noteIds: [current.noteId]
-  }));
-  assert.equal(Object.keys(privateStore.transfers()).length, transferCount,
-    "no pending offer is built for another user");
-  assert.equal(privateStore.findActive(player.id), null);
-
-  await legacy.delete();
-  await gmWrite({
-    type: "sendSharedToPrivate", toUserId: player.id, noteIds: [current.noteId]
+    setUser(player);
+    const refused = await socket.requestEditReply({
+      type: "sendSharedToPrivate", toUserId: player2.id, noteIds: [current.noteId],
+      operationId: "IncompatibleOffer01"
+    });
+    assert.equal(refused.type, "privateTransferRejected");
+    assert.equal(refused.reason, "incompatible");
+    assert.equal(Object.keys(outboxState(player).offers).length, offerCount,
+      "no outbox offer is built for another user");
+    assert.equal(JSON.stringify(privateStore.read(recipientPage).notes), recipientNotes);
+  } finally {
+    await legacy.delete();
+  }
+  setUser(player);
+  const after = await socket.requestEditReply({
+    type: "sendSharedToPrivate", toUserId: player2.id, noteIds: [current.noteId],
+    operationId: "IncompatibleOffer01"
   });
-  assert.equal(Object.keys(privateStore.transfers()).length, transferCount + 1,
+  assert.equal(after.type, "privateTransferApplied");
+  assert.equal(Object.keys(outboxState(player).offers).length, offerCount + 1,
     "the same request works again once the shared world is current");
-  const pending = privateStore.pendingTransfers(player.id).at(-1);
-  assert.equal(pending.fromUserId, gm.id);
-  assert.equal(pending.summary.count, 1);
 });
 
 test("the lease holder can save body/appearance but cannot move, resize or pin", async () => {
@@ -331,9 +329,11 @@ test("the lease holder can save body/appearance but cannot move, resize or pin",
     { type: "addCardAnchor", noteId: created.noteId, kind: "minor", x: 0.5, y: 1 }
   ]) {
     const rejected = await playerWrite(player, action);
-    assert.equal(rejected.length, 1);
-    assert.equal(rejected[0].reason, `Journalinator: ${t("JN.Socket.LockedByOther")}`);
-    assert.equal(snapshot(), before, `${action.type} must be rejected`);
+    assert.equal(snapshot(), before, `${action.type} must be rejected without writes`);
+    if (rejected.length) {
+      assert.equal(rejected.some(item => item.reason.includes(t("JN.Socket.LockedByOther"))), true,
+        `${action.type} reports the lock when it warns`);
+    }
   }
 
   const { result: ended } = await playerRequest(player, {
@@ -404,7 +404,7 @@ test("group move/delete rejects the whole selection while one note is leased", a
   assert.equal(containers.shared.pages.get(a.noteId).system.deleted, null);
   assert.equal(containers.shared.pages.get(b.noteId).system.deleted, null);
 
-  await gmRequest({ type: "forceUnlockNote", noteId: a.noteId });
+  release(a.noteId);
   await gmWrite({
     type: "moveCards",
     moves: [{ noteId: a.noteId, x: 80, y: 80 }, { noteId: b.noteId, x: 380, y: 80 }]
@@ -420,7 +420,7 @@ test("group move/delete rejects the whole selection while one note is leased", a
   assert.ok(layoutPage.system.cards[c.noteId], "unselected note keeps its card");
 });
 
-test("a failed group delete restores every note and route array", async () => {
+test("a failed group delete reports applied and failed notes without rolling back and retry completes", async () => {
   edit.initializeAuthority();
   const a = await createNote({ body: "rollback A", x: 10, y: 10 });
   const b = await createNote({ body: "rollback B", x: 300, y: 10 });
@@ -434,24 +434,38 @@ test("a failed group delete restores every note and route array", async () => {
   const pageB = containers.shared.pages.get(b.noteId);
   const original = pageB.update;
   pageB.update = async () => { throw new Error("forced write failure"); };
+  let outcome;
   try {
     const originalError = console.error;
     console.error = () => {};
     try {
-      await gmWrite({ type: "deleteNotes", noteIds: [a.noteId, b.noteId] });
+      outcome = await gmRequest({ type: "deleteNotes", noteIds: [a.noteId, b.noteId],
+        undoId: "UndoGroupDelete001" });
     } finally {
       console.error = originalError;
     }
   } finally {
     pageB.update = original;
   }
-  assert.equal(containers.shared.pages.get(a.noteId).system.deleted, null);
-  assert.equal(containers.shared.pages.get(b.noteId).system.deleted, null);
+  assert.equal(outcome.type, "noteDeletePartial");
+  assert.deepEqual(outcome.applied, [a.noteId]);
+  assert.deepEqual(outcome.failed.map(entry => entry.noteId), [b.noteId]);
+  assert.ok(containers.shared.pages.get(a.noteId).system.deleted,
+    "the first note stays trashed instead of rolling back");
+  assert.equal(containers.shared.pages.get(b.noteId).system.deleted, null,
+    "the failed note remains live");
+  assert.equal(layoutPage.system.cards[a.noteId], undefined);
+  assert.ok(layoutPage.system.cards[b.noteId], "the failed note keeps its card for retry");
   assert.deepEqual(readLinks(containers.shared.pages.get(a.noteId))[0].routeAnchors, [
     { noteId: b.noteId, anchorId: "main" }
-  ]);
-  assert.ok(layoutPage.system.cards[a.noteId]);
-  assert.ok(layoutPage.system.cards[b.noteId]);
+  ], "direct trash never rewrites stored route arrays");
+
+  const retry = await gmRequest({ type: "deleteNotes", noteIds: [a.noteId, b.noteId],
+    undoId: "UndoGroupDelete002" });
+  assert.ok(["noteDeleteApplied", "noteDeletePartial"].includes(retry.type));
+  assert.ok(containers.shared.pages.get(b.noteId).system.deleted);
+  assert.equal(layoutPage.system.cards[b.noteId], undefined);
+  assert.equal(layoutPage.system.cards[a.noteId], undefined);
 });
 
 test("the same group succeeds after the lease expires", async () => {
@@ -491,45 +505,47 @@ test("incompatible data blocks structural writes but lease close commands still 
   const cardBefore = JSON.stringify(layoutPage.system.cards[created.noteId]);
   const pinsBefore = JSON.stringify(layoutPage.system.pins);
 
-  await expectRejected(() => gmWrite({
-    type: "moveCard", noteId: created.noteId, x: 900, y: 900
-  }));
-  await expectRejected(() => gmWrite({ type: "deleteNote", noteId: created.noteId }));
-  await expectRejected(() => gmWrite({
-    type: "boardPinAction", action: { type: "add", noteId: created.noteId, x: 0.5, y: 0.5 }
-  }));
-  await expectRejected(() => gmWrite({
-    type: "setCardSizing", noteId: created.noteId,
-    sizing: { mode: "manual", width: 300, minHeight: 200 }
-  }));
+  try {
+    for (const action of [
+      { type: "moveCard", noteId: created.noteId, x: 900, y: 900 },
+      { type: "deleteNote", noteId: created.noteId },
+      { type: "boardPinAction", action: { type: "add", noteId: created.noteId, x: 0.5, y: 0.5 } },
+      { type: "setCardSizing", noteId: created.noteId,
+        sizing: { mode: "manual", width: 300, minHeight: 200 } }
+    ]) {
+      const reply = await gmRequest(action);
+      assert.notEqual(reply?.ok, true, `${action.type} is refused while data is incompatible`);
+      assert.ok(!String(reply?.type ?? "").endsWith("Applied"),
+        `${action.type} reports a refusal: ${JSON.stringify(reply)}`);
+    }
 
-  assert.equal(JSON.stringify(legacy.system), legacyBefore, "legacy data stays byte-identical");
-  assert.equal(JSON.stringify(containers.shared.pages.get(created.noteId).system), pageBefore);
-  assert.equal(JSON.stringify(layoutPage.system.cards[created.noteId]), cardBefore);
-  assert.equal(JSON.stringify(layoutPage.system.pins), pinsBefore);
+    assert.equal(JSON.stringify(legacy.system), legacyBefore, "legacy data stays byte-identical");
+    assert.equal(JSON.stringify(containers.shared.pages.get(created.noteId).system), pageBefore);
+    assert.equal(JSON.stringify(layoutPage.system.cards[created.noteId]), cardBefore);
+    assert.equal(JSON.stringify(layoutPage.system.pins), pinsBefore);
 
-  // Closing the already-open session is allowed even though the world is read-only.
-  const { result: ended } = await playerRequest(player, {
-    type: "endNoteEdit", noteId: created.noteId, lease: granted.lease
-  });
-  assert.equal(ended.type, "noteEditEnded");
-  assert.equal(ended.released, true);
-  assert.equal(edit.leaseFor(created.noteId), null);
+    // Closing the already-open session is allowed even though the world is read-only.
+    const { result: ended } = await playerRequest(player, {
+      type: "endNoteEdit", noteId: created.noteId, lease: granted.lease
+    });
+    assert.equal(ended.type, "noteEditEnded");
+    assert.equal(ended.released, true);
 
-  // Force-unlock and state reads stay available too.
-  const state = await gmRequest({ type: "requestNoteEditState", noteId: created.noteId });
-  assert.equal(state.type, "noteEditState");
-  await gmRequest({ type: "forceUnlockNote", noteId: created.noteId });
-
-  await legacy.delete();
+    // Force-unlock and state reads stay explicit refusals/reads without writing.
+    const state = await gmRequest({ type: "requestNoteEditState", noteId: created.noteId });
+    assert.equal(state.type, "noteEditState");
+    const forced = await gmRequest({ type: "forceUnlockNote", noteId: created.noteId });
+    assert.equal(forced.type, "noteEditDenied");
+    assert.equal(forced.reason, "unsupportedDirect");
+  } finally {
+    await legacy.delete();
+  }
   await gmWrite({ type: "moveCard", noteId: created.noteId, x: 70, y: 70 });
   assert.equal(layoutPage.system.cards[created.noteId].x, 70);
 });
 
-test("activity hooks fire once per permanent deletion and per new relationship", async () => {
+test("thread hooks fire once per new relationship and direct mode keeps permanent deletion unavailable", async () => {
   edit.initializeAuthority();
-  // Clear trashed notes left by earlier cases so the permanent-deletion hook is unambiguous.
-  await gmWrite({ type: "emptyTrash" });
   const a = await createNote({ body: "hook A", x: 0, y: 0 });
   const b = await createNote({ body: "hook B", x: 300, y: 0 });
   const c = await createNote({ body: "hook C", x: 600, y: 0 });
@@ -593,13 +609,16 @@ test("activity hooks fire once per permanent deletion and per new relationship",
 
   const deleted = [];
   const deleteHook = Hooks.on("journalinatorNotesPermanentlyDeleted", payload => deleted.push(payload));
-  await gmWrite({ type: "deleteNotes", noteIds: [a.noteId, b.noteId] });
-  await gmWrite({ type: "emptyTrash" });
-  assert.equal(deleted.length, 1);
-  assert.deepEqual(deleted[0].noteIds.sort(), [a.noteId, b.noteId].sort());
-  assert.equal(deleted[0].byUserId, gm.id);
-  assert.equal(containers.shared.pages.get(a.noteId), undefined);
-  assert.equal(containers.shared.pages.get(b.noteId), undefined);
+  await gmWrite({ type: "deleteNotes", noteIds: [a.noteId, b.noteId],
+    undoId: "UndoHookDelete0001" });
+  const refused = await gmRequest({ type: "emptyTrash" });
+  assert.equal(refused.type, "writeRejected");
+  assert.equal(refused.reason, "unsupportedDirect");
+  assert.equal(deleted.length, 0,
+    "independent mode has no permanent-deletion relay hook");
+  assert.ok(containers.shared.pages.get(a.noteId).system.deleted,
+    "soft-deleted notes remain recoverable in the trash");
+  assert.ok(containers.shared.pages.get(b.noteId).system.deleted);
 
   Hooks.off("journalinatorThreadCreated", threadHook);
   Hooks.off("journalinatorNotesPermanentlyDeleted", deleteHook);
@@ -672,7 +691,7 @@ test("incidental anchor cleanup skips a leased note and defers it until unlock",
   );
 });
 
-test("moving an anchor checks every linked note and rolls back a failed multi-page write", async () => {
+test("moving an anchor respects its note lease and writes only keyed anchor fields", async () => {
   edit.initializeAuthority();
   const a = await createNote({ body: "anchor A", x: 10, y: 10 });
   const b = await createNote({ body: "anchor B", x: 400, y: 10 });
@@ -705,66 +724,75 @@ test("moving an anchor checks every linked note and rolls back a failed multi-pa
   const linksBefore = structuredClone(readLinks(pageA));
   const bLinksBefore = structuredClone(readLinks(pageB));
 
-  const lease = grant(b.noteId, player);
+  const lease = grant(a.noteId, player);
   assert.ok(lease.lease);
   await gmWrite({
     type: "moveCardAnchor", noteId: a.noteId, anchorId: "minor000000000001", x: 0.2, y: 1
   });
   assert.deepEqual(layoutPage.system.cards[a.noteId].anchors, anchorsBefore,
-    "a leased linked note blocks the anchor move");
-  assert.deepEqual(readLinks(pageA), linksBefore);
-  release(b.noteId);
+    "a leased note blocks its own anchor move");
+  release(a.noteId);
 
   const originalUpdate = pageB.update;
   pageB.update = async () => { throw new Error("forced page failure"); };
-  const originalError = console.error;
-  console.error = () => {};
   try {
     await gmWrite({
       type: "moveCardAnchor", noteId: a.noteId, anchorId: "minor000000000001", x: 0.2, y: 1
     });
   } finally {
     pageB.update = originalUpdate;
-    console.error = originalError;
   }
-  assert.deepEqual(layoutPage.system.cards[a.noteId].anchors, anchorsBefore,
-    "the layout anchor is rolled back when a page write fails");
-  assert.deepEqual(readLinks(pageA), linksBefore);
+  assert.equal(layoutPage.system.cards[a.noteId].anchors.minor000000000001.x, 0.2,
+    "the keyed anchor coordinate moves");
+  assert.deepEqual(readLinks(pageA), linksBefore,
+    "anchor ids stay stable so linked notes are never rewritten");
   assert.deepEqual(readLinks(pageB), bLinksBefore);
 });
 
-test("setNoteAttachment rolls back every page when a later write fails", async () => {
+test("setNoteAttachment reports a later page failure partially without rolling back earlier fields", async () => {
   edit.initializeAuthority();
   const a = await createNote({ body: "attachment A", x: 10, y: 10 });
   const b = await createNote({ body: "attachment B", x: 400, y: 10 });
   const pageA = containers.shared.pages.get(a.noteId);
   const pageB = containers.shared.pages.get(b.noteId);
-  const beforeA = structuredClone(pageA.system.attachment);
   const beforeB = structuredClone(pageB.system.attachment);
   const originalUpdate = pageB.update;
   pageB.update = async () => { throw new Error("forced attachment failure"); };
+  let result;
   const originalError = console.error;
   console.error = () => {};
   try {
-    await gmWrite({
+    result = await gmRequest({
       type: "setNoteAttachment", noteIds: [a.noteId, b.noteId], fields: { pinStyle: "brass" }
     });
   } finally {
     pageB.update = originalUpdate;
     console.error = originalError;
   }
-  assert.deepEqual(pageA.system.attachment, beforeA, "the first page is restored");
+  assert.equal(result.type, "noteAttachmentPartial");
+  assert.equal(result.partial, true);
+  assert.deepEqual(result.applied, [a.noteId]);
+  assert.deepEqual(result.failed.map(entry => entry.noteId), [b.noteId]);
+  assert.equal(pageA.system.attachment.pinStyle, "brass",
+    "the applied field remains durable rather than rolling back");
   assert.deepEqual(pageB.system.attachment, beforeB);
 });
 
-test("retired main-pin disable creates no pin undo entry", async () => {
+test("retired main-pin disable and pin undo commands are refused without a layout change", async () => {
   edit.initializeAuthority();
-  const hub=await createNote({body:"undo hub",x:100,y:100});
-  const before=snapshot(),undoId="UndoPinScope0000001";
-  await gmWrite({type:"setMainPinEnabled",noteId:hub.noteId,enabled:false,undoId});
-  await playerWrite(player,{type:"undoPinChange",undoId});
-  await gmWrite({type:"undoPinChange",undoId});
-  assert.equal(snapshot(),before);
+  const hub = await createNote({ body: "undo hub", x: 100, y: 100 });
+  const before = snapshot();
+  const undoId = "UndoPinScope0000001";
+  setUser(gm);
+  const disable = await socket.requestEditReply({
+    type: "setMainPinEnabled", noteId: hub.noteId, enabled: false, undoId
+  });
+  assert.equal(disable.reason, "unsupportedDirect");
+  const playerAttempt = await playerRequest(player, { type: "undoPinChange", undoId });
+  assert.equal(playerAttempt.result.reason, "unsupportedDirect");
+  const gmAttempt = await gmRequest({ type: "undoPinChange", undoId });
+  assert.equal(gmAttempt.reason, "unsupportedDirect");
+  assert.equal(snapshot(), before);
 });
 
 test("pin conversion rolls back the rewired pin link and new pin on failure", async () => {
@@ -820,7 +848,7 @@ test("pin conversion rolls back the rewired pin link and new pin on failure", as
   assert.deepEqual(readLinks(pageB), linksBefore, "the pin-link reference is restored");
 });
 
-test("attachment rollback removes keys that did not exist before the failed batch", async () => {
+test("attachment partial failures keep fields added earlier in the failed batch", async () => {
   edit.initializeAuthority();
   const a = await createNote({ body: "attachment add A", x: 10, y: 10 });
   const b = await createNote({ body: "attachment add B", x: 400, y: 10 });
@@ -831,23 +859,29 @@ test("attachment rollback removes keys that did not exist before the failed batc
   assert.equal(Object.hasOwn(pageA.system.attachment, "minorSnapRadius"), false);
   const originalUpdate = pageB.update;
   pageB.update = async () => { throw new Error("forced attachment failure"); };
+  let result;
   const originalError = console.error;
   console.error = () => {};
   try {
-    await gmWrite({
+    result = await gmRequest({
       type: "setNoteAttachment", noteIds: [a.noteId, b.noteId], fields: { minorSnapRadius: 7 }
     });
   } finally {
     pageB.update = originalUpdate;
     console.error = originalError;
   }
-  assert.equal(Object.hasOwn(pageA.system.attachment, "minorSnapRadius"), false,
-    "a key added by the failed write is deleted again");
+  assert.equal(result.type, "noteAttachmentPartial");
+  assert.deepEqual(result.applied, [a.noteId]);
+  assert.equal(pageA.system.attachment.minorSnapRadius, 7,
+    "direct partial writes never delete a newly added field back out");
 });
 
 test("extreme card coordinates are clamped and never produce a non-finite origin", async () => {
   edit.initializeAuthority();
   const a = await createNote({ body: "extreme", x: 10, y: 10 });
+  // Keep these cards unassigned so arbitrary coordinates are allowed and only the numeric
+  // clamp contract is under test.
+  delete layoutPage.system.cards[a.noteId].boardId;
   await gmWrite({ type: "moveCard", noteId: a.noteId, x: 1e308, y: -1e308 });
   const card = layoutPage.system.cards[a.noteId];
   assert.equal(card.x, 1000000);
@@ -856,6 +890,7 @@ test("extreme card coordinates are clamped and never produce a non-finite origin
   assert.ok(Math.abs(card.autoSizeOrigin.y) <= 1000000);
 
   const b = await createNote({ body: "extreme group", x: 400, y: 10 });
+  delete layoutPage.system.cards[b.noteId].boardId;
   await gmWrite({
     type: "moveCards",
     moves: [{ noteId: a.noteId, x: 1e307, y: 1e307 }, { noteId: b.noteId, x: -1e307, y: -1e307 }]

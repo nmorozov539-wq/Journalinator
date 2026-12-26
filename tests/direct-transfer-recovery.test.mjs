@@ -5,7 +5,7 @@ import {
   privateStore, startPrivateTransferExpiry
 } from "../scripts/store/private-store.mjs";
 import { reconcileDirectPermissions } from "../scripts/store/direct-permissions.mjs";
-import { MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT } from "../scripts/store/write-mode.mjs";
+import { MODULE_ID } from "../scripts/store/write-mode.mjs";
 import { TEST_SUB_BOARDS } from "./board-fixtures.mjs";
 import {
   MAX_PENDING_PER_SENDER, MAX_PENDING_TRANSFERS, TRANSFER_TTL_MS
@@ -96,7 +96,7 @@ async function setupDirect(extraUsers = []) {
   const env = installFoundry({ user: gm, users: [gm, alice, bob, carol, outsider, ...extras] });
   const containers = await makeContainers(env, { boards: TEST_SUB_BOARDS });
   containers.private.ownership = { default: 0 };
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT);
+  await game.settings.set(MODULE_ID, "allowPlayersEditMainDesk", true);
   assert.equal((await reconcileDirectPermissions()).ok, true);
   assert.deepEqual((await privateStore.provisionEligible()).failures, []);
   for (const user of [alice, bob, carol, ...extras]) {

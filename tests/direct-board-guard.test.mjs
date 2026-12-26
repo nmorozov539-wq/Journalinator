@@ -4,7 +4,7 @@ import {
   installFoundry, makeContainers, makeUser, JournalEntryPage, FakePage
 } from "./fake-foundry.mjs";
 import { reconcileDirectPermissions } from "../scripts/store/direct-permissions.mjs";
-import { MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT } from "../scripts/store/write-mode.mjs";
+import { MODULE_ID } from "../scripts/store/write-mode.mjs";
 import {
   BOARD_GEOMETRY_RESERVATIONS_KEY, BOARD_GEOMETRY_TTL_MS, BOARD_GEOMETRY_MAX_ATTEMPTS,
   BOARD_GEOMETRY_HOLD_SETTLE_MS, BOARD_GEOMETRY_RETRY_DELAYS_MS,
@@ -45,7 +45,7 @@ async function setupWorld({ boards = {} } = {}) {
   const outsider = makeUser("GuardOutsider001", { role: 0, name: "Outsider" });
   const env = installFoundry({ user: gm, users: [gm, alice, bob, outsider] });
   const containers = await makeContainers(env, { boards });
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT);
+  await game.settings.set(MODULE_ID, "allowPlayersEditMainDesk", true);
   assert.equal((await reconcileDirectPermissions()).ok, true);
   gm.active = false;
   if (!socket) socket = await import("../scripts/socket.mjs");

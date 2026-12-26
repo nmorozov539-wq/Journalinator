@@ -490,8 +490,7 @@ test("acceptance survives an offer-removal failure and never reimports a deleted
   assert.equal(privateStore.transfer(transferId), null);
 });
 
-test("GM-serialized private saves reject the second same-revision writer explicitly", async () => {
-  const { handlePrivateSave } = await import("../scripts/socket/handlers/private.mjs");
+test("independent private saves reject a stale same-revision writer explicitly", async () => {
   const original = game.user;
   const writer = freshUser("Save writer");
   const intruder = freshUser("Save intruder");
@@ -501,64 +500,49 @@ test("GM-serialized private saves reject the second same-revision writer explici
   const second = foundry.utils.deepClone(first);
   addNote(second, "# Second writer");
   try {
-    game.user = gm;
-    const applied = await handlePrivateSave({
-      type: "privateSave", pageId: page.id, expectedRev: 0,
-      workspace: JSON.stringify(first)
-    }, writer.id);
-    assert.equal(applied.type, "privateSaveApplied");
-    assert.equal(applied.workspaceRev, 1);
+    game.user = writer;
+    const applied = await privateStore.save(page, first, 0, { origin: "client" });
+    assert.equal(applied.rev, 1);
 
-    const stale = await handlePrivateSave({
-      type: "privateSave", pageId: page.id, expectedRev: 0,
-      workspace: JSON.stringify(second)
-    }, writer.id);
-    assert.equal(stale.type, "privateSaveRejected");
-    assert.equal(stale.reason, "staleRevision");
-    assert.equal(stale.workspaceRev, 1);
+    await assert.rejects(
+      privateStore.save(page, second, 0, { origin: "client" }),
+      /changed in another tab|not saved/i
+    );
     assert.match(privateStore.read(page).notes[Object.keys(privateStore.read(page).notes)[0]].body,
       /First writer/, "the accepted change is not overwritten");
 
-    const denied = await handlePrivateSave({
-      type: "privateSave", pageId: page.id, expectedRev: 1, workspace: JSON.stringify(second)
-    }, intruder.id);
-    assert.equal(denied.type, "privateSaveRejected");
-    assert.equal(denied.reason, "active");
+    game.user = intruder;
+    await assert.rejects(
+      privateStore.save(page, second, 1, { origin: "client" }),
+      /no longer assigned|permission/i
+    );
   } finally {
     game.user = original;
   }
 });
 
-test("player workspace saves route through the GM transport when one is installed", async () => {
-  const { setPrivateSaveTransport } = await import("../scripts/store/private-store.mjs");
+test("player workspace saves stay owner-local while an active GM is online", async () => {
   const original = game.user;
-  const writer = freshUser("Routed writer");
+  const writer = freshUser("Local writer");
   const page = await privateStore.createFor(writer);
   const workspace = privateStore.read(page);
-  addNote(workspace, "# Routed");
-  const calls = [];
-  setPrivateSaveTransport(async payload => {
-    calls.push(payload);
-    return { workspace: payload.workspace, rev: 7 };
-  });
+  addNote(workspace, "# Local");
   try {
     game.user = writer;
+    assert.equal(game.users.activeGM?.id, gm.id, "an active GM is present");
     const saved = await privateStore.save(page, workspace, 0, { origin: "client" });
-    assert.equal(calls.length, 1, "the player does not write the page directly");
-    assert.equal(calls[0].page.id, page.id);
-    assert.equal(saved.rev, 7);
+    assert.equal(saved.rev, 1);
+    assert.equal(privateStore.flags(page).rev, 1, "the owner's client writes the page directly");
     const { privateCanvasHistory } = await import("../scripts/store/private-store/canvas-history.mjs");
     assert.equal(privateCanvasHistory(page).state().canUndo, true, "the owner records the confirmed edit");
-    assert.equal(privateStore.flags(page).rev, 0, "the fake GM transport owns the write");
+    assert.equal(env.socketLog.length, 0, "private saves never emit a relay request");
   } finally {
-    setPrivateSaveTransport(null);
     game.user = original;
   }
 });
 
-
-test("a queued GM-mediated player save rechecks ownership at execution time", async () => {
-  const { handlePrivateSave } = await import("../scripts/socket/handlers/private.mjs");
+test("a queued owner-local save rechecks ownership before writing", async () => {
+  const original = game.user;
   const player = freshUser("Queued owner");
   const page = await privateStore.createFor(player);
   const workspace = privateStore.read(page);
@@ -577,11 +561,11 @@ test("a queued GM-mediated player save rechecks ownership at execution time", as
     return update(changes, options);
   };
   try {
+    game.user = player;
     const blocker = assert.rejects(privateStore.save(page, workspace, 0), /Intentional write failure/);
     await started;
-    const pending = handlePrivateSave({ type: "privateSave", pageId: page.id, expectedRev: 0,
-      workspace: JSON.stringify(workspace) }, player.id);
-    // Model an authoritative page update arriving from another browser profile.
+    const pending = privateStore.save(page, workspace, 0, { origin: "client" });
+    // Model an authoritative page update arriving from another browser profile while queued.
     await page.update({
       "flags.fvtt-journalinator.private.ownerUserId": null,
       "flags.fvtt-journalinator.private.state": "orphaned"
@@ -589,11 +573,12 @@ test("a queued GM-mediated player save rechecks ownership at execution time", as
     await page.update({ ownership: { default: 0 } }, { recursive: false });
     unblock();
     await blocker;
-    assert.equal((await pending).type, "privateSaveRejected");
+    await assert.rejects(pending, /no longer assigned|permission/i);
     assert.equal(privateStore.flags(page).rev, 0);
   } finally {
     unblock();
     page.update = update;
+    game.user = original;
   }
 });
 

@@ -12,7 +12,7 @@ import { t } from "../../i18n.mjs";
 import { stableStringify } from "../../clipboard-model.mjs";
 import { getContainerIds } from "../containers.mjs";
 import {
-  MODULE_ID, isDirectWriteMode
+  MODULE_ID
 } from "../write-mode.mjs";
 import {
   DIRECT_OUTBOX_TRANSFERS_FLAG, DIRECT_TRANSFER_VERSION,
@@ -928,7 +928,6 @@ export class DirectDelivery {
       actorId: game.user?.id,
       now,
       sharedId: this.#sharedId(),
-      direct: isDirectWriteMode(),
       users: uniqueUserIds(allGameUsers())
     });
   }

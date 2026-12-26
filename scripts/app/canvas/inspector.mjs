@@ -23,7 +23,9 @@ import {
 import { LINK_COLOR_SLOTS, normalizeLinkColor } from "../../link-colors.mjs";
 import { resolveLinkCosmetics } from "../../presentation.mjs";
 import { bindPresetList, renderPresetList } from "../pen-presets-ui.mjs";
+import { bindPresetActionMenus } from "../preset-actions-menu.mjs";
 import { noteSearchLabel } from "../note-search.mjs";
+import { bindPopoverDismissal, setExpanded } from "../ui-primitives.mjs";
 
 const LINK_COLOR_OPTIONS = ["", ...LINK_COLOR_SLOTS];
 // The runtime may publish full-look link presets later. Until it does, the three approved
@@ -48,6 +50,7 @@ const MORE_ACTIONS = Object.freeze({ icon: "fa-ellipsis", label: "JN.Link.MoreAc
 export function createInspectorController(host) {
   const linkWrites = [];
   let linkWriteBusy = false;
+  let floatingPopoverBinding = null;
   function drainLinkWrites() {
     if (linkWriteBusy) return;
     const job = linkWrites.shift();
@@ -470,7 +473,7 @@ export function createInspectorController(host) {
     el.hidden = false;
     host.floatingPopoverReturnFocus = button;
     host.floatingPopoverAnchor = button;
-    button.setAttribute("aria-expanded", "true");
+    setExpanded(button, true);
     button.after(el);
     if (host.rightInspector) {
       host.rightInspector.activate("link", {
@@ -487,37 +490,29 @@ export function createInspectorController(host) {
     else el.focus?.({ preventScroll: true });
 
     if (!host.rightInspector) {
-      const doc = host.root.ownerDocument;
-      host.floatingPopoverDismiss = event => {
-        if (host.floatingPopover.hidden) return;
-        if (host.floatingPopover.contains(event.target)
-            || event.target.closest?.(".jn-floating-toolbar")) return;
-        closeFloatingPopover();
-      };
-      host.floatingPopoverKeydown = event => {
-        if (event.key !== "Escape" || host.floatingPopover.hidden) return;
-        event.preventDefault();
-        event.stopPropagation();
-        closeFloatingPopover({ restoreFocus: true });
-      };
-      doc.addEventListener("pointerdown", host.floatingPopoverDismiss, true);
-      doc.addEventListener("keydown", host.floatingPopoverKeydown, true);
+      const binding = bindPopoverDismissal({
+        pointerTarget: host.root.ownerDocument,
+        keyTarget: host.root.ownerDocument,
+        isOpen: () => !host.floatingPopover.hidden,
+        contains: target => host.floatingPopover.contains(target)
+          || Boolean(target?.closest?.(".jn-floating-toolbar")),
+        onOutside: () => closeFloatingPopover(),
+        onEscape: () => closeFloatingPopover({ restoreFocus: true })
+      });
+      floatingPopoverBinding = binding;
+      host.floatingPopoverDismiss = binding.pointerdown;
+      host.floatingPopoverKeydown = binding.keydown;
     }
   }
 
   function closeFloatingPopover({ restoreFocus = false } = {}) {
-    const doc = host.root.ownerDocument;
     host.rightInspector?.release("link");
-    if (host.floatingPopoverDismiss) {
-      doc.removeEventListener("pointerdown", host.floatingPopoverDismiss, true);
-      host.floatingPopoverDismiss = null;
-    }
-    if (host.floatingPopoverKeydown) {
-      doc.removeEventListener("keydown", host.floatingPopoverKeydown, true);
-      host.floatingPopoverKeydown = null;
-    }
+    floatingPopoverBinding?.dispose?.();
+    floatingPopoverBinding = null;
+    host.floatingPopoverDismiss = null;
+    host.floatingPopoverKeydown = null;
     const returnFocus = host.floatingPopoverReturnFocus;
-    returnFocus?.setAttribute("aria-expanded", "false");
+    setExpanded(returnFocus, false);
     host.floatingPopoverReturnFocus = null;
     host.floatingPopoverAnchor = null;
     if (!host.floatingPopover.hidden || host.floatingPopover.childElementCount) {
@@ -1237,14 +1232,6 @@ export function createInspectorController(host) {
           status = { text: t(key), error };
           if (body.isConnected) draw();
         };
-        const closeMenus = except => {
-          body.querySelectorAll(".jn-link-preset-actions").forEach(actions => {
-            if (actions === except) return;
-            actions.hidden = true;
-            actions.closest(".jn-link-preset-row")?.querySelector("[data-preset-more]")
-              ?.setAttribute("aria-expanded", "false");
-          });
-        };
         const savePreset = async () => {
           if (!hasLink || typeof register !== "function") {
             setStatus("JN.Link.PresetSaveUnavailable", { error: true });
@@ -1361,35 +1348,16 @@ export function createInspectorController(host) {
               draw();
             };
           }
-          for (const button of body.querySelectorAll("[data-preset-more]")) {
-            button.onclick = event => {
-              event.preventDefault();
-              event.stopPropagation();
-              const actions = button.closest(".jn-link-preset-row")
-                ?.querySelector(".jn-link-preset-actions");
-              if (!actions) return;
-              const open = actions.hidden;
-              closeMenus(actions);
-              actions.hidden = !open;
-              button.setAttribute("aria-expanded", String(open));
-            };
-          }
-          for (const button of body.querySelectorAll("[data-preset-rename]")) {
-            const preset = presets.find(entry => entry.id === button.dataset.presetRename);
-            button.onclick = event => {
-              event.preventDefault();
-              event.stopPropagation();
+          bindPresetActionMenus(body, {
+            rename: id => {
+              const preset = presets.find(entry => entry.id === id);
               renamePreset(preset);
-            };
-          }
-          for (const button of body.querySelectorAll("[data-preset-delete]")) {
-            const preset = presets.find(entry => entry.id === button.dataset.presetDelete);
-            button.onclick = event => {
-              event.preventDefault();
-              event.stopPropagation();
+            },
+            remove: id => {
+              const preset = presets.find(entry => entry.id === id);
               deletePreset(preset);
-            };
-          }
+            }
+          });
           const saveButton = body.querySelector("[data-jn-link-save-preset]");
           if (saveButton) saveButton.onclick = savePreset;
         };

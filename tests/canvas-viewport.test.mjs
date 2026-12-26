@@ -18,6 +18,7 @@ const { installFoundry, makeContainers, makeUser } = await import("./fake-foundr
 const gm = makeUser("GM00000000000001", { isGM: true, name: "GM" });
 const env = installFoundry({ user: gm, users: [gm] });
 await makeContainers(env, { boards: TEST_SUB_BOARDS });
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
 foundry.utils.cleanHTML = html => html;
 foundry.applications = { api: { DialogV2: { confirm: async () => true, wait: async () => null } } };
 

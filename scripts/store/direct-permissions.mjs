@@ -1,10 +1,11 @@
 /**
- * DM setup and rollback for direct shared writes.
+ * DM setup and rollback for independent shared writes.
  *
- * Direct mode needs ordinary players to own the shared journal *parent* because Foundry requires
- * parent ownership to create an embedded JournalEntryPage. Parent ownership also allows a user
- * with developer tools to alter or delete the journal entry itself. We accept that residual risk
- * only as a deliberate GM opt-in, and the setup warning helper states it plainly.
+ * Independent editing needs ordinary players to own the shared journal *parent* because Foundry
+ * requires parent ownership to create an embedded JournalEntryPage. Parent ownership also allows
+ * a user with developer tools to alter or delete the journal entry itself. We accept that
+ * residual risk only as a deliberate GM-controlled setup, and the setup warning helper states it
+ * plainly.
  *
  * Existing pages are protected with page-level ownership, which overrides the parent ownership in
  * Foundry v14. Note and layout pages grant participating players OWNER; hidden history/activity
@@ -32,16 +33,18 @@
  * are refused while a restore is in progress.
  */
 
+import { t } from "../i18n.mjs";
 import { getContainerIds } from "./containers.mjs";
 import {
   canWriteLayoutPage, deskBindingDeclared, resolveDeskBinding
 } from "./desk-binding.mjs";
 import {
-  MODULE_ID, WRITE_MODE_DIRECT, gmUserIds, isDirectWriteMode, isParticipatingPlayer,
-  ownershipLevel, participatingPlayerIds, readWriteMode
+  MODULE_ID, gmUserIds, isParticipatingPlayer, ownershipLevel, participatingPlayerIds
 } from "./write-mode.mjs";
+import { hasWriteAuthority } from "../socket/authority.mjs";
 
 export const DIRECT_BACKUP_SETTING = "directModeOwnershipBackup";
+export const ALLOW_PLAYERS_EDIT_SETTING = "allowPlayersEditMainDesk";
 export const DIRECT_BACKUP_VERSION = 2;
 export const LEGACY_DIRECT_BACKUP_VERSION = 1;
 
@@ -521,11 +524,22 @@ function splitWritableBackupAllowsWrite(rawBackup, ids, game) {
     && isObject(activity) && activity.id === ids.activityPage && activity.type === ACTIVITY_TYPE;
 }
 
+/** True only after the GM explicitly opted in to player ownership of the Main desk. */
+export function allowPlayersEditMainDesk(game = globalThis.game) {
+  try {
+    return game?.settings?.get?.(MODULE_ID, ALLOW_PLAYERS_EDIT_SETTING) === true;
+  } catch {
+    return false;
+  }
+}
+
 /** True when this client has enough ownership to create notes and update the shared board. */
 export function directModeWritable(user = null) {
-  if (!isDirectWriteMode()) return false;
   const current = user ?? globalThis.game?.user;
   if (!current) return false;
+  // Fail closed until the GM's explicit world consent is enabled. This also prevents creation
+  // ownership from bypassing the opt-in before setup.
+  if (!allowPlayersEditMainDesk(globalThis.game)) return false;
   let ids = null;
   try {
     ids = getContainerIds();
@@ -571,14 +585,79 @@ export function directModeWritable(user = null) {
     && ownershipLevel(ownershipOf(layout), current.id) >= OWNER;
 }
 
-/** Register the hidden ownership snapshot setting. Call once during module init. */
-export function registerDirectPermissionSettings() {
+/** Register the hidden ownership snapshot setting and the visible GM consent setting. */
+export function registerDirectPermissionSettings({ onConsentChange = null } = {}) {
   globalThis.game?.settings?.register?.(MODULE_ID, DIRECT_BACKUP_SETTING, {
     scope: "world",
     config: false,
     type: Object,
     default: null
   });
+  const consent = {
+    name: "JN.Settings.AllowPlayersEditMainDesk",
+    hint: "JN.Settings.AllowPlayersEditMainDeskHint",
+    scope: "world",
+    config: true,
+    type: Boolean,
+    default: false
+  };
+  if (typeof onConsentChange === "function") consent.onChange = onConsentChange;
+  globalThis.game?.settings?.register?.(MODULE_ID, ALLOW_PLAYERS_EDIT_SETTING, consent);
+}
+
+/**
+ * Fresh GM setup confirmation. Any decline, dismiss, missing dialog API or thrown error returns
+ * false so callers fail closed and never grant Main desk ownership.
+ */
+export async function offerFreshSharedEditingConsent({
+  game = globalThis.game,
+  DialogV2 = globalThis.foundry?.applications?.api?.DialogV2
+} = {}) {
+  if (typeof DialogV2?.confirm !== "function") return false;
+  const status = directModeSetupStatus({ users: game?.users });
+  const content = `<p>${t("JN.Settings.WriteModeWarning")}</p>`
+    + `<p>${t("JN.Settings.AllowPlayersEditMainDeskHint")}</p>`
+    + `<p>${t("JN.Settings.WriteModeParticipants", { count: status.playerCount })}</p>`;
+  try {
+    const accepted = await DialogV2.confirm({
+      window: { title: t("JN.Direct.SetupConfirmTitle") },
+      modal: true,
+      content
+    });
+    return accepted === true;
+  } catch (error) {
+    console.error("Journalinator: fresh setup confirmation failed", error);
+    return false;
+  }
+}
+
+/**
+ * Ask the elected active GM with write authority for explicit consent on a fresh world. Only an
+ * accepted Foundry confirmation stores the world setting; every other outcome stays false.
+ */
+export async function ensureFreshSharedEditingConsent({
+  game = globalThis.game,
+  isAuthorized = null,
+  DialogV2 = null
+} = {}) {
+  const authorized = () => (typeof isAuthorized === "function"
+    ? isAuthorized() === true
+    : canMaintainPermissions(game?.user, game, true).ok);
+  if (!authorized()) return false;
+  if (allowPlayersEditMainDesk(game)) return true;
+  const confirmed = await offerFreshSharedEditingConsent({
+    game,
+    ...(DialogV2 ? { DialogV2 } : {})
+  });
+  if (!confirmed || !authorized()) return false;
+  try {
+    await game.settings.set(MODULE_ID, ALLOW_PLAYERS_EDIT_SETTING, true);
+    return allowPlayersEditMainDesk(game);
+  } catch (error) {
+    console.error("Journalinator: could not save Main desk editing consent", error);
+    globalThis.ui?.notifications?.error?.(t("JN.Direct.PermissionsFailed"));
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1510,6 +1589,21 @@ async function restoreForReconcile({ ctx, backup }) {
   return result;
 }
 
+/** Explicit GM consent, elected active GM and local write authority are all required. */
+function canMaintainPermissions(user, game, consent) {
+  if (!user?.isGM) return { ok: false, reason: "notGM" };
+  let activeGM = null;
+  try {
+    activeGM = game?.users?.activeGM ?? null;
+  } catch {
+    return { ok: false, reason: "notActiveGM" };
+  }
+  if (!activeGM || activeGM.id !== user.id) return { ok: false, reason: "notActiveGM" };
+  if (!hasWriteAuthority()) return { ok: false, reason: "noWriteAuthority" };
+  if (!consent) return { ok: false, reason: "consentRequired" };
+  return { ok: true };
+}
+
 /**
  * Apply or roll back the direct-mode permission plan for the active world.
  *
@@ -1518,11 +1612,34 @@ async function restoreForReconcile({ ctx, backup }) {
  */
 export async function reconcileDirectPermissions({
   user = globalThis.game?.user,
-  game = globalThis.game
+  game = globalThis.game,
+  restore = false
 } = {}) {
-  if (!user?.isGM) return { ok: false, reason: "notGM" };
+  const authority = canMaintainPermissions(user, game, allowPlayersEditMainDesk(game));
+  if (!authority.ok) {
+    if (authority.reason === "consentRequired" && !restore) {
+      const rawBackup = readRawBackup(game);
+      return {
+        ok: false,
+        reason: "consentRequired",
+        restored: false,
+        changed: 0,
+        backupKept: rawBackup != null
+      };
+    }
+    if (authority.reason === "consentRequired") {
+      // Restoring recorded grants is allowed after consent is explicitly turned off.
+    } else {
+      return {
+        ok: false,
+        reason: authority.reason,
+        restored: false,
+        changed: 0,
+        backupKept: false
+      };
+    }
+  }
   const ids = getContainerIds();
-  const mode = readWriteMode(game?.settings);
   const split = deskBindingDeclared(ids);
   if (!ids?.shared) return { ok: false, reason: "missingContainers" };
   const shared = game?.journal?.get?.(ids.shared) ?? null;
@@ -1532,11 +1649,13 @@ export async function reconcileDirectPermissions({
   const refusal = (reason, backupKept = rawBackup != null) => ({
     ok: false,
     reason,
-    mode,
     restored: false,
     changed: 0,
     backupKept
   });
+  if (!restore && !allowPlayersEditMainDesk(game)) {
+    return refusal("consentRequired", rawBackup != null);
+  }
   let ctx;
   let backup = null;
   if (split) {
@@ -1584,14 +1703,14 @@ export async function reconcileDirectPermissions({
     }
   }
 
-  // Finish an interrupted rollback before direct mode may be re-enabled or further writes applied.
+  // Finish an interrupted rollback before independent writes may continue. A normal reconcile
+  // then starts fresh; an explicit revoke returns once the prior ownership maps are restored.
   if (backup && backup.status !== STATUS_ACTIVE) {
     const result = await restoreForReconcile({ ctx, backup });
     if (!result.verified) {
       return {
         ok: false,
         reason: "restoreIncomplete",
-        mode,
         restored: false,
         changed: result.changed ?? 0,
         failures: result.failures,
@@ -1600,20 +1719,16 @@ export async function reconcileDirectPermissions({
     }
     await writeBackup(null);
     backup = null;
-    if (mode !== WRITE_MODE_DIRECT) {
-      return { ok: true, mode, restored: true, changed: result.changed ?? 0 };
-    }
-    // Direct mode was requested during the recovery. Continue with a fresh, fully restored state.
+    if (restore) return { ok: true, restored: true, changed: result.changed ?? 0 };
   }
 
-  if (mode !== WRITE_MODE_DIRECT) {
-    if (!backup) return { ok: true, mode, restored: false, changed: 0 };
+  if (restore) {
+    if (!backup) return { ok: true, restored: false, changed: 0 };
     const result = await restoreForReconcile({ ctx, backup });
     if (!result.verified) {
       return {
         ok: false,
         reason: "restoreIncomplete",
-        mode,
         restored: false,
         changed: result.changed ?? 0,
         failures: result.failures,
@@ -1621,7 +1736,7 @@ export async function reconcileDirectPermissions({
       };
     }
     await writeBackup(null);
-    return { ok: true, mode, restored: true, changed: result.changed ?? 0 };
+    return { ok: true, restored: true, changed: result.changed ?? 0 };
   }
 
   const players = participatingPlayerIds(game?.users);
@@ -1812,7 +1927,6 @@ export async function reconcileDirectPermissions({
     return {
       ok: false,
       reason: "setupIncomplete",
-      mode,
       restored: rollback.verified,
       changed,
       failures,
@@ -1823,7 +1937,6 @@ export async function reconcileDirectPermissions({
 
   return {
     ok: true,
-    mode,
     restored: false,
     changed,
     players,
@@ -1831,16 +1944,27 @@ export async function reconcileDirectPermissions({
   };
 }
 
+/**
+ * Explicit GM rollback/revoke of the independent editing grants. Restores the recorded prior
+ * ownership maps, removes players' write access to Main desk pages and consumes the backup only
+ * after every restore verifies. An interrupted restore stays resumable on the next call.
+ */
+export async function revokeDirectPermissions({
+  user = globalThis.game?.user,
+  game = globalThis.game
+} = {}) {
+  return reconcileDirectPermissions({ user, game, restore: true });
+}
+
 // ---------------------------------------------------------------------------------------------
 // Setup warning/status for the setting hint
 // ---------------------------------------------------------------------------------------------
 
 /**
- * Plain-language status the controller can surface in the write-mode setting hint.
- *
- * The warning must be shown before direct mode is enabled: every participating player receives
- * owner access to the entire shared journal, not only their own notes. Only users with role
- * PLAYER or higher are included; role 0 users and GMs are not.
+ * Plain-language status the controller can surface with the setup warning.
+ * Every participating player receives owner access to the entire shared journal, not only
+ * their own notes. Only users with role PLAYER or higher are included; role 0 users and GMs are
+ * not.
  */
 export function directModeSetupStatus({ users = globalThis.game?.users, roles = null } = {}) {
   const list = [...(users ?? [])];
@@ -1853,11 +1977,11 @@ export function directModeSetupStatus({ users = globalThis.game?.users, roles = 
     playerCount: players.length,
     text: {
       en: {
-        warning: "Warning: every participating player can edit or delete the ENTIRE Main desk, including notes they did not create. Only enable direct writes in a world you can restore from a backup.",
+        warning: "Warning: with Independent editing, every participating player can edit or delete the ENTIRE Main desk, including notes they did not create. Keep a world backup you can restore.",
         participants: "Included: players with role Player or higher ({count}). Role 0 users and GMs are not included."
       },
       ru: {
-        warning: "Внимание: каждый участвующий игрок может редактировать или удалить ВЕСЬ общий стол, включая заметки, созданные не им. Включайте прямую запись только в мире, который можно восстановить из резервной копии.",
+        warning: "Внимание: при независимом редактировании каждый участвующий игрок может редактировать или удалить ВЕСЬ общий стол, включая заметки, созданные не им. Сохраните резервную копию мира, из которой можно восстановить данные.",
         participants: "Включены: игроки с ролью «Игрок» и выше ({count}). Пользователи с ролью 0 и ведущие не включаются."
       }
     }

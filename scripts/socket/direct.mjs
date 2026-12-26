@@ -11,8 +11,8 @@
 
 import { t } from "../i18n.mjs";
 import { getContainerIds } from "../store/containers.mjs";
-import { directModeWritable } from "../store/direct-permissions.mjs";
-import { isDirectWriteMode, sharedPageOwnership } from "../store/write-mode.mjs";
+import { allowPlayersEditMainDesk, directModeWritable } from "../store/direct-permissions.mjs";
+import { sharedPageOwnership } from "../store/write-mode.mjs";
 import { deepClone, requestIdOf, sharedWorldWritable } from "./core.mjs";
 import { createV2NotePage } from "./handlers/notes.mjs";
 import {
@@ -118,7 +118,8 @@ function sharedContext() {
 }
 
 function ownershipForNewNote() {
-  return sharedPageOwnership();
+  // Creation ownership never bypasses the GM's explicit Main desk consent.
+  return allowPlayersEditMainDesk() ? sharedPageOwnership() : null;
 }
 
 function noteCreatedReply(created, requestId, { editUnavailable = false } = {}) {
@@ -226,11 +227,6 @@ function refuseIncompatible(requestId, expectReply) {
   return expectReply ? { type: "writeRejected", ...base } : false;
 }
 
-function unavailable(requestId, { expectReply = false } = {}) {
-  notifyUnavailable();
-  return expectReply ? timeoutReply(requestId) : false;
-}
-
 async function createNoteDirect(shared, message, requestId) {
   if (!sharedWorldWritable(shared)) {
     return {
@@ -242,8 +238,7 @@ async function createNoteDirect(shared, message, requestId) {
   }
   const created = await createV2NotePage(shared, message, globalThis.game.user.id, {
     requestId,
-    ownership: ownershipForNewNote(),
-    directGuard: true
+    ownership: ownershipForNewNote()
   });
   if (created.error) {
     return {
@@ -257,8 +252,7 @@ async function createNoteDirect(shared, message, requestId) {
 }
 
 /**
- * Execute one message locally. Returns the same reply/boolean shape the relay path would.
- * Callers must only invoke this while `isDirectWriteMode()` is true.
+ * Execute one message locally. Returns the same reply/boolean shape the direct handlers use.
  */
 export async function dispatchDirect(message, { expectReply = false } = {}) {
   const rawRequestId = requestIdOf(message?.requestId);
@@ -281,7 +275,6 @@ async function dispatchDirectOnce(message, { expectReply = false } = {}) {
   }
   const requestId = requestIdOf(message.requestId) ?? globalThis.foundry?.utils?.randomID?.()
     ?? `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
-  if (!isDirectWriteMode()) return unavailable(requestId, { expectReply });
   if (!directModeWritable()) {
     globalThis.ui?.notifications?.warn?.(t("JN.Direct.NotConfigured"));
     return expectReply ? timeoutReply(requestId) : false;

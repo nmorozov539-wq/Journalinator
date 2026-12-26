@@ -11,6 +11,7 @@ never also reaches an old handler.
 | Ctrl/Cmd+N | Create a new note under the pointer (when over a board) |
 | Ctrl/Cmd+K | Search/jump on the active canvas |
 | Ctrl/Cmd+C / X / V | Object clipboard on a focused canvas; native text editing in a field |
+| V | Set the active canvas selection mode to All (existing plain `selection.all` default; ignored while typing in a field) |
 | Ctrl/Cmd+Z | Active canvas Undo |
 | Ctrl/Cmd+Shift+Z, Ctrl/Cmd+Y | Active canvas Redo |
 | Delete, Backspace | Delete the complete current canvas selection |
@@ -19,7 +20,8 @@ never also reaches an old handler.
 | Ctrl/Cmd+S | Flush/save the open note editor (unchanged) |
 
 Every other registered toolbar action starts unbound. There are no single-letter tool
-hotkeys. A versioned binding editor exists behind `createBindingEditor()` for future work but
+hotkeys; plain V is only the existing default for the `selection.all` selection-mode command.
+A versioned binding editor exists behind `createBindingEditor()` for future work but
 is not mounted, exposed in Foundry Settings, or reachable from a toolbar control.
 
 Ctrl/Cmd+N creates an ordinary note immediately under the pointer when the pointer is over a
@@ -67,8 +69,9 @@ pending, Escape still reaches Foundry.
 
 There is one note-and-pin clipboard for the current user and world. It survives switching
 between the shared and private canvases and reopening Journalinator during the same page
-session. It is in memory only: reloading clears it. Closing Journalinator downgrades a pending
-Cut to an ordinary Copy so an old move can never delete anything later.
+session. The in-memory snapshot is persisted only in the owner tab's `sessionStorage`; a new
+page session starts empty. Closing Journalinator downgrades a pending Cut to an ordinary Copy so
+an old move can never delete anything later.
 
 Supported objects are selected notes and explicitly selected free pins. Copying a note carries
 its body, template, provenance, appearance, card geometry, anchors, attached labels/stamps and
@@ -89,11 +92,7 @@ Cross-canvas Cut copies first and then removes the source as a separate source-c
 the two canvases retain independent Undo/Redo histories. A changed, locked or missing source
 refuses the move; a failed source cleanup leaves both copies and reports it.
 
-Shared destinations confirm each write and keep operation receipts. In Independent mode the
-player's own client writes; in GM relay mode the active GM does.
-Private destinations use one owner-local revision-checked workspace save. A timed-out or
-uncertain destination is never blindly retried, and its source is never removed unless the
-destination is confirmed.
+Shared destinations confirm each write locally and keep operation receipts; the player's own client writes without a connected GM. Private destinations use one owner-local revision-checked workspace save. A timed-out or uncertain destination is never blindly retried, and its source is never removed unless the destination is confirmed.
 
 ## Chat references
 

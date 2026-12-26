@@ -15,6 +15,7 @@ const alice = makeUser("EditorAlice00001", { name: "Alice" });
 const bob = makeUser("EditorBob0000001", { name: "Bob" });
 const env = installFoundry({ user: gm, users: [gm, alice, bob] });
 const containers = await makeContainers(env);
+await game.settings.set(MODULE_ID, "allowPlayersEditMainDesk", true);
 await reconcileDirectPermissions();
 setDirectSaveSettleMsForTests(0);
 const shared = containers.shared;

@@ -64,7 +64,6 @@ test("internal-only helpers are no longer advertised as module exports", () => {
     ["scripts/app/private-workspace/links.mjs", ["anchorReferenced"]],
     ["scripts/app/private-workspace/pins.mjs", ["pinRefNoteId"]],
     ["scripts/app/selection-bar/model.mjs", ["sameValue", "commonValue"]],
-    ["scripts/socket/router.mjs", ["handleEditCommand"]],
     ["scripts/app/background-painter.mjs", ["BackgroundPainter"]]
   ];
   for (const [file, names] of cases) {

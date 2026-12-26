@@ -2,13 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
 import { reconcileDirectPermissions } from "../scripts/store/direct-permissions.mjs";
-import { MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT } from "../scripts/store/write-mode.mjs";
+import { MODULE_ID } from "../scripts/store/write-mode.mjs";
 
 const gm = makeUser("DispatchGM000001", { isGM: true, name: "GM" });
 const alice = makeUser("DispatchAlice001", { name: "Alice" });
 const env = installFoundry({ user: gm, users: [gm, alice] });
 const containers = await makeContainers(env);
-await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT);
+await game.settings.set(MODULE_ID, "allowPlayersEditMainDesk", true);
 const setup = await reconcileDirectPermissions();
 assert.equal(setup.ok, true);
 const socket = await import("../scripts/socket.mjs");

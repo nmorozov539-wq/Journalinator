@@ -70,7 +70,9 @@ class FakeTransport {
   state() {
     return Promise.resolve({
       note: {
-        noteId: NOTE_ID, revision: this.note.revision, body: this.note.body, deleted: false
+        noteId: NOTE_ID, revision: this.note.revision, body: this.note.body,
+        layout: this.note.layout, skin: this.note.skin, deleted: false,
+        template: this.template ?? null
       }
     });
   }
@@ -78,6 +80,7 @@ class FakeTransport {
 
 async function openEditor(body, { layout = "plain", template = undefined } = {}) {
   const transport = new FakeTransport(body, layout);
+  transport.template = template ?? null;
   const editor = new NoteEditor({ transport, drafts: null, t, now: Date.now });
   const host = document.createElement("div");
   document.body.append(host);

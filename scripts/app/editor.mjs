@@ -47,7 +47,6 @@ import { getTabSessionId, randomId } from "./editor/session-id.mjs";
 import { STATUS_KEYS, statusPresentation } from "./editor/status.mjs";
 import { recoverDraft } from "./editor/draft-recovery.mjs";
 import { ClaimResolutionStore } from "./editor/claim-recovery.mjs";
-import { isDirectWriteMode } from "../store/write-mode.mjs";
 
 export { TAB_SESSION_ID_KEY, getTabSessionId } from "./editor/session-id.mjs";
 
@@ -160,6 +159,7 @@ export default class NoteEditor {
     this._onPointerDownOutside = null;
     this._closing = false;
     this._closePromise = null;
+    this._openSeq = 0;
   }
 
   /** Borrowed by appearance writes; only the session may release this lease. */
@@ -260,6 +260,7 @@ export default class NoteEditor {
       }
     }
 
+    const openSeq = ++this._openSeq;
     this.noteId = noteId;
     let resolved = note;
     if (resolved === undefined) {
@@ -290,9 +291,16 @@ export default class NoteEditor {
     try {
       transport = await this._ensureTransport();
     } catch (error) {
+      if (this._openSeq !== openSeq) {
+        return { ok: false, type: "error", reason: "closed" };
+      }
       this._reportError(error);
       this.noteId = null;
       return { ok: false, type: "error", reason: "transport" };
+    }
+    if (this._openSeq !== openSeq) {
+      // Closed/replaced while setup was still pending; never mount a stale surface.
+      return { ok: false, type: "error", reason: "closed" };
     }
 
     let recoveryBody = null;
@@ -306,10 +314,10 @@ export default class NoteEditor {
         draft = null;
       }
     }
-    // In direct mode shared save claims are recovery evidence even when this tab has no local
-    // draft (for example the losing save came from another tab). Show them before the lease so
-    // a restore is an explicit choice; relay mode keeps its existing draft-only prompt.
-    if (draft || isDirectWriteMode()) {
+    // Shared save claims are recovery evidence even when this tab has no local draft (for
+    // example the losing save came from another tab). Show them before the lease so a restore
+    // is an explicit choice.
+    {
       const outcome = await recoverDraft({
         draft,
         note: confirmed,
@@ -322,11 +330,14 @@ export default class NoteEditor {
         now: this._now,
         host: globalThis.document?.body ?? this.root,
         onDialog: dialog => { this._recoveryDialog = dialog; },
-        includeClaims: isDirectWriteMode(),
+        includeClaims: true,
         dismissedClaims: this._dismissedClaims,
         resolutions: this._ensureClaimResolutions(),
         resolveAuthor: authorId => globalThis.game?.users?.get?.(authorId)?.name ?? authorId
       });
+      if (this._openSeq !== openSeq) {
+        return { ok: false, type: "error", reason: "closed" };
+      }
       if (!outcome.proceed) {
         this.noteId = null;
         return { ok: false, type: "recovery", reason: outcome.reason ?? "deferred" };
@@ -359,7 +370,7 @@ export default class NoteEditor {
       transport,
       drafts,
       clientSessionId: sessionId,
-      directShared: this._directSharedEditor && isDirectWriteMode(),
+      directShared: this._directSharedEditor,
       now: this._now,
       onState: status => {
         if (this._session === session) this._handleSessionState(status);
@@ -444,7 +455,7 @@ export default class NoteEditor {
           layout: note.layout,
           skin: note.skin,
           template: note.template
-        }, { adoptCleanBody: isDirectWriteMode() });
+        }, { adoptCleanBody: true });
       }
     }
     if (this._session.layout) this._selectedLayout = this._session.layout;
@@ -482,16 +493,41 @@ export default class NoteEditor {
     if (this._closing) return this._closePromise;
     const session = this._session;
     if (!session) {
+      // There may be an open still resolving recovery/transport: abort it too.
+      this._openSeq += 1;
+      this.noteId = null;
       return { ok: true, type: "closed", released: false };
     }
 
     this._closing = true;
-    this._closePromise = this._closeSession(session, reason);
+    const promise = this._closeSession(session, reason);
+    this._closePromise = promise;
     try {
-      return await this._closePromise;
+      return await promise;
     } finally {
-      this._closePromise = null;
+      if (this._closePromise === promise) this._closePromise = null;
     }
+  }
+
+  /**
+   * Local-only teardown for a lost/removed page. Disposes the session without sending
+   * `end` or saving to the gone document; the session writes its recovery draft first.
+   */
+  discard({ reason = "discard" } = {}) {
+    this._openSeq += 1;
+    const session = this._session;
+    if (!session) {
+      this.noteId = null;
+      return { ok: true, type: "closed", released: false };
+    }
+    const result = { ok: true, type: "closed", released: false };
+    try {
+      session.dispose();
+    } catch (error) {
+      this._reportError(error);
+    }
+    if (this._session === session) this._finishClose({ reason, result });
+    return result;
   }
 
   async _closeSession(session, reason) {
@@ -501,9 +537,11 @@ export default class NoteEditor {
       result = await session.close({ release: !localOnly });
     } catch (error) {
       // A failed close is retryable; do not leave the guard stuck on.
-      this._closing = false;
+      if (this._session === session) this._closing = false;
       throw error;
     }
+    // A discard or replacement may have finished this session while close was in flight.
+    if (this._session !== session) return result;
     const ended = result?.type === "noteEditEnded"
       || result?.type === "closed"
       || (result?.ok === true && result?.released === false && TERMINAL_STATES.has(session.state));

@@ -1,13 +1,12 @@
-import { isDirectWriteMode } from "../store/write-mode.mjs";
 /** Apply the requested main background once; later explicit viewer choices stay persistent. */
 export const WOOD_DEFAULT_SETTING='woodDefaultApplied';
 export async function applyDefaultWood({settings,user,activeGM,appearance}={}) {
   const moduleId='fvtt-journalinator';
   if(settings.get(moduleId,WOOD_DEFAULT_SETTING)) return false;
   await settings.set(moduleId,'boardTheme','dark-wood');
-  // In direct mode a GM writes the configured layout page locally and does not need a
-  // separate active/online GM. Relay mode still limits the default to the active GM.
-  const mayWriteShared = user?.isGM && (activeGM?.id===user.id || isDirectWriteMode());
+  // Independent editing lets any GM write the configured layout page locally without a
+  // separate active/online GM.
+  const mayWriteShared = user?.isGM === true;
   if(mayWriteShared && appearance?.settings && appearance?.definitions) {
     try {
       const target={kind:'shared-background'};

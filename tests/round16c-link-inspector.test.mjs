@@ -18,8 +18,7 @@ globalThis.showdown = showdown;
 const { installFoundry, makeContainers, makeUser } = await import("./fake-foundry.mjs");
 const { reconcileDirectPermissions } = await import("../scripts/store/direct-permissions.mjs");
 const {
-  MODULE_ID, WRITE_MODE_DIRECT, WRITE_MODE_SETTING
-} = await import("../scripts/store/write-mode.mjs");
+  MODULE_ID } = await import("../scripts/store/write-mode.mjs");
 
 const gm = makeUser("Round16cLinkGM01", { isGM: true, name: "GM" });
 const alice = makeUser("Round16cLinkAlice", { name: "Alice" });
@@ -38,7 +37,7 @@ foundry.applications = {
 };
 foundry.utils.cleanHTML = html => html;
 const containers = await makeContainers(env);
-await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT);
+await game.settings.set(MODULE_ID, "allowPlayersEditMainDesk", true);
 assert.equal((await reconcileDirectPermissions()).ok, true);
 const socket = await import("../scripts/socket.mjs");
 socket.registerSocket();

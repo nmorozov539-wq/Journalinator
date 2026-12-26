@@ -1,62 +1,13 @@
 /**
- * World-scoped shared write mode.
+ * Shared-journal write helpers.
  *
- * `gm-relay` keeps the released behaviour: every shared mutation is addressed to the active
- * GM's serialized socket queue. `direct` lets every client write the shared documents itself,
- * with no GM presence requirement and no module-socket write relay.
- *
- * The mode is deliberately a world setting, never inferred from whether a GM is online. A world
- * must have exactly one writer model, otherwise a GM relay and direct clients can both apply the
- * same logical operation.
+ * Independent editing is the only production write model: every participating player writes
+ * the shared documents from their own client with ordinary Foundry page ownership. The old
+ * world-scoped mode setting and its GM-relayed alternative were retired in Round 39a, so no
+ * setting, upgrade prompt or relay switch exists here.
  */
 
 export const MODULE_ID = "fvtt-journalinator";
-export const WRITE_MODE_SETTING = "sharedWriteMode";
-export const WRITE_MODE_RELAY = "gm-relay";
-export const WRITE_MODE_DIRECT = "direct";
-
-export const WRITE_MODES = Object.freeze([WRITE_MODE_RELAY, WRITE_MODE_DIRECT]);
-
-function settingsOf(settings) {
-  if (settings) return settings;
-  try {
-    return globalThis.game?.settings ?? null;
-  } catch {
-    return null;
-  }
-}
-
-function usersOf(users) {
-  if (users) return users;
-  try {
-    return globalThis.game?.users ?? [];
-  } catch {
-    return [];
-  }
-}
-
-function rolesOf(roles) {
-  if (roles) return roles;
-  try {
-    return globalThis.CONST?.USER_ROLES ?? null;
-  } catch {
-    return null;
-  }
-}
-
-/** Stored mode, defaulting to the safe released behaviour when the setting is unavailable. */
-export function readWriteMode(settings = null) {
-  try {
-    const value = settingsOf(settings)?.get?.(MODULE_ID, WRITE_MODE_SETTING);
-    return value === WRITE_MODE_DIRECT ? WRITE_MODE_DIRECT : WRITE_MODE_RELAY;
-  } catch {
-    return WRITE_MODE_RELAY;
-  }
-}
-
-export function isDirectWriteMode(settings = null) {
-  return readWriteMode(settings) === WRITE_MODE_DIRECT;
-}
 
 /** True for ordinary players, including trusted players, but never an assistant/GM account. */
 export function isParticipatingPlayer(user, roles = null) {
@@ -71,6 +22,24 @@ export function isPrivateDeskUser(user, roles = null) {
   if (user.isGM === true) return true;
   const minimum = rolesOf(roles)?.PLAYER ?? 1;
   return Number.isFinite(user.role) ? user.role >= minimum : true;
+}
+
+function rolesOf(roles) {
+  if (roles) return roles;
+  try {
+    return globalThis.CONST?.USER_ROLES ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function usersOf(users) {
+  if (users) return users;
+  try {
+    return globalThis.game?.users ?? [];
+  } catch {
+    return [];
+  }
 }
 
 /** Every non-GM user who should receive shared-note write grants. */

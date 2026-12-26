@@ -2,7 +2,6 @@ import {
   applyAnchorEndpoint, applyEndpointFallback, planAnchorEndpoint
 } from "../../board/link-endpoints.mjs";
 import { MAIN_ANCHOR_ID } from "../../anchors.mjs";
-import { assertUnlocked } from "../../edit-session.mjs";
 import { linkAnchors, moveThreadPin } from "../../card-ports.mjs";
 import { defaultLinkCosmetics, resolveAttachment } from "../../presentation.mjs";
 import { validatedCreationAppearance } from "../../appearance/creation-defaults.mjs";
@@ -10,8 +9,8 @@ import { planAnchorPrune } from "../../board/link-anchors.mjs";
 import { isTombstoned, readLinks } from "../../board/link-store.mjs";
 import { planAddLink, planDeleteLink, planPatchLink } from "../../board/link-write.mjs";
 import {
-  allSharedNoteList, cardBox, deepClone, fireThreadCreated, isLiveSharedNotePage, layoutPage,
-  pinsEnabled, sanitizeLinkFields, unlockedOrReject, updateOrThrow
+  allSharedNoteList, cardBox, deepClone, editLocked, fireThreadCreated,
+  isLiveSharedNotePage, layoutPage, pinsEnabled, sanitizeLinkFields, unlockedOrReject, updateOrThrow
 } from "../core.mjs";
 
 /**
@@ -40,7 +39,7 @@ async function pruneOrphanAnchors(shared, layout) {
   const notes = allSharedNoteList(shared);
   const skipNoteIds = new Set(notes
     .map(note => note.id)
-    .filter(noteId => !assertUnlocked([noteId]).ok));
+    .filter(noteId => editLocked([noteId])));
   const changes = planAnchorPrune(notes, layout, { skipNoteIds });
   if (Object.keys(changes).length) await updateOrThrow(layout, changes, "anchor prune");
 }

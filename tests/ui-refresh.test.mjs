@@ -23,6 +23,7 @@ const gm = makeUser("RefreshGM000000001", { isGM: true, name: "GM" });
 const player = makeUser("RefreshPlayer00001", { name: "Player" });
 const env = installFoundry({ user: gm, users: [gm, player] });
 const containers = await makeContainers(env);
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
 foundry.utils.cleanHTML = html => html;
 foundry.applications = {
   api: {

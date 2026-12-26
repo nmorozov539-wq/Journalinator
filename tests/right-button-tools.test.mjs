@@ -15,6 +15,7 @@ const { installFoundry, makeContainers, makeUser } = await import("./fake-foundr
 const gm = makeUser("RightButtonGM0001", { isGM: true, name: "GM" });
 const env = installFoundry({ user: gm, users: [gm] });
 await makeContainers(env);
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
 foundry.utils.cleanHTML = html => html;
 foundry.applications = { api: {
   ApplicationV2: class {

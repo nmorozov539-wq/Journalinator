@@ -12,6 +12,7 @@ import { createSharedAdapter } from "../scripts/appearance/adapters/shared.mjs";
 const gm = makeUser("GMuser0000000001", { isGM: true, name: "GM" });
 const env = installFoundry({ user: gm, users: [gm] });
 const containers = await makeContainers(env, { boards: TEST_SUB_BOARDS });
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
 const socket = await import("../scripts/socket.mjs");
 socket.registerSocket();
 

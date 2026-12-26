@@ -2,6 +2,7 @@
 import { normalizePen } from "../link-pen.mjs";
 import { DEFAULT_NEW_LINK_COLOR } from "../link-colors.mjs";
 import { validatedCreationAppearance } from "./creation-defaults.mjs";
+import { viewerTarget } from "./target-builders.mjs";
 
 const pending = new Map();
 const literal = value => ({ type: "literal", value });
@@ -22,7 +23,7 @@ export function linkValuesFromPen(pen, palette = {}, dyeFallbacks = []) {
 }
 
 function storedLink(appearance, userId) {
-  const target = { kind: "viewer", userId };
+  const target = viewerTarget(userId);
   const snapshot = appearance.settings.read(target);
   return { target, snapshot, value: snapshot?.stored?.placement?.link };
 }

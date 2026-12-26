@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { installFoundry, makeContainers, makeUser, JournalEntryPage } from "./fake-foundry.mjs";
 import { reconcileDirectPermissions } from "../scripts/store/direct-permissions.mjs";
-import { MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT } from "../scripts/store/write-mode.mjs";
+import { MODULE_ID } from "../scripts/store/write-mode.mjs";
 import { readLinks } from "../scripts/board/link-store.mjs";
 import {
   beginDirectHistory, clearDirectHistory, directHistoryState, finishDirectHistory,
@@ -21,7 +21,7 @@ const alice = makeUser("DirectUndoAlice1", { name: "Alice" });
 const bob = makeUser("DirectUndoBob001", { name: "Bob" });
 const env = installFoundry({ user: gm, users: [gm, alice, bob] });
 const containers = await makeContainers(env, { boards: TEST_SUB_BOARDS });
-await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT);
+await game.settings.set(MODULE_ID, "allowPlayersEditMainDesk", true);
 assert.equal((await reconcileDirectPermissions()).ok, true);
 const socket = await import("../scripts/socket.mjs");
 
@@ -945,4 +945,24 @@ test("shared paste and move are direct undo steps", async () => {
   assert.equal(layout().system.pins[pinId], undefined);
   assert.equal(await redo(), true);
   assert.ok(cards()[noteId] && layout().system.pins[pinId]);
+});
+
+test("direct history stays bounded to the newest 100 steps", async () => {
+  game.user = alice;
+  resetHistory();
+  const note = await createNote("# Bounded history", 10, 20);
+  for (let index = 1; index <= 101; index += 1) {
+    const { result, recorded } = await applyWrite({
+      type: "moveCard", noteId: note, x: 100 + index, y: 20
+    });
+    assert.equal(result, true);
+    assert.equal(recorded, true);
+  }
+  assert.equal(cards()[note].x, 201);
+  for (let index = 0; index < 100; index += 1) {
+    assert.equal(await undo(), true);
+  }
+  assert.equal(cards()[note].x, 101, "the oldest move was evicted from the bounded stack");
+  assert.equal(state().canUndo, false);
+  assert.equal(await undo(), false);
 });

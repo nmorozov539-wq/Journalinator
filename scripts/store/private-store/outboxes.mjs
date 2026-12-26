@@ -11,7 +11,7 @@
 
 import { getContainerIds } from "../containers.mjs";
 import {
-  MODULE_ID, isDirectWriteMode, isParticipatingPlayer, ownershipLevel
+  MODULE_ID, isParticipatingPlayer, ownershipLevel
 } from "../write-mode.mjs";
 
 export const OUTBOX_FLAG = "privateOutbox";
@@ -87,17 +87,13 @@ function ownerOnlyOwnership(ownerId) {
 
 /** Full desired outbox ownership for one bound sender under the current roster. */
 export function desiredOutboxOwnership(ownerId, {
-  direct = undefined,
   users = undefined
 } = {}) {
-  const directMode = direct === undefined ? isDirectWriteMode() : !!direct;
   const roster = users === undefined ? globalThis.game?.users : users;
   const next = { default: NONE() };
   if (typeof ownerId === "string" && ownerId) next[ownerId] = OWNER();
-  if (directMode) {
-    for (const userId of participatingIds(roster)) {
-      if (userId !== ownerId) next[userId] = OBSERVER();
-    }
+  for (const userId of participatingIds(roster)) {
+    if (userId !== ownerId) next[userId] = OBSERVER();
   }
   return next;
 }
@@ -322,7 +318,7 @@ function resolveContainer(container) {
 }
 
 function buildTrustedOutbox(scan, userId, {
-  container, users, direct, viewer, pageId = null
+  container, users, viewer, pageId = null
 }) {
   if (lookupBindingProblem(scan, userId, pageId)) return null;
   const user = userById(users, userId);
@@ -332,7 +328,7 @@ function buildTrustedOutbox(scan, userId, {
   if (!page || page.id !== entry.outboxPageId) return null;
   if (outboxPageProblem(page, userId, { requireReady: true })) return null;
   if (trustedOutboxGrantProblem(page, userId)) return null;
-  if (!sameOwnershipMap(page.ownership, desiredOutboxOwnership(userId, { direct, users }))) {
+  if (!sameOwnershipMap(page.ownership, desiredOutboxOwnership(userId, { users }))) {
     return null;
   }
   if (!viewer) return null;
@@ -389,7 +385,6 @@ function boundWorkspaceActive(scan, container, userId) {
 export function lookupTrustedOutbox(userId, {
   container = undefined,
   users = undefined,
-  direct = undefined,
   viewer = undefined,
   scan = null
 } = {}) {
@@ -397,11 +392,10 @@ export function lookupTrustedOutbox(userId, {
   const resolvedContainer = resolveContainer(container);
   if (!resolvedContainer) return null;
   const resolvedUsers = users === undefined ? globalThis.game?.users : users;
-  const resolvedDirect = direct === undefined ? isDirectWriteMode() : !!direct;
   const resolvedViewer = viewer === undefined ? (globalThis.game?.user ?? null) : viewer;
   const registry = scan ?? scanProvisionRegistry(resolvedContainer);
   return buildTrustedOutbox(registry, userId, {
-    container: resolvedContainer, users: resolvedUsers, direct: resolvedDirect,
+    container: resolvedContainer, users: resolvedUsers,
     viewer: resolvedViewer
   });
 }
@@ -410,7 +404,6 @@ export function lookupTrustedOutbox(userId, {
 export function lookupTrustedOutboxByPage(pageId, {
   container = undefined,
   users = undefined,
-  direct = undefined,
   viewer = undefined,
   scan = null
 } = {}) {
@@ -418,14 +411,13 @@ export function lookupTrustedOutboxByPage(pageId, {
   const resolvedContainer = resolveContainer(container);
   if (!resolvedContainer) return null;
   const resolvedUsers = users === undefined ? globalThis.game?.users : users;
-  const resolvedDirect = direct === undefined ? isDirectWriteMode() : !!direct;
   const resolvedViewer = viewer === undefined ? (globalThis.game?.user ?? null) : viewer;
   const registry = scan ?? scanProvisionRegistry(resolvedContainer);
   if (!registry?.ok) return null;
   const owners = registry.outboxPageOwners.get(pageId) ?? [];
   if (owners.length !== 1) return null;
   return buildTrustedOutbox(registry, owners[0], {
-    container: resolvedContainer, users: resolvedUsers, direct: resolvedDirect,
+    container: resolvedContainer, users: resolvedUsers,
     viewer: resolvedViewer, pageId
   });
 }
@@ -438,7 +430,6 @@ export function lookupTrustedOutboxByPage(pageId, {
 export function listEligibleOutboxRecipients({
   container = undefined,
   users = undefined,
-  direct = undefined,
   viewer = undefined,
   excludeUserId = undefined,
   includeSelf = false
@@ -446,7 +437,6 @@ export function listEligibleOutboxRecipients({
   const resolvedContainer = resolveContainer(container);
   if (!resolvedContainer) return [];
   const resolvedUsers = users === undefined ? globalThis.game?.users : users;
-  const resolvedDirect = direct === undefined ? isDirectWriteMode() : !!direct;
   const resolvedViewer = viewer === undefined ? (globalThis.game?.user ?? null) : viewer;
   if (!resolvedViewer) return [];
   const scan = scanProvisionRegistry(resolvedContainer);
@@ -461,7 +451,7 @@ export function listEligibleOutboxRecipients({
     seen.add(user.id);
     if (excluded && user.id === excluded) continue;
     const lookup = buildTrustedOutbox(scan, user.id, {
-      container: resolvedContainer, users: resolvedUsers, direct: resolvedDirect,
+      container: resolvedContainer, users: resolvedUsers,
       viewer: resolvedViewer
     });
     if (!lookup) continue;

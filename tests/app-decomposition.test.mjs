@@ -17,6 +17,9 @@ const gm = makeUser("GM00000000000001", { isGM: true, name: "GM" });
 const player = makeUser("Player0000000001", { name: "Alex" });
 const env = installFoundry({ user: gm, users: [gm, player] });
 const containers = await makeContainers(env);
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
+const { reconcileDirectPermissions } = await import("../scripts/store/direct-permissions.mjs");
+assert.equal((await reconcileDirectPermissions()).ok, true);
 
 foundry.applications = {
   api: {
@@ -49,12 +52,15 @@ game.i18n.localize = (key, data) => {
 };
 
 const {
-  default: JournalApp, clipboardEntryForNote, themeApplicationChanged, isTextEntryTarget
+  default: JournalApp, themeApplicationChanged
 } = await import("../scripts/app/journal-app.mjs");
 const undo = await import("../scripts/app/journal-app/undo.mjs");
 const appearanceBridge = await import("../scripts/app/journal-app/appearance-bridge.mjs");
 const { createEditorHost } = await import("../scripts/app/journal-app/editor-host.mjs");
 const { createTransferController } = await import("../scripts/app/journal-app/transfers.mjs");
+const { createActionRegistry } = await import("../scripts/app/actions/registry.mjs");
+const { createActionDispatcher } = await import("../scripts/app/actions/dispatcher.mjs");
+const { DEFAULT_BINDING_ACTIONS } = await import("../scripts/app/actions/keybindings.mjs");
 
 async function waitFor(check, timeoutMs = 1000) {
   const started = Date.now();
@@ -112,18 +118,31 @@ test("the façade composes the extracted modules and keeps the stable helper exp
   assert.equal(typeof app._transfers.openSendPanel, "function");
   assert.equal(typeof app._undo.promptDeletePins, "function");
 
-  assert.equal(clipboardEntryForNote, undo.clipboardEntryForNote);
-  assert.equal(isTextEntryTarget, undo.isTextEntryTarget);
   assert.equal(themeApplicationChanged, appearanceBridge.themeApplicationChanged);
   assert.equal(typeof createEditorHost, "function");
   assert.equal(typeof createTransferController, "function");
+  for (const removed of [
+    "activeClipboardEntries", "clipboardEntryForNote", "clipboardPasteMessage",
+    "collectCopyableNotes", "isTextEntryTarget"
+  ]) {
+    assert.equal(Object.hasOwn(undo, removed), false, `${removed} legacy helper is retired`);
+  }
 });
 
-test("shared multi-delete keeps undo ordering and one acknowledgement notice", async () => {
+test("shared multi-delete keeps undo ordering and stays local", async () => {
+  const socket = await import("../scripts/socket.mjs");
+  const { clearDirectHistory } = await import("../scripts/direct-history.mjs");
   const a = await note("# Undo A\n\nFirst");
   const b = await note("# Undo B\n\nSecond");
+  const layout = containers.shared.pages.get(containers.ids.layoutPage);
+  await layout.update({
+    [`system.cards.${a.id}`]: { x: 10, y: 10, anchors: { main: { kind: "main", x: 0.5, y: 0, createdBy: gm.id } } },
+    [`system.cards.${b.id}`]: { x: 300, y: 10, anchors: { main: { kind: "main", x: 0.5, y: 0, createdBy: gm.id } } }
+  });
   const previousUser = game.user;
   game.user = player;
+  clearDirectHistory({ userId: player.id, shared: containers.shared });
+  const beforeSockets = env.socketLog.length;
   const { app, host } = await mountApp();
   try {
     const canvasRoot = select(host, a.id);
@@ -135,23 +154,10 @@ test("shared multi-delete keeps undo ordering and one acknowledgement notice", a
     });
     canvasRoot.dispatchEvent(deleteEvent);
     assert.equal(deleteEvent.defaultPrevented, true, "the global shortcut handles Delete");
-    const wrote = await waitFor(() => env.socketLog.some(entry => entry.message.type === "deleteNotes"));
-    assert.equal(wrote, true, "multi-selection sends one deleteNotes request");
-    const request = env.socketLog.find(entry => entry.message.type === "deleteNotes").message;
-    assert.deepEqual([...request.noteIds].sort(), [a.id, b.id].sort());
-    assert.equal(typeof request.undoId, "string");
-    assert.ok(request.undoId);
-
-    const noticesBefore = env.notifications.length;
-    Hooks.callAll("journalinatorWriteApplied", {
-      forUserId: player.id, kind: "delete", undoId: request.undoId, noteIds: [a.id]
-    });
-    assert.equal(env.notifications.length, noticesBefore,
-      "one acknowledgement does not show the batch notice yet");
-    Hooks.callAll("journalinatorWriteApplied", {
-      forUserId: player.id, kind: "delete", undoId: request.undoId, noteIds: [b.id]
-    });
-    assert.deepEqual(env.notifications.at(-1), ["info", "Deleted 2 notes"]);
+    const deleted = await waitFor(() =>
+      Boolean(a.system.deleted) && Boolean(b.system.deleted));
+    assert.equal(deleted, true, "multi-selection deletes both notes locally");
+    assert.equal(env.socketLog.length, beforeSockets, "shared deletion emits no relay traffic");
 
     const beforeUndo = env.socketLog.length;
     // Deleting the focused card leaves DOM focus on <body>; the app still owns the shortcut.
@@ -160,10 +166,9 @@ test("shared multi-delete keeps undo ordering and one acknowledgement notice", a
     document.body.dispatchEvent(new KeyboardEvent("keydown", {
       key: "z", code: "KeyZ", ctrlKey: true, bubbles: true, cancelable: true
     }));
-    const restored = await waitFor(() => env.socketLog.slice(beforeUndo)
-      .some(entry => entry.message.type === "canvasHistory" && entry.message.direction === "undo"));
-    assert.equal(restored, true, "Ctrl+Z from body still uses the unified canvas history protocol");
-
+    const restored = await waitFor(() => !a.system.deleted && !b.system.deleted);
+    assert.equal(restored, true, "Ctrl+Z from body still replays the local shared history");
+    assert.equal(env.socketLog.length, beforeUndo, "undo stays local");
   } finally {
     app._onClose();
     game.user = previousUser;
@@ -203,8 +208,20 @@ test("the transfer popover keeps its trigger state and dismisses on Escape and o
 });
 
 test("Undo/Redo follows canvas focus and leaves note text, forms and the other canvas alone", async () => {
+  const socket = await import("../scripts/socket.mjs");
+  const { clearDirectHistory } = await import("../scripts/direct-history.mjs");
   const previous = game.user;
   game.user = player;
+  const created = await socket.requestEditReply({
+    type: "createNote", body: "# Undo focus", layout: "plain",
+    skin: { paper: "amber", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 },
+    x: 10, y: 20
+  });
+  assert.equal(created.type, "noteCreated");
+  clearDirectHistory({ userId: player.id, shared: containers.shared });
+  await socket.requestWrite({ type: "moveCard", noteId: created.noteId, x: 120, y: 140 });
+  const layout = containers.shared.pages.get(containers.ids.layoutPage);
+  assert.equal(layout.system.cards[created.noteId].x, 120);
   const root = document.createElement("div");
   root.innerHTML = '<div class="jn-canvas" tabindex="0"><textarea></textarea><input></div><div class="jn-canvas-history-actions"><button class="jn-canvas-undo"></button><button class="jn-canvas-redo"></button></div>';
   document.body.append(root);
@@ -215,34 +232,64 @@ test("Undo/Redo follows canvas focus and leaves note text, forms and the other c
     canvasHistoryState: () => ({ canUndo: false, canRedo: true }) };
   const controller = undo.createUndoController({ element: root, _currentView: () => view,
     _sharedCanvas: () => canvas, _privateWorkspace: () => workspace });
-  controller.bindGlobalKeydown();
+  const registry = createActionRegistry([
+    { id: "canvas.undo", defaultBindings: DEFAULT_BINDING_ACTIONS["canvas.undo"],
+      run: () => controller.undoLatest() },
+    { id: "canvas.redo", defaultBindings: DEFAULT_BINDING_ACTIONS["canvas.redo"],
+      run: () => controller.redoLatest() }
+  ]);
+  const dispatcher = createActionDispatcher({
+    registry, host: { element: root }, document, platform: globalThis.navigator
+  });
+  dispatcher.bind();
   const press = (target, key, extra = {}) => {
     const event = new KeyboardEvent("keydown", { key, ctrlKey: true, bubbles: true, cancelable: true, ...extra });
     target.dispatchEvent(event); return event;
   };
+  const waitFor = async check => {
+    for (let index = 0; index < 100; index += 1) {
+      if (check()) return true;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    return false;
+  };
+  const waitForLayoutX = x => waitFor(() => layout.system.cards[created.noteId].x === x);
   try {
-    controller.onHistoryState({ forUserId: player.id, canUndo: true, canRedo: true });
+    controller.syncButtons();
     assert.equal(root.querySelector(".jn-canvas-undo").disabled, false);
-    assert.equal(root.querySelector(".jn-canvas-redo").disabled, false);
     const start = env.socketLog.length;
-    press(canvas.root, "z"); press(canvas.root, "Z", { shiftKey: true }); press(canvas.root, "y");
-    assert.deepEqual(env.socketLog.slice(start).map(entry => entry.message.direction), ["undo", "redo", "redo"]);
+    const firstUndo = press(canvas.root, "z");
+    assert.equal(firstUndo.defaultPrevented, true, "shared Ctrl+Z is consumed by the dispatcher");
+    assert.equal(await waitForLayoutX(10), true, "shared Ctrl+Z replays the local history");
+    press(canvas.root, "Z", { shiftKey: true });
+    assert.equal(await waitForLayoutX(120), true, "shared redo replays the local history");
+    press(canvas.root, "y");
+    assert.equal(await waitForLayoutX(120), true);
+    assert.equal(env.socketLog.length, start, "shared Undo/Redo stays local");
     const textStart = env.socketLog.length;
     for (const field of root.querySelectorAll("textarea, input")) {
       assert.equal(press(field, "z").defaultPrevented, false);
       assert.equal(press(field, "Z", { shiftKey: true }).defaultPrevented, false);
     }
-    assert.equal(press(document.body, "z").defaultPrevented, false);
+    document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    assert.equal(press(document.body, "z").defaultPrevented, false,
+      "a deliberate outside interaction releases the shortcut");
     assert.equal(env.socketLog.length, textStart);
     view = "private"; controller.syncButtons();
     assert.equal(root.querySelector(".jn-canvas-undo").disabled, true, "empty private history never falls through to shared");
     assert.equal(root.querySelector(".jn-canvas-redo").disabled, false);
     press(canvas.root, "z"); press(canvas.root, "Z", { shiftKey: true });
-    assert.equal(privateUndo, 1); assert.equal(privateRedo, 1);
+    assert.equal(await waitFor(() => privateUndo === 1 && privateRedo === 1), true);
     assert.equal(env.socketLog.length, textStart, "private Undo/Redo sends no shared writes");
     press(root.querySelector(".jn-canvas-redo"), "z", { shiftKey: true });
-    assert.equal(privateRedo, 2, "focused history buttons still target their canvas");
-  } finally { controller.disposeKeydown(); root.remove(); game.user = previous; }
+    assert.equal(await waitFor(() => privateRedo === 2), true,
+      "focused history buttons still target their canvas");
+  } finally {
+    dispatcher.dispose();
+    controller.dispose();
+    root.remove();
+    game.user = previous;
+  }
 });
 
 test("a failed shared acquisition closes the editor so the next attempt is not alreadyEditing", async () => {

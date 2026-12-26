@@ -14,8 +14,7 @@ import assert from "node:assert/strict";
 import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
 import { reconcileDirectPermissions } from "../scripts/store/direct-permissions.mjs";
 import {
-  MODULE_ID, WRITE_MODE_DIRECT, WRITE_MODE_SETTING
-} from "../scripts/store/write-mode.mjs";
+  MODULE_ID } from "../scripts/store/write-mode.mjs";
 import { createSharedAdapter } from "../scripts/appearance/adapters/shared.mjs";
 import {
   applyDirectNoteAppearance, createAppearanceBridge, planDirectNoteAppearance
@@ -31,7 +30,7 @@ foundry.applications = {
   }
 };
 const containers = await makeContainers(env, { boards: TEST_SUB_BOARDS });
-await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT);
+await game.settings.set(MODULE_ID, "allowPlayersEditMainDesk", true);
 const setup = await reconcileDirectPermissions();
 assert.equal(setup.ok, true);
 // Every remaining test runs with no active GM. A direct short lease is local, not a GM grant.

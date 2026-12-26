@@ -29,6 +29,7 @@ const gm = makeUser("SmokeGM0000000001", { isGM: true, name: "GM" });
 const player = makeUser("SmokePlayer000001", { name: "Player" });
 const env = installFoundry({ user: gm, users: [gm, player] });
 await makeContainers(env);
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
 foundry.utils.cleanHTML = html => html;
 foundry.applications = {
   api: {

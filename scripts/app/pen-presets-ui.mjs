@@ -1,6 +1,7 @@
 import { THREAD_PRESET_IDS, clampThreadSlack, threadPath } from "../link-thread.mjs";
 import { builtInPresets, sameStyle } from "../link-pen.mjs";
 import { renderLink } from "../appearance/render/link.mjs";
+import { bindPresetActionMenus } from "./preset-actions-menu.mjs";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -60,40 +61,7 @@ export function renderPresetList({
 }
 
 function bindOverflow(host, { rename, remove }) {
-  const close = except => {
-    host.querySelectorAll(".jn-link-preset-actions").forEach(actions => {
-      if (actions === except) return;
-      actions.hidden = true;
-      actions.closest(".jn-link-preset-row")?.querySelector("[data-preset-more]")
-        ?.setAttribute("aria-expanded", "false");
-    });
-  };
-  host.querySelectorAll("[data-preset-more]").forEach(button => {
-    button.onclick = event => {
-      event.preventDefault();
-      event.stopPropagation();
-      const actions = button.closest(".jn-link-preset-row")?.querySelector(".jn-link-preset-actions");
-      if (!actions) return;
-      const open = actions.hidden;
-      close(actions);
-      actions.hidden = !open;
-      button.setAttribute("aria-expanded", String(open));
-    };
-  });
-  host.querySelectorAll("[data-preset-rename]").forEach(button => {
-    button.onclick = event => {
-      event.preventDefault();
-      event.stopPropagation();
-      rename?.(button.dataset.presetRename);
-    };
-  });
-  host.querySelectorAll("[data-preset-delete]").forEach(button => {
-    button.onclick = event => {
-      event.preventDefault();
-      event.stopPropagation();
-      remove?.(button.dataset.presetDelete);
-    };
-  });
+  bindPresetActionMenus(host, { rename, remove });
 }
 
 export function bindPresetList(host, { apply, save, rename, remove } = {}) {

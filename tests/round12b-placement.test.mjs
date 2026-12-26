@@ -2,11 +2,10 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { installFoundry, makeContainers, makeUser } from './fake-foundry.mjs';
 import { reconcileDirectPermissions } from '../scripts/store/direct-permissions.mjs';
-import { MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT } from '../scripts/store/write-mode.mjs';
+import { MODULE_ID } from '../scripts/store/write-mode.mjs';
 import { dispatchDirect } from '../scripts/socket/direct.mjs';
 import { importPrivateTransfer, findFreeSpot as findTransferSpot } from '../scripts/private-transfer.mjs';
 import { placeNewMember } from '../scripts/visual-boards.mjs';
-import { handleCreateNote } from '../scripts/socket/handlers/edit-session.mjs';
 import { makePrivateNote, findFreeSpot as findPrivateSpot } from '../scripts/store/private-store/notes.mjs';
 import { createSearchController } from '../scripts/app/journal-app/search.mjs';
 
@@ -14,7 +13,7 @@ const gm = makeUser('PlacementGM00001', { isGM: true });
 const alice = makeUser('PlacementAlice01');
 const env = installFoundry({ user: gm, users: [gm, alice] });
 const containers = await makeContainers(env);
-await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT);
+await game.settings.set(MODULE_ID, 'allowPlayersEditMainDesk', true);
 assert.equal((await reconcileDirectPermissions()).ok, true);
 game.user = alice;
 const layout = containers.shared.pages.get(containers.ids.layoutPage);
@@ -52,7 +51,7 @@ test('missing and stale explicit targets refuse creation before page write', asy
   assert.equal(containers.shared.pages.size, count);
 });
 
-test('interrupted card write keeps one receipt-bearing page and relay retry repairs it', async () => {
+test('interrupted card write keeps one receipt-bearing page and direct retry repairs it', async () => {
   const original = layout.update;
   const originalError = console.error;
   let failed = false;
@@ -65,22 +64,22 @@ test('interrupted card write keeps one receipt-bearing page and relay retry repa
     return original.call(this, changes);
   };
   try {
-    const first = await handleCreateNote(containers.shared, {
+    const first = await dispatchDirect({
       type: 'createNote', requestId: 'InterruptedCreate01', body: 'Keep my text',
       layout: 'plain', skin: { paper: 'amber', font: 'default', torn: false,
         backgroundImage: null, tiltSeed: 0 }, x: 200, y: 200
-    }, alice.id);
+    }, { expectReply: true });
     assert.equal(first.type, 'noteCreateRejected');
   } finally { layout.update = original; console.error = originalError; }
   const pages = [...containers.shared.pages].filter(page =>
     page.flags?.[MODULE_ID]?.creationRequest?.id === 'InterruptedCreate01');
   assert.equal(pages.length, 1);
   assert.equal(layout.system.cards[pages[0].id], undefined);
-  const retry = await handleCreateNote(containers.shared, {
+  const retry = await dispatchDirect({
     type: 'createNote', requestId: 'InterruptedCreate01', body: 'Keep my text',
     layout: 'plain', skin: { paper: 'amber', font: 'default', torn: false,
       backgroundImage: null, tiltSeed: 0 }, x: 1600, y: 200
-  }, alice.id);
+  }, { expectReply: true });
   assert.equal(retry.type, 'noteCreated');
   assert.equal(retry.noteId, pages[0].id);
   assert.equal(layout.system.cards[retry.noteId].boardId, 'b');

@@ -10,6 +10,7 @@ import { installFoundry, makeContainers, makeUser } from './fake-foundry.mjs';
 const gm=makeUser('GMuser0000000001',{isGM:true});
 const env=installFoundry({user:gm,users:[gm]});
 const containers=await makeContainers(env);
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
 const {registerSocket,requestWrite}=await import('../scripts/socket.mjs');
 const {normalizeWorkspace,emptyWorkspace,privateStore}=await import('../scripts/store/private-store.mjs');
 registerSocket();

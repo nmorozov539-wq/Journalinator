@@ -6,12 +6,14 @@ import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
 const gm = makeUser("ClipboardServer1", { isGM: true });
 const env = installFoundry({ user: gm, users: [gm] });
 const containers = await makeContainers(env, { boards: TEST_SUB_BOARDS });
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
 const { buildClipboardTransfer } = await import("../scripts/private-transfer.mjs");
 const { sharedSourceExpectation, expectationIds } = await import("../scripts/clipboard-model.mjs");
 const {
   handleClipboardPasteShared, handleClipboardMoveShared, handleClipboardRemoveShared,
   handleClipboardStatus, handleClipboardValidateSource
 } = await import("../scripts/socket/handlers/clipboard.mjs");
+const { readLinks } = await import("../scripts/board/link-store.mjs");
 const { layoutPage } = await import("../scripts/socket/core.mjs");
 
 async function note(body) {
@@ -20,6 +22,21 @@ async function note(body) {
     type: "fvtt-journalinator.note",
     system: { body, authorId: gm.id }
   }, { parent: containers.shared });
+}
+
+async function primeCutDestination(shared, noteIds, freePinIds = []) {
+  const layoutSystem = layoutPage(shared).system;
+  const expectation = sharedSourceExpectation(shared.pages, layoutSystem, noteIds, freePinIds);
+  const transfer = buildClipboardTransfer({ kind: "shared", pages: shared.pages, layout: layoutSystem },
+    { noteIds, freePinIds, fromUserId: gm.id });
+  const destinationOperationId = `CutDest${foundry.utils.randomID()}`;
+  const pasted = await handleClipboardPasteShared(shared, {
+    requestId: "prime-cut-destination", operationId: destinationOperationId, transfer,
+    placement: { x: 3000, y: 2000 }, offset: { x: 0, y: 0 },
+    sourceExpectation: expectation, sourceNoteIds: noteIds, sourceFreePinIds: freePinIds
+  }, gm.id);
+  assert.equal(pasted.type, "clipboardPasteApplied");
+  return { expectation, destinationOperationId };
 }
 
 test("confirmed shared clipboard paste is idempotent, movable and removable as one graph", async () => {
@@ -67,7 +84,7 @@ test("confirmed shared clipboard paste is idempotent, movable and removable as o
   assert.equal(replayed.replayed, true);
   assert.equal(replayed.noteIds[0], pastedId);
   assert.equal(containers.shared.pages.size, pagesBeforeReplay, "replay never allocates a second bundle");
-  const status = handleClipboardStatus(containers.shared, {
+  const status = await handleClipboardStatus(containers.shared, {
     requestId: "req-3", operationId
   }, gm.id);
   assert.equal(status.found, true);
@@ -78,7 +95,7 @@ test("confirmed shared clipboard paste is idempotent, movable and removable as o
     [source.id], ["freeOne"]
   );
   const beforeMove = expectSource();
-  const validation = handleClipboardValidateSource(containers.shared, {
+  const validation = await handleClipboardValidateSource(containers.shared, {
     requestId: "req-4", expectation: beforeMove, noteIds: [source.id], freePinIds: ["freeOne"]
   }, gm.id);
   assert.equal(validation.valid, true);
@@ -95,10 +112,22 @@ test("confirmed shared clipboard paste is idempotent, movable and removable as o
   assert.equal(layoutPage(containers.shared).system.cards[other.id].x, 400, "external objects do not move");
 
   const beforeRemove = expectSource();
-  const removed = await handleClipboardRemoveShared(containers.shared, {
-    requestId: "req-6", operationId: "removeOperation01",
-    expectation: beforeRemove, noteIds: [source.id], freePinIds: ["freeOne"]
+  const cutTransfer = buildClipboardTransfer({
+    kind: "shared", pages: containers.shared.pages, layout: layoutPage(containers.shared).system
+  }, { noteIds: [source.id], freePinIds: ["freeOne"], fromUserId: gm.id });
+  const cutDestinationOperationId = "cutPasteOperation1";
+  const cutPasted = await handleClipboardPasteShared(containers.shared, {
+    requestId: "req-5b", operationId: cutDestinationOperationId,
+    transfer: cutTransfer, placement: { x: 2500, y: 1800 }, offset: { x: 0, y: 0 },
+    sourceExpectation: beforeRemove, sourceNoteIds: [source.id], sourceFreePinIds: ["freeOne"]
   }, gm.id);
+  assert.equal(cutPasted.type, "clipboardPasteApplied");
+  const removal = {
+    requestId: "req-6", operationId: "removeOperation01",
+    destinationOperationId: cutDestinationOperationId,
+    expectation: beforeRemove, noteIds: [source.id], freePinIds: ["freeOne"]
+  };
+  const removed = await handleClipboardRemoveShared(containers.shared, removal, gm.id);
   assert.equal(removed.type, "clipboardSourceRemoved");
   assert.ok(containers.shared.pages.get(source.id).system.deleted);
   assert.equal(layoutPage(containers.shared).system.cards[source.id], undefined);
@@ -108,8 +137,7 @@ test("confirmed shared clipboard paste is idempotent, movable and removable as o
   assert.ok(containers.shared.pages.get(pastedId), "destination copy stays");
 
   const replayRemove = await handleClipboardRemoveShared(containers.shared, {
-    requestId: "req-7", operationId: "removeOperation01",
-    expectation: beforeRemove, noteIds: [source.id], freePinIds: ["freeOne"]
+    ...removal, requestId: "req-7"
   }, gm.id);
   assert.equal(replayRemove.replayed, true, "source cleanup can only run once");
 });
@@ -141,7 +169,7 @@ test("stale and locked Cut sources are rejected before any destination write", a
   assert.equal(containers.shared.pages.size, beforePages, "stale Cut creates no destination pages");
 });
 
-test("R2 failed shared cleanup rollback restores every earlier note's deletion field, links and cards", async () => {
+test("R2 failed shared cleanup rejects honestly and a retry restores no broad snapshot", async () => {
   const a = await note("# Rollback A");
   const b = await note("# Rollback B");
   await containers.shared.pages.get(containers.ids.layoutPage).update({
@@ -153,8 +181,8 @@ test("R2 failed shared cleanup rollback restores every earlier note's deletion f
   });
   const link = { id: "rollbackLink", targetId: b.id, sourceAnchorId: "main", targetAnchorId: "main" };
   await containers.shared.pages.get(a.id).update({ "system.links": [link] });
-  const before = sharedSourceExpectation(
-    containers.shared.pages, layoutPage(containers.shared).system, [a.id, b.id], []
+  const { expectation, destinationOperationId } = await primeCutDestination(
+    containers.shared, [a.id, b.id], []
   );
   const originalUpdate = b.update.bind(b);
   let failed = false;
@@ -165,27 +193,30 @@ test("R2 failed shared cleanup rollback restores every earlier note's deletion f
     }
     return originalUpdate(changes);
   };
+  const request = {
+    requestId: "rollback-ok", operationId: "rollbackOperation1",
+    destinationOperationId, expectation, noteIds: [a.id, b.id], freePinIds: []
+  };
+  let result;
   try {
-    const result = await handleClipboardRemoveShared(containers.shared, {
-      requestId: "rollback-ok", operationId: "rollbackOperation1",
-      expectation: before, noteIds: [a.id, b.id], freePinIds: []
-    }, gm.id);
-    assert.equal(result.type, "clipboardRejected");
-    assert.equal(result.reason, "write-failed");
+    result = await handleClipboardRemoveShared(containers.shared, request, gm.id);
   } finally {
     b.update = originalUpdate;
   }
-  assert.equal(containers.shared.pages.get(a.id).system.deleted ?? null, null,
-    "the first successfully deleted note is restored");
-  assert.equal(containers.shared.pages.get(b.id).system.deleted ?? null, null);
+  assert.equal(result.type, "clipboardRejected");
+  assert.equal(result.reason, "partial-source");
+  const retried = await handleClipboardRemoveShared(containers.shared, request, gm.id);
+  assert.equal(retried.type, "clipboardSourceRemoved");
+  assert.ok(containers.shared.pages.get(a.id).system.deleted);
+  assert.ok(containers.shared.pages.get(b.id).system.deleted);
   const layout = layoutPage(containers.shared).system;
-  assert.ok(layout.cards[a.id], "the first note card is restored");
-  assert.ok(layout.cards[b.id], "the second note card is restored");
+  assert.equal(layout.cards[a.id], undefined);
+  assert.equal(layout.cards[b.id], undefined);
   assert.deepEqual(containers.shared.pages.get(a.id).system.links, [link],
-    "note links are restored with the deletion fields");
+    "soft-deleted source links stay stored for Undo/restore");
 });
 
-test("R2 rollback failure is reported honestly while persisted state stays inspectable", async () => {
+test("R2 repeated cleanup failures are reported honestly and retry completes", async () => {
   const a = await note("# Rollback fail A");
   const b = await note("# Rollback fail B");
   await containers.shared.pages.get(containers.ids.layoutPage).update({
@@ -195,39 +226,40 @@ test("R2 rollback failure is reported honestly while persisted state stays inspe
     },
     "system.pins": {}, "system.pinLinks": {}, "system.labels": {}
   });
-  const before = sharedSourceExpectation(
-    containers.shared.pages, layoutPage(containers.shared).system, [a.id, b.id], []
+  const { expectation, destinationOperationId } = await primeCutDestination(
+    containers.shared, [a.id, b.id], []
   );
-  const originalA = a.update.bind(a);
   const originalB = b.update.bind(b);
-  let aDeletionWrites = 0;
-  a.update = async changes => {
-    if (Object.hasOwn(changes, "system.deleted")) {
-      aDeletionWrites += 1;
-      if (aDeletionWrites > 1) throw new Error("injected rollback failure on first note");
-    }
-    return originalA(changes);
-  };
   b.update = async changes => {
-    if (Object.hasOwn(changes, "system.deleted")) throw new Error("injected second note deletion failure");
+    if (Object.hasOwn(changes, "system.deleted")) throw new Error("injected repeated deletion failure");
     return originalB(changes);
   };
+  const request = {
+    requestId: "rollback-fail", operationId: "rollbackOperation2",
+    destinationOperationId, expectation, noteIds: [a.id, b.id], freePinIds: []
+  };
+  let first;
+  let second;
   try {
-    const result = await handleClipboardRemoveShared(containers.shared, {
-      requestId: "rollback-fail", operationId: "rollbackOperation2",
-      expectation: before, noteIds: [a.id, b.id], freePinIds: []
-    }, gm.id);
-    assert.equal(result.type, "clipboardRejected");
-    assert.equal(result.reason, "write-failed");
+    first = await handleClipboardRemoveShared(containers.shared, request, gm.id);
+    second = await handleClipboardRemoveShared(containers.shared, request, gm.id);
   } finally {
-    a.update = originalA;
     b.update = originalB;
   }
-  assert.ok(containers.shared.pages.get(a.id).system.deleted,
-    "a failed rollback leaves the earlier deletion observable rather than claiming success");
-  assert.equal(containers.shared.pages.get(b.id).system.deleted ?? null, null);
-  const layout = layoutPage(containers.shared).system;
-  assert.ok(layout.cards[a.id] && layout.cards[b.id], "layout rollback still restores cards");
+  assert.equal(first.type, "clipboardRejected");
+  assert.equal(second.type, "clipboardRejected");
+  assert.equal(first.reason, "partial-source");
+  assert.equal(second.reason, "partial-source");
+  assert.equal(containers.shared.pages.get(b.id).system.deleted ?? null, null,
+    "the failed second source deletion remains live and inspectable");
+  assert.ok(layoutPage(containers.shared).system.cards[b.id],
+    "the failed source card remains available for retry");
+  const retried = await handleClipboardRemoveShared(containers.shared, request, gm.id);
+  assert.equal(retried.type, "clipboardSourceRemoved");
+  assert.ok(containers.shared.pages.get(a.id).system.deleted);
+  assert.ok(containers.shared.pages.get(b.id).system.deleted);
+  assert.equal(layoutPage(containers.shared).system.cards[a.id], undefined);
+  assert.equal(layoutPage(containers.shared).system.cards[b.id], undefined);
 });
 
 test("R5 free-pin-only bundles paste, replay, move and Undo on the shared canvas", async () => {
@@ -251,7 +283,9 @@ test("R5 free-pin-only bundles paste, replay, move and Undo on the shared canvas
 
   const beforePins = Object.keys(layoutPage(containers.shared).system.pins).length;
   const { requestEditReply } = await import("../scripts/socket.mjs");
+  const { clearDirectHistory, replayDirectHistory } = await import("../scripts/direct-history.mjs");
   const operationId = "freePinPaste0001";
+  clearDirectHistory({ userId: gm.id, shared: containers.shared });
   const pasted = await requestEditReply({
     type: "clipboardPasteShared", operationId, transfer,
     placement: { x: 800, y: 600 }, offset: { x: 0, y: 0 }
@@ -283,19 +317,25 @@ test("R5 free-pin-only bundles paste, replay, move and Undo on the shared canvas
     containers.shared.pages, layoutPage(containers.shared).system,
     [], [freeOne, freeTwo]
   );
-  const moved = await handleClipboardMoveShared(containers.shared, {
-    requestId: "free-pin-move", operationId: "freePinMove00001",
+  const moved = await requestEditReply({
+    type: "clipboardMoveShared", operationId: "freePinMove00001",
     expectation, noteIds: [], freePinIds: [freeOne, freeTwo], dx: 10, dy: 20
-  }, gm.id);
+  });
   assert.equal(moved.type, "clipboardMoveApplied");
   assert.equal(layoutPage(containers.shared).system.pins[freeOne].x, 50);
   assert.equal(layoutPage(containers.shared).system.pins[freeOne].y, 80);
 
-  const undo = await requestEditReply({ type: "canvasHistory", direction: "undo" });
-  assert.equal(undo, true);
+  const replayUndo = direction => replayDirectHistory(direction, {
+    userId: gm.id, shared: containers.shared, notify: () => {}
+  });
+  assert.equal(await replayUndo("undo"), true);
+  assert.equal(layoutPage(containers.shared).system.pins[freeOne].x, 40,
+    "the first Undo restores the moved source pins");
+  assert.equal(layoutPage(containers.shared).system.pins[freeOne].y, 60);
+  assert.equal(await replayUndo("undo"), true);
   const afterUndo = layoutPage(containers.shared).system;
   assert.ok(!pasted.freePinIds.some(id => afterUndo.pins[id]),
-    "one Undo removes the pasted free-pin bundle");
+    "the next Undo removes the pasted free-pin bundle");
 });
 
 test("S1 successful Cut cleanup preserves complete unrelated threads and Undo restores the selected graph", async () => {
@@ -333,11 +373,21 @@ test("S1 successful Cut cleanup preserves complete unrelated threads and Undo re
   await containers.shared.pages.get(b.id).update({ "system.links": [bLink] });
   await containers.shared.pages.get(d.id).update({ "system.links": [dLink] });
   await containers.shared.pages.get(e.id).update({ "system.links": [eLink] });
-  const originals = new Map([a, b, c, d, e].map(page => [page.id, structuredClone(page.system.links ?? [])]));
+  for (const page of [a, b, d, e]) {
+    const links = readLinks(page);
+    await page.update({
+      "system.links": [],
+      "system.linkStorageVersion": 1,
+      "system.linkMap": Object.fromEntries(links.map(link => [link.id, link])),
+      "system.linkTombstones": {}
+    });
+  }
+  const originals = new Map([a, b, c, d, e].map(page => [page.id, structuredClone(readLinks(page))]));
   const expectation = sharedSourceExpectation(
     containers.shared.pages, layoutPage(containers.shared).system, [a.id], []
   );
   const { initializeAuthority, grantLease, releaseLease } = await import("../scripts/edit-session.mjs");
+  const { clearDirectHistory, replayDirectHistory } = await import("../scripts/direct-history.mjs");
   initializeAuthority();
   const locked = grantLease({
     noteId: e.id, userId: gm.id, userName: gm.name, clientSessionId: "unrelated-lock-session",
@@ -346,34 +396,48 @@ test("S1 successful Cut cleanup preserves complete unrelated threads and Undo re
   assert.ok(locked.lease);
   const { requestEditReply } = await import("../scripts/socket.mjs");
   try {
+    clearDirectHistory({ userId: gm.id, shared: containers.shared });
+    const destinationOperationId = "cutS1Destination01";
+    const cutTransfer = buildClipboardTransfer({
+      kind: "shared", pages: containers.shared.pages, layout: layoutPage(containers.shared).system
+    }, { noteIds: [a.id], freePinIds: [], fromUserId: gm.id });
+    const cutPasted = await requestEditReply({
+      type: "clipboardPasteShared", operationId: destinationOperationId,
+      transfer: cutTransfer, placement: { x: 2200, y: 1400 }, offset: { x: 0, y: 0 },
+      sourceExpectation: expectation, sourceNoteIds: [a.id], sourceFreePinIds: []
+    });
+    assert.equal(cutPasted.type, "clipboardPasteApplied");
     const reply = await requestEditReply({
       type: "clipboardRemoveShared", operationId: "cleanupUnrelatedGraph1",
-      expectation, noteIds: [a.id], freePinIds: []
+      destinationOperationId, expectation, noteIds: [a.id], freePinIds: []
     });
     assert.equal(reply.type, "clipboardSourceRemoved");
     assert.ok(containers.shared.pages.get(a.id).system.deleted);
-    assert.deepEqual(containers.shared.pages.get(b.id).system.links, originals.get(b.id),
+    assert.deepEqual(readLinks(containers.shared.pages.get(b.id)), originals.get(b.id),
       "an unrelated thread keeps every field, including its route waypoint");
-    assert.deepEqual(containers.shared.pages.get(e.id).system.links, originals.get(e.id),
+    assert.deepEqual(readLinks(containers.shared.pages.get(e.id)), originals.get(e.id),
       "the locked unrelated note is not rewritten or required for the lock plan");
-    assert.deepEqual(containers.shared.pages.get(a.id).system.links, originals.get(a.id),
+    assert.deepEqual(readLinks(containers.shared.pages.get(a.id)), originals.get(a.id),
       "soft-deleted source threads remain stored for Undo/restore");
     const expectedD = structuredClone(originals.get(d.id));
     expectedD[0].routeAnchors = [{ noteId: e.id, anchorId: "main" }];
-    assert.deepEqual(containers.shared.pages.get(d.id).system.links, expectedD,
+    assert.deepEqual(readLinks(containers.shared.pages.get(d.id)), expectedD,
       "only the waypoint owned by the cut note is removed; the thread itself is preserved");
     for (const page of [a, b, d, e]) {
-      for (const link of page.system.links ?? []) {
+      for (const link of readLinks(page)) {
         assert.equal(typeof link.id, "string", "no malformed thread survives cleanup");
         assert.equal(typeof link.targetId, "string");
       }
     }
 
     releaseLease(locked.lease, "cleanup complete");
-    assert.equal(await requestEditReply({ type: "canvasHistory", direction: "undo" }), true);
+    let replayNotice = "";
+    assert.equal(await replayDirectHistory("undo", {
+      userId: gm.id, shared: containers.shared, notify: message => { replayNotice = message; }
+    }), true, replayNotice);
     assert.equal(containers.shared.pages.get(a.id).system.deleted ?? null, null);
     for (const page of [a, b, d, e]) {
-      assert.deepEqual(page.system.links, originals.get(page.id),
+      assert.deepEqual(readLinks(page), originals.get(page.id),
         "Undo restores every thread and waypoint exactly");
     }
   } finally {

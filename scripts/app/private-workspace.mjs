@@ -12,6 +12,9 @@ import {
 import { t } from "../i18n.mjs";
 import { boardForPoint } from "../visual-boards.mjs";
 import * as persistence from "./private-workspace/persistence.mjs";
+import {
+  adoptWorkspaceSnapshot, clearWorkspaceSnapshot, readWorkspaceSnapshot
+} from "./private-workspace/snapshot.mjs";
 import * as notesActions from "./private-workspace/notes.mjs";
 import * as layoutActions from "./private-workspace/layout.mjs";
 import * as linkActions from "./private-workspace/links.mjs";
@@ -25,12 +28,12 @@ import * as historyActions from "./private-workspace/history.mjs";
  * Owns page/workspace lifecycle, selection, canvas and editor mounting, and composition.
  * Persistence/CAS lives in `private-workspace/persistence.mjs`; note, layout, link, pin,
  * appearance/lease and history work live in their cohesive modules. Public methods,
- * fields (`page`, `workspace`, `canvas`, `editor`, `clipboard`) and callbacks
- * remain unchanged for JournalApp and tests.
+ * fields (`page`, `workspace`, `canvas`, `editor`) and callbacks remain unchanged for JournalApp
+ * and tests.
  */
 export default class PrivateWorkspace {
   constructor({
-    onChange, onSelectionChange, onSend, onStamp, onPinToolChange, onLinkToolChange, onBoardToolChange, onCopy,
+    onChange, onSelectionChange, onSend, onStamp, onPinToolChange, onLinkToolChange, onBoardToolChange,
     onStampAppearance, resolveNoteAppearance, resolveNoteCreationAppearance,
     resolveCreationAppearance, onUpdateNoteAppearance, onSelectionModeChange, onDeletePins,
     onPlaceNoteAt, onNotePlacementChange, onPanEnd, pickTokenArt
@@ -46,7 +49,6 @@ export default class PrivateWorkspace {
     this.onPlaceNoteAt = typeof onPlaceNoteAt === "function" ? onPlaceNoteAt : null;
     this.onNotePlacementChange = typeof onNotePlacementChange === "function"
       ? onNotePlacementChange : (() => {});
-    this.onCopy = onCopy ?? (() => {});
     this.onPanEnd = typeof onPanEnd === "function" ? onPanEnd : (() => {});
     this.onStampAppearance = typeof onStampAppearance === "function" ? onStampAppearance : null;
     this.onNoteAppearance = typeof onUpdateNoteAppearance === "function" ? onUpdateNoteAppearance : null;
@@ -60,7 +62,6 @@ export default class PrivateWorkspace {
     this.historyDialog = null;
     this.creationPicker = null;
     this.selectedNoteId = null;
-    this.clipboard = [];
     this.writeTail = Promise.resolve();
     this.cameraMemory = null;
     this.deleteConfirmPending = false;
@@ -122,7 +123,6 @@ export default class PrivateWorkspace {
       onAutoSize: ids => this.autoSizeNotes(ids),
       onHistory: id => this.openHistory(id),
       onSendNote: (id, trigger) => this.onSend(id, trigger),
-      onCopyNotes: ids => this.copyNotes(ids),
       onDeleteNotes: ids => this.deleteNotes(ids),
       ...(typeof resolveNoteAppearance === "function" ? { resolveNoteAppearance } : {}),
       ...(typeof onUpdateNoteAppearance === "function"
@@ -144,6 +144,20 @@ export default class PrivateWorkspace {
     });
   }
 
+  #resetWorkspaceCanvas() {
+    persistence.cancelViewport(this);
+    this.canvas.visualBoards.deactivate();
+    for (const id of [...this.canvas.visualBoards.pendingMoves.keys()]) {
+      this.canvas.visualBoards.clearPending(id);
+    }
+    this.canvas.visualBoards.selectedId = null;
+    this.selectedNoteId = null;
+    this.canvas.hasCentered = false;
+    this.canvas.viewUserInitiated = false;
+    this.canvas.view = { x: 0, y: 0,
+      k: Math.min(1, nativeZoomLimit(this.canvas.root?.ownerDocument?.defaultView?.devicePixelRatio ?? 1)) };
+  }
+
   setPage(page) {
     const nextPage = page ?? null;
     const changed = this.page?.id !== nextPage?.id;
@@ -152,20 +166,10 @@ export default class PrivateWorkspace {
     }
     persistence.flushViewport(this);
     // Read first: an incompatible workspace must leave the previous page/workspace pair intact.
-    const nextWorkspace = nextPage ? privateStore.read(nextPage) : null;
-    this.page = nextPage;
-    this.workspace = nextWorkspace;
-    if (changed) {
-      persistence.cancelViewport(this);
-      this.canvas.visualBoards.deactivate();
-      for (const id of [...this.canvas.visualBoards.pendingMoves.keys()]) this.canvas.visualBoards.clearPending(id);
-      this.canvas.visualBoards.selectedId = null;
-      this.selectedNoteId = null;
-      this.canvas.hasCentered = false;
-      this.canvas.viewUserInitiated = false;
-      this.canvas.view = { x: 0, y: 0,
-        k: Math.min(1,nativeZoomLimit(this.canvas.root?.ownerDocument?.defaultView?.devicePixelRatio??1)) };
-    }
+    const next = nextPage ? readWorkspaceSnapshot(nextPage) : null;
+    if (!nextPage) clearWorkspaceSnapshot(this);
+    else if (!adoptWorkspaceSnapshot(this, nextPage, next.workspace, { rev: next.rev })) return;
+    if (changed) this.#resetWorkspaceCanvas();
     if (this.selectedNoteId && !this.workspace?.notes?.[this.selectedNoteId]) this.selectedNoteId = null;
   }
 
@@ -206,7 +210,7 @@ export default class PrivateWorkspace {
   renderInto(canvasSlot) {
     if (!this.page) return;
     this.canvas.mount(canvasSlot);
-    this.canvas.selectedNoteId = this.selectedNoteId;
+    this.canvas.selection.setPrimaryNote(this.selectedNoteId);
     this.canvas.gmMode = false;
     this.canvas.readOnly = !!privateStore.assignmentProblem(this.page, game.user?.id);
     this.canvas.pinsEnabled = persistence.pinsEnabled();
@@ -227,7 +231,7 @@ export default class PrivateWorkspace {
   /** Local canvas-only refresh used during editing; never rebuilds the app or editor DOM. */
   refreshCanvas() {
     if (!this.page || !this.canvas.root.isConnected) return;
-    this.canvas.selectedNoteId = this.selectedNoteId;
+    this.canvas.selection.setPrimaryNote(this.selectedNoteId);
     this.canvas.update(this.notes(), this.layout(), { dimMatch: this.dimMatch });
     if (this.editor.isEditing) {
       this.canvas.setEditingNote(this.editor.noteId);
@@ -248,9 +252,9 @@ export default class PrivateWorkspace {
       this.handlePageRemoved(currentId);
       return false;
     }
-    const workspace = privateStore.read(page);
-    this.page = page;
-    this.workspace = workspace;
+    const next = readWorkspaceSnapshot(page);
+    if (!adoptWorkspaceSnapshot(this, page, next.workspace, { rev: next.rev })) return false;
+    this.canvas.readOnly = !!privateStore.assignmentProblem(this.page, game.user?.id);
     if (this.selectedNoteId && !this.workspace.notes[this.selectedNoteId]) this.selectedNoteId = null;
     this.refreshCanvas();
     return true;
@@ -266,13 +270,10 @@ export default class PrivateWorkspace {
     this.canvas.cancelCameraTravel?.({ commit: false, reason: "workspace" });
     if (this.editor?.isEditing) {
       // Preserve the local draft; do not attempt a save against the removed page.
-      try { this.editor.editor?._session?.dispose?.(); } catch { /* best effort */ }
-      try { this.editor.editor?._finishClose?.({ reason: "pageRemoved", result: null }); } catch { /* best effort */ }
+      try { this.editor.discard?.({ reason: "pageRemoved" }); } catch { /* best effort */ }
     }
-    this.page = null;
-    this.workspace = null;
-    this.selectedNoteId = null;
-    persistence.cancelViewport(this);
+    clearWorkspaceSnapshot(this);
+    this.#resetWorkspaceCanvas();
     this.canvas.clearSelection?.();
     this.canvas.setEditingNote?.(null);
     this.onSelectionChange(this.getSelectedNoteIds());
@@ -455,13 +456,17 @@ export default class PrivateWorkspace {
         this.onSelectionChange(this.getSelectedNoteIds());
         return { ok: true, type: "alreadyEditing" };
       }
-      await this.editor.close();
+      const closed = await this.editor.close();
+      if (this.editor.isEditing) {
+        // Close was vetoed (for example a rejected save): keep the previous note mounted.
+        return closed ?? { ok: false, type: "error", reason: "closeFailed" };
+      }
     }
     const note = noteOverride ?? this.getNote(noteId);
     const card = this.canvas.cardEls.get(noteId);
     if (!note || !card) return { ok: false, reason: "missing" };
     this.selectedNoteId = noteId;
-    this.canvas.selectedNoteId = noteId;
+    this.canvas.selection.setPrimaryNote(noteId);
     this.canvas.setEditingNote(noteId);
     card.classList.add("jn-editing");
     const result = await this.editor.open(noteId, { host: card, note, point, focus });
@@ -637,19 +642,7 @@ export default class PrivateWorkspace {
     return notesActions.openTrash(this);
   }
 
-  /** In-memory v2 clipboard for the private canvas. */
-  copyNotes(ids) {
-    return notesActions.copyNotes(this, ids);
-  }
-
-  pasteNotes(entries, position) {
-    return notesActions.pasteNotes(this, entries, position);
-  }
-
-  pasteClipboard(position) {
-    return notesActions.pasteClipboard(this, position);
-  }
-
+  /** Native graph clipboard import, same-canvas move and Cut cleanup. */
   importClipboardTransfer(transfer, placement = null, offset = { x: 0, y: 0 }, operationId = null,
     sourceHash = "") {
     return notesActions.importClipboardTransfer(this, transfer, placement, offset, operationId,

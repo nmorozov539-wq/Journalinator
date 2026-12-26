@@ -1,11 +1,11 @@
 /**
- * Keyed relay pin/anchor wiring.
+ * Keyed direct pin/anchor wiring.
  *
- * The relay handlers write one `linkMap`/`tombstone`/`anchors`/`pins`/`pinLinks` key per change.
+ * The direct handlers write one `linkMap`/`tombstone`/`anchors`/`pins`/`pinLinks` key per change.
  * These tests drive the handlers directly against pages that are already at keyed storage version
  * and pin the concurrency/field-merge contract:
  * - different anchors/pins/pin-links written concurrently all survive;
- * - same-key writes are last-write-wins;
+ * - overlapping same-key writes serialize through the membership guard;
  * - a pin operation patches only the link endpoint fields it owns;
  * - delete writes a tombstone before removing the map key and never resurrects the link;
  * - anchor cleanup is a set of per-anchor deletions;
@@ -20,12 +20,12 @@ import { MODULE_ID } from "../scripts/store/write-mode.mjs";
 import { readLinks } from "../scripts/board/link-store.mjs";
 import { createPinController } from "../scripts/app/canvas/pins.mjs";
 import {
-  handleAddCardAnchor, handleBoardPinAction, handleDeletePins, handleMoveCardAnchor,
-  handleNormalizePins, handleRemoveCardAnchor, handleUndoPinChange
-} from "../scripts/socket/handlers/pins.mjs";
-import {
-  handleDirectBoardPinAction, handleDirectRemoveCardAnchor
+  handleDirectAddCardAnchor, handleDirectBoardPinAction, handleDirectDeletePins,
+  handleDirectMoveCardAnchor, handleDirectNormalizePins, handleDirectRemoveCardAnchor
 } from "../scripts/socket/direct-pins.mjs";
+import {
+  beginDirectHistory, clearDirectHistory, finishDirectHistory, replayDirectHistory
+} from "../scripts/direct-history.mjs";
 
 const SKIN = { paper: "amber", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 };
 const ATTACHMENT = {
@@ -93,6 +93,7 @@ function trackWrites(document) {
 function assertKeyedLayoutPaths(log, noteIds) {
   for (const changes of log) {
     for (const path of Object.keys(changes)) {
+      if (path.startsWith("flags.fvtt-journalinator.boardGeometryReservations.")) continue;
       assert.notEqual(path, "system.pins", `whole pins map write: ${path}`);
       assert.notEqual(path, "system.pinLinks", `whole pinLinks map write: ${path}`);
       assert.equal(path.endsWith(".anchors"), false, `whole anchors map write: ${path}`);
@@ -136,7 +137,7 @@ test("anchor move on a keyed page patches only endpoint fields and keeps other l
   const pageWrites = trackWrites(a);
   const layoutWrites = trackWrites(layout);
   try {
-    await handleMoveCardAnchor(shared, {
+    await handleDirectMoveCardAnchor(shared, {
       noteId: a.id, anchorId: "minorA", x: 0.72, y: 0.5
     }, alice.id);
 
@@ -145,18 +146,14 @@ test("anchor move on a keyed page patches only endpoint fields and keeps other l
     const saved = a.system.linkMap[movedLink.id];
     assert.equal(saved.label, "keep me");
     assert.equal(saved.color, "link1");
-    assert.deepEqual(saved.sourcePoint, { x: 0.72, y: 0.5 });
-    assert.ok(saved.sourceSide);
+    assert.deepEqual(saved, movedLink,
+      "a direct anchor move patches only the anchor; link keys stay untouched");
     assert.deepEqual(a.system.linkMap[otherLink.id], otherLink,
       "the unrelated keyed link is untouched");
     assert.equal(a.system.links.length, 0, "the legacy array stays dormant");
     assertNoWholeLinkWrites(pageWrites.log);
+    assert.equal(pageWrites.log.length, 0, "no note page needs a write for an anchor move");
     assertKeyedLayoutPaths(layoutWrites.log, [a.id]);
-    for (const changes of pageWrites.log) {
-      for (const path of Object.keys(changes)) {
-        assert.ok(path.startsWith(`system.linkMap.${movedLink.id}.`), path);
-      }
-    }
   } finally {
     pageWrites.restore();
     layoutWrites.restore();
@@ -191,8 +188,8 @@ test("pin delete tombstones keyed endpoint links and keeps unrelated links", asy
   await trashed.update({ [`system.linkMap.${trashedLink.id}`]: trashedLink });
   const pageWrites = [trackWrites(a), trackWrites(trashed)];
   try {
-    await handleBoardPinAction(shared, {
-      action: { type: "delete", ref: "p:dropPin00000001" }
+    await handleDirectDeletePins(shared, {
+      refs: ["p:dropPin00000001"]
     }, alice.id);
 
     assert.equal(Object.hasOwn(layout.system.pins, "dropPin00000001"), false);
@@ -230,12 +227,12 @@ test("concurrent relay anchor add and pin add on different keys all survive", as
   };
   try {
     const writes = [
-      handleAddCardAnchor(shared, { noteId: a.id, kind: "minor", x: 0.1, y: 0.5 }, alice.id),
-      handleAddCardAnchor(shared, { noteId: a.id, kind: "minor", x: 0.9, y: 0.5 }, alice.id),
-      handleBoardPinAction(shared, {
+      handleDirectAddCardAnchor(shared, { noteId: a.id, kind: "minor", x: 0.1, y: 0.5 }, alice.id),
+      handleDirectAddCardAnchor(shared, { noteId: a.id, kind: "minor", x: 0.9, y: 0.5 }, alice.id),
+      handleDirectBoardPinAction(shared, {
         action: { type: "add", noteId: "", x: 100, y: 100 }
       }, alice.id),
-      handleBoardPinAction(shared, {
+      handleDirectBoardPinAction(shared, {
         action: { type: "add", noteId: "", x: 200, y: 200 }
       }, alice.id)
     ];
@@ -249,37 +246,24 @@ test("concurrent relay anchor add and pin add on different keys all survive", as
   }
 });
 
-test("same-key relay anchor move is last-write-wins", async () => {
+test("same-key direct anchor move serializes through the membership guard", async () => {
   const { shared, layout, alice } = await setup();
   const a = await makeKeyedNote(shared, "lww-a");
   addCard(layout, a.id, { lwwAnchor00000001: { kind: "minor", x: 0.5, y: 0.5 } });
-  const original = layout.update.bind(layout);
-  let release;
-  const gate = new Promise(resolve => { release = resolve; });
-  let delayed = false;
-  layout.update = async changes => {
-    if (!delayed && Object.keys(changes).some(key => key.endsWith(".x"))) {
-      delayed = true;
-      await gate;
-    }
-    return original(changes);
-  };
-  try {
-    const first = handleMoveCardAnchor(shared, {
+  const results = await Promise.all([
+    handleDirectMoveCardAnchor(shared, {
       noteId: a.id, anchorId: "lwwAnchor00000001", x: 0.2, y: 0.2
-    }, alice.id);
-    const second = handleMoveCardAnchor(shared, {
+    }, alice.id),
+    handleDirectMoveCardAnchor(shared, {
       noteId: a.id, anchorId: "lwwAnchor00000001", x: 0.8, y: 0.8
-    }, alice.id);
-    await second;
-    assert.equal(layout.system.cards[a.id].anchors.lwwAnchor00000001.x, 0.8);
-    release();
-    await first;
-    assert.equal(layout.system.cards[a.id].anchors.lwwAnchor00000001.x, 0.2,
-      "the update that lands last wins");
-  } finally {
-    layout.update = original;
-  }
+    }, alice.id)
+  ]);
+  const applied = results.filter(result => result.status === "applied");
+  const rejected = results.filter(result => result.status === "rejected");
+  assert.equal(applied.length, 1);
+  assert.equal(rejected.length, 1);
+  const winnerX = results[0] === applied[0] ? 0.2 : 0.8;
+  assert.equal(layout.system.cards[a.id].anchors.lwwAnchor00000001.x, winnerX);
 });
 
 test("pin delete vs move: delete first rejects the move, move first then delete wins", async () => {
@@ -288,19 +272,19 @@ test("pin delete vs move: delete first rejects the move, move first then delete 
     "system.pins.racePin000000001": { noteId: "", x: 10, y: 10, isDefault: false },
     "system.pins.racePin000000002": { noteId: "", x: 20, y: 20, isDefault: false }
   });
-  await handleBoardPinAction(shared, {
+  await handleDirectBoardPinAction(shared, {
     action: { type: "delete", ref: "p:racePin000000001" }
   }, alice.id);
-  await handleBoardPinAction(shared, {
+  await handleDirectBoardPinAction(shared, {
     action: { type: "move", ref: "p:racePin000000001", noteId: "", x: 50, y: 50 }
   }, alice.id);
   assert.equal(Object.hasOwn(layout.system.pins, "racePin000000001"), false,
     "a move after delete cannot recreate the deleted key");
 
-  await handleBoardPinAction(shared, {
+  await handleDirectBoardPinAction(shared, {
     action: { type: "move", ref: "p:racePin000000002", noteId: "", x: 40, y: 40 }
   }, alice.id);
-  await handleBoardPinAction(shared, {
+  await handleDirectBoardPinAction(shared, {
     action: { type: "delete", ref: "p:racePin000000002" }
   }, alice.id);
   assert.equal(layout.system.pins.racePin000000002, undefined,
@@ -320,12 +304,17 @@ test("pin merge moves keyed links across pages and undo clears the tombstone", a
     targetAnchorId: "main", label: "moves with the pin"
   });
   await a.update({ [`system.linkMap.${link.id}`]: link });
+  clearDirectHistory({ userId: alice.id, shared });
+  const action = {
+    type: "merge", source: `n:${a.id}:sourceMinor000001`, target: `n:${b.id}:mergeMinor000001`,
+    undoId: "mergeKeyed0000001"
+  };
+  const token = beginDirectHistory({ type: "boardPinAction", action }, { shared, userId: alice.id });
   const pageWrites = trackWrites(a);
   try {
-    await handleBoardPinAction(shared, {
-      action: { type: "merge", source: `n:${a.id}:sourceMinor000001`, target: `n:${b.id}:mergeMinor000001`,
-        undoId: "mergeKeyed0000001" }
-    }, alice.id);
+    const merged = await handleDirectBoardPinAction(shared, { action }, alice.id);
+    assert.equal(merged.status, "applied", JSON.stringify(merged));
+    finishDirectHistory(token, merged, { shared, userId: alice.id });
 
     assert.equal(a.system.attachment.mainPinEnabled, true);
     assert.deepEqual(readLinks(a), []);
@@ -338,7 +327,7 @@ test("pin merge moves keyed links across pages and undo clears the tombstone", a
     assert.equal(moved[0].targetId, c.id);
     assertNoWholeLinkWrites(pageWrites.log);
 
-    await handleUndoPinChange(shared, { undoId: "mergeKeyed0000001" }, alice.id);
+    assert.equal(await replayDirectHistory("undo", { shared, userId: alice.id }), true);
     assert.equal(a.system.attachment.mainPinEnabled, true);
     assert.deepEqual(readLinks(a), [link], "the merge undo restores the original link");
     assert.equal(Object.hasOwn(a.system.linkTombstones, link.id), false,
@@ -366,7 +355,7 @@ test("normalize keeps manual minors and folds legacy mains with per-anchor write
   });
   const layoutWrites = trackWrites(layout);
   try {
-    await handleNormalizePins(shared, {}, alice.id);
+    await handleDirectNormalizePins(shared, {}, alice.id);
     assert.ok(layout.system.cards[a.id].anchors.referenced000001,
       "a referenced minor anchor is never pruned");
     assert.ok(layout.system.cards[a.id].anchors.manual0000000001,
@@ -377,6 +366,7 @@ test("normalize keeps manual minors and folds legacy mains with per-anchor write
     assertKeyedLayoutPaths(layoutWrites.log, [a.id, b.id]);
     for (const changes of layoutWrites.log) {
       for (const path of Object.keys(changes)) {
+        if (path.startsWith("flags.fvtt-journalinator.boardGeometryReservations.")) continue;
         assert.ok(path.startsWith(`system.cards.${a.id}.anchors.`), path);
       }
     }
@@ -422,7 +412,7 @@ test("direct pins read keyed note links through the adapter", async () => {
   }
 });
 
-test("a version-0 page is migrated once by a pin write and keeps its legacy array dormant", async () => {
+test("a version-0 page anchor move leaves legacy links dormant with no page write", async () => {
   const { shared, layout, alice } = await setup();
   // Legacy page: version 0 and an array that still holds the link.
   const a = await JournalEntryPage.create({
@@ -443,24 +433,16 @@ test("a version-0 page is migrated once by a pin write and keeps its legacy arra
   await a.update({ "system.links": [link] });
   const pageWrites = trackWrites(a);
   try {
-    await handleMoveCardAnchor(shared, {
+    await handleDirectMoveCardAnchor(shared, {
       noteId: a.id, anchorId: "legacyAnchor00001", x: 0.6, y: 0.5
     }, alice.id);
-    assert.equal(a.system.linkStorageVersion, 1, "the pin write migrated the page");
+    assert.equal(layout.system.cards[a.id].anchors.legacyAnchor00001.x, 0.6);
+    assert.equal(a.system.linkStorageVersion, 0, "an anchor move does not rewrite links");
     assert.deepEqual(a.system.links, [link], "the legacy array is left dormant, not rewritten");
-    assert.equal(a.system.linkMap[link.id].id, link.id);
-    assert.deepEqual(a.system.linkMap[link.id].sourcePoint, { x: 0.6, y: 0.5 });
+    assert.equal(Object.hasOwn(a.system.linkMap, link.id), false);
     assert.equal(readLinks(a).length, 1);
     assertNoWholeLinkWrites(pageWrites.log);
-    for (const changes of pageWrites.log) {
-      for (const path of Object.keys(changes)) {
-        assert.ok(
-          path.startsWith("system.linkMap") || path === "system.linkStorageVersion"
-            || path === "system.linkMigration",
-          path
-        );
-      }
-    }
+    assert.equal(pageWrites.log.length, 0, "the note page needs no update for an anchor move");
   } finally {
     pageWrites.restore();
   }
@@ -506,7 +488,7 @@ test("mixed keyed/v0 normalization promotes, merges and canonicalizes with keyed
   const pageWrites = trackWrites(promote);
   const layoutWrites = trackWrites(layout);
   try {
-    await handleNormalizePins(shared, {}, alice.id);
+    await handleDirectNormalizePins(shared, {}, alice.id);
 
     // Promotion: the point-only endpoint gains a stable minor anchor on its owner card.
     assert.equal(promote.system.linkStorageVersion, 1);
@@ -581,24 +563,24 @@ test("no relay pin handler writes a whole link or layout map", async () => {
   const pageWrites = trackWrites(a);
   const layoutWrites = trackWrites(layout);
   try {
-    const added = await handleBoardPinAction(shared, {
+    const added = await handleDirectBoardPinAction(shared, {
       action: { type: "add", noteId: "", x: 300, y: 300 }
     }, alice.id);
-    await handleAddCardAnchor(shared, { noteId: b.id, kind: "minor", x: 0.3, y: 0.4 }, alice.id);
+    await handleDirectAddCardAnchor(shared, { noteId: b.id, kind: "minor", x: 0.3, y: 0.4 }, alice.id);
     const freePin = Object.entries(layout.system.pins).find(([, pin]) => !pin.noteId)[0];
-    await handleBoardPinAction(shared, {
+    await handleDirectBoardPinAction(shared, {
       action: { type: "connect", source: `n:${a.id}:allAnchor00000001`, target: `p:${freePin}`,
         style: {} }
     }, alice.id);
-    await handleMoveCardAnchor(shared, {
+    await handleDirectMoveCardAnchor(shared, {
       noteId: a.id, anchorId: "allAnchor00000001", x: 0.6, y: 0.5
     }, alice.id);
-    await handleDeletePins(shared, { refs: [`p:${freePin}`] }, alice.id);
-    await handleRemoveCardAnchor(shared, { noteId: a.id, anchorId: "allAnchor00000001" }, alice.id);
+    await handleDirectDeletePins(shared, { refs: [`p:${freePin}`] }, alice.id);
+    await handleDirectRemoveCardAnchor(shared, { noteId: a.id, anchorId: "allAnchor00000001" }, alice.id);
 
     assertNoWholeLinkWrites(pageWrites.log);
     assertKeyedLayoutPaths(layoutWrites.log, [a.id, b.id]);
-    assert.equal(added, undefined, "relay handler keeps its reply shape");
+    assert.equal(added.status, "applied", "direct handler returns its explicit outcome");
   } finally {
     pageWrites.restore();
     layoutWrites.restore();
@@ -611,6 +593,7 @@ test("concurrent pin-link create and update on different keys both survive", asy
     "system.pins.chainPin00000001": { noteId: "", x: 10, y: 10, isDefault: false },
     "system.pins.chainPin00000002": { noteId: "", x: 20, y: 20, isDefault: false },
     "system.pins.chainPin00000003": { noteId: "", x: 30, y: 30, isDefault: false },
+    "system.pins.chainPin00000004": { noteId: "", x: 40, y: 40, isDefault: false },
     "system.pinLinks.chainLink000001": {
       source: "p:chainPin00000001", target: "p:chainPin00000002",
       label: "", color: "link1", secondaryColor: "", material: "linen", thickness: 2.6,
@@ -629,10 +612,10 @@ test("concurrent pin-link create and update on different keys both survive", asy
     return original(changes);
   };
   try {
-    const created = handleBoardPinAction(shared, {
-      action: { type: "connect", source: "p:chainPin00000002", target: "p:chainPin00000003" }
+    const created = handleDirectBoardPinAction(shared, {
+      action: { type: "connect", source: "p:chainPin00000003", target: "p:chainPin00000004" }
     }, alice.id);
-    const updated = handleBoardPinAction(shared, {
+    const updated = handleDirectBoardPinAction(shared, {
       action: { type: "updateLink", linkId: "chainLink000001", fields: { color: "link2" } }
     }, alice.id);
     release();
@@ -648,38 +631,25 @@ test("concurrent pin-link create and update on different keys both survive", asy
   }
 });
 
-test("same-key pin move is last-write-wins", async () => {
+test("same-key direct pin move serializes through the membership guard", async () => {
   const { shared, layout, alice } = await setup();
   await layout.update({
     "system.pins.lwwPin0000000001": { noteId: "", x: 10, y: 10, isDefault: false }
   });
-  const original = layout.update.bind(layout);
-  let release;
-  const gate = new Promise(resolve => { release = resolve; });
-  let delayed = false;
-  layout.update = async changes => {
-    if (!delayed && Object.keys(changes).some(key => key.endsWith(".x"))) {
-      delayed = true;
-      await gate;
-    }
-    return original(changes);
-  };
-  try {
-    const first = handleBoardPinAction(shared, {
+  const results = await Promise.all([
+    handleDirectBoardPinAction(shared, {
       action: { type: "move", ref: "p:lwwPin0000000001", noteId: "", x: 100, y: 100 }
-    }, alice.id);
-    const second = handleBoardPinAction(shared, {
+    }, alice.id),
+    handleDirectBoardPinAction(shared, {
       action: { type: "move", ref: "p:lwwPin0000000001", noteId: "", x: 200, y: 200 }
-    }, alice.id);
-    await second;
-    assert.equal(layout.system.pins.lwwPin0000000001.x, 200);
-    release();
-    await first;
-    assert.equal(layout.system.pins.lwwPin0000000001.x, 100,
-      "the write that lands last wins");
-  } finally {
-    layout.update = original;
-  }
+    }, alice.id)
+  ]);
+  const applied = results.filter(result => result.status === "applied");
+  const rejected = results.filter(result => result.status === "rejected");
+  assert.equal(applied.length, 1);
+  assert.equal(rejected.length, 1);
+  const winnerX = results[0] === applied[0] ? 100 : 200;
+  assert.equal(layout.system.pins.lwwPin0000000001.x, winnerX);
 });
 
 test("anchor add vs move on the same card keeps both anchors", async () => {
@@ -698,10 +668,10 @@ test("anchor add vs move on the same card keeps both anchors", async () => {
     return original(changes);
   };
   try {
-    const added = handleAddCardAnchor(shared, {
+    const added = handleDirectAddCardAnchor(shared, {
       noteId: a.id, kind: "minor", x: 0.9, y: 0.5
     }, alice.id);
-    const moved = handleMoveCardAnchor(shared, {
+    const moved = handleDirectMoveCardAnchor(shared, {
       noteId: a.id, anchorId: "existingAnchor0001", x: 0.2, y: 0.6
     }, alice.id);
     release();

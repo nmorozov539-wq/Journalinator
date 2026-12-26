@@ -21,7 +21,6 @@ import { clipboardService } from "../../clipboard-service.mjs";
 import { insertChatReferenceText } from "../../chat-input.mjs";
 import { sharedChatNote } from "../../chat.mjs";
 import { noteLockedByOther } from "../private-workspace/pins.mjs";
-import { isDirectWriteMode } from "../../store/write-mode.mjs";
 import { directEditBlocked } from "../../socket/direct-editor.mjs";
 
 const CUT_MARK_CLASS = "jn-cut-pending";
@@ -220,7 +219,7 @@ export function createClipboardController(host, {
       return !!proxy && noteIds.some(id => noteLockedByOther(proxy, id));
     }
     return noteIds.some(id => canvas?.isNoteLocked?.(id) === true || host._noteLocked?.(id) === true)
-      || (isDirectWriteMode() && directEditBlocked(noteIds));
+      || directEditBlocked(noteIds);
   }
 
   function selectedNoteEditing(noteIds, source) {
@@ -589,7 +588,7 @@ export function createClipboardController(host, {
       return { ok: false, reason: result?.reason ?? "rejected" };
     }
     let privateDestinationOperationId = null;
-    if (isDirectWriteMode() && state.mode === "cut" && state.origin === "shared") {
+    if (state.mode === "cut" && state.origin === "shared") {
       const page = privateStore.findById(workspace.page.id);
       const inspected = page ? privateStore.inspectWorkspace(page) : null;
       const workspaceReceipt = inspected?.workspace?.clipboardReceipts?.[pending?.operationId];

@@ -126,11 +126,23 @@ test("a keyed Cut tombstones only the selected link and preserves another link's
   );
   assert.ok(expectation, "the keyed source expectation is readable");
 
+  const transfer = buildClipboardTransfer({
+    kind: "shared", pages: containers.shared.pages, layout: layoutPage(containers.shared).system
+  }, { noteIds: [source.id], freePinIds: ["cutFreePin01"], fromUserId: gm.id });
+  const destinationOperationId = "cutKeyedPaste0001";
+  const pasted = await handleClipboardPasteShared(containers.shared, {
+    requestId: "cut-keyed-paste", operationId: destinationOperationId, transfer,
+    placement: { x: 900, y: 900 }, offset: { x: 0, y: 0 },
+    sourceExpectation: expectation, sourceNoteIds: [source.id],
+    sourceFreePinIds: ["cutFreePin01"]
+  }, gm.id);
+  assert.equal(pasted.type, "clipboardPasteApplied");
+
   const ownerCalls = trackUpdates(owner);
   const sourceCalls = trackUpdates(source);
   const reply = await handleClipboardRemoveShared(containers.shared, {
     requestId: "cut-keyed-1", operationId: "cutKeyedOperation1",
-    expectation, noteIds: [source.id], freePinIds: ["cutFreePin01"]
+    destinationOperationId, expectation, noteIds: [source.id], freePinIds: ["cutFreePin01"]
   }, gm.id);
 
   assert.equal(reply.type, "clipboardSourceRemoved");
@@ -167,7 +179,7 @@ test("a keyed Cut tombstones only the selected link and preserves another link's
   const callsBeforeReplay = ownerCalls.length;
   const replay = await handleClipboardRemoveShared(containers.shared, {
     requestId: "cut-keyed-2", operationId: "cutKeyedOperation1",
-    expectation, noteIds: [source.id], freePinIds: ["cutFreePin01"]
+    destinationOperationId, expectation, noteIds: [source.id], freePinIds: ["cutFreePin01"]
   }, gm.id);
   assert.equal(replay.replayed, true);
   assert.equal(ownerCalls.length, callsBeforeReplay, "a Cut retry never duplicates cleanup");

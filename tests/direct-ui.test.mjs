@@ -14,8 +14,7 @@ globalThis.removeEventListener = dom.window.removeEventListener.bind(dom.window)
 globalThis.sessionStorage = dom.window.sessionStorage;
 
 const { installFoundry, makeContainers, makeUser } = await import("./fake-foundry.mjs");
-const { reconcileDirectPermissions } = await import("../scripts/store/direct-permissions.mjs");
-const { MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT } = await import("../scripts/store/write-mode.mjs");
+const { reconcileDirectPermissions, revokeDirectPermissions } = await import("../scripts/store/direct-permissions.mjs");
 
 const gm = makeUser("DirectUIGM0000001", { isGM: true, name: "GM" });
 const alice = makeUser("DirectUIAlice001", { name: "Alice" });
@@ -36,7 +35,7 @@ foundry.applications = {
 };
 foundry.utils.cleanHTML = html => html;
 await makeContainers(env);
-await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT);
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
 await reconcileDirectPermissions();
 
 const { default: JournalApp } = await import("../scripts/app/journal-app.mjs");
@@ -74,11 +73,15 @@ test("direct mode keeps the shared board writable with no GM and hides the offli
   assert.equal(html.includes("journalinator-offline-banner"), false);
 });
 
-test("relay mode with no GM remains read-only and shows the offline banner", async () => {
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, "gm-relay");
-  await reconcileDirectPermissions();
+test("revoked access with no GM remains read-only and shows the setup notice", async () => {
+  game.user = gm;
+  gm.active = true;
+  await revokeDirectPermissions();
+  game.user = alice;
+  gm.active = false;
   const { context, html } = await contextFor(alice);
   assert.equal(context.gmOnline, false);
   assert.equal(context.sharedWritable, false);
   assert.equal(html.includes("journalinator-offline-banner"), true);
+  assert.equal(html.includes(game.i18n.localize("JN.Direct.SetupNeeded")), true);
 });

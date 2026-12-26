@@ -9,11 +9,27 @@ const NOTE_TYPE = `${MODULE_ID}.note`;
 
 const gm = makeUser("SharedGm00000001", { isGM: true, name: "GM" });
 const recipient = makeUser("SharedRecipient01", { name: "Recipient" });
-const env = installFoundry({ user: gm, users: [gm, recipient] });
+const sender = makeUser("SharedSender00001", { name: "Sender" });
+const env = installFoundry({ user: gm, users: [gm, recipient, sender] });
 const containers = await makeContainers(env);
-const { registerSocket, requestWrite } = await import("../scripts/socket.mjs");
+const socket = await import("../scripts/socket.mjs");
+const { registerSocket, requestWrite } = socket;
 const { privateStore } = await import("../scripts/store/private-store.mjs");
-const { handlePrivateTransferMessage, handleSharedTransferMessage } =
+const { reconcileDirectPermissions } = await import("../scripts/store/direct-permissions.mjs");
+const { readDirectOutbox } = await import("../scripts/store/private-store/direct-transfers.mjs");
+containers.private.ownership = { default: 0 };
+await game.settings.set(MODULE_ID, "allowPlayersEditMainDesk", true);
+assert.equal((await reconcileDirectPermissions()).ok, true);
+assert.deepEqual((await privateStore.provisionEligible()).failures, []);
+for (const user of [recipient, sender]) {
+  const page = privateStore.activeFor(user.id);
+  const status = privateStore.inspectWorkspace(page);
+  status.workspace.layout.subBoards = structuredClone({
+    default: { x: -100, y: -100, width: 3000, height: 2000, name: "Test board" }
+  });
+  await privateStore.save(page, status.workspace, status.rev);
+}
+const { handleSharedTransferMessage } =
   await import("../scripts/socket/handlers/transfers.mjs");
 const {
   buildSharedTransfer, importPrivateTransfer, MAX_TRANSFER_TEXT
@@ -109,6 +125,34 @@ function sharedBody(body) {
 function pendingFor(title, userId = recipient.id) {
   return privateStore.pendingTransfers(userId)
     .find(record => record.summary?.titles?.includes(title));
+}
+
+function outboxPage(user) {
+  const binding = privateStore.provisioningRegistry()[user.id];
+  return binding?.outboxPageId
+    ? game.journal.get(game.settings.get(MODULE_ID, "containerIds").private)
+      ?.pages?.get?.(binding.outboxPageId) ?? null
+    : null;
+}
+
+function outboxState(user = sender) {
+  return readDirectOutbox(outboxPage(user));
+}
+
+async function sendDirect(user, message) {
+  game.user = user;
+  return socket.requestEditReply(message);
+}
+
+async function acceptDirect(operationId, user = recipient) {
+  game.user = user;
+  const item = privateStore.directInbox().find(entry => entry.operationId === operationId);
+  assert.ok(item, `offer ${operationId} is visible in the recipient inbox`);
+  const accepted = await socket.requestEditReply({
+    type: "acceptPrivateTransfer", transferId: item.id, fingerprint: item.fingerprint
+  });
+  assert.equal(accepted.type, "privateTransferApplied", JSON.stringify(accepted));
+  return { item, accepted };
 }
 
 function warnCount() {
@@ -229,18 +273,21 @@ test("shared→private send stores a v2 offer and acceptance creates an independ
   });
   const before = JSON.stringify(source.system);
 
-  await requestWrite({
-    type: "sendSharedToPrivate", toUserId: recipient.id, noteIds: [source.id]
+  const sent = await sendDirect(sender, {
+    type: "sendSharedToPrivate", toUserId: recipient.id, noteIds: [source.id],
+    operationId: "CopperDirectOffer1"
   });
-  const pending = pendingFor("Copper Job");
-  assert.ok(pending, "the active GM stored a pending v2 offer");
-  assert.equal(pending.transferVersion, 2);
-  assert.equal(pending.notes[0].note.schemaVersion, 2);
-  assert.equal(pending.notes[0].note.body, "# Copper Job\n\nAsk at the gate.");
-  assert.equal(Object.hasOwn(pending.notes[0].note, "blocks"), false);
+  assert.equal(sent.type, "privateTransferApplied");
+  assert.equal(sent.action, "sent");
+  const offer = outboxState(sender).offers.CopperDirectOffer1;
+  assert.ok(offer, "the sender's trusted outbox stores a pending v2 offer");
+  assert.equal(offer.transfer.transferVersion, 2);
+  assert.equal(offer.transfer.notes[0].note.schemaVersion, 2);
+  assert.equal(offer.transfer.notes[0].note.body, "# Copper Job\n\nAsk at the gate.");
+  assert.equal(Object.hasOwn(offer.transfer.notes[0].note, "blocks"), false);
 
-  const result = await privateStore.acceptTransfer(pending.id, recipient.id);
-  assert.equal(result.count, 1);
+  const { accepted } = await acceptDirect("CopperDirectOffer1");
+  assert.equal(accepted.count, 1);
   const page = privateStore.findActive(recipient.id);
   const notes = Object.values(privateStore.read(page).notes);
   const copy = notes.find(note => note.body === "# Copper Job\n\nAsk at the gate.");
@@ -260,25 +307,28 @@ test("shared→private send stores a v2 offer and acceptance creates an independ
 });
 
 test("a shared note sent to your own private canvas imports directly with no pending offer", async () => {
-  await privateStore.createFor(gm);
   const source = await makeSharedNote("# Self Copy\n\nOnly the visible line.", {
     x: 0, y: 0
   });
   const pendingBefore = Object.keys(privateStore.transfers()).length;
+  const outboxBefore = Object.keys(outboxState(sender).offers).length;
 
   const selfRequest = { type: "sendSharedToPrivate", operationId: "SharedSelfOffer01",
-    toUserId: gm.id, noteIds: [source.id] };
-  await requestWrite(selfRequest);
+    toUserId: sender.id, noteIds: [source.id] };
+  const selfReply = await sendDirect(sender, selfRequest);
+  assert.equal(selfReply.type, "privateTransferApplied");
   assert.equal(Object.keys(privateStore.transfers()).length, pendingBefore,
     "a self-copy is never stored as a pending transfer");
-  const page = privateStore.findActive(gm.id);
+  assert.equal(Object.keys(outboxState(sender).offers).length, outboxBefore,
+    "a self-copy never writes a peer offer");
+  const page = privateStore.findActive(sender.id);
   const copy = Object.values(privateStore.read(page).notes)
     .find(note => note.body === "# Self Copy\n\nOnly the visible line.");
   assert.ok(copy, "the copy landed in the sender's own private page");
   const noteCount = Object.keys(privateStore.read(page).notes).length;
-  await requestWrite(selfRequest);
+  await sendDirect(sender, selfRequest);
   assert.equal(Object.keys(privateStore.read(page).notes).length, noteCount,
-    "an uncertain self-copy acknowledgement does not import twice");
+    "a repeated self-copy acknowledgement does not import twice");
   assert.equal(copy.authorId, gm.id);
   assert.equal(sharedBody("# Self Copy\n\nOnly the visible line.").id, source.id);
 });
@@ -288,7 +338,7 @@ test("a locked shared source is rejected before any transfer or private write", 
     x: 700, y: 700
   });
   const before = JSON.stringify(source.system);
-  const pendingBefore = Object.keys(privateStore.transfers()).length;
+  const outboxBefore = Object.keys(outboxState(sender).offers).length;
   const recipientPageBefore = privateStore.findActive(recipient.id)?.id ?? null;
   const recipientNotesBefore = recipientPageBefore
     ? Object.keys(privateStore.read(privateStore.findActive(recipient.id)).notes).length : 0;
@@ -303,18 +353,20 @@ test("a locked shared source is rejected before any transfer or private write", 
   });
   assert.ok(lease.lease);
 
-  const warnings = warnCount();
+  let rejected;
   try {
-    await requestWrite({
-      type: "sendSharedToPrivate", toUserId: recipient.id, noteIds: [source.id]
+    rejected = await sendDirect(sender, {
+      type: "sendSharedToPrivate", toUserId: recipient.id, noteIds: [source.id],
+      operationId: "LockedDirectOffer1"
     });
   } finally {
     const current = edit.leaseFor(source.id);
     if (current) edit.releaseLease(current, "test-cleanup");
   }
-  assert.ok(warnCount() > warnings, "the sender sees a lock rejection");
-  assert.equal(Object.keys(privateStore.transfers()).length, pendingBefore,
-    "no pending offer was created");
+  assert.equal(rejected.type, "privateTransferRejected");
+  assert.equal(rejected.reason, "locked");
+  assert.equal(Object.keys(outboxState(sender).offers).length, outboxBefore,
+    "no outbox offer was created");
   assert.equal(JSON.stringify(source.system), before, "the locked shared source is untouched");
   assert.equal(privateStore.findActive(recipient.id)?.id ?? null, recipientPageBefore);
   if (recipientPageBefore) {
@@ -324,43 +376,40 @@ test("a locked shared source is rejected before any transfer or private write", 
 });
 
 test("shared→private and private→private transfers produce no shared activity", async () => {
+  game.user = gm;
   const source = await makeSharedNote("# Quiet Copy\n\nNo shared counters.", { x: 300, y: 700 });
   const activityBefore = JSON.stringify(activityPage().system.activity ?? {});
   const historyBefore = JSON.stringify(historyPage().system);
 
-  await requestWrite({
-    type: "sendSharedToPrivate", toUserId: recipient.id, noteIds: [source.id]
+  const sharedSent = await sendDirect(sender, {
+    type: "sendSharedToPrivate", toUserId: recipient.id, noteIds: [source.id],
+    operationId: "QuietDirectOffer01"
   });
-  const pending = pendingFor("Quiet Copy");
-  assert.ok(pending);
-  await privateStore.acceptTransfer(pending.id, recipient.id);
+  assert.equal(sharedSent.type, "privateTransferApplied");
+  await acceptDirect("QuietDirectOffer01");
 
-  const gmPage = await privateStore.createFor(gm);
-  const workspace = privateStore.read(gmPage);
+  const senderPage = privateStore.activeFor(sender.id);
+  const workspace = privateStore.inspectWorkspace(senderPage);
   const made = privateStore.makeNote({
     body: "# Private Quiet\n\nPrivate body only",
     noteId: "PrivateQuiet01",
-    cards: workspace.layout.cards, subBoards: workspace.layout.subBoards
+    cards: workspace.workspace.layout.cards,
+    subBoards: workspace.workspace.layout.subBoards
   });
-  workspace.notes[made.note.id] = made.note;
-  workspace.layout.cards[made.note.id] = made.card;
-  await privateStore.save(gmPage, workspace, privateStore.flags(gmPage).rev ?? 0);
-  await requestWrite({
+  workspace.workspace.notes[made.note.id] = made.note;
+  workspace.workspace.layout.cards[made.note.id] = made.card;
+  await privateStore.save(senderPage, workspace.workspace, workspace.rev);
+  const privateRequest = {
     type: "sendPrivateTransfer", operationId: "QuietPrivateOffer01",
     toUserId: recipient.id, noteIds: [made.note.id]
-  });
-  const privatePending = privateStore.pendingTransfers(recipient.id)
-    .find(record => record.summary?.titles?.includes("Private Quiet"));
-  assert.ok(privatePending);
-  await requestWrite({ type: "sendPrivateTransfer", operationId: "QuietPrivateOffer01",
-    toUserId: recipient.id, noteIds: [made.note.id] });
-  assert.equal(privateStore.pendingTransfers(recipient.id)
-    .filter(record => record.id === "QuietPrivateOffer01").length, 1);
-  await privateStore.acceptTransfer(privatePending.id, recipient.id);
-  await requestWrite({ type: "sendPrivateTransfer", operationId: "QuietPrivateOffer01",
-    toUserId: recipient.id, noteIds: [made.note.id] });
-  assert.equal(privateStore.pendingTransfers(recipient.id)
-    .filter(record => record.id === "QuietPrivateOffer01").length, 0,
+  };
+  const privateSent = await sendDirect(sender, privateRequest);
+  assert.equal(privateSent.type, "privateTransferApplied");
+  await acceptDirect("QuietPrivateOffer01");
+  const retried = await sendDirect(sender, privateRequest);
+  assert.equal(retried.type, "privateTransferApplied");
+  game.user = recipient;
+  assert.equal(privateStore.directInbox().some(item => item.operationId === "QuietPrivateOffer01"), false,
     "an accepted offer cannot reappear on a late sender retry");
 
   assert.equal(JSON.stringify(activityPage().system.activity ?? {}), activityBefore,
@@ -369,9 +418,10 @@ test("shared→private and private→private transfers produce no shared activit
     "private copies never write shared history");
 });
 
-test("private→shared publish attributes the copy to the publisher and records imported activity once", async () => {
-  const gmPage = privateStore.findActive(gm.id) ?? await privateStore.createFor(gm);
-  const workspace = privateStore.read(gmPage);
+test("private→shared publish attributes the copy to the publisher without shared activity", async () => {
+  game.user = sender;
+  const senderPage = privateStore.activeFor(sender.id);
+  const workspace = privateStore.inspectWorkspace(senderPage).workspace;
   const first = privateStore.makeNote({
     body: "# Publish One\n\nImported alpha body",
     noteId: "PublishNote00001",
@@ -403,32 +453,28 @@ test("private→shared publish attributes the copy to the publisher and records 
     noteId: first.note.id, corner: "bottom-right"
   };
   workspace.history[first.note.id] = [{
-    id: "publish-snapshot", at: 1, authorId: gm.id, revision: 0,
+    id: "publish-snapshot", at: 1, authorId: sender.id, revision: 0,
     body: "# Publish One\n\nOlder private body"
   }];
-  await privateStore.save(gmPage, workspace, privateStore.flags(gmPage).rev ?? 0);
-  const sourceBefore = JSON.stringify(privateStore.read(gmPage));
+  const status = privateStore.inspectWorkspace(senderPage);
+  await privateStore.save(senderPage, workspace, status.rev);
+  const sourceBefore = JSON.stringify(privateStore.read(senderPage));
   const sharedHistoryBefore = JSON.stringify(historyPage().system);
+  const activityBefore = JSON.stringify(activityPage().system.activity ?? {});
 
-  const acks = [];
-  const hookId = Hooks.on("journalinatorWriteApplied", message => acks.push(message));
-  try {
-    await requestWrite({
-      type: "publishPrivateNotes",
-      operationId: "PublishSharedRound12B2",
-      noteIds: [first.note.id, second.note.id]
-    });
-  } finally {
-    Hooks.off("journalinatorWriteApplied", hookId);
-  }
-  const ack = acks.find(message => message.kind === "publish" && message.action === "published");
-  assert.ok(ack, "the publisher receives a writeApplied acknowledgement");
-  assert.equal(ack.count, 2);
-  assert.equal(ack.noteIds.length, 2);
-  const publishedIds = [...ack.noteIds];
+  const request = {
+    type: "publishPrivateNotes",
+    operationId: "PublishDirectRound12B",
+    noteIds: [first.note.id, second.note.id]
+  };
+  const publishedReply = await sendDirect(sender, request);
+  assert.equal(publishedReply.type, "publishApplied");
+  assert.equal(publishedReply.noteIds.length, 2);
+  const publishedIds = [...publishedReply.noteIds];
   const pageCountAfterPublish = containers.shared.pages.size;
-  await requestWrite({ type: "publishPrivateNotes",
-    operationId: "PublishSharedRound12B2", noteIds: [first.note.id, second.note.id] });
+  const replayed = await sendDirect(sender, request);
+  assert.equal(replayed.type, "publishApplied");
+  assert.deepEqual(replayed.noteIds, publishedIds);
   assert.equal(containers.shared.pages.size, pageCountAfterPublish);
   assert.ok(publishedIds.every(id => containers.shared.pages.get(id)));
   assert.equal(containers.shared.pages.filter(page => publishedIds.includes(page.id)).length, 2,
@@ -437,7 +483,7 @@ test("private→shared publish attributes the copy to the publisher and records 
   const publishedOne = sharedBody("# Publish One\n\nImported alpha body");
   const publishedTwo = sharedBody("Publish two body");
   assert.ok(publishedOne && publishedTwo, "both private notes were published as new shared pages");
-  assert.equal(publishedOne.system.authorId, gm.id);
+  assert.equal(publishedOne.system.authorId, sender.id);
   assert.equal(publishedOne.system.revision, 0);
   assert.equal(publishedOne.system.schemaVersion, 2);
   assert.equal(publishedOne.system.links.length, 1);
@@ -453,42 +499,26 @@ test("private→shared publish attributes the copy to the publisher and records 
 
   assert.equal(JSON.stringify(historyPage().system), sharedHistoryBefore,
     "private history is never copied into shared history");
-  assert.equal(JSON.stringify(privateStore.read(gmPage)), sourceBefore,
+  assert.equal(JSON.stringify(privateStore.read(senderPage)), sourceBefore,
     "the private source workspace and its history remain untouched");
-
-  const date = activity.todayUTC();
-  const oneCounters = await waitFor(() => {
-    const counters = activity.activityFor(date, gm.id, publishedOne.id);
-    return counters.notesCreated === 1 && counters.threadsCreated === 1
-      && activity.activityFor(date, gm.id, publishedTwo.id).notesCreated === 1;
-  }) ? activity.activityFor(date, gm.id, publishedOne.id) : null;
-  assert.ok(oneCounters, "the new shared note records one creation and thread");
-  assert.equal(oneCounters.charsAdded, Array.from(first.note.body).length);
-  assert.equal(oneCounters.threadsCreated, 1, "the imported note link records one thread");
-  assert.equal(oneCounters.templateInsertCount, 0, "publishing is not a template insert");
-  assert.equal(oneCounters.saveCount, 0);
-
-  const twoCounters = activity.activityFor(date, gm.id, publishedTwo.id);
-  assert.equal(twoCounters.notesCreated, 1);
-  assert.equal(twoCounters.charsAdded, Array.from(second.note.body).length);
-  assert.equal(twoCounters.threadsCreated, 0);
-  const totalCreated = [publishedOne, publishedTwo]
-    .reduce((sum, page) => sum + activity.activityFor(date, gm.id, page.id).notesCreated, 0);
-  assert.equal(totalCreated, 2, "creation counters are not duplicated");
+  assert.equal(JSON.stringify(activityPage().system.activity ?? {}), activityBefore,
+    "direct publication by a player does not write GM-relay activity");
 });
 
 test("creation provenance survives shared→private and private→shared transfers", async () => {
   const sharedSource = await makeSharedNote("# Provenance shared source\n\nBody", { x: 900, y: 900 });
   await sharedSource.update({ "system.creationTypeId": "document" });
 
-  await requestWrite({
-    type: "sendSharedToPrivate", toUserId: recipient.id, noteIds: [sharedSource.id]
+  const sent = await sendDirect(sender, {
+    type: "sendSharedToPrivate", toUserId: recipient.id, noteIds: [sharedSource.id],
+    operationId: "ProvenanceOffer0001"
   });
-  const pending = pendingFor("Provenance shared source");
-  assert.ok(pending);
-  assert.equal(pending.notes[0].note.creationTypeId, "document",
+  assert.equal(sent.type, "privateTransferApplied");
+  const offer = outboxState(sender).offers.ProvenanceOffer0001;
+  assert.ok(offer);
+  assert.equal(offer.transfer.notes[0].note.creationTypeId, "document",
     "shared→private packing keeps validated provenance");
-  await privateStore.acceptTransfer(pending.id, recipient.id);
+  await acceptDirect("ProvenanceOffer0001");
   const recipientPage = privateStore.findActive(recipient.id);
   const privateCopy = Object.values(privateStore.read(recipientPage).notes)
     .find(note => note.body === "# Provenance shared source\n\nBody");
@@ -496,8 +526,9 @@ test("creation provenance survives shared→private and private→shared transfe
   assert.equal(privateCopy.creationTypeId, "document",
     "shared→private acceptance preserves provenance in private storage");
 
-  const gmPage = privateStore.findActive(gm.id) ?? await privateStore.createFor(gm);
-  const workspace = privateStore.read(gmPage);
+  game.user = sender;
+  const senderPage = privateStore.activeFor(sender.id);
+  const workspace = privateStore.inspectWorkspace(senderPage).workspace;
   const made = privateStore.makeNote({
     body: "# Provenance private source\n\nBody",
     noteId: "ProvenancePublish1",
@@ -510,23 +541,29 @@ test("creation provenance survives shared→private and private→shared transfe
   });
   workspace.notes[made.note.id] = made.note;
   workspace.layout.cards[made.note.id] = made.card;
-  await privateStore.save(gmPage, workspace, privateStore.flags(gmPage).rev ?? 0);
-  await requestWrite({ type: "publishPrivateNotes", operationId: "PublishProvenance12B2",
-    noteIds: [made.note.id] });
+  const status = privateStore.inspectWorkspace(senderPage);
+  await privateStore.save(senderPage, workspace, status.rev);
+  const publishedReply = await sendDirect(sender, {
+    type: "publishPrivateNotes", operationId: "PublishProvenance12B",
+    noteIds: [made.note.id]
+  });
+  assert.equal(publishedReply.type, "publishApplied");
   const published = sharedBody("# Provenance private source\n\nBody");
   assert.ok(published);
   assert.equal(published.system.creationTypeId, "profile",
     "private→shared publishing keeps provenance outside the appearance envelope");
 
   const legacy = await makeSharedNote("# Provenance-free source\n\nOld body", { x: 1500, y: 900 });
-  await requestWrite({
-    type: "sendSharedToPrivate", toUserId: recipient.id, noteIds: [legacy.id]
+  const legacySent = await sendDirect(sender, {
+    type: "sendSharedToPrivate", toUserId: recipient.id, noteIds: [legacy.id],
+    operationId: "LegacyProvenanceOffer"
   });
-  const legacyPending = pendingFor("Provenance-free source");
-  assert.ok(legacyPending);
-  assert.equal(Object.hasOwn(legacyPending.notes[0].note, "creationTypeId"), false,
+  assert.equal(legacySent.type, "privateTransferApplied");
+  const legacyOffer = outboxState(sender).offers.LegacyProvenanceOffer;
+  assert.ok(legacyOffer);
+  assert.equal(Object.hasOwn(legacyOffer.transfer.notes[0].note, "creationTypeId"), false,
     "old shared notes without provenance still pack");
-  await privateStore.acceptTransfer(legacyPending.id, recipient.id);
+  await acceptDirect("LegacyProvenanceOffer");
   const legacyCopy = Object.values(privateStore.read(privateStore.findActive(recipient.id)).notes)
     .find(note => note.body === "# Provenance-free source\n\nOld body");
   assert.ok(legacyCopy, "old notes without provenance still transfer");
@@ -535,77 +572,92 @@ test("creation provenance survives shared→private and private→shared transfe
 
 test("an oversized shared transfer is rejected without a pending offer", async () => {
   const source = await makeSharedNote("x".repeat(MAX_TRANSFER_TEXT + 1), { x: 1200, y: 1200 });
-  const pendingBefore = Object.keys(privateStore.transfers()).length;
-  const warnings = warnCount();
-  await requestWrite({
-    type: "sendSharedToPrivate", toUserId: recipient.id, noteIds: [source.id]
+  const offerCountBefore = Object.keys(outboxState(sender).offers).length;
+  const rejected = await sendDirect(sender, {
+    type: "sendSharedToPrivate", toUserId: recipient.id, noteIds: [source.id],
+    operationId: "OversizedDirectOffer"
   });
-  assert.ok(warnCount() > warnings);
-  assert.equal(Object.keys(privateStore.transfers()).length, pendingBefore);
+  assert.equal(rejected.type, "privateTransferRejected");
+  assert.equal(rejected.reason, "tooLarge");
+  assert.equal(Object.keys(outboxState(sender).offers).length, offerCountBefore);
+  game.user = recipient;
+  assert.equal(privateStore.directInbox().some(item =>
+    item.operationId === "OversizedDirectOffer"), false);
 });
 
-test("persistent inbox failures keep shared and private offers retryable once", async () => {
+test("persistent outbox failures keep shared and private offers retryable once", async () => {
   const sharedSource = await makeSharedNote("# Inbox failure shared", { x: 900, y: 680 });
-  const senderPage = await privateStore.createFor(gm);
-  const workspace = privateStore.read(senderPage);
-  const made = privateStore.makeNote({ body: "# Inbox failure private",
+  const senderPage = privateStore.activeFor(sender.id);
+  game.user = sender;
+  const workspace = privateStore.inspectWorkspace(senderPage).workspace;
+  const made = privateStore.makeNote({
+    body: "# Inbox failure private",
     noteId: "InboxFailurePrivate1", x: 220, y: 220,
-    cards: workspace.layout.cards, subBoards: workspace.layout.subBoards });
+    cards: workspace.layout.cards, subBoards: workspace.layout.subBoards
+  });
   workspace.notes[made.note.id] = made.note;
   workspace.layout.cards[made.note.id] = made.card;
-  await privateStore.save(senderPage, workspace, privateStore.flags(senderPage).rev ?? 0);
-  const container = privateStore.container();
-  const originalUpdate = container.update.bind(container);
-  const acks = [];
-  const hookId = Hooks.on("journalinatorWriteApplied", message => acks.push(message));
+  const saveStatus = privateStore.inspectWorkspace(senderPage);
+  await privateStore.save(senderPage, workspace, saveStatus.rev);
+  const outbox = outboxPage(sender);
+  const originalUpdate = outbox.update.bind(outbox);
+  const restore = () => { outbox.update = originalUpdate; };
   try {
-    for (const [type, sourceId, operationId, handler] of [
-      ["sendPrivateTransfer", made.note.id, "PersistPrivateOffer1", handlePrivateTransferMessage],
-      ["sendSharedToPrivate", sharedSource.id, "PersistSharedOffer01", handleSharedTransferMessage]
+    for (const [type, sourceId, operationId, expectedBody, marker] of [
+      ["sendPrivateTransfer", made.note.id, "PersistPrivateOffer1", "# Inbox failure private", "private"],
+      ["sendSharedToPrivate", sharedSource.id, "PersistSharedOffer01", "# Inbox failure shared", "shared"]
     ]) {
       const request = { type, toUserId: recipient.id, noteIds: [sourceId], operationId };
-      container.update = async changes => {
-        if (Object.keys(changes).some(key => key.includes(`transfers.${operationId}`))) {
-          throw new Error("persistent inbox write failure");
+      outbox.update = async (changes, options) => {
+        if (Object.keys(changes).some(key => key.includes(`offers.${operationId}`))) {
+          throw new Error("persistent outbox write failure");
         }
-        return originalUpdate(changes);
+        return originalUpdate(changes, options);
       };
-      await handler(request, gm.id);
-      await handler(request, gm.id);
-      assert.equal(privateStore.transfer(operationId), null);
-      assert.equal(privateStore.sentTransferReceipt(operationId), null);
-      assert.equal(acks.filter(message => message.operationId === operationId).length, 0,
-        "no success acknowledgement follows a persistent storage failure");
-      assert.ok(type === "sendPrivateTransfer"
-        ? privateStore.read(senderPage).notes[sourceId]
-        : containers.shared.pages.get(sourceId), "the source remains intact");
-      container.update = originalUpdate;
-      await handler(request, gm.id);
-      assert.equal(privateStore.pendingTransfers(recipient.id)
-        .filter(record => record.id === operationId).length, 1);
-      await handler(request, gm.id);
-      assert.equal(privateStore.pendingTransfers(recipient.id)
-        .filter(record => record.id === operationId).length, 1);
+      game.user = sender;
+      const first = await socket.requestEditReply(request);
+      const second = await socket.requestEditReply(request);
+      assert.equal(first.type, "privateTransferRejected");
+      assert.equal(second.type, "privateTransferRejected");
+      assert.equal(outboxState(sender).offers[operationId], undefined);
+      restore();
+      const restored = await socket.requestEditReply(request);
+      assert.equal(restored.type, "privateTransferApplied");
+      assert.equal(outboxState(sender).offers[operationId].transfer.notes[0].note.body,
+        expectedBody);
+      game.user = recipient;
+      const item = privateStore.directInbox().find(entry => entry.operationId === operationId);
+      assert.ok(item);
+      const accepted = await socket.requestEditReply({
+        type: "acceptPrivateTransfer", transferId: item.id, fingerprint: item.fingerprint
+      });
+      assert.equal(accepted.type, "privateTransferApplied");
+      await sendDirect(sender, request);
+      game.user = recipient;
+      assert.equal(privateStore.directInbox().some(entry => entry.operationId === operationId), false,
+        `${marker} accepted offer does not reappear on a late sender retry`);
     }
-    for (const [type, sourceId, uncertainId, handler] of [
-      ["sendPrivateTransfer", made.note.id, "AmbiguousInboxOffer1", handlePrivateTransferMessage],
-      ["sendSharedToPrivate", sharedSource.id, "AmbiguousSharedOffer1", handleSharedTransferMessage]
+
+    for (const [type, sourceId, operationId, expectedBody] of [
+      ["sendPrivateTransfer", made.note.id, "AmbiguousInboxOffer1", "# Inbox failure private"],
+      ["sendSharedToPrivate", sharedSource.id, "AmbiguousSharedOffer1", "# Inbox failure shared"]
     ]) {
-      const ambiguous = { type, toUserId: recipient.id,
-        noteIds: [sourceId], operationId: uncertainId };
-      container.update = async changes => {
-        await originalUpdate(changes);
-        throw new Error("acknowledgement lost after inbox write");
+      const request = { type, toUserId: recipient.id, noteIds: [sourceId], operationId };
+      outbox.update = async (changes, options) => {
+        if (Object.keys(changes).some(key => key.includes(`offers.${operationId}`))) {
+          await originalUpdate(changes, options);
+          throw new Error("outbox acknowledgement lost");
+        }
+        return originalUpdate(changes, options);
       };
-      await handler(ambiguous, gm.id);
-      assert.equal(acks.filter(message => message.operationId === uncertainId).length, 0,
-        "an unverified offer cannot report success after a lost acknowledgement");
-      assert.equal(privateStore.pendingTransfers(recipient.id)
-        .filter(record => record.id === uncertainId).length, 0,
-        "an unverified offer stays out of the recipient inbox");
-      await assert.rejects(privateStore.acceptTransfer(uncertainId, recipient.id));
-      await assert.rejects(privateStore.declineTransfer(uncertainId, recipient.id));
-      const offeredBody = privateStore.rawTransfers()[uncertainId].notes[0].note.body;
+      game.user = sender;
+      const uncertain = await socket.requestEditReply(request);
+      assert.equal(uncertain.type, "privateTransferApplied",
+        "a verified persisted outbox write is reported honestly despite the lost ack");
+      assert.equal(outboxState(sender).offers[operationId].transfer.notes[0].note.body,
+        expectedBody);
+      restore();
+
       if (type === "sendPrivateTransfer") {
         const changed = privateStore.inspectWorkspace(senderPage);
         changed.workspace.notes[made.note.id].body = "# edited after sending private offer";
@@ -613,58 +665,24 @@ test("persistent inbox failures keep shared and private offers retryable once", 
       } else {
         await sharedSource.update({ "system.body": "# edited after sending shared offer" });
       }
-      container.update = originalUpdate;
-      await handler(ambiguous, gm.id);
-      assert.equal(privateStore.pendingTransfers(recipient.id)
-        .filter(record => record.id === uncertainId).length, 1);
-      assert.equal(privateStore.transfer(uncertainId).notes[0].note.body, offeredBody,
-        "retry confirms the original offer snapshot after its source changes");
-      assert.ok(acks.some(message => message.operationId === uncertainId));
-      if (type === "sendPrivateTransfer") {
-        const page = privateStore.findActive(recipient.id);
-        const beforeNotes = Object.keys(privateStore.read(page).notes).length;
-        await privateStore.acceptTransfer(uncertainId, recipient.id);
-        assert.equal(Object.keys(privateStore.read(page).notes).length, beforeNotes + 1);
-        await handler(ambiguous, gm.id);
-        assert.equal(Object.keys(privateStore.read(page).notes).length, beforeNotes + 1);
-      } else {
-        await privateStore.declineTransfer(uncertainId, recipient.id);
-        await handler(ambiguous, gm.id);
-      }
-      assert.equal(privateStore.pendingTransfers(recipient.id)
-        .filter(record => record.id === uncertainId).length, 0,
-        "a consumed offer never resurfaces on sender retry");
-    }
-    for (const id of ["PersistPrivateOffer1", "PersistSharedOffer01",
-      "AmbiguousInboxOffer1", "AmbiguousSharedOffer1"]) {
-      await privateStore.removeTransfer(id);
-    }
-    for (const [persistKind, operationId] of [
-      ["receipt", "ReceiptOnlyOffer01"], ["offer", "OfferOnlyRecord01"]
-    ]) {
-      const request = { type: "sendPrivateTransfer", toUserId: recipient.id,
-        noteIds: [made.note.id], operationId };
-      container.update = async changes => {
-        const partial = Object.fromEntries(Object.entries(changes).filter(([key]) =>
-          persistKind === "receipt"
-            ? key.includes("sentTransferReceipts")
-            : key.includes(`transfers.${operationId}`)));
-        await originalUpdate(partial);
-        throw new Error("partially persisted inbox write");
-      };
-      await handlePrivateTransferMessage(request, gm.id);
-      assert.equal(acks.filter(message => message.operationId === operationId).length, 0);
-      container.update = originalUpdate;
-      await handlePrivateTransferMessage(request, gm.id);
-      assert.equal(privateStore.pendingTransfers(recipient.id)
-        .filter(record => record.id === operationId).length, 1);
-      assert.equal(privateStore.sentTransferReceipt(operationId)?.verified, true);
-      await handlePrivateTransferMessage(request, gm.id);
-      assert.equal(privateStore.pendingTransfers(recipient.id)
-        .filter(record => record.id === operationId).length, 1);
+      const retried = await sendDirect(sender, request);
+      assert.equal(retried.type, "privateTransferApplied");
+      assert.equal(outboxState(sender).offers[operationId].transfer.notes[0].note.body,
+        expectedBody, "retry keeps the original offer snapshot after its source changes");
+      game.user = recipient;
+      const inboxItem = privateStore.directInbox().find(entry => entry.operationId === operationId);
+      assert.ok(inboxItem);
+      const accepted = await socket.requestEditReply({
+        type: "acceptPrivateTransfer", transferId: inboxItem.id, fingerprint: inboxItem.fingerprint
+      });
+      assert.equal(accepted.type, "privateTransferApplied");
+      const page = privateStore.findActive(recipient.id);
+      const noteCount = Object.keys(privateStore.read(page).notes).length;
+      await sendDirect(sender, request);
+      assert.equal(Object.keys(privateStore.read(page).notes).length, noteCount,
+        "a consumed offer never duplicates its import on sender retry");
     }
   } finally {
-    container.update = originalUpdate;
-    Hooks.off("journalinatorWriteApplied", hookId);
+    restore();
   }
 });

@@ -14,7 +14,13 @@
  */
 import { LIMITS, mutationError } from "./types.mjs";
 import { jsonBytes, validateEnvelopeForWrite, validateTarget } from "./schema.mjs";
-import { nextEnvelopeFromPlan, planAppearancePatch } from "./storage.mjs";
+import { nextEnvelopeFromPlan, planAppearancePatch, recentRequestReplay } from "./storage.mjs";
+import { recordDirectAppearanceWrite } from "../direct-history-appearance.mjs";
+
+function cloneRaw(value) {
+  if (value === undefined || value === null) return null;
+  return JSON.parse(JSON.stringify(value));
+}
 
 const BACKGROUND_CATEGORIES = Object.freeze(["background"]);
 
@@ -72,6 +78,34 @@ export function planDirectSharedBackground({
   const pageCheck = validatePage(page, canonical, { isGM, isBoundLayoutPage });
   if (!pageCheck.ok) return pageCheck;
 
+  if (typeof requestId === "string" && requestId && requestId !== "plan") {
+    const storedEnvelope = page.system?.appearance ?? null;
+    const replay = recentRequestReplay(storedEnvelope, requestId);
+    if (replay) {
+      // Replay only the exact patch that already landed. A reused request id with a different
+      // patch must fall through to normal revision validation instead of looking idempotent.
+      const check = planAppearancePatch({
+        target: canonical,
+        rawEnvelope: storedEnvelope,
+        patch,
+        expectedRevision: replay.revision,
+        leasePresent: true,
+        actorId,
+        aggregateKey: "shared-background"
+      });
+      if (check.ok && !check.changed) {
+        return {
+          ok: true,
+          changed: false,
+          replayed: true,
+          revision: replay.revision,
+          envelope: replay,
+          changes: {}
+        };
+      }
+    }
+  }
+
   const revision = expectedRevision === null
     ? null
     : (Number.isInteger(expectedRevision) ? expectedRevision : 0);
@@ -127,7 +161,7 @@ export function planDirectSharedBackground({
  */
 export async function applyDirectSharedBackground(page, {
   target, patch, expectedRevision = 0, actorId = null,
-  requestId = requestIdFor(), isGM = undefined, isBoundLayoutPage = null
+  requestId = requestIdFor(), isGM = undefined, isBoundLayoutPage = null, historyGroup = null
 } = {}) {
   const checkedTarget = validateTarget(target);
   if (!checkedTarget.ok) return fail("invalid");
@@ -141,6 +175,7 @@ export async function applyDirectSharedBackground(page, {
   });
   if (!plan.ok || !plan.changed) return plan;
   const envelope = plan.envelope;
+  const beforeEnvelope = cloneRaw(page.system?.appearance);
   try {
     await page.update({ "system.appearance": envelope });
   } catch (error) {
@@ -155,5 +190,9 @@ export async function applyDirectSharedBackground(page, {
       revision: Number.isInteger(stored?.revision) ? stored.revision : 0
     });
   }
+  recordDirectAppearanceWrite({
+    page, target: "layout", noteId: null, path: "appearance",
+    before: beforeEnvelope, after: cloneRaw(stored), actorId, group: historyGroup
+  });
   return { ok: true, changed: true, revision: envelope.revision, envelope };
 }

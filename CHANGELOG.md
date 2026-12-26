@@ -1,5 +1,12 @@
 # Journalinator Patch Notes
 
+## 0.14.3 — Independent editing and recovery fixes
+
+- Independent editing is now the only way to edit the Main desk. The GM can enable “Allow players to edit the Main desk” during setup or in world settings. This grants participating players ownership of all Main desk notes. Turning it off restores the recorded permissions.
+- Undo and Redo now cover grouped pin deletions, shared appearance changes and more thread edits. After cutting from the Main desk to a private desk, you can undo the source removal separately.
+- A failed save keeps the private editor open. If a desk is reassigned during editing, Journalinator releases the old lock and keeps a local recovery draft.
+- Shared appearance presets work without a connected GM. The unavailable GM force-unlock button is hidden. Editing locks still expire automatically.
+
 ## 0.14.2 — Pin, dialog and undo fixes
 
 - Note pins placed on notes are now canonical card anchors, including pins dragged onto a note or dropped from the Pin tool. Direct-mode single deletion handles minor anchors and attached board pins, restores their dependent links, and records complete pin-link groups as one Undo step; path-pin merges keep their links.

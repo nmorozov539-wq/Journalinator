@@ -14,6 +14,7 @@ for (const key of ["Event", "KeyboardEvent", "MouseEvent", "Node", "HTMLElement"
 const gm = makeUser("CorrectionGM0001", { isGM: true });
 const env = installFoundry({ user: gm, users: [gm] });
 const containers = await makeContainers(env);
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
 foundry.applications = { api: { DialogV2: {
   confirm: async () => true, prompt: async () => null, wait: async () => null
 } } };
@@ -498,9 +499,8 @@ test("R5 free-pin-only Copy travels from the private canvas to the shared canvas
   }
 });
 
-test("S2 close and clipboard replacement during post-destination source validation retain originals", async () => {
-  const { bindMessageHandler } = await import("../scripts/socket/transport.mjs");
-  const { handleMessage } = await import("../scripts/socket/router.mjs");
+test("S2 close and clipboard replacement during destination import retain originals", async () => {
+  const { default: PrivateWorkspace } = await import("../scripts/app/private-workspace.mjs");
   try {
     for (const variant of ["close", "copy", "cut"]) {
       const note = await sharedNote(`# S2 ${variant}`);
@@ -522,28 +522,29 @@ test("S2 close and clipboard replacement during post-destination source validati
         noteIds: [note.id], freePinIds: []
       };
       const oldState = clipboardService.setCut({ origin: "shared", transfer, expectation, source });
+      const privatePage = await privateStore.createFor(gm);
+      const privateStatus = privateStore.inspectWorkspace(privatePage);
+      privateStatus.workspace.layout.subBoards = structuredClone(TEST_SUB_BOARDS);
+      await privateStore.save(privatePage, privateStatus.workspace, privateStatus.rev);
+      const workspace = new PrivateWorkspace({});
+      workspace.setPage(privatePage);
       let validations = 0;
       let release;
       let started;
       const pending = new Promise(resolve => { release = resolve; });
       const began = new Promise(resolve => { started = resolve; });
-      bindMessageHandler(async (message, sender) => {
-        if (message.type === "clipboardValidateSource" && ++validations === 2) {
-          started();
-          await pending;
-        }
-        return handleMessage(message, sender);
-      });
-      const canvas = fakeCanvas();
-      let imports = 0;
-      const destination = {
-        page: { id: `S2Destination${variant}` }, canvas,
-        importClipboardTransfer: async () => {
-          imports += 1;
-          return { ok: true, noteIds: [`S2DestNote${variant}`], freePinRefs: [] };
-        }
+      const originalImport = workspace.importClipboardTransfer.bind(workspace);
+      workspace.importClipboardTransfer = async (...args) => {
+        validations += 1;
+        started();
+        await pending;
+        return originalImport(...args);
       };
-      const host = { element: canvas.root, _currentView: () => "private", _privateWorkspace: () => destination };
+      const canvas = fakeCanvas();
+      const host = {
+        element: canvas.root, _currentView: () => "private",
+        _privateWorkspace: () => workspace
+      };
       const controller = createClipboardController(host, { document });
       let newerIntent = null;
       try {
@@ -560,8 +561,9 @@ test("S2 close and clipboard replacement during post-destination source validati
         }
         release();
         const result = await operation;
-        assert.equal(result.cancelled, true, `${variant}: old operation reports cancellation`);
-        assert.equal(imports, 1, `${variant}: destination copy was already confirmed`);
+        assert.equal(result.cancelled, true,
+          `${variant}: old operation reports cancellation ${JSON.stringify({ ok: result.ok, reason: result.reason })}`);
+        assert.equal(validations, 1, `${variant}: destination copy was already confirmed`);
         assert.equal(notesStore.getSharedPage(note.id).system.deleted ?? null, null,
           `${variant}: shared original is retained`);
         assert.equal(clipboardService.isCut, variant === "cut",
@@ -572,10 +574,11 @@ test("S2 close and clipboard replacement during post-destination source validati
         }
       } finally {
         controller.dispose();
+        workspace.destroy();
+        await cleanupPage(privatePage);
       }
     }
   } finally {
-    bindMessageHandler(handleMessage);
     clipboardService.clear();
   }
 });
@@ -675,6 +678,7 @@ test("S3 shared stamp edited before Paste rejects without destination writes", a
 });
 
 test("S3 shared stamp edited after destination confirmation retains the changed source", async () => {
+  const { default: PrivateWorkspace } = await import("../scripts/app/private-workspace.mjs");
   const note = await sharedNote("# Shared after stamp");
   const layoutPageId = containers.ids.layoutPage;
   await containers.shared.pages.get(layoutPageId).update({
@@ -693,20 +697,24 @@ test("S3 shared stamp edited after destination confirmation retains the changed 
   const source = { kind: "shared", userId: gm.id, worldId: game.world.id, noteIds: [note.id], freePinIds: [] };
   const state = clipboardService.setCut({ origin: "shared", transfer, expectation, source });
   const canvas = fakeCanvas();
-  const destination = {
-    page: { id: "S3AfterPrivate01" }, canvas,
-    async importClipboardTransfer() {
-      await containers.shared.pages.get(layoutPageId).update({
-        "system.labels.stampLater": { noteId: note.id, stamp: "banner", corner: "bottom-right", text: "", x: 0, y: 0, size: 12, color: "" }
-      });
-      return { ok: true, noteIds: ["S3AfterDestNote"], freePinRefs: [] };
-    }
+  const privatePage = await privateStore.createFor(gm);
+  const privateStatus = privateStore.inspectWorkspace(privatePage);
+  privateStatus.workspace.layout.subBoards = structuredClone(TEST_SUB_BOARDS);
+  await privateStore.save(privatePage, privateStatus.workspace, privateStatus.rev);
+  const workspace = new PrivateWorkspace({});
+  workspace.setPage(privatePage);
+  const originalImport = workspace.importClipboardTransfer.bind(workspace);
+  workspace.importClipboardTransfer = async (...args) => {
+    await containers.shared.pages.get(layoutPageId).update({
+      "system.labels.stampLater": { noteId: note.id, stamp: "banner", corner: "bottom-right", text: "", x: 0, y: 0, size: 12, color: "" }
+    });
+    return originalImport(...args);
   };
-  const host = { element: canvas.root, _currentView: () => "private", _privateWorkspace: () => destination };
+  const host = { element: canvas.root, _currentView: () => "private", _privateWorkspace: () => workspace };
   const controller = createClipboardController(host, { document });
   try {
     const result = await controller.pasteState(state, host, canvas);
-    assert.equal(result.ok, true);
+    assert.equal(result.ok, true, JSON.stringify({ ok: result.ok, reason: result.reason }));
     assert.equal(result.cleanupFailed, true);
     assert.equal(notesStore.getSharedPage(note.id).system.deleted ?? null, null,
       "changed shared source remains live");
@@ -714,6 +722,8 @@ test("S3 shared stamp edited after destination confirmation retains the changed 
     assert.equal(clipboardService.isCut, false, "stale Cut is disarmed");
   } finally {
     controller.dispose();
+    workspace.destroy();
+    await cleanupPage(privatePage);
   }
 });
 

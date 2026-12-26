@@ -3,20 +3,18 @@ import {
   deskBindingDeclared, resolveDeskBinding, resolveLayoutPage
 } from "../store/desk-binding.mjs";
 import {
-  MAIN_ANCHOR_ID, canonicalizeMainAnchors, collectAnchorRefs, defaultMainAnchor,
-  mergeNearbyMinorAnchors, promoteLegacyLinkAnchors, pruneAnchorRegistry, validAnchorId
+  MAIN_ANCHOR_ID, defaultMainAnchor, validAnchorId
 } from "../anchors.mjs";
 import { isLinkColor, normalizeLinkColor } from "../link-colors.mjs";
 import { noteImagePath } from "../image-url.mjs";
 import { isSafeObjectKey } from "../board/keys.mjs";
 import { cardBox as sharedCardBox } from "../board/geometry.mjs";
-import { applyFoundryChanges, readLinks } from "../board/link-store.mjs";
-import { planAnchorPrune } from "../board/link-anchors.mjs";
+import { applyFoundryChanges } from "../board/link-store.mjs";
 import { isFont, isPaper } from "../skins/registry.mjs";
 import { layoutSchemaProblem, noteSchemaProblem } from "../store/schema-guard.mjs";
 import { assertUnlocked, isLeaseValid } from "../edit-session.mjs";
 import { t } from "../i18n.mjs";
-import { MAX_ROUTE_ANCHORS, removeRouteWaypointsFor } from "../route-notes.mjs";
+import { MAX_ROUTE_ANCHORS } from "../route-notes.mjs";
 import {
   LINK_ENDS, LINK_MATERIALS, LINK_PATTERNS, LINK_SLACK, LINK_THICKNESS,
   MAX_CARD_ANCHORS, PIN_STYLES, sanitizeCardAnchors
@@ -51,37 +49,6 @@ const GEOMETRY_KEYS = new Set(["sizing", "autoSizeOrigin", "x", "y"]);
 const SIZING_KEYS = new Set(["mode", "width", "minHeight"]);
 const ORIGIN_KEYS = new Set(["x", "y"]);
 
-/** Mutating whole-note protocol commands; all serialized through the GM write queue. */
-export const EDIT_COMMAND_TYPES = new Set([
-  "createNote", "beginNoteEdit", "noteEditHeartbeat", "previewNoteBody", "saveNoteBody",
-  "saveNoteAppearance", "applyAppearance", "endNoteEdit", "forceUnlockNote",
-  "requestNoteEditState", "resolveSaveClaim"
-]);
-
-/**
- * Legacy switch commands that belong to a private workspace, not the shared journal. They stay
- * available while incompatible shared data makes the shared board read-only.
- */
-export const PRIVATE_WORKSPACE_TYPES = new Set(["privateCreate", "privateAccept", "privateDecline"]);
-
-/** Targeted reply types resolved by `requestEditReply` before the GM-only gate. */
-export const EDIT_REPLY_TYPES = new Set([
-  "cardLayersApplied", "cardLayersRejected",
-  "noteCreated", "noteCreateRejected", "noteEditGranted", "noteEditDenied",
-  "noteEditHeartbeatAck", "noteEditHeartbeatRejected", "noteSaveAck", "noteSaveRejected", "noteAppearanceAck",
-  "noteAppearanceRejected", "appearanceApplied", "appearanceRejected",
-  "noteSaveClaimResolved", "saveClaimResolved",
-  "noteEditEnded", "noteEditForced", "noteEditState",
-  "clipboardPasteApplied", "clipboardMoveApplied", "clipboardSourceRemoved",
-  "clipboardSourceValid", "clipboardStatusResult", "clipboardRejected",
-  "privateSaveApplied", "privateSaveRejected"
-]);
-
-/** Clipboard commands that use the same targeted request/reply lifecycle as edit commands. */
-export const CLIPBOARD_COMMAND_TYPES = new Set([
-  "clipboardPasteShared", "clipboardMoveShared", "clipboardRemoveShared",
-  "clipboardValidateSource", "clipboardStatus"
-]);
 /** Notification hook wired to the transport at module entry; core never emits sockets itself. */
 let notifyHandler = null;
 
@@ -109,58 +76,6 @@ export function isObject(value) {
 
 export function senderIsGM(senderUserId) {
   return !!game.users.get(senderUserId)?.isGM;
-}
-export function rawAttachmentState(notePage) {
-  const system = notePage?._source?.system ?? notePage?.system ?? {};
-  const present = Object.hasOwn(system, "attachment");
-  return {
-    attachment: present ? deepClone(system.attachment) : undefined,
-    attachmentPresent: present
-  };
-}
-
-/** Exact deletion-field presence/value, including an explicitly absent key. */
-export function rawDeletedState(notePage) {
-  const system = notePage?._source?.system ?? notePage?.system ?? {};
-  const present = Object.hasOwn(system, "deleted");
-  return {
-    deleted: present ? deepClone(system.deleted) : undefined,
-    deletedPresent: present
-  };
-}
-
-export function deletedRestoreChanges(state, current) {
-  if (!state?.deletedPresent) return { "system.-=deleted": null };
-  return objectRestoreChanges("system.deleted", current, state.deleted);
-}
-
-/** Update payload that restores an attachment exactly, including removing an absent key. */
-export function attachmentRestoreChanges(state, current) {
-  if (!state.attachmentPresent) return { "system.-=attachment": null };
-  return objectRestoreChanges("system.attachment", current, state.attachment);
-}
-
-/**
- * Restores a plain object exactly under Foundry's recursive-merge update semantics: keys added
- * since `current` are deleted explicitly before the captured value is merged back in.
- */
-export function objectRestoreChanges(prefix, current, target) {
-  const changes = {};
-  const next = target && typeof target === "object" ? target : {};
-  for (const key of Object.keys(current ?? {})) {
-    // Delete every own key absent from the target, not only anchor-shaped ids. Unsafe keys
-    // cannot be interpolated into a dotted path and are left to the whole-object restore.
-    if (isSafeObjectKey(key) && !Object.hasOwn(next, key)) {
-      changes[`${prefix}.-=${key}`] = null;
-    }
-  }
-  changes[prefix] = deepClone(target);
-  return changes;
-}
-
-/** Exact registry restore, with deletion markers for anchors created after the snapshot. */
-export function anchorRestoreChanges(noteId, current, target) {
-  return objectRestoreChanges(`system.cards.${noteId}.anchors`, current, target ?? {});
 }
 /**
  * Keeps only the cosmetic/endpoint fields a link editor is allowed to change, with validated
@@ -294,19 +209,6 @@ export function addMainAnchor(anchors, authorId) {
   return clean;
 }
 
-/** All requested ids must be live shared notes; nothing is written if one is missing/secret. */
-export function liveSharedNotePages(shared, noteIds) {
-  if (!Array.isArray(noteIds) || !noteIds.length || noteIds.length > MAX_NOTE_BATCH) return null;
-  const pages = [];
-  for (const noteId of noteIds) {
-    if (typeof noteId !== "string") return null;
-    const page = shared.pages.get(noteId);
-    if (!page || page.type !== `${MODULE_ID}.note` || page.system.deleted) return null;
-    pages.push(page);
-  }
-  return pages;
-}
-
 /** Every live shared note page, in deterministic document order. */
 export function liveSharedNoteList(shared) {
   return [...(shared?.pages?.values?.() ?? [])]
@@ -337,172 +239,27 @@ export function cardBox(note, card) {
 }
 
 /**
- * Captures shared link arrays that reference `noteId` as a route waypoint and the cleaned arrays.
- * Includes trashed owners: their links return on restore, so the waypoint must be gone from the
- * stored array too. Only route entries are removed; every link (and its id/endpoints) survives.
- */
-export function routeWaypointCleanup(shared, noteId) {
-  const before = [];
-  const updates = [];
-  for (const sourcePage of allSharedNoteList(shared)) {
-    const links = readLinks(sourcePage);
-    let touched = false;
-    const next = links.map(link => {
-      const routes = Array.isArray(link.routeAnchors) ? link.routeAnchors : [];
-      if (!routes.some(entry => entry?.noteId === noteId)) return link;
-      touched = true;
-      return { ...link, routeAnchors: removeRouteWaypointsFor(routes, noteId) };
-    });
-    if (!touched) continue;
-    before.push({ noteId: sourcePage.id, links: deepClone(links) });
-    updates.push({ noteId: sourcePage.id, links: next });
-  }
-  return { before, updates };
-}
-/**
  * T4b cleanup deferral. A whole-note lease must block every write that touches the note, including
  * incidental anchor cleanup triggered by an unrelated edit. Cleanup is idempotent and safe to
  * defer, so a locked note is skipped here and a later normalize/cleanup pass picks it up once the
  * lease ends.
  */
-function cleanupUnlocked(noteId) {
-  return assertUnlocked([noteId]).ok;
+let directPeerLockProbe = null;
+
+/** Registered by the direct editor so shared write gates also honor peer-visible edit leases. */
+export function bindDirectPeerLockProbe(probe) {
+  directPeerLockProbe = typeof probe === "function" ? probe : null;
 }
 
-/**
- * Removes unreferenced minor anchors from every live shared card in one layout write. Reference
- * collection uses *all* shared notes (including trashed ones) because restoring a note brings its
- * links back; only the layout is updated. Notes with a live lease are left untouched.
- */
-export async function pruneSharedAnchors(shared, layout = layoutPage(shared), linkOverride = null) {
-  if (!layout) return;
-  // Keyed pages must never be rewritten as legacy link arrays. Anchor cleanup is a keyed layout
-  // operation only; promotion/merge of legacy anchors is a v0-only concern.
-  const keyed = allSharedNoteList(shared).some(page =>
-    Number(page?.system?.linkStorageVersion) >= 1);
-  if (keyed) {
-    const skipNoteIds = new Set(allSharedNoteList(shared)
-      .map(page => page.id)
-      .filter(noteId => !cleanupUnlocked(noteId)));
-    const changes = planAnchorPrune(allSharedNoteList(shared), layout, { skipNoteIds });
-    if (Object.keys(changes).length) await layout.update(changes);
-    return;
-  }
-  // A Foundry page update can resolve before the collection exposes its new links. Use the
-  // exact array we just wrote when pruning after a link edit or deletion.
-  const notes = allSharedNoteList(shared).map(page => page.id === linkOverride?.noteId
-    ? { _id: page.id, system: { links: linkOverride.links } } : page);
-  const lockedNotes = notes.filter(note => {
-    const noteId = note?._id ?? note?.id;
-    return noteId && !cleanupUnlocked(noteId);
-  });
-  if (lockedNotes.length) {
-    // With any card leased, run a reference-only minor-anchor prune. Main/legacy alias folding
-    // requires rewriting links and must wait until every affected card can be written.
-    const refs = collectAnchorRefs(notes);
-    const updates = {};
-    for (const [noteId, card] of Object.entries(layout.system.cards ?? {})) {
-      if (!cleanupUnlocked(noteId)) continue;
-      const anchors = card?.anchors ?? {};
-      let changed = false;
-      const next = { ...anchors };
-      for (const [anchorId, anchor] of Object.entries(anchors)) {
-        if (anchor?.kind === "main") continue;
-        if (validAnchorId(anchorId) && !refs.get(noteId)?.has(anchorId)) {
-          delete next[anchorId];
-          updates[`system.cards.${noteId}.anchors.-=${anchorId}`] = null;
-          changed = true;
-        }
-      }
-      if (changed) updates[`system.cards.${noteId}.anchors`] = next;
-    }
-    if (Object.keys(updates).length) await layout.update(updates);
-    return;
-  }
-  // Promote legacy point-only endpoints first, so old links stop rendering as small SVG dots and
-  // join the normal pin system. This may create anchors; the merge below then folds any that land
-  // on the same physical point.
-  const promoted = pinsEnabled()
-    ? promoteLegacyLinkAnchors(layout.system.cards ?? {}, notes)
-    : { cards: layout.system.cards ?? {}, changed: [], links: [] };
-  const promotedLinks = new Map(promoted.links.map(entry => [entry.noteId, entry.links]));
-  const promotedNotes = promotedLinks.size
-    ? notes.map(note => {
-      const noteId = note?._id ?? note?.id;
-      const links = promotedLinks.get(noteId);
-      return links ? { ...note, system: { ...(note.system ?? {}), links } } : note;
-    })
-    : notes;
-  for (const { noteId, links } of promoted.links) {
-    const page = shared.pages.get(noteId);
-    if (page?.type === `${MODULE_ID}.note` && cleanupUnlocked(noteId)) {
-      await page.update({ "system.links": links });
-    }
-  }
-  // Fold duplicate minors left by an older link-creation bug before any pruning. The rewritten
-  // links are written first; canonicalizing mains below then works from the merged arrays so it
-  // never rewrites a stale reference back.
-  const merged = mergeNearbyMinorAnchors(promoted.cards, promotedNotes, {
-    pinLinks: layout.system.pinLinks ?? {}
-  });
-  const mergedLinks = new Map(merged.links.map(entry => [entry.noteId, entry.links]));
-  const mergedNotes = mergedLinks.size
-    ? promotedNotes.map(note => {
-      const noteId = note?._id ?? note?.id;
-      const links = mergedLinks.get(noteId);
-      return links ? { ...note, system: { ...(note.system ?? {}), links } } : note;
-    })
-    : promotedNotes;
-  for (const { noteId, links } of merged.links) {
-    const page = shared.pages.get(noteId);
-    if (page?.type === `${MODULE_ID}.note` && cleanupUnlocked(noteId)) {
-      await page.update({ "system.links": links });
-    }
-  }
-  // Fold any legacy non-canonical main next and move its links to the canonical id. Otherwise
-  // pruning would remove the referenced main and leave the link dangling on an unknown anchor.
-  const canonical = canonicalizeMainAnchors(merged.cards, mergedNotes);
-  const canonicalLinks = new Map(canonical.links.map(entry => [entry.noteId, entry.links]));
-  const finalNotes = canonicalLinks.size
-    ? mergedNotes.map(note => {
-      const noteId = note?._id ?? note?.id;
-      const links = canonicalLinks.get(noteId);
-      return links ? { ...note, system: { ...(note.system ?? {}), links } } : note;
-    })
-    : mergedNotes;
-  for (const { noteId, links } of canonical.links) {
-    const page = shared.pages.get(noteId);
-    if (page?.type === `${MODULE_ID}.note` && cleanupUnlocked(noteId)) {
-      await page.update({ "system.links": links });
-    }
-  }
-  const changed = pruneAnchorRegistry(canonical.cards, finalNotes);
-  const updates = {};
-  const setRegistry = (noteId, anchors) => {
-    if (!cleanupUnlocked(noteId)) return;
-    updates[`system.cards.${noteId}.anchors`] = anchors;
-    // Foundry merges object fields on update. A replacement registry alone leaves removed
-    // anchor keys behind; explicit deletion markers make the last-link cleanup persistent.
-    for (const anchorId of Object.keys(layout.system.cards?.[noteId]?.anchors ?? {})) {
-      if (validAnchorId(anchorId) && !Object.hasOwn(anchors, anchorId)) {
-        updates[`system.cards.${noteId}.anchors.-=${anchorId}`] = null;
-      }
-    }
-  };
-  for (const { noteId, anchors } of promoted.changed) setRegistry(noteId, anchors);
-  for (const { noteId, anchors } of merged.changed) setRegistry(noteId, anchors);
-  for (const { noteId, anchors } of canonical.changed) {
-    setRegistry(noteId, anchors);
-  }
-  for (const { noteId, anchors } of changed) {
-    setRegistry(noteId, anchors);
-  }
-  for (const { id, source, target } of merged.pinLinks) {
-    updates[`system.pinLinks.${id}.source`] = source;
-    updates[`system.pinLinks.${id}.target`] = target;
-  }
-  if (Object.keys(updates).length) await layout.update(updates);
+/** True when any note has an authority or direct peer edit lease. */
+export function editLocked(noteIds) {
+  const list = (Array.isArray(noteIds) ? noteIds : [noteIds])
+    .filter(id => typeof id === "string" && id);
+  if (!list.length) return false;
+  if (!assertUnlocked(list).ok) return true;
+  return !!directPeerLockProbe?.(list);
 }
+
 export function clampCoordinate(value) {
   return Math.max(-MAX_COORDINATE, Math.min(MAX_COORDINATE, value));
 }
@@ -553,8 +310,7 @@ function rejectLocked(senderUserId) {
  * operations reject as a whole. The requester's own lease blocks structural mutations too.
  */
 export function unlockedOrReject(noteIds, senderUserId) {
-  const result = assertUnlocked(noteIds);
-  if (result.ok) return true;
+  if (!editLocked(noteIds)) return true;
   rejectLocked(senderUserId);
   return false;
 }
@@ -727,10 +483,6 @@ export async function updateOrThrow(document, changes, label = "shared write") {
   return result;
 }
 
-export async function applyGeometryPatch(layout, noteId, geometry) {
-  const changes = geometryPatchChanges(noteId, geometry);
-  if (Object.keys(changes).length) await updateOrThrow(layout, changes, "geometry patch");
-}
 function sameRollbackValue(aPresent, a, bPresent, b) {
   if (aPresent !== bPresent) return false;
   if (!aPresent) return true;
@@ -972,10 +724,4 @@ export async function commitSharedGraph({
     );
     return { ok: false, rolledBack };
   }
-}
-
-export function reportGraphFailure(senderUserId, applied) {
-  notifyUser(senderUserId, applied?.rolledBack
-    ? t("JN.Notices.InvalidNotePayload")
-    : t("JN.Notices.RollbackFailed"));
 }

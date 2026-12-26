@@ -1,4 +1,3 @@
-import { defaultWriteMode, initializeWriteMode, offerDirectMode } from "./store/write-mode-setup.mjs";
 import { bindChatNoteLinks, enrichChatNoteTokens } from "./chat.mjs";
 import { installChatPasteAdapter } from "./chat-input.mjs";
 import NoteModel from "./data/note-model.mjs";
@@ -7,12 +6,10 @@ import ActivityModel from "./data/activity-model.mjs";
 import HistoryModel from "./data/history-model.mjs";
 import { registerContainerSettings, ensureContainers, registerSidebarHiding } from "./store/containers.mjs";
 import {
-  directModeSetupStatus, reconcileDirectPermissions, registerDirectPermissionSettings
+  allowPlayersEditMainDesk, ensureFreshSharedEditingConsent, reconcileDirectPermissions,
+  registerDirectPermissionSettings, revokeDirectPermissions
 } from "./store/direct-permissions.mjs";
-import {
-  WRITE_MODE_DIRECT, WRITE_MODE_RELAY, WRITE_MODE_SETTING
-} from "./store/write-mode.mjs";
-import { installPrivateSaveTransport, registerSocket } from "./socket.mjs";
+import { registerSocket } from "./socket.mjs";
 import { invalidateDirectEditSessions, restoreDirectEditConnection } from "./socket/direct-editor.mjs";
 import { registerHistoryHooks } from "./history.mjs";
 import { applyVisualThemeSettingChange } from "./app/visual-style.mjs";
@@ -41,7 +38,56 @@ const MODULE_ID = "fvtt-journalinator";
  * closed instance is never rendered again (Foundry keeps no usable closed instance for us).
  */
 let journalApp = null;
-let initializingWriteMode = false;
+let permissionMaintenanceTail = Promise.resolve();
+
+/** Only the elected active GM tab with write authority may maintain shared ownership. */
+function canMaintainSharedPermissions() {
+  return !!globalThis.game?.user?.isGM
+    && globalThis.game?.users?.activeGM?.id === globalThis.game.user.id
+    && hasWriteAuthority();
+}
+
+/** Serialize consent-driven account/grant maintenance across startup, reconnect and hooks. */
+function queueSharedPermissionMaintenance({ notify = true, forceRevoke = false } = {}) {
+  const run = permissionMaintenanceTail.then(() => maintainSharedPermissions({ notify, forceRevoke }));
+  permissionMaintenanceTail = run.catch(() => {});
+  return run;
+}
+
+async function maintainSharedPermissions({ notify = true, forceRevoke = false } = {}) {
+  if (!canMaintainSharedPermissions()) return null;
+  const game = globalThis.game;
+  const consent = !forceRevoke && allowPlayersEditMainDesk(game);
+  if (!consent) {
+    try {
+      const result = await revokeDirectPermissions({ user: game.user, game });
+      if (result?.ok === false) {
+        console.error("Journalinator: restoring Main desk permissions failed",
+          result.failures ?? result.reason);
+        if (notify) ui.notifications?.error(t("JN.Direct.PermissionsFailed"));
+      } else if (result?.restored && notify) {
+        ui.notifications?.info(t("JN.Direct.PermissionsRestored"));
+      }
+      return result;
+    } catch (error) {
+      console.error("Journalinator: restoring Main desk permissions failed", error);
+      if (notify) ui.notifications?.error(t("JN.Direct.PermissionsFailed"));
+      return null;
+    }
+  }
+  try {
+    const result = await reconcileDirectPermissions({ user: game.user, game });
+    if (result?.ok === false) {
+      console.error("Journalinator: direct-mode permissions were only partly applied", result.failures);
+      if (notify) ui.notifications?.error(t("JN.Direct.PermissionsFailed"));
+    }
+    return result;
+  } catch (error) {
+    console.error("Journalinator: direct-mode permissions were not applied", error);
+    if (notify) ui.notifications?.error(t("JN.Direct.PermissionsFailed"));
+    return null;
+  }
+}
 
 Hooks.on("journalinatorAppClosed", app => {
   if (journalApp === app) journalApp = null;
@@ -118,48 +164,23 @@ Hooks.once("init", () => {
     hint: t("JN.Settings.PinsEnabledHint"),
     scope: "world", config: true, type: Boolean, default: true
   });
-  registerDirectPermissionSettings();
-  // Foundry localizes these keys when rendering settings, after init.
-  game.settings.register(MODULE_ID, WRITE_MODE_SETTING, {
-    name: "JN.Settings.WriteMode",
-    hint: "JN.Settings.WriteModeHint",
-    scope: "world", config: true, type: String, default: defaultWriteMode(game.settings),
-    choices: {
-      [WRITE_MODE_DIRECT]: "JN.Settings.WriteModeDirect",
-      [WRITE_MODE_RELAY]: "JN.Settings.WriteModeRelay"
-    },
-    onChange: () => {
-      if (initializingWriteMode || !game.user?.isGM || game.users?.activeGM?.id !== game.user.id
-          || !hasWriteAuthority()) return;
-      // Run both independently: stale outbox reader grants must still be reduced when shared
-      // setup or rollback fails. Never report success while either reconciliation failed.
-      void Promise.allSettled([
-        reconcileDirectPermissions(),
-        privateStore.reconcileOutboxReaders()
-      ]).then(([shared, outbox]) => {
-        const sharedOk = shared.status === "fulfilled" && shared.value?.ok === true;
-        if (!sharedOk) {
-          console.error("Journalinator: direct-mode permission setup failed",
-            shared.status === "rejected" ? shared.reason
-              : (shared.value?.failures ?? shared.value?.reason));
-        }
-        const outboxFailures = outbox.status === "rejected"
-          ? [outbox.reason]
-          : (outbox.value?.failures?.length
-            ? outbox.value.failures : [outbox.value?.reason].filter(Boolean));
-        const outboxOk = outbox.status === "fulfilled"
-          && outbox.value?.ok !== false && outboxFailures.length === 0;
-        if (!outboxOk) {
-          console.error("Journalinator: direct-mode outbox reconciliation failed", outboxFailures);
-        }
-        if (sharedOk && outboxOk) {
-          if (shared.value?.restored) ui.notifications?.info(t("JN.Direct.PermissionsRestored"));
-          else ui.notifications?.info(t("JN.Direct.PermissionsReady"));
-          return;
-        }
-        if (!sharedOk) ui.notifications?.error(t("JN.Direct.PermissionsFailed"));
-        if (!outboxOk) ui.notifications?.error(t("JN.Private.ProvisionPartial"));
-      });
+  registerDirectPermissionSettings({
+    onConsentChange: value => {
+      void queueSharedPermissionMaintenance({ forceRevoke: value === false });
+    }
+  });
+  Hooks.on("updateSetting", setting => {
+    const fullKey = `${MODULE_ID}.allowPlayersEditMainDesk`;
+    const key = setting?.key;
+    const matches = key === fullKey
+      || key === "allowPlayersEditMainDesk"
+      || setting?.id === fullKey;
+    if (!matches) return;
+    const value = setting?.value;
+    if (value === false) {
+      void queueSharedPermissionMaintenance({ forceRevoke: true });
+    } else if (value === true) {
+      void queueSharedPermissionMaintenance();
     }
   });
   // The link pen: the look new threads start with, plus the player's saved presets.
@@ -233,6 +254,7 @@ Hooks.once("ready", async () => {
       initializeAuthority();
       broadcastAuthorityReset();
       void ensureContainers().then(async () => {
+        await queueSharedPermissionMaintenance();
         await privateStore.initializePendingAssignments();
         await privateStore.orphanMissingUsers();
         const result = await privateStore.provisionEligible();
@@ -247,37 +269,24 @@ Hooks.once("ready", async () => {
     game.socket?.on("connect", prepareAuthority);
   }
   game.socket?.on("disconnect", () => {
-    if (game.settings?.get?.(MODULE_ID, WRITE_MODE_SETTING) === WRITE_MODE_DIRECT) {
-      invalidateDirectEditSessions();
-    }
+    invalidateDirectEditSessions();
   });
   game.socket?.on("connect", restoreDirectEditConnection);
   await authority.ready;
   authorityBootstrapped = true;
   const canConfigure = () => game.user.isGM && game.users?.activeGM?.id === game.user.id && hasWriteAuthority();
-  let installation;
+  const containersBeforeSetup = game.settings?.get?.(MODULE_ID, "containerIds") ?? null;
+  const freshWorld = !containersBeforeSetup?.shared;
   if (canConfigure()) {
-    initializingWriteMode = true;
-    try {
-      installation = await initializeWriteMode(game);
-    } finally {
-      initializingWriteMode = false;
-    }
     await ensureContainers();
   }
-  if (game.users?.activeGM?.id === game.user.id && hasWriteAuthority()) {
-    try {
-      const result = await reconcileDirectPermissions();
-      if (installation === "new" && result?.ok) {
-        ui.notifications?.info(t("JN.Direct.DefaultSetup"));
-      }
-      if (result && result.ok === false) {
-        console.error("Journalinator: direct-mode permissions were only partly applied", result.failures);
-        ui.notifications?.error(t("JN.Direct.PermissionsFailed"));
-      }
-    } catch (error) {
-      console.error("Journalinator: direct-mode permissions were not applied", error);
-      ui.notifications?.error(t("JN.Direct.PermissionsFailed"));
+  if (freshWorld && canConfigure() && !allowPlayersEditMainDesk(game)) {
+    await ensureFreshSharedEditingConsent({ game, isAuthorized: canConfigure });
+  }
+  if (canConfigure()) {
+    const result = await queueSharedPermissionMaintenance();
+    if (freshWorld && allowPlayersEditMainDesk(game) && result?.ok) {
+      ui.notifications?.info(t("JN.Direct.DefaultSetup"));
     }
   }
   if (game.users?.activeGM?.id === game.user.id && hasWriteAuthority()) {
@@ -312,17 +321,14 @@ Hooks.once("ready", async () => {
     clearTimeout(userReconcileTimer);
     userReconcileTimer = setTimeout(() => {
       if (game.users?.activeGM?.id !== game.user.id || !hasWriteAuthority()) return;
-      void reconcileDirectPermissions().then(async result => {
-        if (result && result.ok === false) {
-          console.error("Journalinator: direct-mode user reconcile failed", result.failures);
-          ui.notifications?.error(t("JN.Direct.PermissionsFailed"));
-        }
+      void (async () => {
+        await queueSharedPermissionMaintenance();
         const provision = await privateStore.provisionEligible();
         if (provision.failures.length) {
           console.error("Journalinator: private provisioning needs repair", provision.failures);
           ui.notifications?.error(t("JN.Private.ProvisionPartial"));
         }
-      }).catch(error =>
+      })().catch(error =>
         console.error("Journalinator: direct-mode user reconcile failed", error));
     }, 400);
     userReconcileTimer?.unref?.();
@@ -332,7 +338,6 @@ Hooks.once("ready", async () => {
   Hooks.on("deleteUser", scheduleUserReconcile);
 
   registerSocket();
-  installPrivateSaveTransport();
   registerHistoryHooks();
   registerActivityHooks();
   startEditExpiry();
@@ -343,30 +348,12 @@ Hooks.once("ready", async () => {
   // Catch changes that raced the first reconcile before the user listeners were installed.
   if (game.users?.activeGM?.id === game.user.id && hasWriteAuthority()) {
     try {
-      await reconcileDirectPermissions();
+      await queueSharedPermissionMaintenance({ notify: false });
       const provision = await privateStore.provisionEligible();
       if (provision.failures.length) console.error("Journalinator: private provisioning needs repair", provision.failures);
     } catch (error) {
       console.error("Journalinator: direct-mode catch-up reconcile failed", error);
     }
-  }
-  if (installation === "upgrade") {
-    void offerDirectMode({
-      settings: game.settings,
-      canConfigure,
-      confirm: () => foundry.applications.api.DialogV2.confirm({
-        window: { title: "Journalinator" },
-        modal: true,
-        content: `<p>${t("JN.Direct.Upgrade")}</p><p>${t("JN.Settings.WriteModeWarning")}</p>
-          <p>${game.i18n.format("JN.Settings.WriteModeParticipants", { count: directModeSetupStatus().playerCount })}</p>`,
-        yes: { label: "JN.Settings.WriteModeDirect" },
-        no: { label: "JN.Settings.WriteModeRelay" },
-        rejectClose: false
-      })
-    }).catch(error => {
-      console.error("Journalinator: write mode selection failed", error);
-      ui.notifications?.error(t("JN.Direct.PermissionsFailed"));
-    });
   }
 });
 

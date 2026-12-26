@@ -27,9 +27,7 @@ globalThis.sessionStorage = dom.window.sessionStorage;
 globalThis.showdown = showdown;
 
 const { installFoundry, makeContainers, makeUser } = await import("./fake-foundry.mjs");
-const {
-  MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT, WRITE_MODE_RELAY
-} = await import("../scripts/store/write-mode.mjs");
+const { MODULE_ID } = await import("../scripts/store/write-mode.mjs");
 const {
   reconcileDirectPermissions, DIRECT_BACKUP_SETTING
 } = await import("../scripts/store/direct-permissions.mjs");
@@ -92,7 +90,7 @@ async function setupWorld({ gmActive = false } = {}) {
   foundry.utils.cleanHTML = html => html;
   const containers = await makeContainers(env);
   containers.private.ownership = { default: 0 };
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT);
+  await game.settings.set(MODULE_ID, "allowPlayersEditMainDesk", true);
   const reconciled = await reconcileDirectPermissions();
   assert.equal(reconciled.ok, true);
   for (const user of [alice, bob, carol, offline, evil]) {
@@ -360,7 +358,7 @@ test("shared Send toolbar click submits peer and self copies without GM", async 
   }
 });
 
-test("shared Send selection state stays consistent for direct GM-less and relay chat cases", async () => {
+test("shared Send selection state stays consistent without a connected GM", async () => {
   const world = await setupWorld();
   game.user = world.alice;
   const reply = await socket.requestEditReply({
@@ -378,7 +376,6 @@ test("shared Send selection state stays consistent for direct GM-less and relay 
     app._syncSelectionControls();
     assertSendButtonState(send, false);
 
-    await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_RELAY);
     world.gm.active = false;
     canvas._syncSelectionBar();
     app._syncSelectionControls();
@@ -392,7 +389,7 @@ test("shared Send selection state stays consistent for direct GM-less and relay 
   }
 });
 
-test("peer visibility hint follows direct peer selection and never appears for self, main or relay", async () => {
+test("peer visibility hint follows direct peer selection and never appears for self or main", async () => {
   const world = await setupWorld();
   const noteId = await seedPrivateNote(world, world.alice,
     "# Peer visibility hint\n\nPrivate body");
@@ -435,17 +432,6 @@ test("peer visibility hint follows direct peer selection and never appears for s
     select.dispatchEvent(new Event("change", { bubbles: true }));
     assert.equal(sharedHints()[1].textContent,
       game.i18n.localize("JN.Transfer.SharedCopyOnly"));
-    app._transfers.closePanels(host);
-
-    await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_RELAY);
-    world.gm.active = true;
-    app._transfers.openSendPanel(host, null, noteId, "private");
-    panel = host.querySelector(".journalinator-transfer-send");
-    const relayHint = () => [...panel.querySelectorAll(".jn-transfer-hint")][1];
-    select = panel.querySelector(".jn-transfer-recipient");
-    select.value = world.bob.id;
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-    assert.equal(relayHint().textContent, game.i18n.localize("JN.Transfer.CopyOnly"));
     app._transfers.closePanels(host);
   } finally {
     await closeApp(app, host);

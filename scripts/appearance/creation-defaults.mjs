@@ -6,6 +6,7 @@
  * and are deliberately neither read nor converted here.
  */
 import { cloneJson, validateEnvelopeForWrite } from "./schema.mjs";
+import { viewerTarget } from "./target-builders.mjs";
 
 const PLACEMENT_CATEGORIES = new Set(["note", "link", "pin", "stamp"]);
 const NOTE_CREATION_CATEGORIES = Object.freeze(["note", "stamp"]);
@@ -78,6 +79,6 @@ export function viewerCreationAppearance(appearance, category, userId) {
   if (typeof appearance.settings?.read !== "function") {
     throw new TypeError("creation defaults require readable viewer settings");
   }
-  const snapshot = appearance.settings.read({ kind: "viewer", userId });
+  const snapshot = appearance.settings.read(viewerTarget(userId));
   return creationAppearanceForPlacement(snapshot, category);
 }

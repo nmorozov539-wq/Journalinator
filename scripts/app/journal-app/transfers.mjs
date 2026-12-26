@@ -10,13 +10,14 @@
  */
 import { sendNoteToChat, sharedChatNote } from "../../chat.mjs";
 import { t } from "../../i18n.mjs";
-import { requestEditReply, requestWrite } from "../../socket.mjs";
+import { isParticipatingPlayer } from "../../store/write-mode.mjs";
+import { requestEditReply } from "../../socket.mjs";
 import { notesStore } from "../../store/notes-store.mjs";
 import { privateStore } from "../../store/private-store.mjs";
 import { countSharedTransferDrops, countTransferDrops } from "../../private-transfer.mjs";
 import { directEditBlocked } from "../../socket/direct-editor.mjs";
-import { isDirectWriteMode, isParticipatingPlayer } from "../../store/write-mode.mjs";
 import { noteSearchLabel } from "../note-search.mjs";
+import { bindPopoverDismissal, setExpanded } from "../ui-primitives.mjs";
 
 export function createTransferController(host) {
   let transferDismiss = null;
@@ -80,7 +81,7 @@ export function createTransferController(host) {
 
   /** Validated direct peers for the current provisioned, active player, sorted by name. */
   function directPeerRecipients() {
-    if (!isDirectWriteMode() || !game.user?.id) return [];
+    if (!game.user?.id) return [];
     let ownOutbox = null;
     try { ownOutbox = privateStore.directOutbox(game.user.id); } catch { ownOutbox = null; }
     if (!ownOutbox) return [];
@@ -186,9 +187,8 @@ export function createTransferController(host) {
       setIconLabel(privateFit, t(privateSelected
         ? "JN.TopBar.FitSelection" : "JN.TopBar.FitAll"));
     }
-    const offline = !game.users?.activeGM;
     const noteSend = root.querySelector('.jn-note-controls [data-action="send"]');
-    const directPeers = isDirectWriteMode() ? directPeerRecipients() : [];
+    const directPeers = directPeerRecipients();
     const privateSend = host._currentView() === "private" ? noteSend : null;
     if (privateSend) {
       const page = privateWorkspace?.page;
@@ -197,21 +197,19 @@ export function createTransferController(host) {
       const privateLocked = privateSelection.some(id =>
         privateCanvas?.isNoteLocked?.(id) === true);
       const canPublish = !!host._sharedWritable?.();
-      const canSend = (!offline || isDirectWriteMode()) && !!page && privateSelected > 0
+      const canSend = !!page && privateSelected > 0
         && !privateReadOnly && !privateLocked
-        && (!isDirectWriteMode() || canPublish || directPeers.length > 0);
+        && (canPublish || directPeers.length > 0);
       setButtonDisabled(privateSend, !canSend);
-      setIconLabel(privateSend, offline && !isDirectWriteMode()
-        ? t("JN.Private.NeedGM")
-        : (!page
-          ? t("JN.Transfer.NoPrivateSpace")
-          : (!privateSelected ? t("JN.Transfer.SelectNotes")
-            : privateReadOnly
-              ? t("JN.Selection.ReadOnly")
-              : privateLocked
-                ? t("JN.Selection.LockedGroup")
-                : isDirectWriteMode() && !canPublish && !directPeers.length
-                  ? t("JN.Notices.Incompatible") : t("JN.Transfer.SendTo"))));
+      setIconLabel(privateSend, !page
+        ? t("JN.Transfer.NoPrivateSpace")
+        : (!privateSelected ? t("JN.Transfer.SelectNotes")
+          : privateReadOnly
+            ? t("JN.Selection.ReadOnly")
+            : privateLocked
+              ? t("JN.Selection.LockedGroup")
+              : !canPublish && !directPeers.length
+                ? t("JN.Notices.Incompatible") : t("JN.Transfer.SendTo")));
     }
 
     const sharedSend = host._currentView() === "shared" ? noteSend : null;
@@ -220,19 +218,16 @@ export function createTransferController(host) {
       const sharedReadOnly = sharedCanvas?.readOnly === true;
       const locked = selection.some(id => host._noteLocked(id)
           || sharedCanvas?.isNoteLocked?.(id) === true)
-        || (isDirectWriteMode() && directEditBlocked(selection));
+        || directEditBlocked(selection);
       const sendable = locked ? [] : sharedSendableIds(selection);
-      const hasOtherUser = [...(game.users ?? [])].some(user => user && user.id !== game.user.id);
       const ownDestination = !!privateStore.findActive(game.user.id);
-      const hasDestination = isDirectWriteMode()
-        ? ownDestination || directPeers.length > 0 : hasOtherUser || ownDestination;
+      const hasDestination = ownDestination || directPeers.length > 0;
       const writeBlocked = !notesStore.getSchemaStatus().current;
       const canChat = selection.length === 1 && !!sharedChatNote(selection[0]);
-      const canSend = canChat || ((!offline || isDirectWriteMode()) && !writeBlocked
+      const canSend = canChat || (!writeBlocked
         && !sharedReadOnly && sendable.length > 0 && hasDestination);
       setButtonDisabled(sharedSend, !canSend);
-      setIconLabel(sharedSend, canChat ? t("JN.Transfer.SendTo") : offline && !isDirectWriteMode()
-        ? t("JN.Private.NeedGM")
+      setIconLabel(sharedSend, canChat ? t("JN.Transfer.SendTo")
         : (writeBlocked
           ? t("JN.Notices.Incompatible")
           : (sharedReadOnly
@@ -241,8 +236,8 @@ export function createTransferController(host) {
               ? t("JN.Transfer.Locked")
               : (!sendable.length
                 ? t("JN.Transfer.SelectNotes")
-                : (!hasDestination ? t(isDirectWriteMode()
-                  ? "JN.Transfer.NoPrivateSpace" : "JN.Transfer.NoRecipients") : t("JN.Transfer.SendTo")))))));
+                : (!hasDestination ? t("JN.Transfer.NoPrivateSpace")
+                  : t("JN.Transfer.SendTo")))))));
     }
   }
 
@@ -259,41 +254,24 @@ export function createTransferController(host) {
   function readIncoming() {
     const userId = game.user?.id;
     if (!userId) return [];
-    if (isDirectWriteMode()) {
-      let records = [];
-      try { records = privateStore.directInbox(userId); } catch { records = []; }
-      return (Array.isArray(records) ? records : [])
-        .filter(record => record && typeof record.id === "string" && record.id)
-        .map(record => {
-          const titles = Array.isArray(record.titles)
-            ? record.titles.filter(title => typeof title === "string").slice(0, 20)
-            : [];
-          const fromUserId = typeof record.fromUserId === "string" && record.fromUserId
-            ? record.fromUserId : record.senderId;
-          return {
-            id: record.id,
-            fromUserId,
-            fromName: game.users?.get?.(fromUserId)?.name ?? t("JN.Common.Unknown"),
-            count: Number.isFinite(record.count) ? record.count : titles.length,
-            titles,
-            createdAt: Number.isFinite(record.createdAt) ? record.createdAt : 0,
-            fingerprint: typeof record.fingerprint === "string" ? record.fingerprint : ""
-          };
-        });
-    }
-    return privateStore.pendingTransfers(userId)
-      .filter(record => record && record.toUserId === userId)
+    let records = [];
+    try { records = privateStore.directInbox(userId); } catch { records = []; }
+    return (Array.isArray(records) ? records : [])
+      .filter(record => record && typeof record.id === "string" && record.id)
       .map(record => {
-        const titles = Array.isArray(record.summary?.titles)
-          ? record.summary.titles.filter(title => typeof title === "string").slice(0, 20)
+        const titles = Array.isArray(record.titles)
+          ? record.titles.filter(title => typeof title === "string").slice(0, 20)
           : [];
+        const fromUserId = typeof record.fromUserId === "string" && record.fromUserId
+          ? record.fromUserId : record.senderId;
         return {
           id: record.id,
-          fromUserId: record.fromUserId,
-          fromName: game.users.get(record.fromUserId)?.name ?? t("JN.Common.Unknown"),
-          count: Number.isFinite(record.summary?.count) ? record.summary.count : titles.length,
+          fromUserId,
+          fromName: game.users?.get?.(fromUserId)?.name ?? t("JN.Common.Unknown"),
+          count: Number.isFinite(record.count) ? record.count : titles.length,
           titles,
-          createdAt: Number.isFinite(record.createdAt) ? record.createdAt : 0
+          createdAt: Number.isFinite(record.createdAt) ? record.createdAt : 0,
+          fingerprint: typeof record.fingerprint === "string" ? record.fingerprint : ""
         };
       });
   }
@@ -412,7 +390,7 @@ export function createTransferController(host) {
     for (const button of root?.querySelectorAll?.(
       ".journalinator-private-send, .journalinator-shared-send, .jn-shared-send, "
       + '.jn-note-controls [data-action="send"], .journalinator-private-inbox, .journalinator-transfer-banner'
-    ) ?? []) button.setAttribute("aria-expanded", "false");
+    ) ?? []) setExpanded(button, false);
     transferInspector?.release("send");
     transferInspector = null;
     transferDismiss?.();
@@ -469,7 +447,7 @@ export function createTransferController(host) {
       panel.style.removeProperty(property);
     }
     panel.hidden = false;
-    trigger?.setAttribute("aria-expanded", "true");
+    setExpanded(trigger, true);
     if (inspector) {
       transferInspector = inspector;
       inspector.activate("send", { panel, trigger, close: () => closePanels() });
@@ -479,24 +457,17 @@ export function createTransferController(host) {
     }
     positionTransferPanel(panel, trigger);
     const doc = panel.ownerDocument;
-    const dismiss = event => {
-      if (event.type === "keydown") {
-        if (event.key !== "Escape") return;
-        event.preventDefault();
-        event.stopPropagation();
+    transferDismiss = bindPopoverDismissal({
+      pointerTarget: doc,
+      keyTarget: doc,
+      isOpen: () => !panel.hidden,
+      contains: target => panel.contains(target) || Boolean(trigger?.contains?.(target)),
+      onOutside: () => closePanels(),
+      onEscape: () => {
         closePanels();
         trigger?.focus?.();
-        return;
       }
-      if (panel.contains(event.target) || trigger?.contains?.(event.target)) return;
-      closePanels();
-    };
-    doc.addEventListener("pointerdown", dismiss, true);
-    doc.addEventListener("keydown", dismiss, true);
-    transferDismiss = () => {
-      doc.removeEventListener("pointerdown", dismiss, true);
-      doc.removeEventListener("keydown", dismiss, true);
-    };
+    }).dispose;
     const focusTarget = panel.querySelector("select:not([disabled])") ?? panel.querySelector("button, input");
     focusTarget?.focus?.();
   }
@@ -509,7 +480,7 @@ export function createTransferController(host) {
     }
     if (selected.some(id => host._sharedCanvas()?.isNoteLocked?.(id)
         || host._noteLocked?.(id)
-        || (isDirectWriteMode() && directEditBlocked([id])))) {
+        || directEditBlocked([id]))) {
       ui.notifications?.warn(t("JN.Lock.LockedAction"));
       return false;
     }
@@ -536,7 +507,7 @@ export function createTransferController(host) {
       ui.notifications?.warn(t("JN.Transfer.Unavailable"));
       return false;
     }
-    if (isDirectWriteMode()) {
+    {
       let active = null;
       try { active = privateStore.findActive(game.user.id); } catch { active = null; }
       if (!active || active.id !== workspace.page.id) {
@@ -548,7 +519,6 @@ export function createTransferController(host) {
   }
 
   function recheckDirectRecipient(sharedSource, toUserId) {
-    if (!isDirectWriteMode()) return true;
     if (toUserId === "__self__") {
       if (!sharedSource || !privateStore.findActive(game.user.id)) {
         ui.notifications?.warn(t("JN.Transfer.NoPrivateSpace"));
@@ -578,7 +548,6 @@ export function createTransferController(host) {
     if (!panel) return;
     if (!panel.hidden) return closePanels(root);
 
-    const direct = isDirectWriteMode();
     const sharedSource = sourceView === "shared";
     const requested = noteId
       ? [noteId]
@@ -588,12 +557,8 @@ export function createTransferController(host) {
     const canChat = sharedSource && requested.length === 1
       && host._sharedCanvas().getSelectedNoteIds().length === 1
       && !!sharedChatNote(requested[0]);
-    const copyBlocked = (!game.users?.activeGM && !direct)
-      || (sharedSource && requested.some(id => host._sharedCanvas()?.isNoteLocked?.(id)))
-      || (sharedSource && direct && directEditBlocked(requested));
-    if (!game.users?.activeGM && !direct && !canChat) {
-      return ui.notifications?.warn(t("JN.Private.NeedGM"));
-    }
+    const copyBlocked = (sharedSource && requested.some(id => host._sharedCanvas()?.isNoteLocked?.(id)))
+      || (sharedSource && directEditBlocked(requested));
     const sourceCanvas = sharedSource ? host._sharedCanvas() : host._privateWorkspace().canvas;
     sourceCanvas?.selectionBar?.collapseSections();
     sourceCanvas?.inspector?.closePopover();
@@ -609,7 +574,7 @@ export function createTransferController(host) {
         return ui.notifications?.warn(t("JN.Notices.Incompatible"));
       }
       if (!canChat && (requested.some(id => host._sharedCanvas()?.isNoteLocked?.(id))
-          || (isDirectWriteMode() && directEditBlocked(requested)))) {
+          || directEditBlocked(requested))) {
         return ui.notifications?.warn(t("JN.Lock.LockedAction"));
       }
       selected = sharedSendableIds(requested);
@@ -621,9 +586,7 @@ export function createTransferController(host) {
         ui.notifications?.warn(t("JN.Transfer.Unavailable"));
       }
       const ownPage = privateStore.findActive(game.user.id);
-      const recipients = direct ? directPeerRecipients() : [...(game.users ?? [])]
-        .filter(user => user && user.id !== game.user.id)
-        .sort((a, b) => String(a.name ?? "").localeCompare(String(b.name ?? "")));
+      const recipients = directPeerRecipients();
       const selfOption = ownPage
         ? `<option value="__self__">${t("JN.Transfer.MyPrivateCanvas")}</option>` : "";
       options = selfOption + recipientOptions(recipients);
@@ -642,16 +605,8 @@ export function createTransferController(host) {
       openedPageId = workspace.page.id;
       selected = requested.filter(id => workspace.workspace?.notes?.[id]);
       if (!selected.length) return ui.notifications?.warn(t("JN.Transfer.None"));
-      let recipients = [];
-      let publication = true;
-      if (direct) {
-        publication = !!host._sharedWritable?.();
-        recipients = directPeerRecipients();
-      } else {
-        recipients = [...(game.users ?? [])]
-          .filter(user => user && user.id !== game.user.id)
-          .sort((a, b) => String(a.name ?? "").localeCompare(String(b.name ?? "")));
-      }
+      const publication = !!host._sharedWritable?.();
+      const recipients = directPeerRecipients();
       const mainOption = publication
         ? `<option value="__main__">${t("JN.Private.MainCanvas")}</option>` : "";
       options = mainOption + recipientOptions(recipients);
@@ -669,11 +624,11 @@ export function createTransferController(host) {
       drops = countTransferDrops(workspace.workspace, selected);
     }
 
-    const publishBlocked = !sharedSource && direct && !host._sharedWritable?.();
+    const publishBlocked = !sharedSource && !host._sharedWritable?.();
     const destinationHint = publishBlocked
       ? t("JN.Notices.Incompatible")
       : (!options
-        ? t(sharedSource && direct ? "JN.Transfer.NoPrivateSpace" : "JN.Transfer.NoRecipients")
+        ? t(sharedSource ? "JN.Transfer.NoPrivateSpace" : "JN.Transfer.NoRecipients")
         : "");
     const destinationBlocked = copyBlocked || !options;
     const dropParts = [];
@@ -714,7 +669,7 @@ export function createTransferController(host) {
     const updateCopyOnlyHint = () => {
       if (!copyOnlyHint) return;
       const destination = recipientSelect?.value ?? "";
-      copyOnlyHint.textContent = direct && destination
+      copyOnlyHint.textContent = destination
         && destination !== "__self__" && destination !== "__main__"
         ? t("JN.Transfer.PeerVisibility") : defaultCopyOnly;
     };
@@ -745,44 +700,6 @@ export function createTransferController(host) {
       const confirm = panel.querySelector(".jn-transfer-confirm");
       const toUserId = panel.querySelector(".jn-transfer-recipient")?.value;
       if (!toUserId) return;
-      if (!direct) {
-        if (sharedSource) {
-          const request = {
-            type: "sendSharedToPrivate",
-            toUserId: toUserId === "__self__" ? game.user.id : toUserId,
-            noteIds: selected,
-            operationId: offerIntent("shared", selected,
-              toUserId === "__self__" ? game.user.id : toUserId)
-          };
-          requestWrite(request);
-          closePanels(root);
-          return;
-        }
-        if (toUserId === "__main__") {
-          if (!host._sharedWritable()) {
-            if (!game.users?.activeGM) ui.notifications?.warn(t("JN.Notices.NoGM"));
-            else host._warnIncompatible?.();
-            return;
-          }
-          // One batch import so links between the selected notes are remapped together and
-          // threads/activity are counted once.
-          const pageId = host._privateWorkspace()?.page?.id;
-          if (!pageId) return;
-          const intent = publicationIntent(pageId, selected);
-          requestWrite({ type: "publishPrivateNotes", noteIds: selected,
-            operationId: intent.operationId });
-          closePanels(root);
-          return;
-        }
-        if (!game.users?.activeGM) return ui.notifications?.warn(t("JN.Private.NeedGM"));
-        // No optimistic notice: the active GM's writeApplied acknowledgement is the only success.
-        const pageId = host._privateWorkspace()?.page?.id;
-        if (!pageId) return;
-        requestWrite({ type: "sendPrivateTransfer", toUserId, noteIds: selected,
-          operationId: offerIntent(pageId, selected, toUserId) });
-        closePanels(root);
-        return;
-      }
       submitting = true;
       if (confirm) confirm.disabled = true;
       let succeeded = false;
@@ -812,8 +729,7 @@ export function createTransferController(host) {
         if (!recheckPrivateSend(selected, openedPageId)) return;
         if (toUserId === "__main__") {
           if (!host._sharedWritable()) {
-            if (!game.users?.activeGM) ui.notifications?.warn(t("JN.Notices.NoGM"));
-            else host._warnIncompatible?.();
+            host._warnIncompatible?.();
             return;
           }
           // One batch import so links between the selected notes are remapped together and
@@ -909,11 +825,6 @@ export function createTransferController(host) {
         if (!transferId || !item || button.disabled) return;
         const accept = button.classList.contains("jn-transfer-accept");
         const action = accept ? "acceptPrivateTransfer" : "declinePrivateTransfer";
-        if (!isDirectWriteMode()) {
-          // Pending stays visible until the GM acknowledges; no optimistic removal or notice.
-          requestWrite({ type: action, transferId });
-          return;
-        }
         const busy = busyInboxDecisions(panel);
         if (busy.has(transferId)) return;
         busy.add(transferId);
@@ -954,9 +865,6 @@ export function createTransferController(host) {
   function openInboxPanel(root, trigger = null) {
     const panel = root.querySelector(".journalinator-transfer-inbox-panel");
     if (!panel) return;
-    if (!isDirectWriteMode() && !game.users?.activeGM) {
-      return ui.notifications?.warn(t("JN.Private.NeedGM"));
-    }
     if (!panel.hidden) return closePanels(root);
     const incoming = readIncoming();
     lastInboxSignature = inboxSignature(incoming);

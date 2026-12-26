@@ -13,7 +13,6 @@
  */
 
 import { normalizeClaimResolution as canonicalClaimResolution } from "./save-claims.mjs";
-import { isDirectWriteMode } from "../store/write-mode.mjs";
 
 function isObject(value) {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -223,7 +222,7 @@ export function createSocketTransport({
         lease,
         sequence,
         baseRevision,
-        ...(isDirectWriteMode() && typeof baseBody === "string" ? { baseBody } : {}),
+        ...(typeof baseBody === "string" ? { baseBody } : {}),
         body,
         geometry,
         eventIds,
@@ -255,7 +254,7 @@ export function createSocketTransport({
       // `body: undefined` means "release without a new write"; JSON socket payloads
       // drop the key, matching the GM handler's `message.body !== undefined` check.
       if (body !== undefined) message.body = body;
-      if (body !== undefined && isDirectWriteMode() && typeof baseBody === "string") {
+      if (body !== undefined && typeof baseBody === "string") {
         message.baseBody = baseBody;
       }
       return requestEditReply(message);

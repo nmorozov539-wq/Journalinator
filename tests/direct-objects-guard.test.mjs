@@ -5,8 +5,7 @@ import {
 } from "./fake-foundry.mjs";
 import { reconcileDirectPermissions } from "../scripts/store/direct-permissions.mjs";
 import {
-  MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT
-} from "../scripts/store/write-mode.mjs";
+  MODULE_ID } from "../scripts/store/write-mode.mjs";
 import {
   BOARD_GEOMETRY_RESERVATIONS_KEY, BOARD_GEOMETRY_TTL_MS, BOARD_RESERVATION_MEMBERSHIP
 } from "../scripts/socket/direct-board-guard.mjs";
@@ -139,7 +138,7 @@ async function setupWorld({
   const bob = makeUser(BOB_ID, { name: "Bob" });
   const env = installFoundry({ user: gm, users: [gm, alice, bob] });
   const containers = await makeContainers(env, { boards });
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT);
+  await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
   assert.equal((await reconcileDirectPermissions()).ok, true);
   gm.active = false;
   if (!socket) socket = await import("../scripts/socket.mjs");
@@ -705,8 +704,18 @@ test("bulk deletePins guards stale plans, links and locks without orphaning peer
     assert.equal(w.serverLayout.system.pins[pinB], undefined);
     assert.equal(w.serverLayout.system.pinLinks[linkId], undefined);
     assert.deepEqual(Object.keys(w.reservations()), []);
-    assert.equal(history(w.aliceClient, w.alice.id).canUndo, false,
-      "bulk delete does not create a phantom undo entry");
+    assert.equal(history(w.aliceClient, w.alice.id).canUndo, true,
+      "confirmed bulk delete records one real undo entry");
+    assert.equal(await undo(w.aliceClient, w.alice.id), true);
+    assert.ok(w.serverLayout.system.pins[pinA]);
+    assert.ok(w.serverLayout.system.pins[pinB]);
+    assert.ok(w.serverLayout.system.pinLinks[linkId]);
+    assert.equal(await replayDirectHistory("redo", {
+      userId: w.alice.id, shared: w.aliceClient.shared, notify: () => {}
+    }), true);
+    assert.equal(w.serverLayout.system.pins[pinA], undefined);
+    assert.equal(w.serverLayout.system.pinLinks[linkId], undefined);
+    assert.deepEqual(Object.keys(w.reservations()), []);
   } finally {
     w.restore();
   }

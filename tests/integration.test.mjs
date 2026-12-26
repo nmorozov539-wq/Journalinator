@@ -21,6 +21,9 @@ const player = makeUser("IntegrationPlayer1", { name: "Player" });
 const env = installFoundry({ user: gm, users: [gm, player] });
 
 const containers = await makeContainers(env, { boards: TEST_SUB_BOARDS });
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
+const { reconcileDirectPermissions } = await import("../scripts/store/direct-permissions.mjs");
+assert.equal((await reconcileDirectPermissions()).ok, true);
 const socket = await import("../scripts/socket.mjs");
 const edit = await import("../scripts/edit-session.mjs");
 const { notesStore } = await import("../scripts/store/notes-store.mjs");
@@ -67,17 +70,17 @@ test("containers and socket registration are live before the first user write", 
   assert.equal(containers.private.flags["fvtt-journalinator"].container, "private");
   assert.equal(containers.ids.shared, game.settings.get(MODULE_ID, "containerIds").shared);
 
-  // A player-originated socket write is handled by the active GM client, not by the sender.
+  // A participating player writes locally with the independent grant and no GM relay.
+  game.user = player;
   const before = sharedNotes().length;
-  env.deliver({
+  const reply = await socket.requestEditReply({
     type: "createNote", body: "# From socket", layout: "plain", skin: SKIN, x: 40, y: 60
-  }, player.id);
-  const created = await waitFor(() =>
-    sharedNotes().some(page => page.system?.body === "# From socket"));
-  assert.equal(created, true);
+  });
+  assert.equal(reply.type, "noteCreated");
   assert.equal(sharedNotes().length, before + 1);
-  const page = sharedNotes().find(item => item.system.body === "# From socket");
-  assert.equal(page.system.authorId, player.id, "the sender stays the author");
+  const page = sharedNotes().find(item => item.id === reply.noteId);
+  assert.equal(page.system.authorId, player.id, "the local sender stays the author");
+  game.user = gm;
 });
 
 test("createNote writes a stable internal name and the complete v2 shape", async () => {
@@ -106,7 +109,7 @@ test("createNote writes a stable internal name and the complete v2 shape", async
   assert.equal(reply.body, page.system.body);
 });
 
-test("begin/save/end leases and stale or forced tokens are enforced", async () => {
+test("begin/save/end leases and stale tokens are enforced", async () => {
   const created = await createNote({ body: "# Lease\n\nStart" });
   const noteId = created.noteId;
   const page = containers.shared.pages.get(noteId);
@@ -136,29 +139,22 @@ test("begin/save/end leases and stale or forced tokens are enforced", async () =
   assert.equal(stale.reason, "staleRevision");
   assert.equal(page.system.body, "# Lease\n\nSaved body");
 
-  const forced = await socket.requestEditReply({ type: "forceUnlockNote", noteId });
-  assert.equal(forced.type, "noteEditForced");
-  assert.equal(edit.leaseFor(noteId), null);
-  const afterForce = await socket.requestEditReply({
-    type: "saveNoteBody", noteId, lease, sequence: 3, baseRevision: 1, body: "after force"
-  });
-  assert.equal(afterForce.type, "noteSaveRejected");
-  assert.equal(afterForce.reason, "leaseLost");
-
-  const again = await begin(noteId, "lease-tab-2");
-  assert.equal(again.type, "noteEditGranted");
   const ended = await socket.requestEditReply({
-    type: "endNoteEdit", noteId, lease: again.lease, sequence: 1, baseRevision: 1,
+    type: "endNoteEdit", noteId, lease, sequence: 2, baseRevision: 1,
     body: "# Lease\n\nEnded body"
   });
   assert.equal(ended.type, "noteEditEnded");
   assert.equal(ended.saved, true);
   assert.equal(ended.released, true);
   assert.equal(page.system.body, "# Lease\n\nEnded body");
-  assert.equal(edit.leaseFor(noteId), null);
+  const afterEnd = await socket.requestEditReply({
+    type: "saveNoteBody", noteId, lease, sequence: 3, baseRevision: 2, body: "after end"
+  });
+  assert.equal(afterEnd.type, "noteSaveRejected");
+  assert.equal(afterEnd.reason, "leaseLost");
 });
 
-test("preview relays live text without writing the note", async () => {
+test("preview broadcasts live text without writing the note", async () => {
   const created = await createNote({ body: "# Preview\n\nOriginal" });
   const noteId = created.noteId;
   const page = containers.shared.pages.get(noteId);
@@ -169,10 +165,10 @@ test("preview relays live text without writing the note", async () => {
     type: "previewNoteBody", noteId, lease: granted.lease, sequence: 1, body: "live text"
   });
   const relayed = await waitFor(() => env.socketLog.slice(mark)
-    .some(entry => entry.message.type === "notePreview"));
+    .some(entry => entry.message.type === "directNotePreview"));
   assert.equal(relayed, true);
   const preview = env.socketLog.slice(mark).map(entry => entry.message)
-    .find(message => message.type === "notePreview");
+    .find(message => message.type === "directNotePreview");
   assert.equal(preview.body, "live text");
   assert.equal(preview.noteId, noteId);
   assert.equal(page.system.body, "# Preview\n\nOriginal", "preview never saves");
@@ -239,9 +235,10 @@ test("shared-to-private transfer and private publishing carry schema v2 data", a
   const sharedBefore = JSON.stringify(sharedPage.system);
 
   const privatePage = await privateStore.createFor(gm);
-  env.deliver({
+  const copied = await socket.requestEditReply({
     type: "sendSharedToPrivate", toUserId: gm.id, noteIds: [shared.noteId]
-  }, gm.id);
+  });
+  assert.equal(copied.type, "privateTransferApplied");
   const imported = await waitFor(() => Object.keys(privateStore.read(privatePage).notes).length === 1);
   assert.equal(imported, true);
   const privateWorkspace = privateStore.read(privatePage);
@@ -258,8 +255,11 @@ test("shared-to-private transfer and private publishing carry schema v2 data", a
   assert.ok(privateCard.anchors.main);
 
   const sharedCount = sharedNotes().length;
-  env.deliver({ type: "publishPrivateNotes", operationId: "IntegrationPublish01",
-    noteIds: [privateNote.id] }, gm.id);
+  const publishedReply = await socket.requestEditReply({
+    type: "publishPrivateNotes", operationId: "IntegrationPublish01",
+    noteIds: [privateNote.id]
+  });
+  assert.equal(publishedReply.type, "publishApplied");
   const published = await waitFor(() => sharedNotes().length === sharedCount + 1);
   assert.equal(published, true);
   const created = sharedNotes().find(page => page.id !== shared.noteId

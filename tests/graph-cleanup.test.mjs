@@ -11,6 +11,7 @@ const gm = makeUser("GMuser0000000001", { isGM: true, name: "GM" });
 const player = makeUser("Player0000000001", { name: "Player One" });
 const env = installFoundry({ user: gm, users: [gm, player] });
 const containers = await makeContainers(env, { boards: TEST_SUB_BOARDS });
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
 const socket = await import("../scripts/socket.mjs");
 socket.registerSocket();
 
@@ -32,7 +33,7 @@ async function createNote(fields = {}) {
 
 async function write(message) {
   setUser(gm);
-  return socket.requestWrite(message);
+  return socket.requestEditReply(message);
 }
 
 function keyedLink(id, targetId, fields = {}) {
@@ -54,7 +55,7 @@ function keyedLink(id, targetId, fields = {}) {
   };
 }
 
-/** Seed a version-1 page directly; cleanup must then use keyed paths only. */
+/** Seed a version-1 page directly; direct cleanup must then use keyed paths only. */
 async function seedKeyed(page, links, { tombstones = {} } = {}) {
   const linkMap = {};
   for (const entry of links) linkMap[entry.id] = entry;
@@ -83,16 +84,6 @@ function spyUpdates(page) {
   };
 }
 
-async function quietErrors(fn) {
-  const original = console.error;
-  console.error = () => {};
-  try {
-    return await fn();
-  } finally {
-    console.error = original;
-  }
-}
-
 function assertNoBroadWrites(recorded) {
   for (const keys of recorded) {
     assert.ok(!keys.includes("system.links"), `unexpected whole links array write: ${keys}`);
@@ -102,7 +93,7 @@ function assertNoBroadWrites(recorded) {
   }
 }
 
-test("soft delete and restore preserve keyed links and only patch route waypoints", async () => {
+test("direct soft delete and restore keep keyed links intact and write only narrow keys", async () => {
   const target = await createNote({ body: "keyed target", x: 10, y: 10 });
   const survivor = await createNote({ body: "keyed survivor", x: 400, y: 10 });
   const targetPage = containers.shared.pages.get(target.noteId);
@@ -116,23 +107,22 @@ test("soft delete and restore preserve keyed links and only patch route waypoint
     routeAnchors: [{ noteId: "noteElsewhere000001", anchorId: "main" }]
   });
   await seedKeyed(survivorPage, [routed, unrelated]);
+  const survivorBefore = structuredClone(survivorPage.system);
 
   const survivorSpy = spyUpdates(survivorPage);
   const layoutSpy = spyUpdates(layoutPage);
   try {
-    assert.equal(await write({ type: "deleteNote", noteId: target.noteId }), true);
+    const deleted = await write({ type: "deleteNote", noteId: target.noteId });
+    assert.equal(deleted.type, "noteDeleteApplied");
     assert.ok(targetPage.system.deleted, "the target is trashed");
-    assert.equal(survivorPage.system.linkStorageVersion, 1, "keyed storage stays authoritative");
-    assert.deepEqual(linkMapOf(survivorPage).linkKeyed00000001.routeAnchors, [],
-      "only the waypoint naming the trashed note is removed");
-    assert.equal(linkMapOf(survivorPage).linkKeyed00000001.label, "routed");
-    assert.deepEqual(linkMapOf(survivorPage).linkKeyed00000002, unrelated,
-      "an unrelated link is byte-for-byte unchanged");
+    assert.deepEqual(survivorPage.system, survivorBefore,
+      "reversible delete does not rewrite another note's keyed links or waypoints");
 
-    assert.equal(await write({ type: "restoreNote", noteId: target.noteId }), true);
+    const restored = await write({ type: "restoreNote", noteId: target.noteId });
+    assert.equal(restored.type, "noteRestoreApplied");
     assert.equal(targetPage.system.deleted, null, "the target is live again");
     assert.deepEqual(linkMapOf(survivorPage), {
-      linkKeyed00000001: { ...routed, routeAnchors: [] },
+      linkKeyed00000001: routed,
       linkKeyed00000002: unrelated
     }, "restore never rewrites the survivor's keyed links");
     assert.deepEqual(readLinks(survivorPage).map(entry => entry.id),
@@ -141,45 +131,32 @@ test("soft delete and restore preserve keyed links and only patch route waypoint
     survivorSpy.restore();
     layoutSpy.restore();
   }
-  assertNoBroadWrites(survivorSpy.changes);
+  assert.deepEqual(survivorSpy.changes, [], "direct trash/restore never writes an unrelated note page");
   assertNoBroadWrites(layoutSpy.changes);
 });
 
-test("a concurrent field edit survives route cleanup on the same and another link", async () => {
+test("a concurrent field edit survives direct delete and restore on another note", async () => {
   const target = await createNote({ body: "concurrent target", x: 10, y: 10 });
   const survivor = await createNote({ body: "concurrent survivor", x: 400, y: 10 });
   const survivorPage = containers.shared.pages.get(survivor.noteId);
-  await seedKeyed(survivorPage, [
-    keyedLink("linkConcurrent0001", target.noteId, {
-      label: "routed",
-      routeAnchors: [{ noteId: target.noteId, anchorId: "main" }]
-    }),
-    keyedLink("linkConcurrent0002", "noteElsewhere000001", { label: "background" })
-  ]);
+  const kept = keyedLink("linkConcurrent0001", target.noteId, {
+    label: "routed",
+    routeAnchors: [{ noteId: target.noteId, anchorId: "main" }]
+  });
+  await seedKeyed(survivorPage, [kept]);
+  await survivorPage.update({ "system.linkMap.linkConcurrent0001.label": "edited by peer" });
 
-  const original = survivorPage.update;
-  let injected = false;
-  survivorPage.update = async function update(changes) {
-    if (!injected && Object.keys(changes).some(key => key.includes("routeAnchors"))) {
-      injected = true;
-      // A second client edits a different link between this cleanup's read and write.
-      await original.call(this, { "system.linkMap.linkConcurrent0002.label": "edited by peer" });
-    }
-    return original.call(this, changes);
-  };
-  try {
-    assert.equal(await write({ type: "deleteNote", noteId: target.noteId }), true);
-    assert.equal(injected, true);
-    assert.equal(linkMapOf(survivorPage).linkConcurrent0002.label, "edited by peer",
-      "the concurrent edit is not overwritten");
-    assert.deepEqual(linkMapOf(survivorPage).linkConcurrent0001.routeAnchors, []);
-    assert.equal(linkMapOf(survivorPage).linkConcurrent0001.label, "routed");
-  } finally {
-    survivorPage.update = original;
-  }
+  const survivorBefore = structuredClone(survivorPage.system);
+  assert.equal((await write({ type: "deleteNote", noteId: target.noteId })).type, "noteDeleteApplied");
+  assert.equal((await write({ type: "restoreNote", noteId: target.noteId })).type, "noteRestoreApplied");
+  assert.deepEqual(survivorPage.system, survivorBefore,
+    "the concurrent edit and keyed map stay byte-identical across delete/restore");
+  assert.equal(linkMapOf(survivorPage).linkConcurrent0001.label, "edited by peer");
+  assert.deepEqual(linkMapOf(survivorPage).linkConcurrent0001.routeAnchors,
+    [{ noteId: target.noteId, anchorId: "main" }]);
 });
 
-test("empty trash tombstones links into deleted notes and keeps unrelated link fields", async () => {
+test("empty trash is refused explicitly in independent mode without touching keyed links", async () => {
   const target = await createNote({ body: "trash target", x: 10, y: 10 });
   const survivor = await createNote({ body: "trash survivor", x: 400, y: 10 });
   const survivorPage = containers.shared.pages.get(survivor.noteId);
@@ -190,34 +167,26 @@ test("empty trash tombstones links into deleted notes and keeps unrelated link f
   });
   await seedKeyed(survivorPage, [doomed, kept]);
 
-  const survivorSpy = spyUpdates(survivorPage);
-  const layoutSpy = spyUpdates(layoutPage);
-  try {
-    assert.equal(await write({ type: "deleteNote", noteId: target.noteId }), true);
-    assert.equal(await write({ type: "emptyTrash" }), true);
-    assert.equal(containers.shared.pages.get(target.noteId), undefined);
-    assert.equal(isTombstoned(survivorPage, "linkDoomed00000001"), true,
-      "a permanently removed link leaves a tombstone");
-    assert.equal(linkMapOf(survivorPage).linkDoomed00000001, undefined);
-    assert.deepEqual(linkMapOf(survivorPage).linkKept000000001, kept,
-      "unrelated link fields survive empty trash");
-    assert.deepEqual(readLinks(survivorPage).map(entry => entry.id), ["linkKept000000001"]);
-  } finally {
-    survivorSpy.restore();
-    layoutSpy.restore();
-  }
-  assertNoBroadWrites(survivorSpy.changes);
-  assertNoBroadWrites(layoutSpy.changes);
+  assert.equal((await write({ type: "deleteNote", noteId: target.noteId })).type, "noteDeleteApplied");
+  const refused = await write({ type: "emptyTrash" });
+  assert.equal(refused.type, "writeRejected");
+  assert.equal(refused.reason, "unsupportedDirect");
+  assert.ok(containers.shared.pages.get(target.noteId), "the trashed page remains recoverable");
+  assert.equal(isTombstoned(survivorPage, "linkDoomed00000001"), false);
+  assert.deepEqual(linkMapOf(survivorPage), {
+    linkDoomed00000001: doomed,
+    linkKept000000001: kept
+  });
+  assert.deepEqual(readLinks(survivorPage).map(entry => entry.id),
+    ["linkDoomed00000001", "linkKept000000001"]);
 });
 
-test("empty-trash partial failure leaves unrelated cards, pins and labels intact", async () => {
+test("empty-trash refusal leaves unrelated cards, pins, labels and survivor links intact", async () => {
   const target = await createNote({ body: "partial target", x: 10, y: 10 });
   const survivor = await createNote({ body: "partial survivor", x: 400, y: 10 });
   const targetPage = containers.shared.pages.get(target.noteId);
   const survivorPage = containers.shared.pages.get(survivor.noteId);
-  await seedKeyed(survivorPage, [
-    keyedLink("linkPartial0000001", target.noteId)
-  ]);
+  await seedKeyed(survivorPage, [keyedLink("linkPartial0000001", target.noteId)]);
   await layoutPage.update({
     "system.pins.attachedPin": { noteId: target.noteId, x: 0.5, y: 0.5, isDefault: false },
     "system.pins.freePin": { noteId: "", x: 800, y: 400, isDefault: false },
@@ -230,41 +199,18 @@ test("empty-trash partial failure leaves unrelated cards, pins and labels intact
       noteId: "", corner: "top-right"
     }
   });
-  assert.equal(await write({ type: "deleteNote", noteId: target.noteId }), true);
-  assert.ok(targetPage.system.deleted);
-
-  const original = survivorPage.update;
-  let failures = 1;
-  survivorPage.update = async function update(changes) {
-    if (failures > 0 && Object.keys(changes).some(key => key.includes("linkTombstones"))) {
-      failures -= 1;
-      throw new Error("survivor cleanup rejected");
-    }
-    return original.call(this, changes);
-  };
-  let failed;
-  try {
-    failed = await quietErrors(() => write({ type: "emptyTrash" }));
-  } finally {
-    survivorPage.update = original;
-  }
-
-  assert.equal(failed, false, "a partial cleanup is not acknowledged as success");
-  assert.ok(targetPage.system.deleted, "the trash entry remains for a retry");
+  assert.equal((await write({ type: "deleteNote", noteId: target.noteId })).type, "noteDeleteApplied");
+  assert.equal((await write({ type: "deleteNotes", noteIds: [targetPage.id] })).type,
+    "noteDeleteApplied");
+  const refused = await write({ type: "emptyTrash" });
+  assert.equal(refused.reason, "unsupportedDirect");
+  assert.ok(targetPage.system.deleted, "the trash entry remains for a later GM cleanup");
   assert.ok(layoutPage.system.pins.attachedPin, "the trashed note's pin is not lost");
   assert.ok(layoutPage.system.pins.freePin, "an unrelated pin is untouched");
   assert.ok(layoutPage.system.labels.attachedStamp, "the trashed note's stamp is not lost");
   assert.ok(layoutPage.system.labels.freeStamp, "an unrelated label is untouched");
   assert.ok(linkMapOf(survivorPage).linkPartial0000001, "the survivor link was not removed");
   assert.ok(layoutPage.system.cards[survivor.noteId], "surviving cards are untouched");
-
-  // The retry starts from current data, applies the same narrow keys and completes.
-  assert.equal(await write({ type: "emptyTrash" }), true);
-  assert.equal(containers.shared.pages.get(target.noteId), undefined);
-  assert.equal(layoutPage.system.pins.attachedPin, undefined);
-  assert.ok(layoutPage.system.pins.freePin);
-  assert.equal(layoutPage.system.labels.attachedStamp, undefined);
-  assert.ok(layoutPage.system.labels.freeStamp);
 });
 
 test("a tombstoned link is never restored with the note", async () => {
@@ -280,8 +226,8 @@ test("a tombstoned link is never restored with the note", async () => {
   });
   const before = JSON.stringify(survivorPage.system);
 
-  assert.equal(await write({ type: "deleteNote", noteId: target.noteId }), true);
-  assert.equal(await write({ type: "restoreNote", noteId: target.noteId }), true);
+  assert.equal((await write({ type: "deleteNote", noteId: target.noteId })).type, "noteDeleteApplied");
+  assert.equal((await write({ type: "restoreNote", noteId: target.noteId })).type, "noteRestoreApplied");
   assert.equal(targetPage.system.deleted, null);
   assert.equal(isTombstoned(survivorPage, "linkTombGone000001"), true,
     "restore does not clear a tombstone");
@@ -292,7 +238,7 @@ test("a tombstoned link is never restored with the note", async () => {
     "restore writes no link storage at all");
 });
 
-test("a late route cleanup on a trashed page does not revive it", async () => {
+test("deleting a later note never revives or rewrites a trashed owner's links", async () => {
   const owner = await createNote({ body: "trashed route owner", x: 10, y: 10 });
   const laterTarget = await createNote({ body: "later target", x: 400, y: 10 });
   const ownerPage = containers.shared.pages.get(owner.noteId);
@@ -302,19 +248,20 @@ test("a late route cleanup on a trashed page does not revive it", async () => {
     }),
     keyedLink("linkTrashedOwner02", "noteElsewhere000001", { label: "keep" })
   ]);
-  assert.equal(await write({ type: "deleteNote", noteId: owner.noteId }), true);
+  assert.equal((await write({ type: "deleteNote", noteId: owner.noteId })).type, "noteDeleteApplied");
   const deletedAt = JSON.stringify(ownerPage.system.deleted);
+  const linksAt = structuredClone(ownerPage.system.linkMap);
   assert.ok(deletedAt);
 
-  assert.equal(await write({ type: "deleteNote", noteId: laterTarget.noteId }), true);
+  assert.equal((await write({ type: "deleteNote", noteId: laterTarget.noteId })).type, "noteDeleteApplied");
   assert.equal(JSON.stringify(ownerPage.system.deleted), deletedAt,
-    "cleaning a trashed owner's route does not clear its deleted marker");
-  assert.deepEqual(linkMapOf(ownerPage).linkTrashedOwner01.routeAnchors, []);
-  assert.equal(linkMapOf(ownerPage).linkTrashedOwner02.label, "keep");
+    "deleting another note never clears the trashed owner's marker");
+  assert.deepEqual(ownerPage.system.linkMap, linksAt,
+    "a trashed owner's keyed links stay untouched");
   assert.equal(ownerPage.system.linkStorageVersion, 1);
 });
 
-test("delete, restore and empty trash only write narrow graph keys", async () => {
+test("delete and restore only write narrow graph keys and refusal writes nothing", async () => {
   const target = await createNote({ body: "narrow target", x: 10, y: 10 });
   const survivor = await createNote({ body: "narrow survivor", x: 400, y: 10 });
   const survivorPage = containers.shared.pages.get(survivor.noteId);
@@ -330,33 +277,39 @@ test("delete, restore and empty trash only write narrow graph keys", async () =>
   const survivorSpy = spyUpdates(survivorPage);
   const layoutSpy = spyUpdates(layoutPage);
   try {
-    assert.equal(await write({ type: "deleteNote", noteId: target.noteId }), true);
-    assert.equal(await write({ type: "restoreNote", noteId: target.noteId }), true);
-    assert.equal(await write({ type: "deleteNote", noteId: target.noteId }), true);
-    assert.equal(await write({ type: "emptyTrash" }), true);
+    assert.equal((await write({ type: "deleteNote", noteId: target.noteId })).type, "noteDeleteApplied");
+    assert.equal((await write({ type: "restoreNote", noteId: target.noteId })).type, "noteRestoreApplied");
+    assert.equal((await write({ type: "deleteNote", noteId: target.noteId })).type, "noteDeleteApplied");
+    assert.equal((await write({ type: "emptyTrash" })).reason, "unsupportedDirect");
   } finally {
     survivorSpy.restore();
     layoutSpy.restore();
   }
-  assertNoBroadWrites(survivorSpy.changes);
+  assert.deepEqual(survivorSpy.changes, []);
   assertNoBroadWrites(layoutSpy.changes);
   assert.equal(survivorPage.system.linkStorageVersion, 1);
 });
 
-test("permanent deletion stays GM-only", async () => {
+test("permanent deletion stays GM-only and is unavailable through the direct socket", async () => {
   const target = await createNote({ body: "gm only target", x: 10, y: 10 });
-  assert.equal(await write({ type: "deleteNote", noteId: target.noteId }), true);
-  const { handleEmptyTrash } = await import("../scripts/socket/handlers/notes.mjs");
-  assert.equal(await handleEmptyTrash(containers.shared, { type: "emptyTrash" }, player.id), false);
-  assert.ok(containers.shared.pages.get(target.noteId), "a player cannot empty the trash");
+  assert.equal((await write({ type: "deleteNote", noteId: target.noteId })).type, "noteDeleteApplied");
+  const notesHandlers = await import("../scripts/socket/handlers/notes.mjs");
+  assert.equal(typeof notesHandlers.handleEmptyTrash, "undefined",
+    "the obsolete relay-only emptyTrash handler is removed");
+  const refused = await write({ type: "emptyTrash" });
+  assert.equal(refused.type, "writeRejected");
+  assert.equal(refused.reason, "unsupportedDirect");
+  assert.ok(containers.shared.pages.get(target.noteId), "trash remains guarded from shared cleanup");
 });
 
-test("emptying an empty trash writes nothing", async () => {
-  // Clear any trash left by earlier cases so this test starts from a genuinely empty bin.
-  await write({ type: "emptyTrash" });
+test("empty trash refusal writes nothing to the layout", async () => {
+  await write({ type: "restoreNote", noteId: [...containers.shared.pages.values()]
+    .find(page => page.type === NOTE_TYPE && page.system.deleted)?.id ?? "" }).catch(() => {});
   const spy = spyUpdates(layoutPage);
   try {
-    assert.equal(await write({ type: "emptyTrash" }), false);
+    const refused = await write({ type: "emptyTrash" });
+    assert.equal(refused.type, "writeRejected");
+    assert.equal(refused.reason, "unsupportedDirect");
   } finally {
     spy.restore();
   }

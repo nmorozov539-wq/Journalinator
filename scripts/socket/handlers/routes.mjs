@@ -10,23 +10,20 @@ import {
 } from "../../board/link-store.mjs";
 import { keyedBase, planAddLink, planDeleteLink, planPatchLink } from "../../board/link-write.mjs";
 import { planAnchorPrune } from "../../board/link-anchors.mjs";
-import { assertUnlocked } from "../../edit-session.mjs";
 import { LINK_MUTABLE_FIELDS, stableStringify } from "../../board/graph-ops.mjs";
 import {
-  DOCUMENT_ID_RE, MAX_ANCHOR_ID_LENGTH, allSharedNoteList, cardBox, deepClone,
+  DOCUMENT_ID_RE, MAX_ANCHOR_ID_LENGTH, allSharedNoteList, cardBox, deepClone, editLocked,
   fireThreadCreated, isLiveSharedNotePage, layoutPage, pinsEnabled, sanitizeRouteAnchors,
   sanitizeSharedRouteAnchors, unlockedOrReject
 } from "../core.mjs";
-import { acknowledgeWriteApplied, notifyUser } from "../transport.mjs";
+import { notifyUser } from "../transport.mjs";
 import { t } from "../../i18n.mjs";
 
 /**
- * In-memory, per-active-GM undo register for one Phase-6 route operation (A insertion or B split).
- *
- * Same Phase-5 limitation: entries live only on the active GM, are capped, and disappear on
- * failover/reload. Each entry now stores the keyed before/after state of only the link ids the
- * operation wrote (plus their tombstones), so an undo compares and restores exactly those ids and
- * never rewrites another client's unrelated link.
+ * Direct route undo entries live on this client, are capped, and are lost on reload. Each
+ * entry stores the keyed before/after state of only the link ids the operation wrote (plus
+ * their tombstones), so an undo compares and restores exactly those ids and never rewrites
+ * another client's unrelated link.
  */
 const routeUndoEntries = new Map();
 
@@ -42,6 +39,29 @@ function rememberRouteUndo(undoId, entry) {
   while (routeUndoEntries.size > ROUTE_UNDO_LIMIT) {
     routeUndoEntries.delete(routeUndoEntries.keys().next().value);
   }
+}
+
+/**
+ * Read-only link targets for local direct-history capture. Only the requester that owns the
+ * route undo entry may inspect it; the entry itself stays private to this module.
+ */
+export function routeUndoLinkTargets(undoId, senderUserId) {
+  if (typeof undoId !== "string" || !undoId) return null;
+  const entry = routeUndoEntries.get(undoId);
+  if (!entry || entry.requesterId !== senderUserId) return null;
+  const targets = [];
+  const seen = new Set();
+  for (const state of entry.pages) {
+    if (typeof state?.noteId !== "string" || !state.noteId) return null;
+    for (const id of state.ids ?? []) {
+      if (typeof id !== "string" || !id) return null;
+      const key = `${state.noteId}:${id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      targets.push({ noteId: state.noteId, linkId: id });
+    }
+  }
+  return targets;
 }
 
 function sameValue(left, right) {
@@ -248,7 +268,7 @@ async function pruneOrphanAnchors(shared) {
   const notes = allSharedNoteList(shared);
   const skipNoteIds = new Set(notes
     .map(note => note.id)
-    .filter(noteId => !assertUnlocked([noteId]).ok));
+    .filter(noteId => editLocked([noteId])));
   const changes = planAnchorPrune(notes, layout, { skipNoteIds });
   if (Object.keys(changes).length) await layout.update(changes);
 }
@@ -449,7 +469,6 @@ export async function handleRouteNoteOnLink(shared, message, senderUserId) {
           kind: "route",
           pages: [plan]
         });
-        acknowledgeWriteApplied(senderUserId, { kind: "route", action: "route", undoId });
         // The insertion still succeeded; tell the requester that stale waypoints were cleaned up.
         if (pruned.dropped) notifyUser(senderUserId, t("JN.Route.Stale"));
         return;
@@ -560,7 +579,6 @@ export async function handleRouteNoteOnLink(shared, message, senderUserId) {
         board: false,
         replacesLinkId: link.id
       });
-      acknowledgeWriteApplied(senderUserId, { kind: "route", action: "split", undoId });
       return;
 }
 
@@ -649,7 +667,6 @@ export async function handleDetachRouteNote(shared, message, senderUserId) {
         kind: "detach",
         pages: [plan]
       });
-      acknowledgeWriteApplied(senderUserId, { kind: "route", action: "detach", undoId });
       return;
 }
 

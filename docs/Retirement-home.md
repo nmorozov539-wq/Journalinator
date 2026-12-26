@@ -224,10 +224,11 @@ When reviving, hiding, or actually cutting one of these, update this file.
     `selectLiveSharedNotes`, `computeJournalStats`, `deriveSessions`) used by tests but with no
     production UI callers; `recordActivity` references the retired `statsPage` id
   - permission/snapshot handling for the hidden activity page
-- **Notes:** Activity hooks only write when the active client is an active GM and the shared
-  write mode is not direct (`isActiveGM()` returns false in direct mode). The schema stores
-  counters only, never note text. Expect old data/helpers to stay for compatibility until a
-  deliberate cleanup.
+- **Notes:** Activity hooks keep the hidden schema and helper APIs but never write the activity
+  page in independent editing: `isActiveGM()` stays false because there is no GM relay writer,
+  and granting every player write access to the shared counter document would be unsafe. The
+  schema stores counters only, never note text. Expect old data/helpers to stay for compatibility
+  until a deliberate cleanup.
 
 ## Scene-derived palettes and scene sampling
 

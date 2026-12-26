@@ -12,6 +12,7 @@ import {
   PrivateEditCoordinator, findPrivateCoordinator, persistPrivateWorkspace
 } from "../../private/private-session.mjs";
 import { CameraMemory, measureCameraViewport } from "../camera-memory.mjs";
+import { adoptWorkspaceSnapshot } from "./snapshot.mjs";
 
 /** Pins are an optional world feature; an unset legacy setting still means enabled. */
 export function pinsEnabled() {
@@ -117,13 +118,18 @@ async function persistWorkspaceNow(ws, mutator, { silent = false, expectedRev = 
     if (ws.page?.id !== pageId) {
       return { ok: false, reason: "pageChanged", rev: result.rev };
     }
-    ws.workspace = result.workspace;
+    // A newer confirmed snapshot has already been adopted: keep it instead of regressing
+    // the mounted pair with this delayed acknowledgement.
+    adoptWorkspaceSnapshot(ws, ws.page, result.workspace, { rev: result.rev });
     try { ws.editor?.transport?.refreshWorkspaceRevision?.(); } catch { /* best effort */ }
     if (!silent) ws.onChange();
     return { ok: true, workspace: result.workspace, rev: result.rev };
   } catch (err) {
     if (notify) ui.notifications?.warn(err.message);
     let reason = err?.name === "JN.Private.IncompatibleFormat" ? "incompatible" : "storage-failed";
+    if (ws.page?.id !== pageId) {
+      return { ok: false, reason: "pageChanged", rev: null, error: err };
+    }
     let after = null;
     try { after = privateStore.inspectWorkspace(pageOf(ws)); } catch { /* keep the generic reason */ }
     if (after?.ok && after.rev !== rev) reason = "staleRevision";

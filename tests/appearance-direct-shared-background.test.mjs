@@ -44,7 +44,7 @@ async function quietly(action) {
 }
 
 function makeAdapter({
-  page = makeLayoutPage(), gm = true, activeGM = false, direct = true,
+  page = makeLayoutPage(), gm = true, activeGM = false,
   writable = true, schema = true, bound = true, missingLayout = false,
   missingBindingPredicate = false
 } = {}) {
@@ -62,7 +62,6 @@ function makeAdapter({
     isGM: () => gm,
     hasActiveGM: () => activeGM,
     randomID: () => "direct-bg-request",
-    isDirectWriteMode: () => direct,
     directModeWritable: () => writable,
     isSharedSchemaCurrent: () => schema,
     ...(missingBindingPredicate
@@ -286,7 +285,7 @@ test("shared adapter directs GM background writes locally without a relay or onl
   assert.equal(relayed(), 0);
 });
 
-test("shared adapter preserves player, relay, schema, binding and writable denials", async () => {
+test("shared adapter preserves player, schema, binding and writable denials", async () => {
   const playerNoGmPage = makeLayoutPage();
   const playerNoGm = makeAdapter({ page: playerNoGmPage, gm: false, activeGM: false });
   const noActive = await playerNoGm.adapter.apply(TARGET, {
@@ -306,27 +305,6 @@ test("shared adapter preserves player, relay, schema, binding and writable denia
   assert.equal(playerDenied.error.code, "forbidden");
   assert.equal(playerPage.updates.length, 0);
   assert.equal(player.relayed(), 0);
-
-  const relayNoGmPage = makeLayoutPage();
-  const relayNoGm = makeAdapter({
-    page: relayNoGmPage, gm: true, activeGM: false, direct: false
-  });
-  const relayDenied = await relayNoGm.adapter.apply(TARGET, {
-    patch: colorPatch("#101010"), expectedRevision: 0
-  });
-  assert.equal(relayDenied.ok, false);
-  assert.equal(relayDenied.error.code, "no-active-gm");
-  assert.equal(relayNoGmPage.updates.length, 0);
-  assert.equal(relayNoGm.relayed(), 0);
-
-  const relayPage = makeLayoutPage();
-  const relay = makeAdapter({ page: relayPage, gm: true, activeGM: true, direct: false });
-  const relayed = await relay.adapter.apply(TARGET, {
-    patch: colorPatch("#101010"), expectedRevision: 0
-  });
-  assert.equal(relayed.ok, true);
-  assert.equal(relay.relayed(), 1, "relay mode keeps using the existing GM relay");
-  assert.equal(relayPage.updates.length, 0);
 
   for (const [options, code] of [
     [{ writable: false }, "forbidden"],

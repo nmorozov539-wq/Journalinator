@@ -349,3 +349,52 @@ test("dropping a stored desk on a player offers it, and deleting a stored desk w
     document.body.replaceChildren();
   }
 });
+
+test("private admin desk menu leaves Escape to IME composition before closing normally", async () => {
+  game.user = gm;
+  const stored = await privateStore.createStored();
+  const wait = foundry.applications.api.DialogV2.wait;
+  const host = document.createElement("div");
+  document.body.append(host);
+  let resolveDialog = null;
+  foundry.applications.api.DialogV2.wait = async options => {
+    host.innerHTML = options.content;
+    const dialog = {
+      element: host,
+      addEventListener() {},
+      removeEventListener() {},
+      bringToTop() {}
+    };
+    options.render?.({}, dialog);
+    return new Promise(resolve => { resolveDialog = resolve; });
+  };
+  const pending = openPrivateAdmin();
+  try {
+    const root = host.querySelector(".jn-pa-root");
+    const button = root.querySelector(
+      `.jn-pa-journal.is-stored[data-id="${stored.id}"] .jn-pa-menu-button`);
+    assert.ok(button);
+    button.click();
+    const menu = root.querySelector(".jn-pa-menu");
+    assert.equal(menu.hidden, false);
+
+    const composing = new KeyboardEvent("keydown", {
+      key: "Escape", bubbles: true, cancelable: true
+    });
+    Object.defineProperty(composing, "isComposing", { value: true });
+    document.dispatchEvent(composing);
+    assert.equal(menu.hidden, false, "an IME-composing Escape leaves the desk menu open");
+    assert.equal(composing.defaultPrevented, false);
+
+    document.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "Escape", bubbles: true, cancelable: true
+    }));
+    assert.equal(menu.hidden, true, "a normal Escape closes the desk menu");
+  } finally {
+    resolveDialog?.(null);
+    await pending;
+    foundry.applications.api.DialogV2.wait = wait;
+    host.remove();
+    document.body.replaceChildren();
+  }
+});

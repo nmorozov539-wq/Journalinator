@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   JournalEntryPage, installFoundry, makeUser, FakePage
 } from "./fake-foundry.mjs";
-import { MODULE_ID, WRITE_MODE_DIRECT, WRITE_MODE_SETTING } from "../scripts/store/write-mode.mjs";
+import { MODULE_ID } from "../scripts/store/write-mode.mjs";
 import {
   clearDirectHistory, directHistoryState, replayDirectHistory
 } from "../scripts/direct-history.mjs";
@@ -158,7 +158,7 @@ async function setupWorld({
     ...(desk ? { desk: { version: 1, parentId: deskEntry.id, generation: 1 } } : {})
   };
   await game.settings.set(MODULE_ID, "containerIds", ids);
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT);
+  await game.settings.set(MODULE_ID, "allowPlayersEditMainDesk", true);
   gm.active = false;
 
   const originalJournal = game.journal;

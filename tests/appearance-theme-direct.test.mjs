@@ -29,19 +29,16 @@ foundry.applications = {
       constructor() { this.element = null; }
       render() { return this; }
       close() { this.closed = true; return this; }
-    },
-    DialogV2: { confirm: async () => true, prompt: async () => null, wait: async () => null }
-  },
-  apps: { FilePicker: class { render() {} } }
+    }, DialogV2: { confirm: async () => true, prompt: async () => null, wait: async () => null }
+  }, apps: { FilePicker: class { render() {} } }
 };
 
 const containers = await makeContainers(env);
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
 const socket = await import("../scripts/socket.mjs");
 socket.registerSocket();
 const { reconcileDirectPermissions } = await import("../scripts/store/direct-permissions.mjs");
-const { MODULE_ID, WRITE_MODE_DIRECT, WRITE_MODE_SETTING } = await import(
-  "../scripts/store/write-mode.mjs");
-await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT);
+const { MODULE_ID } = await import("../scripts/store/write-mode.mjs");
 assert.equal((await reconcileDirectPermissions()).ok, true);
 
 const { startAppearanceRuntime, disposeAppearanceRuntime } = await import(

@@ -3,11 +3,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { installFoundry, makeContainers, makeUser } from "./fake-foundry.mjs";
 import {
-  DIRECT_BACKUP_SETTING, directModeWritable, reconcileDirectPermissions
+  ALLOW_PLAYERS_EDIT_SETTING, DIRECT_BACKUP_SETTING, directModeWritable,
+  reconcileDirectPermissions, revokeDirectPermissions
 } from "../scripts/store/direct-permissions.mjs";
 import {
-  MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT, WRITE_MODE_RELAY,
-  isDirectWriteMode, ownershipLevel, participatingPlayerIds, sharedPageOwnership
+  MODULE_ID, ownershipLevel, participatingPlayerIds, sharedPageOwnership
 } from "../scripts/store/write-mode.mjs";
 import { setDirectSaveSettleMsForTests } from "../scripts/socket/direct-editor.mjs";
 
@@ -34,8 +34,9 @@ function historyPage() {
   return containers.history.pages.get(containers.ids.historyPage);
 }
 
-test("unregistered settings fall back to relay until Foundry initializes", async () => {
-  assert.equal(isDirectWriteMode(), false);
+test("independent writing is always active and retains ownership helpers", async () => {
+  assert.equal(Object.hasOwn(await import("../scripts/store/write-mode.mjs"), "isDirectWriteMode"), false,
+    "the always-true direct-mode predicate is removed");
   assert.equal(directModeWritable(alice), false);
   assert.deepEqual(participatingPlayerIds([gm, alice, bob]), [alice.id, bob.id]);
   assert.deepEqual(sharedPageOwnership({ players: [gm, alice], gms: [gm] }), {
@@ -50,7 +51,7 @@ test("GM setup grants parent and page ownership but protects hidden pages", asyn
   // parent OWNER into hidden pages.
   activity().ownership = { default: -1 };
   historyPage().ownership = { default: -1 };
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_DIRECT);
+  await game.settings.set(MODULE_ID, ALLOW_PLAYERS_EDIT_SETTING, true);
   const result = await reconcileDirectPermissions();
   assert.equal(result.ok, true);
   assert.equal(result.restored, false);
@@ -181,12 +182,11 @@ test("a retry repairs a page whose layout card was lost", async () => {
   assert.ok(layout().system.cards[first.noteId], "the missing card is rebuilt");
 });
 
-test("switching back to relay restores access and leaves new notes readable", async () => {
+test("revoking grants restores access and leaves new notes readable", async () => {
   globalThis.game.user = gm;
   const createdInDirect = [...containers.shared.pages.values()]
     .find(page => page.type === `${MODULE_ID}.note`);
-  await game.settings.set(MODULE_ID, WRITE_MODE_SETTING, WRITE_MODE_RELAY);
-  const result = await reconcileDirectPermissions();
+  const result = await revokeDirectPermissions();
   assert.equal(result.restored, true);
   assert.equal(game.settings.get(MODULE_ID, DIRECT_BACKUP_SETTING), null,
     "the backup is consumed after rollback");

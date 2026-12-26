@@ -94,6 +94,8 @@ const { containsCorkPoint } = await import("../scripts/visual-boards.mjs");
 const { noteSearchLabel } = await import("../scripts/app/note-search.mjs");
 const { default: PrivateWorkspace } = await import("../scripts/app/private-workspace.mjs");
 const { default: JournalApp } = await import("../scripts/app/journal-app.mjs");
+const { clipboardService } = await import("../scripts/clipboard-service.mjs");
+const { createClipboardController } = await import("../scripts/app/journal-app/clipboard.mjs");
 
 let userSequence = 0;
 const users = new Map([[owner.id, owner], [other.id, other]]);
@@ -122,6 +124,31 @@ async function discard(workspace, slot) {
   await workspace.editor.close().catch(() => {});
   workspace.destroy();
   slot.remove();
+}
+
+function nativeClipboardForWorkspace(workspace) {
+  const element = document.createElement("div");
+  document.body.append(element);
+  const host = {
+    element,
+    _currentView: () => "private",
+    _privateWorkspace: () => workspace,
+    _sharedCanvas: () => workspace.canvas,
+    _privateEditor: () => workspace.editor,
+    _sharedEditor: () => null,
+    _sharedWritable: () => false,
+    _noteLocked: () => false
+  };
+  const controller = createClipboardController(host, { document });
+  return {
+    host,
+    controller,
+    cleanup() {
+      controller.dispose();
+      clipboardService.clear();
+      element.remove();
+    }
+  };
 }
 
 function stubCanvasRect(canvas, width = 900, height = 700) {
@@ -1163,6 +1190,7 @@ test("private copy/paste preserves template metadata across reload", async () =>
   const user = freshUser();
   const page = await createPageFor(user);
   const { workspace, slot } = await mountWorkspace(page);
+  const nativeClipboard = nativeClipboardForWorkspace(workspace);
   try {
     const template = { id: "profile", slots: { title: true, image: true, annotation: false } };
     const { note } = addNote(workspace, "# Template title\n\nBody", {
@@ -1170,20 +1198,27 @@ test("private copy/paste preserves template metadata across reload", async () =>
     });
     await persist(workspace, page);
     workspace.reloadWorkspace();
+    workspace.canvas.selection.setSelection([note.id], note.id, [], [], []);
 
-    assert.equal(workspace.copyNotes([note.id]), true);
-    assert.deepEqual(workspace.clipboard[0].template, template,
+    const copied = nativeClipboard.controller.prepareSelection();
+    assert.equal(copied.ok, true, "native clipboard captures the private note");
+    assert.deepEqual(clipboardService.current.transfer.notes[0].note.template, template,
       "private copy carries the template slots");
 
-    const [pastedId] = await workspace.pasteClipboard({ x: 400, y: 20 });
+    const pasted = await nativeClipboard.controller.pasteState(
+      clipboardService.current, nativeClipboard.host, workspace.canvas
+    );
+    assert.equal(pasted.ok, true);
+    const [pastedId] = pasted.noteIds;
     assert.ok(pastedId);
+    assert.notEqual(pastedId, note.id, "paste allocates a fresh id");
     assert.deepEqual(workspace.workspace.notes[pastedId].template, template);
     workspace.reloadWorkspace();
     assert.deepEqual(workspace.workspace.notes[pastedId].template, template,
       "template metadata survives persistence and reload");
-    assert.notEqual(pastedId, note.id, "paste allocates a fresh id");
   } finally {
     game.user = owner;
+    nativeClipboard.cleanup();
     await discard(workspace, slot);
   }
 });
@@ -1571,6 +1606,111 @@ test("removing the active private page clears stale board state without writing"
     assert.deepEqual(privateStore.read(page), before, "removal is not a write");
     assert.equal(workspace.handlePageRemoved(page.id), false, "already cleared");
     assert.ok(note);
+  } finally {
+    await discard(workspace, slot);
+  }
+});
+
+test("removing the active private page with a dirty editor tears down once without writing", async () => {
+  const user = freshUser();
+  const page = await createPageFor(user);
+  const { workspace, slot } = await mountWorkspace(page);
+  try {
+    const { note } = addNote(workspace, "# Original\n\nBody", { x: 10, y: 10 });
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    assert.equal((await workspace.beginEditing(note.id)).ok, true);
+    const privateEditor = workspace.editor;
+    const inner = privateEditor.editor;
+    const coordinator = privateEditor.coordinator;
+    const session = inner._session;
+    const calls = { release: 0, coordinatorDispose: 0, sessionDispose: 0, deactivate: 0 };
+    const originalRelease = coordinator.release.bind(coordinator);
+    coordinator.release = () => {
+      calls.release += 1;
+      return originalRelease();
+    };
+    const originalCoordinatorDispose = coordinator.dispose.bind(coordinator);
+    coordinator.dispose = () => {
+      calls.coordinatorDispose += 1;
+      return originalCoordinatorDispose();
+    };
+    const originalSessionDispose = session.dispose.bind(session);
+    session.dispose = () => {
+      calls.sessionDispose += 1;
+      return originalSessionDispose();
+    };
+    const originalDeactivate = inner.deactivate.bind(inner);
+    inner.deactivate = () => {
+      calls.deactivate += 1;
+      return originalDeactivate();
+    };
+    const closed = [];
+    const originalClosed = privateEditor.callbacks.onClosed;
+    privateEditor.callbacks.onClosed = info => {
+      closed.push(info);
+      return originalClosed?.(info);
+    };
+    const textarea = inner.element.querySelector(".jn-source-input");
+    textarea.value = "# Drafted\n\nKeep me";
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    session.flushDraft();
+    assert.ok([...env.storage.values()].some(value => String(value).includes("Drafted")),
+      "the local draft was persisted before page removal");
+    const before = JSON.stringify(privateStore.read(page));
+    assert.equal(workspace.handlePageRemoved(page.id), true);
+    assert.equal(workspace.page, null);
+    assert.equal(privateEditor.isEditing, false);
+    assert.equal(privateEditor.editor, null);
+    assert.equal(privateEditor.coordinator, null);
+    assert.equal(privateEditor.transport, null);
+    assert.equal(privateEditor.noteId, null);
+    assert.equal(findPrivateCoordinator(page.id, note.id), null);
+    assert.equal(calls.release, 1, "page removal releases the local lock once");
+    assert.equal(calls.coordinatorDispose, 1);
+    assert.equal(calls.sessionDispose, 1);
+    assert.equal(calls.deactivate, 1, "page removal deactivates the inner editor once");
+    assert.equal(closed.length, 1);
+    assert.equal(closed[0].noteId, note.id);
+    assert.equal(closed[0].reason, "pageRemoved");
+    assert.equal(JSON.stringify(privateStore.read(page)), before, "page removal writes nothing");
+    assert.ok([...env.storage.values()].some(value => String(value).includes("Drafted")),
+      "the local draft survives page removal");
+  } finally {
+    await discard(workspace, slot);
+  }
+});
+
+test("a rejected private close vetoes switching notes and keeps the dirty editor mounted", async () => {
+  const user = freshUser();
+  const page = await createPageFor(user);
+  const { workspace, slot } = await mountWorkspace(page);
+  try {
+    const first = addNote(workspace, "# A\n\nBody", { x: 10, y: 10 });
+    const second = addNote(workspace, "# B\n\nBody", { x: 420, y: 10 });
+    await persist(workspace, page);
+    workspace.reloadWorkspace();
+    assert.equal((await workspace.beginEditing(first.note.id)).ok, true);
+    const privateEditor = workspace.editor;
+    const inner = privateEditor.editor;
+    const textarea = inner.element.querySelector(".jn-source-input");
+    textarea.value = "# A\n\nChanged locally";
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    // Another tab advances the workspace revision before the close flush/end.
+    await privateStore.save(page, privateStore.read(page), privateStore.flags(page).rev);
+    const result = await workspace.beginEditing(second.note.id);
+    assert.equal(result?.ok, false, "switching notes is vetoed while close fails");
+    assert.equal(result?.reason, "staleRevision");
+    assert.equal(privateStore.read(page).notes[first.note.id].body, "# A\n\nBody",
+      "the failed close never overwrote the confirmed body");
+    assert.equal(workspace.editor, privateEditor);
+    assert.equal(privateEditor.isEditing, true);
+    assert.equal(privateEditor.noteId, first.note.id);
+    assert.equal(privateEditor.editor, inner);
+    assert.equal(workspace.canvas.editingNoteId, first.note.id,
+      "the failed close leaves the original note marked as editing");
+    assert.equal(workspace.canvas.cardEls.get(first.note.id).classList.contains("jn-editing"), true);
+    assert.equal(workspace.canvas.cardEls.get(second.note.id).classList.contains("jn-editing"), false);
   } finally {
     await discard(workspace, slot);
   }

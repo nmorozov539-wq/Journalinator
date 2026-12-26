@@ -16,7 +16,6 @@ import { normalizeTemplateMeta } from "../../templates.mjs";
 import { toggleTaskListItem } from "../../markdown.mjs";
 import { imageInsertionForBody, pickImageAsset } from "../image-dialog.mjs";
 import { directModeWritable } from "../../store/direct-permissions.mjs";
-import { isDirectWriteMode } from "../../store/write-mode.mjs";
 
 export function createEditorHost(host) {
   const pendingImageAdds = new Map();
@@ -40,11 +39,10 @@ export function createEditorHost(host) {
     return canvas?.isNoteLocked?.(noteId) === true;
   }
 
-  /** Shared writes need a current schema and either direct-mode grants or an active GM. */
+  /** Shared writes need a current schema and active independent-editing grants. */
   function sharedWritable() {
     if (!notesStore.getSchemaStatus().current) return false;
-    if (isDirectWriteMode()) return directModeWritable();
-    return !!game.users?.activeGM;
+    return directModeWritable();
   }
 
   function warnIncompatible() {
@@ -52,7 +50,7 @@ export function createEditorHost(host) {
   }
 
   function warnLocked(noteId = null) {
-    const name = isDirectWriteMode() && noteId ? getNoteEditor(noteId)?.userName : "";
+    const name = noteId ? getNoteEditor(noteId)?.userName : "";
     ui.notifications?.warn(name
       ? t("JN.Lock.Editing", { name }) : t("JN.Lock.LockedAction"));
   }
@@ -113,9 +111,7 @@ export function createEditorHost(host) {
     if (host._currentView() !== "shared") return { ok: false };
     if (!sharedWritable()) {
       if (!notesStore.getSchemaStatus().current) warnIncompatible();
-      else if (isDirectWriteMode()) ui.notifications?.warn(t("JN.Direct.NotConfigured"));
-      else if (!game.users?.activeGM) ui.notifications?.warn(t("JN.Notices.NoGM"));
-      else warnIncompatible();
+      else ui.notifications?.warn(t("JN.Direct.NotConfigured"));
       return { ok: false };
     }
     if (noteLocked(noteId)) {

@@ -404,7 +404,8 @@ function freshAnchorId(anchors) {
  * endpoint dots disappear. Returns changed anchor registries and rewritten link arrays.
  */
 export function promoteLegacyLinkAnchors(cards, notes, {
-  tolerance = ANCHOR_MERGE_TOLERANCE
+  tolerance = ANCHOR_MERGE_TOLERANCE,
+  makeAnchorId = null
 } = {}) {
   const next = { ...(cards ?? {}) };
   const noteById = new Map();
@@ -478,7 +479,9 @@ export function promoteLegacyLinkAnchors(cards, notes, {
           if (reuse) anchorId = reuse.id;
         }
         if (!anchorId) {
-          anchorId = freshAnchorId(state.anchors);
+          anchorId = typeof makeAnchorId === "function"
+            ? makeAnchorId({ state, noteId: endpointNoteId, link, prefix, point })
+            : freshAnchorId(state.anchors);
           state.anchors[anchorId] = {
             kind: "minor", x: point.x, y: point.y,
             createdBy: typeof link?.createdBy === "string" ? link.createdBy.slice(0, MAX_ANCHOR_ID_LENGTH) : ""

@@ -30,9 +30,8 @@ import { resolveLayoutPage } from "../store/desk-binding.mjs";
 import { privateStore } from "../store/private-store.mjs";
 import { notesStore } from "../store/notes-store.mjs";
 import { directModeWritable } from "../store/direct-permissions.mjs";
-import { isDirectWriteMode } from "../store/write-mode.mjs";
 import { requestEditReply } from "../socket.mjs";
-import { authorityEpoch } from "../edit-session.mjs";
+import { authorityEpoch, isNoteLocked } from "../edit-session.mjs";
 import { findPrivateCoordinator } from "../private/private-session.mjs";
 import {
   currentUserId, getRoute, hasActiveGM, isActiveGM, isGM, randomID
@@ -200,10 +199,10 @@ export function createAppearanceRuntime({
     isGM,
     hasActiveGM,
     randomID,
-    isDirectWriteMode,
     directModeWritable,
     isSharedSchemaCurrent: () => notesStore.getSchemaStatus().current,
-    isBoundLayoutPage
+    isBoundLayoutPage,
+    isNoteLocked
   });
   const privateAdapter = createPrivateAdapter({
     getWorkspacePage: workspaceId => privateStore.findById(workspaceId) ?? null,

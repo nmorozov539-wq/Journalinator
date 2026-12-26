@@ -10,6 +10,7 @@ const gm = makeUser("GMuser0000000001", { isGM: true, name: "GM" });
 const player = makeUser("Player0000000001", { name: "Player One" });
 const env = installFoundry({ user: gm, users: [gm, player] });
 const containers = await makeContainers(env, { boards: TEST_SUB_BOARDS });
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
 const socket = await import("../scripts/socket.mjs");
 
 socket.registerSocket();
@@ -52,9 +53,9 @@ function warnings() {
 async function withLayoutWriteCount(run) {
   const original = layoutPage.update;
   let count = 0;
-  layoutPage.update = async function (...args) {
-    count++;
-    return original.apply(this, args);
+  layoutPage.update = async function (changes, ...rest) {
+    if (Object.keys(changes ?? {}).some(key => key.startsWith("system."))) count++;
+    return original.call(this, changes, ...rest);
   };
   try {
     const result = await run();

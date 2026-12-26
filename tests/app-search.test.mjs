@@ -14,6 +14,7 @@ const gm = makeUser("GM00000000000001", { isGM: true, name: "GM" });
 const player = makeUser("Player0000000001", { name: "Alex" });
 const env = installFoundry({ user: gm, users: [gm, player] });
 const containers = await makeContainers(env);
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
 const dialogs = [];
 foundry.applications = { api: {
   ApplicationV2: class { constructor() { this.element = null; } render() { return this; } },

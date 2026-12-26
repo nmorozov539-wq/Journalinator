@@ -59,28 +59,7 @@ export function keyedBoardChanges(patch) {
   return Object.keys(changes).length ? changes : null;
 }
 
-/** One confirmed, keyed write for card, loose pin and loose label movement. */
-export async function handleLayoutMotion(shared, message, senderUserId) {
-  const layout = layoutPage(shared);
-  if (!layout || !game.users.get(senderUserId)) return false;
-  const plan = planLayoutMotion(layout.system, message.motions);
-  if (!plan || (plan.noteIds.length && !unlockedOrReject(plan.noteIds, senderUserId))) return false;
-  for (const id of plan.noteIds) {
-    const note = shared.pages.get(id);
-    if (!note || note.type !== 'fvtt-journalinator.note' || note.system.deleted) return false;
-  }
-  const changes = keyedBoardChanges(plan.patch);
-  if (!changes) return false;
-  await layout.update(changes);
-  return true;
-}
-
-/**
- * Direct guarded mixed drag/drop: one membership claim covers every card, loose pin and loose
- * label identity in the gesture, conflicts with board geometry and overlapping gestures, and
- * validates the intended placement on a fresh server snapshot before one narrow keyed update that
- * also removes its own claim key. Relay callers keep using `handleLayoutMotion` unchanged.
- */
+/** One confirmed, keyed write for card, loose pin and loose label movement with membership checks. */
 export async function handleDirectLayoutMotion(shared, message, senderUserId) {
   const layout = layoutPage(shared);
   if (!layout || !globalThis.game?.users?.get?.(senderUserId)) return false;
@@ -129,28 +108,6 @@ export async function handleDirectLayoutMotion(shared, message, senderUserId) {
   return result.ok;
 }
 
-/**
- * Applies one keyed board action without cross-client geometry coordination. Relay callers and
- * simple direct handler tests use this path; direct production dispatch routes geometry actions
- * through `handleDirectVisualBoard`, which reserves the layout flag namespace and validates a
- * fresh layout before mutating. A board move and its members remain one keyed update.
- *
- * The lease check is retained where an authority that actually knows about leases can protect the
- * same client (for example its own open editor). It is not a cross-client lock on this path.
- */
-export async function handleVisualBoard(shared, message, senderUserId) {
-  const actor = game.users.get(senderUserId);
-  const layout = layoutPage(shared);
-  if (!actor || !layout) return false;
-  const plan = planBoardAction(layout.system, message, senderUserId, { isGM: actor.isGM });
-  if (!plan || (plan.noteIds.length && !unlockedOrReject(plan.noteIds, senderUserId))) return false;
-  const changes = keyedBoardChanges(plan.patch);
-  if (!changes) return false;
-  const updated = await layout.update(changes);
-  // A canceled/ignored Foundry update is not a confirmed board write and must not create history.
-  return updated !== null && updated !== false;
-}
-
 function plainClone(value) {
   return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 }
@@ -179,10 +136,9 @@ function sameBoardBase(localSystem, freshSystem, boardId) {
 }
 
 /**
- * Direct-mode board mutation. Geometry actions reserve the shared board-geometry namespace on
+ * Direct board mutation. Geometry actions reserve the shared board-geometry namespace on
  * the layout page flags, validate a fresh authoritative layout while holding the reservation,
  * then combine the keyed geometry update with removal of this operation's own reservation.
- * Relay callers keep using `handleVisualBoard` unchanged.
  */
 export async function handleDirectVisualBoard(shared, message, senderUserId) {
   const actor = game.users.get(senderUserId);

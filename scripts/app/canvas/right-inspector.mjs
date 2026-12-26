@@ -1,5 +1,6 @@
 /** Compact selection rail with one bounded, left-opening control panel. */
 import { t } from '../../i18n.mjs';
+import { bindPopoverDismissal } from '../ui-primitives.mjs';
 
 /**
  * One authoritative shell for every module-owned right-edge panel: the selected-note
@@ -136,20 +137,15 @@ export function createRightInspector(host) {
     return true;
   };
 
-  const outsideDismiss = event => {
-    if (!active) return;
-    const target = event.target;
-    if (active.panel?.contains?.(target) || active.trigger?.contains?.(target)) return;
-    closeActive();
-  };
-  const escapeDismiss = event => {
-    if (event.key !== 'Escape' || event.isComposing || !active) return;
-    event.preventDefault();
-    event.stopPropagation();
-    closeActive({ restoreFocus: true });
-  };
-  doc.addEventListener('pointerdown', outsideDismiss, true);
-  doc.addEventListener('keydown', escapeDismiss, true);
+  const dismissal = bindPopoverDismissal({
+    pointerTarget: doc,
+    keyTarget: doc,
+    isOpen: () => Boolean(active),
+    contains: target => Boolean(active?.panel?.contains?.(target)
+      || active?.trigger?.contains?.(target)),
+    onOutside: () => closeActive(),
+    onEscape: () => closeActive({ restoreFocus: true })
+  });
 
   const reset = () => {
     closeActive();
@@ -213,8 +209,7 @@ export function createRightInspector(host) {
       resize?.disconnect();
       panelObserver?.disconnect();
       panelObserver = null;
-      doc.removeEventListener('pointerdown', outsideDismiss, true);
-      doc.removeEventListener('keydown', escapeDismiss, true);
+      dismissal.dispose();
       active = null;
       anchors.clear();
     }

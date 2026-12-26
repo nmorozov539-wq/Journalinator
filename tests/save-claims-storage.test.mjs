@@ -17,6 +17,7 @@ const alice = makeUser("ClaimsAlice00001", { name: "Alice" });
 const bob = makeUser("ClaimsBob0000001", { name: "Bob" });
 const env = installFoundry({ user: gm, users: [gm, alice, bob] });
 const containers = await makeContainers(env);
+await game.settings.set(MODULE_ID, "allowPlayersEditMainDesk", true);
 await reconcileDirectPermissions();
 const shared = containers.shared;
 const SKIN = { paper: "amber", font: "default", torn: false, backgroundImage: null, tiltSeed: 0 };

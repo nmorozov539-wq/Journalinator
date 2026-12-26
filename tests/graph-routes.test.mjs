@@ -295,7 +295,8 @@ test("a two-page split failure repairs only its ids and a retry leaves no duplic
       sourceId: source.id, noteId: waypoint.id, linkId: "SplitOriginal001",
       mode: "split", undoId: "split-retry"
     }, gm);
-    assert.ok(acks.some(message => message.undoId === "split-retry"), "the retry is acknowledged");
+    assert.equal(acks.some(message => message.undoId === "split-retry"), false,
+      "an independent write emits no relay acknowledgement");
 
     const sourceLinks = readLinks(source);
     assert.equal(sourceLinks.length, 1);
@@ -489,7 +490,8 @@ test("split uses updateDocuments with per-page plans and recovers from an atomic
       sourceId: source.id, noteId: waypoint.id, linkId: "AtomicSplitOld001",
       mode: "split", undoId: "atomic-ok"
     }, gm);
-    assert.ok(acks.some(message => message.undoId === "atomic-ok"));
+    assert.equal(acks.some(message => message.undoId === "atomic-ok"), false,
+      "independent writes emit no relay acknowledgement");
     assert.equal(calls.length, 1, "one successful cross-page updateDocuments call");
     assert.equal(calls[0].length, 2, "one per-page plan for each page");
     for (const update of calls[0]) {

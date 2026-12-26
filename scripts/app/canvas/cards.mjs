@@ -245,7 +245,10 @@ export function createCardController(host) {
         ? t("JN.Lock.Editing", { name })
         : t("JN.Lock.SomeoneEditing");
       const unlock = el.querySelector(".jn-lock-unlock");
-      unlock.hidden = !game.user?.isGM;
+      // Independent editing has no GM revocation protocol: forceUnlockNote is refused, so the
+      // GM unlock control is never shown. The badge, holder name and automatic peer-lease
+      // expiry remain visible/active.
+      unlock.hidden = true;
       unlock.textContent = t("JN.Lock.Unlock");
       unlock.setAttribute("aria-label", t("JN.Lock.UnlockNote", { name: name || t("JN.Lock.Someone") }));
     }

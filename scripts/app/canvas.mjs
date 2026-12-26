@@ -294,7 +294,6 @@ export default class JournalCanvas {
       onAddImage: ids => this.callbacks.onAddImage?.(ids),
       onHistory: id => this.callbacks.onHistory?.(id),
       onSend: (id, trigger) => this.callbacks.onSendNote?.(id, trigger),
-      onCopy: ids => this.callbacks.onCopyNotes?.(ids),
       onDelete: ids => this.callbacks.onDeleteNotes?.(ids),
       onLocked: () => ui.notifications?.warn(t("JN.Selection.LockedGroup")),
       layerController: this.layers,
@@ -351,11 +350,11 @@ export default class JournalCanvas {
     this.excludeMainPins = next === "pins" && !boardsOnly ? !!excludeMainPins : false;
     if (changed) {
       if (next === "pins") this.input.enterPinsSelectionMode();
-      else this.pins.clearSelection();
+      else this.selection.clearPinSelection();
     } else if (next === "pins" && this.excludeMainPins) {
       // The viewer just excluded mains while some were selected; drop only those refs.
       const refs = this.pins.selectionRefs().filter(ref => !this.pins.isMainRef(ref));
-      this.pins.setSelection(refs, refs[0] ?? null);
+      this.selection.setPinSelection(refs, refs[0] ?? null);
     }
     if (boardsOnly && (changed || boardsChanged)) {
       this.input?.cancelPinInteraction?.();
@@ -386,8 +385,8 @@ export default class JournalCanvas {
   }
 
   /** Host cleanup: remove both listeners and the screen-space editor. */
-  closePinPopover() {
-    this.pinPopoverController.close();
+  closePinPopover(options) {
+    this.pinPopoverController.close(options);
   }
 
   // --- Canonical note appearance ------------------------------------------------------------
@@ -695,14 +694,7 @@ export default class JournalCanvas {
           && Math.abs(savedPin.y - pending.y) < 1e-9) this.input.clearPendingPinDrop();
     }
     if (dimMatch) this.dimMatch = dimMatch;
-    for (const id of this.selectedLabelIds) {
-      if (!this.layout.labels?.[id]) this.selectedLabelIds.delete(id);
-    }
-    // A deleted note must not remain selected; Enter-to-edit and the selection API read these.
-    for (const id of [...this.selectedNoteIds]) {
-      if (!this.notesById.has(id)) this.selectedNoteIds.delete(id);
-    }
-    if (this.selectedNoteId && !this.notesById.has(this.selectedNoteId)) this.selectedNoteId = null;
+    this.selection.pruneDeleted();
 
     const attached = new Map();
     const seenLabels = new Set();
@@ -1189,43 +1181,12 @@ export default class JournalCanvas {
     ui.notifications?.warn(t("JN.Lock.LockedAction"));
   }
 
-  /** GM-only force unlock, after the exact confirmation copy. No passphrase is involved. */
-  async _confirmUnlock(noteId) {
-    if (!game.user?.isGM || !noteId) return false;
-    const lease = getNoteEditor(noteId);
-    // The mirror carries `userName` from the lease broadcast. Older/stale mirrors may only
-    // have `userId`, so resolve that against the user directory before falling back. The
-    // dialog must name the actual holder; “someone” is only the last resort.
-    const directoryName = lease?.userId ? globalThis.game?.users?.get?.(lease.userId)?.name : "";
-    const rawName = String(lease?.userName || directoryName || "").trim();
-    // Foundry renders the dialog title as text, so keep the real name unescaped.
-    const name = rawName || t("JN.Lock.Someone");
-    const DialogV2 = globalThis.foundry?.applications?.api?.DialogV2;
-    let choice = null;
-    if (DialogV2?.wait) {
-      choice = await DialogV2.wait({
-        window: { title: t("JN.Lock.EndTitle", { name }) },
-        modal: true,
-        content: `<p>${t("JN.Lock.EndBody")}</p>`,
-        buttons: [
-          { action: "cancel", label: t("JN.Common.Cancel"), default: true },
-          { action: "unlock", label: t("JN.Lock.UnlockNote") }
-        ],
-        close: () => null
-      });
-    } else if (DialogV2?.confirm) {
-      choice = await DialogV2.confirm({
-        window: { title: t("JN.Lock.EndTitle", { name }) },
-        modal: true,
-        content: `<p>${t("JN.Lock.EndBody")}</p>`
-      }) ? "unlock" : null;
-    }
-    if (choice !== "unlock") return false;
-    const reply = await this.requestEditReply({ type: "forceUnlockNote", noteId });
-    if (reply?.type === "noteEditForced") {
-      this.update(this.notes, this.layout);
-    }
-    return reply?.type === "noteEditForced";
+  /**
+   * Independent editing has no GM revocation protocol: forceUnlockNote is refused and the
+   * action is hidden, so the programmatic seam always refuses without opening a dialog.
+   */
+  async _confirmUnlock(_noteId) {
+    return false;
   }
 
   /** Requests the shared editor for one note. Locked notes stay readable but never editable. */

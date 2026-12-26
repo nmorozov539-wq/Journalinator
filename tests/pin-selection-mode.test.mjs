@@ -23,6 +23,7 @@ const gm = makeUser("PinModeGM0000001", { isGM: true, name: "GM" });
 const editorUser = makeUser("PinModePlayer001", { name: "Alex" });
 const env = installFoundry({ user: gm, users: [gm, editorUser] });
 await makeContainers(env);
+await game.settings.set("fvtt-journalinator", "allowPlayersEditMainDesk", true);
 const STRINGS = {
   "JN.Pin.Main": "Main pin",
   "JN.Pin.Minor": "Pin",
@@ -552,13 +553,12 @@ test("shared deletePins removes all removable pins and links once and writes not
   })).noteId;
   await requestWrite({ type: "addCardAnchor", noteId: a, kind: "minor", x: 0.2, y: 0.5 });
   await requestWrite({ type: "addCardAnchor", noteId: a, kind: "minor", x: 0.8, y: 0.5 });
-  await requestWrite({ type: "boardPinAction", action: { type: "add", noteId: a, x: 0.5, y: 0.8 } });
   await requestWrite({ type: "boardPinAction", action: { type: "add", noteId: "", x: 900, y: 400 } });
+  await requestWrite({ type: "boardPinAction", action: { type: "add", noteId: "", x: 960, y: 460 } });
   await tick();
   let layout = notesStore.getLayout();
   const minors = Object.keys(layout.cards[a].anchors).filter(id => id !== "main");
-  const owned = Object.entries(layout.pins).find(([, pin]) => pin.noteId === a)[0];
-  const free = Object.entries(layout.pins).find(([, pin]) => !pin.noteId)[0];
+  const [owned, free] = Object.entries(layout.pins).filter(([, pin]) => !pin.noteId).map(([id]) => id);
   await requestWrite({ type: "createLink", sourceId: a, targetId: b,
     sourceAnchorId: minors[0], targetAnchorId: "main" });
   await requestWrite({ type: "boardPinAction", action: { type: "connect",

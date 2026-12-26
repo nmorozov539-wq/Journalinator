@@ -158,13 +158,11 @@ async function runWorker(options) {
   const { shared, layout } = fixture;
 
   if (condition.mode === "direct") {
+    // Independent editing is the only shared-writing model: no write-mode setting exists.
     if (!writeMode || !permissions?.reconcileDirectPermissions) {
-      throw new Error(`direct mode is not present in ${root}`);
+      throw new Error(`independent editing is not present in ${root}`);
     }
     globalThis.game.user = users.gm;
-    await globalThis.game.settings.set(
-      writeMode.MODULE_ID, writeMode.WRITE_MODE_SETTING, writeMode.WRITE_MODE_DIRECT
-    );
     const setup = await permissions.reconcileDirectPermissions();
     if (!setup.ok) throw new Error(`direct permission setup failed: ${setup.reason ?? "unknown"}`);
     // Keep the same documents; only the active-user set is reduced for the no-GM condition.
@@ -257,7 +255,8 @@ async function runWorker(options) {
       activeGM: globalThis.game.users?.activeGM?.id ?? null,
       activeUser: globalThis.game.user?.id ?? null,
       userCount: [...(globalThis.game.users ?? [])].length,
-      directWriteMode: !!writeMode?.isDirectWriteMode?.()
+      independentEditing: condition.mode === "direct",
+      directWriteMode: condition.mode === "direct"
     },
     fixture: {
       notes: notes,

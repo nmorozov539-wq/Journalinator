@@ -14,6 +14,7 @@ import { privateStore } from "../../store/private-store.mjs";
 import { openPrivateAdmin } from "../private-admin.mjs";
 import { mountLinkPenPanel } from "../link-pen-panel.mjs";
 import { createBoardNavigationController } from "./board-navigation.mjs";
+import { bindPopoverDismissal, setDetailsOpen, setExpanded } from "../ui-primitives.mjs";
 
 /** Foundry's tooltip manager is instant and themed; fall back to the native title if it is missing. */
 export function tooltipAttrs(label) {
@@ -340,7 +341,7 @@ export function createTopbarController(host) {
       const bar = root.querySelector(".journalinator-topbar");
       bar?.classList.toggle("is-collapsed", host._toolbarCollapsed);
       const button = root.querySelector(".jn-toolbar-fold");
-      button?.setAttribute("aria-expanded", String(!host._toolbarCollapsed));
+      setExpanded(button, !host._toolbarCollapsed);
       button?.setAttribute("aria-label", t(host._toolbarCollapsed ? "JN.TopBar.Expand" : "JN.TopBar.Collapse"));
       button?.setAttribute("title", t(host._toolbarCollapsed ? "JN.TopBar.Expand" : "JN.TopBar.Collapse"));
       const icon = button?.querySelector("i");
@@ -509,10 +510,10 @@ export function createTopbarController(host) {
       rail.querySelectorAll('details[open]').forEach(details => {
         const summary = details.querySelector(':scope > summary');
         place(details.querySelector(':scope > .jn-toolbar-panel, :scope > .jn-view-panel, :scope > .journalinator-search-wrap'), details);
-        summary?.setAttribute('aria-expanded', 'true');
+        setExpanded(summary, true);
       });
       rail.querySelectorAll('details:not([open]) > summary').forEach(summary => {
-        summary.setAttribute('aria-expanded', 'false');
+        setExpanded(summary, false);
       });
     };
     const schedule = () => { sync(); view.requestAnimationFrame?.(sync); };
@@ -528,8 +529,7 @@ export function createTopbarController(host) {
         host._search.closeFind({ restoreFocus: false });
         return;
       }
-      details.open = false;
-      details.querySelector(':scope > summary')?.setAttribute('aria-expanded', 'false');
+      setDetailsOpen(details, false);
       syncAppearanceChecks(details);
     };
     rail.querySelectorAll('details > summary').forEach(summary => {
@@ -540,8 +540,7 @@ export function createTopbarController(host) {
         if (!open && details.classList.contains('journalinator-find') && host._search?.closeFind) {
           host._search.closeFind({ restoreFocus: false });
         } else {
-          details.open = open;
-          summary.setAttribute('aria-expanded', String(open));
+          setDetailsOpen(details, open);
           if (open && details.classList.contains('journalinator-find')) {
             details.querySelector('.journalinator-search')?.focus?.({ preventScroll: true });
           }
@@ -581,32 +580,32 @@ export function createTopbarController(host) {
     };
     rail.addEventListener('pointerdown', onAppearancePointerDown, true);
     // Outside pointer-down dismisses a flyout without moving focus itself.
-    const outside = event => {
-      const open = [...rail.querySelectorAll('details[open]')];
-      if (!open.length) return;
-      if (open.some(details => details.contains(event.target))) return;
-      for (const details of open) closeRailDetails(details);
-      syncRailState();
-    };
-    const onKeyDown = event => {
-      if (event.key !== 'Escape') return;
-      const details = event.target?.closest?.('.journalinator-toolrail details[open]');
-      if (!details) return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (details.classList.contains('journalinator-find') && host._search?.closeFind) {
-        host._search.closeFind({ restoreFocus: true });
-      } else {
-        details.open = false;
-        details.querySelector(':scope > summary')?.setAttribute('aria-expanded', 'false');
-        details.querySelector(':scope > summary')?.focus?.({ preventScroll: true });
+    const dismissBinding = bindPopoverDismissal({
+      pointerTarget: rail.ownerDocument,
+      keyTarget: rail.ownerDocument,
+      isOpen: () => Boolean(rail.querySelector('details[open]')),
+      contains: target => [...rail.querySelectorAll('details[open]')]
+        .some(details => details.contains(target)),
+      onOutside: () => {
+        const open = [...rail.querySelectorAll('details[open]')];
+        for (const details of open) closeRailDetails(details);
+        syncRailState();
+      },
+      acceptEscape: event => Boolean(event.target?.closest?.('.journalinator-toolrail details[open]')),
+      onEscape: event => {
+        const details = event.target?.closest?.('.journalinator-toolrail details[open]');
+        if (!details) return;
+        if (details.classList.contains('journalinator-find') && host._search?.closeFind) {
+          host._search.closeFind({ restoreFocus: true });
+        } else {
+          const summary = setDetailsOpen(details, false);
+          summary?.focus?.({ preventScroll: true });
+        }
+        syncAppearanceChecks(details);
+        syncRailState();
       }
-      syncAppearanceChecks(details);
-      syncRailState();
-    };
+    });
     const doc = rail.ownerDocument;
-    doc.addEventListener('pointerdown', outside, true);
-    doc.addEventListener('keydown', onKeyDown, true);
     doc.addEventListener('pointerup', onAppearancePointerRelease, true);
     doc.addEventListener('pointercancel', onAppearancePointerRelease, true);
     doc.addEventListener('lostpointercapture', onAppearancePointerRelease, true);
@@ -615,8 +614,7 @@ export function createTopbarController(host) {
       appearanceChecks.disposed = true;
       clearAppearanceChecks();
       rail.removeEventListener('pointerdown', onAppearancePointerDown, true);
-      doc.removeEventListener('pointerdown', outside, true);
-      doc.removeEventListener('keydown', onKeyDown, true);
+      dismissBinding.dispose();
       doc.removeEventListener('pointerup', onAppearancePointerRelease, true);
       doc.removeEventListener('pointercancel', onAppearancePointerRelease, true);
       doc.removeEventListener('lostpointercapture', onAppearancePointerRelease, true);
@@ -800,7 +798,7 @@ export function createTopbarController(host) {
         if (main.disabled) return;
         prepareTool(canvas, 'pin');
         canvas.closePinPopover();
-        menu?.setAttribute("aria-expanded", "false");
+        setExpanded(menu, false);
         if (host._actions) host._actions.invoke("pin.toggle", { source: "toolbar" });
         else canvas.togglePinTool();
         syncRailState();
@@ -813,12 +811,12 @@ export function createTopbarController(host) {
         if (menu.disabled) return;
         if (canvas.pinPopover) {
           canvas.closePinPopover();
-          menu.setAttribute("aria-expanded", "false");
+          setExpanded(menu, false);
           syncRailState();
           return;
         }
         const opened = canvas.openPinDefaults(menu);
-        menu.setAttribute("aria-expanded", String(opened === true));
+        setExpanded(menu, opened === true);
         syncRailState();
       });
     }
