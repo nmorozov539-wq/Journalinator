@@ -41,6 +41,7 @@ foundry.applications = {
 };
 
 const { default: JournalApp } = await import("../scripts/app/journal-app.mjs");
+const { boardMapSketchGeometry } = await import("../scripts/app/journal-app/board-navigation.mjs");
 const { privateStore } = await import("../scripts/store/private-store.mjs");
 const { notesStore } = await import("../scripts/store/notes-store.mjs");
 
@@ -90,6 +91,16 @@ function mapParts(host) {
     shell: nav?.querySelector(".jn-board-map-shell"),
     stage: nav?.querySelector(".jn-board-map-stage"),
     tiles: [...(nav?.querySelectorAll(".jn-board-map-tile") ?? [])]
+  };
+}
+
+function sketchOf(tile) {
+  const svg = tile?.querySelector(".jn-board-map-sketch");
+  return {
+    svg,
+    strokes: [...(svg?.querySelectorAll(".jn-board-map-stroke") ?? [])],
+    retraces: [...(svg?.querySelectorAll(".jn-board-map-retrace") ?? [])],
+    paths: [...(svg?.querySelectorAll("path") ?? [])].map(path => path.getAttribute("d"))
   };
 }
 
@@ -339,6 +350,17 @@ test("Private workspace uses its own map and canvas; EN/RU and cream-paper theme
     assert.equal(host.querySelector(".journalinator-board-nav, .journalinator-navigate"), null);
     assert.ok(parts.tiles.length >= 1);
     assert.ok(parts.tiles.every(tile => tile.dataset.boardId === "default"));
+    for (const tile of parts.tiles) {
+      const sketch = sketchOf(tile);
+      assert.ok(sketch.svg, "private tiles share the hand-drawn SVG border");
+      assert.equal(sketch.svg.getAttribute("aria-hidden"), "true");
+      assert.equal(sketch.strokes.length, 4);
+      assert.equal(sketch.retraces.length, 2);
+      assert.ok(Math.abs(Number(sketch.svg.getAttribute("width"))
+        - Number.parseFloat(tile.style.width)) < 0.001);
+      assert.ok(Math.abs(Number(sketch.svg.getAttribute("height"))
+        - Number.parseFloat(tile.style.height)) < 0.001);
+    }
     const privateCalls = [];
     const originalPrivateBoard = privateCanvas.navigateBoard.bind(privateCanvas);
     privateCanvas.navigateBoard = id => { privateCalls.push(id); return originalPrivateBoard(id); };
@@ -400,4 +422,117 @@ test("real shell shows the localized empty map and no writes when the desk has n
     // Restore through the same document model for the remaining test file process.
     await layoutPage.update({ system: { subBoards: savedBoards } });
   }
+});
+
+test("hand-drawn tile borders use actual tile geometry and stay repeatable across redraw, resize and extreme shapes", async () => {
+  const { app, host, redraw } = await mountApp();
+  const pathPattern = /^M-?\d+(?:\.\d+)? -?\d+(?:\.\d+)? Q-?\d+(?:\.\d+)? -?\d+(?:\.\d+)? -?\d+(?:\.\d+)? -?\d+(?:\.\d+)?$/;
+  const checkSketches = (tiles, label) => {
+    assert.ok(tiles.length > 0, `${label} has tiles`);
+    for (const tile of tiles) {
+      const sketch = sketchOf(tile);
+      assert.ok(sketch.svg, `${label} tile ${tile.dataset.boardId} has a decorative SVG border`);
+      assert.equal(sketch.svg.getAttribute("aria-hidden"), "true");
+      assert.equal(sketch.svg.getAttribute("focusable"), "false");
+      assert.equal(sketch.svg.getAttribute("pointer-events"), "none");
+      assert.equal(sketch.strokes.length, 4);
+      assert.equal(sketch.retraces.length, 2);
+      const width = Number.parseFloat(tile.style.width);
+      const height = Number.parseFloat(tile.style.height);
+      assert.ok(Math.abs(Number(sketch.svg.getAttribute("width")) - width) < 0.001);
+      assert.ok(Math.abs(Number(sketch.svg.getAttribute("height")) - height) < 0.001);
+      assert.equal(sketch.svg.getAttribute("viewBox"), `0 0 ${width} ${height}`);
+      for (const path of sketch.paths) assert.match(path, pathPattern);
+    }
+  };
+  try {
+    let parts = mapParts(host);
+    checkSketches(parts.tiles, "Main");
+    const alpha = parts.tiles.find(tile => tile.dataset.boardId === "alpha");
+    const alphaSketch = sketchOf(alpha);
+    const alphaDims = [
+      alphaSketch.svg.getAttribute("width"),
+      alphaSketch.svg.getAttribute("height"),
+      alphaSketch.svg.getAttribute("viewBox")
+    ];
+
+    await redraw();
+    parts = mapParts(host);
+    checkSketches(parts.tiles, "Main after redraw");
+    const alphaAfterRedraw = sketchOf(
+      parts.tiles.find(tile => tile.dataset.boardId === "alpha")
+    );
+    assert.deepEqual(alphaAfterRedraw.paths, alphaSketch.paths,
+      "the same board keeps identical pen strokes across a full redraw");
+    assert.deepEqual([
+      alphaAfterRedraw.svg.getAttribute("width"),
+      alphaAfterRedraw.svg.getAttribute("height"),
+      alphaAfterRedraw.svg.getAttribute("viewBox")
+    ], alphaDims);
+
+    const beforeResize = new Map(parts.tiles.map(tile =>
+      [tile.dataset.boardId, sketchOf(tile).paths]));
+    const beforeWidth = Number.parseFloat(
+      parts.tiles.find(tile => tile.dataset.boardId === "alpha").style.width
+    );
+    const root = host.querySelector(".journalinator-root");
+    root.getBoundingClientRect = () => ({
+      left: 0, top: 0, width: 375, height: 600, right: 375, bottom: 600
+    });
+    window.dispatchEvent(new Event("resize"));
+    parts = mapParts(host);
+    checkSketches(parts.tiles, "compact resize");
+    const alphaCompact = parts.tiles.find(tile => tile.dataset.boardId === "alpha");
+    const alphaCompactSketch = sketchOf(alphaCompact);
+    assert.ok(Math.abs(Number.parseFloat(alphaCompact.style.width) - beforeWidth) > 0.01,
+      "compact viewport recomputes tile dimensions");
+    assert.notDeepEqual(alphaCompactSketch.paths, beforeResize.get("alpha"),
+      "resize redraws the pen strokes at the new actual tile size");
+
+    const normal = boardMapSketchGeometry("alpha", 96, 72);
+    const repeat = boardMapSketchGeometry("alpha", 96, 72);
+    assert.deepEqual(repeat, normal, "sketch geometry is deterministic per board and size");
+    assert.notDeepEqual(boardMapSketchGeometry("beta", 96, 72).strokes, normal.strokes,
+      "different boards receive different individual pen strokes");
+    const tiny = boardMapSketchGeometry("alpha", 18, 13);
+    const extreme = boardMapSketchGeometry("alpha", 180, 11);
+    for (const geometry of [normal, tiny, extreme]) {
+      assert.equal(geometry.strokes.length, 4);
+      assert.equal(geometry.retraces.length, 2);
+      for (const path of [...geometry.strokes, ...geometry.retraces]) {
+        assert.match(path, pathPattern);
+        assert.equal(/NaN|Infinity/.test(path), false);
+      }
+    }
+    assert.ok(tiny.deviationScale < normal.deviationScale,
+      "tiny tiles scale down stroke deviations");
+    assert.ok(extreme.deviationScale < normal.deviationScale,
+      "extreme ratios scale down stroke deviations");
+  } finally {
+    await closeApp(app, host);
+  }
+});
+
+test("hand-drawn tile border styles replace straight tile borders and shadow rings while preserving focus and emphasis", () => {
+  const css = readFileSync(new URL("../styles/toolrail.css", import.meta.url), "utf8");
+  const navCss = css.slice(css.indexOf("/* Compact bottom-centered spatial board map"));
+  assert.ok(navCss.length > 0, "board map CSS block exists");
+  assert.match(navCss,
+    /\.jn-board-map-sketch\s*\{[^}]*position:\s*absolute[^}]*pointer-events:\s*none[^}]*color:\s*rgba\(240,\s*243,\s*240,\s*\.30\)/s);
+  assert.match(navCss,
+    /\.jn-board-map-stroke,\s*\.journalinator-root \.jn-board-map \.jn-board-map-retrace\s*\{[^}]*stroke:\s*currentColor/s);
+  assert.match(navCss,
+    /\.jn-board-map-tile\s*\{[^}]*border-color:\s*transparent[^}]*background-color:\s*rgba\(218,\s*223,\s*221,\s*\.125\)[^}]*box-shadow:\s*none/s);
+  assert.match(navCss,
+    /\.jn-board-map-tile:hover,\s*[\s\S]{0,90}\.jn-board-map-tile:focus-visible\s*\{[^}]*background-color:\s*rgba\(234,\s*238,\s*236,\s*\.26\)/s);
+  assert.match(navCss,
+    /\.jn-board-map-tile\.is-target\s*\{[^}]*background-color:\s*rgba\(244,\s*239,\s*226,\s*\.30\)/s);
+  assert.match(navCss,
+    /\.jn-board-map-tile\.is-target \.jn-board-map-sketch\s*\{[^}]*color:\s*rgba\(255,\s*248,\s*232,\s*\.92\)/s);
+  assert.match(navCss,
+    /\.jn-board-map-tile:focus-visible\s*\{[^}]*outline:\s*none[^}]*box-shadow:\s*0 0 0 1px/s);
+  assert.equal(/\.jn-board-map-tile:hover[^{]*\{[^}]*box-shadow:/s.test(navCss), false,
+    "hover has no straight shadow ring");
+  assert.equal(/\.jn-board-map-tile\.is-target\s*\{[^}]*box-shadow:/s.test(navCss), false,
+    "target has no straight shadow ring");
 });

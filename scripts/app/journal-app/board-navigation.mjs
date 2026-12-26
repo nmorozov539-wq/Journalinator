@@ -17,6 +17,9 @@ const CORE_SELECTOR = ".jn-board-map-core";
 const SHELL_SELECTOR = ".jn-board-map-shell";
 const STAGE_SELECTOR = ".jn-board-map-stage";
 const TILE_SELECTOR = ".jn-board-map-tile";
+const SVG_NS = "http://www.w3.org/2000/svg";
+const SKETCH_STROKE_COUNT = 4;
+const SKETCH_RETRACE_COUNT = 2;
 const EDITABLE_SELECTOR = [
   "input", "textarea", "select", "option",
   "[contenteditable]:not([contenteditable='false'])",
@@ -61,6 +64,135 @@ function sameRect(a, b) {
   return !!a && !!b
     && ["x", "y", "w", "h"].every(key => Number.isFinite(Number(a[key]))
       && Number.isFinite(Number(b[key])) && Math.abs(Number(a[key]) - Number(b[key])) <= 1e-6);
+}
+
+function hashBoardId(value) {
+  const text = String(value ?? "");
+  let hash = 2166136261 >>> 0;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0) || 1;
+}
+
+function seededRandom(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let value = state;
+    value = Math.imul(value ^ (value >>> 15), value | 1);
+    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+    return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function formatPathNumber(value) {
+  return Number(value.toFixed(2)).toString();
+}
+
+function quadraticPath(startX, startY, controlX, controlY, endX, endY) {
+  return `M${formatPathNumber(startX)} ${formatPathNumber(startY)} Q${formatPathNumber(controlX)} ${formatPathNumber(controlY)} ${formatPathNumber(endX)} ${formatPathNumber(endY)}`;
+}
+
+/**
+ * Deterministic hand-drawn pen paths in the tile's actual pixel dimensions.
+ * The board ID seeds the imperfection, so a board keeps its own strokes across redraws,
+ * while deviation magnitudes shrink on tiny tiles and extreme aspect ratios.
+ */
+export function boardMapSketchGeometry(boardId, width, height) {
+  const w = Number(width);
+  const h = Number(height);
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+    return { deviationScale: 0, strokes: [], retraces: [] };
+  }
+  const minSide = Math.min(w, h);
+  const deviationScale = Math.max(0.28, Math.min(1, minSide / 42));
+  const maxOvershoot = Math.min(1.7 * deviationScale, minSide * 0.09);
+  const maxJitter = Math.min(0.85 * deviationScale, minSide * 0.045);
+  const maxBow = Math.min(3.2 * deviationScale, minSide * 0.12);
+  const maxRetraceOffset = Math.min(1.15 * deviationScale, minSide * 0.04);
+  const random = seededRandom(hashBoardId(boardId));
+  const sides = [
+    { x: 0, y: 0, length: w, tx: 1, ty: 0, nx: 0, ny: -1 },
+    { x: w, y: 0, length: h, tx: 0, ty: 1, nx: 1, ny: 0 },
+    { x: w, y: h, length: w, tx: -1, ty: 0, nx: 0, ny: 1 },
+    { x: 0, y: h, length: h, tx: 0, ty: -1, nx: -1, ny: 0 }
+  ];
+  const strokes = sides.map(side => {
+    const overStart = maxOvershoot * (0.55 + random() * 0.85);
+    const overEnd = maxOvershoot * (0.55 + random() * 0.85);
+    const jitterStart = (random() * 2 - 1) * maxJitter;
+    const jitterEnd = (random() * 2 - 1) * maxJitter;
+    const bowSign = random() < 0.5 ? -1 : 1;
+    const bow = bowSign * (0.35 + random() * 0.75) * maxBow;
+    const skew = (random() * 2 - 1) * maxBow * 0.45;
+    const startX = side.x + side.tx * (-overStart) + side.nx * jitterStart;
+    const startY = side.y + side.ty * (-overStart) + side.ny * jitterStart;
+    const endX = side.x + side.tx * (side.length + overEnd) + side.nx * jitterEnd;
+    const endY = side.y + side.ty * (side.length + overEnd) + side.ny * jitterEnd;
+    const controlX = (startX + endX) / 2 + side.tx * skew + side.nx * bow;
+    const controlY = (startY + endY) / 2 + side.ty * skew + side.ny * bow;
+    return quadraticPath(startX, startY, controlX, controlY, endX, endY);
+  });
+  const firstRetraceSide = Math.floor(random() * sides.length);
+  const secondRetraceSide = (firstRetraceSide + 1
+    + Math.floor(random() * (sides.length - 1))) % sides.length;
+  const retraces = [firstRetraceSide, secondRetraceSide].map(sideIndex => {
+    const side = sides[sideIndex];
+    const span = 0.22 + random() * 0.34;
+    const startRatio = random() * (1 - span);
+    const endRatio = startRatio + span;
+    const offsetSign = random() < 0.5 ? -1 : 1;
+    const offset = offsetSign * (0.35 + random() * 0.65) * maxRetraceOffset;
+    const bow = (random() * 2 - 1) * maxBow * 0.45;
+    const skew = (random() * 2 - 1) * maxBow * 0.25;
+    const startX = side.x + side.tx * (side.length * startRatio) + side.nx * offset;
+    const startY = side.y + side.ty * (side.length * startRatio) + side.ny * offset;
+    const endX = side.x + side.tx * (side.length * endRatio) + side.nx * offset;
+    const endY = side.y + side.ty * (side.length * endRatio) + side.ny * offset;
+    const controlX = (startX + endX) / 2 + side.tx * skew + side.nx * bow;
+    const controlY = (startY + endY) / 2 + side.ty * skew + side.ny * bow;
+    return quadraticPath(startX, startY, controlX, controlY, endX, endY);
+  });
+  return { deviationScale, strokes, retraces };
+}
+
+function createSketchPath(ownerDocument, className) {
+  const path = ownerDocument.createElementNS(SVG_NS, "path");
+  path.setAttribute("class", className);
+  return path;
+}
+
+function createTileSketch(ownerDocument) {
+  const svg = ownerDocument.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", "jn-board-map-sketch");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("pointer-events", "none");
+  const strokes = Array.from({ length: SKETCH_STROKE_COUNT },
+    () => createSketchPath(ownerDocument, "jn-board-map-stroke"));
+  const retraces = Array.from({ length: SKETCH_RETRACE_COUNT },
+    () => createSketchPath(ownerDocument, "jn-board-map-retrace"));
+  svg.append(...strokes, ...retraces);
+  return { svg, strokes, retraces };
+}
+
+function updateTileSketch(tile, boardId, width, height) {
+  const sketch = tile?.sketch;
+  if (!sketch) return;
+  const geometry = boardMapSketchGeometry(boardId, width, height);
+  const { svg, strokes, retraces } = sketch;
+  svg.setAttribute("width", String(width));
+  svg.setAttribute("height", String(height));
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  strokes.forEach((path, index) => {
+    path.setAttribute("d", geometry.strokes[index] ?? "");
+  });
+  retraces.forEach((path, index) => {
+    path.setAttribute("d", geometry.retraces[index] ?? "");
+  });
 }
 
 function rectFor(entry, index) {
@@ -404,8 +536,9 @@ export function createBoardNavigationController(host) {
         const key = entry.ownerDocument.createElement("span");
         key.className = "jn-board-map-key";
         key.setAttribute("aria-hidden", "true");
-        button.append(tip, key);
-        tile = { button, tip, key };
+        const sketch = createTileSketch(entry.ownerDocument);
+        button.append(sketch.svg, tip, key);
+        tile = { button, tip, key, sketch };
         entry.tiles.set(board.id, tile);
       }
       const { button, tip, key } = tile;
@@ -425,10 +558,13 @@ export function createBoardNavigationController(host) {
       }
       button.style.setProperty("--d", `${Math.min(index, 5) * 9}ms`);
       const rect = half.tiles[index];
+      const widthText = rect.w.toFixed(2);
+      const heightText = rect.h.toFixed(2);
       button.style.left = `${rect.x.toFixed(2)}px`;
       button.style.top = `${rect.y.toFixed(2)}px`;
-      button.style.width = `${rect.w.toFixed(2)}px`;
-      button.style.height = `${rect.h.toFixed(2)}px`;
+      button.style.width = `${widthText}px`;
+      button.style.height = `${heightText}px`;
+      updateTileSketch(tile, board.id, Number(widthText), Number(heightText));
       button.tabIndex = entry.open ? 0 : -1;
     });
 

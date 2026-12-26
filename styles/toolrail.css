@@ -1055,17 +1055,45 @@
   -webkit-appearance: none;
   appearance: none;
   cursor: pointer;
+  /* The 1px border box stays reserved for geometry; the SVG pen strokes draw the outline. */
   border: 1px solid rgba(240, 243, 240, .30);
+  border-color: transparent;
   border-radius: 3px;
   background-color: rgba(218, 223, 221, .125);
-  box-shadow: 0 2px 5px rgba(0, 0, 0, .30), inset 0 1px 0 rgba(255, 255, 255, .08);
+  box-shadow: none;
   color: inherit;
   font: inherit;
   opacity: 0;
   transform: scale(.35);
   z-index: 1;
-  transition: transform 280ms var(--jn-map-ease), opacity 180ms ease, background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
-  transition-delay: 0s, 0s, 0s, 0s, 0s;
+  transition: transform 280ms var(--jn-map-ease), opacity 180ms ease, background-color 140ms ease;
+  transition-delay: 0s, 0s, 0s;
+}
+.journalinator-root .jn-board-map .jn-board-map-sketch {
+  position: absolute;
+  left: -1px;
+  top: -1px;
+  display: block;
+  overflow: visible;
+  pointer-events: none;
+  color: rgba(240, 243, 240, .30);
+  transition: color 140ms ease;
+}
+.journalinator-root .jn-board-map .jn-board-map-sketch * {
+  pointer-events: none;
+}
+.journalinator-root .jn-board-map .jn-board-map-stroke,
+.journalinator-root .jn-board-map .jn-board-map-retrace {
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+.journalinator-root .jn-board-map .jn-board-map-stroke { stroke-width: 1; }
+.journalinator-root .jn-board-map .jn-board-map-retrace {
+  stroke-width: .85;
+  stroke-opacity: .55;
 }
 .journalinator-root .jn-board-map.open .jn-board-map-tile {
   opacity: 1;
@@ -1102,14 +1130,17 @@
 }
 .journalinator-root .jn-board-map .jn-board-map-tile:focus:not(:focus-visible) {
   outline: none;
-  box-shadow: 0 2px 5px rgba(0, 0, 0, .30), inset 0 1px 0 rgba(255, 255, 255, .08);
+  box-shadow: none;
 }
 .journalinator-root .jn-board-map .jn-board-map-tile:hover,
 .journalinator-root .jn-board-map .jn-board-map-tile:focus-visible {
   background-color: rgba(234, 238, 236, .26);
-  border-color: rgba(255, 255, 255, .72);
-  box-shadow: 0 3px 10px rgba(0, 0, 0, .38), 0 0 0 1px rgba(255, 255, 255, .12), inset 0 1px 0 rgba(255, 255, 255, .12);
+  border-color: transparent;
   z-index: 6;
+}
+.journalinator-root .jn-board-map .jn-board-map-tile:hover .jn-board-map-sketch,
+.journalinator-root .jn-board-map .jn-board-map-tile:focus-visible .jn-board-map-sketch {
+  color: rgba(255, 255, 255, .72);
 }
 .journalinator-root .jn-board-map .jn-board-map-tile:hover .jn-board-map-tip,
 .journalinator-root .jn-board-map .jn-board-map-tile:focus-visible .jn-board-map-tip {
@@ -1120,8 +1151,10 @@
 }
 .journalinator-root .jn-board-map .jn-board-map-tile.is-target {
   background-color: rgba(244, 239, 226, .30);
-  border-color: rgba(255, 248, 232, .92);
-  box-shadow: 0 0 0 1px rgba(255, 246, 224, .35), 0 4px 14px rgba(0, 0, 0, .42), 0 0 18px rgba(255, 234, 196, .18), inset 0 1px 0 rgba(255, 255, 255, .14);
+  border-color: transparent;
+}
+.journalinator-root .jn-board-map .jn-board-map-tile.is-target .jn-board-map-sketch {
+  color: rgba(255, 248, 232, .92);
 }
 .journalinator-root .jn-board-map .jn-board-map-tile.is-target:hover {
   background-color: rgba(252, 247, 235, .43);
@@ -1134,6 +1167,7 @@
 @media (prefers-reduced-motion: reduce) {
   .journalinator-root .jn-board-map .jn-board-map-shell,
   .journalinator-root .jn-board-map .jn-board-map-tile,
+  .journalinator-root .jn-board-map .jn-board-map-sketch,
   .journalinator-root .jn-board-map .jn-board-map-tip,
   .journalinator-root .jn-board-map .jn-board-map-shade,
   .journalinator-root .jn-board-map .jn-board-map-ring,
